@@ -78,6 +78,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -283,6 +284,10 @@ func text(format string, facts ...func(m *fixture.Manifest) any) func(*project) 
 
 func ms(n int) time.Duration { return time.Duration(n) * time.Millisecond }
 
+// commonBodyPattern matches the e-mail addresses in every fixture JSON
+// body, about 37% of bodies.
+func commonBodyPattern(*fixture.Manifest) any { return `\w+\.\w+@example\.com` }
+
 // stretchTypes are the content types of the fixture's excluded stretches,
 // exact and in major/* form.
 var (
@@ -369,6 +374,36 @@ var queryCases = []queryCase{
 	{"18-host-or-note", text("host = %q OR note:%q",
 		func(m *fixture.Manifest) any { return m.RareOldHost }, func(m *fixture.Manifest) any { return m.RareNoteTerm }),
 		ledgerbench.Target{Max: ms(150)}},
+
+	// regex(...) on a structured text field, from the regex-in-queries
+	// spec. Nothing indexes a regex, so each pair is checked newest first
+	// until a page fills: the dense case stops early, and the sparse case
+	// checks every pair.
+	{"regex-structured-dense", text("regex(host, %q)", func(m *fixture.Manifest) any {
+		return regexp.QuoteMeta(strings.TrimPrefix(m.DenseHostPattern, "*")) + "$"
+	}), ledgerbench.Target{Max: ms(150)}},
+	{"regex-structured-sparse", text("regex(host, %q)", func(m *fixture.Manifest) any {
+		return regexp.QuoteMeta(strings.TrimPrefix(m.SparseHostPattern, "*")) + "$"
+	}), ledgerbench.Target{Max: 3 * time.Second, Pathological: true}},
+	// A metadata key is not indexed either, so a rare value checks every
+	// pair, as 13-metadata-extension does.
+	{"regex-metadata-rare", text("regex(metadata.extension, %q)", func(m *fixture.Manifest) any {
+		return "^" + regexp.QuoteMeta(m.RareExtension) + "$"
+	}), ledgerbench.Target{Max: 3 * time.Second, Pathological: true}},
+	// regex(...) on a body: the trigram index finds the candidates, and
+	// the pattern settles each one over its decoded body.
+	{"regex-body-rare", text("regex(response_body, %q)", func(m *fixture.Manifest) any {
+		return regexp.QuoteMeta(m.RareTerm) + `\w*`
+	}), ledgerbench.Target{Max: ms(150)}},
+	// The manifest's common term is in heads, not bodies. Every fixture JSON
+	// body has e-mail addresses at example.com: about 37% of bodies.
+	{"regex-body-common", text("regex(response_body, %q)", commonBodyPattern),
+		ledgerbench.Target{Max: ms(500), Pathological: true}},
+	{"regex-body-not", text("NOT regex(response_body, %q)", commonBodyPattern),
+		ledgerbench.Target{Max: time.Second, Pathological: true}},
+	{"regex-body-large-program", text("regex(response_body, %q)", func(m *fixture.Manifest) any {
+		return regexp.QuoteMeta(m.RareTerm) + `(a|b){1000}`
+	}), ledgerbench.Target{Max: ms(500), Pathological: true}},
 }
 
 // BenchmarkQuery runs every list case warm, through the Repository and

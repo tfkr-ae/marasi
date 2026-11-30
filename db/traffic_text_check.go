@@ -65,25 +65,18 @@ func pairTextCheck(requestRaw, responseRaw []byte, column, term string) (match, 
 	if !utf8.ValidString(term) {
 		return false, false, nil
 	}
-	row := newTrafficIndexRow(storedPair{RequestRaw: requestRaw, ResponseRaw: responseRaw})
-	var texts []any
-	switch column {
-	case "":
-		texts = []any{row.requestHead, row.requestBody, row.responseHead, row.responseBody}
-	case "request_head":
-		texts = []any{row.requestHead}
-	case "request_body":
-		texts = []any{row.requestBody}
-	case "response_head":
-		texts = []any{row.responseHead}
-	case "response_body":
-		texts = []any{row.responseBody}
-	default:
-		return false, false, fmt.Errorf("%s: unknown column %q", pairTextCheckFunction, column)
+	columns := bodyIndexColumns
+	if column != "" {
+		one, ok := parseBodyIndexColumn(column)
+		if !ok {
+			return false, false, fmt.Errorf("checking %s: unknown column %q", pairTextCheckFunction, column)
+		}
+		columns = []bodyIndexColumn{one}
 	}
+	pair := storedPair{RequestRaw: requestRaw, ResponseRaw: responseRaw}
 	needle, final := foldASCII(term)
-	for _, value := range texts {
-		text, _ := value.(string)
+	for _, c := range columns {
+		text, _ := c.text(pair).(string)
 		folded, ascii := foldASCII(text)
 		if strings.Contains(folded, needle) {
 			return true, true, nil

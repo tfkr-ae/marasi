@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"database/sql"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -50,18 +51,66 @@ type storedAnnotations struct {
 	Metadata sql.NullString `db:"metadata"`
 }
 
-// newTrafficIndexRow builds the body index row for a stored pair. Heads are
-// always indexed. Bodies are decoded by their Content-Encoding, and a body is
-// left out when it is binary.
+// bodyIndexColumn is a head or body column of the body index,
+// traffic_index. Its text method is the one place a column's text is built
+// from a raw message, so the index and every check that reruns a search over
+// stored text agree on what each column holds.
+type bodyIndexColumn string
+
+const (
+	requestHeadColumn  bodyIndexColumn = "request_head"
+	requestBodyColumn  bodyIndexColumn = "request_body"
+	responseHeadColumn bodyIndexColumn = "response_head"
+	responseBodyColumn bodyIndexColumn = "response_body"
+)
+
+// bodyIndexColumns are the body index columns, in table order.
+var bodyIndexColumns = []bodyIndexColumn{requestHeadColumn, requestBodyColumn, responseHeadColumn, responseBodyColumn}
+
+// parseBodyIndexColumn returns the body index column called name.
+func parseBodyIndexColumn(name string) (bodyIndexColumn, bool) {
+	column := bodyIndexColumn(name)
+	return column, slices.Contains(bodyIndexColumns, column)
+}
+
+// response reports whether the column holds response text.
+func (c bodyIndexColumn) response() bool {
+	return c == responseHeadColumn || c == responseBodyColumn
+}
+
+// text returns the column's index text for a stored pair, or nil when it
+// indexes nothing. Heads are always indexed. Bodies are decoded by their
+// Content-Encoding, and a body is left out when it is binary.
+func (c bodyIndexColumn) text(pair storedPair) any {
+	raw := pair.RequestRaw
+	if c.response() {
+		raw = pair.ResponseRaw
+	}
+	head, body := splitHTTPMessage(raw)
+	if c == requestHeadColumn || c == responseHeadColumn {
+		return indexableHead(head)
+	}
+	return indexableMessageBody(head, body)
+}
+
+// rawArguments returns the SQL arguments that pass a check function the raw
+// message of table's row that the column is built from, and NULL for the
+// other, so the check never reads a message it does not need.
+func (c bodyIndexColumn) rawArguments(table string) string {
+	if c.response() {
+		return "NULL, " + table + ".response_raw"
+	}
+	return table + ".request_raw, NULL"
+}
+
+// newTrafficIndexRow builds the body index row for a stored pair.
 func newTrafficIndexRow(pair storedPair) trafficIndexRow {
-	requestHead, requestBody := splitHTTPMessage(pair.RequestRaw)
-	responseHead, responseBody := splitHTTPMessage(pair.ResponseRaw)
 	return trafficIndexRow{
 		rowID:        pair.IndexRowID,
-		requestHead:  indexableHead(requestHead),
-		requestBody:  indexableMessageBody(requestHead, requestBody),
-		responseHead: indexableHead(responseHead),
-		responseBody: indexableMessageBody(responseHead, responseBody),
+		requestHead:  requestHeadColumn.text(pair),
+		requestBody:  requestBodyColumn.text(pair),
+		responseHead: responseHeadColumn.text(pair),
+		responseBody: responseBodyColumn.text(pair),
 	}
 }
 

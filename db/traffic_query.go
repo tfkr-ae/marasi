@@ -292,6 +292,9 @@ func (t *queryTranslator) errorAt(e *expr.Expr, format string, args ...any) erro
 // parseError turns a parser error into a QueryError at the deepest position
 // the parser reported.
 func (t *queryTranslator) parseError(err error) error {
+	if message, offset, ok := invalidEscape(strings.TrimSpace(t.raw)); ok {
+		return &domain.QueryError{Message: message, Position: t.position(offset)}
+	}
 	type positioned interface {
 		Position() filtering.Position
 		Message() string
@@ -446,6 +449,8 @@ func (t *queryTranslator) condition(e *expr.Expr) (string, error) {
 		return "NOT coalesce((" + inner + "), 0)", nil
 	case filtering.FunctionHas:
 		return t.has(e, args[0], args[1])
+	case regexFunction:
+		return t.regex(e, args)
 	}
 	if op, ok := comparisonOperators[call.GetFunction()]; ok {
 		return t.comparison(e, op, args[0], args[1])
@@ -506,7 +511,7 @@ func (t *queryTranslator) allIndexDriven(branches []*expr.Expr) bool {
 }
 
 // indexDriven reports whether an index can find the pairs that match e
-// without checking every pair: a text term, a link, note or highlight, a number, a requested_at
+// without checking every pair: a text term or a regex on indexed text, a link, note or highlight, a number, a requested_at
 // lower bound, an equality on an indexed field or on metadata.armory_run_id,
 // or an AND with one of these.
 // An invalid e reports false; translating it reports the error.
@@ -528,6 +533,13 @@ func (t *queryTranslator) indexDriven(e *expr.Expr) bool {
 		}
 		kind := trafficFields[name].kind
 		return kind == fieldIndexedText || kind == fieldMetadata || kind == fieldLink || kind == fieldHighlight
+	case regexFunction:
+		// A regex on indexed text reads its candidates from the index.
+		if len(args) != 2 {
+			return false
+		}
+		name, _, err := t.fieldName(args[0])
+		return err == nil && trafficFields[name].kind == fieldIndexedText
 	default:
 		op, ok := comparisonOperators[function]
 		if !ok || len(args) != 2 {
@@ -693,11 +705,8 @@ func (t *queryTranslator) bodySearch(filter, column, term, phrase string) string
 	search := "SELECT k.request_id FROM traffic_index JOIN traffic_index_key k ON k.id = traffic_index.rowid" +
 		" JOIN request r ON r.id = k.request_id WHERE traffic_index MATCH ?" + t.afterBound("traffic_index")
 	raws := "r.request_raw, r.response_raw"
-	switch {
-	case strings.HasPrefix(column, "request_"):
-		raws = "r.request_raw, NULL"
-	case strings.HasPrefix(column, "response_"):
-		raws = "NULL, r.response_raw"
+	if bodyColumn, ok := parseBodyIndexColumn(column); ok {
+		raws = bodyColumn.rawArguments("r")
 	}
 	// When the check cannot tell, FTS5 matches the phrase against this
 	// pair's row alone.
