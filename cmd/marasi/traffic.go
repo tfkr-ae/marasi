@@ -129,7 +129,8 @@ need at least 3 characters.
 regex(<field>, "<pattern>") matches a Go RE2 regular expression against
 host, method, scheme, path, content_type, upstream_proxy,
 client_protocol, origin_protocol, request_framing or response_framing,
-for example regex(path, "^/v\\d+/users/\\d+$"). It is unanchored and
+for example regex(path, "^/v\\d+/users/\\d+$"), or a metadata key whose
+value is a JSON string, as in regex(metadata.extension, "^\\d+$"). It is unanchored and
 case-sensitive unless the pattern starts with (?i); method matches the
 case it was sent in. A pair with no value never matches. The pattern is
 a quoted string, so write each regex backslash twice: "\\d", "\\.".

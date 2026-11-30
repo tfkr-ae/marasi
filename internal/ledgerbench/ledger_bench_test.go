@@ -381,6 +381,11 @@ var queryCases = []queryCase{
 	{"regex-structured-sparse", text("regex(host, %q)", func(m *fixture.Manifest) any {
 		return regexp.QuoteMeta(strings.TrimPrefix(m.SparseHostPattern, "*")) + "$"
 	}), ledgerbench.Target{Max: 3 * time.Second, Pathological: true}},
+	// A metadata key is not indexed either, so a rare value checks every
+	// pair, as 13-metadata-extension does.
+	{"regex-metadata-rare", text("regex(metadata.extension, %q)", func(m *fixture.Manifest) any {
+		return "^" + regexp.QuoteMeta(m.RareExtension) + "$"
+	}), ledgerbench.Target{Max: 3 * time.Second, Pathological: true}},
 }
 
 // BenchmarkQuery runs every list case warm, through the Repository and

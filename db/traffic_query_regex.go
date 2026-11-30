@@ -56,7 +56,21 @@ func (t *queryTranslator) regex(e *expr.Expr, args []*expr.Expr) (string, error)
 		t.bind(pattern)
 		return regexMatchFunction + "(" + field.column + ", ?)", nil
 	case fieldMetadata:
-		return "", t.errorAt(lhs, `regex is not supported on metadata keys yet`)
+		// Only a key has a single value to match.
+		if len(path) == 0 {
+			return "", t.errorAt(lhs, `regex needs a metadata key, as in regex(metadata.extension, "^\\d+$")`)
+		}
+		jsonPath, err := t.metadataPath(lhs, path)
+		if err != nil {
+			return "", err
+		}
+		// Only a JSON string matches. CASE settles the type first, because
+		// json_extract gives a number its value and an object its JSON text,
+		// either of which a pattern could match.
+		t.bind(jsonPath, jsonPath, pattern)
+		column := field.column
+		return "CASE WHEN json_type(" + column + ", ?) = 'text' THEN " +
+			regexMatchFunction + "(json_extract(" + column + ", ?), ?) ELSE 0 END", nil
 	case fieldIndexedText:
 		return "", t.errorAt(lhs, "regex is not supported on %s yet", name)
 	}
