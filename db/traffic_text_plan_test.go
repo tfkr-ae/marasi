@@ -110,7 +110,7 @@ func planTranscript(t *testing.T, repo *Repository, asOf uuid.UUID, after uuid.U
 		return strings.Join(parts, ",")
 	}
 	for _, text := range planQueries {
-		for _, orderBy := range []string{"", "host", "length desc", "number desc"} {
+		for _, orderBy := range []string{"", "host", "status_code", "content_type desc", "length desc", "number desc"} {
 			for _, exclusion := range [][]string{nil, {"image/png"}} {
 				for _, limit := range []int{5} {
 					q := domain.TrafficQuery{Text: text, OrderBy: orderBy, Exclusion: exclusion, Limit: limit}
