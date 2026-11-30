@@ -58,7 +58,7 @@ func (t *queryTranslator) regex(e *expr.Expr, args []*expr.Expr) (string, error)
 	case fieldMetadata:
 		return "", t.errorAt(lhs, `regex is not supported on metadata keys yet`)
 	case fieldIndexedText:
-		return "", t.errorAt(lhs, "regex is not supported on %s yet", name)
+		return t.indexedTextRegex(lhs, rhs, name, field.column, pattern)
 	}
 	return "", t.errorAt(lhs, "regex is not supported on %s; use it on a text field such as host or path", name)
 }

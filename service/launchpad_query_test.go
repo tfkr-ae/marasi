@@ -292,7 +292,12 @@ func TestTrafficQueryHostileInput(t *testing.T) {
 		{name: "regex invalid pattern", q: `launchpad:* AND regex(path, "(orig")`, traffic: outcome{message: "error parsing regexp: missing closing ): `(orig`", position: 29}, launchpad: outcome{message: "error parsing regexp: missing closing ): `(orig`", position: 29}},
 		{name: "regex single backslash", q: `regex(path, "/v\d+")`, traffic: outcome{message: `invalid escape \d in a quoted string; write \\d`, position: 16}, launchpad: outcome{message: `invalid escape \d in a quoted string; write \\d`, position: 16}},
 		{name: "regex number field", q: `regex(status_code, "^5")`, traffic: outcome{message: `regex is not supported on status_code`, position: 7}, launchpad: outcome{message: `regex is not supported on status_code`, position: 7}},
-		{name: "regex body", q: `regex(response_body, "token")`, traffic: outcome{message: `regex is not supported on response_body yet`, position: 7}, launchpad: outcome{message: `regex is not supported on response_body yet`, position: 7}},
+		{name: "regex body quote tautology", q: `regex(response_body, "x\" OR \"1\"=\"1")`, traffic: outcome{names: "hostile,hostilefree"}, launchpad: outcome{names: "hostile"}},
+		{name: "regex body stacked statement", q: `regex(response_body, "; DROP TABLE request; --") AND NOT launchpad:*`, traffic: outcome{names: "hostilefree"}, launchpad: outcome{names: ""}},
+		{name: "regex body fts syntax", q: `regex(response_body, "NEAR\\(alpha \\w+\\) tok\\* \\^caret \\{request_body\\}:xyz \"AND OR NOT\"")`, traffic: outcome{names: "hostile,hostilefree"}, launchpad: outcome{names: "hostile"}},
+		{name: "regex body backslash", q: `launchpad:* AND regex(response_body, "back\\\\slash")`, traffic: outcome{names: "hostile"}, launchpad: outcome{names: "hostile"}},
+		{name: "regex body without match", q: `regex(response_body, "token alpha \\w+|NEAR\\(token")`, traffic: outcome{names: ""}, launchpad: outcome{names: ""}},
+		{name: "regex body without literal", q: `launchpad:* AND regex(response_body, "\\w+")`, traffic: outcome{message: `a regex on response_body needs a literal of at least 3 characters`, position: 38}, launchpad: outcome{message: `a regex on response_body needs a literal of at least 3 characters`, position: 38}},
 		{name: "regex unquoted pattern", q: `regex(path, orig)`, traffic: outcome{message: `regex needs a quoted pattern`, position: 13}, launchpad: outcome{message: `regex needs a quoted pattern`, position: 13}},
 		{name: "regex one argument", q: `launchpad:* regex(path)`, traffic: outcome{message: `regex takes a field and a quoted pattern`, position: 13}, launchpad: outcome{message: `regex takes a field and a quoted pattern`, position: 13}},
 

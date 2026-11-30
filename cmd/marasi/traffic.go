@@ -133,6 +133,9 @@ for example regex(path, "^/v\\d+/users/\\d+$"). It is unanchored and
 case-sensitive unless the pattern starts with (?i); method matches the
 case it was sent in. A pair with no value never matches. The pattern is
 a quoted string, so write each regex backslash twice: "\\d", "\\.".
+On request_head, request_body, response_head, response_body and note,
+the pattern needs a literal of at least 3 characters, as in
+regex(response_body, "card=\\d{16}"); bodies are matched decoded.
 
 Combine conditions with AND, OR, NOT, -, and parentheses. A space
 between conditions means AND. OR binds tighter than AND, so

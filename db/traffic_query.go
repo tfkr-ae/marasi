@@ -511,7 +511,7 @@ func (t *queryTranslator) allIndexDriven(branches []*expr.Expr) bool {
 }
 
 // indexDriven reports whether an index can find the pairs that match e
-// without checking every pair: a text term, a link, note or highlight, a number, a requested_at
+// without checking every pair: a text term or a regex on indexed text, a link, note or highlight, a number, a requested_at
 // lower bound, an equality on an indexed field or on metadata.armory_run_id,
 // or an AND with one of these.
 // An invalid e reports false; translating it reports the error.
@@ -533,6 +533,13 @@ func (t *queryTranslator) indexDriven(e *expr.Expr) bool {
 		}
 		kind := trafficFields[name].kind
 		return kind == fieldIndexedText || kind == fieldMetadata || kind == fieldLink || kind == fieldHighlight
+	case regexFunction:
+		// A regex on indexed text reads its candidates from the index.
+		if len(args) != 2 {
+			return false
+		}
+		name, _, err := t.fieldName(args[0])
+		return err == nil && trafficFields[name].kind == fieldIndexedText
 	default:
 		op, ok := comparisonOperators[function]
 		if !ok || len(args) != 2 {
