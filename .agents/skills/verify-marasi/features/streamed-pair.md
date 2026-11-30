@@ -11,6 +11,7 @@ Users send a gRPC call (or gRPC-Web, Connect, server-sent events, NDJSON) throug
 - Edit a held message's text form with `checkpoint forward ID --text --file FILE`.
 - Inject into or cancel a running pair with `stream inject` and `stream cancel`.
 - Print a pair's request with its request messages joined back into the body with `traffic request PAIR_ID`, ready for `launchpad launch --raw-file`.
+- Read an ended server-sent-events response joined back together with `GET /traffic/{id}/response/joined` on the control API. No CLI command wraps it.
 - Edit a message from Lua in `processStreamMessage` (type `streammsg`; `marasi extension api streammsg`).
 - A project switch cancels every live streamed pair ([A project switch and a shutdown cancel live streamed pairs](../../../../docs/adr/2026-11-21-project-switch-and-shutdown-cancel-live-streamed-pairs.md)).
 
@@ -53,6 +54,8 @@ text:
 **Lua.** `extension update` the workshop with a `processStreamMessage(m)` that, for a `request` message, prints `m:text()`, calls `m:set_text("2:VARINT 5")` and `m:set_metadata({seen = true})`. The unary call must then return five zero bytes (`00 00000009 0a07 1205 0000000000`), `extension logs` must show `2:VARINT 4`, and the stored request message must have `payload` `EAU=` with `workshop` `{"seen":true}` in its `metadata`.
 
 **Project switch.** With a `FullDuplexCall` held open as above, `project open --name "$OTHER"` must return at once without waiting for the call. The client's stream ends, `streamed_pair.ended` with the request `ending` `cancelled` is published before `project.opened`, the new project has no such pair, and after switching back `traffic get "$PAIR_ID" --json` shows `streamed.request.ending` `cancelled`. The response direction is `null` there when the origin had sent no response head.
+
+**Joined SSE response.** Use a local HTTP/1.1 origin that answers `text/event-stream`, chunked, with three events (`event: a\ndata: one\n\n`, `id: 2\ndata: two\n\n`, `data: three\n\n`), and make it wait after the second. While it waits, `curl --unix-socket "$VERIFY_CONFIG_DIR/instances/$VERIFY_INSTANCE.sock" "http://marasi/traffic/$PAIR_ID/response/joined"` must return 409 `stream_response_open`. Release the origin and let curl through the proxy finish. The same route must then return 200 `application/octet-stream`: the stored response head from `traffic get`, unchanged, followed by the three events in order, the same bytes as the `response` payloads from `stream messages`. A pair that is not SSE returns 404 `response_not_sse`, an unknown id 404 `not_found`, and an id that is not a UUID 400 `bad_request`.
 
 ## Gotchas
 
