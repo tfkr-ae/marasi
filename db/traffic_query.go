@@ -29,8 +29,9 @@ const maxQueryDepth = 200
 type trafficFieldKind int
 
 const (
-	// fieldExactText fields compare with = and !=, keep exact case, and allow
-	// a * wildcard at the start or end of the value.
+	// fieldExactText fields compare with = and !=, keep exact case unless
+	// foldCase is set, and allow a * wildcard at the start or end of the
+	// value.
 	fieldExactText trafficFieldKind = iota
 	// fieldInteger fields compare with = != < <= > >=, and with :* when
 	// hasPresence is set.
@@ -137,13 +138,16 @@ type trafficField struct {
 	present bool
 	// hasPresence fields accept :* to match pairs that have a value.
 	hasPresence bool
+	// foldCase fieldExactText fields ignore ASCII case, for a value such as
+	// a method whose case means nothing to the researcher.
+	foldCase bool
 }
 
 // trafficFields declares the fields a traffic query can name.
 var trafficFields = map[string]trafficField{
 	"id":           {kind: fieldID, column: "request.id", indexed: true},
 	"host":         {kind: fieldExactText, column: "host", indexed: true},
-	"method":       {kind: fieldExactText, column: "method"},
+	"method":       {kind: fieldExactText, column: "method", foldCase: true}, // idx_request_method_nocase_id serves its =
 	"scheme":       {kind: fieldExactText, column: "scheme"},
 	"path":         {kind: fieldExactText, column: "path"},
 	"content_type": {kind: fieldExactText, column: "content_type", indexed: true},
@@ -813,7 +817,7 @@ func (t *queryTranslator) comparison(e *expr.Expr, op string, lhs, rhs *expr.Exp
 		if !ok {
 			return "", t.errorAt(rhs, "%s needs a text value, for example %s = \"value\"", name, name)
 		}
-		return negate(op, t.matchExactText(field.column, value)), nil
+		return negate(op, t.matchExactText(field, value)), nil
 
 	case fieldInteger:
 		value := rhs.GetConstExpr()
@@ -1002,10 +1006,18 @@ func (t *queryTranslator) compare(column, op string, value any) string {
 	return column + " " + op + " ?"
 }
 
-// matchExactText matches column against value with exact case. A * at the
-// start or end of value matches any run of characters there. It never uses
-// LIKE, which ignores case.
-func (t *queryTranslator) matchExactText(column, value string) string {
+// matchExactText matches the field's column against value with exact case,
+// or ignoring ASCII case when the field sets foldCase. A * at the start or end of value matches
+// any run of characters there. It never uses LIKE, which ignores case and
+// treats % and _ as wildcards.
+func (t *queryTranslator) matchExactText(field trafficField, value string) string {
+	column, foldCase := field.column, field.foldCase
+	// NOCASE folds ASCII only, which suits tokens such as methods, and lets
+	// an equality read an index declared with the same collation.
+	collate := ""
+	if foldCase {
+		collate = " COLLATE NOCASE"
+	}
 	core := value
 	leadingWildcard := strings.HasPrefix(core, "*")
 	if leadingWildcard {
@@ -1020,16 +1032,20 @@ func (t *queryTranslator) matchExactText(column, value string) string {
 		return column + " IS NOT NULL"
 	case leadingWildcard && trailingWildcard:
 		t.bind(core)
+		if foldCase {
+			// instr has no collation; upper folds ASCII, as NOCASE does.
+			return "instr(upper(" + column + "), upper(?)) > 0"
+		}
 		return "instr(" + column + ", ?) > 0"
 	case trailingWildcard:
 		t.bind(core, core)
-		return "substr(" + column + ", 1, length(?)) = ?"
+		return "substr(" + column + ", 1, length(?)) = ?" + collate
 	case leadingWildcard:
 		t.bind(core, core)
-		return "substr(" + column + ", -length(?)) = ?"
+		return "substr(" + column + ", -length(?)) = ?" + collate
 	default:
 		t.bind(core)
-		return column + " = ?"
+		return column + " = ?" + collate
 	}
 }
 

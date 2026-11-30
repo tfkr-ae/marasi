@@ -1306,25 +1306,24 @@ func TestTrafficRepo_ListTraffic(t *testing.T) {
 		}
 	})
 
-	t.Run("should match method exactly and case-sensitively", func(t *testing.T) {
+	t.Run("should match method exactly in any case", func(t *testing.T) {
 		repo, teardown := setupTestDB(t)
 		defer teardown()
 
-		matching := insertTraffic(t, repo, "POST", "example.com", "/")
+		upper := insertTraffic(t, repo, "POST", "example.com", "/")
 		time.Sleep(2 * time.Millisecond)
-		_ = insertTraffic(t, repo, "post", "example.com", "/")
+		lower := insertTraffic(t, repo, "post", "example.com", "/")
 		time.Sleep(2 * time.Millisecond)
 		_ = insertTraffic(t, repo, "GET", "example.com", "/")
+		time.Sleep(2 * time.Millisecond)
+		_ = insertTraffic(t, repo, "POSTX", "example.com", "/")
 
-		items, nextCursor, _, err := listPage(repo, nil, 200, `method = "POST"`)
+		items, nextCursor, _, err := listPage(repo, nil, 200, `method = "PosT"`)
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
-		if len(items) != 1 {
-			t.Fatalf("\nwanted:\n1\ngot:\n%d", len(items))
-		}
-		if items[0].ID != matching {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", matching, items[0].ID)
+		if got, want := idsOf(items), []uuid.UUID{lower, upper}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("\nwanted:\n%v\ngot:\n%v", want, got)
 		}
 		if nextCursor != nil {
 			t.Fatalf("\nwanted:\nnil next_cursor\ngot:\n%v", nextCursor)

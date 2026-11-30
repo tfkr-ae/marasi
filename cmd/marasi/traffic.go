@@ -33,10 +33,13 @@ number, its # in capture order, then its id.
 
 --query (-q) takes an AIP-160 query that narrows the list. Fields:
 
-  host, method, scheme, path, content_type
+  host, scheme, path, content_type
       = and !=, with exact case. A * at the start or end of the value
       matches anything there, for example host = "*.example.com" or
       path = "/api/*".
+  method
+      = and !=, in any case, for example method = "post". A * at the
+      start or end of the value matches anything there.
   upstream_proxy
       = and != against the name of the upstream proxy that carried the
       pair, with exact case, for example upstream_proxy = "burp".

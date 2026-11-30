@@ -24,13 +24,14 @@ func TestTrafficMatch_ExclusionKeepsTheQueryIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	for index, stat := range map[string]string{
-		"idx_request_length_id":       "88000 401 1",
-		"idx_request_status_code_id":  "88000 267 1",
-		"idx_request_path_id":         "88000 2 1",
-		"idx_request_method_id":       "88000 401 1",
-		"idx_request_content_type_id": "88000 134 1",
-		"idx_request_host_id":         "88000 51 1",
-		"sqlite_autoindex_request_1":  "88000 1",
+		"idx_request_length_id":        "88000 401 1",
+		"idx_request_status_code_id":   "88000 267 1",
+		"idx_request_path_id":          "88000 2 1",
+		"idx_request_method_id":        "88000 401 1",
+		"idx_request_method_nocase_id": "88000 401 1",
+		"idx_request_content_type_id":  "88000 134 1",
+		"idx_request_host_id":          "88000 51 1",
+		"sqlite_autoindex_request_1":   "88000 1",
 	} {
 		if _, err := repo.dbConn.Exec(`INSERT INTO sqlite_stat1 (tbl, idx, stat) VALUES ('request', ?, ?)`, index, stat); err != nil {
 			t.Fatal(err)
@@ -43,7 +44,8 @@ func TestTrafficMatch_ExclusionKeepsTheQueryIndex(t *testing.T) {
 	for text, index := range map[string]string{
 		`status_code >= 500`:       "idx_request_status_code_id",
 		`host = "app.example.com"`: "idx_request_host_id",
-		`method = "POST"`:          "idx_request_method_id",
+		// method ignores case, so its equality reads the NOCASE index.
+		`method = "POST"`: "idx_request_method_nocase_id",
 	} {
 		match, err := newTrafficMatch(text, []string{"image/png", "font/*", "application/javascript"})
 		if err != nil {
