@@ -78,6 +78,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -369,6 +370,17 @@ var queryCases = []queryCase{
 	{"18-host-or-note", text("host = %q OR note:%q",
 		func(m *fixture.Manifest) any { return m.RareOldHost }, func(m *fixture.Manifest) any { return m.RareNoteTerm }),
 		ledgerbench.Target{Max: ms(150)}},
+
+	// regex(...) on a structured text field, from the regex-in-queries
+	// spec. Nothing indexes a regex, so each pair is checked newest first
+	// until a page fills: the dense case stops early, and the sparse case
+	// checks every pair.
+	{"regex-structured-dense", text("regex(host, %q)", func(m *fixture.Manifest) any {
+		return regexp.QuoteMeta(strings.TrimPrefix(m.DenseHostPattern, "*")) + "$"
+	}), ledgerbench.Target{Max: ms(150)}},
+	{"regex-structured-sparse", text("regex(host, %q)", func(m *fixture.Manifest) any {
+		return regexp.QuoteMeta(strings.TrimPrefix(m.SparseHostPattern, "*")) + "$"
+	}), ledgerbench.Target{Max: 3 * time.Second, Pathological: true}},
 }
 
 // BenchmarkQuery runs every list case warm, through the Repository and

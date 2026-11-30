@@ -283,6 +283,19 @@ func TestTrafficQueryHostileInput(t *testing.T) {
 		{name: "unquoted fts syntax", q: `launchpad:* AND NEAR(`, traffic: outcome{message: `unexpected "("`, position: 21}, launchpad: outcome{message: `unexpected "("`, position: 21}},
 		{name: "short quote text", q: `launchpad:* "'"`, traffic: outcome{message: `text term "'" is shorter than 3 characters`, position: 13}, launchpad: outcome{message: `text term "'" is shorter than 3 characters`, position: 13}},
 
+		// (d) regex(...) with hostile patterns and arguments.
+		{name: "regex path", q: `regex(path, "^/(orig|free)$")`, traffic: outcome{names: "orig,free"}, launchpad: outcome{names: "orig"}},
+		{name: "not regex path", q: `NOT regex(path, "hostile")`, traffic: outcome{names: "orig,launched,shared,other,free"}, launchpad: outcome{names: "orig,launched,shared"}},
+		{name: "regex sql tautology", q: `regex(path, "') OR 1=1 --")`, traffic: outcome{message: "error parsing regexp: unexpected ): `') OR 1=1 --`", position: 13}, launchpad: outcome{message: "error parsing regexp: unexpected ): `') OR 1=1 --`", position: 13}},
+		{name: "regex sql quote", q: `regex(path, "' OR 1=1 --") OR regex(path, "^/orig$")`, traffic: outcome{names: "orig"}, launchpad: outcome{names: "orig"}},
+		{name: "regex stacked statement", q: `regex(host, "\"; DROP TABLE request; --") OR regex(path, "^/free$")`, traffic: outcome{names: "free"}, launchpad: outcome{names: ""}},
+		{name: "regex invalid pattern", q: `launchpad:* AND regex(path, "(orig")`, traffic: outcome{message: "error parsing regexp: missing closing ): `(orig`", position: 29}, launchpad: outcome{message: "error parsing regexp: missing closing ): `(orig`", position: 29}},
+		{name: "regex single backslash", q: `regex(path, "/v\d+")`, traffic: outcome{message: `invalid escape \d in a quoted string; write \\d`, position: 16}, launchpad: outcome{message: `invalid escape \d in a quoted string; write \\d`, position: 16}},
+		{name: "regex number field", q: `regex(status_code, "^5")`, traffic: outcome{message: `regex is not supported on status_code`, position: 7}, launchpad: outcome{message: `regex is not supported on status_code`, position: 7}},
+		{name: "regex body", q: `regex(response_body, "token")`, traffic: outcome{message: `regex is not supported on response_body yet`, position: 7}, launchpad: outcome{message: `regex is not supported on response_body yet`, position: 7}},
+		{name: "regex unquoted pattern", q: `regex(path, orig)`, traffic: outcome{message: `regex needs a quoted pattern`, position: 13}, launchpad: outcome{message: `regex needs a quoted pattern`, position: 13}},
+		{name: "regex one argument", q: `launchpad:* regex(path)`, traffic: outcome{message: `regex takes a field and a quoted pattern`, position: 13}, launchpad: outcome{message: `regex takes a field and a quoted pattern`, position: 13}},
+
 		// The existing caps.
 		{name: "length cap", q: strings.Repeat(" ", 8192) + `launchpad:*`, traffic: outcome{message: `query is longer than 8192 bytes`, position: 1}, launchpad: outcome{message: `query is longer than 8192 bytes`, position: 1}},
 		{name: "depth cap", q: strings.Repeat(`launchpad:* AND `, 200) + `launchpad:*`, traffic: outcome{message: `query nests more than 200 conditions`, position: 1}, launchpad: outcome{message: `query nests more than 200 conditions`, position: 1}},

@@ -126,6 +126,14 @@ number, its # in capture order, then its id.
 Bare text, for example "hbGci", searches every text part. Text terms
 need at least 3 characters.
 
+regex(<field>, "<pattern>") matches a Go RE2 regular expression against
+host, method, scheme, path, content_type, upstream_proxy,
+client_protocol, origin_protocol, request_framing or response_framing,
+for example regex(path, "^/v\\d+/users/\\d+$"). It is unanchored and
+case-sensitive unless the pattern starts with (?i); method matches the
+case it was sent in. A pair with no value never matches. The pattern is
+a quoted string, so write each regex backslash twice: "\\d", "\\.".
+
 Combine conditions with AND, OR, NOT, -, and parentheses. A space
 between conditions means AND. OR binds tighter than AND, so
 a AND b OR c means a AND (b OR c). Use parentheses to group otherwise.

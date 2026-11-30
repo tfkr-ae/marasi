@@ -292,6 +292,9 @@ func (t *queryTranslator) errorAt(e *expr.Expr, format string, args ...any) erro
 // parseError turns a parser error into a QueryError at the deepest position
 // the parser reported.
 func (t *queryTranslator) parseError(err error) error {
+	if message, offset, ok := invalidEscape(strings.TrimSpace(t.raw)); ok {
+		return &domain.QueryError{Message: message, Position: t.position(offset)}
+	}
 	type positioned interface {
 		Position() filtering.Position
 		Message() string
@@ -446,6 +449,8 @@ func (t *queryTranslator) condition(e *expr.Expr) (string, error) {
 		return "NOT coalesce((" + inner + "), 0)", nil
 	case filtering.FunctionHas:
 		return t.has(e, args[0], args[1])
+	case regexFunction:
+		return t.regex(e, args)
 	}
 	if op, ok := comparisonOperators[call.GetFunction()]; ok {
 		return t.comparison(e, op, args[0], args[1])

@@ -177,6 +177,7 @@ Marasi's proxy switches, quiet switches and certificate trust reach Chrome only 
 - `status_code`, `length` (the stored response body's length in bytes, chunked responses included, decoded for gzip, x-gzip, deflate, br and zstd, stacked codings included) and the timestamps take comparisons. `status_code:*` matches pairs that have a response, and `NOT status_code:*` (or `-status_code:*`) matches in-flight pairs. Timestamps are quoted RFC 3339.
 - `metadata.<key>` compares the JSON value at that key and is type-strict. Quote strings, but leave booleans and numbers bare.
 - `launchpad` is launchpad membership. `launchpad = "<launchpad id>"` matches pairs in that launchpad, `launchpad != "<launchpad id>"` matches pairs not in it, including pairs in no launchpad, and `launchpad:*` matches pairs in any launchpad. It finds linked captured traffic as well as launched pairs, which `metadata.launchpad_id` does not.
+- `regex(<field>, "<pattern>")` matches a field against a Go RE2 regular expression (`regexp` syntax, no backreferences or lookaround), and combines with `AND`, `OR` and `NOT` like any condition. It works on `host`, `method`, `scheme`, `path`, `content_type`, `upstream_proxy`, `client_protocol`, `origin_protocol`, `request_framing` and `response_framing`. Matching is unanchored, so `regex(path, "admin")` finds `admin` anywhere; use `^` and `$` to anchor. It is case-sensitive unless the pattern starts with `(?i)`, and `method` matches the case it was sent in, so write `regex(method, "(?i)^post$")` to match any case. A pair with no value (no upstream proxy route, a direction that is not streamed) never matches, so `NOT regex(...)` includes it. The pattern is a quoted query string, so write each regex backslash twice: `"\\d"`, `"\\."`; a single `\d` is refused with `invalid escape`, and a single `\b` is refused because it is a backspace. Other fields are refused with `invalid_query`, and so is a pattern Go cannot compile, with Go's message and its position. A regex checks every pair it cannot rule out another way, so pair it with an indexed condition when you can.
 
 ```sh
 -q 'status_code >= 500 AND host = "*.example.com"'
@@ -186,6 +187,8 @@ Marasi's proxy switches, quiet switches and certificate trust reach Chrome only 
 -q 'method = "POST" AND (path = "/api/*" OR path = "/graphql")'
 -q 'streamed:* AND request_framing = "grpc"'
 -q 'request_framing = "grpc" AND grpc_status != 0'
+-q 'regex(path, "^/v\\d+/users/\\d+$")'
+-q 'regex(host, "\\.(staging|dev)\\.example\\.com$") AND NOT regex(path, "\\.(png|jpg|css|js)$")'
 ```
 
 OR binds tighter than AND, so `a AND b OR c` means `a AND (b OR c)`. Add parentheses whenever you mix them.
