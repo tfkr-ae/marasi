@@ -268,3 +268,57 @@ func TestTrafficRepo_ListTrafficQueryRegexMethodStoredInAnyCase(t *testing.T) {
 		})
 	}
 }
+
+// A regex on a metadata key matches the key's value only when it is a JSON
+// string. A missing key and any other JSON value do not match.
+func TestTrafficRepo_ListTrafficQueryRegexMetadata(t *testing.T) {
+	t.Parallel()
+	repo, teardown := setupTestDB(t)
+	defer teardown()
+	at := time.Date(2024, 1, 1, 10, 0, 0, 0, time.UTC)
+	ids := seedQueryPairs(t, repo, []queryPair{
+		{name: "d", scheme: "https", method: "GET", host: "a.example.com", path: "/", requestedAt: at, statusCode: 200,
+			metadata: map[string]any{"extension": "1234"}},
+		{name: "w", scheme: "https", method: "POST", host: "b.example.com", path: "/", requestedAt: at, statusCode: 200,
+			metadata: map[string]any{"extension": "workshop", "nested": map[string]any{"k": "v42"}}},
+		// Each JSON type that is not a string, in a value that a pattern
+		// would match if it were read as text.
+		{name: "n", scheme: "https", method: "GET", host: "a.example.com", path: "/", requestedAt: at, statusCode: 200,
+			metadata: map[string]any{"extension": 1234}},
+		{name: "f", scheme: "https", method: "GET", host: "a.example.com", path: "/", requestedAt: at, statusCode: 200,
+			metadata: map[string]any{"extension": 12.5}},
+		{name: "t", scheme: "https", method: "GET", host: "a.example.com", path: "/", requestedAt: at, statusCode: 200,
+			metadata: map[string]any{"extension": true}},
+		// In flight: a null in the response metadata would delete the key.
+		{name: "z", scheme: "https", method: "GET", host: "a.example.com", path: "/", requestedAt: at,
+			metadata: map[string]any{"extension": nil}},
+		{name: "o", scheme: "https", method: "GET", host: "a.example.com", path: "/", requestedAt: at, statusCode: 200,
+			metadata: map[string]any{"extension": map[string]any{"k": "1234"}}},
+		{name: "a", scheme: "https", method: "GET", host: "a.example.com", path: "/", requestedAt: at, statusCode: 200,
+			metadata: map[string]any{"extension": []any{"1234"}}},
+		{name: "m", scheme: "https", method: "GET", host: "a.example.com", path: "/", requestedAt: at, statusCode: 200,
+			metadata: map[string]any{"other": "1234"}},
+	})
+	for query, want := range map[string]string{
+		`regex(metadata.extension, "^\\d+$")`:                                 "d",
+		`regex(metadata.extension, "\\d")`:                                    "d",
+		`regex(metadata.extension, "")`:                                       "wd",
+		`regex(metadata.extension, "true|null")`:                              "",
+		`regex(metadata.extension, "k|\\[|\\{")`:                              "w",
+		`regex(metadata.extension, "(?i)SHOP$")`:                              "w",
+		`regex(metadata.missing, "")`:                                         "",
+		`regex(metadata."extension", "^work")`:                                "w",
+		`regex(metadata.nested.k, "^v\\d+$")`:                                 "w",
+		`regex(metadata.extension.k, "1234")`:                                 "o",
+		`NOT regex(metadata.extension, "^\\d+$")`:                             "maoztfnw",
+		`NOT regex(metadata.missing, "")`:                                     "maoztfnwd",
+		`regex(metadata.extension, "") AND method = "POST"`:                   "w",
+		`regex(metadata.extension, "^\\d") OR regex(host, "^b\\.")`:           "wd",
+		`regex(metadata.extension, "") AND NOT regex(metadata.nested.k, "v")`: "d",
+		`metadata.extension = 1234 OR regex(metadata.extension, "^1")`:        "nd",
+	} {
+		t.Run(query, func(t *testing.T) {
+			assertListed(t, repo, ids, query, want)
+		})
+	}
+}
