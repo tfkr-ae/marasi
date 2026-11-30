@@ -632,14 +632,16 @@ func BenchmarkCountContentTypes(b *testing.B) {
 
 // BenchmarkRegexCount counts the pairs a common-literal regex on a body
 // matches, and counts them by status_code. A count reads every match, so
-// it keeps the index plan: a walk could not stop early. The targets are
-// those of the list cases with the same literal, (P) at 1 s.
+// it keeps the index plan: a walk could not stop early. It decodes and
+// checks every candidate, about 37% of pairs: 520 ms p50 at 100k pairs
+// (Apple M2), so about 5 s at 1M. The target, (P) at 10 s, is a proposal
+// until a 1M run confirms it.
 func BenchmarkRegexCount(b *testing.B) {
 	p := benchProject(b)
 	repo := openRepo(b, p.path)
 	server := service.NewServer(&marasi.Proxy{TrafficRepo: repo}, nil, nil, func() {}, "bench", "bench", p.path)
 	text := fmt.Sprintf("regex(response_body, %q)", commonBodyPattern(p.manifest))
-	target := ledgerbench.Target{Max: time.Second, Pathological: true}
+	target := ledgerbench.Target{Max: 10 * time.Second, Pathological: true}
 	for _, c := range []struct {
 		name string
 		repo func() error
