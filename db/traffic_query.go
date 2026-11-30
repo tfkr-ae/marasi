@@ -215,6 +215,8 @@ type trafficQuery struct {
 	// text means the query has a text term, so its answer depends on the
 	// search index jobs.
 	text bool
+	// walked means a text condition on heads or bodies uses the walk plan.
+	walked bool
 }
 
 // translateTrafficQuery parses query as an AIP-160 filter, checks it against
@@ -224,15 +226,19 @@ type trafficQuery struct {
 // after, when set, promises that the caller reads only pairs with an id
 // above it. Text terms then search only the traffic index rows that such
 // pairs can have, so a common term does not gather every older match first.
-func translateTrafficQuery(query string, after *uuid.UUID) (trafficQuery, error) {
+//
+// planner, when set, chooses the plan of each text condition on heads and
+// bodies in a list read. Without it every condition uses the index plan.
+func translateTrafficQuery(query string, after *uuid.UUID, planner *textPlanner) (trafficQuery, error) {
 	trimmed := strings.TrimSpace(query)
 	if trimmed == "" {
 		return trafficQuery{}, nil
 	}
 	t := &queryTranslator{
-		raw:   query,
-		lead:  len(query) - len(strings.TrimLeft(query, " \t\r\n\v\f")),
-		after: after,
+		raw:     query,
+		lead:    len(query) - len(strings.TrimLeft(query, " \t\r\n\v\f")),
+		after:   after,
+		planner: planner,
 	}
 	if len(query) > maxQueryLength {
 		return trafficQuery{}, &domain.QueryError{
@@ -254,7 +260,7 @@ func translateTrafficQuery(query string, after *uuid.UUID) (trafficQuery, error)
 	if err != nil {
 		return trafficQuery{}, err
 	}
-	return trafficQuery{where: where, args: t.args, sitemap: t.sitemap, text: t.text}, nil
+	return trafficQuery{where: where, args: t.args, sitemap: t.sitemap, text: t.text, walked: t.walked}, nil
 }
 
 type queryTranslator struct {
@@ -270,6 +276,39 @@ type queryTranslator struct {
 	topLevel bool
 	// after is the id every pair the caller reads is above, if any.
 	after *uuid.UUID
+	// planner, when set, chooses the plan of each text condition on heads
+	// or bodies; without it every condition uses the index plan.
+	planner *textPlanner
+	// inUnion is set while translating the branches of a UNION, which each
+	// drive their own read and so must use an index.
+	inUnion bool
+	// walked is set when a condition uses the walk plan.
+	walked bool
+	// windowed is set while translating the index searches of a condition
+	// that walks, which search only the planner's window of index keys.
+	windowed bool
+}
+
+// walks reports whether the text condition on heads or bodies whose body
+// index candidates match the FTS5 expression match uses the walk plan.
+func (t *queryTranslator) walks(match string) bool {
+	if t.planner == nil || t.inUnion || t.after != nil || !t.planner.walk(match) {
+		return false
+	}
+	t.walked = true
+	return true
+}
+
+// windowBound returns the condition, with a leading AND, that limits a
+// search of table to the planner's window of index keys while a walking
+// condition is translated, or "". Both indexes are keyed on
+// traffic_index_key, so one window bounds either.
+func (t *queryTranslator) windowBound(table string) string {
+	if !t.windowed || t.planner.window == nil {
+		return ""
+	}
+	t.bind(t.planner.window.from, t.planner.window.to)
+	return " AND " + table + ".rowid BETWEEN ? AND ?"
 }
 
 // position converts a byte offset in the trimmed query to a 1-based character
@@ -478,6 +517,9 @@ func (t *queryTranslator) junction(op string, args []*expr.Expr, topLevel bool) 
 // instead of every pair being checked against the whole OR.
 func (t *queryTranslator) union(branches []*expr.Expr) (string, error) {
 	parts := make([]string, len(branches))
+	inUnion := t.inUnion
+	t.inUnion = true
+	defer func() { t.inUnion = inUnion }()
 	for i, branch := range branches {
 		part, err := t.condition(branch)
 		if err != nil {
@@ -672,16 +714,32 @@ func (t *queryTranslator) textMatch(e *expr.Expr, column string) (string, error)
 	var search string
 	switch column {
 	case "":
+		// The body index decides the plan, and a walk bounds the
+		// annotation index search to the same window.
+		t.windowed = t.walks(bodyCandidates(bodyColumns, term, phrase))
 		// One IN over the union, not an OR of two INs, so SQLite builds a
 		// single match set and still drives the page from it.
 		search = t.bodySearch(bodyColumns, "", term, phrase) +
 			" UNION " + t.indexSearch("traffic_annotation_index", phrase)
+		t.windowed = false
 	case "note", "metadata":
 		search = t.indexSearch("traffic_annotation_index", column+" : "+phrase)
 	default:
+		t.windowed = t.walks(bodyCandidates(column, term, phrase))
 		search = t.bodySearch(column, column, term, phrase)
+		t.windowed = false
 	}
 	return "request.id IN (" + search + ")", nil
+}
+
+// bodyCandidates returns the FTS5 expression whose matches in the body
+// index columns of filter are the candidates bodySearch finds for term,
+// which phrase quotes.
+func bodyCandidates(filter, term, phrase string) string {
+	if repeatsTrigram(term) {
+		return filter + " : (" + strings.Join(uniqueTrigramPhrases(termTrigrams(term)), " AND ") + ")"
+	}
+	return filter + " : " + phrase
 }
 
 // bodySearch selects the ids of pairs whose body index text in the columns
@@ -701,9 +759,9 @@ func (t *queryTranslator) bodySearch(filter, column, term, phrase string) string
 		return t.indexSearch("traffic_index", filter+" : "+phrase)
 	}
 	t.text = true
-	t.bind(filter + " : (" + strings.Join(uniqueTrigramPhrases(termTrigrams(term)), " AND ") + ")")
+	t.bind(bodyCandidates(filter, term, phrase))
 	search := "SELECT k.request_id FROM traffic_index JOIN traffic_index_key k ON k.id = traffic_index.rowid" +
-		" JOIN request r ON r.id = k.request_id WHERE traffic_index MATCH ?" + t.afterBound("traffic_index")
+		" JOIN request r ON r.id = k.request_id WHERE traffic_index MATCH ?" + t.afterBound("traffic_index") + t.windowBound("traffic_index")
 	raws := "r.request_raw, r.response_raw"
 	if bodyColumn, ok := parseBodyIndexColumn(column); ok {
 		raws = bodyColumn.rawArguments("r")
@@ -761,7 +819,8 @@ const bodyColumns = "{request_head request_body response_head response_body}"
 func (t *queryTranslator) indexSearch(table, match string) string {
 	t.text = true
 	t.bind(match)
-	return "SELECT k.request_id FROM " + table + " JOIN traffic_index_key k ON k.id = " + table + ".rowid WHERE " + table + " MATCH ?" + t.afterBound(table)
+	return "SELECT k.request_id FROM " + table + " JOIN traffic_index_key k ON k.id = " + table + ".rowid WHERE " + table + " MATCH ?" +
+		t.afterBound(table) + t.windowBound(table)
 }
 
 // afterBound returns the condition, with a leading AND, that limits a search

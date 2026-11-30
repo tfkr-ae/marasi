@@ -185,6 +185,8 @@ type trafficMatch struct {
 	// text means the match has a text term, so it depends on the search
 	// index jobs.
 	text bool
+	// walked means a text condition on heads or bodies uses the walk plan.
+	walked bool
 }
 
 // jobs returns the background jobs whose progress changes which pairs m
@@ -218,7 +220,13 @@ func newTrafficMatch(text string, exclusion []string) (trafficMatch, error) {
 // newTrafficMatchAfter is newTrafficMatch for a read of only the pairs
 // with an id above after, which it adds as a condition when set.
 func newTrafficMatchAfter(text string, exclusion []string, after *uuid.UUID) (trafficMatch, error) {
-	translated, err := translateTrafficQuery(text, after)
+	return newPlannedTrafficMatch(text, exclusion, after, nil)
+}
+
+// newPlannedTrafficMatch is newTrafficMatchAfter for a list read, whose text
+// conditions on heads and bodies planner may make walk.
+func newPlannedTrafficMatch(text string, exclusion []string, after *uuid.UUID, planner *textPlanner) (trafficMatch, error) {
+	translated, err := translateTrafficQuery(text, after, planner)
 	if err != nil {
 		return trafficMatch{}, err
 	}
@@ -226,7 +234,7 @@ func newTrafficMatchAfter(text string, exclusion []string, after *uuid.UUID) (tr
 	if err != nil {
 		return trafficMatch{}, err
 	}
-	match := trafficMatch{sitemap: translated.sitemap, text: translated.text}
+	match := trafficMatch{sitemap: translated.sitemap, text: translated.text, walked: translated.walked}
 	if translated.where != "" {
 		match.add(translated.where, translated.args...)
 	}
@@ -313,6 +321,10 @@ func (repo *Repository) ListTrafficContext(ctx context.Context, q domain.Traffic
 	if err := repo.indexReadyFor(match); err != nil {
 		return domain.TrafficPage{}, err
 	}
+	planner, err := repo.textPlanner(ctx, q, match)
+	if err != nil {
+		return domain.TrafficPage{}, err
+	}
 	var cursor *trafficCursor
 	var cursorKey any
 	if q.Cursor != "" {
@@ -354,21 +366,16 @@ func (repo *Repository) ListTrafficContext(ctx context.Context, q domain.Traffic
 			responses = &seq
 		}
 		for _, segment := range sortSegments(sort, backward, cursor, cursorKey, responses) {
-			segmentMatch := trafficMatch{
-				conditions: slices.Clone(match.conditions),
-				args:       slices.Clone(match.args),
-			}
-			for _, condition := range segment.conditions {
-				segmentMatch.add(condition.sql, condition.args...)
-			}
-			query := `SELECT ` + trafficSummaryColumns + `, ` + sort.column() + ` AS sort_key` + trafficSummarySource +
-				segmentMatch.where() + ` ORDER BY ` + segment.order + ` LIMIT ?`
+			need := q.Limit + 1 - len(rows)
 			var segmentRows []sortedRow
-			if err := tx.SelectContext(ctx, &segmentRows, query, append(segmentMatch.args, q.Limit+1-len(rows))...); err != nil {
-				return err
+			var err error
+			if planner != nil {
+				segmentRows, err = walkSegment(ctx, tx, q, sort, backward, segment, match, planner, *page.AsOf, responses, need)
+			} else {
+				segmentRows, err = readSegment(ctx, tx, sort, segment, match, need)
 			}
-			for i := range segmentRows {
-				segmentRows[i].phase = segment.phase
+			if err != nil {
+				return err
 			}
 			rows = append(rows, segmentRows...)
 			if len(rows) > q.Limit {
@@ -412,6 +419,118 @@ func (repo *Repository) ListTrafficContext(ctx context.Context, q domain.Traffic
 		page.PrevCursor = ifSet(cursor != nil, first)
 	}
 	return page, nil
+}
+
+// readSegment reads up to limit rows of one segment of a sorted walk that
+// match.
+func readSegment(ctx context.Context, tx *sqlx.Tx, sort trafficSort, segment sortSegment, match trafficMatch, limit int) ([]sortedRow, error) {
+	segmentMatch := trafficMatch{
+		conditions: slices.Clone(match.conditions),
+		args:       slices.Clone(match.args),
+	}
+	for _, condition := range segment.conditions {
+		segmentMatch.add(condition.sql, condition.args...)
+	}
+	query := `SELECT ` + trafficSummaryColumns + `, ` + sort.column() + ` AS sort_key` + trafficSummarySource +
+		segmentMatch.where() + ` ORDER BY ` + segment.order + ` LIMIT ?`
+	var rows []sortedRow
+	if err := tx.SelectContext(ctx, &rows, query, append(segmentMatch.args, limit)...); err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		rows[i].phase = segment.phase
+	}
+	return rows, nil
+}
+
+// textPlanner returns the planner of a list read with a text condition on
+// heads or bodies that walks, or nil when none walks. match is the read
+// under the index plan.
+func (repo *Repository) textPlanner(ctx context.Context, q domain.TrafficQuery, match trafficMatch) (*textPlanner, error) {
+	if !match.text || repo.textPlan == textPlanIndex {
+		return nil, nil
+	}
+	cap := textWalkCap
+	if repo.walkCap > 0 {
+		cap = repo.walkCap
+	}
+	planner := &textPlanner{ctx: ctx, q: repo.dbConn, force: repo.textPlan, limit: q.Limit + 1, cap: cap}
+	walk, err := newPlannedTrafficMatch(q.Text, q.Exclusion, nil, planner)
+	if err != nil {
+		return nil, err
+	}
+	if planner.err != nil {
+		return nil, fmt.Errorf("listing traffic: choosing a text plan: %w", planner.err)
+	}
+	if !walk.walked {
+		return nil, nil
+	}
+	return planner, nil
+}
+
+// walkSegment reads up to limit rows of one segment of a sorted walk under
+// the walk plan. The window is the segment's first pairs in walk order,
+// matching or not, as many as the planner asks. Within it, the read's
+// walking conditions search only the index keys of the window's pairs. The
+// rest of the segment, past the window, is read under the index plan,
+// index.
+func walkSegment(ctx context.Context, tx *sqlx.Tx, q domain.TrafficQuery, sort trafficSort, backward bool, segment sortSegment,
+	index trafficMatch, planner *textPlanner, asOf uuid.UUID, responses *int64, limit int) ([]sortedRow, error) {
+	pairs := planner.windowPairs()
+	bounds := trafficMatch{}
+	for _, condition := range segment.conditions {
+		bounds.add(condition.sql, condition.args...)
+	}
+	bounds.add(`id <= ?`, asOf)
+	window := `SELECT request.id AS id, ` + sort.column() + ` AS sort_key` + trafficSummarySource +
+		bounds.where() + ` ORDER BY ` + segment.order
+	var keys struct {
+		From sql.NullInt64 `db:"key_from"`
+		To   sql.NullInt64 `db:"key_to"`
+	}
+	err := tx.GetContext(ctx, &keys, `SELECT min(k.id) AS key_from, max(k.id) AS key_to FROM (`+window+` LIMIT ?) w
+		JOIN traffic_index_key k ON k.request_id = w.id`, append(slices.Clone(bounds.args), pairs)...)
+	if err != nil {
+		return nil, err
+	}
+	// A window none of whose pairs the index has reached searches nothing.
+	planner.window = &keyWindow{from: 1, to: 0}
+	if keys.From.Valid {
+		planner.window = &keyWindow{from: keys.From.Int64, to: keys.To.Int64}
+	}
+	walk, err := newPlannedTrafficMatch(q.Text, q.Exclusion, nil, planner)
+	if err != nil {
+		return nil, err
+	}
+	if planner.err != nil {
+		return nil, planner.err
+	}
+	walk.add(`id <= ?`, asOf)
+
+	var boundary []struct {
+		ID      uuid.UUID `db:"id"`
+		SortKey any       `db:"sort_key"`
+	}
+	if err := tx.SelectContext(ctx, &boundary, window+` LIMIT 1 OFFSET ?`, append(bounds.args, pairs-1)...); err != nil {
+		return nil, err
+	}
+	if len(boundary) == 0 {
+		// The whole segment is within the window.
+		return readSegment(ctx, tx, sort, segment, walk, limit)
+	}
+	edge := boundary[0]
+	within := segment
+	within.conditions = append(slices.Clone(segment.conditions), walkWindow(sort, backward, segment.phase, edge.SortKey, edge.ID))
+	rows, err := readSegment(ctx, tx, sort, within, walk, limit)
+	if err != nil || len(rows) >= limit {
+		return rows, err
+	}
+	past := sortSegments(sort, backward, &trafficCursor{ID: edge.ID, Phase: segment.phase}, edge.SortKey, responses)[0]
+	more, err := readSegment(ctx, tx, sort, past, index, limit-len(rows))
+	if err != nil {
+		return nil, err
+	}
+	return append(rows, more...), nil
 }
 
 // sqlCondition is one SQL condition with its arguments.

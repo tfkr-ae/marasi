@@ -62,9 +62,10 @@ func queryString(s string) string {
 	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`).Replace(s) + `"`
 }
 
-// The trigram query a pattern gives must never leave out a real match:
-// regex(...) on a body and on a note returns exactly the pairs Go's regexp
-// finds in the same text.
+// The trigram query a pattern gives, and the literals the check requires
+// before it runs the pattern, must never leave out a real match: regex(...)
+// on a body and on a note returns exactly the pairs Go's regexp finds in the
+// same text, under either text plan.
 func TestTrafficRepo_RegexOnIndexedTextIsSound(t *testing.T) {
 	t.Parallel()
 	repo, teardown := setupTestDB(t)
@@ -95,7 +96,10 @@ func TestTrafficRepo_RegexOnIndexedTextIsSound(t *testing.T) {
 		corpus = append(corpus, pair.body, pair.note)
 	}
 	accepted, matched := 0, 0
-	for range 3000 {
+	for i := range 3000 {
+		// Alternate the plans; the walk's window of 5 pairs falls back to
+		// the index plan mid-page.
+		repo.textPlan, repo.walkCap = []textPlan{textPlanIndex, textPlanWalk}[i%2], 5
 		prefix := []string{"", "", "(?i)", "(?m)", "(?s)", "(?im)"}[r.IntN(6)]
 		pattern := prefix + soundPattern(r, corpus, 0)
 		if r.IntN(2) == 0 {

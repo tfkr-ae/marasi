@@ -119,9 +119,12 @@ func (repo *Repository) flushIndexBatch() (bool, *uuid.UUID, error) {
 			ID   uuid.UUID `db:"request_id"`
 			Size int       `db:"size"`
 		}
+		// CROSS JOIN keeps the queue as the outer loop. Without statistics
+		// for the queue, SQLite scanned every pair of request instead: 87 ms
+		// on an empty queue at 100k pairs, before every text query.
 		err := tx.Select(&pending, `SELECT p.request_id,
 			coalesce(octet_length(r.request_raw), 0) + coalesce(octet_length(r.response_raw), 0) AS size
-			FROM traffic_index_pending p JOIN request r ON r.id = p.request_id
+			FROM traffic_index_pending p CROSS JOIN request r ON r.id = p.request_id
 			ORDER BY p.request_id`)
 		if err != nil {
 			return fmt.Errorf("reading the index queue: %w", err)

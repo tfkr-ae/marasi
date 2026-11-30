@@ -47,7 +47,10 @@ func (t *queryTranslator) indexedTextRegex(lhs, rhs *expr.Expr, name, column, pa
 		return "request.id IN (" + search + ") AND " + noteRegexCheckFunction +
 			"((SELECT note FROM notes WHERE notes.request_id = request.id), ?)", nil
 	}
-	search := t.indexSearch("traffic_index", column+" : ("+trigrams.String()+")")
+	candidates := column + " : (" + trigrams.String() + ")"
+	t.windowed = t.walks(candidates)
+	search := t.indexSearch("traffic_index", candidates)
+	t.windowed = false
 	t.bind(column, pattern)
 	return "request.id IN (" + search + ") AND " + pairRegexCheckFunction +
 		"(" + bodyColumn.rawArguments("request") + ", ?, ?)", nil
@@ -71,8 +74,7 @@ const noteRegexCheckFunction = "note_regex_check"
 
 func init() {
 	sqlite.MustRegisterDeterministicScalarFunction(pairRegexCheckFunction, 4, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
-		requestRaw, _ := args[0].([]byte)
-		responseRaw, _ := args[1].([]byte)
+		requestRaw, responseRaw := rawMessage(args[0]), rawMessage(args[1])
 		name, _ := args[2].(string)
 		column, ok := parseBodyIndexColumn(name)
 		if !ok {

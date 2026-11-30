@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"regexp/syntax"
+	"strings"
 	"sync"
 	"sync/atomic"
+	"unicode/utf8"
 
 	"modernc.org/sqlite"
 )
@@ -45,10 +48,25 @@ type queryRegexpCache struct {
 	compiles atomic.Int64
 }
 
-// cachedQueryRegexp is a compiled pattern and the tick of its last use.
+// cachedQueryRegexp is a compiled pattern, the literals every match
+// contains, and the tick of its last use.
 type cachedQueryRegexp struct {
 	re       *regexp.Regexp
+	required []string
 	lastUsed atomic.Int64
+}
+
+// matchString reports whether text matches the pattern. A text that lacks
+// one of the required literals cannot match, and a substring search finds
+// that far faster than the regex: at 37% density most bodies a walk checks
+// lack the literal.
+func (c *cachedQueryRegexp) matchString(text string) bool {
+	for _, literal := range c.required {
+		if !strings.Contains(text, literal) {
+			return false
+		}
+	}
+	return c.re.MatchString(text)
 }
 
 var queryRegexps = &queryRegexpCache{patterns: make(map[string]*cachedQueryRegexp)}
@@ -58,6 +76,15 @@ var queryRegexps = &queryRegexpCache{patterns: make(map[string]*cachedQueryRegex
 // a pattern, which fills the cache before the query runs; SQL functions call
 // it for each row. An invalid pattern returns Go's error and is not kept.
 func compiledQueryRegexp(pattern string) (*regexp.Regexp, error) {
+	entry, err := cachedQueryPattern(pattern)
+	if err != nil {
+		return nil, err
+	}
+	return entry.re, nil
+}
+
+// cachedQueryPattern is compiledQueryRegexp's cache entry for pattern.
+func cachedQueryPattern(pattern string) (*cachedQueryRegexp, error) {
 	c := queryRegexps
 	// A hit takes only the read lock: the use tick is atomic.
 	c.mu.RLock()
@@ -67,18 +94,20 @@ func compiledQueryRegexp(pattern string) (*regexp.Regexp, error) {
 	}
 	c.mu.RUnlock()
 	if ok {
-		return entry.re, nil
+		return entry, nil
 	}
 	c.compiles.Add(1)
 	re, err := regexp.Compile(pattern)
 	if err != nil {
 		return nil, err
 	}
+	// regexp.Compile accepted the pattern, so syntax.Parse does too.
+	parsed, _ := syntax.Parse(pattern, syntax.Perl)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if kept, ok := c.patterns[pattern]; ok {
 		kept.lastUsed.Store(c.clock.Add(1))
-		return kept.re, nil
+		return kept, nil
 	}
 	if len(c.patterns) >= queryRegexpCacheSize {
 		// A scan for the oldest costs far less than the compile before it.
@@ -91,10 +120,45 @@ func compiledQueryRegexp(pattern string) (*regexp.Regexp, error) {
 		}
 		delete(c.patterns, oldest)
 	}
-	entry = &cachedQueryRegexp{re: re}
+	entry = &cachedQueryRegexp{re: re, required: requiredLiterals(parsed)}
 	entry.lastUsed.Store(c.clock.Add(1))
 	c.patterns[pattern] = entry
-	return re, nil
+	return entry, nil
+}
+
+// requiredLiterals returns literals that every match of the parsed pattern
+// contains, exactly as written. It never returns a literal some match lacks:
+//
+//   - a case-sensitive literal is required where it stands;
+//   - a (?i) literal is skipped, since Go folds it to characters such as the
+//     Kelvin sign that a plain search would not find;
+//   - a literal holding U+FFFD is skipped, since Go matches it against any
+//     invalid UTF-8 byte;
+//   - a capture, x+ and x{n,} with n >= 1 require what their body requires,
+//     and a concatenation what each of its parts requires. Nothing else
+//     requires anything.
+func requiredLiterals(re *syntax.Regexp) []string {
+	switch re.Op {
+	case syntax.OpLiteral:
+		literal := string(re.Rune)
+		if re.Flags&syntax.FoldCase != 0 || literal == "" || strings.ContainsRune(literal, utf8.RuneError) {
+			return nil
+		}
+		return []string{literal}
+	case syntax.OpCapture, syntax.OpPlus:
+		return requiredLiterals(re.Sub[0])
+	case syntax.OpRepeat:
+		if re.Min >= 1 {
+			return requiredLiterals(re.Sub[0])
+		}
+	case syntax.OpConcat:
+		var literals []string
+		for _, sub := range re.Sub {
+			literals = append(literals, requiredLiterals(sub)...)
+		}
+		return literals
+	}
+	return nil
 }
 
 // regexMatchFunction is the SQL function that matches a structured text
@@ -118,7 +182,7 @@ func queryRegexpMatch(function string, value, pattern driver.Value) (driver.Valu
 	if !ok {
 		return nil, fmt.Errorf("calling %s: pattern is %T, not text", function, pattern)
 	}
-	re, err := compiledQueryRegexp(source)
+	re, err := cachedQueryPattern(source)
 	if err != nil {
 		return nil, fmt.Errorf("calling %s: %w", function, err)
 	}
@@ -126,7 +190,7 @@ func queryRegexpMatch(function string, value, pattern driver.Value) (driver.Valu
 	switch text := value.(type) {
 	case nil:
 	case string:
-		match = re.MatchString(text)
+		match = re.matchString(text)
 	default:
 		return nil, fmt.Errorf("calling %s: value is %T, not text", function, value)
 	}
