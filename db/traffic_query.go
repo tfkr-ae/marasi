@@ -705,11 +705,8 @@ func (t *queryTranslator) bodySearch(filter, column, term, phrase string) string
 	search := "SELECT k.request_id FROM traffic_index JOIN traffic_index_key k ON k.id = traffic_index.rowid" +
 		" JOIN request r ON r.id = k.request_id WHERE traffic_index MATCH ?" + t.afterBound("traffic_index")
 	raws := "r.request_raw, r.response_raw"
-	switch {
-	case strings.HasPrefix(column, "request_"):
-		raws = "r.request_raw, NULL"
-	case strings.HasPrefix(column, "response_"):
-		raws = "NULL, r.response_raw"
+	if bodyColumn, ok := parseBodyIndexColumn(column); ok {
+		raws = bodyColumn.rawArguments("r")
 	}
 	// When the check cannot tell, FTS5 matches the phrase against this
 	// pair's row alone.

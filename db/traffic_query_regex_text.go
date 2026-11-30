@@ -28,7 +28,7 @@ func (t *queryTranslator) indexedTextRegex(lhs, rhs *expr.Expr, name, column, pa
 	}
 	trigrams := regexpTrigramQuery(parsed)
 	switch trigrams.op {
-	case trigramAll:
+	case trigramRequiresNothing:
 		return "", t.errorAt(rhs, `a regex on %s needs a literal of at least %d characters, as in regex(%s, "card=\\d{16}")`,
 			name, minTextTermLength, name)
 	case trigramNone:
@@ -39,27 +39,27 @@ func (t *queryTranslator) indexedTextRegex(lhs, rhs *expr.Expr, name, column, pa
 	// The check runs on the pair the read reaches, not inside the search,
 	// so a list that fills its page early checks only the candidates it
 	// walks past, newest first, and not every candidate in the project.
-	if column == "note" {
-		search := t.indexSearch("traffic_annotation_index", "note : ("+trigrams.String()+")")
+	bodyColumn, ok := parseBodyIndexColumn(column)
+	if !ok {
+		// The note, the one indexed text field outside the body index.
+		search := t.indexSearch("traffic_annotation_index", column+" : ("+trigrams.String()+")")
 		t.bind(pattern)
 		return "request.id IN (" + search + ") AND " + noteRegexCheckFunction +
 			"((SELECT note FROM notes WHERE notes.request_id = request.id), ?)", nil
 	}
 	search := t.indexSearch("traffic_index", column+" : ("+trigrams.String()+")")
-	raw := "request.request_raw"
-	if column == "response_head" || column == "response_body" {
-		raw = "request.response_raw"
-	}
 	t.bind(column, pattern)
-	return "request.id IN (" + search + ") AND " + pairRegexCheckFunction + "(" + raw + ", ?, ?)", nil
+	return "request.id IN (" + search + ") AND " + pairRegexCheckFunction +
+		"(" + bodyColumn.rawArguments("request") + ", ?, ?)", nil
 }
 
 // pairRegexCheckFunction is the SQL function that runs a query pattern over
 // a pair's head or body index text.
 //
-// pair_regex_check(raw, column, pattern) returns 1 when the text of column,
-// built from the raw request or response as the body index builds it,
-// matches pattern, and 0 when it does not or there is no text.
+// pair_regex_check(request_raw, response_raw, column, pattern) returns 1
+// when the text of column, built from the raw request and response as the
+// body index builds it, matches pattern, and 0 when it does not or there is
+// no text.
 const pairRegexCheckFunction = "pair_regex_check"
 
 // noteRegexCheckFunction is the SQL function that runs a query pattern over
@@ -70,50 +70,19 @@ const pairRegexCheckFunction = "pair_regex_check"
 const noteRegexCheckFunction = "note_regex_check"
 
 func init() {
-	sqlite.MustRegisterDeterministicScalarFunction(pairRegexCheckFunction, 3, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
-		raw, _ := args[0].([]byte)
-		column, ok := args[1].(string)
+	sqlite.MustRegisterDeterministicScalarFunction(pairRegexCheckFunction, 4, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		requestRaw, _ := args[0].([]byte)
+		responseRaw, _ := args[1].([]byte)
+		name, _ := args[2].(string)
+		column, ok := parseBodyIndexColumn(name)
 		if !ok {
-			return nil, fmt.Errorf("%s: column is %T, not text", pairRegexCheckFunction, args[1])
+			return nil, fmt.Errorf("checking %s: unknown column %v", pairRegexCheckFunction, args[2])
 		}
-		text, err := indexText(raw, column)
-		if err != nil {
-			return nil, err
-		}
-		return regexCheck(pairRegexCheckFunction, text, args[2])
+		text := column.text(storedPair{RequestRaw: requestRaw, ResponseRaw: responseRaw})
+		return queryRegexpMatch(pairRegexCheckFunction, text, args[3])
 	})
 	sqlite.MustRegisterDeterministicScalarFunction(noteRegexCheckFunction, 2, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
 		note, ok := args[0].(string)
-		return regexCheck(noteRegexCheckFunction, indexableText(sql.NullString{String: note, Valid: ok}), args[1])
+		return queryRegexpMatch(noteRegexCheckFunction, indexableText(sql.NullString{String: note, Valid: ok}), args[1])
 	})
-}
-
-// indexText returns the body index text of column, built from the raw
-// message as newTrafficIndexRow builds it, or nil when the index holds none.
-func indexText(raw []byte, column string) (any, error) {
-	head, body := splitHTTPMessage(raw)
-	switch column {
-	case "request_head", "response_head":
-		return indexableHead(head), nil
-	case "request_body", "response_body":
-		return indexableMessageBody(head, body), nil
-	}
-	return nil, fmt.Errorf("%s: unknown column %q", pairRegexCheckFunction, column)
-}
-
-// regexCheck returns 1 when text, a string or nil, matches the query
-// pattern, and 0 otherwise.
-func regexCheck(function string, text, pattern any) (driver.Value, error) {
-	source, ok := pattern.(string)
-	if !ok {
-		return nil, fmt.Errorf("%s: pattern is %T, not text", function, pattern)
-	}
-	re, err := compiledQueryRegexp(source)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", function, err)
-	}
-	if value, ok := text.(string); ok && re.MatchString(value) {
-		return int64(1), nil
-	}
-	return int64(0), nil
 }

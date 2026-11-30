@@ -6,6 +6,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -44,10 +45,10 @@ func TestTrafficRepo_ListTrafficQueryRegexOnIndexedText(t *testing.T) {
 	defer teardown()
 	ids := captureTextPairs(t, repo, regexTextPairs())
 	if err := repo.UpdateNote(ids["card"], "TODO: report the card leak"); err != nil {
-		t.Fatalf("noting: %v", err)
+		t.Fatalf("noting\nwanted:\nnil\ngot:\n%v", err)
 	}
 	if err := repo.UpdateNote(ids["token"], "FIXME later"); err != nil {
-		t.Fatalf("noting: %v", err)
+		t.Fatalf("noting\nwanted:\nnil\ngot:\n%v", err)
 	}
 
 	for _, test := range []struct {
@@ -78,7 +79,7 @@ func TestTrafficRepo_ListTrafficQueryRegexOnIndexedText(t *testing.T) {
 		{`regex(response_body, "card=\\d{16}") OR host = "api.example.com"`, "token,card"},
 		{`"declined" OR regex(response_body, "paid card=")`, "short,card"},
 	} {
-		t.Run(test.query, func(t *testing.T) {
+		t.Run("should list "+strconv.Quote(test.want)+" for "+test.query, func(t *testing.T) {
 			assertListNames(t, repo, ids, "listing", test.query, test.want)
 		})
 	}
@@ -112,7 +113,7 @@ func TestTrafficRepo_RegexOnBodiesAgreesWithTextSearch(t *testing.T) {
 	for _, field := range []string{"response_body", "request_body"} {
 		want := listNames(t, repo, ids, field+`:"`+literal+`"`)
 		if want == "" {
-			t.Fatalf("%s:%q finds nothing", field, literal)
+			t.Fatalf("%s:%q\nwanted:\nsome pairs\ngot:\nnone", field, literal)
 		}
 		assertListNames(t, repo, ids, "agreeing with "+field+":", `regex(`+field+`, "`+literal+`")`, want)
 	}
@@ -136,25 +137,25 @@ func TestTrafficRepo_RegexOnIndexedTextIsATextCondition(t *testing.T) {
 		ids := captureTextPairs(t, repo, regexTextPairs())
 		var queued int
 		if err := repo.dbConn.Get(&queued, `SELECT count(*) FROM traffic_index_pending`); err != nil || queued == 0 {
-			t.Fatalf("queued pairs = %d, %v; want the captured pairs queued", queued, err)
+			t.Fatalf("queued pairs\nwanted:\nthe captured pairs queued\ngot:\n%d, %v", queued, err)
 		}
 		query := `regex(response_body, "card=\\d+")`
 		assertListNames(t, repo, ids, "listing", query, "short,card")
 
 		stopIndexQueue(repo)
 		if _, err := repo.dbConn.Exec(`DELETE FROM traffic_index`); err != nil {
-			t.Fatal(err)
+			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
 		if _, err := repo.dbConn.Exec(`INSERT INTO traffic_index_pending (request_id) SELECT id FROM request`); err != nil {
-			t.Fatal(err)
+			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
 		count, err := repo.CountTraffic(domain.TrafficCountQuery{Text: query})
 		if err != nil || count.Count != 2 {
-			t.Fatalf("CountTraffic(%s) = %+v, %v; want 2", query, count, err)
+			t.Fatalf("CountTraffic(%s)\nwanted:\n2\ngot:\n%+v, %v", query, count, err)
 		}
 		byCode, err := repo.CountTrafficByField(domain.TrafficFieldCountQuery{Text: query, Field: "status_code"})
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
 		// captureResponse stores status 200.
 		if want := []domain.TrafficFieldCount{{Value: "200", Count: 2}}; !reflect.DeepEqual(fieldCounts(byCode), want) {
@@ -163,7 +164,7 @@ func TestTrafficRepo_RegexOnIndexedTextIsATextCondition(t *testing.T) {
 		all := []uuid.UUID{ids["card"], ids["short"], ids["token"]}
 		got, err := repo.SelectionIncludes(domain.Selection{Query: &domain.SelectionQuery{Text: "NOT " + query, AsOf: ids["token"]}}, all)
 		if err != nil || !reflect.DeepEqual(got, []uuid.UUID{ids["token"]}) {
-			t.Fatalf("SelectionIncludes(NOT %s) = %v, %v; want only token", query, namesOf(ids, got), err)
+			t.Fatalf("SelectionIncludes(NOT %s)\nwanted:\nonly token\ngot:\n%v, %v", query, namesOf(ids, got), err)
 		}
 	})
 
@@ -173,14 +174,14 @@ func TestTrafficRepo_RegexOnIndexedTextIsATextCondition(t *testing.T) {
 		defer teardown()
 		ids := captureTextPairs(t, repo, regexTextPairs())
 		if _, err := repo.dbConn.Exec(`UPDATE background_job SET complete = 0 WHERE name = ?`, domain.JobAnnotationIndex); err != nil {
-			t.Fatal(err)
+			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
 		want := map[domain.JobName]bool{domain.JobTrafficIndex: true, domain.JobAnnotationIndex: false, domain.JobSitemap: true}
 		for _, query := range []string{`regex(response_body, "card=")`, `regex(note, "TODO")`} {
 			page, err := repo.ListSitemapChildren(context.Background(), domain.SitemapQuery{
 				Query: &domain.SelectionQuery{Text: query, AsOf: ids["token"]}, Limit: 10})
 			if err != nil {
-				t.Fatal(err)
+				t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 			}
 			if !maps.Equal(page.Complete, want) {
 				t.Fatalf("query-mode sitemap of %s\nwanted:\n%v\ngot:\n%v", query, want, page.Complete)
@@ -197,16 +198,16 @@ func TestTrafficRepo_RegexOnIndexedTextIsATextCondition(t *testing.T) {
 			repo, teardown := setupTestDB(t)
 			ids := captureTextPairs(t, repo, regexTextPairs())
 			if err := repo.RebuildJob(job); err != nil {
-				t.Fatalf("RebuildJob(%s) error = %v", job, err)
+				t.Fatalf("RebuildJob(%s)\nwanted:\nnil\ngot:\n%v", job, err)
 			}
 			count, err := repo.DeleteTraffic(domain.Selection{Query: &domain.SelectionQuery{Text: query, AsOf: ids["token"]}})
 			var incomplete *domain.SelectionIncompleteError
 			if !errors.As(err, &incomplete) || !slices.Contains(incomplete.Jobs, job) {
-				t.Fatalf("DeleteTraffic(%s) = %d, %v; want a *domain.SelectionIncompleteError naming %s", query, count, err, job)
+				t.Fatalf("DeleteTraffic(%s)\nwanted:\na *domain.SelectionIncompleteError naming %s\ngot:\n%d, %v", query, job, count, err)
 			}
 			var pairs int
 			if err := repo.dbConn.Get(&pairs, `SELECT count(*) FROM request`); err != nil || pairs != 3 {
-				t.Fatalf("pairs after the refused delete = %d, %v; want 3", pairs, err)
+				t.Fatalf("pairs after the refused delete\nwanted:\n3\ngot:\n%d, %v", pairs, err)
 			}
 			teardown()
 		}

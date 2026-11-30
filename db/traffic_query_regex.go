@@ -41,7 +41,16 @@ func (t *queryTranslator) regex(e *expr.Expr, args []*expr.Expr) (string, error)
 	// reported however the field is later supported.
 	constant, ok := rhs.GetConstExpr().GetConstantKind().(*expr.Constant_StringValue)
 	if !ok {
-		return "", t.errorAt(rhs, `regex needs a quoted pattern, as in regex(%s, "^/api/")`, name)
+		example := name + `, "^/api/"`
+		if field.kind == fieldMetadata {
+			// regex(metadata, …) with no key is refused, so the example
+			// names a key.
+			example = `metadata.extension, "^\\d+$"`
+			if len(path) > 0 {
+				example = metadataFieldText(path) + `, "^\\d+$"`
+			}
+		}
+		return "", t.errorAt(rhs, `regex needs a quoted pattern, as in regex(%s)`, example)
 	}
 	pattern := constant.StringValue
 	if strings.ContainsRune(pattern, '\b') {
@@ -53,8 +62,11 @@ func (t *queryTranslator) regex(e *expr.Expr, args []*expr.Expr) (string, error)
 
 	switch field.kind {
 	case fieldExactText:
+		// A structured field stores "" for no value, such as the content
+		// type of an in-flight pair or the upstream proxy of a direct
+		// route. No value never matches, so NOT regex(...) includes it.
 		t.bind(pattern)
-		return regexMatchFunction + "(" + field.column + ", ?)", nil
+		return regexMatchFunction + "(NULLIF(" + field.column + ", ''), ?)", nil
 	case fieldMetadata:
 		// Only a key has a single value to match.
 		if len(path) == 0 {
@@ -75,6 +87,35 @@ func (t *queryTranslator) regex(e *expr.Expr, args []*expr.Expr) (string, error)
 		return t.indexedTextRegex(lhs, rhs, name, field.column, pattern)
 	}
 	return "", t.errorAt(lhs, "regex is not supported on %s; use it on a text field such as host or path", name)
+}
+
+// metadataFieldText writes the metadata field with the key path as a query
+// names it, quoting a key that is not a plain name. A key that the query
+// accepted holds no quote or backslash.
+func metadataFieldText(path []string) string {
+	var b strings.Builder
+	b.WriteString("metadata")
+	for _, key := range path {
+		b.WriteByte('.')
+		if plainKey(key) {
+			b.WriteString(key)
+		} else {
+			b.WriteString(`"` + key + `"`)
+		}
+	}
+	return b.String()
+}
+
+// plainKey reports whether key can be written unquoted: a letter or _, then
+// letters, digits and _.
+func plainKey(key string) bool {
+	for i, c := range key {
+		letter := c == '_' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z'
+		if !letter && (i == 0 || c < '0' || c > '9') {
+			return false
+		}
+	}
+	return key != ""
 }
 
 // invalidEscape finds the first quoted string in the trimmed query that the

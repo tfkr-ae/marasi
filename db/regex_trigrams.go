@@ -38,6 +38,12 @@ const (
 	// trigramMaxClass is the largest character class spelled out as an
 	// exact set. A larger class is any character.
 	trigramMaxClass = 8
+	// trigramMaxClassRunes bounds the characters classInfo spells out: once
+	// it holds more, it treats the class as any character. Under (?i) a class of
+	// trigramMaxClass letters holds each letter in both cases, and k and s
+	// each fold one more character, the Kelvin sign and ſ, so a class that
+	// folds down to trigramMaxClass characters can hold this many.
+	trigramMaxClassRunes = 2*trigramMaxClass + 2
 	// trigramMaxQueryTrigrams bounds the trigrams in a query, so a pattern
 	// that compiles to a large program cannot make a large FTS5 query.
 	trigramMaxQueryTrigrams = 2048
@@ -49,8 +55,8 @@ const (
 type trigramOp int
 
 const (
-	// trigramAll matches every text: it requires nothing.
-	trigramAll trigramOp = iota
+	// trigramRequiresNothing matches every text: it requires nothing.
+	trigramRequiresNothing trigramOp = iota
 	// trigramNone matches no text.
 	trigramNone
 	// trigramAnd matches text that has every trigram and matches every sub.
@@ -67,8 +73,8 @@ type trigramQuery struct {
 }
 
 var (
-	allTrigrams  = &trigramQuery{op: trigramAll}
-	noneTrigrams = &trigramQuery{op: trigramNone}
+	requiresNoTrigrams = &trigramQuery{op: trigramRequiresNothing}
+	noneTrigrams       = &trigramQuery{op: trigramNone}
 )
 
 // regexpTrigramQuery returns the trigram query every match of the parsed
@@ -92,14 +98,14 @@ func (q *trigramQuery) or(r *trigramQuery) *trigramQuery {
 func (q *trigramQuery) combine(op trigramOp, r *trigramQuery) *trigramQuery {
 	// identity is the query that leaves the other unchanged under op, and
 	// absorbing the one that decides the result.
-	identity, absorbing := trigramAll, trigramNone
+	identity, absorbing := trigramRequiresNothing, trigramNone
 	if op == trigramOr {
-		identity, absorbing = trigramNone, trigramAll
+		identity, absorbing = trigramNone, trigramRequiresNothing
 	}
 	switch {
 	case q.op == absorbing || r.op == absorbing:
-		if absorbing == trigramAll {
-			return allTrigrams
+		if absorbing == trigramRequiresNothing {
+			return requiresNoTrigrams
 		}
 		return noneTrigrams
 	case q.op == identity:
@@ -149,7 +155,7 @@ func (q *trigramQuery) size() int {
 }
 
 // bounded returns q weakened to at most limit trigrams. Leaving out a part
-// of an AND weakens it, and an OR too large to keep becomes trigramAll, so
+// of an AND weakens it, and an OR too large to keep becomes trigramRequiresNothing, so
 // the result matches at least what q matches.
 func (q *trigramQuery) bounded(limit int) *trigramQuery {
 	if q.size() <= limit {
@@ -157,18 +163,18 @@ func (q *trigramQuery) bounded(limit int) *trigramQuery {
 	}
 	switch q.op {
 	case trigramOr:
-		return allTrigrams
+		return requiresNoTrigrams
 	case trigramAnd:
 		out := &trigramQuery{op: trigramAnd}
 		for _, sub := range q.subs {
-			if sub = sub.bounded(limit); sub.op != trigramAll && sub.size() <= limit {
+			if sub = sub.bounded(limit); sub.op != trigramRequiresNothing && sub.size() <= limit {
 				out.subs = append(out.subs, sub)
 				limit -= sub.size()
 			}
 		}
 		out.trigrams = q.trigrams[:min(len(q.trigrams), limit)]
 		if len(out.trigrams)+len(out.subs) == 0 {
-			return allTrigrams
+			return requiresNoTrigrams
 		}
 		return out
 	}
@@ -179,7 +185,7 @@ func (q *trigramQuery) bounded(limit int) *trigramQuery {
 // phrase, joined by AND and OR.
 func (q *trigramQuery) String() string {
 	switch q.op {
-	case trigramAll:
+	case trigramRequiresNothing:
 		return "+"
 	case trigramNone:
 		return "-"
@@ -236,7 +242,7 @@ func (s stringSet) minLen() int {
 
 // query returns the query a text containing one string of s satisfies: an
 // OR across the strings of the AND of some of each one's trigrams. A string
-// shorter than a trigram makes it trigramAll.
+// shorter than a trigram makes it trigramRequiresNothing.
 //
 // FTS5 reads the whole posting list of every trigram in an AND, and the
 // trigrams of a common literal are each in most bodies: all ten of
@@ -245,7 +251,7 @@ func (s stringSet) minLen() int {
 // spread from its first to its last. Fewer trigrams only weaken the query.
 func (s stringSet) query() *trigramQuery {
 	if len(s) == 0 || s.minLen() < minTextTermLength {
-		return allTrigrams
+		return requiresNoTrigrams
 	}
 	q := noneTrigrams
 	for _, str := range s {
@@ -295,15 +301,15 @@ type regexInfo struct {
 }
 
 func emptyInfo() regexInfo {
-	return regexInfo{canEmpty: true, exact: stringSet{""}, exactKnown: true, match: allTrigrams}
+	return regexInfo{canEmpty: true, exact: stringSet{""}, exactKnown: true, match: requiresNoTrigrams}
 }
 
 func anyCharInfo() regexInfo {
-	return regexInfo{prefix: stringSet{""}, suffix: stringSet{""}, match: allTrigrams}
+	return regexInfo{prefix: stringSet{""}, suffix: stringSet{""}, match: requiresNoTrigrams}
 }
 
 func anyMatchInfo() regexInfo {
-	return regexInfo{canEmpty: true, prefix: stringSet{""}, suffix: stringSet{""}, match: allTrigrams}
+	return regexInfo{canEmpty: true, prefix: stringSet{""}, suffix: stringSet{""}, match: requiresNoTrigrams}
 }
 
 // charsInfo is a node that matches one of chars.
@@ -325,7 +331,7 @@ func charsInfo(chars []rune) regexInfo {
 	if len(set) > trigramMaxClass {
 		return anyCharInfo()
 	}
-	return regexInfo{exact: set, exactKnown: true, match: allTrigrams}
+	return regexInfo{exact: set, exactKnown: true, match: requiresNoTrigrams}
 }
 
 // classInfo is a character class, given as ranges.
@@ -333,7 +339,7 @@ func classInfo(ranges []rune) regexInfo {
 	var chars []rune
 	for i := 0; i+1 < len(ranges); i += 2 {
 		for c := ranges[i]; c <= ranges[i+1]; c++ {
-			if len(chars) > 2*trigramMaxClass+2 {
+			if len(chars) > trigramMaxClassRunes {
 				return anyCharInfo()
 			}
 			chars = append(chars, c)

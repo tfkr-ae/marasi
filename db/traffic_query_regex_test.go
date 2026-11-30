@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -61,10 +62,11 @@ func TestTrafficRepo_ListTrafficQueryRegex(t *testing.T) {
 		{query: `regex(scheme, "^http$")`, want: "c"},
 		{query: `regex(content_type, "json")`, want: "da"},
 		{query: `regex(content_type, "^text/")`, want: "cb"},
-		// e has no response, so its content type is "", which .* matches as
-		// content_type = "*" does.
-		{query: `regex(content_type, ".*")`, want: "edcba"},
-		{query: `regex(content_type, "^$")`, want: "e"},
+		// e has no response, so its content type is "", which is no value:
+		// no pattern matches it, and NOT includes it.
+		{query: `regex(content_type, ".*")`, want: "dcba"},
+		{query: `regex(content_type, "^$")`, want: ""},
+		{query: `NOT regex(content_type, ".*")`, want: "e"},
 		{query: `NOT regex(content_type, "json")`, want: "ecb"},
 		{query: `NOT regex(host, "example")`, want: "ed"},
 		{query: `regex(host, "example") AND method = "GET"`, want: "ca"},
@@ -75,7 +77,7 @@ func TestTrafficRepo_ListTrafficQueryRegex(t *testing.T) {
 		{query: `NOT (regex(method, "GET") OR regex(method, "POST"))`, want: "d"},
 		{query: `regex(host, "example") AND status_code >= 500`, want: "b"},
 	} {
-		t.Run(test.query, func(t *testing.T) {
+		t.Run("should list "+strconv.Quote(test.want)+" for "+test.query, func(t *testing.T) {
 			assertListed(t, repo, ids, test.query, test.want)
 		})
 	}
@@ -96,7 +98,7 @@ func TestTrafficRepo_ListTrafficQueryRegexLimits(t *testing.T) {
 	keywords[59] = "login"
 	alternation := `regex(path, "(` + strings.Join(keywords, "|") + `)")`
 	if len(alternation) < 1400 {
-		t.Fatalf("the alternation is only %d bytes", len(alternation))
+		t.Fatalf("\nwanted:\nan alternation of at least 1400 bytes\ngot:\n%d bytes", len(alternation))
 	}
 	assertListed(t, repo, ids, alternation, "c")
 	assertListed(t, repo, ids, `regex(path, "^/(a|p|i|/){1000}")`, "")
@@ -134,10 +136,10 @@ func TestTrafficRepo_RegexCountAndSelection(t *testing.T) {
 			codes: []domain.TrafficFieldCount{{Value: "200", Count: 1}, {Value: "500", Count: 1}, {Value: "503", Count: 1}}},
 		{query: `regex(host, "nothing-matches")`, want: ""},
 	} {
-		t.Run(test.query, func(t *testing.T) {
+		t.Run("should count, count by field and select "+strconv.Quote(test.want)+" for "+test.query, func(t *testing.T) {
 			count, err := repo.CountTraffic(domain.TrafficCountQuery{Text: test.query})
 			if err != nil {
-				t.Fatalf("CountTraffic(%q): %v", test.query, err)
+				t.Fatalf("CountTraffic(%q)\nwanted:\nnil\ngot:\n%v", test.query, err)
 			}
 			if count.Count != len(test.want) {
 				t.Fatalf("CountTraffic(%q)\nwanted:\n%d\ngot:\n%d", test.query, len(test.want), count.Count)
@@ -145,7 +147,7 @@ func TestTrafficRepo_RegexCountAndSelection(t *testing.T) {
 
 			byCode, err := repo.CountTrafficByField(domain.TrafficFieldCountQuery{Text: test.query, Field: "status_code"})
 			if err != nil {
-				t.Fatalf("CountTrafficByField(%q): %v", test.query, err)
+				t.Fatalf("CountTrafficByField(%q)\nwanted:\nnil\ngot:\n%v", test.query, err)
 			}
 			if got := fieldCounts(byCode); !reflect.DeepEqual(got, test.codes) {
 				t.Fatalf("CountTrafficByField(%q)\nwanted:\n%+v\ngot:\n%+v", test.query, test.codes, got)
@@ -154,7 +156,7 @@ func TestTrafficRepo_RegexCountAndSelection(t *testing.T) {
 			sel := domain.Selection{Query: &domain.SelectionQuery{Text: test.query, AsOf: ids["e"]}}
 			got, err := repo.SelectionIncludes(sel, all)
 			if err != nil {
-				t.Fatalf("SelectionIncludes(%q): %v", test.query, err)
+				t.Fatalf("SelectionIncludes(%q)\nwanted:\nnil\ngot:\n%v", test.query, err)
 			}
 			want := make([]uuid.UUID, 0, len(test.want))
 			for _, name := range test.want {
@@ -184,17 +186,58 @@ func TestTrafficRepo_RegexCompilesItsPatternOnce(t *testing.T) {
 	before := queryRegexps.compiles.Load()
 	items, _, _, err := listPage(repo, nil, 200, query)
 	if err != nil {
-		t.Fatalf("listing: %v", err)
+		t.Fatalf("listing\nwanted:\nnil\ngot:\n%v", err)
 	}
 	count, err := repo.CountTraffic(domain.TrafficCountQuery{Text: query})
 	if err != nil {
-		t.Fatalf("counting: %v", err)
+		t.Fatalf("counting\nwanted:\nnil\ngot:\n%v", err)
 	}
 	if len(items) != 26 || count.Count != 26 {
 		t.Fatalf("\nwanted:\n26 listed and counted\ngot:\n%d listed, %d counted", len(items), count.Count)
 	}
 	if compiles := queryRegexps.compiles.Load() - before; compiles != 2 {
 		t.Fatalf("\nwanted:\neach of 2 patterns compiled once over 40 pairs, read twice\ngot:\n%d compiles", compiles)
+	}
+}
+
+// A query with more distinct patterns than the old 256-pattern cache held
+// still compiles each one once: its patterns never evict each other. Not
+// parallel, so no other test compiles a pattern while it counts.
+func TestTrafficRepo_RegexCompilesManyPatternsOnce(t *testing.T) {
+	repo, teardown := setupTestDB(t)
+	defer teardown()
+	at := time.Date(2024, 1, 1, 10, 0, 0, 0, time.UTC)
+	var pairs []queryPair
+	for i := range 5 {
+		pairs = append(pairs, queryPair{name: string(rune('a' + i)), scheme: "https", method: "GET", host: "many.example.com",
+			path: "/many/" + string(rune('a'+i)), requestedAt: at, statusCode: 200})
+	}
+	seedQueryPairs(t, repo, pairs)
+
+	// Groups of ten keep the query under the nesting cap. No pattern
+	// matches, so every pair runs every pattern. The patterns are new to
+	// this run, so none is cached already.
+	const patterns = 270
+	base := time.Now().UnixNano()%800000 + 100000
+	var groups []string
+	for g := range patterns / 10 {
+		var group []string
+		for i := range 10 {
+			group = append(group, fmt.Sprintf(`regex(host,"^%d$")`, base+int64(g*10+i)))
+		}
+		groups = append(groups, "("+strings.Join(group, " OR ")+")")
+	}
+	query := strings.Join(groups, " OR ")
+	before := queryRegexps.compiles.Load()
+	items, _, _, err := listPage(repo, nil, 200, query)
+	if err != nil {
+		t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
+	}
+	if len(items) != 0 {
+		t.Fatalf("\nwanted:\nno pairs\ngot:\n%d pairs", len(items))
+	}
+	if compiles := queryRegexps.compiles.Load() - before; compiles != patterns {
+		t.Fatalf("\nwanted:\n%d compiles, one per pattern\ngot:\n%d compiles", patterns, compiles)
 	}
 }
 
@@ -211,7 +254,7 @@ func TestTrafficRepo_ListTrafficQueryRegexRouteProtocolAndFraming(t *testing.T) 
 			ID: id, Status: "200 OK", StatusCode: 200, Raw: []byte{}, Metadata: map[string]any{},
 			RespondedAt: time.Now(), Route: route,
 		}); err != nil {
-			t.Fatalf("InsertResponse() error = %v", err)
+			t.Fatalf("InsertResponse()\nwanted:\nnil\ngot:\n%v", err)
 		}
 	}
 	// d: direct over h2; p: through corp-proxy over http/1.1; n: in flight,
@@ -229,9 +272,11 @@ func TestTrafficRepo_ListTrafficQueryRegexRouteProtocolAndFraming(t *testing.T) 
 		want  string // names newest first
 	}{
 		{query: `regex(upstream_proxy, "^corp-")`, want: "p"},
-		{query: `regex(upstream_proxy, "^$")`, want: "d"},
-		{query: `regex(upstream_proxy, "")`, want: "pd"},
+		// A direct route stores "", which is no value.
+		{query: `regex(upstream_proxy, "^$")`, want: ""},
+		{query: `regex(upstream_proxy, "")`, want: "p"},
 		{query: `NOT regex(upstream_proxy, "proxy")`, want: "sgnd"},
+		{query: `NOT regex(upstream_proxy, "")`, want: "sgnd"},
 		{query: `regex(client_protocol, "^h2$")`, want: "nd"},
 		{query: `regex(origin_protocol, "http/1\\.\\d")`, want: "sgnp"},
 		{query: `regex(request_framing, "^grpc")`, want: "g"},
@@ -239,7 +284,7 @@ func TestTrafficRepo_ListTrafficQueryRegexRouteProtocolAndFraming(t *testing.T) 
 		{query: `regex(response_framing, "")`, want: "sg"},
 		{query: `NOT regex(request_framing, "")`, want: "snpd"},
 	} {
-		t.Run(test.query, func(t *testing.T) {
+		t.Run("should list "+strconv.Quote(test.want)+" for "+test.query, func(t *testing.T) {
 			assertListed(t, repo, ids, test.query, test.want)
 		})
 	}
@@ -263,7 +308,7 @@ func TestTrafficRepo_ListTrafficQueryRegexMethodStoredInAnyCase(t *testing.T) {
 		`regex(method, "(?i)^post$")`:   "ml",
 		`NOT regex(method, "(?i)pOsT")`: "g",
 	} {
-		t.Run(query, func(t *testing.T) {
+		t.Run("should list "+strconv.Quote(want)+" for "+query, func(t *testing.T) {
 			assertListed(t, repo, ids, query, want)
 		})
 	}
@@ -317,7 +362,7 @@ func TestTrafficRepo_ListTrafficQueryRegexMetadata(t *testing.T) {
 		`regex(metadata.extension, "") AND NOT regex(metadata.nested.k, "v")`: "d",
 		`metadata.extension = 1234 OR regex(metadata.extension, "^1")`:        "nd",
 	} {
-		t.Run(query, func(t *testing.T) {
+		t.Run("should list "+strconv.Quote(want)+" for "+query, func(t *testing.T) {
 			assertListed(t, repo, ids, query, want)
 		})
 	}

@@ -3,6 +3,7 @@ package db
 import (
 	"database/sql/driver"
 	"fmt"
+	"math"
 	"regexp"
 	"sync"
 	"sync/atomic"
@@ -10,8 +11,18 @@ import (
 	"modernc.org/sqlite"
 )
 
-// queryRegexpCacheSize bounds how many compiled query patterns are kept.
-const queryRegexpCacheSize = 256
+// shortestRegexCondition is the shortest regex condition a query can hold
+// with a pattern: a four-letter field and an empty pattern.
+const shortestRegexCondition = `regex(host,"")`
+
+// maxQueryRegexConditions is the most regex conditions, and so the most
+// distinct patterns, one query can hold within maxQueryLength.
+const maxQueryRegexConditions = maxQueryLength / len(shortestRegexCondition)
+
+// queryRegexpCacheSize bounds how many compiled query patterns are kept. It
+// holds every pattern of the largest query twice over, so a query's patterns
+// stay cached while it runs even with another large query running beside it.
+const queryRegexpCacheSize = 2 * maxQueryRegexConditions
 
 // queryRegexpCache holds compiled query patterns by pattern text, so a SQL
 // function called once per row finds the pattern the translator compiled
@@ -20,14 +31,27 @@ const queryRegexpCacheSize = 256
 // every pair 15 to 20 times slower. modernc gives SQL functions no SQLite
 // auxdata to keep the compiled pattern in, so the cache is process-wide.
 // A *regexp.Regexp is safe for concurrent use.
+//
+// A full cache drops its least recently used pattern. A query holds fewer
+// patterns than half the cache, so its own patterns never drop each other:
+// only more than queryRegexpCacheSize-maxQueryRegexConditions new patterns
+// from other queries can drop one of them while it runs.
 type queryRegexpCache struct {
 	mu       sync.RWMutex
-	patterns map[string]*regexp.Regexp
+	patterns map[string]*cachedQueryRegexp
+	// clock orders uses: each hit stamps its entry with the next tick.
+	clock atomic.Int64
 	// compiles counts every compile, for tests.
 	compiles atomic.Int64
 }
 
-var queryRegexps = &queryRegexpCache{patterns: make(map[string]*regexp.Regexp)}
+// cachedQueryRegexp is a compiled pattern and the tick of its last use.
+type cachedQueryRegexp struct {
+	re       *regexp.Regexp
+	lastUsed atomic.Int64
+}
+
+var queryRegexps = &queryRegexpCache{patterns: make(map[string]*cachedQueryRegexp)}
 
 // compiledQueryRegexp returns pattern compiled as Go RE2 syntax, compiling it
 // only when the cache does not hold it. The translator calls it to validate
@@ -35,11 +59,15 @@ var queryRegexps = &queryRegexpCache{patterns: make(map[string]*regexp.Regexp)}
 // it for each row. An invalid pattern returns Go's error and is not kept.
 func compiledQueryRegexp(pattern string) (*regexp.Regexp, error) {
 	c := queryRegexps
+	// A hit takes only the read lock: the use tick is atomic.
 	c.mu.RLock()
-	re, ok := c.patterns[pattern]
+	entry, ok := c.patterns[pattern]
+	if ok {
+		entry.lastUsed.Store(c.clock.Add(1))
+	}
 	c.mu.RUnlock()
 	if ok {
-		return re, nil
+		return entry.re, nil
 	}
 	c.compiles.Add(1)
 	re, err := regexp.Compile(pattern)
@@ -49,17 +77,23 @@ func compiledQueryRegexp(pattern string) (*regexp.Regexp, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if kept, ok := c.patterns[pattern]; ok {
-		return kept, nil
+		kept.lastUsed.Store(c.clock.Add(1))
+		return kept.re, nil
 	}
 	if len(c.patterns) >= queryRegexpCacheSize {
-		// Drop any one pattern. A query whose pattern is dropped while it
-		// runs compiles it once more on its next row.
-		for old := range c.patterns {
-			delete(c.patterns, old)
-			break
+		// A scan for the oldest costs far less than the compile before it.
+		var oldest string
+		oldestUse := int64(math.MaxInt64)
+		for text, kept := range c.patterns {
+			if used := kept.lastUsed.Load(); used < oldestUse {
+				oldest, oldestUse = text, used
+			}
 		}
+		delete(c.patterns, oldest)
 	}
-	c.patterns[pattern] = re
+	entry = &cachedQueryRegexp{re: re}
+	entry.lastUsed.Store(c.clock.Add(1))
+	c.patterns[pattern] = entry
 	return re, nil
 }
 
@@ -72,27 +106,32 @@ const regexMatchFunction = "regex_match"
 
 func init() {
 	sqlite.MustRegisterDeterministicScalarFunction(regexMatchFunction, 2, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
-		pattern, ok := args[1].(string)
-		if !ok {
-			return nil, fmt.Errorf("%s: pattern is %T, not text", regexMatchFunction, args[1])
-		}
-		re, err := compiledQueryRegexp(pattern)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", regexMatchFunction, err)
-		}
-		var match bool
-		switch value := args[0].(type) {
-		case nil:
-		case string:
-			match = re.MatchString(value)
-		case []byte:
-			match = re.Match(value)
-		default:
-			match = re.MatchString(fmt.Sprint(value))
-		}
-		if match {
-			return int64(1), nil
-		}
-		return int64(0), nil
+		return queryRegexpMatch(regexMatchFunction, args[0], args[1])
 	})
+}
+
+// queryRegexpMatch is the result of a SQL function that matches a query
+// pattern: 1 when value, text or nil, matches pattern, and 0 when it does
+// not or value is nil.
+func queryRegexpMatch(function string, value, pattern driver.Value) (driver.Value, error) {
+	source, ok := pattern.(string)
+	if !ok {
+		return nil, fmt.Errorf("calling %s: pattern is %T, not text", function, pattern)
+	}
+	re, err := compiledQueryRegexp(source)
+	if err != nil {
+		return nil, fmt.Errorf("calling %s: %w", function, err)
+	}
+	var match bool
+	switch text := value.(type) {
+	case nil:
+	case string:
+		match = re.MatchString(text)
+	default:
+		return nil, fmt.Errorf("calling %s: value is %T, not text", function, value)
+	}
+	if match {
+		return int64(1), nil
+	}
+	return int64(0), nil
 }

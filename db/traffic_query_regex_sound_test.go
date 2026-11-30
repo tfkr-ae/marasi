@@ -85,7 +85,7 @@ func TestTrafficRepo_RegexOnIndexedTextIsSound(t *testing.T) {
 		id := captureRequest(t, repo, "sound.example.com", fmt.Sprintf("GET /%d HTTP/1.1\r\n\r\n", i))
 		captureResponse(t, repo, id, []byte(response))
 		if err := repo.UpdateNote(id, note); err != nil {
-			t.Fatalf("noting pair %d: %v", i, err)
+			t.Fatalf("noting pair %d\nwanted:\nnil\ngot:\n%v", i, err)
 		}
 		pairs = append(pairs, stored{id: id, body: body, note: note})
 	}
