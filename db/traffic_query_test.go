@@ -138,7 +138,13 @@ func TestTrafficRepo_ListTrafficQuery(t *testing.T) {
 		{query: `path = "/"`, want: "e"},
 		{query: `method = "GET"`, want: "eca"},
 		{query: `method = GET`, want: "eca"},
-		{query: `method = "get"`, want: ""},
+		{query: `method = "get"`, want: "eca"},
+		{query: `method = "GeT"`, want: "eca"},
+		{query: `method = get`, want: "eca"},
+		{query: `method != "get"`, want: "db"},
+		{query: `method = "po*"`, want: "b"},
+		{query: `method = "*t"`, want: "edcba"},
+		{query: `method = "*u*"`, want: "d"},
 		{query: `method != "GET"`, want: "db"},
 		{query: `scheme = "http"`, want: "c"},
 		{query: `content_type = "application/json*"`, want: "da"},
@@ -204,6 +210,39 @@ func TestTrafficRepo_ListTrafficQuery(t *testing.T) {
 			}
 			if nextCursor != nil {
 				t.Fatalf("\nwanted:\nnil next_cursor\ngot:\n%v", nextCursor)
+			}
+		})
+	}
+}
+
+// A method stored in any case matches the method in any other case.
+func TestTrafficRepo_ListTrafficQueryMethodStoredInAnyCase(t *testing.T) {
+	t.Parallel()
+	repo, teardown := setupTestDB(t)
+	defer teardown()
+	at := time.Date(2024, 1, 1, 10, 0, 0, 0, time.UTC)
+	ids := seedQueryPairs(t, repo, []queryPair{
+		{name: "l", scheme: "https", method: "post", host: "a.example.com", path: "/", requestedAt: at, statusCode: 200},
+		{name: "m", scheme: "https", method: "PoSt", host: "a.example.com", path: "/", requestedAt: at, statusCode: 200},
+		{name: "g", scheme: "https", method: "GET", host: "a.example.com", path: "/", requestedAt: at, statusCode: 200},
+	})
+	for query, wantNames := range map[string]string{
+		`method = "POST"`:  "ml",
+		`method = "post"`:  "ml",
+		`method != "POST"`: "g",
+		`method = "PO*"`:   "ml",
+	} {
+		t.Run(query, func(t *testing.T) {
+			items, _, _, err := listPage(repo, nil, 200, query)
+			if err != nil {
+				t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
+			}
+			want := make([]uuid.UUID, 0, len(wantNames))
+			for _, name := range wantNames {
+				want = append(want, ids[string(name)])
+			}
+			if got := idsOf(items); !reflect.DeepEqual(got, want) {
+				t.Fatalf("\nwanted:\n%v\ngot:\n%v", namesOf(ids, want), namesOf(ids, got))
 			}
 		})
 	}
