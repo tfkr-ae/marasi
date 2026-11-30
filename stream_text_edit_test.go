@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -102,21 +101,18 @@ func TestProxy_InjectStreamText(t *testing.T) {
 	})
 }
 
-// injectTextOnceCarried injects text into the pair's request, retrying
-// while the direction's carry has not started.
+// injectTextOnceCarried waits until the pair's request is carried (live in
+// streamedPairs with its carry started), then injects text into it. The
+// request is captured before the pair goes live, so an injection right
+// after callPair can find no pair.
 func injectTextOnceCarried(t *testing.T, proxy *Proxy, pair uuid.UUID, text string) domain.StreamMessage {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		message, err := proxy.InjectStreamText(context.Background(), pair, "request", text, StreamInjectOptions{})
-		if err == nil {
-			return message
-		}
-		if !errors.Is(err, ErrStreamDirectionNotStreamed) || time.Now().After(deadline) {
-			t.Fatal(err)
-		}
-		time.Sleep(5 * time.Millisecond)
+	awaitCarried(t, proxy, pair, domain.StreamDirectionRequest)
+	message, err := proxy.InjectStreamText(context.Background(), pair, domain.StreamDirectionRequest, text, StreamInjectOptions{})
+	if err != nil {
+		t.Fatal(err)
 	}
+	return message
 }
 
 func TestH2Engine_StreamMessageSetText(t *testing.T) {
