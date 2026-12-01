@@ -16,6 +16,10 @@ const (
 	// JobInterceptedCount counts the intercepted pairs captured before the
 	// dashboard's maintained counts existed.
 	JobInterceptedCount JobName = "intercepted_count"
+	// JobIndexCut records which bodies the body index holds cut for pairs
+	// indexed before the cap (docs/adr/2026-12-01-indexed-body-text-is-capped.md),
+	// and caps their index rows.
+	JobIndexCut JobName = "index_body_cut"
 )
 
 // SearchIndexJobs are the jobs text search depends on. A traffic read's

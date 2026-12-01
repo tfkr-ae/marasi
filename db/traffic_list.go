@@ -23,10 +23,10 @@ const trafficSummaryColumns = `id, scheme, method, host, path, requested_at,
 			  client_protocol, origin_protocol,
 	` + streamedStateColumns + `, grpc_status,
 	metadata,
-	pair_highlight.highlight, pair_number.number`
+	pair_highlight.highlight, pair_number.number, ` + indexCutColumns
 
 // trafficSummarySource is the FROM clause trafficSummaryColumns read.
-const trafficSummarySource = ` FROM request` + highlightJoin + numberJoin
+const trafficSummarySource = ` FROM request` + highlightJoin + numberJoin + indexCutJoin
 
 // trafficCursorVersion is the version of the cursor token format.
 const trafficCursorVersion = 1

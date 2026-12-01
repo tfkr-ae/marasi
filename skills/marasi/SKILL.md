@@ -166,7 +166,7 @@ Marasi's proxy switches, quiet switches and certificate trust reach Chrome only 
 
 `traffic list -q` takes an AIP-160 query over a fixed set of fields. `traffic list --help` lists the fields and the operators each one accepts. Marasi supports only part of AIP-160:
 
-- Header and body text, notes and metadata use `:` (contains, ignoring case). Text terms need at least 3 characters. Bare text searches all of them.
+- Header and body text, notes and metadata use `:` (contains, ignoring case). Text terms need at least 3 characters. Bare text searches all of them. Only the first 256 KB of each body's text is searched, by `:` and by `regex(...)` alike; heads, notes and metadata are searched whole.
 - `host`, `scheme`, `path` and `content_type` use `=` or `!=` with exact case. A `*` at the start or end of the value matches anything there.
 - `method` uses `=` or `!=` in any case: `method = "post"`, `method = "PosT"` and `method = "POST"` match the same pairs, whatever case the pair was sent in. A `*` at the start or end of the value matches anything there.
 - `upstream_proxy` matches the name of the upstream proxy that carried the pair, with `=` or `!=` and exact case: `upstream_proxy = "burp"`. `upstream_proxy = ""` matches pairs sent directly. A pair records its route when its response is stored, including the upstream proxy a failed request tried. `traffic get` shows it as `upstream_proxy: NAME (scheme://host:port)` or `upstream_proxy: direct`, and JSON pair reads, traffic list items (`traffic list --json` and the other pair lists) and `traffic.response` events carry `upstream_proxy` as `{"name", "address"}`, or `null` for a pair with no response yet or one captured before routes were recorded. The snapshot never holds credentials and does not change when the upstream proxy is later updated or removed.
@@ -197,6 +197,8 @@ Marasi's proxy switches, quiet switches and certificate trust reach Chrome only 
 OR binds tighter than AND, so `a AND b OR c` means `a AND (b OR c)`. Add parentheses whenever you mix them.
 
 In JSON, `index.complete: false` means the search index is still being built. Text searches can miss older traffic until it reports `true`. Do not treat an empty text search as proof of absence while it is `false`.
+
+A body longer than 256 KB of text is searched only up to that point. JSON pair reads (`traffic get --json`), traffic list items and `armory run traffic` items carry `index_cut: {"request_body": bool, "response_body": bool}`, `true` for a body that was cut; human `traffic get` prints `index_cut: request_body, response_body` (only the cut ones) after `responded_at:`. A text search that finds nothing proves nothing past the cut of such a pair: read the pair and search its body yourself. Pairs indexed by an older Marasi read `false` until the `index_body_cut` job reaches them.
 
 ## Task map
 

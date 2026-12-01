@@ -574,7 +574,11 @@ func writeTrafficGetHuman(body []byte, stdout io.Writer) error {
 		ClientProtocol string `json:"client_protocol"`
 		OriginProtocol string `json:"origin_protocol"`
 		GRPCStatus     *int   `json:"grpc_status"`
-		Streamed       *struct {
+		IndexCut       struct {
+			RequestBody  bool `json:"request_body"`
+			ResponseBody bool `json:"response_body"`
+		} `json:"index_cut"`
+		Streamed *struct {
 			Request  *streamedDirectionLine `json:"request"`
 			Response *streamedDirectionLine `json:"response"`
 		} `json:"streamed"`
@@ -615,6 +619,17 @@ func writeTrafficGetHuman(body []byte, stdout io.Writer) error {
 	fmt.Fprintf(stdout, "content_type: %s\n", detail.Response.ContentType)
 	fmt.Fprintf(stdout, "length: %s\n", detail.Response.Length)
 	fmt.Fprintf(stdout, "responded_at: %s\n", detail.Response.RespondedAt)
+	// Only a body over the search index's 256 KB cap prints the line.
+	var cut []string
+	if detail.IndexCut.RequestBody {
+		cut = append(cut, "request_body")
+	}
+	if detail.IndexCut.ResponseBody {
+		cut = append(cut, "response_body")
+	}
+	if len(cut) > 0 {
+		fmt.Fprintf(stdout, "index_cut: %s\n", strings.Join(cut, ", "))
+	}
 	// A pair with no response yet, or one captured before route
 	// snapshots, has no route and prints no line.
 	if route := detail.UpstreamProxy; route != nil {

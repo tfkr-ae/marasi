@@ -92,6 +92,7 @@ var jobRegistry = []jobDefinition{
 	},
 	sitemapJob,
 	interceptedCountJob,
+	indexCutJob,
 }
 
 func findJob(name domain.JobName) (jobDefinition, bool) {
