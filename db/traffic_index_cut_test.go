@@ -162,10 +162,15 @@ func TestTrafficRepo_IndexCutJobCapsPairsIndexedBeforeTheCap(t *testing.T) {
 	assertIndexCut(t, repo, ids, map[string]domain.IndexCut{"old": {ResponseBody: true}, "small": {}})
 }
 
+// largeResponseIndexBudget bounds how long indexing the 11 MB response may
+// take. Whole, it took 13 to 20 s; capped it takes about 0.4 s on a laptop
+// and 1.6 s on a loaded CI runner, so the bound sits well between the two.
+const largeResponseIndexBudget = 2 * time.Second
+
 // An 11 MB base64 response, which FTS5 took about 13 s to index whole,
-// indexes in well under a second.
+// indexes in a small fraction of that. It runs alone, not in parallel, so
+// other tests do not share the measured time.
 func TestTrafficRepo_LargeBase64ResponseIndexesQuickly(t *testing.T) {
-	t.Parallel()
 	if raceEnabled {
 		t.Skip("timing under the race detector does not reflect the index's cost")
 	}
@@ -176,8 +181,8 @@ func TestTrafficRepo_LargeBase64ResponseIndexesQuickly(t *testing.T) {
 
 	start := time.Now()
 	indexCapturedTraffic(t, repo)
-	if elapsed := time.Since(start); elapsed > time.Second {
-		t.Fatalf("indexing an 11 MB base64 response took %v, wanted well under a second", elapsed)
+	if elapsed := time.Since(start); elapsed > largeResponseIndexBudget {
+		t.Fatalf("indexing an 11 MB base64 response took %v, wanted under %v", elapsed, largeResponseIndexBudget)
 	} else {
 		t.Logf("indexing an 11 MB base64 response took %v", elapsed)
 	}
