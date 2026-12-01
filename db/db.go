@@ -57,6 +57,12 @@ type Repository struct {
 	// afterBulkFlush, when set by a test, runs between a bulk operation's
 	// index flush and its transaction.
 	afterBulkFlush func()
+	// textPlan, when set by a test, forces the plan of every text
+	// condition on heads or bodies in a list read.
+	textPlan textPlan
+	// walkCap, when set by a test, replaces textWalkCap, the most pairs a
+	// walk's window holds.
+	walkCap int
 }
 
 // optimizeEveryPairs is how many captured pairs pass between refreshes of

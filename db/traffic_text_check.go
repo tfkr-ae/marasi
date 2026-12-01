@@ -26,8 +26,7 @@ const pairTextCheckFunction = "pair_text_check"
 
 func init() {
 	sqlite.MustRegisterDeterministicScalarFunction(pairTextCheckFunction, 4, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
-		requestRaw, _ := args[0].([]byte)
-		responseRaw, _ := args[1].([]byte)
+		requestRaw, responseRaw := rawMessage(args[0]), rawMessage(args[1])
 		column, ok := args[2].(string)
 		if !ok {
 			return nil, fmt.Errorf("%s: column is %T, not text", pairTextCheckFunction, args[2])
@@ -48,6 +47,20 @@ func init() {
 			return int64(0), nil
 		}
 	})
+}
+
+// rawMessage returns a raw message passed to a check function. Capture
+// stores a message as a BLOB, but the columns are declared TEXT, so a
+// message an older writer bound as a string is TEXT. The index reads either
+// as bytes, and so must a check.
+func rawMessage(value driver.Value) []byte {
+	switch raw := value.(type) {
+	case []byte:
+		return raw
+	case string:
+		return []byte(raw)
+	}
+	return nil
 }
 
 // pairTextCheck reports whether the body index text of column, built from

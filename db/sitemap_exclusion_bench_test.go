@@ -148,7 +148,7 @@ func sameAsPlainCondition(b *testing.B, repo *Repository, text string, exclusion
 		b.Fatal(err)
 	}
 	match.add(`id <= ?`, asOf)
-	translated, err := translateTrafficQuery(text, nil)
+	translated, err := translateTrafficQuery(text, nil, nil)
 	if err != nil {
 		b.Fatal(err)
 	}

@@ -630,6 +630,46 @@ func BenchmarkCountContentTypes(b *testing.B) {
 	})
 }
 
+// BenchmarkRegexCount counts the pairs a common-literal regex on a body
+// matches, and counts them by status_code. A count reads every match, so
+// it keeps the index plan: a walk could not stop early. It decodes and
+// checks every candidate, about 37% of pairs: 520 ms p50 at 100k pairs
+// (Apple M2), so about 5 s at 1M. The target, (P) at 10 s, is a proposal
+// until a 1M run confirms it.
+func BenchmarkRegexCount(b *testing.B) {
+	p := benchProject(b)
+	repo := openRepo(b, p.path)
+	server := service.NewServer(&marasi.Proxy{TrafficRepo: repo}, nil, nil, func() {}, "bench", "bench", p.path)
+	text := fmt.Sprintf("regex(response_body, %q)", commonBodyPattern(p.manifest))
+	target := ledgerbench.Target{Max: 10 * time.Second, Pathological: true}
+	for _, c := range []struct {
+		name string
+		repo func() error
+		url  string
+	}{
+		{"regex-count-common", func() error {
+			_, err := repo.CountTraffic(domain.TrafficCountQuery{Text: text})
+			return err
+		}, "/traffic/count?" + url.Values{"q": {text}}.Encode()},
+		{"regex-count-by-field-common", func() error {
+			_, err := repo.CountTrafficByField(domain.TrafficFieldCountQuery{Text: text, Field: "status_code"})
+			return err
+		}, "/traffic/count/by-field?" + url.Values{"q": {text}, "field": {"status_code"}}.Encode()},
+	} {
+		b.Run(c.name+"/repo", func(b *testing.B) { ledgerbench.Measure(b, target, c.repo) })
+		b.Run(c.name+"/service", func(b *testing.B) {
+			ledgerbench.Measure(b, target, func() error {
+				response := httptest.NewRecorder()
+				server.ServeHTTP(response, httptest.NewRequest(http.MethodGet, c.url, nil))
+				if response.Code != http.StatusOK {
+					return fmt.Errorf("GET %s: %d %s", c.url, response.Code, response.Body)
+				}
+				return nil
+			})
+		})
+	}
+}
+
 // Case 21 adds a node with wideChildren children, one pair each, to a copy
 // of the fixture, under wideHost.
 const (
