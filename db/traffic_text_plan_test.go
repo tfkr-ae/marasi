@@ -192,6 +192,12 @@ func planTranscript(t *testing.T, repo *Repository, asOf uuid.UUID, after uuid.U
 // is complete or still building, and however the walk's window falls.
 func TestTrafficRepo_TextPlansAgree(t *testing.T) {
 	t.Parallel()
+	if raceEnabled {
+		// It reads from one goroutine, so the race detector finds nothing
+		// here, and it slows SQLite about 25 times: 29 s becomes about 12 minutes. CI's test-norace
+		// job runs it.
+		t.Skip("one goroutine sweeping every read shape; the race detector only slows it")
+	}
 	repo, teardown := setupTestDB(t)
 	defer teardown()
 	ids := planPairs(t, repo, 90)

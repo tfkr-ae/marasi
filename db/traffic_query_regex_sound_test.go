@@ -68,6 +68,12 @@ func queryString(s string) string {
 // same text, under either text plan.
 func TestTrafficRepo_RegexOnIndexedTextIsSound(t *testing.T) {
 	t.Parallel()
+	if raceEnabled {
+		// It reads from one goroutine, so the race detector finds nothing
+		// here, and it slows SQLite about 25 times: 9 s becomes about 6 minutes. CI's test-norace
+		// job runs it.
+		t.Skip("one goroutine sweeping every read shape; the race detector only slows it")
+	}
 	repo, teardown := setupTestDB(t)
 	defer teardown()
 	r := rand.New(rand.NewPCG(3, 1))
