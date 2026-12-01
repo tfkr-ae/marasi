@@ -83,10 +83,19 @@ func (t *queryTranslator) regex(e *expr.Expr, args []*expr.Expr) (string, error)
 		column := field.column
 		return "CASE WHEN json_type(" + column + ", ?) = 'text' THEN " +
 			regexMatchFunction + "(json_extract(" + column + ", ?), ?) ELSE 0 END", nil
+	case fieldInteger:
+		if !field.regex {
+			break
+		}
+		// The pattern matches the decimal text, such as "404". A pair with
+		// no value, such as an in-flight pair's status code, never
+		// matches, so NOT regex(...) includes it.
+		t.bind(pattern)
+		return regexMatchFunction + "(CAST(" + field.column + " AS TEXT), ?)", nil
 	case fieldIndexedText:
 		return t.indexedTextRegex(lhs, rhs, name, field.column, pattern)
 	}
-	return "", t.errorAt(lhs, "regex is not supported on %s; use it on a text field such as host or path", name)
+	return "", t.errorAt(lhs, "regex is not supported on %s; use it on a text field such as host or path, or on status_code", name)
 }
 
 // metadataFieldText writes the metadata field with the key path as a query
