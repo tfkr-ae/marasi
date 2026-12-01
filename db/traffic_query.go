@@ -141,6 +141,9 @@ type trafficField struct {
 	// foldCase fieldExactText fields ignore ASCII case, for a value such as
 	// a method whose case means nothing to the researcher.
 	foldCase bool
+	// regex fieldInteger fields accept regex(...), which matches the
+	// value's decimal text.
+	regex bool
 }
 
 // trafficFields declares the fields a traffic query can name.
@@ -171,7 +174,8 @@ var trafficFields = map[string]trafficField{
 	"streamed": {kind: fieldStreamed},
 	// In-flight pairs store -1. Treat that as no status code; status_code:*
 	// matches pairs with a response.
-	"status_code": {kind: fieldInteger, column: "nullif(status_code, -1)", hasPresence: true},
+	// regex(status_code, …) matches its decimal text, as in "^5\\d\\d$".
+	"status_code": {kind: fieldInteger, column: "nullif(status_code, -1)", hasPresence: true, regex: true},
 	// The size sort's expression, so the length index serves it. A pair
 	// with no response has a NULL length.
 	"length":       {kind: fieldInteger, column: lengthKey},

@@ -76,6 +76,16 @@ func TestTrafficRepo_ListTrafficQueryRegex(t *testing.T) {
 		{query: `regex(host, "example") AND NOT regex(path, "(?i)api")`, want: "c"},
 		{query: `NOT (regex(method, "GET") OR regex(method, "POST"))`, want: "d"},
 		{query: `regex(host, "example") AND status_code >= 500`, want: "b"},
+		// status_code matches its decimal text. e is in flight, so it has
+		// no status code: no pattern matches it, and NOT includes it.
+		{query: `regex(status_code, "^5\\d\\d$")`, want: "db"},
+		{query: `regex(status_code, "^(404|503)$")`, want: "dc"},
+		{query: `regex(status_code, "0")`, want: "dcba"},
+		{query: `regex(status_code, ".*")`, want: "dcba"},
+		{query: `regex(status_code, "^-")`, want: ""},
+		{query: `regex(status_code, "^4")`, want: "c"},
+		{query: `NOT regex(status_code, "^5")`, want: "eca"},
+		{query: `regex(status_code, "^[45]") AND regex(host, "example")`, want: "cb"},
 	} {
 		t.Run("should list "+strconv.Quote(test.want)+" for "+test.query, func(t *testing.T) {
 			assertListed(t, repo, ids, test.query, test.want)
@@ -134,6 +144,10 @@ func TestTrafficRepo_RegexCountAndSelection(t *testing.T) {
 			codes: []domain.TrafficFieldCount{{Value: "", Count: 1}}},
 		{query: `regex(path, "^/api/") OR regex(method, "^PO")`, want: "abd",
 			codes: []domain.TrafficFieldCount{{Value: "200", Count: 1}, {Value: "500", Count: 1}, {Value: "503", Count: 1}}},
+		{query: `regex(status_code, "^5")`, want: "bd",
+			codes: []domain.TrafficFieldCount{{Value: "500", Count: 1}, {Value: "503", Count: 1}}},
+		{query: `NOT regex(status_code, "^5")`, want: "ace",
+			codes: []domain.TrafficFieldCount{{Value: "200", Count: 1}, {Value: "404", Count: 1}, {Value: "", Count: 1}}},
 		{query: `regex(host, "nothing-matches")`, want: ""},
 	} {
 		t.Run("should count, count by field and select "+strconv.Quote(test.want)+" for "+test.query, func(t *testing.T) {
