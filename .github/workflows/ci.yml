@@ -17,6 +17,20 @@ jobs:
           cache: true
       - run: go test -v -race -timeout 20m ./...
 
+  # Tests that sweep many reads from one goroutine skip under the race
+  # detector, which finds nothing there and slows SQLite about 25 times.
+  # This job runs them. -short skips only the capture benchmarks, which
+  # time the machine.
+  test-norace:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: go test -v -short -timeout 20m ./...
+
   lint:
     runs-on: ubuntu-latest
     steps:
