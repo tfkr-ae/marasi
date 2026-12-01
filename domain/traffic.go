@@ -305,6 +305,19 @@ type RequestResponseRow struct {
 	// Streamed is the pair's streamed state, nil for a pair that is not a
 	// streamed pair.
 	Streamed *StreamedState
+	// IndexCut reports which of the pair's bodies text search reads only
+	// in part.
+	IndexCut IndexCut
+}
+
+// IndexCut reports which of a pair's bodies the search index holds cut to
+// its first 256 KB of text (docs/adr/2026-12-01-indexed-body-text-is-capped.md):
+// text and regex search do not find text past the cut. Both are false for a
+// pair not yet indexed, or indexed before the cut was recorded until the
+// index_body_cut job reaches it.
+type IndexCut struct {
+	RequestBody  bool
+	ResponseBody bool
 }
 
 // Prettified holds the prettified copies of a pair's request and response
@@ -344,6 +357,8 @@ type RequestResponseSummary struct {
 	Streamed *StreamedState
 	// GRPCStatus is as in ProxyResponse.
 	GRPCStatus *int
+	// IndexCut is as in RequestResponseRow.
+	IndexCut IndexCut
 }
 
 // ContentTypeCount is the number of request-response pairs with one response

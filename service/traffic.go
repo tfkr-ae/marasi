@@ -218,6 +218,8 @@ type trafficSummary struct {
 	Streamed *streamedState `json:"streamed"`
 	// GRPCStatus is as in trafficDetail.
 	GRPCStatus *int `json:"grpc_status,omitempty"`
+	// IndexCut is as in trafficDetail.
+	IndexCut trafficIndexCut `json:"index_cut"`
 }
 
 // trafficDetail is the GET /traffic/{id} response body.
@@ -249,6 +251,23 @@ type trafficDetail struct {
 	// from its trailers or a trailers-only head. It is left out for a
 	// pair that is not gRPC, and for pairs stored before it was recorded.
 	GRPCStatus *int `json:"grpc_status,omitempty"`
+	// IndexCut reports which of the pair's bodies text search reads only
+	// in part.
+	IndexCut trafficIndexCut `json:"index_cut"`
+}
+
+// trafficIndexCut reports which of a pair's bodies the search index holds
+// cut to its first 256 KB of text (docs/adr/2026-12-01-indexed-body-text-is-capped.md).
+// Text and regex search do not find text past the cut. Both are false for a
+// pair not yet indexed.
+type trafficIndexCut struct {
+	RequestBody  bool `json:"request_body"`
+	ResponseBody bool `json:"response_body"`
+}
+
+// trafficIndexCutFromDomain maps a pair's index cut to its response form.
+func trafficIndexCutFromDomain(cut domain.IndexCut) trafficIndexCut {
+	return trafficIndexCut{RequestBody: cut.RequestBody, ResponseBody: cut.ResponseBody}
 }
 
 // streamedState is a streamed pair's message framing per streamed
@@ -930,6 +949,7 @@ func trafficSummaryFromDomain(item *domain.RequestResponseSummary) trafficSummar
 		OriginProtocol: item.OriginProtocol,
 		Streamed:       streamedStateFromDomain(item.Streamed),
 		GRPCStatus:     item.GRPCStatus,
+		IndexCut:       trafficIndexCutFromDomain(item.IndexCut),
 	}
 	return summary
 }
@@ -977,6 +997,7 @@ func trafficDetailFromRow(row *domain.RequestResponseRow) trafficDetail {
 		OriginProtocol: row.Request.OriginProtocol,
 		Streamed:       streamedStateFromDomain(row.Streamed),
 		GRPCStatus:     row.Response.GRPCStatus,
+		IndexCut:       trafficIndexCutFromDomain(row.IndexCut),
 	}
 }
 

@@ -337,9 +337,9 @@ func (repo *Repository) ListArmoryRunTraffic(runID uuid.UUID, cursor *uuid.UUID,
 			  request.client_protocol, request.origin_protocol,
 		request.request_framing, request.response_framing, request.request_stream_ending, request.response_stream_ending, request.grpc_status,
 		request.metadata,
-		pair_highlight.highlight, pair_number.number
+		pair_highlight.highlight, pair_number.number, ` + indexCutColumns + `
 		FROM armory_entry
-		JOIN request ON request.id = armory_entry.request_id` + highlightJoin + numberJoin + `
+		JOIN request ON request.id = armory_entry.request_id` + highlightJoin + numberJoin + indexCutJoin + `
 		WHERE armory_entry.run_id = ?`
 	args := []any{runID}
 	if cursor != nil {

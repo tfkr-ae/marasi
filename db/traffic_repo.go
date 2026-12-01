@@ -55,6 +55,7 @@ type dbRequestResponse struct {
 	// GRPCStatus is NULL for a pair that is not gRPC
 	// (db/migrations/00032_pair_grpc_status.sql).
 	GRPCStatus sql.NullInt64 `db:"grpc_status"`
+	dbIndexCut
 }
 
 // dbRequestResponseSummary represents a summarized version of a request and response entry
@@ -91,6 +92,7 @@ type dbRequestResponseSummary struct {
 	dbStreamedState
 	// GRPCStatus is as in dbRequestResponse.
 	GRPCStatus sql.NullInt64 `db:"grpc_status"`
+	dbIndexCut
 }
 
 type dbNoteSummary struct {
@@ -232,6 +234,7 @@ func toDomainRequestResponseRow(dbReqRes *dbRequestResponse) *domain.RequestResp
 	row.Highlight = highlightOf(dbReqRes.Highlight)
 	row.Route = routeOf(dbReqRes.UpstreamProxyName, dbReqRes.UpstreamProxyAddress)
 	row.Streamed = dbReqRes.state()
+	row.IndexCut = dbReqRes.indexCut()
 
 	return row
 }
@@ -316,6 +319,7 @@ func toDomainRequestResponseSummary(dbSummary *dbRequestResponseSummary) *domain
 	reqResSummary.Route = routeOf(dbSummary.UpstreamProxyName, dbSummary.UpstreamProxyAddress)
 	reqResSummary.Streamed = dbSummary.state()
 	reqResSummary.GRPCStatus = grpcStatusOf(dbSummary.GRPCStatus)
+	reqResSummary.IndexCut = dbSummary.indexCut()
 
 	return reqResSummary
 }
@@ -473,12 +477,13 @@ func (repo *Repository) GetRequestResponseRow(id uuid.UUID) (*domain.RequestResp
 			  r.upstream_proxy_name, r.upstream_proxy_address,
 			  r.client_protocol, r.origin_protocol,
 			  r.request_framing, r.response_framing, r.request_stream_ending, r.response_stream_ending, r.grpc_status,
-			  r.metadata, n.note, h.highlight, pn.number, ` + prettifiedColumns + `
+			  r.metadata, n.note, h.highlight, pn.number, ` + prettifiedColumns + `, ` + indexCutColumns + `
 			  FROM request r
 			  LEFT JOIN notes n ON r.id = n.request_id
 			  LEFT JOIN pair_highlight h ON h.request_id = r.id
 			  LEFT JOIN pair_number pn ON pn.request_id = r.id
 			  LEFT JOIN pair_prettified p ON p.request_id = r.id
+			  LEFT JOIN traffic_index_key index_cut ON index_cut.request_id = r.id
 			  WHERE r.id = ?`
 
 	err := repo.dbConn.Get(&dbRow, query, id)
@@ -502,12 +507,13 @@ func (repo *Repository) GetRequestResponseRows(ids []uuid.UUID) ([]*domain.Reque
 			  r.upstream_proxy_name, r.upstream_proxy_address,
 			  r.client_protocol, r.origin_protocol,
 			  r.request_framing, r.response_framing, r.request_stream_ending, r.response_stream_ending, r.grpc_status,
-			  r.metadata, n.note, h.highlight, pn.number, ` + prettifiedColumns + `
+			  r.metadata, n.note, h.highlight, pn.number, ` + prettifiedColumns + `, ` + indexCutColumns + `
 			  FROM request r
 			  LEFT JOIN notes n ON r.id = n.request_id
 			  LEFT JOIN pair_highlight h ON h.request_id = r.id
 			  LEFT JOIN pair_number pn ON pn.request_id = r.id
 			  LEFT JOIN pair_prettified p ON p.request_id = r.id
+			  LEFT JOIN traffic_index_key index_cut ON index_cut.request_id = r.id
 			  WHERE r.id IN (?)`
 
 	query, args, err := sqlx.In(query, ids)
@@ -549,8 +555,8 @@ func (repo *Repository) GetRequestResponseSummary() ([]*domain.RequestResponseSu
 			  client_protocol, origin_protocol,
 			  ` + streamedStateColumns + `, grpc_status,
 			  metadata,
-			  pair_highlight.highlight, pair_number.number
-			  FROM request` + highlightJoin + numberJoin + `
+			  pair_highlight.highlight, pair_number.number, ` + indexCutColumns + `
+			  FROM request` + highlightJoin + numberJoin + indexCutJoin + `
 			  ORDER BY id ASC`
 
 	err := repo.dbConn.Select(&dbSummary, query)
@@ -702,11 +708,12 @@ func (repo *Repository) ListNotes(cursor *uuid.UUID, limit int) ([]*domain.Reque
 			  r.client_protocol, r.origin_protocol,
 			  r.request_framing, r.response_framing, r.request_stream_ending, r.response_stream_ending, r.grpc_status,
 			  r.metadata,
-			  n.note, h.highlight, pn.number
+			  n.note, h.highlight, pn.number, ` + indexCutColumns + `
 			  FROM request r
 			  INNER JOIN notes n ON r.id = n.request_id
 			  LEFT JOIN pair_highlight h ON h.request_id = r.id
 			  LEFT JOIN pair_number pn ON pn.request_id = r.id
+			  LEFT JOIN traffic_index_key index_cut ON index_cut.request_id = r.id
 			  WHERE n.note IS NOT NULL AND n.note != ''`
 	args := make([]any, 0, 2)
 	if cursor != nil {
@@ -752,8 +759,8 @@ func (repo *Repository) SearchByMetadata(path string, value any) ([]*domain.Requ
 			  client_protocol, origin_protocol,
 			  ` + streamedStateColumns + `, grpc_status,
 			  metadata,
-			  pair_highlight.highlight, pair_number.number
-			  FROM request` + highlightJoin + numberJoin + `
+			  pair_highlight.highlight, pair_number.number, ` + indexCutColumns + `
+			  FROM request` + highlightJoin + numberJoin + indexCutJoin + `
 			  WHERE json_extract(metadata, ?) = ?
 			  ORDER BY id ASC`
 

@@ -206,8 +206,8 @@ func TestJobs(t *testing.T) {
 		seedUnindexedProject(t, path, 5)
 		server, lifecycle, subscriber := newIndexServer(t)
 		openProjectPath(t, lifecycle, path)
-		// The intercepted_count job runs last, so its completion ends the first open's jobs.
-		if !jobCompleted(subscriber, domain.JobInterceptedCount, 30*time.Second) {
+		// The index_body_cut job runs last, so its completion ends the first open's jobs.
+		if !jobCompleted(subscriber, domain.JobIndexCut, 30*time.Second) {
 			t.Fatal("the first build did not complete")
 		}
 		pacer := paceIndexBuild(lifecycle, path)
@@ -239,8 +239,8 @@ func TestJobs(t *testing.T) {
 		seedUnindexedProject(t, path, 5)
 		server, lifecycle, subscriber := newIndexServer(t)
 		openProjectPath(t, lifecycle, path)
-		// The intercepted_count job runs last, so its completion ends the first open's jobs.
-		if !jobCompleted(subscriber, domain.JobInterceptedCount, 30*time.Second) {
+		// The index_body_cut job runs last, so its completion ends the first open's jobs.
+		if !jobCompleted(subscriber, domain.JobIndexCut, 30*time.Second) {
 			t.Fatal("the first build did not complete")
 		}
 		pacer := paceIndexBuild(lifecycle, path)

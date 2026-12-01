@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
+	"github.com/tfkr-ae/marasi/domain"
 )
 
 // trafficIndexRow is the searchable text of a pair's request and response,
@@ -79,18 +80,63 @@ func (c bodyIndexColumn) response() bool {
 }
 
 // text returns the column's index text for a stored pair, or nil when it
-// indexes nothing. Heads are always indexed. Bodies are decoded by their
-// Content-Encoding, and a body is left out when it is binary.
+// indexes nothing. Heads are always indexed whole. Bodies are decoded by
+// their Content-Encoding, a body is left out when it is binary, and a body's
+// text is cut to its first maxIndexedBodyText bytes
+// (docs/adr/2026-12-01-indexed-body-text-is-capped.md).
 func (c bodyIndexColumn) text(pair storedPair) any {
+	text, _ := c.cutText(pair)
+	return text
+}
+
+// cutText returns the column's index text as text does, and whether a body
+// was cut to maxIndexedBodyText to make it.
+func (c bodyIndexColumn) cutText(pair storedPair) (any, bool) {
 	raw := pair.RequestRaw
 	if c.response() {
 		raw = pair.ResponseRaw
 	}
 	head, body := splitHTTPMessage(raw)
 	if c == requestHeadColumn || c == responseHeadColumn {
-		return indexableHead(head)
+		return indexableHead(head), false
 	}
-	return indexableMessageBody(head, body)
+	text, ok := indexableMessageBody(head, body).(string)
+	if !ok {
+		return nil, false
+	}
+	return capIndexedText(text)
+}
+
+// maxIndexedBodyText caps the text the body index holds for one body. FTS5
+// indexed an 11 MB base64 body in about 13 s, about 1.2 s per MB, holding
+// the project's single connection throughout; 256 KB indexes in a fraction
+// of a second (docs/adr/2026-12-01-indexed-body-text-is-capped.md).
+const maxIndexedBodyText = 256 << 10
+
+// capIndexedText returns the first maxIndexedBodyText bytes of text, cut back
+// to the start of a rune so the text stays valid UTF-8, and whether it cut.
+func capIndexedText(text string) (string, bool) {
+	if len(text) <= maxIndexedBodyText {
+		return text, false
+	}
+	end := maxIndexedBodyText
+	for end > 0 && !utf8.RuneStart(text[end]) {
+		end--
+	}
+	return text[:end], true
+}
+
+// bodyCut records which of a pair's bodies the body index holds cut to
+// maxIndexedBodyText.
+type bodyCut struct {
+	request, response bool
+}
+
+// bodyCutOf returns which of the stored pair's bodies index cut.
+func bodyCutOf(pair storedPair) bodyCut {
+	_, request := requestBodyColumn.cutText(pair)
+	_, response := responseBodyColumn.cutText(pair)
+	return bodyCut{request: request, response: response}
 }
 
 // rawArguments returns the SQL arguments that pass a check function the raw
@@ -103,15 +149,18 @@ func (c bodyIndexColumn) rawArguments(table string) string {
 	return table + ".request_raw, NULL"
 }
 
-// newTrafficIndexRow builds the body index row for a stored pair.
-func newTrafficIndexRow(pair storedPair) trafficIndexRow {
+// newTrafficIndexRow builds the body index row for a stored pair, and
+// reports which of its bodies the row holds cut.
+func newTrafficIndexRow(pair storedPair) (trafficIndexRow, bodyCut) {
+	requestBody, requestCut := requestBodyColumn.cutText(pair)
+	responseBody, responseCut := responseBodyColumn.cutText(pair)
 	return trafficIndexRow{
 		rowID:        pair.IndexRowID,
 		requestHead:  requestHeadColumn.text(pair),
-		requestBody:  requestBodyColumn.text(pair),
+		requestBody:  requestBody,
 		responseHead: responseHeadColumn.text(pair),
-		responseBody: responseBodyColumn.text(pair),
-	}
+		responseBody: responseBody,
+	}, bodyCut{request: requestCut, response: responseCut}
 }
 
 // newAnnotationIndexRow builds the annotation index row for a pair.
@@ -159,10 +208,44 @@ func indexBodies(tx sqlx.Ext, id uuid.UUID) error {
 	if err != nil {
 		return fmt.Errorf("reading pair %s to index: %w", id, err)
 	}
-	if err := writeTrafficIndexRow(tx, newTrafficIndexRow(pair)); err != nil {
+	row, cut := newTrafficIndexRow(pair)
+	if err := writeTrafficIndexRow(tx, row); err != nil {
+		return fmt.Errorf("indexing pair %s: %w", id, err)
+	}
+	if err := writeBodyCut(tx, pair.IndexRowID, cut); err != nil {
 		return fmt.Errorf("indexing pair %s: %w", id, err)
 	}
 	return nil
+}
+
+// indexCutJoin attaches each pair's body cut flags to a read of request, as
+// index_cut.request_body_cut and index_cut.response_body_cut. Both are NULL
+// for a pair not yet keyed in the index. The subquery leaves out the key's
+// id, so the reads' bare id stays request's; SQLite flattens it into a
+// plain join on the key's request_id index.
+const indexCutJoin = ` LEFT JOIN (SELECT request_id, request_body_cut, response_body_cut FROM traffic_index_key) index_cut
+	ON index_cut.request_id = request.id`
+
+// indexCutColumns selects the flags indexCutJoin attaches.
+const indexCutColumns = `index_cut.request_body_cut, index_cut.response_body_cut`
+
+// dbIndexCut holds the columns indexCutColumns selects. NULL reads as not cut.
+type dbIndexCut struct {
+	RequestBodyCut  sql.NullBool `db:"request_body_cut"`
+	ResponseBodyCut sql.NullBool `db:"response_body_cut"`
+}
+
+// indexCut returns the flags as the domain reports them.
+func (c dbIndexCut) indexCut() domain.IndexCut {
+	return domain.IndexCut{RequestBody: c.RequestBodyCut.Bool, ResponseBody: c.ResponseBodyCut.Bool}
+}
+
+// writeBodyCut records on the pair's traffic_index_key row which of its
+// bodies the body index holds cut (db/migrations/00036_index_body_cut.sql).
+func writeBodyCut(tx sqlx.Execer, indexRowID int64, cut bodyCut) error {
+	_, err := tx.Exec(`UPDATE traffic_index_key SET request_body_cut = ?, response_body_cut = ? WHERE id = ?`,
+		cut.request, cut.response, indexRowID)
+	return err
 }
 
 // indexAnnotations writes the annotation index row for the pair with id,
