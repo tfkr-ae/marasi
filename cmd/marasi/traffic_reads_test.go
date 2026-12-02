@@ -62,6 +62,12 @@ func TestTrafficReadCommands(t *testing.T) {
 			stderr: "as_of=" + bulkAsOf + "\n" + sitemapBuildingNotice + "\n" + indexBuildingNotice + "\n",
 		},
 		{
+			name: "count by grpc status", args: []string{"traffic", "count", "--by", "grpc_status", "-q", "metadata.armory_run_id = \"r\""},
+			status: http.StatusOK, body: `{"items":[{"value":"3","count":2},{"value":"0","count":1},{"value":"","count":1}],"as_of":"` + bulkAsOf + `","index":{"complete":true}}`, path: "/traffic/count/by-field",
+			query:  url.Values{"field": {"grpc_status"}, "q": {"metadata.armory_run_id = \"r\""}},
+			stdout: "GRPC STATUS  PAIRS\n3            2\n0            1\n-            1\nGRPC STATUS  PAIRS\n", stderr: "as_of=" + bulkAsOf + "\n",
+		},
+		{
 			name: "count by field with no pairs", args: []string{"traffic", "count", "--by", "length"},
 			status: http.StatusOK, body: `{"items":[],"as_of":null,"index":{"complete":true}}`, path: "/traffic/count/by-field",
 			query: url.Values{"field": {"length"}},

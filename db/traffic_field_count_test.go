@@ -267,3 +267,56 @@ func TestTrafficRepo_CountTrafficByFieldForAnArmoryRun(t *testing.T) {
 		}
 	}
 }
+
+// insertGRPCResponse writes a 200 response with the grpc-status to the pair
+// id; a nil status writes a plain HTTP response.
+func insertGRPCResponse(t *testing.T, repo *Repository, id uuid.UUID, grpcStatus *int) {
+	t.Helper()
+	err := repo.InsertResponse(&domain.ProxyResponse{
+		ID:          id,
+		Status:      "200 OK",
+		StatusCode:  200,
+		ContentType: "application/grpc",
+		Length:      "0",
+		Raw:         []byte{},
+		Metadata:    map[string]any{},
+		RespondedAt: time.Now(),
+		GRPCStatus:  grpcStatus,
+	})
+	if err != nil {
+		t.Fatalf("inserting response: %v", err)
+	}
+}
+
+// The Armory groups a gRPC run's traffic by the grpc-status each call ended
+// with, since its HTTP status is almost always 200.
+func TestTrafficRepo_CountTrafficByGRPCStatus(t *testing.T) {
+	t.Parallel()
+	repo, teardown := setupTestDB(t)
+	defer teardown()
+
+	status := func(n int) *int { return &n }
+	run := uuid.Must(uuid.NewV7())
+	insertGRPCResponse(t, repo, testRequest(t, repo, map[string]any{"armory_run_id": run}), status(0))
+	insertGRPCResponse(t, repo, testRequest(t, repo, map[string]any{"armory_run_id": run}), status(3))
+	insertGRPCResponse(t, repo, testRequest(t, repo, map[string]any{"armory_run_id": run}), status(3))
+	asOf := testRequest(t, repo, map[string]any{"armory_run_id": run})
+	insertGRPCResponse(t, repo, asOf, nil)
+	insertGRPCResponse(t, repo, testRequest(t, repo, map[string]any{"armory_run_id": run}), status(7))
+	insertGRPCResponse(t, repo, testRequest(t, repo, map[string]any{"armory_run_id": uuid.Must(uuid.NewV7())}), status(3))
+	text := `metadata.armory_run_id = "` + run.String() + `"`
+
+	t.Run("should count the run's pairs by grpc_status, with plain HTTP pairs under an empty value", func(t *testing.T) {
+		got, err := repo.CountTrafficByField(domain.TrafficFieldCountQuery{Text: text, AsOf: &asOf, Field: "grpc_status"})
+		if err != nil {
+			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
+		}
+		want := []domain.TrafficFieldCount{{Value: "3", Count: 2}, {Value: "0", Count: 1}, {Value: "", Count: 1}}
+		if !slices.Equal(fieldCounts(got), want) {
+			t.Fatalf("\nwanted:\n%+v\ngot:\n%+v", want, fieldCounts(got))
+		}
+		if got.AsOf == nil || *got.AsOf != asOf {
+			t.Fatalf("\nwanted:\n%s\ngot:\n%v", asOf, got.AsOf)
+		}
+	})
+}

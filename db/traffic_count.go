@@ -60,6 +60,7 @@ func trafficCountSQL(match trafficMatch) string {
 // countFields are the expressions CountTrafficByField counts by, the ones a
 // traffic query compares for the same field. A pair with no value has NULL.
 var countFields = map[string]string{
+	"grpc_status": trafficFields["grpc_status"].column,
 	"length":      trafficFields["length"].column,
 	"status_code": trafficFields["status_code"].column,
 }

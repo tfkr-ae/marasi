@@ -104,7 +104,7 @@ func TestTrafficCountByField(t *testing.T) {
 	asOf := uuid.MustParse("01938032-1b17-7243-b035-e6a9f4645904")
 
 	t.Run("should pass field, q, exclude and as_of to the repository and return every count with the as_of used", func(t *testing.T) {
-		for _, field := range []string{"status_code", "length"} {
+		for _, field := range []string{"status_code", "length", "grpc_status"} {
 			repo := &fieldCountingTrafficRepository{result: domain.TrafficFieldCounts{
 				Counts:   []*domain.TrafficFieldCount{{Value: "404", Count: 3}, {Value: "", Count: 1}},
 				AsOf:     &asOf,
@@ -163,11 +163,11 @@ func TestTrafficCountByField(t *testing.T) {
 	})
 
 	t.Run("should return 400 invalid_count_field for a field it cannot count by", func(t *testing.T) {
-		repo := &fieldCountingTrafficRepository{err: fmt.Errorf("%w: %q; count by one of length, status_code", domain.ErrInvalidCountField, "host")}
+		repo := &fieldCountingTrafficRepository{err: fmt.Errorf("%w: %q; count by one of grpc_status, length, status_code", domain.ErrInvalidCountField, "host")}
 
 		response := serve(repo, "/traffic/count/by-field?field=host")
 
-		want := "{\"error\":\"invalid_count_field\",\"message\":\"invalid count field: \\\"host\\\"; count by one of length, status_code\"}\n"
+		want := "{\"error\":\"invalid_count_field\",\"message\":\"invalid count field: \\\"host\\\"; count by one of grpc_status, length, status_code\"}\n"
 		if response.Code != http.StatusBadRequest || response.Body.String() != want {
 			t.Fatalf("\nwanted:\n400 %s\ngot:\n%d %s", want, response.Code, response.Body)
 		}

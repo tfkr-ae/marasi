@@ -51,7 +51,7 @@ func init() {
 
 	trafficCountFilter = addTrafficQueryFlags(trafficCountCmd, false)
 	trafficCountCmd.Flags().StringVar(&trafficCountAfter, "after", "", "Count only pairs with an id above this UUID, such as a page's as_of")
-	trafficCountCmd.Flags().StringVar(&trafficCountBy, "by", "", "Count the pairs per value of a field: "+strings.Join(domain.CountFields, " or "))
+	trafficCountCmd.Flags().StringVar(&trafficCountBy, "by", "", "Count the pairs per value of a field, one of "+strings.Join(domain.CountFields, ", "))
 
 	flags = trafficValidateCmd.Flags()
 	flags.StringVarP(&trafficValidateQuery, "query", "q", "", "AIP-160 query to check; see traffic list --help")
@@ -128,14 +128,16 @@ past the service's cap prints with a trailing +.
 above one. Pass a traffic list page's as_of with --after to count the
 matches captured since that page.
 
---by status_code or --by length counts the matching pairs per value of
-that field, most pairs first, with no cap. A pair with no value yet, such
-as one with no response, counts under -. stderr shows the as_of the counts
+--by status_code, --by length or --by grpc_status counts the matching
+pairs per value of that field, most pairs first, with no cap. A pair with
+no value yet, such as one with no response, counts under -; so does a pair
+that is not gRPC under --by grpc_status. stderr shows the as_of the counts
 stop at; pass it back with --as-of to count the same pairs again. --by does
 not take --after.`,
 	Example: `  marasi traffic count -q 'status_code >= 500'
   marasi traffic count --after "$AS_OF"
-  marasi traffic count --by status_code -q 'metadata.armory_run_id = "'"$RUN"'"'`,
+  marasi traffic count --by status_code -q 'metadata.armory_run_id = "'"$RUN"'"'
+  marasi traffic count --by grpc_status -q 'metadata.armory_run_id = "'"$RUN"'"'`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		query := url.Values{}
@@ -196,7 +198,7 @@ not take --after.`,
 // match query per value of the --by field.
 func runTrafficCountByField(cmd *cobra.Command, query url.Values) error {
 	if !slices.Contains(domain.CountFields, trafficCountBy) {
-		return fmt.Errorf("--by must be %s", strings.Join(domain.CountFields, " or "))
+		return fmt.Errorf("--by must be one of %s", strings.Join(domain.CountFields, ", "))
 	}
 	if cmd.Flags().Changed("after") {
 		return errors.New("--by does not take --after; pass --as-of")
