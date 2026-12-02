@@ -57,6 +57,8 @@ func TestArmoryCommands(t *testing.T) {
 		{name: "run create", args: []string{"armory", "run", "create", "--template", templateID, "--attack-type", "tandem", "--wordlist", "users", "--wordlist", "passwords", "--http", "--max-concurrent", "4"}, response: run, method: http.MethodPost, path: "/armory/run", body: `{"template_id":"` + templateID + `","attack_type":"tandem","wordlists":["users","passwords"],"use_https":false,"max_concurrent":4}`, wantStderr: "armory run " + runID + " created successfully\n"},
 		{name: "run validate", args: []string{"armory", "run", "validate", "--raw-file", rawFile, "--attack-type", "harpoon"}, response: "{\"status\":\"ok\"}\n", method: http.MethodPost, path: "/armory/run/validate", body: `{"raw_template":"GET /@@ HTTP/1.1\r\nHost: example.com\r\n\r\n","attack_type":"harpoon","wordlists":[]}`, wantStdout: "status: ok\n"},
 		{name: "run start", args: []string{"armory", "run", "start", runID}, response: run, method: http.MethodPost, path: "/armory/run/" + runID + "/start", wantStderr: "armory run " + runID + " started successfully\n"},
+		{name: "run pause", args: []string{"armory", "run", "pause", runID}, response: run, method: http.MethodPost, path: "/armory/run/" + runID + "/pause", wantStderr: "armory run " + runID + " paused successfully\n"},
+		{name: "run resume", args: []string{"armory", "run", "resume", runID}, response: run, method: http.MethodPost, path: "/armory/run/" + runID + "/resume", wantStderr: "armory run " + runID + " resumed successfully\n"},
 		{name: "run cancel", args: []string{"armory", "run", "cancel", runID}, response: run, method: http.MethodPost, path: "/armory/run/" + runID + "/cancel", wantStderr: "armory run " + runID + " cancelled successfully\n"},
 		{name: "run delete", args: []string{"armory", "run", "delete", runID}, response: `{"id":"` + runID + `"}` + "\n", method: http.MethodDelete, path: "/armory/run/" + runID, wantStderr: "armory run " + runID + " deleted successfully\n"},
 		{name: "run failed attempts", args: []string{"armory", "run", "failed-attempts", runID}, response: failedAttempts, method: http.MethodGet, path: "/armory/run/" + runID + "/failed-attempts", wantStdout: "id: " + templateID + "\npayloads: 0=\"abc\", 1=\"a\\nb\"\nerror: message 1: line 7 column 10: bad\ncreated_at: 2026-01-02T03:04:05Z\n"},
@@ -174,6 +176,28 @@ func TestArmoryCommandOptions(t *testing.T) {
 		startCannedControlAPI(t, errorDir, "work", http.StatusBadRequest, `{"error":"invalid_armory_request"}`)
 		stdout, stderr, err = runMarasi(binary, "--config-dir", errorDir, "--instance", "work", "armory", "template", "create", "--name", "Login", "--json")
 		assertJSONCommandError(t, stdout, stderr, err, "creating Armory template: invalid_armory_request")
+	})
+
+	t.Run("should pass pause and resume bodies through in JSON mode", func(t *testing.T) {
+		runID := "01938032-1b17-7243-b035-e6a9f4645904"
+		for _, command := range []string{"pause", "resume"} {
+			configDir := serviceConfigDir(t)
+			body := `{"id":"` + runID + `","status":"paused"}` + "\n"
+			startCannedControlAPI(t, configDir, "work", http.StatusOK, body)
+			stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "armory", "run", command, runID, "--json")
+			if err != nil || stdout != body || stderr != "" {
+				t.Fatalf("\nwanted:\nbyte-for-byte JSON body from %s\ngot:\nstdout %q, stderr %q, error %v", command, stdout, stderr, err)
+			}
+		}
+	})
+
+	t.Run("should mention paused runs in run list and cancel help", func(t *testing.T) {
+		for _, args := range [][]string{{"armory", "run", "list", "--help"}, {"armory", "run", "cancel", "--help"}} {
+			stdout, _, err := runMarasi(binary, args...)
+			if err != nil || !strings.Contains(stdout, "paused") {
+				t.Fatalf("\nwanted:\nhelp mentioning paused for %v\ngot:\n%q, error %v", args, stdout, err)
+			}
+		}
 	})
 
 	t.Run("should print why an Armory run was refused", func(t *testing.T) {

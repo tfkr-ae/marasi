@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
+	armorymanager "github.com/tfkr-ae/marasi/armory"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/stream"
 )
@@ -508,39 +509,54 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 		writeJSON(w, r, http.StatusOK, armoryRunFromDomain(run))
 	})
 
-	mux.HandleFunc("POST /armory/run/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseArmoryID(w, r)
-		if !ok {
-			return
-		}
-		runMutationMu.Lock()
-		defer runMutationMu.Unlock()
-		armoryService, ok := armoryService(proxy)
-		if !ok || armoryService.Repo() == nil {
-			writeArmoryError(w, r, http.StatusNotFound, "not_found")
-			return
-		}
-		if _, ok := getArmoryRun(w, r, proxy, id); !ok {
-			return
-		}
-		if !armoryRunIsActive(armoryService, id) {
-			writeArmoryError(w, r, http.StatusConflict, "run_not_active")
-			return
-		}
-		if err := armoryService.CancelRun(id); err != nil {
-			if !armoryRunIsActive(armoryService, id) {
-				writeArmoryError(w, r, http.StatusConflict, "run_not_active")
+	for _, command := range []armoryRunCommand{
+		{
+			action: "cancel",
+			apply:  marasi.ArmoryService.CancelRun,
+			refused: func(service marasi.ArmoryService, id uuid.UUID, _ error) string {
+				if !armoryRunIsActive(service, id) {
+					return "run_not_active"
+				}
+				return ""
+			},
+		},
+		{action: "pause", apply: marasi.ArmoryService.PauseRun, refused: refusedWith(armorymanager.ErrRunNotInProgress, "run_not_in_progress")},
+		{action: "resume", apply: marasi.ArmoryService.ResumeRun, refused: refusedWith(armorymanager.ErrRunNotPaused, "run_not_paused")},
+	} {
+		mux.HandleFunc("POST /armory/run/{id}/"+command.action, func(w http.ResponseWriter, r *http.Request) {
+			id, ok := parseArmoryID(w, r)
+			if !ok {
 				return
 			}
-			writeArmoryError(w, r, http.StatusInternalServerError, "internal_server_error")
-			return
-		}
-		run, ok := getArmoryRun(w, r, proxy, id)
-		if !ok {
-			return
-		}
-		writeJSON(w, r, http.StatusOK, armoryRunFromDomain(run))
-	})
+			runMutationMu.Lock()
+			defer runMutationMu.Unlock()
+			armoryService, ok := armoryService(proxy)
+			if !ok || armoryService.Repo() == nil {
+				writeArmoryError(w, r, http.StatusNotFound, "not_found")
+				return
+			}
+			if _, ok := getArmoryRun(w, r, proxy, id); !ok {
+				return
+			}
+			if code := command.refused(armoryService, id, nil); code != "" {
+				writeArmoryError(w, r, http.StatusConflict, code)
+				return
+			}
+			if err := command.apply(armoryService, id); err != nil {
+				if code := command.refused(armoryService, id, err); code != "" {
+					writeArmoryError(w, r, http.StatusConflict, code)
+					return
+				}
+				writeArmoryError(w, r, http.StatusInternalServerError, "internal_server_error")
+				return
+			}
+			run, ok := getArmoryRun(w, r, proxy, id)
+			if !ok {
+				return
+			}
+			writeJSON(w, r, http.StatusOK, armoryRunFromDomain(run))
+		})
+	}
 
 	mux.HandleFunc("DELETE /armory/run/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id, ok := parseArmoryID(w, r)
@@ -583,10 +599,10 @@ func parseArmoryRunStatusFilter(r *http.Request) (map[domain.ArmoryRunStatus]boo
 		for _, name := range strings.Split(value, ",") {
 			status := domain.ArmoryRunStatus(name)
 			switch status {
-			case domain.ArmoryRunDraft, domain.ArmoryRunInProgress, domain.ArmoryRunCompleted, domain.ArmoryRunFailed, domain.ArmoryRunCancelled:
+			case domain.ArmoryRunDraft, domain.ArmoryRunInProgress, domain.ArmoryRunPaused, domain.ArmoryRunCompleted, domain.ArmoryRunFailed, domain.ArmoryRunCancelled:
 				statuses[status] = true
 			default:
-				return nil, fmt.Errorf("status %q is not draft, in_progress, complete, failed or cancelled", name)
+				return nil, fmt.Errorf("status %q is not draft, in_progress, paused, complete, failed or cancelled", name)
 			}
 		}
 	}
@@ -594,14 +610,16 @@ func parseArmoryRunStatusFilter(r *http.Request) (map[domain.ArmoryRunStatus]boo
 }
 
 // listProjectArmoryRuns returns every run in the project, oldest first, with
-// in_progress reported for exactly the runs in one ActiveRunIDs snapshot.
+// in_progress or paused reported for exactly the runs in one ActiveRunIDs
+// snapshot. An active run reads paused when its row says so, and in_progress
+// otherwise.
 //
 // The rows are read before the snapshot. A run starts by joining the active
 // set before its in_progress write, and finishes by storing its final status
-// before it leaves the set. So a run read as in_progress but missing from the
-// snapshot has finished, and is read again for its final status. A run in the
-// snapshot that the rows missed was created after they were read, and is read
-// on its own.
+// before it leaves the set. So a run read as in_progress or paused but
+// missing from the snapshot has finished, and is read again for its final
+// status. A run in the snapshot that the rows missed was created after they
+// were read, and is read on its own.
 func listProjectArmoryRuns(service marasi.ArmoryService) ([]*domain.ArmoryRun, error) {
 	repo := service.Repo()
 	templates, err := repo.GetArmoryTemplates()
@@ -626,7 +644,7 @@ func listProjectArmoryRuns(service marasi.ArmoryService) ([]*domain.ArmoryRun, e
 	seen := make(map[uuid.UUID]bool, len(runs))
 	for _, run := range runs {
 		seen[run.ID] = true
-		if !active[run.ID] && run.Status == domain.ArmoryRunInProgress {
+		if !active[run.ID] && run.Status.Active() {
 			current, err := repo.GetArmoryRun(run.ID)
 			if errors.Is(err, domain.ErrArmoryRunNotFound) || (err == nil && current == nil) {
 				continue
@@ -652,7 +670,7 @@ func listProjectArmoryRuns(service marasi.ArmoryService) ([]*domain.ArmoryRun, e
 		result = append(result, run)
 	}
 	for _, run := range result {
-		if active[run.ID] {
+		if active[run.ID] && run.Status != domain.ArmoryRunPaused {
 			run.Status = domain.ArmoryRunInProgress
 		}
 	}
@@ -810,6 +828,30 @@ func getArmoryRun(w http.ResponseWriter, r *http.Request, proxy *marasi.Proxy, i
 		return nil, false
 	}
 	return run, true
+}
+
+// armoryRunCommand is a control API command the Armory manager applies to a
+// run, answered with the run as it is afterwards.
+type armoryRunCommand struct {
+	// action is the last segment of the command's route.
+	action string
+	// apply runs the command on the manager.
+	apply func(marasi.ArmoryService, uuid.UUID) error
+	// refused returns the conflict code when the run cannot take the
+	// command, or "" when it can. It is asked with a nil error before apply,
+	// and with apply's error after a failure.
+	refused func(service marasi.ArmoryService, id uuid.UUID, err error) string
+}
+
+// refusedWith returns a refused func that answers code for an error
+// wrapping refusal.
+func refusedWith(refusal error, code string) func(marasi.ArmoryService, uuid.UUID, error) string {
+	return func(_ marasi.ArmoryService, _ uuid.UUID, err error) string {
+		if errors.Is(err, refusal) {
+			return code
+		}
+		return ""
+	}
 }
 
 func armoryRunIsActive(service marasi.ArmoryService, id uuid.UUID) bool {

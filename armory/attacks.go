@@ -174,13 +174,21 @@ func (manager *Manager) produceMaelstrom(execution *execution, tmpl *armoryTempl
 // queue renders the request for payloads and queues it for the workers. A
 // request whose messages do not encode is recorded as a failed attempt
 // instead, and queue returns nil so the run goes on. Any other render
-// error, a failed record or a stopped run ends the producer.
+// error, a failed record or a stopped run ends the producer. While the run
+// is paused, queue waits before it renders, and a pause waits for a render
+// and record already under way.
 func (manager *Manager) queue(execution *execution, tmpl *armoryTemplate, payloads map[int]string) error {
+	if err := execution.readLockRunning(); err != nil {
+		return err
+	}
 	raw, err := tmpl.render(payloads)
 	var unsent *messageError
 	if errors.As(err, &unsent) {
-		return manager.recordFailedAttempt(execution, payloads, unsent)
+		err = manager.recordFailedAttempt(execution, payloads, unsent)
+		execution.state.RUnlock()
+		return err
 	}
+	execution.state.RUnlock()
 	if err != nil {
 		return err
 	}

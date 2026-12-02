@@ -2,6 +2,7 @@ package domain
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -52,6 +53,10 @@ const (
 	ArmoryRunDraft ArmoryRunStatus = "draft"
 	// ArmoryRunInProgress indicates that a run is executing.
 	ArmoryRunInProgress ArmoryRunStatus = "in_progress"
+	// ArmoryRunPaused indicates that a tester paused a run in progress. It
+	// sends nothing until it is resumed, and lives only in the instance
+	// running it.
+	ArmoryRunPaused ArmoryRunStatus = "paused"
 	// ArmoryRunCompleted indicates that a run finished successfully.
 	ArmoryRunCompleted ArmoryRunStatus = "complete"
 	// ArmoryRunFailed indicates that a run stopped because of an error.
@@ -60,6 +65,15 @@ const (
 	// instance running it stopped mid-run.
 	ArmoryRunCancelled ArmoryRunStatus = "cancelled"
 )
+
+// ArmoryRunActiveStatuses lists the statuses of a run that has started and
+// not finished: in progress or paused.
+var ArmoryRunActiveStatuses = []ArmoryRunStatus{ArmoryRunInProgress, ArmoryRunPaused}
+
+// Active reports whether status is one of ArmoryRunActiveStatuses.
+func (status ArmoryRunStatus) Active() bool {
+	return slices.Contains(ArmoryRunActiveStatuses, status)
+}
 
 // ArmoryTemplate is a reusable raw HTTP request template.
 type ArmoryTemplate struct {
@@ -174,7 +188,7 @@ type ArmoryRepository interface {
 	UpdateArmoryRun(run *ArmoryRun) error
 	// DeleteArmoryRun deletes an Armory run by ID.
 	DeleteArmoryRun(id uuid.UUID) error
-	// CancelInterruptedArmoryRuns marks every in-progress run cancelled and
+	// CancelInterruptedArmoryRuns marks every in-progress or paused run cancelled and
 	// finished now. Call it only while no run executes in this project.
 	CancelInterruptedArmoryRuns() error
 

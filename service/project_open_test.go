@@ -511,36 +511,40 @@ func TestProjectOpen(t *testing.T) {
 }
 
 func TestProjectOpenInterruptedArmoryRun(t *testing.T) {
-	t.Run("should cancel a run left in progress and refuse start and cancel", func(t *testing.T) {
-		server, _, dir, _ := newProjectOpenServer(t)
-		target := canonicalProjectPath(t, filepath.Join(dir, "crashed.marasi"))
-		runID := interruptedArmoryRunInProject(t, target)
+	for _, status := range []domain.ArmoryRunStatus{domain.ArmoryRunInProgress, domain.ArmoryRunPaused} {
+		t.Run("should cancel a run left "+string(status)+" and refuse start, cancel, pause and resume", func(t *testing.T) {
+			server, _, dir, _ := newProjectOpenServer(t)
+			target := canonicalProjectPath(t, filepath.Join(dir, "crashed.marasi"))
+			runID := interruptedArmoryRunInProject(t, target, status)
 
-		before := time.Now()
-		response := requestListener(t, server, http.MethodPost, "/project/open", projectOpenBody(target))
-		if response.Code != http.StatusOK {
-			t.Fatalf("opening project: %d %s", response.Code, response.Body.String())
-		}
+			before := time.Now()
+			response := requestListener(t, server, http.MethodPost, "/project/open", projectOpenBody(target))
+			if response.Code != http.StatusOK {
+				t.Fatalf("opening project: %d %s", response.Code, response.Body.String())
+			}
 
-		got := requestControlAPI(server, http.MethodGet, "/armory/run/"+runID.String(), "")
-		var run struct {
-			Status     domain.ArmoryRunStatus `json:"status"`
-			FinishedAt *time.Time             `json:"finished_at"`
-		}
-		if err := json.Unmarshal(got.Body.Bytes(), &run); err != nil {
-			t.Fatalf("decoding run: %v; %s", err, got.Body.String())
-		}
-		if got.Code != http.StatusOK || run.Status != domain.ArmoryRunCancelled || run.FinishedAt == nil || run.FinishedAt.Before(before.Truncate(time.Second)) {
-			t.Fatalf("\nwanted:\n200 cancelled, finished after %v\ngot:\n%d %s", before, got.Code, got.Body.String())
-		}
-		assertControlAPIResponse(t, requestControlAPI(server, http.MethodPost, "/armory/run/"+runID.String()+"/start", ""), http.StatusConflict, "{\"error\":\"not_a_draft\"}\n")
-		assertControlAPIResponse(t, requestControlAPI(server, http.MethodPost, "/armory/run/"+runID.String()+"/cancel", ""), http.StatusConflict, "{\"error\":\"run_not_active\"}\n")
-	})
+			got := requestControlAPI(server, http.MethodGet, "/armory/run/"+runID.String(), "")
+			var run struct {
+				Status     domain.ArmoryRunStatus `json:"status"`
+				FinishedAt *time.Time             `json:"finished_at"`
+			}
+			if err := json.Unmarshal(got.Body.Bytes(), &run); err != nil {
+				t.Fatalf("decoding run: %v; %s", err, got.Body.String())
+			}
+			if got.Code != http.StatusOK || run.Status != domain.ArmoryRunCancelled || run.FinishedAt == nil || run.FinishedAt.Before(before.Truncate(time.Second)) {
+				t.Fatalf("\nwanted:\n200 cancelled, finished after %v\ngot:\n%d %s", before, got.Code, got.Body.String())
+			}
+			assertControlAPIResponse(t, requestControlAPI(server, http.MethodPost, "/armory/run/"+runID.String()+"/start", ""), http.StatusConflict, "{\"error\":\"not_a_draft\"}\n")
+			assertControlAPIResponse(t, requestControlAPI(server, http.MethodPost, "/armory/run/"+runID.String()+"/cancel", ""), http.StatusConflict, "{\"error\":\"run_not_active\"}\n")
+			assertControlAPIResponse(t, requestControlAPI(server, http.MethodPost, "/armory/run/"+runID.String()+"/pause", ""), http.StatusConflict, "{\"error\":\"run_not_in_progress\"}\n")
+			assertControlAPIResponse(t, requestControlAPI(server, http.MethodPost, "/armory/run/"+runID.String()+"/resume", ""), http.StatusConflict, "{\"error\":\"run_not_paused\"}\n")
+		})
+	}
 }
 
 // interruptedArmoryRunInProject stores a run in path as an instance that
-// stopped mid-run leaves it: in progress, with no finish time.
-func interruptedArmoryRunInProject(t *testing.T, path string) uuid.UUID {
+// stopped mid-run leaves it: in progress or paused, with no finish time.
+func interruptedArmoryRunInProject(t *testing.T, path string, status domain.ArmoryRunStatus) uuid.UUID {
 	t.Helper()
 	connection, err := db.New(path, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
@@ -558,7 +562,7 @@ func interruptedArmoryRunInProject(t *testing.T, path string) uuid.UUID {
 		TemplateID:       template.ID,
 		TemplateSnapshot: template.RawTemplate,
 		Wordlists:        []string{},
-		Status:           domain.ArmoryRunInProgress,
+		Status:           status,
 		AttackType:       domain.ArmoryAttackHarpoon,
 		MaxConcurrent:    1,
 		StartedAt:        &startedAt,

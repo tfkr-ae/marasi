@@ -16,6 +16,12 @@ type ArmoryService interface {
 	ValidateTemplate(*domain.ArmoryTemplate) error
 	StartRun(uuid.UUID) error
 	CancelRun(uuid.UUID) error
+	// PauseRun pauses a run in progress. It returns an error wrapping
+	// armory.ErrRunNotInProgress for any other run.
+	PauseRun(uuid.UUID) error
+	// ResumeRun resumes a paused run. It returns an error wrapping
+	// armory.ErrRunNotPaused for any other run.
+	ResumeRun(uuid.UUID) error
 	ActiveRunIDs() []uuid.UUID
 	Shutdown()
 }

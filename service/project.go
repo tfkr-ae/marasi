@@ -605,7 +605,7 @@ func (lifecycle *ProjectLifecycle) prepareProject(ctx context.Context, path stri
 		return fail(err)
 	}
 	// No run of this project executes yet: the lock is held and the Armory
-	// manager is not created, so an in-progress run outlived an instance that
+	// manager is not created, so an in-progress or paused run outlived an instance that
 	// stopped mid-run.
 	if err := repository.CancelInterruptedArmoryRuns(); err != nil {
 		return fail(err)

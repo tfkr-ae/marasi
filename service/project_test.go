@@ -40,6 +40,8 @@ func (busyArmory) ValidateRun(*domain.ArmoryRun) error           { return nil }
 func (busyArmory) ValidateTemplate(*domain.ArmoryTemplate) error { return nil }
 func (busyArmory) StartRun(uuid.UUID) error                      { return nil }
 func (busyArmory) CancelRun(uuid.UUID) error                     { return nil }
+func (busyArmory) PauseRun(uuid.UUID) error                      { return nil }
+func (busyArmory) ResumeRun(uuid.UUID) error                     { return nil }
 func (busyArmory) ActiveRunIDs() []uuid.UUID                     { return []uuid.UUID{uuid.Nil} }
 func (busyArmory) Shutdown()                                     {}
 
