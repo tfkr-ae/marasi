@@ -288,3 +288,82 @@ func TestManager_PausedRunEnds(t *testing.T) {
 		})
 	}
 }
+
+// failingStartRepository holds the in_progress write until released, then
+// fails it, and reports every other status it is asked to store.
+type failingStartRepository struct {
+	*testExecutionRepository
+	entered chan struct{}
+	release chan struct{}
+	stored  chan domain.ArmoryRunStatus
+}
+
+func (repository *failingStartRepository) UpdateArmoryRun(run *domain.ArmoryRun) error {
+	if run.Status == domain.ArmoryRunInProgress {
+		repository.entered <- struct{}{}
+		<-repository.release
+		return errors.New("disk full")
+	}
+	repository.stored <- run.Status
+	return nil
+}
+
+func TestManager_PauseRunDuringFailedStart(t *testing.T) {
+	t.Run("should refuse a pause that waited on a start whose in_progress write failed", func(t *testing.T) {
+		run := newTestArmoryRun(t)
+		repository := &failingStartRepository{
+			testExecutionRepository: &testExecutionRepository{run: run},
+			entered:                 make(chan struct{}, 1),
+			release:                 make(chan struct{}),
+			stored:                  make(chan domain.ArmoryRunStatus, 10),
+		}
+		manager := &Manager{
+			repository: repository,
+			wordlists:  &testAttackWordlistProvider{entries: []string{"one"}},
+			sendFunc:   func(context.Context, string, uuid.UUID, bool) error { return nil },
+			activeRuns: make(map[uuid.UUID]*execution),
+		}
+
+		started := make(chan error, 1)
+		go func() { started <- manager.StartRun(run.ID) }()
+		<-repository.entered
+		paused := make(chan error, 1)
+		go func() { paused <- manager.PauseRun(run.ID) }()
+		// Let the pause find the run and wait on its state.
+		time.Sleep(50 * time.Millisecond)
+
+		// Holding mu keeps the failed start in activeRuns, so the pause
+		// gets state before the start can clean up.
+		manager.mu.Lock()
+		close(repository.release)
+		var pauseErr error
+		pauseDone := false
+		select {
+		case pauseErr = <-paused:
+			pauseDone = true
+		case status := <-repository.stored:
+			manager.mu.Unlock()
+			t.Fatalf("\nwanted:\nno status stored for a run that never started\ngot:\n%s", status)
+		case <-time.After(time.Second):
+		}
+		manager.mu.Unlock()
+
+		if err := <-started; err == nil {
+			t.Fatal("\nwanted:\nstart error\ngot:\nnil")
+		}
+		if !pauseDone {
+			pauseErr = <-paused
+		}
+		if !errors.Is(pauseErr, ErrRunNotInProgress) {
+			t.Fatalf("\nwanted:\n%v\ngot:\n%v", ErrRunNotInProgress, pauseErr)
+		}
+		select {
+		case status := <-repository.stored:
+			t.Fatalf("\nwanted:\nno status stored for a run that never started\ngot:\n%s", status)
+		default:
+		}
+		if ids := manager.ActiveRunIDs(); len(ids) != 0 {
+			t.Fatalf("\nwanted:\nno active runs\ngot:\n%v", ids)
+		}
+	})
+}

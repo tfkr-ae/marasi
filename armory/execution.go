@@ -168,13 +168,18 @@ func (manager *Manager) StartRun(runID uuid.UUID) error {
 	run.Status = domain.ArmoryRunInProgress
 	run.StartedAt = &startedAt
 	err = manager.updateRun(run)
-	execution.state.Unlock()
 	if err != nil {
-		manager.removeExecution(execution)
+		// Restored and cancelled under state, so a pause waiting on it
+		// sees a draft that never ran and refuses.
+		run.Status = domain.ArmoryRunDraft
+		run.StartedAt = nil
 		execution.cancelFunc()
+		execution.state.Unlock()
+		manager.removeExecution(execution)
 		manager.executions.Done()
-		return err
+		return fmt.Errorf("starting armory run %s: %w", runID, err)
 	}
+	execution.state.Unlock()
 
 	go manager.execute(execution)
 	return nil
