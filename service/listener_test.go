@@ -1293,12 +1293,14 @@ func TestListenerInterfaces(t *testing.T) {
 		return network
 	}
 
+	up := net.FlagUp | net.FlagRunning
+
 	t.Run("should list IPv4 first, then by interface and address, loopback included", func(t *testing.T) {
 		server := newServer(func() ([]hostInterface, error) {
 			return []hostInterface{
-				{name: "wlan0", addrs: []net.Addr{ipNet("fe80::2/64"), ipNet("192.168.1.20/24"), ipNet("192.168.1.3/24")}},
-				{name: "lo", addrs: []net.Addr{ipNet("::1/128"), ipNet("127.0.0.1/8")}},
-				{name: "eth0", addrs: []net.Addr{&net.IPAddr{IP: net.ParseIP("2001:db8::1")}, ipNet("10.0.0.5/8")}},
+				{name: "wlan0", flags: up, addrs: []net.Addr{ipNet("192.168.1.20/24"), ipNet("192.168.1.3/24"), ipNet("fd7a:115c::1/64")}},
+				{name: "lo", flags: up | net.FlagLoopback, addrs: []net.Addr{ipNet("::1/128"), ipNet("127.0.0.1/8")}},
+				{name: "eth0", flags: up, addrs: []net.Addr{&net.IPAddr{IP: net.ParseIP("2001:db8::1")}, ipNet("10.0.0.5/8")}},
 			}, nil
 		})
 
@@ -1311,15 +1313,91 @@ func TestListenerInterfaces(t *testing.T) {
 			`{"address":"192.168.1.20","family":"ipv4","interface":"wlan0"},` +
 			`{"address":"2001:db8::1","family":"ipv6","interface":"eth0"},` +
 			`{"address":"::1","family":"ipv6","interface":"lo"},` +
-			`{"address":"fe80::2%wlan0","family":"ipv6","interface":"wlan0"}]}` + "\n"
+			`{"address":"fd7a:115c::1","family":"ipv6","interface":"wlan0"}]}` + "\n"
 		if response.Code != http.StatusOK || response.Header().Get("Content-Type") != "application/json" || response.Body.String() != want {
 			t.Fatalf("\nwanted:\n200 application/json %s\ngot:\n%d %s %s", want, response.Code, response.Header().Get("Content-Type"), response.Body.String())
 		}
 	})
 
+	// The interfaces of a macOS host: tunnels and AirDrop carry only
+	// link-local addresses, and some interfaces are down.
+	macHost := func() ([]hostInterface, error) {
+		return []hostInterface{
+			{name: "lo0", flags: up | net.FlagLoopback, addrs: []net.Addr{ipNet("127.0.0.1/8"), ipNet("::1/128"), ipNet("fe80::1/64")}},
+			{name: "en0", flags: up, addrs: []net.Addr{ipNet("10.1.26.31/8"), ipNet("fe80::14b0:85cd:f86d:43ba/64")}},
+			{name: "utun0", flags: up | net.FlagPointToPoint, addrs: []net.Addr{ipNet("fe80::8758:566d:5085:44fc/64")}},
+			{name: "awdl0", flags: up, addrs: []net.Addr{ipNet("fe80::b4e6:65ff:fea6:7843/64")}},
+			{name: "utun4", flags: up | net.FlagPointToPoint, addrs: []net.Addr{ipNet("100.86.209.11/32"), ipNet("fd7a:115c:a1e0:ab12:4843:cd96:6256:d10b/128")}},
+			{name: "en5", flags: up, addrs: []net.Addr{ipNet("169.254.10.20/16")}},
+			{name: "en9", flags: 0, addrs: []net.Addr{ipNet("192.168.50.2/24")}},
+			{name: "gif0", flags: net.FlagMulticast, addrs: []net.Addr{&net.IPAddr{IP: net.ParseIP("ff02::1")}, &net.IPAddr{IP: net.IPv6unspecified}}},
+		}, nil
+	}
+
+	t.Run("should leave out link-local, multicast and unspecified addresses and interfaces that are down", func(t *testing.T) {
+		server := newServer(macHost)
+
+		response := requestListener(t, server, http.MethodGet, "/listener/interfaces", "")
+
+		want := `{"items":[` +
+			`{"address":"10.1.26.31","family":"ipv4","interface":"en0"},` +
+			`{"address":"127.0.0.1","family":"ipv4","interface":"lo0"},` +
+			`{"address":"100.86.209.11","family":"ipv4","interface":"utun4"},` +
+			`{"address":"::1","family":"ipv6","interface":"lo0"},` +
+			`{"address":"fd7a:115c:a1e0:ab12:4843:cd96:6256:d10b","family":"ipv6","interface":"utun4"}]}` + "\n"
+		if response.Code != http.StatusOK || response.Body.String() != want {
+			t.Fatalf("\nwanted:\n200 %s\ngot:\n%d %s", want, response.Code, response.Body.String())
+		}
+	})
+
+	t.Run("should list every address on every interface with all, link-local with its zone", func(t *testing.T) {
+		server := newServer(macHost)
+
+		for _, query := range []string{"all=true", "all=1"} {
+			response := requestListener(t, server, http.MethodGet, "/listener/interfaces?"+query, "")
+
+			want := `{"items":[` +
+				`{"address":"10.1.26.31","family":"ipv4","interface":"en0"},` +
+				`{"address":"169.254.10.20","family":"ipv4","interface":"en5"},` +
+				`{"address":"192.168.50.2","family":"ipv4","interface":"en9"},` +
+				`{"address":"127.0.0.1","family":"ipv4","interface":"lo0"},` +
+				`{"address":"100.86.209.11","family":"ipv4","interface":"utun4"},` +
+				`{"address":"fe80::b4e6:65ff:fea6:7843%awdl0","family":"ipv6","interface":"awdl0"},` +
+				`{"address":"fe80::14b0:85cd:f86d:43ba%en0","family":"ipv6","interface":"en0"},` +
+				`{"address":"::","family":"ipv6","interface":"gif0"},` +
+				`{"address":"ff02::1%gif0","family":"ipv6","interface":"gif0"},` +
+				`{"address":"::1","family":"ipv6","interface":"lo0"},` +
+				`{"address":"fe80::1%lo0","family":"ipv6","interface":"lo0"},` +
+				`{"address":"fe80::8758:566d:5085:44fc%utun0","family":"ipv6","interface":"utun0"},` +
+				`{"address":"fd7a:115c:a1e0:ab12:4843:cd96:6256:d10b","family":"ipv6","interface":"utun4"}]}` + "\n"
+			if response.Code != http.StatusOK || response.Body.String() != want {
+				t.Fatalf("\n%s wanted:\n200 %s\ngot:\n%d %s", query, want, response.Code, response.Body.String())
+			}
+		}
+	})
+
+	t.Run("should filter with all=false", func(t *testing.T) {
+		server := newServer(macHost)
+
+		filtered := requestListener(t, server, http.MethodGet, "/listener/interfaces", "").Body.String()
+		response := requestListener(t, server, http.MethodGet, "/listener/interfaces?all=false", "")
+
+		if response.Code != http.StatusOK || response.Body.String() != filtered {
+			t.Fatalf("\nwanted:\n200 %s\ngot:\n%d %s", filtered, response.Code, response.Body.String())
+		}
+	})
+
+	t.Run("should fail with invalid_listener_request when all is not a bool", func(t *testing.T) {
+		server := newServer(macHost)
+
+		response := requestListener(t, server, http.MethodGet, "/listener/interfaces?all=yes", "")
+
+		assertListenerError(t, response, http.StatusBadRequest, "invalid_listener_request")
+	})
+
 	t.Run("should list an IPv4-mapped address as IPv4", func(t *testing.T) {
 		server := newServer(func() ([]hostInterface, error) {
-			return []hostInterface{{name: "eth0", addrs: []net.Addr{&net.IPNet{IP: net.ParseIP("10.0.0.5"), Mask: net.CIDRMask(8, 32)}}}}, nil
+			return []hostInterface{{name: "eth0", flags: up, addrs: []net.Addr{&net.IPNet{IP: net.ParseIP("10.0.0.5"), Mask: net.CIDRMask(8, 32)}}}}, nil
 		})
 
 		response := requestListener(t, server, http.MethodGet, "/listener/interfaces", "")

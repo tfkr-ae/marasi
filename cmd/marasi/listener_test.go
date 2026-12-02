@@ -24,6 +24,7 @@ func TestListenerCommand(t *testing.T) {
 		response   string
 		method     string
 		path       string
+		query      string
 		body       string
 		wantStdout string
 		wantStderr string
@@ -94,6 +95,15 @@ func TestListenerCommand(t *testing.T) {
 			path:       "/listener/interfaces",
 			wantStdout: `{"items":[{"address":"127.0.0.1","family":"ipv4","interface":"lo"}]}` + "\n",
 		},
+		{
+			name:       "should ask for every interface address with --all",
+			args:       []string{"listener", "interfaces", "--all"},
+			response:   `{"items":[{"address":"fe80::1%lo0","family":"ipv6","interface":"lo0"}]}` + "\n",
+			method:     http.MethodGet,
+			path:       "/listener/interfaces",
+			query:      "all=true",
+			wantStdout: "ADDRESS      FAMILY  INTERFACE\nfe80::1%lo0  ipv6    lo0\nADDRESS      FAMILY  INTERFACE\n",
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			configDir := serviceConfigDir(t)
@@ -105,8 +115,8 @@ func TestListenerCommand(t *testing.T) {
 				t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 			}
 			got := sent.snapshot()
-			if got.Method != test.method || got.Path != test.path || got.Body != test.body {
-				t.Fatalf("\nwanted:\n%s %s body %q\ngot:\n%s %s body %q", test.method, test.path, test.body, got.Method, got.Path, got.Body)
+			if got.Method != test.method || got.Path != test.path || got.RawQuery != test.query || got.Body != test.body {
+				t.Fatalf("\nwanted:\n%s %s?%s body %q\ngot:\n%s %s?%s body %q", test.method, test.path, test.query, test.body, got.Method, got.Path, got.RawQuery, got.Body)
 			}
 			if stdout != test.wantStdout || stderr != test.wantStderr {
 				t.Fatalf("\nwanted:\nstdout %q, stderr %q\ngot:\nstdout %q, stderr %q", test.wantStdout, test.wantStderr, stdout, stderr)

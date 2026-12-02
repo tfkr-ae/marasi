@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"os/signal"
 	"syscall"
@@ -21,6 +22,7 @@ var listenerStartAddress string
 var listenerStartPort decimalPort
 var listenerUpdateAddress string
 var listenerUpdatePort decimalPort
+var listenerInterfacesAll bool
 
 type listenerRequest struct {
 	Address *string `json:"address,omitempty"`
@@ -32,6 +34,7 @@ func init() {
 	listenerStartCmd.Flags().Var(&listenerStartPort, "port", "TCP port")
 	listenerUpdateCmd.Flags().StringVar(&listenerUpdateAddress, "address", "", "Host or IP, without a port")
 	listenerUpdateCmd.Flags().Var(&listenerUpdatePort, "port", "TCP port")
+	listenerInterfacesCmd.Flags().BoolVar(&listenerInterfacesAll, "all", false, "Also list link-local, multicast and unspecified addresses and interfaces that are down")
 	listenerCmd.AddCommand(listenerStartCmd, listenerStopCmd, listenerUpdateCmd, listenerStatusCmd)
 	listenerCmd.AddCommand(listenerAddressCmd, listenerInterfacesCmd)
 	rootCmd.AddCommand(listenerCmd)
@@ -100,10 +103,18 @@ var listenerInterfacesCmd = &cobra.Command{
 	Short: "List the instance machine's addresses the proxy listener can bind",
 	Long: `List the IP addresses of the network interfaces on the machine the
 instance runs on, loopback included: IPv4 first, then by interface and
-address. On a remote instance these are not the CLI machine's addresses.`,
+address. On a remote instance these are not the CLI machine's addresses.
+
+Only addresses a client can reach are listed: those on an interface that is
+up, without link-local, multicast and unspecified addresses. --all lists every
+address on every interface, a link-local IPv6 address with its zone.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
-		body, err := runControlRequest(cmd, http.MethodGet, "/listener/interfaces", "listing proxy listener interfaces", nil)
+		path := "/listener/interfaces"
+		if listenerInterfacesAll {
+			path += "?" + url.Values{"all": {"true"}}.Encode()
+		}
+		body, err := runControlRequest(cmd, http.MethodGet, path, "listing proxy listener interfaces", nil)
 		if err != nil {
 			return err
 		}

@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -26,9 +27,10 @@ type ListenerInterface struct {
 	Interface string        `json:"interface"`
 }
 
-// hostInterface is one network interface and the addresses on it.
+// hostInterface is one network interface, its flags and the addresses on it.
 type hostInterface struct {
 	name  string
+	flags net.Flags
 	addrs []net.Addr
 }
 
@@ -46,20 +48,27 @@ func readHostInterfaces() ([]hostInterface, error) {
 			// One unreadable interface should not hide the addresses of the others.
 			continue
 		}
-		hosts = append(hosts, hostInterface{name: iface.Name, addrs: addrs})
+		hosts = append(hosts, hostInterface{name: iface.Name, flags: iface.Flags, addrs: addrs})
 	}
 	return hosts, nil
 }
 
 // listenerInterfaces lists the IP addresses on hosts, IPv4 first, then by
-// interface name and address.
-func listenerInterfaces(hosts []hostInterface) []ListenerInterface {
+// interface name and address. Unless all is set it lists only the addresses
+// a client can reach a listener on: those on an interface that is up, without
+// link-local, multicast and unspecified addresses. A link-local address needs
+// the client to name the zone, and on macOS every tunnel and AirDrop
+// interface carries one, so listing them buries the usable addresses.
+func listenerInterfaces(hosts []hostInterface, all bool) []ListenerInterface {
 	type entry struct {
 		addr  netip.Addr
 		iface string
 	}
 	var entries []entry
 	for _, host := range hosts {
+		if !all && host.flags&net.FlagUp == 0 {
+			continue
+		}
 		for _, addr := range host.addrs {
 			var ip net.IP
 			switch addr := addr.(type) {
@@ -73,6 +82,9 @@ func listenerInterfaces(hosts []hostInterface) []ListenerInterface {
 				continue
 			}
 			parsed = parsed.Unmap()
+			if !all && !reachableListenerAddress(parsed) {
+				continue
+			}
 			// A link-local address binds only with its zone.
 			if parsed.Is6() && (parsed.IsLinkLocalUnicast() || parsed.IsLinkLocalMulticast()) {
 				parsed = parsed.WithZone(host.name)
@@ -103,10 +115,33 @@ func listenerInterfaces(hosts []hostInterface) []ListenerInterface {
 	return items
 }
 
+// reachableListenerAddress reports whether a client can reach a listener on
+// addr without naming a zone: loopback, private, shared and global unicast
+// addresses are; link-local, multicast and unspecified addresses are not.
+func reachableListenerAddress(addr netip.Addr) bool {
+	return !addr.IsUnspecified() && !addr.IsMulticast() && !addr.IsLinkLocalUnicast()
+}
+
+// parseAllQuery reads the all query parameter of GET /listener/interfaces.
+// Absent means false; otherwise it must parse as a bool.
+func parseAllQuery(r *http.Request) (all, ok bool) {
+	raw := r.URL.Query().Get("all")
+	if raw == "" {
+		return false, true
+	}
+	all, err := strconv.ParseBool(raw)
+	return all, err == nil
+}
+
 func (s *Server) serveListenerInterfaces(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
 		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	all, ok := parseAllQuery(r)
+	if !ok {
+		writeListenerError(w, r, fmt.Errorf("%w: all must be a bool", errInvalidListenerRequest))
 		return
 	}
 	hosts, err := s.interfaces()
@@ -117,5 +152,5 @@ func (s *Server) serveListenerInterfaces(w http.ResponseWriter, r *http.Request)
 	}
 	writeJSON(w, r, http.StatusOK, struct {
 		Items []ListenerInterface `json:"items"`
-	}{Items: listenerInterfaces(hosts)})
+	}{Items: listenerInterfaces(hosts, all)})
 }
