@@ -65,24 +65,26 @@ type execution struct {
 	// cancelFunc cancels the execution.
 	cancelFunc context.CancelFunc
 
-	// state guards run's lifecycle fields and resumed. Pause and resume
-	// hold it while they write and announce the run.
-	state sync.Mutex
+	// state guards run's lifecycle fields and resumed. Start, pause, resume
+	// and finish write under the write lock, and pause and resume hold it
+	// while they write and announce the run. Workers and the producer only
+	// read resumed, under the read lock, so they do not wait on each other.
+	state sync.RWMutex
 	// resumed is non-nil while the run is paused, and is closed on resume.
 	resumed chan struct{}
 }
 
-// lockRunning locks state once the run is not paused, so the caller can act
-// before a pause takes effect. If the run stops while it waits, it returns
-// the context's error with state unlocked.
-func (execution *execution) lockRunning() error {
+// readLockRunning read-locks state once the run is not paused, so the
+// caller can act before a pause takes effect. If the run stops while it
+// waits, it returns the context's error with state unlocked.
+func (execution *execution) readLockRunning() error {
 	for {
-		execution.state.Lock()
+		execution.state.RLock()
 		resumed := execution.resumed
 		if resumed == nil {
 			return nil
 		}
-		execution.state.Unlock()
+		execution.state.RUnlock()
 		select {
 		case <-resumed:
 		case <-execution.ctx.Done():
@@ -94,10 +96,10 @@ func (execution *execution) lockRunning() error {
 // waitRunning waits until the run is not paused, or returns the context's
 // error if the run stops first.
 func (execution *execution) waitRunning() error {
-	if err := execution.lockRunning(); err != nil {
+	if err := execution.readLockRunning(); err != nil {
 		return err
 	}
-	execution.state.Unlock()
+	execution.state.RUnlock()
 	return nil
 }
 
@@ -149,49 +151,65 @@ func (manager *Manager) CancelRun(runID uuid.UUID) error {
 	return nil
 }
 
+// runTransition moves an active run between in_progress and paused.
+type runTransition struct {
+	// action names the transition in its errors.
+	action string
+	// from is the status the run must have.
+	from domain.ArmoryRunStatus
+	// to is the status the run is given.
+	to domain.ArmoryRunStatus
+	// refusal is wrapped when the run is not active with status from.
+	refusal error
+}
+
+var (
+	pauseTransition  = runTransition{action: "pausing", from: domain.ArmoryRunInProgress, to: domain.ArmoryRunPaused, refusal: ErrRunNotInProgress}
+	resumeTransition = runTransition{action: "resuming", from: domain.ArmoryRunPaused, to: domain.ArmoryRunInProgress, refusal: ErrRunNotPaused}
+)
+
 // PauseRun pauses a run in progress. Workers take no more queued requests
 // and the producer renders nothing until ResumeRun. Requests already being
 // sent finish. PauseRun returns once paused is stored and announced, without
 // waiting for them.
 func (manager *Manager) PauseRun(runID uuid.UUID) error {
-	return manager.setPaused(runID, true)
+	return manager.transitionRun(runID, pauseTransition)
 }
 
 // ResumeRun resumes a paused run. Its queued requests are sent as before.
 func (manager *Manager) ResumeRun(runID uuid.UUID) error {
-	return manager.setPaused(runID, false)
+	return manager.transitionRun(runID, resumeTransition)
 }
 
-func (manager *Manager) setPaused(runID uuid.UUID, pause bool) error {
-	from, to, refusal := domain.ArmoryRunInProgress, domain.ArmoryRunPaused, ErrRunNotInProgress
-	if !pause {
-		from, to, refusal = domain.ArmoryRunPaused, domain.ArmoryRunInProgress, ErrRunNotPaused
-	}
+// transitionRun stores and announces an active run's move from
+// transition.from to transition.to under state, and holds or releases the
+// workers to match.
+func (manager *Manager) transitionRun(runID uuid.UUID, transition runTransition) error {
 	manager.mu.Lock()
 	execution, exists := manager.activeRuns[runID]
 	manager.mu.Unlock()
 	if !exists {
-		return fmt.Errorf("%w: %s", refusal, runID)
+		return fmt.Errorf("%s armory run %s: %w", transition.action, runID, transition.refusal)
 	}
 
 	execution.state.Lock()
 	defer execution.state.Unlock()
-	if execution.run.Status != from || execution.ctx.Err() != nil {
-		return fmt.Errorf("%w: %s", refusal, runID)
+	if execution.run.Status != transition.from || execution.ctx.Err() != nil {
+		return fmt.Errorf("%s armory run %s: %w", transition.action, runID, transition.refusal)
 	}
 	resumed := execution.resumed
-	if pause {
+	if transition.to == domain.ArmoryRunPaused {
 		execution.resumed = make(chan struct{})
 	} else {
 		execution.resumed = nil
 	}
-	execution.run.Status = to
+	execution.run.Status = transition.to
 	if err := manager.updateRun(execution.run); err != nil {
-		execution.run.Status = from
+		execution.run.Status = transition.from
 		execution.resumed = resumed
-		return err
+		return fmt.Errorf("%s armory run %s: %w", transition.action, runID, err)
 	}
-	if !pause {
+	if execution.resumed == nil {
 		close(resumed)
 	}
 	return nil

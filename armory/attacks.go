@@ -178,17 +178,17 @@ func (manager *Manager) produceMaelstrom(execution *execution, tmpl *armoryTempl
 // is paused, queue waits before it renders, and a pause waits for a render
 // and record already under way.
 func (manager *Manager) queue(execution *execution, tmpl *armoryTemplate, payloads map[int]string) error {
-	if err := execution.lockRunning(); err != nil {
+	if err := execution.readLockRunning(); err != nil {
 		return err
 	}
 	raw, err := tmpl.render(payloads)
 	var unsent *messageError
 	if errors.As(err, &unsent) {
 		err = manager.recordFailedAttempt(execution, payloads, unsent)
-		execution.state.Unlock()
+		execution.state.RUnlock()
 		return err
 	}
-	execution.state.Unlock()
+	execution.state.RUnlock()
 	if err != nil {
 		return err
 	}
