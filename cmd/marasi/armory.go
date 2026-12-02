@@ -96,14 +96,14 @@ func init() {
 	armoryTemplateUpdateCmd.Flags().StringVar(&armoryTemplateUpdateRawFile, "raw-file", "", "Read the raw template from a file")
 	armoryTemplateUpdateCmd.Flags().StringVar(&armoryTemplateUpdateFraming, "framing", "", "Request message framing: grpc, grpc-web or connect, for a template whose body is a message-form body. Empty for none")
 	armoryRunListCmd.Flags().StringVar(&armoryRunTemplate, "template", "", "Template UUID. Omit to list every run in the project")
-	armoryRunListCmd.Flags().StringArrayVar(&armoryRunListStatuses, "status", nil, "Only list runs with this status: draft, in_progress, complete, failed, or cancelled. Repeat the flag or separate statuses with commas. Project-wide lists only")
+	armoryRunListCmd.Flags().StringArrayVar(&armoryRunListStatuses, "status", nil, "Only list runs with this status: draft, in_progress, paused, complete, failed, or cancelled. Repeat the flag or separate statuses with commas. Project-wide lists only")
 	addArmoryRunFlags(armoryRunCreateCmd, true)
 	addArmoryRunFlags(armoryRunValidateCmd, false)
 	armoryRunValidateCmd.Flags().StringVar(&armoryRunRawFile, "raw-file", "", "Read the raw template from a file. If omitted, read it from stdin")
 	armoryRunTrafficCmd.Flags().StringVar(&armoryRunTrafficLimit, "limit", "200", "Maximum number of items to return, from 1 to 500")
 	armoryRunTrafficCmd.Flags().StringVar(&armoryRunTrafficCursor, "cursor", "", "UUID of the last item, used to fetch the next page")
 	armoryTemplateCmd.AddCommand(armoryTemplateListCmd, armoryTemplateGetCmd, armoryTemplateCreateCmd, armoryTemplateUpdateCmd, armoryTemplateDeleteCmd)
-	armoryRunCmd.AddCommand(armoryRunListCmd, armoryRunGetCmd, armoryRunCreateCmd, armoryRunValidateCmd, armoryRunStartCmd, armoryRunCancelCmd, armoryRunDeleteCmd, armoryRunTrafficCmd, armoryRunFailedAttemptsCmd)
+	armoryRunCmd.AddCommand(armoryRunListCmd, armoryRunGetCmd, armoryRunCreateCmd, armoryRunValidateCmd, armoryRunStartCmd, armoryRunPauseCmd, armoryRunResumeCmd, armoryRunCancelCmd, armoryRunDeleteCmd, armoryRunTrafficCmd, armoryRunFailedAttemptsCmd)
 	armoryCmd.AddCommand(armoryTemplateCmd, armoryRunCmd)
 	rootCmd.AddCommand(armoryCmd)
 }
@@ -122,7 +122,7 @@ func addArmoryRunFlags(cmd *cobra.Command, includeTemplate bool) {
 
 var armoryCmd = &cobra.Command{Use: "armory", Short: "Create Armory templates and runs"}
 var armoryTemplateCmd = &cobra.Command{Use: "template", Short: "Create and edit Armory templates"}
-var armoryRunCmd = &cobra.Command{Use: "run", Short: "Create, start, and cancel Armory runs"}
+var armoryRunCmd = &cobra.Command{Use: "run", Short: "Create, start, pause, resume, and cancel Armory runs"}
 
 var armoryTemplateListCmd = &cobra.Command{
 	Use: "list", Short: "List Armory templates", Args: cobra.NoArgs,
@@ -289,8 +289,31 @@ var armoryRunStartCmd = &cobra.Command{
 	},
 }
 
+var armoryRunPauseCmd = &cobra.Command{
+	Use: "pause UUID", Short: "Pause an in-progress Armory run", Args: cobra.ExactArgs(1),
+	Long: "Pause an in-progress Armory run. Workers stop taking queued requests; requests already being sent finish and record their entries. The pause lasts only while the service instance runs: closing the project or stopping the service cancels a paused run.",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		path, err := serviceIDPath("/armory/run/", args[0], "/pause")
+		if err != nil {
+			return err
+		}
+		return runArmoryCommand(cmd, http.MethodPost, path, nil, "pausing Armory run", nil, "armory run %s paused successfully\n")
+	},
+}
+
+var armoryRunResumeCmd = &cobra.Command{
+	Use: "resume UUID", Short: "Resume a paused Armory run", Args: cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		path, err := serviceIDPath("/armory/run/", args[0], "/resume")
+		if err != nil {
+			return err
+		}
+		return runArmoryCommand(cmd, http.MethodPost, path, nil, "resuming Armory run", nil, "armory run %s resumed successfully\n")
+	},
+}
+
 var armoryRunCancelCmd = &cobra.Command{
-	Use: "cancel UUID", Short: "Cancel an Armory run", Args: cobra.ExactArgs(1),
+	Use: "cancel UUID", Short: "Cancel an in-progress or paused Armory run", Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		path, err := serviceIDPath("/armory/run/", args[0], "/cancel")
 		if err != nil {
