@@ -185,15 +185,15 @@ func TestArmoryRepo_Runs(t *testing.T) {
 }
 
 func TestArmoryRepo_CancelInterruptedRuns(t *testing.T) {
-	t.Run("should cancel every in-progress run and leave the others", func(t *testing.T) {
+	t.Run("should cancel every in-progress and paused run and leave the others", func(t *testing.T) {
 		repo, teardown := setupTestDB(t)
 		defer teardown()
 
 		startedAt := time.Now().UTC().Truncate(time.Millisecond).Add(-time.Minute)
-		interrupted := make([]*domain.ArmoryRun, 0, 2)
-		for _, name := range []string{"First", "Second"} {
+		interrupted := make([]*domain.ArmoryRun, 0, 3)
+		for name, status := range map[string]domain.ArmoryRunStatus{"First": domain.ArmoryRunInProgress, "Second": domain.ArmoryRunInProgress, "Paused": domain.ArmoryRunPaused} {
 			run := armoryTestRun(t, repo, armoryTestTemplate(t, repo, name))
-			run.Status = domain.ArmoryRunInProgress
+			run.Status = status
 			run.StartedAt = &startedAt
 			if err := repo.UpdateArmoryRun(run); err != nil {
 				t.Fatalf("starting armory run: %v", err)

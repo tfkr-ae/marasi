@@ -178,7 +178,7 @@ type ArmoryRepository interface {
 	UpdateArmoryRun(run *ArmoryRun) error
 	// DeleteArmoryRun deletes an Armory run by ID.
 	DeleteArmoryRun(id uuid.UUID) error
-	// CancelInterruptedArmoryRuns marks every in-progress run cancelled and
+	// CancelInterruptedArmoryRuns marks every in-progress or paused run cancelled and
 	// finished now. Call it only while no run executes in this project.
 	CancelInterruptedArmoryRuns() error
 
