@@ -95,7 +95,7 @@ type TrafficCount struct {
 var ErrInvalidCountField = errors.New("invalid count field")
 
 // CountFields are the fields CountTrafficByField counts by.
-var CountFields = []string{"length", "status_code"}
+var CountFields = []string{"grpc_status", "length", "status_code"}
 
 // TrafficFieldCountQuery describes the pairs a count by field counts, and
 // the field it counts them by.

@@ -146,6 +146,9 @@ type trafficResponseEvent struct {
 	// Streamed is a streamed pair's final streamed state, as traffic list
 	// items show it; left out for any other pair.
 	Streamed *streamedState `json:"streamed,omitempty"`
+	// GRPCStatus is the grpc-status a gRPC or gRPC-Web pair's response
+	// ended with, as pair reads show it; left out for any other pair.
+	GRPCStatus *int `json:"grpc_status,omitempty"`
 }
 
 // newEventBroadcaster returns an empty broadcaster.
@@ -276,6 +279,7 @@ func (b *eventBroadcaster) publishResponse(response domain.ProxyResponse) {
 		UpstreamProxy:  trafficRouteFromDomain(response.Route),
 		OriginProtocol: response.OriginProtocol,
 		Streamed:       streamedStateFromDomain(response.Streamed),
+		GRPCStatus:     response.GRPCStatus,
 	})
 }
 
