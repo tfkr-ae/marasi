@@ -58,7 +58,7 @@ func TestNewLiteralPaths(t *testing.T) {
 							t.Fatalf("inserting waypoint: %v", err)
 						}
 						var foreignKeys int
-						if err := connection.Get(&foreignKeys, "PRAGMA foreign_keys"); err != nil || foreignKeys != 1 {
+						if err := connection.Writer().Get(&foreignKeys, "PRAGMA foreign_keys"); err != nil || foreignKeys != 1 {
 							t.Fatalf("foreign keys: got %d, %v; want 1", foreignKeys, err)
 						}
 					}
@@ -104,7 +104,7 @@ func TestNewMemory(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = connection.Close() })
 	var path string
-	if err := connection.Get(&path, "SELECT file FROM pragma_database_list WHERE name = 'main'"); err != nil || path != "" {
+	if err := connection.Writer().Get(&path, "SELECT file FROM pragma_database_list WHERE name = 'main'"); err != nil || path != "" {
 		t.Fatalf("in-memory database filename: want empty; got %q, %v", path, err)
 	}
 	if _, err := NewProxyRepo(connection).GetWaypoints(); err != nil {
@@ -129,12 +129,25 @@ func TestNewPragmas(t *testing.T) {
 		}
 		for pragma, wantValue := range want {
 			var got string
-			if err := connection.Get(&got, "PRAGMA "+pragma); err != nil {
-				t.Fatalf("reading PRAGMA %s: %v", pragma, err)
+			if err := connection.Writer().Get(&got, "PRAGMA "+pragma); err != nil {
+				t.Fatalf("reading writer PRAGMA %s: %v", pragma, err)
 			}
 			if got != wantValue {
-				t.Fatalf("\nwanted PRAGMA %s:\n%s\ngot:\n%s", pragma, wantValue, got)
+				t.Fatalf("\nwanted writer PRAGMA %s:\n%s\ngot:\n%s", pragma, wantValue, got)
 			}
+			if err := connection.Reader().Get(&got, "PRAGMA "+pragma); err != nil {
+				t.Fatalf("reading reader PRAGMA %s: %v", pragma, err)
+			}
+			if got != wantValue {
+				t.Fatalf("\nwanted reader PRAGMA %s:\n%s\ngot:\n%s", pragma, wantValue, got)
+			}
+		}
+		var queryOnly string
+		if err := connection.Reader().Get(&queryOnly, "PRAGMA query_only"); err != nil {
+			t.Fatalf("reading reader PRAGMA query_only: %v", err)
+		}
+		if queryOnly != "1" {
+			t.Fatalf("\nwanted reader PRAGMA query_only:\n1\ngot:\n%s", queryOnly)
 		}
 	})
 }
@@ -191,7 +204,7 @@ func TestNewProjectCopy(t *testing.T) {
 		}
 		for _, query := range queries {
 			var got []string
-			if err := conn.Select(&got, query); err != nil {
+			if err := conn.Reader().Select(&got, query); err != nil {
 				t.Fatalf("%s: %v", query, err)
 			}
 			rows = append(rows, got...)

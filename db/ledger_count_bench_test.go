@@ -58,14 +58,14 @@ func BenchmarkLedgerCount(b *testing.B) {
 
 	// A dense 10%: the host whose share of pairs is closest to a tenth.
 	var denseHost string
-	if err := conn.Get(&denseHost, `SELECT host FROM request GROUP BY host
+	if err := conn.Reader().Get(&denseHost, `SELECT host FROM request GROUP BY host
 		ORDER BY abs(count(*) - (SELECT count(*) FROM request) / 10) LIMIT 1`); err != nil {
 		b.Fatal(err)
 	}
 	// A snapshot with 1,000 pairs newer than it: the newest pairs a client
 	// has not listed yet while traffic is in flight.
 	var snapshot uuid.UUID
-	if err := conn.Get(&snapshot, `SELECT id FROM request ORDER BY id DESC LIMIT 1 OFFSET 1000`); err != nil {
+	if err := conn.Reader().Get(&snapshot, `SELECT id FROM request ORDER BY id DESC LIMIT 1 OFFSET 1000`); err != nil {
 		b.Fatal(err)
 	}
 	seed := seedExclusion(b)

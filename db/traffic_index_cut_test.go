@@ -138,10 +138,10 @@ func TestTrafficRepo_IndexCutJobCapsPairsIndexedBeforeTheCap(t *testing.T) {
 
 	// The row and flags an earlier binary left: the whole body, no flags.
 	var key int64
-	if err := repo.dbConn.Get(&key, `SELECT id FROM traffic_index_key WHERE request_id = ?`, ids["old"]); err != nil {
+	if err := repo.reader.Get(&key, `SELECT id FROM traffic_index_key WHERE request_id = ?`, ids["old"]); err != nil {
 		t.Fatalf("reading the index key: %v", err)
 	}
-	if err := writeTrafficIndexRow(repo.dbConn, trafficIndexRow{
+	if err := writeTrafficIndexRow(repo.writer, trafficIndexRow{
 		rowID:        key,
 		requestHead:  "GET /old HTTP/1.1",
 		responseHead: "HTTP/1.1 200 OK",

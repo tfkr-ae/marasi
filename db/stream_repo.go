@@ -60,7 +60,7 @@ func toDomainStreamMessage(row *dbStreamMessage) *domain.StreamMessage {
 func (repo *Repository) InsertStreamMessage(message *domain.StreamMessage) error {
 	query := `INSERT INTO stream_messages(` + streamMessageColumns + `) VALUES (
 				:id, :request_id, :direction, :framing, :flags, :payload, :compressed, :created_at, :metadata)`
-	if _, err := repo.dbConn.NamedExec(query, fromDomainStreamMessage(message)); err != nil {
+	if _, err := repo.writer.NamedExec(query, fromDomainStreamMessage(message)); err != nil {
 		return fmt.Errorf("inserting stream message %s: %w", message.ID, err)
 	}
 	return nil
@@ -69,7 +69,7 @@ func (repo *Repository) InsertStreamMessage(message *domain.StreamMessage) error
 // GetStreamMessage reads one stream message.
 func (repo *Repository) GetStreamMessage(id uuid.UUID) (*domain.StreamMessage, error) {
 	var row dbStreamMessage
-	err := repo.dbConn.Get(&row, `SELECT `+streamMessageColumns+` FROM stream_messages WHERE id = ?`, id)
+	err := repo.reader.Get(&row, `SELECT `+streamMessageColumns+` FROM stream_messages WHERE id = ?`, id)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return nil, fmt.Errorf("getting stream message %s: %w", id, domain.ErrStreamMessageNotFound)
@@ -91,7 +91,7 @@ func (repo *Repository) ListStreamMessages(pairID uuid.UUID, cursor *uuid.UUID, 
 	query += ` ORDER BY id ASC LIMIT ?`
 	args = append(args, limit+1)
 	var rows []dbStreamMessage
-	if err := repo.dbConn.Select(&rows, query, args...); err != nil {
+	if err := repo.reader.Select(&rows, query, args...); err != nil {
 		return nil, nil, fmt.Errorf("listing stream messages of pair %s: %w", pairID, err)
 	}
 	more := len(rows) > limit
@@ -124,7 +124,7 @@ func (repo *Repository) RecordStreamedPair(record *domain.StreamedPairRecord) er
 		args[i] = nullIfEmpty(d.Framing)
 		args[2+i] = nullIfEmpty(d.Ending)
 	}
-	_, err := repo.dbConn.Exec(`UPDATE request SET
+	_, err := repo.writer.Exec(`UPDATE request SET
 		request_framing = coalesce(?, request_framing),
 		response_framing = coalesce(?, response_framing),
 		request_stream_ending = coalesce(?, request_stream_ending),

@@ -140,7 +140,7 @@ func toDomainArmoryRun(run *dbArmoryRun) *domain.ArmoryRun {
 func (repo *Repository) GetArmoryTemplates() ([]*domain.ArmoryTemplate, error) {
 	var templates []*dbArmoryTemplate
 	query := `SELECT id, name, description, raw_template, request_framing FROM armory_template ORDER BY id ASC`
-	if err := repo.dbConn.Select(&templates, query); err != nil {
+	if err := repo.reader.Select(&templates, query); err != nil {
 		return nil, fmt.Errorf("getting armory templates: %w", err)
 	}
 
@@ -155,7 +155,7 @@ func (repo *Repository) GetArmoryTemplates() ([]*domain.ArmoryTemplate, error) {
 func (repo *Repository) GetArmoryTemplate(id uuid.UUID) (*domain.ArmoryTemplate, error) {
 	var template dbArmoryTemplate
 	query := `SELECT id, name, description, raw_template, request_framing FROM armory_template WHERE id = ?`
-	if err := repo.dbConn.Get(&template, query, id); err != nil {
+	if err := repo.reader.Get(&template, query, id); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("%w: %s", domain.ErrArmoryTemplateNotFound, id)
 		}
@@ -167,7 +167,7 @@ func (repo *Repository) GetArmoryTemplate(id uuid.UUID) (*domain.ArmoryTemplate,
 // CreateArmoryTemplate inserts an Armory template.
 func (repo *Repository) CreateArmoryTemplate(template *domain.ArmoryTemplate) error {
 	query := `INSERT INTO armory_template (id, name, description, raw_template, request_framing) VALUES (?, ?, ?, ?, ?)`
-	_, err := repo.dbConn.Exec(query, template.ID, template.Name, template.Description, template.RawTemplate, nullFraming(template.Framing))
+	_, err := repo.writer.Exec(query, template.ID, template.Name, template.Description, template.RawTemplate, nullFraming(template.Framing))
 	if err != nil {
 		return fmt.Errorf("creating armory template %s: %w", template.Name, err)
 	}
@@ -177,7 +177,7 @@ func (repo *Repository) CreateArmoryTemplate(template *domain.ArmoryTemplate) er
 // UpdateArmoryTemplate updates all editable fields of an Armory template.
 func (repo *Repository) UpdateArmoryTemplate(template *domain.ArmoryTemplate) error {
 	query := `UPDATE armory_template SET name = ?, description = ?, raw_template = ?, request_framing = ? WHERE id = ?`
-	result, err := repo.dbConn.Exec(query, template.Name, template.Description, template.RawTemplate, nullFraming(template.Framing), template.ID)
+	result, err := repo.writer.Exec(query, template.Name, template.Description, template.RawTemplate, nullFraming(template.Framing), template.ID)
 	if err != nil {
 		return fmt.Errorf("updating armory template %s: %w", template.ID, err)
 	}
@@ -193,7 +193,7 @@ func (repo *Repository) UpdateArmoryTemplate(template *domain.ArmoryTemplate) er
 
 // DeleteArmoryTemplate deletes an Armory template by ID.
 func (repo *Repository) DeleteArmoryTemplate(id uuid.UUID) error {
-	result, err := repo.dbConn.Exec(`DELETE FROM armory_template WHERE id = ?`, id)
+	result, err := repo.writer.Exec(`DELETE FROM armory_template WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("deleting armory template %s: %w", id, err)
 	}
@@ -211,7 +211,7 @@ func (repo *Repository) DeleteArmoryTemplate(id uuid.UUID) error {
 func (repo *Repository) GetArmoryRun(id uuid.UUID) (*domain.ArmoryRun, error) {
 	var run dbArmoryRun
 	query := `SELECT ` + armoryRunColumns + ` FROM armory_run WHERE id = ?`
-	if err := repo.dbConn.Get(&run, query, id); err != nil {
+	if err := repo.reader.Get(&run, query, id); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("%w: %s", domain.ErrArmoryRunNotFound, id)
 		}
@@ -224,7 +224,7 @@ func (repo *Repository) GetArmoryRun(id uuid.UUID) (*domain.ArmoryRun, error) {
 func (repo *Repository) GetArmoryRuns(templateID uuid.UUID) ([]*domain.ArmoryRun, error) {
 	var runs []*dbArmoryRun
 	query := `SELECT ` + armoryRunColumns + ` FROM armory_run WHERE template_id = ? ORDER BY created_at ASC, id ASC`
-	if err := repo.dbConn.Select(&runs, query, templateID); err != nil {
+	if err := repo.reader.Select(&runs, query, templateID); err != nil {
 		return nil, fmt.Errorf("getting armory runs for template %s: %w", templateID, err)
 	}
 
@@ -247,7 +247,7 @@ func (repo *Repository) CreateArmoryRun(run *domain.ArmoryRun) error {
 	if createdAt.IsZero() {
 		createdAt = time.Now()
 	}
-	_, err := repo.dbConn.Exec(
+	_, err := repo.writer.Exec(
 		query,
 		run.ID,
 		run.TemplateID,
@@ -271,7 +271,7 @@ func (repo *Repository) CreateArmoryRun(run *domain.ArmoryRun) error {
 // UpdateArmoryRun updates the lifecycle state and timestamps of an Armory run.
 func (repo *Repository) UpdateArmoryRun(run *domain.ArmoryRun) error {
 	query := `UPDATE armory_run SET status = ?, started_at = ?, finished_at = ? WHERE id = ?`
-	result, err := repo.dbConn.Exec(query, run.Status, run.StartedAt, run.FinishedAt, run.ID)
+	result, err := repo.writer.Exec(query, run.Status, run.StartedAt, run.FinishedAt, run.ID)
 	if err != nil {
 		return fmt.Errorf("updating armory run %s: %w", run.ID, err)
 	}
@@ -287,7 +287,7 @@ func (repo *Repository) UpdateArmoryRun(run *domain.ArmoryRun) error {
 
 // DeleteArmoryRun deletes an Armory run by ID.
 func (repo *Repository) DeleteArmoryRun(id uuid.UUID) error {
-	result, err := repo.dbConn.Exec(`DELETE FROM armory_run WHERE id = ?`, id)
+	result, err := repo.writer.Exec(`DELETE FROM armory_run WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("deleting armory run %s: %w", id, err)
 	}
@@ -311,7 +311,7 @@ func (repo *Repository) CancelInterruptedArmoryRuns() error {
 	if err != nil {
 		return fmt.Errorf("building the interrupted armory runs query: %w", err)
 	}
-	if _, err := repo.dbConn.Exec(query, args...); err != nil {
+	if _, err := repo.writer.Exec(query, args...); err != nil {
 		return fmt.Errorf("cancelling interrupted armory runs: %w", err)
 	}
 	return nil
@@ -321,7 +321,7 @@ func (repo *Repository) CancelInterruptedArmoryRuns() error {
 func (repo *Repository) GetArmoryEntries(runID uuid.UUID) ([]*domain.ArmoryEntry, error) {
 	entries := make([]dbArmoryEntry, 0)
 	query := `SELECT run_id, request_id FROM armory_entry WHERE run_id = ? ORDER BY request_id ASC`
-	if err := repo.dbConn.Select(&entries, query, runID); err != nil {
+	if err := repo.reader.Select(&entries, query, runID); err != nil {
 		return nil, fmt.Errorf("getting entries for armory run %s: %w", runID, err)
 	}
 
@@ -356,7 +356,7 @@ func (repo *Repository) ListArmoryRunTraffic(runID uuid.UUID, cursor *uuid.UUID,
 
 	rows := make([]*dbRequestResponseSummary, 0)
 	var indexComplete bool
-	err := repo.inTx(func(tx *sqlx.Tx) error {
+	err := repo.inReadTx(func(tx *sqlx.Tx) error {
 		var err error
 		if indexComplete, err = repo.indexComplete(tx); err != nil {
 			return err
@@ -384,7 +384,7 @@ func (repo *Repository) ListArmoryRunTraffic(runID uuid.UUID, cursor *uuid.UUID,
 // CreateArmoryEntry links a generated proxy request to an Armory run.
 func (repo *Repository) CreateArmoryEntry(entry *domain.ArmoryEntry) error {
 	query := `INSERT INTO armory_entry (run_id, request_id) VALUES (?, ?)`
-	_, err := repo.dbConn.Exec(query, entry.RunID, entry.RequestID)
+	_, err := repo.writer.Exec(query, entry.RunID, entry.RequestID)
 	if err != nil {
 		return fmt.Errorf("creating armory entry for run %s: %w", entry.RunID, err)
 	}
@@ -402,7 +402,7 @@ func (repo *Repository) CreateArmoryFailedAttempt(attempt *domain.ArmoryFailedAt
 		return fmt.Errorf("encoding failed attempt payloads for armory run %s: %w", attempt.RunID, err)
 	}
 	query := `INSERT INTO armory_failed_attempt (id, run_id, payloads, error, created_at) VALUES (?, ?, ?, ?, ?)`
-	if _, err := repo.dbConn.Exec(query, attempt.ID, attempt.RunID, string(encoded), attempt.Error, attempt.CreatedAt); err != nil {
+	if _, err := repo.writer.Exec(query, attempt.ID, attempt.RunID, string(encoded), attempt.Error, attempt.CreatedAt); err != nil {
 		return fmt.Errorf("creating failed attempt for armory run %s: %w", attempt.RunID, err)
 	}
 	return nil
@@ -412,7 +412,7 @@ func (repo *Repository) CreateArmoryFailedAttempt(attempt *domain.ArmoryFailedAt
 func (repo *Repository) GetArmoryFailedAttempts(runID uuid.UUID) ([]*domain.ArmoryFailedAttempt, error) {
 	rows := make([]dbArmoryFailedAttempt, 0)
 	query := `SELECT id, run_id, payloads, error, created_at FROM armory_failed_attempt WHERE run_id = ? ORDER BY id ASC`
-	if err := repo.dbConn.Select(&rows, query, runID); err != nil {
+	if err := repo.reader.Select(&rows, query, runID); err != nil {
 		return nil, fmt.Errorf("getting failed attempts for armory run %s: %w", runID, err)
 	}
 	result := make([]*domain.ArmoryFailedAttempt, len(rows))

@@ -459,7 +459,7 @@ func (repo *Repository) GetResponse(id uuid.UUID) (*domain.ProxyResponse, error)
 			  LEFT JOIN pair_prettified p ON p.request_id = r.id
 			  WHERE r.id = ?`
 
-	err := repo.dbConn.Get(&dbRow, query, id)
+	err := repo.reader.Get(&dbRow, query, id)
 	if err != nil {
 		return nil, fmt.Errorf("getting response with id %s: %w", id, err)
 	}
@@ -486,7 +486,7 @@ func (repo *Repository) GetRequestResponseRow(id uuid.UUID) (*domain.RequestResp
 			  LEFT JOIN traffic_index_key index_cut ON index_cut.request_id = r.id
 			  WHERE r.id = ?`
 
-	err := repo.dbConn.Get(&dbRow, query, id)
+	err := repo.reader.Get(&dbRow, query, id)
 	if err != nil {
 		return nil, fmt.Errorf("getting request & response with id %s: %w", id, err)
 	}
@@ -521,10 +521,10 @@ func (repo *Repository) GetRequestResponseRows(ids []uuid.UUID) ([]*domain.Reque
 		return nil, fmt.Errorf("binding slice args for request rows: %w", err)
 	}
 
-	query = repo.dbConn.Rebind(query)
+	query = repo.reader.Rebind(query)
 
 	var dbRows []*dbRequestResponse
-	err = repo.dbConn.Select(&dbRows, query, args...)
+	err = repo.reader.Select(&dbRows, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("getting bulk request & responses: %w", err)
 	}
@@ -559,7 +559,7 @@ func (repo *Repository) GetRequestResponseSummary() ([]*domain.RequestResponseSu
 			  FROM request` + highlightJoin + numberJoin + indexCutJoin + `
 			  ORDER BY id ASC`
 
-	err := repo.dbConn.Select(&dbSummary, query)
+	err := repo.reader.Select(&dbSummary, query)
 	if err != nil {
 		return nil, fmt.Errorf("getting request & response summary: %w", err)
 	}
@@ -576,7 +576,7 @@ func (repo *Repository) GetMetadata(id uuid.UUID) (map[string]any, error) {
 	var dbMeta pairMetadata
 	query := `SELECT metadata FROM request WHERE id = ?`
 
-	err := repo.dbConn.Get(&dbMeta, query, id)
+	err := repo.reader.Get(&dbMeta, query, id)
 	if err != nil {
 		return dbMeta, fmt.Errorf("selecting metadata for request %v: %w", id, err)
 	}
@@ -625,7 +625,7 @@ func (repo *Repository) GetNote(requestID uuid.UUID) (string, error) {
 	var note string
 	query := `SELECT note FROM notes WHERE request_id = ?`
 
-	err := repo.dbConn.Get(&note, query, requestID)
+	err := repo.reader.Get(&note, query, requestID)
 
 	if err != nil {
 		return "", fmt.Errorf("getting note for request %s: %w", requestID, err)
@@ -680,15 +680,16 @@ func (repo *Repository) DeleteNote(requestID uuid.UUID) error {
 	return nil
 }
 
-// inTx runs fn in a transaction and commits when fn succeeds.
+// inTx runs fn in a write transaction on the writer pool and commits when fn succeeds.
 func (repo *Repository) inTx(fn func(tx *sqlx.Tx) error) error {
 	return repo.inTxContext(context.Background(), fn)
 }
 
-// inTxContext runs fn in a transaction bound to ctx: when ctx ends, the
-// statements fn runs with ctx are interrupted and the transaction rolls back.
+// inTxContext runs fn in a write transaction on the writer pool bound to ctx:
+// when ctx ends, the statements fn runs with ctx are interrupted and the
+// transaction rolls back.
 func (repo *Repository) inTxContext(ctx context.Context, fn func(tx *sqlx.Tx) error) error {
-	tx, err := repo.dbConn.BeginTxx(ctx, nil)
+	tx, err := repo.writer.BeginTxx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -697,6 +698,23 @@ func (repo *Repository) inTxContext(ctx context.Context, fn func(tx *sqlx.Tx) er
 		return err
 	}
 	return tx.Commit()
+}
+
+// inReadTx runs fn in a read-only snapshot transaction on the reader pool.
+func (repo *Repository) inReadTx(fn func(tx *sqlx.Tx) error) error {
+	return repo.inReadTxContext(context.Background(), fn)
+}
+
+// inReadTxContext runs fn in a read-only snapshot transaction on the reader
+// pool bound to ctx, so multi-statement reads see one consistent WAL snapshot
+// without waiting for the writer.
+func (repo *Repository) inReadTxContext(ctx context.Context, fn func(tx *sqlx.Tx) error) error {
+	tx, err := repo.reader.BeginTxx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	return fn(tx)
 }
 
 // ListNotes returns a newest-first page of summaries that have a non-empty note.
@@ -724,7 +742,7 @@ func (repo *Repository) ListNotes(cursor *uuid.UUID, limit int) ([]*domain.Reque
 	args = append(args, limit+1)
 
 	var rows []*dbNoteSummary
-	err := repo.dbConn.Select(&rows, query, args...)
+	err := repo.reader.Select(&rows, query, args...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("listing notes: %w", err)
 	}
@@ -764,7 +782,7 @@ func (repo *Repository) SearchByMetadata(path string, value any) ([]*domain.Requ
 			  WHERE json_extract(metadata, ?) = ?
 			  ORDER BY id ASC`
 
-	err := repo.dbConn.Select(&dbSummary, query, path, value)
+	err := repo.reader.Select(&dbSummary, query, path, value)
 	if err != nil {
 		return nil, fmt.Errorf("searching metadata with path %s: %w", path, err)
 	}
@@ -792,7 +810,7 @@ func (repo *Repository) CountContentTypesContext(ctx context.Context) (domain.Co
 		Count       int    `db:"count"`
 	}
 	result := domain.ContentTypeCounts{Counts: []*domain.ContentTypeCount{}}
-	err := repo.inTxContext(ctx, func(tx *sqlx.Tx) error {
+	err := repo.inReadTxContext(ctx, func(tx *sqlx.Tx) error {
 		job, err := loadJob(tx, domain.JobSitemap)
 		if err != nil {
 			return fmt.Errorf("reading the sitemap job: %w", err)

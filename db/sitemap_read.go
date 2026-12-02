@@ -136,7 +136,7 @@ func (repo *Repository) listSitemapLevels(ctx context.Context, q domain.SitemapL
 	}
 
 	result := domain.SitemapLevels{Levels: make([]domain.SitemapLevel, len(q.Nodes))}
-	err = repo.inTxContext(ctx, func(tx *sqlx.Tx) error {
+	err = repo.inReadTxContext(ctx, func(tx *sqlx.Tx) error {
 		reader.tx = tx
 		complete, err := jobCompleteness(tx, jobs...)
 		if err != nil {

@@ -494,11 +494,11 @@ func TestTrafficRepo_ListTrafficNoteChangesKeepMetadataSearch(t *testing.T) {
 func rebuildRequestTable(t *testing.T, repo *Repository) {
 	t.Helper()
 	var schema string
-	if err := repo.dbConn.Get(&schema, `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'request'`); err != nil {
+	if err := repo.reader.Get(&schema, `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'request'`); err != nil {
 		t.Fatalf("reading the request schema: %v", err)
 	}
 	var indexes []string
-	if err := repo.dbConn.Select(&indexes, `SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'request' AND sql IS NOT NULL`); err != nil {
+	if err := repo.reader.Select(&indexes, `SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'request' AND sql IS NOT NULL`); err != nil {
 		t.Fatalf("reading the request indexes: %v", err)
 	}
 	statements := []string{
@@ -512,7 +512,7 @@ func rebuildRequestTable(t *testing.T, repo *Repository) {
 	statements = append(statements, indexes...)
 	statements = append(statements, `PRAGMA legacy_alter_table = OFF`, `PRAGMA foreign_keys = ON`)
 	for _, statement := range statements {
-		if _, err := repo.dbConn.Exec(statement); err != nil {
+		if _, err := repo.writer.Exec(statement); err != nil {
 			t.Fatalf("rebuilding the request table: %s: %v", statement, err)
 		}
 	}
@@ -552,7 +552,7 @@ func TestTrafficRepo_ListTrafficTextSearchAfterPairDeleted(t *testing.T) {
 
 	// Nothing deletes pairs yet; a future delete removes the request row and,
 	// through its foreign key, the pair's index key.
-	if _, err := repo.dbConn.Exec(`DELETE FROM request WHERE id = ?`, ids["deleted"]); err != nil {
+	if _, err := repo.writer.Exec(`DELETE FROM request WHERE id = ?`, ids["deleted"]); err != nil {
 		t.Fatalf("deleting the pair: %v", err)
 	}
 	for name, id := range captureTextPairs(t, repo, []textPair{{name: "newer", request: "GET /new HTTP/1.1\r\n\r\n", response: []byte("HTTP/1.1 200 OK\r\n\r\nfresh")}}) {

@@ -1353,7 +1353,7 @@ func TestReportingRepo_LinkRequestToTestCase(t *testing.T) {
 		}
 
 		var count int
-		err = repo.dbConn.Get(&count, "SELECT COUNT(*) FROM test_case_requests WHERE test_case_id = ? AND request_id = ?", tcID, reqID)
+		err = repo.reader.Get(&count, "SELECT COUNT(*) FROM test_case_requests WHERE test_case_id = ? AND request_id = ?", tcID, reqID)
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
@@ -1549,7 +1549,7 @@ func TestReportingRepo_LinkRequestToFinding(t *testing.T) {
 		}
 
 		var count int
-		err = repo.dbConn.Get(&count, "SELECT COUNT(*) FROM finding_requests WHERE finding_id = ? AND request_id = ?", fID, reqID)
+		err = repo.reader.Get(&count, "SELECT COUNT(*) FROM finding_requests WHERE finding_id = ? AND request_id = ?", fID, reqID)
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
@@ -1945,7 +1945,7 @@ func TestReportingRepo_DeleteTestCase(t *testing.T) {
 		}
 
 		var count int
-		err = repo.dbConn.Get(&count, "SELECT COUNT(*) FROM test_case_requests WHERE test_case_id = ?", tcID)
+		err = repo.reader.Get(&count, "SELECT COUNT(*) FROM test_case_requests WHERE test_case_id = ?", tcID)
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
@@ -2171,7 +2171,7 @@ func TestReportingRepo_DeleteFinding(t *testing.T) {
 		}
 
 		var count int
-		err = repo.dbConn.Get(&count, "SELECT COUNT(*) FROM finding_requests WHERE finding_id = ?", fID)
+		err = repo.reader.Get(&count, "SELECT COUNT(*) FROM finding_requests WHERE finding_id = ?", fID)
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}

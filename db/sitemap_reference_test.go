@@ -44,7 +44,7 @@ func referenceQueriedChildren(t *testing.T, repo *Repository, node string, query
 		Errors      int64  `db:"errors"`
 		HasChildren bool   `db:"has_children"`
 	}
-	err = repo.dbConn.Select(&rows, `SELECT c.name, sum(l.pairs) AS pairs, sum(l.errors) AS errors, max(l.leaf <> c.id) AS has_children
+	err = repo.reader.Select(&rows, `SELECT c.name, sum(l.pairs) AS pairs, sum(l.errors) AS errors, max(l.leaf <> c.id) AS has_children
 		FROM (
 			SELECT ps.node_id AS leaf, count(*) AS pairs, sum(coalesce(m.status_code, 0) >= 500) AS errors
 			FROM (SELECT id, status_code FROM request`+match.where()+`) m
@@ -110,7 +110,7 @@ func TestSitemap_QueryModeAgreesWithTheReference(t *testing.T) {
 	}
 	nodes := []string{""}
 	var all []string
-	if err := repo.dbConn.Select(&all, `SELECT name FROM sitemap_node ORDER BY name`); err != nil {
+	if err := repo.reader.Select(&all, `SELECT name FROM sitemap_node ORDER BY name`); err != nil {
 		t.Fatal(err)
 	}
 	nodes = append(nodes, all...)

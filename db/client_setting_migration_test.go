@@ -87,7 +87,7 @@ func TestFiltersMigration(t *testing.T) {
 			t.Fatalf("migrations fs: %v", err)
 		}
 		migrateMu.Lock()
-		provider, err := goose.NewProvider(goose.DialectSQLite3, repo.dbConn.DB, migrationsFS)
+		provider, err := goose.NewProvider(goose.DialectSQLite3, repo.writer.DB, migrationsFS)
 		if err == nil {
 			_, err = provider.DownTo(context.Background(), clientSettingsMigrationVersion-1)
 		}
@@ -97,7 +97,7 @@ func TestFiltersMigration(t *testing.T) {
 		}
 
 		var filters string
-		if err := repo.dbConn.Get(&filters, `SELECT filters FROM app`); err != nil {
+		if err := repo.reader.Get(&filters, `SELECT filters FROM app`); err != nil {
 			t.Fatalf("reading app.filters: %v", err)
 		}
 		if filters != `["text/css"]` {
@@ -169,7 +169,7 @@ func assertNoMarasiSettings(t *testing.T, repo *Repository) {
 func assertNoFiltersColumn(t *testing.T, repo *Repository) {
 	t.Helper()
 	var count int
-	if err := repo.dbConn.Get(&count, `SELECT count(*) FROM pragma_table_info('app') WHERE name = 'filters'`); err != nil {
+	if err := repo.reader.Get(&count, `SELECT count(*) FROM pragma_table_info('app') WHERE name = 'filters'`); err != nil {
 		t.Fatalf("reading app columns: %v", err)
 	}
 	if count != 0 {

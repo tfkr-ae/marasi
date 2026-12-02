@@ -68,7 +68,7 @@ func BenchmarkSitemapExclusion(b *testing.B) {
 	repo := NewProxyRepo(conn)
 	defer repo.Close()
 	var asOf uuid.UUID
-	if err := repo.dbConn.Get(&asOf, `SELECT id FROM request ORDER BY id DESC LIMIT 1`); err != nil {
+	if err := repo.reader.Get(&asOf, `SELECT id FROM request ORDER BY id DESC LIMIT 1`); err != nil {
 		b.Fatal(err)
 	}
 	exclusion, err := domain.NormalizeExclusion(appDefaultExclusion)
@@ -94,7 +94,7 @@ func BenchmarkSitemapExclusion(b *testing.B) {
 		fmt.Fprintf(os.Stderr, "%-70s p50 %8.2fms p95 %8.2fms\n", name, ms(times[len(times)/2]), ms(times[len(times)*95/100]))
 	}
 	var middle uuid.UUID
-	if err := repo.dbConn.Get(&middle, `SELECT id FROM request ORDER BY id LIMIT 1 OFFSET (SELECT count(*) / 2 FROM request)`); err != nil {
+	if err := repo.reader.Get(&middle, `SELECT id FROM request ORDER BY id LIMIT 1 OFFSET (SELECT count(*) / 2 FROM request)`); err != nil {
 		b.Fatal(err)
 	}
 	wildcards := append(slices.Clone(exclusion), "image/*", "font/*")
@@ -160,7 +160,7 @@ func sameAsPlainCondition(b *testing.B, repo *Repository, text string, exclusion
 	plain.add(where, args...)
 	plain.add(`id <= ?`, asOf)
 
-	tx, err := repo.dbConn.Beginx()
+	tx, err := repo.reader.Beginx()
 	if err != nil {
 		b.Fatal(err)
 	}

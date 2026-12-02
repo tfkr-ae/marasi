@@ -136,17 +136,17 @@ func TestTrafficRepo_RegexOnIndexedTextIsATextCondition(t *testing.T) {
 		stopIndexQueue(repo)
 		ids := captureTextPairs(t, repo, regexTextPairs())
 		var queued int
-		if err := repo.dbConn.Get(&queued, `SELECT count(*) FROM traffic_index_pending`); err != nil || queued == 0 {
+		if err := repo.reader.Get(&queued, `SELECT count(*) FROM traffic_index_pending`); err != nil || queued == 0 {
 			t.Fatalf("queued pairs\nwanted:\nthe captured pairs queued\ngot:\n%d, %v", queued, err)
 		}
 		query := `regex(response_body, "card=\\d+")`
 		assertListNames(t, repo, ids, "listing", query, "short,card")
 
 		stopIndexQueue(repo)
-		if _, err := repo.dbConn.Exec(`DELETE FROM traffic_index`); err != nil {
+		if _, err := repo.writer.Exec(`DELETE FROM traffic_index`); err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
-		if _, err := repo.dbConn.Exec(`INSERT INTO traffic_index_pending (request_id) SELECT id FROM request`); err != nil {
+		if _, err := repo.writer.Exec(`INSERT INTO traffic_index_pending (request_id) SELECT id FROM request`); err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
 		count, err := repo.CountTraffic(domain.TrafficCountQuery{Text: query})
@@ -173,7 +173,7 @@ func TestTrafficRepo_RegexOnIndexedTextIsATextCondition(t *testing.T) {
 		repo, teardown := setupTestDB(t)
 		defer teardown()
 		ids := captureTextPairs(t, repo, regexTextPairs())
-		if _, err := repo.dbConn.Exec(`UPDATE background_job SET complete = 0 WHERE name = ?`, domain.JobAnnotationIndex); err != nil {
+		if _, err := repo.writer.Exec(`UPDATE background_job SET complete = 0 WHERE name = ?`, domain.JobAnnotationIndex); err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
 		want := map[domain.JobName]bool{domain.JobTrafficIndex: true, domain.JobAnnotationIndex: false, domain.JobSitemap: true}
@@ -206,7 +206,7 @@ func TestTrafficRepo_RegexOnIndexedTextIsATextCondition(t *testing.T) {
 				t.Fatalf("DeleteTraffic(%s)\nwanted:\na *domain.SelectionIncompleteError naming %s\ngot:\n%d, %v", query, job, count, err)
 			}
 			var pairs int
-			if err := repo.dbConn.Get(&pairs, `SELECT count(*) FROM request`); err != nil || pairs != 3 {
+			if err := repo.reader.Get(&pairs, `SELECT count(*) FROM request`); err != nil || pairs != 3 {
 				t.Fatalf("pairs after the refused delete\nwanted:\n3\ngot:\n%d, %v", pairs, err)
 			}
 			teardown()

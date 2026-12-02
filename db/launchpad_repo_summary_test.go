@@ -204,7 +204,7 @@ func statusText(code *int) string {
 func countingRepo(t *testing.T, repo *Repository) (*Repository, *atomic.Int64) {
 	t.Helper()
 	var file string
-	if err := repo.dbConn.Get(&file, `SELECT file FROM pragma_database_list WHERE name = 'main'`); err != nil {
+	if err := repo.reader.Get(&file, `SELECT file FROM pragma_database_list WHERE name = 'main'`); err != nil {
 		t.Fatalf("reading database path: %v", err)
 	}
 	// Nothing left queued for the index, so the counting repository
@@ -213,7 +213,7 @@ func countingRepo(t *testing.T, repo *Repository) (*Repository, *atomic.Int64) {
 	statements := new(atomic.Int64)
 	conn := sqlx.NewDb(sql.OpenDB(countingConnector{dsn: file, statements: statements}), "sqlite")
 	t.Cleanup(func() { conn.Close() })
-	counted := NewProxyRepo(conn)
+	counted := NewProxyRepo(&DB{writer: conn, reader: conn})
 	// Count only the statements of the calls under test.
 	statements.Store(0)
 	return counted, statements

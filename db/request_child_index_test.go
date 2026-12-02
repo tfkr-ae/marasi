@@ -19,19 +19,19 @@ func TestEveryRequestChildIsIndexedByRequest(t *testing.T) {
 	t.Cleanup(func() { conn.Close() })
 
 	var tables []string
-	if err := conn.Select(&tables, `SELECT name FROM sqlite_schema WHERE type = 'table' AND sql NOT LIKE 'CREATE VIRTUAL%'`); err != nil {
+	if err := conn.Reader().Select(&tables, `SELECT name FROM sqlite_schema WHERE type = 'table' AND sql NOT LIKE 'CREATE VIRTUAL%'`); err != nil {
 		t.Fatal(err)
 	}
 	children := 0
 	for _, table := range tables {
 		var columns []string
-		if err := conn.Select(&columns, `SELECT "from" FROM pragma_foreign_key_list(?) WHERE "table" = 'request'`, table); err != nil {
+		if err := conn.Reader().Select(&columns, `SELECT "from" FROM pragma_foreign_key_list(?) WHERE "table" = 'request'`, table); err != nil {
 			t.Fatal(err)
 		}
 		for _, column := range columns {
 			children++
 			var leading int
-			if err := conn.Get(&leading, `SELECT count(*) FROM pragma_index_list(?) AS l
+			if err := conn.Reader().Get(&leading, `SELECT count(*) FROM pragma_index_list(?) AS l
 				JOIN pragma_index_info(l.name) AS i ON i.seqno = 0
 				WHERE i.name = ?`, table, column); err != nil {
 				t.Fatal(err)

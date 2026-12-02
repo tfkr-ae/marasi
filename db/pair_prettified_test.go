@@ -46,7 +46,7 @@ func capturePrettifiedPair(t *testing.T, repo *Repository, request, response str
 func insertUnmovedPair(t *testing.T, repo *Repository, metadata string) uuid.UUID {
 	t.Helper()
 	id := insertLegacyPair(t, repo, "GET / HTTP/1.1\r\n\r\n", "HTTP/1.1 200 OK\r\n\r\nok")
-	if _, err := repo.dbConn.Exec(`UPDATE request SET metadata = ? WHERE id = ?`, metadata, id); err != nil {
+	if _, err := repo.writer.Exec(`UPDATE request SET metadata = ? WHERE id = ?`, metadata, id); err != nil {
 		t.Fatalf("writing legacy metadata: %v", err)
 	}
 	return id
@@ -156,7 +156,7 @@ func prettifiedMoveJob(t *testing.T, repo *Repository) JobState {
 func metadataWithPrettified(t *testing.T, repo *Repository) int {
 	t.Helper()
 	var count int
-	err := repo.dbConn.Get(&count, `SELECT count(*) FROM request
+	err := repo.reader.Get(&count, `SELECT count(*) FROM request
 		WHERE json_type(metadata, '$."prettified-request"') IS NOT NULL
 		OR json_type(metadata, '$."prettified-response"') IS NOT NULL`)
 	if err != nil {

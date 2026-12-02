@@ -33,7 +33,7 @@ func (repo *Repository) CountTrafficContext(ctx context.Context, q domain.Traffi
 	}
 
 	var result domain.TrafficCount
-	err = repo.inTxContext(ctx, func(tx *sqlx.Tx) error {
+	err = repo.inReadTxContext(ctx, func(tx *sqlx.Tx) error {
 		complete, err := listCompleteness(tx, match)
 		if err != nil {
 			return err
@@ -92,7 +92,7 @@ func (repo *Repository) CountTrafficByFieldContext(ctx context.Context, q domain
 		Count int           `db:"count"`
 	}
 	result := domain.TrafficFieldCounts{Counts: []*domain.TrafficFieldCount{}}
-	err = repo.inTxContext(ctx, func(tx *sqlx.Tx) error {
+	err = repo.inReadTxContext(ctx, func(tx *sqlx.Tx) error {
 		complete, err := listCompleteness(tx, match)
 		if err != nil {
 			return err

@@ -448,7 +448,7 @@ func TestExtensionRepo_GetExtensionsOrdering(t *testing.T) {
 		}
 		query := `INSERT INTO extensions (id, name, source_url, author, lua_content, update_at, enabled, description, settings)
 				  VALUES (:id, :name, :source_url, :author, :lua_content, :update_at, :enabled, :description, :settings)`
-		_, err := repo.dbConn.NamedExec(query, newExt)
+		_, err := repo.writer.NamedExec(query, newExt)
 		if err != nil {
 			t.Fatalf("inserting new extension: %v", err)
 		}

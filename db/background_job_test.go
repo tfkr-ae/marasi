@@ -135,7 +135,7 @@ func TestBackgroundJobs(t *testing.T) {
 		repo := openTestProjectFile(t, path)
 		ids := captureTextPairs(t, repo, textSearchPairs())
 		// Another binary ran the job under a different rule version.
-		if _, err := repo.dbConn.Exec(`UPDATE background_job SET version = version + 1 WHERE name = ?`, domain.JobTrafficIndex); err != nil {
+		if _, err := repo.writer.Exec(`UPDATE background_job SET version = version + 1 WHERE name = ?`, domain.JobTrafficIndex); err != nil {
 			t.Fatalf("changing the saved version: %v", err)
 		}
 

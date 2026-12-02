@@ -342,7 +342,7 @@ func (repo *Repository) ListTrafficContext(ctx context.Context, q domain.Traffic
 
 	var page domain.TrafficPage
 	var rows []sortedRow
-	err = repo.inTxContext(ctx, func(tx *sqlx.Tx) error {
+	err = repo.inReadTxContext(ctx, func(tx *sqlx.Tx) error {
 		complete, err := listCompleteness(tx, match)
 		if err != nil {
 			return err
@@ -454,7 +454,7 @@ func (repo *Repository) textPlanner(ctx context.Context, q domain.TrafficQuery, 
 	if repo.walkCap > 0 {
 		cap = repo.walkCap
 	}
-	planner := &textPlanner{ctx: ctx, q: repo.dbConn, force: repo.textPlan, limit: q.Limit + 1, cap: cap}
+	planner := &textPlanner{ctx: ctx, q: repo.reader, force: repo.textPlan, limit: q.Limit + 1, cap: cap}
 	walk, err := newPlannedTrafficMatch(q.Text, q.Exclusion, nil, planner)
 	if err != nil {
 		return nil, err

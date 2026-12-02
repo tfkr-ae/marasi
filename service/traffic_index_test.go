@@ -33,7 +33,7 @@ func seedUnindexedProject(t *testing.T, path string, count int) {
 		t.Fatalf("creating project: %v", err)
 	}
 	defer connection.Close()
-	tx, err := connection.Beginx()
+	tx, err := connection.Writer().Beginx()
 	if err != nil {
 		t.Fatalf("starting seed: %v", err)
 	}

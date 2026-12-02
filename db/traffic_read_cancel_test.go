@@ -19,7 +19,7 @@ func insertManyPairs(t *testing.T, repo *Repository, pairs int) {
 		INSERT INTO request (id, scheme, method, host, path, request_raw, status_code, content_type, metadata, requested_at)
 		SELECT printf('00000000-0000-7000-8000-%012d', i), 'https', 'GET', 'x.com', '/a', 'GET / HTTP/1.1', 200,
 			'text/' || (i % 5000), '{}', '2026-01-01' FROM n`
-	if _, err := repo.dbConn.Exec(statement); err != nil {
+	if _, err := repo.writer.Exec(statement); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -32,7 +32,7 @@ func TestTrafficRepo_ReadsStopWhenContextEnds(t *testing.T) {
 	insertManyPairs(t, repo, 100_000)
 	// Until the sitemap job completes, content types are grouped from the
 	// pairs themselves.
-	if _, err := repo.dbConn.Exec(`UPDATE background_job SET complete = 0 WHERE name = ?`, domain.JobSitemap); err != nil {
+	if _, err := repo.writer.Exec(`UPDATE background_job SET complete = 0 WHERE name = ?`, domain.JobSitemap); err != nil {
 		t.Fatal(err)
 	}
 	asOf := newestID(t, repo)

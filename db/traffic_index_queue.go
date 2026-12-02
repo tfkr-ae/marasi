@@ -80,22 +80,36 @@ func (repo *Repository) closeIndexQueue() {
 		queue.timer = nil
 	}
 	queue.mu.Unlock()
-	_ = repo.flushIndexQueue()
+	queue.flushMu.Lock()
+	defer queue.flushMu.Unlock()
+	_ = repo.flushIndexQueueLocked()
 }
 
 // flushIndexQueue indexes every queued pair, in transactions capped by
 // indexQueueBatchBytes. Text queries call it first, so they read every pair
-// captured before them.
+// captured before them. When the queue is already empty, the reader check
+// avoids taking the writer lock behind an unrelated write.
 func (repo *Repository) flushIndexQueue() error {
+	var queued bool
+	if err := repo.reader.Get(&queued, `SELECT EXISTS (SELECT 1 FROM traffic_index_pending)`); err != nil {
+		return fmt.Errorf("checking the index queue: %w", err)
+	}
+	if !queued {
+		return nil
+	}
 	repo.indexQueue.flushMu.Lock()
 	defer repo.indexQueue.flushMu.Unlock()
+	return repo.flushIndexQueueLocked()
+}
+
+func (repo *Repository) flushIndexQueueLocked() error {
 	for {
 		remaining, failed, err := repo.flushIndexBatch()
 		if failed != nil {
 			// The pair failed for an error in its own data. It leaves the
 			// queue unindexed, as the background build skips such a pair,
 			// and the rest of the batch is indexed without it.
-			_, err = repo.dbConn.Exec(`DELETE FROM traffic_index_pending WHERE request_id = ?`, *failed)
+			_, err = repo.writer.Exec(`DELETE FROM traffic_index_pending WHERE request_id = ?`, *failed)
 			remaining = true
 		}
 		if err != nil {
@@ -167,7 +181,7 @@ func (repo *Repository) indexReadyFor(match trafficMatch) error {
 // run queued but never indexed.
 func (repo *Repository) resumeIndexQueue() {
 	var queued bool
-	if err := repo.dbConn.Get(&queued, `SELECT EXISTS (SELECT 1 FROM traffic_index_pending)`); err == nil && queued {
+	if err := repo.reader.Get(&queued, `SELECT EXISTS (SELECT 1 FROM traffic_index_pending)`); err == nil && queued {
 		repo.indexQueued()
 	}
 }

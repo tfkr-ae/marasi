@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jmoiron/sqlx"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
@@ -72,30 +73,19 @@ func fromDomainTestCase(domainTC *domain.TestCase) *dbTestCase {
 // GetTestCase retrieves a test case from the database by ID, including its associated requests and artifacts.
 func (repo *Repository) GetTestCase(id uuid.UUID) (*domain.TestCase, error) {
 	var dbTC dbTestCase
+	requestIDs := make([]uuid.UUID, 0)
+	dbArtifacts := make([]dbArtifactMetadata, 0)
 
 	queryTC := `
 		SELECT id, title, description, category, tags, note, created_at 
 		FROM test_cases 
 		WHERE id = ?
 	`
-
-	err := repo.dbConn.Get(&dbTC, queryTC, id)
-	if err != nil {
-		return nil, fmt.Errorf("getting test case %s: %w", id, err)
-	}
-
-	requestIDs := make([]uuid.UUID, 0)
 	queryRequests := `
 		SELECT request_id 
 		FROM test_case_requests 
 		WHERE test_case_id = ?
 	`
-	err = repo.dbConn.Select(&requestIDs, queryRequests, id)
-	if err != nil {
-		return nil, fmt.Errorf("getting requests for test case %s: %w", id, err)
-	}
-
-	dbArtifacts := make([]dbArtifactMetadata, 0)
 	queryArtifacts := `
 		SELECT id, filename, mime_type, size_bytes, created_at 
 		FROM artifacts 
@@ -103,9 +93,20 @@ func (repo *Repository) GetTestCase(id uuid.UUID) (*domain.TestCase, error) {
 		ORDER BY created_at ASC, id ASC
 	`
 
-	err = repo.dbConn.Select(&dbArtifacts, queryArtifacts, id)
+	err := repo.inReadTx(func(tx *sqlx.Tx) error {
+		if err := tx.Get(&dbTC, queryTC, id); err != nil {
+			return fmt.Errorf("getting test case %s: %w", id, err)
+		}
+		if err := tx.Select(&requestIDs, queryRequests, id); err != nil {
+			return fmt.Errorf("getting requests for test case %s: %w", id, err)
+		}
+		if err := tx.Select(&dbArtifacts, queryArtifacts, id); err != nil {
+			return fmt.Errorf("getting artifacts for test case %s: %w", id, err)
+		}
+		return nil
+	})
 	if err != nil {
-		return nil, fmt.Errorf("getting artifacts for test case %s: %w", id, err)
+		return nil, err
 	}
 
 	domainArtifacts := make([]*domain.ArtifactMetadata, len(dbArtifacts))
@@ -120,7 +121,7 @@ func (repo *Repository) GetTestCase(id uuid.UUID) (*domain.TestCase, error) {
 func (repo *Repository) SaveTestCase(domainTC *domain.TestCase) error {
 	dbTestCase := fromDomainTestCase(domainTC)
 
-	tx, err := repo.dbConn.Beginx()
+	tx, err := repo.writer.Beginx()
 	if err != nil {
 		return fmt.Errorf("beginning transaction: %w", err)
 	}
@@ -194,7 +195,7 @@ func (repo *Repository) UpdateTestCase(id uuid.UUID, mutation domain.TestCaseMut
 		columns = append(columns, "id = id")
 	}
 	args = append(args, id)
-	result, err := repo.dbConn.Exec("UPDATE test_cases SET "+strings.Join(columns, ", ")+" WHERE id = ?", args...)
+	result, err := repo.writer.Exec("UPDATE test_cases SET "+strings.Join(columns, ", ")+" WHERE id = ?", args...)
 	if err != nil {
 		return fmt.Errorf("updating test case %s: %w", id, err)
 	}
@@ -221,33 +222,18 @@ func (repo *Repository) ListTestCases() ([]*domain.TestCase, error) {
 	}
 
 	var dbTCs []dbTestCase
+	var junctionRows []tcRequestRow
+	var artifactRows []listArtifactRow
 
 	queryTCs := `
 		SELECT id, title, description, category, tags, note, created_at 
 		FROM test_cases 
 		ORDER BY created_at DESC
 	`
-
-	err := repo.dbConn.Select(&dbTCs, queryTCs)
-	if err != nil {
-		return nil, fmt.Errorf("listing test cases: %w", err)
-	}
-
-	if len(dbTCs) == 0 {
-		return make([]*domain.TestCase, 0), nil
-	}
-
-	var junctionRows []tcRequestRow
 	queryRequests := `
 		SELECT test_case_id, request_id 
 		FROM test_case_requests
 	`
-	err = repo.dbConn.Select(&junctionRows, queryRequests)
-	if err != nil {
-		return nil, fmt.Errorf("listing test case requests: %w", err)
-	}
-
-	var artifactRows []listArtifactRow
 	queryArtifacts := `
 		SELECT id, test_case_id, filename, mime_type, size_bytes, created_at 
 		FROM artifacts
@@ -255,9 +241,27 @@ func (repo *Repository) ListTestCases() ([]*domain.TestCase, error) {
 		ORDER BY created_at ASC, id ASC
 	`
 
-	err = repo.dbConn.Select(&artifactRows, queryArtifacts)
+	err := repo.inReadTx(func(tx *sqlx.Tx) error {
+		if err := tx.Select(&dbTCs, queryTCs); err != nil {
+			return fmt.Errorf("listing test cases: %w", err)
+		}
+		if len(dbTCs) == 0 {
+			return nil
+		}
+		if err := tx.Select(&junctionRows, queryRequests); err != nil {
+			return fmt.Errorf("listing test case requests: %w", err)
+		}
+		if err := tx.Select(&artifactRows, queryArtifacts); err != nil {
+			return fmt.Errorf("listing artifacts: %w", err)
+		}
+		return nil
+	})
 	if err != nil {
-		return nil, fmt.Errorf("listing artifacts: %w", err)
+		return nil, err
+	}
+
+	if len(dbTCs) == 0 {
+		return make([]*domain.TestCase, 0), nil
 	}
 
 	requestsMap := make(map[uuid.UUID][]uuid.UUID)
@@ -286,7 +290,7 @@ func (repo *Repository) ListTestCases() ([]*domain.TestCase, error) {
 func (repo *Repository) DeleteTestCase(id uuid.UUID) error {
 	query := `DELETE FROM test_cases WHERE id = ?`
 
-	_, err := repo.dbConn.Exec(query, id)
+	_, err := repo.writer.Exec(query, id)
 	if err != nil {
 		return fmt.Errorf("deleting test case %s: %w", id, err)
 	}
@@ -358,30 +362,19 @@ func fromDomainFinding(domainFinding *domain.Finding) *dbFinding {
 // GetFinding retrieves a finding from the database by ID, including its associated requests and artifacts.
 func (repo *Repository) GetFinding(id uuid.UUID) (*domain.Finding, error) {
 	var dbF dbFinding
+	requestIDs := make([]uuid.UUID, 0)
+	dbArtifacts := make([]dbArtifactMetadata, 0)
 
 	queryF := `
 		SELECT id, test_case_id, title, cvss_vector, cvss_score, severity, writeup, treatment_plan, created_at 
 		FROM findings
 		WHERE id = ?
 	`
-
-	err := repo.dbConn.Get(&dbF, queryF, id)
-	if err != nil {
-		return nil, fmt.Errorf("getting finding %s: %w", id, err)
-	}
-
-	requestIDs := make([]uuid.UUID, 0)
 	queryRequests := `
 		SELECT request_id 
 		FROM finding_requests 
 		WHERE finding_id = ?
 	`
-	err = repo.dbConn.Select(&requestIDs, queryRequests, id)
-	if err != nil {
-		return nil, fmt.Errorf("getting requests for finding %s: %w", id, err)
-	}
-
-	dbArtifacts := make([]dbArtifactMetadata, 0)
 	queryArtifacts := `
 		SELECT id, filename, mime_type, size_bytes, created_at 
 		FROM artifacts 
@@ -389,9 +382,20 @@ func (repo *Repository) GetFinding(id uuid.UUID) (*domain.Finding, error) {
 		ORDER BY created_at ASC, id ASC
 	`
 
-	err = repo.dbConn.Select(&dbArtifacts, queryArtifacts, id)
+	err := repo.inReadTx(func(tx *sqlx.Tx) error {
+		if err := tx.Get(&dbF, queryF, id); err != nil {
+			return fmt.Errorf("getting finding %s: %w", id, err)
+		}
+		if err := tx.Select(&requestIDs, queryRequests, id); err != nil {
+			return fmt.Errorf("getting requests for finding %s: %w", id, err)
+		}
+		if err := tx.Select(&dbArtifacts, queryArtifacts, id); err != nil {
+			return fmt.Errorf("getting artifacts for finding %s: %w", id, err)
+		}
+		return nil
+	})
 	if err != nil {
-		return nil, fmt.Errorf("getting artifacts for finding %s: %w", id, err)
+		return nil, err
 	}
 
 	domainArtifacts := make([]*domain.ArtifactMetadata, len(dbArtifacts))
@@ -406,7 +410,7 @@ func (repo *Repository) GetFinding(id uuid.UUID) (*domain.Finding, error) {
 func (repo *Repository) SaveFinding(domainF *domain.Finding) error {
 	dbFinding := fromDomainFinding(domainF)
 
-	tx, err := repo.dbConn.Beginx()
+	tx, err := repo.writer.Beginx()
 	if err != nil {
 		return fmt.Errorf("beginning transaction: %w", err)
 	}
@@ -494,7 +498,7 @@ func (repo *Repository) UpdateFinding(id uuid.UUID, mutation domain.FindingMutat
 		columns = append(columns, "id = id")
 	}
 	args = append(args, id)
-	result, err := repo.dbConn.Exec("UPDATE findings SET "+strings.Join(columns, ", ")+" WHERE id = ?", args...)
+	result, err := repo.writer.Exec("UPDATE findings SET "+strings.Join(columns, ", ")+" WHERE id = ?", args...)
 	if err != nil {
 		return fmt.Errorf("updating finding %s: %w", id, err)
 	}
@@ -521,33 +525,18 @@ func (repo *Repository) ListFindings() ([]*domain.Finding, error) {
 	}
 
 	var dbFs []dbFinding
+	var junctionRows []fRequestRow
+	var artifactRows []listArtifactRow
 
 	queryFs := `
 		SELECT id, test_case_id, title, cvss_vector, cvss_score, severity, writeup, treatment_plan, created_at 
 		FROM findings
 		ORDER BY created_at DESC
 	`
-
-	err := repo.dbConn.Select(&dbFs, queryFs)
-	if err != nil {
-		return nil, fmt.Errorf("listing findings: %w", err)
-	}
-
-	if len(dbFs) == 0 {
-		return make([]*domain.Finding, 0), nil
-	}
-
-	var junctionRows []fRequestRow
 	queryRequests := `
 		SELECT finding_id, request_id 
 		FROM finding_requests
 	`
-	err = repo.dbConn.Select(&junctionRows, queryRequests)
-	if err != nil {
-		return nil, fmt.Errorf("listing finding requests: %w", err)
-	}
-
-	var artifactRows []listArtifactRow
 	queryArtifacts := `
 		SELECT id, finding_id, filename, mime_type, size_bytes, created_at 
 		FROM artifacts
@@ -555,9 +544,27 @@ func (repo *Repository) ListFindings() ([]*domain.Finding, error) {
 		ORDER BY created_at ASC, id ASC
 	`
 
-	err = repo.dbConn.Select(&artifactRows, queryArtifacts)
+	err := repo.inReadTx(func(tx *sqlx.Tx) error {
+		if err := tx.Select(&dbFs, queryFs); err != nil {
+			return fmt.Errorf("listing findings: %w", err)
+		}
+		if len(dbFs) == 0 {
+			return nil
+		}
+		if err := tx.Select(&junctionRows, queryRequests); err != nil {
+			return fmt.Errorf("listing finding requests: %w", err)
+		}
+		if err := tx.Select(&artifactRows, queryArtifacts); err != nil {
+			return fmt.Errorf("listing artifacts: %w", err)
+		}
+		return nil
+	})
 	if err != nil {
-		return nil, fmt.Errorf("listing artifacts: %w", err)
+		return nil, err
+	}
+
+	if len(dbFs) == 0 {
+		return make([]*domain.Finding, 0), nil
 	}
 
 	requestsMap := make(map[uuid.UUID][]uuid.UUID)
@@ -586,7 +593,7 @@ func (repo *Repository) ListFindings() ([]*domain.Finding, error) {
 func (repo *Repository) DeleteFinding(id uuid.UUID) error {
 	query := `DELETE FROM findings WHERE id = ?`
 
-	_, err := repo.dbConn.Exec(query, id)
+	_, err := repo.writer.Exec(query, id)
 	if err != nil {
 		return fmt.Errorf("deleting finding %s: %w", id, err)
 	}
@@ -683,7 +690,7 @@ func (repo *Repository) SaveArtifact(a *domain.Artifact) error {
 			data = excluded.data
 	`
 
-	_, err := repo.dbConn.NamedExec(query, dbModel)
+	_, err := repo.writer.NamedExec(query, dbModel)
 	if err != nil {
 		return fmt.Errorf("saving artifact %s: %w", a.ID, err)
 	}
@@ -701,7 +708,7 @@ func (repo *Repository) GetArtifact(id uuid.UUID) (*domain.Artifact, error) {
 		WHERE id = ?
 	`
 
-	err := repo.dbConn.Get(&dbA, query, id)
+	err := repo.reader.Get(&dbA, query, id)
 	if err != nil {
 		return nil, fmt.Errorf("getting artifact %s: %w", id, err)
 	}
@@ -717,7 +724,7 @@ func (repo *Repository) ListArtifacts() ([]*domain.Artifact, error) {
 		FROM artifacts
 		ORDER BY created_at DESC, id DESC
 	`
-	if err := repo.dbConn.Select(&rows, query); err != nil {
+	if err := repo.reader.Select(&rows, query); err != nil {
 		return nil, fmt.Errorf("listing artifacts: %w", err)
 	}
 	items := make([]*domain.Artifact, 0, len(rows))
@@ -731,7 +738,7 @@ func (repo *Repository) ListArtifacts() ([]*domain.Artifact, error) {
 func (repo *Repository) DeleteArtifact(id uuid.UUID) error {
 	query := `DELETE FROM artifacts WHERE id = ?`
 
-	_, err := repo.dbConn.Exec(query, id)
+	_, err := repo.writer.Exec(query, id)
 	if err != nil {
 		return fmt.Errorf("deleting artifact %s: %w", id, err)
 	}
@@ -746,7 +753,7 @@ func (repo *Repository) LinkRequestToTestCase(tcID, reqID uuid.UUID) error {
 		VALUES (?, ?) 
 		ON CONFLICT(test_case_id, request_id) DO NOTHING
 	`
-	result, err := repo.dbConn.Exec(query, tcID, reqID)
+	result, err := repo.writer.Exec(query, tcID, reqID)
 	if err != nil {
 		return fmt.Errorf("linking request %s to test case %s: %w", reqID, tcID, err)
 	}
@@ -763,7 +770,7 @@ func (repo *Repository) LinkRequestToTestCase(tcID, reqID uuid.UUID) error {
 // UnlinkRequestFromTestCase removes the association between a test case and a request.
 func (repo *Repository) UnlinkRequestFromTestCase(tcID, reqID uuid.UUID) error {
 	query := `DELETE FROM test_case_requests WHERE test_case_id = ? AND request_id = ?`
-	result, err := repo.dbConn.Exec(query, tcID, reqID)
+	result, err := repo.writer.Exec(query, tcID, reqID)
 	if err != nil {
 		return fmt.Errorf("unlinking request %s from test case %s: %w", reqID, tcID, err)
 	}
@@ -793,7 +800,7 @@ func (repo *Repository) GetTestCaseRequests(id uuid.UUID) ([]*domain.RequestResp
 		      LEFT JOIN pair_number pn ON pn.request_id = r.id
 		      WHERE tcr.test_case_id = ?
 		      ORDER BY r.requested_at ASC, r.id ASC`
-	if err := repo.dbConn.Select(&rows, query, id); err != nil {
+	if err := repo.reader.Select(&rows, query, id); err != nil {
 		return nil, fmt.Errorf("getting test case requests: %w", err)
 	}
 	items := make([]*domain.RequestResponseSummary, len(rows))
@@ -810,7 +817,7 @@ func (repo *Repository) LinkRequestToFinding(fID, reqID uuid.UUID) error {
 		VALUES (?, ?) 
 		ON CONFLICT(finding_id, request_id) DO NOTHING
 	`
-	result, err := repo.dbConn.Exec(query, fID, reqID)
+	result, err := repo.writer.Exec(query, fID, reqID)
 	if err != nil {
 		return fmt.Errorf("linking request %s to finding %s: %w", reqID, fID, err)
 	}
@@ -827,7 +834,7 @@ func (repo *Repository) LinkRequestToFinding(fID, reqID uuid.UUID) error {
 // UnlinkRequestFromFinding removes the association between a finding and a request.
 func (repo *Repository) UnlinkRequestFromFinding(fID, reqID uuid.UUID) error {
 	query := `DELETE FROM finding_requests WHERE finding_id = ? AND request_id = ?`
-	result, err := repo.dbConn.Exec(query, fID, reqID)
+	result, err := repo.writer.Exec(query, fID, reqID)
 	if err != nil {
 		return fmt.Errorf("unlinking request %s from finding %s: %w", reqID, fID, err)
 	}
@@ -857,7 +864,7 @@ func (repo *Repository) GetFindingRequests(id uuid.UUID) ([]*domain.RequestRespo
 		      LEFT JOIN pair_number pn ON pn.request_id = r.id
 		      WHERE fr.finding_id = ?
 		      ORDER BY r.requested_at ASC, r.id ASC`
-	if err := repo.dbConn.Select(&rows, query, id); err != nil {
+	if err := repo.reader.Select(&rows, query, id); err != nil {
 		return nil, fmt.Errorf("getting finding requests: %w", err)
 	}
 	items := make([]*domain.RequestResponseSummary, len(rows))
@@ -891,7 +898,7 @@ func (repo *Repository) listLinkedRequests(junction, parentColumn string) (map[u
 		      LEFT JOIN pair_highlight h ON h.request_id = r.id
 		      LEFT JOIN pair_number pn ON pn.request_id = r.id
 		      ORDER BY j.` + parentColumn + `, r.requested_at ASC, r.id ASC`
-	if err := repo.dbConn.Select(&rows, query); err != nil {
+	if err := repo.reader.Select(&rows, query); err != nil {
 		return nil, err
 	}
 	items := make(map[uuid.UUID][]*domain.RequestResponseSummary)

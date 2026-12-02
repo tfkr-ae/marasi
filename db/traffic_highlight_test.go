@@ -135,14 +135,14 @@ func TestTrafficRepo_SetHighlight_QuerySelectionStopsAtAsOf(t *testing.T) {
 func storedRowAndIndex(t *testing.T, repo *Repository, id uuid.UUID) string {
 	t.Helper()
 	row := map[string]any{}
-	if err := repo.dbConn.QueryRowx(`SELECT rowid, * FROM request WHERE id = ?`, id).MapScan(row); err != nil {
+	if err := repo.reader.QueryRowx(`SELECT rowid, * FROM request WHERE id = ?`, id).MapScan(row); err != nil {
 		t.Fatalf("reading request row: %v", err)
 	}
 	var blocks []struct {
 		ID    int64  `db:"id"`
 		Block []byte `db:"block"`
 	}
-	if err := repo.dbConn.Select(&blocks, `SELECT id, block FROM traffic_index_data ORDER BY id`); err != nil {
+	if err := repo.reader.Select(&blocks, `SELECT id, block FROM traffic_index_data ORDER BY id`); err != nil {
 		t.Fatalf("reading search index: %v", err)
 	}
 	return fmt.Sprintf("%v\n%v", row, blocks)
@@ -183,11 +183,11 @@ func TestTrafficRepo_DeletingAPairRemovesItsHighlight(t *testing.T) {
 	}
 
 	// Nothing deletes pairs yet (ticket 18); a delete removes the request row.
-	if _, err := repo.dbConn.Exec(`DELETE FROM request WHERE id = ?`, deleted); err != nil {
+	if _, err := repo.writer.Exec(`DELETE FROM request WHERE id = ?`, deleted); err != nil {
 		t.Fatalf("deleting the pair: %v", err)
 	}
 	var highlighted []uuid.UUID
-	if err := repo.dbConn.Select(&highlighted, `SELECT request_id FROM pair_highlight`); err != nil {
+	if err := repo.reader.Select(&highlighted, `SELECT request_id FROM pair_highlight`); err != nil {
 		t.Fatalf("reading highlights: %v", err)
 	}
 	if len(highlighted) != 1 || highlighted[0] != kept {

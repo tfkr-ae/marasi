@@ -17,10 +17,10 @@ func TestTrafficMatch_ExclusionKeepsTheQueryIndex(t *testing.T) {
 	defer teardown()
 	// The statistics of ledgerbench's 100k project, where a plain
 	// condition on content_type read every pair.
-	if _, err := repo.dbConn.Exec(`ANALYZE`); err != nil {
+	if _, err := repo.writer.Exec(`ANALYZE`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repo.dbConn.Exec(`DELETE FROM sqlite_stat1 WHERE tbl = 'request'`); err != nil {
+	if _, err := repo.writer.Exec(`DELETE FROM sqlite_stat1 WHERE tbl = 'request'`); err != nil {
 		t.Fatal(err)
 	}
 	for index, stat := range map[string]string{
@@ -33,13 +33,14 @@ func TestTrafficMatch_ExclusionKeepsTheQueryIndex(t *testing.T) {
 		"idx_request_host_id":          "88000 51 1",
 		"sqlite_autoindex_request_1":   "88000 1",
 	} {
-		if _, err := repo.dbConn.Exec(`INSERT INTO sqlite_stat1 (tbl, idx, stat) VALUES ('request', ?, ?)`, index, stat); err != nil {
+		if _, err := repo.writer.Exec(`INSERT INTO sqlite_stat1 (tbl, idx, stat) VALUES ('request', ?, ?)`, index, stat); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := repo.dbConn.Exec(`ANALYZE sqlite_schema`); err != nil {
+	if _, err := repo.writer.Exec(`ANALYZE sqlite_schema`); err != nil {
 		t.Fatal(err)
 	}
+	repo.reloadReaderStatistics()
 
 	for text, index := range map[string]string{
 		`status_code >= 500`:       "idx_request_status_code_id",

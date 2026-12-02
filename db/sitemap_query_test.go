@@ -26,7 +26,7 @@ func queryChildren(t *testing.T, repo *Repository, node string, query domain.Sel
 func newestID(t *testing.T, repo *Repository) uuid.UUID {
 	t.Helper()
 	var id uuid.UUID
-	if err := repo.dbConn.Get(&id, `SELECT id FROM request ORDER BY id DESC LIMIT 1`); err != nil {
+	if err := repo.reader.Get(&id, `SELECT id FROM request ORDER BY id DESC LIMIT 1`); err != nil {
 		t.Fatal(err)
 	}
 	return id
@@ -153,7 +153,7 @@ func TestSitemap_QueryModeCancel(t *testing.T) {
 		`INSERT INTO pair_sitemap (request_id, node_id) SELECT id, 2 FROM request`,
 	}
 	for _, statement := range setup {
-		if _, err := repo.dbConn.Exec(statement); err != nil {
+		if _, err := repo.writer.Exec(statement); err != nil {
 			t.Fatal(err)
 		}
 	}

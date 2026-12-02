@@ -39,11 +39,11 @@ func BenchmarkSitemapQuery(b *testing.B) {
 	repo := NewProxyRepo(conn)
 	defer repo.Close()
 	var asOf uuid.UUID
-	if err := repo.dbConn.Get(&asOf, `SELECT id FROM request ORDER BY id DESC LIMIT 1`); err != nil {
+	if err := repo.reader.Get(&asOf, `SELECT id FROM request ORDER BY id DESC LIMIT 1`); err != nil {
 		b.Fatal(err)
 	}
 	var sparse string
-	if err := repo.dbConn.Get(&sparse, `SELECT host FROM request WHERE host LIKE '%.internal.corp' GROUP BY host ORDER BY count(*) LIMIT 1`); err != nil {
+	if err := repo.reader.Get(&sparse, `SELECT host FROM request WHERE host LIKE '%.internal.corp' GROUP BY host ORDER BY count(*) LIMIT 1`); err != nil {
 		b.Fatal(err)
 	}
 	queries := []string{`status_code >= 500`, `host = "` + sparse + `"`, `host = "app.example.com"`, `son`}

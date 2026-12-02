@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jmoiron/sqlx"
 	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/compass"
 	"github.com/tfkr-ae/marasi/db"
@@ -912,7 +911,7 @@ func TestWebSocketClose(t *testing.T) {
 
 	// The stored open row is already visible. Block subsequent writes to show
 	// that the close response comes from the running connection, not SQLite.
-	dbSession, err := dbConnection.Conn(context.Background())
+	dbSession, err := dbConnection.Writer().Conn(context.Background())
 	if err != nil {
 		t.Fatalf("holding database connection: %v", err)
 	}
@@ -1035,7 +1034,7 @@ func assertWebSocketInjectError(t *testing.T, endpoint, request string, status i
 	}
 }
 
-func newWebSocketControlFixture(t *testing.T, upstreamFrames ...chan marasiws.Frame) (*httptest.Server, string, string, *marasi.Proxy, *sqlx.DB) {
+func newWebSocketControlFixture(t *testing.T, upstreamFrames ...chan marasiws.Frame) (*httptest.Server, string, string, *marasi.Proxy, *db.DB) {
 	t.Helper()
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hijacker, ok := w.(http.Hijacker)

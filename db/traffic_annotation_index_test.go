@@ -16,7 +16,7 @@ import (
 func bodyIndexRowExists(t *testing.T, repo *Repository, id uuid.UUID) bool {
 	t.Helper()
 	var count int
-	err := repo.dbConn.Get(&count, `SELECT count(*) FROM traffic_index_docsize d
+	err := repo.reader.Get(&count, `SELECT count(*) FROM traffic_index_docsize d
 		JOIN traffic_index_key k ON k.id = d.id WHERE k.request_id = ?`, id)
 	if err != nil {
 		t.Fatalf("reading the body index docsize: %v", err)
@@ -28,7 +28,7 @@ func bodyIndexRowExists(t *testing.T, repo *Repository, id uuid.UUID) bool {
 // the body index shows up as a new docsize row.
 func dropBodyIndexRow(t *testing.T, repo *Repository, id uuid.UUID) {
 	t.Helper()
-	_, err := repo.dbConn.Exec(`DELETE FROM traffic_index
+	_, err := repo.writer.Exec(`DELETE FROM traffic_index
 		WHERE rowid = (SELECT id FROM traffic_index_key WHERE request_id = ?)`, id)
 	if err != nil {
 		t.Fatalf("deleting the body index row: %v", err)
@@ -104,7 +104,7 @@ func TestTrafficRepo_AnnotationWritesSkipBodyIndex(t *testing.T) {
 // body index.
 func writeOldBodyIndexRow(t *testing.T, repo *Repository, id uuid.UUID, note, metadata string) {
 	t.Helper()
-	_, err := repo.dbConn.Exec(`INSERT OR REPLACE INTO traffic_index
+	_, err := repo.writer.Exec(`INSERT OR REPLACE INTO traffic_index
 		(rowid, request_head, request_body, response_head, response_body, note, metadata)
 		SELECT k.id, 'GET /old HTTP/1.1', NULL, 'HTTP/1.1 200 OK', 'old body', ?, ?
 		FROM traffic_index_key k WHERE k.request_id = ?`, note, metadata, id)
@@ -171,7 +171,7 @@ func forgetAnnotationIndex(t *testing.T, repo *Repository) *Repository {
 		ID   uuid.UUID      `db:"id"`
 		Note sql.NullString `db:"note"`
 	}
-	if err := repo.dbConn.Select(&pairs, `SELECT r.id, n.note FROM request r LEFT JOIN notes n ON n.request_id = r.id`); err != nil {
+	if err := repo.reader.Select(&pairs, `SELECT r.id, n.note FROM request r LEFT JOIN notes n ON n.request_id = r.id`); err != nil {
 		t.Fatalf("reading pairs: %v", err)
 	}
 	for _, pair := range pairs {
@@ -181,7 +181,7 @@ func forgetAnnotationIndex(t *testing.T, repo *Repository) *Repository {
 		`INSERT INTO traffic_annotation_index (traffic_annotation_index) VALUES ('delete-all')`,
 		`DELETE FROM background_job WHERE name = 'annotation_index'`,
 	} {
-		if _, err := repo.dbConn.Exec(statement); err != nil {
+		if _, err := repo.writer.Exec(statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}

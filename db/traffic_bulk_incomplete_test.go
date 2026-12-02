@@ -19,7 +19,7 @@ func TestBulk_RefusesQuerySelectionsWhileTheirJobsBuild(t *testing.T) {
 	pairCount := func(t *testing.T, repo *Repository) int {
 		t.Helper()
 		var n int
-		if err := repo.dbConn.Get(&n, `SELECT count(*) FROM request`); err != nil {
+		if err := repo.reader.Get(&n, `SELECT count(*) FROM request`); err != nil {
 			t.Fatalf("counting pairs: %v", err)
 		}
 		return n
@@ -141,7 +141,7 @@ func TestBulk_RefusesQuerySelectionsWhileTheirJobsBuild(t *testing.T) {
 			t.Errorf("pairs after the delete = %d, want 1", got)
 		}
 		var queued int
-		if err := repo.dbConn.Get(&queued, `SELECT count(*) FROM traffic_index_pending`); err != nil || queued != 0 {
+		if err := repo.reader.Get(&queued, `SELECT count(*) FROM traffic_index_pending`); err != nil || queued != 0 {
 			t.Errorf("queued pairs after the bulk operation = %d, %v; want 0", queued, err)
 		}
 	})

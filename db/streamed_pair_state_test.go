@@ -199,7 +199,7 @@ func TestStreamedPairStateMigration(t *testing.T) {
 		repo := openProject(t, path)
 		for id, want := range map[uuid.UUID]string{streamed: "grpc/complete grpc/reset", plain: "<nil>", malformed: "<nil>"} {
 			var state dbStreamedState
-			if err := repo.dbConn.Get(&state, `SELECT `+streamedStateColumns+` FROM request WHERE id = ?`, id); err != nil {
+			if err := repo.reader.Get(&state, `SELECT `+streamedStateColumns+` FROM request WHERE id = ?`, id); err != nil {
 				t.Fatal(err)
 			}
 			if got := describeState(state.state()); got != want {

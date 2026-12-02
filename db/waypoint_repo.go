@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/jmoiron/sqlx"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
@@ -34,7 +35,7 @@ func (repo *Repository) GetWaypoints() ([]*domain.Waypoint, error) {
 	var dbWaypoints []*dbWaypoint
 	query := `SELECT hostname, override FROM waypoint ORDER BY hostname`
 
-	err := repo.dbConn.Select(&dbWaypoints, query)
+	err := repo.reader.Select(&dbWaypoints, query)
 	if err != nil {
 		return nil, fmt.Errorf("retrieving waypoints: %w", err)
 	}
@@ -49,7 +50,7 @@ func (repo *Repository) GetWaypoints() ([]*domain.Waypoint, error) {
 
 // CreateWaypoint inserts a waypoint without replacing an existing hostname.
 func (repo *Repository) CreateWaypoint(hostname string, override string) error {
-	result, err := repo.dbConn.Exec(`INSERT OR IGNORE INTO waypoint(hostname, override) VALUES (?, ?)`, hostname, override)
+	result, err := repo.writer.Exec(`INSERT OR IGNORE INTO waypoint(hostname, override) VALUES (?, ?)`, hostname, override)
 	if err != nil {
 		return fmt.Errorf("creating waypoint for %s: %w", hostname, err)
 	}
@@ -69,7 +70,7 @@ func (repo *Repository) CreateOrUpdateWaypoint(hostname string, override string)
 		      VALUES (?, ?)
 		      ON CONFLICT(hostname) DO UPDATE SET override=excluded.override`
 
-	_, err := repo.dbConn.Exec(query, hostname, override)
+	_, err := repo.writer.Exec(query, hostname, override)
 	if err != nil {
 		return fmt.Errorf("creating or updating waypoint for %s: %w", hostname, err)
 	}
@@ -79,35 +80,40 @@ func (repo *Repository) CreateOrUpdateWaypoint(hostname string, override string)
 
 // UpdateWaypoint changes an existing waypoint and reports whether the override changed.
 func (repo *Repository) UpdateWaypoint(hostname string, override string) (bool, error) {
-	var current string
-	if err := repo.dbConn.Get(&current, `SELECT override FROM waypoint WHERE hostname = ?`, hostname); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return false, domain.ErrNoWaypointForHostname
+	var changed bool
+	err := repo.inTx(func(tx *sqlx.Tx) error {
+		var current string
+		if err := tx.Get(&current, `SELECT override FROM waypoint WHERE hostname = ?`, hostname); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return domain.ErrNoWaypointForHostname
+			}
+			return fmt.Errorf("retrieving waypoint for %s: %w", hostname, err)
 		}
-		return false, fmt.Errorf("retrieving waypoint for %s: %w", hostname, err)
-	}
-	if current == override {
-		return false, nil
-	}
-	result, err := repo.dbConn.Exec(`UPDATE waypoint SET override = ? WHERE hostname = ?`, override, hostname)
-	if err != nil {
-		return false, fmt.Errorf("updating waypoint for %s: %w", hostname, err)
-	}
-	rowsAffected, err := result.RowsAffected()
-	if err != nil {
-		return false, fmt.Errorf("checking waypoint update for %s: %w", hostname, err)
-	}
-	if rowsAffected == 0 {
-		return false, domain.ErrNoWaypointForHostname
-	}
-	return true, nil
+		if current == override {
+			return nil
+		}
+		result, err := tx.Exec(`UPDATE waypoint SET override = ? WHERE hostname = ?`, override, hostname)
+		if err != nil {
+			return fmt.Errorf("updating waypoint for %s: %w", hostname, err)
+		}
+		rowsAffected, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("checking waypoint update for %s: %w", hostname, err)
+		}
+		if rowsAffected == 0 {
+			return domain.ErrNoWaypointForHostname
+		}
+		changed = true
+		return nil
+	})
+	return changed, err
 }
 
 // DeleteWaypoint removes the waypoint associated with the specified hostname.
 func (repo *Repository) DeleteWaypoint(hostname string) error {
 	query := `DELETE FROM waypoint WHERE hostname = ?`
 
-	result, err := repo.dbConn.Exec(query, hostname)
+	result, err := repo.writer.Exec(query, hostname)
 	if err != nil {
 		return fmt.Errorf("deleting waypoint for %s: %w", hostname, err)
 	}

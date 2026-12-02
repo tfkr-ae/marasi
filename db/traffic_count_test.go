@@ -87,7 +87,7 @@ func TestTrafficRepo_CountTraffic(t *testing.T) {
 // older than any uuid.NewV7, for tests that need many rows quickly.
 func seedBareRequests(t *testing.T, repo *Repository, n int) {
 	t.Helper()
-	_, err := repo.dbConn.Exec(`WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM seq WHERE i < ?)
+	_, err := repo.writer.Exec(`WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM seq WHERE i < ?)
 		INSERT INTO request (id, scheme, method, host, path, request_raw, requested_at)
 		SELECT printf('00000000-0000-7000-8000-%012x', i), 'https', 'GET', 'example.com', '/', '', '2026-01-01T00:00:00Z' FROM seq`, n)
 	if err != nil {

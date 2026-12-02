@@ -244,7 +244,7 @@ func advanceHighWater(tx sqlx.Execer, id uuid.UUID) error {
 // ListJobs returns the saved state of each background job this binary runs.
 func (repo *Repository) ListJobs() ([]JobState, error) {
 	var rows []jobRow
-	if err := repo.dbConn.Select(&rows, `SELECT name, version, complete, done, total, high_water FROM background_job`); err != nil {
+	if err := repo.reader.Select(&rows, `SELECT name, version, complete, done, total, high_water FROM background_job`); err != nil {
 		return nil, fmt.Errorf("listing background jobs: %w", err)
 	}
 	saved := make(map[domain.JobName]jobRow, len(rows))

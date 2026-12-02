@@ -25,7 +25,7 @@ func projectFile(t *testing.T, repo *Repository) string {
 		Name string `db:"name"`
 		File string `db:"file"`
 	}
-	if err := repo.dbConn.Select(&databases, `PRAGMA database_list`); err != nil || len(databases) == 0 {
+	if err := repo.reader.Select(&databases, `PRAGMA database_list`); err != nil || len(databases) == 0 {
 		t.Fatalf("finding the project file: %v", err)
 	}
 	return databases[0].File
@@ -96,7 +96,7 @@ func TestTrafficRepo_PairsCapturedBeforeACrashAreSearchableAfterReopening(t *tes
 	stopIndexQueue(repo)
 	ids := captureTextPairs(t, repo, textSearchPairs())
 	var queued int
-	if err := repo.dbConn.Get(&queued, `SELECT count(*) FROM traffic_index_pending`); err != nil {
+	if err := repo.reader.Get(&queued, `SELECT count(*) FROM traffic_index_pending`); err != nil {
 		t.Fatalf("counting queued pairs: %v", err)
 	}
 	if queued != len(ids) {
@@ -124,7 +124,7 @@ func TestTrafficRepo_PairsCapturedBeforeACrashAreSearchableAfterReopening(t *tes
 // the file has a single writer when the test opens it again.
 func crash(repo *Repository) {
 	stopIndexQueue(repo)
-	_ = repo.dbConn.Close()
+	_ = repo.db.Close()
 }
 
 // stopIndexQueue stops repo's scheduled index flushes, without a final one,

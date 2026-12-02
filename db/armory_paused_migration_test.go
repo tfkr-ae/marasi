@@ -73,11 +73,11 @@ func TestArmoryPausedMigration(t *testing.T) {
 	}
 
 	var violations int
-	if err := dbConn.Get(&violations, `SELECT COUNT(*) FROM pragma_foreign_key_check`); err != nil {
+	if err := dbConn.Reader().Get(&violations, `SELECT COUNT(*) FROM pragma_foreign_key_check`); err != nil {
 		t.Fatalf("checking foreign keys: %v", err)
 	}
 	var foreignKeys int
-	if err := dbConn.Get(&foreignKeys, `PRAGMA foreign_keys`); err != nil {
+	if err := dbConn.Writer().Get(&foreignKeys, `PRAGMA foreign_keys`); err != nil {
 		t.Fatalf("reading foreign_keys: %v", err)
 	}
 	if violations != 0 || foreignKeys != 1 {
@@ -87,7 +87,7 @@ func TestArmoryPausedMigration(t *testing.T) {
 		t.Fatalf("deleting run: %v", err)
 	}
 	var attempts int
-	if err := dbConn.Get(&attempts, `SELECT COUNT(*) FROM armory_failed_attempt`); err != nil {
+	if err := dbConn.Reader().Get(&attempts, `SELECT COUNT(*) FROM armory_failed_attempt`); err != nil {
 		t.Fatalf("counting failed attempts: %v", err)
 	}
 	if attempts != 0 {
