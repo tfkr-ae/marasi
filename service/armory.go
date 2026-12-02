@@ -509,50 +509,21 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 		writeJSON(w, r, http.StatusOK, armoryRunFromDomain(run))
 	})
 
-	mux.HandleFunc("POST /armory/run/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseArmoryID(w, r)
-		if !ok {
-			return
-		}
-		runMutationMu.Lock()
-		defer runMutationMu.Unlock()
-		armoryService, ok := armoryService(proxy)
-		if !ok || armoryService.Repo() == nil {
-			writeArmoryError(w, r, http.StatusNotFound, "not_found")
-			return
-		}
-		if _, ok := getArmoryRun(w, r, proxy, id); !ok {
-			return
-		}
-		if !armoryRunIsActive(armoryService, id) {
-			writeArmoryError(w, r, http.StatusConflict, "run_not_active")
-			return
-		}
-		if err := armoryService.CancelRun(id); err != nil {
-			if !armoryRunIsActive(armoryService, id) {
-				writeArmoryError(w, r, http.StatusConflict, "run_not_active")
-				return
-			}
-			writeArmoryError(w, r, http.StatusInternalServerError, "internal_server_error")
-			return
-		}
-		run, ok := getArmoryRun(w, r, proxy, id)
-		if !ok {
-			return
-		}
-		writeJSON(w, r, http.StatusOK, armoryRunFromDomain(run))
-	})
-
-	for _, route := range []struct {
-		action  string
-		refusal error
-		code    string
-		apply   func(marasi.ArmoryService, uuid.UUID) error
-	}{
-		{"pause", armorymanager.ErrRunNotInProgress, "run_not_in_progress", marasi.ArmoryService.PauseRun},
-		{"resume", armorymanager.ErrRunNotPaused, "run_not_paused", marasi.ArmoryService.ResumeRun},
+	for _, command := range []armoryRunCommand{
+		{
+			action: "cancel",
+			apply:  marasi.ArmoryService.CancelRun,
+			refused: func(service marasi.ArmoryService, id uuid.UUID, _ error) string {
+				if !armoryRunIsActive(service, id) {
+					return "run_not_active"
+				}
+				return ""
+			},
+		},
+		{action: "pause", apply: marasi.ArmoryService.PauseRun, refused: refusedWith(armorymanager.ErrRunNotInProgress, "run_not_in_progress")},
+		{action: "resume", apply: marasi.ArmoryService.ResumeRun, refused: refusedWith(armorymanager.ErrRunNotPaused, "run_not_paused")},
 	} {
-		mux.HandleFunc("POST /armory/run/{id}/"+route.action, func(w http.ResponseWriter, r *http.Request) {
+		mux.HandleFunc("POST /armory/run/{id}/"+command.action, func(w http.ResponseWriter, r *http.Request) {
 			id, ok := parseArmoryID(w, r)
 			if !ok {
 				return
@@ -567,9 +538,13 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 			if _, ok := getArmoryRun(w, r, proxy, id); !ok {
 				return
 			}
-			if err := route.apply(armoryService, id); err != nil {
-				if errors.Is(err, route.refusal) {
-					writeArmoryError(w, r, http.StatusConflict, route.code)
+			if code := command.refused(armoryService, id, nil); code != "" {
+				writeArmoryError(w, r, http.StatusConflict, code)
+				return
+			}
+			if err := command.apply(armoryService, id); err != nil {
+				if code := command.refused(armoryService, id, err); code != "" {
+					writeArmoryError(w, r, http.StatusConflict, code)
 					return
 				}
 				writeArmoryError(w, r, http.StatusInternalServerError, "internal_server_error")
@@ -853,6 +828,30 @@ func getArmoryRun(w http.ResponseWriter, r *http.Request, proxy *marasi.Proxy, i
 		return nil, false
 	}
 	return run, true
+}
+
+// armoryRunCommand is a control API command the Armory manager applies to a
+// run, answered with the run as it is afterwards.
+type armoryRunCommand struct {
+	// action is the last segment of the command's route.
+	action string
+	// apply runs the command on the manager.
+	apply func(marasi.ArmoryService, uuid.UUID) error
+	// refused returns the conflict code when the run cannot take the
+	// command, or "" when it can. It is asked with a nil error before apply,
+	// and with apply's error after a failure.
+	refused func(service marasi.ArmoryService, id uuid.UUID, err error) string
+}
+
+// refusedWith returns a refused func that answers code for an error
+// wrapping refusal.
+func refusedWith(refusal error, code string) func(marasi.ArmoryService, uuid.UUID, error) string {
+	return func(_ marasi.ArmoryService, _ uuid.UUID, err error) string {
+		if errors.Is(err, refusal) {
+			return code
+		}
+		return ""
+	}
 }
 
 func armoryRunIsActive(service marasi.ArmoryService, id uuid.UUID) bool {
