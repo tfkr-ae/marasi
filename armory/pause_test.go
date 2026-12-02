@@ -308,6 +308,43 @@ func (repository *failingStartRepository) UpdateArmoryRun(run *domain.ArmoryRun)
 	return nil
 }
 
+func TestManager_PauseRunAnnounces(t *testing.T) {
+	t.Run("should announce paused and in_progress before PauseRun and ResumeRun return", func(t *testing.T) {
+		sender := newGatedSender()
+		manager, run, _, _ := startPausableRun(t, []string{"one", "two"}, sender.send)
+		var mu sync.Mutex
+		var announced []domain.ArmoryRunStatus
+		manager.SetRunUpdated(func(run *domain.ArmoryRun) {
+			mu.Lock()
+			announced = append(announced, run.Status)
+			mu.Unlock()
+		})
+		sender.waitEntered(t)
+		last := func() domain.ArmoryRunStatus {
+			mu.Lock()
+			defer mu.Unlock()
+			if len(announced) == 0 {
+				return ""
+			}
+			return announced[len(announced)-1]
+		}
+
+		if err := manager.PauseRun(run.ID); err != nil {
+			t.Fatalf("pausing: %v", err)
+		}
+		if got := last(); got != domain.ArmoryRunPaused {
+			t.Fatalf("\nwanted:\n%s announced when PauseRun returns\ngot:\n%q", domain.ArmoryRunPaused, got)
+		}
+		if err := manager.ResumeRun(run.ID); err != nil {
+			t.Fatalf("resuming: %v", err)
+		}
+		if got := last(); got != domain.ArmoryRunInProgress {
+			t.Fatalf("\nwanted:\n%s announced when ResumeRun returns\ngot:\n%q", domain.ArmoryRunInProgress, got)
+		}
+		manager.Shutdown()
+	})
+}
+
 func TestManager_PauseRunDuringFailedStart(t *testing.T) {
 	t.Run("should refuse a pause that waited on a start whose in_progress write failed", func(t *testing.T) {
 		run := newTestArmoryRun(t)
