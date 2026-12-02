@@ -664,6 +664,23 @@ func waitForSubscriberCount(t *testing.T, broadcaster *eventBroadcaster, want in
 }
 
 func TestEventBroadcaster(t *testing.T) {
+	t.Run("should carry a gRPC pair's grpc_status on traffic.response and leave it out for any other pair", func(t *testing.T) {
+		broadcaster := newEventBroadcaster()
+		subscriber := broadcaster.subscribe()
+		defer broadcaster.unsubscribe(subscriber)
+
+		status := 3
+		broadcaster.publishResponse(domain.ProxyResponse{StatusCode: 200, GRPCStatus: &status})
+		broadcaster.publishResponse(domain.ProxyResponse{StatusCode: 200})
+
+		if got := string((<-subscriber.events).data); !strings.Contains(got, `"grpc_status":3`) {
+			t.Fatalf("\nwanted:\n\"grpc_status\":3\ngot:\n%s", got)
+		}
+		if got := string((<-subscriber.events).data); strings.Contains(got, "grpc_status") {
+			t.Fatalf("\nwanted:\nno grpc_status\ngot:\n%s", got)
+		}
+	})
+
 	t.Run("should publish exact request and response events", func(t *testing.T) {
 		broadcaster := newEventBroadcaster()
 		subscriber := broadcaster.subscribe()

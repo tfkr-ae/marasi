@@ -17,6 +17,9 @@ func grpcStatusString(res domain.ProxyResponse) string {
 	return strconv.Itoa(*res.GRPCStatus)
 }
 
+// The captured response is the one OnResponse announces, which the service
+// publishes as traffic.response, so these also prove that event carries the
+// grpc-status on every path that records one.
 func TestPairGRPCStatus(t *testing.T) {
 	t.Run("should record the grpc-status of a gRPC call's trailers", func(t *testing.T) {
 		call := startGRPCCall(t)
