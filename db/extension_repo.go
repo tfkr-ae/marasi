@@ -46,7 +46,7 @@ func (repo *Repository) GetExtensions() ([]*domain.Extension, error) {
 	var dbExts []*dbExtension
 	query := `SELECT * FROM extensions ORDER BY id ASC`
 
-	err := repo.dbConn.Select(&dbExts, query)
+	err := repo.reader.Select(&dbExts, query)
 	if err != nil {
 		return nil, fmt.Errorf("fetching all extensions: %w", err)
 	}
@@ -65,7 +65,7 @@ func (repo *Repository) GetExtensionByName(name string) (*domain.Extension, erro
 	var dbExt dbExtension
 	query := `SELECT * FROM extensions WHERE name = ?`
 
-	err := repo.dbConn.Get(&dbExt, query, name)
+	err := repo.reader.Get(&dbExt, query, name)
 	if err != nil {
 		return nil, fmt.Errorf("fetching extensions %s: %w", name, err)
 	}
@@ -78,7 +78,7 @@ func (repo *Repository) GetExtensionByUUID(id uuid.UUID) (*domain.Extension, err
 	var dbExt dbExtension
 	query := `SELECT * FROM extensions WHERE id = ?`
 
-	err := repo.dbConn.Get(&dbExt, query, id)
+	err := repo.reader.Get(&dbExt, query, id)
 	if err != nil {
 		return nil, fmt.Errorf("fetching extension %s: %w", id, err)
 	}
@@ -92,7 +92,7 @@ func (repo *Repository) GetExtensionLuaCodeByName(name string) (string, error) {
 	var code string
 	query := `SELECT lua_content FROM extensions WHERE name = ?`
 
-	err := repo.dbConn.Get(&code, query, name)
+	err := repo.reader.Get(&code, query, name)
 	if err != nil {
 		return "", fmt.Errorf("getting extension %s code: %v", name, err)
 	}
@@ -105,7 +105,7 @@ func (repo *Repository) GetExtensionLuaCodeByName(name string) (string, error) {
 func (repo *Repository) UpdateExtensionLuaCodeByName(name string, code string) error {
 	query := `UPDATE extensions SET lua_content = ? WHERE name = ?`
 
-	_, err := repo.dbConn.Exec(query, code, name)
+	_, err := repo.writer.Exec(query, code, name)
 
 	if err != nil {
 		return fmt.Errorf("updating extension %s code: %v", name, err)
@@ -118,7 +118,7 @@ func (repo *Repository) UpdateExtensionLuaCodeByName(name string, code string) e
 func (repo *Repository) UpdateExtensionLuaCodeByUUID(id uuid.UUID, code string) error {
 	query := `UPDATE extensions SET lua_content = ?, update_at = ? WHERE id = ?`
 
-	result, err := repo.dbConn.Exec(query, code, time.Now().UTC(), id)
+	result, err := repo.writer.Exec(query, code, time.Now().UTC(), id)
 	if err != nil {
 		return fmt.Errorf("updating extension %s code: %w", id, err)
 	}
@@ -139,7 +139,7 @@ func (repo *Repository) GetExtensionSettingsByUUID(id uuid.UUID) (map[string]any
 	var settings Metadata
 	query := `SELECT settings FROM extensions WHERE id = ?`
 
-	err := repo.dbConn.Get(&settings, query, id)
+	err := repo.reader.Get(&settings, query, id)
 	if err != nil {
 		return nil, fmt.Errorf("fetching extension %s settings: %w", id, err)
 	}
@@ -153,7 +153,7 @@ func (repo *Repository) SetExtensionSettingsByUUID(id uuid.UUID, settings map[st
 	dbSettings := Metadata(settings)
 	query := `UPDATE extensions SET settings = ? WHERE id = ?`
 
-	result, err := repo.dbConn.Exec(query, dbSettings, id)
+	result, err := repo.writer.Exec(query, dbSettings, id)
 	if err != nil {
 		return fmt.Errorf("updating settings for extension %s: %w", id, err)
 	}
@@ -172,7 +172,7 @@ func (repo *Repository) SetExtensionSettingsByUUID(id uuid.UUID, settings map[st
 func (repo *Repository) SetExtensionEnabledByUUID(id uuid.UUID, enabled bool) error {
 	query := `UPDATE extensions SET enabled = ? WHERE id = ?`
 
-	result, err := repo.dbConn.Exec(query, enabled, id)
+	result, err := repo.writer.Exec(query, enabled, id)
 	if err != nil {
 		return fmt.Errorf("updating enabled for extension %s: %w", id, err)
 	}

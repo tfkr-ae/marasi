@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jmoiron/sqlx"
 	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
@@ -26,7 +25,7 @@ const hostileBody = `it's x" OR "1"="1 then ') OR 1=1 -- and; DROP TABLE request
 // launchpadQueryProject is a real project with two launchpads and pairs
 // linked to none, one, or both of them.
 type launchpadQueryProject struct {
-	database   *sqlx.DB
+	database   *db.DB
 	server     *Server
 	ids        map[string]uuid.UUID
 	launchpads map[string]uuid.UUID
@@ -144,7 +143,7 @@ func (p *launchpadQueryProject) counts(t *testing.T) [3]int {
 	t.Helper()
 	var counts [3]int
 	for i, table := range []string{"request", "launchpad", "launchpad_request"} {
-		if err := p.database.Get(&counts[i], "SELECT count(*) FROM "+table); err != nil {
+		if err := p.database.Reader().Get(&counts[i], "SELECT count(*) FROM "+table); err != nil {
 			t.Fatalf("counting %s: %v", table, err)
 		}
 	}

@@ -50,11 +50,11 @@ func BenchmarkLedgerPrettified(b *testing.B) {
 	finishJobs(b, repo)
 
 	var total int
-	if err := conn.Get(&total, `SELECT count(*) FROM request`); err != nil {
+	if err := conn.Reader().Get(&total, `SELECT count(*) FROM request`); err != nil {
 		b.Fatal(err)
 	}
 	var deep uuid.UUID
-	if err := conn.Get(&deep, `SELECT id FROM request ORDER BY id DESC LIMIT 1 OFFSET ?`, total/2); err != nil {
+	if err := conn.Reader().Get(&deep, `SELECT id FROM request ORDER BY id DESC LIMIT 1 OFFSET ?`, total/2); err != nil {
 		b.Fatal(err)
 	}
 

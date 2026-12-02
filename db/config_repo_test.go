@@ -18,7 +18,7 @@ func TestConfigRepo_SPKI(t *testing.T) {
 
 		var got string
 
-		err = repo.dbConn.Get(&got, "SELECT spki FROM app LIMIT 1")
+		err = repo.reader.Get(&got, "SELECT spki FROM app LIMIT 1")
 		if err != nil {
 			t.Fatalf("getting spki from DB : %v", err)
 		}

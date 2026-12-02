@@ -598,7 +598,7 @@ func BenchmarkCountContentTypes(b *testing.B) {
 		b.Fatal("the fixture's sitemap job is incomplete, so case 20 would not read the sitemap")
 	}
 	var grouped []domain.ContentTypeCount
-	err = conn.Select(&grouped, `SELECT coalesce(content_type, '') AS contenttype, count(*) AS count
+	err = conn.Reader().Select(&grouped, `SELECT coalesce(content_type, '') AS contenttype, count(*) AS count
 		FROM request GROUP BY coalesce(content_type, '') ORDER BY count DESC, contenttype ASC`)
 	if err != nil {
 		b.Fatal(err)
@@ -858,7 +858,7 @@ func spreadIDs(b *testing.B, path string, count int) []uuid.UUID {
 	}
 	defer conn.Close()
 	var ids []uuid.UUID
-	if err := conn.Select(&ids, `SELECT id FROM request
+	if err := conn.Reader().Select(&ids, `SELECT id FROM request
 		WHERE id NOT IN (SELECT request_id FROM pair_highlight) ORDER BY id`); err != nil {
 		b.Fatal(err)
 	}
@@ -880,7 +880,7 @@ func requestedAtBack(b *testing.B, path string, back int) time.Time {
 	}
 	defer conn.Close()
 	var at time.Time
-	if err := conn.Get(&at, `SELECT requested_at FROM request ORDER BY id DESC LIMIT 1 OFFSET ?`, back-1); err != nil {
+	if err := conn.Reader().Get(&at, `SELECT requested_at FROM request ORDER BY id DESC LIMIT 1 OFFSET ?`, back-1); err != nil {
 		b.Fatal(err)
 	}
 	return at.UTC()

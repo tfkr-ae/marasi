@@ -321,7 +321,7 @@ func insertUnlinkedPair(t *testing.T, repo *Repository, url, contentType string,
 	if status != 0 {
 		code, responseType = status, contentType
 	}
-	_, err = repo.dbConn.Exec(`INSERT INTO request
+	_, err = repo.writer.Exec(`INSERT INTO request
 		(id, scheme, method, host, path, request_raw, status_code, content_type, metadata, requested_at)
 		VALUES (?, ?, 'GET', ?, ?, 'GET / HTTP/1.1', coalesce(?, -1), nullif(?, ''), '{}', ?)`,
 		id, scheme, host, "/"+path, code, responseType, time.Now())

@@ -161,7 +161,7 @@ func (repo *Repository) InsertConnection(conn *domain.WebSocketConnection) error
 				:deflate, :removed_extensions
 			  )`
 
-	_, err = repo.dbConn.NamedExec(query, row)
+	_, err = repo.writer.NamedExec(query, row)
 	if err != nil {
 		return fmt.Errorf("inserting websocket connection %s: %w", conn.ID, err)
 	}
@@ -182,7 +182,7 @@ func (repo *Repository) UpdateConnection(conn *domain.WebSocketConnection) error
 				close_reason = :close_reason
 			  WHERE id = :id`
 
-	result, err := repo.dbConn.NamedExec(query, map[string]any{
+	result, err := repo.writer.NamedExec(query, map[string]any{
 		"id":           conn.ID,
 		"state":        conn.State,
 		"closed_at":    closedAt,
@@ -214,7 +214,7 @@ func (repo *Repository) GetConnection(id uuid.UUID) (*domain.WebSocketConnection
 			  FROM websocket_connections
 			  WHERE id = ?`
 
-	err := repo.dbConn.Get(&row, query, id)
+	err := repo.reader.Get(&row, query, id)
 	if err != nil {
 		return nil, fmt.Errorf("getting websocket connection %s: %w", id, err)
 	}
@@ -230,7 +230,7 @@ func (repo *Repository) GetConnectionByRequestID(requestID uuid.UUID) (*domain.W
 			  FROM websocket_connections
 			  WHERE request_id = ?`
 
-	err := repo.dbConn.Get(&row, query, requestID)
+	err := repo.reader.Get(&row, query, requestID)
 	if err != nil {
 		return nil, fmt.Errorf("getting websocket connection for request %s: %w", requestID, err)
 	}
@@ -253,7 +253,7 @@ func (repo *Repository) ListConnections(cursor *uuid.UUID, limit int) ([]*domain
 	args = append(args, limit+1)
 
 	var rows []dbWebSocketConnection
-	if err := repo.dbConn.Select(&rows, query, args...); err != nil {
+	if err := repo.reader.Select(&rows, query, args...); err != nil {
 		return nil, nil, fmt.Errorf("listing websocket connections: %w", err)
 	}
 	hasMore := len(rows) > limit
@@ -284,7 +284,7 @@ func (repo *Repository) InsertMessage(msg *domain.WebSocketMessage) error {
 				:id, :connection_id, :direction, :opcode, :frame_count, :compressed, :payload, :is_binary, :created_at, :metadata
 			  )`
 
-	_, err := repo.dbConn.NamedExec(query, row)
+	_, err := repo.writer.NamedExec(query, row)
 	if err != nil {
 		return fmt.Errorf("inserting websocket message %s: %w", msg.ID, err)
 	}
@@ -298,7 +298,7 @@ func (repo *Repository) GetMessage(id uuid.UUID) (*domain.WebSocketMessage, erro
 			  FROM websocket_messages
 			  WHERE id = ?`
 
-	err := repo.dbConn.Get(&row, query, id)
+	err := repo.reader.Get(&row, query, id)
 	if err != nil {
 		return nil, fmt.Errorf("getting websocket message %s: %w", id, err)
 	}
@@ -313,7 +313,7 @@ func (repo *Repository) GetMessages(connectionID uuid.UUID) ([]*domain.WebSocket
 			  WHERE connection_id = ?
 			  ORDER BY id ASC`
 
-	err := repo.dbConn.Select(&rows, query, connectionID)
+	err := repo.reader.Select(&rows, query, connectionID)
 	if err != nil {
 		return nil, fmt.Errorf("getting websocket messages for connection %s: %w", connectionID, err)
 	}
@@ -338,7 +338,7 @@ func (repo *Repository) ListMessages(connectionID uuid.UUID, cursor *uuid.UUID, 
 	query += ` ORDER BY id DESC LIMIT ?`
 	args = append(args, limit+1)
 	var rows []dbWebSocketMessage
-	if err := repo.dbConn.Select(&rows, query, args...); err != nil {
+	if err := repo.reader.Select(&rows, query, args...); err != nil {
 		return nil, nil, fmt.Errorf("listing websocket messages for connection %s: %w", connectionID, err)
 	}
 	hasMore := len(rows) > limit
@@ -361,7 +361,7 @@ func (repo *Repository) CountMessages(connectionID uuid.UUID) (int, error) {
 	var count int
 	query := `SELECT COUNT(*) FROM websocket_messages WHERE connection_id = ?`
 
-	err := repo.dbConn.Get(&count, query, connectionID)
+	err := repo.reader.Get(&count, query, connectionID)
 	if err != nil {
 		return 0, fmt.Errorf("counting websocket messages for connection %s: %w", connectionID, err)
 	}
@@ -377,7 +377,7 @@ func (repo *Repository) GetMessagesByRequestID(requestID uuid.UUID) ([]*domain.W
 			  WHERE c.request_id = ?
 			  ORDER BY m.id ASC`
 
-	err := repo.dbConn.Select(&rows, query, requestID)
+	err := repo.reader.Select(&rows, query, requestID)
 	if err != nil {
 		return nil, fmt.Errorf("getting websocket messages for request %s: %w", requestID, err)
 	}

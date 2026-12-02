@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
@@ -27,10 +29,72 @@ var embedMigrations embed.FS
 // registry is not safe for concurrent providers.
 var migrateMu sync.Mutex
 
-// Repository provides a centralized structure for database operations, embedding the database connection.
+const (
+	// readerMaxOpenConns is the size of the query-only reader pool. Four
+	// connections serve concurrent Ledger pages, counts, drawer reads, and
+	// sitemap reads without multiplying per-connection SQLite page caches.
+	readerMaxOpenConns = 4
+	// sqliteBasePragmas are the connection pragmas shared by both pools.
+	// modernc.org/sqlite reads only _pragma parameters; it ignores the
+	// _journal, _timeout, and _fk spellings of other drivers.
+	// synchronous NORMAL fsyncs only at WAL checkpoints
+	// (docs/adr/2026-10-13-project-commits-fsync-only-at-checkpoints.md).
+	sqliteBasePragmas = "_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
+)
+
+// DB holds the writer and reader connection pools for one project database
+// (docs/adr/2026-12-02-split-database-reads-from-writes.md).
+type DB struct {
+	writer *sqlx.DB
+	reader *sqlx.DB
+}
+
+// Writer returns the single-connection write pool.
+func (d *DB) Writer() *sqlx.DB { return d.writer }
+
+// Reader returns the multi-connection query-only read pool. For an in-memory
+// database it returns the same pool as Writer, because SQLite gives each
+// connection its own private in-memory database.
+func (d *DB) Reader() *sqlx.DB { return d.reader }
+
+// Close closes the reader pool first and waits for in-flight reads to release
+// their connections and WAL read marks, then closes the writer pool so SQLite
+// checkpoints the WAL into the project file.
+func (d *DB) Close() error {
+	if d == nil {
+		return nil
+	}
+	var readerErr error
+	if d.reader != nil && d.reader != d.writer {
+		readerErr = closePoolAndWait(d.reader)
+	}
+	var writerErr error
+	if d.writer != nil {
+		writerErr = d.writer.Close()
+	}
+	return errors.Join(readerErr, writerErr)
+}
+
+// closePoolAndWait closes pool and waits until every in-use connection has
+// finished and closed. database/sql's Close closes idle connections and
+// returns without waiting for checked-out connections; waiting ensures no
+// reader still holds the SQLite file or a WAL read mark when the writer closes
+// or the project switches.
+func closePoolAndWait(pool *sqlx.DB) error {
+	err := pool.Close()
+	for pool.Stats().OpenConnections > 0 {
+		time.Sleep(time.Millisecond)
+	}
+	return err
+}
+
+// Repository provides a centralized structure for database operations, holding
+// the writer and reader connection pools.
 // It acts as a receiver for methods that implement the various repository interfaces defined in the domain package.
 type Repository struct {
-	dbConn *sqlx.DB // dbConn is the active database connection pool.
+	db     *DB      // db owns both connection pools.
+	writer *sqlx.DB // writer is the single-connection write pool.
+	reader *sqlx.DB // reader is the multi-connection query-only read pool.
 	index  indexBuildState
 	// annotationIndex is what the repository knows about the annotation
 	// index backfill.
@@ -69,10 +133,10 @@ type Repository struct {
 // the planner statistics while a project is open (docs/adr/2026-10-14-traffic-lists-sort-by-any-ledger-column.md).
 const optimizeEveryPairs = 1000
 
-// NewProxyRepo initializes a new Repository with the given sqlx.DB database connection.
-func NewProxyRepo(db *sqlx.DB) *Repository {
-	repo := &Repository{dbConn: db}
-	highest, err := highestPairNumber(db)
+// NewProxyRepo initializes a new Repository with the given DB connection pools.
+func NewProxyRepo(d *DB) *Repository {
+	repo := &Repository{db: d, writer: d.writer, reader: d.reader}
+	highest, err := highestPairNumber(repo.reader)
 	if err != nil {
 		// Numbers then start at 1, and a capture whose number is taken
 		// fails its insert rather than reusing a number.
@@ -83,22 +147,30 @@ func NewProxyRepo(db *sqlx.DB) *Repository {
 	return repo
 }
 
-// Close terminates the database connection.
+// Close terminates both database connection pools, waiting for in-flight reads
+// on the reader pool before closing the writer.
 // It is critical to call this to free up database resources.
 func (repo *Repository) Close() error {
 	// Close refreshes the statistics below, so a refresh the writer would
 	// run later is not due, and would find the connection closed.
 	repo.statisticsDue.Store(false)
 	repo.closeIndexQueue()
+	// Close the reader pool first and wait for in-flight reads to finish and
+	// release their WAL read marks before the writer checkpoints on close.
+	var readerErr error
+	if repo.reader != nil && repo.reader != repo.writer {
+		readerErr = closePoolAndWait(repo.reader)
+	}
 	// Fold this session's captures into the pair count, so the next open
 	// does not count them. Both of the fold's updates commit together, so
 	// a failure leaves them to the next open to count once.
 	_ = repo.inTx(func(tx *sqlx.Tx) error { return foldPairCount(tx) })
 	// Refresh the statistics the planner uses to choose an index
 	// (docs/adr/2026-10-14-traffic-lists-sort-by-any-ledger-column.md). A failure here must not keep the project open.
-	_, _ = repo.dbConn.Exec(`PRAGMA optimize`)
-	err := repo.dbConn.Close()
-	if err != nil {
+	// 0x10000 checks every table, since reads run on the reader pool rather than the writer.
+	_ = optimize(repo.writer, `PRAGMA optimize = 0x10002`)
+	writerErr := repo.writer.Close()
+	if err := errors.Join(readerErr, writerErr); err != nil {
 		return fmt.Errorf("closing repo: %w", err)
 	}
 	return nil
@@ -131,13 +203,15 @@ func WithMigrationProgress(progress func(MigrationStep)) Option {
 	}
 }
 
-// New establishes a new connection to a SQLite database file and applies all pending migrations.
-// It configures the connection for optimal performance and data integrity by enabling WAL mode and foreign keys.
+// New establishes writer and reader pools to a SQLite database file and applies all pending migrations.
+// It configures both pools for WAL mode, normal sync, a busy timeout, and foreign keys; the writer
+// pool holds one connection with immediate transactions, and the reader pool holds query-only
+// connections so reads never queue behind writes.
 //
 // The `name` parameter should be the file path for the SQLite database.
 //
-// It returns a ready-to-use sqlx.DB connection pool or an error if the connection or migrations fail.
-func New(name string, logger *slog.Logger, options ...Option) (*sqlx.DB, error) {
+// It returns a ready-to-use DB holding both pools or an error if connecting or migrations fail.
+func New(name string, logger *slog.Logger, options ...Option) (*DB, error) {
 	var settings newSettings
 	for _, option := range options {
 		option(&settings)
@@ -150,7 +224,8 @@ func New(name string, logger *slog.Logger, options ...Option) (*sqlx.DB, error) 
 	dbLogger.Info("Connecting to SQLite...", "path", name)
 
 	dsn := name
-	if name != ":memory:" && name != "" {
+	isFile := name != ":memory:" && name != ""
+	if isFile {
 		path, err := filepath.Abs(name)
 		if err != nil {
 			return nil, fmt.Errorf("resolving database path: %w", err)
@@ -162,36 +237,34 @@ func New(name string, logger *slog.Logger, options ...Option) (*sqlx.DB, error) 
 		}
 		dsn = (&url.URL{Scheme: "file", Path: path}).String()
 	}
-	// modernc.org/sqlite reads only _pragma parameters; it ignores the
-	// _journal, _timeout, and _fk spellings of other drivers.
-	// synchronous NORMAL fsyncs only at WAL checkpoints (docs/adr/2026-10-13-project-commits-fsync-only-at-checkpoints.md).
-	db, err := sqlx.Connect("sqlite", dsn+"?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
-
+	writer, err := sqlx.Connect("sqlite", dsn+"?"+sqliteBasePragmas+"&_txlock=immediate")
 	if err != nil {
 		dbLogger.Error("Failed to connect to database", "error", err)
 		return nil, fmt.Errorf("connecting to db: %w", err)
 	}
 
-	db.SetMaxOpenConns(1)
+	writer.SetMaxOpenConns(1)
+	writer.SetMaxIdleConns(1)
 
-	_, err = db.Exec("PRAGMA foreign_keys = ON;")
+	_, err = writer.Exec("PRAGMA foreign_keys = ON;")
 	if err != nil {
-		db.Close()
+		writer.Close()
 		dbLogger.Error("Failed to enable foreign keys", "error", err)
 		return nil, fmt.Errorf("enabling foreign keys: %w", err)
 	}
 
 	migrationsFS, err := fs.Sub(embedMigrations, "migrations")
 	if err != nil {
+		writer.Close()
 		dbLogger.Error("Failed to load migration file system", "error", err)
 		return nil, fmt.Errorf("creating migrations fs: %w", err)
 	}
 
 	reporter := &migrationReporter{progress: settings.migrationProgress}
-	applied, err := migrate(db, migrationsFS, logger, reporter)
+	applied, err := migrate(writer, migrationsFS, logger, reporter)
 	reporter.finish()
 	if err != nil {
-		db.Close()
+		writer.Close()
 		dbLogger.Error("Failed to apply migrations", "error", err)
 		return nil, err
 	}
@@ -200,18 +273,31 @@ func New(name string, logger *slog.Logger, options ...Option) (*sqlx.DB, error) 
 	} else {
 		dbLogger.Info("Migrations up to date", "count", 0)
 	}
-	if err := reconcileJobs(db); err != nil {
-		db.Close()
+	if err := reconcileJobs(writer); err != nil {
+		writer.Close()
 		dbLogger.Error("Failed to reconcile background jobs", "error", err)
 		return nil, fmt.Errorf("reconciling background jobs: %w", err)
 	}
 	// 0x10000 checks every table, not only those this connection has used.
-	if err := optimize(db, `PRAGMA optimize = 0x10002`); err != nil {
-		db.Close()
+	if err := optimize(writer, `PRAGMA optimize = 0x10002`); err != nil {
+		writer.Close()
 		dbLogger.Error("Failed to optimize the database", "error", err)
 		return nil, fmt.Errorf("optimizing the database: %w", err)
 	}
-	return db, nil
+
+	reader := writer
+	if isFile {
+		reader, err = sqlx.Connect("sqlite", dsn+"?"+sqliteBasePragmas+"&_pragma=query_only(1)")
+		if err != nil {
+			writer.Close()
+			dbLogger.Error("Failed to connect reader pool to database", "error", err)
+			return nil, fmt.Errorf("connecting reader pool: %w", err)
+		}
+		reader.SetMaxOpenConns(readerMaxOpenConns)
+		reader.SetMaxIdleConns(readerMaxOpenConns)
+	}
+
+	return &DB{writer: writer, reader: reader}, nil
 }
 
 // migrate applies the pending migrations one at a time, reporting each, and
@@ -328,8 +414,24 @@ func (repo *Repository) pairCaptured() {
 // closes.
 func (repo *Repository) RefreshStatisticsIfDue() {
 	if repo.statisticsDue.CompareAndSwap(true, false) {
-		_ = optimize(repo.dbConn, `PRAGMA optimize`)
+		// 0x10000 checks every table, since reads run on the reader pool
+		// rather than the writer.
+		if err := optimize(repo.writer, `PRAGMA optimize = 0x10002`); err == nil {
+			repo.reloadReaderStatistics()
+		}
 	}
+}
+
+// reloadReaderStatistics recycles idle reader connections so they pick up new
+// sqlite_stat1 rows on their next query. ANALYZE bumps SQLite's schema cookie,
+// which already invalidates open readers, whereas direct writes to sqlite_stat1
+// (such as pinSearchIndexStatistics) do not.
+func (repo *Repository) reloadReaderStatistics() {
+	if repo.reader == nil || repo.reader == repo.writer {
+		return
+	}
+	repo.reader.SetMaxIdleConns(0)
+	repo.reader.SetMaxIdleConns(readerMaxOpenConns)
 }
 
 // pinSearchIndexStatistics gives every FTS5 shadow table the statistics

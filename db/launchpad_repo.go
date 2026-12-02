@@ -63,7 +63,7 @@ func (repo *Repository) GetLaunchpads() ([]*domain.Launchpad, error) {
 	var dbLaunchpads []*dbLaunchpad
 	query := launchpadSummaryQuery + ` GROUP BY l.id ORDER BY l.id ASC`
 
-	err := repo.dbConn.Select(&dbLaunchpads, query)
+	err := repo.reader.Select(&dbLaunchpads, query)
 	if err != nil {
 		return nil, fmt.Errorf("getting launchpads: %w", err)
 	}
@@ -79,7 +79,7 @@ func (repo *Repository) GetLaunchpads() ([]*domain.Launchpad, error) {
 func (repo *Repository) GetLaunchpad(id uuid.UUID) (*domain.Launchpad, error) {
 	var launchpad dbLaunchpad
 	query := launchpadSummaryQuery + ` WHERE l.id = ? GROUP BY l.id`
-	if err := repo.dbConn.Get(&launchpad, query, id); err != nil {
+	if err := repo.reader.Get(&launchpad, query, id); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, domain.ErrLaunchpadNotFound
 		}
@@ -97,7 +97,7 @@ func (repo *Repository) CreateLaunchpad(name string, description string) (uuid.U
 
 	query := `INSERT INTO launchpad(id, description, name) VALUES (?,?,?)`
 
-	_, err = repo.dbConn.Exec(query, launchpadUUID, description, name)
+	_, err = repo.writer.Exec(query, launchpadUUID, description, name)
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("creating new launchpad %s: %w", name, err)
 	}
@@ -109,7 +109,7 @@ func (repo *Repository) CreateLaunchpad(name string, description string) (uuid.U
 func (repo *Repository) UpdateLaunchpad(launchpadID uuid.UUID, name, description *string) error {
 	query := `UPDATE launchpad SET name = COALESCE(?, name), description = COALESCE(?, description) WHERE id = ?`
 
-	result, err := repo.dbConn.Exec(query, name, description, launchpadID)
+	result, err := repo.writer.Exec(query, name, description, launchpadID)
 	if err != nil {
 		return fmt.Errorf("updating launchpad: %w", err)
 	}
@@ -133,7 +133,7 @@ func (repo *Repository) UpdateLaunchpad(launchpadID uuid.UUID, name, description
 func (repo *Repository) DeleteLaunchpad(launchpadID uuid.UUID) error {
 	query := `DELETE FROM launchpad WHERE id = ?`
 
-	result, err := repo.dbConn.Exec(query, launchpadID)
+	result, err := repo.writer.Exec(query, launchpadID)
 	if err != nil {
 		return fmt.Errorf("deleting launchpad %s: %w", launchpadID, err)
 	}
@@ -184,7 +184,7 @@ func (repo *Repository) GetLaunchpadRequests(id uuid.UUID, trafficQuery string, 
 
 	var dbRequests []*dbRequestResponseSummary
 	var jobs map[domain.JobName]bool
-	err = repo.inTx(func(tx *sqlx.Tx) error {
+	err = repo.inReadTx(func(tx *sqlx.Tx) error {
 		read, err := listCompleteness(tx, match)
 		if err != nil {
 			return err
@@ -277,7 +277,7 @@ func insertEntries(tx *sqlx.Tx, launchpadID uuid.UUID, requestIDs []uuid.UUID, k
 func (repo *Repository) UnlinkRequestFromLaunchpad(requestID uuid.UUID, launchpadID uuid.UUID) error {
 	query := `DELETE FROM launchpad_request WHERE request_id = ? AND launchpad_id = ?`
 
-	result, err := repo.dbConn.Exec(query, requestID, launchpadID)
+	result, err := repo.writer.Exec(query, requestID, launchpadID)
 	if err != nil {
 		return fmt.Errorf("unlinking request %s from launchpad %s: %w", requestID, launchpadID, err)
 	}

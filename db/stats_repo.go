@@ -95,7 +95,7 @@ func syncIntercepted(tx sqlx.Execer, ids ...uuid.UUID) error {
 // CountRows returns the total number of request-response rows stored in the repository.
 func (repo *Repository) CountRows() (int, error) {
 	var count int
-	err := repo.dbConn.Get(&count, `SELECT `+pairCount)
+	err := repo.reader.Get(&count, `SELECT `+pairCount)
 	if err != nil {
 		return 0, fmt.Errorf("getting request count: %w", err)
 	}
@@ -108,7 +108,7 @@ func (repo *Repository) CountNotes() (int, error) {
 	var count int
 	query := `SELECT COUNT(*) FROM notes WHERE note IS NOT NULL AND note != ''`
 
-	err := repo.dbConn.Get(&count, query)
+	err := repo.reader.Get(&count, query)
 	if err != nil {
 		return 0, fmt.Errorf("getting notes count: %w", err)
 	}
@@ -121,7 +121,7 @@ func (repo *Repository) CountLaunchpads() (int, error) {
 	var count int
 	query := `SELECT COUNT(*) FROM launchpad`
 
-	err := repo.dbConn.Get(&count, query)
+	err := repo.reader.Get(&count, query)
 	if err != nil {
 		return 0, fmt.Errorf("getting launchpad count: %w", err)
 	}
@@ -135,7 +135,7 @@ func (repo *Repository) CountLaunchpads() (int, error) {
 // whether the job is complete. It never scans request.
 func (repo *Repository) CountIntercepted() (int, error) {
 	var count int
-	err := repo.dbConn.Get(&count, `SELECT value FROM dashboard_count WHERE name = 'intercepted'`)
+	err := repo.reader.Get(&count, `SELECT value FROM dashboard_count WHERE name = 'intercepted'`)
 	if err != nil {
 		return 0, fmt.Errorf("getting intercepted count: %w", err)
 	}
@@ -152,7 +152,7 @@ func (repo *Repository) DashboardCounts() (domain.DashboardCounts, error) {
 		Intercepted int  `db:"intercepted"`
 		Complete    bool `db:"complete"`
 	}
-	err := repo.dbConn.Get(&row, `SELECT
+	err := repo.reader.Get(&row, `SELECT
 		`+pairCount+` AS pairs,
 		(SELECT COUNT(*) FROM notes WHERE note IS NOT NULL AND note != '') AS notes,
 		(SELECT COUNT(*) FROM launchpad) AS launchpads,

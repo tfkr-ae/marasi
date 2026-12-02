@@ -257,7 +257,7 @@ func TestEntryOrderMigration(t *testing.T) {
 		defer teardown()
 
 		var columns []string
-		err := repo.dbConn.Select(&columns, `
+		err := repo.reader.Select(&columns, `
 			SELECT info.name FROM pragma_index_list('launchpad_request') AS list
 			JOIN pragma_index_info(list.name) AS info
 			WHERE list."unique" AND list.origin = 'c'

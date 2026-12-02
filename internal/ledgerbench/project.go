@@ -91,7 +91,7 @@ func ProbeEnvironment(path string) (Environment, error) {
 	repo := db.NewProxyRepo(conn)
 	defer repo.Close()
 	for pragma, into := range map[string]*int64{"page_size": &env.PageSize, "cache_size": &env.CacheSize, "mmap_size": &env.MmapSize} {
-		if err := conn.Get(into, "PRAGMA "+pragma); err != nil {
+		if err := conn.Writer().Get(into, "PRAGMA "+pragma); err != nil {
 			return env, fmt.Errorf("reading %s: %w", pragma, err)
 		}
 	}

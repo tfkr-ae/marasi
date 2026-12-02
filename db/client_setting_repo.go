@@ -33,7 +33,7 @@ func (repo *Repository) ListClientSettings(client, prefix string) ([]domain.Clie
 		return nil, err
 	}
 	var rows []clientSettingRow
-	err := repo.dbConn.Select(&rows, `
+	err := repo.reader.Select(&rows, `
 		SELECT client, key, value, updated_at FROM client_setting
 		WHERE client = ? AND substr(key, 1, length(?)) = ?
 		ORDER BY key`, client, prefix, prefix)
@@ -53,7 +53,7 @@ func (repo *Repository) DeleteClientSetting(client, key string) error {
 	if err := domain.ValidateClientSettingAddress(client, key); err != nil {
 		return err
 	}
-	if _, err := repo.dbConn.Exec(`DELETE FROM client_setting WHERE client = ? AND key = ?`, client, key); err != nil {
+	if _, err := repo.writer.Exec(`DELETE FROM client_setting WHERE client = ? AND key = ?`, client, key); err != nil {
 		return fmt.Errorf("deleting client setting %s/%s: %w", client, key, err)
 	}
 	return nil
@@ -65,7 +65,7 @@ func (repo *Repository) GetClientSetting(client, key string) (domain.ClientSetti
 		return domain.ClientSetting{}, err
 	}
 	var row clientSettingRow
-	err := repo.dbConn.Get(&row, `SELECT client, key, value, updated_at FROM client_setting WHERE client = ? AND key = ?`, client, key)
+	err := repo.reader.Get(&row, `SELECT client, key, value, updated_at FROM client_setting WHERE client = ? AND key = ?`, client, key)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.ClientSetting{}, domain.ErrClientSettingNotFound
 	}
@@ -100,7 +100,7 @@ func (repo *Repository) upsertClientSetting(client, key string, value json.RawMe
 		return domain.ClientSetting{}, err
 	}
 	row := clientSettingRow{Client: client, Key: key, Value: string(value), UpdatedAt: time.Now().UTC()}
-	_, err := repo.dbConn.NamedExec(`
+	_, err := repo.writer.NamedExec(`
 		INSERT INTO client_setting (client, key, value, updated_at)
 		VALUES (:client, :key, :value, :updated_at)
 		ON CONFLICT (client, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, row)

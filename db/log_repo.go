@@ -74,7 +74,7 @@ func (repo *Repository) InsertLog(log *domain.Log) error {
 	query := `INSERT INTO logs (id, level, timestamp, message, context, request_id, extension_id)
 	          VALUES (:id, :level, :timestamp, :message, :context, :request_id, :extension_id)`
 
-	_, err := repo.dbConn.NamedExec(query, dbLog)
+	_, err := repo.writer.NamedExec(query, dbLog)
 	if err != nil {
 		return fmt.Errorf("inserting log %s: %w", log.ID, err)
 	}
@@ -87,7 +87,7 @@ func (repo *Repository) GetLogs() ([]*domain.Log, error) {
 	var dbLogs []*dbLog
 	query := `SELECT * FROM logs`
 
-	err := repo.dbConn.Select(&dbLogs, query)
+	err := repo.reader.Select(&dbLogs, query)
 	if err != nil {
 		return nil, fmt.Errorf("fetching all logs: %w", err)
 	}
@@ -112,7 +112,7 @@ func (repo *Repository) ListLogs(cursor *uuid.UUID, limit int) ([]*domain.Log, *
 	args = append(args, limit+1)
 
 	var rows []*dbLog
-	if err := repo.dbConn.Select(&rows, query, args...); err != nil {
+	if err := repo.reader.Select(&rows, query, args...); err != nil {
 		return nil, nil, fmt.Errorf("listing logs: %w", err)
 	}
 	hasMore := len(rows) > limit

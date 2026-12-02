@@ -194,7 +194,7 @@ func TestWaypointRepo_UpdateWaypoint(t *testing.T) {
 		if err := repo.CreateWaypoint("marasi.app:443", "127.0.0.1:8080"); err != nil {
 			t.Fatalf("creating waypoint: %v", err)
 		}
-		if _, err := repo.dbConn.Exec(`
+		if _, err := repo.writer.Exec(`
 			CREATE TRIGGER delete_waypoint_before_update
 			BEFORE UPDATE ON waypoint
 			BEGIN

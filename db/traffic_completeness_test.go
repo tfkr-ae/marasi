@@ -23,7 +23,7 @@ func TestTrafficReads_ReportTheJobsTheirAnswerDependsOn(t *testing.T) {
 	if err := repo.LinkRequestToLaunchpad(id, launchpadID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repo.dbConn.Exec(`UPDATE background_job SET complete = 0 WHERE name = ?`, domain.JobTrafficIndex); err != nil {
+	if _, err := repo.writer.Exec(`UPDATE background_job SET complete = 0 WHERE name = ?`, domain.JobTrafficIndex); err != nil {
 		t.Fatal(err)
 	}
 	search := map[domain.JobName]bool{domain.JobTrafficIndex: false, domain.JobAnnotationIndex: true}

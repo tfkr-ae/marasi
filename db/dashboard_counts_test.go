@@ -28,7 +28,7 @@ func scannedCounts(t *testing.T, q sqlx.Queryer) (pairs, intercepted int) {
 // CountIntercepted against the scan, and that the counts are complete.
 func assertDashboardCounts(t *testing.T, repo *Repository, wantPairs, wantIntercepted int) {
 	t.Helper()
-	pairs, intercepted := scannedCounts(t, repo.dbConn)
+	pairs, intercepted := scannedCounts(t, repo.reader)
 	if pairs != wantPairs || intercepted != wantIntercepted {
 		t.Fatalf("scan = %d pairs, %d intercepted; the test expects %d, %d", pairs, intercepted, wantPairs, wantIntercepted)
 	}
@@ -336,7 +336,7 @@ func TestClose_FoldsThePairCountAtomically(t *testing.T) {
 		}
 		// The trigger lives on the repository's one connection and ends
 		// with it, so it fails only this close's second fold statement.
-		_, err := repo.dbConn.Exec(`CREATE TEMP TRIGGER fail_fold BEFORE UPDATE ON main.dashboard_count
+		_, err := repo.writer.Exec(`CREATE TEMP TRIGGER fail_fold BEFORE UPDATE ON main.dashboard_count
 			WHEN NEW.name = 'pairs_through' BEGIN SELECT RAISE(ABORT, 'injected'); END`)
 		if err != nil {
 			t.Fatalf("creating the trigger: %v", err)

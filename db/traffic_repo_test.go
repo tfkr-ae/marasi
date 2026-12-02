@@ -45,7 +45,7 @@ func TestTrafficRepo_InsertRequest(t *testing.T) {
 		}
 
 		var got dbRequestResponse
-		err = repo.dbConn.Get(&got, "SELECT * FROM request WHERE id = ?", wantID)
+		err = repo.reader.Get(&got, "SELECT * FROM request WHERE id = ?", wantID)
 		if err != nil {
 			t.Fatalf("getting inserted request: %v", err)
 		}
@@ -117,7 +117,7 @@ func TestTrafficRepo_InsertResponse(t *testing.T) {
 		}
 
 		var got dbRequestResponse
-		err = repo.dbConn.Get(&got, "SELECT * FROM request WHERE id = ?", reqID)
+		err = repo.reader.Get(&got, "SELECT * FROM request WHERE id = ?", reqID)
 		if err != nil {
 			t.Fatalf("getting updated request: %v", err)
 		}
@@ -1581,7 +1581,7 @@ func TestTrafficRepo_CountContentTypes(t *testing.T) {
 		_ = testRequest(t, repo, nil)
 		insertWithContentType(t, repo, "")
 		nullID := testRequest(t, repo, nil)
-		_, err := repo.dbConn.Exec("UPDATE request SET content_type = NULL WHERE id = ?", nullID)
+		_, err := repo.writer.Exec("UPDATE request SET content_type = NULL WHERE id = ?", nullID)
 		if err != nil {
 			t.Fatalf("setting null content type: %v", err)
 		}

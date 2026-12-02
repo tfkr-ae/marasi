@@ -8,13 +8,21 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jmoiron/sqlx"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
-// queryPlan returns the EXPLAIN QUERY PLAN details of query, one per line.
+// queryPlan returns the EXPLAIN QUERY PLAN details of query on the reader
+// pool, one per line.
 func queryPlan(t *testing.T, repo *Repository, query string, args ...any) string {
 	t.Helper()
-	rows, err := repo.dbConn.Queryx(`EXPLAIN QUERY PLAN `+query, args...)
+	return queryPlanOn(t, repo.reader, query, args...)
+}
+
+// queryPlanOn returns the EXPLAIN QUERY PLAN details of query on conn, one per line.
+func queryPlanOn(t *testing.T, conn *sqlx.DB, query string, args ...any) string {
+	t.Helper()
+	rows, err := conn.Queryx(`EXPLAIN QUERY PLAN `+query, args...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,12 +116,12 @@ func TestRepository_SearchIndexMergesReadByRowid(t *testing.T) {
 	// capture analyses them again.
 	repo = open()
 	t.Cleanup(func() { repo.Close() })
-	if err := optimize(repo.dbConn, `PRAGMA optimize = 0x10002`); err != nil {
+	if err := optimize(repo.writer, `PRAGMA optimize = 0x10002`); err != nil {
 		t.Fatal(err)
 	}
 
 	for _, table := range []string{"traffic_index_data", "traffic_annotation_index_data"} {
-		plan := queryPlan(t, repo, `DELETE FROM `+table+` WHERE id >= ? AND id <= ?`, 1, 2)
+		plan := queryPlanOn(t, repo.writer, `DELETE FROM `+table+` WHERE id >= ? AND id <= ?`, 1, 2)
 		if !strings.Contains(plan, "SEARCH") {
 			t.Errorf("a merge's delete from %s reads\n%s\nwant a rowid search", table, plan)
 		}

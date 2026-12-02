@@ -31,7 +31,7 @@ func evenlySpread(b *testing.B, path string, count int) []uuid.UUID {
 	}
 	defer conn.Close()
 	var ids []uuid.UUID
-	if err := conn.Select(&ids, `SELECT id FROM request ORDER BY id`); err != nil {
+	if err := conn.Reader().Select(&ids, `SELECT id FROM request ORDER BY id`); err != nil {
 		b.Fatal(err)
 	}
 	step := max(1, len(ids)/count)
@@ -52,7 +52,7 @@ func contiguous(b *testing.B, path string, count int) []uuid.UUID {
 	}
 	defer conn.Close()
 	var ids []uuid.UUID
-	if err := conn.Select(&ids, `SELECT id FROM request ORDER BY id LIMIT ?`, count); err != nil {
+	if err := conn.Reader().Select(&ids, `SELECT id FROM request ORDER BY id LIMIT ?`, count); err != nil {
 		b.Fatal(err)
 	}
 	return ids

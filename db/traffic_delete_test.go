@@ -132,7 +132,7 @@ func ownedRowCounts(t *testing.T, repo *Repository, id uuid.UUID) map[string]int
 	counts := map[string]int{}
 	for table, query := range ownedRows {
 		var n int
-		if err := repo.dbConn.Get(&n, query, id); err != nil {
+		if err := repo.reader.Get(&n, query, id); err != nil {
 			t.Fatalf("counting %s rows: %v", table, err)
 		}
 		counts[table] = n
@@ -144,10 +144,10 @@ func ownedRowCounts(t *testing.T, repo *Repository, id uuid.UUID) map[string]int
 func indexRows(t *testing.T, repo *Repository) string {
 	t.Helper()
 	var body, annotation int
-	if err := repo.dbConn.Get(&body, `SELECT count(*) FROM traffic_index_docsize`); err != nil {
+	if err := repo.reader.Get(&body, `SELECT count(*) FROM traffic_index_docsize`); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.dbConn.Get(&annotation, `SELECT count(*) FROM traffic_annotation_index_docsize`); err != nil {
+	if err := repo.reader.Get(&annotation, `SELECT count(*) FROM traffic_annotation_index_docsize`); err != nil {
 		t.Fatal(err)
 	}
 	return fmt.Sprintf("body %d, annotation %d", body, annotation)
@@ -212,7 +212,7 @@ func TestTrafficRepo_DeleteTrafficLeavesIndexMergesToAutomerge(t *testing.T) {
 	defer teardown()
 	for _, index := range []string{"traffic_index", "traffic_annotation_index"} {
 		var deletemerge string
-		err := repo.dbConn.Get(&deletemerge, `SELECT v FROM `+index+`_config WHERE k = 'deletemerge'`)
+		err := repo.reader.Get(&deletemerge, `SELECT v FROM `+index+`_config WHERE k = 'deletemerge'`)
 		if err != nil || deletemerge != "0" {
 			t.Errorf("\nwanted:\n%s deletemerge 0\ngot:\n%q, %v", index, deletemerge, err)
 		}

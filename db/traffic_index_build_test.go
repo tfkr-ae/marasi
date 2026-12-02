@@ -21,7 +21,7 @@ func insertLegacyPair(t *testing.T, repo *Repository, request, response string) 
 	if err != nil {
 		t.Fatalf("creating uuid: %v", err)
 	}
-	_, err = repo.dbConn.Exec(`INSERT INTO request
+	_, err = repo.writer.Exec(`INSERT INTO request
 		(id, scheme, method, host, path, request_raw, response_raw, status, status_code, metadata, requested_at, responded_at)
 		VALUES (?, 'https', 'GET', 'example.com', '/', ?, ?, '200 OK', 200, '{}', ?, ?)`,
 		id, request, response, time.Now(), time.Now())
@@ -51,7 +51,7 @@ func reopenProject(t *testing.T, repo *Repository) *Repository {
 		Name string `db:"name"`
 		File string `db:"file"`
 	}
-	if err := repo.dbConn.Select(&databases, `PRAGMA database_list`); err != nil || len(databases) == 0 {
+	if err := repo.reader.Select(&databases, `PRAGMA database_list`); err != nil || len(databases) == 0 {
 		t.Fatalf("finding the project file: %v", err)
 	}
 	repo.Close()
@@ -188,7 +188,7 @@ func TestTrafficRepo_IndexMissingTraffic(t *testing.T) {
 		repo, teardown := setupTestDB(t)
 		defer teardown()
 		ids := legacyPairs(t, repo, "good1", "broken", "good2")
-		_, err := repo.dbConn.Exec(`UPDATE request SET metadata = 'not json' WHERE id = ?`, ids["broken"])
+		_, err := repo.writer.Exec(`UPDATE request SET metadata = 'not json' WHERE id = ?`, ids["broken"])
 		if err != nil {
 			t.Fatalf("breaking metadata: %v", err)
 		}
@@ -214,7 +214,7 @@ func TestTrafficRepo_IndexMissingTraffic(t *testing.T) {
 		// Traffic lists cannot read malformed metadata either. Once it is
 		// repaired, the skipped pair stays out of the index until the
 		// project is opened again.
-		if _, err := repo.dbConn.Exec(`UPDATE request SET metadata = '{}' WHERE id = ?`, ids["broken"]); err != nil {
+		if _, err := repo.writer.Exec(`UPDATE request SET metadata = '{}' WHERE id = ?`, ids["broken"]); err != nil {
 			t.Fatalf("repairing metadata: %v", err)
 		}
 		if got := listNames(t, repo, ids, `"body-"`); got != "good2,good1" {
@@ -342,11 +342,11 @@ func TestTrafficRepo_IndexMissingTraffic(t *testing.T) {
 		repo, teardown := setupTestDB(t)
 		defer teardown()
 		ids := legacyPairs(t, repo, "tagged")
-		_, err := repo.dbConn.Exec(`UPDATE request SET metadata = '{"extension":"workshop","prettified-response":"hidden-pretty"}' WHERE id = ?`, ids["tagged"])
+		_, err := repo.writer.Exec(`UPDATE request SET metadata = '{"extension":"workshop","prettified-response":"hidden-pretty"}' WHERE id = ?`, ids["tagged"])
 		if err != nil {
 			t.Fatalf("writing legacy metadata: %v", err)
 		}
-		if _, err := repo.dbConn.Exec(`INSERT INTO notes (request_id, note) VALUES (?, 'idor candidate')`, ids["tagged"]); err != nil {
+		if _, err := repo.writer.Exec(`INSERT INTO notes (request_id, note) VALUES (?, 'idor candidate')`, ids["tagged"]); err != nil {
 			t.Fatalf("writing legacy note: %v", err)
 		}
 		repo = reopenProject(t, repo)
