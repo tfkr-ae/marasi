@@ -2,6 +2,7 @@ package domain
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -64,6 +65,15 @@ const (
 	// instance running it stopped mid-run.
 	ArmoryRunCancelled ArmoryRunStatus = "cancelled"
 )
+
+// ArmoryRunActiveStatuses lists the statuses of a run that has started and
+// not finished: in progress or paused.
+var ArmoryRunActiveStatuses = []ArmoryRunStatus{ArmoryRunInProgress, ArmoryRunPaused}
+
+// Active reports whether status is one of ArmoryRunActiveStatuses.
+func (status ArmoryRunStatus) Active() bool {
+	return slices.Contains(ArmoryRunActiveStatuses, status)
+}
 
 // ArmoryTemplate is a reusable raw HTTP request template.
 type ArmoryTemplate struct {

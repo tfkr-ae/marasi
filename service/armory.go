@@ -669,7 +669,7 @@ func listProjectArmoryRuns(service marasi.ArmoryService) ([]*domain.ArmoryRun, e
 	seen := make(map[uuid.UUID]bool, len(runs))
 	for _, run := range runs {
 		seen[run.ID] = true
-		if !active[run.ID] && (run.Status == domain.ArmoryRunInProgress || run.Status == domain.ArmoryRunPaused) {
+		if !active[run.ID] && run.Status.Active() {
 			current, err := repo.GetArmoryRun(run.ID)
 			if errors.Is(err, domain.ErrArmoryRunNotFound) || (err == nil && current == nil) {
 				continue

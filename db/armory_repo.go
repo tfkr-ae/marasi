@@ -306,8 +306,12 @@ func (repo *Repository) DeleteArmoryRun(id uuid.UUID) error {
 // on open only when the instance that ran it stopped mid-run, and neither
 // start nor cancel accepts it.
 func (repo *Repository) CancelInterruptedArmoryRuns() error {
-	query := `UPDATE armory_run SET status = ?, finished_at = ? WHERE status IN (?, ?)`
-	if _, err := repo.dbConn.Exec(query, domain.ArmoryRunCancelled, time.Now(), domain.ArmoryRunInProgress, domain.ArmoryRunPaused); err != nil {
+	query, args, err := sqlx.In(`UPDATE armory_run SET status = ?, finished_at = ? WHERE status IN (?)`,
+		domain.ArmoryRunCancelled, time.Now(), domain.ArmoryRunActiveStatuses)
+	if err != nil {
+		return fmt.Errorf("building the interrupted armory runs query: %w", err)
+	}
+	if _, err := repo.dbConn.Exec(query, args...); err != nil {
 		return fmt.Errorf("cancelling interrupted armory runs: %w", err)
 	}
 	return nil
