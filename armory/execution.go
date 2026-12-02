@@ -164,9 +164,12 @@ func (manager *Manager) StartRun(runID uuid.UUID) error {
 	manager.mu.Unlock()
 
 	startedAt := time.Now()
+	execution.state.Lock()
 	run.Status = domain.ArmoryRunInProgress
 	run.StartedAt = &startedAt
-	if err := manager.updateRun(run); err != nil {
+	err = manager.updateRun(run)
+	execution.state.Unlock()
+	if err != nil {
 		manager.removeExecution(execution)
 		execution.cancelFunc()
 		manager.executions.Done()
@@ -193,6 +196,9 @@ func (manager *Manager) execute(execution *execution) {
 	close(execution.requests)
 	execution.wg.Wait()
 
+	// Under state, so a pause or resume either lands first or sees the
+	// final status and refuses.
+	execution.state.Lock()
 	finishedAt := time.Now()
 	execution.run.FinishedAt = &finishedAt
 	switch {
@@ -205,6 +211,7 @@ func (manager *Manager) execute(execution *execution) {
 	default:
 		execution.run.Status = domain.ArmoryRunCompleted
 	}
+	execution.state.Unlock()
 
 	manager.finishExecution(execution)
 	execution.cancelFunc()
@@ -231,9 +238,17 @@ func (manager *Manager) executeWorker(execution *execution) {
 	defer execution.wg.Done()
 
 	for {
+		if execution.waitRunning() != nil {
+			return
+		}
 		select {
 		case raw, exists := <-execution.requests:
 			if !exists {
+				return
+			}
+			// A pause that lands while this worker waited for the queue
+			// holds the request here, to be sent on resume.
+			if execution.waitRunning() != nil {
 				return
 			}
 			if err := manager.sendFunc(execution.ctx, raw, execution.run.ID, execution.run.UseHTTPS); err != nil {

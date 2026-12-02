@@ -52,6 +52,10 @@ const (
 	ArmoryRunDraft ArmoryRunStatus = "draft"
 	// ArmoryRunInProgress indicates that a run is executing.
 	ArmoryRunInProgress ArmoryRunStatus = "in_progress"
+	// ArmoryRunPaused indicates that a tester paused a run in progress. It
+	// sends nothing until it is resumed, and lives only in the instance
+	// running it.
+	ArmoryRunPaused ArmoryRunStatus = "paused"
 	// ArmoryRunCompleted indicates that a run finished successfully.
 	ArmoryRunCompleted ArmoryRunStatus = "complete"
 	// ArmoryRunFailed indicates that a run stopped because of an error.

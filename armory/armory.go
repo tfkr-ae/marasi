@@ -17,6 +17,14 @@ import (
 	"github.com/tfkr-ae/marasi/wordlist"
 )
 
+// ErrRunNotInProgress means a run cannot be paused because it is not in
+// progress in this instance.
+var ErrRunNotInProgress = errors.New("armory run is not in progress")
+
+// ErrRunNotPaused means a run cannot be resumed because it is not paused in
+// this instance.
+var ErrRunNotPaused = errors.New("armory run is not paused")
+
 // SendRequestFunc sends a rendered request for an Armory run.
 type SendRequestFunc func(ctx context.Context, raw string, runID uuid.UUID, useHTTPS bool) error
 
@@ -56,6 +64,41 @@ type execution struct {
 	ctx context.Context
 	// cancelFunc cancels the execution.
 	cancelFunc context.CancelFunc
+
+	// state guards run's lifecycle fields and resumed. Pause and resume
+	// hold it while they write and announce the run.
+	state sync.Mutex
+	// resumed is non-nil while the run is paused, and is closed on resume.
+	resumed chan struct{}
+}
+
+// lockRunning locks state once the run is not paused, so the caller can act
+// before a pause takes effect. If the run stops while it waits, it returns
+// the context's error with state unlocked.
+func (execution *execution) lockRunning() error {
+	for {
+		execution.state.Lock()
+		resumed := execution.resumed
+		if resumed == nil {
+			return nil
+		}
+		execution.state.Unlock()
+		select {
+		case <-resumed:
+		case <-execution.ctx.Done():
+			return execution.ctx.Err()
+		}
+	}
+}
+
+// waitRunning waits until the run is not paused, or returns the context's
+// error if the run stops first.
+func (execution *execution) waitRunning() error {
+	if err := execution.lockRunning(); err != nil {
+		return err
+	}
+	execution.state.Unlock()
+	return nil
 }
 
 // NewManager creates a Manager with the required dependencies.
@@ -103,6 +146,54 @@ func (manager *Manager) CancelRun(runID uuid.UUID) error {
 	}
 
 	execution.cancelFunc()
+	return nil
+}
+
+// PauseRun pauses a run in progress. Workers take no more queued requests
+// and the producer renders nothing until ResumeRun. Requests already being
+// sent finish. PauseRun returns once paused is stored and announced, without
+// waiting for them.
+func (manager *Manager) PauseRun(runID uuid.UUID) error {
+	return manager.setPaused(runID, true)
+}
+
+// ResumeRun resumes a paused run. Its queued requests are sent as before.
+func (manager *Manager) ResumeRun(runID uuid.UUID) error {
+	return manager.setPaused(runID, false)
+}
+
+func (manager *Manager) setPaused(runID uuid.UUID, pause bool) error {
+	from, to, refusal := domain.ArmoryRunInProgress, domain.ArmoryRunPaused, ErrRunNotInProgress
+	if !pause {
+		from, to, refusal = domain.ArmoryRunPaused, domain.ArmoryRunInProgress, ErrRunNotPaused
+	}
+	manager.mu.Lock()
+	execution, exists := manager.activeRuns[runID]
+	manager.mu.Unlock()
+	if !exists {
+		return fmt.Errorf("%w: %s", refusal, runID)
+	}
+
+	execution.state.Lock()
+	defer execution.state.Unlock()
+	if execution.run.Status != from || execution.ctx.Err() != nil {
+		return fmt.Errorf("%w: %s", refusal, runID)
+	}
+	resumed := execution.resumed
+	if pause {
+		execution.resumed = make(chan struct{})
+	} else {
+		execution.resumed = nil
+	}
+	execution.run.Status = to
+	if err := manager.updateRun(execution.run); err != nil {
+		execution.run.Status = from
+		execution.resumed = resumed
+		return err
+	}
+	if !pause {
+		close(resumed)
+	}
 	return nil
 }
 
