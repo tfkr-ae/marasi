@@ -222,6 +222,10 @@ _Avoid_: sniper, battering ram, pitchfork, cluster bomb
 An execution of an Armory template snapshot, stored in the open project and identified by UUID. It has an attack type, wordlists, concurrency limit, and lifecycle status.
 _Avoid_: job, campaign, attack when referring to the stored record
 
+**Paused run**:
+An Armory run that sends no new requests until it is resumed or cancelled. It keeps its place in its payloads, and it lives only in the service instance that runs it: when that instance stops, the run is cancelled.
+_Avoid_: held, suspended, or stopped run
+
 **Armory entry**:
 An ordinary request/response pair linked to an Armory run rather than copied.
 _Avoid_: result, hit, copy
