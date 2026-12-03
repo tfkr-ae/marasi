@@ -199,6 +199,18 @@ func namesFraming(contentType string, framing stream.Framing) bool {
 	return stream.FramingOf(contentType, false) == framing
 }
 
+// EncodeMessageForm is raw, a request whose body is a message-form body
+// written as is rather than as an Armory template, encoded for framing
+// into the request to send (encodeMessageForm), as a Launchpad launch
+// that names a framing is sent. An empty framing, or one Marasi does not
+// encode, is an error.
+func EncodeMessageForm(raw string, framing stream.Framing, schemas stream.Schemas) (string, error) {
+	if framing == stream.FramingNone || validateFraming(framing) != nil {
+		return "", fmt.Errorf("a message-form request's framing must be grpc, grpc-web or connect, not %q", framing)
+	}
+	return encodeMessageForm(raw, framing, schemas)
+}
+
 // encodeMessageForm turns a rendered request whose body is in message form
 // into the request to send: the head as rendered and each message encoded
 // for the head's content type, in a new envelope, the whole body in base64
@@ -355,19 +367,29 @@ type TemplateMessage struct {
 	Compressed bool
 }
 
-// MessageFormTemplate is an Armory template that sends head followed by
-// messages: a message-form body with each message's payload in its text
-// form for the head's content type under a separator naming that form, in
-// order, escaped so the template renders back to head and the payloads'
-// bytes. A protobuf message is in its protobuf named form when a schema in
-// schemas defines the method head's path names and the payload parses
-// against it, unless form is protoscope, and in the protobuf text form
-// otherwise. A named form re-encodes from the schema, so it renders to
-// bytes that decode equal, not always the same bytes. A compressed message
-// goes under a compressed separator. It reports false when the content
-// type gives the messages no text form. An HTTP/2 head loses its
-// content-length field, which the render would drop (withContentLength).
+// MessageFormTemplate is MessageFormBody escaped as an Armory template
+// (EscapeTemplate), so the template renders back to head and the
+// payloads' bytes.
 func MessageFormTemplate(head string, messages []TemplateMessage, schemas stream.Schemas, form stream.Form) (string, bool) {
+	body, ok := MessageFormBody(head, messages, schemas, form)
+	if !ok {
+		return "", false
+	}
+	return EscapeTemplate(body), true
+}
+
+// MessageFormBody is head followed by messages as a message-form body,
+// unescaped: each message's payload in its text form for the head's
+// content type under a separator naming that form, in order. A protobuf
+// message is in its protobuf named form when a schema in schemas defines
+// the method head's path names and the payload parses against it, unless
+// form is protoscope, and in the protobuf text form otherwise. A named
+// form re-encodes from the schema, so it encodes to bytes that decode
+// equal, not always the same bytes. A compressed message goes under a
+// compressed separator. It reports false when the content type gives the
+// messages no text form. An HTTP/2 head loses its content-length field,
+// which encoding would drop (withContentLength).
+func MessageFormBody(head string, messages []TemplateMessage, schemas stream.Schemas, form stream.Form) (string, bool) {
 	if rawhttp.IsHTTP2Text(head) {
 		head = withoutContentLength(head)
 	}
@@ -388,23 +410,33 @@ func MessageFormTemplate(head string, messages []TemplateMessage, schemas stream
 		body.WriteString(separatorFor(textForm, message.Compressed) + "\n")
 		body.WriteString(text)
 		// A JSON message's text always gets the line ending encoding
-		// takes off again, so the message renders byte for byte.
+		// takes off again, so the message encodes byte for byte.
 		if text != "" && (!protoscopeText || !strings.HasSuffix(text, "\n")) {
 			body.WriteString("\n")
 		}
 	}
-	return EscapeTemplate(head + body.String()), true
+	return head + body.String(), true
 }
 
-// ConnectUnaryTemplate is an Armory template that sends the captured
-// Connect unary request raw: its head and its body as one message under a
-// separator (MessageFormTemplate, with schemas and form), for the framing
-// connect. It reports
-// false for any other request. A request is Connect unary when its content
-// type is application/proto, or application/json with a
-// Connect-Protocol-Version field, which an ordinary JSON API does not
-// send. A body with a Content-Encoding or Transfer-Encoding is not read.
+// ConnectUnaryTemplate is ConnectUnaryBody escaped as an Armory template
+// (EscapeTemplate), for the framing connect.
 func ConnectUnaryTemplate(raw string, schemas stream.Schemas, form stream.Form) (string, bool) {
+	body, ok := ConnectUnaryBody(raw, schemas, form)
+	if !ok {
+		return "", false
+	}
+	return EscapeTemplate(body), true
+}
+
+// ConnectUnaryBody is the captured Connect unary request raw as an
+// unescaped message-form body for the framing connect: its head and its
+// body as one message under a separator (MessageFormBody, with schemas and
+// form). It reports false for any other request. A request is Connect
+// unary when its content type is application/proto, or application/json
+// with a Connect-Protocol-Version field, which an ordinary JSON API does
+// not send. A body with a Content-Encoding or Transfer-Encoding is not
+// read.
+func ConnectUnaryBody(raw string, schemas stream.Schemas, form stream.Form) (string, bool) {
 	head, blank, body := splitHead(raw)
 	if blank == "" {
 		return "", false
@@ -422,5 +454,5 @@ func ConnectUnaryTemplate(raw string, schemas stream.Schemas, form stream.Form) 
 			return "", false
 		}
 	}
-	return MessageFormTemplate(head+blank, []TemplateMessage{{Payload: []byte(body)}}, schemas, form)
+	return MessageFormBody(head+blank, []TemplateMessage{{Payload: []byte(body)}}, schemas, form)
 }

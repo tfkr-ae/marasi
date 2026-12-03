@@ -55,19 +55,32 @@ func (proxy *Proxy) CreateArmoryTemplateFromPair(id uuid.UUID, form stream.Form)
 		Name:        fmt.Sprintf("%s %s %s", row.Request.Method, row.Request.Host, row.Request.Path),
 		RawTemplate: armory.EscapeTemplate(string(joined.Raw)),
 	}
-	if framing, messages, ok := messageFormParts(joined); ok {
-		if raw, ok := armory.MessageFormTemplate(string(joined.head), messages, proxy.ProtoSchemas(), form); ok {
-			template.RawTemplate = raw
-			template.Framing = framing
-		}
-	} else if raw, ok := armory.ConnectUnaryTemplate(string(joined.Raw), proxy.ProtoSchemas(), form); ok {
-		template.RawTemplate = raw
-		template.Framing = stream.FramingConnect
+	if body, framing, ok := joined.MessageForm(proxy.ProtoSchemas(), form); ok {
+		template.RawTemplate = armory.EscapeTemplate(body)
+		template.Framing = framing
 	}
 	if err := repo.CreateArmoryTemplate(template); err != nil {
 		return nil, fmt.Errorf("storing the Armory template: %w", err)
 	}
 	return template, nil
+}
+
+// MessageForm is joined's request as a message-form body, unescaped, and
+// the framing it is encoded with: a streamed request direction's joined
+// messages, each in its text form under a separator naming that form, or
+// a Connect unary request's one message with the framing connect. A
+// protobuf message is in its protobuf named form when a schema in schemas
+// defines the pair's method, unless form is protoscope, and in the
+// protobuf text form otherwise. It reports false when the request's
+// messages cannot be held in a message-form body (messageFormParts) or
+// have no text form, and for any other request.
+func (joined JoinedRequest) MessageForm(schemas stream.Schemas, form stream.Form) (string, stream.Framing, bool) {
+	if framing, messages, ok := messageFormParts(joined); ok {
+		body, ok := armory.MessageFormBody(string(joined.head), messages, schemas, form)
+		return body, framing, ok
+	}
+	body, ok := armory.ConnectUnaryBody(string(joined.Raw), schemas, form)
+	return body, stream.FramingConnect, ok
 }
 
 // messageFormParts is the framing and messages of joined's request messages,
