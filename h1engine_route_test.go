@@ -142,6 +142,8 @@ func newClosingOrigin(t *testing.T) *closingOrigin {
 const routedOK = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
 
 func TestH1Engine_Routes(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should carry a later request on a client connection over the new route after a swap, closing the old route's idle connection", func(t *testing.T) {
 		origin := newClosingOrigin(t)
 		first := upstreamtest.NewHTTP(t)

@@ -15,6 +15,8 @@ import (
 )
 
 func TestH1Engine_AmbiguousFramingIsRefused(t *testing.T) {
+	t.Parallel()
+
 	// Each request is followed by a second one that would be smuggled if
 	// the proxy read the first one's length differently from the origin.
 	const smuggled = "GET /smuggled HTTP/1.1\r\nHost: x\r\n\r\n"
@@ -190,6 +192,8 @@ func TestH1Engine_AmbiguousFramingIsRefused(t *testing.T) {
 }
 
 func TestH1Engine_OddButFramableRequestsAreForwarded(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct {
 		name    string
 		request string

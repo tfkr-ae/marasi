@@ -89,6 +89,8 @@ func readWithin(t *testing.T, conn net.Conn, br *bufio.Reader, who, want string)
 }
 
 func TestH1Engine_StreamedPair(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should carry each server-sent event to the client as it arrives, before the origin ends the response", func(t *testing.T) {
 		origin := newH1ScriptedOrigin(t)
 		_, addr, _ := serveFramingProxy(t, nil)
@@ -361,6 +363,8 @@ func TestH1Engine_StreamedPair(t *testing.T) {
 }
 
 func TestH2Engine_StreamedPairTranslatedToHTTP1(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should keep a gRPC response's grpc-status in its trailers through the HTTP/1.1 origin's chunked encoding", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
 		h1Origin := newScriptedTLSOrigin(t, func(conn net.Conn) {
@@ -387,6 +391,8 @@ func TestH2Engine_StreamedPairTranslatedToHTTP1(t *testing.T) {
 }
 
 func TestH1Engine_StreamMessageHooks(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should send a chunked message processStreamMessage rewrote in a chunk of its own, and ignore a length change when the head declares a length", func(t *testing.T) {
 		origin := newH1ScriptedOrigin(t)
 		logs := &proxyLogs{}
@@ -417,6 +423,8 @@ func TestH1Engine_StreamMessageHooks(t *testing.T) {
 }
 
 func TestH1Engine_CheckpointStreamMessages(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should hold a gRPC response's chunked trailers as a trailer item and send and store an edited grpc-status", func(t *testing.T) {
 		origin := newH1ScriptedOrigin(t)
 		proxy, addr, captured := serveFramingProxy(t, func(proxy *Proxy) { proxy.SetStreamIntercept(true) })
@@ -503,6 +511,8 @@ func TestH1Engine_CheckpointStreamMessages(t *testing.T) {
 }
 
 func TestH1Engine_StreamedPairKeepAliveAfterCutShortMessage(t *testing.T) {
+	t.Parallel()
+
 	intercepted := make(chan domain.CheckpointItem, 8)
 	proxy, addr, captured := serveFramingProxy(t, func(proxy *Proxy) {
 		proxy.OnIntercept = func(item domain.CheckpointItem) error {

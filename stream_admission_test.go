@@ -111,6 +111,8 @@ func storedMessageCount(t *testing.T, proxy *Proxy, pair uuid.UUID) int {
 }
 
 func TestStreamedResponseAdmission(t *testing.T) {
+	t.Parallel()
+
 	const sseHead = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n"
 
 	t.Run("should not wait on an HTTP/1.1 server-sent event stream whose head waits behind the block, and refuse it once the project changed", func(t *testing.T) {

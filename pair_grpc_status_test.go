@@ -21,6 +21,8 @@ func grpcStatusString(res domain.ProxyResponse) string {
 // publishes as traffic.response, so these also prove that event carries the
 // grpc-status on every path that records one.
 func TestPairGRPCStatus(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should record the grpc-status of a gRPC call's trailers", func(t *testing.T) {
 		call := startGRPCCall(t)
 		call.upstream.await(t, "the request head", func(p *h2TestPeer) bool { return len(p.streams[call.id].headers) == 1 })

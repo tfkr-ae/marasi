@@ -15,6 +15,8 @@ import (
 )
 
 func TestRoute_ConnectOverTLS(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should offer an HTTPS upstream proxy http/1.1 only, whatever the client offered the origin", func(t *testing.T) {
 		issuer, ca := newTestLeafIssuer(t, 24*time.Hour)
 		offered := make(chan []string, 1)

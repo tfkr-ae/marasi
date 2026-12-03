@@ -26,6 +26,8 @@ const (
 )
 
 func TestProxy_ForwardCheckpointStreamText(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should encode an edited text form, so the origin gets a well-formed message with the new string, and forward an unedited message byte for byte", func(t *testing.T) {
 		call := startGRPCCall(t, func(proxy *Proxy) { proxy.SetStreamIntercept(true) })
 		call.client.data(1, false, grpcEnvelope(0, protoAlice))
@@ -76,6 +78,8 @@ func TestProxy_ForwardCheckpointStreamText(t *testing.T) {
 }
 
 func TestProxy_InjectStreamText(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should encode an injected text form and send it in an envelope, the same bytes a Checkpoint text edit gives", func(t *testing.T) {
 		call := startGRPCCall(t)
 		req := callPair(t, call)
@@ -116,6 +120,8 @@ func injectTextOnceCarried(t *testing.T, proxy *Proxy, pair uuid.UUID, text stri
 }
 
 func TestH2Engine_StreamMessageSetText(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should send what set_text encodes to, the same bytes a Checkpoint text edit gives, and leave other messages byte for byte", func(t *testing.T) {
 		call := startGRPCCall(t, withStreamExtension(t, "rewriter", `
 			function processStreamMessage(message)

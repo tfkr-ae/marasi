@@ -58,6 +58,8 @@ func inflatedSoFar(data []byte) (string, bool) {
 }
 
 func TestH2Engine_CompressedEventStream(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should inflate a gzipped event stream, send each event on to the client as it arrives, compressed again, and store each event decoded", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
 		addr, captured, ca := serveH1EngineMITMProxy(t, true)
@@ -294,6 +296,8 @@ func readToLastChunk(t *testing.T, conn net.Conn, br *bufio.Reader, body []byte)
 }
 
 func TestH1Engine_CompressedEventStream(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should inflate a gzipped event stream, send each event on to the client as it arrives, compressed again, and store each event decoded", func(t *testing.T) {
 		origin := newH1ScriptedOrigin(t)
 		proxy, addr, captured := serveFramingProxy(t, nil)
@@ -325,6 +329,8 @@ func TestH1Engine_CompressedEventStream(t *testing.T) {
 }
 
 func TestH1Engine_CompressedStreams(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should inflate a deflate NDJSON response read until close and send each line on to the client as it arrives, compressed again", func(t *testing.T) {
 		origin := newH1ScriptedOrigin(t)
 		proxy, addr, captured := serveFramingProxy(t, nil)

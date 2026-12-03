@@ -87,6 +87,8 @@ func (service *testProxyArmoryService) Repo() domain.ArmoryRepository {
 }
 
 func TestProxy_SendArmoryRequest(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should send the raw text through the proxy with armory correlation", func(t *testing.T) {
 		runID := uuid.Must(uuid.NewV7())
 		origin := newWireOrigin(t)
@@ -338,6 +340,8 @@ func TestProxy_WriteToDBArmoryEntry(t *testing.T) {
 }
 
 func TestProxy_WriteToDBLog(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct {
 		name         string
 		withCallback bool
@@ -392,6 +396,8 @@ func TestProxy_WriteToDBLog(t *testing.T) {
 }
 
 func TestProxy_WriteToDBCheckpointHookLog(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should persist a checkpoint extension Lua error before its request is stored", func(t *testing.T) {
 		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 		dbConnection, err := db.New(":memory:", logger)
@@ -442,6 +448,8 @@ func TestProxy_WriteToDBCheckpointHookLog(t *testing.T) {
 }
 
 func TestProxy_ClientDisconnectInterruptsRequestHook(t *testing.T) {
+	t.Parallel()
+
 	for _, request := range []string{
 		"GET %s/held HTTP/1.1\r\nHost: %s\r\n\r\n",
 		"POST %s/held HTTP/1.1\r\nHost: %s\r\nContent-Length: 4\r\n\r\nbody",
@@ -659,6 +667,8 @@ func receiveCheckpointItem(t *testing.T, items <-chan domain.CheckpointItem, wha
 }
 
 func TestProxy_CheckpointHoldEndsWhenClientLeaves(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should abandon a held request and never reach the origin", func(t *testing.T) {
 		harness := newCheckpointAbandonHarness(t, nil)
 		harness.proxy.SetIntercept(true)
@@ -978,6 +988,8 @@ func assertWebSocketAbandoned(t *testing.T, harness *webSocketCheckpointHarness,
 }
 
 func TestProxy_CheckpointWebSocketHoldEndsWhenConnectionCloses(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should abandon a held client message when its client closes", func(t *testing.T) {
 		harness := newWebSocketCheckpointHarness(t, nil, nil)
 		harness.proxy.SetWebSocketIntercept(true)
@@ -1201,6 +1213,8 @@ func clientTextFrames(t *testing.T, client net.Conn, buffered *bufio.ReadWriter)
 }
 
 func TestProxy_CheckpointWebSocketHoldEndsWhenOriginCloses(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should abandon a held server message when its origin closes", func(t *testing.T) {
 		harness := newWebSocketCheckpointHarness(t, []byte("held"), nil)
 		holdServerMessages(t, harness)
@@ -1404,6 +1418,8 @@ func assertHeldPayload(t *testing.T, held domain.WebSocketMessage, want string) 
 }
 
 func TestProxy_CheckpointWebSocketConsecutiveHolds(t *testing.T) {
+	t.Parallel()
+
 	edited := []byte("edited")
 	for _, fragmented := range []bool{true, false} {
 		name := "single-frame"
@@ -1552,6 +1568,8 @@ func receiveSessionDBWrite(t *testing.T, writes <-chan any) any {
 }
 
 func TestProxy_RunWebSocketSession(t *testing.T) {
+	t.Parallel()
+
 	t.Run("clean lifecycle", func(t *testing.T) {
 		connectionID, err := uuid.NewV7()
 		if err != nil {
@@ -1876,6 +1894,8 @@ func TestProxy_RunWebSocketSession(t *testing.T) {
 }
 
 func TestProxy_CloseClosesWebSockets(t *testing.T) {
+	t.Parallel()
+
 	client := &sessionTestReadWriteCloser{}
 	upstream := &sessionTestReadWriteCloser{}
 	connection := marasiws.NewConnection(
@@ -1918,6 +1938,8 @@ func TestProxy_CloseClosesWebSockets(t *testing.T) {
 }
 
 func TestProxy_CloseReturnsDatabaseError(t *testing.T) {
+	t.Parallel()
+
 	want := errors.New("database close failed")
 	proxy, err := New()
 	if err != nil {
@@ -1932,6 +1954,8 @@ func TestProxy_CloseReturnsDatabaseError(t *testing.T) {
 }
 
 func TestProxy_CloseStopsServeCleanly(t *testing.T) {
+	t.Parallel()
+
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("creating listener: %v", err)
@@ -1973,6 +1997,8 @@ func TestProxy_CloseStopsServeCleanly(t *testing.T) {
 }
 
 func TestProxy_ActiveListenerAddress(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should report no address before serving", func(t *testing.T) {
 		proxy := &Proxy{}
 
@@ -2027,6 +2053,8 @@ func TestProxy_ActiveListenerAddress(t *testing.T) {
 }
 
 func TestProxy_GetListenerAcceptsNetListenAddresses(t *testing.T) {
+	t.Parallel()
+
 	addresses := []string{"localhost", "127.0.0.1", "0.0.0.0"}
 	if probe, err := net.Listen("tcp", net.JoinHostPort("::1", "0")); err == nil {
 		probe.Close()
@@ -2049,6 +2077,8 @@ func TestProxy_GetListenerAcceptsNetListenAddresses(t *testing.T) {
 }
 
 func TestProxy_CloseWebSocketsClosesActiveSession(t *testing.T) {
+	t.Parallel()
+
 	clientConnection, clientPeer := net.Pipe()
 	upstreamConnection, upstreamPeer := net.Pipe()
 	t.Cleanup(func() {
@@ -2187,6 +2217,8 @@ func TestProxy_CloseWebSocketsClosesActiveSession(t *testing.T) {
 }
 
 func TestProxy_CloseWebSocketDuringOpenCompletesCloseHandshake(t *testing.T) {
+	t.Parallel()
+
 	clientConnection, clientPeer := net.Pipe()
 	upstreamConnection, upstreamPeer := net.Pipe()
 	t.Cleanup(func() {
@@ -2295,6 +2327,8 @@ func TestProxy_CloseWebSocketDuringOpenCompletesCloseHandshake(t *testing.T) {
 }
 
 func TestProxy_ProjectSwitchDoesNotWriteWebSocketUpdateToNewRepository(t *testing.T) {
+	t.Parallel()
+
 	clientConnection, clientPeer := net.Pipe()
 	upstreamConnection, upstreamPeer := net.Pipe()
 	t.Cleanup(func() {
@@ -2411,6 +2445,8 @@ func TestProxy_ProjectSwitchDoesNotWriteWebSocketUpdateToNewRepository(t *testin
 }
 
 func TestProxy_WebSocketControlAPIs(t *testing.T) {
+	t.Parallel()
+
 	newLiveConnection := func(t *testing.T, process marasiws.ProcessFunc) (*Proxy, *marasiws.Connection, net.Conn, net.Conn) {
 		t.Helper()
 
@@ -2617,6 +2653,8 @@ func TestProxy_WebSocketControlAPIs(t *testing.T) {
 }
 
 func TestProxy_WebSocketIntegration(t *testing.T) {
+	t.Parallel()
+
 	t.Run("ws", func(t *testing.T) {
 		testProxyWebSocketIntegration(t, false, false, false, false, false)
 	})
@@ -3127,6 +3165,8 @@ func (b *launchpadTestBody) Close() error {
 }
 
 func TestProxy_HoldLaunchpadWebSocket(t *testing.T) {
+	t.Parallel()
+
 	t.Run("hold drains and tracks body until close", func(t *testing.T) {
 		proxy := &Proxy{
 			launchpadWS: make(map[io.Closer]struct{}),
@@ -3190,6 +3230,8 @@ func TestProxy_HoldLaunchpadWebSocket(t *testing.T) {
 }
 
 func TestProxy_LaunchWebSocket(t *testing.T) {
+	t.Parallel()
+
 	originErrors := make(chan error, 1)
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		hijacker, ok := w.(http.Hijacker)
@@ -3411,6 +3453,8 @@ func (repo *refreshingTrafficRepository) RefreshStatisticsIfDue() {
 }
 
 func TestProxy_WriteToDBRefreshesStatisticsWhenIdle(t *testing.T) {
+	t.Parallel()
+
 	const idle = 100 * time.Millisecond
 	start := func(t *testing.T) (*Proxy, *refreshingTrafficRepository) {
 		t.Helper()
@@ -3494,6 +3538,8 @@ func TestProxy_WriteToDBRefreshesStatisticsWhenIdle(t *testing.T) {
 }
 
 func TestNewProxyResponse_ContentType(t *testing.T) {
+	t.Parallel()
+
 	cases := []struct {
 		name        string
 		statusCode  int

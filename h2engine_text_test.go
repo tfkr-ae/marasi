@@ -7,6 +7,8 @@ import (
 )
 
 func TestReadH2RequestText(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should put :method and :path first when there is no list to place them by, with lines as typed", func(t *testing.T) {
 		got, err := readH2RequestText([]byte("PUT /x?y=1 HTTP/2\n:scheme: https\n:authority: a.example\nX-Name:  two spaces\n\nbody\n\nmore"), nil)
 		if err != nil {
@@ -50,6 +52,8 @@ func TestReadH2RequestText(t *testing.T) {
 }
 
 func TestReadH2ResponseText(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should read the status, ignoring a reason phrase, and the fields as typed", func(t *testing.T) {
 		fields, body, err := readH2ResponseText([]byte("HTTP/2 404 Not Found\r\nX-A: 1\r\n\r\nnope"), nil)
 		if err != nil {
@@ -63,6 +67,8 @@ func TestReadH2ResponseText(t *testing.T) {
 }
 
 func TestH2RequestEdit_Destination(t *testing.T) {
+	t.Parallel()
+
 	// A request held inside a tunnel to tunnel.example:443.
 	original := httptest.NewRequest("GET", "https://tunnel.example/held", nil)
 	original.Host = "tunnel.example"

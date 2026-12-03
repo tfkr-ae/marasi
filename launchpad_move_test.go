@@ -9,6 +9,8 @@ import (
 )
 
 func TestProxy_MoveLaunchpadEntries(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should reorder a pending launch's pair within its launchpad", func(t *testing.T) {
 		h := startLaunchHarness(t)
 		origin := startLaunchOrigin(t)

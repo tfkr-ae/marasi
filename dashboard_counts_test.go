@@ -12,6 +12,8 @@ import (
 // holds, at its request or its response, is in the dashboard's maintained
 // intercepted count once it is stored (ticket 23).
 func TestProxy_CheckpointInterceptCountsPair(t *testing.T) {
+	t.Parallel()
+
 	forward := func(harness *checkpointAbandonHarness, item domain.CheckpointItem) {
 		if err := harness.proxy.ForwardCheckpoint(item.ID, CheckpointForward{}); err != nil {
 			t.Errorf("forwarding: %v", err)

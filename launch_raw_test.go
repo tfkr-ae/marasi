@@ -92,6 +92,8 @@ func launchOnH1Engine(t *testing.T, origin *wireOrigin, raw string) string {
 }
 
 func TestH1Engine_LaunchIsSentRaw(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct {
 		name string
 		raw  string // %s is the origin's host

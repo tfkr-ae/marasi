@@ -43,6 +43,8 @@ func awaitNoOriginStreams(t *testing.T, proxy *Proxy) {
 }
 
 func TestH2Engine_StreamedPairEnd(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should send the client's request trailers on a streamed request to the origin once, without a second dispatch", func(t *testing.T) {
 		call := startGRPCCall(t)
 		call.client.data(1, false, grpcEnvelope(0, "ping"))

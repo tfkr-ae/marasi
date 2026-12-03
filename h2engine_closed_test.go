@@ -3,6 +3,8 @@ package marasi
 import "testing"
 
 func TestH2ClosedStreams(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should tell closed streams from skipped ones among recent IDs while keeping a bounded record", func(t *testing.T) {
 		var closed h2ClosedStreams
 		for id := uint32(1); id <= 199_999; id += 2 {

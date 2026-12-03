@@ -23,6 +23,8 @@ import (
 )
 
 func TestModifierGroup(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should run modifiers in the order they were added", func(t *testing.T) {
 		var ran []string
 		group := NewModifierGroup()
@@ -72,6 +74,8 @@ func TestModifierGroup(t *testing.T) {
 }
 
 func TestNewTestPair(t *testing.T) {
+	t.Parallel()
+
 	req := httptest.NewRequest(http.MethodGet, "http://marasi.app", nil)
 	pair := NewTestPair(req)
 
@@ -140,6 +144,8 @@ func servePairProxy(t *testing.T, configure func(*Proxy)) *http.Client {
 }
 
 func TestPairContextSync(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should run modifiers in their registered order, with the pair's values kept in the request context too", func(t *testing.T) {
 		originSaw := make(chan http.Header, 1)
 		origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -286,6 +292,8 @@ func TestPairContextSync(t *testing.T) {
 }
 
 func TestOverrideWaypointsModifier_ThroughDefaultPipeline(t *testing.T) {
+	t.Parallel()
+
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "waypoint origin")
 	}))

@@ -57,6 +57,8 @@ func assertLaunchPending(t *testing.T, err error, ids ...uuid.UUID) {
 }
 
 func TestProxy_DeleteTrafficRefusesPendingLaunch(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should refuse a listed id selection holding a pending launch's pair and delete nothing", func(t *testing.T) {
 		h := startLaunchHarness(t)
 		origin := startLaunchOrigin(t)
@@ -121,6 +123,8 @@ func TestProxy_DeleteTrafficRefusesPendingLaunch(t *testing.T) {
 }
 
 func TestProxy_UnlinkRefusesPendingLaunch(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should refuse to unlink a pending launch's pair from its launchpad", func(t *testing.T) {
 		h := startLaunchHarness(t)
 		origin := startLaunchOrigin(t)
@@ -176,6 +180,8 @@ func TestProxy_UnlinkRefusesPendingLaunch(t *testing.T) {
 }
 
 func TestProxy_DeleteLaunchpadRefusesPendingLaunch(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should refuse while a launch whose pair is not written yet is pending from it", func(t *testing.T) {
 		h := startLaunchHarness(t)
 		origin := startLaunchOrigin(t)

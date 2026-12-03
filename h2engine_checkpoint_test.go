@@ -197,6 +197,8 @@ func TestH2Engine_Checkpoint(t *testing.T) {
 }
 
 func TestH2Engine_Extensions(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should fold a Lua extension's header edits back into the field list by the HTTP/1.1 rules and give Lua the protocol h2", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
 		addr, _, ca := serveH1EngineMITMProxy(t, true, func(proxy *Proxy) {

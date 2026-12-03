@@ -46,6 +46,8 @@ func (p *h2TestPeer) floodHeaders(id uint32, size int) {
 }
 
 func TestH2Engine_HeaderBlocks(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should keep HPACK in step with an origin header block split across CONTINUATION on a stream that is no longer open", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
 		addr, _, ca := serveH1EngineMITMProxy(t, true)
@@ -117,6 +119,8 @@ func TestH2Engine_HeaderBlocks(t *testing.T) {
 }
 
 func TestH2Engine_OriginStreams(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should relay every interim response the origin sends before its final one", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
 		addr, _, ca := serveH1EngineMITMProxy(t, true)
@@ -155,6 +159,8 @@ func TestH2Engine_OriginStreams(t *testing.T) {
 }
 
 func TestH2Conn_Dispatch(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should leave no stream waiting for its turn when it closes while being dispatched", func(t *testing.T) {
 		for range 200 {
 			h := &h2Conn{flow: newH2Flow(), streams: make(map[uint32]*h2Stream), sent: make(map[uint32]uint32)}

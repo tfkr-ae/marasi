@@ -7,15 +7,34 @@ on:
   pull_request:
 
 jobs:
+  # The race tests run in two jobs. The root package (the proxy engine)
+  # has one to itself, so it does not share a runner with the service
+  # and db race tests and its time does not swing with their load.
+  # -timeout applies to each package's test binary.
   test:
+    name: test (${{ matrix.part }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [proxy, rest]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
-      - run: go test -v -race -timeout 20m ./...
+      - name: go test -race
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          root=$(go list .)
+          if [ "$PART" = proxy ]; then
+            packages=$root
+          else
+            packages=$(go list ./... | grep -vxF "$root")
+          fi
+          go test -v -race -timeout 20m $packages
 
   # Tests that sweep many reads from one goroutine skip under the race
   # detector, which finds nothing there and slows SQLite about 25 times.

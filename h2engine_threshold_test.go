@@ -54,6 +54,8 @@ func expectStored(t *testing.T, captured *capturedPair) (request, response map[s
 }
 
 func TestH2Engine_BodyThreshold(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should send a request declaring a length over the threshold head first and give the client the origin's early answer", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
 		addr, captured, ca := serveH1EngineMITMProxy(t, true)

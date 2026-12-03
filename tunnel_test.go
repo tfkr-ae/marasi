@@ -137,6 +137,8 @@ func (h *tunnelHarness) get(t *testing.T, conn net.Conn, host string) string {
 }
 
 func TestProxy_TunnelAdmission(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should open an admitted tunnel without showing the CONNECT to either chain", func(t *testing.T) {
 		h := startTunnelHarness(t, nil)
 		conn, _, res, err := h.connect(t, "example.test:443", false)
@@ -219,6 +221,8 @@ func TestProxy_TunnelAdmission(t *testing.T) {
 }
 
 func TestProxy_TargetsListener(t *testing.T) {
+	t.Parallel()
+
 	proxy := &Proxy{Addr: "127.0.0.1", Port: "8080"}
 	cases := []struct {
 		name string

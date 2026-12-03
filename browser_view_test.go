@@ -309,6 +309,8 @@ func (h *viewHarness) getRaw(t *testing.T, target string) []byte {
 }
 
 func TestProxy_BrowserViewServesTheStoredBytes(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should serve a stored response with a length exactly as stored", func(t *testing.T) {
 		h := startViewHarness(t, viewHarnessConfig{})
 		origin := startViewOrigin(t, false)
@@ -346,6 +348,8 @@ func TestProxy_BrowserViewServesTheStoredBytes(t *testing.T) {
 }
 
 func TestProxy_MarasiPages(t *testing.T) {
+	t.Parallel()
+
 	for _, target := range []string{"http://marasi/cert", "https://marasi/cert"} {
 		t.Run("should serve the CA certificate at "+target+" without capturing it", func(t *testing.T) {
 			h := startViewHarness(t, viewHarnessConfig{})
@@ -444,6 +448,8 @@ func (h *viewHarness) workshop(t *testing.T, script string) {
 }
 
 func TestProxy_BrowserView(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should redirect to the original URL and serve the stored response there once", func(t *testing.T) {
 		h := startViewHarness(t, viewHarnessConfig{})
 		origin := startViewOrigin(t, false)
@@ -701,6 +707,8 @@ func (h *viewHarness) seedPair(t *testing.T, id uuid.UUID, scheme, host, path, r
 }
 
 func TestProxy_PendingBrowserView(t *testing.T) {
+	t.Parallel()
+
 	// The listener takes every address, so a client can come from 127.0.0.1
 	// or from ::1, two client addresses.
 	t.Run("should serve only the client that opened it", func(t *testing.T) {

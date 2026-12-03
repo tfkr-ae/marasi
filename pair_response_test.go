@@ -9,6 +9,8 @@ import (
 )
 
 func TestResponseChainThroughProxy(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should answer a dropped request with an empty 200 and no response chain", func(t *testing.T) {
 		var originHits atomic.Int32
 		origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

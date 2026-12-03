@@ -174,6 +174,8 @@ func readExactly(t *testing.T, br *bufio.Reader, want string) {
 const originResponse = "HTTP/1.1 200 OK\r\nx-ORIGIN-case: kept\r\nContent-Length: 2\r\naaa-Last: z\r\n\r\nok"
 
 func TestH1Engine_CarriesTheWireForm(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should send an absolute-form GET to the origin in origin form with the client's header case and order", func(t *testing.T) {
 		origin := newRawOrigin(t, originResponse)
 		addr, captured := serveH1EngineProxy(t)
@@ -281,6 +283,8 @@ func TestH1Engine_CarriesTheWireForm(t *testing.T) {
 }
 
 func TestH1Engine_ConnectInsideATunnel(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should forward a CONNECT sent inside a tunnel to the tunnel's origin as written", func(t *testing.T) {
 		const refusal = "HTTP/1.1 405 Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
 		origin := newRawOrigin(t, refusal)
@@ -322,6 +326,8 @@ func TestH1Engine_ConnectInsideATunnel(t *testing.T) {
 }
 
 func TestH1Engine_OneOriginConnectionPerClientConnection(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should never let two client connections share an origin connection", func(t *testing.T) {
 		origin := newRawOrigin(t, originResponse)
 		addr, _ := serveH1EngineProxy(t)
@@ -344,6 +350,8 @@ func TestH1Engine_OneOriginConnectionPerClientConnection(t *testing.T) {
 }
 
 func TestH1Engine_ProxyErrorResponse(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should answer a request to an unreachable origin with a 502 proxy error response", func(t *testing.T) {
 		l, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
@@ -375,6 +383,8 @@ func TestH1Engine_ProxyErrorResponse(t *testing.T) {
 }
 
 func TestH1Engine_ClientLeaves(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should close the origin connection when the client leaves while the origin has not answered", func(t *testing.T) {
 		l, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {

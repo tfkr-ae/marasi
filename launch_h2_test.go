@@ -48,6 +48,8 @@ func waitLaunch(t *testing.T, done <-chan domain.Launch) domain.Launch {
 }
 
 func TestProxy_LaunchOverH2(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should send an HTTP/2 launch to the origin over HTTP/2 with its fields in the order typed", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
 		h := startViewHarness(t, viewHarnessConfig{secureOrigin: true})
@@ -279,6 +281,8 @@ func newALPNOrigin(t *testing.T, alpn []string) *rawOrigin {
 }
 
 func TestReadRawRequest_H2(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should refuse HTTP/2 text it cannot send", func(t *testing.T) {
 		tests := []struct {
 			name, raw, want string

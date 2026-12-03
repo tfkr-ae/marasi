@@ -40,6 +40,8 @@ func wantContentLengthZero(t *testing.T, seen chan emptyBodyFraming) {
 }
 
 func TestProxy_EmptyBodyIsSentWithContentLengthZero(t *testing.T) {
+	t.Parallel()
+
 	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch} {
 		t.Run(method+" through the proxy", func(t *testing.T) {
 			origin, seen := emptyBodyOrigin(t)

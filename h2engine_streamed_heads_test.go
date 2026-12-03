@@ -46,6 +46,8 @@ func awaitItems(t *testing.T, proxy *Proxy, kind string, n int) []domain.Checkpo
 }
 
 func TestH2Engine_CheckpointTrailers(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should hold a streamed response's trailers as a trailer item, and send and store an edited grpc-status", func(t *testing.T) {
 		call := startGRPCCall(t, func(proxy *Proxy) { proxy.SetStreamIntercept(true) })
 		call.client.data(1, true, "")
@@ -193,6 +195,8 @@ func TestH2Engine_CheckpointTrailers(t *testing.T) {
 }
 
 func TestH2Engine_CheckpointStreamedHeads(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should hold a streamed pair's heads with an empty body, a held response head holding the origin's messages while the client's flow", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
 		addr, _, ca := serveH1EngineMITMProxy(t, true, holdEverything(t))

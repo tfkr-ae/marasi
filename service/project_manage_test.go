@@ -334,6 +334,7 @@ func TestProjectDelete(t *testing.T) {
 }
 
 func TestProjectActionRefusals(t *testing.T) {
+	t.Parallel()
 	actions := []struct {
 		route   string
 		newName string
@@ -350,7 +351,9 @@ func TestProjectActionRefusals(t *testing.T) {
 	}
 	for _, action := range actions {
 		t.Run(action.route, func(t *testing.T) {
+			t.Parallel()
 			t.Run("should refuse the open project", func(t *testing.T) {
+				t.Parallel()
 				server, lifecycle, _, current := newProjectManageServer(t)
 				response := requestListener(t, server, http.MethodPost, action.route, body(fmt.Sprintf(`"path":%q`, current), action.newName))
 				assertProjectActionError(t, response, http.StatusConflict, "project_is_open")
@@ -363,6 +366,7 @@ func TestProjectActionRefusals(t *testing.T) {
 			})
 
 			t.Run("should refuse a project another Marasi holds", func(t *testing.T) {
+				t.Parallel()
 				server, _, projectsDir, _ := newProjectManageServer(t)
 				held := filepath.Join(projectsDir, "held.marasi")
 				writeProjectWithPairs(t, held, 1)
@@ -379,6 +383,7 @@ func TestProjectActionRefusals(t *testing.T) {
 			})
 
 			t.Run("should refuse a file addressed by path that is not a Marasi project", func(t *testing.T) {
+				t.Parallel()
 				server, _, _, _ := newProjectManageServer(t)
 				dir, err := filepath.EvalSymlinks(t.TempDir())
 				if err != nil {
@@ -405,6 +410,7 @@ func TestProjectActionRefusals(t *testing.T) {
 			})
 
 			t.Run("should refuse a missing project", func(t *testing.T) {
+				t.Parallel()
 				server, _, projectsDir, _ := newProjectManageServer(t)
 				response := requestListener(t, server, http.MethodPost, action.route, body(`"name":"missing"`, action.newName))
 				assertProjectActionError(t, response, http.StatusNotFound, "project_not_found")
@@ -438,6 +444,7 @@ func TestProjectActionRefusals(t *testing.T) {
 			}
 			for _, test := range invalid {
 				t.Run("should refuse "+test.name, func(t *testing.T) {
+					t.Parallel()
 					server, _, projectsDir, _ := newProjectManageServer(t)
 					writeProjectWithPairs(t, filepath.Join(projectsDir, "alpha.marasi"), 0)
 					response := requestListener(t, server, http.MethodPost, action.route, test.body)
@@ -449,6 +456,7 @@ func TestProjectActionRefusals(t *testing.T) {
 			}
 
 			t.Run("should allow only POST", func(t *testing.T) {
+				t.Parallel()
 				server, _, _, _ := newProjectManageServer(t)
 				response := requestListener(t, server, http.MethodGet, action.route, "")
 				if response.Code != http.StatusMethodNotAllowed || response.Header().Get("Allow") != http.MethodPost {
@@ -460,10 +468,12 @@ func TestProjectActionRefusals(t *testing.T) {
 
 	for _, route := range []string{"/project/rename", "/project/duplicate"} {
 		t.Run(route, func(t *testing.T) {
+			t.Parallel()
 			// Each taken name differs from a file only in case, or is a
 			// -wal, -shm or -journal file left without its project.
 			for _, existing := range []string{"Taken.marasi", "taken.marasi-wal", "TAKEN.marasi-shm", "taken.marasi-journal", "alpha.marasi"} {
 				t.Run("should refuse a name taken by "+existing, func(t *testing.T) {
+					t.Parallel()
 					server, _, projectsDir, _ := newProjectManageServer(t)
 					writeProjectWithPairs(t, filepath.Join(projectsDir, "alpha.marasi"), 0)
 					takenPath := filepath.Join(projectsDir, existing)
@@ -492,6 +502,7 @@ func TestProjectActionRefusals(t *testing.T) {
 			}
 
 			t.Run("should refuse a name a project is being opened under", func(t *testing.T) {
+				t.Parallel()
 				server, _, projectsDir, _ := newProjectManageServer(t)
 				writeProjectWithPairs(t, filepath.Join(projectsDir, "alpha.marasi"), 0)
 				unlock, err := acquireProjectOwnership(filepath.Join(projectsDir, "opening.marasi"))
