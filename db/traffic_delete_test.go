@@ -27,6 +27,7 @@ var ownedRows = map[string]string{
 	"pair_prettified":   `SELECT count(*) FROM pair_prettified WHERE request_id = ?`,
 	"pair_sitemap":      `SELECT count(*) FROM pair_sitemap WHERE request_id = ?`,
 	"traffic_index_key": `SELECT count(*) FROM traffic_index_key WHERE request_id = ?`,
+	"message_index_key": `SELECT count(*) FROM message_index_key WHERE request_id = ?`,
 }
 
 // pairOwners are the records a fully annotated pair is linked to.
@@ -143,14 +144,17 @@ func ownedRowCounts(t *testing.T, repo *Repository, id uuid.UUID) map[string]int
 // indexRows reports how many rows each search index holds.
 func indexRows(t *testing.T, repo *Repository) string {
 	t.Helper()
-	var body, annotation int
+	var body, annotation, message int
 	if err := repo.reader.Get(&body, `SELECT count(*) FROM traffic_index_docsize`); err != nil {
 		t.Fatal(err)
 	}
 	if err := repo.reader.Get(&annotation, `SELECT count(*) FROM traffic_annotation_index_docsize`); err != nil {
 		t.Fatal(err)
 	}
-	return fmt.Sprintf("body %d, annotation %d", body, annotation)
+	if err := repo.reader.Get(&message, `SELECT count(*) FROM message_index_docsize`); err != nil {
+		t.Fatal(err)
+	}
+	return fmt.Sprintf("body %d, annotation %d, message %d", body, annotation, message)
 }
 
 func TestTrafficRepo_DeleteTraffic(t *testing.T) {
@@ -162,6 +166,9 @@ func TestTrafficRepo_DeleteTraffic(t *testing.T) {
 		gone := captureOwnedPair(t, repo, owners, "gone")
 		kept := captureOwnedPair(t, repo, owners, "kept")
 		indexCapturedTraffic(t, repo)
+		if err := repo.flushMessageIndexQueue(); err != nil {
+			t.Fatalf("flushMessageIndexQueue: %v", err)
+		}
 
 		count, err := repo.DeleteTraffic(domain.Selection{IDs: []uuid.UUID{gone, uuid.New()}})
 		if err != nil {
@@ -180,8 +187,81 @@ func TestTrafficRepo_DeleteTraffic(t *testing.T) {
 				t.Errorf("%s holds no row of the kept pair", table)
 			}
 		}
-		if got, want := indexRows(t, repo), "body 1, annotation 1"; got != want {
+		if got, want := indexRows(t, repo), "body 1, annotation 1, message 2"; got != want {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%s", want, got)
+		}
+	})
+
+	t.Run("should remove indexed and pending message rows of deleted pairs while keeping other pairs intact", func(t *testing.T) {
+		repo, teardown := setupTestDB(t)
+		defer teardown()
+		stopMessageIndexQueue(repo)
+		owners := newPairOwners(t, repo)
+		gone := captureOwnedPair(t, repo, owners, "gone")
+		kept := captureOwnedPair(t, repo, owners, "kept")
+		// Flush the first pair of messages so they are in message_index + message_index_key.
+		if err := repo.flushMessageIndexQueue(); err != nil {
+			t.Fatalf("flushMessageIndexQueue: %v", err)
+		}
+		// Add a second batch of messages that remain queued in message_index_pending!
+		goneConn, err := repo.GetConnectionByRequestID(gone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keptConn, err := repo.GetConnectionByRequestID(kept)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gonePendingWS, _ := uuid.NewV7()
+		gonePendingStream, _ := uuid.NewV7()
+		keptPendingWS, _ := uuid.NewV7()
+		keptPendingStream, _ := uuid.NewV7()
+		for _, m := range []*domain.WebSocketMessage{
+			{ID: gonePendingWS, ConnectionID: goneConn.ID, Direction: "client", Opcode: 1, FrameCount: 1, Payload: []byte("ws-pending-gone"), CreatedAt: time.Now().UTC(), Metadata: map[string]any{}},
+			{ID: keptPendingWS, ConnectionID: keptConn.ID, Direction: "client", Opcode: 1, FrameCount: 1, Payload: []byte("ws-pending-kept"), CreatedAt: time.Now().UTC(), Metadata: map[string]any{}},
+		} {
+			if err := repo.InsertMessage(m); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, m := range []*domain.StreamMessage{
+			{ID: gonePendingStream, PairID: gone, Direction: domain.StreamDirectionRequest, Framing: "sse", Payload: []byte("stream-pending-gone"), CreatedAt: time.Now().UTC(), Metadata: map[string]any{}},
+			{ID: keptPendingStream, PairID: kept, Direction: domain.StreamDirectionRequest, Framing: "sse", Payload: []byte("stream-pending-kept"), CreatedAt: time.Now().UTC(), Metadata: map[string]any{}},
+		} {
+			if err := repo.InsertStreamMessage(m); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if _, err := repo.DeleteTraffic(domain.Selection{IDs: []uuid.UUID{gone}}); err != nil {
+			t.Fatalf("DeleteTraffic: %v", err)
+		}
+
+		var goneKeys int
+		if err := repo.reader.Get(&goneKeys, `SELECT count(*) FROM message_index_key WHERE request_id = ?`, gone); err != nil || goneKeys != 0 {
+			t.Fatalf("\nwanted:\n0 message_index_key rows for deleted pair\ngot:\n%d, %v", goneKeys, err)
+		}
+		var gonePending int
+		if err := repo.reader.Get(&gonePending, `SELECT count(*) FROM message_index_pending WHERE message_id IN (?, ?)`, gonePendingWS, gonePendingStream); err != nil || gonePending != 0 {
+			t.Fatalf("\nwanted:\n0 message_index_pending rows for deleted pair\ngot:\n%d, %v", gonePending, err)
+		}
+		var keptPending int
+		if err := repo.reader.Get(&keptPending, `SELECT count(*) FROM message_index_pending WHERE message_id IN (?, ?)`, keptPendingWS, keptPendingStream); err != nil || keptPending != 2 {
+			t.Fatalf("\nwanted:\n2 message_index_pending rows for kept pair\ngot:\n%d, %v", keptPending, err)
+		}
+		// Flush remaining pending messages and verify only kept pair's messages exist in message_index.
+		if err := repo.flushMessageIndexQueue(); err != nil {
+			t.Fatal(err)
+		}
+		var docsize int
+		if err := repo.reader.Get(&docsize, `SELECT count(*) FROM message_index_docsize`); err != nil || docsize != 4 {
+			t.Fatalf("\nwanted:\n4 message_index_docsize rows (only kept pair's 4 messages)\ngot:\n%d, %v", docsize, err)
+		}
+		if hits := messageIndexMatches(t, repo, `payload : "ws-pending-gone"`); len(hits) != 0 {
+			t.Fatalf("\nwanted:\nno hit for deleted pair message\ngot:\n%v", hits)
+		}
+		if hits := messageIndexMatches(t, repo, `payload : "ws-pending-kept"`); len(hits) != 1 || hits[0] != keptPendingWS {
+			t.Fatalf("\nwanted:\nkept pair message indexed [%s]\ngot:\n%v", keptPendingWS, hits)
 		}
 	})
 
@@ -210,7 +290,7 @@ func TestTrafficRepo_DeleteTrafficLeavesIndexMergesToAutomerge(t *testing.T) {
 	t.Parallel()
 	repo, teardown := setupTestDB(t)
 	defer teardown()
-	for _, index := range []string{"traffic_index", "traffic_annotation_index"} {
+	for _, index := range []string{"traffic_index", "traffic_annotation_index", "message_index"} {
 		var deletemerge string
 		err := repo.reader.Get(&deletemerge, `SELECT v FROM `+index+`_config WHERE k = 'deletemerge'`)
 		if err != nil || deletemerge != "0" {

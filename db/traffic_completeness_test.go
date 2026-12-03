@@ -26,8 +26,8 @@ func TestTrafficReads_ReportTheJobsTheirAnswerDependsOn(t *testing.T) {
 	if _, err := repo.writer.Exec(`UPDATE background_job SET complete = 0 WHERE name = ?`, domain.JobTrafficIndex); err != nil {
 		t.Fatal(err)
 	}
-	search := map[domain.JobName]bool{domain.JobTrafficIndex: false, domain.JobAnnotationIndex: true}
-	searchAndSitemap := map[domain.JobName]bool{domain.JobTrafficIndex: false, domain.JobAnnotationIndex: true, domain.JobSitemap: true}
+	search := map[domain.JobName]bool{domain.JobTrafficIndex: false, domain.JobAnnotationIndex: true, domain.JobMessageIndex: true}
+	searchAndSitemap := map[domain.JobName]bool{domain.JobTrafficIndex: false, domain.JobAnnotationIndex: true, domain.JobMessageIndex: true, domain.JobSitemap: true}
 	sitemap := map[domain.JobName]bool{domain.JobSitemap: true}
 	asOf := newestID(t, repo)
 

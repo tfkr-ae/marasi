@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jmoiron/sqlx"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
@@ -60,9 +61,19 @@ func toDomainStreamMessage(row *dbStreamMessage) *domain.StreamMessage {
 func (repo *Repository) InsertStreamMessage(message *domain.StreamMessage) error {
 	query := `INSERT INTO stream_messages(` + streamMessageColumns + `) VALUES (
 				:id, :request_id, :direction, :framing, :flags, :payload, :compressed, :created_at, :metadata)`
-	if _, err := repo.writer.NamedExec(query, fromDomainStreamMessage(message)); err != nil {
-		return fmt.Errorf("inserting stream message %s: %w", message.ID, err)
+	err := repo.inTx(func(tx *sqlx.Tx) error {
+		if _, err := tx.NamedExec(query, fromDomainStreamMessage(message)); err != nil {
+			return fmt.Errorf("inserting stream message %s: %w", message.ID, err)
+		}
+		if err := queueMessageIndex(tx, messageKindStream, message.ID); err != nil {
+			return err
+		}
+		return advanceMessageHighWater(tx, message.ID)
+	})
+	if err != nil {
+		return err
 	}
+	repo.messageIndexQueued()
 	return nil
 }
 

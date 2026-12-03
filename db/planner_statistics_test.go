@@ -120,7 +120,7 @@ func TestRepository_SearchIndexMergesReadByRowid(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, table := range []string{"traffic_index_data", "traffic_annotation_index_data"} {
+	for _, table := range []string{"traffic_index_data", "traffic_annotation_index_data", "message_index_data"} {
 		plan := queryPlanOn(t, repo.writer, `DELETE FROM `+table+` WHERE id >= ? AND id <= ?`, 1, 2)
 		if !strings.Contains(plan, "SEARCH") {
 			t.Errorf("a merge's delete from %s reads\n%s\nwant a rowid search", table, plan)

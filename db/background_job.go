@@ -27,15 +27,59 @@ type JobState struct {
 	Total    int64
 }
 
-// jobDefinition registers a background job with this binary. Every job works
-// through the project's pairs, so a project without pairs has nothing to do.
+// jobSource describes the rows a background job processes: pairs in request
+// (the default) or messages in websocket_messages and stream_messages.
+type jobSource struct {
+	// isMessage reports whether the job tracks message ids rather than pair ids.
+	isMessage bool
+	// totalSQL is a scalar SQL expression counting all source rows.
+	totalSQL string
+	// newest returns the highest id of the job's source rows, or invalid when
+	// the project has none.
+	newest func(q sqlx.Queryer) (sql.NullString, error)
+	// countAfter returns how many source rows have an id above highWater, or
+	// all source rows when highWater is invalid.
+	countAfter func(q sqlx.Queryer, highWater sql.NullString) (int64, error)
+}
+
+var pairJobSource = jobSource{
+	totalSQL: `(SELECT count(*) FROM request)`,
+	newest:   newestPair,
+	countAfter: func(q sqlx.Queryer, highWater sql.NullString) (int64, error) {
+		var added int64
+		err := sqlx.Get(q, &added, `SELECT count(*) FROM request WHERE ? IS NULL OR id > ?`, highWater, highWater)
+		return added, err
+	},
+}
+
+var messageJobSource = jobSource{
+	isMessage: true,
+	totalSQL:  `((SELECT count(*) FROM websocket_messages) + (SELECT count(*) FROM stream_messages))`,
+	newest:    newestMessage,
+	countAfter: func(q sqlx.Queryer, highWater sql.NullString) (int64, error) {
+		var added int64
+		if !highWater.Valid {
+			err := sqlx.Get(q, &added, `SELECT (SELECT count(*) FROM websocket_messages) + (SELECT count(*) FROM stream_messages)`)
+			return added, err
+		}
+		err := sqlx.Get(q, &added, `SELECT (SELECT count(*) FROM websocket_messages WHERE id > ?) + (SELECT count(*) FROM stream_messages WHERE id > ?)`,
+			highWater.String, highWater.String)
+		return added, err
+	},
+}
+
+// jobDefinition registers a background job with this binary. Unless source is
+// set, a job works through the project's pairs, so a project without pairs has
+// nothing to do.
 type jobDefinition struct {
 	name domain.JobName
 	// version is the job's rule or decoder version. A project whose saved
 	// version differs resets the job when it opens.
 	version int
+	// source describes the rows the job processes; nil defaults to pairJobSource.
+	source *jobSource
 	// batch runs one batch of the job in one transaction, which records the
-	// batch with advanceJob. It returns how many pairs the batch processed
+	// batch with advanceJob. It returns how many items the batch processed
 	// and whether work remains.
 	batch func(repo *Repository, maxBytes int) (int, bool, error)
 	// discard, when set, removes the job's output so that a reset job redoes
@@ -47,10 +91,17 @@ type jobDefinition struct {
 	forget func(repo *Repository)
 	// rebuildable means a client may ask for the job to be rebuilt.
 	rebuildable bool
-	// reopen, when set, tells the job that the pairs above row's high-water
+	// reopen, when set, tells the job that the items above row's high-water
 	// mark are new work. It runs in the open's transaction before the job
 	// reopens.
 	reopen func(tx *sqlx.Tx, row jobRow) error
+}
+
+func (j jobDefinition) jobSource() jobSource {
+	if j.source != nil {
+		return *j.source
+	}
+	return pairJobSource
 }
 
 // jobRegistry lists the background jobs this binary runs, in the order they
@@ -80,6 +131,28 @@ var jobRegistry = []jobDefinition{
 			return err
 		},
 		forget:      func(repo *Repository) { repo.annotationIndex.reset() },
+		rebuildable: true,
+	},
+	{
+		name:    domain.JobMessageIndex,
+		version: 1,
+		source:  &messageJobSource,
+		batch: func(repo *Repository, maxBytes int) (int, bool, error) {
+			return repo.IndexMissingMessages(maxBytes)
+		},
+		discard: func(tx *sqlx.Tx) error {
+			if _, err := tx.Exec(`INSERT INTO message_index (message_index) VALUES ('delete-all')`); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`DELETE FROM message_index_key`); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`DELETE FROM message_index_pending`); err != nil {
+				return err
+			}
+			return nil
+		},
+		forget:      func(repo *Repository) { repo.messageIndex.reset() },
 		rebuildable: true,
 	},
 	{
@@ -128,12 +201,24 @@ func newestPair(q sqlx.Queryer) (sql.NullString, error) {
 	return newest, err
 }
 
+// newestMessage returns the id of the newest WebSocket or stream message,
+// which is invalid when the project has no messages.
+func newestMessage(q sqlx.Queryer) (sql.NullString, error) {
+	var newest sql.NullString
+	err := sqlx.Get(q, &newest, `SELECT max(id) FROM (
+		SELECT max(id) AS id FROM websocket_messages
+		UNION ALL
+		SELECT max(id) AS id FROM stream_messages
+	)`)
+	return newest, err
+}
+
 // reconcileJobs brings the saved state of every registered job up to date
 // when a project opens (docs/adr/2026-10-14-background-jobs-save-their-state.md). A job this binary has not run on the
-// project before starts, complete when there are no pairs. A job whose saved
+// project before starts, complete when there are no source rows. A job whose saved
 // version differs resets and discards its output. A job whose high-water mark
-// is behind the newest pair was skipped by a binary that does not maintain it,
-// so it resets to process the pairs above the mark.
+// is behind the newest source row was skipped by a binary that does not maintain it,
+// so it resets to process the rows above the mark.
 func reconcileJobs(conn *sqlx.DB) error {
 	tx, err := conn.Beginx()
 	if err != nil {
@@ -146,11 +231,19 @@ func reconcileJobs(conn *sqlx.DB) error {
 	if err := foldPairCount(tx); err != nil {
 		return err
 	}
-	newest, err := newestPair(tx)
+	newestPairID, err := newestPair(tx)
 	if err != nil {
 		return fmt.Errorf("finding the newest pair: %w", err)
 	}
+	newestMessageID, err := newestMessage(tx)
+	if err != nil {
+		return fmt.Errorf("finding the newest message: %w", err)
+	}
 	for _, job := range jobRegistry {
+		newest := newestPairID
+		if job.jobSource().isMessage {
+			newest = newestMessageID
+		}
 		row, err := loadJob(tx, job.name)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
@@ -166,7 +259,7 @@ func reconcileJobs(conn *sqlx.DB) error {
 					break
 				}
 			}
-			err = reopenJob(tx, row, newest)
+			err = reopenJob(tx, job, row, newest)
 		}
 		if err != nil {
 			return fmt.Errorf("reconciling background job %s: %w", job.name, err)
@@ -190,15 +283,15 @@ func restartJob(tx *sqlx.Tx, job jobDefinition, newest sql.NullString) error {
 	return err
 }
 
-// reopenJob resets a job to process the pairs newer than its high-water mark.
-// A complete job starts over with those pairs as its work. An incomplete job
+// reopenJob resets a job to process the items newer than its high-water mark.
+// A complete job starts over with those items as its work. An incomplete job
 // keeps its progress and adds them to its work.
-func reopenJob(tx *sqlx.Tx, row jobRow, newest sql.NullString) error {
-	var added int64
-	if err := tx.Get(&added, `SELECT count(*) FROM request WHERE ? IS NULL OR id > ?`, row.HighWater, row.HighWater); err != nil {
+func reopenJob(tx *sqlx.Tx, job jobDefinition, row jobRow, newest sql.NullString) error {
+	added, err := job.jobSource().countAfter(tx, row.HighWater)
+	if err != nil {
 		return err
 	}
-	_, err := tx.Exec(`UPDATE background_job SET
+	_, err = tx.Exec(`UPDATE background_job SET
 		done = CASE WHEN complete THEN 0 ELSE done END,
 		total = CASE WHEN complete THEN ? ELSE total + ? END,
 		complete = 0, high_water = ?, updated_at = CURRENT_TIMESTAMP
@@ -206,12 +299,22 @@ func reopenJob(tx *sqlx.Tx, row jobRow, newest sql.NullString) error {
 	return err
 }
 
-// advanceJob records a batch of the job that processed pairs, in the batch's
-// transaction. A job counts its work on its first batch. When no work
+// advanceJob records a batch of a pair-based job that processed pairs, in the
+// batch's transaction. A job counts its work on its first batch. When no work
 // remains, the job is complete and done equals total.
 func advanceJob(tx *sqlx.Tx, name domain.JobName, processed int, remaining bool) error {
+	return advanceJobWithSource(tx, name, pairJobSource, processed, remaining)
+}
+
+// advanceMessageJob records a batch of a message-based job that processed
+// messages, in the batch's transaction.
+func advanceMessageJob(tx *sqlx.Tx, name domain.JobName, processed int, remaining bool) error {
+	return advanceJobWithSource(tx, name, messageJobSource, processed, remaining)
+}
+
+func advanceJobWithSource(tx *sqlx.Tx, name domain.JobName, source jobSource, processed int, remaining bool) error {
 	_, err := tx.Exec(`UPDATE background_job SET
-		total = coalesce(total, (SELECT count(*) FROM request)),
+		total = coalesce(total, `+source.totalSQL+`),
 		done = done + ?,
 		updated_at = CURRENT_TIMESTAMP
 		WHERE name = ?`, processed, name)
@@ -225,16 +328,34 @@ func advanceJob(tx *sqlx.Tx, name domain.JobName, processed int, remaining bool)
 }
 
 // advanceHighWater records that the pair with id was written by this binary,
-// which maintains every registered job as it writes. Call it in the
+// which maintains every registered pair-based job as it writes. Call it in the
 // transaction that inserts the pair.
 func advanceHighWater(tx sqlx.Execer, id uuid.UUID) error {
+	return advanceSourceHighWater(tx, id, false)
+}
+
+// advanceMessageHighWater records that the WebSocket or stream message with id
+// was written by this binary, which maintains every registered message-based
+// job as it writes. Call it in the transaction that inserts the message.
+func advanceMessageHighWater(tx sqlx.Execer, id uuid.UUID) error {
+	return advanceSourceHighWater(tx, id, true)
+}
+
+func advanceSourceHighWater(tx sqlx.Execer, id uuid.UUID, isMessage bool) error {
 	args := []any{id, id}
+	count := 0
 	for _, job := range jobRegistry {
-		args = append(args, job.name)
+		if job.jobSource().isMessage == isMessage {
+			args = append(args, job.name)
+			count++
+		}
+	}
+	if count == 0 {
+		return nil
 	}
 	_, err := tx.Exec(`UPDATE background_job SET high_water = ?
 		WHERE (high_water IS NULL OR high_water < ?)
-		AND name IN (?`+strings.Repeat(", ?", len(jobRegistry)-1)+`)`, args...)
+		AND name IN (?`+strings.Repeat(", ?", count-1)+`)`, args...)
 	if err != nil {
 		return fmt.Errorf("advancing the background job high-water mark: %w", err)
 	}
@@ -287,7 +408,7 @@ func (repo *Repository) RebuildJob(name domain.JobName) error {
 	repo.jobMu.Lock()
 	defer repo.jobMu.Unlock()
 	err := repo.inTx(func(tx *sqlx.Tx) error {
-		newest, err := newestPair(tx)
+		newest, err := job.jobSource().newest(tx)
 		if err != nil {
 			return err
 		}

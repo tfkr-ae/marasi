@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jmoiron/sqlx"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
@@ -284,11 +285,19 @@ func (repo *Repository) InsertMessage(msg *domain.WebSocketMessage) error {
 				:id, :connection_id, :direction, :opcode, :frame_count, :compressed, :payload, :is_binary, :created_at, :metadata
 			  )`
 
-	_, err := repo.writer.NamedExec(query, row)
+	err := repo.inTx(func(tx *sqlx.Tx) error {
+		if _, err := tx.NamedExec(query, row); err != nil {
+			return fmt.Errorf("inserting websocket message %s: %w", msg.ID, err)
+		}
+		if err := queueMessageIndex(tx, messageKindWebSocket, msg.ID); err != nil {
+			return err
+		}
+		return advanceMessageHighWater(tx, msg.ID)
+	})
 	if err != nil {
-		return fmt.Errorf("inserting websocket message %s: %w", msg.ID, err)
+		return err
 	}
-
+	repo.messageIndexQueued()
 	return nil
 }
 

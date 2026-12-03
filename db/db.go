@@ -99,6 +99,9 @@ type Repository struct {
 	// annotationIndex is what the repository knows about the annotation
 	// index backfill.
 	annotationIndex indexBuildState
+	// messageIndex is what the repository knows about the message index
+	// backfill (docs/adr/2026-12-03-message-index-is-a-per-message-fts5-index.md).
+	messageIndex indexBuildState
 	// jobMu serialises background job batches with job resets, so a reset
 	// never lands between a batch reading its progress and committing it.
 	jobMu sync.Mutex
@@ -116,6 +119,9 @@ type Repository struct {
 	statisticsDue atomic.Bool
 	// indexQueue indexes captured pairs in batches (docs/adr/2026-10-09-traffic-index-builds-in-the-background.md).
 	indexQueue indexQueue
+	// messageIndexQueue indexes captured WebSocket and stream messages in
+	// batches (docs/adr/2026-12-03-message-index-is-a-per-message-fts5-index.md).
+	messageIndexQueue indexQueue
 	// pairNumber is the last pair number issued (docs/adr/2026-10-16-pairs-are-numbered-in-capture-order.md).
 	pairNumber atomic.Int64
 	// afterBulkFlush, when set by a test, runs between a bulk operation's
@@ -144,6 +150,7 @@ func NewProxyRepo(d *DB) *Repository {
 	}
 	repo.pairNumber.Store(highest)
 	repo.resumeIndexQueue()
+	repo.resumeMessageIndexQueue()
 	return repo
 }
 
@@ -155,6 +162,7 @@ func (repo *Repository) Close() error {
 	// run later is not due, and would find the connection closed.
 	repo.statisticsDue.Store(false)
 	repo.closeIndexQueue()
+	repo.closeMessageIndexQueue()
 	// Close the reader pool first and wait for in-flight reads to finish and
 	// release their WAL read marks before the writer checkpoints on close.
 	var readerErr error

@@ -168,13 +168,16 @@ func (repo *Repository) flushIndexBatch() (bool, *uuid.UUID, error) {
 	return remaining, nil, err
 }
 
-// indexReadyFor indexes every queued pair when match has a text term, so the
-// term matches every pair captured before the read.
+// indexReadyFor indexes every queued pair and message when match has a text
+// term, so the term matches everything captured before the read.
 func (repo *Repository) indexReadyFor(match trafficMatch) error {
 	if !match.text {
 		return nil
 	}
-	return repo.flushIndexQueue()
+	if err := repo.flushIndexQueue(); err != nil {
+		return err
+	}
+	return repo.flushMessageIndexQueue()
 }
 
 // resumeIndexQueue schedules a flush when the project holds pairs a previous
