@@ -1996,6 +1996,37 @@ func TestProxy_CloseStopsServeCleanly(t *testing.T) {
 	close(proxy.DBWriteChannel)
 }
 
+// A Serve that registers its listener only after Close ran, as one started
+// on its own goroutine just before Close can, must not serve on.
+func TestProxy_ServeAfterCloseReturns(t *testing.T) {
+	t.Parallel()
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("creating listener: %v", err)
+	}
+	proxy, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy.Close()
+
+	serveResult := make(chan error, 1)
+	go func() { serveResult <- proxy.Serve(listener) }()
+	select {
+	case err := <-serveResult:
+		if err != nil {
+			t.Fatalf("Serve() after Close\nwanted:\nnil\ngot:\n%v", err)
+		}
+	case <-time.After(5 * time.Second):
+		listener.Close()
+		t.Fatal("Serve() after Close\nwanted:\nto return\ngot:\nstill serving")
+	}
+	if _, err := listener.Accept(); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("the listener after Serve returned\nwanted:\n%v\ngot:\n%v", net.ErrClosed, err)
+	}
+}
+
 func TestProxy_ActiveListenerAddress(t *testing.T) {
 	t.Parallel()
 

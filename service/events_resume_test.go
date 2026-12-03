@@ -53,11 +53,17 @@ func connectResumedStream(t *testing.T, base, header, query string) (*http.Respo
 	return response, reader
 }
 
-// readStreamFrame reads and parses one SSE frame.
+// readStreamFrame reads and parses one SSE frame, passing over heartbeats:
+// an idle stream sends them, and a slow step can let one in before the
+// frame a test waits for.
 func readStreamFrame(t *testing.T, reader *bufio.Reader) streamFrame {
 	t.Helper()
+	raw := readRawEventFrame(t, reader)
+	for raw == ": heartbeat\n\n" {
+		raw = readRawEventFrame(t, reader)
+	}
 	var frame streamFrame
-	for _, line := range strings.Split(strings.TrimSuffix(readRawEventFrame(t, reader), "\n\n"), "\n") {
+	for _, line := range strings.Split(strings.TrimSuffix(raw, "\n\n"), "\n") {
 		switch {
 		case strings.HasPrefix(line, "id: "):
 			frame.id = strings.TrimPrefix(line, "id: ")
