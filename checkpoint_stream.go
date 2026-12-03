@@ -34,8 +34,10 @@ var ErrStreamReadOnly = errors.New("the stream message cannot be edited")
 
 // ErrStreamText is returned for a Checkpoint edit or an injection given in
 // a text form that cannot be encoded: one that does not parse, which also
-// wraps protoscope.ErrSyntax and names its line and column, one for a
-// message with no text form, or one given with a payload as well.
+// wraps protoscope.ErrSyntax and names its line and column, one in the
+// named form for a message no schema matches, which also wraps
+// stream.ErrNoSchema, one for a message with no text form, or one given
+// with a payload as well.
 var ErrStreamText = errors.New("the text form cannot be encoded")
 
 // ErrTrailerEdit is returned for a Checkpoint edit of a trailer item with
@@ -302,7 +304,7 @@ func (proxy *Proxy) forwardStream(id uuid.UUID, fwd CheckpointForward) error {
 		edit = fwd.Raw
 	}
 	if fwd.Text != nil {
-		encoded, err := pending.fromText(*fwd.Text, edit != nil)
+		encoded, err := pending.fromText(*fwd.Text, fwd.Form, edit != nil)
 		if err != nil {
 			state.mu.Unlock()
 			return fmt.Errorf("%s: %w", id, err)
@@ -324,23 +326,18 @@ func (proxy *Proxy) forwardStream(id uuid.UUID, fwd CheckpointForward) error {
 	return nil
 }
 
-// fromText is the payload a text form edit of the held message encodes
-// to, or why it cannot be encoded. withPayload means the edit gave a
-// payload as well.
-func (pending *pendingStream) fromText(text string, withPayload bool) ([]byte, error) {
+// fromText is the payload a text form edit of the held message, in form,
+// encodes to, or why it cannot be encoded: the held payload itself when
+// text is its text unchanged. withPayload means the edit gave a payload as
+// well.
+func (pending *pendingStream) fromText(text string, form stream.Form, withPayload bool) ([]byte, error) {
 	switch {
 	case withPayload:
 		return nil, fmt.Errorf("%w: give a payload or a text form, not both", ErrStreamText)
 	case pending.item.Type != domain.CheckpointTypeStream:
 		return nil, fmt.Errorf("%w: a trailer block is edited as its raw lines", ErrStreamText)
 	}
-	return encodeStreamText(pending.subject, text)
-}
-
-// encodeStreamText is the payload text encodes to for subject, or an error
-// wrapping ErrStreamText.
-func encodeStreamText(subject stream.TextSubject, text string) ([]byte, error) {
-	payload, err := subject.Payload(text)
+	payload, err := pending.subject.Edit(pending.item.Payload, text, form)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrStreamText, err)
 	}

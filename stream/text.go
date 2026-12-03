@@ -123,20 +123,53 @@ func (s TextSubject) messageType() (protoreflect.MessageDescriptor, *dynamicpb.T
 // framing and codec have none: it can be edited only as its payload.
 var ErrNoTextForm = errors.New("the message has no text form")
 
-// Payload is the payload text gives, the inverse of Text: the protoscope
-// text form of a protobuf message encoded, so every length inside it
-// follows the edit, or a JSON codec's text as it is. Text that does not
-// parse is refused with an error wrapping protoscope.ErrSyntax that names
-// its line and column; text for a message with no text form with
+// Payload is the payload text in form gives, the inverse of TextIn. A
+// protobuf message's text is in the protobuf named form when form is
+// FormNamed, or is "" and a schema defines the method Path names, and is
+// re-encoded from the schema's type for Direction; otherwise it is the
+// protobuf text form, encoded so every length inside it follows the edit.
+// FormNamed for a message no schema matches is refused with ErrNoSchema.
+// A JSON codec's text is the payload as it is, whatever form says. Text
+// that does not parse, or names a field or enum value the type does not
+// define, is refused with an error wrapping protoscope.ErrSyntax that
+// names its line and column; text for a message with no text form with
 // ErrNoTextForm.
-func (s TextSubject) Payload(text string) ([]byte, error) {
+func (s TextSubject) Payload(text string, form Form) ([]byte, error) {
 	switch codecOf(s.ContentType) {
 	case codecProto:
+		md, types, matched := s.messageType()
+		switch {
+		case form == FormNamed && !matched:
+			return nil, ErrNoSchema
+		case matched && form != FormProtoscope:
+			return protonamed.EncodeWith(text, md, types)
+		}
 		return protoscope.Encode(text)
 	case codecJSON:
 		return []byte(text), nil
 	}
 	return nil, ErrNoTextForm
+}
+
+// Edit is the payload an edit of original's text gives: text in form,
+// encoded as Payload encodes it. form "" means the form original's text
+// is read in now, so text read from a message is taken back in the form
+// it was shown in. Text equal to original's text in that form is no edit,
+// and gives original itself, so a message whose text is submitted
+// unchanged goes out as the bytes it came in although its named form
+// would re-encode differently.
+func (s TextSubject) Edit(original []byte, text string, form Form) ([]byte, error) {
+	current, currentForm, ok, err := s.TextIn(original, form)
+	if err != nil {
+		return nil, err
+	}
+	if ok && text == current && (form == "" || currentForm == "" || form == currentForm) {
+		return original, nil
+	}
+	if form == "" {
+		form = currentForm
+	}
+	return s.Payload(text, form)
 }
 
 // Protoscope reports whether the subject's text form is protoscope text,

@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/rawhttp"
+	"github.com/tfkr-ae/marasi/stream"
 	marasiws "github.com/tfkr-ae/marasi/websocket"
 )
 
@@ -36,9 +37,15 @@ type CheckpointForward struct {
 	// payload, when non-nil.
 	Payload *[]byte
 	// Text replaces the stream message payload with what its text form
-	// encodes to when non-nil (stream.TextSubject.Payload). It is refused with
-	// ErrStreamText alongside Payload.
+	// encodes to when non-nil (stream.TextSubject.Edit): a protobuf
+	// message's named form re-encoded from its schema, or its protobuf
+	// text form. Text equal to the message's text is no edit. It is
+	// refused with ErrStreamText alongside Payload.
 	Text *string
+	// Form is the form Text is in. "" means the form the message's text
+	// is read in: named when a schema matches and the payload parses,
+	// protoscope otherwise.
+	Form stream.Form
 	// Opcode replaces the WebSocket frame opcode when non-nil.
 	Opcode *int
 }

@@ -206,11 +206,11 @@ func encodeMessageForm(raw string, framing stream.Framing) (string, error) {
 			// body, is the separator's, not the JSON text's.
 			text = strings.TrimSuffix(strings.TrimSuffix(text, "\n"), "\r")
 		}
-		payload, err := subject.Payload(text)
+		payload, err := subject.Payload(text, stream.FormProtoscope)
 		if errors.Is(err, protoscope.ErrSyntax) {
 			// Encoding again behind the lines before it numbers the error's
 			// line in the whole request; whitespace encodes to nothing.
-			_, err = subject.Payload(strings.Repeat("\n", message.line-1) + text)
+			_, err = subject.Payload(strings.Repeat("\n", message.line-1)+text, stream.FormProtoscope)
 		}
 		if err != nil {
 			return "", fmt.Errorf("message %d: %w", i+1, err)
