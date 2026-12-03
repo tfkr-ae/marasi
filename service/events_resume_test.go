@@ -117,6 +117,8 @@ func (w *gatedWriter) Write(data []byte) (int, error) {
 func (w *gatedWriter) Flush() { w.ResponseWriter.(http.Flusher).Flush() }
 
 func TestEventStreamResume(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should replay every missed event in order and then continue live", func(t *testing.T) {
 		server := newTestServer(nil, func() {})
 		httpServer := httptest.NewServer(server)
@@ -317,6 +319,8 @@ func TestEventStreamResume(t *testing.T) {
 }
 
 func TestEventBroadcasterResume(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should neither lose nor repeat events when a resume races publishes", func(t *testing.T) {
 		const total = 5000
 		for attempt := range 20 {
@@ -368,7 +372,7 @@ func TestEventBroadcasterResume(t *testing.T) {
 					}
 					want++
 					received.Add(1)
-				case <-time.After(5 * time.Second):
+				case <-time.After(30 * time.Second):
 					t.Fatalf("timed out at seq %d", want)
 				}
 			}

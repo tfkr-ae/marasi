@@ -11,6 +11,8 @@ import (
 )
 
 func TestClient(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should call the control API without following redirects", func(t *testing.T) {
 		baseDir := ""
 		if runtime.GOOS != "windows" {

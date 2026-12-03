@@ -352,6 +352,8 @@ func readFile(t *testing.T, path string) string {
 }
 
 func TestUpdateInstallContinuesAfterItsClientDisconnects(t *testing.T) {
+	t.Parallel()
+
 	github := newInstallGitHub(t)
 	github.publish("18.10.2026", "new build 18.10.2026")
 	release := github.hold()
@@ -392,6 +394,8 @@ func TestUpdateInstallContinuesAfterItsClientDisconnects(t *testing.T) {
 }
 
 func TestUpdateInstallSecondRequestOnTheSameInstanceJoins(t *testing.T) {
+	t.Parallel()
+
 	github := newInstallGitHub(t)
 	github.publish("18.10.2026", "new build 18.10.2026")
 	release := github.hold()
@@ -421,6 +425,8 @@ func TestUpdateInstallSecondRequestOnTheSameInstanceJoins(t *testing.T) {
 }
 
 func TestUpdateInstallOnAnotherInstanceIsRefusedNamingTheHolder(t *testing.T) {
+	t.Parallel()
+
 	github := newInstallGitHub(t)
 	github.publish("18.10.2026", "new build 18.10.2026")
 	release := github.hold()
@@ -440,6 +446,8 @@ func TestUpdateInstallOnAnotherInstanceIsRefusedNamingTheHolder(t *testing.T) {
 }
 
 func TestUpdateInstallCancelledBeforeTheSwapLeavesTheInstalledBuild(t *testing.T) {
+	t.Parallel()
+
 	github := newInstallGitHub(t)
 	github.publish("18.10.2026", "new build 18.10.2026")
 	release := github.hold()
@@ -474,6 +482,8 @@ func TestUpdateInstallCancelledBeforeTheSwapLeavesTheInstalledBuild(t *testing.T
 }
 
 func TestUpdateReinstallWithoutConfirmIsRefused(t *testing.T) {
+	t.Parallel()
+
 	github := newInstallGitHub(t)
 	github.publish("18.10.2026", "new build 18.10.2026")
 	target := installedBuildFile(t)
@@ -494,6 +504,8 @@ func TestUpdateReinstallWithoutConfirmIsRefused(t *testing.T) {
 }
 
 func TestUpdateReinstallInstallsAnOlderBuild(t *testing.T) {
+	t.Parallel()
+
 	github := newInstallGitHub(t)
 	github.publish("20.09.2026", "old release 20.09.2026")
 	target := installedBuildFile(t)
@@ -515,6 +527,8 @@ func TestUpdateReinstallInstallsAnOlderBuild(t *testing.T) {
 }
 
 func TestUpdateAvailableIsAnnouncedOncePerBuild(t *testing.T) {
+	t.Parallel()
+
 	github := newInstallGitHub(t)
 	github.publish("18.10.2026", "new build 18.10.2026")
 	server := newUpdateServer(t, t.TempDir(), installedBuildFile(t), "work", github)
@@ -531,6 +545,8 @@ func TestUpdateAvailableIsAnnouncedOncePerBuild(t *testing.T) {
 }
 
 func TestUpdateStatusReportsTheInstalledBuildAndTheAvailableUpdate(t *testing.T) {
+	t.Parallel()
+
 	github := newInstallGitHub(t)
 	github.publish("18.10.2026", "new build 18.10.2026")
 	target := installedBuildFile(t)
@@ -559,6 +575,8 @@ func TestUpdateStatusReportsTheInstalledBuildAndTheAvailableUpdate(t *testing.T)
 }
 
 func TestUpdateRoutesRefuseADevelopmentBuild(t *testing.T) {
+	t.Parallel()
+
 	configDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(configDir, "marasi_config.yaml"), nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -582,6 +600,8 @@ func TestUpdateRoutesRefuseADevelopmentBuild(t *testing.T) {
 }
 
 func TestUpdateInstalledByAnotherInstanceIsNotOfferedAgain(t *testing.T) {
+	t.Parallel()
+
 	github := newInstallGitHub(t)
 	github.publish("18.10.2026", "new build 18.10.2026")
 	configDir := t.TempDir()
@@ -614,6 +634,8 @@ func TestUpdateInstalledByAnotherInstanceIsNotOfferedAgain(t *testing.T) {
 }
 
 func TestUpdateReinstallCheckAnnouncesTheAvailableUpdate(t *testing.T) {
+	t.Parallel()
+
 	github := newInstallGitHub(t)
 	github.publish("18.10.2026", "new build 18.10.2026")
 	server := newUpdateServer(t, t.TempDir(), installedBuildFile(t), "work", github)
@@ -631,6 +653,8 @@ func TestUpdateReinstallCheckAnnouncesTheAvailableUpdate(t *testing.T) {
 }
 
 func TestUpdateInstallIsRefusedOnceTheInstanceStops(t *testing.T) {
+	t.Parallel()
+
 	github := newInstallGitHub(t)
 	github.publish("18.10.2026", "new build 18.10.2026")
 	target := installedBuildFile(t)
@@ -648,6 +672,8 @@ func TestUpdateInstallIsRefusedOnceTheInstanceStops(t *testing.T) {
 }
 
 func TestUpdateInstallAcceptsArchiveOnlyRelease(t *testing.T) {
+	t.Parallel()
+
 	github := newInstallGitHub(t)
 	archive := makePlatformArchive(t, []byte("archive-only build 18.10.2026"))
 	github.publishAssets("18.10.2026", map[string][]byte{
@@ -671,6 +697,8 @@ func TestUpdateInstallAcceptsArchiveOnlyRelease(t *testing.T) {
 }
 
 func TestUpdateInstallPrefersArchiveWhenBothAssetsArePublished(t *testing.T) {
+	t.Parallel()
+
 	github := newInstallGitHub(t)
 	archive := makePlatformArchive(t, []byte("archived build 18.10.2026"))
 	github.publishAssets("18.10.2026", map[string][]byte{
@@ -695,6 +723,8 @@ func TestUpdateInstallPrefersArchiveWhenBothAssetsArePublished(t *testing.T) {
 }
 
 func TestUpdateInstallRefusesReleaseWithNoPlatformBuild(t *testing.T) {
+	t.Parallel()
+
 	github := newInstallGitHub(t)
 	github.publishAssets("18.10.2026", map[string][]byte{
 		"marasi-plan9-386": []byte("wrong platform"),
@@ -712,6 +742,8 @@ func TestUpdateInstallRefusesReleaseWithNoPlatformBuild(t *testing.T) {
 }
 
 func TestUpdateRoutesSurfaceGitHubRateLimit(t *testing.T) {
+	t.Parallel()
+
 	github := newInstallGitHub(t)
 	github.failRelease(http.StatusForbidden, http.Header{
 		"X-RateLimit-Remaining": {"0"},

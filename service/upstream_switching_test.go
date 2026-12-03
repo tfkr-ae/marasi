@@ -73,6 +73,8 @@ func assertNoUpstreamProxyEvent(t *testing.T, subscriber *eventSubscriber) {
 }
 
 func TestUpstreamProxySwitchingAcrossInstances(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should apply an update of the selected entry in a second instance on its next request, publishing nothing there", func(t *testing.T) {
 		configDir := t.TempDir()
 		editor := newUpstreamProxyServiceIn(t, configDir)
@@ -165,6 +167,8 @@ func newHeldRelay(t *testing.T, target string) *heldRelay {
 }
 
 func TestUpstreamProxySwitchingInFlight(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should carry a request whose dial was under way during use on the new route", func(t *testing.T) {
 		service := newUpstreamProxyService(t)
 		first := upstreamtest.NewHTTP(t)
@@ -296,6 +300,8 @@ func (relay *heldRelay) awaitEntered(t *testing.T) {
 }
 
 func TestUpstreamProxySwitchingRemoval(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should fail closed after the selected entry is removed, never reusing an idle connection or going direct", func(t *testing.T) {
 		configDir := t.TempDir()
 		editor := newUpstreamProxyServiceIn(t, configDir)
@@ -490,6 +496,8 @@ func twoUpstreamProxies(t *testing.T, service *upstreamProxyService) (first, sec
 }
 
 func TestUpstreamProxySwitchingWithUse(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should let a request in flight through the old upstream proxy finish there and send the next through the new one on a new connection", func(t *testing.T) {
 		service := newUpstreamProxyService(t)
 		origin := newSwitchOrigin(t)
@@ -605,6 +613,8 @@ func echo(t *testing.T, conn net.Conn, reader *bufio.Reader, text string) {
 }
 
 func TestUpstreamProxySwitchingWithProject(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should change the route with the project, dialing nothing and waiting on nothing during the switch", func(t *testing.T) {
 		service := newUpstreamProxyService(t)
 		origin := newSwitchOrigin(t)

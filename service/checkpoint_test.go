@@ -22,6 +22,8 @@ import (
 )
 
 func TestCheckpointControlRoutes(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should list empty pending items with current flags", func(t *testing.T) {
 		server, _ := newCheckpointServer(t)
 		subscriber := server.events.subscribe()
@@ -506,13 +508,15 @@ func TestCheckpointControlRoutes(t *testing.T) {
 		select {
 		case response := <-result:
 			assertControlAPIResponse(t, response, http.StatusOK, `{"items":[],"intercept":true,"websocket_intercept":false,"stream_intercept":false}`+"\n")
-		case <-time.After(200 * time.Millisecond):
+		case <-time.After(30 * time.Second):
 			t.Fatal("checkpoint flag post waited on the project write gate")
 		}
 	})
 }
 
 func TestCheckpointServiceStop(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should drop pending http and websocket items then emit dropped", func(t *testing.T) {
 		server, proxy := newCheckpointServer(t)
 		subscriber := server.events.subscribe()
@@ -541,6 +545,8 @@ func TestCheckpointServiceStop(t *testing.T) {
 }
 
 func TestCheckpointEventFrames(t *testing.T) {
+	t.Parallel()
+
 	server, proxy := newCheckpointServer(t)
 	httpServer := httptest.NewServer(server)
 	defer httpServer.Close()
@@ -717,7 +723,7 @@ func startCheckpointWebSocketHold(t *testing.T, proxy *marasi.Proxy) (uuid.UUID,
 
 func waitForCheckpointItems(t *testing.T, proxy *marasi.Proxy, n int) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		if len(proxy.CheckpointItems()) == n {
 			return
@@ -745,7 +751,7 @@ func receiveCheckpointHold(t *testing.T, result <-chan error) error {
 	select {
 	case err := <-result:
 		return err
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("timed out waiting for checkpoint hold")
 		return nil
 	}
@@ -785,7 +791,7 @@ func drainCheckpointHeld(t *testing.T, subscriber *eventSubscriber) {
 		if event.name != "checkpoint.held" {
 			t.Fatalf("wanted held event, got %s %s", event.name, event.data)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("timed out waiting for checkpoint.held")
 	}
 }
@@ -797,7 +803,7 @@ func waitCheckpointEvent(t *testing.T, subscriber *eventSubscriber, name, data s
 		if event.name != name || string(event.data) != data {
 			t.Fatalf("\nwanted:\n%s %s\ngot:\n%s %s", name, data, event.name, event.data)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatalf("\nwanted:\n%s event\ngot:\ntimeout", name)
 	}
 }

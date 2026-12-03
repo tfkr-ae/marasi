@@ -19,6 +19,7 @@ import (
 const armoryFramingMigrationVersion = 33
 
 func TestArmoryRepo_Framing(t *testing.T) {
+	t.Parallel()
 	t.Run("should store a template's framing and its run's snapshot of it", func(t *testing.T) {
 		repo, teardown := setupTestDB(t)
 		defer teardown()

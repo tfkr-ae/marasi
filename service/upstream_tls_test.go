@@ -31,6 +31,8 @@ func newTLSOrigin(t *testing.T) *httptest.Server {
 }
 
 func TestUpstreamProxyTLSTrust(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should verify origin certificates signed by the CA of the intercepting upstream proxy it is attached to", func(t *testing.T) {
 		service := newUpstreamProxyService(t, marasi.WithTLS())
 		origin := newTLSOrigin(t)
@@ -104,6 +106,8 @@ func TestUpstreamProxyTLSTrust(t *testing.T) {
 }
 
 func TestHTTPSUpstreamProxy(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should speak TLS to an HTTPS upstream proxy its entry's CA signed, then CONNECT", func(t *testing.T) {
 		service := newUpstreamProxyService(t, marasi.WithTLS())
 		ca := upstreamtest.NewCA(t, "Corp proxy CA")

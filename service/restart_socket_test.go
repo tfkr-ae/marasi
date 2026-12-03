@@ -126,6 +126,8 @@ func statusCode(t *testing.T, address, path string) int {
 }
 
 func TestServiceRestartKeepsListenerSockets(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should serve again from the same sockets when the successor fails", func(t *testing.T) {
 		restart := newSocketRestart(t, func(_ context.Context, handover Handover) (Successor, error) {
 			occupyIfFree(t, *handover.ProxyListener)

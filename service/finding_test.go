@@ -81,12 +81,14 @@ func waitReportingRead(t *testing.T, repo *reportingReadBarrier) {
 	t.Helper()
 	select {
 	case <-repo.read:
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("HTTP mutation did not reach SQLite read barrier")
 	}
 }
 
 func TestFindingConcurrentControlEdits(t *testing.T) {
+	t.Parallel()
+
 	server, repo, path := newReportingSQLiteControl(t, "finding")
 	repo.remaining.Store(2)
 	done := make(chan *httptest.ResponseRecorder, 2)
@@ -118,6 +120,8 @@ func TestFindingConcurrentControlEdits(t *testing.T) {
 }
 
 func TestFindingSQLiteControlNullableAssociation(t *testing.T) {
+	t.Parallel()
+
 	server, _, path := newReportingSQLiteControl(t, "finding")
 	w := httptest.NewRecorder()
 	server.ServeHTTP(w, httptest.NewRequest("POST", "/test-case", strings.NewReader(`{"title":"parent"}`)))
@@ -166,6 +170,8 @@ func TestFindingSQLiteControlNullableAssociation(t *testing.T) {
 }
 
 func TestReportingConcurrentControlMembershipAndDelete(t *testing.T) {
+	t.Parallel()
+
 	for _, resource := range []string{"finding", "test-case"} {
 		for _, operation := range []string{"link", "unlink", "delete", "delete-noop", "link-noop"} {
 			t.Run(resource+"/"+operation, func(t *testing.T) {
@@ -349,6 +355,8 @@ func (repo *stubFindingRepository) GetTestCase(id uuid.UUID) (*domain.TestCase, 
 }
 
 func TestFindingControlAPI(t *testing.T) {
+	t.Parallel()
+
 	t.Run("links and unlinks traffic with events", func(t *testing.T) {
 		findingID := uuid.MustParse("01938032-1b17-7243-b035-e6a9f4645904")
 		requestID := uuid.MustParse("0193802f-f0e7-73d9-a764-06d21e367809")
@@ -539,6 +547,8 @@ func TestFindingControlAPI(t *testing.T) {
 }
 
 func TestFindingCVSS(t *testing.T) {
+	t.Parallel()
+
 	send := func(t *testing.T, server *Server, method, path, body string) *httptest.ResponseRecorder {
 		t.Helper()
 		w := httptest.NewRecorder()

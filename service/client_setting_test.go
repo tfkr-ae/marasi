@@ -40,6 +40,8 @@ func decodeClientSetting(t *testing.T, body string) clientSettingResponse {
 }
 
 func TestClientSettingControlAPI(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should put and get a setting under a key with slashes", func(t *testing.T) {
 		server := newClientSettingServer(t)
 
@@ -154,6 +156,8 @@ func TestClientSettingControlAPI(t *testing.T) {
 }
 
 func TestClientSettingsWithoutProject(t *testing.T) {
+	t.Parallel()
+
 	server := newTestServer(&marasi.Proxy{}, func() {})
 	requests := []struct{ method, path, body string }{
 		{http.MethodGet, "/client-settings/app", ""},

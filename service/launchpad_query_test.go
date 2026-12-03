@@ -151,6 +151,8 @@ func (p *launchpadQueryProject) counts(t *testing.T) [3]int {
 }
 
 func TestLaunchpadDetailEntryOrder(t *testing.T) {
+	t.Parallel()
+
 	p := setupLaunchpadQueryProject(t)
 
 	// free and hostilefree were captured before hostile and after it; the
@@ -183,6 +185,8 @@ func TestLaunchpadDetailEntryOrder(t *testing.T) {
 }
 
 func TestLaunchpadDetailQuery(t *testing.T) {
+	t.Parallel()
+
 	p := setupLaunchpadQueryProject(t)
 
 	t.Run("should return only the launchpad's entries that match q, in entry order", func(t *testing.T) {
@@ -228,6 +232,8 @@ func TestLaunchpadDetailQuery(t *testing.T) {
 // problem and position, through the traffic list and a launchpad's entries,
 // and no input changes the database.
 func TestTrafficQueryHostileInput(t *testing.T) {
+	t.Parallel()
+
 	p := setupLaunchpadQueryProject(t)
 	before := p.counts(t)
 

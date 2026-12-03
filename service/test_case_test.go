@@ -16,6 +16,8 @@ import (
 )
 
 func TestTestCaseConcurrentControlEdits(t *testing.T) {
+	t.Parallel()
+
 	server, repo, path := newReportingSQLiteControl(t, "test-case")
 	repo.remaining.Store(2)
 	done := make(chan *httptest.ResponseRecorder, 2)
@@ -158,6 +160,8 @@ func (repo *stubReportingRepository) DeleteTestCase(id uuid.UUID) error {
 }
 
 func TestTestCaseControlAPI(t *testing.T) {
+	t.Parallel()
+
 	t.Run("links, returns, and unlinks traffic", func(t *testing.T) {
 		testCaseID := uuid.MustParse("01938032-1b17-7243-b035-e6a9f4645904")
 		requestID := uuid.MustParse("0193802f-f0e7-73d9-a764-06d21e367809")

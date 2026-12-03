@@ -21,6 +21,8 @@ import (
 )
 
 func TestStoredProxyLogEvent(t *testing.T) {
+	t.Parallel()
+
 	lifecycle, proxy, dir := newTestProjectLifecycle(t)
 	project := canonicalProjectPath(t, filepath.Join(dir, "events.marasi"))
 	if err := lifecycle.Open(t.Context(), project); err != nil {
@@ -64,6 +66,8 @@ func TestStoredProxyLogEvent(t *testing.T) {
 }
 
 func TestProxyLogEventsFollowOpenProject(t *testing.T) {
+	t.Parallel()
+
 	lifecycle, proxy, dir := newTestProjectLifecycle(t)
 	firstProject := canonicalProjectPath(t, filepath.Join(dir, "first.marasi"))
 	secondProject := canonicalProjectPath(t, filepath.Join(dir, "second.marasi"))
@@ -139,6 +143,8 @@ function store_proxy_log() marasi:log("stored from Lua", "WARN") end`,
 }
 
 func TestProjectStartupLogsAreAnnouncedAfterOpen(t *testing.T) {
+	t.Parallel()
+
 	lifecycle, proxy, dir := newTestProjectLifecycle(t)
 	firstProject := canonicalProjectPath(t, filepath.Join(dir, "first.marasi"))
 	secondProject := canonicalProjectPath(t, filepath.Join(dir, "second.marasi"))
@@ -190,6 +196,8 @@ func TestProjectStartupLogsAreAnnouncedAfterOpen(t *testing.T) {
 }
 
 func TestFailedProxyLogInsertDoesNotPublish(t *testing.T) {
+	t.Parallel()
+
 	lifecycle, proxy, dir := newTestProjectLifecycle(t)
 	project := canonicalProjectPath(t, filepath.Join(dir, "failed.marasi"))
 	if err := lifecycle.Open(t.Context(), project); err != nil {
@@ -324,6 +332,8 @@ func assertProxyLogEventMatchesListItem(t *testing.T, eventData []byte, item pro
 }
 
 func TestExtensionLogEvents(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should announce each print line on /events as it is printed", func(t *testing.T) {
 		_, runtime, reader := openExtensionEventInstance(t)
 

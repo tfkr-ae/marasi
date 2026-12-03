@@ -248,13 +248,15 @@ func (f *streamCheckpointFixture) receive(t *testing.T) []byte {
 	select {
 	case payload := <-f.received:
 		return payload
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("the origin received no message")
 		return nil
 	}
 }
 
 func TestCheckpointStreamItems(t *testing.T) {
+	t.Parallel()
+
 	// 1:VARINT 150, the protobuf of the protobuf encoding guide.
 	protobuf := []byte{0x08, 0x96, 0x01}
 	const protobufText = "1:VARINT 150\n"

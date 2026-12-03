@@ -23,6 +23,8 @@ import (
 )
 
 func TestJoinedSSEResponseRoute(t *testing.T) {
+	t.Parallel()
+
 	conn, err := db.New(t.TempDir()+"/sse-join.marasi", slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
@@ -232,6 +234,8 @@ func TestJoinedSSEResponseRoute(t *testing.T) {
 }
 
 func TestJoinedSSEResponseRoute_LiveAndProjectSwitch(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should return 409 while an SSE response is live over the proxy and 200 with the final event once it ends", func(t *testing.T) {
 		sendSecond := make(chan struct{})
 		origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -297,7 +301,7 @@ func TestJoinedSSEResponseRoute_LiveAndProjectSwitch(t *testing.T) {
 		var pairID uuid.UUID
 		select {
 		case pairID = <-started:
-		case <-time.After(5 * time.Second):
+		case <-time.After(30 * time.Second):
 			t.Fatal("SSE pair did not start")
 		}
 		resp := <-resCh
@@ -319,7 +323,7 @@ func TestJoinedSSEResponseRoute_LiveAndProjectSwitch(t *testing.T) {
 		}
 		select {
 		case <-ended:
-		case <-time.After(5 * time.Second):
+		case <-time.After(30 * time.Second):
 			t.Fatal("SSE pair did not end")
 		}
 

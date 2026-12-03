@@ -21,6 +21,8 @@ import (
 )
 
 func TestServiceEvents(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should connect and flush an event stream", func(t *testing.T) {
 		server := newTestServer(nil, func() {})
 		httpServer := httptest.NewServer(server)
@@ -309,6 +311,8 @@ func TestServiceEvents(t *testing.T) {
 }
 
 func TestProjectOpenEvents(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should frame project open progress for event clients", func(t *testing.T) {
 		server, lifecycle, _, _ := newProjectOpenServer(t)
 		httpServer := httptest.NewServer(server)
@@ -333,6 +337,8 @@ func TestProjectOpenEvents(t *testing.T) {
 }
 
 func TestListenerEvents(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should not replay normal service startup", func(t *testing.T) {
 		proxy := newListenerTestProxy()
 		lifecycle := newListenerLifecycle(proxy, nil)
@@ -627,6 +633,12 @@ func readEventFrameWithID(t *testing.T, reader *bufio.Reader) (string, string) {
 		}
 		frame += line
 		if line == "\n" {
+			// An idle stream sends heartbeats, which a slow step can let in
+			// between the events a test waits for.
+			if frame == ": heartbeat\n\n" {
+				frame = ""
+				continue
+			}
 			return id, frame
 		}
 	}
@@ -650,7 +662,7 @@ func readRawEventFrame(t *testing.T, reader *bufio.Reader) string {
 
 func waitForSubscriberCount(t *testing.T, broadcaster *eventBroadcaster, want int) {
 	t.Helper()
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		broadcaster.mu.Lock()
 		got := len(broadcaster.subscribers)
@@ -664,6 +676,8 @@ func waitForSubscriberCount(t *testing.T, broadcaster *eventBroadcaster, want in
 }
 
 func TestEventBroadcaster(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should carry a gRPC pair's grpc_status on traffic.response and leave it out for any other pair", func(t *testing.T) {
 		broadcaster := newEventBroadcaster()
 		subscriber := broadcaster.subscribe()

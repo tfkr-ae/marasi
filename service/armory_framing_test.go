@@ -34,6 +34,8 @@ func newFramingServer(t *testing.T, repo *stubArmoryRepository) *Server {
 }
 
 func TestArmoryTemplateFramingControlAPI(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should carry the framing on create, get, list and update", func(t *testing.T) {
 		repo := &stubArmoryRepository{}
 		server := newFramingServer(t, repo)

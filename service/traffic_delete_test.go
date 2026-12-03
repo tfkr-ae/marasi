@@ -8,6 +8,8 @@ import (
 )
 
 func TestTrafficBulkDeleteAPI(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should delete a query selection up to as_of and publish traffic.changed then sitemap.changed", func(t *testing.T) {
 		p := setupBulkProject(t)
 		kept := p.insertPair(t, "GET")

@@ -22,6 +22,8 @@ import (
 type unusedWordlists struct{ wordlist.Provider }
 
 func TestArmoryTemplateFromPair(t *testing.T) {
+	t.Parallel()
+
 	conn, err := db.New(t.TempDir()+"/armory.marasi", slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)

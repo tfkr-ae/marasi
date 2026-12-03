@@ -14,6 +14,8 @@ import (
 )
 
 func TestTestCaseChecklistControlAPI(t *testing.T) {
+	t.Parallel()
+
 	t.Run("returns the configured checklist without ids", func(t *testing.T) {
 		configDir := t.TempDir()
 		contents := `title: Team checklist
@@ -72,6 +74,8 @@ test_cases:
 }
 
 func TestWriteDefaultTestCaseChecklist(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should write the bundled default when no checklist exists", func(t *testing.T) {
 		configDir := t.TempDir()
 

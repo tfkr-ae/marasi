@@ -151,6 +151,8 @@ func nextProjectEvent(t *testing.T, subscriber *eventSubscriber) serviceEvent {
 }
 
 func TestProjectRename(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should rename a project with its -wal and -shm files and announce it", func(t *testing.T) {
 		server, _, projectsDir, _ := newProjectManageServer(t)
 		writeCrashedProject(t, filepath.Join(projectsDir, "alpha.marasi"), 5)
@@ -222,6 +224,8 @@ func TestProjectRename(t *testing.T) {
 }
 
 func TestProjectDuplicate(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should copy a project whose pairs are in a live -wal into a project that opens", func(t *testing.T) {
 		server, _, projectsDir, _ := newProjectManageServer(t)
 		source := filepath.Join(projectsDir, "source.marasi")
@@ -272,6 +276,8 @@ func TestProjectDuplicate(t *testing.T) {
 }
 
 func TestProjectDelete(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should delete a project with its -wal, -shm and lock files and announce it", func(t *testing.T) {
 		server, _, projectsDir, _ := newProjectManageServer(t)
 		doomed := filepath.Join(projectsDir, "doomed.marasi")
@@ -522,6 +528,8 @@ func TestProjectActionRefusals(t *testing.T) {
 }
 
 func TestListProjectsPairs(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should carry each project's pair count, null for one that cannot be read", func(t *testing.T) {
 		configDir := t.TempDir()
 		if err := CreateProjectsDir(configDir); err != nil {
@@ -626,6 +634,8 @@ func swapDirForSymlink(t *testing.T, dir, target string) string {
 }
 
 func TestProjectActionsStayInTheCheckedDirectory(t *testing.T) {
+	t.Parallel()
+
 	type setup struct {
 		lifecycle     *ProjectLifecycle
 		entry         projectEntry

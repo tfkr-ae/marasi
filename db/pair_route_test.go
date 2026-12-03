@@ -17,6 +17,7 @@ import (
 const pairRouteMigrationVersion = 26
 
 func TestPairRouteMigration(t *testing.T) {
+	t.Parallel()
 	t.Run("should leave a pair captured before the migration with no route", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "project.db")
 		conn, err := sqlx.Connect("sqlite", path)

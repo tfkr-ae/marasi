@@ -69,6 +69,8 @@ func drainEvents(subscriber *eventSubscriber) []serviceEvent {
 }
 
 func TestTrafficBulkLinkAPI(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should link a query selection up to as_of and publish one traffic.changed event", func(t *testing.T) {
 		p := setupBulkProject(t)
 		launchpadID, err := p.repo.CreateLaunchpad("bulk", "")
@@ -199,6 +201,8 @@ func TestTrafficBulkLinkAPI(t *testing.T) {
 }
 
 func TestLaunchpadUnlinkAPI(t *testing.T) {
+	t.Parallel()
+
 	p := setupBulkProject(t)
 	launchpadID, err := p.repo.CreateLaunchpad("unlink", "")
 	if err != nil {
@@ -243,6 +247,8 @@ func eventSummary(events []serviceEvent) []string {
 // bulk route answers when its query selection depends on an unfinished
 // background job (ticket 26).
 func TestBulkRoutes_RefuseQuerySelectionsWhileTheirJobsBuild(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should answer 409 selection_incomplete naming the job and keep the pair", func(t *testing.T) {
 		p := setupBulkProject(t)
 		id := p.insertPair(t, "GET")

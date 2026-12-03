@@ -33,6 +33,8 @@ func (f *streamCheckpointFixture) pairOf(t *testing.T) uuid.UUID {
 }
 
 func TestStreamInjectAndCancelRoutes(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should inject a message the origin receives, answer with it stored injected, and refuse a bad request or an unknown pair", func(t *testing.T) {
 		f := newStreamCheckpointFixture(t)
 		body, sender := io.Pipe()

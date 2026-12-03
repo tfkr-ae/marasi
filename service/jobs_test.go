@@ -122,6 +122,8 @@ func (refusingRebuild) RebuildJob(name domain.JobName) error {
 }
 
 func TestJobs(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should list the search index jobs of a new project as complete", func(t *testing.T) {
 		path := canonicalProjectPath(t, filepath.Join(t.TempDir(), "fresh.marasi"))
 		server, lifecycle, _ := newIndexServer(t)

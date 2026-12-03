@@ -11,6 +11,8 @@ import (
 )
 
 func TestLaunchpadDeleteAPI(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should delete the launchpad, keep its pairs, and publish one launchpad.deleted event", func(t *testing.T) {
 		p, pad, e := moveProject(t, 2)
 		subscriber := p.server.events.subscribe()

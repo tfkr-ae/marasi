@@ -35,6 +35,8 @@ func (repo *stubLogRepository) ListLogs(cursor *uuid.UUID, limit int) ([]*domain
 }
 
 func TestLogList(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should return proxy log fields and an empty context object", func(t *testing.T) {
 		id := uuid.MustParse("01938032-1b17-7243-b035-e6a9f4645904")
 		requestID := uuid.MustParse("01938030-0000-7000-8000-000000000001")

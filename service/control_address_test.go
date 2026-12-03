@@ -32,6 +32,8 @@ func startTestControlAddress(t *testing.T, api http.Handler) (*ControlAddress, s
 }
 
 func TestControlAddressShutdown(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should not stall on a request in flight that reads the network address's state", func(t *testing.T) {
 		entered := make(chan struct{})
 		var control *ControlAddress
@@ -73,6 +75,8 @@ func TestControlAddressShutdown(t *testing.T) {
 }
 
 func TestControlAddressResumeAfterHandover(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should make Shutdown wait for a request in flight when the address cannot be bound again", func(t *testing.T) {
 		entered := make(chan struct{})
 		release := make(chan struct{})

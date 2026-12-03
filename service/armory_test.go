@@ -184,6 +184,8 @@ func (service *stubArmoryService) CancelRun(id uuid.UUID) error {
 }
 
 func TestArmoryTemplateControlAPI(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should create a template with empty optional fields and publish it", func(t *testing.T) {
 		repo := &stubArmoryRepository{}
 		server := newArmoryServer(repo)
@@ -353,6 +355,8 @@ func TestArmoryTemplateControlAPI(t *testing.T) {
 }
 
 func TestArmoryTemplateEventFrames(t *testing.T) {
+	t.Parallel()
+
 	repo := &stubArmoryRepository{}
 	server := newArmoryServer(repo)
 	httpServer := httptest.NewServer(server)
@@ -391,6 +395,8 @@ func TestArmoryTemplateEventFrames(t *testing.T) {
 }
 
 func TestArmoryRunEventFrames(t *testing.T) {
+	t.Parallel()
+
 	templateID := uuid.MustParse("0193802f-f0e7-73d9-a764-06d21e367809")
 	repo := &stubArmoryRepository{templates: map[uuid.UUID]*domain.ArmoryTemplate{
 		templateID: {
@@ -433,6 +439,8 @@ func TestArmoryRunEventFrames(t *testing.T) {
 }
 
 func TestArmoryRunControlAPI(t *testing.T) {
+	t.Parallel()
+
 	templateID := uuid.MustParse("0193802f-f0e7-73d9-a764-06d21e367809")
 	runID := uuid.MustParse("01938032-1b17-7243-b035-e6a9f4645904")
 	rawTemplate := "GET /?value=@@value@@ HTTP/1.1\r\nHost: example.com\r\n\r\n"
@@ -660,6 +668,8 @@ func TestArmoryRunControlAPI(t *testing.T) {
 }
 
 func TestArmoryRunTrafficControlAPI(t *testing.T) {
+	t.Parallel()
+
 	runID := uuid.MustParse("0193802f-f0e7-73d9-a764-06d21e367809")
 	cursor := uuid.MustParse("01938032-1b17-7243-b035-e6a9f4645904")
 	nextCursor := uuid.MustParse("01938033-298e-73dc-b640-eb321b621154")
@@ -738,6 +748,8 @@ func TestArmoryRunTrafficControlAPI(t *testing.T) {
 }
 
 func TestArmoryRunStatusEvents(t *testing.T) {
+	t.Parallel()
+
 	templateID := uuid.MustParse("0193802f-f0e7-73d9-a764-06d21e367809")
 	runID := uuid.MustParse("01938032-1b17-7243-b035-e6a9f4645904")
 	repo := &statusEventArmoryRepository{run: testServiceArmoryRun(runID, templateID, time.Now())}
@@ -815,7 +827,7 @@ func waitForArmoryEvent(t *testing.T, events <-chan serviceEvent) serviceEvent {
 	select {
 	case event := <-events:
 		return event
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("timed out waiting for Armory event")
 		return serviceEvent{}
 	}

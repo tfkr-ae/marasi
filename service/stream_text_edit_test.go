@@ -25,6 +25,8 @@ func assertRefusal(t *testing.T, status int, answer, code, want string) {
 }
 
 func TestStreamTextEdits(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should forward a held message edited in its text form, encoded, and refuse text that does not parse with its position or that comes with a payload", func(t *testing.T) {
 		f := newStreamCheckpointFixture(t)
 		if status, body := f.post(t, "/checkpoint/stream-intercept", `{"stream_intercept":true}`); status != http.StatusOK {

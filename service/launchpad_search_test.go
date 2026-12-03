@@ -42,6 +42,8 @@ func (p *launchpadQueryProject) searchNames(t *testing.T, body string) map[strin
 }
 
 func TestLaunchpadSearch(t *testing.T) {
+	t.Parallel()
+
 	p := setupLaunchpadQueryProject(t)
 
 	t.Run("should group matches by launchpad, linked originals and shared pairs included", func(t *testing.T) {

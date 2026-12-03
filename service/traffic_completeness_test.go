@@ -10,6 +10,8 @@ import (
 )
 
 func TestTrafficReadsReportCompleteness(t *testing.T) {
+	t.Parallel()
+
 	p := setupTrafficListProject(t, "text/html")
 	launchpadID, err := p.repo.CreateLaunchpad("completeness", "")
 	if err != nil {
