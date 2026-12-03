@@ -40,6 +40,9 @@ type Manager struct {
 	runUpdated func(*domain.ArmoryRun)
 	// failedAttemptRecorded receives each failed attempt once it is stored.
 	failedAttemptRecorded func(*domain.ArmoryFailedAttempt)
+	// schemas are the open project's protobuf schemas, which a named
+	// message is encoded against when its request renders.
+	schemas stream.Schemas
 
 	// mu protects activeRuns.
 	mu sync.Mutex
@@ -247,6 +250,28 @@ func (manager *Manager) SetFailedAttemptRecorded(callback func(*domain.ArmoryFai
 	manager.mu.Unlock()
 }
 
+// SetProtoSchemas sets the protobuf schemas a named message is encoded
+// against. Each request looks its method up in them as it renders, so
+// schemas should read the current set on every call.
+func (manager *Manager) SetProtoSchemas(schemas stream.Schemas) {
+	manager.mu.Lock()
+	manager.schemas = schemas
+	manager.mu.Unlock()
+}
+
+// parseTemplate parses raw for framing, its named messages encoded against
+// the manager's schemas.
+func (manager *Manager) parseTemplate(raw string, framing stream.Framing) (*armoryTemplate, error) {
+	tmpl, err := parseFramedTemplate(raw, framing)
+	if err != nil {
+		return nil, err
+	}
+	manager.mu.Lock()
+	tmpl.schemas = manager.schemas
+	manager.mu.Unlock()
+	return tmpl, nil
+}
+
 // recordFailedAttempt stores a request the run built from payloads but
 // will not send, because cause says its messages do not encode.
 func (manager *Manager) recordFailedAttempt(execution *execution, payloads map[int]string, cause error) error {
@@ -311,7 +336,7 @@ func (manager *Manager) ValidateTemplate(template *domain.ArmoryTemplate) error 
 	if template == nil {
 		return errors.New("armory template is required")
 	}
-	tmpl, err := parseFramedTemplate(template.RawTemplate, template.Framing)
+	tmpl, err := manager.parseTemplate(template.RawTemplate, template.Framing)
 	if err != nil {
 		return err
 	}

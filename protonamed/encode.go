@@ -557,6 +557,31 @@ func (p *parser) strings() ([]byte, error) {
 	return out, nil
 }
 
+// Unquote is the bytes s spells, one string in double or single quotes
+// with the text format's escapes (Encode). A string that is not one
+// quoted string is refused with an error wrapping protoscope.ErrSyntax.
+func Unquote(s string) ([]byte, error) {
+	p := &parser{text: s, line: 1, col: 1}
+	if p.peek() != '"' && p.peek() != '\'' {
+		return nil, p.errorf("missing a quoted string")
+	}
+	out, err := p.quoted(p.peek())
+	if err != nil {
+		return nil, err
+	}
+	if p.pos != len(s) {
+		return nil, p.errorf("text after the string")
+	}
+	return out, nil
+}
+
+// Quote is s as a double-quoted text-format string that Unquote and
+// Encode read back to s, in either quote: protoscope's quoting, which the
+// text format reads, with a single quote escaped too.
+func Quote(s []byte) string {
+	return strings.ReplaceAll(protoscope.Quote(s), "'", `\'`)
+}
+
 // quoted reads the string in quote at the current position.
 func (p *parser) quoted(quote byte) ([]byte, error) {
 	start := p.at()

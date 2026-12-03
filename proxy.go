@@ -979,6 +979,16 @@ func (proxy *Proxy) Serve(activeListener net.Listener) error {
 	}
 	proxy.dialer.Store(newOriginDialer(proxy.resolveRoute, proxy.CurrentRoute, proxy.dialTransport))
 	proxy.listenerMu.Lock()
+	// Close marks the engine closing before it takes listenerMu to close
+	// the active listener. A Serve that gets here after that would serve a
+	// listener Close never sees, so it closes it and stops instead.
+	if proxy.engine.closing.Load() {
+		proxy.listenerMu.Unlock()
+		if err := activeListener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			return err
+		}
+		return nil
+	}
 	proxy.activeListener = activeListener
 	serveDone := make(chan struct{})
 	proxy.activeServeDone = serveDone

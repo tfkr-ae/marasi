@@ -22,6 +22,7 @@ var armoryTemplateCreateName string
 var armoryTemplateCreateDescription string
 var armoryTemplateCreateRawFile string
 var armoryTemplateCreateFromPair string
+var armoryTemplateCreateForm string
 var armoryTemplateUpdateName string
 var armoryTemplateUpdateDescription string
 var armoryTemplateUpdateRawFile string
@@ -86,6 +87,7 @@ func init() {
 	armoryTemplateCreateCmd.Flags().StringVar(&armoryTemplateCreateRawFile, "raw-file", "", "Read the raw template from a file")
 	armoryTemplateCreateCmd.Flags().StringVar(&armoryTemplateCreateFraming, "framing", "", "Request message framing: grpc, grpc-web or connect, for a template whose body is a message-form body. Empty for none")
 	armoryTemplateCreateCmd.Flags().StringVar(&armoryTemplateCreateFromPair, "from-pair", "", "Build the template from this captured pair's request, named METHOD host path. A gRPC, gRPC-Web or Connect call's request messages become a message-form body with the call's framing. Cannot be used with --name, --description, --raw-file or --framing")
+	armoryTemplateCreateCmd.Flags().StringVar(&armoryTemplateCreateForm, "form", "", "With --from-pair, the form of each protobuf message: named, the default, writes a message in the protobuf named form when a schema matches its method; protoscope always writes the protobuf text form")
 	armoryTemplateCreateCmd.MarkFlagsMutuallyExclusive("from-pair", "raw-file")
 	armoryTemplateCreateCmd.MarkFlagsMutuallyExclusive("from-pair", "name")
 	armoryTemplateCreateCmd.MarkFlagsMutuallyExclusive("from-pair", "description")
@@ -150,7 +152,16 @@ var armoryTemplateCreateCmd = &cobra.Command{
 			if err != nil {
 				return err
 			}
-			return runArmoryCommand(cmd, http.MethodPost, path, nil, "creating Armory template", nil, "armory template %s created successfully\n")
+			var request any
+			if cmd.Flags().Changed("form") {
+				request = struct {
+					Form string `json:"form"`
+				}{armoryTemplateCreateForm}
+			}
+			return runArmoryCommand(cmd, http.MethodPost, path, request, "creating Armory template", nil, "armory template %s created successfully\n")
+		}
+		if cmd.Flags().Changed("form") {
+			return errors.New("armory template create --form needs --from-pair")
 		}
 		if strings.TrimSpace(armoryTemplateCreateName) == "" {
 			return errors.New("armory template create requires a non-empty --name")

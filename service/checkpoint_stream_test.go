@@ -128,6 +128,10 @@ func newStreamCheckpointFixture(t *testing.T, extensions ...*domain.Extension) *
 
 // call starts a gRPC call with body, and returns the response once its head
 // arrived. contentLength declares the body's length when not -1.
+//
+// The call's head is waited for before the fixture closes, even when the
+// test never takes it: a close while the head is on its way cancels the
+// call, which would fail it.
 func (f *streamCheckpointFixture) call(t *testing.T, body io.Reader, contentLength int64) <-chan *http.Response {
 	t.Helper()
 	request, err := http.NewRequest(http.MethodPost, f.origin+"/test.Echo/PingPong", body)
@@ -138,15 +142,28 @@ func (f *streamCheckpointFixture) call(t *testing.T, body io.Reader, contentLeng
 	request.Header.Set("Te", "trailers")
 	request.ContentLength = contentLength
 	responses := make(chan *http.Response, 1)
+	headed := make(chan *http.Response, 1)
 	go func() {
+		defer close(headed)
 		response, err := f.client.Do(request)
 		if err != nil {
 			t.Errorf("the call: %v", err)
 			close(responses)
 			return
 		}
+		headed <- response
 		responses <- response
 	}()
+	t.Cleanup(func() {
+		select {
+		case response := <-headed:
+			if response != nil {
+				response.Body.Close()
+			}
+		case <-time.After(10 * time.Second):
+			t.Error("the call's response head\nwanted:\nbefore the fixture closes\ngot:\nnone")
+		}
+	})
 	return responses
 }
 

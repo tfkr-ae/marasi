@@ -32,6 +32,13 @@ func runMessageForm(t *testing.T, raw string, framing stream.Framing, attack dom
 // every failed attempt the run recorded, and every one it announced.
 func runMessageFormAttempts(t *testing.T, raw string, framing stream.Framing, attack domain.ArmoryAttackType, wordlists map[string][]string) ([]string, []*domain.ArmoryFailedAttempt) {
 	t.Helper()
+	return runWithSchemas(t, raw, framing, attack, wordlists, nil)
+}
+
+// runWithSchemas runs raw as runMessageFormAttempts does, with the
+// manager reading named messages against schemas.
+func runWithSchemas(t *testing.T, raw string, framing stream.Framing, attack domain.ArmoryAttackType, wordlists map[string][]string, schemas stream.Schemas) ([]string, []*domain.ArmoryFailedAttempt) {
+	t.Helper()
 	run := newTestArmoryRun(t)
 	run.TemplateSnapshot = raw
 	run.TemplateFraming = framing
@@ -55,6 +62,7 @@ func runMessageFormAttempts(t *testing.T, raw string, framing stream.Framing, at
 		},
 		activeRuns: make(map[uuid.UUID]*execution),
 	}
+	manager.SetProtoSchemas(schemas)
 	if err := manager.StartRun(run.ID); err != nil {
 		t.Fatalf("starting run: %v", err)
 	}
@@ -371,7 +379,7 @@ func TestManager_MessageFormEscaping(t *testing.T) {
 	})
 
 	t.Run("should keep a position quoted after a captured {{ that the builder escaped in the same string", func(t *testing.T) {
-		built, ok := MessageFormTemplate(grpcHead, []TemplateMessage{{Payload: []byte("\x0a\x05a{{\"b")}})
+		built, ok := MessageFormTemplate(grpcHead, []TemplateMessage{{Payload: []byte("\x0a\x05a{{\"b")}}, nil, "")
 		if !ok {
 			t.Fatal("the message has no text form")
 		}

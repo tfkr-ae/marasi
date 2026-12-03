@@ -14,22 +14,49 @@ import (
 	"github.com/tfkr-ae/marasi/stream"
 )
 
-// Message-form body separators (GLOSSARY: Message-form body). Each is a whole line.
-const (
-	messageSeparator           = "--- message ---"
-	compressedMessageSeparator = "--- message compressed ---"
-)
+// messageSeparator is the plain message-form body separator, named in
+// errors about a body that does not start with one.
+const messageSeparator = "--- message ---"
 
-// separatorLine reports whether line, without its line ending, is a
-// message-form separator, and whether it marks the message compressed.
-func separatorLine(line string) (isSeparator, compressed bool) {
-	switch strings.TrimSuffix(line, "\r") {
-	case messageSeparator:
-		return true, false
-	case compressedMessageSeparator:
-		return true, true
+// separator is what a message-form body separator line says about the
+// message under it (GLOSSARY: Message-form body).
+type separator struct {
+	// form is the message's text form: protoscope, the protobuf text form,
+	// or named, the protobuf named form.
+	form stream.Form
+	// compressed reports that the message is sent compressed.
+	compressed bool
+}
+
+// separators are the message-form body separators, each a whole line. A
+// separator that names no form keeps meaning the protobuf text form, as it
+// did before the named form, so older templates keep their meaning.
+var separators = map[string]separator{
+	"--- message ---":                  {form: stream.FormProtoscope},
+	"--- message compressed ---":       {form: stream.FormProtoscope, compressed: true},
+	"--- message named ---":            {form: stream.FormNamed},
+	"--- message named compressed ---": {form: stream.FormNamed, compressed: true},
+}
+
+// separatorLine is the separator line, without its line ending, is, and
+// false when it is none.
+func separatorLine(line string) (separator, bool) {
+	s, ok := separators[strings.TrimSuffix(line, "\r")]
+	return s, ok
+}
+
+// separatorFor is the separator line for a message in form, compressed or
+// not.
+func separatorFor(form stream.Form, compressed bool) string {
+	switch {
+	case form == stream.FormNamed && compressed:
+		return "--- message named compressed ---"
+	case form == stream.FormNamed:
+		return "--- message named ---"
+	case compressed:
+		return "--- message compressed ---"
 	}
-	return false, false
+	return messageSeparator
 }
 
 // formMessage is one message of a rendered message-form body.
@@ -38,9 +65,8 @@ type formMessage struct {
 	text string
 	// line is the 1-based line of the request the text starts on.
 	line int
-	// compressed reports that the message sits under a
-	// "--- message compressed ---" separator and is sent compressed.
-	compressed bool
+	// separator is what the message's separator line says.
+	separator
 }
 
 // validateFraming reports whether Marasi can send a template that names framing.
@@ -98,12 +124,12 @@ func splitMessages(body string, firstLine int) ([]formMessage, error) {
 			whole += "\n"
 		}
 		rest = after
-		if isSeparator, compressed := separatorLine(content); isSeparator {
+		if separator, ok := separatorLine(content); ok {
 			if current != nil {
 				current.text = text.String()
 				messages = append(messages, *current)
 			}
-			current = &formMessage{line: line + 1, compressed: compressed}
+			current = &formMessage{line: line + 1, separator: separator}
 			text.Reset()
 			continue
 		}
@@ -147,8 +173,9 @@ func messageContentType(contentType string) string {
 
 // requestSubject is what decides the text form of the messages of a
 // request whose head is head: its request target's path, the request
-// direction, and its content type as messageContentType reads it.
-func requestSubject(head string) stream.TextSubject {
+// direction, its content type as messageContentType reads it, and the
+// protobuf schemas a named message is encoded against.
+func requestSubject(head string, schemas stream.Schemas) stream.TextSubject {
 	contentType, _ := headField(head, "content-type")
 	line, _, _ := strings.Cut(head, "\n")
 	var target string
@@ -159,6 +186,7 @@ func requestSubject(head string) stream.TextSubject {
 		Path:        stream.RequestPath(target),
 		Direction:   domain.StreamDirectionRequest,
 		ContentType: messageContentType(contentType),
+		Schemas:     schemas,
 	}
 }
 
@@ -177,8 +205,10 @@ func namesFraming(contentType string, framing stream.Framing) bool {
 // for gRPC-Web text, or a Connect unary request's one message as the body.
 // Every length is computed here, so payloads of any length give
 // well-formed messages, and an HTTP/1.1 head's Content-Length is set to
-// the body's length.
-func encodeMessageForm(raw string, framing stream.Framing) (string, error) {
+// the body's length. A message under a named separator is encoded against
+// the schema in schemas that defines the method the head's path names,
+// looked up now; with none, it is refused with ErrNoSchema.
+func encodeMessageForm(raw string, framing stream.Framing, schemas stream.Schemas) (string, error) {
 	head, blank, body := splitHead(raw)
 	if blank == "" {
 		return "", errors.New("a message-form request needs a blank line after its head")
@@ -196,7 +226,7 @@ func encodeMessageForm(raw string, framing stream.Framing) (string, error) {
 	if unary && len(messages) != 1 {
 		return "", fmt.Errorf("a Connect unary body must hold exactly one message, not %d", len(messages))
 	}
-	subject := requestSubject(head)
+	subject := requestSubject(head, schemas)
 	protoscopeText := subject.Protoscope()
 	var encoded []byte
 	for i, message := range messages {
@@ -206,11 +236,14 @@ func encodeMessageForm(raw string, framing stream.Framing) (string, error) {
 			// body, is the separator's, not the JSON text's.
 			text = strings.TrimSuffix(strings.TrimSuffix(text, "\n"), "\r")
 		}
-		payload, err := subject.Payload(text, stream.FormProtoscope)
+		payload, err := subject.Payload(text, message.form)
 		if errors.Is(err, protoscope.ErrSyntax) {
 			// Encoding again behind the lines before it numbers the error's
 			// line in the whole request; whitespace encodes to nothing.
-			_, err = subject.Payload(strings.Repeat("\n", message.line-1)+text, stream.FormProtoscope)
+			_, err = subject.Payload(strings.Repeat("\n", message.line-1)+text, message.form)
+		}
+		if errors.Is(err, stream.ErrNoSchema) {
+			return "", fmt.Errorf("message %d (line %d column 1): %w: %s", i+1, message.line-1, err, subject.Path)
 		}
 		if err != nil {
 			return "", fmt.Errorf("message %d: %w", i+1, err)
@@ -324,29 +357,35 @@ type TemplateMessage struct {
 
 // MessageFormTemplate is an Armory template that sends head followed by
 // messages: a message-form body with each message's payload in its text
-// form for the head's content type under a separator, in order, escaped so
-// the template renders back to head and the payloads' bytes. A compressed
-// message goes under a compressed separator. It reports false when the
-// content type gives the messages no text form. An HTTP/2 head loses its
+// form for the head's content type under a separator naming that form, in
+// order, escaped so the template renders back to head and the payloads'
+// bytes. A protobuf message is in its protobuf named form when a schema in
+// schemas defines the method head's path names and the payload parses
+// against it, unless form is protoscope, and in the protobuf text form
+// otherwise. A named form re-encodes from the schema, so it renders to
+// bytes that decode equal, not always the same bytes. A compressed message
+// goes under a compressed separator. It reports false when the content
+// type gives the messages no text form. An HTTP/2 head loses its
 // content-length field, which the render would drop (withContentLength).
-func MessageFormTemplate(head string, messages []TemplateMessage) (string, bool) {
+func MessageFormTemplate(head string, messages []TemplateMessage, schemas stream.Schemas, form stream.Form) (string, bool) {
 	if rawhttp.IsHTTP2Text(head) {
 		head = withoutContentLength(head)
 	}
 	headText, _, _ := splitHead(head)
-	subject := requestSubject(headText)
+	subject := requestSubject(headText, schemas)
 	protoscopeText := subject.Protoscope()
+	if form != stream.FormProtoscope {
+		// Named is a preference here: a message no schema matches is
+		// written in the protobuf text form.
+		form = ""
+	}
 	var body strings.Builder
 	for _, message := range messages {
-		text, ok := subject.Text(message.Payload)
+		text, textForm, ok, _ := subject.TextIn(message.Payload, form)
 		if !ok {
 			return "", false
 		}
-		if message.Compressed {
-			body.WriteString(compressedMessageSeparator + "\n")
-		} else {
-			body.WriteString(messageSeparator + "\n")
-		}
+		body.WriteString(separatorFor(textForm, message.Compressed) + "\n")
 		body.WriteString(text)
 		// A JSON message's text always gets the line ending encoding
 		// takes off again, so the message renders byte for byte.
@@ -359,12 +398,13 @@ func MessageFormTemplate(head string, messages []TemplateMessage) (string, bool)
 
 // ConnectUnaryTemplate is an Armory template that sends the captured
 // Connect unary request raw: its head and its body as one message under a
-// separator (MessageFormTemplate), for the framing connect. It reports
+// separator (MessageFormTemplate, with schemas and form), for the framing
+// connect. It reports
 // false for any other request. A request is Connect unary when its content
 // type is application/proto, or application/json with a
 // Connect-Protocol-Version field, which an ordinary JSON API does not
 // send. A body with a Content-Encoding or Transfer-Encoding is not read.
-func ConnectUnaryTemplate(raw string) (string, bool) {
+func ConnectUnaryTemplate(raw string, schemas stream.Schemas, form stream.Form) (string, bool) {
 	head, blank, body := splitHead(raw)
 	if blank == "" {
 		return "", false
@@ -382,5 +422,5 @@ func ConnectUnaryTemplate(raw string) (string, bool) {
 			return "", false
 		}
 	}
-	return MessageFormTemplate(head+blank, []TemplateMessage{{Payload: []byte(body)}})
+	return MessageFormTemplate(head+blank, []TemplateMessage{{Payload: []byte(body)}}, schemas, form)
 }
