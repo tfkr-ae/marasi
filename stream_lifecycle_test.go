@@ -24,6 +24,8 @@ func closeWithin(t *testing.T, proxy *Proxy, closeTransport func(*Proxy) error) 
 }
 
 func TestProxy_CloseCancelsStreamedPairs(t *testing.T) {
+	t.Parallel()
+
 	closes := map[string]func(*Proxy) error{
 		"Close":                 func(proxy *Proxy) error { return proxy.Close() },
 		"CloseTransportContext": func(proxy *Proxy) error { return proxy.CloseTransportContext(context.Background()) },
@@ -65,6 +67,8 @@ func TestProxy_CloseCancelsStreamedPairs(t *testing.T) {
 }
 
 func TestProxy_CloseLiveTrafficAndFlush(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should cancel a live streamed pair, wait until it finished and store its messages before returning", func(t *testing.T) {
 		call := startGRPCCall(t)
 		call.upstream.headers(call.id, false, ":status", "200", "content-type", "application/grpc")

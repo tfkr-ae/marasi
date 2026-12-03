@@ -22,6 +22,8 @@ func h1PairOf(t *testing.T, captured *capturedPair) domain.ProxyRequest {
 }
 
 func TestH1Engine_InjectAndCancel(t *testing.T) {
+	t.Parallel()
+
 	const reqHead = "POST http://%s/test.Echo/PingPong HTTP/1.1\r\nHost: %s\r\nContent-Type: application/grpc-web+proto\r\nTransfer-Encoding: chunked\r\n\r\n"
 	const resHead = "HTTP/1.1 200 OK\r\nContent-Type: application/grpc-web+proto\r\nTransfer-Encoding: chunked\r\n\r\n"
 

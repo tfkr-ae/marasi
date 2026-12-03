@@ -51,6 +51,8 @@ func (l *proxyLogs) find(level, contains string) bool {
 }
 
 func TestH2Engine_StreamMessageHooks(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should send and store a payload processStreamMessage rewrote, marked edited", func(t *testing.T) {
 		call := startGRPCCall(t, withStreamExtension(t, "rewriter", `
 			function processStreamMessage(message)
@@ -221,6 +223,8 @@ func TestH2Engine_StreamMessageHooks(t *testing.T) {
 }
 
 func TestProcessStreamMessageExtensions(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should run enabled extensions in order and not checkpoint", func(t *testing.T) {
 		proxy := newTestProxy(t,
 			&domain.Extension{ID: uuid.New(), Name: "first", LuaContent: `

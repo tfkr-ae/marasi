@@ -59,6 +59,8 @@ func headerLines(raw, name string) []string {
 }
 
 func TestProxy_LaunchAddsNoHeaders(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct {
 		name       string
 		connection string // the Connection line the researcher wrote, or "" for none
@@ -106,6 +108,8 @@ func TestProxy_LaunchAddsNoHeaders(t *testing.T) {
 }
 
 func TestProxy_ProxiedRequestGainsNoAcceptEncoding(t *testing.T) {
+	t.Parallel()
+
 	origin, seen := headerOrigin(t)
 	h := startLaunchHarness(t)
 

@@ -38,6 +38,8 @@ func serveUpgradeOrigin(t *testing.T) string {
 }
 
 func TestUpgradeHandler(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should hand both connections to the registered handler after the response chain, behind the 101", func(t *testing.T) {
 		originAddr := serveUpgradeOrigin(t)
 
@@ -133,6 +135,8 @@ func TestUpgradeHandler(t *testing.T) {
 const h2cSwitch = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: h2c\r\n\r\n"
 
 func TestOpaqueUpgrade(t *testing.T) {
+	t.Parallel()
+
 	for name, serve := range map[string]func(t *testing.T) (string, func(*testing.T) string){
 		"base pipeline": func(t *testing.T) (string, func(*testing.T) string) {
 			addr, captured := serveH1EngineProxy(t)

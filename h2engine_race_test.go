@@ -117,6 +117,8 @@ func TestH2Origin_FinishRacesStall(t *testing.T) {
 }
 
 func TestH2Origin_ResetRace(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should read an origin's reset without a data race while it is filed", func(t *testing.T) {
 		o := newBareH2Origin()
 		s := openBareStream(o)
@@ -143,6 +145,8 @@ func TestH2Origin_ResetRace(t *testing.T) {
 }
 
 func TestH2Conn_LazyOriginDialRace(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should read the dialled origin for a redirected stream without a data race while the first stream dials it", func(t *testing.T) {
 		proxy := &Proxy{}
 		h := &h2Conn{engine: &h1Engine{proxy: proxy}, lazyOrigin: true, ended: true, streams: make(map[uint32]*h2Stream)}
@@ -168,6 +172,8 @@ func TestH2Conn_LazyOriginDialRace(t *testing.T) {
 }
 
 func TestH2Conn_CloseStreamWithOriginCode(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should close a streamed request body with the origin reset code so carry forwards CANCEL instead of INTERNAL_ERROR", func(t *testing.T) {
 		h := &h2Conn{
 			flow:    newH2Flow(),
@@ -262,6 +268,8 @@ func TestH2Conn_CloseStreamWithOriginCode(t *testing.T) {
 }
 
 func TestH2Origin_CancelAndResetStreamed(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should write at most one RST_STREAM to the origin when cancel runs concurrently", func(t *testing.T) {
 		var buf bytes.Buffer
 		bw := bufio.NewWriter(&buf)
@@ -319,6 +327,8 @@ func TestH2Origin_CancelAndResetStreamed(t *testing.T) {
 }
 
 func TestH2Conn_Finish(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should drain pipelined frames after client GOAWAY without resetting the TCP connection", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
 		addr, _, ca := serveH1EngineMITMProxy(t, true)

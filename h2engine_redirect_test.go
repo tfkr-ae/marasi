@@ -58,6 +58,8 @@ func (p pairProtocols) next(t *testing.T) string {
 }
 
 func TestH2Engine_RedirectedRequest(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should translate a request sent to an origin that speaks only HTTP/1.1, and its response back, recording both protocols", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
 		h1Origin := newScriptedTLSOrigin(t, func(conn net.Conn) {
@@ -215,6 +217,8 @@ func h1Payload(t *testing.T, raw string) string {
 }
 
 func TestH2Engine_TranslatedBodyThreshold(t *testing.T) {
+	t.Parallel()
+
 	// redirected serves a proxy with threshold that sends /elsewhere to
 	// h1Origin, and a client connected to it.
 	redirected := func(t *testing.T, h1Origin string, threshold int64) *h2TestPeer {
@@ -319,6 +323,8 @@ func TestH2Engine_TranslatedBodyThreshold(t *testing.T) {
 }
 
 func TestH2Engine_RedirectedH2BodyThreshold(t *testing.T) {
+	t.Parallel()
+
 	// redirected serves a proxy with threshold that sends /elsewhere to
 	// other, an origin that chooses h2, and returns a client connected to
 	// it and other's side of the redirected connection once it is dialled.

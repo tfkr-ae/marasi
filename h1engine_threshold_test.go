@@ -67,6 +67,8 @@ func expectPassedThrough(t *testing.T, direction, raw string, gotRaw []byte, met
 }
 
 func TestH1Engine_BodyThreshold(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should send a request declaring a length over the threshold head first and give the client the origin's early answer", func(t *testing.T) {
 		heads := make(chan string, 1)
 		origin := newScriptedH1Origin(t, func(conn net.Conn, br *bufio.Reader) {

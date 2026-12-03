@@ -50,6 +50,8 @@ func directionState(d *domain.StreamedDirectionState) string {
 }
 
 func TestProxy_StreamedPairState(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should store a call's request framing while it is live, its response framing once its head is admitted and both endings once it ends, announcing it started then updated", func(t *testing.T) {
 		started := make(chan domain.StreamedPairStarted, 4)
 		updated := make(chan domain.StreamedPairUpdated, 4)
@@ -148,6 +150,8 @@ func TestProxy_StreamedPairState(t *testing.T) {
 }
 
 func TestProxy_JoinedRequestReplays(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should join a streamed HTTP/2 launch's request messages into a body that launches the same call again", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
 		h := startViewHarness(t, viewHarnessConfig{secureOrigin: true})

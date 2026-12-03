@@ -64,6 +64,8 @@ func setupTestDB(t *testing.T) (*db.Repository, func()) {
 }
 
 func TestWithLogger(t *testing.T) {
+	t.Parallel()
+
 	t.Run("sets custom logger", func(t *testing.T) {
 		var buf bytes.Buffer
 		logger := slog.New(slog.NewTextHandler(&buf, nil))
@@ -108,6 +110,8 @@ func TestWithLogger(t *testing.T) {
 }
 
 func TestWithReportGenerator(t *testing.T) {
+	t.Parallel()
+
 	repo, teardown := setupTestDB(t)
 	defer teardown()
 
@@ -129,6 +133,8 @@ func TestWithReportGenerator(t *testing.T) {
 }
 
 func TestWithWordlistManager(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should set wordlist manager", func(t *testing.T) {
 		manager, err := wordlist.NewManager(t.TempDir())
 		if err != nil {
@@ -158,6 +164,8 @@ func TestWithWordlistManager(t *testing.T) {
 }
 
 func TestWithConfigDir_WebSocketMaxMessageSize(t *testing.T) {
+	t.Parallel()
+
 	load := func(t *testing.T, yaml string) (*Proxy, error) {
 		t.Helper()
 		configDir := t.TempDir()
@@ -183,6 +191,8 @@ func TestWithConfigDir_WebSocketMaxMessageSize(t *testing.T) {
 }
 
 func TestWithConfigDir_StreamMaxMessageSize(t *testing.T) {
+	t.Parallel()
+
 	load := func(t *testing.T, yaml string) (*Proxy, error) {
 		t.Helper()
 		configDir := t.TempDir()
@@ -207,6 +217,8 @@ func TestWithConfigDir_StreamMaxMessageSize(t *testing.T) {
 }
 
 func TestWithConfigDir_BodyThreshold(t *testing.T) {
+	t.Parallel()
+
 	load := func(t *testing.T, yaml string) (*Proxy, error) {
 		t.Helper()
 		configDir := t.TempDir()
@@ -244,6 +256,8 @@ func TestWithConfigDir_BodyThreshold(t *testing.T) {
 }
 
 func TestWithConfigDir_Updates(t *testing.T) {
+	t.Parallel()
+
 	load := func(t *testing.T, yaml string) (*Proxy, error) {
 		t.Helper()
 		configDir := t.TempDir()
@@ -279,6 +293,8 @@ func TestWithConfigDir_Updates(t *testing.T) {
 }
 
 func TestConfigFilePermissions(t *testing.T) {
+	t.Parallel()
+
 	if runtime.GOOS == "windows" {
 		t.Skip("file modes are POSIX")
 	}
@@ -346,6 +362,8 @@ func TestConfigFilePermissions(t *testing.T) {
 }
 
 func TestWithTLS(t *testing.T) {
+	t.Parallel()
+
 	newProxy := func(t *testing.T, configDir string, option func(*Proxy) error) *Proxy {
 		t.Helper()
 		proxy, err := New(
@@ -566,6 +584,8 @@ func TestWithTLS(t *testing.T) {
 }
 
 func TestWithTLSHelperProcess(t *testing.T) {
+	t.Parallel()
+
 	if os.Getenv("MARASI_TLS_HELPER") != "1" {
 		return
 	}
@@ -583,6 +603,8 @@ func TestWithTLSHelperProcess(t *testing.T) {
 }
 
 func TestWithArmory(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should set armory service", func(t *testing.T) {
 		service := &testArmoryService{}
 
@@ -607,6 +629,8 @@ func TestWithArmory(t *testing.T) {
 }
 
 func TestGetWordlistManager(t *testing.T) {
+	t.Parallel()
+
 	proxy := &Proxy{}
 
 	_, err := proxy.GetWordlistManager()
@@ -616,6 +640,8 @@ func TestGetWordlistManager(t *testing.T) {
 }
 
 func TestWithWebSocketOpenHandler(t *testing.T) {
+	t.Parallel()
+
 	proxy := &Proxy{}
 	called := false
 	handler := func(domain.WebSocketConnection) error {
@@ -642,6 +668,8 @@ func TestWithWebSocketOpenHandler(t *testing.T) {
 }
 
 func TestWithWebSocketMessageHandler(t *testing.T) {
+	t.Parallel()
+
 	proxy := &Proxy{}
 	called := false
 	handler := func(domain.WebSocketMessage) error {
@@ -668,6 +696,8 @@ func TestWithWebSocketMessageHandler(t *testing.T) {
 }
 
 func TestWithWebSocketCloseHandler(t *testing.T) {
+	t.Parallel()
+
 	proxy := &Proxy{}
 	called := false
 	handler := func(domain.WebSocketConnection) error {
@@ -694,6 +724,8 @@ func TestWithWebSocketCloseHandler(t *testing.T) {
 }
 
 func TestWithWebSocketInterceptHandler(t *testing.T) {
+	t.Parallel()
+
 	proxy := &Proxy{}
 	called := false
 	handler := func(domain.WebSocketMessage) error {

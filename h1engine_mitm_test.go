@@ -180,6 +180,8 @@ func expectCaptured(t *testing.T, captured *capturedPair, scheme, request, respo
 }
 
 func TestH1Engine_MITM(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should intercept HTTPS inside CONNECT with a leaf the client verifies against the CA, answer an h2 offer with the HTTP/1.1 origin's http/1.1, and capture it", func(t *testing.T) {
 		origin := newRawTLSOrigin(t, originResponse)
 		addr, captured, ca := serveH1EngineMITMProxy(t, true)
@@ -330,6 +332,8 @@ func (c *answerProbeConn) Write(b []byte) (int, error) {
 }
 
 func TestH1Engine_MITMLoopBack(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should close the origin connection the handshake dialled before answering a request that loops back", func(t *testing.T) {
 		origin := newRawTLSOrigin(t, originResponse)
 		probe := &answerProbe{origin: origin, ended: make(chan bool, 1)}

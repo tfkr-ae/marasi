@@ -101,6 +101,8 @@ func serveDefaultH1EngineProxy(t *testing.T) string {
 }
 
 func TestH1Engine_OriginEndsTheConnection(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should forward what arrived of a Content-Length body the origin cut short and then close the client connection", func(t *testing.T) {
 		const cut = "HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\nonly ten b"
 		origin := newScriptedOrigin(t, func(conn net.Conn) { io.WriteString(conn, cut) })
@@ -203,6 +205,8 @@ func TestH1Engine_OriginEndsTheConnection(t *testing.T) {
 }
 
 func TestH1Engine_ClientEndsTheConnection(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should close the origin connection when the client leaves mid-request", func(t *testing.T) {
 		origin := newClosingOrigin(t)
 		addr, _ := serveH1EngineProxy(t)
@@ -223,6 +227,8 @@ func TestH1Engine_ClientEndsTheConnection(t *testing.T) {
 }
 
 func TestH1Engine_AnotherOriginReplacesTheConnection(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should close the first origin's connection when a request on the same client connection names another origin", func(t *testing.T) {
 		first, second := newClosingOrigin(t), newClosingOrigin(t)
 		addr, _ := serveH1EngineProxy(t)
@@ -243,6 +249,8 @@ func TestH1Engine_AnotherOriginReplacesTheConnection(t *testing.T) {
 }
 
 func TestH1Engine_Pipelining(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should send pipelined requests to the origin in order and answer them in order", func(t *testing.T) {
 		origin := newBodyOrigin(t, finalOK)
 		addr, _ := serveH1EngineProxy(t)
@@ -268,6 +276,8 @@ func TestH1Engine_Pipelining(t *testing.T) {
 }
 
 func TestH1Engine_Timeouts(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should wait 60 seconds for request headers and 5 minutes on an idle keep-alive connection", func(t *testing.T) {
 		engine := newH1Engine(nil)
 		if engine.headerTimeout != 60*time.Second || engine.idleTimeout != 5*time.Minute {
@@ -331,6 +341,8 @@ func TestH1Engine_Timeouts(t *testing.T) {
 }
 
 func TestH1Engine_CheckpointHoldsAChunkedRequest(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should send a held chunked request to the origin whole after a hold longer than both timeouts", func(t *testing.T) {
 		const response = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
 		origin := newBodyOrigin(t, response)
@@ -353,6 +365,8 @@ func TestH1Engine_CheckpointHoldsAChunkedRequest(t *testing.T) {
 }
 
 func TestH1Engine_MalformedHead(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should answer a request head it cannot read with a 400 and close the connection", func(t *testing.T) {
 		addr, _ := serveH1EngineProxy(t)
 		conn, br := dialProxy(t, addr)

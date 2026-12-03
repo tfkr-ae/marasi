@@ -22,6 +22,8 @@ func startCompressedCall(t *testing.T, encoding string, configure ...func(*Proxy
 }
 
 func TestH2Engine_CompressedStreamMessages(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should forward a gzip message as its original bytes and store it decompressed, marked compressed", func(t *testing.T) {
 		call := startCompressedCall(t, "gzip")
 		sent := grpcEnvelope(1, gzipped(t, "hello"))

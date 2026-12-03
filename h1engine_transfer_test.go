@@ -56,6 +56,8 @@ func readAllUntilClose(t *testing.T, conn net.Conn, br *bufio.Reader, want strin
 const gzipCoded = "\x1f\x8b\x08\x00coded"
 
 func TestH1Engine_UnknownTransferCodings(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should forward gzip, chunked from the origin unchanged and store the coded bytes with Transfer-Encoding", func(t *testing.T) {
 		const head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\nX-After: a\r\n\r\n"
 		const response = head + "4;ext\r\n\x1f\x8b\x08\x00\r\n5\r\ncoded\r\n0\r\nX-Sum: 1\r\n\r\n"

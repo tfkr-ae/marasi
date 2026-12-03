@@ -118,6 +118,8 @@ func rawGet(origin *httptest.Server, path string) string {
 }
 
 func TestProxy_Launch(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should store the pair under the launch id, link it, and complete", func(t *testing.T) {
 		seen := make(chan http.Header, 1)
 		origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -322,6 +324,8 @@ func sendThrough(t *testing.T, client *http.Client, target, launchID string) {
 }
 
 func TestProxy_LaunchFailure(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should fail with upstream_error when the upstream cannot be reached", func(t *testing.T) {
 		closed := httptest.NewServer(http.NotFoundHandler())
 		closed.Close()
@@ -408,6 +412,8 @@ func TestProxy_LaunchFailure(t *testing.T) {
 }
 
 func TestProxy_LaunchWebSocketCompletesAtHandshake(t *testing.T) {
+	t.Parallel()
+
 	h := startLaunchHarness(t)
 	closed := make(chan struct{})
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -454,6 +460,8 @@ func TestProxy_LaunchWebSocketCompletesAtHandshake(t *testing.T) {
 }
 
 func TestProxy_LaunchIDHeader(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should treat a forged header from an outside client as ordinary traffic", func(t *testing.T) {
 		h := startLaunchHarness(t)
 		origin := startLaunchOrigin(t)
@@ -527,6 +535,8 @@ func TestProxy_LaunchIDHeader(t *testing.T) {
 }
 
 func TestProxy_CancelLaunch(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should cancel a launch waiting on a slow upstream and abandon the round trip", func(t *testing.T) {
 		h := startLaunchHarness(t)
 		origin := startLaunchOrigin(t)
@@ -631,6 +641,8 @@ func (h *launchHarness) assertStoredAsLaunched(t *testing.T, id uuid.UUID, path 
 }
 
 func TestProxy_LaunchStoresItsRequest(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should store a launch cancelled while held at Checkpoint as launched", func(t *testing.T) {
 		held := make(chan domain.CheckpointItem, 1)
 		abandoned := make(chan domain.CheckpointItem, 1)
@@ -817,6 +829,8 @@ func (h *launchHarness) compass(t *testing.T, script string) {
 }
 
 func TestProxy_GetLaunchAfterItFinished(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should read a completed launch once it has finished", func(t *testing.T) {
 		h := startLaunchHarness(t)
 		origin := startLaunchOrigin(t)
@@ -886,6 +900,8 @@ func (gate *outcomeGate) UpdateMetadata(metadata map[string]any, ids ...uuid.UUI
 }
 
 func TestProxy_LaunchReadableWhileItsOutcomeIsStored(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should read and refuse to cancel a finished launch before its outcome is stored", func(t *testing.T) {
 		gate := &outcomeGate{entered: make(chan struct{}), release: make(chan struct{})}
 		var release sync.Once
@@ -944,6 +960,8 @@ func (h *launchHarness) blockingWorkshop(t *testing.T, script string) *extension
 }
 
 func TestProxy_LaunchSync(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should wait for the launch to complete and return it", func(t *testing.T) {
 		h := startLaunchHarness(t)
 		origin := startLaunchOrigin(t)
@@ -1004,6 +1022,8 @@ func TestProxy_LaunchSync(t *testing.T) {
 }
 
 func TestProxy_InterruptedLaunches(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should end a launch pending during a project switch as interrupted and store it in the original project", func(t *testing.T) {
 		held := make(chan domain.CheckpointItem, 1)
 		h := startLaunchHarness(t,
@@ -1123,6 +1143,8 @@ func emptyProject(t *testing.T) *db.Repository {
 }
 
 func TestProxy_LaunchReadableAfterProjectSwitch(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should read and refuse to cancel a launch interrupted by a project switch from either project", func(t *testing.T) {
 		held := make(chan domain.CheckpointItem, 1)
 		h := startLaunchHarness(t,

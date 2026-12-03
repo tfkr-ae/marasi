@@ -242,6 +242,8 @@ func newLoopTestProxy(t *testing.T, addr, port string) *Proxy {
 }
 
 func TestPreventLoopModifier(t *testing.T) {
+	t.Parallel()
+
 	t.Run("request to 127.0.0.1:8080 with listener on 127.0.0.1:8080 should fail", func(t *testing.T) {
 		proxy := newLoopTestProxy(t, "127.0.0.1", "8080")
 		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/path", nil)
@@ -341,6 +343,8 @@ func TestPreventLoopModifier(t *testing.T) {
 }
 
 func TestCompassRequestModifier(t *testing.T) {
+	t.Parallel()
+
 	t.Run("request that matches blocked rule should be skipped", func(t *testing.T) {
 		proxy := newTestProxy(t, testExtensions["compass"])
 		req := httptest.NewRequest(http.MethodGet, "https://www.blocked.com/examplePage", nil)
@@ -450,6 +454,8 @@ func TestCompassRequestModifier(t *testing.T) {
 }
 
 func TestSetupRequestModifier(t *testing.T) {
+	t.Parallel()
+
 	t.Run("request should have all the context keys and data", func(t *testing.T) {
 		proxy := &Proxy{}
 		req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
@@ -628,6 +634,8 @@ func TestSetupRequestModifier(t *testing.T) {
 }
 
 func TestOverrideWaypointsModifier(t *testing.T) {
+	t.Parallel()
+
 	proxy := &Proxy{
 		Waypoints: map[string]string{
 			"marasi.app:80":   "127.0.0.1:9000",
@@ -690,6 +698,8 @@ func TestOverrideWaypointsModifier(t *testing.T) {
 }
 
 func TestExtensionsRequestModifier(t *testing.T) {
+	t.Parallel()
+
 	t.Run("multiple extensions should run on and modify requests", func(t *testing.T) {
 		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"], testExtensions["compass"])
 		updateExtension(t, proxy, "compass", `
@@ -882,6 +892,8 @@ func TestExtensionsRequestModifier(t *testing.T) {
 }
 
 func TestCheckpointRequestModifier(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should return ErrExtensionNotFound if no checkpoint extension is loaded", func(t *testing.T) {
 		proxy := newTestProxy(t)
 		req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
@@ -1338,6 +1350,8 @@ func TestCheckpointRequestModifier(t *testing.T) {
 }
 
 func TestWriteRequestModifier(t *testing.T) {
+	t.Parallel()
+
 	t.Run("requests missing a request ID should cause the modifier to return an error", func(t *testing.T) {
 		proxy := newTestProxy(t)
 		req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
@@ -1585,6 +1599,8 @@ func newResponsePair(res *http.Response) *Pair {
 }
 
 func TestResponseFilterModifier(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should skip the response of a skipped pair", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
 		pair := newResponsePair(&http.Response{Request: req})
@@ -1610,6 +1626,8 @@ func TestResponseFilterModifier(t *testing.T) {
 }
 
 func TestWebSocketPrepareModifier(t *testing.T) {
+	t.Parallel()
+
 	t.Run("websocket upgrade response should prepare upstream and set open metadata", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "https://marasi.app/socket", nil)
 		req.Header.Set("Connection", "Upgrade")
@@ -1719,6 +1737,8 @@ func TestWebSocketPrepareModifier(t *testing.T) {
 }
 
 func TestShouldInterceptWebSocketMessage(t *testing.T) {
+	t.Parallel()
+
 	checkpointProxy := func(t *testing.T, luaCode string, enabled bool) *Proxy {
 		t.Helper()
 
@@ -1833,6 +1853,8 @@ func TestShouldInterceptWebSocketMessage(t *testing.T) {
 }
 
 func TestProcessWebSocketMessageExtensions(t *testing.T) {
+	t.Parallel()
+
 	enableExtensions := func(proxy *Proxy) {
 		for _, extension := range proxy.Extensions {
 			extension.Data.Enabled = true
@@ -1991,6 +2013,8 @@ func TestProcessWebSocketMessageExtensions(t *testing.T) {
 }
 
 func TestWebSocketUpgradeHandler(t *testing.T) {
+	t.Parallel()
+
 	upgradeResponse := func(req *http.Request) *http.Response {
 		return &http.Response{
 			StatusCode: http.StatusSwitchingProtocols,
@@ -2142,6 +2166,8 @@ func TestWebSocketUpgradeHandler(t *testing.T) {
 }
 
 func TestCompressedResponseModifier(t *testing.T) {
+	t.Parallel()
+
 	proxy := &Proxy{}
 
 	t.Run("response with nil body not be modified and return nil", func(t *testing.T) {
@@ -2383,6 +2409,8 @@ func TestCompressedResponseModifier(t *testing.T) {
 }
 
 func TestCompassResponseModifier(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should return ErrExtensionNotFound if no compass extension was loaded", func(t *testing.T) {
 		proxy := newTestProxy(t)
 		req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
@@ -2490,6 +2518,8 @@ func TestCompassResponseModifier(t *testing.T) {
 }
 
 func TestExtensionsResponseModifier(t *testing.T) {
+	t.Parallel()
+
 	t.Run("multiple extensions should run on and modify responses", func(t *testing.T) {
 		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"])
 		req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
@@ -2706,6 +2736,8 @@ func TestExtensionsResponseModifier(t *testing.T) {
 }
 
 func TestCheckpointResponseModifier(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should return ErrExtensionNotFound if no checkpoint extension is loaded", func(t *testing.T) {
 		proxy := newTestProxy(t)
 		req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
@@ -3086,6 +3118,8 @@ func TestCheckpointResponseModifier(t *testing.T) {
 }
 
 func TestWriteResponseModifier(t *testing.T) {
+	t.Parallel()
+
 	t.Run("modifier should return ErrProxyResponse when it fails to build a ProxyResponse from the response", func(t *testing.T) {
 		proxy := newTestProxy(t)
 		req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
@@ -3291,6 +3325,8 @@ func TestWriteResponseModifier(t *testing.T) {
 // A null in the response-time metadata deletes the stored key (RFC 7396
 // merge in InsertResponse), so set_metadata never puts one there.
 func TestExtensionsResponseModifierPutsNoNullInMetadata(t *testing.T) {
+	t.Parallel()
+
 	proxy := newTestProxy(t, testExtensions["workshop"])
 	updateExtension(t, proxy, "workshop", `
 		function processResponse(response)

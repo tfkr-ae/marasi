@@ -124,6 +124,8 @@ func wantDecodingMetadata(t *testing.T, res domain.ProxyResponse, coding string,
 }
 
 func TestH1Engine_CompressedResponses(t *testing.T) {
+	t.Parallel()
+
 	const text = "hello, world"
 
 	t.Run("should send a gzip response with Content-Length to the client as the origin sent it and store it decoded", func(t *testing.T) {
@@ -289,6 +291,8 @@ func storedBody(t *testing.T, raw []byte) string {
 }
 
 func TestCompressedResponses_StoredAsToday(t *testing.T) {
+	t.Parallel()
+
 	const text = `{"greeting":"hello, world","n":1}`
 	coded := gzipped(t, text)
 	response := fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Encoding: gzip\r\nContent-Length: %d\r\n\r\n%s", len(coded), coded)
@@ -333,6 +337,8 @@ func TestCompressedResponses_StoredAsToday(t *testing.T) {
 }
 
 func TestH1Engine_UndecodableResponses(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should send a gzip body that does not decode as received, and store it coded with the decoding error", func(t *testing.T) {
 		const corrupt = "not gzip at all"
 		response := fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: %d\r\n\r\n%s", len(corrupt), corrupt)

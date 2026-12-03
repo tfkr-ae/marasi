@@ -41,6 +41,8 @@ func startResponseHold(t *testing.T, proxy *Proxy) (uuid.UUID, <-chan error) {
 }
 
 func TestCheckpointPending(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should resolve any pending id not only the head", func(t *testing.T) {
 		proxy := newTestProxy(t, testExtensions["checkpoint"])
 		proxy.SetIntercept(true)

@@ -575,6 +575,8 @@ func hasSetting(settings []http2.Setting, id http2.SettingID, val uint32) bool {
 }
 
 func TestH2TestPeer(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should keep a received GOAWAY safe to read while the reader continues reading frames", func(t *testing.T) {
 		c1, c2 := net.Pipe()
 		defer c1.Close()

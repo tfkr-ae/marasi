@@ -72,6 +72,8 @@ func runRequestModifier(proxy *Proxy, modifier PairModifier, req *http.Request) 
 }
 
 func TestRequestModifiersFailClosedWhenInterrupted(t *testing.T) {
+	t.Parallel()
+
 	modifiers := []struct {
 		hookCase
 		modifier PairModifier
@@ -141,6 +143,8 @@ func TestRequestModifiersFailClosedWhenInterrupted(t *testing.T) {
 }
 
 func TestResponseModifiersFailClosedWhenInterrupted(t *testing.T) {
+	t.Parallel()
+
 	modifiers := []struct {
 		hookCase
 		modifier PairModifier
@@ -195,6 +199,8 @@ func TestResponseModifiersFailClosedWhenInterrupted(t *testing.T) {
 }
 
 func TestWebSocketHooksFailClosedWhenInterrupted(t *testing.T) {
+	t.Parallel()
+
 	hooks := []struct {
 		hookCase
 		run func(*Proxy, *marasiws.Message)

@@ -111,6 +111,8 @@ func direction(t *testing.T, metadata map[string]any, name string) map[string]an
 }
 
 func TestH2Engine_StreamedPair(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should carry each gRPC message on as it arrives, before either direction ends, and store the pair with empty bodies and each message as its own row", func(t *testing.T) {
 		call := startGRPCCall(t)
 		call.upstream.await(t, "the request head", func(p *h2TestPeer) bool { return len(p.streams[call.id].headers) == 1 })
@@ -358,6 +360,8 @@ func sendWithinWindow(t *testing.T, p *h2TestPeer, id uint32, body string) int {
 }
 
 func TestH2Engine_StreamedFramings(t *testing.T) {
+	t.Parallel()
+
 	cases := []struct {
 		name                 string
 		path, requestType    string

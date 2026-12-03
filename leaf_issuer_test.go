@@ -54,6 +54,8 @@ func verifyLeaf(t *testing.T, leaf, ca *x509.Certificate, name string) {
 }
 
 func TestLeafIssuer(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should issue a leaf naming Marasi for the SNI host with an ECDSA P-256 key", func(t *testing.T) {
 		issuer, ca := newTestLeafIssuer(t, 3*365*24*time.Hour)
 		before := time.Now().Truncate(time.Second)
@@ -162,6 +164,8 @@ func TestLeafIssuer(t *testing.T) {
 }
 
 func TestLeafIssuer_LoadsTodaysCA(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should sign leaves with a CA from the config directory without making a new one", func(t *testing.T) {
 		dir := t.TempDir()
 		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
