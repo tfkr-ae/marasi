@@ -485,19 +485,28 @@ func walkSegment(ctx context.Context, tx *sqlx.Tx, q domain.TrafficQuery, sort t
 	window := `SELECT request.id AS id, ` + sort.column() + ` AS sort_key` + trafficSummarySource +
 		bounds.where() + ` ORDER BY ` + segment.order
 	var keys struct {
-		From sql.NullInt64 `db:"key_from"`
-		To   sql.NullInt64 `db:"key_to"`
+		From    sql.NullInt64  `db:"key_from"`
+		To      sql.NullInt64  `db:"key_to"`
+		ReqFrom sql.NullString `db:"req_from"`
+		ReqTo   sql.NullString `db:"req_to"`
 	}
-	err := tx.GetContext(ctx, &keys, `SELECT min(k.id) AS key_from, max(k.id) AS key_to FROM (`+window+` LIMIT ?) w
-		JOIN traffic_index_key k ON k.request_id = w.id`, append(slices.Clone(bounds.args), pairs)...)
+	err := tx.GetContext(ctx, &keys, `SELECT min(k.id) AS key_from, max(k.id) AS key_to, min(w.id) AS req_from, max(w.id) AS req_to FROM (`+window+` LIMIT ?) w
+		LEFT JOIN traffic_index_key k ON k.request_id = w.id`, append(slices.Clone(bounds.args), pairs)...)
 	if err != nil {
 		return nil, err
 	}
-	// A window none of whose pairs the index has reached searches nothing.
-	planner.window = &keyWindow{from: 1, to: 0}
+	// A window none of whose pairs traffic_index has reached searches nothing
+	// in traffic_index or traffic_annotation_index, while message_index still
+	// bounds by the window's pair request_id range.
+	win := &keyWindow{from: 1, to: 0}
 	if keys.From.Valid {
-		planner.window = &keyWindow{from: keys.From.Int64, to: keys.To.Int64}
+		win.from, win.to = keys.From.Int64, keys.To.Int64
 	}
+	if keys.ReqFrom.Valid {
+		win.hasReqRange = true
+		win.reqFrom, win.reqTo = keys.ReqFrom.String, keys.ReqTo.String
+	}
+	planner.window = win
 	walk, err := newPlannedTrafficMatch(q.Text, q.Exclusion, nil, planner)
 	if err != nil {
 		return nil, err

@@ -74,9 +74,15 @@ const (
 	textPlanWalk
 )
 
-// keyWindow is a range of index keys, from and to inclusive.
+// keyWindow is the range of index keys and pair ids a walking condition
+// searches, inclusive. traffic_index and traffic_annotation_index bound by
+// [from, to] on traffic_index_key.id; message_index bounds by [reqFrom, reqTo]
+// on message_index_key.request_id because message_index_key.id follows
+// message arrival order rather than parent pair capture order.
 type keyWindow struct {
-	from, to int64
+	from, to       int64
+	hasReqRange    bool
+	reqFrom, reqTo string
 }
 
 // textPlanner decides, for each text condition on heads or bodies, whether

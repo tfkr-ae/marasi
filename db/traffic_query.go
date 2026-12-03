@@ -67,6 +67,9 @@ const (
 	// presence (:*), text (:"..."), regex, or member fields
 	// (test_case.category, test_case.tags).
 	fieldTestCase
+	// fieldMessageText matches pairs by stored WebSocket messages or stream
+	// messages: :* for presence, :"..." and regex(...) over message_index.
+	fieldMessageText
 )
 
 // member is true for a pair linked to the target bound to its ?. It is an
@@ -85,6 +88,7 @@ var (
 	launchpadLinks = linkTables[domain.LinkLaunchpad]
 	findingLinks   = linkTables[domain.LinkFinding]
 	testCaseLinks  = linkTables[domain.LinkTestCase]
+	websocketLinks = linkTable{table: "websocket_connections", column: "id", noun: "WebSocket connection"}
 )
 
 // launchpadMember is true for a pair linked to the launchpad bound to its ?.
@@ -196,15 +200,18 @@ var trafficFields = map[string]trafficField{
 	"launchpad": {kind: fieldLink, links: launchpadLinks},
 	"finding":   {kind: fieldFinding, links: findingLinks},
 	"test_case": {kind: fieldTestCase, links: testCaseLinks},
+	"websocket": {kind: fieldLink, links: websocketLinks},
 	"sitemap":   {kind: fieldSitemap, column: "pair_sitemap"},
 	"highlight": {kind: fieldHighlight, column: "pair_highlight"},
 	"number":    {kind: fieldNumber, column: "pair_number"},
 
-	"request_head":  {kind: fieldIndexedText, column: "request_head"},
-	"request_body":  {kind: fieldIndexedText, column: "request_body"},
-	"response_head": {kind: fieldIndexedText, column: "response_head"},
-	"response_body": {kind: fieldIndexedText, column: "response_body"},
-	"note":          {kind: fieldIndexedText, column: "note"},
+	"request_head":      {kind: fieldIndexedText, column: "request_head"},
+	"request_body":      {kind: fieldIndexedText, column: "request_body"},
+	"response_head":     {kind: fieldIndexedText, column: "response_head"},
+	"response_body":     {kind: fieldIndexedText, column: "response_body"},
+	"note":              {kind: fieldIndexedText, column: "note"},
+	"websocket_message": {kind: fieldMessageText, column: messageKindWebSocket},
+	"stream_message":    {kind: fieldMessageText, column: messageKindStream},
 }
 
 var comparisonOperators = map[string]string{
@@ -592,6 +599,9 @@ func (t *queryTranslator) indexDriven(e *expr.Expr) bool {
 		if kind == fieldTestCase {
 			return len(path) == 0 || (len(path) == 1 && path[0] == "tags")
 		}
+		if kind == fieldMessageText {
+			return len(path) == 0
+		}
 		return kind == fieldIndexedText || kind == fieldMetadata || kind == fieldLink || kind == fieldHighlight
 	case regexFunction:
 		// A regex on indexed text reads its candidates from the index; a
@@ -604,7 +614,7 @@ func (t *queryTranslator) indexDriven(e *expr.Expr) bool {
 			return false
 		}
 		switch trafficFields[name].kind {
-		case fieldIndexedText:
+		case fieldIndexedText, fieldMessageText:
 			return len(path) == 0
 		case fieldFinding:
 			return len(path) == 0 || (len(path) == 1 && path[0] == "severity")
@@ -691,6 +701,8 @@ func (t *queryTranslator) has(e, lhs, rhs *expr.Expr) (string, error) {
 			return noteExists, nil
 		}
 		return t.textMatch(rhs, field.column)
+	case fieldMessageText:
+		return t.messageHas(lhs, rhs, name, field.column, path)
 	case fieldExactText:
 		return "", t.errorAt(e, "operator : is not supported on %s; use = or !=, with * at the start or end", name)
 	case fieldMetadata:
@@ -771,6 +783,7 @@ func (t *queryTranslator) textMatch(e *expr.Expr, column string) (string, error)
 		// a single match set and still drives the page from it.
 		search = t.bodySearch(bodyColumns, "", term, phrase) +
 			" UNION " + t.indexSearch("traffic_annotation_index", phrase) +
+			" UNION " + t.messageSearch("", term, phrase) +
 			" UNION " + t.findingTextSearch(term) +
 			" UNION " + t.testCaseTextSearch(term)
 		t.windowed = false
@@ -926,7 +939,7 @@ func (t *queryTranslator) comparison(e *expr.Expr, op string, lhs, rhs *expr.Exp
 	}
 
 	switch field.kind {
-	case fieldIndexedText:
+	case fieldIndexedText, fieldMessageText:
 		return "", t.errorAt(e, "operator %s is not supported on %s; use :, for example %s:\"text\"", op, name, name)
 
 	case fieldExactText:
