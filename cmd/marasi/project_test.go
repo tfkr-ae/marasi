@@ -343,12 +343,12 @@ func TestProjectListCommand(t *testing.T) {
 			t.Fatal(err)
 		}
 		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "../ignored", "project", "list")
-		want := fmt.Sprintf("NAME   MODIFIED              PROJECT\nalpha  2025-06-07T08:09:10Z  %s\nzeta   2026-01-02T03:04:05Z  %s\nNAME   MODIFIED              PROJECT\n", alpha, zeta)
+		want := fmt.Sprintf("NAME   MODIFIED              BYTES  PROJECT\nalpha  2025-06-07T08:09:10Z  5      %s\nzeta   2026-01-02T03:04:05Z  4      %s\nNAME   MODIFIED              BYTES  PROJECT\n", alpha, zeta)
 		if err != nil || stdout != want || stderr != "" {
 			t.Fatalf("wanted stdout %q, empty stderr, and nil error; got stdout %q, stderr %q, error %v", want, stdout, stderr, err)
 		}
 		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "project", "list", "--json")
-		wantJSON := fmt.Sprintf("{\"items\":[{\"name\":\"alpha\",\"project\":%q,\"modified_at\":\"2025-06-07T08:09:10Z\"},{\"name\":\"zeta\",\"project\":%q,\"modified_at\":\"2026-01-02T03:04:05Z\"}]}\n", alpha, zeta)
+		wantJSON := fmt.Sprintf("{\"items\":[{\"name\":\"alpha\",\"project\":%q,\"modified_at\":\"2025-06-07T08:09:10Z\",\"project_bytes\":5},{\"name\":\"zeta\",\"project\":%q,\"modified_at\":\"2026-01-02T03:04:05Z\",\"project_bytes\":4}]}\n", alpha, zeta)
 		if err != nil || stdout != wantJSON || stderr != "" {
 			t.Fatalf("wanted stdout %q, empty stderr, and nil error; got stdout %q, stderr %q, error %v", wantJSON, stdout, stderr, err)
 		}
@@ -426,12 +426,12 @@ func TestProjectListCommand(t *testing.T) {
 		}
 
 		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "project", "list")
-		want := fmt.Sprintf("NAME        MODIFIED              PROJECT\nalias       2025-06-07T08:09:10Z  %s\nalias-copy  2025-06-07T08:09:10Z  %s\ninside      2026-01-02T03:04:05Z  %s\nNAME        MODIFIED              PROJECT\n", canonicalTarget, canonicalTarget, inside)
+		want := fmt.Sprintf("NAME        MODIFIED              BYTES  PROJECT\nalias       2025-06-07T08:09:10Z  6      %s\nalias-copy  2025-06-07T08:09:10Z  6      %s\ninside      2026-01-02T03:04:05Z  6      %s\nNAME        MODIFIED              BYTES  PROJECT\n", canonicalTarget, canonicalTarget, inside)
 		if err != nil || stdout != want || stderr != "" {
 			t.Fatalf("wanted stdout %q, empty stderr, and nil error; got stdout %q, stderr %q, error %v", want, stdout, stderr, err)
 		}
 		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "project", "list", "--json")
-		wantJSON := fmt.Sprintf("{\"items\":[{\"name\":\"alias\",\"project\":%q,\"modified_at\":\"2025-06-07T08:09:10Z\"},{\"name\":\"alias-copy\",\"project\":%q,\"modified_at\":\"2025-06-07T08:09:10Z\"},{\"name\":\"inside\",\"project\":%q,\"modified_at\":\"2026-01-02T03:04:05Z\"}]}\n", canonicalTarget, canonicalTarget, inside)
+		wantJSON := fmt.Sprintf("{\"items\":[{\"name\":\"alias\",\"project\":%q,\"modified_at\":\"2025-06-07T08:09:10Z\",\"project_bytes\":6},{\"name\":\"alias-copy\",\"project\":%q,\"modified_at\":\"2025-06-07T08:09:10Z\",\"project_bytes\":6},{\"name\":\"inside\",\"project\":%q,\"modified_at\":\"2026-01-02T03:04:05Z\",\"project_bytes\":6}]}\n", canonicalTarget, canonicalTarget, inside)
 		if err != nil || stdout != wantJSON || stderr != "" {
 			t.Fatalf("wanted stdout %q, empty stderr, and nil error; got stdout %q, stderr %q, error %v", wantJSON, stdout, stderr, err)
 		}
@@ -481,6 +481,50 @@ func TestProjectListCommand(t *testing.T) {
 				t.Fatalf("wanted failure naming %s and no rows, got stdout %q, stderr %q, error %v", invalid, stdout, stderr, err)
 			}
 		})
+	})
+
+	t.Run("should count -wal and -shm files and print - for a size that cannot be read", func(t *testing.T) {
+		configDir := serviceConfigDir(t)
+		projectsDir := filepath.Join(configDir, "projects")
+		if err := os.Mkdir(projectsDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		modified := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+		live := filepath.Join(projectsDir, "live.marasi")
+		unknown := filepath.Join(projectsDir, "unknown.marasi")
+		for path, size := range map[string]int{live: 4096, live + "-wal": 1000, live + "-shm": 32768, unknown: 10} {
+			if err := os.WriteFile(path, make([]byte, size), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, path := range []string{live, unknown} {
+			if err := os.Chtimes(path, modified, modified); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// A -wal symlink to itself cannot be stat'ed.
+		if err := os.Symlink(unknown+"-wal", unknown+"-wal"); err != nil {
+			t.Skipf("creating symlink: %v", err)
+		}
+		canonicalLive, err := filepath.EvalSymlinks(live)
+		if err != nil {
+			t.Fatal(err)
+		}
+		canonicalUnknown, err := filepath.EvalSymlinks(unknown)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "project", "list")
+		want := fmt.Sprintf("NAME     MODIFIED              BYTES  PROJECT\nlive     2026-01-02T03:04:05Z  37864  %s\nunknown  2026-01-02T03:04:05Z  -      %s\nNAME     MODIFIED              BYTES  PROJECT\n", canonicalLive, canonicalUnknown)
+		if err != nil || stdout != want || stderr != "" {
+			t.Fatalf("wanted stdout %q, empty stderr, and nil error; got stdout %q, stderr %q, error %v", want, stdout, stderr, err)
+		}
+		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "project", "list", "--json")
+		wantJSON := fmt.Sprintf("{\"items\":[{\"name\":\"live\",\"project\":%q,\"modified_at\":\"2026-01-02T03:04:05Z\",\"project_bytes\":37864},{\"name\":\"unknown\",\"project\":%q,\"modified_at\":\"2026-01-02T03:04:05Z\",\"project_bytes\":null}]}\n", canonicalLive, canonicalUnknown)
+		if err != nil || stdout != wantJSON || stderr != "" {
+			t.Fatalf("wanted stdout %q, empty stderr, and nil error; got stdout %q, stderr %q, error %v", wantJSON, stdout, stderr, err)
+		}
 	})
 
 	t.Run("should name an unreadable projects directory", func(t *testing.T) {

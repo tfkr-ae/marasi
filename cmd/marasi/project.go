@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -47,9 +48,13 @@ var projectListCmd = &cobra.Command{
 		if jsonOutput {
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(service.ProjectList{Items: items})
 		}
-		table := newListTable(cmd.OutOrStdout(), "NAME", "MODIFIED", "PROJECT")
+		table := newListTable(cmd.OutOrStdout(), "NAME", "MODIFIED", "BYTES", "PROJECT")
 		for _, item := range items {
-			table.row(item.Name, item.ModifiedAt.Format(time.RFC3339), item.Project)
+			size := "-"
+			if item.ProjectBytes != nil {
+				size = strconv.FormatInt(*item.ProjectBytes, 10)
+			}
+			table.row(item.Name, item.ModifiedAt.Format(time.RFC3339), size, item.Project)
 		}
 		if err := table.flush(); err != nil {
 			return fmt.Errorf("writing project list: %w", err)

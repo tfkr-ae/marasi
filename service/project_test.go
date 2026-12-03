@@ -11,13 +11,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1029,19 +1029,92 @@ func TestListProjects(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := []ProjectListItem{
-			{Name: "alias", Project: canonicalProjectPath(t, target), ModifiedAt: targetTime},
-			{Name: "inside", Project: canonicalProjectPath(t, inside), ModifiedAt: insideTime},
-		}
-		if !slices.Equal(items, want) {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", want, items)
-		}
-
-		body, err := json.Marshal(items[0])
+		body, err := json.Marshal(items)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if wantJSON := fmt.Sprintf(`{"name":"alias","project":%q,"modified_at":"2025-06-07T08:09:10Z"}`, canonicalProjectPath(t, target)); string(body) != wantJSON {
+		wantJSON := fmt.Sprintf(`[{"name":"alias","project":%q,"modified_at":"2025-06-07T08:09:10Z","project_bytes":0},{"name":"inside","project":%q,"modified_at":"2026-01-02T03:04:05Z","project_bytes":0}]`, canonicalProjectPath(t, target), canonicalProjectPath(t, inside))
+		if string(body) != wantJSON {
+			t.Fatalf("\nwanted:\n%s\ngot:\n%s", wantJSON, body)
+		}
+	})
+
+	t.Run("should count each project's -wal and -shm files beside its target in its size", func(t *testing.T) {
+		configDir := t.TempDir()
+		projectsDir := ProjectsDir(configDir)
+		if err := CreateProjectsDir(configDir); err != nil {
+			t.Fatal(err)
+		}
+		writeSized := func(path string, size int) {
+			t.Helper()
+			if err := os.WriteFile(path, make([]byte, size), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		bare := filepath.Join(projectsDir, "bare.marasi")
+		writeSized(bare, 100)
+		live := filepath.Join(projectsDir, "live.marasi")
+		writeSized(live, 4096)
+		writeSized(live+"-wal", 2048)
+		writeSized(live+"-shm", 32768)
+		target := filepath.Join(t.TempDir(), "target.marasi")
+		writeSized(target, 10)
+		writeSized(target+"-wal", 5)
+		alias := filepath.Join(projectsDir, "alias.marasi")
+		if err := os.Symlink(target, alias); err != nil {
+			t.Skipf("creating symlink: %v", err)
+		}
+		// A sidecar beside the symlink is not the one SQLite writes, since
+		// Marasi opens the canonical path, so it is not counted.
+		writeSized(alias+"-wal", 999)
+
+		items, err := ListProjects(configDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]int64{}
+		for _, item := range items {
+			if item.ProjectBytes == nil {
+				t.Fatalf("\nwanted:\na size for %s\ngot:\nnull", item.Name)
+			}
+			got[item.Name] = *item.ProjectBytes
+		}
+		want := map[string]int64{"alias": 15, "bare": 100, "live": 4096 + 2048 + 32768}
+		if !maps.Equal(got, want) {
+			t.Fatalf("\nwanted:\n%v\ngot:\n%v", want, got)
+		}
+	})
+
+	t.Run("should list a project whose size cannot be read with a null size", func(t *testing.T) {
+		configDir := t.TempDir()
+		projectsDir := ProjectsDir(configDir)
+		if err := CreateProjectsDir(configDir); err != nil {
+			t.Fatal(err)
+		}
+		readable := filepath.Join(projectsDir, "readable.marasi")
+		unreadable := filepath.Join(projectsDir, "unreadable.marasi")
+		for _, path := range []string{readable, unreadable} {
+			if err := os.WriteFile(path, []byte("data"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// A -wal symlink to itself cannot be stat'ed, and the error is not
+		// "does not exist", so the size is unknown.
+		if err := os.Symlink(unreadable+"-wal", unreadable+"-wal"); err != nil {
+			t.Skipf("creating symlink: %v", err)
+		}
+
+		items, err := ListProjects(configDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := json.Marshal(items)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantJSON := fmt.Sprintf(`[{"name":"readable","project":%q,"modified_at":%q,"project_bytes":4},{"name":"unreadable","project":%q,"modified_at":%q,"project_bytes":null}]`,
+			canonicalProjectPath(t, readable), items[0].ModifiedAt.Format(time.RFC3339Nano), canonicalProjectPath(t, unreadable), items[1].ModifiedAt.Format(time.RFC3339Nano))
+		if string(body) != wantJSON {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%s", wantJSON, body)
 		}
 	})

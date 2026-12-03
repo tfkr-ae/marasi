@@ -34,12 +34,16 @@ func CreateProjectsDir(configDir string) error {
 	return nil
 }
 
-// ProjectListItem is one named project: its name, canonical path, and the
-// project file's modification time in UTC.
+// ProjectListItem is one named project: its name, canonical path, the
+// project file's modification time in UTC, and its size on disk.
 type ProjectListItem struct {
 	Name       string    `json:"name"`
 	Project    string    `json:"project"`
 	ModifiedAt time.Time `json:"modified_at"`
+	// ProjectBytes is the project's size on disk in bytes, as the dashboard
+	// reports it for the open project: the file plus its -wal and -shm
+	// files. It is null when one of them cannot be read.
+	ProjectBytes *int64 `json:"project_bytes"`
 }
 
 // ProjectList is the body of the project list: the CLI's --json output and
@@ -51,7 +55,8 @@ type ProjectList struct {
 // ListProjects lists the named projects in configDir's projects directory,
 // sorted by name. It follows symlinks, so two symlinks to one file are two
 // items (docs/adr/2026-10-06-project-list-follows-symlinks.md), each with
-// its target's modification time, and skips directories. A missing projects
+// its target's modification time and size, and skips directories. Sizes come
+// from a stat of each file; no project is opened. A missing projects
 // directory is an empty list.
 func ListProjects(configDir string) ([]ProjectListItem, error) {
 	projectsDir := ProjectsDir(configDir)
@@ -80,11 +85,18 @@ func ListProjects(configDir string) ([]ProjectListItem, error) {
 		if err != nil {
 			return nil, fmt.Errorf("resolving project %s: %w", path, err)
 		}
-		items = append(items, ProjectListItem{
+		item := ProjectListItem{
 			Name:       strings.TrimSuffix(entry.Name(), projectSuffix),
 			Project:    canonicalPath,
 			ModifiedAt: info.ModTime().UTC(),
-		})
+		}
+		// SQLite keeps the -wal and -shm files beside the path it opened,
+		// which is the canonical path. A size that cannot be read is null
+		// rather than failing the list.
+		if size, err := projectBytes(canonicalPath); err == nil {
+			item.ProjectBytes = &size
+		}
+		items = append(items, item)
 	}
 	slices.SortFunc(items, func(left, right ProjectListItem) int {
 		return strings.Compare(left.Name, right.Name)
