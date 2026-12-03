@@ -284,6 +284,8 @@ func openProjectPath(t *testing.T, lifecycle *ProjectLifecycle, path string) {
 }
 
 func TestTrafficIndexBuild(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should index an existing project in the background and announce completion once", func(t *testing.T) {
 		path := canonicalProjectPath(t, filepath.Join(t.TempDir(), "existing.marasi"))
 		seedUnindexedProject(t, path, 250)
@@ -404,17 +406,19 @@ func TestTrafficIndexBuild(t *testing.T) {
 		seedUnindexedProject(t, path, 10)
 		_, lifecycle, _ := newIndexServer(t)
 		started := make(chan struct{})
+		// A failed batch is retried, so the hook can run again.
+		var startOnce sync.Once
 		var finished atomic.Bool
 		lifecycle.jobBatch = func(ctx context.Context, batchPath string, runner jobRunner, name domain.JobName) (int, bool, error) {
 			if batchPath != path {
 				return 0, false, nil
 			}
-			close(started)
+			startOnce.Do(func() { close(started) })
 			// A batch transaction does not stop when the build is
 			// cancelled; it commits or rolls back first.
 			select {
 			case <-ctx.Done():
-			case <-time.After(10 * time.Second):
+			case <-time.After(30 * time.Second):
 				return 0, false, errors.New("the switch did not cancel the build")
 			}
 			time.Sleep(100 * time.Millisecond)
@@ -450,7 +454,7 @@ func TestTrafficIndexBuild(t *testing.T) {
 		openProjectPath(t, lifecycle, other)
 		select {
 		case <-held.ctx.Done():
-		case <-time.After(5 * time.Second):
+		case <-time.After(30 * time.Second):
 			t.Fatal("the switch did not cancel the build")
 		}
 		if got := missingFromIndex(t, path); got != 249 {

@@ -74,6 +74,8 @@ func describeStreamEvents(events []any) string {
 func isEnded(event any) bool { _, ok := event.(domain.StreamedPairEnded); return ok }
 
 func TestStreamedPairEvents(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should announce a gRPC call's start, each message in order and its end with the trailers", func(t *testing.T) {
 		var events streamEvents
 		call := startGRPCCall(t, events.install(t))

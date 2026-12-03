@@ -26,6 +26,8 @@ const (
 )
 
 func TestProxy_ForwardCheckpointStreamText(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should encode an edited text form, so the origin gets a well-formed message with the new string, and forward an unedited message byte for byte", func(t *testing.T) {
 		call := startGRPCCall(t, func(proxy *Proxy) { proxy.SetStreamIntercept(true) })
 		call.client.data(1, false, grpcEnvelope(0, protoAlice))
@@ -76,6 +78,8 @@ func TestProxy_ForwardCheckpointStreamText(t *testing.T) {
 }
 
 func TestProxy_InjectStreamText(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should encode an injected text form and send it in an envelope, the same bytes a Checkpoint text edit gives", func(t *testing.T) {
 		call := startGRPCCall(t)
 		req := callPair(t, call)
@@ -92,7 +96,7 @@ func TestProxy_InjectStreamText(t *testing.T) {
 		req := callPair(t, call)
 		call.client.data(1, false, grpcEnvelope(0, protoAlice))
 		awaitData(t, call.upstream, "the origin", call.id, grpcEnvelope(0, protoAlice))
-		_, err := call.proxy.InjectStreamText(context.Background(), req.ID, "request", "1:VARINT nope", StreamInjectOptions{})
+		_, err := call.proxy.InjectStreamText(context.Background(), req.ID, "request", "1:VARINT nope", "", StreamInjectOptions{})
 		if !errors.Is(err, ErrStreamText) || !errors.Is(err, protoscope.ErrSyntax) || !strings.Contains(err.Error(), "line 1 column 10") {
 			t.Fatalf("the refusal\nwanted:\n%v at line 1 column 10\ngot:\n%v", ErrStreamText, err)
 		}
@@ -108,7 +112,7 @@ func TestProxy_InjectStreamText(t *testing.T) {
 func injectTextOnceCarried(t *testing.T, proxy *Proxy, pair uuid.UUID, text string) domain.StreamMessage {
 	t.Helper()
 	awaitCarried(t, proxy, pair, domain.StreamDirectionRequest)
-	message, err := proxy.InjectStreamText(context.Background(), pair, domain.StreamDirectionRequest, text, StreamInjectOptions{})
+	message, err := proxy.InjectStreamText(context.Background(), pair, domain.StreamDirectionRequest, text, "", StreamInjectOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,6 +120,8 @@ func injectTextOnceCarried(t *testing.T, proxy *Proxy, pair uuid.UUID, text stri
 }
 
 func TestH2Engine_StreamMessageSetText(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should send what set_text encodes to, the same bytes a Checkpoint text edit gives, and leave other messages byte for byte", func(t *testing.T) {
 		call := startGRPCCall(t, withStreamExtension(t, "rewriter", `
 			function processStreamMessage(message)

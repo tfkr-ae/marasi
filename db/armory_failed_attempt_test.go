@@ -11,6 +11,7 @@ import (
 )
 
 func TestArmoryRepo_FailedAttempts(t *testing.T) {
+	t.Parallel()
 	t.Run("should keep a run's failed attempts, oldest first, after the project is reopened", func(t *testing.T) {
 		path := t.TempDir() + "/project.marasi"
 		writeNewProject(t, path)

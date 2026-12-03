@@ -10,6 +10,8 @@ import (
 )
 
 func TestTrafficQueryValidateRoute(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should return 204 for a valid query and exclusion", func(t *testing.T) {
 		p := setupTrafficListProject(t, "text/plain")
 

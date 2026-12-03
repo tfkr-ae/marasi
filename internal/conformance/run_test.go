@@ -364,6 +364,39 @@ func TestRunChecksCheckpointRunsHeldItems(t *testing.T) {
 			t.Fatalf("\nwanted:\na passing result\ngot:\n%+v", outcome.Results)
 		}
 	})
+
+	t.Run("should fail a checkpoint-edit-named run whose proxy held nothing", func(t *testing.T) {
+		f := newFixture(t, nil)
+		f.suite.got[RunCheckpointEditNamed] = recordings(baseline)
+		f.settings.Runs = []RunName{RunCheckpointEditNamed}
+		f.settings.Launch = func(context.Context, Suite, RunName, string) (Proxy, error) {
+			return holdingStandIn{standIn{f.suite.traffic}, false}, nil
+		}
+		outcome := run(t, f.settings)
+
+		if len(outcome.Results) != 1 || !errors.Is(outcome.Results[0].Err, ErrNotHeld) {
+			t.Fatalf("\nwanted:\n%v\ngot:\n%+v", ErrNotHeld, outcome.Results)
+		}
+	})
+}
+
+// baseSuite is a fakeSuite that supports only BaseRuns.
+type baseSuite struct{ *fakeSuite }
+
+func (b baseSuite) Runs() []RunName { return BaseRuns }
+
+func TestRunSkipsRunsASuiteDoesNotSupport(t *testing.T) {
+	t.Run("should run checkpoint-edit-named only for a suite that lists it", func(t *testing.T) {
+		f := newFixture(t, nil)
+		f.suite.got[RunCheckpointEditNamed] = recordings(baseline)
+		f.settings.Runs = []RunName{RunProxy, RunCheckpointEditNamed}
+		f.settings.Suites = []Suite{baseSuite{f.suite}}
+		outcome := run(t, f.settings)
+
+		if len(outcome.Results) != 1 || outcome.Results[0].Run != RunProxy {
+			t.Fatalf("\nwanted:\nthe proxy run only\ngot:\n%+v", outcome.Results)
+		}
+	})
 }
 
 func TestRunDirectMergesTheBaseline(t *testing.T) {

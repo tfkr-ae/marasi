@@ -18,6 +18,8 @@ import (
 )
 
 func TestStoredResponseHead(t *testing.T) {
+	t.Parallel()
+
 	cases := []struct {
 		name string
 		raw  string
@@ -98,6 +100,8 @@ func (s *deflateStream) end() string {
 }
 
 func TestProxy_JoinedSSEResponse(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should join an HTTP/1.1 SSE response preserving head and event delimiters, rejecting while live", func(t *testing.T) {
 		origin := newH1ScriptedOrigin(t)
 		proxy, addr, captured := serveFramingProxy(t, nil)

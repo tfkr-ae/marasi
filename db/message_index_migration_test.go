@@ -16,7 +16,7 @@ import (
 	"github.com/tfkr-ae/marasi/domain"
 )
 
-const messageIndexMigrationVersion = 38
+const messageIndexMigrationVersion = 39
 
 func TestMessageIndexMigration(t *testing.T) {
 	t.Parallel()

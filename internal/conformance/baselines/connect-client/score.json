@@ -23,6 +23,13 @@
       "cases": 6767
     },
     {
+      "run": "checkpoint-edit-named",
+      "target": "reference",
+      "approach": "connect-plain",
+      "matched": 6767,
+      "cases": 6767
+    },
+    {
       "run": "extension",
       "target": "reference",
       "approach": "connect-plain",

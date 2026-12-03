@@ -170,6 +170,14 @@ _Avoid_: rebuilt request, reassembled body, replay request
 A gRPC, gRPC-Web or Connect stream message's protobuf payload decoded without a schema into protoscope-compatible text that states each field's wire type, so encoding it gives back the exact bytes. Computed on read, never stored. Not the text form of an HTTP/2 pair.
 _Avoid_: prototext, textproto, JSON form, pretty payload
 
+**Protobuf schema**:
+A named set of protobuf message and service definitions stored in the open project, added from `.proto` files, a descriptor set, or a reflection fetch from an origin. Adding one under an existing name replaces it. No two schemas in a project define the same method. A gRPC, gRPC-Web or Connect pair matches the schema that defines the method its path names.
+_Avoid_: proto, descriptor, schema on its own (which also means a database schema)
+
+**Protobuf named form**:
+A gRPC, gRPC-Web or Connect stream message's protobuf payload decoded with the schema of its pair's method into text that names each field, the way protobuf's own text format does. Encoding it re-encodes that message from the schema, so an edited message may not keep its original byte layout. Computed on read, never stored. Shown instead of the protobuf text form when a schema matches.
+_Avoid_: prototext, textproto, schema form, typed form
+
 **Waypoint**:
 A pairing of an original host:port with an override host:port, stored in the open project and identified by the original host:port.
 _Avoid_: host override, redirect, DNS override, way point
@@ -215,7 +223,7 @@ A marked slot in an Armory template.
 _Avoid_: insertion point, fuzz point, placeholder
 
 **Message-form body**:
-The body of an Armory template that names a message framing (gRPC, gRPC-Web or Connect), written as the text form of each of its messages under a separator. For every request a run sends, Marasi encodes each message and puts it back in its envelope, so every length follows the payloads. A Connect unary body is a single message with no envelope.
+The body of an Armory template or a launch that names a message framing (gRPC, gRPC-Web or Connect), written as each of its messages under a separator that says whether the message is in its protobuf text form or its protobuf named form. For every request it sends, Marasi encodes each message, a named one against the protobuf schema that defines the method in that request's path, and puts it back in its envelope, so every length follows the payloads. A Connect unary body is a single message with no envelope.
 _Avoid_: joined request (the bytes that went to the origin, not an editable template), stream template, protobuf template
 
 **Attack type**:

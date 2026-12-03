@@ -17,6 +17,8 @@ import (
 )
 
 func TestChromeControlRoutes(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should publish mutations from the serialized chrome operation", func(t *testing.T) {
 		server := newChromeHTTPServer(t, ListenerStatus{Status: ListenerInactive})
 		subscriber := server.events.subscribe()

@@ -163,6 +163,8 @@ func (s *upstreamProxyService) originHost() string {
 }
 
 func TestUpstreamProxyRouting(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should send browser traffic through the selected HTTP upstream proxy", func(t *testing.T) {
 		service := newUpstreamProxyService(t)
 		fake := upstreamtest.NewHTTP(t)
@@ -509,6 +511,8 @@ func TestUpstreamProxySelection(t *testing.T) {
 }
 
 func TestUpstreamProxyFailsClosed(t *testing.T) {
+	t.Parallel()
+
 	cases := []struct {
 		name      string
 		behaviour upstreamtest.Behaviour

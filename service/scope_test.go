@@ -18,6 +18,8 @@ import (
 )
 
 func TestScopeCheck(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should check the live scope and return the parsed URL and matching rule", func(t *testing.T) {
 		scope := compass.NewScope(false)
 		if err := scope.AddRule(`example\.com:8443`, "host", false); err != nil {
@@ -60,6 +62,8 @@ func TestScopeCheck(t *testing.T) {
 }
 
 func TestScopeCheckConcurrentLuaEdits(t *testing.T) {
+	t.Parallel()
+
 	for _, test := range []struct {
 		name   string
 		script string
@@ -166,6 +170,8 @@ end`,
 }
 
 func TestScopeCheckValidation(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should validate the body and URL before checking for a missing scope", func(t *testing.T) {
 		server := newTestServer(&marasi.Proxy{}, func() {})
 		subscriber := server.events.subscribe()
@@ -229,6 +235,8 @@ func TestScopeCheckValidation(t *testing.T) {
 }
 
 func TestScopeCheckURLAndRules(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should prefix missing schemes and keep explicit schemes", func(t *testing.T) {
 		tests := []struct {
 			name      string
@@ -344,6 +352,8 @@ func TestScopeCheckURLAndRules(t *testing.T) {
 }
 
 func TestScopeCheckCompassEnabled(t *testing.T) {
+	t.Parallel()
+
 	for _, test := range []struct {
 		name      string
 		extension *extensions.Runtime
@@ -373,6 +383,8 @@ func TestScopeCheckCompassEnabled(t *testing.T) {
 }
 
 func TestScopeCheckNewProjectCompass(t *testing.T) {
+	t.Parallel()
+
 	lifecycle, proxy, dir := newTestProjectLifecycle(t)
 	path := canonicalProjectPath(t, filepath.Join(dir, "new.marasi"))
 	if err := lifecycle.Open(context.Background(), path); err != nil {
@@ -415,6 +427,8 @@ func TestScopeCheckNewProjectCompass(t *testing.T) {
 }
 
 func TestScopeList(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should list includes and excludes sorted by pattern then match type with the default policy", func(t *testing.T) {
 		scope := compass.NewScope(true)
 		for _, rule := range []struct {

@@ -209,6 +209,8 @@ func closedAddress(t *testing.T) string {
 }
 
 func TestProxyErrorResponse_NoResponseFromOrigin(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should answer an unreachable origin with a 502 naming the cause, store it and log it", func(t *testing.T) {
 		h := startProxyErrorHarness(t, WithDefaultModifierPipeline())
 		address := closedAddress(t)
@@ -263,6 +265,8 @@ func failingModifier(*Proxy, *Pair) error {
 }
 
 func TestProxyErrorResponse_GoModifierError(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should stop the request and answer a 502 naming the cause when a Go request modifier fails", func(t *testing.T) {
 		h := startProxyErrorHarness(t, WithDefaultModifierPipeline())
 		h.proxy.AddRequestPairModifier(failingModifier)
@@ -357,6 +361,8 @@ func TestProxyErrorResponse_GoModifierError(t *testing.T) {
 }
 
 func TestProxyErrorResponse_Loop(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should answer a request to the proxy's own listener with a proxy error response, store it and log it", func(t *testing.T) {
 		h := startProxyErrorHarness(t, WithDefaultModifierPipeline())
 
@@ -378,6 +384,8 @@ func halfEditingModifier(_ *Proxy, pair *Pair) error {
 }
 
 func TestProxyErrorResponse_GoResponseModifierError(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should answer a 502 naming the cause, store it and log it when a Go response modifier fails", func(t *testing.T) {
 		h := startProxyErrorHarness(t, func(proxy *Proxy) error {
 			proxy.AddRequestPairModifier(SetupRequestModifier)
@@ -414,6 +422,8 @@ func TestProxyErrorResponse_GoResponseModifierError(t *testing.T) {
 }
 
 func TestProxyErrorResponse_ClientLegFailure(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should answer a 502 naming the cause and log it when the response cannot be written for the client", func(t *testing.T) {
 		h := startProxyErrorHarness(t, func(proxy *Proxy) error {
 			proxy.AddRequestPairModifier(SetupRequestModifier)

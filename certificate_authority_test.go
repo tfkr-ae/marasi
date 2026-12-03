@@ -36,6 +36,8 @@ func readMartianCA(t *testing.T) *x509.Certificate {
 }
 
 func TestNewCertificateAuthority(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should make the CA Martian made", func(t *testing.T) {
 		want := readMartianCA(t)
 		got, key, err := newCertificateAuthority("Marasi", "Marasi Authority", time.Hour)

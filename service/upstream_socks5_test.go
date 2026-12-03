@@ -35,6 +35,8 @@ func (s *upstreamProxyService) internalHost() string {
 }
 
 func TestSOCKS5UpstreamProxy(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should send browser traffic through a SOCKS5 upstream proxy that resolves the hostname", func(t *testing.T) {
 		service := newUpstreamProxyService(t)
 		fake := socksService(t, service, func(fake *upstreamtest.Proxy) string { return fake.URL("socks5", "", "") })
@@ -138,6 +140,8 @@ func (s *upstreamProxyService) upgradeAt(t *testing.T, host, path string) int {
 }
 
 func TestSOCKS5UpstreamProxyFailsClosed(t *testing.T) {
+	t.Parallel()
+
 	cases := []struct {
 		name      string
 		behaviour upstreamtest.Behaviour

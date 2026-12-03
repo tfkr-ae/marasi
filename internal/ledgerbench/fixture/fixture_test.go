@@ -117,6 +117,13 @@ func TestBuild(t *testing.T) {
 
 func TestManifest(t *testing.T) {
 	t.Parallel()
+	if raceEnabled {
+		// It checks the facts Build plants, which the race detector does not
+		// change, and its 2,500 pair build takes over 5 minutes under it.
+		// TestBuild runs Build's concurrent generation under the race
+		// detector; CI's test-norace job runs this.
+		t.Skip("checks the planted facts; the race detector only slows the build")
+	}
 	path := filepath.Join(t.TempDir(), "facts.marasi")
 	const pairs = 2500
 	built, err := fixture.Build(path, testConfig(3, pairs))

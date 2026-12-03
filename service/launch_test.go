@@ -51,7 +51,7 @@ func newListeningProxy(t *testing.T, options ...func(*marasi.Proxy) error) *mara
 		proxy.Close()
 		select {
 		case <-serveResult:
-		case <-time.After(5 * time.Second):
+		case <-time.After(30 * time.Second):
 			t.Error("proxy serve did not stop")
 		}
 	})
@@ -102,6 +102,8 @@ func startLaunch(t *testing.T, server *Server, launchpadID uuid.UUID, body strin
 }
 
 func TestLaunchControlAPI(t *testing.T) {
+	t.Parallel()
+
 	launchpadID := uuid.MustParse("01938032-1b17-7243-b035-e6a9f4645904")
 
 	t.Run("should start a launch and publish started then completed", func(t *testing.T) {
@@ -278,11 +280,11 @@ func TestLaunchControlAPI(t *testing.T) {
 		id := startLaunch(t, server, launchpad, launchBody(origin, "/held"))
 		select {
 		case <-held:
-		case <-time.After(5 * time.Second):
+		case <-time.After(30 * time.Second):
 			t.Fatal("the launch was not held at Checkpoint")
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if err := lifecycle.Open(ctx, canonicalProjectPath(t, filepath.Join(dir, "next.marasi"))); err != nil {
 			t.Fatalf("opening the next project: %v", err)

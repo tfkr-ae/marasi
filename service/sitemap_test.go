@@ -61,6 +61,8 @@ func formatSitemapItems(items []domain.SitemapChild) string {
 }
 
 func TestTrafficSitemap(t *testing.T) {
+	t.Parallel()
+
 	p := setupTrafficListProject(t)
 	p.capture(t, "api.x.com", "/users/42", "application/json", 200)
 	p.capture(t, "api.x.com", "/users/43?full=1", "application/json", 502)
@@ -154,6 +156,8 @@ func TestTrafficSitemap(t *testing.T) {
 }
 
 func TestSitemapEvents(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should name the leaf node on traffic.request", func(t *testing.T) {
 		server := newTestServer(nil, func() {})
 		subscriber := server.events.subscribe()

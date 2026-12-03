@@ -49,6 +49,8 @@ func grpcStatusOf(items []grpcStatusBody) map[uuid.UUID]int {
 }
 
 func TestTrafficGRPCStatus(t *testing.T) {
+	t.Parallel()
+
 	invalidArgument, permissionDenied := 3, 7
 
 	t.Run("should show a pair's grpc-status in a pair read and the traffic list, and none for a pair that is not gRPC", func(t *testing.T) {

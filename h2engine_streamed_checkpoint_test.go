@@ -44,6 +44,8 @@ func awaitStreamItems(t *testing.T, proxy *Proxy, n int) []domain.CheckpointItem
 }
 
 func TestH2Engine_CheckpointStreamMessages(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should hold a client message while the origin's messages reach the client, and send the client's later messages after it once forwarded", func(t *testing.T) {
 		call := startGRPCCall(t, withStreamExtension(t, "checkpoint", holdClientMessages))
 		call.client.data(1, false, grpcEnvelope(0, "one"))

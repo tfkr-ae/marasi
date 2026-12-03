@@ -16,6 +16,12 @@ type LiveMessage struct {
 	PairID uuid.UUID
 	// Direction is "request" or "response".
 	Direction string
+	// Path is the pair's request path, without its query, which with
+	// Direction and ContentType decides the text form (TextSubject).
+	Path string
+	// ProtoSchemas are the open project's protobuf schemas
+	// (TextSubject.ProtoSchemas).
+	ProtoSchemas ProtoSchemas
 	// Framing is the direction's message framing.
 	Framing Framing
 	// ContentType is the content type of the direction's head, which
@@ -62,26 +68,46 @@ func IsTrailersFrame(framing Framing, flags byte) bool {
 	return framing == FramingGRPCWeb && flags&flagTrailers != 0
 }
 
+// flagEndStream is the envelope flag bit of a Connect end-of-stream
+// message.
+const flagEndStream = 0x02
+
+// IsEndOfStream reports whether a message with flags is a Connect
+// end-of-stream message, whose payload is JSON (the end-of-stream error
+// and trailers) whatever codec the content type names.
+func IsEndOfStream(framing Framing, flags byte) bool {
+	return framing == FramingConnect && flags&flagEndStream != 0
+}
+
 // Uncompressed is flags with the compressed flag cleared: the flags of an
 // edited message, which goes out uncompressed.
 func Uncompressed(flags byte) byte {
 	return flags &^ flagCompressed
 }
 
-// Text is the payload in its text form (TextForm), and false when the
-// framing and codec have none or the payload is compressed with an encoding
-// the proxy does not decode.
-func (m *LiveMessage) Text() (string, bool) {
-	if m.ReadOnly {
-		return "", false
-	}
-	return TextForm(m.ContentType, m.Payload)
+// TextSubject is what decides the message's text form.
+func (m *LiveMessage) TextSubject() TextSubject {
+	return TextSubject{Path: m.Path, Direction: m.Direction, ContentType: m.ContentType, Flags: m.Flags, ProtoSchemas: m.ProtoSchemas}
 }
 
-// SetText replaces the payload with what text encodes to (FromText). Text
-// that cannot be encoded is refused, and the payload is unchanged.
-func (m *LiveMessage) SetText(text string) error {
-	payload, err := FromText(m.ContentType, text)
+// Text is the payload in its text form in want, "" for the default
+// (TextSubject.TextIn), and false when the framing and codec have none or
+// the payload is compressed with an encoding the proxy does not decode.
+// FormNamed for a message no schema matches fails with ErrNoSchema.
+func (m *LiveMessage) Text(want Form) (string, bool, error) {
+	if m.ReadOnly {
+		return "", false, nil
+	}
+	text, _, ok, err := m.TextSubject().TextIn(m.Payload, want)
+	return text, ok, err
+}
+
+// SetText replaces the payload with what text in form encodes to
+// (TextSubject.Edit): form "" is the form Text shows by default, and text
+// equal to the payload's text is no change. Text that cannot be encoded
+// is refused, and the payload is unchanged.
+func (m *LiveMessage) SetText(text string, form Form) error {
+	payload, err := m.TextSubject().Edit(m.Payload, text, form)
 	if err != nil {
 		return err
 	}

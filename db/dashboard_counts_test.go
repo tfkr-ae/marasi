@@ -278,8 +278,13 @@ func TestDashboardCounts_IncompleteJobDoesNotScan(t *testing.T) {
 	t.Run("should return the counts so far quickly, not complete, on a large project before the job runs", func(t *testing.T) {
 		path, conn := projectBeforePairNumbers(t)
 		// 2,000 intercepted pairs with 32 KB bodies: metadata sits after the
-		// bodies, so a scan would read about 64 MB.
+		// bodies, so a scan would read about 64 MB. Under the race detector
+		// the reads are not timed, because SQLite runs about 25 times slower
+		// there, so the bodies only need to exist; CI's test-norace job times them.
 		body := strings.Repeat("x", 32<<10)
+		if raceEnabled {
+			body = "x"
+		}
 		tx := conn.MustBegin()
 		for _, id := range ascendingIDs(t, 2000) {
 			_, err := tx.Exec(`INSERT INTO request(id, scheme, method, host, path, request_raw, response_raw, metadata, requested_at)
@@ -307,7 +312,7 @@ func TestDashboardCounts_IncompleteJobDoesNotScan(t *testing.T) {
 			t.Errorf("DashboardCounts() = %d pairs, %d intercepted, complete %v; want 2000, 0, false",
 				counts.Pairs, counts.Intercepted, counts.Complete[domain.JobInterceptedCount])
 		}
-		if elapsed > 50*time.Millisecond {
+		if !raceEnabled && elapsed > 50*time.Millisecond {
 			t.Errorf("DashboardCounts() took %s, want at most 50ms", elapsed)
 		}
 		started = time.Now()
@@ -316,7 +321,7 @@ func TestDashboardCounts_IncompleteJobDoesNotScan(t *testing.T) {
 		if err != nil || got != 0 {
 			t.Errorf("CountIntercepted() = %d, %v before the job ran, want 0", got, err)
 		}
-		if elapsed > 50*time.Millisecond {
+		if !raceEnabled && elapsed > 50*time.Millisecond {
 			t.Errorf("CountIntercepted() took %s, want at most 50ms", elapsed)
 		}
 
@@ -329,6 +334,7 @@ func TestDashboardCounts_IncompleteJobDoesNotScan(t *testing.T) {
 // fold fails part way leaves the count for the next open to fold once
 // (ticket 27).
 func TestClose_FoldsThePairCountAtomically(t *testing.T) {
+	t.Parallel()
 	t.Run("should count a session's captures once after the fold fails on close", func(t *testing.T) {
 		path, repo := fileProject(t)
 		for range 3 {

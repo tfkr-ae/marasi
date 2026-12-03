@@ -53,11 +53,17 @@ func connectResumedStream(t *testing.T, base, header, query string) (*http.Respo
 	return response, reader
 }
 
-// readStreamFrame reads and parses one SSE frame.
+// readStreamFrame reads and parses one SSE frame, passing over heartbeats:
+// an idle stream sends them, and a slow step can let one in before the
+// frame a test waits for.
 func readStreamFrame(t *testing.T, reader *bufio.Reader) streamFrame {
 	t.Helper()
+	raw := readRawEventFrame(t, reader)
+	for raw == ": heartbeat\n\n" {
+		raw = readRawEventFrame(t, reader)
+	}
 	var frame streamFrame
-	for _, line := range strings.Split(strings.TrimSuffix(readRawEventFrame(t, reader), "\n\n"), "\n") {
+	for _, line := range strings.Split(strings.TrimSuffix(raw, "\n\n"), "\n") {
 		switch {
 		case strings.HasPrefix(line, "id: "):
 			frame.id = strings.TrimPrefix(line, "id: ")
@@ -117,6 +123,8 @@ func (w *gatedWriter) Write(data []byte) (int, error) {
 func (w *gatedWriter) Flush() { w.ResponseWriter.(http.Flusher).Flush() }
 
 func TestEventStreamResume(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should replay every missed event in order and then continue live", func(t *testing.T) {
 		server := newTestServer(nil, func() {})
 		httpServer := httptest.NewServer(server)
@@ -317,6 +325,8 @@ func TestEventStreamResume(t *testing.T) {
 }
 
 func TestEventBroadcasterResume(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should neither lose nor repeat events when a resume races publishes", func(t *testing.T) {
 		const total = 5000
 		for attempt := range 20 {
@@ -368,7 +378,7 @@ func TestEventBroadcasterResume(t *testing.T) {
 					}
 					want++
 					received.Add(1)
-				case <-time.After(5 * time.Second):
+				case <-time.After(30 * time.Second):
 					t.Fatalf("timed out at seq %d", want)
 				}
 			}

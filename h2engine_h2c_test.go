@@ -66,6 +66,8 @@ func priorKnowledgeThroughConnect(t *testing.T, proxyAddr string) *http.Client {
 }
 
 func TestH2Engine_PriorKnowledge(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should carry a prior-knowledge client inside a plain CONNECT to an h2c origin over HTTP/2 and store the pair in the text form", func(t *testing.T) {
 		origin := newH2COrigin(t)
 		addr, captured := serveH1EngineProxy(t)

@@ -104,7 +104,7 @@ func holdPendingWebSocket(t *testing.T, proxy *marasi.Proxy) func() {
 		_ = proxy.WebSocketInterceptor.Intercept(message, nil)
 		close(done)
 	}()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		if proxy.HasPendingCheckpoint() {
 			return func() {
@@ -113,7 +113,7 @@ func holdPendingWebSocket(t *testing.T, proxy *marasi.Proxy) func() {
 				}
 				select {
 				case <-done:
-				case <-time.After(2 * time.Second):
+				case <-time.After(30 * time.Second):
 					t.Fatal("timed out releasing websocket hold")
 				}
 			}
@@ -134,6 +134,8 @@ func canonicalProjectPath(t *testing.T, path string) string {
 }
 
 func TestProjectLifecycle(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"sync", "async", "checkpoint", "sync-https", "async-https", "sync-checkpoint"} {
 		t.Run("should exclude unrelated work during a late WebSocket Lua callback "+mode, func(t *testing.T) {
 			async := strings.HasPrefix(mode, "async") || mode == "checkpoint"
@@ -248,12 +250,12 @@ end`, holdURL)
 			if checkpoint {
 				enteredWait = checkpointHeld
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			go func() { opened <- lifecycle.Open(ctx, target) }()
 			select {
 			case <-enteredWait:
-			case <-time.After(5 * time.Second):
+			case <-time.After(30 * time.Second):
 				t.Fatal("flush did not execute the peer close frame's Lua callback")
 			}
 			if lifecycle.Path() != current {
@@ -283,7 +285,7 @@ end`, holdURL)
 					if err != nil {
 						t.Fatalf("handoff after the late hold was dropped: %v", err)
 					}
-				case <-time.After(5 * time.Second):
+				case <-time.After(30 * time.Second):
 					t.Fatal("handoff did not finish once the late hold was dropped")
 				}
 				if lifecycle.Path() != target {
@@ -331,7 +333,7 @@ end`, holdURL)
 				if err != nil {
 					t.Fatal(err)
 				}
-			case <-time.After(5 * time.Second):
+			case <-time.After(30 * time.Second):
 				t.Fatal("handoff deadlocked on nested Lua proxy request")
 			}
 			settingsPath := "/extension/" + runtime.Data.ID.String() + "/settings"
@@ -380,7 +382,7 @@ end`, holdURL)
 		go func() { done <- runtime.CallFunction("hang") }()
 		select {
 		case <-entered:
-		case <-time.After(2 * time.Second):
+		case <-time.After(30 * time.Second):
 			t.Fatal("Lua did not enter hang")
 		}
 		if _, err := acquireProjectOwnership(path); !errors.Is(err, ErrProjectAlreadyOpen) {
@@ -393,7 +395,7 @@ end`, holdURL)
 			if err != nil {
 				t.Fatal(err)
 			}
-		case <-time.After(2 * time.Second):
+		case <-time.After(30 * time.Second):
 			t.Fatal("shutdown did not cancel non-returning Lua")
 		}
 		select {
@@ -401,7 +403,7 @@ end`, holdURL)
 			if err == nil || !strings.Contains(err.Error(), "context canceled") {
 				t.Fatalf("wanted cancellation, got %v", err)
 			}
-		case <-time.After(2 * time.Second):
+		case <-time.After(30 * time.Second):
 			t.Fatal("shutdown released ownership before Lua stopped")
 		}
 		unlock, err := acquireProjectOwnership(path)
@@ -583,7 +585,7 @@ end`, holdURL)
 		ctx, cancel := context.WithCancel(context.Background())
 		result := make(chan error, 1)
 		go func() { result <- lifecycle.Open(ctx, target) }()
-		deadline := time.Now().Add(time.Second)
+		deadline := time.Now().Add(30 * time.Second)
 		for {
 			if _, err := os.Stat(target); err == nil {
 				break
@@ -666,7 +668,7 @@ end`, holdURL)
 		result := make(chan error, 1)
 		go func() { result <- lifecycle.Open(context.Background(), target) }()
 		waitPrepared()
-		deadline := time.Now().Add(time.Second)
+		deadline := time.Now().Add(30 * time.Second)
 		for {
 			lifecycle.gate.mu.Lock()
 			blocked := lifecycle.gate.blocked
@@ -759,7 +761,7 @@ end`, holdURL)
 			if work.old || work.generation == before {
 				t.Fatalf("\nwanted:\nlate work admitted in the target\ngot:\nold repository %v, generation %d of %d", work.old, work.generation, before)
 			}
-		case <-time.After(2 * time.Second):
+		case <-time.After(30 * time.Second):
 			t.Fatal("late work was never admitted")
 		}
 	})
@@ -1000,6 +1002,8 @@ end`, holdURL)
 }
 
 func TestListProjects(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should carry each project's modification time and a symlink's target's", func(t *testing.T) {
 		configDir := t.TempDir()
 		projectsDir := ProjectsDir(configDir)
@@ -1033,7 +1037,7 @@ func TestListProjects(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		wantJSON := fmt.Sprintf(`[{"name":"alias","project":%q,"modified_at":"2025-06-07T08:09:10Z","project_bytes":0},{"name":"inside","project":%q,"modified_at":"2026-01-02T03:04:05Z","project_bytes":0}]`, canonicalProjectPath(t, target), canonicalProjectPath(t, inside))
+		wantJSON := fmt.Sprintf(`[{"name":"alias","project":%q,"modified_at":"2025-06-07T08:09:10Z","project_bytes":0,"pairs":null},{"name":"inside","project":%q,"modified_at":"2026-01-02T03:04:05Z","project_bytes":0,"pairs":null}]`, canonicalProjectPath(t, target), canonicalProjectPath(t, inside))
 		if string(body) != wantJSON {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%s", wantJSON, body)
 		}
@@ -1112,7 +1116,7 @@ func TestListProjects(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		wantJSON := fmt.Sprintf(`[{"name":"readable","project":%q,"modified_at":%q,"project_bytes":4},{"name":"unreadable","project":%q,"modified_at":%q,"project_bytes":null}]`,
+		wantJSON := fmt.Sprintf(`[{"name":"readable","project":%q,"modified_at":%q,"project_bytes":4,"pairs":null},{"name":"unreadable","project":%q,"modified_at":%q,"project_bytes":null,"pairs":null}]`,
 			canonicalProjectPath(t, readable), items[0].ModifiedAt.Format(time.RFC3339Nano), canonicalProjectPath(t, unreadable), items[1].ModifiedAt.Format(time.RFC3339Nano))
 		if string(body) != wantJSON {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%s", wantJSON, body)

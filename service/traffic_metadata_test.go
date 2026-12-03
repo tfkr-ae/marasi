@@ -11,6 +11,8 @@ import (
 )
 
 func TestTrafficMetadataControlAPI(t *testing.T) {
+	t.Parallel()
+
 	id := uuid.MustParse("0193802f-f0e7-73d9-a764-06d21e367809")
 
 	t.Run("should return an empty metadata object", func(t *testing.T) {

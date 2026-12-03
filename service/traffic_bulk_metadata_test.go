@@ -10,6 +10,8 @@ import (
 )
 
 func TestTrafficBulkMetadataAPI(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should set and clear a key and publish traffic.changed with change metadata", func(t *testing.T) {
 		p := setupBulkProject(t)
 		first := p.insertPair(t, "GET")

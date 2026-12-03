@@ -156,14 +156,14 @@ func webSocketMessageIndexPayload(payload []byte) any {
 
 // streamMessageIndexPayload returns the indexed payload text of a stream
 // message, or nil when it has no indexable text. Undecodable compressed
-// payloads index nil; protobuf framings decode via stream.TextForm; UTF-8 text
-// framings index valid UTF-8 without NUL bytes. All indexed payload text is
-// capped at maxIndexedBodyText backed off to a UTF-8 rune boundary.
+// payloads index nil; protobuf framings decode via stream.TextSubject.Text;
+// UTF-8 text framings index valid UTF-8 without NUL bytes. All indexed payload
+// text is capped at maxIndexedBodyText backed off to a UTF-8 rune boundary.
 func streamMessageIndexPayload(contentType string, payload []byte, compressed bool, metadata map[string]any) any {
 	if len(payload) == 0 || !stream.PayloadDecoded(compressed, metadata) {
 		return nil
 	}
-	if text, ok := stream.TextForm(contentType, payload); ok {
+	if text, ok := (stream.TextSubject{ContentType: contentType}).Text(payload); ok {
 		if text == "" || strings.IndexByte(text, 0) >= 0 || !utf8.ValidString(text) {
 			return nil
 		}

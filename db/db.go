@@ -234,16 +234,10 @@ func New(name string, logger *slog.Logger, options ...Option) (*DB, error) {
 	dsn := name
 	isFile := name != ":memory:" && name != ""
 	if isFile {
-		path, err := filepath.Abs(name)
-		if err != nil {
-			return nil, fmt.Errorf("resolving database path: %w", err)
+		var err error
+		if dsn, err = fileDSN(name); err != nil {
+			return nil, err
 		}
-		path = filepath.ToSlash(path)
-		// SQLite file URIs use /C:/... for absolute Windows drive paths.
-		if !strings.HasPrefix(path, "/") {
-			path = "/" + path
-		}
-		dsn = (&url.URL{Scheme: "file", Path: path}).String()
 	}
 	writer, err := sqlx.Connect("sqlite", dsn+"?"+sqliteBasePragmas+"&_txlock=immediate")
 	if err != nil {
@@ -306,6 +300,21 @@ func New(name string, logger *slog.Logger, options ...Option) (*DB, error) {
 	}
 
 	return &DB{writer: writer, reader: reader}, nil
+}
+
+// fileDSN returns the SQLite file URI, without a query, for the database
+// file at name.
+func fileDSN(name string) (string, error) {
+	path, err := filepath.Abs(name)
+	if err != nil {
+		return "", fmt.Errorf("resolving database path: %w", err)
+	}
+	path = filepath.ToSlash(path)
+	// SQLite file URIs use /C:/... for absolute Windows drive paths.
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	return (&url.URL{Scheme: "file", Path: path}).String(), nil
 }
 
 // migrate applies the pending migrations one at a time, reporting each, and

@@ -144,7 +144,12 @@ func TestSitemap_QueryModeCancel(t *testing.T) {
 	repo, teardown := setupTestDB(t)
 	defer teardown()
 	// Many pairs under one leaf, written directly so the setup is quick.
-	const pairs = 100_000
+	// Under the race detector, SQLite runs about 25 times slower, so a tenth
+	// of the pairs still makes a read long enough to cancel part way.
+	pairs := 100_000
+	if raceEnabled {
+		pairs = 10_000
+	}
 	setup := []string{
 		`INSERT INTO sitemap_node (id, parent_id, name, depth) VALUES (1, NULL, 'https://x.com', 0), (2, 1, 'https://x.com/a', 1)`,
 		`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ` + fmt.Sprint(pairs) + `)

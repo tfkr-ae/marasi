@@ -52,7 +52,7 @@ func main() {
 	flag.StringVar(&settings.OutDir, "out", "dist/conformance", "reports and tester working directories")
 	flag.StringVar(&settings.BaselineDir, "baselines", "internal/conformance/baselines", "committed baselines, one directory per suite")
 	flag.StringVar(&suites, "suites", h1origin.Name+","+h1client.Name, "comma-separated suites")
-	flag.StringVar(&runs, "runs", "proxy,checkpoint-forward,checkpoint-edit,extension", "comma-separated conformance runs; direct rewrites the baselines")
+	flag.StringVar(&runs, "runs", "proxy,checkpoint-forward,checkpoint-edit,checkpoint-edit-named,extension", "comma-separated conformance runs (a suite skips one it does not support); direct rewrites the baselines")
 	flag.StringVar(&cases, "cases", "*", "comma-separated case ID patterns, for example 3.*,7.9.*")
 	flag.StringVar(&exclude, "exclude", "", "comma-separated case ID patterns to skip")
 	flag.StringVar(&approaches, "approaches", "", "comma-separated client approaches (absolute, connect-plain, connect-tls); empty means all")

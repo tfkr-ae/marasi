@@ -14,6 +14,8 @@ import (
 )
 
 func TestArmoryProjectRunList(t *testing.T) {
+	t.Parallel()
+
 	loginID := uuid.MustParse("0193802f-f0e7-73d9-a764-06d21e367801")
 	searchID := uuid.MustParse("0193802f-f0e7-73d9-a764-06d21e367802")
 	createdAt := time.Date(2026, time.September, 17, 10, 30, 0, 0, time.UTC)

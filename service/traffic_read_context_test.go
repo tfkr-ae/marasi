@@ -35,6 +35,8 @@ func (s *contextTrafficRepository) CountContentTypesContext(ctx context.Context)
 }
 
 func TestTrafficReadsUseTheRequestContext(t *testing.T) {
+	t.Parallel()
+
 	for _, target := range []string{"/traffic", "/traffic/count", "/traffic/content-types"} {
 		t.Run("should read "+target+" under the request's context", func(t *testing.T) {
 			repo := &contextTrafficRepository{}

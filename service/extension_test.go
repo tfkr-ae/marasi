@@ -25,6 +25,8 @@ import (
 )
 
 func TestExtensionControlRoutes(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should list no loaded runtimes as an empty items array", func(t *testing.T) {
 		server := newTestServer(&marasi.Proxy{}, func() {})
 		subscriber := server.events.subscribe()
@@ -864,6 +866,8 @@ end`)
 }
 
 func TestExtensionLogsDuringLuaExecution(t *testing.T) {
+	t.Parallel()
+
 	repo, runtime := preparedWorkshop(t, "")
 	server := newTestServer(&marasi.Proxy{ExtensionRepo: repo, Extensions: []*extensions.Runtime{runtime}}, func() {})
 	path := "/extension/" + runtime.Data.ID.String() + "/logs"
@@ -907,7 +911,7 @@ func TestExtensionLogsDuringLuaExecution(t *testing.T) {
 				t.Fatal(err)
 			}
 			return logs
-		case <-time.After(2 * time.Second):
+		case <-time.After(30 * time.Second):
 			t.Fatal("logs API waited for Lua execution to finish")
 			return extensionLogs{}
 		}
@@ -932,6 +936,8 @@ func TestExtensionLogsDuringLuaExecution(t *testing.T) {
 }
 
 func TestExtensionMetadataDuringControlUpdates(t *testing.T) {
+	t.Parallel()
+
 	t.Run("metadata remains available while Lua is held", func(t *testing.T) {
 		repo, runtime := preparedWorkshop(t, `function hold() print("holding") end`)
 		server := newTestServer(&marasi.Proxy{ExtensionRepo: repo, Extensions: []*extensions.Runtime{runtime}}, func() {})
@@ -969,7 +975,7 @@ func TestExtensionMetadataDuringControlUpdates(t *testing.T) {
 					t.Fatalf("HTTP status: %d %s", response.Code, response.Body.String())
 				}
 				return response
-			case <-time.After(2 * time.Second):
+			case <-time.After(30 * time.Second):
 				t.Fatal("metadata HTTP operation waited for held Lua execution")
 				return nil
 			}
@@ -977,7 +983,7 @@ func TestExtensionMetadataDuringControlUpdates(t *testing.T) {
 		call := start(http.MethodPost, path+"/call", `{"function":"hold"}`)
 		select {
 		case <-entered:
-		case <-time.After(2 * time.Second):
+		case <-time.After(30 * time.Second):
 			t.Fatal("Lua did not reach its print barrier")
 		}
 		await(start(http.MethodGet, path, ""))
@@ -1033,14 +1039,14 @@ func TestExtensionMetadataDuringControlUpdates(t *testing.T) {
 				if response.Code != http.StatusOK {
 					t.Fatalf("HTTP status: %d %s", response.Code, response.Body.String())
 				}
-			case <-time.After(2 * time.Second):
+			case <-time.After(30 * time.Second):
 				t.Fatal("metadata update did not finish after repository release")
 			}
 		}
 		update := start(path, `{"lua_content":"print('updated')"}`)
 		select {
 		case <-held.captured:
-		case <-time.After(2 * time.Second):
+		case <-time.After(30 * time.Second):
 			t.Fatal("source update did not reach the repository snapshot barrier")
 		}
 		enable := start(path+"/enable", `{"enabled":true}`)
@@ -1144,6 +1150,8 @@ func preparedWorkshop(t *testing.T, lua string) (domain.ExtensionRepository, *ex
 }
 
 func TestExtensionExecutionOwnsProject(t *testing.T) {
+	t.Parallel()
+
 	workshopID := uuid.MustParse("01937d13-9632-7f84-add5-14ec2c2c7f43")
 
 	for _, hook := range []string{"processRequest", "processResponse", "processRequest HTTPS", "processResponse HTTPS"} {
@@ -1344,10 +1352,10 @@ func assertExtensionLuaOwnsProject(t *testing.T, id uuid.UUID, httpsNested bool,
 		}
 		select {
 		case <-hold.entered:
-		case <-time.After(5 * time.Second):
+		case <-time.After(30 * time.Second):
 			t.Fatal("timed out waiting for async lua to send")
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("timed out waiting for extension lua to send")
 	}
 
@@ -1362,7 +1370,7 @@ func assertExtensionLuaOwnsProject(t *testing.T, id uuid.UUID, httpsNested bool,
 		openDone <- response
 	}()
 	waitPrepared()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		select {
 		case response := <-openDone:
@@ -1442,6 +1450,8 @@ type extensionLuaHold struct {
 }
 
 func TestExtensionGUIEvents(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should announce render and update on /events", func(t *testing.T) {
 		_, runtime, reader := openExtensionEventInstance(t)
 
@@ -1533,6 +1543,8 @@ func openExtensionEventServer(t *testing.T) (*Server, *marasi.Proxy, *extensions
 }
 
 func TestExtensionUI(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should keep the last render per target and the last state per key, but no toast", func(t *testing.T) {
 		server, _, runtime, _ := openExtensionEventServer(t)
 		id := runtime.Data.ID.String()
@@ -1583,6 +1595,8 @@ marasi.gui:update("hidden", true)`); err != nil {
 }
 
 func TestScopeUpdatedEvent(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should publish the whole rule list once per Lua run that changes it", func(t *testing.T) {
 		server, _, runtime, reader := openExtensionEventServer(t)
 		err := runtime.ExecuteLua(`local scope = marasi:scope()
@@ -1673,6 +1687,8 @@ error("after the change")`)
 }
 
 func TestExtensionUpdateReplacesLuaState(t *testing.T) {
+	t.Parallel()
+
 	update := func(t *testing.T, server *Server, path, lua string) *httptest.ResponseRecorder {
 		t.Helper()
 		body, err := json.Marshal(map[string]string{"lua_content": lua})

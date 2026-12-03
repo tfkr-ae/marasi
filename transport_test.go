@@ -22,6 +22,8 @@ func newDirectDialer(dial func(context.Context, string, string) (net.Conn, error
 }
 
 func TestH1Engine_OriginTLS(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should speak HTTP/1.1 to a TLS origin that also offers h2", func(t *testing.T) {
 		protos := make(chan string, 1)
 		origin := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

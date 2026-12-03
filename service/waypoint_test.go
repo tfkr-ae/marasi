@@ -87,6 +87,8 @@ func (repo *stubWaypointRepository) DeleteWaypoint(hostname string) error {
 }
 
 func TestWaypointControlRoutes(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should list waypoints in hostname order without publishing an event", func(t *testing.T) {
 		repo := &stubWaypointRepository{items: map[string]string{
 			"z.example:443": "127.0.0.1:9000",
@@ -320,6 +322,8 @@ func TestWaypointControlRoutes(t *testing.T) {
 }
 
 func TestWaypointEventFrames(t *testing.T) {
+	t.Parallel()
+
 	repo := &stubWaypointRepository{items: map[string]string{"example.com:443": "127.0.0.1:8080"}}
 	server, _ := newWaypointServer(t, repo)
 	httpServer := httptest.NewServer(server)

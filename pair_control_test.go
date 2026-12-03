@@ -11,6 +11,8 @@ import (
 )
 
 func TestModifierGroup_Controls(t *testing.T) {
+	t.Parallel()
+
 	controls := map[string]func(*Pair){
 		"respond": func(pair *Pair) { pair.Respond(newResponse(pair.Request, http.StatusTeapot, nil)) },
 		"drop":    func(pair *Pair) { pair.Drop() },
@@ -70,6 +72,8 @@ func controlOrigin(t *testing.T) (*httptest.Server, *atomic.Int32) {
 }
 
 func TestPairControls_ThroughProxy(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should answer a request Respond answered without reaching the origin or the response chain", func(t *testing.T) {
 		origin, hits := controlOrigin(t)
 		var later, responses atomic.Int32

@@ -65,4 +65,45 @@ func TestStreamTextEditFlags(t *testing.T) {
 			t.Fatalf("\nwanted:\nthe piped text as text\ngot:\n%+v", got)
 		}
 	})
+
+	t.Run("should send --form with a forwarded or injected text form, which it implies", func(t *testing.T) {
+		configDir := serviceConfigDir(t)
+		sent := startCannedControlAPI(t, configDir, "work", http.StatusOK, streamItem)
+		_, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "checkpoint", "forward", streamID, "--form", "protoscope", "--file", file)
+		history := sent.requests()
+		wantBody := `{"text":"1:LEN {\"mallory\"}\n","form":"protoscope"}`
+		if err != nil || len(history) != 2 || history[1].Body != wantBody {
+			t.Fatalf("\nwanted:\nPOST %s\ngot:\n%#v, stderr %q, error %v", wantBody, history, stderr, err)
+		}
+
+		injected := `{"id":"` + streamID + `","pair_id":"` + pairID + `","direction":"request","framing":"grpc","flags":0,"payload":"","compressed":false,"created_at":"2026-11-20T10:00:00Z","metadata":{}}` + "\n"
+		configDir = serviceConfigDir(t)
+		sent = startCannedControlAPI(t, configDir, "work", http.StatusOK, injected)
+		_, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "stream", "inject", pairID, "--direction", "request", "--form", "named", "--file", file)
+		wantBody = `{"direction":"request","text":"1:LEN {\"mallory\"}\n","form":"named"}`
+		if got := sent.snapshot(); err != nil || got.Body != wantBody {
+			t.Fatalf("\nwanted:\nPOST %s\ngot:\n%+v, stderr %q, error %v", wantBody, got, stderr, err)
+		}
+	})
+
+	t.Run("should ask stream get for a form, and refuse a form that is neither named nor protoscope before sending", func(t *testing.T) {
+		configDir := serviceConfigDir(t)
+		message := `{"id":"` + streamID + `","pair_id":"` + pairID + `","direction":"request","framing":"grpc","flags":0,"payload":"CJYB","compressed":false,"created_at":"2026-11-20T10:00:00Z","metadata":{},"text":"1:VARINT 150\n","form":"protoscope"}` + "\n"
+		sent := startCannedControlAPI(t, configDir, "work", http.StatusOK, message)
+		_, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "stream", "get", pairID, streamID, "--form", "protoscope")
+		if got := sent.snapshot(); err != nil || got.RawQuery != "form=protoscope" {
+			t.Fatalf("\nwanted:\nGET ?form=protoscope\ngot:\n%+v, stderr %q, error %v", got, stderr, err)
+		}
+		sent.reset()
+		for _, args := range [][]string{
+			{"stream", "get", pairID, streamID, "--form", "typed"},
+			{"stream", "inject", pairID, "--direction", "request", "--form", "typed", "--file", file},
+			{"checkpoint", "forward", streamID, "--form", "typed", "--file", file},
+		} {
+			_, stderr, err := runMarasi(binary, append([]string{"--config-dir", configDir, "--instance", "work"}, args...)...)
+			if history := sent.requests(); err == nil || !strings.Contains(stderr, "--form") || len(history) != 0 {
+				t.Fatalf("%v\nwanted:\nan error naming --form, nothing sent\ngot:\n%#v, stderr %q, error %v", args, history, stderr, err)
+			}
+		}
+	})
 }

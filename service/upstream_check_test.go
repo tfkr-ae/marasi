@@ -28,6 +28,8 @@ func (s *upstreamProxyService) check(t *testing.T, name, target string) upstream
 }
 
 func TestUpstreamProxyCheck(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should report ok after opening a tunnel to the target through an entry that is not selected", func(t *testing.T) {
 		service := newUpstreamProxyService(t)
 		fake := upstreamtest.NewHTTP(t)

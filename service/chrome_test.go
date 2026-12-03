@@ -32,6 +32,8 @@ func newChromeTestProxy(t *testing.T, configDir string) *marasi.Proxy {
 }
 
 func TestChromeProfiles(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should register a profile without creating its directory", func(t *testing.T) {
 		configDir := t.TempDir()
 		proxy := newChromeTestProxy(t, configDir)
@@ -122,6 +124,8 @@ func TestChromeProfiles(t *testing.T) {
 }
 
 func TestChromePaths(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should classify invalid duplicate and missing paths", func(t *testing.T) {
 		module := NewChrome(newChromeTestProxy(t, t.TempDir()), &statusListener{status: ListenerStatus{Status: ListenerInactive}}, io.Discard)
 		path := marasichrome.PathConfig{OS: "linux", Path: "/chrome"}
@@ -292,6 +296,8 @@ func TestChromeProcessAdd(t *testing.T) {
 }
 
 func TestChromeLockCancellation(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should reread the config while another handle locks the yaml file", func(t *testing.T) {
 		if runtime.GOOS == "windows" {
 			t.Skip("Windows denies a read of a byte-range locked file, so this lock is held on the sidecar instead")
@@ -423,6 +429,8 @@ func assertQuietChromeArgs(t *testing.T, recorded string) {
 }
 
 func TestChromeStart(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should start the default profile against the active listener endpoint", func(t *testing.T) {
 		if runtime.GOOS == "windows" {
 			t.Skip("test executable is a shell script")
@@ -603,6 +611,8 @@ func readFakeChromeArgs(t *testing.T, argsPath string) string {
 }
 
 func TestChromeStartCDP(t *testing.T) {
+	t.Parallel()
+
 	newModule := func(t *testing.T, configDir, executable string) *Chrome {
 		t.Helper()
 		module := NewChrome(newChromeTestProxy(t, configDir), &statusListener{status: activeListenerStatus("127.0.0.1:43210")}, io.Discard)

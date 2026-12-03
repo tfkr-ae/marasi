@@ -185,6 +185,7 @@ func TestArmoryRepo_Runs(t *testing.T) {
 }
 
 func TestArmoryRepo_CancelInterruptedRuns(t *testing.T) {
+	t.Parallel()
 	t.Run("should cancel every in-progress and paused run and leave the others", func(t *testing.T) {
 		repo, teardown := setupTestDB(t)
 		defer teardown()

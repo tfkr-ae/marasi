@@ -23,6 +23,13 @@
       "cases": 18
     },
     {
+      "run": "checkpoint-edit-named",
+      "target": "grpc-java",
+      "approach": "connect-tls",
+      "matched": 18,
+      "cases": 18
+    },
+    {
       "run": "extension",
       "target": "grpc-java",
       "approach": "connect-tls",

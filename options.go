@@ -45,6 +45,7 @@ type RepositoryProvider interface {
 	domain.ReportingRepository
 	domain.WebSocketRepository
 	domain.StreamRepository
+	domain.ProtoSchemaRepository
 	io.Closer
 	// RefreshStatisticsIfDue refreshes the planner statistics when captures
 	// have marked them due (docs/adr/2026-10-14-traffic-lists-sort-by-any-ledger-column.md). The database writer calls it when idle.
@@ -439,6 +440,7 @@ func WithDefaultRepositories(repo RepositoryProvider) func(*Proxy) error {
 			WithReportingRepository(repo),
 			WithWebSocketRepository(repo),
 			WithStreamRepository(repo),
+			WithProtoSchemaRepository(repo),
 			WithDBCloser(repo),
 		)
 	}
@@ -537,6 +539,16 @@ func WithLogRepository(repo domain.LogRepository) func(*Proxy) error {
 func WithReportingRepository(repo domain.ReportingRepository) func(*Proxy) error {
 	return func(proxy *Proxy) error {
 		proxy.ReportingRepo = repo
+		return nil
+	}
+}
+
+// WithProtoSchemaRepository injects the protobuf schema repository and
+// indexes the schemas it holds.
+func WithProtoSchemaRepository(repo domain.ProtoSchemaRepository) func(*Proxy) error {
+	return func(proxy *Proxy) error {
+		proxy.ProtoSchemaRepo = repo
+		proxy.loadProtoSchemas(repo)
 		return nil
 	}
 }

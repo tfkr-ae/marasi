@@ -26,6 +26,8 @@ func envelope(flags byte, payload string) string {
 }
 
 func TestStreamedPairState(t *testing.T) {
+	t.Parallel()
+
 	conn, err := db.New(t.TempDir()+"/streamed.marasi", slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
@@ -152,6 +154,8 @@ func TestStreamedPairState(t *testing.T) {
 }
 
 func TestStreamedPairUpdatedEvent(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should publish streamed_pair.updated with every direction known so far, and traffic.response with a streamed pair's final state", func(t *testing.T) {
 		server := newTestServer(nil, func() {})
 		httpServer := httptest.NewServer(server)

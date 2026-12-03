@@ -78,6 +78,8 @@ func awaitCarried(t *testing.T, proxy *Proxy, pair uuid.UUID, direction string) 
 }
 
 func TestProxy_InjectStreamMessage(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should send an injected message to the origin between the client's messages, framed, and store it injected", func(t *testing.T) {
 		call := startGRPCCall(t)
 		req := callPair(t, call)
@@ -246,6 +248,8 @@ func TestProxy_InjectStreamMessage(t *testing.T) {
 }
 
 func TestProxy_CancelStreamedPair(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should reset a running bidirectional call with CANCEL on both legs and record both directions cancelled", func(t *testing.T) {
 		call := startGRPCCall(t)
 		req := callPair(t, call)
@@ -291,6 +295,8 @@ func TestProxy_CancelStreamedPair(t *testing.T) {
 }
 
 func TestProxy_CancelStreamedPairWhoseOnlyDirectionEnded(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should reset both legs of a call whose request ended before the origin answered", func(t *testing.T) {
 		call := startGRPCCall(t)
 		req := callPair(t, call)

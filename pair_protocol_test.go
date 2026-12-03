@@ -30,6 +30,8 @@ func capturedProtocols(t *testing.T, captured *capturedPair) string {
 }
 
 func TestPairProtocols(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should capture an HTTP/2 pair with h2 on both legs", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
 		addr, captured, ca := serveH1EngineMITMProxy(t, true)

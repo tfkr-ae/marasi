@@ -162,6 +162,7 @@ func TestStreamedPairQueryFields(t *testing.T) {
 const streamedPairStateMigrationVersion = 31
 
 func TestStreamedPairStateMigration(t *testing.T) {
+	t.Parallel()
 	t.Run("should backfill the streamed state of a pair stored before it from metadata.streamed", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "project.db")
 		conn, err := sqlx.Connect("sqlite", path)

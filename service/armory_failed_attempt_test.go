@@ -35,6 +35,8 @@ type failedAttemptsBody struct {
 }
 
 func TestArmoryFailedAttemptsControlAPI(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should list a run's failed attempts, count them in its progress and announce each one", func(t *testing.T) {
 		database, err := db.New(filepath.Join(t.TempDir(), "project.marasi"), slog.New(slog.NewTextHandler(io.Discard, nil)))
 		if err != nil {

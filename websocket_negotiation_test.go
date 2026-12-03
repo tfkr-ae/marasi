@@ -212,19 +212,6 @@ func negotiateThroughProxy(t *testing.T, clientOffer []string, upstreamAccept []
 			time.Sleep(10 * time.Millisecond)
 		}
 	} else {
-		deadline := time.After(5 * time.Second)
-	waitForLog:
-		for {
-			select {
-			case log := <-logs:
-				if log.RequestID != nil && *log.RequestID == requestID {
-					result.logs = append(result.logs, log)
-					break waitForLog
-				}
-			case <-deadline:
-				break waitForLog
-			}
-		}
 		stateDeadline := time.Now().Add(5 * time.Second)
 		for time.Now().Before(stateDeadline) {
 			if metadata, err := repository.GetMetadata(requestID); err == nil {
@@ -235,11 +222,30 @@ func negotiateThroughProxy(t *testing.T, clientOffer []string, upstreamAccept []
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
+		// Only a failed handshake logs. Waiting for a log after any
+		// other ending would wait out the whole deadline.
+		if result.requestState == "failed" {
+			deadline := time.After(5 * time.Second)
+		waitForLog:
+			for {
+				select {
+				case log := <-logs:
+					if log.RequestID != nil && *log.RequestID == requestID {
+						result.logs = append(result.logs, log)
+						break waitForLog
+					}
+				case <-deadline:
+					break waitForLog
+				}
+			}
+		}
 	}
 	return result
 }
 
 func TestProxy_WebSocketDeflateNegotiation(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should mirror the upstream's accepted deflate and record removed extensions", func(t *testing.T) {
 		result := negotiateThroughProxy(t,
 			[]string{"x-webkit-deflate-frame, permessage-deflate; client_max_window_bits", "permessage-deflate"},
@@ -487,6 +493,8 @@ func TestProxy_WebSocketDeflateNegotiation(t *testing.T) {
 }
 
 func TestFailWebSocketHandshake(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should drop the pair as a failed handshake", func(t *testing.T) {
 		proxy := &Proxy{DBWriteChannel: make(chan any, 1)}
 		req := httptest.NewRequest(http.MethodGet, "http://example.com/socket", nil)

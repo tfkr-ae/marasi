@@ -172,7 +172,12 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 		if !ok {
 			return
 		}
-		template, err := proxy.CreateArmoryTemplateFromPair(id)
+		form, err := decodeFromPairForm(r)
+		if err != nil {
+			writeArmoryError(w, r, http.StatusBadRequest, "invalid_armory_request")
+			return
+		}
+		template, err := proxy.CreateArmoryTemplateFromPair(id, form)
 		switch {
 		// GetTrafficRepo reports no open project as ErrExtensionRepoNotFound.
 		case errors.Is(err, domain.ErrPairNotFound), errors.Is(err, marasi.ErrArmoryNotFound), errors.Is(err, marasi.ErrArmoryRepoNotFound), errors.Is(err, marasi.ErrExtensionRepoNotFound):
@@ -861,6 +866,41 @@ func armoryRunIsActive(service marasi.ArmoryService, id uuid.UUID) bool {
 		}
 	}
 	return false
+}
+
+// decodeFromPairForm reads the optional body of a template-from-pair
+// request, {"form": "named" | "protoscope"}. An empty body, or no form,
+// is "": named where a schema matches.
+func decodeFromPairForm(r *http.Request) (stream.Form, error) {
+	if r.Body == nil {
+		return "", nil
+	}
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
+		return "", errInvalidArmoryRequest
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return "", nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	var body struct {
+		Form *string `json:"form"`
+	}
+	if err := decoder.Decode(&body); err != nil {
+		return "", errInvalidArmoryRequest
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return "", errInvalidArmoryRequest
+	}
+	if body.Form == nil {
+		return "", nil
+	}
+	form, err := parseStatedForm(*body.Form)
+	if err != nil {
+		return "", errInvalidArmoryRequest
+	}
+	return form, nil
 }
 
 func decodeArmoryTemplateMutation(r *http.Request, requireName bool) (armoryTemplateMutation, error) {

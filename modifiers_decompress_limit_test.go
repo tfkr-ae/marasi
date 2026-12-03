@@ -16,6 +16,8 @@ import (
 const decompressLimitThreshold = 1 << 10
 
 func TestCompressedResponseModifier_DecompressLimit(t *testing.T) {
+	t.Parallel()
+
 	cases := []struct {
 		name   string
 		coding string

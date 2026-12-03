@@ -11,6 +11,8 @@ import (
 )
 
 func TestWithBody(t *testing.T) {
+	t.Parallel()
+
 	cases := []struct {
 		name string
 		raw  string
@@ -58,6 +60,8 @@ func TestWithBody(t *testing.T) {
 }
 
 func TestForwardedMessage(t *testing.T) {
+	t.Parallel()
+
 	flags := func(f uint8) *uint8 { return &f }
 	message := func(payload string, compressed bool, f uint8, metadata map[string]any) *domain.StreamMessage {
 		if metadata == nil {

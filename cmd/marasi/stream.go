@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
+	"github.com/tfkr-ae/marasi/stream"
 )
 
 func init() {
@@ -21,7 +22,9 @@ func init() {
 	streamMessagesCmd.Flags().StringVarP(&streamMessagesQuery, "query", "q", "", "Query messages with an AIP-160 query (payload, metadata, direction, framing, flags, length, compressed, created_at)")
 	streamInjectCmd.Flags().StringVar(&streamInjectDirection, "direction", "", "Direction to inject into: request (toward the origin) or response (toward the client). Required")
 	streamInjectCmd.Flags().StringVar(&streamInjectFile, "file", "", "Read the message's payload from a file. If omitted, use piped stdin or an empty payload")
-	streamInjectCmd.Flags().BoolVar(&streamInjectText, "text", false, "Read the message as its text form (protoscope text for protobuf, the text for JSON codecs), which the instance encodes; text that does not parse is refused with its line and column")
+	streamInjectCmd.Flags().BoolVar(&streamInjectText, "text", false, "Read the message as its text form (for protobuf, the named form when a schema defines the pair's method and protoscope text otherwise; the text for JSON codecs), which the instance encodes; text that does not parse is refused with its line and column")
+	streamInjectCmd.Flags().StringVar(&streamInjectForm, "form", "", "The form of a protobuf message's text, named or protoscope; implies --text")
+	streamGetCmd.Flags().StringVar(&streamGetForm, "form", "", "Read a protobuf message's text in this form: protoscope, or named, which is refused when no schema matches. Default: named when a schema matches")
 	streamInjectCmd.Flags().StringVar(&streamInjectCompress, "compress", "auto", "auto compresses the message as its direction compresses (grpc-encoding, connect-content-encoding), never sends it uncompressed")
 	streamCmd.AddCommand(streamMessagesCmd, streamGetCmd, streamInjectCmd, streamCancelCmd)
 	rootCmd.AddCommand(streamCmd)
@@ -38,6 +41,20 @@ var streamInjectCompress string
 
 // streamInjectText sends the injected message as its text form.
 var streamInjectText bool
+
+// streamInjectForm is the form of the injected text, "" for the default.
+var streamInjectForm string
+
+// streamGetForm is the form stream get asks for, "" for the default.
+var streamGetForm string
+
+// checkTextForm refuses a --form that is neither named nor protoscope.
+func checkTextForm(form string) error {
+	if _, err := stream.ParseForm(form); err != nil {
+		return fmt.Errorf("--form must be named or protoscope, not %q", form)
+	}
+	return nil
+}
 
 var streamMessagesLimit string
 var streamMessagesCursor string
@@ -57,6 +74,9 @@ type streamMessage struct {
 	// Text is the message's text form, which only stream get returns, nil
 	// when it has none.
 	Text *string `json:"text"`
+	// Form is the form a protobuf message's text is in, named or
+	// protoscope, nil for a JSON codec's text or none.
+	Form *string `json:"form"`
 }
 
 var streamMessagesCmd = &cobra.Command{
@@ -148,7 +168,14 @@ var streamGetCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		body, err := runControlRequest(cmd, http.MethodGet, "/stream/"+pairID+"/message/"+id, "getting stream message", nil)
+		if err := checkTextForm(streamGetForm); err != nil {
+			return err
+		}
+		path := "/stream/" + pairID + "/message/" + id
+		if streamGetForm != "" {
+			path += "?" + url.Values{"form": {streamGetForm}}.Encode()
+		}
+		body, err := runControlRequest(cmd, http.MethodGet, path, "getting stream message", nil)
 		if err != nil {
 			return err
 		}
@@ -175,6 +202,9 @@ var streamInjectCmd = &cobra.Command{
 		if streamInjectCompress != "auto" && streamInjectCompress != "never" {
 			return errors.New("stream inject --compress must be auto or never")
 		}
+		if err := checkTextForm(streamInjectForm); err != nil {
+			return err
+		}
 		id, err := parseServiceID(args[0])
 		if err != nil {
 			return err
@@ -191,9 +221,10 @@ var streamInjectCmd = &cobra.Command{
 			Direction string  `json:"direction"`
 			Payload   *[]byte `json:"payload,omitempty"`
 			Text      *string `json:"text,omitempty"`
+			Form      string  `json:"form,omitempty"`
 			Compress  string  `json:"compress,omitempty"`
-		}{Direction: streamInjectDirection, Compress: compress}
-		if streamInjectText {
+		}{Direction: streamInjectDirection, Form: streamInjectForm, Compress: compress}
+		if streamInjectText || streamInjectForm != "" {
 			text := string(raw)
 			request.Text = &text
 		} else {
@@ -263,7 +294,11 @@ func writeStreamMessageHuman(w io.Writer, m streamMessage) error {
 	if !strings.HasSuffix(text, "\n") {
 		text += "\n"
 	}
-	_, err = fmt.Fprintf(w, "text:\n%s", text)
+	label := "text"
+	if m.Form != nil {
+		label += " (" + *m.Form + ")"
+	}
+	_, err = fmt.Fprintf(w, "%s:\n%s", label, text)
 	return err
 }
 

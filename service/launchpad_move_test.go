@@ -55,6 +55,8 @@ func idList(ids ...uuid.UUID) string {
 }
 
 func TestLaunchpadMoveAPI(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should move entries and publish one launchpad.entries_moved event", func(t *testing.T) {
 		p, pad, e := moveProject(t, 4)
 		subscriber := p.server.events.subscribe()

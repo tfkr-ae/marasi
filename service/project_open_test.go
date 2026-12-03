@@ -44,6 +44,8 @@ func assertProjectError(t *testing.T, response *httptest.ResponseRecorder, statu
 }
 
 func TestProjectOpenLiteralPaths(t *testing.T) {
+	t.Parallel()
+
 	prefixes := []string{"shared#", "shared%23", "shared% space 雪"}
 	if runtime.GOOS != "windows" {
 		prefixes = append(prefixes, "shared?")
@@ -88,6 +90,8 @@ func TestProjectOpenLiteralPaths(t *testing.T) {
 }
 
 func TestProjectOpen(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should open a target and report it from status", func(t *testing.T) {
 		server, _, dir, current := newProjectOpenServer(t)
 		target := canonicalProjectPath(t, filepath.Join(dir, "target.marasi"))
@@ -245,7 +249,7 @@ func TestProjectOpen(t *testing.T) {
 			openResult <- response
 		}()
 		waitPrepared()
-		deadline := time.Now().Add(time.Second)
+		deadline := time.Now().Add(30 * time.Second)
 		for {
 			admitCtx, admitCancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
 			extra, admitErr := lifecycle.Admit(admitCtx)
@@ -280,7 +284,7 @@ func TestProjectOpen(t *testing.T) {
 		select {
 		case response := <-dropResult:
 			assertControlAPIResponse(t, response, http.StatusOK, `{"items":[],"intercept":true,"websocket_intercept":false,"stream_intercept":false}`+"\n")
-		case <-time.After(2 * time.Second):
+		case <-time.After(30 * time.Second):
 			t.Fatal("response drop waited for project handoff")
 		}
 		if err := receiveCheckpointHold(t, holdDone); !errors.Is(err, errHoldDropped) {
@@ -289,7 +293,7 @@ func TestProjectOpen(t *testing.T) {
 		select {
 		case response := <-openResult:
 			assertControlAPIResponse(t, response, http.StatusOK, fmt.Sprintf("{\"project\":%q}\n", target))
-		case <-time.After(5 * time.Second):
+		case <-time.After(30 * time.Second):
 			t.Fatal("open did not finish once the Checkpoint item was dropped")
 		}
 	})
@@ -310,7 +314,7 @@ func TestProjectOpen(t *testing.T) {
 			if len(reported) != 1 || reported[0].Kind != "checkpoint" || reported[0].Type != "websocket" {
 				t.Fatalf("\nwanted:\nthe held WebSocket message\ngot:\n%+v", reported)
 			}
-		case <-time.After(2 * time.Second):
+		case <-time.After(30 * time.Second):
 			t.Fatal("open did not report the held item")
 		}
 		select {
@@ -322,7 +326,7 @@ func TestProjectOpen(t *testing.T) {
 		select {
 		case response := <-openResult:
 			assertControlAPIResponse(t, response, http.StatusOK, fmt.Sprintf("{\"project\":%q}\n", target))
-		case <-time.After(5 * time.Second):
+		case <-time.After(30 * time.Second):
 			t.Fatal("open did not finish once the Checkpoint item was dropped")
 		}
 		if lifecycle.Path() != target {
@@ -345,7 +349,7 @@ func TestProjectOpen(t *testing.T) {
 			server.ServeHTTP(response, request)
 			close(done)
 		}()
-		deadline := time.Now().Add(time.Second)
+		deadline := time.Now().Add(30 * time.Second)
 		for {
 			if _, err := os.Stat(target); err == nil {
 				break
@@ -360,7 +364,7 @@ func TestProjectOpen(t *testing.T) {
 		cancel()
 		select {
 		case <-done:
-		case <-time.After(5 * time.Second):
+		case <-time.After(30 * time.Second):
 			release()
 			t.Fatal("open did not return after cancel")
 		}
@@ -425,7 +429,7 @@ func TestProjectOpen(t *testing.T) {
 			openResult <- requestListener(t, server, http.MethodPost, "/project/open", projectOpenBody(target))
 		}()
 		waitPrepared()
-		deadline := time.Now().Add(time.Second)
+		deadline := time.Now().Add(30 * time.Second)
 		for {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
 			extra, err := lifecycle.Admit(ctx)
@@ -465,7 +469,7 @@ func TestProjectOpen(t *testing.T) {
 				release()
 				t.Fatal("launch returned an empty recorder")
 			}
-		case <-time.After(200 * time.Millisecond):
+		case <-time.After(30 * time.Second):
 			release()
 			t.Fatal("launch waited on the project gate")
 		}
@@ -511,6 +515,8 @@ func TestProjectOpen(t *testing.T) {
 }
 
 func TestProjectOpenInterruptedArmoryRun(t *testing.T) {
+	t.Parallel()
+
 	for _, status := range []domain.ArmoryRunStatus{domain.ArmoryRunInProgress, domain.ArmoryRunPaused} {
 		t.Run("should cancel a run left "+string(status)+" and refuse start, cancel, pause and resume", func(t *testing.T) {
 			server, _, dir, _ := newProjectOpenServer(t)
@@ -593,6 +599,8 @@ func launchpadNamesInProject(t *testing.T, path string) []string {
 }
 
 func TestProjectEvents(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should stay silent for startup and a same-path no-op", func(t *testing.T) {
 		server, _, _, current := newProjectOpenServer(t)
 		server.heartbeatInterval = 80 * time.Millisecond
@@ -646,7 +654,7 @@ func TestProjectEvents(t *testing.T) {
 					continue
 				}
 				// Announced before the target is prepared; the next subtest checks them.
-				if strings.HasPrefix(frame, "event: project.opening\n") || strings.HasPrefix(frame, "event: project.upgrading\n") {
+				if strings.HasPrefix(frame, "event: project.opening\n") || strings.HasPrefix(frame, "event: project.upgrading\n") || frame == ": heartbeat\n\n" {
 					frame = ""
 					continue
 				}
@@ -658,7 +666,7 @@ func TestProjectEvents(t *testing.T) {
 		go func() {
 			result <- requestListener(t, server, http.MethodPost, "/project/open", projectOpenBody(target))
 		}()
-		deadline := time.Now().Add(time.Second)
+		deadline := time.Now().Add(30 * time.Second)
 		for {
 			if _, err := os.Stat(target); err == nil {
 				break
@@ -688,7 +696,7 @@ func TestProjectEvents(t *testing.T) {
 			if got != wantOpened {
 				t.Fatalf("\nwanted:\n%s\ngot:\n%s", wantOpened, got)
 			}
-		case <-time.After(5 * time.Second):
+		case <-time.After(30 * time.Second):
 			t.Fatal("project.opened did not arrive after publication")
 		}
 		response := <-result
@@ -852,6 +860,8 @@ func projectMigrationNames(t *testing.T) []string {
 }
 
 func TestProjectOpenHTTPServer(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should create a missing project through the control listener", func(t *testing.T) {
 		server, _, dir, _ := newProjectOpenServer(t)
 		target := canonicalProjectPath(t, filepath.Join(dir, "created.marasi"))

@@ -12,6 +12,7 @@ import (
 	"text/template"
 
 	"github.com/google/uuid"
+	"github.com/tfkr-ae/marasi/protonamed"
 	"github.com/tfkr-ae/marasi/protoscope"
 	"github.com/tfkr-ae/marasi/stream"
 )
@@ -34,6 +35,9 @@ type armoryTemplate struct {
 	// framing is the request framing of a template with a message-form
 	// body, empty for any other template.
 	framing stream.Framing
+	// schemas are the protobuf schemas a named message is encoded against
+	// when a request renders; nil reads as none.
+	schemas stream.ProtoSchemas
 }
 
 // Payload returns the value assigned to a position or its original fallback.
@@ -61,6 +65,17 @@ const protoscopeStringFunction = "protoscopeString"
 // literal, with the quoting the decoder writes.
 func protoscopeString(value string) string {
 	quoted := protoscope.Quote([]byte(value))
+	return quoted[1 : len(quoted)-1]
+}
+
+// namedStringFunction names the step added to a position inside a quoted
+// string of a named message. A marker's chain cannot name it.
+const namedStringFunction = "namedString"
+
+// namedString is value escaped for the inside of a text-format string in
+// either quote.
+func namedString(value string) string {
+	quoted := protonamed.Quote([]byte(value))
 	return quoted[1 : len(quoted)-1]
 }
 
@@ -135,9 +150,10 @@ type markedPosition struct {
 }
 
 // preprocessFramedTemplate converts Armory payload markers into Go template
-// actions. When framing is set and the body's messages are protoscope text,
-// a position inside a quoted string has its value escaped as a protoscope
-// string after its function chain, unless the chain ends in raw.
+// actions. When framing is set and the body's messages are protobuf, a
+// position inside a quoted string has its value escaped after its function
+// chain, unless the chain ends in raw: as a protoscope string in a
+// protoscope message, and as a text-format string in a named one.
 func preprocessFramedTemplate(raw string, framing stream.Framing) (string, int, error) {
 	// literal is the template's text with escapes read and every position
 	// at its fallback, the text the quoting is read from.
@@ -201,11 +217,20 @@ func preprocessFramedTemplate(raw string, framing stream.Framing) (string, int, 
 		previous = position.end
 
 		fallback := position.fallback
-		escape := quoted[number] && (len(position.chain) == 0 || position.chain[len(position.chain)-1] != rawFunction)
+		quote := quoted[number]
+		escape := quote != nil && (len(position.chain) == 0 || position.chain[len(position.chain)-1] != rawFunction)
+		escapeFunction := protoscopeStringFunction
 		if escape {
-			// The fallback is written as protoscope string text; the action
-			// takes its bytes, so escaping it again gives the same message.
-			value, err := protoscope.Encode(`"` + fallback + `"`)
+			// The fallback is written as string text; the action takes its
+			// bytes, so escaping it again gives the same message.
+			var value []byte
+			var err error
+			if quote.form == stream.FormNamed {
+				escapeFunction = namedStringFunction
+				value, err = protonamed.Unquote(string(quote.quote) + fallback + string(quote.quote))
+			} else {
+				value, err = protoscope.Encode(`"` + fallback + `"`)
+			}
 			if err != nil {
 				return "", 0, fmt.Errorf("payload position %d: %w", number, err)
 			}
@@ -222,7 +247,7 @@ func preprocessFramedTemplate(raw string, framing stream.Framing) (string, int, 
 		}
 		if escape {
 			expanded.WriteString(" | ")
-			expanded.WriteString(protoscopeStringFunction)
+			expanded.WriteString(escapeFunction)
 		}
 		expanded.WriteString("}}")
 	}
@@ -253,6 +278,7 @@ func parseFramedTemplate(raw string, framing stream.Framing) (*armoryTemplate, e
 func parseExpanded(expanded string) (*armoryTemplate, error) {
 	functions := templateFunctions()
 	functions[protoscopeStringFunction] = protoscopeString
+	functions[namedStringFunction] = namedString
 	parsed, err := template.New("request").
 		Option("missingkey=error").
 		Funcs(functions).
@@ -284,7 +310,7 @@ func (tmpl *armoryTemplate) render(payloads map[int]string) (string, error) {
 	if tmpl.framing == stream.FramingNone {
 		return output.String(), nil
 	}
-	raw, err := encodeMessageForm(output.String(), tmpl.framing)
+	raw, err := encodeMessageForm(output.String(), tmpl.framing, tmpl.schemas)
 	if err != nil {
 		return "", &messageError{err: err}
 	}
@@ -332,11 +358,13 @@ func EscapeTemplate(raw string) string {
 
 // Render renders an Armory template with every payload position at its
 // fallback value, as the request it sends: a template whose framing is set
-// has its message-form body encoded into envelopes.
-func Render(raw string, framing stream.Framing) (string, error) {
+// has its message-form body encoded into envelopes, a named message against
+// the schema in schemas for the method the head's path names.
+func Render(raw string, framing stream.Framing, schemas stream.ProtoSchemas) (string, error) {
 	tmpl, err := parseFramedTemplate(raw, framing)
 	if err != nil {
 		return "", err
 	}
+	tmpl.schemas = schemas
 	return tmpl.render(nil)
 }

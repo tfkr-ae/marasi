@@ -153,6 +153,7 @@ func TestPairProtocols(t *testing.T) {
 const pairProtocolsMigrationVersion = 28
 
 func TestPairProtocolsMigration(t *testing.T) {
+	t.Parallel()
 	t.Run("should give a pair captured before the migration HTTP/1.1 on both legs", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "project.db")
 		conn, err := sqlx.Connect("sqlite", path)

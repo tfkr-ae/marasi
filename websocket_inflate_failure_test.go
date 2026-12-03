@@ -99,6 +99,8 @@ func zerosDeflated(t *testing.T, size int) []byte {
 }
 
 func TestWebSocketUpgradeHandler_LogsInflateFailures(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct {
 		name    string
 		limit   int64

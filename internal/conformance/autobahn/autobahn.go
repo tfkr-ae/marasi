@@ -43,8 +43,8 @@ var _ conformance.Suite = Suite{}
 // Name is "autobahn".
 func (s Suite) Name() string { return Name }
 
-// Runs is every proxied conformance run.
-func (s Suite) Runs() []conformance.RunName { return conformance.ProxiedRuns }
+// Runs is the four base proxied runs (conformance.BaseRuns).
+func (s Suite) Runs() []conformance.RunName { return conformance.BaseRuns }
 
 // Approaches is none: Autobahn's client has its own proxy option.
 func (s Suite) Approaches() []conformance.Approach {

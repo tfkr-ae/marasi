@@ -29,7 +29,13 @@ func TestTrafficRepo_ReadsStopWhenContextEnds(t *testing.T) {
 	// other tests would change.
 	repo, teardown := setupTestDB(t)
 	defer teardown()
-	insertManyPairs(t, repo, 100_000)
+	// Under the race detector, SQLite runs about 25 times slower, so a tenth
+	// of the pairs still makes a read long enough to cancel part way.
+	pairs := 100_000
+	if raceEnabled {
+		pairs = 10_000
+	}
+	insertManyPairs(t, repo, pairs)
 	// Until the sitemap job completes, content types are grouped from the
 	// pairs themselves.
 	if _, err := repo.writer.Exec(`UPDATE background_job SET complete = 0 WHERE name = ?`, domain.JobSitemap); err != nil {

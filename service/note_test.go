@@ -16,6 +16,8 @@ import (
 )
 
 func TestNoteControlAPI(t *testing.T) {
+	t.Parallel()
+
 	id := uuid.MustParse("0193802f-f0e7-73d9-a764-06d21e367809")
 
 	t.Run("should set a note and publish the mutation", func(t *testing.T) {
@@ -131,6 +133,8 @@ func TestNoteControlAPI(t *testing.T) {
 }
 
 func TestNoteGet(t *testing.T) {
+	t.Parallel()
+
 	id := uuid.MustParse("0193802f-f0e7-73d9-a764-06d21e367809")
 	server := newTestServer(&marasi.Proxy{TrafficRepo: &stubTrafficRepository{row: &domain.RequestResponseRow{Request: domain.ProxyRequest{ID: id}}}}, func() {})
 	assertControlAPIResponse(t, requestControlAPI(server, http.MethodPut, "/notes/"+id.String(), `{"note":"full note\nsecond line"}`), http.StatusOK, `{"id":"`+id.String()+`","note":"full note\nsecond line"}`+"\n")
@@ -143,6 +147,8 @@ func TestNoteGet(t *testing.T) {
 }
 
 func TestNoteGetDatabaseFailure(t *testing.T) {
+	t.Parallel()
+
 	conn, err := db.New(t.TempDir()+"/notes.marasi", slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
@@ -155,6 +161,8 @@ func TestNoteGetDatabaseFailure(t *testing.T) {
 }
 
 func TestNotesList(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should return an empty page", func(t *testing.T) {
 		server := newTestServer(&marasi.Proxy{TrafficRepo: &stubTrafficRepository{}}, func() {})
 		subscriber := server.events.subscribe()

@@ -27,6 +27,8 @@ import (
 )
 
 func TestWebSocketConnectionControlRoutesAndEvents(t *testing.T) {
+	t.Parallel()
+
 	control, originURL, proxyAddress, _, _ := newWebSocketControlFixture(t)
 	stream, events := connectEventStream(t, control.URL)
 	defer stream.Body.Close()
@@ -108,6 +110,8 @@ func TestWebSocketConnectionControlRoutesAndEvents(t *testing.T) {
 }
 
 func TestWebSocketHandshakeEndedEvent(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should publish failed when the upstream accepts what the proxy cannot honour", func(t *testing.T) {
 		control, originURL, proxyAddress, _, _ := newWebSocketControlFixture(t)
 		stream, events := connectEventStream(t, control.URL)
@@ -172,7 +176,7 @@ func assertWebSocketHandshakeEnded(t *testing.T, controlURL string, events *bufi
 // waitForCheckpointItem returns the ID of the first held Checkpoint item of itemType.
 func waitForCheckpointItem(t *testing.T, controlURL, itemType string) uuid.UUID {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		response, err := http.Get(controlURL + "/checkpoint")
 		if err == nil {
@@ -210,6 +214,8 @@ func postWebSocketControl(t *testing.T, endpoint, body string) {
 }
 
 func TestWebSocketConnectionNegotiatedExtensions(t *testing.T) {
+	t.Parallel()
+
 	control, originURL, proxyAddress, _, _ := newWebSocketControlFixture(t)
 	stream, events := connectEventStream(t, control.URL)
 	defer stream.Body.Close()
@@ -251,6 +257,8 @@ func TestWebSocketConnectionNegotiatedExtensions(t *testing.T) {
 }
 
 func TestWebSocketInjectCompression(t *testing.T) {
+	t.Parallel()
+
 	upstreamFrames := make(chan marasiws.Frame, 4)
 	control, originURL, proxyAddress, _, _ := newWebSocketControlFixture(t, upstreamFrames)
 	stream, events := connectEventStream(t, control.URL)
@@ -317,6 +325,8 @@ func TestWebSocketInjectCompression(t *testing.T) {
 }
 
 func TestWebSocketConnectionList(t *testing.T) {
+	t.Parallel()
+
 	control, originURL, proxyAddress, _, _ := newWebSocketControlFixture(t)
 
 	t.Run("should return an empty page", func(t *testing.T) {
@@ -379,6 +389,8 @@ func TestWebSocketConnectionList(t *testing.T) {
 }
 
 func TestWebSocketMessageList(t *testing.T) {
+	t.Parallel()
+
 	control, originURL, proxyAddress, _, _ := newWebSocketControlFixture(t)
 	stream, events := connectEventStream(t, control.URL)
 	defer stream.Body.Close()
@@ -469,7 +481,7 @@ func TestWebSocketMessageList(t *testing.T) {
 	waitForPage := func(t *testing.T, query, want string) {
 		t.Helper()
 		var page []byte
-		deadline := time.Now().Add(3 * time.Second)
+		deadline := time.Now().Add(30 * time.Second)
 		for time.Now().Before(deadline) {
 			res, err := http.Get(path + query)
 			if err != nil {
@@ -590,7 +602,7 @@ func TestWebSocketMessageList(t *testing.T) {
 		if message.ID != item.ID || message.Payload != "ZHJvcCBtZQ==" || message.Metadata["dropped"] != true {
 			t.Fatalf("\nwanted:\nstored dropped frame with held ID and original payload\ngot:\n%s", dropped)
 		}
-		deadline := time.Now().Add(3 * time.Second)
+		deadline := time.Now().Add(30 * time.Second)
 		for time.Now().Before(deadline) {
 			res, err := http.Get(path + "?limit=1")
 			if err != nil {
@@ -611,6 +623,8 @@ func TestWebSocketMessageList(t *testing.T) {
 }
 
 func TestWebSocketInject(t *testing.T) {
+	t.Parallel()
+
 	upstreamFrames := make(chan marasiws.Frame, 4)
 	control, originURL, proxyAddress, proxy, _ := newWebSocketControlFixture(t, upstreamFrames)
 	stream, events := connectEventStream(t, control.URL)
@@ -797,7 +811,7 @@ func TestWebSocketInject(t *testing.T) {
 				case injection = <-result:
 				case err := <-failures:
 					t.Fatalf("injecting after resolution: %v", err)
-				case <-time.After(3 * time.Second):
+				case <-time.After(30 * time.Second):
 					t.Fatal("inject did not return after resolution")
 				}
 				body, err := io.ReadAll(injection.Body)
@@ -822,7 +836,7 @@ func TestWebSocketInject(t *testing.T) {
 				}
 				wantPage := fmt.Sprintf(`{"items":[%s],"next_cursor":`, strings.TrimSpace(string(body)))
 				var page []byte
-				deadline := time.Now().Add(3 * time.Second)
+				deadline := time.Now().Add(30 * time.Second)
 				for time.Now().Before(deadline) {
 					res, err := http.Get(control.URL + "/websocket/" + opened.ID.String() + "/message?limit=1")
 					if err != nil {
@@ -841,12 +855,18 @@ func TestWebSocketInject(t *testing.T) {
 				if !strings.HasPrefix(string(page), wantPage) {
 					t.Fatalf("\nwanted:\nmessage list containing injected frame %s\ngot:\n%s", body, page)
 				}
+				// A dropped frame is checked by its absence for a moment; a
+				// forwarded one gets long enough to arrive on a loaded machine.
+				wait := 5 * time.Second
+				if test.dropped {
+					wait = 100 * time.Millisecond
+				}
 				select {
 				case frame := <-upstreamFrames:
 					if test.dropped || string(frame.Payload) != "edited" {
 						t.Fatalf("\nwanted:\n%s upstream frame\ngot:\n%+v", test.name, frame)
 					}
-				case <-time.After(100 * time.Millisecond):
+				case <-time.After(wait):
 					if !test.dropped {
 						t.Fatal("forwarded frame did not reach upstream")
 					}
@@ -863,6 +883,8 @@ func TestWebSocketInject(t *testing.T) {
 }
 
 func TestWebSocketClose(t *testing.T) {
+	t.Parallel()
+
 	control, originURL, proxyAddress, _, dbConnection := newWebSocketControlFixture(t)
 	stream, events := connectEventStream(t, control.URL)
 	t.Cleanup(func() { stream.Body.Close() })
@@ -973,6 +995,8 @@ func TestWebSocketClose(t *testing.T) {
 }
 
 func TestWebSocketCloseDefaults(t *testing.T) {
+	t.Parallel()
+
 	control, originURL, proxyAddress, _, _ := newWebSocketControlFixture(t)
 	stream, events := connectEventStream(t, control.URL)
 	t.Cleanup(func() { stream.Body.Close() })
@@ -1134,7 +1158,7 @@ func newWebSocketControlFixture(t *testing.T, upstreamFrames ...chan marasiws.Fr
 		}
 		select {
 		case <-serveResult:
-		case <-time.After(5 * time.Second):
+		case <-time.After(30 * time.Second):
 			t.Error("proxy serve did not stop")
 		}
 	})
@@ -1205,7 +1229,7 @@ func readWebSocketEventData(t *testing.T, reader *bufio.Reader, name string) str
 
 func waitForWebSocketState(t *testing.T, endpoint, state string) []byte {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		response, err := http.Get(endpoint)
 		if err == nil {

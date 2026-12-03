@@ -10,6 +10,8 @@ import (
 )
 
 func TestProxyReadsBodies(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should hand both chains whole bodies and record that each ended complete", func(t *testing.T) {
 		originBody := make(chan string, 1)
 		origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -82,6 +84,8 @@ func TestProxyReadsBodies(t *testing.T) {
 }
 
 func TestReadResponseBody(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should record a body that fails partway as cut short and keep what arrived before the failure", func(t *testing.T) {
 		cut := errors.New("origin went away")
 		res := &http.Response{
@@ -130,6 +134,8 @@ func TestReadResponseBody(t *testing.T) {
 }
 
 func TestReadRequestBody(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should record a body the client cut short and keep what arrived before the failure", func(t *testing.T) {
 		cut := errors.New("client went away")
 		req := httptest.NewRequest(http.MethodPost, "http://marasi.app/", nil)

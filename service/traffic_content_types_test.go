@@ -8,6 +8,8 @@ import (
 )
 
 func TestTrafficContentTypes(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should count pairs per content type with the sitemap's completeness", func(t *testing.T) {
 		p := setupTrafficListProject(t, "text/html", "application/json", "text/html", "")
 		p.capture(t, "api.x.com", "/users/42", "application/json", 200)

@@ -177,9 +177,9 @@ func brokenRules(result conformance.Result) map[string][]string {
 func TestEveryProxiedRun(t *testing.T) {
 	t.Run("should score a transparent relay as matching in all four proxied runs, on every approach and leg rule", func(t *testing.T) {
 		viaEverywhere := acceptVia
-		viaEverywhere.Runs = conformance.ProxiedRuns
+		viaEverywhere.Runs = conformance.BaseRuns
 		h := newHarness(t, false, conformance.Deviations{viaEverywhere}, trailerCase, hopCase, reframeCase, clteCase)
-		h.settings.Runs = conformance.ProxiedRuns
+		h.settings.Runs = conformance.BaseRuns
 		outcome := runHarness(t, h.settings)
 
 		var runs []conformance.RunName

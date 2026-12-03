@@ -234,6 +234,7 @@ func init() {
 	trafficListCmd.Flags().StringVar(&trafficListAsOf, "as-of", "", "as_of UUID from the first page, to keep later pages in the same results")
 	trafficListCmd.Flags().BoolVar(&trafficListBackward, "backward", false, "Walk from --cursor back toward the start of the list")
 	trafficListCmd.Flags().StringVar(&trafficListOrderBy, "order-by", "", "Sort: one field, then optional desc; see Sorting above")
+	trafficRequestCmd.Flags().StringVar(&trafficRequestForm, "form", "", "Print a gRPC, gRPC-Web or Connect request as a message-form body: named (the protobuf named form where a schema matches) or protoscope")
 	trafficMetadataUpdateCmd.Flags().StringVar(&trafficMetadataUpdateFile, "file", "", "Read the metadata JSON from a file instead of stdin")
 	trafficMetadataCmd.AddCommand(trafficMetadataGetCmd, trafficMetadataUpdateCmd)
 	trafficCmd.AddCommand(trafficListCmd, trafficGetCmd, trafficRequestCmd, trafficMetadataCmd)
@@ -279,6 +280,10 @@ var trafficGetCmd = &cobra.Command{
 	},
 }
 
+// trafficRequestForm is the form traffic request prints a message-form
+// body in, "" for the joined bytes.
+var trafficRequestForm string
+
 var trafficRequestCmd = &cobra.Command{
 	Use:   "request UUID",
 	Short: "Print a pair's raw request ready to launch",
@@ -286,12 +291,28 @@ var trafficRequestCmd = &cobra.Command{
 A streamed pair's request is stored with an empty body; here its request
 stream messages are joined into the body in their envelopes, as they went
 to the origin. A pair whose request direction is still open is refused with
-stream_request_open. Any other pair's raw request prints as stored.`,
+stream_request_open. Any other pair's raw request prints as stored.
+
+With --form named or --form protoscope, a gRPC, gRPC-Web or Connect pair's
+request prints as a message-form body instead: the head, then each request
+message that reached the origin under a separator naming its form
+("--- message named ---" or "--- message ---"). named writes a message in
+the protobuf named form when a schema defines the pair's method, and in the
+protobuf text form otherwise; protoscope always writes the protobuf text
+form. Edit it and launch it with launchpad launch --framing, which stderr
+names; the instance encodes each message and rebuilds every envelope and
+length. A request with no message form prints its joined bytes.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if err := checkTextForm(trafficRequestForm); err != nil {
+			return err
+		}
 		path, err := serviceIDPath("/traffic/", args[0], "/request/joined")
 		if err != nil {
 			return err
+		}
+		if trafficRequestForm != "" {
+			path += "?" + url.Values{"form": {trafficRequestForm}}.Encode()
 		}
 		body, err := runControlRequest(cmd, http.MethodGet, path, "getting the request", nil)
 		if err != nil {
@@ -306,6 +327,7 @@ stream_request_open. Any other pair's raw request prints as stored.`,
 			Streamed bool   `json:"streamed"`
 			Messages int    `json:"messages"`
 			Omitted  int    `json:"omitted"`
+			Framing  string `json:"framing"`
 		}
 		if err := json.Unmarshal(body, &joined); err != nil {
 			return fmt.Errorf("decoding the request: %w", err)
@@ -314,7 +336,12 @@ stream_request_open. Any other pair's raw request prints as stored.`,
 			return err
 		}
 		if joined.Streamed {
-			_, err = fmt.Fprintf(cmd.ErrOrStderr(), "joined %d request messages, %d left out\n", joined.Messages, joined.Omitted)
+			if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "joined %d request messages, %d left out\n", joined.Messages, joined.Omitted); err != nil {
+				return err
+			}
+		}
+		if joined.Framing != "" {
+			_, err = fmt.Fprintf(cmd.ErrOrStderr(), "message-form body: launch it with --framing %s\n", joined.Framing)
 		}
 		return err
 	},

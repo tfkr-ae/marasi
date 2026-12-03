@@ -6,6 +6,8 @@ import (
 )
 
 func TestRebuildWireRequest_Destination(t *testing.T) {
+	t.Parallel()
+
 	// A request held inside a tunnel to tunnel.example:443.
 	original := httptest.NewRequest("GET", "https://tunnel.example:443/held", nil)
 	original.Host = "tunnel.example:443"
@@ -32,6 +34,8 @@ func TestRebuildWireRequest_Destination(t *testing.T) {
 }
 
 func TestWithoutDefaultPort(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []struct{ authority, scheme, want string }{
 		{"example.com:443", "https", "example.com"},
 		{"example.com:80", "http", "example.com"},

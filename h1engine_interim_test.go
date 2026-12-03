@@ -150,6 +150,8 @@ const (
 )
 
 func TestH1Engine_InterimResponses(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should relay a 103 to the client before the origin sends the final response", func(t *testing.T) {
 		release := make(chan struct{})
 		origin := newScriptedOrigin(t, func(conn net.Conn) {
@@ -203,6 +205,8 @@ func TestH1Engine_InterimResponses(t *testing.T) {
 }
 
 func TestH1Engine_Trailers(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should pass a chunked response's Trailer field and trailers to the client unchanged", func(t *testing.T) {
 		response := "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\ntrailer: X-Checksum\r\n\r\n" +
 			"5\r\nhello\r\n0\r\nx-CHECKSUM:  abc \r\n\r\n"
@@ -247,6 +251,8 @@ func continueHead(origin string) string {
 const marasiContinue = "HTTP/1.1 100 Continue\r\n\r\n"
 
 func TestH1Engine_ExpectContinue(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should answer 100 itself so Checkpoint holds the full body before anything reaches the origin", func(t *testing.T) {
 		origin := newScriptedOrigin(t, func(conn net.Conn) { io.WriteString(conn, finalOK) })
 		addr, proxy := serveHoldingH1EngineProxy(t)

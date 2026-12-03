@@ -9,6 +9,8 @@ import (
 )
 
 func TestTrafficBulkNoteAPI(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should append to and clear notes and publish traffic.changed with change note", func(t *testing.T) {
 		p := setupBulkProject(t)
 		noted := p.insertPair(t, "GET")

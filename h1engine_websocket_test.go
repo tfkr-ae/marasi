@@ -142,6 +142,8 @@ func waitEnded(t *testing.T, origin *webSocketOrigin, why string) {
 }
 
 func TestH1Engine_WebSocket(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should send the client the origin's 101 as read, store it so, and relay frames", func(t *testing.T) {
 		origin := newWebSocketOrigin(t)
 		_, addr, captured := serveH1EngineWebSocketProxy(t)

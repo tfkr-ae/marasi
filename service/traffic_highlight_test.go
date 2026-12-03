@@ -40,6 +40,8 @@ func listedHighlight(t *testing.T, p *bulkProject, id uuid.UUID) (string, string
 }
 
 func TestTrafficBulkHighlightAPI(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should set and clear highlights and publish one traffic.changed event each", func(t *testing.T) {
 		p := setupBulkProject(t)
 		a := p.insertPair(t, "GET")
