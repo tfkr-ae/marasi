@@ -404,6 +404,37 @@ var queryCases = []queryCase{
 	{"regex-body-large-program", text("regex(response_body, %q)", func(m *fixture.Manifest) any {
 		return regexp.QuoteMeta(m.RareTerm) + `(a|b){1000}`
 	}), ledgerbench.Target{Max: ms(500), Pathological: true}},
+
+	// Universal Ledger search (bare text across all sources, explicit finding,
+	// test_case, websocket_message, stream_message, and multi-source matched_in).
+	{"universal-bare-rare-finding", text("%q", func(m *fixture.Manifest) any { return m.RareFindingTerm }),
+		ledgerbench.Target{Max: ms(50)}},
+	{"universal-bare-rare-ws", text("%q", func(m *fixture.Manifest) any { return m.RareWSTerm }),
+		ledgerbench.Target{Max: ms(50)}},
+	{"universal-bare-rare-ws-late", text("%q", func(m *fixture.Manifest) any { return m.LongLivedWSTerm }),
+		ledgerbench.Target{Max: ms(50)}},
+	{"universal-bare-rare-stream-proto", text("%q", func(m *fixture.Manifest) any { return m.RareStreamTerm }),
+		ledgerbench.Target{Max: ms(50)}},
+	{"universal-bare-multisource-matched-in", text("%q", func(m *fixture.Manifest) any { return m.MultiSourceTerm }),
+		ledgerbench.Target{Max: ms(150)}},
+	{"finding-text", text("finding:%q", func(m *fixture.Manifest) any { return m.RareFindingTerm }),
+		ledgerbench.Target{Max: ms(50)}},
+	{"finding-severity", text(`finding.severity = "high"`),
+		ledgerbench.Target{Max: ms(150)}},
+	{"finding-cvss-score", text(`finding.cvss_score >= 7.0`),
+		ledgerbench.Target{Max: ms(150)}},
+	{"test-case-text", text("test_case:%q", func(m *fixture.Manifest) any { return m.RareTestCaseTerm }),
+		ledgerbench.Target{Max: ms(50)}},
+	{"test-case-tags", text("test_case.tags:%q", func(m *fixture.Manifest) any { return m.RareTestCaseTag }),
+		ledgerbench.Target{Max: ms(150)}},
+	{"websocket-message-text", text("websocket_message:%q", func(m *fixture.Manifest) any { return m.RareWSTerm }),
+		ledgerbench.Target{Max: ms(50)}},
+	{"websocket-message-regex", text("regex(websocket_message, %q)", func(m *fixture.Manifest) any { return m.WSRegexPattern }),
+		ledgerbench.Target{Max: ms(150)}},
+	{"stream-message-text", text("stream_message:%q", func(m *fixture.Manifest) any { return m.RareStreamTerm }),
+		ledgerbench.Target{Max: ms(50)}},
+	{"stream-message-regex", text("regex(stream_message, %q)", func(m *fixture.Manifest) any { return m.StreamRegexPattern }),
+		ledgerbench.Target{Max: ms(150)}},
 }
 
 // BenchmarkQuery runs every list case warm, through the Repository and
@@ -414,6 +445,39 @@ func BenchmarkQuery(b *testing.B) {
 	server := service.NewServer(&marasi.Proxy{TrafficRepo: repo}, nil, nil, func() {}, "bench", "bench", p.path)
 	for _, c := range queryCases {
 		query := c.query(p)
+		if strings.HasPrefix(c.name, "universal-") || strings.HasPrefix(c.name, "finding-") ||
+			strings.HasPrefix(c.name, "test-case-") || strings.HasPrefix(c.name, "websocket-message-") ||
+			strings.HasPrefix(c.name, "stream-message-") {
+			checkQuery := query
+			checkQuery.Limit = pageSize
+			page, err := repo.ListTraffic(checkQuery)
+			if err != nil {
+				b.Fatalf("%s pre-check: %v", c.name, err)
+			}
+			if len(page.Items) == 0 {
+				b.Fatalf("%s pre-check: query %q returned 0 items", c.name, checkQuery.Text)
+			}
+			if c.name == "universal-bare-multisource-matched-in" {
+				if len(page.Items) < pageSize {
+					b.Fatalf("%s pre-check: got %d items, want full %d-pair page", c.name, len(page.Items), pageSize)
+				}
+				seen := map[string]bool{}
+				for _, item := range page.Items {
+					for _, src := range item.MatchedIn {
+						seen[src] = true
+					}
+				}
+				for _, src := range []string{
+					"finding", "metadata", "note",
+					"request_body", "request_head", "response_body", "response_head",
+					"stream_message", "test_case", "websocket_message",
+				} {
+					if !seen[src] {
+						b.Fatalf("%s pre-check: missing matched_in source %q on first page (saw %v)", c.name, src, seen)
+					}
+				}
+			}
+		}
 		b.Run(c.name+"/repo", func(b *testing.B) {
 			ledgerbench.Measure(b, c.target, func() error {
 				_, err := listPage(repo, query)
@@ -422,6 +486,104 @@ func BenchmarkQuery(b *testing.B) {
 		})
 		b.Run(c.name+"/service", func(b *testing.B) {
 			target := trafficURL(query)
+			ledgerbench.Measure(b, c.target, func() error {
+				response := httptest.NewRecorder()
+				server.ServeHTTP(response, httptest.NewRequest(http.MethodGet, target, nil))
+				if response.Code != http.StatusOK {
+					return fmt.Errorf("GET %s: %d %s", target, response.Code, response.Body)
+				}
+				return nil
+			})
+		})
+	}
+}
+
+// BenchmarkScopedMessageQuery measures warm scoped modal message queries on the
+// fixture's high-volume WebSocket connection and large protobuf/SSE streamed
+// pairs, through both the Repository and the control API HTTP routes.
+func BenchmarkScopedMessageQuery(b *testing.B) {
+	p := benchProject(b)
+	repo := openRepo(b, p.path)
+	server := service.NewServer(&marasi.Proxy{
+		TrafficRepo:   repo,
+		WebSocketRepo: repo,
+		StreamRepo:    repo,
+	}, nil, nil, func() {}, "bench", "bench", p.path)
+	m := p.manifest
+
+	type wsCase struct {
+		name   string
+		query  string
+		target ledgerbench.Target
+	}
+	wsCases := []wsCase{
+		{"ws-unfiltered", "", ledgerbench.Target{Max: ms(20)}},
+		{"ws-bare-rare", fmt.Sprintf("%q", m.RareWSTerm), ledgerbench.Target{Max: ms(50)}},
+		{"ws-bare-common", fmt.Sprintf("%q", m.CommonWSTerm), ledgerbench.Target{Max: ms(100)}},
+		{"ws-payload-regex", fmt.Sprintf("regex(payload, %q)", m.WSRegexPattern), ledgerbench.Target{Max: ms(100)}},
+		{"ws-structured", `direction = "server" AND opcode = "text"`, ledgerbench.Target{Max: ms(50)}},
+		{"ws-metadata-key", `metadata.channel = "orders"`, ledgerbench.Target{Max: ms(100)}},
+	}
+	for _, c := range wsCases {
+		q := domain.WebSocketMessageQuery{Text: c.query, Limit: pageSize}
+		b.Run(c.name+"/repo", func(b *testing.B) {
+			ledgerbench.Measure(b, c.target, func() error {
+				page, err := repo.QueryMessages(m.HighVolumeWSConnection, q)
+				if err == nil && len(page.Items) == 0 {
+					return fmt.Errorf("scoped ws query %q returned no items", c.query)
+				}
+				return err
+			})
+		})
+		b.Run(c.name+"/service", func(b *testing.B) {
+			values := url.Values{"limit": {fmt.Sprint(pageSize)}}
+			if c.query != "" {
+				values.Set("q", c.query)
+			}
+			target := fmt.Sprintf("/websocket/%s/message?%s", m.HighVolumeWSConnection, values.Encode())
+			ledgerbench.Measure(b, c.target, func() error {
+				response := httptest.NewRecorder()
+				server.ServeHTTP(response, httptest.NewRequest(http.MethodGet, target, nil))
+				if response.Code != http.StatusOK {
+					return fmt.Errorf("GET %s: %d %s", target, response.Code, response.Body)
+				}
+				return nil
+			})
+		})
+	}
+
+	type streamCase struct {
+		name   string
+		pairID uuid.UUID
+		query  string
+		target ledgerbench.Target
+	}
+	streamCases := []streamCase{
+		{"stream-proto-unfiltered", m.LargeProtoStreamPair, "", ledgerbench.Target{Max: ms(20)}},
+		{"stream-proto-bare-rare", m.LargeProtoStreamPair, fmt.Sprintf("%q", m.RareStreamTerm), ledgerbench.Target{Max: ms(50)}},
+		{"stream-proto-bare-common", m.LargeProtoStreamPair, fmt.Sprintf("%q", m.CommonStreamTerm), ledgerbench.Target{Max: ms(100)}},
+		{"stream-proto-payload-regex", m.LargeProtoStreamPair, fmt.Sprintf("regex(payload, %q)", m.StreamRegexPattern), ledgerbench.Target{Max: ms(150)}},
+		{"stream-proto-structured", m.LargeProtoStreamPair, `direction = "response" AND framing = "grpc"`, ledgerbench.Target{Max: ms(50)}},
+		{"stream-sse-bare-rare", m.LargeSSEStreamPair, fmt.Sprintf("%q", m.RareStreamSSETerm), ledgerbench.Target{Max: ms(50)}},
+		{"stream-sse-bare-common", m.LargeSSEStreamPair, fmt.Sprintf("%q", m.CommonStreamTerm), ledgerbench.Target{Max: ms(100)}},
+	}
+	for _, c := range streamCases {
+		q := domain.StreamMessageQuery{Text: c.query, Limit: pageSize}
+		b.Run(c.name+"/repo", func(b *testing.B) {
+			ledgerbench.Measure(b, c.target, func() error {
+				page, err := repo.QueryStreamMessages(c.pairID, q)
+				if err == nil && len(page.Items) == 0 {
+					return fmt.Errorf("scoped stream query %q returned no items", c.query)
+				}
+				return err
+			})
+		})
+		b.Run(c.name+"/service", func(b *testing.B) {
+			values := url.Values{"limit": {fmt.Sprint(pageSize)}}
+			if c.query != "" {
+				values.Set("q", c.query)
+			}
+			target := fmt.Sprintf("/stream/%s/message?%s", c.pairID, values.Encode())
 			ledgerbench.Measure(b, c.target, func() error {
 				response := httptest.NewRecorder()
 				server.ServeHTTP(response, httptest.NewRequest(http.MethodGet, target, nil))
@@ -791,8 +953,8 @@ func BenchmarkSitemap(b *testing.B) {
 }
 
 // BenchmarkWrite is case 22: the cost of capturing one pair, InsertRequest
-// then InsertResponse, into a copy of the fixture. It has no absolute
-// target: tickets 03, 14 and 20 may add at most 25% to the baseline.
+// then InsertResponse, and capturing WebSocket and stream messages into a copy
+// of the fixture. It has no absolute target: it is compared with its baseline.
 func BenchmarkWrite(b *testing.B) {
 	p := benchProject(b)
 	b.Run("22-capture-pair", func(b *testing.B) {
@@ -809,6 +971,45 @@ func BenchmarkWrite(b *testing.B) {
 				return nil
 			}
 			return repo.InsertResponse(pair.Response)
+		})
+	})
+	b.Run("22-capture-ws-message", func(b *testing.B) {
+		repo := openRepo(b, cloneOf(b, p.path))
+		connID := p.manifest.HighVolumeWSConnection
+		pairID := p.manifest.HighVolumeWSPair
+		seq := 0
+		ledgerbench.Measure(b, ledgerbench.Target{}, func() error {
+			seq++
+			return repo.InsertMessage(&domain.WebSocketMessage{
+				ID:           uuid.Must(uuid.NewV7()),
+				ConnectionID: connID,
+				RequestID:    pairID,
+				Direction:    "server",
+				Opcode:       1,
+				FrameCount:   1,
+				Payload:      fmt.Appendf(nil, `{"type":"event","seq":%d,"body":"live capture frame"}`, seq),
+				CreatedAt:    time.Now().UTC(),
+				Metadata:     map[string]any{},
+			})
+		})
+	})
+	b.Run("22-capture-stream-message", func(b *testing.B) {
+		repo := openRepo(b, cloneOf(b, p.path))
+		pairID := p.manifest.LargeProtoStreamPair
+		zero := uint8(0)
+		seq := 0
+		ledgerbench.Measure(b, ledgerbench.Target{}, func() error {
+			seq++
+			return repo.InsertStreamMessage(&domain.StreamMessage{
+				ID:        uuid.Must(uuid.NewV7()),
+				PairID:    pairID,
+				Direction: domain.StreamDirectionResponse,
+				Framing:   "grpc",
+				Flags:     &zero,
+				Payload:   fmt.Appendf(nil, "\x0a\x05event\x10\x01\x1a\x16live capture msg %05d", seq),
+				CreatedAt: time.Now().UTC(),
+				Metadata:  map[string]any{},
+			})
 		})
 	})
 }

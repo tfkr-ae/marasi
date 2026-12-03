@@ -1009,4 +1009,23 @@ func TestWebSocketRepo_GetMessagesByRequestID(t *testing.T) {
 			t.Fatalf("\nwanted:\n0\ngot:\n%d", len(got))
 		}
 	})
+
+	t.Run("should page newest-first using idx_ws_msgs_connection_id_id without temp B-tree sort", func(t *testing.T) {
+		repo, teardown := setupTestDB(t)
+		defer teardown()
+
+		connID := uuid.Must(uuid.NewV7())
+		plan := queryPlan(t, repo,
+			`SELECT m.id, m.connection_id, m.direction, m.opcode, m.frame_count, m.compressed, m.payload, m.is_binary, m.created_at, m.metadata
+			 FROM websocket_messages m
+			 WHERE m.connection_id = ?
+			 ORDER BY m.id DESC LIMIT 201`,
+			connID)
+		if !strings.Contains(plan, "idx_ws_msgs_connection_id_id") {
+			t.Fatalf("expected QueryMessages plan to use idx_ws_msgs_connection_id_id, got:\n%s", plan)
+		}
+		if strings.Contains(plan, "USE TEMP B-TREE FOR ORDER BY") {
+			t.Fatalf("expected QueryMessages plan to avoid temp B-tree sort, got:\n%s", plan)
+		}
+	})
 }

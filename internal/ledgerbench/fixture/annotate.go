@@ -47,6 +47,25 @@ func (b *builder) annotate(m *Manifest) error {
 	if err := b.repo.UpdateNote(old, "Check the "+rareNoteTerm+" redirect again"); err != nil {
 		return err
 	}
+	// Multi-source notes and metadata in the newest half so page 1 of
+	// MultiSourceTerm includes note and metadata provenance hits.
+	multiNoteCount := min(25, n/10)
+	for _, id := range ids(n/2, n, multiNoteCount) {
+		if err := b.repo.UpdateNote(id, "Investigate "+multiSourceTerm+" flow "+sentence(rng, 6)); err != nil {
+			return err
+		}
+	}
+	multiMetaCount := min(25, n/10)
+	for _, id := range ids(n/2, n, multiMetaCount) {
+		metadata, err := b.repo.GetMetadata(id)
+		if err != nil {
+			return err
+		}
+		metadata["audit_tag"] = multiSourceTerm
+		if err := b.repo.UpdateMetadata(metadata, id); err != nil {
+			return err
+		}
+	}
 
 	// Old-style metadata.highlight on 0.5% of pairs: half in clusters, half
 	// scattered over the oldest half.
@@ -106,19 +125,51 @@ func (b *builder) annotate(m *Manifest) error {
 	b.progress("launchpads", 1, 1)
 
 	// Test cases: 200 with up to 1,000 pairs each at the reference size.
+	testCaseCategories := []string{
+		"Authentication", "Authorization", "Session Management", "Input Validation",
+		"Cryptography", "API Security", "Business Logic", "Configuration",
+	}
+	testCaseTags := []string{
+		"auth", "idor", "oauth", "graphql", "jwt", "rate-limit", "cors", "injection", "upload", "billing",
+	}
 	clock := newIDClock(rand.New(rand.NewPCG(b.seed, 0x7e57)))
 	created := m.Newest.Add(time.Hour)
 	maxPairs := max(10, 1000*n/ReferencePairs)
 	var testCases []uuid.UUID
 	for k := range 200 {
 		count := 1 + rng.IntN(maxPairs)
-		if k == 0 {
+		from := 0
+		desc := "Verify " + sentence(rng, 10+rng.IntN(16)) + "."
+		note := ""
+		if rng.Float64() < 0.4 {
+			note = "Observed " + sentence(rng, 6+rng.IntN(10)) + "."
+		}
+		tags := []string{testCaseTags[rng.IntN(len(testCaseTags))], word(rng)}
+		switch k {
+		case 0:
 			count = maxPairs
 			m.LargeTestCasePairs = count
+			tags = append(tags, rareTestCaseTag)
+		case 1:
+			count = min(40, maxPairs)
+			m.RareTestCaseTermPairs = count
+			desc = "Verify " + rareTestCaseTerm + " token exchange and redirect binding."
+		case 2:
+			count = min(30, maxPairs)
+			from = n / 2
+			desc = "Cross-source check for " + multiSourceTerm + " session propagation."
+		}
+		if k > 0 && k <= 4 {
+			tags = append(tags, rareTestCaseTag)
 		}
 		tc := &domain.TestCase{
-			ID: clock.at(created), Title: "Test case " + sentence(rng, 3), Category: word(rng),
-			Tags: []string{word(rng)}, Requests: ids(0, n, count),
+			ID:          clock.at(created),
+			Title:       "Test case " + sentence(rng, 3),
+			Description: desc,
+			Category:    testCaseCategories[k%len(testCaseCategories)],
+			Tags:        tags,
+			Note:        note,
+			Requests:    ids(from, n, count),
 		}
 		if err := b.repo.SaveTestCase(tc); err != nil {
 			return err
@@ -128,14 +179,48 @@ func (b *builder) annotate(m *Manifest) error {
 	m.LargeTestCase = testCases[0]
 
 	// Findings: about 50, with 1 to 200 pairs each; the first has exactly 50.
+	type severityProfile struct {
+		name   string
+		min    float64
+		span   float64
+		vector string
+	}
+	severities := []severityProfile{
+		{"Low", 2.0, 1.9, "CVSS:3.1/AV:N/AC:H/PR:L/UI:R/S:U/C:L/I:N/A:N"},
+		{"Medium", 4.3, 2.5, "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:L/I:L/A:N"},
+		{"High", 7.1, 1.8, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"},
+		{"Critical", 9.0, 0.9, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"},
+	}
 	for k := range 50 {
 		count := 1 + rng.IntN(200)
-		if k == 0 {
+		from := 0
+		profile := severities[k%len(severities)]
+		score := float64(int((profile.min+rng.Float64()*profile.span)*10)) / 10
+		writeup := "Evidence shows " + sentence(rng, 14+rng.IntN(25)) + "."
+		treatment := "Apply " + sentence(rng, 8+rng.IntN(12)) + "."
+		switch k {
+		case 0:
 			count = 50
+			profile = severities[3]
+			score = 9.8
+			writeup = "Confirmed " + rareFindingTerm + " object reference bypass across tenant boundaries."
+			m.RareFindingTermPairs = count
+		case 1:
+			count = min(30, n/4)
+			from = n / 2
+			profile = severities[2]
+			score = 7.5
+			writeup = "Multi-source trace for " + multiSourceTerm + " credential exposure."
 		}
 		f := &domain.Finding{
-			ID: clock.at(created), Title: "Finding " + sentence(rng, 3), Severity: []string{"Low", "Medium", "High", "Critical"}[rng.IntN(4)],
-			Requests: ids(0, n, count),
+			ID:            clock.at(created),
+			Title:         "Finding " + sentence(rng, 3),
+			Severity:      profile.name,
+			CVSSVector:    profile.vector,
+			CVSSScore:     score,
+			WriteUp:       writeup,
+			TreatmentPlan: treatment,
+			Requests:      ids(from, n, count),
 		}
 		if rng.Float64() < 0.5 {
 			f.TestCaseID = &testCases[rng.IntN(len(testCases))]

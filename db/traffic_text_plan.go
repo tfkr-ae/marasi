@@ -77,12 +77,16 @@ const (
 // keyWindow is the range of index keys and pair ids a walking condition
 // searches, inclusive. traffic_index and traffic_annotation_index bound by
 // [from, to] on traffic_index_key.id; message_index bounds by [reqFrom, reqTo]
-// on message_index_key.request_id because message_index_key.id follows
-// message arrival order rather than parent pair capture order.
+// on message_index_key.request_id and [msgFrom, msgTo] on message_index_key.id
+// (computed over request_id BETWEEN reqFrom AND reqTo) so long-lived
+// connections with late messages stay covered while FTS5 runs one range scan
+// instead of per-message rowid point probes.
 type keyWindow struct {
 	from, to       int64
 	hasReqRange    bool
 	reqFrom, reqTo string
+	hasMsgRange    bool
+	msgFrom, msgTo int64
 }
 
 // textPlanner decides, for each text condition on heads or bodies, whether

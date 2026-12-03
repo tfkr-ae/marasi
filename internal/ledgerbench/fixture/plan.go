@@ -162,38 +162,80 @@ var tlds = []string{"com", "net", "io", "org", "dev", "co", "app", "cloud"}
 
 // Planted sparse hosts, with fixed match counts.
 const (
-	spreadHost       = "spread.sparse.test"
-	spreadHostPairs  = 400 // fewer in a small fixture, see newLayout
-	oldHost          = "old.sparse.test"
-	oldHostPairs     = 600
-	rareOldHost      = "rare-old.sparse.test"
-	rareOldHostPairs = 150
-	sparseHostSuffix = ".internal.corp"
-	rareTerm         = "quokkaventure"
-	rareTermPairs    = 5
-	rareNoteTerm     = "marmaladeridge"
-	rareExtension    = "x-ray-tagger"
+	spreadHost           = "spread.sparse.test"
+	spreadHostPairs      = 400 // fewer in a small fixture, see newLayout
+	oldHost              = "old.sparse.test"
+	oldHostPairs         = 600
+	rareOldHost          = "rare-old.sparse.test"
+	rareOldHostPairs     = 150
+	sparseHostSuffix     = ".internal.corp"
+	rareTerm             = "quokkaventure"
+	rareTermPairs        = 5
+	rareNoteTerm         = "marmaladeridge"
+	rareExtension        = "x-ray-tagger"
+	rareFindingTerm      = "idorcobalt"
+	rareTestCaseTerm     = "oauthzephyr"
+	rareTestCaseTag      = "owasp-asvs-v4"
+	rareWSTerm           = "wsnebulaflux"
+	longLivedWSTerm      = "wslatestarlight"
+	commonWSTerm         = "subscribe"
+	wsRegexPrefix        = "wstok_"
+	wsRegexPattern       = `wstok_[a-f0-9]{12}`
+	rareStreamTerm       = "grpcquasarpulse"
+	rareStreamSSETerm    = "sseaurorafeed"
+	rareStreamNDJSONTerm = "ndjsonvelvet"
+	commonStreamTerm     = "heartbeat"
+	streamRegexPrefix    = "strm_"
+	streamRegexPattern   = `strm_[a-f0-9]{12}`
+	multiSourceTerm      = "universalprism"
+)
+
+const (
+	wsNone uint8 = iota
+	wsRegular
+	wsHighVolume
+	wsLongLived
+)
+
+const (
+	streamNone uint8 = iota
+	streamProtoRegular
+	streamSSERegular
+	streamNDJSONRegular
+	streamProtoLarge
+	streamSSELarge
+	streamNDJSONPlanted
+)
+
+const (
+	multiReqHead uint8 = 1 << iota
+	multiReqBody
+	multiRespHead
+	multiRespBody
 )
 
 // The planned shape of one pair, decided before any content is generated.
 type pairPlan struct {
-	id          uuid.UUID
-	at          time.Time
-	latency     time.Duration
-	host        int32
-	https       bool
-	method      string
-	path        string
-	status      int // -1 for a pair that never gets a response
-	ctype       int
-	respSize    int
-	reqBodySize int
-	codings     []string // response content codings stored encoded
-	chunked     bool
-	burst       int // 1-based armory run, 0 when not in a burst
-	websocket   bool
-	plantRare   bool
-	extension   string
+	id              uuid.UUID
+	at              time.Time
+	latency         time.Duration
+	host            int32
+	https           bool
+	method          string
+	path            string
+	status          int // -1 for a pair that never gets a response
+	ctype           int
+	respSize        int
+	reqBodySize     int
+	codings         []string // response content codings stored encoded
+	chunked         bool
+	burst           int // 1-based armory run, 0 when not in a burst
+	websocket       bool
+	wsRole          uint8
+	streamKind      uint8
+	plantRare       bool
+	multiSourceMask uint8
+	extension       string
 }
 
 // stretch is a run of pairs, oldest index first.
@@ -208,6 +250,12 @@ type layout struct {
 	// Matches of the planted sparse hosts. They are page-relative, so they
 	// stay fixed except in a fixture too small to hold them.
 	spreadPairs, oldPairs, rareOldPairs int
+	// Indices of dedicated planted WebSocket and streamed pairs.
+	highVolumeWS     int
+	longLivedWS      int
+	largeProtoStream int
+	largeSSEStream   int
+	ndjsonStream     int
 }
 
 func newLayout(pairs int) layout {
@@ -370,14 +418,115 @@ func planPairs(seed uint64, pairs int, end time.Time) ([]pairPlan, hostTable, la
 		plan.plantRare = true
 		plan.status = 200
 		plan.ctype = contentTypeIndex("application/json")
-		plan.codings, plan.chunked, plan.websocket = nil, false, false
+		plan.codings, plan.chunked, plan.websocket, plan.wsRole, plan.streamKind = nil, false, false, wsNone, streamNone
 		plan.respSize = max(plan.respSize, 512)
+	}
+
+	// Dedicated planted WebSocket connections and streamed pairs.
+	reserved := map[int]bool{}
+	pickClear := func(target int) int {
+		for offset := range pairs {
+			i := (target + offset) % pairs
+			if reserved[i] || taken[i] || p.layout.burstOf(i) > 0 || p.layout.inExcluded(i) || plans[i].plantRare || plans[i].websocket || plans[i].streamKind != streamNone {
+				continue
+			}
+			reserved[i] = true
+			return i
+		}
+		return target % pairs
+	}
+	setWS := func(i int, role uint8, path string) {
+		plan := &plans[i]
+		plan.websocket = true
+		plan.wsRole = role
+		plan.streamKind = streamNone
+		plan.method = "GET"
+		plan.reqBodySize = 0
+		plan.respSize = 0
+		plan.status = 101
+		plan.codings, plan.chunked = nil, false
+		plan.ctype = contentTypeIndex("application/octet-stream")
+		plan.path = path
+	}
+	setStream := func(i int, kind uint8, method, path, ctype string) {
+		plan := &plans[i]
+		plan.websocket = false
+		plan.wsRole = wsNone
+		plan.streamKind = kind
+		plan.method = method
+		plan.reqBodySize = 0
+		plan.respSize = 0
+		plan.status = 200
+		plan.codings, plan.chunked = nil, false
+		plan.ctype = contentTypeIndex(ctype)
+		plan.path = path
+	}
+
+	p.layout.longLivedWS = pickClear(pairs * 15 / 100)
+	setWS(p.layout.longLivedWS, wsLongLived, "/ws/long-lived")
+
+	p.layout.largeSSEStream = pickClear(pairs * 35 / 100)
+	setStream(p.layout.largeSSEStream, streamSSELarge, "GET", "/events/stream", "text/event-stream")
+
+	p.layout.ndjsonStream = pickClear(pairs * 55 / 100)
+	setStream(p.layout.ndjsonStream, streamNDJSONPlanted, "GET", "/logs/ndjson", "application/x-ndjson")
+
+	p.layout.largeProtoStream = pickClear(max(pairs-150, pairs*88/100))
+	setStream(p.layout.largeProtoStream, streamProtoLarge, "POST", "/rpc.EventService/StreamEvents", "application/grpc-web+proto")
+
+	p.layout.highVolumeWS = pickClear(max(pairs-100, pairs*92/100))
+	setWS(p.layout.highVolumeWS, wsHighVolume, "/ws/high-volume")
+
+	// Background streamed pairs (gRPC protobuf, SSE, and NDJSON) spread across
+	// the timeline, using a separate RNG stream so the session host draw stays
+	// unchanged.
+	streamRNG := rand.New(rand.NewPCG(seed, 0x57ea100))
+	bgStreams := max(3, pairs/25_000)
+	for k := range bgStreams {
+		target := pairs*(2*k+1)/(2*bgStreams) + streamRNG.IntN(max(1, pairs/(4*bgStreams)))
+		i := pickClear(target % pairs)
+		switch k % 3 {
+		case 0:
+			setStream(i, streamProtoRegular, "POST", "/rpc.CatalogService/"+capitalize(word(streamRNG)), "application/grpc-web+proto")
+		case 1:
+			setStream(i, streamSSERegular, "GET", "/events/"+word(streamRNG), "text/event-stream")
+		default:
+			setStream(i, streamNDJSONRegular, "GET", "/feed/"+word(streamRNG)+".ndjson", "application/x-ndjson")
+		}
+	}
+
+	// Pairs carrying the multi-source bare-text term in HTTP heads and bodies
+	// in the newest half, so page 1 of a bare-text search exercises matched_in
+	// across every source (alongside notes, metadata, findings, test cases,
+	// high-volume WebSocket, and large streamed pairs).
+	multiHTTP := min(160, pairs/4)
+	multiHalfStart := pairs / 2
+	for k := range multiHTTP {
+		target := multiHalfStart + (pairs-multiHalfStart)*k/max(1, multiHTTP)
+		i := pickClear(target)
+		plan := &plans[i]
+		plan.status = 200
+		plan.method = "POST"
+		plan.ctype = contentTypeIndex("application/json")
+		plan.codings, plan.chunked = nil, false
+		plan.reqBodySize = max(plan.reqBodySize, 256)
+		plan.respSize = max(plan.respSize, 512)
+		switch k % 4 {
+		case 0:
+			plan.multiSourceMask = multiReqHead | multiRespBody
+		case 1:
+			plan.multiSourceMask = multiReqBody | multiRespHead
+		case 2:
+			plan.multiSourceMask = multiReqHead | multiReqBody
+		case 3:
+			plan.multiSourceMask = multiRespHead | multiRespBody
+		}
 	}
 
 	// Pairs still in flight, or that never got a response: 0.75%.
 	for range pairs * 3 / 400 {
 		i := rng.IntN(pairs)
-		if p.layout.burstOf(i) > 0 || p.layout.inExcluded(i) || plans[i].plantRare || plans[i].websocket {
+		if p.layout.burstOf(i) > 0 || p.layout.inExcluded(i) || plans[i].plantRare || plans[i].websocket || plans[i].streamKind != streamNone || plans[i].multiSourceMask != 0 {
 			continue
 		}
 		plans[i].status = -1
@@ -451,6 +600,7 @@ func (p *planner) planSessionPair(plan *pairPlan, i int, host int32, outage bool
 	// A few WebSocket upgrades, which the proxy records as octet-stream.
 	if rng.Float64() < 1.0/20000 || (i%(p.pairs/5+1) == 17) {
 		plan.websocket = true
+		plan.wsRole = wsRegular
 		plan.method = "GET"
 		plan.reqBodySize = 0
 		plan.status = 101

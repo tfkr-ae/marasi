@@ -242,19 +242,19 @@ func (t *queryTranslator) messageHas(lhs, rhs *expr.Expr, name, kind string, pat
 func (t *queryTranslator) messageSearch(kind, term, phrase string) string {
 	t.text = true
 	windowed := t.windowed && t.planner.window != nil
-	if windowed && !t.planner.window.hasReqRange {
+	if windowed && (!t.planner.window.hasReqRange || !t.planner.window.hasMsgRange) {
 		return "SELECT request_id FROM message_index_key WHERE 0"
 	}
 	if !repeatsTrigram(term) {
 		if windowed {
-			t.bind(t.planner.window.reqFrom, t.planner.window.reqTo)
-			sql := "SELECT k.request_id FROM message_index_key k CROSS JOIN message_index ON message_index.rowid = k.id WHERE k.request_id BETWEEN ? AND ?"
+			t.bind(phrase, t.planner.window.msgFrom, t.planner.window.msgTo, t.planner.window.reqFrom, t.planner.window.reqTo)
+			sql := "SELECT k.request_id FROM message_index CROSS JOIN message_index_key k ON k.id = message_index.rowid" +
+				" WHERE message_index MATCH ? AND message_index.rowid BETWEEN ? AND ? AND k.request_id BETWEEN ? AND ?"
 			if kind != "" {
 				t.bind(kind)
 				sql += " AND k.kind = ?"
 			}
-			t.bind(phrase)
-			return sql + " AND message_index MATCH ?"
+			return sql
 		}
 		t.bind(phrase)
 		sql := "SELECT k.request_id FROM message_index JOIN message_index_key k ON k.id = message_index.rowid WHERE message_index MATCH ?"
@@ -272,10 +272,10 @@ func (t *queryTranslator) messageSearch(kind, term, phrase string) string {
 	case messageKindWebSocket:
 		var search string
 		if windowed {
-			t.bind(t.planner.window.reqFrom, t.planner.window.reqTo, kind, candidates)
-			search = "SELECT k.request_id FROM message_index_key k CROSS JOIN message_index ON message_index.rowid = k.id" +
+			t.bind(candidates, t.planner.window.msgFrom, t.planner.window.msgTo, t.planner.window.reqFrom, t.planner.window.reqTo, kind)
+			search = "SELECT k.request_id FROM message_index CROSS JOIN message_index_key k ON k.id = message_index.rowid" +
 				" JOIN websocket_messages m ON m.id = k.message_id" +
-				" WHERE k.request_id BETWEEN ? AND ? AND k.kind = ? AND message_index MATCH ?"
+				" WHERE message_index MATCH ? AND message_index.rowid BETWEEN ? AND ? AND k.request_id BETWEEN ? AND ? AND k.kind = ?"
 		} else {
 			t.bind(candidates, kind)
 			search = "SELECT k.request_id FROM message_index JOIN message_index_key k ON k.id = message_index.rowid" +
@@ -288,11 +288,11 @@ func (t *queryTranslator) messageSearch(kind, term, phrase string) string {
 	case messageKindStream:
 		var search string
 		if windowed {
-			t.bind(t.planner.window.reqFrom, t.planner.window.reqTo, kind, candidates)
-			search = "SELECT k.request_id FROM message_index_key k CROSS JOIN message_index ON message_index.rowid = k.id" +
+			t.bind(candidates, t.planner.window.msgFrom, t.planner.window.msgTo, t.planner.window.reqFrom, t.planner.window.reqTo, kind)
+			search = "SELECT k.request_id FROM message_index CROSS JOIN message_index_key k ON k.id = message_index.rowid" +
 				" JOIN stream_messages m ON m.id = k.message_id" +
 				" JOIN request r ON r.id = k.request_id" +
-				" WHERE k.request_id BETWEEN ? AND ? AND k.kind = ? AND message_index MATCH ?"
+				" WHERE message_index MATCH ? AND message_index.rowid BETWEEN ? AND ? AND k.request_id BETWEEN ? AND ? AND k.kind = ?"
 		} else {
 			t.bind(candidates, kind)
 			search = "SELECT k.request_id FROM message_index JOIN message_index_key k ON k.id = message_index.rowid" +
