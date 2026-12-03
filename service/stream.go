@@ -90,7 +90,7 @@ func addStreamRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycl
 		release()
 		var message domain.StreamMessage
 		if inject.text != nil {
-			message, err = proxy.InjectStreamText(r.Context(), pairID, inject.direction, *inject.text, inject.options)
+			message, err = proxy.InjectStreamText(r.Context(), pairID, inject.direction, *inject.text, inject.form, inject.options)
 		} else {
 			message, err = proxy.InjectStreamMessage(r.Context(), pairID, inject.direction, inject.payload, inject.options)
 		}
@@ -204,14 +204,18 @@ type streamInjectRequest struct {
 	direction string
 	payload   []byte
 	// text is the payload in its text form, given instead of payload.
-	text    *string
+	text *string
+	// form is the form text is in, "" for the default.
+	form    stream.Form
 	options marasi.StreamInjectOptions
 }
 
 // decodeStreamInject decodes an inject request: direction (request or
-// response), a base64 payload or the payload in its text form as text, and
-// an optional compress of "auto" (the
-// default: compress as the direction does) or "never".
+// response), a base64 payload or the payload in its text form as text,
+// with an optional form of text ("named" or "protoscope"; left out, named
+// when a schema matches and protoscope otherwise), and an optional
+// compress of "auto" (the default: compress as the direction does) or
+// "never".
 func decodeStreamInject(r *http.Request) (streamInjectRequest, error) {
 	invalid := errors.New("invalid stream request")
 	decoder := json.NewDecoder(r.Body)
@@ -220,6 +224,7 @@ func decodeStreamInject(r *http.Request) (streamInjectRequest, error) {
 		Direction *string `json:"direction"`
 		Payload   *[]byte `json:"payload"`
 		Text      *string `json:"text"`
+		Form      *string `json:"form"`
 		Compress  *string `json:"compress"`
 	}
 	if err := decoder.Decode(&body); err != nil {
@@ -232,6 +237,13 @@ func decodeStreamInject(r *http.Request) (streamInjectRequest, error) {
 		return streamInjectRequest{}, invalid
 	}
 	request := streamInjectRequest{direction: *body.Direction, text: body.Text}
+	if body.Form != nil {
+		form, err := stream.ParseForm(*body.Form)
+		if err != nil || form == "" || body.Text == nil {
+			return streamInjectRequest{}, invalid
+		}
+		request.form = form
+	}
 	if body.Payload != nil {
 		request.payload = *body.Payload
 	}
@@ -265,6 +277,8 @@ func writeStreamControlError(w http.ResponseWriter, r *http.Request, proxy *mara
 		writeRefusal(w, r, http.StatusConflict, "stream_not_open", err.Error())
 	case errors.Is(err, marasi.ErrStreamLengthDeclared):
 		writeRefusal(w, r, http.StatusConflict, "stream_inject_refused", err.Error())
+	case errors.Is(err, stream.ErrNoSchema):
+		writeRefusal(w, r, http.StatusBadRequest, "no_protobuf_schema", err.Error())
 	case errors.Is(err, marasi.ErrStreamText):
 		writeRefusal(w, r, http.StatusBadRequest, "invalid_stream_request", err.Error())
 	case errors.Is(err, r.Context().Err()):

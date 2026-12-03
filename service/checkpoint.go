@@ -467,6 +467,16 @@ func decodeCheckpointForward(r *http.Request, itemType string) (marasi.Checkpoin
 					return marasi.CheckpointForward{}, errInvalidCheckpointRequest
 				}
 				fwd.Text = &value
+			case "form":
+				var value string
+				if err := json.Unmarshal(raw, &value); err != nil {
+					return marasi.CheckpointForward{}, errInvalidCheckpointRequest
+				}
+				form, err := stream.ParseForm(value)
+				if err != nil || form == "" {
+					return marasi.CheckpointForward{}, errInvalidCheckpointRequest
+				}
+				fwd.Form = form
 			default:
 				return marasi.CheckpointForward{}, errInvalidCheckpointRequest
 			}
@@ -491,7 +501,7 @@ func decodeCheckpointForward(r *http.Request, itemType string) (marasi.Checkpoin
 			return marasi.CheckpointForward{}, errInvalidCheckpointRequest
 		}
 	}
-	if fwd.Payload != nil && fwd.Text != nil {
+	if fwd.Payload != nil && fwd.Text != nil || fwd.Form != "" && fwd.Text == nil {
 		return marasi.CheckpointForward{}, errInvalidCheckpointRequest
 	}
 	return fwd, nil
@@ -561,6 +571,8 @@ func writeCheckpointForwardError(w http.ResponseWriter, r *http.Request, err err
 	switch {
 	case errors.Is(err, marasi.ErrCheckpointNotFound):
 		writeCheckpointError(w, r, http.StatusNotFound, "not_found")
+	case errors.Is(err, stream.ErrNoSchema):
+		writeRefusal(w, r, http.StatusBadRequest, "no_protobuf_schema", err.Error())
 	case errors.Is(err, marasi.ErrInterceptResponseNotAllowed),
 		errors.Is(err, marasi.ErrRebuildRequest),
 		errors.Is(err, marasi.ErrRebuildResponse),

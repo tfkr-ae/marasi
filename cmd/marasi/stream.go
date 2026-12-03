@@ -20,7 +20,9 @@ func init() {
 	streamMessagesCmd.Flags().StringVar(&streamMessagesCursor, "cursor", "", "ID of the last message of the page before, to fetch the next page")
 	streamInjectCmd.Flags().StringVar(&streamInjectDirection, "direction", "", "Direction to inject into: request (toward the origin) or response (toward the client). Required")
 	streamInjectCmd.Flags().StringVar(&streamInjectFile, "file", "", "Read the message's payload from a file. If omitted, use piped stdin or an empty payload")
-	streamInjectCmd.Flags().BoolVar(&streamInjectText, "text", false, "Read the message as its text form (protoscope text for protobuf, the text for JSON codecs), which the instance encodes; text that does not parse is refused with its line and column")
+	streamInjectCmd.Flags().BoolVar(&streamInjectText, "text", false, "Read the message as its text form (for protobuf, the named form when a schema defines the pair's method and protoscope text otherwise; the text for JSON codecs), which the instance encodes; text that does not parse is refused with its line and column")
+	streamInjectCmd.Flags().StringVar(&streamInjectForm, "form", "", "The form of a protobuf message's text, named or protoscope; implies --text")
+	streamGetCmd.Flags().StringVar(&streamGetForm, "form", "", "Read a protobuf message's text in this form: protoscope, or named, which is refused when no schema matches. Default: named when a schema matches")
 	streamInjectCmd.Flags().StringVar(&streamInjectCompress, "compress", "auto", "auto compresses the message as its direction compresses (grpc-encoding, connect-content-encoding), never sends it uncompressed")
 	streamCmd.AddCommand(streamMessagesCmd, streamGetCmd, streamInjectCmd, streamCancelCmd)
 	rootCmd.AddCommand(streamCmd)
@@ -37,6 +39,21 @@ var streamInjectCompress string
 
 // streamInjectText sends the injected message as its text form.
 var streamInjectText bool
+
+// streamInjectForm is the form of the injected text, "" for the default.
+var streamInjectForm string
+
+// streamGetForm is the form stream get asks for, "" for the default.
+var streamGetForm string
+
+// checkTextForm refuses a --form that is neither named nor protoscope.
+func checkTextForm(form string) error {
+	switch form {
+	case "", "named", "protoscope":
+		return nil
+	}
+	return fmt.Errorf("--form must be named or protoscope, not %q", form)
+}
 
 var streamMessagesLimit string
 var streamMessagesCursor string
@@ -119,7 +136,14 @@ var streamGetCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		body, err := runControlRequest(cmd, http.MethodGet, "/stream/"+pairID+"/message/"+id, "getting stream message", nil)
+		if err := checkTextForm(streamGetForm); err != nil {
+			return err
+		}
+		path := "/stream/" + pairID + "/message/" + id
+		if streamGetForm != "" {
+			path += "?" + url.Values{"form": {streamGetForm}}.Encode()
+		}
+		body, err := runControlRequest(cmd, http.MethodGet, path, "getting stream message", nil)
 		if err != nil {
 			return err
 		}
@@ -146,6 +170,9 @@ var streamInjectCmd = &cobra.Command{
 		if streamInjectCompress != "auto" && streamInjectCompress != "never" {
 			return errors.New("stream inject --compress must be auto or never")
 		}
+		if err := checkTextForm(streamInjectForm); err != nil {
+			return err
+		}
 		id, err := parseServiceID(args[0])
 		if err != nil {
 			return err
@@ -162,9 +189,10 @@ var streamInjectCmd = &cobra.Command{
 			Direction string  `json:"direction"`
 			Payload   *[]byte `json:"payload,omitempty"`
 			Text      *string `json:"text,omitempty"`
+			Form      string  `json:"form,omitempty"`
 			Compress  string  `json:"compress,omitempty"`
-		}{Direction: streamInjectDirection, Compress: compress}
-		if streamInjectText {
+		}{Direction: streamInjectDirection, Form: streamInjectForm, Compress: compress}
+		if streamInjectText || streamInjectForm != "" {
 			text := string(raw)
 			request.Text = &text
 		} else {

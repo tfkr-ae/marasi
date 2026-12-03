@@ -79,21 +79,24 @@ func (m *LiveMessage) TextSubject() TextSubject {
 	return TextSubject{Path: m.Path, Direction: m.Direction, ContentType: m.ContentType, Schemas: m.Schemas}
 }
 
-// Text is the payload in its text form (TextSubject.Text), and false when
-// the framing and codec have none or the payload is compressed with an
-// encoding the proxy does not decode.
-func (m *LiveMessage) Text() (string, bool) {
+// Text is the payload in its text form in want, "" for the default
+// (TextSubject.TextIn), and false when the framing and codec have none or
+// the payload is compressed with an encoding the proxy does not decode.
+// FormNamed for a message no schema matches fails with ErrNoSchema.
+func (m *LiveMessage) Text(want Form) (string, bool, error) {
 	if m.ReadOnly {
-		return "", false
+		return "", false, nil
 	}
-	return m.TextSubject().Text(m.Payload)
+	text, _, ok, err := m.TextSubject().TextIn(m.Payload, want)
+	return text, ok, err
 }
 
-// SetText replaces the payload with what text encodes to
-// (TextSubject.Payload). Text that cannot be encoded is refused, and the
-// payload is unchanged.
-func (m *LiveMessage) SetText(text string) error {
-	payload, err := m.TextSubject().Payload(text)
+// SetText replaces the payload with what text in form encodes to
+// (TextSubject.Edit): form "" is the form Text shows by default, and text
+// equal to the payload's text is no change. Text that cannot be encoded
+// is refused, and the payload is unchanged.
+func (m *LiveMessage) SetText(text string, form Form) error {
+	payload, err := m.TextSubject().Edit(m.Payload, text, form)
 	if err != nil {
 		return err
 	}

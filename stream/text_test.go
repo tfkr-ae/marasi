@@ -55,7 +55,7 @@ func TestTextSubjectPayload(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got, err := TextSubject{Path: "/pkg.Service/Call", Direction: "request", ContentType: c.contentType}.Payload(c.text)
+			got, err := TextSubject{Path: "/pkg.Service/Call", Direction: "request", ContentType: c.contentType}.Payload(c.text, "")
 			if !errors.Is(err, c.wantErr) || !bytes.Equal(got, c.want) {
 				t.Fatalf("\nwanted:\n%x %v\ngot:\n%x %v", c.want, c.wantErr, got, err)
 			}
