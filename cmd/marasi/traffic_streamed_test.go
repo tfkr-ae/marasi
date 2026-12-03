@@ -44,6 +44,34 @@ func TestTrafficStreamedOutput(t *testing.T) {
 		}
 	})
 
+	t.Run("should ask for a form and print the message-form body with the framing to launch it with", func(t *testing.T) {
+		configDir := serviceConfigDir(t)
+		id := "0193802f-f0e7-73d9-a764-06d21e367809"
+		raw := "POST /svc/M HTTP/2\r\n:authority: a\r\n\r\n--- message named ---\nname: \"x\"\n"
+		got := startCannedControlAPI(t, configDir, "work", http.StatusOK,
+			`{"id":"`+id+`","raw":"`+base64.StdEncoding.EncodeToString([]byte(raw))+`","streamed":true,"messages":1,"omitted":0,"framing":"grpc"}`)
+		t.Cleanup(func() { trafficRequestForm = "" })
+
+		stdout, stderr, err := executeRoot(t, "--config-dir", configDir, "--instance", "work", "traffic", "request", id, "--form", "named")
+		if err != nil {
+			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
+		}
+		if got.RawQuery != "form=named" {
+			t.Fatalf("the query\nwanted:\nform=named\ngot:\n%s", got.RawQuery)
+		}
+		if stdout != raw || stderr != "joined 1 request messages, 0 left out\nmessage-form body: launch it with --framing grpc\n" {
+			t.Fatalf("\nwanted:\n%q and the framing on stderr\ngot:\n%q %q", raw, stdout, stderr)
+		}
+	})
+
+	t.Run("should refuse a form that is neither named nor protoscope", func(t *testing.T) {
+		t.Cleanup(func() { trafficRequestForm = "" })
+		_, _, err := executeRoot(t, "traffic", "request", "0193802f-f0e7-73d9-a764-06d21e367809", "--form", "typed")
+		if err == nil || !strings.Contains(err.Error(), "--form") {
+			t.Fatalf("\nwanted:\nan error naming --form\ngot:\n%v", err)
+		}
+	})
+
 	t.Run("should explain a pair whose request is still open", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
 		startCannedControlAPI(t, configDir, "work", http.StatusConflict, `{"error":"stream_request_open","message":"the streamed pair's request direction is still being carried; join it once the request ends"}`)

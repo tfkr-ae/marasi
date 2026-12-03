@@ -28,6 +28,7 @@ var launchpadLinkRequest string
 var launchpadLaunchScheme string
 var launchpadLaunchRawFile string
 var launchpadLaunchDetach bool
+var launchpadLaunchFraming string
 var launchpadGetQuery string
 var launchpadGetExclude []string
 var launchpadGetOrderBy string
@@ -41,6 +42,7 @@ type launchpadRequest struct {
 	RequestID   *string `json:"request_id,omitempty"`
 	Raw         *string `json:"raw,omitempty"`
 	Scheme      *string `json:"scheme,omitempty"`
+	Framing     *string `json:"framing,omitempty"`
 
 	RequestIDs        []string `json:"request_ids,omitempty"`
 	TargetLaunchpadID *string  `json:"target_launchpad_id,omitempty"`
@@ -62,6 +64,7 @@ func init() {
 	launchpadLaunchCmd.Flags().StringVar(&launchpadLaunchScheme, "scheme", "", "Request scheme: http or https. Required")
 	launchpadLaunchCmd.Flags().StringVar(&launchpadLaunchRawFile, "raw-file", "", "Read the raw HTTP request from a file. If omitted, read it from stdin")
 	launchpadLaunchCmd.Flags().BoolVar(&launchpadLaunchDetach, "detach", false, "Print the launch id and pending status, and return without waiting for the launch to finish")
+	launchpadLaunchCmd.Flags().StringVar(&launchpadLaunchFraming, "framing", "", "The raw request's body is a message-form body to encode for this framing: grpc, grpc-web or connect. Empty sends the raw bytes as given")
 	launchpadLaunchCmd.MarkFlagRequired("scheme")
 	launchpadMoveCmd.Flags().StringVar(&launchpadMoveBefore, "before", "", "UUID of the entry to place the moved entries before. If omitted, they go after the last entry")
 	launchpadMoveCmd.Flags().StringVar(&launchpadMoveTarget, "target", "", "UUID of the launchpad to move the entries to. If omitted, the entries stay in their launchpad")
@@ -269,7 +272,7 @@ var launchpadMoveCmd = &cobra.Command{
 var launchpadLaunchCmd = &cobra.Command{
 	Use:   "launch UUID",
 	Short: "Launch a raw HTTP working copy and wait for its outcome",
-	Long:  "Launch a raw HTTP working copy for a launchpad. Pass --raw-file or piped stdin. Set --scheme to http or https. The launch id is the UUID of the traffic pair the launch creates.\n\nBy default the command waits until the launch ends and prints its final record: completed, cancelled, or failed with a reason. A failed launch exits non-zero. An interrupt (Ctrl-C or SIGTERM) while waiting cancels the launch and prints the cancelled record. If the launch finished before the cancel took effect, the command exits non-zero and reports the launch's final status.\n\nWith --detach the command prints the launch id and its pending status, and returns without waiting. Use launchpad cancel to cancel a detached launch.\n\nWith --json the command writes one JSON value: the final launch record, the start response with --detach, or an error.",
+	Long:  "Launch a raw HTTP working copy for a launchpad. Pass --raw-file or piped stdin. Set --scheme to http or https. The launch id is the UUID of the traffic pair the launch creates.\n\nBy default the command waits until the launch ends and prints its final record: completed, cancelled, or failed with a reason. A failed launch exits non-zero. An interrupt (Ctrl-C or SIGTERM) while waiting cancels the launch and prints the cancelled record. If the launch finished before the cancel took effect, the command exits non-zero and reports the launch's final status.\n\nWith --detach the command prints the launch id and its pending status, and returns without waiting. Use launchpad cancel to cancel a detached launch.\n\nWith --framing grpc, grpc-web or connect, the body is a message-form body, as traffic request --form prints it: each message in its text form under a separator naming its form. The instance encodes each message, a named one against the schema for the request's path, and rebuilds every envelope and length before sending. A body that does not encode is refused with the message, line and column, and nothing is sent. Without --framing the raw bytes are sent as given.\n\nWith --json the command writes one JSON value: the final launch record, the start response with --detach, or an error.",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if launchpadLaunchScheme != "http" && launchpadLaunchScheme != "https" {
@@ -303,7 +306,11 @@ var launchpadLaunchCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		return runLaunch(cmd, path, launchpadRequest{Raw: &encoded, Scheme: &launchpadLaunchScheme})
+		request := launchpadRequest{Raw: &encoded, Scheme: &launchpadLaunchScheme}
+		if launchpadLaunchFraming != "" {
+			request.Framing = &launchpadLaunchFraming
+		}
+		return runLaunch(cmd, path, request)
 	},
 }
 

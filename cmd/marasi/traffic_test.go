@@ -923,6 +923,22 @@ func TestLaunchpadCommands(t *testing.T) {
 		}
 	})
 
+	t.Run("should launch a message-form body with its framing", func(t *testing.T) {
+		configDir := serviceConfigDir(t)
+		raw := []byte("POST /test.Echo/PingPong HTTP/2\r\n:authority: example.com\r\ncontent-type: application/grpc\r\n\r\n--- message named ---\nname: \"x\"\n")
+		rawFile := filepath.Join(t.TempDir(), "request.raw")
+		if err := os.WriteFile(rawFile, raw, 0o600); err != nil {
+			t.Fatalf("writing raw request: %v", err)
+		}
+		sent := startCannedControlAPI(t, configDir, "work", http.StatusOK, "{\"launch_id\":\"01938034-298e-73dc-b640-eb321b621154\",\"status\":\"pending\"}\n")
+
+		_, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "launchpad", "launch", id, "--scheme", "https", "--framing", "grpc", "--raw-file", rawFile, "--detach")
+		wantBody := `{"raw":"` + base64.StdEncoding.EncodeToString(raw) + `","scheme":"https","framing":"grpc"}`
+		if got := sent.snapshot(); err != nil || got.Body != wantBody {
+			t.Fatalf("\nwanted:\nbody %q\ngot:\nbody %q, stderr %q, error %v", wantBody, got.Body, stderr, err)
+		}
+	})
+
 	t.Run("should launch piped stdin with JSON passthrough", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
 		raw := []byte("GET / HTTP/1.1\r\nHost: example.com\r\n\r\n")
