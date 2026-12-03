@@ -199,6 +199,10 @@ jobs:
       matrix:
         suite: [stream-origin, connect-client]
         run: [proxy, checkpoint-forward, checkpoint-edit, extension]
+        # Only connect-client has protobuf messages to re-encode by name.
+        include:
+          - suite: connect-client
+            run: checkpoint-edit-named
     env:
       RUN_SUITE: ${{ needs.paths.outputs.streams }}
     steps:
@@ -262,7 +266,8 @@ jobs:
           key: grpc-java-image-${{ runner.arch }}-${{ hashFiles('internal/conformance/grpcclient/Dockerfile', 'internal/conformance/grpcclient/docker.go') }}
 
   # Required checks, as the h1, h2 and streams jobs are, for grpc-client:
-  # "grpc-client (proxy)", "grpc-client (checkpoint-edit)" and so on.
+  # "grpc-client (proxy)", "grpc-client (checkpoint-edit)",
+  # "grpc-client (checkpoint-edit-named)" and so on.
   # grpc-client installs grpc-go's interop client with the Go toolchain
   # set up here (go install, outside go.mod) and loads grpc-java's interop
   # image from the cache populated by grpc-image (falling back to building
@@ -275,7 +280,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        run: [proxy, checkpoint-forward, checkpoint-edit, extension]
+        run: [proxy, checkpoint-forward, checkpoint-edit, checkpoint-edit-named, extension]
     env:
       RUN_SUITE: ${{ needs.paths.outputs.streams }}
     steps:
@@ -350,10 +355,10 @@ jobs:
           }
           # Marasi on the HTTP path: the proxy and its modifiers, Checkpoint
           # and transport (root *.go), the listener, the h1 codec, raw HTTP,
-          # streamed pairs, the protobuf codec, Compass, the database writer
-          # and migrations (which seed the built-in extensions), extensions,
-          # the service and its control API, the CLI, and the module and
-          # build.
+          # streamed pairs, the protobuf codecs and schemas, Compass, the
+          # database writer and migrations (which seed the built-in
+          # extensions), extensions, the service and its control API, the
+          # CLI, and the module and build.
           marasi=(
             ':(glob)*.go'
             ':(glob)go.mod'
@@ -367,6 +372,8 @@ jobs:
             ':(glob)rawhttp/**'
             ':(glob)stream/**'
             ':(glob)protoscope/**'
+            ':(glob)protonamed/**'
+            ':(glob)protoschema/**'
             ':(glob)compass/**'
             ':(glob)db/**'
             ':(glob)extensions/**'

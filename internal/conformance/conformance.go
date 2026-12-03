@@ -23,7 +23,12 @@ const (
 	RunProxy             RunName = "proxy"
 	RunCheckpointForward RunName = "checkpoint-forward"
 	RunCheckpointEdit    RunName = "checkpoint-edit"
-	RunExtension         RunName = "extension"
+	// RunCheckpointEditNamed loads the suite's protobuf schema
+	// (Setup.ProtoSchema) and forwards every held protobuf stream message
+	// as its protobuf named form with the whitespace changed, so Marasi
+	// re-encodes it from the schema.
+	RunCheckpointEditNamed RunName = "checkpoint-edit-named"
+	RunExtension           RunName = "extension"
 )
 
 // ErrUnknownRun reports a conformance run name that is neither direct nor
@@ -31,7 +36,11 @@ const (
 var ErrUnknownRun = errors.New("unknown conformance run")
 
 // ProxiedRuns lists every conformance run that goes through Marasi, in report order.
-var ProxiedRuns = []RunName{RunProxy, RunCheckpointForward, RunCheckpointEdit, RunExtension}
+var ProxiedRuns = []RunName{RunProxy, RunCheckpointForward, RunCheckpointEdit, RunCheckpointEditNamed, RunExtension}
+
+// BaseRuns lists the proxied runs every suite supports: all of ProxiedRuns
+// but checkpoint-edit-named, which needs protobuf stream messages.
+var BaseRuns = []RunName{RunProxy, RunCheckpointForward, RunCheckpointEdit, RunExtension}
 
 // Approach is a client approach: how a client's traffic reaches the proxy listener.
 type Approach string
@@ -158,6 +167,18 @@ type Setup struct {
 	// resolves the name to that IPv4 address instead, such as another
 	// loopback address.
 	Hosts []string
+	// ProtoSchema returns the .proto files of the tester's own message
+	// definitions, which the checkpoint-edit-named run adds to the project
+	// as a protobuf schema before any traffic. A suite that lists that run
+	// sets it.
+	ProtoSchema func(ctx context.Context, log io.Writer) ([]ProtoFile, error)
+}
+
+// ProtoFile is a .proto file of a protobuf schema: the relative path its
+// importers name it by, and its contents.
+type ProtoFile struct {
+	Path    string `json:"path"`
+	Content string `json:"content"`
 }
 
 // Recordings maps a case ID to a suite's recording of that case, as JSON.
@@ -313,7 +334,7 @@ var ErrNotHeld = errors.New("the proxy held no Checkpoint item")
 
 // isCheckpointRun reports whether run holds every item in Checkpoint.
 func isCheckpointRun(run RunName) bool {
-	return run == RunCheckpointForward || run == RunCheckpointEdit
+	return run == RunCheckpointForward || run == RunCheckpointEdit || run == RunCheckpointEditNamed
 }
 
 // checkProxied fails unless the newest item the proxy recorded changed

@@ -247,7 +247,19 @@ func prepare(ctx context.Context, instance *Instance, suite Suite, run RunName, 
 	}
 	switch run {
 	case RunProxy:
-	case RunCheckpointForward, RunCheckpointEdit:
+	case RunCheckpointForward, RunCheckpointEdit, RunCheckpointEditNamed:
+		if run == RunCheckpointEditNamed {
+			if setup.ProtoSchema == nil {
+				return nil, fmt.Errorf("the %s suite has no protobuf schema for the %s run", suite.Name(), run)
+			}
+			files, err := setup.ProtoSchema(ctx, log)
+			if err != nil {
+				return nil, fmt.Errorf("reading the %s suite's protobuf schema: %w", suite.Name(), err)
+			}
+			if err := instance.AddProtoSchema(ctx, suite.Name(), files); err != nil {
+				return nil, err
+			}
+		}
 		for _, kind := range setup.Checkpoint {
 			if err := instance.EnableCheckpoint(ctx, kind); err != nil {
 				return nil, err
@@ -257,7 +269,7 @@ func prepare(ctx context.Context, instance *Instance, suite Suite, run RunName, 
 		if err != nil {
 			return nil, err
 		}
-		resolver := &Resolver{Edit: run == RunCheckpointEdit}
+		resolver := &Resolver{Edit: run == RunCheckpointEdit, Named: run == RunCheckpointEditNamed, Log: log}
 		launched.resolver = resolver
 		resolveCtx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
@@ -269,6 +281,10 @@ func prepare(ctx context.Context, instance *Instance, suite Suite, run RunName, 
 			cancel()
 			<-done
 			fmt.Fprintf(log, "resolver forwarded %d items, %d rejected\n", resolver.Forwarded.Load(), resolver.Failed.Load())
+			if resolver.Named {
+				fmt.Fprintf(log, "resolver re-encoded %d stream messages from their named form, %d from protoscope\n",
+					resolver.ForwardedNamed.Load(), resolver.ForwardedProtoscope.Load())
+			}
 		})
 	case RunExtension:
 		if err := instance.InstallExtension(ctx, setup.Extension); err != nil {
@@ -288,10 +304,16 @@ type launchedInstance struct {
 	resolver *Resolver // in the Checkpoint runs
 }
 
-// Held counts the items the resolver forwarded.
+// Held counts the items the resolver forwarded. In the
+// checkpoint-edit-named run it counts only the stream messages forwarded
+// as their named form, so a run whose schema matched no message fails
+// with ErrNotHeld rather than passing on other edits.
 func (l *launchedInstance) Held(context.Context) (int64, error) {
 	if l.resolver == nil {
 		return 0, nil
+	}
+	if l.resolver.Named {
+		return l.resolver.ForwardedNamed.Load(), nil
 	}
 	return l.resolver.Forwarded.Load(), nil
 }
@@ -313,12 +335,25 @@ var (
 // taking the same path as a real edit: the raw bytes of an HTTP request or
 // response or of a trailer block, the payload and opcode of a WebSocket
 // message, the payload of a stream message (which keeps its length, so a
-// declared length allows it).
+// declared length allows it). With Named set, each protobuf stream message
+// goes back as its text in the form it was read in, with the whitespace
+// changed so the service re-encodes it (namedEditBody), and every other
+// item as an Edit forward.
 type Resolver struct {
-	Edit      bool
+	Edit  bool
+	Named bool
+	// Log receives the first refusals' reasons, or nothing when nil.
+	Log       io.Writer
 	Forwarded atomic.Int64 // items forwarded
 	Failed    atomic.Int64 // forwards the service rejected
+	// ForwardedNamed and ForwardedProtoscope count the stream messages
+	// forwarded as their named or protoscope text, with Named set.
+	ForwardedNamed      atomic.Int64
+	ForwardedProtoscope atomic.Int64
 }
+
+// loggedRefusals is how many refusals a resolver logs the reason of.
+const loggedRefusals = 10
 
 // resolverPoll is how often the resolver lists held items when no
 // checkpoint.held event woke it. Events wake it at once; the poll only
@@ -413,13 +448,16 @@ func streamHolds(ctx context.Context, client *service.Client, wake chan<- struct
 
 // heldItem is a held Checkpoint item: Raw for an HTTP request or response
 // or a trailer block, Payload and Opcode for a WebSocket message, Payload
-// for a stream message.
+// for a stream message, with its text form and the form that is in when it
+// has one.
 type heldItem struct {
-	ID      string `json:"id"`
-	Type    string `json:"type"`
-	Raw     []byte `json:"raw"`
-	Payload []byte `json:"payload"`
-	Opcode  int    `json:"opcode"`
+	ID      string  `json:"id"`
+	Type    string  `json:"type"`
+	Raw     []byte  `json:"raw"`
+	Payload []byte  `json:"payload"`
+	Opcode  int     `json:"opcode"`
+	Text    *string `json:"text"`
+	Form    *string `json:"form"`
 }
 
 func (r *Resolver) pending(ctx context.Context, client *service.Client) ([]heldItem, error) {
@@ -443,7 +481,10 @@ func (r *Resolver) pending(ctx context.Context, client *service.Client) ([]heldI
 
 func (r *Resolver) forward(ctx context.Context, client *service.Client, item heldItem) {
 	body := []byte("{}")
-	if r.Edit {
+	switch {
+	case r.Named:
+		body = namedEditBody(item)
+	case r.Edit:
 		body = editBody(item)
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://marasi/checkpoint/"+item.ID+"/forward", bytes.NewReader(body))
@@ -456,15 +497,76 @@ func (r *Resolver) forward(ctx context.Context, client *service.Client, item hel
 		r.Failed.Add(1)
 		return
 	}
-	_ = response.Body.Close()
+	defer response.Body.Close()
 	// 404 means the connection went away while the item was listed.
 	switch response.StatusCode {
 	case http.StatusOK:
 		r.Forwarded.Add(1)
+		if r.Named && item.Type == "stream" && item.Form != nil {
+			switch *item.Form {
+			case "named":
+				r.ForwardedNamed.Add(1)
+			case "protoscope":
+				r.ForwardedProtoscope.Add(1)
+			}
+		}
 	case http.StatusNotFound:
 	default:
-		r.Failed.Add(1)
+		if n := r.Failed.Add(1); n <= loggedRefusals && r.Log != nil {
+			reason, _ := io.ReadAll(io.LimitReader(response.Body, 4<<10))
+			fmt.Fprintf(r.Log, "resolver: forwarding %s item %s was refused: %s %s\n", item.Type, item.ID, response.Status, bytes.TrimSpace(reason))
+		}
 	}
+}
+
+// AddProtoSchema adds files to the open project as the protobuf schema
+// name, compiled by the instance, through the control API.
+func (i *Instance) AddProtoSchema(ctx context.Context, name string, files []ProtoFile) error {
+	client, err := i.client()
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	body, err := json.Marshal(struct {
+		Name  string      `json:"name"`
+		Files []ProtoFile `json:"files"`
+	}{name, files})
+	if err != nil {
+		return err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://marasi/proto/schema", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Content-Type", "application/json")
+	response, err := client.Do(request)
+	if err != nil {
+		return fmt.Errorf("adding the protobuf schema %s: %w", name, err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		reason, _ := io.ReadAll(io.LimitReader(response.Body, 4<<10))
+		return fmt.Errorf("adding the protobuf schema %s: %s %s", name, response.Status, bytes.TrimSpace(reason))
+	}
+	return nil
+}
+
+// namedEditBody is a forward that carries a protobuf stream message as its
+// text with a newline added, in the form it was read in: the protobuf named
+// form when a schema matched, protoscope when the bytes fell back. Text
+// equal to the text read would be no edit and send the original bytes, so
+// the added newline makes the service re-encode the message. Any other
+// item, a JSON-coded message among them, is forwarded as editBody
+// forwards it.
+func namedEditBody(item heldItem) []byte {
+	if item.Type != "stream" || item.Text == nil || item.Form == nil {
+		return editBody(item)
+	}
+	body, _ := json.Marshal(struct {
+		Text string `json:"text"`
+		Form string `json:"form"`
+	}{*item.Text + "\n", *item.Form})
+	return body
 }
 
 // editBody is a forward that carries item's original content as an edit.

@@ -32,11 +32,12 @@ Each run generates an ephemeral harness CA in memory without writing its key to 
 
 ## Conformance runs and filtering
 
-`make conformance` executes four conformance runs for each suite:
+`make conformance` executes four conformance runs for each suite, and a fifth for `grpc-client` and `connect-client`:
 
 - `proxy`: plain proxying, no interception.
 - `checkpoint-forward`: global Checkpoint with an auto-resolver forwarding each item unchanged.
 - `checkpoint-edit`: global Checkpoint forwarding each item as an edit with the same bytes.
+- `checkpoint-edit-named` (`grpc-client` and `connect-client` only): the tester's own `.proto` files are added as a protobuf schema, then each protobuf stream message is forwarded as its named form (or protoscope where it falls back) with a newline added, so Marasi re-encodes it from the schema. Other items are forwarded as in `checkpoint-edit`. The run fails if no message was forwarded in its named form.
 - `extension`: a workshop hook setting each payload or body to itself (`processWebSocketMessage`, `processRequest`/`processResponse`, `processStreamMessage`).
 
 Make variables narrow a run:
@@ -101,7 +102,7 @@ make conformance-baseline SUITES=<suite>
 
 On pull requests, the `paths` job inspects `git diff` against the base branch:
 
-- **Required checks** (`h1-client`, `h1-origin`, `h2-client`, `h2-origin`, `stream-origin`, `grpc-client`, and `connect-client` across all four runs) run when a PR touches HTTP proxy paths (`*.go`, `go.mod`, `go.sum`, `Makefile`, `cmd/`, `core/`, `domain/`, `listener/`, `internal/h1/`, `rawhttp/`, `stream/`, `protoscope/`, `compass/`, `db/`, `extensions/`, `service/`), the shared harness, the workflow, or that suite's package and baselines. When untouched, the matrix jobs still report and skip their steps so required check names always report.
+- **Required checks** (`h1-client`, `h1-origin`, `h2-client`, `h2-origin`, `stream-origin`, `grpc-client`, and `connect-client` across all four runs, plus `checkpoint-edit-named` for `grpc-client` and `connect-client`) run when a PR touches HTTP proxy paths (`*.go`, `go.mod`, `go.sum`, `Makefile`, `cmd/`, `core/`, `domain/`, `listener/`, `internal/h1/`, `rawhttp/`, `stream/`, `protoscope/`, `protonamed/`, `protoschema/`, `compass/`, `db/`, `extensions/`, `service/`), the shared harness, the workflow, or that suite's package and baselines. When untouched, the matrix jobs still report and skip their steps so required check names always report.
 - **Autobahn** (`autobahn (<run>, <mode>)`) runs on changes to WebSocket paths (`websocket/`, `websocket*.go`), HTTP/1 upgrade and codec paths (`internal/h1/`, `h1engine*.go`, `upgrade.go`, `pair.go`, `options.go`), `db/`, `proxy.go`, `modifiers.go`, `checkpoint.go`, `extensions/`, the Autobahn suite, shared harness, or workflow (`db/` and `proxy.go` are included because WebSocket relays wait on the database writer queue). Artifacts include per-case reports, Marasi's log, and a resource log, with kernel OOM checks in the job log.
 
 ## Local Autobahn checks

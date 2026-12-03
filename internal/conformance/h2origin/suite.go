@@ -43,7 +43,7 @@ func (s Suite) Name() string { return Name }
 
 // Runs is all four proxied runs: Checkpoint holds and resolves each HTTP/2
 // request and response, and the extension run edits each body to itself.
-func (s Suite) Runs() []conformance.RunName { return conformance.ProxiedRuns }
+func (s Suite) Runs() []conformance.RunName { return conformance.BaseRuns }
 
 // Approaches is TLS inside CONNECT, with ALPN h2.
 func (s Suite) Approaches() []conformance.Approach {

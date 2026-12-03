@@ -21,7 +21,8 @@
 // so a TLS case cannot pass through an intercepting proxy. See
 // docs/adr/2026-11-20-conformance-testers-for-grpc-and-streams.md.
 //
-// The suite is a required check on all four conformance runs.
+// The suite is a required check on every proxied conformance run, the
+// checkpoint-edit-named run among them.
 package connectclient
 
 import (
@@ -96,7 +97,7 @@ var _ conformance.Suite = Suite{}
 // Name is "connect-client".
 func (s Suite) Name() string { return Name }
 
-// Runs is all four proxied runs.
+// Runs is every proxied run, checkpoint-edit-named among them.
 func (s Suite) Runs() []conformance.RunName { return conformance.ProxiedRuns }
 
 // Approaches is plaintext inside CONNECT: HTTP/1.1, or h2c by prior knowledge.
@@ -117,6 +118,7 @@ func (s Suite) Deterministic() {}
 func (s Suite) Setup() conformance.Setup {
 	setup := conformance.HTTPSetup()
 	setup.Checkpoint = append(setup.Checkpoint, conformance.CheckpointStream)
+	setup.ProtoSchema = ProtoSchema
 	return setup
 }
 

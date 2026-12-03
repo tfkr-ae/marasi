@@ -54,8 +54,8 @@ func (s Suite) Deterministic() {}
 // Name is "stream-origin".
 func (s Suite) Name() string { return Name }
 
-// Runs is every proxied run.
-func (s Suite) Runs() []conformance.RunName { return conformance.ProxiedRuns }
+// Runs is the four base proxied runs (conformance.BaseRuns).
+func (s Suite) Runs() []conformance.RunName { return conformance.BaseRuns }
 
 // Approaches are every approach a case can use: an h2 case uses TLS
 // inside CONNECT, with ALPN h2; an HTTP/1.1 case uses all three.
