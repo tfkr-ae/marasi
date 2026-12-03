@@ -2,11 +2,16 @@ package stream
 
 import (
 	"errors"
+	"fmt"
 	"mime"
 	"net/url"
 	"strings"
 	"unicode/utf8"
 
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/types/dynamicpb"
+
+	"github.com/tfkr-ae/marasi/protonamed"
 	"github.com/tfkr-ae/marasi/protoscope"
 )
 
@@ -24,7 +29,44 @@ type TextSubject struct {
 	Direction string
 	// ContentType is the content type of the direction's head.
 	ContentType string
+	// Schemas are the open project's protobuf schemas. A protobuf
+	// message's text is in the protobuf named form when one defines the
+	// method Path names; nil reads as no schemas.
+	Schemas Schemas
 }
+
+// Schemas finds the protobuf message type of a direction ("request" or
+// "response") of the method a request path names, with the types that
+// resolve its extensions (protoschema.Index).
+type Schemas interface {
+	MessageType(path, direction string) (protoreflect.MessageDescriptor, *dynamicpb.Types, bool)
+}
+
+// Form is which text form a protobuf message's text is in.
+type Form string
+
+const (
+	// FormNamed is the protobuf named form (GLOSSARY).
+	FormNamed Form = "named"
+	// FormProtoscope is the protobuf text form (GLOSSARY).
+	FormProtoscope Form = "protoscope"
+)
+
+// ErrForm is returned for a form that is neither named nor protoscope.
+var ErrForm = errors.New("the form is neither named nor protoscope")
+
+// ParseForm reads a form, "" for none given.
+func ParseForm(s string) (Form, error) {
+	switch form := Form(s); form {
+	case "", FormNamed, FormProtoscope:
+		return form, nil
+	}
+	return "", fmt.Errorf("%w: %q", ErrForm, s)
+}
+
+// ErrNoSchema is returned for the named form of a message whose pair's
+// method no protobuf schema defines.
+var ErrNoSchema = errors.New("no protobuf schema defines the pair's method")
 
 // Text is payload in its text form. A gRPC, gRPC-Web or Connect message
 // whose codec is protobuf, named +proto or not named, is in the protobuf
@@ -35,15 +77,46 @@ type TextSubject struct {
 // The text form is computed on read and never stored
 // (docs/adr/2026-11-20-protobuf-is-decoded-for-display-and-re-encoded-only-when-edited.md).
 func (s TextSubject) Text(payload []byte) (string, bool) {
+	text, _, ok, _ := s.TextIn(payload, "")
+	return text, ok
+}
+
+// TextIn is payload in its text form, the form it is in, and whether it
+// has one. A protobuf message is in the protobuf named form when a schema
+// defines the method Path names and payload parses against its type for
+// Direction, and in the protobuf text form otherwise or when want is
+// FormProtoscope. want FormNamed for a message no schema matches is refused
+// with ErrNoSchema. A JSON codec's text ignores want and has no form ("").
+func (s TextSubject) TextIn(payload []byte, want Form) (string, Form, bool, error) {
 	switch codecOf(s.ContentType) {
 	case codecProto:
-		return protoscope.Decode(payload), true
+		md, types, matched := s.messageType()
+		switch {
+		case want == FormNamed && !matched:
+			return "", "", false, ErrNoSchema
+		case matched && want != FormProtoscope:
+			// Bytes that do not parse against the type fall back to the
+			// protobuf text form, so a wrong schema never hides them.
+			if text, err := protonamed.DecodeWith(payload, md, types); err == nil {
+				return text, FormNamed, true, nil
+			}
+		}
+		return protoscope.Decode(payload), FormProtoscope, true, nil
 	case codecJSON:
 		if utf8.Valid(payload) {
-			return string(payload), true
+			return string(payload), "", true, nil
 		}
 	}
-	return "", false
+	return "", "", false, nil
+}
+
+// messageType is the protobuf message type of the subject's messages, when
+// a schema defines the method Path names.
+func (s TextSubject) messageType() (protoreflect.MessageDescriptor, *dynamicpb.Types, bool) {
+	if s.Schemas == nil {
+		return nil, nil, false
+	}
+	return s.Schemas.MessageType(s.Path, s.Direction)
 }
 
 // ErrNoTextForm is returned for a text form given for a message whose

@@ -52,6 +52,9 @@ type CheckpointItem struct {
 	// and codec that has one (stream.TextSubject); HasText reports it.
 	Text    string
 	HasText bool
+	// TextForm is the form Text is in for a protobuf message, named or
+	// protoscope; "" for a JSON codec's text or none.
+	TextForm string
 	// ConnectionID is the WebSocket connection that carried the frame.
 	ConnectionID uuid.UUID
 	// RequestID is the HTTP upgrade request that opened the WebSocket connection.

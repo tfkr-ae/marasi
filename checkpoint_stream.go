@@ -94,9 +94,54 @@ func checkpointItemFromStream(message *stream.LiveMessage) domain.CheckpointItem
 		item.Flags = &flags
 	}
 	if !message.ReadOnly {
-		item.Text, item.HasText = message.Text()
+		setItemText(&item, message.TextSubject())
 	}
 	return item
+}
+
+// setItemText sets a stream item's text form, and the form it is in, as
+// subject reads its payload now.
+func setItemText(item *domain.CheckpointItem, subject stream.TextSubject) {
+	text, form, ok, _ := subject.TextIn(item.Payload, "")
+	item.Text, item.HasText, item.TextForm = text, ok, string(form)
+}
+
+// read is a copy of the held item with its text form read with the
+// protobuf schemas as they are now, so a schema added while it is held
+// shows its named form. The caller holds the Checkpoint lock.
+func (pending *pendingStream) read() domain.CheckpointItem {
+	item := cloneCheckpointItem(pending.item)
+	if item.HasText {
+		setItemText(&item, pending.subject)
+	}
+	return item
+}
+
+// CheckpointStreamText is the held stream message id's text form in want
+// ("" for the default), the form it is in, and whether it has one, read
+// with the protobuf schemas as they are now. want stream.FormNamed for a
+// message no schema matches fails with stream.ErrNoSchema. It reports
+// ErrCheckpointNotFound when no stream message id is held.
+func (proxy *Proxy) CheckpointStreamText(id uuid.UUID, want stream.Form) (string, stream.Form, bool, error) {
+	if proxy.checkpoint == nil {
+		return "", "", false, fmt.Errorf("%w: %s", ErrCheckpointNotFound, id)
+	}
+	proxy.checkpoint.mu.Lock()
+	pending, ok := proxy.checkpoint.stream[id]
+	var item domain.CheckpointItem
+	if ok {
+		item = pending.item
+	}
+	proxy.checkpoint.mu.Unlock()
+	if !ok || item.Type != domain.CheckpointTypeStream {
+		return "", "", false, fmt.Errorf("%w: %s", ErrCheckpointNotFound, id)
+	}
+	if !item.HasText {
+		// A message with no text form, or one compressed with an encoding
+		// Marasi does not decode, has none in any form.
+		return "", "", false, nil
+	}
+	return pending.subject.TextIn(item.Payload, want)
 }
 
 // holdStreamMessage holds message until it is forwarded, dropped or

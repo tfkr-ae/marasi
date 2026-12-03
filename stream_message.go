@@ -43,7 +43,7 @@ func (sp *streamedPair) process(name string, d *streamedDirection, message *stre
 		id = uuid.New()
 	}
 	live := &stream.LiveMessage{
-		ID: id, PairID: sp.id, Direction: name, Path: sp.path, Framing: d.framing, ContentType: sp.contentType(d),
+		ID: id, PairID: sp.id, Direction: name, Path: sp.path, Schemas: sp.proxy.ProtoSchemas(), Framing: d.framing, ContentType: sp.contentType(d),
 		Flags: message.Flags, Payload: message.Payload, Encoding: d.encoding, Metadata: metadata,
 	}
 	compressed := live.Compressed()
@@ -212,7 +212,7 @@ func (sp *streamedPair) headWentOut(d *streamedDirection, fields h2Fields) {
 // textSubject is what decides the text form of d's messages: the pair's
 // path, d's name and the content type of d's head as it went out.
 func (sp *streamedPair) textSubject(d *streamedDirection) stream.TextSubject {
-	return stream.TextSubject{Path: sp.path, Direction: d.name, ContentType: sp.contentType(d)}
+	return stream.TextSubject{Path: sp.path, Direction: d.name, ContentType: sp.contentType(d), Schemas: sp.proxy.ProtoSchemas()}
 }
 
 // contentType is the content type of d's head as it went out.

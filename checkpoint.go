@@ -201,7 +201,7 @@ func (proxy *Proxy) CheckpointItems() []domain.CheckpointItem {
 			continue
 		}
 		if pending, ok := proxy.checkpoint.stream[id]; ok {
-			items = append(items, cloneCheckpointItem(pending.item))
+			items = append(items, pending.read())
 			continue
 		}
 		if item, ok := wsByID[id]; ok {
@@ -228,7 +228,7 @@ func (proxy *Proxy) GetCheckpoint(id uuid.UUID) (domain.CheckpointItem, bool) {
 			return item, true
 		}
 		if pending, ok := proxy.checkpoint.stream[id]; ok {
-			item := cloneCheckpointItem(pending.item)
+			item := pending.read()
 			proxy.checkpoint.mu.Unlock()
 			return item, true
 		}

@@ -35,6 +35,16 @@ func TestStreamGetTextForm(t *testing.T) {
 		}
 	})
 
+	t.Run("should say which form a protobuf message's text is in", func(t *testing.T) {
+		configDir := serviceConfigDir(t)
+		startCannedControlAPI(t, configDir, "named", http.StatusOK, head+`,"text":"id: 150\n","form":"named"}`+"\n")
+		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "named", "stream", "get", pairID, messageID)
+		want := wantHead + "text (named):\nid: 150\n"
+		if err != nil || stdout != want || stderr != "" {
+			t.Fatalf("\nwanted:\n%q\ngot:\nstdout %q, stderr %q, error %v", want, stdout, stderr, err)
+		}
+	})
+
 	t.Run("should print no text line for a message without a text form", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
 		startCannedControlAPI(t, configDir, "none", http.StatusOK, head+`,"text":null}`+"\n")

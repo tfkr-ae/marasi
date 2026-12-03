@@ -204,6 +204,9 @@ type Proxy struct {
 	ReportingRepo domain.ReportingRepository // Repository for reporting data.
 	WebSocketRepo domain.WebSocketRepository // Repository for websocket data
 	StreamRepo    domain.StreamRepository    // Repository for stream messages
+	// ProtoSchemaRepo stores the open project's protobuf schemas.
+	ProtoSchemaRepo domain.ProtoSchemaRepository
+	protoSchemas    protoSchemas // the open project's protobuf schemas, indexed
 
 	Armory          ArmoryService          // Provides persistence and execution operations for request fuzzing.
 	ReportGenerator domain.ReportGenerator // Generator for report templates and exports.
@@ -405,6 +408,8 @@ func (proxy *Proxy) SetProjectResources(resources ProjectResources) {
 	proxy.ReportingRepo = resources.Repository
 	proxy.WebSocketRepo = resources.Repository
 	proxy.StreamRepo = resources.Repository
+	proxy.ProtoSchemaRepo = resources.Repository
+	proxy.loadProtoSchemas(resources.Repository)
 	proxy.DBCloser = resources.Repository
 	proxy.Extensions = resources.Extensions
 	proxy.Scope = resources.Scope

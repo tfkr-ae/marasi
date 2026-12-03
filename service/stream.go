@@ -42,6 +42,9 @@ type streamMessageResponse struct {
 type streamMessageWithText struct {
 	streamMessageResponse
 	Text *string `json:"text"`
+	// Form is the form a protobuf message's text is in, named or
+	// protoscope; null for a JSON codec's text or no text.
+	Form *string `json:"form"`
 }
 
 type streamMessageList struct {
@@ -155,6 +158,11 @@ func addStreamRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycl
 			writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "bad_request"})
 			return
 		}
+		want, err := parseTextForm(r)
+		if err != nil {
+			writeTextFormError(w, r, "invalid_stream_request", err)
+			return
+		}
 		if proxy.StreamRepo == nil {
 			writeJSON(w, r, http.StatusNotFound, map[string]string{"error": "not_found"})
 			return
@@ -171,8 +179,13 @@ func addStreamRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycl
 		item := streamMessageWithText{streamMessageResponse: streamMessageFromDomain(*message)}
 		if proxy.TrafficRepo != nil && payloadDecoded(message) {
 			if row, err := proxy.TrafficRepo.GetRequestResponseRow(pairID); err == nil {
-				if text, ok := streamTextSubject(row, message.Direction).Text(message.Payload); ok {
-					item.Text = &text
+				text, form, ok, err := streamTextSubject(proxy, row, message.Direction).TextIn(message.Payload, want)
+				if err != nil {
+					writeTextFormError(w, r, "invalid_stream_request", err)
+					return
+				}
+				if ok {
+					item.Text, item.Form = &text, textFormOf(form)
 				}
 			}
 		}
@@ -276,13 +289,40 @@ func payloadDecoded(message *domain.StreamMessage) bool {
 
 // streamTextSubject is what decides the text form of the stored pair's
 // messages in direction: its request path, direction, and the content
-// type of its head in direction.
-func streamTextSubject(row *domain.RequestResponseRow, direction string) stream.TextSubject {
+// type of its head in direction, read with the open project's protobuf
+// schemas.
+func streamTextSubject(proxy *marasi.Proxy, row *domain.RequestResponseRow, direction string) stream.TextSubject {
 	return stream.TextSubject{
 		Path:        stream.RequestPath(row.Request.Path),
 		Direction:   direction,
 		ContentType: streamContentType(row, direction),
+		Schemas:     proxy.ProtoSchemas(),
 	}
+}
+
+// parseTextForm reads the form query parameter of a text form read, ""
+// when it is absent.
+func parseTextForm(r *http.Request) (stream.Form, error) {
+	return stream.ParseForm(r.URL.Query().Get("form"))
+}
+
+// textFormOf is form as a read carries it, null for a text with no form.
+func textFormOf(form stream.Form) *string {
+	if form == "" {
+		return nil
+	}
+	value := string(form)
+	return &value
+}
+
+// writeTextFormError refuses a text form read: a form that names no
+// schema's method, or one that is neither named nor protoscope.
+func writeTextFormError(w http.ResponseWriter, r *http.Request, code string, err error) {
+	if errors.Is(err, stream.ErrNoSchema) {
+		writeRefusal(w, r, http.StatusBadRequest, "no_protobuf_schema", err.Error())
+		return
+	}
+	writeRefusal(w, r, http.StatusBadRequest, code, err.Error())
 }
 
 // streamContentType is the content type of the pair's head in direction.

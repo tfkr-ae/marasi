@@ -55,6 +55,9 @@ type streamMessage struct {
 	// Text is the message's text form, which only stream get returns, nil
 	// when it has none.
 	Text *string `json:"text"`
+	// Form is the form a protobuf message's text is in, named or
+	// protoscope, nil for a JSON codec's text or none.
+	Form *string `json:"form"`
 }
 
 var streamMessagesCmd = &cobra.Command{
@@ -231,7 +234,11 @@ func writeStreamMessageHuman(w io.Writer, m streamMessage) error {
 	if !strings.HasSuffix(text, "\n") {
 		text += "\n"
 	}
-	_, err = fmt.Fprintf(w, "text:\n%s", text)
+	label := "text"
+	if m.Form != nil {
+		label += " (" + *m.Form + ")"
+	}
+	_, err = fmt.Fprintf(w, "%s:\n%s", label, text)
 	return err
 }
 

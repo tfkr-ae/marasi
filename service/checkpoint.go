@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/domain"
+	"github.com/tfkr-ae/marasi/stream"
 )
 
 type checkpointHTTPItem struct {
@@ -38,10 +39,13 @@ type checkpointWebSocketItem struct {
 // checkpointStreamItem is a held stream message. Text is its text form
 // (stream.TextSubject), null when its framing and codec have none.
 type checkpointStreamItem struct {
-	ID            uuid.UUID      `json:"id"`
-	Type          string         `json:"type"`
-	Payload       []byte         `json:"payload"`
-	Text          *string        `json:"text"`
+	ID      uuid.UUID `json:"id"`
+	Type    string    `json:"type"`
+	Payload []byte    `json:"payload"`
+	Text    *string   `json:"text"`
+	// Form is the form a protobuf message's text is in, named or
+	// protoscope; null for a JSON codec's text or no text.
+	Form          *string        `json:"form"`
 	Direction     string         `json:"direction"`
 	Framing       string         `json:"framing"`
 	PairID        uuid.UUID      `json:"pair_id"`
@@ -116,10 +120,27 @@ func addCheckpointRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadca
 		if !ok {
 			return
 		}
+		want, err := parseTextForm(r)
+		if err != nil {
+			writeTextFormError(w, r, "invalid_checkpoint_request", err)
+			return
+		}
 		item, found := proxy.GetCheckpoint(id)
 		if !found {
 			writeCheckpointError(w, r, http.StatusNotFound, "not_found")
 			return
+		}
+		if item.Type == domain.CheckpointTypeStream && want != "" {
+			text, form, ok, err := proxy.CheckpointStreamText(id, want)
+			switch {
+			case errors.Is(err, marasi.ErrCheckpointNotFound):
+				writeCheckpointError(w, r, http.StatusNotFound, "not_found")
+				return
+			case err != nil:
+				writeTextFormError(w, r, "invalid_checkpoint_request", err)
+				return
+			}
+			item.Text, item.HasText, item.TextForm = text, ok, string(form)
 		}
 		writeJSON(w, r, http.StatusOK, checkpointItemFromDomain(item))
 	})
@@ -343,6 +364,7 @@ func checkpointItemFromDomain(item domain.CheckpointItem) any {
 		if item.HasText {
 			text := item.Text
 			streamItem.Text = &text
+			streamItem.Form = textFormOf(stream.Form(item.TextForm))
 		}
 		return streamItem
 	}

@@ -19,6 +19,9 @@ type LiveMessage struct {
 	// Path is the pair's request path, without its query, which with
 	// Direction and ContentType decides the text form (TextSubject).
 	Path string
+	// Schemas are the open project's protobuf schemas
+	// (TextSubject.Schemas).
+	Schemas Schemas
 	// Framing is the direction's message framing.
 	Framing Framing
 	// ContentType is the content type of the direction's head, which
@@ -73,7 +76,7 @@ func Uncompressed(flags byte) byte {
 
 // TextSubject is what decides the message's text form.
 func (m *LiveMessage) TextSubject() TextSubject {
-	return TextSubject{Path: m.Path, Direction: m.Direction, ContentType: m.ContentType}
+	return TextSubject{Path: m.Path, Direction: m.Direction, ContentType: m.ContentType, Schemas: m.Schemas}
 }
 
 // Text is the payload in its text form (TextSubject.Text), and false when
