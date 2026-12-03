@@ -304,7 +304,9 @@ func (proxy *Proxy) dialTarget(target string) (net.Conn, error) {
 func Splice(client net.Conn, reader io.Reader, target net.Conn, tunnel *Tunnel) {
 	done := make(chan struct{}, 2)
 	go func() {
-		_, _ = io.Copy(io.MultiWriter(target, tunnel), reader)
+		// Record before forwarding: once the target has the bytes it can
+		// answer, and a test can read Sent before a later record ran.
+		_, _ = io.Copy(io.MultiWriter(tunnel, target), reader)
 		done <- struct{}{}
 	}()
 	go func() {
