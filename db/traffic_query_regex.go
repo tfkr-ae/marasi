@@ -110,6 +110,8 @@ func (t *queryTranslator) regex(e *expr.Expr, args []*expr.Expr) (string, error)
 		return regexMatchFunction + "(CAST(" + field.column + " AS TEXT), ?)", nil
 	case fieldIndexedText:
 		return t.indexedTextRegex(lhs, rhs, name, field.column, pattern)
+	case fieldMessageText:
+		return t.messageTextRegex(rhs, name, field.column, pattern)
 	case fieldFinding:
 		return t.findingRegex(lhs, pattern, path)
 	case fieldTestCase:

@@ -20,11 +20,13 @@ import (
 const wsMessageTextCheckFunction = "ws_message_text_check"
 
 // wsMessageRegexCheckFunction settles candidate WebSocket messages for
-// regex(payload, "<pattern>") queries over message_index, running the compiled
-// pattern over the exact text produced by messageIndexColumn.webSocketText.
+// regex(payload, "<pattern>") and regex(websocket_message, "<pattern>")
+// queries over message_index, running the compiled pattern over the exact text
+// produced by messageIndexColumn.webSocketText.
 //
 // ws_message_regex_check(payload, metadata, column, pattern) returns 1 when
-// the indexed text matches pattern and 0 otherwise.
+// the indexed text matches pattern and 0 otherwise. column is "payload",
+// "metadata", or "" for both.
 const wsMessageRegexCheckFunction = "ws_message_regex_check"
 
 var messageIndexColumns = []messageIndexColumn{messagePayloadColumn, messageMetadataColumn}
@@ -79,17 +81,33 @@ func init() {
 	sqlite.MustRegisterDeterministicScalarFunction(wsMessageRegexCheckFunction, 4, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
 		payload := rawMessage(args[0])
 		metadata := driverNullString(args[1])
-		name, _ := args[2].(string)
-		column, ok := parseMessageIndexColumn(name)
+		name, ok := args[2].(string)
 		if !ok {
-			return nil, fmt.Errorf("checking %s: unknown column %v", wsMessageRegexCheckFunction, args[2])
+			return nil, fmt.Errorf("checking %s: column is %T, not text", wsMessageRegexCheckFunction, args[2])
 		}
-		text, err := column.webSocketText(payload, metadata)
-		if err != nil {
-			// A row with malformed metadata was never indexed; treat as no text.
-			text = nil
+		columns := messageIndexColumns
+		if name != "" {
+			one, ok := parseMessageIndexColumn(name)
+			if !ok {
+				return nil, fmt.Errorf("checking %s: unknown column %v", wsMessageRegexCheckFunction, args[2])
+			}
+			columns = []messageIndexColumn{one}
 		}
-		return queryRegexpMatch(wsMessageRegexCheckFunction, text, args[3])
+		for _, column := range columns {
+			text, err := column.webSocketText(payload, metadata)
+			if err != nil {
+				// A row with malformed metadata was never indexed; treat as no text.
+				text = nil
+			}
+			matched, err := queryRegexpMatch(wsMessageRegexCheckFunction, text, args[3])
+			if err != nil {
+				return nil, err
+			}
+			if matched == int64(1) {
+				return int64(1), nil
+			}
+		}
+		return int64(0), nil
 	})
 }
 
