@@ -213,7 +213,7 @@ func TestMessageIndexBuild(t *testing.T) {
 		}
 		_, _, err := repo.IndexMissingMessages(indexAll)
 		var skipped *SkippedMessageError
-		if !errors.As(err, &skipped) || skipped.ID != broken || skipped.Kind != messageKindWebSocket {
+		if !errors.As(err, &skipped) || skipped.ID != broken || skipped.Kind != string(messageKindWebSocket) {
 			t.Fatalf("\nwanted:\nthird attempt to return SkippedMessageError for %s\ngot:\n%v", broken, err)
 		}
 

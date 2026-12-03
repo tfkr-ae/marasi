@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"context"
 	"time"
 
 	"github.com/google/uuid"
@@ -108,7 +109,7 @@ type WebSocketMessage struct {
 
 // WebSocketMessageQuery narrows a WebSocket connection's stored messages.
 type WebSocketMessageQuery struct {
-	// Text is an optional AIP-160 filter over websocket_message fields.
+	// Text is an optional AIP-160 query over websocket_message fields.
 	Text string
 	// Cursor is the UUID of the last message from the previous page.
 	Cursor *uuid.UUID
@@ -144,6 +145,8 @@ type WebSocketRepository interface {
 	// q.Text in descending UUID order, along with message_index completeness.
 	// Invalid q.Text returns a *QueryError.
 	QueryMessages(connectionID uuid.UUID, q WebSocketMessageQuery) (WebSocketMessagePage, error)
+	// QueryMessagesContext is QueryMessages for a read that stops when ctx ends.
+	QueryMessagesContext(ctx context.Context, connectionID uuid.UUID, q WebSocketMessageQuery) (WebSocketMessagePage, error)
 	InsertMessage(msg *WebSocketMessage) error
 	GetMessage(id uuid.UUID) (*WebSocketMessage, error)
 	GetMessages(connectionID uuid.UUID) ([]*WebSocketMessage, error)

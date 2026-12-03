@@ -211,17 +211,19 @@ func addWebSocketRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 			writeJSON(w, r, http.StatusNotFound, map[string]string{"error": "not_found"})
 			return
 		}
-		page, err := proxy.WebSocketRepo.QueryMessages(id, domain.WebSocketMessageQuery{
+		page, err := proxy.WebSocketRepo.QueryMessagesContext(r.Context(), id, domain.WebSocketMessageQuery{
 			Text:   r.URL.Query().Get("q"),
 			Cursor: cursor,
 			Limit:  limit,
 		})
 		var queryErr *domain.QueryError
-		if errors.As(err, &queryErr) {
+		switch {
+		case r.Context().Err() != nil:
+			return // the client went away; nobody reads the answer
+		case errors.As(err, &queryErr):
 			writeJSON(w, r, http.StatusBadRequest, invalidQuery{Error: "invalid_query", Message: queryErr.Message, Position: queryErr.Position})
 			return
-		}
-		if err != nil {
+		case err != nil:
 			writeJSON(w, r, http.StatusInternalServerError, map[string]string{"error": "internal_server_error"})
 			return
 		}

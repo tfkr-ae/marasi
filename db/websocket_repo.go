@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -10,6 +11,8 @@ import (
 	"github.com/jmoiron/sqlx"
 	"github.com/tfkr-ae/marasi/domain"
 )
+
+var _ domain.WebSocketRepository = (*Repository)(nil)
 
 type dbWebSocketConnection struct {
 	ID          uuid.UUID    `db:"id"`
@@ -335,7 +338,7 @@ func (repo *Repository) GetMessages(connectionID uuid.UUID) ([]*domain.WebSocket
 	return messages, nil
 }
 
-// ListMessages returns a newest-first page of stored frames older than cursor.
+// ListMessages returns a newest-first page of stored WebSocket messages older than cursor.
 func (repo *Repository) ListMessages(connectionID uuid.UUID, cursor *uuid.UUID, limit int) ([]*domain.WebSocketMessage, *uuid.UUID, error) {
 	page, err := repo.QueryMessages(connectionID, domain.WebSocketMessageQuery{
 		Cursor: cursor,
@@ -347,10 +350,16 @@ func (repo *Repository) ListMessages(connectionID uuid.UUID, cursor *uuid.UUID, 
 	return page.Items, page.NextCursor, nil
 }
 
-// QueryMessages returns a newest-first page of stored frames for connectionID
-// matching q.Text, along with message_index job completeness from the same read
-// snapshot. Text and regex queries flush message_index_pending before reading.
+// QueryMessages returns a newest-first page of stored WebSocket messages for
+// connectionID matching q.Text, along with message_index job completeness from
+// the same read snapshot. Text and regex queries flush message_index_pending
+// before reading.
 func (repo *Repository) QueryMessages(connectionID uuid.UUID, q domain.WebSocketMessageQuery) (domain.WebSocketMessagePage, error) {
+	return repo.QueryMessagesContext(context.Background(), connectionID, q)
+}
+
+// QueryMessagesContext is QueryMessages for a read that stops when ctx ends.
+func (repo *Repository) QueryMessagesContext(ctx context.Context, connectionID uuid.UUID, q domain.WebSocketMessageQuery) (domain.WebSocketMessagePage, error) {
 	translated, err := translateMessageQuery(webSocketMessageScope, q.Text, connectionID)
 	if err != nil {
 		return domain.WebSocketMessagePage{}, err
@@ -377,13 +386,13 @@ func (repo *Repository) QueryMessages(connectionID uuid.UUID, q domain.WebSocket
 
 	var rows []dbWebSocketMessage
 	var complete map[domain.JobName]bool
-	err = repo.inReadTx(func(tx *sqlx.Tx) error {
+	err = repo.inReadTxContext(ctx, func(tx *sqlx.Tx) error {
 		jobs, err := jobCompleteness(tx, domain.JobMessageIndex)
 		if err != nil {
 			return err
 		}
 		complete = jobs
-		return tx.Select(&rows, query, args...)
+		return tx.SelectContext(ctx, &rows, query, args...)
 	})
 	if err != nil {
 		return domain.WebSocketMessagePage{}, fmt.Errorf("listing websocket messages for connection %s: %w", connectionID, err)

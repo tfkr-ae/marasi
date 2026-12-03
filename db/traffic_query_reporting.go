@@ -182,7 +182,7 @@ func (t *queryTranslator) findingComparison(e *expr.Expr, op string, lhs, rhs *e
 			return "", t.errorAt(rhs, "finding.severity needs a text value, for example finding.severity = \"high\"")
 		}
 		argStart := len(t.args)
-		inner := t.matchExactText(trafficField{column: "f.severity", foldCase: true}, value)
+		inner := t.matchExactText("f.severity", true, value)
 		if op == "=" {
 			t.recordFindingProbe(inner, t.args[argStart:])
 		}
@@ -327,7 +327,7 @@ func (t *queryTranslator) testCaseComparison(e *expr.Expr, op string, lhs, rhs *
 			return "", t.errorAt(rhs, "test_case.category needs a text value, for example test_case.category = \"Authentication\"")
 		}
 		argStart := len(t.args)
-		inner := t.matchExactText(trafficField{column: "tc.category"}, value)
+		inner := t.matchExactText("tc.category", false, value)
 		if op == "=" {
 			t.recordTestCaseProbe(inner, t.args[argStart:])
 		}

@@ -62,3 +62,32 @@ func TestFromText(t *testing.T) {
 		})
 	}
 }
+
+func TestHeadContentType(t *testing.T) {
+	reqH1 := []byte("POST /pkg.Svc/Call HTTP/1.1\r\nHost: api.example.com\r\nContent-Type: application/grpc+proto\r\n\r\n")
+	reqH2 := []byte(":method: POST\r\n:path: /pkg.Svc/Call\r\ncontent-type: application/grpc\r\n\r\n")
+	respH1 := []byte("HTTP/1.1 200 OK\r\nContent-Type: application/connect+proto\r\n\r\n")
+
+	cases := []struct {
+		name                string
+		requestRaw          []byte
+		responseRaw         []byte
+		responseContentType string
+		response            bool
+		want                string
+	}{
+		{"should read request Content-Type from HTTP/1.1 head", reqH1, respH1, "text/event-stream", false, "application/grpc+proto"},
+		{"should skip HTTP/2 pseudo-headers", reqH2, nil, "", false, "application/grpc"},
+		{"should prefer responseContentType for response messages", reqH1, respH1, "text/event-stream", true, "text/event-stream"},
+		{"should fall back to responseRaw when responseContentType is empty", reqH1, respH1, "", true, "application/connect+proto"},
+		{"should fall back to requestRaw while response is still live", reqH1, nil, "", true, "application/grpc+proto"},
+		{"should ignore Content-Type in the body", []byte("POST /x HTTP/1.1\r\n\r\nContent-Type: application/grpc"), nil, "", false, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := HeadContentType(c.requestRaw, c.responseRaw, c.responseContentType, c.response); got != c.want {
+				t.Fatalf("\nwanted:\n%q\ngot:\n%q", c.want, got)
+			}
+		})
+	}
+}

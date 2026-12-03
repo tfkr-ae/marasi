@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -10,6 +11,8 @@ import (
 	"github.com/jmoiron/sqlx"
 	"github.com/tfkr-ae/marasi/domain"
 )
+
+var _ domain.StreamRepository = (*Repository)(nil)
 
 type dbStreamMessage struct {
 	ID         uuid.UUID     `db:"id"`
@@ -110,6 +113,12 @@ func (repo *Repository) ListStreamMessages(pairID uuid.UUID, cursor *uuid.UUID, 
 // matching q.Text, along with message_index job completeness from the same read
 // snapshot. Text and regex queries flush message_index_pending before reading.
 func (repo *Repository) QueryStreamMessages(pairID uuid.UUID, q domain.StreamMessageQuery) (domain.StreamMessagePage, error) {
+	return repo.QueryStreamMessagesContext(context.Background(), pairID, q)
+}
+
+// QueryStreamMessagesContext is QueryStreamMessages for a read that stops when
+// ctx ends.
+func (repo *Repository) QueryStreamMessagesContext(ctx context.Context, pairID uuid.UUID, q domain.StreamMessageQuery) (domain.StreamMessagePage, error) {
 	translated, err := translateMessageQuery(streamMessageScope, q.Text, pairID)
 	if err != nil {
 		return domain.StreamMessagePage{}, err
@@ -139,13 +148,13 @@ func (repo *Repository) QueryStreamMessages(pairID uuid.UUID, q domain.StreamMes
 
 	var rows []dbStreamMessage
 	var complete map[domain.JobName]bool
-	err = repo.inReadTx(func(tx *sqlx.Tx) error {
+	err = repo.inReadTxContext(ctx, func(tx *sqlx.Tx) error {
 		jobs, err := jobCompleteness(tx, domain.JobMessageIndex)
 		if err != nil {
 			return err
 		}
 		complete = jobs
-		return tx.Select(&rows, query, args...)
+		return tx.SelectContext(ctx, &rows, query, args...)
 	})
 	if err != nil {
 		return domain.StreamMessagePage{}, fmt.Errorf("listing stream messages of pair %s: %w", pairID, err)

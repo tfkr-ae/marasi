@@ -398,3 +398,147 @@ func TestTrafficProvenance_FTSColumnFastPathMatchesGoFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestTrafficProvenance_BooleanBranchesAndDoubleNegation(t *testing.T) {
+	t.Parallel()
+	repo, teardown := setupTestDB(t)
+	defer teardown()
+
+	insert := func(host string, statusCode int, respBody, note string) uuid.UUID {
+		t.Helper()
+		time.Sleep(time.Millisecond)
+		id := uuid.Must(uuid.NewV7())
+		now := time.Now().UTC().Truncate(time.Millisecond)
+		if err := repo.InsertRequest(&domain.ProxyRequest{
+			ID: id, Scheme: "https", Method: "GET", Host: host, Path: "/",
+			Raw:      []byte(fmt.Sprintf("GET / HTTP/1.1\r\nHost: %s\r\n\r\n", host)),
+			Metadata: map[string]any{}, RequestedAt: now,
+		}); err != nil {
+			t.Fatalf("InsertRequest: %v", err)
+		}
+		if err := repo.InsertResponse(&domain.ProxyResponse{
+			ID: id, Status: fmt.Sprintf("%d Status", statusCode), StatusCode: statusCode, ContentType: "text/plain",
+			Length:   fmt.Sprint(len(respBody)),
+			Raw:      []byte(fmt.Sprintf("HTTP/1.1 %d Status\r\nContent-Type: text/plain\r\n\r\n%s", statusCode, respBody)),
+			Metadata: map[string]any{}, RespondedAt: now,
+		}); err != nil {
+			t.Fatalf("InsertResponse: %v", err)
+		}
+		if note != "" {
+			if err := repo.UpdateNote(id, note); err != nil {
+				t.Fatalf("UpdateNote: %v", err)
+			}
+		}
+		return id
+	}
+
+	linkFinding := func(pairID uuid.UUID, title string) {
+		t.Helper()
+		fID := uuid.Must(uuid.NewV7())
+		if err := repo.SaveFinding(&domain.Finding{
+			ID: fID, Title: title, Severity: "high", WriteUp: "details " + title,
+		}); err != nil {
+			t.Fatalf("SaveFinding: %v", err)
+		}
+		if err := repo.LinkRequestToFinding(fID, pairID); err != nil {
+			t.Fatalf("LinkRequestToFinding: %v", err)
+		}
+	}
+
+	// pMineAlphaGamma: host=mine.com, status=200, body=alpha, note=gamma, finding=idor-secret
+	pMineAlphaGamma := insert("mine.com", 200, "alpha payload", "gamma note")
+	linkFinding(pMineAlphaGamma, "idor-secret")
+
+	// pOtherAlpha: host=other.com, status=404, body=alpha, note=""
+	pOtherAlpha := insert("other.com", 404, "alpha payload", "")
+
+	// pOtherAlphaGamma: host=other.com, status=200, body=alpha, note=gamma, finding=idor-secret
+	pOtherAlphaGamma := insert("other.com", 200, "alpha payload", "gamma note")
+	linkFinding(pOtherAlphaGamma, "idor-secret")
+
+	// pOtherZzzGamma: host=other.com, status=200, body=zzz, note=gamma
+	pOtherZzzGamma := insert("other.com", 200, "zzz payload", "gamma note")
+
+	// pOther404FindingGamma: host=other.com, status=404, body=zzz, note=gamma, finding=idor-secret
+	pOther404FindingGamma := insert("other.com", 404, "zzz payload", "gamma note")
+	linkFinding(pOther404FindingGamma, "idor-secret")
+
+	// pBetaOnly: host=other.com, status=200, body=zzz, note=beta
+	pBetaOnly := insert("other.com", 200, "zzz payload", "beta note")
+
+	// pOther404BetaFinding: host=other.com, status=404, body=zzz, note=beta, finding=idor-secret
+	pOther404BetaFinding := insert("other.com", 404, "zzz payload", "beta note")
+	linkFinding(pOther404BetaFinding, "idor-secret")
+
+	check := func(t *testing.T, query string, want map[uuid.UUID][]string) {
+		t.Helper()
+		page, err := repo.ListTraffic(domain.TrafficQuery{Text: query, Limit: 50})
+		if err != nil {
+			t.Fatalf("ListTraffic(%q): %v", query, err)
+		}
+		got := make(map[uuid.UUID][]string, len(page.Items))
+		for _, item := range page.Items {
+			got[item.ID] = item.MatchedIn
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("query %q\nwanted:\n%v\ngot:\n%v", query, want, got)
+		}
+	}
+
+	t.Run("should emit matched_in for double negation", func(t *testing.T) {
+		check(t, `NOT (NOT response_body:"alpha")`, map[uuid.UUID][]string{
+			pMineAlphaGamma:  {"response_body"},
+			pOtherAlpha:      {"response_body"},
+			pOtherAlphaGamma: {"response_body"},
+		})
+	})
+
+	t.Run("should not leak response_body when only note branch matches in OR of AND", func(t *testing.T) {
+		check(t, `(host = "other.com" AND response_body:"alpha") OR note:"gamma"`, map[uuid.UUID][]string{
+			pMineAlphaGamma:       {"note"},
+			pOtherAlpha:           {"response_body"},
+			pOtherAlphaGamma:      {"note", "response_body"},
+			pOtherZzzGamma:        {"note"},
+			pOther404FindingGamma: {"note"},
+		})
+	})
+
+	t.Run("should isolate matched_in across nested structured-and-content OR branches", func(t *testing.T) {
+		check(t, `(host = "other.com" AND finding:"idor-secret") OR (status_code = 200 AND note:"gamma")`, map[uuid.UUID][]string{
+			pMineAlphaGamma:       {"note"},
+			pOtherAlphaGamma:      {"finding", "note"},
+			pOtherZzzGamma:        {"note"},
+			pOther404FindingGamma: {"finding"},
+			pOther404BetaFinding:  {"finding"},
+		})
+	})
+
+	t.Run("should not leak partial match from content-only AND branch inside OR", func(t *testing.T) {
+		check(t, `(response_body:"alpha" AND note:"beta") OR finding:"idor-secret"`, map[uuid.UUID][]string{
+			pMineAlphaGamma:       {"finding"},
+			pOtherAlphaGamma:      {"finding"},
+			pOther404FindingGamma: {"finding"},
+			pOther404BetaFinding:  {"finding"},
+		})
+	})
+
+	t.Run("should handle mixed structured-and-content OR nested inside AND inside OR", func(t *testing.T) {
+		check(t, `(host = "other.com" AND (status_code = 200 OR response_body:"alpha") AND note:"beta") OR finding:"idor-secret"`, map[uuid.UUID][]string{
+			pMineAlphaGamma:       {"finding"},
+			pOtherAlphaGamma:      {"finding"},
+			pOther404FindingGamma: {"finding"},
+			pBetaOnly:             {"note"},
+			pOther404BetaFinding:  {"finding"},
+		})
+	})
+
+	t.Run("should handle De Morgan NOT of OR inside OR", func(t *testing.T) {
+		check(t, `NOT (host = "mine.com" OR NOT response_body:"alpha") OR note:"gamma"`, map[uuid.UUID][]string{
+			pMineAlphaGamma:       {"note"},
+			pOtherAlpha:           {"response_body"},
+			pOtherAlphaGamma:      {"note", "response_body"},
+			pOtherZzzGamma:        {"note"},
+			pOther404FindingGamma: {"note"},
+		})
+	})
+}
