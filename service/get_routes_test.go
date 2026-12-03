@@ -104,10 +104,13 @@ var readOnlyGetRoutes = map[string][]string{
 // nonGetRoutes are the patterns with no method that refuse GET in their
 // handler, each with a path that reaches it.
 var nonGetRoutes = map[string]string{
-	"/open":   "/project/open",
-	"/start":  "/listener/start",
-	"/stop":   "/listener/stop",
-	"/update": "/listener/update",
+	"/open":      "/project/open",
+	"/rename":    "/project/rename",
+	"/duplicate": "/project/duplicate",
+	"/delete":    "/project/delete",
+	"/start":     "/listener/start",
+	"/stop":      "/listener/stop",
+	"/update":    "/listener/update",
 }
 
 func TestGetRoutesChangeNoState(t *testing.T) {

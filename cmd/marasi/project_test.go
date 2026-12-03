@@ -343,12 +343,12 @@ func TestProjectListCommand(t *testing.T) {
 			t.Fatal(err)
 		}
 		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "../ignored", "project", "list")
-		want := fmt.Sprintf("NAME   MODIFIED              BYTES  PROJECT\nalpha  2025-06-07T08:09:10Z  5      %s\nzeta   2026-01-02T03:04:05Z  4      %s\nNAME   MODIFIED              BYTES  PROJECT\n", alpha, zeta)
+		want := fmt.Sprintf("NAME   MODIFIED              BYTES  PAIRS  PROJECT\nalpha  2025-06-07T08:09:10Z  5      -      %s\nzeta   2026-01-02T03:04:05Z  4      -      %s\nNAME   MODIFIED              BYTES  PAIRS  PROJECT\n", alpha, zeta)
 		if err != nil || stdout != want || stderr != "" {
 			t.Fatalf("wanted stdout %q, empty stderr, and nil error; got stdout %q, stderr %q, error %v", want, stdout, stderr, err)
 		}
 		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "project", "list", "--json")
-		wantJSON := fmt.Sprintf("{\"items\":[{\"name\":\"alpha\",\"project\":%q,\"modified_at\":\"2025-06-07T08:09:10Z\",\"project_bytes\":5},{\"name\":\"zeta\",\"project\":%q,\"modified_at\":\"2026-01-02T03:04:05Z\",\"project_bytes\":4}]}\n", alpha, zeta)
+		wantJSON := fmt.Sprintf("{\"items\":[{\"name\":\"alpha\",\"project\":%q,\"modified_at\":\"2025-06-07T08:09:10Z\",\"project_bytes\":5,\"pairs\":null},{\"name\":\"zeta\",\"project\":%q,\"modified_at\":\"2026-01-02T03:04:05Z\",\"project_bytes\":4,\"pairs\":null}]}\n", alpha, zeta)
 		if err != nil || stdout != wantJSON || stderr != "" {
 			t.Fatalf("wanted stdout %q, empty stderr, and nil error; got stdout %q, stderr %q, error %v", wantJSON, stdout, stderr, err)
 		}
@@ -426,12 +426,12 @@ func TestProjectListCommand(t *testing.T) {
 		}
 
 		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "project", "list")
-		want := fmt.Sprintf("NAME        MODIFIED              BYTES  PROJECT\nalias       2025-06-07T08:09:10Z  6      %s\nalias-copy  2025-06-07T08:09:10Z  6      %s\ninside      2026-01-02T03:04:05Z  6      %s\nNAME        MODIFIED              BYTES  PROJECT\n", canonicalTarget, canonicalTarget, inside)
+		want := fmt.Sprintf("NAME        MODIFIED              BYTES  PAIRS  PROJECT\nalias       2025-06-07T08:09:10Z  6      -      %s\nalias-copy  2025-06-07T08:09:10Z  6      -      %s\ninside      2026-01-02T03:04:05Z  6      -      %s\nNAME        MODIFIED              BYTES  PAIRS  PROJECT\n", canonicalTarget, canonicalTarget, inside)
 		if err != nil || stdout != want || stderr != "" {
 			t.Fatalf("wanted stdout %q, empty stderr, and nil error; got stdout %q, stderr %q, error %v", want, stdout, stderr, err)
 		}
 		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "project", "list", "--json")
-		wantJSON := fmt.Sprintf("{\"items\":[{\"name\":\"alias\",\"project\":%q,\"modified_at\":\"2025-06-07T08:09:10Z\",\"project_bytes\":6},{\"name\":\"alias-copy\",\"project\":%q,\"modified_at\":\"2025-06-07T08:09:10Z\",\"project_bytes\":6},{\"name\":\"inside\",\"project\":%q,\"modified_at\":\"2026-01-02T03:04:05Z\",\"project_bytes\":6}]}\n", canonicalTarget, canonicalTarget, inside)
+		wantJSON := fmt.Sprintf("{\"items\":[{\"name\":\"alias\",\"project\":%q,\"modified_at\":\"2025-06-07T08:09:10Z\",\"project_bytes\":6,\"pairs\":null},{\"name\":\"alias-copy\",\"project\":%q,\"modified_at\":\"2025-06-07T08:09:10Z\",\"project_bytes\":6,\"pairs\":null},{\"name\":\"inside\",\"project\":%q,\"modified_at\":\"2026-01-02T03:04:05Z\",\"project_bytes\":6,\"pairs\":null}]}\n", canonicalTarget, canonicalTarget, inside)
 		if err != nil || stdout != wantJSON || stderr != "" {
 			t.Fatalf("wanted stdout %q, empty stderr, and nil error; got stdout %q, stderr %q, error %v", wantJSON, stdout, stderr, err)
 		}
@@ -516,12 +516,12 @@ func TestProjectListCommand(t *testing.T) {
 		}
 
 		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "project", "list")
-		want := fmt.Sprintf("NAME     MODIFIED              BYTES  PROJECT\nlive     2026-01-02T03:04:05Z  37864  %s\nunknown  2026-01-02T03:04:05Z  -      %s\nNAME     MODIFIED              BYTES  PROJECT\n", canonicalLive, canonicalUnknown)
+		want := fmt.Sprintf("NAME     MODIFIED              BYTES  PAIRS  PROJECT\nlive     2026-01-02T03:04:05Z  37864  -      %s\nunknown  2026-01-02T03:04:05Z  -      -      %s\nNAME     MODIFIED              BYTES  PAIRS  PROJECT\n", canonicalLive, canonicalUnknown)
 		if err != nil || stdout != want || stderr != "" {
 			t.Fatalf("wanted stdout %q, empty stderr, and nil error; got stdout %q, stderr %q, error %v", want, stdout, stderr, err)
 		}
 		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "project", "list", "--json")
-		wantJSON := fmt.Sprintf("{\"items\":[{\"name\":\"live\",\"project\":%q,\"modified_at\":\"2026-01-02T03:04:05Z\",\"project_bytes\":37864},{\"name\":\"unknown\",\"project\":%q,\"modified_at\":\"2026-01-02T03:04:05Z\",\"project_bytes\":null}]}\n", canonicalLive, canonicalUnknown)
+		wantJSON := fmt.Sprintf("{\"items\":[{\"name\":\"live\",\"project\":%q,\"modified_at\":\"2026-01-02T03:04:05Z\",\"project_bytes\":37864,\"pairs\":null},{\"name\":\"unknown\",\"project\":%q,\"modified_at\":\"2026-01-02T03:04:05Z\",\"project_bytes\":null,\"pairs\":null}]}\n", canonicalLive, canonicalUnknown)
 		if err != nil || stdout != wantJSON || stderr != "" {
 			t.Fatalf("wanted stdout %q, empty stderr, and nil error; got stdout %q, stderr %q, error %v", wantJSON, stdout, stderr, err)
 		}
@@ -728,4 +728,95 @@ func projectTraffic(t *testing.T, path string) []*domain.RequestResponseSummary 
 		t.Fatal(err)
 	}
 	return summaries
+}
+
+func TestProjectManageCommands(t *testing.T) {
+	t.Parallel()
+
+	binary := buildMarasi(t)
+	configDir := serviceConfigDir(t)
+	t.Cleanup(func() {
+		runMarasi(binary, "--config-dir", configDir, "--instance", "work", "service", "stop")
+		runMarasi(binary, "--config-dir", configDir, "--instance", "other", "service", "stop")
+	})
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		fmt.Fprint(w, "proxied "+request.URL.Path)
+	}))
+	t.Cleanup(origin.Close)
+
+	workListener := startNamedInstance(t, binary, configDir, "work", "--project-name", "one")
+	startNamedInstance(t, binary, configDir, "other", "--project-name", "two")
+	marasiWork := func(args ...string) (string, string, error) {
+		return runMarasi(binary, append([]string{"--config-dir", configDir, "--instance", "work", "project"}, args...)...)
+	}
+	for _, path := range []string{"/a", "/b"} {
+		if got := getViaProxy(t, workListener, origin.URL+path); got != "proxied "+path {
+			t.Fatalf("\nwanted:\nproxied %s\ngot:\n%s", path, got)
+		}
+	}
+
+	stdout, stderr, err := marasiWork("rename", "--name", "one", "--new-name", "renamed", "--json")
+	assertJSONCommandError(t, stdout, stderr, err, "renaming project: project_is_open")
+	stdout, stderr, err = marasiWork("delete", "--name", "two", "--json")
+	assertJSONCommandError(t, stdout, stderr, err, "deleting project: project_already_open")
+	stdout, stderr, err = marasiWork("delete", "--name", "missing", "--json")
+	assertJSONCommandError(t, stdout, stderr, err, "deleting project: project_not_found")
+	if _, stderr, err := marasiWork("rename", "--name", "one", "--new-name", "../escape"); err == nil || !strings.Contains(stderr, "invalid project name") {
+		t.Fatalf("\nwanted:\nan invalid name refused\ngot:\nstderr %q, error %v", stderr, err)
+	}
+
+	if _, _, err := marasiWork("open", "--name", "spare"); err != nil {
+		t.Fatalf("opening spare: %v", err)
+	}
+	copyPath, err := resolveNamedProjectPath(configDir, "copy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, err = marasiWork("duplicate", "--name", "one", "--new-name", "copy")
+	if want := "name: copy\nproject: " + copyPath + "\n"; err != nil || stdout != want || stderr != "" {
+		t.Fatalf("\nwanted:\n%s\ngot:\nstdout %q, stderr %q, error %v", want, stdout, stderr, err)
+	}
+	stdout, stderr, err = marasiWork("duplicate", "--name", "one", "--new-name", "COPY", "--json")
+	assertJSONCommandError(t, stdout, stderr, err, "duplicating project: project_name_taken")
+
+	renamedPath, err := resolveNamedProjectPath(configDir, "renamed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, err = marasiWork("rename", "--name", "copy", "--new-name", "renamed", "--json")
+	if want := fmt.Sprintf("{\"name\":\"renamed\",\"project\":%q}\n", renamedPath); err != nil || stdout != want || stderr != "" {
+		t.Fatalf("\nwanted:\n%s\ngot:\nstdout %q, stderr %q, error %v", want, stdout, stderr, err)
+	}
+
+	stdout, _, err = marasiWork("list", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list struct {
+		Items []struct {
+			Name  string `json:"name"`
+			Pairs *int64 `json:"pairs"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &list); err != nil {
+		t.Fatal(err)
+	}
+	pairs := map[string]string{}
+	for _, item := range list.Items {
+		pairs[item.Name] = "null"
+		if item.Pairs != nil {
+			pairs[item.Name] = fmt.Sprint(*item.Pairs)
+		}
+	}
+	if want := map[string]string{"one": "2", "renamed": "2", "spare": "0", "two": "0"}; fmt.Sprint(pairs) != fmt.Sprint(want) {
+		t.Fatalf("\nwanted:\n%v\ngot:\n%v", want, pairs)
+	}
+
+	stdout, stderr, err = marasiWork("delete", "--name", "renamed")
+	if want := "name: renamed\nproject: " + renamedPath + "\n"; err != nil || stdout != want || stderr != "" {
+		t.Fatalf("\nwanted:\n%s\ngot:\nstdout %q, stderr %q, error %v", want, stdout, stderr, err)
+	}
+	if _, err := os.Stat(renamedPath); !os.IsNotExist(err) {
+		t.Fatalf("\nwanted:\nrenamed deleted\ngot:\n%v", err)
+	}
 }

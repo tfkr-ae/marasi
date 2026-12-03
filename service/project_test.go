@@ -1033,7 +1033,7 @@ func TestListProjects(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		wantJSON := fmt.Sprintf(`[{"name":"alias","project":%q,"modified_at":"2025-06-07T08:09:10Z","project_bytes":0},{"name":"inside","project":%q,"modified_at":"2026-01-02T03:04:05Z","project_bytes":0}]`, canonicalProjectPath(t, target), canonicalProjectPath(t, inside))
+		wantJSON := fmt.Sprintf(`[{"name":"alias","project":%q,"modified_at":"2025-06-07T08:09:10Z","project_bytes":0,"pairs":null},{"name":"inside","project":%q,"modified_at":"2026-01-02T03:04:05Z","project_bytes":0,"pairs":null}]`, canonicalProjectPath(t, target), canonicalProjectPath(t, inside))
 		if string(body) != wantJSON {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%s", wantJSON, body)
 		}
@@ -1112,7 +1112,7 @@ func TestListProjects(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		wantJSON := fmt.Sprintf(`[{"name":"readable","project":%q,"modified_at":%q,"project_bytes":4},{"name":"unreadable","project":%q,"modified_at":%q,"project_bytes":null}]`,
+		wantJSON := fmt.Sprintf(`[{"name":"readable","project":%q,"modified_at":%q,"project_bytes":4,"pairs":null},{"name":"unreadable","project":%q,"modified_at":%q,"project_bytes":null,"pairs":null}]`,
 			canonicalProjectPath(t, readable), items[0].ModifiedAt.Format(time.RFC3339Nano), canonicalProjectPath(t, unreadable), items[1].ModifiedAt.Format(time.RFC3339Nano))
 		if string(body) != wantJSON {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%s", wantJSON, body)
