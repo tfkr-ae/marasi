@@ -59,6 +59,14 @@ const (
 	fieldID
 	// fieldStreamed matches a streamed pair (GLOSSARY) with :*.
 	fieldStreamed
+	// fieldFinding matches pairs linked to findings by UUID (=, !=), presence
+	// (:*), text (:"..."), regex, or member fields (finding.severity,
+	// finding.cvss_score).
+	fieldFinding
+	// fieldTestCase matches pairs linked to test cases by UUID (=, !=),
+	// presence (:*), text (:"..."), regex, or member fields
+	// (test_case.category, test_case.tags).
+	fieldTestCase
 )
 
 // member is true for a pair linked to the target bound to its ?. It is an
@@ -186,8 +194,8 @@ var trafficFields = map[string]trafficField{
 	// metadata, which pairs linked from captured traffic do not have.
 	// finding and test_case read their link tables the same way.
 	"launchpad": {kind: fieldLink, links: launchpadLinks},
-	"finding":   {kind: fieldLink, links: findingLinks},
-	"test_case": {kind: fieldLink, links: testCaseLinks},
+	"finding":   {kind: fieldFinding, links: findingLinks},
+	"test_case": {kind: fieldTestCase, links: testCaseLinks},
 	"sitemap":   {kind: fieldSitemap, column: "pair_sitemap"},
 	"highlight": {kind: fieldHighlight, column: "pair_highlight"},
 	"number":    {kind: fieldNumber, column: "pair_number"},
@@ -573,19 +581,38 @@ func (t *queryTranslator) indexDriven(e *expr.Expr) bool {
 	case filtering.FunctionOr:
 		return t.allIndexDriven(orBranches(e))
 	case filtering.FunctionHas:
-		name, _, err := t.fieldName(args[0])
+		name, path, err := t.fieldName(args[0])
 		if err != nil {
 			return false
 		}
 		kind := trafficFields[name].kind
+		if kind == fieldFinding {
+			return len(path) == 0
+		}
+		if kind == fieldTestCase {
+			return len(path) == 0 || (len(path) == 1 && path[0] == "tags")
+		}
 		return kind == fieldIndexedText || kind == fieldMetadata || kind == fieldLink || kind == fieldHighlight
 	case regexFunction:
-		// A regex on indexed text reads its candidates from the index.
+		// A regex on indexed text reads its candidates from the index; a
+		// regex on finding or test_case reads their small tables via an IN set.
 		if len(args) != 2 {
 			return false
 		}
-		name, _, err := t.fieldName(args[0])
-		return err == nil && trafficFields[name].kind == fieldIndexedText
+		name, path, err := t.fieldName(args[0])
+		if err != nil {
+			return false
+		}
+		switch trafficFields[name].kind {
+		case fieldIndexedText:
+			return len(path) == 0
+		case fieldFinding:
+			return len(path) == 0 || (len(path) == 1 && path[0] == "severity")
+		case fieldTestCase:
+			return len(path) == 0 || (len(path) == 1 && (path[0] == "category" || path[0] == "tags"))
+		default:
+			return false
+		}
 	default:
 		op, ok := comparisonOperators[function]
 		if !ok || len(args) != 2 {
@@ -604,6 +631,19 @@ func (t *queryTranslator) indexDriven(e *expr.Expr) bool {
 			}
 			_, run := armoryRunText(jsonPath, args[1])
 			return run && op == "="
+		case field.kind == fieldFinding:
+			if len(path) == 0 || (len(path) == 1 && path[0] == "severity") {
+				return op == "="
+			}
+			if len(path) == 1 && path[0] == "cvss_score" {
+				return op != "!="
+			}
+			return false
+		case field.kind == fieldTestCase:
+			if len(path) == 0 || (len(path) == 1 && path[0] == "category") {
+				return op == "="
+			}
+			return false
 		case field.kind == fieldLink, field.kind == fieldSitemap, field.kind == fieldHighlight, field.kind == fieldID:
 			return op == "="
 		case field.kind == fieldNumber:
@@ -670,6 +710,10 @@ func (t *queryTranslator) has(e, lhs, rhs *expr.Expr) (string, error) {
 		}
 		// metadata:"text" searches the whole indexed metadata.
 		return t.textMatch(rhs, field.column)
+	case fieldFinding:
+		return t.findingHas(e, lhs, rhs, path)
+	case fieldTestCase:
+		return t.testCaseHas(e, lhs, rhs, path)
 	case fieldLink:
 		if len(path) > 0 {
 			return "", t.errorAt(lhs, "field %q has no member %q", name, path[0])
@@ -719,12 +763,16 @@ func (t *queryTranslator) textMatch(e *expr.Expr, column string) (string, error)
 	switch column {
 	case "":
 		// The body index decides the plan, and a walk bounds the
-		// annotation index search to the same window.
+		// annotation index search to the same window. Findings and test
+		// cases are small tables scanned directly through their link tables
+		// under both plans.
 		t.windowed = t.walks(bodyCandidates(bodyColumns, term, phrase))
-		// One IN over the union, not an OR of two INs, so SQLite builds a
-		// single match set and still drives the page from it.
+		// One IN over the union, not an OR of several INs, so SQLite builds
+		// a single match set and still drives the page from it.
 		search = t.bodySearch(bodyColumns, "", term, phrase) +
-			" UNION " + t.indexSearch("traffic_annotation_index", phrase)
+			" UNION " + t.indexSearch("traffic_annotation_index", phrase) +
+			" UNION " + t.findingTextSearch(term) +
+			" UNION " + t.testCaseTextSearch(term)
 		t.windowed = false
 	case "note", "metadata":
 		search = t.indexSearch("traffic_annotation_index", column+" : "+phrase)
@@ -873,7 +921,7 @@ func (t *queryTranslator) comparison(e *expr.Expr, op string, lhs, rhs *expr.Exp
 	if err != nil {
 		return "", err
 	}
-	if field.kind != fieldMetadata && len(path) > 0 {
+	if field.kind != fieldMetadata && field.kind != fieldFinding && field.kind != fieldTestCase && len(path) > 0 {
 		return "", t.errorAt(lhs, "field %q has no member %q", name, path[0])
 	}
 
@@ -918,6 +966,12 @@ func (t *queryTranslator) comparison(e *expr.Expr, op string, lhs, rhs *expr.Exp
 			cond = "(" + cond + ") AND id >= ?"
 		}
 		return cond, nil
+
+	case fieldFinding:
+		return t.findingComparison(e, op, lhs, rhs, path)
+
+	case fieldTestCase:
+		return t.testCaseComparison(e, op, lhs, rhs, path)
 
 	case fieldLink:
 		if op != "=" && op != "!=" {

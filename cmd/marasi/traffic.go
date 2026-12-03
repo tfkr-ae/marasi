@@ -109,10 +109,37 @@ number, its # in capture order, then its id.
       in that launchpad, launchpad != "<launchpad id>" matches pairs not
       in it, including pairs in no launchpad, and launchpad:* matches
       pairs in any launchpad. The id is a quoted launchpad UUID.
-  finding, test_case
-      Links to findings and test cases, the same way as launchpad, for
-      example finding = "<finding id>", finding != "<finding id>" and
-      test_case:*. The id is a quoted UUID.
+  finding
+      Linked findings. finding = "<finding id>" matches pairs linked to
+      that finding, finding != "<finding id>" matches every other pair,
+      and finding:* matches pairs linked to any finding. finding:"text"
+      searches linked findings' title, writeup, treatment plan and CVSS
+      vector, ignoring case, with no 3-character minimum (for example
+      finding:"IDOR" or finding:"C1").
+  finding.severity
+      = and != against a linked finding's severity, ignoring ASCII case,
+      with optional leading or trailing * wildcards, for example
+      finding.severity = "high" or finding.severity != "info". != is the
+      complement of =.
+  finding.cvss_score
+      = != < <= > >= against a linked finding's numeric CVSS score,
+      taking whole or decimal numbers, for example
+      finding.cvss_score >= 7.0. != is the complement of =.
+  test_case
+      Linked test cases. test_case = "<test case id>",
+      test_case != "<test case id>" and test_case:* work like finding.
+      test_case:"text" searches linked test cases' title, description,
+      category, tags and note, ignoring case, with no 3-character
+      minimum.
+  test_case.category
+      = and != against a linked test case's category, with exact case
+      and optional leading or trailing * wildcards, for example
+      test_case.category = "Authentication". != is the complement of =.
+  test_case.tags
+      test_case.tags:"tag" matches pairs linked to a test case carrying
+      that tag, ignoring case, with no 3-character minimum (for example
+      test_case.tags:"owasp" or test_case.tags:"v2"). test_case.tags:*
+      matches pairs linked to a test case with at least one tag.
   sitemap
       A sitemap node and everything below it, by node name, for example
       sitemap = "https://api.example.com/users/{int}". != matches every
@@ -123,23 +150,28 @@ number, its # in capture order, then its id.
       pair, including pairs with no highlight, highlight:* matches pairs
       with any highlight, and NOT highlight:* matches pairs with none.
 
-Bare text, for example "hbGci", searches every text part. Text terms
+Bare text, for example "hbGci", searches every text part, including
+notes, metadata, linked findings and linked test cases. Bare text terms
 need at least 3 characters.
 
 regex(<field>, "<pattern>") matches a Go RE2 regular expression against
 host, method, scheme, path, content_type, upstream_proxy,
-client_protocol, origin_protocol, request_framing or response_framing,
-for example regex(path, "^/v\\d+/users/\\d+$"), or a metadata key whose
+client_protocol, origin_protocol, request_framing, response_framing,
+finding, finding.severity, test_case, test_case.category or
+test_case.tags, for example regex(path, "^/v\\d+/users/\\d+$") or
+regex(finding, "CVE-202\\d-\\d+"), or a metadata key whose
 value is a JSON string, as in regex(metadata.extension, "^\\d+$"). On
 status_code it matches the code's digits, as in
 regex(status_code, "^(401|403|5\\d\\d)$"). It is unanchored and
-case-sensitive unless the pattern starts with (?i); method matches the
-case it was sent in. A pair with no value, such as an in-flight pair's
-status_code, never matches. The pattern is
-a quoted string, so write each regex backslash twice: "\\d", "\\.".
-On request_head, request_body, response_head, response_body and note,
-the pattern needs a literal of at least 3 characters, as in
+case-sensitive unless the pattern starts with (?i); method and
+finding.severity match the case they were stored in. A pair with no
+value, such as an in-flight pair's status_code, never matches. The
+pattern is a quoted string, so write each regex backslash twice: "\\d",
+"\\.". On request_head, request_body, response_head, response_body and
+note, the pattern needs a literal of at least 3 characters, as in
 regex(response_body, "card=\\d{16}"); bodies are matched decoded.
+Patterns on finding, finding.severity, test_case, test_case.category and
+test_case.tags have no 3-character literal requirement.
 
 Combine conditions with AND, OR, NOT, -, and parentheses. A space
 between conditions means AND. OR binds tighter than AND, so
