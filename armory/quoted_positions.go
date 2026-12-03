@@ -16,13 +16,23 @@ const (
 	insideEscape = -1
 )
 
-// quotedPositions reports, for each position, whether it sits inside a
-// quoted string in a message-form body whose messages are protoscope text.
-// literal is the template's text with every position at its fallback. A
-// position that opens and closes in different places, such as inside a
-// string and outside it, is refused with its number, line and column.
-func quotedPositions(raw, literal string, framing stream.Framing, positions []markedPosition) ([]bool, error) {
-	quoted := make([]bool, len(positions))
+// quotedString is the string literal a payload position sits inside.
+type quotedString struct {
+	// form is the form of the message the string is in: a protoscope
+	// string, or a text-format string of a named message.
+	form stream.Form
+	// quote is the quote that opens and closes the string.
+	quote byte
+}
+
+// quotedPositions reports, for each position, the quoted string it sits
+// inside in a message-form body whose messages are protobuf, nil for one
+// outside every string. literal is the template's text with every position
+// at its fallback. A position that opens and closes in different places,
+// such as inside a string and outside it, is refused with its number, line
+// and column.
+func quotedPositions(raw, literal string, framing stream.Framing, positions []markedPosition) ([]*quotedString, error) {
+	quoted := make([]*quotedString, len(positions))
 	if framing == stream.FramingNone || len(positions) == 0 {
 		return quoted, nil
 	}
@@ -30,10 +40,10 @@ func quotedPositions(raw, literal string, framing stream.Framing, positions []ma
 	if blank == "" {
 		return quoted, nil
 	}
-	if !requestSubject(head).Protoscope() {
+	if !requestSubject(head, nil).Protoscope() {
 		return quoted, nil
 	}
-	states := stringStates(literal, len(head)+len(blank))
+	states, strs := stringStates(literal, len(head)+len(blank))
 	for number, position := range positions {
 		opens, closes := states[position.start], states[position.end]
 		if opens != closes || opens == insideEscape {
@@ -41,36 +51,45 @@ func quotedPositions(raw, literal string, framing stream.Framing, positions []ma
 			column := position.marker - strings.LastIndex(raw[:position.marker], "\n")
 			return nil, fmt.Errorf("payload position %d at line %d column %d must open and close inside the same quoted string, or both outside one", number, line, column)
 		}
-		quoted[number] = opens != outsideString
+		if opens != outsideString {
+			quoted[number] = &strs[opens-1]
+		}
 	}
 	return quoted, nil
 }
 
 // stringStates is, for each offset of literal, the state a value put in
 // there would be read in: outsideString, insideEscape, or the number of the
-// string literal it is inside. Offsets before bodyStart are outside, and
-// each separator line starts a new message outside any string.
-func stringStates(literal string, bodyStart int) []int {
+// string literal it is inside, with each string literal by number less
+// one. Offsets before bodyStart are outside, and each separator line
+// starts a new message outside any string. A protoscope message's strings
+// are in double quotes, and its comments and hex literals hold none; a
+// named message's are in double or single quotes, and its comments hold
+// none.
+func stringStates(literal string, bodyStart int) ([]int, []quotedString) {
 	states := make([]int, len(literal)+1)
-	state, opened := outsideString, 0
+	var strs []quotedString
+	state := outsideString
 	comment, hexLiteral := false, false
+	form := stream.FormProtoscope
 	for index := bodyStart; index < len(literal); index++ {
 		if index == bodyStart || literal[index-1] == '\n' {
 			line, _, _ := strings.Cut(literal[index:], "\n")
-			if isSeparator, _ := separatorLine(line); isSeparator {
+			if separator, ok := separatorLine(line); ok {
 				state, comment, hexLiteral = outsideString, false, false
+				form = separator.form
 			}
 		}
 		states[index] = state
 		c := literal[index]
 		switch {
 		case state == insideEscape:
-			state = opened
+			state = len(strs)
 		case state != outsideString:
 			switch c {
 			case '\\':
 				state = insideEscape
-			case '"':
+			case strs[state-1].quote:
 				state = outsideString
 			}
 		case comment:
@@ -79,13 +98,13 @@ func stringStates(literal string, bodyStart int) []int {
 			hexLiteral = c != '`'
 		case c == '#':
 			comment = true
-		case c == '`':
+		case c == '`' && form == stream.FormProtoscope:
 			hexLiteral = true
-		case c == '"':
-			opened++
-			state = opened
+		case c == '"' || c == '\'' && form == stream.FormNamed:
+			strs = append(strs, quotedString{form: form, quote: c})
+			state = len(strs)
 		}
 	}
 	states[len(literal)] = state
-	return states
+	return states, strs
 }

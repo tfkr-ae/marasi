@@ -19,9 +19,13 @@ import (
 // is built from the joined request as raw text, with no framing. A Connect
 // unary request is built as a message-form body of its one message, with
 // the framing connect (armory.ConnectUnaryTemplate).
+// A protobuf message is written in its protobuf named form when one of the
+// open project's schemas defines the pair's method, unless form is
+// protoscope, and in the protobuf text form otherwise
+// (docs/adr/2026-12-03-protobuf-schemas-decode-by-name-per-project.md).
 // It has no payload positions until the tester adds them. A pair that is
 // not stored returns an error wrapping domain.ErrPairNotFound.
-func (proxy *Proxy) CreateArmoryTemplateFromPair(id uuid.UUID) (*domain.ArmoryTemplate, error) {
+func (proxy *Proxy) CreateArmoryTemplateFromPair(id uuid.UUID, form stream.Form) (*domain.ArmoryTemplate, error) {
 	armoryService, err := proxy.GetArmory()
 	if err != nil {
 		return nil, err
@@ -52,11 +56,11 @@ func (proxy *Proxy) CreateArmoryTemplateFromPair(id uuid.UUID) (*domain.ArmoryTe
 		RawTemplate: armory.EscapeTemplate(string(joined.Raw)),
 	}
 	if framing, messages, ok := messageFormParts(joined); ok {
-		if raw, ok := armory.MessageFormTemplate(string(joined.head), messages); ok {
+		if raw, ok := armory.MessageFormTemplate(string(joined.head), messages, proxy.ProtoSchemas(), form); ok {
 			template.RawTemplate = raw
 			template.Framing = framing
 		}
-	} else if raw, ok := armory.ConnectUnaryTemplate(string(joined.Raw)); ok {
+	} else if raw, ok := armory.ConnectUnaryTemplate(string(joined.Raw), proxy.ProtoSchemas(), form); ok {
 		template.RawTemplate = raw
 		template.Framing = stream.FramingConnect
 	}

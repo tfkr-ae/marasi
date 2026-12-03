@@ -124,7 +124,7 @@ func (manager *Manager) ValidateRun(run *domain.ArmoryRun) error {
 	if run == nil {
 		return errors.New("armory run is required")
 	}
-	tmpl, err := parseFramedTemplate(run.TemplateSnapshot, run.TemplateFraming)
+	tmpl, err := manager.parseTemplate(run.TemplateSnapshot, run.TemplateFraming)
 	if err != nil {
 		return err
 	}
@@ -138,7 +138,7 @@ func (manager *Manager) StartRun(runID uuid.UUID) error {
 		return err
 	}
 
-	tmpl, err := parseFramedTemplate(run.TemplateSnapshot, run.TemplateFraming)
+	tmpl, err := manager.parseTemplate(run.TemplateSnapshot, run.TemplateFraming)
 	if err != nil {
 		return err
 	}
