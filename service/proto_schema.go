@@ -67,10 +67,19 @@ type protoSchemaChangedEvent struct {
 	Change marasi.ProtoSchemaChange `json:"change"`
 }
 
-// protoSchemaAddRequest adds a schema from a base64 descriptor set.
+// protoSchemaAddRequest adds a schema from either .proto files or a base64
+// descriptor set.
 type protoSchemaAddRequest struct {
-	Name          string  `json:"name"`
-	DescriptorSet *string `json:"descriptor_set"`
+	Name          string          `json:"name"`
+	Files         []protoFileBody `json:"files"`
+	DescriptorSet *string         `json:"descriptor_set"`
+}
+
+// protoFileBody is an uploaded .proto file: the relative path imports name
+// it by, and its contents.
+type protoFileBody struct {
+	Path    string `json:"path"`
+	Content string `json:"content"`
 }
 
 func addProtoSchemaRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster) {
@@ -106,16 +115,15 @@ func addProtoSchemaRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadc
 			writeRefusal(w, r, http.StatusBadRequest, "invalid_proto_schema", "a schema needs a name")
 			return
 		}
-		if request.DescriptorSet == nil {
-			writeRefusal(w, r, http.StatusBadRequest, "invalid_proto_schema", "a schema needs a descriptor_set")
+		if (len(request.Files) == 0) == (request.DescriptorSet == nil) {
+			writeRefusal(w, r, http.StatusBadRequest, "invalid_proto_schema", "a schema needs either files or a descriptor_set")
 			return
 		}
-		set, err := base64.StdEncoding.DecodeString(*request.DescriptorSet)
-		if err != nil {
-			writeRefusal(w, r, http.StatusBadRequest, "invalid_proto_schema", "descriptor_set is not base64")
+		kind, set, ok := protoSchemaDefinitions(w, r, request)
+		if !ok {
 			return
 		}
-		schema, change, err := proxy.AddProtoSchema(name, protoschema.SourceDescriptorSet, "", set)
+		schema, change, err := proxy.AddProtoSchema(name, kind, "", set)
 		var clash *protoschema.ClashError
 		switch {
 		case errors.As(err, &clash):
@@ -153,6 +161,38 @@ func addProtoSchemaRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadc
 		events.publish("proto.schema.changed", event)
 		writeJSON(w, r, http.StatusOK, event)
 	})
+}
+
+// protoSchemaDefinitions is the source kind and descriptor set of an add
+// request, compiling its .proto files when it has them. It writes the
+// refusal and returns false when they do not compile or decode.
+func protoSchemaDefinitions(w http.ResponseWriter, r *http.Request, request protoSchemaAddRequest) (protoschema.SourceKind, []byte, bool) {
+	if request.DescriptorSet != nil {
+		set, err := base64.StdEncoding.DecodeString(*request.DescriptorSet)
+		if err != nil {
+			writeRefusal(w, r, http.StatusBadRequest, "invalid_proto_schema", "descriptor_set is not base64")
+			return "", nil, false
+		}
+		return protoschema.SourceDescriptorSet, set, true
+	}
+	files := make(map[string]string, len(request.Files))
+	for _, file := range request.Files {
+		if file.Path == "" {
+			writeRefusal(w, r, http.StatusBadRequest, "invalid_proto_schema", "each file needs a path")
+			return "", nil, false
+		}
+		if _, ok := files[file.Path]; ok {
+			writeRefusal(w, r, http.StatusBadRequest, "invalid_proto_schema", "two files have the path "+file.Path)
+			return "", nil, false
+		}
+		files[file.Path] = file.Content
+	}
+	set, err := protoschema.CompileProtoFiles(r.Context(), files)
+	if err != nil {
+		writeRefusal(w, r, http.StatusBadRequest, "invalid_proto_schema", err.Error())
+		return "", nil, false
+	}
+	return protoschema.SourceProto, set, true
 }
 
 func protoSchemaSummaryOf(schema *protoschema.Schema) protoSchemaSummary {
