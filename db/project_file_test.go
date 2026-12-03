@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/jmoiron/sqlx"
 )
 
 // openTestProject opens a new project at path and captures pairs into it.
@@ -140,4 +142,40 @@ func TestSnapshotProject(t *testing.T) {
 			t.Fatalf("\nwanted:\nno temporary file left\ngot:\n%v", names)
 		}
 	})
+}
+
+func TestIsMarasiProject(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	project := filepath.Join(dir, "project.marasi")
+	if err := openTestProject(t, project, 1).Close(); err != nil {
+		t.Fatal(err)
+	}
+	otherSQLite := filepath.Join(dir, "other.marasi")
+	other, err := sqlx.Connect("sqlite", "file:"+otherSQLite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.Exec(`CREATE TABLE notes (body TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	other.Close()
+	for path, body := range map[string]string{"text.marasi": "not a database at all", "empty.marasi": "", "short.marasi": "SQLite"} {
+		if err := os.WriteFile(filepath.Join(dir, path), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := projectDirNames(t, dir)
+
+	for name, want := range map[string]bool{"project.marasi": true, "other.marasi": false, "text.marasi": false, "empty.marasi": false, "short.marasi": false} {
+		if got, err := IsMarasiProject(filepath.Join(dir, name)); err != nil || got != want {
+			t.Errorf("\nwanted:\n%s: %v, <nil>\ngot:\n%v, %v", name, want, got, err)
+		}
+	}
+	if _, err := IsMarasiProject(filepath.Join(dir, "missing.marasi")); err == nil {
+		t.Error("\nwanted:\nan error for a missing file\ngot:\n<nil>")
+	}
+	if after := projectDirNames(t, dir); !slices.Equal(before, after) {
+		t.Fatalf("\nwanted:\nno files created\ngot:\n%v", after)
+	}
 }

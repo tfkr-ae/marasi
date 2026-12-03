@@ -18,6 +18,8 @@ var (
 	ErrProjectNotFound = errors.New("project not found")
 	// ErrProjectIsOpen means the project is this instance's open project.
 	ErrProjectIsOpen = errors.New("project is open")
+	// ErrNotAProject means a file addressed by path is not a Marasi project.
+	ErrNotAProject = errors.New("not a Marasi project")
 	// ErrProjectNameTaken means a project, or a file one would need, already
 	// has the name, ignoring case.
 	ErrProjectNameTaken = errors.New("project name taken")
@@ -349,7 +351,22 @@ func (s *Server) decodeProjectAction(r *http.Request, withNewName bool) (project
 		path = filepath.Clean(path)
 	}
 	entry, err := resolveProjectEntry(path)
-	return entry, newName, err
+	if err != nil {
+		return projectEntry{}, "", err
+	}
+	// A path can name any file on the instance machine, so only a Marasi
+	// project is acted on. A name is confined to the projects directory,
+	// where a damaged project can still be renamed or deleted.
+	if body.Path != nil {
+		isProject, err := db.IsMarasiProject(entry.project)
+		if err != nil {
+			return projectEntry{}, "", err
+		}
+		if !isProject {
+			return projectEntry{}, "", fmt.Errorf("%w: %s", ErrNotAProject, entry.project)
+		}
+	}
+	return entry, newName, nil
 }
 
 // writeProjectActionError writes a project action's refusal with a message
@@ -367,6 +384,8 @@ func writeProjectActionError(w http.ResponseWriter, r *http.Request, err error) 
 		status, code = http.StatusConflict, "project_already_open"
 	case errors.Is(err, ErrProjectNameTaken):
 		status, code = http.StatusConflict, "project_name_taken"
+	case errors.Is(err, ErrNotAProject):
+		status, code = http.StatusConflict, "not_a_project"
 	}
 	writeJSON(w, r, status, controlRefusalBody{Error: code, Message: err.Error()})
 }

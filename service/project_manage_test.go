@@ -296,6 +296,21 @@ func TestProjectDelete(t *testing.T) {
 		}
 	})
 
+	t.Run("should delete a damaged project addressed by name in the projects directory", func(t *testing.T) {
+		server, _, projectsDir, _ := newProjectManageServer(t)
+		if err := os.WriteFile(filepath.Join(projectsDir, "damaged.marasi"), []byte("not a database"), 0600); err != nil {
+			t.Fatal(err)
+		}
+
+		response := requestListener(t, server, http.MethodPost, "/project/delete", `{"name":"damaged"}`)
+		if response.Code != http.StatusOK {
+			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", response.Code, response.Body.String())
+		}
+		if names := dirNames(t, projectsDir); len(names) != 0 {
+			t.Fatalf("\nwanted:\nno files\ngot:\n%v", names)
+		}
+	})
+
 	t.Run("should delete a symlinked project's link and leave its target alone", func(t *testing.T) {
 		server, _, projectsDir, _ := newProjectManageServer(t)
 		target := filepath.Join(t.TempDir(), "target.marasi")
@@ -359,6 +374,32 @@ func TestProjectActionRefusals(t *testing.T) {
 				assertProjectActionError(t, response, http.StatusConflict, "project_already_open")
 				if names := dirNames(t, projectsDir); !slices.Equal(names, []string{"held.marasi", "held.marasi.lock"}) {
 					t.Fatalf("\nwanted:\nthe held project untouched\ngot:\n%v", names)
+				}
+			})
+
+			t.Run("should refuse a file addressed by path that is not a Marasi project", func(t *testing.T) {
+				server, _, _, _ := newProjectManageServer(t)
+				dir, err := filepath.EvalSymlinks(t.TempDir())
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, name := range []string{"text.marasi", "empty.marasi"} {
+					content := []byte("keep")
+					if name == "empty.marasi" {
+						content = nil
+					}
+					path := filepath.Join(dir, name)
+					if err := os.WriteFile(path, content, 0600); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(path+"-wal", []byte("keep"), 0600); err != nil {
+						t.Fatal(err)
+					}
+					response := requestListener(t, server, http.MethodPost, action.route, body(fmt.Sprintf(`"path":%q`, path), action.newName))
+					assertProjectActionError(t, response, http.StatusConflict, "not_a_project")
+				}
+				if names := dirNames(t, dir); !slices.Equal(names, []string{"empty.marasi", "empty.marasi-wal", "text.marasi", "text.marasi-wal"}) {
+					t.Fatalf("\nwanted:\nthe files untouched\ngot:\n%v", names)
 				}
 			})
 

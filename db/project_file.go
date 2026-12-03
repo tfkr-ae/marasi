@@ -3,6 +3,7 @@ package db
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -96,4 +97,41 @@ func SnapshotProject(source, destination string) (err error) {
 		return fmt.Errorf("naming project copy: %w", err)
 	}
 	return nil
+}
+
+// migrationTable is the table goose records Marasi's migrations in. Every
+// Marasi project has it from its first open.
+const migrationTable = "goose_db_version"
+
+// sqliteHeader starts every SQLite database file.
+const sqliteHeader = "SQLite format 3\x00"
+
+// IsMarasiProject reports whether the file at path is a Marasi project: a
+// SQLite database holding Marasi's migration table. It reads the file as
+// ReadPairCount does, without opening the project. A file that cannot be
+// read is an error.
+func IsMarasiProject(path string) (bool, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return false, fmt.Errorf("checking project: %w", err)
+	}
+	header := make([]byte, len(sqliteHeader))
+	_, err = io.ReadFull(file, header)
+	file.Close()
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || (err == nil && string(header) != sqliteHeader) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("checking project: %w", err)
+	}
+	connection, err := openProjectReadOnly(path, true)
+	if err != nil {
+		return false, err
+	}
+	defer connection.Close()
+	var tables int
+	if err := connection.Get(&tables, `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, migrationTable); err != nil {
+		return false, fmt.Errorf("checking project: %w", err)
+	}
+	return tables == 1, nil
 }
