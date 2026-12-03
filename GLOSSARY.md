@@ -62,6 +62,10 @@ _Avoid_: certificate, cert, marasi.cert
 The request/response pairs persisted for the open project.
 _Avoid_: Flow, exchange, HTTP history when referring to this collection.
 
+**Ledger**:
+The GUI name for the traffic view. It is not stored and has no id.
+_Avoid_: using ledger as a control API collection or as a synonym for traffic
+
 **Request/response pair**:
 One HTTP request and its matching response, identified by a single UUID from the moment the proxy reads the request, while it is in flight and after it is stored. It is the same unit whichever HTTP version carries it on the client leg or the origin leg.
 _Avoid_: Flow, exchange, transaction, stream (an HTTP/2 stream carries a pair; it is not one).
