@@ -106,6 +106,24 @@ type WebSocketMessage struct {
 	Metadata map[string]any
 }
 
+// WebSocketMessageQuery narrows a WebSocket connection's stored messages.
+type WebSocketMessageQuery struct {
+	// Text is an optional AIP-160 filter over websocket_message fields.
+	Text string
+	// Cursor is the UUID of the last message from the previous page.
+	Cursor *uuid.UUID
+	// Limit is the maximum number of messages to return.
+	Limit int
+}
+
+// WebSocketMessagePage is one newest-first page of a WebSocket connection's
+// stored messages.
+type WebSocketMessagePage struct {
+	Items      []*WebSocketMessage
+	NextCursor *uuid.UUID
+	Complete   map[JobName]bool
+}
+
 // WebSocketRepository persists WebSocket connections and messages.
 type WebSocketRepository interface {
 	InsertConnection(conn *WebSocketConnection) error
@@ -122,6 +140,10 @@ type WebSocketRepository interface {
 	// The returned cursor identifies the next page and is nil when no more rows remain.
 	// limit must be positive.
 	ListMessages(connectionID uuid.UUID, cursor *uuid.UUID, limit int) ([]*WebSocketMessage, *uuid.UUID, error)
+	// QueryMessages returns at most q.Limit messages for connectionID matching
+	// q.Text in descending UUID order, along with message_index completeness.
+	// Invalid q.Text returns a *QueryError.
+	QueryMessages(connectionID uuid.UUID, q WebSocketMessageQuery) (WebSocketMessagePage, error)
 	InsertMessage(msg *WebSocketMessage) error
 	GetMessage(id uuid.UUID) (*WebSocketMessage, error)
 	GetMessages(connectionID uuid.UUID) ([]*WebSocketMessage, error)

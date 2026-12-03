@@ -23,6 +23,7 @@ func init() {
 	websocketListCmd.Flags().StringVar(&websocketListCursor, "cursor", "", "UUID of the last item, used to fetch the next older page")
 	websocketMessagesCmd.Flags().StringVar(&websocketMessagesLimit, "limit", "200", "Maximum number of items to return, from 1 to 500")
 	websocketMessagesCmd.Flags().StringVar(&websocketMessagesCursor, "cursor", "", "UUID of the last item, used to fetch the next older page")
+	websocketMessagesCmd.Flags().StringVarP(&websocketMessagesQuery, "query", "q", "", "AIP-160 query to narrow the connection's messages")
 	websocketInjectCmd.Flags().StringVar(&websocketInjectDirection, "direction", "", "Frame direction: client or server. Required")
 	websocketInjectCmd.Flags().IntVar(&websocketInjectOpcode, "opcode", 0, "WebSocket opcode from 0 to 15. Required")
 	websocketInjectCmd.Flags().StringVar(&websocketInjectFile, "file", "", "Read frame bytes from a file. If omitted, use piped stdin or an empty payload")
@@ -43,6 +44,7 @@ var websocketListLimit string
 var websocketListCursor string
 var websocketMessagesLimit string
 var websocketMessagesCursor string
+var websocketMessagesQuery string
 var websocketInjectDirection string
 var websocketInjectOpcode int
 var websocketInjectFile string
@@ -207,7 +209,28 @@ var websocketGetCmd = &cobra.Command{
 var websocketMessagesCmd = &cobra.Command{
 	Use:   "messages CONNECTION_ID",
 	Short: "List stored WebSocket messages",
-	Args:  cobra.ExactArgs(1),
+	Long: `List stored WebSocket messages for one connection, newest page first
+(printed oldest first within each page).
+
+-q/--query narrows the connection's messages with an AIP-160 query over:
+  bare text       search payload and metadata (at least 3 characters)
+  payload:"..."   search payload text (at least 3 characters; UTF-8 in binary frames included, capped at 256 KB)
+  regex(payload, "...")   RE2 match over payload (needs a 3-character literal)
+  metadata:"..."  search metadata JSON text (at least 3 characters)
+  metadata.<key>  compare JSON key (=, !=, :*, regex)
+  direction       client or server (=, !=, leading/trailing *, regex)
+  opcode          wire integer (=, !=, <, <=, >, >=) or RFC 6455 name: text, binary, close, ping, pong (=, !=)
+  frame_count     integer comparisons (=, !=, <, <=, >, >=)
+  length          payload byte length (=, !=, <, <=, >, >=)
+  compressed      boolean (= true|false, != true|false)
+  is_binary       boolean (= true|false, != true|false)
+  created_at      RFC 3339 timestamp comparisons (=, !=, <, <=, >, >=)
+
+Combine conditions with AND, OR, NOT and parentheses.`,
+	Example: `  marasi websocket messages "$CONNECTION_ID"
+  marasi websocket messages "$CONNECTION_ID" -q 'direction = "client" AND opcode = "text"'
+  marasi websocket messages "$CONNECTION_ID" -q 'regex(payload, "token=\\w+")'`,
+	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
@@ -222,6 +245,9 @@ var websocketMessagesCmd = &cobra.Command{
 		query := url.Values{"limit": {limit}}
 		if err := setCursorQuery(query, websocketMessagesCursor); err != nil {
 			return err
+		}
+		if cmd.Flags().Changed("query") {
+			query.Set("q", websocketMessagesQuery)
 		}
 		called, err := callInstance(ctx, http.MethodGet, "/websocket/"+id+"/message?"+query.Encode(), "", nil)
 		if err != nil {
@@ -243,6 +269,9 @@ var websocketMessagesCmd = &cobra.Command{
 				Payload   string `json:"payload"`
 			} `json:"items"`
 			NextCursor *string `json:"next_cursor"`
+			Index      *struct {
+				Complete bool `json:"complete"`
+			} `json:"index"`
 		}
 		if err := json.Unmarshal(body, &page); err != nil {
 			return fmt.Errorf("decoding websocket messages: %w", err)
@@ -269,7 +298,12 @@ var websocketMessagesCmd = &cobra.Command{
 			return err
 		}
 		if page.NextCursor != nil {
-			_, err = fmt.Fprintf(cmd.ErrOrStderr(), "next_cursor=%s\n", *page.NextCursor)
+			if _, err = fmt.Fprintf(cmd.ErrOrStderr(), "next_cursor=%s\n", *page.NextCursor); err != nil {
+				return err
+			}
+		}
+		if page.Index != nil && !page.Index.Complete {
+			_, err = fmt.Fprintln(cmd.ErrOrStderr(), messageIndexBuildingNotice)
 		}
 		return err
 	},
