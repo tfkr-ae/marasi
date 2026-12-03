@@ -130,9 +130,9 @@ func TestMessageIndex_TextExtraction(t *testing.T) {
 		}
 		// Verify message_index_key records kind, request_id, and connection_id.
 		var key struct {
-			Kind         string `db:"kind"`
-			RequestID    string `db:"request_id"`
-			ConnectionID string `db:"connection_id"`
+			Kind         messageKind `db:"kind"`
+			RequestID    string      `db:"request_id"`
+			ConnectionID string      `db:"connection_id"`
 		}
 		if err := repo.reader.Get(&key, `SELECT kind, request_id, connection_id FROM message_index_key WHERE message_id = ?`, textID); err != nil {
 			t.Fatalf("reading message_index_key: %v", err)

@@ -1,6 +1,7 @@
 package stream
 
 import (
+	"bytes"
 	"errors"
 	"mime"
 	"strings"
@@ -56,6 +57,48 @@ func FromText(contentType, text string) ([]byte, error) {
 // or Connect message whose codec is protobuf.
 func HasProtoscopeText(contentType string) bool {
 	return codecOf(contentType) == codecProto
+}
+
+// HeadContentType returns the Content-Type of the parent pair's head in the
+// given direction. When response is true, it prefers responseContentType and
+// responseRaw's Content-Type header, falling back to requestRaw's Content-Type
+// while the streamed response is not yet stored.
+func HeadContentType(requestRaw, responseRaw []byte, responseContentType string, response bool) string {
+	if response {
+		if responseContentType != "" {
+			return responseContentType
+		}
+		if ct := headHeaderValue(responseRaw, "content-type"); ct != "" {
+			return ct
+		}
+	}
+	return headHeaderValue(requestRaw, "content-type")
+}
+
+// headHeaderValue returns the first header value matching name
+// (case-insensitive) in raw's HTTP head, skipping HTTP/2 pseudo-headers.
+func headHeaderValue(raw []byte, name string) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	head := raw
+	for _, sep := range [][]byte{[]byte("\r\n\r\n"), []byte("\n\n")} {
+		if i := bytes.Index(raw, sep); i >= 0 {
+			head = raw[:i]
+			break
+		}
+	}
+	for _, line := range bytes.Split(head, []byte("\n")) {
+		line = bytes.TrimSuffix(line, []byte("\r"))
+		if bytes.HasPrefix(line, []byte(":")) {
+			continue
+		}
+		fieldName, value, ok := strings.Cut(string(line), ":")
+		if ok && len(fieldName) > 0 && strings.EqualFold(strings.TrimSpace(fieldName), name) {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
 }
 
 // codec is how a gRPC, gRPC-Web or Connect message's payload is encoded.

@@ -1,7 +1,6 @@
 package db
 
 import (
-	"bytes"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -14,14 +13,66 @@ import (
 	"github.com/tfkr-ae/marasi/stream"
 )
 
+// messageKind identifies which message table a row in message_index_key or
+// message_index_pending belongs to.
+type messageKind string
+
 const (
 	// messageKindWebSocket identifies a WebSocket message in message_index_key
 	// and message_index_pending.
-	messageKindWebSocket = "websocket"
+	messageKindWebSocket messageKind = "websocket"
 	// messageKindStream identifies a stream message in message_index_key and
 	// message_index_pending.
-	messageKindStream = "stream"
+	messageKindStream messageKind = "stream"
 )
+
+// messageKindDescriptor collects the SQL fragments, provenance bit, and indexer
+// shared by message_index, traffic_query_messages, and traffic_provenance so
+// each message kind is described in one place.
+type messageKindDescriptor struct {
+	source         matchSource
+	existsSQL      string
+	joinClause     string
+	textCheckFunc  string
+	regexCheckFunc string
+	checkArgs      string
+	index          func(tx sqlx.Ext, id uuid.UUID) error
+}
+
+func (d messageKindDescriptor) textCheckClause() string {
+	return "CASE " + d.textCheckFunc + "(" + d.checkArgs + ", '', ?) WHEN 1 THEN 1 WHEN 0 THEN 0" +
+		" ELSE EXISTS (SELECT 1 FROM message_index WHERE message_index MATCH ? AND message_index.rowid = k.id) END"
+}
+
+func (d messageKindDescriptor) regexCheckClause() string {
+	return d.regexCheckFunc + "(" + d.checkArgs + ", '', ?)"
+}
+
+var messageKindDescriptors = map[messageKind]messageKindDescriptor{
+	messageKindWebSocket: {
+		source:         matchSourceWebSocketMessage,
+		existsSQL:      webSocketMessageExists,
+		joinClause:     " JOIN websocket_messages m ON m.id = k.message_id",
+		textCheckFunc:  wsMessageTextCheckFunction,
+		regexCheckFunc: wsMessageRegexCheckFunction,
+		checkArgs:      "m.payload, m.metadata",
+		index:          indexWebSocketMessage,
+	},
+	messageKindStream: {
+		source:         matchSourceStreamMessage,
+		existsSQL:      streamMessageExists,
+		joinClause:     " JOIN stream_messages m ON m.id = k.message_id JOIN request r ON r.id = k.request_id",
+		textCheckFunc:  streamMessageTextCheckFunction,
+		regexCheckFunc: streamMessageRegexCheckFunction,
+		checkArgs:      "m.payload, m.compressed, m.direction, m.metadata, r.request_raw, r.response_raw, r.content_type",
+		index:          indexStreamMessage,
+	},
+}
+
+func (k messageKind) descriptor() (messageKindDescriptor, bool) {
+	d, ok := messageKindDescriptors[k]
+	return d, ok
+}
 
 // messageIndexColumn names a column of the per-message FTS5 index
 // (docs/adr/2026-12-03-message-index-is-a-per-message-fts5-index.md).
@@ -65,6 +116,30 @@ type storedStreamMessage struct {
 	ResponseContentType sql.NullString `db:"content_type"`
 }
 
+// streamMessageTextInput holds the stored stream message and parent pair head
+// fields needed to compute a stream message's indexed payload and metadata.
+type streamMessageTextInput struct {
+	Payload             []byte
+	Compressed          bool
+	Direction           string
+	Metadata            sql.NullString
+	RequestRaw          []byte
+	ResponseRaw         []byte
+	ResponseContentType string
+}
+
+func (m storedStreamMessage) textInput() streamMessageTextInput {
+	return streamMessageTextInput{
+		Payload:             m.Payload,
+		Compressed:          m.Compressed,
+		Direction:           m.Direction,
+		Metadata:            m.Metadata,
+		RequestRaw:          m.RequestRaw,
+		ResponseRaw:         m.ResponseRaw,
+		ResponseContentType: m.ResponseContentType.String,
+	}
+}
+
 // webSocketMessageIndexPayload returns the indexed payload text of a WebSocket
 // message, or nil when it is empty or binary. It uses the same UTF-8 and
 // NUL-byte check as HTTP bodies (so UTF-8 text carried in a binary frame stays
@@ -79,61 +154,13 @@ func webSocketMessageIndexPayload(payload []byte) any {
 	return capped
 }
 
-// streamMessagePayloadDecoded reports whether a stored stream message's
-// payload is decoded: not compressed, or compressed with an encoding Marasi
-// decodes and decoded without an inflate error. Matches service.payloadDecoded.
-func streamMessagePayloadDecoded(compressed bool, metadata map[string]any) bool {
-	if !compressed {
-		return true
-	}
-	encoding, _ := metadata["encoding"].(string)
-	_, failed := metadata["inflate_error"]
-	return stream.Decodable(encoding) && !failed
-}
-
-// streamHeadContentType returns the Content-Type of the parent pair's head in
-// direction. A response message uses the stored response Content-Type (or
-// response head) when present and falls back to the request head's Content-Type
-// while the streamed response is not yet stored.
-func streamHeadContentType(requestRaw, responseRaw []byte, responseContentType, direction string) string {
-	if direction == domain.StreamDirectionResponse {
-		if responseContentType != "" {
-			return responseContentType
-		}
-		if ct := headHeaderValue(responseRaw, "content-type"); ct != "" {
-			return ct
-		}
-	}
-	return headHeaderValue(requestRaw, "content-type")
-}
-
-// headHeaderValue returns the first header value matching name
-// (case-insensitive) in raw's HTTP head, skipping HTTP/2 pseudo-headers.
-func headHeaderValue(raw []byte, name string) string {
-	if len(raw) == 0 {
-		return ""
-	}
-	head, _ := splitHTTPMessage(raw)
-	for _, line := range bytes.Split(head, []byte("\n")) {
-		line = bytes.TrimSuffix(line, []byte("\r"))
-		if bytes.HasPrefix(line, []byte(":")) {
-			continue
-		}
-		fieldName, value, ok := strings.Cut(string(line), ":")
-		if ok && len(fieldName) > 0 && strings.EqualFold(strings.TrimSpace(fieldName), name) {
-			return strings.TrimSpace(value)
-		}
-	}
-	return ""
-}
-
 // streamMessageIndexPayload returns the indexed payload text of a stream
 // message, or nil when it has no indexable text. Undecodable compressed
 // payloads index nil; protobuf framings decode via stream.TextForm; UTF-8 text
 // framings index valid UTF-8 without NUL bytes. All indexed payload text is
 // capped at maxIndexedBodyText backed off to a UTF-8 rune boundary.
 func streamMessageIndexPayload(contentType string, payload []byte, compressed bool, metadata map[string]any) any {
-	if len(payload) == 0 || !streamMessagePayloadDecoded(compressed, metadata) {
+	if len(payload) == 0 || !stream.PayloadDecoded(compressed, metadata) {
 		return nil
 	}
 	if text, ok := stream.TextForm(contentType, payload); ok {
@@ -189,15 +216,15 @@ func (c messageIndexColumn) webSocketText(payload []byte, metadataRaw sql.NullSt
 
 // streamText returns the indexed text of column c for a stored stream message,
 // shared by the indexer, candidate checks, and matched_in.
-func (c messageIndexColumn) streamText(payload []byte, compressed bool, direction string, metadataRaw sql.NullString, requestRaw, responseRaw []byte, responseContentType string) (any, error) {
-	metaText, meta, err := parseMessageMetadata(metadataRaw)
+func (c messageIndexColumn) streamText(in streamMessageTextInput) (any, error) {
+	metaText, meta, err := parseMessageMetadata(in.Metadata)
 	if err != nil {
 		return nil, err
 	}
 	switch c {
 	case messagePayloadColumn:
-		contentType := streamHeadContentType(requestRaw, responseRaw, responseContentType, direction)
-		return streamMessageIndexPayload(contentType, payload, compressed, meta), nil
+		contentType := stream.HeadContentType(in.RequestRaw, in.ResponseRaw, in.ResponseContentType, in.Direction == domain.StreamDirectionResponse)
+		return streamMessageIndexPayload(contentType, in.Payload, in.Compressed, meta), nil
 	case messageMetadataColumn:
 		return metaText, nil
 	default:
@@ -208,7 +235,7 @@ func (c messageIndexColumn) streamText(payload []byte, compressed bool, directio
 // keyMessage gives the message its message_index_key id, the rowid of its row
 // in message_index. The key is assigned once and kept, so replacing an index
 // row replaces the message's own row.
-func keyMessage(tx sqlx.Ext, kind string, messageID, requestID uuid.UUID, connectionID *uuid.UUID) (int64, error) {
+func keyMessage(tx sqlx.Ext, kind messageKind, messageID, requestID uuid.UUID, connectionID *uuid.UUID) (int64, error) {
 	var connArg any
 	if connectionID != nil {
 		connArg = *connectionID
@@ -235,15 +262,12 @@ func writeMessageIndexRow(tx sqlx.Execer, row messageIndexRow) error {
 
 // indexMessage writes the message_index row for one WebSocket or stream
 // message, replacing any row it already has.
-func indexMessage(tx sqlx.Ext, kind string, id uuid.UUID) error {
-	switch kind {
-	case messageKindWebSocket:
-		return indexWebSocketMessage(tx, id)
-	case messageKindStream:
-		return indexStreamMessage(tx, id)
-	default:
+func indexMessage(tx sqlx.Ext, kind messageKind, id uuid.UUID) error {
+	desc, ok := kind.descriptor()
+	if !ok {
 		return fmt.Errorf("unknown message kind %q", kind)
 	}
+	return desc.index(tx, id)
 }
 
 func indexWebSocketMessage(tx sqlx.Ext, id uuid.UUID) error {
@@ -288,11 +312,12 @@ func indexStreamMessage(tx sqlx.Ext, id uuid.UUID) error {
 	if err != nil {
 		return fmt.Errorf("reading stream message %s to index: %w", id, err)
 	}
-	metadata, err := messageMetadataColumn.streamText(msg.Payload, msg.Compressed, msg.Direction, msg.Metadata, msg.RequestRaw, msg.ResponseRaw, msg.ResponseContentType.String)
+	in := msg.textInput()
+	metadata, err := messageMetadataColumn.streamText(in)
 	if err != nil {
 		return fmt.Errorf("reading metadata of stream message %s: %w", id, err)
 	}
-	payload, err := messagePayloadColumn.streamText(msg.Payload, msg.Compressed, msg.Direction, msg.Metadata, msg.RequestRaw, msg.ResponseRaw, msg.ResponseContentType.String)
+	payload, err := messagePayloadColumn.streamText(in)
 	if err != nil {
 		return fmt.Errorf("reading payload of stream message %s: %w", id, err)
 	}

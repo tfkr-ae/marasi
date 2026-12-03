@@ -18,7 +18,7 @@ import (
 func init() {
 	streamMessagesCmd.Flags().StringVar(&streamMessagesLimit, "limit", "200", "Maximum number of items to return, from 1 to 500")
 	streamMessagesCmd.Flags().StringVar(&streamMessagesCursor, "cursor", "", "ID of the last message of the page before, to fetch the next page")
-	streamMessagesCmd.Flags().StringVarP(&streamMessagesQuery, "query", "q", "", "Filter messages with an AIP-160 query (payload, metadata, direction, framing, flags, length, compressed, created_at)")
+	streamMessagesCmd.Flags().StringVarP(&streamMessagesQuery, "query", "q", "", "Query messages with an AIP-160 query (payload, metadata, direction, framing, flags, length, compressed, created_at)")
 	streamInjectCmd.Flags().StringVar(&streamInjectDirection, "direction", "", "Direction to inject into: request (toward the origin) or response (toward the client). Required")
 	streamInjectCmd.Flags().StringVar(&streamInjectFile, "file", "", "Read the message's payload from a file. If omitted, use piped stdin or an empty payload")
 	streamInjectCmd.Flags().BoolVar(&streamInjectText, "text", false, "Read the message as its text form (protoscope text for protobuf, the text for JSON codecs), which the instance encodes; text that does not parse is refused with its line and column")

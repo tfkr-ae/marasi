@@ -27,9 +27,9 @@ func (e *SkippedMessageError) Unwrap() error { return e.Err }
 // missingMessage is one unindexed WebSocket or stream message selected for a
 // backfill batch.
 type missingMessage struct {
-	Kind string    `db:"kind"`
-	ID   uuid.UUID `db:"id"`
-	Size int       `db:"size"`
+	Kind messageKind `db:"kind"`
+	ID   uuid.UUID   `db:"id"`
+	Size int         `db:"size"`
 }
 
 // IndexMissingMessages runs one batch of the message_index background job: it
@@ -80,7 +80,7 @@ func (repo *Repository) IndexMissingMessages(maxBytes int) (int, bool, error) {
 	})
 	if err != nil {
 		if failed != nil && state.failed(failed.ID) {
-			return 0, false, &SkippedMessageError{Kind: failed.Kind, ID: failed.ID, Err: err}
+			return 0, false, &SkippedMessageError{Kind: string(failed.Kind), ID: failed.ID, Err: err}
 		}
 		return 0, false, fmt.Errorf("running the %s job: %w", domain.JobMessageIndex, err)
 	}
@@ -115,13 +115,13 @@ func missingFromMessageIndex(q sqlx.Queryer, indexedFrom *uuid.UUID, skipped []u
 	streamClause := branchFilter(&args)
 
 	query := `SELECT kind, id, size FROM (
-		SELECT '` + messageKindWebSocket + `' AS kind, m.id AS id,
+		SELECT '` + string(messageKindWebSocket) + `' AS kind, m.id AS id,
 			coalesce(octet_length(m.payload), 0) + coalesce(octet_length(m.metadata), 0) AS size
 		FROM websocket_messages m
 		LEFT JOIN message_index_key k ON k.message_id = m.id
 		WHERE (k.id IS NULL OR NOT EXISTS (SELECT 1 FROM message_index_docsize d WHERE d.id = k.id))` + wsClause + `
 		UNION ALL
-		SELECT '` + messageKindStream + `' AS kind, m.id AS id,
+		SELECT '` + string(messageKindStream) + `' AS kind, m.id AS id,
 			coalesce(octet_length(m.payload), 0) + coalesce(octet_length(m.metadata), 0) AS size
 		FROM stream_messages m
 		LEFT JOIN message_index_key k ON k.message_id = m.id

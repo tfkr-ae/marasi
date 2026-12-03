@@ -605,12 +605,16 @@ func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 	// invalid_query body the matching list route would return.
 	mux.HandleFunc("GET /traffic/query", func(w http.ResponseWriter, r *http.Request) {
 		query := r.URL.Query()
-		scope := query.Get("scope")
+		rawScope := query.Get("scope")
+		scope := queryScope(rawScope)
+		if scope == "" {
+			scope = queryScopeTraffic
+		}
 		var err error
 		switch scope {
-		case "", "traffic":
+		case queryScopeTraffic:
 			err = db.ValidateTrafficQuery(query.Get("q"), query["exclude"], query.Get("order_by"))
-		case "websocket_message", "stream_message":
+		case queryScopeWebSocketMessage, queryScopeStreamMessage:
 			if query.Has("exclude") || query.Has("order_by") {
 				writeJSON(w, r, http.StatusBadRequest, invalidQuery{
 					Error:   "bad_request",
@@ -618,7 +622,7 @@ func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 				})
 				return
 			}
-			if scope == "websocket_message" {
+			if scope == queryScopeWebSocketMessage {
 				err = db.ValidateWebSocketMessageQuery(query.Get("q"))
 			} else {
 				err = db.ValidateStreamMessageQuery(query.Get("q"))
@@ -626,7 +630,7 @@ func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 		default:
 			writeJSON(w, r, http.StatusBadRequest, invalidQuery{
 				Error:   "bad_request",
-				Message: fmt.Sprintf("unknown scope %q; use traffic, websocket_message, or stream_message", scope),
+				Message: fmt.Sprintf("unknown scope %q; use traffic, websocket_message, or stream_message", rawScope),
 			})
 			return
 		}
@@ -786,6 +790,15 @@ func decodeMetadataBody(r *http.Request) (map[string]any, error) {
 // invalidQuery is the 400 body for an invalid traffic query. Position is the
 // 1-based character offset of the problem in q, omitted when the problem is
 // not in q.
+// queryScope names the AIP-160 query grammar GET /traffic/query validates.
+type queryScope string
+
+const (
+	queryScopeTraffic          queryScope = "traffic"
+	queryScopeWebSocketMessage queryScope = "websocket_message"
+	queryScopeStreamMessage    queryScope = "stream_message"
+)
+
 type invalidQuery struct {
 	Error    string `json:"error"`
 	Message  string `json:"message"`

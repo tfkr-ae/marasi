@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"math/bits"
 	"slices"
@@ -128,7 +129,31 @@ type messageProbe struct {
 	trigramMatch string // FTS5 trigram expression for regex
 }
 
-// httpBodySource maps a bodyIndexColumn to its canonical matchSource bit and
+// provenanceConjunct is one conjunct of a gated AND or NOT arm inside a
+// positive OR.
+type provenanceConjunct struct {
+	// sql and args hold the translated SQL condition for this conjunct, used
+	// when the conjunct has no positive probes or when a matching pair can
+	// satisfy it with a zero provenance mask (e.g. a mixed OR).
+	sql  string
+	args []any
+	// hasText reports whether sql queries an FTS5 index so non-text SQL
+	// filters can narrow the page before any text filter runs.
+	hasText bool
+	// iffProvenance reports that a pair satisfies this conjunct if and only if
+	// evaluating provenance yields a non-zero matchSource bitmask.
+	iffProvenance bool
+	// provenance holds the positive probes of this conjunct, if any.
+	provenance matchProvenance
+}
+
+// provenanceBranch is a gated arm of a positive OR whose positive probes
+// contribute to matched_in only for page pairs that satisfy every conjunct.
+type provenanceBranch struct {
+	conjuncts []provenanceConjunct
+}
+
+// bodyColumnSource maps a bodyIndexColumn to its canonical matchSource bit and
 // slice index in matchProvenance.httpProbes.
 func bodyColumnSource(col bodyIndexColumn) (matchSource, int) {
 	switch col {
@@ -170,6 +195,10 @@ type matchProvenance struct {
 	testCaseProbes  []sqlProvenanceProbe
 	wsMsgProbes     []messageProbe
 	streamMsgProbes []messageProbe
+
+	// branches holds gated OR arms (AND or NOT arms with positive probes).
+	// Empty for bare-text, top-level AND, and pure-content OR queries.
+	branches []provenanceBranch
 }
 
 // hasAny reports whether the query contains any positive provenance probe.
@@ -177,7 +206,7 @@ func (p *matchProvenance) hasAny() bool {
 	if p == nil {
 		return false
 	}
-	if p.guaranteed != 0 {
+	if p.guaranteed != 0 || len(p.branches) > 0 {
 		return true
 	}
 	for i := range p.httpProbes {
@@ -193,11 +222,14 @@ func (p *matchProvenance) hasAny() bool {
 		len(p.streamMsgProbes) > 0
 }
 
-// needsDynamicEval reports whether any dynamic probe targets a source that is
-// not already guaranteed to match every returned row.
+// needsDynamicEval reports whether any dynamic probe or gated branch targets a
+// source that is not already guaranteed to match every returned row.
 func (p *matchProvenance) needsDynamicEval() bool {
 	if p == nil {
 		return false
+	}
+	if len(p.branches) > 0 {
+		return true
 	}
 	for i, info := range httpProbeColumns {
 		if len(p.httpProbes[i]) > 0 && p.guaranteed&info.bit == 0 {
@@ -230,21 +262,22 @@ func (t *queryTranslator) recordBareText(term string) {
 	if t.negated {
 		return
 	}
-	for i := range t.provenance.httpProbes {
-		t.provenance.httpProbes[i] = append(t.provenance.httpProbes[i], textOrRegexProbe{value: term})
+	p := t.prov
+	for i := range p.httpProbes {
+		p.httpProbes[i] = append(p.httpProbes[i], textOrRegexProbe{value: term})
 	}
-	t.provenance.noteProbes = append(t.provenance.noteProbes, noteProbe{kind: noteProbeText, value: term})
-	t.provenance.metadataProbes = append(t.provenance.metadataProbes, metadataProbe{kind: metadataProbeText, value: term})
-	t.provenance.findingProbes = append(t.provenance.findingProbes, sqlProvenanceProbe{
+	p.noteProbes = append(p.noteProbes, noteProbe{kind: noteProbeText, value: term})
+	p.metadataProbes = append(p.metadataProbes, metadataProbe{kind: metadataProbeText, value: term})
+	p.findingProbes = append(p.findingProbes, sqlProvenanceProbe{
 		sql:  findingTextWhereSQL,
 		args: []any{term, term, term, term},
 	})
-	t.provenance.testCaseProbes = append(t.provenance.testCaseProbes, sqlProvenanceProbe{
+	p.testCaseProbes = append(p.testCaseProbes, sqlProvenanceProbe{
 		sql:  testCaseTextWhereSQL,
 		args: []any{term, term, term, term, term},
 	})
-	t.provenance.wsMsgProbes = append(t.provenance.wsMsgProbes, messageProbe{kind: messageProbeText, value: term})
-	t.provenance.streamMsgProbes = append(t.provenance.streamMsgProbes, messageProbe{kind: messageProbeText, value: term})
+	p.wsMsgProbes = append(p.wsMsgProbes, messageProbe{kind: messageProbeText, value: term})
+	p.streamMsgProbes = append(p.streamMsgProbes, messageProbe{kind: messageProbeText, value: term})
 }
 
 func (t *queryTranslator) recordHTTPProbe(col bodyIndexColumn, isRegex bool, value string) {
@@ -256,10 +289,10 @@ func (t *queryTranslator) recordHTTPProbe(col bodyIndexColumn, isRegex bool, val
 		return
 	}
 	if t.mustMatch {
-		t.provenance.guaranteed |= bit
+		t.prov.guaranteed |= bit
 		return
 	}
-	t.provenance.httpProbes[idx] = append(t.provenance.httpProbes[idx], textOrRegexProbe{isRegex: isRegex, value: value})
+	t.prov.httpProbes[idx] = append(t.prov.httpProbes[idx], textOrRegexProbe{isRegex: isRegex, value: value})
 }
 
 func (t *queryTranslator) recordNoteProbe(kind noteProbeKind, value string) {
@@ -267,10 +300,10 @@ func (t *queryTranslator) recordNoteProbe(kind noteProbeKind, value string) {
 		return
 	}
 	if t.mustMatch {
-		t.provenance.guaranteed |= matchSourceNote
+		t.prov.guaranteed |= matchSourceNote
 		return
 	}
-	t.provenance.noteProbes = append(t.provenance.noteProbes, noteProbe{kind: kind, value: value})
+	t.prov.noteProbes = append(t.prov.noteProbes, noteProbe{kind: kind, value: value})
 }
 
 func (t *queryTranslator) recordMetadataProbe(probe metadataProbe) {
@@ -278,10 +311,10 @@ func (t *queryTranslator) recordMetadataProbe(probe metadataProbe) {
 		return
 	}
 	if t.mustMatch {
-		t.provenance.guaranteed |= matchSourceMetadata
+		t.prov.guaranteed |= matchSourceMetadata
 		return
 	}
-	t.provenance.metadataProbes = append(t.provenance.metadataProbes, probe)
+	t.prov.metadataProbes = append(t.prov.metadataProbes, probe)
 }
 
 func (t *queryTranslator) recordFindingProbe(whereSQL string, args []any) {
@@ -289,10 +322,10 @@ func (t *queryTranslator) recordFindingProbe(whereSQL string, args []any) {
 		return
 	}
 	if t.mustMatch {
-		t.provenance.guaranteed |= matchSourceFinding
+		t.prov.guaranteed |= matchSourceFinding
 		return
 	}
-	t.provenance.findingProbes = append(t.provenance.findingProbes, sqlProvenanceProbe{
+	t.prov.findingProbes = append(t.prov.findingProbes, sqlProvenanceProbe{
 		sql:  whereSQL,
 		args: slices.Clone(args),
 	})
@@ -303,32 +336,32 @@ func (t *queryTranslator) recordTestCaseProbe(whereSQL string, args []any) {
 		return
 	}
 	if t.mustMatch {
-		t.provenance.guaranteed |= matchSourceTestCase
+		t.prov.guaranteed |= matchSourceTestCase
 		return
 	}
-	t.provenance.testCaseProbes = append(t.provenance.testCaseProbes, sqlProvenanceProbe{
+	t.prov.testCaseProbes = append(t.prov.testCaseProbes, sqlProvenanceProbe{
 		sql:  whereSQL,
 		args: slices.Clone(args),
 	})
 }
 
-func (t *queryTranslator) recordMessageProbe(kind string, probe messageProbe) {
+func (t *queryTranslator) recordMessageProbe(kind messageKind, probe messageProbe) {
 	if t.negated {
+		return
+	}
+	desc, ok := kind.descriptor()
+	if !ok {
+		return
+	}
+	if t.mustMatch {
+		t.prov.guaranteed |= desc.source
 		return
 	}
 	switch kind {
 	case messageKindWebSocket:
-		if t.mustMatch {
-			t.provenance.guaranteed |= matchSourceWebSocketMessage
-			return
-		}
-		t.provenance.wsMsgProbes = append(t.provenance.wsMsgProbes, probe)
+		t.prov.wsMsgProbes = append(t.prov.wsMsgProbes, probe)
 	case messageKindStream:
-		if t.mustMatch {
-			t.provenance.guaranteed |= matchSourceStreamMessage
-			return
-		}
-		t.provenance.streamMsgProbes = append(t.provenance.streamMsgProbes, probe)
+		t.prov.streamMsgProbes = append(t.prov.streamMsgProbes, probe)
 	}
 }
 
@@ -391,8 +424,29 @@ func computeMatchedIn(ctx context.Context, tx *sqlx.Tx, p *matchProvenance, rows
 	}
 
 	masks := make(map[uuid.UUID]matchSource, len(rows))
+	if err := evalProvenance(ctx, tx, p, rows, complete, masks); err != nil {
+		return nil, err
+	}
+
+	result := make(map[uuid.UUID][]string, len(rows))
 	for _, row := range rows {
-		masks[row.id] = p.guaranteed
+		if names := masks[row.id].names(); len(names) > 0 {
+			result[row.id] = names
+		}
+	}
+	return result, nil
+}
+
+// evalProvenance evaluates p's guaranteed sources, dynamic probes, and gated OR
+// branches over rows, ORing each matched source bit into masks.
+func evalProvenance(ctx context.Context, tx *sqlx.Tx, p *matchProvenance, rows []provenancePageRow, complete map[domain.JobName]bool, masks map[uuid.UUID]matchSource) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	if p.guaranteed != 0 {
+		for _, row := range rows {
+			masks[row.id] |= p.guaranteed
+		}
 	}
 
 	// Evaluate metadata.<key> probes directly against already-loaded summary
@@ -406,7 +460,7 @@ func computeMatchedIn(ctx context.Context, tx *sqlx.Tx, p *matchProvenance, rows
 	// contiguous or rare so multi-megabyte request_raw/response_raw blobs are
 	// not read from disk just to compute matched_in.
 	if err := evalHTTPNoteMetadataProbes(ctx, tx, p, rows, complete, masks); err != nil {
-		return nil, err
+		return err
 	}
 
 	ids := make([]uuid.UUID, len(rows))
@@ -418,7 +472,7 @@ func computeMatchedIn(ctx context.Context, tx *sqlx.Tx, p *matchProvenance, rows
 		if err := evalSQLSourceProbes(ctx, tx,
 			`SELECT DISTINCT fr.request_id FROM finding_requests fr JOIN findings f ON f.id = fr.finding_id WHERE fr.request_id IN (?)`,
 			p.findingProbes, ids, matchSourceFinding, masks); err != nil {
-			return nil, fmt.Errorf("evaluating finding provenance: %w", err)
+			return fmt.Errorf("evaluating finding provenance: %w", err)
 		}
 	}
 
@@ -426,21 +480,148 @@ func computeMatchedIn(ctx context.Context, tx *sqlx.Tx, p *matchProvenance, rows
 		if err := evalSQLSourceProbes(ctx, tx,
 			`SELECT DISTINCT tcr.request_id FROM test_case_requests tcr JOIN test_cases tc ON tc.id = tcr.test_case_id WHERE tcr.request_id IN (?)`,
 			p.testCaseProbes, ids, matchSourceTestCase, masks); err != nil {
-			return nil, fmt.Errorf("evaluating test_case provenance: %w", err)
+			return fmt.Errorf("evaluating test_case provenance: %w", err)
 		}
 	}
 
 	if err := evalMessageProbes(ctx, tx, p, ids, masks); err != nil {
-		return nil, err
+		return err
 	}
 
-	result := make(map[uuid.UUID][]string, len(rows))
-	for _, row := range rows {
-		if names := masks[row.id].names(); len(names) > 0 {
-			result[row.id] = names
+	for i := range p.branches {
+		if err := evalProvenanceBranch(ctx, tx, &p.branches[i], rows, complete, masks); err != nil {
+			return err
 		}
 	}
-	return result, nil
+	return nil
+}
+
+// evalProvenanceBranch evaluates a gated OR arm (an AND or NOT arm with
+// positive probes). Only page pairs that satisfy every conjunct in the branch
+// receive the branch's matched_in bits.
+func evalProvenanceBranch(ctx context.Context, tx *sqlx.Tx, branch *provenanceBranch, rows []provenancePageRow, complete map[domain.JobName]bool, masks map[uuid.UUID]matchSource) error {
+	active := rows
+	branchMasks := make(map[uuid.UUID]matchSource, len(rows))
+
+	// First narrow active with all cheap non-FTS SQL conjuncts so pairs ruled
+	// out by structured filters (e.g. host = "other.com") incur zero content
+	// probe work.
+	var nonTextClauses []string
+	var nonTextArgs []any
+	var textFilterClauses []string
+	var textFilterArgs []any
+	for i := range branch.conjuncts {
+		c := &branch.conjuncts[i]
+		if c.provenance.hasAny() && c.iffProvenance {
+			continue
+		}
+		if c.hasText {
+			textFilterClauses = append(textFilterClauses, "("+c.sql+")")
+			textFilterArgs = append(textFilterArgs, c.args...)
+		} else {
+			nonTextClauses = append(nonTextClauses, "("+c.sql+")")
+			nonTextArgs = append(nonTextArgs, c.args...)
+		}
+	}
+
+	if len(nonTextClauses) > 0 {
+		var err error
+		active, err = filterPageRowsBySQL(ctx, tx, active, nonTextClauses, nonTextArgs)
+		if err != nil {
+			return fmt.Errorf("filtering provenance branch: %w", err)
+		}
+		if len(active) == 0 {
+			return nil
+		}
+	}
+
+	// Next evaluate each content conjunct whose truth is equivalent to a
+	// non-zero provenance mask, narrowing active as each conjunct runs.
+	for i := range branch.conjuncts {
+		c := &branch.conjuncts[i]
+		if !c.provenance.hasAny() || !c.iffProvenance {
+			continue
+		}
+		subMasks := make(map[uuid.UUID]matchSource, len(active))
+		if err := evalProvenance(ctx, tx, &c.provenance, active, complete, subMasks); err != nil {
+			return err
+		}
+		survivors := make([]provenancePageRow, 0, len(active))
+		for _, row := range active {
+			if m := subMasks[row.id]; m != 0 {
+				survivors = append(survivors, row)
+				branchMasks[row.id] |= m
+			}
+		}
+		active = survivors
+		if len(active) == 0 {
+			return nil
+		}
+	}
+
+	// Evaluate any remaining FTS-bearing SQL filters (negated FTS or mixed
+	// structured+FTS OR conjuncts) on the already-narrowed active rows.
+	if len(textFilterClauses) > 0 {
+		var err error
+		active, err = filterPageRowsBySQL(ctx, tx, active, textFilterClauses, textFilterArgs)
+		if err != nil {
+			return fmt.Errorf("filtering provenance branch: %w", err)
+		}
+		if len(active) == 0 {
+			return nil
+		}
+	}
+
+	// Collect provenance bits from any mixed (non-iffProvenance) conjuncts
+	// whose SQL truth was verified above.
+	for i := range branch.conjuncts {
+		c := &branch.conjuncts[i]
+		if !c.provenance.hasAny() || c.iffProvenance {
+			continue
+		}
+		if err := evalProvenance(ctx, tx, &c.provenance, active, complete, branchMasks); err != nil {
+			return err
+		}
+	}
+
+	for _, row := range active {
+		masks[row.id] |= branchMasks[row.id]
+	}
+	return nil
+}
+
+// filterPageRowsBySQL returns the subset of rows satisfying all SQL clauses.
+func filterPageRowsBySQL(ctx context.Context, tx *sqlx.Tx, rows []provenancePageRow, clauses []string, clauseArgs []any) ([]provenancePageRow, error) {
+	ids := make([]uuid.UUID, len(rows))
+	for i, row := range rows {
+		ids[i] = row.id
+	}
+	inArgs := make([]any, 0, 1+len(clauseArgs))
+	inArgs = append(inArgs, ids)
+	inArgs = append(inArgs, clauseArgs...)
+	sqlStr := "SELECT request.id FROM request WHERE request.id IN (?) AND " + strings.Join(clauses, " AND ")
+	query, args, err := sqlx.In(sqlStr, inArgs...)
+	if err != nil {
+		return nil, err
+	}
+	var matched []uuid.UUID
+	if err := tx.SelectContext(ctx, &matched, tx.Rebind(query), args...); err != nil {
+		return nil, err
+	}
+	if len(matched) == 0 {
+		return nil, nil
+	}
+	keep := make(map[uuid.UUID]struct{}, len(matched))
+	for _, id := range matched {
+		keep[id] = struct{}{}
+	}
+	out := make([]provenancePageRow, 0, len(matched))
+	for _, row := range rows {
+		if _, ok := keep[row.id]; ok {
+			out = append(out, row)
+		}
+	}
+	return out, nil
 }
 
 // textContainsFold reports whether haystack contains needle ignoring case.
@@ -586,7 +767,7 @@ func matchMetadataTextProbes(text string, probes []metadataProbe) bool {
 	return false
 }
 
-// simpleTextPhrases returns the FTS5 quoted phrases for probes when every probe
+// simpleHTTPPhrases returns the FTS5 quoted phrases for probes when every probe
 // is a non-regex, non-repeating term of at least minTextTermLength runes.
 func simpleHTTPPhrases(probes []textOrRegexProbe) ([]string, bool) {
 	if len(probes) == 0 {
@@ -630,7 +811,7 @@ const provenanceRareSampleMax = 5
 func ftsProbeIsRare(ctx context.Context, tx *sqlx.Tx, table, match string) (bool, error) {
 	var sampleFrom int64
 	err := tx.GetContext(ctx, &sampleFrom, `SELECT id FROM traffic_index_key ORDER BY id DESC LIMIT 1 OFFSET ?`, textPlanSamplePairs-1)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		// Fewer than textPlanSamplePairs rows in the whole project: any FTS5
 		// scan is tiny.
 		return true, nil
@@ -957,10 +1138,10 @@ func evalMessageProbes(ctx context.Context, tx *sqlx.Tx, p *matchProvenance, ids
 		return fmt.Errorf("building message_index_key provenance pre-check: %w", err)
 	}
 	var indexed []struct {
-		RequestID uuid.UUID `db:"request_id"`
-		Kind      string    `db:"kind"`
-		MinID     int64     `db:"min_id"`
-		MaxID     int64     `db:"max_id"`
+		RequestID uuid.UUID   `db:"request_id"`
+		Kind      messageKind `db:"kind"`
+		MinID     int64       `db:"min_id"`
+		MaxID     int64       `db:"max_id"`
 	}
 	if err := tx.SelectContext(ctx, &indexed, tx.Rebind(keyQuery), keyArgs...); err != nil {
 		return fmt.Errorf("pre-checking message_index_key for provenance: %w", err)
@@ -985,12 +1166,12 @@ func evalMessageProbes(ctx context.Context, tx *sqlx.Tx, p *matchProvenance, ids
 	}
 
 	if len(wsCandidates) > 0 {
-		if err := evalKindMessageContentProbes(ctx, tx, messageKindWebSocket, matchSourceWebSocketMessage, p.wsMsgProbes, wsCandidates, masks); err != nil {
+		if err := evalKindMessageContentProbes(ctx, tx, messageKindWebSocket, p.wsMsgProbes, wsCandidates, masks); err != nil {
 			return err
 		}
 	}
 	if len(streamCandidates) > 0 {
-		if err := evalKindMessageContentProbes(ctx, tx, messageKindStream, matchSourceStreamMessage, p.streamMsgProbes, streamCandidates, masks); err != nil {
+		if err := evalKindMessageContentProbes(ctx, tx, messageKindStream, p.streamMsgProbes, streamCandidates, masks); err != nil {
 			return err
 		}
 	}
@@ -1054,7 +1235,83 @@ func spanBounds(spans []messageKeySpan) (ids []uuid.UUID, minID, maxID int64) {
 	return ids, minID, maxID
 }
 
-func evalKindMessageContentProbes(ctx context.Context, tx *sqlx.Tx, kind string, bit matchSource, probes []messageProbe, candidates []messageKeySpan, masks map[uuid.UUID]matchSource) error {
+// runMessageProvenanceQuery evaluates one message_index provenance query over
+// the unmatched candidate spans, using per-pair LIMIT 1 probes when few pairs
+// carry messages (stopping at the first hit on high-volume connections) and
+// one batched range-bounded IN query otherwise.
+func runMessageProvenanceQuery(
+	ctx context.Context,
+	tx *sqlx.Tx,
+	kind messageKind,
+	bit matchSource,
+	label string,
+	joinClause string,
+	extraWhere string,
+	matchExpr string,
+	extraArgs []any,
+	candidates []messageKeySpan,
+	masks map[uuid.UUID]matchSource,
+) error {
+	rem := unmatchedSpans(candidates, bit, masks)
+	if len(rem) == 0 {
+		return nil
+	}
+	andExtra := ""
+	if extraWhere != "" {
+		andExtra = " AND " + extraWhere
+	}
+	if len(rem) <= provenancePerPairLimit {
+		singleSQL := `SELECT 1
+			FROM message_index
+			CROSS JOIN message_index_key k ON k.id = message_index.rowid` + joinClause + `
+			WHERE message_index MATCH ?
+			  AND message_index.rowid BETWEEN ? AND ?
+			  AND k.request_id = ? AND k.kind = ?` + andExtra + `
+			LIMIT 1`
+		args := make([]any, 0, 5+len(extraArgs))
+		for _, span := range rem {
+			args = append(args[:0], matchExpr, span.minID, span.maxID, span.requestID, kind)
+			args = append(args, extraArgs...)
+			var hit int
+			err := tx.GetContext(ctx, &hit, singleSQL, args...)
+			if err == nil {
+				masks[span.requestID] |= bit
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("evaluating %s: %w", label, err)
+			}
+		}
+		return nil
+	}
+
+	remIDs, minID, maxID := spanBounds(rem)
+	sqlStr := `SELECT DISTINCT k.request_id
+		FROM message_index
+		CROSS JOIN message_index_key k ON k.id = message_index.rowid` + joinClause + `
+		WHERE message_index MATCH ?
+		  AND message_index.rowid BETWEEN ? AND ?
+		  AND k.request_id IN (?) AND k.kind = ?` + andExtra
+	inArgs := make([]any, 0, 5+len(extraArgs))
+	inArgs = append(inArgs, matchExpr, minID, maxID, remIDs, kind)
+	inArgs = append(inArgs, extraArgs...)
+	query, args, err := sqlx.In(sqlStr, inArgs...)
+	if err != nil {
+		return fmt.Errorf("building %s query: %w", label, err)
+	}
+	var matched []uuid.UUID
+	if err := tx.SelectContext(ctx, &matched, tx.Rebind(query), args...); err != nil {
+		return fmt.Errorf("evaluating %s: %w", label, err)
+	}
+	for _, id := range matched {
+		masks[id] |= bit
+	}
+	return nil
+}
+
+func evalKindMessageContentProbes(ctx context.Context, tx *sqlx.Tx, kind messageKind, probes []messageProbe, candidates []messageKeySpan, masks map[uuid.UUID]matchSource) error {
+	desc, ok := kind.descriptor()
+	if !ok {
+		return nil
+	}
 	// Batch all non-repeating text probes into a single FTS5 OR match expression.
 	var simplePhrases []string
 	var repeatTerms []string
@@ -1073,161 +1330,35 @@ func evalKindMessageContentProbes(ctx context.Context, tx *sqlx.Tx, kind string,
 	}
 
 	if len(simplePhrases) > 0 {
-		rem := unmatchedSpans(candidates, bit, masks)
-		if len(rem) > 0 {
-			matchExpr := strings.Join(simplePhrases, " OR ")
-			if len(rem) <= provenancePerPairLimit {
-				const singleSQL = `SELECT 1
-					FROM message_index
-					CROSS JOIN message_index_key k ON k.id = message_index.rowid
-					WHERE message_index MATCH ?
-					  AND message_index.rowid BETWEEN ? AND ?
-					  AND k.request_id = ? AND k.kind = ?
-					LIMIT 1`
-				for _, span := range rem {
-					var hit int
-					err := tx.GetContext(ctx, &hit, singleSQL, matchExpr, span.minID, span.maxID, span.requestID, kind)
-					if err == nil {
-						masks[span.requestID] |= bit
-					} else if err != sql.ErrNoRows {
-						return fmt.Errorf("evaluating %s message provenance: %w", kind, err)
-					}
-				}
-			} else {
-				remIDs, minID, maxID := spanBounds(rem)
-				query, args, err := sqlx.In(`SELECT DISTINCT k.request_id
-					FROM message_index
-					CROSS JOIN message_index_key k ON k.id = message_index.rowid
-					WHERE message_index MATCH ?
-					  AND message_index.rowid BETWEEN ? AND ?
-					  AND k.request_id IN (?) AND k.kind = ?`, matchExpr, minID, maxID, remIDs, kind)
-				if err != nil {
-					return fmt.Errorf("building %s message provenance query: %w", kind, err)
-				}
-				var matched []uuid.UUID
-				if err := tx.SelectContext(ctx, &matched, tx.Rebind(query), args...); err != nil {
-					return fmt.Errorf("evaluating %s message provenance: %w", kind, err)
-				}
-				for _, id := range matched {
-					masks[id] |= bit
-				}
-			}
+		matchExpr := strings.Join(simplePhrases, " OR ")
+		if err := runMessageProvenanceQuery(
+			ctx, tx, kind, desc.source,
+			fmt.Sprintf("%s message provenance", kind),
+			"", "", matchExpr, nil, candidates, masks,
+		); err != nil {
+			return err
 		}
 	}
 
 	for _, term := range repeatTerms {
-		rem := unmatchedSpans(candidates, bit, masks)
-		if len(rem) == 0 {
-			return nil
-		}
 		phrase := `"` + strings.ReplaceAll(term, `"`, `""`) + `"`
 		ftsCandidates := "(" + strings.Join(uniqueTrigramPhrases(termTrigrams(term)), " AND ") + ")"
-		var joinClause, checkClause string
-		switch kind {
-		case messageKindWebSocket:
-			joinClause = ` JOIN websocket_messages m ON m.id = k.message_id`
-			checkClause = ` CASE ` + wsMessageTextCheckFunction + `(m.payload, m.metadata, '', ?)
-				WHEN 1 THEN 1 WHEN 0 THEN 0
-				ELSE EXISTS (SELECT 1 FROM message_index WHERE message_index MATCH ? AND message_index.rowid = k.id) END`
-		case messageKindStream:
-			joinClause = ` JOIN stream_messages m ON m.id = k.message_id JOIN request r ON r.id = k.request_id`
-			checkClause = ` CASE ` + streamMessageTextCheckFunction + `(m.payload, m.compressed, m.direction, m.metadata, r.request_raw, r.response_raw, r.content_type, '', ?)
-				WHEN 1 THEN 1 WHEN 0 THEN 0
-				ELSE EXISTS (SELECT 1 FROM message_index WHERE message_index MATCH ? AND message_index.rowid = k.id) END`
-		}
-		if len(rem) <= provenancePerPairLimit {
-			singleSQL := `SELECT 1
-				FROM message_index
-				CROSS JOIN message_index_key k ON k.id = message_index.rowid` + joinClause + `
-				WHERE message_index MATCH ?
-				  AND message_index.rowid BETWEEN ? AND ?
-				  AND k.request_id = ? AND k.kind = ?
-				  AND` + checkClause + `
-				LIMIT 1`
-			for _, span := range rem {
-				var hit int
-				err := tx.GetContext(ctx, &hit, singleSQL, ftsCandidates, span.minID, span.maxID, span.requestID, kind, term, phrase)
-				if err == nil {
-					masks[span.requestID] |= bit
-				} else if err != sql.ErrNoRows {
-					return fmt.Errorf("evaluating repeated-trigram %s message provenance: %w", kind, err)
-				}
-			}
-		} else {
-			remIDs, minID, maxID := spanBounds(rem)
-			sqlStr := `SELECT DISTINCT k.request_id
-				FROM message_index
-				CROSS JOIN message_index_key k ON k.id = message_index.rowid` + joinClause + `
-				WHERE message_index MATCH ?
-				  AND message_index.rowid BETWEEN ? AND ?
-				  AND k.request_id IN (?) AND k.kind = ?
-				  AND` + checkClause
-			query, args, err := sqlx.In(sqlStr, ftsCandidates, minID, maxID, remIDs, kind, term, phrase)
-			if err != nil {
-				return fmt.Errorf("building repeated-trigram %s message provenance query: %w", kind, err)
-			}
-			var matched []uuid.UUID
-			if err := tx.SelectContext(ctx, &matched, tx.Rebind(query), args...); err != nil {
-				return fmt.Errorf("evaluating repeated-trigram %s message provenance: %w", kind, err)
-			}
-			for _, id := range matched {
-				masks[id] |= bit
-			}
+		if err := runMessageProvenanceQuery(
+			ctx, tx, kind, desc.source,
+			fmt.Sprintf("repeated-trigram %s message provenance", kind),
+			desc.joinClause, desc.textCheckClause(), ftsCandidates, []any{term, phrase}, candidates, masks,
+		); err != nil {
+			return err
 		}
 	}
 
 	for _, probe := range regexProbes {
-		rem := unmatchedSpans(candidates, bit, masks)
-		if len(rem) == 0 {
-			return nil
-		}
-		var joinClause, checkClause string
-		switch kind {
-		case messageKindWebSocket:
-			joinClause = ` JOIN websocket_messages m ON m.id = k.message_id`
-			checkClause = ` ` + wsMessageRegexCheckFunction + `(m.payload, m.metadata, '', ?)`
-		case messageKindStream:
-			joinClause = ` JOIN stream_messages m ON m.id = k.message_id JOIN request r ON r.id = k.request_id`
-			checkClause = ` ` + streamMessageRegexCheckFunction + `(m.payload, m.compressed, m.direction, m.metadata, r.request_raw, r.response_raw, r.content_type, '', ?)`
-		}
-		if len(rem) <= provenancePerPairLimit {
-			singleSQL := `SELECT 1
-				FROM message_index
-				CROSS JOIN message_index_key k ON k.id = message_index.rowid` + joinClause + `
-				WHERE message_index MATCH ?
-				  AND message_index.rowid BETWEEN ? AND ?
-				  AND k.request_id = ? AND k.kind = ?
-				  AND` + checkClause + `
-				LIMIT 1`
-			for _, span := range rem {
-				var hit int
-				err := tx.GetContext(ctx, &hit, singleSQL, probe.trigramMatch, span.minID, span.maxID, span.requestID, kind, probe.value)
-				if err == nil {
-					masks[span.requestID] |= bit
-				} else if err != sql.ErrNoRows {
-					return fmt.Errorf("evaluating regex %s message provenance: %w", kind, err)
-				}
-			}
-		} else {
-			remIDs, minID, maxID := spanBounds(rem)
-			sqlStr := `SELECT DISTINCT k.request_id
-				FROM message_index
-				CROSS JOIN message_index_key k ON k.id = message_index.rowid` + joinClause + `
-				WHERE message_index MATCH ?
-				  AND message_index.rowid BETWEEN ? AND ?
-				  AND k.request_id IN (?) AND k.kind = ?
-				  AND` + checkClause
-			query, args, err := sqlx.In(sqlStr, probe.trigramMatch, minID, maxID, remIDs, kind, probe.value)
-			if err != nil {
-				return fmt.Errorf("building regex %s message provenance query: %w", kind, err)
-			}
-			var matched []uuid.UUID
-			if err := tx.SelectContext(ctx, &matched, tx.Rebind(query), args...); err != nil {
-				return fmt.Errorf("evaluating regex %s message provenance: %w", kind, err)
-			}
-			for _, id := range matched {
-				masks[id] |= bit
-			}
+		if err := runMessageProvenanceQuery(
+			ctx, tx, kind, desc.source,
+			fmt.Sprintf("regex %s message provenance", kind),
+			desc.joinClause, desc.regexCheckClause(), probe.trigramMatch, []any{probe.value}, candidates, masks,
+		); err != nil {
+			return err
 		}
 	}
 

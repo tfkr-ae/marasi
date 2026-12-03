@@ -125,11 +125,19 @@ func TestTrafficRepo_RegexOnMessageIndexIsSound(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("InsertStreamMessage %d: %v", i, err)
 		}
-		if pText, _ := messagePayloadColumn.streamText(streamPayload, false, domain.StreamDirectionResponse, sql.NullString{String: string(metaJSON), Valid: true}, reqRaw, respRaw, respCT); pText != nil {
+		textIn := streamMessageTextInput{
+			Payload:             streamPayload,
+			Direction:           domain.StreamDirectionResponse,
+			Metadata:            sql.NullString{String: string(metaJSON), Valid: true},
+			RequestRaw:          reqRaw,
+			ResponseRaw:         respRaw,
+			ResponseContentType: respCT,
+		}
+		if pText, _ := messagePayloadColumn.streamText(textIn); pText != nil {
 			streamTexts = append(streamTexts, pText.(string))
 			corpus = append(corpus, pText.(string))
 		}
-		if mText, _ := messageMetadataColumn.streamText(streamPayload, false, domain.StreamDirectionResponse, sql.NullString{String: string(metaJSON), Valid: true}, reqRaw, respRaw, respCT); mText != nil {
+		if mText, _ := messageMetadataColumn.streamText(textIn); mText != nil {
 			streamTexts = append(streamTexts, mText.(string))
 			corpus = append(corpus, mText.(string))
 		}

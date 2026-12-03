@@ -69,6 +69,11 @@ func TestMessageIndexMigration(t *testing.T) {
 		checkIndex([]string{"request_id", "kind", "id"})
 		checkIndex([]string{"connection_id", "id"})
 
+		var wsIdxCount int
+		if err := conn.Reader().Get(&wsIdxCount, `SELECT count(*) FROM sqlite_schema WHERE type = 'index' AND name = 'idx_ws_msgs_connection_id_id'`); err != nil || wsIdxCount != 1 {
+			t.Fatalf("\nwanted:\nidx_ws_msgs_connection_id_id present\ngot:\ncount=%d err=%v", wsIdxCount, err)
+		}
+
 		var deletemerge string
 		if err := conn.Reader().Get(&deletemerge, `SELECT v FROM message_index_config WHERE k = 'deletemerge'`); err != nil || deletemerge != "0" {
 			t.Fatalf("\nwanted:\nmessage_index deletemerge 0\ngot:\n%q, %v", deletemerge, err)
@@ -134,6 +139,11 @@ func TestMessageIndexMigration(t *testing.T) {
 				raw.Close()
 				t.Fatalf("\nwanted:\ntable %s dropped after down migration\ngot:\ncount=%d err=%v", table, count, err)
 			}
+		}
+		var wsIdxDown int
+		if err := raw.Get(&wsIdxDown, `SELECT count(*) FROM sqlite_schema WHERE type = 'index' AND name = 'idx_ws_msgs_connection_id_id'`); err != nil || wsIdxDown != 0 {
+			raw.Close()
+			t.Fatalf("\nwanted:\nidx_ws_msgs_connection_id_id dropped after down migration\ngot:\ncount=%d err=%v", wsIdxDown, err)
 		}
 		var jobCount int
 		if err := raw.Get(&jobCount, `SELECT count(*) FROM background_job WHERE name = ?`, domain.JobMessageIndex); err != nil || jobCount != 0 {

@@ -1514,6 +1514,9 @@ func (r *websocketRepositoryStub) ListMessages(uuid.UUID, *uuid.UUID, int) ([]*d
 func (r *websocketRepositoryStub) QueryMessages(uuid.UUID, domain.WebSocketMessageQuery) (domain.WebSocketMessagePage, error) {
 	return domain.WebSocketMessagePage{}, nil
 }
+func (r *websocketRepositoryStub) QueryMessagesContext(context.Context, uuid.UUID, domain.WebSocketMessageQuery) (domain.WebSocketMessagePage, error) {
+	return domain.WebSocketMessagePage{}, nil
+}
 func (r *websocketRepositoryStub) InsertMessage(*domain.WebSocketMessage) error { return nil }
 func (r *websocketRepositoryStub) GetMessage(uuid.UUID) (*domain.WebSocketMessage, error) {
 	if len(r.messages) == 0 {

@@ -52,29 +52,22 @@ func (t *queryTranslator) regex(e *expr.Expr, args []*expr.Expr) (string, error)
 	}
 	// The pattern is checked before the field kind, so a pattern error is
 	// reported however the field is later supported.
-	constant, ok := rhs.GetConstExpr().GetConstantKind().(*expr.Constant_StringValue)
-	if !ok {
-		fullName := name
+	fullName := name
+	if len(path) > 0 {
+		fullName = name + "." + strings.Join(path, ".")
+	}
+	example := fullName + `, "^/api/"`
+	if field.kind == fieldMetadata {
+		// regex(metadata, …) with no key is refused, so the example
+		// names a key.
+		example = `metadata.extension, "^\\d+$"`
 		if len(path) > 0 {
-			fullName = name + "." + strings.Join(path, ".")
+			example = metadataFieldText(path) + `, "^\\d+$"`
 		}
-		example := fullName + `, "^/api/"`
-		if field.kind == fieldMetadata {
-			// regex(metadata, …) with no key is refused, so the example
-			// names a key.
-			example = `metadata.extension, "^\\d+$"`
-			if len(path) > 0 {
-				example = metadataFieldText(path) + `, "^\\d+$"`
-			}
-		}
-		return "", t.errorAt(rhs, `regex needs a quoted pattern, as in regex(%s)`, example)
 	}
-	pattern := constant.StringValue
-	if strings.ContainsRune(pattern, '\b') {
-		return "", t.errorAt(rhs, `\b in a quoted string is a backspace; write \\b for a word boundary`)
-	}
-	if _, err := compiledQueryRegexp(pattern); err != nil {
-		return "", t.errorAt(rhs, "%s", err)
+	pattern, err := t.validateRegexPattern(rhs, example)
+	if err != nil {
+		return "", err
 	}
 
 	switch field.kind {
@@ -113,7 +106,7 @@ func (t *queryTranslator) regex(e *expr.Expr, args []*expr.Expr) (string, error)
 	case fieldIndexedText:
 		return t.indexedTextRegex(lhs, rhs, name, field.column, pattern)
 	case fieldMessageText:
-		return t.messageTextRegex(rhs, name, field.column, pattern)
+		return t.messageTextRegex(rhs, name, field.messageKind, pattern)
 	case fieldFinding:
 		return t.findingRegex(lhs, pattern, path)
 	case fieldTestCase:

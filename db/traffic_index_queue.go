@@ -19,19 +19,92 @@ const indexQueueDelay = 250 * time.Millisecond
 // single connection for long. A pair larger than the cap is indexed alone.
 const indexQueueBatchBytes = 4 << 20
 
-// indexQueue indexes captured pairs in batches. Capture records each pair in
-// traffic_index_pending in its own transaction instead of writing both
-// search indexes there: an FTS5 write flushes a new segment at every commit,
-// so indexing at the request and again at the response wrote four segments
-// per pair. The queue indexes everything pending in one transaction, within
-// indexQueueDelay of the first pair queued and before every text query.
+// indexQueue manages the debounced timer, shutdown barrier, and flush
+// serialisation shared by the traffic index pending queue and the message index
+// pending queue.
 type indexQueue struct {
 	// mu guards timer and closed.
 	mu     sync.Mutex
 	timer  *time.Timer
 	closed bool
-	// flushMu serialises flushes, so two never index the same pairs.
+	// flushMu serialises flushes, so two never index the same rows.
 	flushMu sync.Mutex
+}
+
+// schedule arms a debounced flush within indexQueueDelay unless one is already
+// scheduled or the queue is closed. A failed flush re-schedules itself.
+func (q *indexQueue) schedule(flush func() error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.closed || q.timer != nil {
+		return
+	}
+	q.timer = time.AfterFunc(indexQueueDelay, func() {
+		q.mu.Lock()
+		q.timer = nil
+		closed := q.closed
+		q.mu.Unlock()
+		if closed {
+			return
+		}
+		// A failure of the database leaves the items queued; try again.
+		if err := flush(); err != nil {
+			q.schedule(flush)
+		}
+	})
+}
+
+// close stops scheduled flushes and runs a final serialised flush.
+func (q *indexQueue) close(flushLocked func() error) {
+	q.mu.Lock()
+	q.closed = true
+	if q.timer != nil {
+		q.timer.Stop()
+		q.timer = nil
+	}
+	q.mu.Unlock()
+	q.flushMu.Lock()
+	defer q.flushMu.Unlock()
+	_ = flushLocked()
+}
+
+// stop cancels scheduled flushes without running a final flush and waits for
+// any in-flight flush to finish.
+func (q *indexQueue) stop() {
+	q.mu.Lock()
+	q.closed = true
+	if q.timer != nil {
+		q.timer.Stop()
+		q.timer = nil
+	}
+	q.mu.Unlock()
+	q.flushMu.Lock()
+	//lint:ignore SA2001 the empty critical section is a barrier: it waits for a flush in progress.
+	q.flushMu.Unlock()
+}
+
+// flushIfPending checks existsQuery on reader first so an empty queue avoids
+// contending on the writer lock, then serialises flushLocked under flushMu.
+func (q *indexQueue) flushIfPending(reader *sqlx.DB, existsQuery, label string, flushLocked func() error) error {
+	var queued bool
+	if err := reader.Get(&queued, existsQuery); err != nil {
+		return fmt.Errorf("checking %s: %w", label, err)
+	}
+	if !queued {
+		return nil
+	}
+	q.flushMu.Lock()
+	defer q.flushMu.Unlock()
+	return flushLocked()
+}
+
+// resumeIfPending schedules a flush when existsQuery reports leftover queued
+// rows from a previous run.
+func (q *indexQueue) resumeIfPending(reader *sqlx.DB, existsQuery string, flush func() error) {
+	var queued bool
+	if err := reader.Get(&queued, existsQuery); err == nil && queued {
+		q.schedule(flush)
+	}
 }
 
 // queueIndex records that the pair with id needs both of its index rows
@@ -48,41 +121,13 @@ func queueIndex(tx sqlx.Execer, id uuid.UUID) error {
 // indexQueued schedules a flush of the queue within indexQueueDelay, unless
 // one is already scheduled or the repository is closed.
 func (repo *Repository) indexQueued() {
-	queue := &repo.indexQueue
-	queue.mu.Lock()
-	defer queue.mu.Unlock()
-	if queue.closed || queue.timer != nil {
-		return
-	}
-	queue.timer = time.AfterFunc(indexQueueDelay, func() {
-		queue.mu.Lock()
-		queue.timer = nil
-		closed := queue.closed
-		queue.mu.Unlock()
-		if closed {
-			return
-		}
-		// A failure of the database leaves the pairs queued; try again.
-		if err := repo.flushIndexQueue(); err != nil {
-			repo.indexQueued()
-		}
-	})
+	repo.indexQueue.schedule(repo.flushIndexQueue)
 }
 
 // closeIndexQueue stops scheduled flushes and indexes what is still queued.
 // Pairs a failed flush leaves queued are indexed when the project next opens.
 func (repo *Repository) closeIndexQueue() {
-	queue := &repo.indexQueue
-	queue.mu.Lock()
-	queue.closed = true
-	if queue.timer != nil {
-		queue.timer.Stop()
-		queue.timer = nil
-	}
-	queue.mu.Unlock()
-	queue.flushMu.Lock()
-	defer queue.flushMu.Unlock()
-	_ = repo.flushIndexQueueLocked()
+	repo.indexQueue.close(repo.flushIndexQueueLocked)
 }
 
 // flushIndexQueue indexes every queued pair, in transactions capped by
@@ -90,16 +135,12 @@ func (repo *Repository) closeIndexQueue() {
 // captured before them. When the queue is already empty, the reader check
 // avoids taking the writer lock behind an unrelated write.
 func (repo *Repository) flushIndexQueue() error {
-	var queued bool
-	if err := repo.reader.Get(&queued, `SELECT EXISTS (SELECT 1 FROM traffic_index_pending)`); err != nil {
-		return fmt.Errorf("checking the index queue: %w", err)
-	}
-	if !queued {
-		return nil
-	}
-	repo.indexQueue.flushMu.Lock()
-	defer repo.indexQueue.flushMu.Unlock()
-	return repo.flushIndexQueueLocked()
+	return repo.indexQueue.flushIfPending(
+		repo.reader,
+		`SELECT EXISTS (SELECT 1 FROM traffic_index_pending)`,
+		"the index queue",
+		repo.flushIndexQueueLocked,
+	)
 }
 
 func (repo *Repository) flushIndexQueueLocked() error {
@@ -183,8 +224,5 @@ func (repo *Repository) indexReadyFor(match trafficMatch) error {
 // resumeIndexQueue schedules a flush when the project holds pairs a previous
 // run queued but never indexed.
 func (repo *Repository) resumeIndexQueue() {
-	var queued bool
-	if err := repo.reader.Get(&queued, `SELECT EXISTS (SELECT 1 FROM traffic_index_pending)`); err == nil && queued {
-		repo.indexQueued()
-	}
+	repo.indexQueue.resumeIfPending(repo.reader, `SELECT EXISTS (SELECT 1 FROM traffic_index_pending)`, repo.flushIndexQueue)
 }

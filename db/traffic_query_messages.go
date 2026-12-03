@@ -1,27 +1,14 @@
 package db
 
 import (
-	"database/sql"
-	"database/sql/driver"
-	"fmt"
 	"regexp/syntax"
 	"strings"
 	"unicode/utf8"
 
 	expr "google.golang.org/genproto/googleapis/api/expr/v1alpha1"
-	"modernc.org/sqlite"
 )
 
 const (
-	// streamMessageTextCheckFunction checks a repeated-trigram text term
-	// against the indexed payload (including protobuf text form) and metadata
-	// text of a stream message.
-	streamMessageTextCheckFunction = "stream_message_text_check"
-	// streamMessageRegexCheckFunction checks a compiled RE2 pattern against
-	// the indexed payload (including protobuf text form) and metadata text of
-	// a stream message.
-	streamMessageRegexCheckFunction = "stream_message_regex_check"
-
 	// webSocketMessageExists matches pairs whose WebSocket connection has at
 	// least one stored WebSocket message.
 	webSocketMessageExists = "request.id IN (SELECT c.request_id FROM websocket_connections c WHERE EXISTS (SELECT 1 FROM websocket_messages m WHERE m.connection_id = c.id))"
@@ -30,142 +17,11 @@ const (
 	streamMessageExists = "request.id IN (SELECT request_id FROM stream_messages)"
 )
 
-func init() {
-	sqlite.MustRegisterDeterministicScalarFunction(streamMessageTextCheckFunction, 9, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
-		payload := rawMessage(args[0])
-		compressed := sqlBoolArg(args[1])
-		direction := sqlStringArg(args[2])
-		metadata := driverNullString(args[3])
-		requestRaw := rawMessage(args[4])
-		responseRaw := rawMessage(args[5])
-		responseContentType := sqlStringArg(args[6])
-		column, ok := args[7].(string)
-		if !ok {
-			return nil, fmt.Errorf("%s: column is %T, not text", streamMessageTextCheckFunction, args[7])
-		}
-		term, ok := args[8].(string)
-		if !ok {
-			return nil, fmt.Errorf("%s: term is %T, not text", streamMessageTextCheckFunction, args[8])
-		}
-		match, known, err := streamMessageTextCheck(payload, compressed, direction, metadata, requestRaw, responseRaw, responseContentType, column, term)
-		return textCheckDriverResult(match, known, err)
-	})
-	sqlite.MustRegisterDeterministicScalarFunction(streamMessageRegexCheckFunction, 9, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
-		payload := rawMessage(args[0])
-		compressed := sqlBoolArg(args[1])
-		direction := sqlStringArg(args[2])
-		metadata := driverNullString(args[3])
-		requestRaw := rawMessage(args[4])
-		responseRaw := rawMessage(args[5])
-		responseContentType := sqlStringArg(args[6])
-		column, ok := args[7].(string)
-		if !ok {
-			return nil, fmt.Errorf("%s: column is %T, not text", streamMessageRegexCheckFunction, args[7])
-		}
-		pattern, ok := args[8].(string)
-		if !ok {
-			return nil, fmt.Errorf("%s: pattern is %T, not text", streamMessageRegexCheckFunction, args[8])
-		}
-		return streamMessageRegexCheck(payload, compressed, direction, metadata, requestRaw, responseRaw, responseContentType, column, pattern)
-	})
-}
-
-func textCheckDriverResult(match, known bool, err error) (driver.Value, error) {
-	switch {
-	case err != nil:
-		return nil, err
-	case !known:
-		return nil, nil
-	case match:
-		return int64(1), nil
-	default:
-		return int64(0), nil
-	}
-}
-
-func sqlStringArg(v driver.Value) string {
-	switch s := v.(type) {
-	case string:
-		return s
-	case []byte:
-		return string(s)
-	default:
-		return ""
-	}
-}
-
-func sqlBoolArg(v driver.Value) bool {
-	switch b := v.(type) {
-	case bool:
-		return b
-	case int64:
-		return b != 0
-	default:
-		return false
-	}
-}
-
-func parseMessageIndexColumns(column string) ([]messageIndexColumn, error) {
-	if column == "" {
-		return messageIndexColumns, nil
-	}
-	one, ok := parseMessageIndexColumn(column)
-	if !ok {
-		return nil, fmt.Errorf("unknown message index column %q", column)
-	}
-	return []messageIndexColumn{one}, nil
-}
-
-func streamMessageTextCheck(payload []byte, compressed bool, direction string, metadata sql.NullString, requestRaw, responseRaw []byte, responseContentType, column, term string) (match, known bool, err error) {
-	if !utf8.ValidString(term) {
-		return false, false, nil
-	}
-	columns, err := parseMessageIndexColumns(column)
-	if err != nil {
-		return false, false, err
-	}
-	needle, final := foldASCII(term)
-	for _, c := range columns {
-		raw, err := c.streamText(payload, compressed, direction, metadata, requestRaw, responseRaw, responseContentType)
-		if err != nil {
-			continue
-		}
-		text, _ := raw.(string)
-		folded, ascii := foldASCII(text)
-		if strings.Contains(folded, needle) {
-			return true, true, nil
-		}
-		final = final && ascii
-	}
-	return false, final, nil
-}
-
-func streamMessageRegexCheck(payload []byte, compressed bool, direction string, metadata sql.NullString, requestRaw, responseRaw []byte, responseContentType, column, pattern string) (driver.Value, error) {
-	columns, err := parseMessageIndexColumns(column)
-	if err != nil {
-		return nil, err
-	}
-	re, err := cachedQueryPattern(pattern)
-	if err != nil {
-		return nil, fmt.Errorf("calling %s: %w", streamMessageRegexCheckFunction, err)
-	}
-	for _, c := range columns {
-		raw, err := c.streamText(payload, compressed, direction, metadata, requestRaw, responseRaw, responseContentType)
-		if err != nil {
-			continue
-		}
-		if text, ok := raw.(string); ok && re.matchString(text) {
-			return int64(1), nil
-		}
-	}
-	return int64(0), nil
-}
-
 // messageTextRegex translates regex(websocket_message, "<pattern>") and
 // regex(stream_message, "<pattern>"). Trigrams extracted from pattern select
 // candidate messages from message_index, and a scalar check settles each
 // candidate with RE2 over the shared message-text helper.
-func (t *queryTranslator) messageTextRegex(rhs *expr.Expr, name, kind, pattern string) (string, error) {
+func (t *queryTranslator) messageTextRegex(rhs *expr.Expr, name string, kind messageKind, pattern string) (string, error) {
 	parsed, err := syntax.Parse(pattern, syntax.Perl)
 	if err != nil {
 		return "", t.errorAt(rhs, "%s", err)
@@ -182,41 +38,29 @@ func (t *queryTranslator) messageTextRegex(rhs *expr.Expr, name, kind, pattern s
 	t.text = true
 	candidates := trigrams.String()
 	t.recordMessageProbe(kind, messageProbe{kind: messageProbeRegex, value: pattern, trigramMatch: candidates})
-	switch kind {
-	case messageKindWebSocket:
-		t.bind(candidates, kind)
-		search := "SELECT k.request_id FROM message_index JOIN message_index_key k ON k.id = message_index.rowid" +
-			" JOIN websocket_messages m ON m.id = k.message_id" +
-			" WHERE message_index MATCH ? AND k.kind = ?" + t.messageAfterBound()
-		t.bind(pattern)
-		return "request.id IN (" + search + " AND " + wsMessageRegexCheckFunction + "(m.payload, m.metadata, '', ?))", nil
-	case messageKindStream:
-		t.bind(candidates, kind)
-		search := "SELECT k.request_id FROM message_index JOIN message_index_key k ON k.id = message_index.rowid" +
-			" JOIN stream_messages m ON m.id = k.message_id" +
-			" JOIN request r ON r.id = k.request_id" +
-			" WHERE message_index MATCH ? AND k.kind = ?" + t.messageAfterBound()
-		t.bind(pattern)
-		return "request.id IN (" + search + " AND " + streamMessageRegexCheckFunction + "(m.payload, m.compressed, m.direction, m.metadata, r.request_raw, r.response_raw, r.content_type, '', ?))", nil
-	default:
+	desc, ok := kind.descriptor()
+	if !ok {
 		return "0", nil
 	}
+	t.bind(candidates, kind)
+	search := "SELECT k.request_id FROM message_index JOIN message_index_key k ON k.id = message_index.rowid" +
+		desc.joinClause +
+		" WHERE message_index MATCH ? AND k.kind = ?" + t.messageAfterBound()
+	t.bind(pattern)
+	return "request.id IN (" + search + " AND " + desc.regexCheckClause() + ")", nil
 }
 
 // messageHas translates websocket_message:... and stream_message:... .
 // Unquoted :* checks whether the pair has any stored message of that kind;
 // any other value searches message_index for that kind.
-func (t *queryTranslator) messageHas(lhs, rhs *expr.Expr, name, kind string, path []string) (string, error) {
+func (t *queryTranslator) messageHas(lhs, rhs *expr.Expr, name string, kind messageKind, path []string) (string, error) {
 	if len(path) > 0 {
 		return "", t.errorAt(lhs, "field %q has no member %q", name, path[0])
 	}
 	if t.sourceToken(rhs) == "*" {
 		t.recordMessageProbe(kind, messageProbe{kind: messageProbePresence})
-		switch kind {
-		case messageKindWebSocket:
-			return webSocketMessageExists, nil
-		case messageKindStream:
-			return streamMessageExists, nil
+		if desc, ok := kind.descriptor(); ok {
+			return desc.existsSQL, nil
 		}
 	}
 	term, ok := t.textTerm(rhs)
@@ -239,7 +83,7 @@ func (t *queryTranslator) messageHas(lhs, rhs *expr.Expr, name, kind string, pat
 // pair request_id range via idx_message_index_key_request_kind_id — never by
 // message_index_key.id — so long-lived WebSocket connections or streamed pairs
 // whose messages arrived long after capture are never missed.
-func (t *queryTranslator) messageSearch(kind, term, phrase string) string {
+func (t *queryTranslator) messageSearch(kind messageKind, term, phrase string) string {
 	t.text = true
 	windowed := t.windowed && t.planner.window != nil
 	if windowed && (!t.planner.window.hasReqRange || !t.planner.window.hasMsgRange) {
@@ -267,45 +111,25 @@ func (t *queryTranslator) messageSearch(kind, term, phrase string) string {
 	if kind == "" {
 		return t.messageSearch(messageKindWebSocket, term, phrase) + " UNION " + t.messageSearch(messageKindStream, term, phrase)
 	}
-	candidates := "(" + strings.Join(uniqueTrigramPhrases(termTrigrams(term)), " AND ") + ")"
-	switch kind {
-	case messageKindWebSocket:
-		var search string
-		if windowed {
-			t.bind(candidates, t.planner.window.msgFrom, t.planner.window.msgTo, t.planner.window.reqFrom, t.planner.window.reqTo, kind)
-			search = "SELECT k.request_id FROM message_index CROSS JOIN message_index_key k ON k.id = message_index.rowid" +
-				" JOIN websocket_messages m ON m.id = k.message_id" +
-				" WHERE message_index MATCH ? AND message_index.rowid BETWEEN ? AND ? AND k.request_id BETWEEN ? AND ? AND k.kind = ?"
-		} else {
-			t.bind(candidates, kind)
-			search = "SELECT k.request_id FROM message_index JOIN message_index_key k ON k.id = message_index.rowid" +
-				" JOIN websocket_messages m ON m.id = k.message_id" +
-				" WHERE message_index MATCH ? AND k.kind = ?" + t.messageAfterBound()
-		}
-		t.bind(term, phrase)
-		return search + " AND CASE " + wsMessageTextCheckFunction + "(m.payload, m.metadata, '', ?) WHEN 1 THEN 1 WHEN 0 THEN 0" +
-			" ELSE EXISTS (SELECT 1 FROM message_index WHERE message_index MATCH ? AND message_index.rowid = k.id) END"
-	case messageKindStream:
-		var search string
-		if windowed {
-			t.bind(candidates, t.planner.window.msgFrom, t.planner.window.msgTo, t.planner.window.reqFrom, t.planner.window.reqTo, kind)
-			search = "SELECT k.request_id FROM message_index CROSS JOIN message_index_key k ON k.id = message_index.rowid" +
-				" JOIN stream_messages m ON m.id = k.message_id" +
-				" JOIN request r ON r.id = k.request_id" +
-				" WHERE message_index MATCH ? AND message_index.rowid BETWEEN ? AND ? AND k.request_id BETWEEN ? AND ? AND k.kind = ?"
-		} else {
-			t.bind(candidates, kind)
-			search = "SELECT k.request_id FROM message_index JOIN message_index_key k ON k.id = message_index.rowid" +
-				" JOIN stream_messages m ON m.id = k.message_id" +
-				" JOIN request r ON r.id = k.request_id" +
-				" WHERE message_index MATCH ? AND k.kind = ?" + t.messageAfterBound()
-		}
-		t.bind(term, phrase)
-		return search + " AND CASE " + streamMessageTextCheckFunction + "(m.payload, m.compressed, m.direction, m.metadata, r.request_raw, r.response_raw, r.content_type, '', ?) WHEN 1 THEN 1 WHEN 0 THEN 0" +
-			" ELSE EXISTS (SELECT 1 FROM message_index WHERE message_index MATCH ? AND message_index.rowid = k.id) END"
-	default:
+	desc, ok := kind.descriptor()
+	if !ok {
 		return "SELECT request_id FROM message_index_key WHERE 0"
 	}
+	candidates := "(" + strings.Join(uniqueTrigramPhrases(termTrigrams(term)), " AND ") + ")"
+	var search string
+	if windowed {
+		t.bind(candidates, t.planner.window.msgFrom, t.planner.window.msgTo, t.planner.window.reqFrom, t.planner.window.reqTo, kind)
+		search = "SELECT k.request_id FROM message_index CROSS JOIN message_index_key k ON k.id = message_index.rowid" +
+			desc.joinClause +
+			" WHERE message_index MATCH ? AND message_index.rowid BETWEEN ? AND ? AND k.request_id BETWEEN ? AND ? AND k.kind = ?"
+	} else {
+		t.bind(candidates, kind)
+		search = "SELECT k.request_id FROM message_index JOIN message_index_key k ON k.id = message_index.rowid" +
+			desc.joinClause +
+			" WHERE message_index MATCH ? AND k.kind = ?" + t.messageAfterBound()
+	}
+	t.bind(term, phrase)
+	return search + " AND " + desc.textCheckClause()
 }
 
 // messageAfterBound returns the condition, with a leading AND, that limits a

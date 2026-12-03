@@ -1,16 +1,11 @@
 package db
 
 import (
-	"errors"
-	"fmt"
-	"io"
 	"regexp/syntax"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
-	"github.com/tfkr-ae/marasi/domain"
 	"go.einride.tech/aip/filtering"
 	expr "google.golang.org/genproto/googleapis/api/expr/v1alpha1"
 )
@@ -19,8 +14,8 @@ import (
 type messageFieldKind int
 
 const (
-	// msgFieldExactText compares with = and !=, exact case unless foldCase is
-	// set, with optional leading/trailing * wildcards, and supports regex().
+	// msgFieldExactText compares with = and !=, exact case, with optional
+	// leading/trailing * wildcards, and supports regex().
 	msgFieldExactText messageFieldKind = iota
 	// msgFieldInteger compares with = != < <= > >= against whole numbers, and
 	// with :* when hasPresence is set.
@@ -44,17 +39,15 @@ type messageField struct {
 	kind        messageFieldKind
 	column      string
 	hasPresence bool
-	foldCase    bool
 }
 
 // messageScope describes one scoped message query domain (websocket_message
 // or stream_message) so both scopes share one AIP-160 translator.
 type messageScope struct {
 	name           string
-	kind           string
+	kind           messageKind
 	table          string
 	scopeColumn    string
-	metadataColumn string
 	regexHint      string
 	fields         map[string]messageField
 	textCheckFunc  string
@@ -83,12 +76,11 @@ var webSocketOpcodeNames = map[string]int64{
 // GET /websocket/{connection_id}/message?q=... and
 // GET /traffic/query?scope=websocket_message.
 var webSocketMessageScope = messageScope{
-	name:           "websocket_message",
-	kind:           messageKindWebSocket,
-	table:          "websocket_messages",
-	scopeColumn:    "connection_id",
-	metadataColumn: "CAST(m.metadata AS TEXT)",
-	regexHint:      "payload, direction, or a metadata key",
+	name:        "websocket_message",
+	kind:        messageKindWebSocket,
+	table:       "websocket_messages",
+	scopeColumn: "connection_id",
+	regexHint:   "payload, direction, or a metadata key",
 	fields: map[string]messageField{
 		"payload":     {kind: msgFieldIndexedText, column: string(messagePayloadColumn)},
 		"metadata":    {kind: msgFieldMetadata, column: "CAST(m.metadata AS TEXT)"},
@@ -111,12 +103,11 @@ var webSocketMessageScope = messageScope{
 // GET /stream/{pair_id}/message?q=... and
 // GET /traffic/query?scope=stream_message.
 var streamMessageScope = messageScope{
-	name:           "stream_message",
-	kind:           messageKindStream,
-	table:          "stream_messages",
-	scopeColumn:    "request_id",
-	metadataColumn: "CAST(m.metadata AS TEXT)",
-	regexHint:      "payload, direction, framing, or a metadata key",
+	name:        "stream_message",
+	kind:        messageKindStream,
+	table:       "stream_messages",
+	scopeColumn: "request_id",
+	regexHint:   "payload, direction, framing, or a metadata key",
 	fields: map[string]messageField{
 		"payload":    {kind: msgFieldIndexedText, column: string(messagePayloadColumn)},
 		"metadata":   {kind: msgFieldMetadata, column: "CAST(m.metadata AS TEXT)"},
@@ -165,36 +156,20 @@ func ValidateStreamMessageQuery(text string) error {
 	return err
 }
 
-// translateMessageQuery parses query as an AIP-160 filter, checks it against
+// translateMessageQuery parses query as an AIP-160 query, checks it against
 // scope's declared fields, and translates it to SQL scoped to scopeID. Invalid
 // queries return a *domain.QueryError.
 func translateMessageQuery(scope messageScope, query string, scopeID uuid.UUID) (messageQuery, error) {
-	trimmed := strings.TrimSpace(query)
-	if trimmed == "" {
-		return messageQuery{}, nil
+	core, root, err := parseAIP160Query(query)
+	if err != nil || root == nil {
+		return messageQuery{}, err
 	}
 	t := &messageQueryTranslator{
-		scope:   scope,
-		scopeID: scopeID,
-		raw:     query,
-		lead:    len(query) - len(strings.TrimLeft(query, " \t\r\n\v\f")),
+		aip160Translator: core,
+		scope:            scope,
+		scopeID:          scopeID,
 	}
-	if len(query) > maxQueryLength {
-		return messageQuery{}, &domain.QueryError{
-			Message:  fmt.Sprintf("query is longer than %d bytes", maxQueryLength),
-			Position: 1,
-		}
-	}
-
-	var parser filtering.Parser
-	parser.Init(query)
-	parsed, err := parser.Parse()
-	if err != nil {
-		return messageQuery{}, t.parseError(err)
-	}
-	t.positions = parsed.GetSourceInfo().GetPositions()
-
-	where, err := t.condition(parsed.GetExpr())
+	where, err := t.condition(root)
 	if err != nil {
 		return messageQuery{}, err
 	}
@@ -202,100 +177,10 @@ func translateMessageQuery(scope messageScope, query string, scopeID uuid.UUID) 
 }
 
 type messageQueryTranslator struct {
-	scope     messageScope
-	scopeID   uuid.UUID
-	raw       string
-	lead      int
-	positions map[int64]int32
-	args      []any
-	depth     int
-	text      bool
-}
-
-func (t *messageQueryTranslator) bind(values ...any) {
-	t.args = append(t.args, values...)
-}
-
-func (t *messageQueryTranslator) position(offset int32) int {
-	end := t.lead + int(offset)
-	if end > len(t.raw) {
-		end = len(t.raw)
-	}
-	return utf8.RuneCountInString(t.raw[:end]) + 1
-}
-
-func (t *messageQueryTranslator) errorAt(e *expr.Expr, format string, args ...any) error {
-	return &domain.QueryError{
-		Message:  fmt.Sprintf(format, args...),
-		Position: t.position(t.positions[e.GetId()]),
-	}
-}
-
-func (t *messageQueryTranslator) parseError(err error) error {
-	if message, offset, ok := invalidEscape(strings.TrimSpace(t.raw)); ok {
-		return &domain.QueryError{Message: message, Position: t.position(offset)}
-	}
-	type positioned interface {
-		Position() filtering.Position
-		Message() string
-	}
-	var deepest positioned
-	var cause error
-	for e := err; e != nil; e = errors.Unwrap(e) {
-		if p, ok := e.(positioned); ok {
-			deepest = p
-			cause = nil
-			continue
-		}
-		cause = e
-	}
-	if deepest == nil {
-		return &domain.QueryError{Message: err.Error(), Position: 1}
-	}
-	message := deepest.Message()
-	offset := deepest.Position().Offset
-	switch {
-	case errors.Is(cause, io.EOF):
-		message = "unexpected end of query"
-	case cause != nil:
-		message = cause.Error()
-	case strings.HasPrefix(message, "unexpected "):
-		message, offset = t.unexpectedToken(offset)
-	case strings.HasPrefix(message, "expected "):
-		message = "expected " + describeTokenType(strings.TrimPrefix(message, "expected "))
-	}
-	return &domain.QueryError{Message: message, Position: t.position(offset)}
-}
-
-func (t *messageQueryTranslator) unexpectedToken(offset int32) (string, int32) {
-	trimmed := strings.TrimSpace(t.raw)
-	var lexer filtering.Lexer
-	lexer.Init(trimmed[offset:])
-	next := func() (filtering.Token, bool) {
-		for {
-			token, err := lexer.Lex()
-			if err != nil {
-				return filtering.Token{}, false
-			}
-			if token.Type != filtering.TokenTypeWhitespace {
-				return token, true
-			}
-		}
-	}
-	token, ok := next()
-	if !ok {
-		return "unexpected end of query", int32(len(trimmed))
-	}
-	offset += token.Position.Offset
-	switch token.Type {
-	case filtering.TokenTypeAnd, filtering.TokenTypeOr, filtering.TokenTypeNot:
-		if _, more := next(); !more {
-			return fmt.Sprintf("expected a condition after %s", token.Value), offset
-		}
-	case filtering.TokenTypeNumber, filtering.TokenTypeHexNumber:
-		return fmt.Sprintf("%s is not a valid number", token.Value), offset
-	}
-	return fmt.Sprintf("unexpected %q", token.Value), offset
+	aip160Translator
+	scope   messageScope
+	scopeID uuid.UUID
+	text    bool
 }
 
 func (t *messageQueryTranslator) condition(e *expr.Expr) (string, error) {
@@ -354,21 +239,6 @@ func (t *messageQueryTranslator) field(e *expr.Expr) (string, messageField, []st
 		return "", messageField{}, nil, t.errorAt(e, "unknown field %q", strings.Join(append([]string{name}, path...), "."))
 	}
 	return name, field, path, nil
-}
-
-func (t *messageQueryTranslator) fieldName(e *expr.Expr) (string, []string, error) {
-	var path []string
-	for {
-		switch kind := e.GetExprKind().(type) {
-		case *expr.Expr_IdentExpr:
-			return kind.IdentExpr.GetName(), path, nil
-		case *expr.Expr_SelectExpr:
-			path = append([]string{kind.SelectExpr.GetField()}, path...)
-			e = kind.SelectExpr.GetOperand()
-		default:
-			return "", nil, t.errorAt(e, "expected a field name before the comparison")
-		}
-	}
 }
 
 func (t *messageQueryTranslator) has(e, lhs, rhs *expr.Expr) (string, error) {
@@ -464,23 +334,16 @@ func (t *messageQueryTranslator) regex(e *expr.Expr, args []*expr.Expr) (string,
 	if field.kind != msgFieldMetadata && len(path) > 0 {
 		return "", t.errorAt(lhs, "field %q has no member %q", name, path[0])
 	}
-	constant, ok := rhs.GetConstExpr().GetConstantKind().(*expr.Constant_StringValue)
-	if !ok {
-		example := name + `, "pattern"`
-		if field.kind == msgFieldMetadata {
-			example = `metadata.extension, "^\\d+$"`
-			if len(path) > 0 {
-				example = metadataFieldText(path) + `, "^\\d+$"`
-			}
+	example := name + `, "pattern"`
+	if field.kind == msgFieldMetadata {
+		example = `metadata.extension, "^\\d+$"`
+		if len(path) > 0 {
+			example = metadataFieldText(path) + `, "^\\d+$"`
 		}
-		return "", t.errorAt(rhs, `regex needs a quoted pattern, as in regex(%s)`, example)
 	}
-	pattern := constant.StringValue
-	if strings.ContainsRune(pattern, '\b') {
-		return "", t.errorAt(rhs, `\b in a quoted string is a backspace; write \\b for a word boundary`)
-	}
-	if _, err := compiledQueryRegexp(pattern); err != nil {
-		return "", t.errorAt(rhs, "%s", err)
+	pattern, err := t.validateRegexPattern(rhs, example)
+	if err != nil {
+		return "", err
 	}
 
 	switch field.kind {
@@ -549,7 +412,7 @@ func (t *messageQueryTranslator) comparison(e *expr.Expr, op string, lhs, rhs *e
 		if !ok {
 			return "", t.errorAt(rhs, "%s needs a text value, for example %s = \"value\"", name, name)
 		}
-		return negate(op, t.matchExactText(field, value)), nil
+		return negate(op, t.matchExactText(field.column, false, value)), nil
 
 	case msgFieldInteger:
 		value := rhs.GetConstExpr()
@@ -596,7 +459,7 @@ func (t *messageQueryTranslator) comparison(e *expr.Expr, op string, lhs, rhs *e
 		if err != nil {
 			return "", err
 		}
-		cond, err := t.metadataEquals(field.column, rhs, jsonPath)
+		cond, err := t.metadataEquals(field.column, true, rhs, jsonPath)
 		if err != nil {
 			return "", err
 		}
@@ -639,130 +502,4 @@ func parseBoolLiteral(e *expr.Expr) (bool, bool) {
 		}
 	}
 	return false, false
-}
-
-func (t *messageQueryTranslator) compare(column, op string, value any) string {
-	t.bind(value)
-	if op == "!=" {
-		return negate(op, column+" = ?")
-	}
-	return column + " " + op + " ?"
-}
-
-func (t *messageQueryTranslator) matchExactText(field messageField, value string) string {
-	column, foldCase := field.column, field.foldCase
-	collate := ""
-	if foldCase {
-		collate = " COLLATE NOCASE"
-	}
-	core := value
-	leadingWildcard := strings.HasPrefix(core, "*")
-	if leadingWildcard {
-		core = core[1:]
-	}
-	trailingWildcard := strings.HasSuffix(core, "*")
-	if trailingWildcard {
-		core = core[:len(core)-1]
-	}
-	switch {
-	case (leadingWildcard || trailingWildcard) && core == "":
-		return column + " IS NOT NULL"
-	case leadingWildcard && trailingWildcard:
-		t.bind(core)
-		if foldCase {
-			return "instr(upper(" + column + "), upper(?)) > 0"
-		}
-		return "instr(" + column + ", ?) > 0"
-	case trailingWildcard:
-		t.bind(core, core)
-		return "substr(" + column + ", 1, length(?)) = ?" + collate
-	case leadingWildcard:
-		t.bind(core, core)
-		return "substr(" + column + ", -length(?)) = ?" + collate
-	default:
-		t.bind(core)
-		return column + " = ?" + collate
-	}
-}
-
-func (t *messageQueryTranslator) textTerm(e *expr.Expr) (string, bool) {
-	if text, ok := literalText(e); ok {
-		return text, true
-	}
-	switch e.GetConstExpr().GetConstantKind().(type) {
-	case *expr.Constant_Int64Value, *expr.Constant_DoubleValue, *expr.Constant_Uint64Value:
-		return t.sourceToken(e), true
-	}
-	return "", false
-}
-
-func (t *messageQueryTranslator) sourceToken(e *expr.Expr) string {
-	start := t.lead + int(t.positions[e.GetId()])
-	if start > len(t.raw) {
-		return ""
-	}
-	token := t.raw[start:]
-	if end := strings.IndexAny(token, " \t\r\n\v\f()"); end >= 0 {
-		token = token[:end]
-	}
-	return token
-}
-
-func (t *messageQueryTranslator) timestamp(e *expr.Expr, name string) (time.Time, error) {
-	value := e
-	if call := e.GetCallExpr(); call != nil && call.GetFunction() == filtering.FunctionTimestamp && len(call.GetArgs()) == 1 {
-		value = call.GetArgs()[0]
-	}
-	text := value.GetConstExpr().GetStringValue()
-	if _, ok := value.GetConstExpr().GetConstantKind().(*expr.Constant_StringValue); !ok {
-		return time.Time{}, t.errorAt(e, "%s needs an RFC 3339 timestamp, for example %s > \"2024-01-02T15:04:05Z\"", name, name)
-	}
-	parsed, err := time.Parse(time.RFC3339Nano, text)
-	if err != nil {
-		return time.Time{}, t.errorAt(value, "%q is not an RFC 3339 timestamp, for example \"2024-01-02T15:04:05Z\"", text)
-	}
-	return parsed, nil
-}
-
-func (t *messageQueryTranslator) metadataPath(lhs *expr.Expr, keys []string) (string, error) {
-	var b strings.Builder
-	b.WriteString("$")
-	for _, key := range keys {
-		if strings.ContainsAny(key, `"\`) {
-			return "", t.errorAt(lhs, "metadata key %q cannot contain a quote or backslash", key)
-		}
-		b.WriteString(`."`)
-		b.WriteString(key)
-		b.WriteString(`"`)
-	}
-	return b.String(), nil
-}
-
-func (t *messageQueryTranslator) metadataEquals(column string, rhs *expr.Expr, path string) (string, error) {
-	var jsonTypes string
-	var value any
-	switch kind := rhs.GetExprKind().(type) {
-	case *expr.Expr_ConstExpr:
-		switch constant := kind.ConstExpr.GetConstantKind().(type) {
-		case *expr.Constant_StringValue:
-			jsonTypes, value = "('text')", constant.StringValue
-		case *expr.Constant_Int64Value:
-			jsonTypes, value = "('integer', 'real')", constant.Int64Value
-		case *expr.Constant_DoubleValue:
-			jsonTypes, value = "('integer', 'real')", constant.DoubleValue
-		}
-	case *expr.Expr_IdentExpr:
-		switch name := kind.IdentExpr.GetName(); name {
-		case "true", "false", "null":
-			t.bind(path)
-			return "CASE WHEN json_valid(" + column + ") THEN json_type(" + column + ", ?) = '" + name + "' ELSE 0 END", nil
-		default:
-			jsonTypes, value = "('text')", name
-		}
-	}
-	if value == nil {
-		return "", t.errorAt(rhs, "metadata keys compare with a string, number, true, false, or null")
-	}
-	t.bind(path, path, value)
-	return "CASE WHEN json_valid(" + column + ") THEN (json_type(" + column + ", ?) IN " + jsonTypes + " AND json_extract(" + column + ", ?) = ?) ELSE 0 END", nil
 }

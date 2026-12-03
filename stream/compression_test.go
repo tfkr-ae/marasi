@@ -33,4 +33,25 @@ func TestDecompress(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("should report whether a stored message payload is decoded", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			compressed bool
+			metadata   map[string]any
+			want       bool
+		}{
+			{"uncompressed", false, nil, true},
+			{"gzip decoded", true, map[string]any{"encoding": "gzip"}, true},
+			{"deflate decoded", true, map[string]any{"encoding": "deflate"}, true},
+			{"gzip inflate error", true, map[string]any{"encoding": "gzip", "inflate_error": "corrupt"}, false},
+			{"unsupported encoding", true, map[string]any{"encoding": "snappy"}, false},
+			{"missing encoding", true, map[string]any{}, false},
+		}
+		for _, c := range cases {
+			if got := PayloadDecoded(c.compressed, c.metadata); got != c.want {
+				t.Errorf("%s\nwanted:\n%t\ngot:\n%t", c.name, c.want, got)
+			}
+		}
+	})
 }

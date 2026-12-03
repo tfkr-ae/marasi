@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"context"
 	"errors"
 	"time"
 
@@ -47,7 +48,7 @@ type StreamMessage struct {
 
 // StreamMessageQuery narrows a streamed pair's stored messages.
 type StreamMessageQuery struct {
-	// Text is an optional AIP-160 filter over stream_message fields.
+	// Text is an optional AIP-160 query over stream_message fields.
 	Text string
 	// Cursor is the UUID of the last message from the previous page.
 	Cursor *uuid.UUID
@@ -78,6 +79,9 @@ type StreamRepository interface {
 	// matching q.Text in the order they arrived, along with message_index
 	// completeness. Invalid q.Text returns a *QueryError.
 	QueryStreamMessages(pairID uuid.UUID, q StreamMessageQuery) (StreamMessagePage, error)
+	// QueryStreamMessagesContext is QueryStreamMessages for a read that stops
+	// when ctx ends.
+	QueryStreamMessagesContext(ctx context.Context, pairID uuid.UUID, q StreamMessageQuery) (StreamMessagePage, error)
 	// RecordStreamedPair stores how far the pair's streamed directions
 	// have gone, so traffic lists and queries see a streamed pair while it
 	// is live. A direction left nil, and an ending left "", keep what is

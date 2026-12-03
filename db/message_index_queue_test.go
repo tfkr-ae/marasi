@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 	"github.com/tfkr-ae/marasi/domain"
+	"github.com/tfkr-ae/marasi/protoscope"
 )
 
 // storedMessageIndexMatches returns the message_ids whose stored message_index
@@ -33,17 +34,7 @@ func storedMessageIndexMatches(t *testing.T, path, match string) []uuid.UUID {
 // stopMessageIndexQueue stops repo's scheduled message index flushes without a
 // final flush, and waits for any flush already in progress.
 func stopMessageIndexQueue(repo *Repository) {
-	queue := &repo.messageIndexQueue
-	queue.mu.Lock()
-	queue.closed = true
-	if queue.timer != nil {
-		queue.timer.Stop()
-		queue.timer = nil
-	}
-	queue.mu.Unlock()
-	queue.flushMu.Lock()
-	//lint:ignore SA2001 the empty critical section is a barrier: it waits for a flush in progress.
-	queue.flushMu.Unlock()
+	repo.messageIndexQueue.stop()
 }
 
 func TestMessageIndexQueue_CapturedMessagesAreIndexedWithinASecond(t *testing.T) {
@@ -290,4 +281,106 @@ func TestMessageIndexQueue_FlushesBeforeTextReadsAndBulkAsOfDrain(t *testing.T) 
 	if hits := messageIndexMatches(t, repo, `payload : "bulk-asof-drain-token"`); len(hits) != 1 || hits[0] != msg2 {
 		t.Fatalf("\nwanted:\nmsg2 drained inside bulk tx [%s]\ngot:\n%v", msg2, hits)
 	}
+}
+
+func TestMessageIndexQueue_InsertResponseRequeuesLiveStreamMessages(t *testing.T) {
+	t.Parallel()
+	repo, teardown := setupTestDB(t)
+	defer teardown()
+	stopIndexQueue(repo)
+	stopMessageIndexQueue(repo)
+
+	t.Run("should re-index live response stream messages as protobuf text form once InsertResponse stores response Content-Type", func(t *testing.T) {
+		pairID := uuid.Must(uuid.NewV7())
+		now := time.Now().UTC().Truncate(time.Millisecond)
+		// Request head has a non-protobuf Content-Type and response is still live (not yet stored).
+		if err := repo.InsertRequest(&domain.ProxyRequest{
+			ID:          pairID,
+			Scheme:      "https",
+			Method:      "POST",
+			Host:        "grpc.example.com",
+			Path:        "/pkg.Svc/Stream",
+			Raw:         []byte("POST /pkg.Svc/Stream HTTP/1.1\r\nHost: grpc.example.com\r\nContent-Type: application/json\r\n\r\n"),
+			RequestedAt: now,
+			Metadata:    map[string]any{},
+		}); err != nil {
+			t.Fatalf("InsertRequest: %v", err)
+		}
+
+		// Encode a protobuf payload whose text form contains "VARINT 4242" (and a NUL varint so raw bytes are not UTF-8 text).
+		protoPayload, err := protoscope.Encode("1:VARINT 0\n2:VARINT 4242\n3:LEN {\"live-proto-secret\"}\n")
+		if err != nil {
+			t.Fatalf("protoscope.Encode: %v", err)
+		}
+		msgID := uuid.Must(uuid.NewV7())
+		if err := repo.InsertStreamMessage(&domain.StreamMessage{
+			ID:        msgID,
+			PairID:    pairID,
+			Direction: domain.StreamDirectionResponse,
+			Framing:   "grpc",
+			Payload:   protoPayload,
+			CreatedAt: now,
+			Metadata:  map[string]any{},
+		}); err != nil {
+			t.Fatalf("InsertStreamMessage: %v", err)
+		}
+
+		// Simulate the debounced queue flushing while the streamed response is still live.
+		if err := repo.flushMessageIndexQueue(); err != nil {
+			t.Fatalf("flushMessageIndexQueue before InsertResponse: %v", err)
+		}
+		beforePage, err := repo.QueryStreamMessages(pairID, domain.StreamMessageQuery{
+			Text:  `payload:"VARINT 4242"`,
+			Limit: 10,
+		})
+		if err != nil {
+			t.Fatalf("QueryStreamMessages before InsertResponse: %v", err)
+		}
+		if len(beforePage.Items) != 0 {
+			t.Fatalf("\nwanted:\n0 matches before InsertResponse stores protobuf Content-Type\ngot:\n%d", len(beforePage.Items))
+		}
+
+		// Now commit the response with protobuf Content-Type; InsertResponse must re-queue the response stream message.
+		if err := repo.InsertResponse(&domain.ProxyResponse{
+			ID:          pairID,
+			Status:      "200 OK",
+			StatusCode:  200,
+			ContentType: "application/grpc",
+			Length:      "0",
+			Raw:         []byte("HTTP/1.1 200 OK\r\nContent-Type: application/grpc\r\n\r\n"),
+			RespondedAt: now,
+			Metadata:    map[string]any{},
+		}); err != nil {
+			t.Fatalf("InsertResponse: %v", err)
+		}
+
+		var pending int
+		if err := repo.reader.Get(&pending, `SELECT count(*) FROM message_index_pending WHERE kind = 'stream' AND message_id = ?`, msgID); err != nil || pending != 1 {
+			t.Fatalf("\nwanted:\nresponse stream message re-queued in message_index_pending (1)\ngot:\n%d, %v", pending, err)
+		}
+
+		// Scoped stream message query flushes pending and finds the protobuf text form.
+		afterStreamPage, err := repo.QueryStreamMessages(pairID, domain.StreamMessageQuery{
+			Text:  `payload:"VARINT 4242"`,
+			Limit: 10,
+		})
+		if err != nil {
+			t.Fatalf("QueryStreamMessages after InsertResponse: %v", err)
+		}
+		if len(afterStreamPage.Items) != 1 || afterStreamPage.Items[0].ID != msgID {
+			t.Fatalf("\nwanted:\n[%s]\ngot:\n%v", msgID, afterStreamPage.Items)
+		}
+
+		// Universal traffic query also finds the pair via stream_message and reports matched_in.
+		trafficPage, err := repo.ListTraffic(domain.TrafficQuery{
+			Text:  `stream_message:"VARINT 4242"`,
+			Limit: 10,
+		})
+		if err != nil {
+			t.Fatalf("ListTraffic after InsertResponse: %v", err)
+		}
+		if len(trafficPage.Items) != 1 || trafficPage.Items[0].ID != pairID {
+			t.Fatalf("\nwanted:\n[%s]\ngot:\n%v", pairID, trafficPage.Items)
+		}
+	})
 }
