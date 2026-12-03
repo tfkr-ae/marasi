@@ -41,12 +41,14 @@ func (t *queryTranslator) indexedTextRegex(lhs, rhs *expr.Expr, name, column, pa
 	// walks past, newest first, and not every candidate in the project.
 	bodyColumn, ok := parseBodyIndexColumn(column)
 	if !ok {
+		t.recordNoteProbe(noteProbeRegex, pattern)
 		// The note, the one indexed text field outside the body index.
 		search := t.indexSearch("traffic_annotation_index", column+" : ("+trigrams.String()+")")
 		t.bind(pattern)
 		return "request.id IN (" + search + ") AND " + noteRegexCheckFunction +
 			"((SELECT note FROM notes WHERE notes.request_id = request.id), ?)", nil
 	}
+	t.recordHTTPProbe(bodyColumn, true, pattern)
 	candidates := column + " : (" + trigrams.String() + ")"
 	t.windowed = t.walks(candidates)
 	search := t.indexSearch("traffic_index", candidates)

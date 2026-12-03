@@ -58,15 +58,48 @@ func init() {
 // and json_each handle rows stored as either TEXT or UTF-8 JSON BLOB.
 const testCaseTagsText = "CAST(tc.tags AS TEXT)"
 
+const (
+	findingTextWhereSQL = textContainsFunction + "(f.title, ?) OR " +
+		textContainsFunction + "(f.writeup, ?) OR " +
+		textContainsFunction + "(f.treatment_plan, ?) OR " +
+		textContainsFunction + "(f.cvss_vector, ?)"
+
+	findingRegexWhereSQL = regexMatchFunction + "(NULLIF(f.title, ''), ?) OR " +
+		regexMatchFunction + "(NULLIF(f.writeup, ''), ?) OR " +
+		regexMatchFunction + "(NULLIF(f.treatment_plan, ''), ?) OR " +
+		regexMatchFunction + "(NULLIF(f.cvss_vector, ''), ?)"
+
+	testCaseTextWhereSQL = textContainsFunction + "(tc.title, ?) OR " +
+		textContainsFunction + "(tc.description, ?) OR " +
+		textContainsFunction + "(tc.category, ?) OR " +
+		textContainsFunction + "(tc.note, ?) OR " +
+		"(CASE WHEN json_valid(" + testCaseTagsText + ") AND json_type(" + testCaseTagsText + ") = 'array' " +
+		"THEN EXISTS (SELECT 1 FROM json_each(" + testCaseTagsText + ") je WHERE je.type = 'text' AND " + textContainsFunction + "(je.value, ?)) " +
+		"ELSE 0 END)"
+
+	testCaseRegexWhereSQL = regexMatchFunction + "(NULLIF(tc.title, ''), ?) OR " +
+		regexMatchFunction + "(NULLIF(tc.description, ''), ?) OR " +
+		regexMatchFunction + "(NULLIF(tc.category, ''), ?) OR " +
+		regexMatchFunction + "(NULLIF(tc.note, ''), ?) OR " +
+		"(CASE WHEN json_valid(" + testCaseTagsText + ") AND json_type(" + testCaseTagsText + ") = 'array' " +
+		"THEN EXISTS (SELECT 1 FROM json_each(" + testCaseTagsText + ") je WHERE je.type = 'text' AND " + regexMatchFunction + "(je.value, ?)) " +
+		"ELSE 0 END)"
+
+	testCaseTagsPresentWhereSQL = "CASE WHEN json_valid(" + testCaseTagsText + ") AND json_type(" + testCaseTagsText + ") = 'array' " +
+		"THEN EXISTS (SELECT 1 FROM json_each(" + testCaseTagsText + ") je WHERE je.type = 'text') ELSE 0 END"
+
+	testCaseTagsMatchWhereSQL = "CASE WHEN json_valid(" + testCaseTagsText + ") AND json_type(" + testCaseTagsText + ") = 'array' " +
+		"THEN EXISTS (SELECT 1 FROM json_each(" + testCaseTagsText + ") je WHERE je.type = 'text' AND " + textEqualFoldFunction + "(je.value, ?)) ELSE 0 END"
+
+	testCaseTagsRegexWhereSQL = "CASE WHEN json_valid(" + testCaseTagsText + ") AND json_type(" + testCaseTagsText + ") = 'array' " +
+		"THEN EXISTS (SELECT 1 FROM json_each(" + testCaseTagsText + ") je WHERE je.type = 'text' AND " + regexMatchFunction + "(je.value, ?)) ELSE 0 END"
+)
+
 // findingTextSearch selects the ids of pairs linked to a finding whose title,
 // writeup, treatment_plan or cvss_vector contains term (case-insensitive).
 func (t *queryTranslator) findingTextSearch(term string) string {
 	t.bind(term, term, term, term)
-	return "SELECT fr.request_id FROM finding_requests fr JOIN findings f ON f.id = fr.finding_id WHERE " +
-		textContainsFunction + "(f.title, ?) OR " +
-		textContainsFunction + "(f.writeup, ?) OR " +
-		textContainsFunction + "(f.treatment_plan, ?) OR " +
-		textContainsFunction + "(f.cvss_vector, ?)"
+	return "SELECT fr.request_id FROM finding_requests fr JOIN findings f ON f.id = fr.finding_id WHERE " + findingTextWhereSQL
 }
 
 // testCaseTextSearch selects the ids of pairs linked to a test case whose
@@ -74,14 +107,7 @@ func (t *queryTranslator) findingTextSearch(term string) string {
 // term (case-insensitive).
 func (t *queryTranslator) testCaseTextSearch(term string) string {
 	t.bind(term, term, term, term, term)
-	return "SELECT tcr.request_id FROM test_case_requests tcr JOIN test_cases tc ON tc.id = tcr.test_case_id WHERE " +
-		textContainsFunction + "(tc.title, ?) OR " +
-		textContainsFunction + "(tc.description, ?) OR " +
-		textContainsFunction + "(tc.category, ?) OR " +
-		textContainsFunction + "(tc.note, ?) OR " +
-		"(CASE WHEN json_valid(" + testCaseTagsText + ") AND json_type(" + testCaseTagsText + ") = 'array' " +
-		"THEN EXISTS (SELECT 1 FROM json_each(" + testCaseTagsText + ") je WHERE je.type = 'text' AND " + textContainsFunction + "(je.value, ?)) " +
-		"ELSE 0 END)"
+	return "SELECT tcr.request_id FROM test_case_requests tcr JOIN test_cases tc ON tc.id = tcr.test_case_id WHERE " + testCaseTextWhereSQL
 }
 
 // validateFindingPath checks that path is empty or names a declared member of
@@ -114,6 +140,7 @@ func (t *queryTranslator) findingHas(e, lhs, rhs *expr.Expr, path []string) (str
 		}
 	}
 	if rhs.GetConstExpr().GetStringValue() == "*" && t.sourceToken(rhs) == "*" {
+		t.recordFindingProbe("1", nil)
 		return findingLinks.anyMember(), nil
 	}
 	term, ok := t.textTerm(rhs)
@@ -123,6 +150,7 @@ func (t *queryTranslator) findingHas(e, lhs, rhs *expr.Expr, path []string) (str
 	if term == "" {
 		return "", t.errorAt(rhs, "text term cannot be empty; use finding:* to match pairs linked to any finding")
 	}
+	t.recordFindingProbe(findingTextWhereSQL, []any{term, term, term, term})
 	return "request.id IN (" + t.findingTextSearch(term) + ")", nil
 }
 
@@ -138,6 +166,9 @@ func (t *queryTranslator) findingComparison(e *expr.Expr, op string, lhs, rhs *e
 		if err != nil {
 			return "", err
 		}
+		if op == "=" {
+			t.recordFindingProbe("fr.finding_id = ?", []any{id})
+		}
 		t.bind(id)
 		return negate(op, findingLinks.member()), nil
 	}
@@ -150,8 +181,12 @@ func (t *queryTranslator) findingComparison(e *expr.Expr, op string, lhs, rhs *e
 		if !ok {
 			return "", t.errorAt(rhs, "finding.severity needs a text value, for example finding.severity = \"high\"")
 		}
-		cond := "request.id IN (SELECT fr.request_id FROM finding_requests fr JOIN findings f ON f.id = fr.finding_id WHERE " +
-			t.matchExactText(trafficField{column: "f.severity", foldCase: true}, value) + ")"
+		argStart := len(t.args)
+		inner := t.matchExactText(trafficField{column: "f.severity", foldCase: true}, value)
+		if op == "=" {
+			t.recordFindingProbe(inner, t.args[argStart:])
+		}
+		cond := "request.id IN (SELECT fr.request_id FROM finding_requests fr JOIN findings f ON f.id = fr.finding_id WHERE " + inner + ")"
 		return negate(op, cond), nil
 	case "cvss_score":
 		value, err := t.numberLiteral(rhs, "finding.cvss_score")
@@ -162,6 +197,7 @@ func (t *queryTranslator) findingComparison(e *expr.Expr, op string, lhs, rhs *e
 		if op == "!=" {
 			return negate(op, "request.id IN (SELECT fr.request_id FROM finding_requests fr JOIN findings f ON f.id = fr.finding_id WHERE f.cvss_score = ?)"), nil
 		}
+		t.recordFindingProbe("f.cvss_score "+op+" ?", []any{value})
 		return "request.id IN (SELECT fr.request_id FROM finding_requests fr JOIN findings f ON f.id = fr.finding_id WHERE f.cvss_score " + op + " ?)", nil
 	}
 	return "", t.errorAt(lhs, "field %q has no member %q", "finding", path[0])
@@ -169,18 +205,16 @@ func (t *queryTranslator) findingComparison(e *expr.Expr, op string, lhs, rhs *e
 
 func (t *queryTranslator) findingRegex(lhs *expr.Expr, pattern string, path []string) (string, error) {
 	if len(path) == 0 {
+		t.recordFindingProbe(findingRegexWhereSQL, []any{pattern, pattern, pattern, pattern})
 		t.bind(pattern, pattern, pattern, pattern)
-		return "request.id IN (SELECT fr.request_id FROM finding_requests fr JOIN findings f ON f.id = fr.finding_id WHERE " +
-			regexMatchFunction + "(NULLIF(f.title, ''), ?) OR " +
-			regexMatchFunction + "(NULLIF(f.writeup, ''), ?) OR " +
-			regexMatchFunction + "(NULLIF(f.treatment_plan, ''), ?) OR " +
-			regexMatchFunction + "(NULLIF(f.cvss_vector, ''), ?))", nil
+		return "request.id IN (SELECT fr.request_id FROM finding_requests fr JOIN findings f ON f.id = fr.finding_id WHERE " + findingRegexWhereSQL + ")", nil
 	}
 	switch path[0] {
 	case "severity":
+		inner := regexMatchFunction + "(NULLIF(f.severity, ''), ?)"
+		t.recordFindingProbe(inner, []any{pattern})
 		t.bind(pattern)
-		return "request.id IN (SELECT fr.request_id FROM finding_requests fr JOIN findings f ON f.id = fr.finding_id WHERE " +
-			regexMatchFunction + "(NULLIF(f.severity, ''), ?))", nil
+		return "request.id IN (SELECT fr.request_id FROM finding_requests fr JOIN findings f ON f.id = fr.finding_id WHERE " + inner + ")", nil
 	case "cvss_score":
 		return "", t.errorAt(lhs, "regex is not supported on finding.cvss_score; use it on a text field such as host or path, or on status_code")
 	}
@@ -233,9 +267,9 @@ func (t *queryTranslator) testCaseHas(e, lhs, rhs *expr.Expr, path []string) (st
 			return "", t.errorAt(e, "operator : is not supported on test_case.category; use = or !=, with * at the start or end")
 		case "tags":
 			if rhs.GetConstExpr().GetStringValue() == "*" && t.sourceToken(rhs) == "*" {
+				t.recordTestCaseProbe(testCaseTagsPresentWhereSQL, nil)
 				return "request.id IN (SELECT tcr.request_id FROM test_case_requests tcr JOIN test_cases tc ON tc.id = tcr.test_case_id WHERE " +
-					"CASE WHEN json_valid(" + testCaseTagsText + ") AND json_type(" + testCaseTagsText + ") = 'array' " +
-					"THEN EXISTS (SELECT 1 FROM json_each(" + testCaseTagsText + ") je WHERE je.type = 'text') ELSE 0 END)", nil
+					testCaseTagsPresentWhereSQL + ")", nil
 			}
 			term, ok := t.textTerm(rhs)
 			if !ok {
@@ -244,13 +278,14 @@ func (t *queryTranslator) testCaseHas(e, lhs, rhs *expr.Expr, path []string) (st
 			if term == "" {
 				return "", t.errorAt(rhs, "tag cannot be empty; use test_case.tags:* to match pairs linked to any tagged test case")
 			}
+			t.recordTestCaseProbe(testCaseTagsMatchWhereSQL, []any{term})
 			t.bind(term)
 			return "request.id IN (SELECT tcr.request_id FROM test_case_requests tcr JOIN test_cases tc ON tc.id = tcr.test_case_id WHERE " +
-				"CASE WHEN json_valid(" + testCaseTagsText + ") AND json_type(" + testCaseTagsText + ") = 'array' " +
-				"THEN EXISTS (SELECT 1 FROM json_each(" + testCaseTagsText + ") je WHERE je.type = 'text' AND " + textEqualFoldFunction + "(je.value, ?)) ELSE 0 END)", nil
+				testCaseTagsMatchWhereSQL + ")", nil
 		}
 	}
 	if rhs.GetConstExpr().GetStringValue() == "*" && t.sourceToken(rhs) == "*" {
+		t.recordTestCaseProbe("1", nil)
 		return testCaseLinks.anyMember(), nil
 	}
 	term, ok := t.textTerm(rhs)
@@ -260,6 +295,7 @@ func (t *queryTranslator) testCaseHas(e, lhs, rhs *expr.Expr, path []string) (st
 	if term == "" {
 		return "", t.errorAt(rhs, "text term cannot be empty; use test_case:* to match pairs linked to any test case")
 	}
+	t.recordTestCaseProbe(testCaseTextWhereSQL, []any{term, term, term, term, term})
 	return "request.id IN (" + t.testCaseTextSearch(term) + ")", nil
 }
 
@@ -275,6 +311,9 @@ func (t *queryTranslator) testCaseComparison(e *expr.Expr, op string, lhs, rhs *
 		if err != nil {
 			return "", err
 		}
+		if op == "=" {
+			t.recordTestCaseProbe("tcr.test_case_id = ?", []any{id})
+		}
 		t.bind(id)
 		return negate(op, testCaseLinks.member()), nil
 	}
@@ -287,8 +326,12 @@ func (t *queryTranslator) testCaseComparison(e *expr.Expr, op string, lhs, rhs *
 		if !ok {
 			return "", t.errorAt(rhs, "test_case.category needs a text value, for example test_case.category = \"Authentication\"")
 		}
-		cond := "request.id IN (SELECT tcr.request_id FROM test_case_requests tcr JOIN test_cases tc ON tc.id = tcr.test_case_id WHERE " +
-			t.matchExactText(trafficField{column: "tc.category"}, value) + ")"
+		argStart := len(t.args)
+		inner := t.matchExactText(trafficField{column: "tc.category"}, value)
+		if op == "=" {
+			t.recordTestCaseProbe(inner, t.args[argStart:])
+		}
+		cond := "request.id IN (SELECT tcr.request_id FROM test_case_requests tcr JOIN test_cases tc ON tc.id = tcr.test_case_id WHERE " + inner + ")"
 		return negate(op, cond), nil
 	case "tags":
 		return "", t.errorAt(e, "operator %s is not supported on test_case.tags; use :, for example test_case.tags:\"owasp\" or test_case.tags:*", op)
@@ -298,27 +341,20 @@ func (t *queryTranslator) testCaseComparison(e *expr.Expr, op string, lhs, rhs *
 
 func (t *queryTranslator) testCaseRegex(lhs *expr.Expr, pattern string, path []string) (string, error) {
 	if len(path) == 0 {
+		t.recordTestCaseProbe(testCaseRegexWhereSQL, []any{pattern, pattern, pattern, pattern, pattern})
 		t.bind(pattern, pattern, pattern, pattern, pattern)
-		return "request.id IN (SELECT tcr.request_id FROM test_case_requests tcr JOIN test_cases tc ON tc.id = tcr.test_case_id WHERE " +
-			regexMatchFunction + "(NULLIF(tc.title, ''), ?) OR " +
-			regexMatchFunction + "(NULLIF(tc.description, ''), ?) OR " +
-			regexMatchFunction + "(NULLIF(tc.category, ''), ?) OR " +
-			regexMatchFunction + "(NULLIF(tc.note, ''), ?) OR " +
-			"(CASE WHEN json_valid(" + testCaseTagsText + ") AND json_type(" + testCaseTagsText + ") = 'array' " +
-			"THEN EXISTS (SELECT 1 FROM json_each(" + testCaseTagsText + ") je WHERE je.type = 'text' AND " + regexMatchFunction + "(je.value, ?)) " +
-			"ELSE 0 END))", nil
+		return "request.id IN (SELECT tcr.request_id FROM test_case_requests tcr JOIN test_cases tc ON tc.id = tcr.test_case_id WHERE " + testCaseRegexWhereSQL + ")", nil
 	}
 	switch path[0] {
 	case "category":
+		inner := regexMatchFunction + "(NULLIF(tc.category, ''), ?)"
+		t.recordTestCaseProbe(inner, []any{pattern})
 		t.bind(pattern)
-		return "request.id IN (SELECT tcr.request_id FROM test_case_requests tcr JOIN test_cases tc ON tc.id = tcr.test_case_id WHERE " +
-			regexMatchFunction + "(NULLIF(tc.category, ''), ?))", nil
+		return "request.id IN (SELECT tcr.request_id FROM test_case_requests tcr JOIN test_cases tc ON tc.id = tcr.test_case_id WHERE " + inner + ")", nil
 	case "tags":
+		t.recordTestCaseProbe(testCaseTagsRegexWhereSQL, []any{pattern})
 		t.bind(pattern)
-		return "request.id IN (SELECT tcr.request_id FROM test_case_requests tcr JOIN test_cases tc ON tc.id = tcr.test_case_id WHERE " +
-			"CASE WHEN json_valid(" + testCaseTagsText + ") AND json_type(" + testCaseTagsText + ") = 'array' " +
-			"THEN EXISTS (SELECT 1 FROM json_each(" + testCaseTagsText + ") je WHERE je.type = 'text' AND " + regexMatchFunction + "(je.value, ?)) " +
-			"ELSE 0 END)", nil
+		return "request.id IN (SELECT tcr.request_id FROM test_case_requests tcr JOIN test_cases tc ON tc.id = tcr.test_case_id WHERE " + testCaseTagsRegexWhereSQL + ")", nil
 	}
 	return "", t.errorAt(lhs, "field %q has no member %q", "test_case", path[0])
 }

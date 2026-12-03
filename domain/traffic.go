@@ -359,6 +359,10 @@ type RequestResponseSummary struct {
 	GRPCStatus *int
 	// IndexCut is as in RequestResponseRow.
 	IndexCut IndexCut
+	// MatchedIn lists the canonical sources (sorted, deduplicated) that matched
+	// a positive content or cross-source query condition, or nil when the query
+	// had none.
+	MatchedIn []string
 }
 
 // ContentTypeCount is the number of request-response pairs with one response

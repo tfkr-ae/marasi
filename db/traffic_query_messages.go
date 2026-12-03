@@ -181,6 +181,7 @@ func (t *queryTranslator) messageTextRegex(rhs *expr.Expr, name, kind, pattern s
 	}
 	t.text = true
 	candidates := trigrams.String()
+	t.recordMessageProbe(kind, messageProbe{kind: messageProbeRegex, value: pattern, trigramMatch: candidates})
 	switch kind {
 	case messageKindWebSocket:
 		t.bind(candidates, kind)
@@ -210,6 +211,7 @@ func (t *queryTranslator) messageHas(lhs, rhs *expr.Expr, name, kind string, pat
 		return "", t.errorAt(lhs, "field %q has no member %q", name, path[0])
 	}
 	if t.sourceToken(rhs) == "*" {
+		t.recordMessageProbe(kind, messageProbe{kind: messageProbePresence})
 		switch kind {
 		case messageKindWebSocket:
 			return webSocketMessageExists, nil
@@ -224,6 +226,7 @@ func (t *queryTranslator) messageHas(lhs, rhs *expr.Expr, name, kind string, pat
 	if utf8.RuneCountInString(term) < minTextTermLength {
 		return "", t.errorAt(rhs, "text term %q is shorter than %d characters; search for a longer term", term, minTextTermLength)
 	}
+	t.recordMessageProbe(kind, messageProbe{kind: messageProbeText, value: term})
 	phrase := `"` + strings.ReplaceAll(term, `"`, `""`) + `"`
 	return "request.id IN (" + t.messageSearch(kind, term, phrase) + ")", nil
 }

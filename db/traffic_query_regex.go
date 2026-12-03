@@ -2,6 +2,7 @@ package db
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -92,6 +93,7 @@ func (t *queryTranslator) regex(e *expr.Expr, args []*expr.Expr) (string, error)
 		if err != nil {
 			return "", err
 		}
+		t.recordMetadataProbe(metadataProbe{kind: metadataProbeRegex, path: slices.Clone(path), value: pattern})
 		// Only a JSON string matches. CASE settles the type first, because
 		// json_extract gives a number its value and an object its JSON text,
 		// either of which a pattern could match.
