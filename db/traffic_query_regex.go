@@ -34,14 +34,30 @@ func (t *queryTranslator) regex(e *expr.Expr, args []*expr.Expr) (string, error)
 	if err != nil {
 		return "", err
 	}
-	if field.kind != fieldMetadata && len(path) > 0 {
-		return "", t.errorAt(lhs, "field %q has no member %q", name, path[0])
+	switch field.kind {
+	case fieldMetadata:
+	case fieldFinding:
+		if err := t.validateFindingPath(lhs, path); err != nil {
+			return "", err
+		}
+	case fieldTestCase:
+		if err := t.validateTestCasePath(lhs, path); err != nil {
+			return "", err
+		}
+	default:
+		if len(path) > 0 {
+			return "", t.errorAt(lhs, "field %q has no member %q", name, path[0])
+		}
 	}
 	// The pattern is checked before the field kind, so a pattern error is
 	// reported however the field is later supported.
 	constant, ok := rhs.GetConstExpr().GetConstantKind().(*expr.Constant_StringValue)
 	if !ok {
-		example := name + `, "^/api/"`
+		fullName := name
+		if len(path) > 0 {
+			fullName = name + "." + strings.Join(path, ".")
+		}
+		example := fullName + `, "^/api/"`
 		if field.kind == fieldMetadata {
 			// regex(metadata, …) with no key is refused, so the example
 			// names a key.
@@ -94,6 +110,10 @@ func (t *queryTranslator) regex(e *expr.Expr, args []*expr.Expr) (string, error)
 		return regexMatchFunction + "(CAST(" + field.column + " AS TEXT), ?)", nil
 	case fieldIndexedText:
 		return t.indexedTextRegex(lhs, rhs, name, field.column, pattern)
+	case fieldFinding:
+		return t.findingRegex(lhs, pattern, path)
+	case fieldTestCase:
+		return t.testCaseRegex(lhs, pattern, path)
 	}
 	return "", t.errorAt(lhs, "regex is not supported on %s; use it on a text field such as host or path, or on status_code", name)
 }

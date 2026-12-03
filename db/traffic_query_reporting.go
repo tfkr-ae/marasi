@@ -1,0 +1,324 @@
+package db
+
+import (
+	"database/sql/driver"
+	"fmt"
+	"strings"
+
+	expr "google.golang.org/genproto/googleapis/api/expr/v1alpha1"
+	"modernc.org/sqlite"
+)
+
+// textContainsFunction is the SQL function that checks whether a text column
+// contains a search term, ignoring Unicode case. It returns 0 for NULL values.
+const textContainsFunction = "text_contains"
+
+// textEqualFoldFunction is the SQL function that checks whether a text value
+// equals a search term, ignoring Unicode case. It returns 0 for NULL values.
+const textEqualFoldFunction = "text_equal_fold"
+
+func init() {
+	sqlite.MustRegisterDeterministicScalarFunction(textContainsFunction, 2, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		term, ok := args[1].(string)
+		if !ok {
+			return nil, fmt.Errorf("calling %s: term is %T, not text", textContainsFunction, args[1])
+		}
+		switch value := args[0].(type) {
+		case nil:
+			return int64(0), nil
+		case string:
+			if strings.Contains(strings.ToLower(value), strings.ToLower(term)) {
+				return int64(1), nil
+			}
+			return int64(0), nil
+		default:
+			return nil, fmt.Errorf("calling %s: value is %T, not text", textContainsFunction, args[0])
+		}
+	})
+	sqlite.MustRegisterDeterministicScalarFunction(textEqualFoldFunction, 2, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		term, ok := args[1].(string)
+		if !ok {
+			return nil, fmt.Errorf("calling %s: term is %T, not text", textEqualFoldFunction, args[1])
+		}
+		switch value := args[0].(type) {
+		case nil:
+			return int64(0), nil
+		case string:
+			if strings.EqualFold(value, term) {
+				return int64(1), nil
+			}
+			return int64(0), nil
+		default:
+			return nil, fmt.Errorf("calling %s: value is %T, not text", textEqualFoldFunction, args[0])
+		}
+	})
+}
+
+// testCaseTagsText converts test_cases.tags to TEXT so json_valid, json_type
+// and json_each handle rows stored as either TEXT or UTF-8 JSON BLOB.
+const testCaseTagsText = "CAST(tc.tags AS TEXT)"
+
+// findingTextSearch selects the ids of pairs linked to a finding whose title,
+// writeup, treatment_plan or cvss_vector contains term (case-insensitive).
+func (t *queryTranslator) findingTextSearch(term string) string {
+	t.bind(term, term, term, term)
+	return "SELECT fr.request_id FROM finding_requests fr JOIN findings f ON f.id = fr.finding_id WHERE " +
+		textContainsFunction + "(f.title, ?) OR " +
+		textContainsFunction + "(f.writeup, ?) OR " +
+		textContainsFunction + "(f.treatment_plan, ?) OR " +
+		textContainsFunction + "(f.cvss_vector, ?)"
+}
+
+// testCaseTextSearch selects the ids of pairs linked to a test case whose
+// title, description, category, tags (JSON array elements) or note contains
+// term (case-insensitive).
+func (t *queryTranslator) testCaseTextSearch(term string) string {
+	t.bind(term, term, term, term, term)
+	return "SELECT tcr.request_id FROM test_case_requests tcr JOIN test_cases tc ON tc.id = tcr.test_case_id WHERE " +
+		textContainsFunction + "(tc.title, ?) OR " +
+		textContainsFunction + "(tc.description, ?) OR " +
+		textContainsFunction + "(tc.category, ?) OR " +
+		textContainsFunction + "(tc.note, ?) OR " +
+		"(CASE WHEN json_valid(" + testCaseTagsText + ") AND json_type(" + testCaseTagsText + ") = 'array' " +
+		"THEN EXISTS (SELECT 1 FROM json_each(" + testCaseTagsText + ") je WHERE je.type = 'text' AND " + textContainsFunction + "(je.value, ?)) " +
+		"ELSE 0 END)"
+}
+
+// validateFindingPath checks that path is empty or names a declared member of
+// finding (severity or cvss_score).
+func (t *queryTranslator) validateFindingPath(lhs *expr.Expr, path []string) error {
+	if len(path) == 0 {
+		return nil
+	}
+	switch path[0] {
+	case "severity", "cvss_score":
+		if len(path) > 1 {
+			return t.errorAt(lhs, "field %q has no member %q", "finding."+path[0], path[1])
+		}
+		return nil
+	default:
+		return t.errorAt(lhs, "field %q has no member %q", "finding", path[0])
+	}
+}
+
+func (t *queryTranslator) findingHas(e, lhs, rhs *expr.Expr, path []string) (string, error) {
+	if err := t.validateFindingPath(lhs, path); err != nil {
+		return "", err
+	}
+	if len(path) == 1 {
+		switch path[0] {
+		case "severity":
+			return "", t.errorAt(e, "operator : is not supported on finding.severity; use = or !=, with * at the start or end")
+		case "cvss_score":
+			return "", t.errorAt(e, "operator : is not supported on finding.cvss_score; use = or another comparison")
+		}
+	}
+	if rhs.GetConstExpr().GetStringValue() == "*" && t.sourceToken(rhs) == "*" {
+		return findingLinks.anyMember(), nil
+	}
+	term, ok := t.textTerm(rhs)
+	if !ok {
+		return "", t.errorAt(rhs, "expected text to search for, for example finding:\"IDOR\"")
+	}
+	if term == "" {
+		return "", t.errorAt(rhs, "text term cannot be empty; use finding:* to match pairs linked to any finding")
+	}
+	return "request.id IN (" + t.findingTextSearch(term) + ")", nil
+}
+
+func (t *queryTranslator) findingComparison(e *expr.Expr, op string, lhs, rhs *expr.Expr, path []string) (string, error) {
+	if err := t.validateFindingPath(lhs, path); err != nil {
+		return "", err
+	}
+	if len(path) == 0 {
+		if op != "=" && op != "!=" {
+			return "", t.errorAt(e, "operator %s is not supported on finding; use =, !=, or finding:*", op)
+		}
+		id, err := t.linkTargetID(rhs, "finding", findingLinks.noun)
+		if err != nil {
+			return "", err
+		}
+		t.bind(id)
+		return negate(op, findingLinks.member()), nil
+	}
+	switch path[0] {
+	case "severity":
+		if op != "=" && op != "!=" {
+			return "", t.errorAt(e, "operator %s is not supported on finding.severity; use = or !=", op)
+		}
+		value, ok := literalText(rhs)
+		if !ok {
+			return "", t.errorAt(rhs, "finding.severity needs a text value, for example finding.severity = \"high\"")
+		}
+		cond := "request.id IN (SELECT fr.request_id FROM finding_requests fr JOIN findings f ON f.id = fr.finding_id WHERE " +
+			t.matchExactText(trafficField{column: "f.severity", foldCase: true}, value) + ")"
+		return negate(op, cond), nil
+	case "cvss_score":
+		value, err := t.numberLiteral(rhs, "finding.cvss_score")
+		if err != nil {
+			return "", err
+		}
+		t.bind(value)
+		if op == "!=" {
+			return negate(op, "request.id IN (SELECT fr.request_id FROM finding_requests fr JOIN findings f ON f.id = fr.finding_id WHERE f.cvss_score = ?)"), nil
+		}
+		return "request.id IN (SELECT fr.request_id FROM finding_requests fr JOIN findings f ON f.id = fr.finding_id WHERE f.cvss_score " + op + " ?)", nil
+	}
+	return "", t.errorAt(lhs, "field %q has no member %q", "finding", path[0])
+}
+
+func (t *queryTranslator) findingRegex(lhs *expr.Expr, pattern string, path []string) (string, error) {
+	if len(path) == 0 {
+		t.bind(pattern, pattern, pattern, pattern)
+		return "request.id IN (SELECT fr.request_id FROM finding_requests fr JOIN findings f ON f.id = fr.finding_id WHERE " +
+			regexMatchFunction + "(NULLIF(f.title, ''), ?) OR " +
+			regexMatchFunction + "(NULLIF(f.writeup, ''), ?) OR " +
+			regexMatchFunction + "(NULLIF(f.treatment_plan, ''), ?) OR " +
+			regexMatchFunction + "(NULLIF(f.cvss_vector, ''), ?))", nil
+	}
+	switch path[0] {
+	case "severity":
+		t.bind(pattern)
+		return "request.id IN (SELECT fr.request_id FROM finding_requests fr JOIN findings f ON f.id = fr.finding_id WHERE " +
+			regexMatchFunction + "(NULLIF(f.severity, ''), ?))", nil
+	case "cvss_score":
+		return "", t.errorAt(lhs, "regex is not supported on finding.cvss_score; use it on a text field such as host or path, or on status_code")
+	}
+	return "", t.errorAt(lhs, "field %q has no member %q", "finding", path[0])
+}
+
+// numberLiteral returns the numeric value of an integer or floating-point
+// constant expression.
+func (t *queryTranslator) numberLiteral(e *expr.Expr, name string) (float64, error) {
+	constant := e.GetConstExpr()
+	if constant == nil {
+		return 0, t.errorAt(e, "%s needs a number, for example %s >= 7.0", name, name)
+	}
+	switch v := constant.GetConstantKind().(type) {
+	case *expr.Constant_Int64Value:
+		return float64(v.Int64Value), nil
+	case *expr.Constant_Uint64Value:
+		return float64(v.Uint64Value), nil
+	case *expr.Constant_DoubleValue:
+		return v.DoubleValue, nil
+	default:
+		return 0, t.errorAt(e, "%s needs a number, for example %s >= 7.0", name, name)
+	}
+}
+
+// validateTestCasePath checks that path is empty or names a declared member of
+// test_case (category or tags).
+func (t *queryTranslator) validateTestCasePath(lhs *expr.Expr, path []string) error {
+	if len(path) == 0 {
+		return nil
+	}
+	switch path[0] {
+	case "category", "tags":
+		if len(path) > 1 {
+			return t.errorAt(lhs, "field %q has no member %q", "test_case."+path[0], path[1])
+		}
+		return nil
+	default:
+		return t.errorAt(lhs, "field %q has no member %q", "test_case", path[0])
+	}
+}
+
+func (t *queryTranslator) testCaseHas(e, lhs, rhs *expr.Expr, path []string) (string, error) {
+	if err := t.validateTestCasePath(lhs, path); err != nil {
+		return "", err
+	}
+	if len(path) == 1 {
+		switch path[0] {
+		case "category":
+			return "", t.errorAt(e, "operator : is not supported on test_case.category; use = or !=, with * at the start or end")
+		case "tags":
+			if rhs.GetConstExpr().GetStringValue() == "*" && t.sourceToken(rhs) == "*" {
+				return "request.id IN (SELECT tcr.request_id FROM test_case_requests tcr JOIN test_cases tc ON tc.id = tcr.test_case_id WHERE " +
+					"CASE WHEN json_valid(" + testCaseTagsText + ") AND json_type(" + testCaseTagsText + ") = 'array' " +
+					"THEN EXISTS (SELECT 1 FROM json_each(" + testCaseTagsText + ") je WHERE je.type = 'text') ELSE 0 END)", nil
+			}
+			term, ok := t.textTerm(rhs)
+			if !ok {
+				return "", t.errorAt(rhs, "expected a tag to search for, for example test_case.tags:\"owasp\"")
+			}
+			if term == "" {
+				return "", t.errorAt(rhs, "tag cannot be empty; use test_case.tags:* to match pairs linked to any tagged test case")
+			}
+			t.bind(term)
+			return "request.id IN (SELECT tcr.request_id FROM test_case_requests tcr JOIN test_cases tc ON tc.id = tcr.test_case_id WHERE " +
+				"CASE WHEN json_valid(" + testCaseTagsText + ") AND json_type(" + testCaseTagsText + ") = 'array' " +
+				"THEN EXISTS (SELECT 1 FROM json_each(" + testCaseTagsText + ") je WHERE je.type = 'text' AND " + textEqualFoldFunction + "(je.value, ?)) ELSE 0 END)", nil
+		}
+	}
+	if rhs.GetConstExpr().GetStringValue() == "*" && t.sourceToken(rhs) == "*" {
+		return testCaseLinks.anyMember(), nil
+	}
+	term, ok := t.textTerm(rhs)
+	if !ok {
+		return "", t.errorAt(rhs, "expected text to search for, for example test_case:\"oauth\"")
+	}
+	if term == "" {
+		return "", t.errorAt(rhs, "text term cannot be empty; use test_case:* to match pairs linked to any test case")
+	}
+	return "request.id IN (" + t.testCaseTextSearch(term) + ")", nil
+}
+
+func (t *queryTranslator) testCaseComparison(e *expr.Expr, op string, lhs, rhs *expr.Expr, path []string) (string, error) {
+	if err := t.validateTestCasePath(lhs, path); err != nil {
+		return "", err
+	}
+	if len(path) == 0 {
+		if op != "=" && op != "!=" {
+			return "", t.errorAt(e, "operator %s is not supported on test_case; use =, !=, or test_case:*", op)
+		}
+		id, err := t.linkTargetID(rhs, "test_case", testCaseLinks.noun)
+		if err != nil {
+			return "", err
+		}
+		t.bind(id)
+		return negate(op, testCaseLinks.member()), nil
+	}
+	switch path[0] {
+	case "category":
+		if op != "=" && op != "!=" {
+			return "", t.errorAt(e, "operator %s is not supported on test_case.category; use = or !=", op)
+		}
+		value, ok := literalText(rhs)
+		if !ok {
+			return "", t.errorAt(rhs, "test_case.category needs a text value, for example test_case.category = \"Authentication\"")
+		}
+		cond := "request.id IN (SELECT tcr.request_id FROM test_case_requests tcr JOIN test_cases tc ON tc.id = tcr.test_case_id WHERE " +
+			t.matchExactText(trafficField{column: "tc.category"}, value) + ")"
+		return negate(op, cond), nil
+	case "tags":
+		return "", t.errorAt(e, "operator %s is not supported on test_case.tags; use :, for example test_case.tags:\"owasp\" or test_case.tags:*", op)
+	}
+	return "", t.errorAt(lhs, "field %q has no member %q", "test_case", path[0])
+}
+
+func (t *queryTranslator) testCaseRegex(lhs *expr.Expr, pattern string, path []string) (string, error) {
+	if len(path) == 0 {
+		t.bind(pattern, pattern, pattern, pattern, pattern)
+		return "request.id IN (SELECT tcr.request_id FROM test_case_requests tcr JOIN test_cases tc ON tc.id = tcr.test_case_id WHERE " +
+			regexMatchFunction + "(NULLIF(tc.title, ''), ?) OR " +
+			regexMatchFunction + "(NULLIF(tc.description, ''), ?) OR " +
+			regexMatchFunction + "(NULLIF(tc.category, ''), ?) OR " +
+			regexMatchFunction + "(NULLIF(tc.note, ''), ?) OR " +
+			"(CASE WHEN json_valid(" + testCaseTagsText + ") AND json_type(" + testCaseTagsText + ") = 'array' " +
+			"THEN EXISTS (SELECT 1 FROM json_each(" + testCaseTagsText + ") je WHERE je.type = 'text' AND " + regexMatchFunction + "(je.value, ?)) " +
+			"ELSE 0 END))", nil
+	}
+	switch path[0] {
+	case "category":
+		t.bind(pattern)
+		return "request.id IN (SELECT tcr.request_id FROM test_case_requests tcr JOIN test_cases tc ON tc.id = tcr.test_case_id WHERE " +
+			regexMatchFunction + "(NULLIF(tc.category, ''), ?))", nil
+	case "tags":
+		t.bind(pattern)
+		return "request.id IN (SELECT tcr.request_id FROM test_case_requests tcr JOIN test_cases tc ON tc.id = tcr.test_case_id WHERE " +
+			"CASE WHEN json_valid(" + testCaseTagsText + ") AND json_type(" + testCaseTagsText + ") = 'array' " +
+			"THEN EXISTS (SELECT 1 FROM json_each(" + testCaseTagsText + ") je WHERE je.type = 'text' AND " + regexMatchFunction + "(je.value, ?)) " +
+			"ELSE 0 END)", nil
+	}
+	return "", t.errorAt(lhs, "field %q has no member %q", "test_case", path[0])
+}
