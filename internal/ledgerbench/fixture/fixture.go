@@ -113,6 +113,38 @@ type Manifest struct {
 	LargeTestCase      uuid.UUID `json:"large_test_case"`
 	LargeTestCasePairs int       `json:"large_test_case_pairs"`
 
+	// Universal Ledger search facts (findings, test cases, WebSocket messages,
+	// stream messages, and multi-source matched_in hits).
+	RareFindingTerm       string `json:"rare_finding_term"`
+	RareFindingTermPairs  int    `json:"rare_finding_term_pairs"`
+	RareTestCaseTerm      string `json:"rare_test_case_term"`
+	RareTestCaseTermPairs int    `json:"rare_test_case_term_pairs"`
+	RareTestCaseTag       string `json:"rare_test_case_tag"`
+
+	HighVolumeWSConnection uuid.UUID `json:"high_volume_ws_connection"`
+	HighVolumeWSPair       uuid.UUID `json:"high_volume_ws_pair"`
+	HighVolumeWSMessages   int       `json:"high_volume_ws_messages"`
+	LongLivedWSConnection  uuid.UUID `json:"long_lived_ws_connection"`
+	LongLivedWSPair        uuid.UUID `json:"long_lived_ws_pair"`
+	LongLivedWSTerm        string    `json:"long_lived_ws_term"`
+	RareWSTerm             string    `json:"rare_ws_term"`
+	CommonWSTerm           string    `json:"common_ws_term"`
+	WSRegexPattern         string    `json:"ws_regex_pattern"`
+
+	LargeProtoStreamPair     uuid.UUID `json:"large_proto_stream_pair"`
+	LargeProtoStreamMessages int       `json:"large_proto_stream_messages"`
+	LargeSSEStreamPair       uuid.UUID `json:"large_sse_stream_pair"`
+	LargeSSEStreamMessages   int       `json:"large_sse_stream_messages"`
+	RareStreamTerm           string    `json:"rare_stream_term"`
+	RareStreamSSETerm        string    `json:"rare_stream_sse_term"`
+	RareStreamNDJSONTerm     string    `json:"rare_stream_ndjson_term"`
+	CommonStreamTerm         string    `json:"common_stream_term"`
+	StreamRegexPattern       string    `json:"stream_regex_pattern"`
+
+	// MultiSourceTerm is planted across all ten matched_in sources in the
+	// newest half so page 1 exercises multi-source provenance evaluation.
+	MultiSourceTerm string `json:"multi_source_term"`
+
 	// ExcludedStretches are runs of pairs whose content types are all in the
 	// seeded exclusion: 1% and 10% of pairs (10k and 100k at the reference
 	// size). A read as of Newest sees the stretch as the newest pairs.
@@ -219,13 +251,18 @@ func NewPairs(seed uint64, n int, after time.Time, bodyBytes int) []Pair {
 }
 
 type builder struct {
-	repo     *db.Repository
-	seed     uint64
-	plans    []pairPlan
-	hosts    hostTable
-	layout   layout
-	progress func(string, int, int)
-	runs     []uuid.UUID
+	repo             *db.Repository
+	seed             uint64
+	plans            []pairPlan
+	hosts            hostTable
+	layout           layout
+	progress         func(string, int, int)
+	runs             []uuid.UUID
+	highVolumeWSConn uuid.UUID
+	highVolumeWSMsgs int
+	longLivedWSConn  uuid.UUID
+	largeProtoMsgs   int
+	largeSSEMsgs     int
 }
 
 // captured is one pair as the proxy would hand it to the repository.
@@ -242,6 +279,9 @@ func (b *builder) build() (*Manifest, error) {
 		return nil, err
 	}
 	manifest := b.manifest()
+	if err := b.lateWebSocketMessages(manifest); err != nil {
+		return nil, err
+	}
 	if err := b.annotate(manifest); err != nil {
 		return nil, err
 	}
@@ -304,6 +344,11 @@ func (b *builder) capture() error {
 			}
 			if plan.websocket {
 				if err := b.websocket(i); err != nil {
+					return err
+				}
+			}
+			if plan.streamKind != streamNone {
+				if err := b.streamPair(i); err != nil {
 					return err
 				}
 			}
@@ -396,9 +441,13 @@ func (b *builder) capturedPair(i int) *captured {
 	var reqBody []byte
 	reqType := ""
 	if plan.reqBodySize > 0 {
-		if plan.burst > 0 || rng.Float64() < 0.7 {
+		reqPlant := ""
+		if plan.multiSourceMask&multiReqBody != 0 {
+			reqPlant = multiSourceTerm
+		}
+		if reqPlant != "" || plan.burst > 0 || rng.Float64() < 0.7 {
 			reqType = "application/json"
-			reqBody = textBody(rng, bodyJSON, plan.reqBodySize, "")
+			reqBody = textBody(rng, bodyJSON, plan.reqBodySize, reqPlant)
 		} else {
 			reqType = "application/x-www-form-urlencoded"
 			var form strings.Builder
@@ -416,6 +465,9 @@ func (b *builder) capturedPair(i int) *captured {
 	if plan.websocket {
 		head.WriteString("Connection: Upgrade\r\nUpgrade: websocket\r\nSec-Websocket-Version: 13\r\nSec-Websocket-Key: " + hexString(rng, 22) + "==\r\n")
 	}
+	if plan.multiSourceMask&multiReqHead != 0 {
+		head.WriteString("X-Trace-Tag: " + multiSourceTerm + "\r\n")
+	}
 	fmt.Fprintf(&head, "User-Agent: %s\r\nAccept: */*\r\nAccept-Encoding: gzip, deflate, br, zstd\r\n", userAgents[rng.IntN(len(userAgents))])
 	if rng.Float64() < 0.6 {
 		fmt.Fprintf(&head, "Cookie: session=%s; theme=%s\r\n", hexString(rng, 32), word(rng))
@@ -423,8 +475,17 @@ func (b *builder) capturedPair(i int) *captured {
 	if rng.Float64() < 0.3 {
 		fmt.Fprintf(&head, "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.%s.%s\r\n", hexString(rng, 48), hexString(rng, 32))
 	}
-	if reqBody != nil {
-		fmt.Fprintf(&head, "Content-Type: %s\r\nContent-Length: %d\r\n", reqType, len(reqBody))
+	switch plan.streamKind {
+	case streamProtoRegular, streamProtoLarge:
+		head.WriteString("Content-Type: application/grpc\r\nTE: trailers\r\n")
+	case streamSSERegular, streamSSELarge:
+		head.WriteString("Accept: text/event-stream\r\n")
+	case streamNDJSONRegular, streamNDJSONPlanted:
+		head.WriteString("Accept: application/x-ndjson\r\n")
+	default:
+		if reqBody != nil {
+			fmt.Fprintf(&head, "Content-Type: %s\r\nContent-Length: %d\r\n", reqType, len(reqBody))
+		}
 	}
 	head.WriteString("\r\n")
 	requestRaw := append([]byte(head.String()), reqBody...)
@@ -441,6 +502,15 @@ func (b *builder) capturedPair(i int) *captured {
 
 	// Response.
 	ct := contentTypes[plan.ctype]
+	responseType := ct.name
+	switch plan.streamKind {
+	case streamProtoRegular, streamProtoLarge:
+		responseType = "application/grpc"
+	case streamSSERegular, streamSSELarge:
+		responseType = "text/event-stream"
+	case streamNDJSONRegular, streamNDJSONPlanted:
+		responseType = "application/x-ndjson"
+	}
 	var body []byte
 	switch {
 	case plan.respSize == 0:
@@ -450,6 +520,8 @@ func (b *builder) capturedPair(i int) *captured {
 		plant := ""
 		if plan.plantRare {
 			plant = rareTerm
+		} else if plan.multiSourceMask&multiRespBody != 0 {
+			plant = multiSourceTerm
 		}
 		body = textBody(rng, ct.kind, plan.respSize, plant)
 	}
@@ -468,18 +540,21 @@ func (b *builder) capturedPair(i int) *captured {
 	length := ""
 	if plan.chunked {
 		head.WriteString("Transfer-Encoding: chunked\r\n")
-	} else if plan.status != 101 {
+	} else if plan.status != 101 && plan.streamKind == streamNone {
 		length = itoa(len(stored))
 		fmt.Fprintf(&head, "Content-Length: %s\r\n", length)
 	}
 	if len(plan.codings) > 0 {
 		fmt.Fprintf(&head, "Content-Encoding: %s\r\n", strings.Join(plan.codings, ", "))
 	}
+	if plan.multiSourceMask&multiRespHead != 0 {
+		head.WriteString("X-Audit-Ref: " + multiSourceTerm + "\r\n")
+	}
 	if plan.status == 101 {
 		head.WriteString("Connection: Upgrade\r\nUpgrade: websocket\r\nSec-Websocket-Accept: " + hexString(rng, 27) + "=\r\n")
 	} else if plan.status != 304 {
-		typeHeader := ct.name
-		if ct.kind != bodyBinary && rng.Float64() < 0.5 {
+		typeHeader := responseType
+		if plan.streamKind == streamNone && ct.kind != bodyBinary && rng.Float64() < 0.5 {
 			typeHeader += "; charset=utf-8"
 		}
 		fmt.Fprintf(&head, "Content-Type: %s\r\n", typeHeader)
@@ -500,7 +575,6 @@ func (b *builder) capturedPair(i int) *captured {
 	if len(pretty) > 0 {
 		responseMetadata["prettified-response"] = head.String() + string(pretty)
 	}
-	responseType := ct.name
 	return &captured{
 		request: request,
 		response: &domain.ProxyResponse{
@@ -528,18 +602,244 @@ func (b *builder) websocket(i int) error {
 		Host: b.hosts.names[plan.host], Path: plan.path, StartedAt: opened, CloseCode: 1000,
 	}
 	messages := 50 + rng.IntN(450)
-	closed := opened.Add(time.Duration(messages) * time.Second)
-	conn.ClosedAt = &closed
+	switch plan.wsRole {
+	case wsHighVolume:
+		messages = min(10_000, max(100, len(b.plans)/5))
+		b.highVolumeWSConn = conn.ID
+		b.highVolumeWSMsgs = messages
+	case wsLongLived:
+		messages = 50
+		conn.State = "open"
+		conn.CloseCode = 0
+		b.longLivedWSConn = conn.ID
+	}
+	if plan.wsRole != wsLongLived {
+		closed := opened.Add(time.Duration(messages) * time.Second)
+		conn.ClosedAt = &closed
+	}
 	if err := b.repo.InsertConnection(conn); err != nil {
 		return err
 	}
+	wsChannels := []string{"orders", "quotes", "alerts", "telemetry"}
 	for m := range messages {
 		at := opened.Add(time.Duration(m) * time.Second)
 		direction := []string{"client", "server"}[rng.IntN(2)]
-		payload := fmt.Sprintf(`{"type":%q,"seq":%d,"body":%q}`, word(rng), m, sentence(rng, 3+rng.IntN(20)))
+		opcode := 1
+		isBinary := false
+		compressed := false
+		meta := map[string]any{}
+		if plan.wsRole == wsHighVolume {
+			switch {
+			case m%50 == 48:
+				opcode = 9
+			case m%50 == 49:
+				opcode = 10
+			case m%10 == 7:
+				opcode = 2
+				isBinary = true
+			}
+			compressed = m%10 == 0
+			if m%3 == 0 {
+				meta["channel"] = wsChannels[m%len(wsChannels)]
+			}
+		} else if m%5 == 0 {
+			meta["channel"] = wsChannels[m%len(wsChannels)]
+		}
+
+		var payload []byte
+		switch {
+		case opcode == 9 || opcode == 10:
+			payload = []byte("hb")
+		case isBinary && m%20 == 7:
+			// Opaque binary frame with NUL bytes (skipped by text indexer).
+			payload = binaryBody(rng, "\x89BIN", 64)
+		default:
+			kind := word(rng)
+			extra := sentence(rng, 3+rng.IntN(16))
+			if m%3 == 0 {
+				kind = commonWSTerm
+			}
+			if plan.wsRole == wsHighVolume {
+				switch m {
+				case 5, messages / 4, messages / 2, messages * 3 / 4, messages - 3:
+					extra += " " + rareWSTerm
+				case 12, 24, 36, 48, 60:
+					extra += " " + multiSourceTerm
+				}
+				if m < messages && m%max(1, messages/10) == 3 {
+					extra += " " + wsRegexPrefix + hexString(rng, 12)
+				}
+			} else if m == 7 && i%7 == 0 {
+				extra += " " + wsRegexPrefix + hexString(rng, 12)
+			}
+			payload = []byte(fmt.Sprintf(`{"type":%q,"seq":%d,"body":%q}`, kind, m, extra))
+		}
 		err := b.repo.InsertMessage(&domain.WebSocketMessage{
 			ID: clock.at(at), ConnectionID: conn.ID, RequestID: plan.id, Direction: direction,
-			Opcode: 1, FrameCount: 1, Payload: []byte(payload), CreatedAt: at, Metadata: map[string]any{},
+			Opcode: opcode, FrameCount: 1, Compressed: compressed, Payload: payload,
+			IsBinary: isBinary, CreatedAt: at, Metadata: meta,
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// lateWebSocketMessages appends messages to the planted long-lived WebSocket
+// connection after capture finishes, so their timestamps and message_index_key
+// ids are far newer than the connection's upgrade pair.
+func (b *builder) lateWebSocketMessages(m *Manifest) error {
+	if b.longLivedWSConn == uuid.Nil {
+		return nil
+	}
+	pairID := b.plans[b.layout.longLivedWS].id
+	rng := rand.New(rand.NewPCG(b.seed, 0x351a7e))
+	clock := newIDClock(rng)
+	base := m.Newest.Add(10 * time.Minute)
+	for k := range 20 {
+		at := base.Add(time.Duration(k) * time.Second)
+		body := sentence(rng, 5)
+		if k < 5 {
+			body += " " + longLivedWSTerm
+		}
+		if k%2 == 0 {
+			body += " " + m.CommonTerm
+		}
+		if k == 10 {
+			body += " " + multiSourceTerm
+		}
+		payload := fmt.Sprintf(`{"type":"late_event","seq":%d,"body":%q}`, k, body)
+		err := b.repo.InsertMessage(&domain.WebSocketMessage{
+			ID: clock.at(at), ConnectionID: b.longLivedWSConn, RequestID: pairID,
+			Direction: []string{"client", "server"}[k%2], Opcode: 1, FrameCount: 1,
+			Payload: []byte(payload), CreatedAt: at, Metadata: map[string]any{"late": true},
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// streamPair records streamed-pair state and stream messages for a planned
+// streamed pair (gRPC protobuf, SSE, or NDJSON).
+func (b *builder) streamPair(i int) error {
+	plan := &b.plans[i]
+	rng := rand.New(rand.NewPCG(b.seed, uint64(i)+0x57ea000))
+	clock := newIDClock(rng)
+	opened := plan.at.Add(plan.latency)
+
+	var state domain.StreamedState
+	var framing string
+	var count int
+	switch plan.streamKind {
+	case streamProtoLarge:
+		framing = "grpc"
+		count = min(5_000, max(60, len(b.plans)/10))
+		b.largeProtoMsgs = count
+		state = domain.StreamedState{
+			Request:  &domain.StreamedDirectionState{Framing: "grpc", Ending: "ok"},
+			Response: &domain.StreamedDirectionState{Framing: "grpc", Ending: "ok"},
+		}
+	case streamProtoRegular:
+		framing = "grpc"
+		count = 20 + rng.IntN(60)
+		state = domain.StreamedState{
+			Request:  &domain.StreamedDirectionState{Framing: "grpc", Ending: "ok"},
+			Response: &domain.StreamedDirectionState{Framing: "grpc", Ending: "ok"},
+		}
+	case streamSSELarge:
+		framing = "sse"
+		count = min(5_000, max(60, len(b.plans)/10))
+		b.largeSSEMsgs = count
+		state = domain.StreamedState{
+			Response: &domain.StreamedDirectionState{Framing: "sse", Ending: "eof"},
+		}
+	case streamSSERegular:
+		framing = "sse"
+		count = 20 + rng.IntN(60)
+		state = domain.StreamedState{
+			Response: &domain.StreamedDirectionState{Framing: "sse", Ending: "eof"},
+		}
+	case streamNDJSONPlanted:
+		framing = "ndjson"
+		count = 40
+		state = domain.StreamedState{
+			Response: &domain.StreamedDirectionState{Framing: "ndjson", Ending: "eof"},
+		}
+	case streamNDJSONRegular:
+		framing = "ndjson"
+		count = 20 + rng.IntN(60)
+		state = domain.StreamedState{
+			Response: &domain.StreamedDirectionState{Framing: "ndjson", Ending: "eof"},
+		}
+	default:
+		return nil
+	}
+
+	if err := b.repo.RecordStreamedPair(&domain.StreamedPairRecord{PairID: plan.id, State: state}); err != nil {
+		return err
+	}
+
+	zeroFlag := uint8(0)
+	for m := range count {
+		at := opened.Add(time.Duration(m) * 10 * time.Millisecond)
+		direction := domain.StreamDirectionResponse
+		if framing == "grpc" && m%3 == 0 {
+			direction = domain.StreamDirectionRequest
+		}
+		meta := map[string]any{}
+		if m%3 == 0 {
+			meta["stream_method"] = "StreamEvents"
+		}
+		eventType := word(rng)
+		if m%3 == 0 {
+			eventType = commonStreamTerm
+		}
+		bodyText := sentence(rng, 4+rng.IntN(12))
+		switch plan.streamKind {
+		case streamProtoLarge:
+			switch m {
+			case 4, count / 4, count / 2, count * 3 / 4, count - 2:
+				bodyText += " " + rareStreamTerm
+			case 9, 18, 27:
+				bodyText += " " + multiSourceTerm
+			}
+			if m%max(1, count/10) == 2 {
+				bodyText += " " + streamRegexPrefix + hexString(rng, 12)
+			}
+		case streamSSELarge:
+			switch m {
+			case 4, count / 4, count / 2, count * 3 / 4, count - 2:
+				bodyText += " " + rareStreamSSETerm
+			case 9, 18, 27:
+				bodyText += " " + multiSourceTerm
+			}
+		case streamNDJSONPlanted:
+			if m < 5 {
+				bodyText += " " + rareStreamNDJSONTerm
+			}
+		default:
+			if m == 5 && i%5 == 0 {
+				bodyText += " " + streamRegexPrefix + hexString(rng, 12)
+			}
+		}
+
+		var payload []byte
+		var flags *uint8
+		switch framing {
+		case "grpc":
+			flags = &zeroFlag
+			payload = protoMessage(eventType, uint64(m), bodyText)
+		case "sse":
+			payload = []byte(fmt.Sprintf("event: %s\ndata: {\"seq\":%d,\"msg\":%q}\n\n", eventType, m, bodyText))
+		case "ndjson":
+			payload = []byte(fmt.Sprintf("{\"event\":%q,\"seq\":%d,\"msg\":%q}\n", eventType, m, bodyText))
+		}
+		err := b.repo.InsertStreamMessage(&domain.StreamMessage{
+			ID: clock.at(at), PairID: plan.id, Direction: direction, Framing: framing,
+			Flags: flags, Payload: payload, CreatedAt: at, Metadata: meta,
 		})
 		if err != nil {
 			return err
@@ -587,7 +887,29 @@ func (b *builder) manifest() *Manifest {
 		GraphQLPattern: "*graphql*",
 		RareTerm:       rareTerm, RareTermPairs: rareTermPairs, RareNoteTerm: rareNoteTerm,
 		CommonTerm: "son", CommonPhrase: "content-type: application/json",
-		RareExtension: rareExtension,
+		RareExtension:            rareExtension,
+		RareFindingTerm:          rareFindingTerm,
+		RareTestCaseTerm:         rareTestCaseTerm,
+		RareTestCaseTag:          rareTestCaseTag,
+		HighVolumeWSConnection:   b.highVolumeWSConn,
+		HighVolumeWSPair:         b.plans[b.layout.highVolumeWS].id,
+		HighVolumeWSMessages:     b.highVolumeWSMsgs,
+		LongLivedWSConnection:    b.longLivedWSConn,
+		LongLivedWSPair:          b.plans[b.layout.longLivedWS].id,
+		LongLivedWSTerm:          longLivedWSTerm,
+		RareWSTerm:               rareWSTerm,
+		CommonWSTerm:             commonWSTerm,
+		WSRegexPattern:           wsRegexPattern,
+		LargeProtoStreamPair:     b.plans[b.layout.largeProtoStream].id,
+		LargeProtoStreamMessages: b.largeProtoMsgs,
+		LargeSSEStreamPair:       b.plans[b.layout.largeSSEStream].id,
+		LargeSSEStreamMessages:   b.largeSSEMsgs,
+		RareStreamTerm:           rareStreamTerm,
+		RareStreamSSETerm:        rareStreamSSETerm,
+		RareStreamNDJSONTerm:     rareStreamNDJSONTerm,
+		CommonStreamTerm:         commonStreamTerm,
+		StreamRegexPattern:       streamRegexPattern,
+		MultiSourceTerm:          multiSourceTerm,
 	}
 	for _, s := range b.layout.excluded {
 		m.ExcludedStretches = append(m.ExcludedStretches, ExcludedStretch{Pairs: s.length, Newest: b.plans[s.start+s.length-1].id})

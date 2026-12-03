@@ -399,7 +399,7 @@ func (repo *Repository) ListTrafficContext(ctx context.Context, q domain.Traffic
 					metadata: map[string]any(rows[i].Metadata),
 				}
 			}
-			matchedByID, err = computeMatchedIn(ctx, tx, match.provenance, pageRows)
+			matchedByID, err = computeMatchedIn(ctx, tx, match.provenance, pageRows, page.Complete)
 			if err != nil {
 				return err
 			}
@@ -527,6 +527,19 @@ func walkSegment(ctx context.Context, tx *sqlx.Tx, q domain.TrafficQuery, sort t
 	if keys.ReqFrom.Valid {
 		win.hasReqRange = true
 		win.reqFrom, win.reqTo = keys.ReqFrom.String, keys.ReqTo.String
+		var msgKeys struct {
+			From sql.NullInt64 `db:"msg_from"`
+			To   sql.NullInt64 `db:"msg_to"`
+		}
+		if err := tx.GetContext(ctx, &msgKeys,
+			`SELECT min(id) AS msg_from, max(id) AS msg_to FROM message_index_key WHERE request_id BETWEEN ? AND ?`,
+			win.reqFrom, win.reqTo); err != nil {
+			return nil, err
+		}
+		if msgKeys.From.Valid {
+			win.hasMsgRange = true
+			win.msgFrom, win.msgTo = msgKeys.From.Int64, msgKeys.To.Int64
+		}
 	}
 	planner.window = win
 	walk, err := newPlannedTrafficMatch(q.Text, q.Exclusion, nil, planner)

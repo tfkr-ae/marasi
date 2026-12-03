@@ -388,7 +388,19 @@ func TestTrafficRepo_WalkPlanBoundsMessageIndexByRequestID(t *testing.T) {
 			hasReqRange: true,
 			reqFrom:     ids[2].String(),
 			reqTo:       ids[7].String(),
+			hasMsgRange: true,
+			msgFrom:     1,
+			msgTo:       500,
 		},
+	}
+
+	// Verify walkSegment's message-key span lookup uses the covering
+	// (request_id, kind, id) index.
+	spanPlan := queryPlan(t, repo,
+		`SELECT min(id), max(id) FROM message_index_key WHERE request_id BETWEEN ? AND ?`,
+		ids[2].String(), ids[7].String())
+	if !strings.Contains(spanPlan, "idx_message_index_key_request_kind_id") {
+		t.Fatalf("expected message_index_key span lookup to use idx_message_index_key_request_kind_id, got plan:\n%s", spanPlan)
 	}
 
 	for _, query := range []string{`"@example.com"`, `"bbbbbb"`} {
@@ -400,15 +412,40 @@ func TestTrafficRepo_WalkPlanBoundsMessageIndexByRequestID(t *testing.T) {
 			t.Fatalf("expected walked=true for %q", query)
 		}
 		if !strings.Contains(translated.where, "k.request_id BETWEEN ? AND ?") {
-			t.Fatalf("expected walk plan to bound message_index by k.request_id BETWEEN ? AND ? for %q, got SQL:\n%s", query, translated.where)
+			t.Fatalf("expected walk plan to filter message_index_key by k.request_id BETWEEN ? AND ? for %q, got SQL:\n%s", query, translated.where)
 		}
-		if strings.Contains(translated.where, "message_index.rowid BETWEEN") {
-			t.Fatalf("walk plan must NEVER bound message_index by message_index.rowid for %q, got SQL:\n%s", query, translated.where)
-		}
+		// Ensure SQLite drives from message_index with a range scan (one FTS5
+		// cursor) rather than issuing per-message rowid = k.id point probes.
 		plan := queryPlan(t, repo, "SELECT request.id FROM request WHERE "+translated.where, translated.args...)
-		if !strings.Contains(plan, "idx_message_index_key_request_kind_id") {
-			t.Fatalf("expected query plan for %q to use idx_message_index_key_request_kind_id, got plan:\n%s", query, plan)
+		if !strings.Contains(plan, "message_index VIRTUAL TABLE INDEX") {
+			t.Fatalf("expected query plan for %q to scan message_index virtual table, got plan:\n%s", query, plan)
 		}
+		if strings.Contains(plan, "message_index_key AS k USING COVERING INDEX idx_message_index_key_request_kind_id") {
+			t.Fatalf("walk plan must not drive from message_index_key into per-message FTS5 point probes for %q, got plan:\n%s", query, plan)
+		}
+	}
+
+	// When a walk window has no messages at all (hasMsgRange == false), the
+	// message_index branch is skipped completely.
+	emptyPlanner := &textPlanner{
+		force: textPlanWalk,
+		limit: 10,
+		cap:   100,
+		window: &keyWindow{
+			from:        1,
+			to:          10,
+			hasReqRange: true,
+			reqFrom:     ids[2].String(),
+			reqTo:       ids[7].String(),
+			hasMsgRange: false,
+		},
+	}
+	translated, err := translateTrafficQuery(`"@example.com"`, nil, emptyPlanner)
+	if err != nil {
+		t.Fatalf("translateTrafficQuery(empty msg window): %v", err)
+	}
+	if !strings.Contains(translated.where, "SELECT request_id FROM message_index_key WHERE 0") {
+		t.Fatalf("expected empty message window to skip message_index, got SQL:\n%s", translated.where)
 	}
 }
 

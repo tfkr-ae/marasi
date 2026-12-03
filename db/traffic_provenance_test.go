@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jmoiron/sqlx"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
@@ -223,4 +224,177 @@ func TestTrafficProvenance_WalkPlanAndPaginationEquivalence(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestTrafficProvenance_BatchedMessageRangeScanPath(t *testing.T) {
+	t.Parallel()
+	repo, teardown := setupTestDB(t)
+	defer teardown()
+
+	// Create more than provenancePerPairLimit WebSocket pairs on one page so
+	// evalKindMessageContentProbes exercises the batched range-scan path for
+	// simple phrases, repeated trigrams, and regexes without per-message probes.
+	const total = provenancePerPairLimit + 4
+	wantSimple := map[uuid.UUID]bool{}
+	wantRepeat := map[uuid.UUID]bool{}
+	wantRegex := map[uuid.UUID]bool{}
+	for i := range total {
+		time.Sleep(time.Millisecond)
+		pairID := uuid.Must(uuid.NewV7())
+		now := time.Now().UTC().Truncate(time.Millisecond)
+		if err := repo.InsertRequest(&domain.ProxyRequest{
+			ID: pairID, Scheme: "https", Method: "GET", Host: "ws-batch.test", Path: fmt.Sprintf("/ws/%d", i),
+			Raw: []byte("GET /ws HTTP/1.1\r\nHost: ws-batch.test\r\nUpgrade: websocket\r\n\r\n"), Metadata: map[string]any{}, RequestedAt: now,
+		}); err != nil {
+			t.Fatalf("InsertRequest %d: %v", i, err)
+		}
+		if err := repo.InsertResponse(&domain.ProxyResponse{
+			ID: pairID, Status: "101 Switching Protocols", StatusCode: 101, ContentType: "application/octet-stream",
+			Raw: []byte("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n"), Metadata: map[string]any{}, RespondedAt: now,
+		}); err != nil {
+			t.Fatalf("InsertResponse %d: %v", i, err)
+		}
+		connID := uuid.Must(uuid.NewV7())
+		if err := repo.InsertConnection(&domain.WebSocketConnection{
+			ID: connID, RequestID: pairID, State: "open", Transport: "wss",
+			Host: "ws-batch.test", Path: fmt.Sprintf("/ws/%d", i), StartedAt: now,
+		}); err != nil {
+			t.Fatalf("InsertConnection %d: %v", i, err)
+		}
+		payload := fmt.Sprintf("ordinary message %d", i)
+		if i%2 == 0 {
+			payload += " batchhit"
+			wantSimple[pairID] = true
+		}
+		if i%3 == 0 {
+			payload += " zzzzzz"
+			wantRepeat[pairID] = true
+		}
+		if i%4 == 0 {
+			payload += " regtok_9988"
+			wantRegex[pairID] = true
+		}
+		if err := repo.InsertMessage(&domain.WebSocketMessage{
+			ID: uuid.Must(uuid.NewV7()), ConnectionID: connID, Direction: "server",
+			Opcode: 1, FrameCount: 1, Payload: []byte(payload), CreatedAt: now, Metadata: map[string]any{},
+		}); err != nil {
+			t.Fatalf("InsertMessage %d: %v", i, err)
+		}
+	}
+
+	check := func(query string, want map[uuid.UUID]bool) {
+		t.Helper()
+		page, err := repo.ListTraffic(domain.TrafficQuery{Text: query, Limit: 50})
+		if err != nil {
+			t.Fatalf("ListTraffic(%q): %v", query, err)
+		}
+		if len(page.Items) != total {
+			t.Fatalf("ListTraffic(%q): got %d items, want %d", query, len(page.Items), total)
+		}
+		for _, item := range page.Items {
+			hasWS := false
+			for _, src := range item.MatchedIn {
+				if src == "websocket_message" {
+					hasWS = true
+				}
+			}
+			if hasWS != want[item.ID] {
+				t.Errorf("query %q pair %s: matched_in=%v (hasWS=%v), want %v", query, item.ID, item.MatchedIn, hasWS, want[item.ID])
+			}
+		}
+	}
+
+	check(`host = "ws-batch.test" OR websocket_message:"batchhit"`, wantSimple)
+	check(`host = "ws-batch.test" OR websocket_message:"zzzzzz"`, wantRepeat)
+	check(`host = "ws-batch.test" OR regex(websocket_message, "regtok_\\d{4}")`, wantRegex)
+}
+
+func TestTrafficProvenance_FTSColumnFastPathMatchesGoFallback(t *testing.T) {
+	t.Parallel()
+	repo, teardown := setupTestDB(t)
+	defer teardown()
+
+	insert := func(host, reqHead, reqBody, respHead, respBody, note string, meta map[string]any) uuid.UUID {
+		t.Helper()
+		time.Sleep(time.Millisecond)
+		id := uuid.Must(uuid.NewV7())
+		now := time.Now().UTC().Truncate(time.Millisecond)
+		if meta == nil {
+			meta = map[string]any{}
+		}
+		if err := repo.InsertRequest(&domain.ProxyRequest{
+			ID: id, Scheme: "https", Method: "POST", Host: host, Path: "/",
+			Raw:      []byte(fmt.Sprintf("POST / HTTP/1.1\r\nHost: %s\r\n%s\r\n%s", host, reqHead, reqBody)),
+			Metadata: meta, RequestedAt: now,
+		}); err != nil {
+			t.Fatalf("InsertRequest: %v", err)
+		}
+		if err := repo.InsertResponse(&domain.ProxyResponse{
+			ID: id, Status: "200 OK", StatusCode: 200, ContentType: "text/plain",
+			Length:   fmt.Sprint(len(respBody)),
+			Raw:      []byte(fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n%s\r\n%s", respHead, respBody)),
+			Metadata: map[string]any{}, RespondedAt: now,
+		}); err != nil {
+			t.Fatalf("InsertResponse: %v", err)
+		}
+		if note != "" {
+			if err := repo.UpdateNote(id, note); err != nil {
+				t.Fatalf("UpdateNote: %v", err)
+			}
+		}
+		return id
+	}
+
+	pReqHead := insert("a.test", "X-Tag: prismtoken\r\n", "", "", "ordinary", "", nil)
+	pReqBody := insert("b.test", "", "payload prismtoken", "", "ordinary", "", nil)
+	pRespHead := insert("c.test", "", "", "X-Ref: prismtoken\r\n", "ordinary", "", nil)
+	pRespBody := insert("d.test", "", "", "", "body prismtoken", "", nil)
+	pMeta := insert("e.test", "", "", "", "ordinary", "", map[string]any{"tag": "prismtoken"})
+	pNote := insert("f.test", "", "", "", "ordinary", "note prismtoken", nil)
+	pMulti := insert("g.test", "X-Tag: prismtoken\r\n", "", "", "body prismtoken", "note prismtoken", map[string]any{"k": "prismtoken"})
+
+	// Flush pending indexes so traffic_index and traffic_annotation_index are complete.
+	if err := repo.flushIndexQueue(); err != nil {
+		t.Fatalf("flushIndexQueue: %v", err)
+	}
+
+	want := map[uuid.UUID][]string{
+		pReqHead:  {"request_head"},
+		pReqBody:  {"request_body"},
+		pRespHead: {"response_head"},
+		pRespBody: {"response_body"},
+		pMeta:     {"metadata"},
+		pNote:     {"note"},
+		pMulti:    {"metadata", "note", "request_head", "response_body"},
+	}
+
+	// Compare complete (FTS5 column-direct fast path) vs incomplete (Go fallback).
+	for _, complete := range []map[domain.JobName]bool{
+		{domain.JobTrafficIndex: true, domain.JobAnnotationIndex: true},
+		{domain.JobTrafficIndex: false, domain.JobAnnotationIndex: false},
+	} {
+		match, err := newTrafficMatch(`"prismtoken"`, nil)
+		if err != nil {
+			t.Fatalf("newTrafficMatch: %v", err)
+		}
+		rows := []provenancePageRow{
+			{id: pReqHead}, {id: pReqBody}, {id: pRespHead}, {id: pRespBody},
+			{id: pMeta, metadata: map[string]any{"tag": "prismtoken"}},
+			{id: pNote},
+			{id: pMulti, metadata: map[string]any{"k": "prismtoken"}},
+		}
+		var got map[uuid.UUID][]string
+		if err := repo.inReadTx(func(tx *sqlx.Tx) error {
+			var err error
+			got, err = computeMatchedIn(t.Context(), tx, match.provenance, rows, complete)
+			return err
+		}); err != nil {
+			t.Fatalf("computeMatchedIn(complete=%v): %v", complete, err)
+		}
+		for id, wantSrc := range want {
+			if !reflect.DeepEqual(got[id], wantSrc) {
+				t.Errorf("complete=%v pair %s: got %v, want %v", complete, id, got[id], wantSrc)
+			}
+		}
+	}
 }

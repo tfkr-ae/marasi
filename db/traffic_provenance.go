@@ -7,9 +7,11 @@ import (
 	"math/bits"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
+	"github.com/tfkr-ae/marasi/domain"
 	expr "google.golang.org/genproto/googleapis/api/expr/v1alpha1"
 )
 
@@ -374,7 +376,7 @@ type provenancePageRow struct {
 
 // computeMatchedIn computes canonical matched_in provenance for the pairs in
 // rows inside tx. It returns nil when p has no positive probes or rows is empty.
-func computeMatchedIn(ctx context.Context, tx *sqlx.Tx, p *matchProvenance, rows []provenancePageRow) (map[uuid.UUID][]string, error) {
+func computeMatchedIn(ctx context.Context, tx *sqlx.Tx, p *matchProvenance, rows []provenancePageRow, complete map[domain.JobName]bool) (map[uuid.UUID][]string, error) {
 	if !p.hasAny() || len(rows) == 0 {
 		return nil, nil
 	}
@@ -399,9 +401,11 @@ func computeMatchedIn(ctx context.Context, tx *sqlx.Tx, p *matchProvenance, rows
 		evalMetadataKeyProbes(p.metadataProbes, rows, masks)
 	}
 
-	// Evaluate HTTP head/body, note, and raw metadata text probes in one
-	// batched page query, reading only the columns active probes need.
-	if err := evalHTTPNoteMetadataProbes(ctx, tx, p, rows, masks); err != nil {
+	// Evaluate HTTP head/body, note, and raw metadata text probes, preferring
+	// range-bounded FTS5 column lookups when the page is indexed and either
+	// contiguous or rare so multi-megabyte request_raw/response_raw blobs are
+	// not read from disk just to compute matched_in.
+	if err := evalHTTPNoteMetadataProbes(ctx, tx, p, rows, complete, masks); err != nil {
 		return nil, err
 	}
 
@@ -582,23 +586,199 @@ func matchMetadataTextProbes(text string, probes []metadataProbe) bool {
 	return false
 }
 
-func evalHTTPNoteMetadataProbes(ctx context.Context, tx *sqlx.Tx, p *matchProvenance, rows []provenancePageRow, masks map[uuid.UUID]matchSource) error {
+// simpleTextPhrases returns the FTS5 quoted phrases for probes when every probe
+// is a non-regex, non-repeating term of at least minTextTermLength runes.
+func simpleHTTPPhrases(probes []textOrRegexProbe) ([]string, bool) {
+	if len(probes) == 0 {
+		return nil, false
+	}
+	phrases := make([]string, 0, len(probes))
+	for _, probe := range probes {
+		if probe.isRegex || utf8.RuneCountInString(probe.value) < minTextTermLength || repeatsTrigram(probe.value) {
+			return nil, false
+		}
+		phrases = append(phrases, `"`+strings.ReplaceAll(probe.value, `"`, `""`)+`"`)
+	}
+	return phrases, true
+}
+
+func simpleMetadataTextPhrases(probes []metadataProbe) ([]string, bool) {
+	var phrases []string
+	for _, probe := range probes {
+		if probe.kind != metadataProbeText {
+			continue
+		}
+		if utf8.RuneCountInString(probe.value) < minTextTermLength || repeatsTrigram(probe.value) {
+			return nil, false
+		}
+		phrases = append(phrases, `"`+strings.ReplaceAll(probe.value, `"`, `""`)+`"`)
+	}
+	return phrases, len(phrases) > 0
+}
+
+// provenanceKeySpanMaxWidth is the maximum traffic_index_key.id span for which
+// a range-bounded FTS5 scan is always fast regardless of term frequency.
+const provenanceKeySpanMaxWidth = 5000
+
+// provenanceRareSampleMax is the highest candidate count in the newest
+// textPlanSamplePairs (1,000) pairs for which an index-wide FTS5 scan over a
+// scattered page is still considered rare (<= 0.5% density).
+const provenanceRareSampleMax = 5
+
+// ftsProbeIsRare reports whether match matches at most provenanceRareSampleMax
+// of the newest textPlanSamplePairs rows in table.
+func ftsProbeIsRare(ctx context.Context, tx *sqlx.Tx, table, match string) (bool, error) {
+	var sampleFrom int64
+	err := tx.GetContext(ctx, &sampleFrom, `SELECT id FROM traffic_index_key ORDER BY id DESC LIMIT 1 OFFSET ?`, textPlanSamplePairs-1)
+	if err == sql.ErrNoRows {
+		// Fewer than textPlanSamplePairs rows in the whole project: any FTS5
+		// scan is tiny.
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var candidates int64
+	if err := tx.GetContext(ctx, &candidates, `SELECT count(*) FROM `+table+` WHERE `+table+` MATCH ? AND rowid >= ?`, match, sampleFrom); err != nil {
+		return false, err
+	}
+	return candidates <= provenanceRareSampleMax, nil
+}
+
+func evalHTTPNoteMetadataProbes(ctx context.Context, tx *sqlx.Tx, p *matchProvenance, rows []provenancePageRow, complete map[domain.JobName]bool, masks map[uuid.UUID]matchSource) error {
 	needReqHead := len(p.httpProbes[0]) > 0 && p.guaranteed&matchSourceRequestHead == 0
 	needReqBody := len(p.httpProbes[1]) > 0 && p.guaranteed&matchSourceRequestBody == 0
 	needRespHead := len(p.httpProbes[2]) > 0 && p.guaranteed&matchSourceResponseHead == 0
 	needRespBody := len(p.httpProbes[3]) > 0 && p.guaranteed&matchSourceResponseBody == 0
-	needReqRaw := needReqHead || needReqBody
-	needRespRaw := needRespHead || needRespBody
 	needNote := len(p.noteProbes) > 0 && p.guaranteed&matchSourceNote == 0
 	needMetaText := hasMetadataTextProbe(p.metadataProbes) && p.guaranteed&matchSourceMetadata == 0
 
-	if !needReqRaw && !needRespRaw && !needNote && !needMetaText {
+	if !needReqHead && !needReqBody && !needRespHead && !needRespBody && !needNote && !needMetaText {
 		return nil
 	}
 
 	ids := make([]uuid.UUID, len(rows))
 	for i, row := range rows {
 		ids[i] = row.id
+	}
+
+	// Fast FTS5 column-direct path: when traffic_index / traffic_annotation_index
+	// is complete and every page row is indexed, resolve simple non-repeating
+	// text probes via one range-bounded FTS5 query per active column instead of
+	// reading up to 200 multi-megabyte request_raw/response_raw blobs from disk.
+	wantAnyHTTP := needReqHead || needReqBody || needRespHead || needRespBody
+	if (wantAnyHTTP && complete[domain.JobTrafficIndex]) || (needMetaText && complete[domain.JobAnnotationIndex]) {
+		spanQuery, spanArgs, err := sqlx.In(`SELECT min(k.id) AS min_id, max(k.id) AS max_id,
+			count(td.id) AS traffic_cnt, count(ad.id) AS annot_cnt
+			FROM traffic_index_key k
+			LEFT JOIN traffic_index_docsize td ON td.id = k.id
+			LEFT JOIN traffic_annotation_index_docsize ad ON ad.id = k.id
+			WHERE k.request_id IN (?)`, ids)
+		if err != nil {
+			return fmt.Errorf("building traffic_index_key provenance span query: %w", err)
+		}
+		var span struct {
+			MinID      sql.NullInt64 `db:"min_id"`
+			MaxID      sql.NullInt64 `db:"max_id"`
+			TrafficCnt int           `db:"traffic_cnt"`
+			AnnotCnt   int           `db:"annot_cnt"`
+		}
+		if err := tx.GetContext(ctx, &span, tx.Rebind(spanQuery), spanArgs...); err != nil {
+			return fmt.Errorf("reading traffic_index_key span for provenance: %w", err)
+		}
+
+		contiguous := span.MinID.Valid && span.MaxID.Int64-span.MinID.Int64 <= provenanceKeySpanMaxWidth
+
+		if wantAnyHTTP && complete[domain.JobTrafficIndex] && span.MinID.Valid && span.TrafficCnt == len(rows) {
+			needFlags := [4]*bool{&needReqHead, &needReqBody, &needRespHead, &needRespBody}
+			var colPhrases [4][]string
+			allSimple := true
+			var combined []string
+			for i, flag := range needFlags {
+				if !*flag {
+					continue
+				}
+				phrases, ok := simpleHTTPPhrases(p.httpProbes[i])
+				if !ok {
+					allSimple = false
+					break
+				}
+				colPhrases[i] = phrases
+				combined = append(combined, phrases...)
+			}
+			canUseHTTPFTS := allSimple && len(combined) > 0
+			if canUseHTTPFTS && !contiguous {
+				rare, err := ftsProbeIsRare(ctx, tx, "traffic_index", bodyColumns+" : ("+strings.Join(combined, " OR ")+")")
+				if err != nil {
+					return fmt.Errorf("sampling traffic_index for provenance: %w", err)
+				}
+				canUseHTTPFTS = rare
+			}
+			if canUseHTTPFTS {
+				for i, info := range httpProbeColumns {
+					if !*needFlags[i] {
+						continue
+					}
+					matchExpr := string(info.col) + " : (" + strings.Join(colPhrases[i], " OR ") + ")"
+					query, args, err := sqlx.In(`SELECT k.request_id
+						FROM traffic_index
+						CROSS JOIN traffic_index_key k ON k.id = traffic_index.rowid
+						WHERE traffic_index MATCH ?
+						  AND traffic_index.rowid BETWEEN ? AND ?
+						  AND k.request_id IN (?)`, matchExpr, span.MinID.Int64, span.MaxID.Int64, ids)
+					if err != nil {
+						return fmt.Errorf("building %s provenance query: %w", info.col, err)
+					}
+					var matched []uuid.UUID
+					if err := tx.SelectContext(ctx, &matched, tx.Rebind(query), args...); err != nil {
+						return fmt.Errorf("evaluating %s provenance: %w", info.col, err)
+					}
+					for _, id := range matched {
+						masks[id] |= info.bit
+					}
+					*needFlags[i] = false
+				}
+			}
+		}
+
+		if needMetaText && complete[domain.JobAnnotationIndex] && span.MinID.Valid && span.AnnotCnt == len(rows) {
+			if phrases, ok := simpleMetadataTextPhrases(p.metadataProbes); ok {
+				matchExpr := "metadata : (" + strings.Join(phrases, " OR ") + ")"
+				canUseAnnotFTS := contiguous
+				if !canUseAnnotFTS {
+					rare, err := ftsProbeIsRare(ctx, tx, "traffic_annotation_index", matchExpr)
+					if err != nil {
+						return fmt.Errorf("sampling traffic_annotation_index for provenance: %w", err)
+					}
+					canUseAnnotFTS = rare
+				}
+				if canUseAnnotFTS {
+					query, args, err := sqlx.In(`SELECT k.request_id
+						FROM traffic_annotation_index
+						CROSS JOIN traffic_index_key k ON k.id = traffic_annotation_index.rowid
+						WHERE traffic_annotation_index MATCH ?
+						  AND traffic_annotation_index.rowid BETWEEN ? AND ?
+						  AND k.request_id IN (?)`, matchExpr, span.MinID.Int64, span.MaxID.Int64, ids)
+					if err != nil {
+						return fmt.Errorf("building metadata provenance query: %w", err)
+					}
+					var matched []uuid.UUID
+					if err := tx.SelectContext(ctx, &matched, tx.Rebind(query), args...); err != nil {
+						return fmt.Errorf("evaluating metadata provenance: %w", err)
+					}
+					for _, id := range matched {
+						masks[id] |= matchSourceMetadata
+					}
+					needMetaText = false
+				}
+			}
+		}
+	}
+
+	needReqRaw := needReqHead || needReqBody
+	needRespRaw := needRespHead || needRespBody
+	if !needReqRaw && !needRespRaw && !needNote && !needMetaText {
+		return nil
 	}
 
 	// Fast sub-path: only note probes are active (no request_raw/response_raw/metadata text).
@@ -766,14 +946,21 @@ func evalMessageProbes(ctx context.Context, tx *sqlx.Tx, p *matchProvenance, ids
 	}
 
 	// Fast covering-index pre-check on idx_message_index_key_request_kind_id:
-	// skip FTS5 work entirely for kinds that have no indexed messages on this page.
-	keyQuery, keyArgs, err := sqlx.In(`SELECT DISTINCT request_id, kind FROM message_index_key WHERE request_id IN (?)`, ids)
+	// skip FTS5 work entirely for kinds that have no indexed messages on this
+	// page, and capture each pair's [min(id), max(id)] span so FTS5 range-scans
+	// message_index instead of issuing per-message rowid = k.id point probes.
+	keyQuery, keyArgs, err := sqlx.In(`SELECT request_id, kind, min(id) AS min_id, max(id) AS max_id
+		FROM message_index_key
+		WHERE request_id IN (?)
+		GROUP BY request_id, kind`, ids)
 	if err != nil {
 		return fmt.Errorf("building message_index_key provenance pre-check: %w", err)
 	}
 	var indexed []struct {
 		RequestID uuid.UUID `db:"request_id"`
 		Kind      string    `db:"kind"`
+		MinID     int64     `db:"min_id"`
+		MaxID     int64     `db:"max_id"`
 	}
 	if err := tx.SelectContext(ctx, &indexed, tx.Rebind(keyQuery), keyArgs...); err != nil {
 		return fmt.Errorf("pre-checking message_index_key for provenance: %w", err)
@@ -782,16 +969,17 @@ func evalMessageProbes(ctx context.Context, tx *sqlx.Tx, p *matchProvenance, ids
 		return nil
 	}
 
-	var wsCandidates, streamCandidates []uuid.UUID
+	var wsCandidates, streamCandidates []messageKeySpan
 	for _, row := range indexed {
+		span := messageKeySpan{requestID: row.RequestID, minID: row.MinID, maxID: row.MaxID}
 		switch row.Kind {
 		case messageKindWebSocket:
 			if wsNeedsContent && masks[row.RequestID]&matchSourceWebSocketMessage == 0 {
-				wsCandidates = append(wsCandidates, row.RequestID)
+				wsCandidates = append(wsCandidates, span)
 			}
 		case messageKindStream:
 			if streamNeedsContent && masks[row.RequestID]&matchSourceStreamMessage == 0 {
-				streamCandidates = append(streamCandidates, row.RequestID)
+				streamCandidates = append(streamCandidates, span)
 			}
 		}
 	}
@@ -808,6 +996,20 @@ func evalMessageProbes(ctx context.Context, tx *sqlx.Tx, p *matchProvenance, ids
 	}
 	return nil
 }
+
+// messageKeySpan is the inclusive [minID, maxID] message_index_key.id span of
+// one pair's indexed messages of a given kind.
+type messageKeySpan struct {
+	requestID uuid.UUID
+	minID     int64
+	maxID     int64
+}
+
+// provenancePerPairLimit is the candidate threshold below which message
+// provenance issues one range-bounded LIMIT 1 probe per message-bearing pair
+// (stopping at the first matching message) rather than one batched range scan
+// over all candidate pairs on the page.
+const provenancePerPairLimit = 8
 
 func hasMessagePresenceProbe(probes []messageProbe) bool {
 	for _, probe := range probes {
@@ -827,17 +1029,32 @@ func hasMessageContentProbe(probes []messageProbe) bool {
 	return false
 }
 
-func unmatchedIDs(candidates []uuid.UUID, bit matchSource, masks map[uuid.UUID]matchSource) []uuid.UUID {
-	var rem []uuid.UUID
-	for _, id := range candidates {
-		if masks[id]&bit == 0 {
-			rem = append(rem, id)
+func unmatchedSpans(candidates []messageKeySpan, bit matchSource, masks map[uuid.UUID]matchSource) []messageKeySpan {
+	var rem []messageKeySpan
+	for _, span := range candidates {
+		if masks[span.requestID]&bit == 0 {
+			rem = append(rem, span)
 		}
 	}
 	return rem
 }
 
-func evalKindMessageContentProbes(ctx context.Context, tx *sqlx.Tx, kind string, bit matchSource, probes []messageProbe, candidates []uuid.UUID, masks map[uuid.UUID]matchSource) error {
+func spanBounds(spans []messageKeySpan) (ids []uuid.UUID, minID, maxID int64) {
+	ids = make([]uuid.UUID, len(spans))
+	minID, maxID = spans[0].minID, spans[0].maxID
+	for i, s := range spans {
+		ids[i] = s.requestID
+		if s.minID < minID {
+			minID = s.minID
+		}
+		if s.maxID > maxID {
+			maxID = s.maxID
+		}
+	}
+	return ids, minID, maxID
+}
+
+func evalKindMessageContentProbes(ctx context.Context, tx *sqlx.Tx, kind string, bit matchSource, probes []messageProbe, candidates []messageKeySpan, masks map[uuid.UUID]matchSource) error {
 	// Batch all non-repeating text probes into a single FTS5 OR match expression.
 	var simplePhrases []string
 	var repeatTerms []string
@@ -856,19 +1073,102 @@ func evalKindMessageContentProbes(ctx context.Context, tx *sqlx.Tx, kind string,
 	}
 
 	if len(simplePhrases) > 0 {
-		rem := unmatchedIDs(candidates, bit, masks)
+		rem := unmatchedSpans(candidates, bit, masks)
 		if len(rem) > 0 {
 			matchExpr := strings.Join(simplePhrases, " OR ")
-			query, args, err := sqlx.In(`SELECT DISTINCT k.request_id
-				FROM message_index_key k
-				CROSS JOIN message_index ON message_index.rowid = k.id
-				WHERE k.request_id IN (?) AND k.kind = ? AND message_index MATCH ?`, rem, kind, matchExpr)
+			if len(rem) <= provenancePerPairLimit {
+				const singleSQL = `SELECT 1
+					FROM message_index
+					CROSS JOIN message_index_key k ON k.id = message_index.rowid
+					WHERE message_index MATCH ?
+					  AND message_index.rowid BETWEEN ? AND ?
+					  AND k.request_id = ? AND k.kind = ?
+					LIMIT 1`
+				for _, span := range rem {
+					var hit int
+					err := tx.GetContext(ctx, &hit, singleSQL, matchExpr, span.minID, span.maxID, span.requestID, kind)
+					if err == nil {
+						masks[span.requestID] |= bit
+					} else if err != sql.ErrNoRows {
+						return fmt.Errorf("evaluating %s message provenance: %w", kind, err)
+					}
+				}
+			} else {
+				remIDs, minID, maxID := spanBounds(rem)
+				query, args, err := sqlx.In(`SELECT DISTINCT k.request_id
+					FROM message_index
+					CROSS JOIN message_index_key k ON k.id = message_index.rowid
+					WHERE message_index MATCH ?
+					  AND message_index.rowid BETWEEN ? AND ?
+					  AND k.request_id IN (?) AND k.kind = ?`, matchExpr, minID, maxID, remIDs, kind)
+				if err != nil {
+					return fmt.Errorf("building %s message provenance query: %w", kind, err)
+				}
+				var matched []uuid.UUID
+				if err := tx.SelectContext(ctx, &matched, tx.Rebind(query), args...); err != nil {
+					return fmt.Errorf("evaluating %s message provenance: %w", kind, err)
+				}
+				for _, id := range matched {
+					masks[id] |= bit
+				}
+			}
+		}
+	}
+
+	for _, term := range repeatTerms {
+		rem := unmatchedSpans(candidates, bit, masks)
+		if len(rem) == 0 {
+			return nil
+		}
+		phrase := `"` + strings.ReplaceAll(term, `"`, `""`) + `"`
+		ftsCandidates := "(" + strings.Join(uniqueTrigramPhrases(termTrigrams(term)), " AND ") + ")"
+		var joinClause, checkClause string
+		switch kind {
+		case messageKindWebSocket:
+			joinClause = ` JOIN websocket_messages m ON m.id = k.message_id`
+			checkClause = ` CASE ` + wsMessageTextCheckFunction + `(m.payload, m.metadata, '', ?)
+				WHEN 1 THEN 1 WHEN 0 THEN 0
+				ELSE EXISTS (SELECT 1 FROM message_index WHERE message_index MATCH ? AND message_index.rowid = k.id) END`
+		case messageKindStream:
+			joinClause = ` JOIN stream_messages m ON m.id = k.message_id JOIN request r ON r.id = k.request_id`
+			checkClause = ` CASE ` + streamMessageTextCheckFunction + `(m.payload, m.compressed, m.direction, m.metadata, r.request_raw, r.response_raw, r.content_type, '', ?)
+				WHEN 1 THEN 1 WHEN 0 THEN 0
+				ELSE EXISTS (SELECT 1 FROM message_index WHERE message_index MATCH ? AND message_index.rowid = k.id) END`
+		}
+		if len(rem) <= provenancePerPairLimit {
+			singleSQL := `SELECT 1
+				FROM message_index
+				CROSS JOIN message_index_key k ON k.id = message_index.rowid` + joinClause + `
+				WHERE message_index MATCH ?
+				  AND message_index.rowid BETWEEN ? AND ?
+				  AND k.request_id = ? AND k.kind = ?
+				  AND` + checkClause + `
+				LIMIT 1`
+			for _, span := range rem {
+				var hit int
+				err := tx.GetContext(ctx, &hit, singleSQL, ftsCandidates, span.minID, span.maxID, span.requestID, kind, term, phrase)
+				if err == nil {
+					masks[span.requestID] |= bit
+				} else if err != sql.ErrNoRows {
+					return fmt.Errorf("evaluating repeated-trigram %s message provenance: %w", kind, err)
+				}
+			}
+		} else {
+			remIDs, minID, maxID := spanBounds(rem)
+			sqlStr := `SELECT DISTINCT k.request_id
+				FROM message_index
+				CROSS JOIN message_index_key k ON k.id = message_index.rowid` + joinClause + `
+				WHERE message_index MATCH ?
+				  AND message_index.rowid BETWEEN ? AND ?
+				  AND k.request_id IN (?) AND k.kind = ?
+				  AND` + checkClause
+			query, args, err := sqlx.In(sqlStr, ftsCandidates, minID, maxID, remIDs, kind, term, phrase)
 			if err != nil {
-				return fmt.Errorf("building %s message provenance query: %w", kind, err)
+				return fmt.Errorf("building repeated-trigram %s message provenance query: %w", kind, err)
 			}
 			var matched []uuid.UUID
 			if err := tx.SelectContext(ctx, &matched, tx.Rebind(query), args...); err != nil {
-				return fmt.Errorf("evaluating %s message provenance: %w", kind, err)
+				return fmt.Errorf("evaluating repeated-trigram %s message provenance: %w", kind, err)
 			}
 			for _, id := range matched {
 				masks[id] |= bit
@@ -876,81 +1176,58 @@ func evalKindMessageContentProbes(ctx context.Context, tx *sqlx.Tx, kind string,
 		}
 	}
 
-	for _, term := range repeatTerms {
-		rem := unmatchedIDs(candidates, bit, masks)
-		if len(rem) == 0 {
-			return nil
-		}
-		phrase := `"` + strings.ReplaceAll(term, `"`, `""`) + `"`
-		ftsCandidates := "(" + strings.Join(uniqueTrigramPhrases(termTrigrams(term)), " AND ") + ")"
-		var sqlStr string
-		switch kind {
-		case messageKindWebSocket:
-			sqlStr = `SELECT DISTINCT k.request_id
-				FROM message_index_key k
-				CROSS JOIN message_index ON message_index.rowid = k.id
-				JOIN websocket_messages m ON m.id = k.message_id
-				WHERE k.request_id IN (?) AND k.kind = ? AND message_index MATCH ?
-				  AND CASE ` + wsMessageTextCheckFunction + `(m.payload, m.metadata, '', ?)
-				      WHEN 1 THEN 1 WHEN 0 THEN 0
-				      ELSE EXISTS (SELECT 1 FROM message_index WHERE message_index MATCH ? AND message_index.rowid = k.id) END`
-		case messageKindStream:
-			sqlStr = `SELECT DISTINCT k.request_id
-				FROM message_index_key k
-				CROSS JOIN message_index ON message_index.rowid = k.id
-				JOIN stream_messages m ON m.id = k.message_id
-				JOIN request r ON r.id = k.request_id
-				WHERE k.request_id IN (?) AND k.kind = ? AND message_index MATCH ?
-				  AND CASE ` + streamMessageTextCheckFunction + `(m.payload, m.compressed, m.direction, m.metadata, r.request_raw, r.response_raw, r.content_type, '', ?)
-				      WHEN 1 THEN 1 WHEN 0 THEN 0
-				      ELSE EXISTS (SELECT 1 FROM message_index WHERE message_index MATCH ? AND message_index.rowid = k.id) END`
-		}
-		query, args, err := sqlx.In(sqlStr, rem, kind, ftsCandidates, term, phrase)
-		if err != nil {
-			return fmt.Errorf("building repeated-trigram %s message provenance query: %w", kind, err)
-		}
-		var matched []uuid.UUID
-		if err := tx.SelectContext(ctx, &matched, tx.Rebind(query), args...); err != nil {
-			return fmt.Errorf("evaluating repeated-trigram %s message provenance: %w", kind, err)
-		}
-		for _, id := range matched {
-			masks[id] |= bit
-		}
-	}
-
 	for _, probe := range regexProbes {
-		rem := unmatchedIDs(candidates, bit, masks)
+		rem := unmatchedSpans(candidates, bit, masks)
 		if len(rem) == 0 {
 			return nil
 		}
-		var sqlStr string
+		var joinClause, checkClause string
 		switch kind {
 		case messageKindWebSocket:
-			sqlStr = `SELECT DISTINCT k.request_id
-				FROM message_index_key k
-				CROSS JOIN message_index ON message_index.rowid = k.id
-				JOIN websocket_messages m ON m.id = k.message_id
-				WHERE k.request_id IN (?) AND k.kind = ? AND message_index MATCH ?
-				  AND ` + wsMessageRegexCheckFunction + `(m.payload, m.metadata, '', ?)`
+			joinClause = ` JOIN websocket_messages m ON m.id = k.message_id`
+			checkClause = ` ` + wsMessageRegexCheckFunction + `(m.payload, m.metadata, '', ?)`
 		case messageKindStream:
-			sqlStr = `SELECT DISTINCT k.request_id
-				FROM message_index_key k
-				CROSS JOIN message_index ON message_index.rowid = k.id
-				JOIN stream_messages m ON m.id = k.message_id
-				JOIN request r ON r.id = k.request_id
-				WHERE k.request_id IN (?) AND k.kind = ? AND message_index MATCH ?
-				  AND ` + streamMessageRegexCheckFunction + `(m.payload, m.compressed, m.direction, m.metadata, r.request_raw, r.response_raw, r.content_type, '', ?)`
+			joinClause = ` JOIN stream_messages m ON m.id = k.message_id JOIN request r ON r.id = k.request_id`
+			checkClause = ` ` + streamMessageRegexCheckFunction + `(m.payload, m.compressed, m.direction, m.metadata, r.request_raw, r.response_raw, r.content_type, '', ?)`
 		}
-		query, args, err := sqlx.In(sqlStr, rem, kind, probe.trigramMatch, probe.value)
-		if err != nil {
-			return fmt.Errorf("building regex %s message provenance query: %w", kind, err)
-		}
-		var matched []uuid.UUID
-		if err := tx.SelectContext(ctx, &matched, tx.Rebind(query), args...); err != nil {
-			return fmt.Errorf("evaluating regex %s message provenance: %w", kind, err)
-		}
-		for _, id := range matched {
-			masks[id] |= bit
+		if len(rem) <= provenancePerPairLimit {
+			singleSQL := `SELECT 1
+				FROM message_index
+				CROSS JOIN message_index_key k ON k.id = message_index.rowid` + joinClause + `
+				WHERE message_index MATCH ?
+				  AND message_index.rowid BETWEEN ? AND ?
+				  AND k.request_id = ? AND k.kind = ?
+				  AND` + checkClause + `
+				LIMIT 1`
+			for _, span := range rem {
+				var hit int
+				err := tx.GetContext(ctx, &hit, singleSQL, probe.trigramMatch, span.minID, span.maxID, span.requestID, kind, probe.value)
+				if err == nil {
+					masks[span.requestID] |= bit
+				} else if err != sql.ErrNoRows {
+					return fmt.Errorf("evaluating regex %s message provenance: %w", kind, err)
+				}
+			}
+		} else {
+			remIDs, minID, maxID := spanBounds(rem)
+			sqlStr := `SELECT DISTINCT k.request_id
+				FROM message_index
+				CROSS JOIN message_index_key k ON k.id = message_index.rowid` + joinClause + `
+				WHERE message_index MATCH ?
+				  AND message_index.rowid BETWEEN ? AND ?
+				  AND k.request_id IN (?) AND k.kind = ?
+				  AND` + checkClause
+			query, args, err := sqlx.In(sqlStr, probe.trigramMatch, minID, maxID, remIDs, kind, probe.value)
+			if err != nil {
+				return fmt.Errorf("building regex %s message provenance query: %w", kind, err)
+			}
+			var matched []uuid.UUID
+			if err := tx.SelectContext(ctx, &matched, tx.Rebind(query), args...); err != nil {
+				return fmt.Errorf("evaluating regex %s message provenance: %w", kind, err)
+			}
+			for _, id := range matched {
+				masks[id] |= bit
+			}
 		}
 	}
 

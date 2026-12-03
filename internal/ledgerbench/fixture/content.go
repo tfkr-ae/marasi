@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/klauspost/compress/zstd"
+	"google.golang.org/protobuf/encoding/protowire"
 )
 
 // words is the vocabulary that text bodies, paths, and notes are built from.
@@ -177,4 +178,17 @@ func capitalize(s string) string {
 		return s
 	}
 	return strings.ToUpper(s[:1]) + s[1:]
+}
+
+// protoMessage encodes a 3-field protobuf wire payload (1: string eventType,
+// 2: varint seq, 3: string body) that stream.TextForm decodes via protoscope.
+func protoMessage(eventType string, seq uint64, body string) []byte {
+	var b []byte
+	b = protowire.AppendTag(b, 1, protowire.BytesType)
+	b = protowire.AppendString(b, eventType)
+	b = protowire.AppendTag(b, 2, protowire.VarintType)
+	b = protowire.AppendVarint(b, seq)
+	b = protowire.AppendTag(b, 3, protowire.BytesType)
+	b = protowire.AppendString(b, body)
+	return b
 }

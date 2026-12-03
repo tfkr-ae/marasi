@@ -203,7 +203,7 @@ func (repo *Repository) GetLaunchpadRequests(id uuid.UUID, trafficQuery string, 
 					metadata: map[string]any(dbReq.Metadata),
 				}
 			}
-			matchedByID, err = computeMatchedIn(context.Background(), tx, matching.provenance, pageRows)
+			matchedByID, err = computeMatchedIn(context.Background(), tx, matching.provenance, pageRows, jobs)
 			if err != nil {
 				return err
 			}
