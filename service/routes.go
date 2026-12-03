@@ -78,6 +78,7 @@ func addRoutes(mux *http.ServeMux, projects *ProjectLifecycle, proxy *marasi.Pro
 	addWebSocketRoutes(projectRoutes, mux, projects, proxy)
 	addStreamRoutes(projectRoutes, mux, projects, proxy)
 	addProtoSchemaRoutes(projectRoutes, proxy, events)
+	addProtoSchemaFetchRoute(projectRoutes, proxy, events)
 	addNoteRoutes(projectRoutes, proxy, events)
 	// Checkpoint items live in memory, not in the open project, and a switch
 	// waits for them, so forwarding or dropping one is not admitted (docs/adr/2026-10-17-project-switch-waits-for-held-checkpoint-items.md).
