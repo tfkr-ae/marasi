@@ -76,4 +76,51 @@ func TestStreamCommands(t *testing.T) {
 		stdout, stderr, err := runMarasi(buildMarasi(t), "--config-dir", configDir, "--instance", "work", "stream", "messages", pairID, "--json")
 		assertJSONCommandError(t, stdout, stderr, err, "listing stream messages: not_found")
 	})
+
+	t.Run("should pass --query and -q to the API and print index notice when incomplete", func(t *testing.T) {
+		incompletePage := `{"items":[{"id":"` + firstID + `","pair_id":"` + pairID + `","direction":"request","framing":"grpc","flags":0,"payload":"aGVsbG8=","compressed":false,"created_at":"2026-11-20T10:00:00Z","metadata":{}}],"next_cursor":"` + firstID + `","index":{"complete":false}}` + "\n"
+		for _, flag := range []string{"-q", "--query"} {
+			t.Run(flag, func(t *testing.T) {
+				configDir := serviceConfigDir(t)
+				sent := startCannedControlAPI(t, configDir, "work", http.StatusOK, incompletePage)
+				stdout, stderr, err := runMarasi(buildMarasi(t), "--config-dir", configDir, "--instance", "work", "stream", "messages", pairID, flag, `framing = "grpc" AND "hello"`)
+				if err != nil {
+					t.Fatalf("\nwanted:\nnil\ngot:\n%v %s", err, stderr)
+				}
+				got := sent.snapshot()
+				if got.Method != http.MethodGet || got.Path != "/stream/"+pairID+"/message" {
+					t.Fatalf("\nwanted:\nGET /stream/%s/message\ngot:\n%s %s", pairID, got.Method, got.Path)
+				}
+				if !strings.Contains(got.RawQuery, "q=framing+%3D+%22grpc%22+AND+%22hello%22") {
+					t.Fatalf("\nwanted:\nquery parameter q in %q", got.RawQuery)
+				}
+				header := "ID                                    DIRECTION  FRAMING  FLAGS  PREVIEW\n"
+				wantStdout := header + firstID + "  request    grpc     0      hello\n" + header
+				wantStderr := "next_cursor=" + firstID + "\nnotice: the message index is still building; text results may be incomplete\n"
+				if stdout != wantStdout || stderr != wantStderr {
+					t.Fatalf("\nwanted:\nstdout %q\nstderr %q\ngot:\nstdout %q\nstderr %q", wantStdout, wantStderr, stdout, stderr)
+				}
+			})
+		}
+	})
+
+	t.Run("should print no index notice when index.complete is true", func(t *testing.T) {
+		completePage := `{"items":[],"next_cursor":null,"index":{"complete":true}}` + "\n"
+		configDir := serviceConfigDir(t)
+		startCannedControlAPI(t, configDir, "work", http.StatusOK, completePage)
+		stdout, stderr, err := runMarasi(buildMarasi(t), "--config-dir", configDir, "--instance", "work", "stream", "messages", pairID, "-q", `direction = "request"`)
+		if err != nil || stdout != "" || stderr != "" {
+			t.Fatalf("\nwanted:\nempty stdout and stderr with no error\ngot:\nstdout %q stderr %q error %v", stdout, stderr, err)
+		}
+	})
+
+	t.Run("should report invalid_query with position", func(t *testing.T) {
+		configDir := serviceConfigDir(t)
+		startCannedControlAPI(t, configDir, "work", http.StatusBadRequest, `{"error":"invalid_query","message":"unknown field \"opcode\"","position":1}`)
+		stdout, stderr, err := runMarasi(buildMarasi(t), "--config-dir", configDir, "--instance", "work", "stream", "messages", pairID, "-q", `opcode = "text"`)
+		want := `listing stream messages: invalid_query: unknown field "opcode" at position 1`
+		if err == nil || stdout != "" || !strings.Contains(stderr, want) {
+			t.Fatalf("\nwanted:\nexit 1 with %q\ngot:\nstdout %q stderr %q error %v", want, stdout, stderr, err)
+		}
+	})
 }

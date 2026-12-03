@@ -56,10 +56,10 @@ func init() {
 	trafficCountCmd.Flags().StringVar(&trafficCountBy, "by", "", "Count the pairs per value of a field, one of "+strings.Join(domain.CountFields, ", "))
 
 	flags = trafficValidateCmd.Flags()
-	flags.StringVarP(&trafficValidateQuery, "query", "q", "", "AIP-160 query to check; see traffic list --help or websocket messages --help")
+	flags.StringVarP(&trafficValidateQuery, "query", "q", "", "AIP-160 query to check; see traffic list --help, websocket messages --help, or stream messages --help")
 	flags.StringArrayVar(&trafficValidateExclude, "exclude", nil, "Content type exclusion to check (scope traffic only); repeat for more")
 	flags.StringVar(&trafficValidateOrderBy, "order-by", "", "Sort to check (scope traffic only), as traffic list --order-by takes it")
-	flags.StringVar(&trafficValidateScope, "scope", "traffic", "Query scope: traffic or websocket_message")
+	flags.StringVar(&trafficValidateScope, "scope", "traffic", "Query scope: traffic, websocket_message, or stream_message")
 
 	trafficCmd.AddCommand(trafficSitemapCmd, trafficCountCmd, trafficTypesCmd, trafficValidateCmd)
 }
@@ -302,12 +302,13 @@ var trafficValidateCmd = &cobra.Command{
 	Use:   "validate",
 	Short: "Check a traffic or scoped message query without running it",
 	Long: `Check a traffic query (with optional content-type exclusion and sort) or a
-scoped message query (--scope websocket_message) without running it. It needs
-no open project. It exits 0 when valid. When not, it prints the error with its
-position in the query and exits 1.`,
+scoped message query (--scope websocket_message or --scope stream_message)
+without running it. It needs no open project. It exits 0 when valid. When not,
+it prints the error with its position in the query and exits 1.`,
 	Example: `  marasi traffic validate -q 'status_code >= 500 AND host = "*.example.com"'
   marasi traffic validate --order-by 'length desc' --exclude 'image/*'
-  marasi traffic validate --scope websocket_message -q 'direction = "client" AND opcode = "text"'`,
+  marasi traffic validate --scope websocket_message -q 'direction = "client" AND opcode = "text"'
+  marasi traffic validate --scope stream_message -q 'direction = "response" AND framing = "grpc"'`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		query := url.Values{}
