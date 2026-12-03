@@ -151,6 +151,8 @@ func (s *capturingService) eventNumber(t *testing.T, id uuid.UUID) int64 {
 }
 
 func TestPairNumbers(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should carry the same number in the request event, the list row and the single read", func(t *testing.T) {
 		service := newCapturingService(t)
 		for _, path := range []string{"/first", "/second"} {

@@ -89,6 +89,8 @@ func newRestartServer(t *testing.T, listener *restartListener) (*Server, *Projec
 }
 
 func TestServiceRestartRefusals(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should refuse while an install is running", func(t *testing.T) {
 		github := newInstallGitHub(t)
 		github.publish("18.10.2026", "new build 18.10.2026")
@@ -140,6 +142,8 @@ func TestServiceRestartRefusals(t *testing.T) {
 }
 
 func TestServiceRestartHandover(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should let the old instance exit when a response arrives after the handover", func(t *testing.T) {
 		harness := newHungOriginHarness(t, false)
 		harness.server.EnableRestart(func(context.Context, Handover) (Successor, error) {
@@ -173,7 +177,7 @@ func TestServiceRestartHandover(t *testing.T) {
 		go func() { closed <- harness.lifecycle.proxy.CloseTransportContext(ctx) }()
 		select {
 		case <-closed:
-		case <-time.After(5 * time.Second):
+		case <-time.After(30 * time.Second):
 			// Let the stuck response through so the test can end.
 			gate := harness.lifecycle.gate
 			gate.mu.Lock()

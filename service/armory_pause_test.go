@@ -37,6 +37,8 @@ func (repo *pauseArmoryRepository) GetArmoryRuns(templateID uuid.UUID) ([]*domai
 }
 
 func TestArmoryRunPauseControlAPI(t *testing.T) {
+	t.Parallel()
+
 	templateID := uuid.MustParse("0193802f-f0e7-73d9-a764-06d21e367809")
 	runID := uuid.MustParse("01938032-1b17-7243-b035-e6a9f4645904")
 	repo := &pauseArmoryRepository{statusEventArmoryRepository{run: testServiceArmoryRun(runID, templateID, time.Now())}}

@@ -12,6 +12,8 @@ import (
 )
 
 func TestTrafficGetParts(t *testing.T) {
+	t.Parallel()
+
 	id := uuid.MustParse("0193802f-f0e7-73d9-a764-06d21e367809")
 	row := &domain.RequestResponseRow{
 		Request: domain.ProxyRequest{

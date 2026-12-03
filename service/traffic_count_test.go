@@ -29,6 +29,8 @@ func (s *countingTrafficRepository) CountTrafficContext(_ context.Context, q dom
 }
 
 func TestTrafficCount(t *testing.T) {
+	t.Parallel()
+
 	serve := func(repo *countingTrafficRepository, target string) *httptest.ResponseRecorder {
 		server := newTestServer(&marasi.Proxy{TrafficRepo: repo}, func() {})
 		response := httptest.NewRecorder()
@@ -95,6 +97,8 @@ func (s *fieldCountingTrafficRepository) CountTrafficByFieldContext(_ context.Co
 }
 
 func TestTrafficCountByField(t *testing.T) {
+	t.Parallel()
+
 	serve := func(repo *fieldCountingTrafficRepository, target string) *httptest.ResponseRecorder {
 		server := newTestServer(&marasi.Proxy{TrafficRepo: repo}, func() {})
 		response := httptest.NewRecorder()

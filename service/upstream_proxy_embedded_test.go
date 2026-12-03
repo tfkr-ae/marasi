@@ -9,6 +9,8 @@ import (
 )
 
 func TestUpstreamProxiesEmbedded(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should add, use, list and remove through the exported constructor, storing the selection with no events", func(t *testing.T) {
 		lifecycle, proxy, dir := newTestProjectLifecycle(t)
 		path := canonicalProjectPath(t, filepath.Join(dir, "embedded.marasi"))

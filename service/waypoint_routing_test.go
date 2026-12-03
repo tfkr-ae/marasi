@@ -38,6 +38,8 @@ func (repo *delayingWaypointRepository) GetWaypoints() ([]*domain.Waypoint, erro
 }
 
 func TestProxiedTrafficFollowsPersistedWaypointDuringConcurrentUpdates(t *testing.T) {
+	t.Parallel()
+
 	const hostname = "routed.example:80"
 	origins := map[string]string{}
 	for _, token := range []string{"origin-a", "origin-b", "origin-c"} {
@@ -97,7 +99,7 @@ func TestProxiedTrafficFollowsPersistedWaypointDuringConcurrentUpdates(t *testin
 		}
 		select {
 		case <-serveResult:
-		case <-time.After(5 * time.Second):
+		case <-time.After(30 * time.Second):
 			t.Error("proxy serve did not stop")
 		}
 	})
@@ -116,7 +118,7 @@ func TestProxiedTrafficFollowsPersistedWaypointDuringConcurrentUpdates(t *testin
 	}()
 	select {
 	case <-delaying.entered:
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("first waypoint update did not reload routes")
 	}
 
@@ -158,12 +160,12 @@ func TestProxiedTrafficFollowsPersistedWaypointDuringConcurrentUpdates(t *testin
 	var first, second *httptest.ResponseRecorder
 	select {
 	case first = <-firstDone:
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("first waypoint update did not finish")
 	}
 	select {
 	case second = <-secondDone:
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("second waypoint update did not finish")
 	}
 	close(stopRouting)

@@ -60,6 +60,8 @@ func (iterator *stubWordlistIterator) Err() error   { return nil }
 func (iterator *stubWordlistIterator) Close() error { return nil }
 
 func TestWordlistControlAPI(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should remove a wordlist and publish the resulting list", func(t *testing.T) {
 		parentDir := t.TempDir()
 		manager, err := wordlist.NewManager(parentDir)

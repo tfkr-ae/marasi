@@ -114,6 +114,8 @@ var nonGetRoutes = map[string]string{
 }
 
 func TestGetRoutesChangeNoState(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should list every route the control API serves on GET as audited", func(t *testing.T) {
 		var unaudited []string
 		for _, pattern := range registeredGetPatterns(t) {

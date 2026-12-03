@@ -19,6 +19,8 @@ import (
 )
 
 func TestReportTemplateListControlAPI(t *testing.T) {
+	t.Parallel()
+
 	configDir := t.TempDir()
 	generator, err := report.NewGenerator(nil, report.WithConfigDir(configDir))
 	if err != nil {
@@ -61,6 +63,8 @@ func TestReportTemplateListControlAPI(t *testing.T) {
 }
 
 func TestReportTemplateAddControlAPI(t *testing.T) {
+	t.Parallel()
+
 	configDir := t.TempDir()
 	generator, err := report.NewGenerator(nil, report.WithConfigDir(configDir))
 	if err != nil {
@@ -116,6 +120,8 @@ func TestReportTemplateAddControlAPI(t *testing.T) {
 }
 
 func TestReportTemplateAddRejectsInvalidRequests(t *testing.T) {
+	t.Parallel()
+
 	configDir := t.TempDir()
 	generator, err := report.NewGenerator(nil, report.WithConfigDir(configDir))
 	if err != nil {
@@ -140,6 +146,8 @@ func TestReportTemplateAddRejectsInvalidRequests(t *testing.T) {
 }
 
 func TestReportTemplateRemoveControlAPI(t *testing.T) {
+	t.Parallel()
+
 	configDir := t.TempDir()
 	generator, err := report.NewGenerator(nil, report.WithConfigDir(configDir))
 	if err != nil {
@@ -232,6 +240,8 @@ func TestReportTemplateRemoveControlAPI(t *testing.T) {
 }
 
 func TestReportTemplateRestoreControlAPI(t *testing.T) {
+	t.Parallel()
+
 	configDir := t.TempDir()
 	generator, err := report.NewGenerator(nil, report.WithConfigDir(configDir))
 	if err != nil {
@@ -357,6 +367,8 @@ func reportExportField(t *testing.T, rendered, name string) string {
 }
 
 func TestReportExportRendersOpenProject(t *testing.T) {
+	t.Parallel()
+
 	configDir := t.TempDir()
 	generator, err := report.NewGenerator(nil, report.WithConfigDir(configDir))
 	if err != nil {
@@ -417,6 +429,8 @@ func TestReportExportRendersOpenProject(t *testing.T) {
 }
 
 func TestReportExportPayloadDefaultsAndEmptyLogbook(t *testing.T) {
+	t.Parallel()
+
 	server, _, _ := newReportExportServer(t, &stubExportReporting{
 		findings:  []*domain.Finding{{Title: "XSS"}},
 		testCases: []*domain.TestCase{{Title: "Auth"}},
@@ -458,6 +472,8 @@ func TestReportExportPayloadDefaultsAndEmptyLogbook(t *testing.T) {
 }
 
 func TestReportExportCreatedAtAndCustomProperties(t *testing.T) {
+	t.Parallel()
+
 	server, templates, _ := newReportExportServer(t, &stubExportReporting{
 		findings:  []*domain.Finding{{Title: "XSS"}},
 		testCases: []*domain.TestCase{{Title: "Auth"}},
@@ -554,6 +570,8 @@ func defaultTemplateCreated(t *testing.T, rendered string) string {
 }
 
 func TestReportExportRejectsInvalidRequests(t *testing.T) {
+	t.Parallel()
+
 	server, _, _ := newReportExportServer(t, &stubExportReporting{})
 	for _, body := range []string{
 		"",
@@ -585,6 +603,8 @@ func TestReportExportRejectsInvalidRequests(t *testing.T) {
 }
 
 func TestReportExportErrors(t *testing.T) {
+	t.Parallel()
+
 	server, templates, generator := newReportExportServer(t, &stubExportReporting{})
 	subscriber := server.events.subscribe()
 	defer server.events.unsubscribe(subscriber)

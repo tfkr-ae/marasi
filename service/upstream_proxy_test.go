@@ -22,6 +22,8 @@ import (
 )
 
 func TestUpstreamProxyControlRoutes(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should add and list an entry redacted with an exact response and event", func(t *testing.T) {
 		server := newChromeHTTPServer(t, ListenerStatus{Status: ListenerInactive})
 		subscriber := server.events.subscribe()
@@ -212,6 +214,8 @@ func TestUpstreamProxyControlRoutes(t *testing.T) {
 }
 
 func TestUpstreamProxyConfigSharing(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should reread the config so two modules keep each other's changes", func(t *testing.T) {
 		configDir := t.TempDir()
 		first := newUpstreamProxies(configDir, nil, nil)

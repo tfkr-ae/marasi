@@ -56,6 +56,8 @@ func wantRoute(t *testing.T, got *pairRoute, name, address string) {
 }
 
 func TestPairRouteSnapshot(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should record the upstream proxy that carried a pair, without credentials, and direct as an empty name", func(t *testing.T) {
 		service := newUpstreamProxyService(t)
 		fake := upstreamtest.NewHTTP(t, upstreamtest.WithCredentials("alice", "s3cret"))
@@ -240,6 +242,8 @@ func TestPairRouteSnapshot(t *testing.T) {
 }
 
 func TestPairRouteEvents(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should carry upstream_proxy on traffic.response and not on traffic.request", func(t *testing.T) {
 		service := newUpstreamProxyService(t)
 		fake := upstreamtest.NewHTTP(t)
@@ -271,6 +275,8 @@ func TestPairRouteEvents(t *testing.T) {
 }
 
 func TestPairRouteQuery(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should find pairs by upstream proxy name and direct pairs by an empty name", func(t *testing.T) {
 		service := newUpstreamProxyService(t)
 		fake := upstreamtest.NewHTTP(t)

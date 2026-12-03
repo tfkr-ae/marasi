@@ -22,6 +22,8 @@ type stubStats struct {
 func (s stubStats) DashboardCounts() (domain.DashboardCounts, error) { return s.counts, nil }
 
 func TestDashboard(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should return the stored counts with the intercepted_count job's completeness", func(t *testing.T) {
 		p := setupBulkProject(t)
 		a := p.insertPair(t, "GET")
@@ -68,6 +70,8 @@ func TestDashboard(t *testing.T) {
 }
 
 func TestDashboardProjectBytes(t *testing.T) {
+	t.Parallel()
+
 	stats := stubStats{counts: domain.DashboardCounts{
 		Pairs:    3,
 		Complete: map[domain.JobName]bool{domain.JobInterceptedCount: true},

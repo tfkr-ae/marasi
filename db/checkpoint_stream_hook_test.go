@@ -32,6 +32,7 @@ func checkpointLua(t *testing.T, repo *Repository) string {
 }
 
 func TestCheckpointStreamHookMigration(t *testing.T) {
+	t.Parallel()
 	// migrateBefore opens a project at the migration before the hook, runs
 	// edit on it, then opens it, which runs the rest.
 	migrateBefore := func(t *testing.T, edit string) *Repository {

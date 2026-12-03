@@ -267,6 +267,8 @@ func (r *shutdownOrderRecorder) WriteHeader(status int) {
 }
 
 func TestServiceStop(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should request shutdown and return accepted", func(t *testing.T) {
 		stopCalls := 0
 		server := newTestServer(nil, func() { stopCalls++ })
@@ -345,6 +347,8 @@ func TestServiceStop(t *testing.T) {
 }
 
 func TestServiceStatus(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should report the supplied identity and active assigned listener", func(t *testing.T) {
 		proxy, err := marasi.New()
 		if err != nil {
@@ -456,6 +460,8 @@ func TestServiceStatus(t *testing.T) {
 }
 
 func TestListenerControl(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should report listener status and enforce route methods", func(t *testing.T) {
 		proxy := newListenerTestProxy()
 		lifecycle := newListenerLifecycle(proxy, nil)
@@ -669,6 +675,8 @@ func assertListenerError(t *testing.T, response *httptest.ResponseRecorder, stat
 }
 
 func TestLaunchpadControlAPI(t *testing.T) {
+	t.Parallel()
+
 	id := uuid.MustParse("01938032-1b17-7243-b035-e6a9f4645904")
 
 	t.Run("should create an empty launchpad and publish the mutation", func(t *testing.T) {
@@ -894,6 +902,8 @@ func assertLaunchpadError(t *testing.T, response *httptest.ResponseRecorder, sta
 }
 
 func TestTrafficGet(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should return a stored pair as nested json", func(t *testing.T) {
 		id := uuid.MustParse("0193802f-f0e7-73d9-a764-06d21e367809")
 		repo := &stubTrafficRepository{
@@ -1067,6 +1077,8 @@ func TestTrafficGet(t *testing.T) {
 }
 
 func TestTrafficList(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should return a page of summaries", func(t *testing.T) {
 		id := uuid.MustParse("0193802f-f0e7-73d9-a764-06d21e367809")
 		repo := &stubTrafficRepository{
@@ -1514,6 +1526,8 @@ func TestTrafficList(t *testing.T) {
 }
 
 func TestServiceStatusRunID(t *testing.T) {
+	t.Parallel()
+
 	readRunID := func(t *testing.T, server *Server) string {
 		t.Helper()
 		response := requestListener(t, server, http.MethodGet, "/service/status", "")

@@ -12,6 +12,8 @@ import (
 // write of the intercepted metadata key keeps the maintained intercepted
 // count exact (ticket 23).
 func TestDashboardCountsFollowControlAPIWriters(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should follow PUT metadata, bulk set and clear of intercepted, and bulk delete", func(t *testing.T) {
 		p := setupBulkProject(t)
 		a := p.insertPair(t, "GET")

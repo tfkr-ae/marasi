@@ -7,9 +7,10 @@ on:
   pull_request:
 
 jobs:
-  # The race tests run in two jobs. The root package (the proxy engine)
-  # has one to itself, so it does not share a runner with the service
-  # and db race tests and its time does not swing with their load.
+  # The race tests run in three jobs. The root package (the proxy engine)
+  # and service, the two slowest under the race detector, each have one to
+  # themselves, so they do not share a runner with each other or with the
+  # db race tests and their time does not swing with that load.
   # -timeout applies to each package's test binary.
   test:
     name: test (${{ matrix.part }})
@@ -17,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [proxy, rest]
+        part: [proxy, service, rest]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -29,11 +30,12 @@ jobs:
           PART: ${{ matrix.part }}
         run: |
           root=$(go list .)
-          if [ "$PART" = proxy ]; then
-            packages=$root
-          else
-            packages=$(go list ./... | grep -vxF "$root")
-          fi
+          service=$(go list ./service)
+          case "$PART" in
+            proxy) packages=$root ;;
+            service) packages=$service ;;
+            *) packages=$(go list ./... | grep -vxF -e "$root" -e "$service") ;;
+          esac
           go test -v -race -timeout 20m $packages
 
   # Tests that sweep many reads from one goroutine skip under the race

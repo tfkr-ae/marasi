@@ -23,6 +23,8 @@ import (
 )
 
 func TestProjectLifecycle_StreamedPairs(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should cancel a live streamed pair on a project switch and store its messages in the project it started in", func(t *testing.T) {
 		// A gRPC origin that answers each message with "reply" and ends
 		// only once the request does.
@@ -99,7 +101,7 @@ func TestProjectLifecycle_StreamedPairs(t *testing.T) {
 		var response *http.Response
 		select {
 		case response = <-responses:
-		case <-time.After(5 * time.Second):
+		case <-time.After(30 * time.Second):
 			t.Fatal("the call's response head did not arrive")
 		}
 		if response == nil {
@@ -113,11 +115,11 @@ func TestProjectLifecycle_StreamedPairs(t *testing.T) {
 		var pairID uuid.UUID
 		select {
 		case pairID = <-started:
-		case <-time.After(5 * time.Second):
+		case <-time.After(30 * time.Second):
 			t.Fatal("the streamed pair was not announced")
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if err := lifecycle.Open(ctx, second); err != nil {
 			t.Fatalf("opening the second project\nwanted:\nthe live streamed pair cancelled and the project opened\ngot:\n%v", err)

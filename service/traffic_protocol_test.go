@@ -49,6 +49,8 @@ func (p *trafficListProject) getJSON(t *testing.T, path string, into any) {
 }
 
 func TestTrafficProtocols(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should show each pair's client and origin protocol in a pair read and the traffic list", func(t *testing.T) {
 		p := setupTrafficListProject(t)
 		h2 := p.insertProtocols(t, domain.ProtocolHTTP2, domain.ProtocolHTTP2)

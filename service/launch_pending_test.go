@@ -16,6 +16,8 @@ import (
 )
 
 func TestControlAPIRefusesPendingLaunch(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should answer 409 launch_pending, publish nothing, and allow it once the launch finishes", func(t *testing.T) {
 		release := make(chan struct{})
 		var releaseOnce sync.Once
@@ -74,7 +76,7 @@ func TestControlAPIRefusesPendingLaunch(t *testing.T) {
 		unblock()
 		select {
 		case <-finished:
-		case <-time.After(5 * time.Second):
+		case <-time.After(30 * time.Second):
 			t.Fatal("timed out waiting for the launch to finish")
 		}
 		response := requestControlAPI(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/move", move)

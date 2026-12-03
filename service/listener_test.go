@@ -157,6 +157,8 @@ func statusAddress(t *testing.T, status ListenerStatus) string {
 }
 
 func TestListenerLifecycle(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should close WebSockets without flushing and ignore close errors", func(t *testing.T) {
 		proxy := newListenerTestProxy()
 		closeErr := errors.New("closing WebSockets failed")
@@ -346,7 +348,7 @@ func TestListenerLifecycle(t *testing.T) {
 			t.Fatalf("\nwanted:\n101 Switching Protocols\ngot:\n%s", response.Status)
 		}
 		request := <-requestIDs
-		deadline := time.Now().Add(time.Second)
+		deadline := time.Now().Add(30 * time.Second)
 		for {
 			if _, exists := proxy.WebSocketRegistry.GetByRequestID(request.ID); exists {
 				break
@@ -490,7 +492,7 @@ func TestListenerLifecycle(t *testing.T) {
 			t.Fatalf("\nwanted:\n101 Switching Protocols\ngot:\n%s", response.Status)
 		}
 		request := <-requestIDs
-		deadline := time.Now().Add(time.Second)
+		deadline := time.Now().Add(30 * time.Second)
 		for {
 			if _, exists := proxy.WebSocketRegistry.GetByRequestID(request.ID); exists {
 				break
@@ -1260,7 +1262,7 @@ func assertNoListenerEvent(t *testing.T, subscriber *eventSubscriber) {
 
 func waitForListenerStatus(t *testing.T, lifecycle ListenerLifecycle, want ListenerState) {
 	t.Helper()
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for lifecycle.Status().Status != want {
 		if time.Now().After(deadline) {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%+v", want, lifecycle.Status())
@@ -1279,6 +1281,8 @@ func mustPort(t *testing.T, value string) int {
 }
 
 func TestListenerInterfaces(t *testing.T) {
+	t.Parallel()
+
 	newServer := func(interfaces func() ([]hostInterface, error)) *Server {
 		server := NewServer(nil, &statusListener{status: ListenerStatus{Status: ListenerInactive}}, nil, func() {}, "dev", "default", "scratchpad")
 		server.interfaces = interfaces

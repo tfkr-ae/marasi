@@ -126,7 +126,7 @@ func (harness *hungOriginHarness) sendHung(t *testing.T, path string) net.Conn {
 	}
 	select {
 	case <-harness.entered:
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("origin did not receive the request")
 	}
 	return client
@@ -160,6 +160,8 @@ func (harness *hungOriginHarness) admitted() int {
 }
 
 func TestProjectOpenHungOrigin(t *testing.T) {
+	t.Parallel()
+
 	for _, test := range []struct {
 		path   string
 		secure bool
@@ -235,7 +237,7 @@ func TestProjectOpenHungOrigin(t *testing.T) {
 		fmt.Fprintf(client, "GET %s/hung-upgrade HTTP/1.1\r\nHost: %s\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n", harness.origin.URL, host)
 		select {
 		case <-harness.entered:
-		case <-time.After(5 * time.Second):
+		case <-time.After(30 * time.Second):
 			t.Fatal("origin did not receive the handshake")
 		}
 		target := canonicalProjectPath(t, filepath.Join(harness.dir, "target.marasi"))

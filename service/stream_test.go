@@ -31,6 +31,8 @@ type streamMessagePage struct {
 }
 
 func TestStreamMessageRoutes(t *testing.T) {
+	t.Parallel()
+
 	conn, err := db.New(t.TempDir()+"/stream.marasi", slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)

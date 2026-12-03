@@ -222,6 +222,8 @@ func availableVersion(t *testing.T, updates *Updates) string {
 }
 
 func TestUpdatesInstancesOnOneConfigDirShareOneCheckPerInterval(t *testing.T) {
+	t.Parallel()
+
 	github := newUpdateGitHub(t)
 	github.setRelease("10.10.2026")
 	clock := newFakeClock()
@@ -261,6 +263,8 @@ func TestUpdatesInstancesOnOneConfigDirShareOneCheckPerInterval(t *testing.T) {
 }
 
 func TestUpdatesSwitchingChannelNeverOffersAnOlderBuild(t *testing.T) {
+	t.Parallel()
+
 	ctx := context.Background()
 	github := newUpdateGitHub(t)
 	github.setNightly("10.10.2026 (nightly abc1234)", time.Date(2026, 10, 10, 2, 0, 0, 0, time.UTC))
@@ -317,6 +321,8 @@ func TestUpdatesSwitchingChannelNeverOffersAnOlderBuild(t *testing.T) {
 }
 
 func TestUpdatesReleaseBuildOnNightlyChannelIsNotOfferedAnOlderNightly(t *testing.T) {
+	t.Parallel()
+
 	ctx := context.Background()
 	github := newUpdateGitHub(t)
 	github.setNightly("09.10.2026 (nightly abc1234)", time.Date(2026, 10, 9, 2, 0, 0, 0, time.UTC))
@@ -335,6 +341,8 @@ func TestUpdatesReleaseBuildOnNightlyChannelIsNotOfferedAnOlderNightly(t *testin
 }
 
 func TestUpdatesLearnsTheInstalledNightlysPublishTimeFromACheck(t *testing.T) {
+	t.Parallel()
+
 	ctx := context.Background()
 	github := newUpdateGitHub(t)
 	installedAt := time.Date(2026, 10, 10, 12, 0, 0, 0, time.UTC)
@@ -368,6 +376,8 @@ func TestUpdatesLearnsTheInstalledNightlysPublishTimeFromACheck(t *testing.T) {
 }
 
 func TestUpdatesAutoCheckOffMakesNoGitHubCalls(t *testing.T) {
+	t.Parallel()
+
 	github := newUpdateGitHub(t)
 	github.setRelease("10.10.2026")
 	clock := newFakeClock()
@@ -394,6 +404,8 @@ func TestUpdatesAutoCheckOffMakesNoGitHubCalls(t *testing.T) {
 }
 
 func TestUpdatesAutoCheckTurnedBackOnChecksWithinMinutes(t *testing.T) {
+	t.Parallel()
+
 	github := newUpdateGitHub(t)
 	github.setRelease("10.10.2026")
 	clock := newFakeClock()
@@ -418,6 +430,8 @@ func TestUpdatesAutoCheckTurnedBackOnChecksWithinMinutes(t *testing.T) {
 }
 
 func TestUpdatesDevelopmentBuildNeverChecks(t *testing.T) {
+	t.Parallel()
+
 	github := newUpdateGitHub(t)
 	github.setRelease("10.10.2026")
 	for _, build := range []updatesBuild{
@@ -444,6 +458,8 @@ func TestUpdatesDevelopmentBuildNeverChecks(t *testing.T) {
 }
 
 func TestUpdatesSwitchingChannelChecksTheNewChannel(t *testing.T) {
+	t.Parallel()
+
 	github := newUpdateGitHub(t)
 	github.setRelease("01.10.2026")
 	github.setNightly("12.10.2026 (nightly abc1234)", time.Date(2026, 10, 12, 2, 0, 0, 0, time.UTC))

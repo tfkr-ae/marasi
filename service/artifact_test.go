@@ -26,6 +26,8 @@ type stubArtifactRepository struct {
 }
 
 func TestArtifactList(t *testing.T) {
+	t.Parallel()
+
 	conn, err := db.New(t.TempDir()+"/artifacts.marasi", slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
@@ -123,6 +125,8 @@ func (repo *stubArtifactRepository) DeleteArtifact(id uuid.UUID) error {
 }
 
 func TestArtifactControlAPI(t *testing.T) {
+	t.Parallel()
+
 	testCaseID := uuid.MustParse("01938032-1b17-7243-b035-e6a9f4645904")
 	findingID := uuid.MustParse("0193802f-f0e7-73d9-a764-06d21e367809")
 	repo := &stubArtifactRepository{
@@ -207,6 +211,8 @@ func TestArtifactControlAPI(t *testing.T) {
 }
 
 func TestArtifactControlAPIErrors(t *testing.T) {
+	t.Parallel()
+
 	testCaseID := uuid.MustParse("01938032-1b17-7243-b035-e6a9f4645904")
 	repo := &stubArtifactRepository{testCases: map[uuid.UUID]*domain.TestCase{testCaseID: {ID: testCaseID}}, findings: map[uuid.UUID]*domain.Finding{}, artifacts: map[uuid.UUID]*domain.Artifact{}}
 	server := newTestServer(&marasi.Proxy{ReportingRepo: repo}, func() {})

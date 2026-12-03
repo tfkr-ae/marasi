@@ -34,6 +34,8 @@ func (p *trafficListProject) insertBodies(t *testing.T, requestBody, responseBod
 }
 
 func TestTrafficIndexCut(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should report which bodies the search index cut in the traffic list and a pair read", func(t *testing.T) {
 		p := setupTrafficListProject(t)
 		large := "marker " + strings.Repeat("abcdefghij", 30<<10)

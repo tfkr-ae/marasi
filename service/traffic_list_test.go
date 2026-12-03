@@ -90,6 +90,8 @@ func (p *trafficListProject) get(t *testing.T, path string) (*httptest.ResponseR
 }
 
 func TestTrafficListQuery(t *testing.T) {
+	t.Parallel()
+
 	t.Run("should hide excluded content types and keep pairs with none", func(t *testing.T) {
 		p := setupTrafficListProject(t, "image/png", "application/json", "", "text/html", "image/svg+xml")
 

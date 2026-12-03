@@ -71,6 +71,8 @@ func createLogbookRecord(t *testing.T, server *Server, resource, body string) st
 // /test-case?full=1 return each record exactly as its per-id route does, and
 // that the list without full keeps the summary form.
 func TestLogbookFullLists(t *testing.T) {
+	t.Parallel()
+
 	conn, err := db.New(t.TempDir()+"/logbook.marasi", slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)

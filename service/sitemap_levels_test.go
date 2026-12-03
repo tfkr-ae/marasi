@@ -69,6 +69,8 @@ func formatSitemapLevels(body sitemapLevelsBody) string {
 }
 
 func TestTrafficSitemapLevels(t *testing.T) {
+	t.Parallel()
+
 	p := setupTrafficListProject(t)
 	p.capture(t, "api.x.com", "/users/42", "application/json", 200)
 	p.capture(t, "api.x.com", "/users/43?full=1", "application/json", 502)
