@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"syscall"
 	"time"
@@ -27,13 +28,23 @@ func init() {
 	projectOpenCmd.Flags().StringVar(&projectOpenName, "name", "", "Project name under the default projects directory. Set this or --path, not both")
 	projectOpenCmd.MarkFlagsMutuallyExclusive("path", "name")
 	projectOpenCmd.MarkFlagsOneRequired("path", "name")
-	projectCmd.AddCommand(projectListCmd, projectOpenCmd)
+	for _, command := range []*cobra.Command{projectRenameCmd, projectDuplicateCmd, projectDeleteCmd} {
+		command.Flags().String("path", "", "Project file path, such as /path/project.marasi. Set this or --name, not both")
+		command.Flags().String("name", "", "Project name under the default projects directory. Set this or --path, not both")
+		command.MarkFlagsMutuallyExclusive("path", "name")
+		command.MarkFlagsOneRequired("path", "name")
+	}
+	for _, command := range []*cobra.Command{projectRenameCmd, projectDuplicateCmd} {
+		command.Flags().String("new-name", "", "Name for the new project, in the same directory, checked as a project name is")
+		_ = command.MarkFlagRequired("new-name")
+	}
+	projectCmd.AddCommand(projectListCmd, projectOpenCmd, projectRenameCmd, projectDuplicateCmd, projectDeleteCmd)
 	rootCmd.AddCommand(projectCmd)
 }
 
 var projectCmd = &cobra.Command{
 	Use:   "project",
-	Short: "List projects and open one in an instance",
+	Short: "List, open, rename, duplicate and delete projects",
 }
 
 var projectListCmd = &cobra.Command{
@@ -48,19 +59,23 @@ var projectListCmd = &cobra.Command{
 		if jsonOutput {
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(service.ProjectList{Items: items})
 		}
-		table := newListTable(cmd.OutOrStdout(), "NAME", "MODIFIED", "BYTES", "PROJECT")
+		table := newListTable(cmd.OutOrStdout(), "NAME", "MODIFIED", "BYTES", "PAIRS", "PROJECT")
 		for _, item := range items {
-			size := "-"
-			if item.ProjectBytes != nil {
-				size = strconv.FormatInt(*item.ProjectBytes, 10)
-			}
-			table.row(item.Name, item.ModifiedAt.Format(time.RFC3339), size, item.Project)
+			table.row(item.Name, item.ModifiedAt.Format(time.RFC3339), optionalCount(item.ProjectBytes), optionalCount(item.Pairs), item.Project)
 		}
 		if err := table.flush(); err != nil {
 			return fmt.Errorf("writing project list: %w", err)
 		}
 		return nil
 	},
+}
+
+// optionalCount prints a count that can be unknown, as - when it is.
+func optionalCount(count *int64) string {
+	if count == nil {
+		return "-"
+	}
+	return strconv.FormatInt(*count, 10)
 }
 
 // listProjects lists the named projects on the instance machine over
@@ -79,6 +94,92 @@ func listProjects(cmd *cobra.Command) ([]service.ProjectListItem, error) {
 		return nil, errors.New("invalid project list response: items must be an array")
 	}
 	return list.Items, nil
+}
+
+var projectRenameCmd = &cobra.Command{
+	Use:   "rename",
+	Short: "Rename a project that is not open, with its -wal and -shm files",
+	Args:  cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, _ []string) error {
+		return runProjectAction(cmd, "/project/rename", "renaming project", true)
+	},
+}
+
+var projectDuplicateCmd = &cobra.Command{
+	Use:   "duplicate",
+	Short: "Copy a project that is not open to a new name, as a consistent snapshot",
+	Args:  cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, _ []string) error {
+		return runProjectAction(cmd, "/project/duplicate", "duplicating project", true)
+	},
+}
+
+var projectDeleteCmd = &cobra.Command{
+	Use:   "delete",
+	Short: "Delete a project that is not open, with its -wal and -shm files",
+	Long:  "Delete a project that is not open, with its -wal and -shm files. It does not ask for confirmation. A symlinked project deletes the link, not its target.",
+	Args:  cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, _ []string) error {
+		return runProjectAction(cmd, "/project/delete", "deleting project", false)
+	},
+}
+
+// runProjectAction sends a project rename, duplicate or delete to the
+// instance, which refuses its open project and one another Marasi holds.
+// --name names a project in the instance's projects directory, and --path a
+// file on the instance machine, made absolute here when that is this one.
+func runProjectAction(cmd *cobra.Command, route, operation string, withNewName bool) error {
+	request := map[string]string{}
+	if cmd.Flags().Changed("path") {
+		path, _ := cmd.Flags().GetString("path")
+		if !endpoint.remote() {
+			absolute, err := filepath.Abs(path)
+			if err != nil {
+				return fmt.Errorf("%s: %w", path, err)
+			}
+			path = absolute
+		}
+		request["path"] = path
+	} else {
+		raw, _ := cmd.Flags().GetString("name")
+		// Checked here so a bad name fails with the rule it broke.
+		name, err := service.CleanProjectName(raw)
+		if err != nil {
+			return fmt.Errorf("%s: %w", raw, err)
+		}
+		request["name"] = name
+	}
+	if withNewName {
+		raw, _ := cmd.Flags().GetString("new-name")
+		newName, err := service.CleanProjectName(raw)
+		if err != nil {
+			return fmt.Errorf("%s: %w", raw, err)
+		}
+		request["new_name"] = newName
+	}
+	payload, err := json.Marshal(request)
+	if err != nil {
+		return fmt.Errorf("encoding project request: %w", err)
+	}
+	body, err := runControlRequest(cmd, http.MethodPost, route, operation, payload)
+	if err != nil {
+		return err
+	}
+	if jsonOutput {
+		_, err := cmd.OutOrStdout().Write(body)
+		return err
+	}
+	var result struct {
+		Name    string `json:"name"`
+		Project string `json:"project"`
+	}
+	if err := json.Unmarshal(body, &result); err != nil || result.Name == "" || result.Project == "" {
+		return fmt.Errorf("invalid %s response: name and project must be non-empty strings", route)
+	}
+	if _, err := fmt.Fprintf(cmd.OutOrStdout(), "name: %s\nproject: %s\n", result.Name, result.Project); err != nil {
+		return fmt.Errorf("writing project result: %w", err)
+	}
+	return nil
 }
 
 var projectOpenCmd = &cobra.Command{
