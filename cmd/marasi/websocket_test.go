@@ -550,4 +550,51 @@ func TestWebSocketMessagesCommand(t *testing.T) {
 			t.Fatalf("\nwanted:\nmissing instance named on stderr\ngot:\nstdout %q stderr %q error %v", stdout, stderr, err)
 		}
 	})
+
+	t.Run("should pass --query and -q to the API and print index notice when incomplete", func(t *testing.T) {
+		incompleteBody := `{"items":[{"id":"` + firstID + `","direction":"client","opcode":1,"payload":"` + base64.StdEncoding.EncodeToString([]byte("hello")) + `"}],"next_cursor":"` + firstID + `","index":{"complete":false}}` + "\n"
+		for _, flag := range []string{"-q", "--query"} {
+			t.Run(flag, func(t *testing.T) {
+				configDir := serviceConfigDir(t)
+				sent := startCannedControlAPI(t, configDir, "work", http.StatusOK, incompleteBody)
+				stdout, stderr, err := runMarasi(buildMarasi(t), "--config-dir", configDir, "--instance", "work", "websocket", "messages", connectionID, flag, `opcode = "text" AND "hello"`)
+				if err != nil {
+					t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
+				}
+				got := sent.snapshot()
+				if got.Method != http.MethodGet || got.Path != "/websocket/"+connectionID+"/message" {
+					t.Fatalf("\nwanted:\nGET /websocket/%s/message\ngot:\n%s %s", connectionID, got.Method, got.Path)
+				}
+				if !strings.Contains(got.RawQuery, "q=opcode+%3D+%22text%22+AND+%22hello%22") {
+					t.Fatalf("\nwanted:\nquery parameter q in %q", got.RawQuery)
+				}
+				header := "ID                                    DIRECTION  OPCODE  PREVIEW\n"
+				wantStdout := header + firstID + "  client     1       hello\n" + header
+				wantStderr := "next_cursor=" + firstID + "\nnotice: the message index is still building; text results may be incomplete\n"
+				if stdout != wantStdout || stderr != wantStderr {
+					t.Fatalf("\nwanted:\nstdout %q\nstderr %q\ngot:\nstdout %q\nstderr %q", wantStdout, wantStderr, stdout, stderr)
+				}
+			})
+		}
+	})
+
+	t.Run("should print no index notice when index.complete is true", func(t *testing.T) {
+		completeBody := `{"items":[],"next_cursor":null,"index":{"complete":true}}` + "\n"
+		configDir := serviceConfigDir(t)
+		startCannedControlAPI(t, configDir, "work", http.StatusOK, completeBody)
+		stdout, stderr, err := runMarasi(buildMarasi(t), "--config-dir", configDir, "--instance", "work", "websocket", "messages", connectionID, "-q", `direction = "client"`)
+		if err != nil || stdout != "" || stderr != "" {
+			t.Fatalf("\nwanted:\nempty stdout and stderr with no error\ngot:\nstdout %q stderr %q error %v", stdout, stderr, err)
+		}
+	})
+
+	t.Run("should report invalid_query with position", func(t *testing.T) {
+		configDir := serviceConfigDir(t)
+		startCannedControlAPI(t, configDir, "work", http.StatusBadRequest, `{"error":"invalid_query","message":"unknown opcode \"bogus\"","position":10}`)
+		stdout, stderr, err := runMarasi(buildMarasi(t), "--config-dir", configDir, "--instance", "work", "websocket", "messages", connectionID, "-q", `opcode = "bogus"`)
+		want := `listing websocket messages: invalid_query: unknown opcode "bogus" at position 10`
+		if err == nil || stdout != "" || !strings.Contains(stderr, want) {
+			t.Fatalf("\nwanted:\nexit 1 with %q\ngot:\nstdout %q stderr %q error %v", want, stdout, stderr, err)
+		}
+	})
 }

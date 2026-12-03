@@ -401,7 +401,7 @@ func TestWebSocketMessageList(t *testing.T) {
 	}
 	path := control.URL + "/websocket/" + opened.ID.String() + "/message"
 	waitForWebSocketState(t, control.URL+"/websocket/"+opened.ID.String(), "open")
-	assertWebSocketControlResponse(t, path, http.StatusOK, []byte("{\"items\":[],\"next_cursor\":null}\n"))
+	assertWebSocketControlResponse(t, path, http.StatusOK, []byte("{\"items\":[],\"next_cursor\":null,\"index\":{\"complete\":true}}\n"))
 	assertWebSocketControlResponse(t, control.URL+"/websocket/"+uuid.New().String()+"/message", http.StatusNotFound, []byte("{\"error\":\"not_found\"}\n"))
 	assertWebSocketControlResponse(t, control.URL+"/websocket/not-a-uuid/message", http.StatusBadRequest, []byte("{\"error\":\"bad_request\"}\n"))
 	for _, query := range []string{"limit=0", "limit=501", "limit=abc", "limit=", "cursor=bad", "cursor="} {
@@ -441,7 +441,7 @@ func TestWebSocketMessageList(t *testing.T) {
 		if err != nil {
 			t.Fatalf("reading page with unknown parameter: %v", err)
 		}
-		if res.StatusCode != http.StatusOK || string(body) != "{\"items\":[],\"next_cursor\":null}\n" {
+		if res.StatusCode != http.StatusOK || string(body) != "{\"items\":[],\"next_cursor\":null,\"index\":{\"complete\":true}}\n" {
 			t.Fatalf("\nwanted:\n200 empty page for %s\ngot:\n%d %s", rawQuery, res.StatusCode, body)
 		}
 	}
@@ -525,8 +525,8 @@ func TestWebSocketMessageList(t *testing.T) {
 		}
 		// The event precedes the asynchronous database flush. The unfinished
 		// message is not stored yet.
-		waitForPage(t, "?limit=1&ignored=yes", fmt.Sprintf(`{"items":[%s],"next_cursor":null}`+"\n", ping))
-		topPage = fmt.Sprintf(`{"items":[%s],"next_cursor":"%s"}`+"\n", ping, second.ID)
+		waitForPage(t, "?limit=1&ignored=yes", fmt.Sprintf(`{"items":[%s],"next_cursor":null,"index":{"complete":true}}`+"\n", ping))
+		topPage = fmt.Sprintf(`{"items":[%s],"next_cursor":"%s","index":{"complete":true}}`+"\n", ping, second.ID)
 
 		if err := marasiws.WriteFrame(connection, marasiws.Frame{Fin: true, Opcode: marasiws.OpContinuation, Payload: []byte(" last")}, true); err != nil {
 			t.Fatalf("finishing fragment: %v", err)
@@ -543,9 +543,9 @@ func TestWebSocketMessageList(t *testing.T) {
 			t.Fatalf("invalid message timestamp %q: %v", first.CreatedAt, err)
 		}
 		// The message keeps the ID it got when its first frame arrived.
-		waitForPage(t, "?limit=1&cursor="+second.ID.String(), fmt.Sprintf(`{"items":[%s],"next_cursor":null}`+"\n", whole))
+		waitForPage(t, "?limit=1&cursor="+second.ID.String(), fmt.Sprintf(`{"items":[%s],"next_cursor":null,"index":{"complete":true}}`+"\n", whole))
 		assertWebSocketControlResponse(t, path+"?limit=1", http.StatusOK, []byte(topPage))
-		assertWebSocketControlResponse(t, path+"?cursor="+uuid.Nil.String(), http.StatusOK, []byte("{\"items\":[],\"next_cursor\":null}\n"))
+		assertWebSocketControlResponse(t, path+"?cursor="+uuid.Nil.String(), http.StatusOK, []byte("{\"items\":[],\"next_cursor\":null,\"index\":{\"complete\":true}}\n"))
 	})
 
 	t.Run("should publish a dropped frame only after Checkpoint resolves it", func(t *testing.T) {
@@ -601,7 +601,7 @@ func TestWebSocketMessageList(t *testing.T) {
 			if err != nil {
 				t.Fatalf("reading dropped page: %v", err)
 			}
-			if string(body) == fmt.Sprintf(`{"items":[%s],"next_cursor":"%s"}`+"\n", dropped, item.ID) {
+			if string(body) == fmt.Sprintf(`{"items":[%s],"next_cursor":"%s","index":{"complete":true}}`+"\n", dropped, item.ID) {
 				return
 			}
 			time.Sleep(time.Millisecond)

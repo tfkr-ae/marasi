@@ -597,13 +597,34 @@ func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 		}
 		writeJSON(w, r, http.StatusOK, body)
 	})
-	// GET /traffic/query checks q and exclude without running them, so it
-	// needs no open project. It returns 204, or the invalid_query body
-	// GET /traffic would return.
+	// GET /traffic/query checks q (and exclude/order_by for scope traffic)
+	// without running them, so it needs no open project. It returns 204, or the
+	// invalid_query body the matching list route would return.
 	mux.HandleFunc("GET /traffic/query", func(w http.ResponseWriter, r *http.Request) {
 		query := r.URL.Query()
+		scope := query.Get("scope")
+		var err error
+		switch scope {
+		case "", "traffic":
+			err = db.ValidateTrafficQuery(query.Get("q"), query["exclude"], query.Get("order_by"))
+		case "websocket_message":
+			if query.Has("exclude") || query.Has("order_by") {
+				writeJSON(w, r, http.StatusBadRequest, invalidQuery{
+					Error:   "bad_request",
+					Message: "exclude and order_by are only supported for scope traffic",
+				})
+				return
+			}
+			err = db.ValidateWebSocketMessageQuery(query.Get("q"))
+		default:
+			writeJSON(w, r, http.StatusBadRequest, invalidQuery{
+				Error:   "bad_request",
+				Message: fmt.Sprintf("unknown scope %q; use traffic or websocket_message", scope),
+			})
+			return
+		}
 		var queryErr *domain.QueryError
-		switch err := db.ValidateTrafficQuery(query.Get("q"), query["exclude"], query.Get("order_by")); {
+		switch {
 		case errors.As(err, &queryErr):
 			writeJSON(w, r, http.StatusBadRequest, invalidQuery{Error: "invalid_query", Message: queryErr.Message, Position: queryErr.Position})
 		case err != nil:
