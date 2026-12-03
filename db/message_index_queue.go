@@ -14,7 +14,6 @@ import (
 type pendingMessage struct {
 	Kind messageKind `db:"kind"`
 	ID   uuid.UUID   `db:"message_id"`
-	Size int         `db:"size"`
 }
 
 // queueMessageIndex records that the message with kind and id needs its
@@ -73,45 +72,115 @@ func (repo *Repository) flushMessageIndexQueueLocked() error {
 	}
 }
 
-// flushMessageIndexBatch indexes queued messages, oldest first, in one
-// transaction, and reports whether more remain queued. When a message fails to
-// index for an error in its own data, the batch rolls back and returns that
-// message; a failure of the database returns only the error.
+// messageIndexQueueBatchBytes bounds how many indexed text bytes one flush
+// transaction writes to FTS5 before releasing the SQLite writer lock so live
+// capture writes (InsertStreamMessage, InsertMessage, InsertRequest) never
+// stall behind a large FTS5 batch. Small messages still batch dozens per
+// transaction; large payloads (such as 16–256 KB messages or hex-dumped
+// protobuf) flush one at a time between writer turns.
+const messageIndexQueueBatchBytes = 32 << 10
+
+func preparedMessageTextBytes(p preparedMessageIndex) int {
+	n := 0
+	if s, ok := p.payload.(string); ok {
+		n += len(s)
+	}
+	if s, ok := p.metadata.(string); ok {
+		n += len(s)
+	}
+	return n
+}
+
+// flushMessageIndexBatch prepares a size-capped batch of queued messages on the
+// reader pool (keeping protobuf decoding and payload reading off the writer
+// lock), then writes their message_index rows in one brief writer transaction
+// and reports whether more remain queued. When a message fails to index for an
+// error in its own data, that message is returned so the caller can drop it
+// from the queue; a failure of the database returns only the error.
 func (repo *Repository) flushMessageIndexBatch() (bool, *pendingMessage, error) {
+	var pending []pendingMessage
+	err := repo.reader.Select(&pending, `SELECT kind, message_id FROM message_index_pending ORDER BY message_id`)
+	if err != nil {
+		return false, nil, fmt.Errorf("reading the message index queue: %w", err)
+	}
+	if len(pending) == 0 {
+		return false, nil, nil
+	}
+
 	var remaining bool
-	var failed *pendingMessage
-	err := repo.inTx(func(tx *sqlx.Tx) error {
-		var pending []pendingMessage
-		// message_index_pending is the outer loop of LEFT JOIN so SQLite never
-		// scans websocket_messages or stream_messages when the queue is small.
-		err := tx.Select(&pending, `SELECT p.kind, p.message_id,
-			CASE p.kind
-				WHEN 'websocket' THEN coalesce(octet_length(wm.payload), 0) + coalesce(octet_length(wm.metadata), 0)
-				WHEN 'stream' THEN coalesce(octet_length(sm.payload), 0) + coalesce(octet_length(sm.metadata), 0)
-				ELSE 0
-			END AS size
-			FROM message_index_pending p
-			LEFT JOIN websocket_messages wm ON p.kind = 'websocket' AND wm.id = p.message_id
-			LEFT JOIN stream_messages sm ON p.kind = 'stream' AND sm.id = p.message_id
-			ORDER BY p.message_id`)
-		if err != nil {
-			return fmt.Errorf("reading the message index queue: %w", err)
+	type batchEntry struct {
+		pending  pendingMessage
+		prepared preparedMessageIndex
+		missing  bool
+	}
+	batch := make([]batchEntry, 0, min(len(pending), 64))
+	total := 0
+	for i, msg := range pending {
+		if i > 0 && total >= messageIndexQueueBatchBytes {
+			remaining = true
+			break
 		}
-		total := 0
-		for i, msg := range pending {
-			if i > 0 && total+msg.Size > indexQueueBatchBytes {
-				remaining = true
-				break
+		p, err := prepareMessageIndex(repo.reader, msg.Kind, msg.ID)
+		if errors.Is(err, sql.ErrNoRows) {
+			batch = append(batch, batchEntry{pending: msg, missing: true})
+			continue
+		}
+		if err != nil {
+			if !databaseFailure(err) {
+				m := msg
+				return false, &m, nil
 			}
-			total += msg.Size
-			if err := indexMessage(tx, msg.Kind, msg.ID); err != nil && !errors.Is(err, sql.ErrNoRows) {
-				if !databaseFailure(err) {
-					m := msg
-					failed = &m
-				}
+			return false, nil, err
+		}
+		textBytes := preparedMessageTextBytes(p)
+		if i > 0 && total+textBytes > messageIndexQueueBatchBytes {
+			remaining = true
+			break
+		}
+		total += textBytes
+		batch = append(batch, batchEntry{pending: msg, prepared: p})
+	}
+
+	var failed *pendingMessage
+	err = repo.inTx(func(tx *sqlx.Tx) error {
+		for _, entry := range batch {
+			res, err := tx.Exec(`DELETE FROM message_index_pending WHERE kind = ? AND message_id = ?`, entry.pending.Kind, entry.pending.ID)
+			if err != nil {
 				return err
 			}
-			if _, err := tx.Exec(`DELETE FROM message_index_pending WHERE kind = ? AND message_id = ?`, msg.Kind, msg.ID); err != nil {
+			affected, err := res.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if affected == 0 || entry.missing {
+				continue
+			}
+			p := entry.prepared
+			if p.needsResponseCheck {
+				var hasResponse bool
+				if err := tx.Get(&hasResponse, `SELECT coalesce(content_type, '') != '' OR coalesce(octet_length(response_raw), 0) > 0 FROM request WHERE id = ?`, p.requestID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return err
+				}
+				if hasResponse {
+					refreshed, err := prepareMessageIndex(tx, p.kind, p.messageID)
+					if errors.Is(err, sql.ErrNoRows) {
+						continue
+					}
+					if err != nil {
+						if !databaseFailure(err) {
+							m := entry.pending
+							failed = &m
+						}
+						return err
+					}
+					p = refreshed
+				}
+			}
+			if err := writePreparedMessageIndex(tx, p); err != nil {
+				if !databaseFailure(err) {
+					m := entry.pending
+					failed = &m
+				}
 				return err
 			}
 		}

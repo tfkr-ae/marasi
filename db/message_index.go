@@ -36,7 +36,7 @@ type messageKindDescriptor struct {
 	textCheckFunc  string
 	regexCheckFunc string
 	checkArgs      string
-	index          func(tx sqlx.Ext, id uuid.UUID) error
+	prepare        func(q sqlx.Ext, id uuid.UUID) (preparedMessageIndex, error)
 }
 
 func (d messageKindDescriptor) textCheckClause() string {
@@ -56,7 +56,7 @@ var messageKindDescriptors = map[messageKind]messageKindDescriptor{
 		textCheckFunc:  wsMessageTextCheckFunction,
 		regexCheckFunc: wsMessageRegexCheckFunction,
 		checkArgs:      "m.payload, m.metadata",
-		index:          indexWebSocketMessage,
+		prepare:        prepareWebSocketMessageIndex,
 	},
 	messageKindStream: {
 		source:         matchSourceStreamMessage,
@@ -65,7 +65,7 @@ var messageKindDescriptors = map[messageKind]messageKindDescriptor{
 		textCheckFunc:  streamMessageTextCheckFunction,
 		regexCheckFunc: streamMessageRegexCheckFunction,
 		checkArgs:      "m.payload, m.compressed, m.direction, m.metadata, r.request_raw, r.response_raw, r.content_type",
-		index:          indexStreamMessage,
+		prepare:        prepareStreamMessageIndex,
 	},
 }
 
@@ -260,78 +260,110 @@ func writeMessageIndexRow(tx sqlx.Execer, row messageIndexRow) error {
 	return err
 }
 
-// indexMessage writes the message_index row for one WebSocket or stream
-// message, replacing any row it already has.
-func indexMessage(tx sqlx.Ext, kind messageKind, id uuid.UUID) error {
-	desc, ok := kind.descriptor()
-	if !ok {
-		return fmt.Errorf("unknown message kind %q", kind)
-	}
-	return desc.index(tx, id)
+// preparedMessageIndex holds the decoded index payload and metadata of one
+// message so decoding (including protobuf text form) can run on the reader pool
+// before taking the SQLite writer lock.
+type preparedMessageIndex struct {
+	kind               messageKind
+	messageID          uuid.UUID
+	requestID          uuid.UUID
+	connectionID       *uuid.UUID
+	payload            any
+	metadata           any
+	needsResponseCheck bool
 }
 
-func indexWebSocketMessage(tx sqlx.Ext, id uuid.UUID) error {
-	var msg storedWebSocketMessage
-	err := sqlx.Get(tx, &msg, `SELECT m.id, m.connection_id, c.request_id, m.payload, m.metadata
-		FROM websocket_messages m
-		JOIN websocket_connections c ON c.id = m.connection_id
-		WHERE m.id = ?`, id)
-	if err != nil {
-		return fmt.Errorf("reading websocket message %s to index: %w", id, err)
+// prepareMessageIndex reads and decodes one WebSocket or stream message for
+// message_index without writing to the database.
+func prepareMessageIndex(q sqlx.Ext, kind messageKind, id uuid.UUID) (preparedMessageIndex, error) {
+	desc, ok := kind.descriptor()
+	if !ok {
+		return preparedMessageIndex{}, fmt.Errorf("unknown message kind %q", kind)
 	}
-	metadata, err := messageMetadataColumn.webSocketText(msg.Payload, msg.Metadata)
-	if err != nil {
-		return fmt.Errorf("reading metadata of websocket message %s: %w", id, err)
-	}
-	payload, err := messagePayloadColumn.webSocketText(msg.Payload, msg.Metadata)
-	if err != nil {
-		return fmt.Errorf("reading payload of websocket message %s: %w", id, err)
-	}
-	keyID, err := keyMessage(tx, messageKindWebSocket, msg.ID, msg.RequestID, &msg.ConnectionID)
+	return desc.prepare(q, id)
+}
+
+// writePreparedMessageIndex keys and writes one prepared message_index row.
+func writePreparedMessageIndex(tx sqlx.Ext, p preparedMessageIndex) error {
+	keyID, err := keyMessage(tx, p.kind, p.messageID, p.requestID, p.connectionID)
 	if err != nil {
 		return err
 	}
 	row := messageIndexRow{
 		rowID:    keyID,
-		payload:  payload,
-		metadata: metadata,
+		payload:  p.payload,
+		metadata: p.metadata,
 	}
 	if err := writeMessageIndexRow(tx, row); err != nil {
-		return fmt.Errorf("indexing websocket message %s: %w", id, err)
+		return fmt.Errorf("indexing %s message %s: %w", p.kind, p.messageID, err)
 	}
 	return nil
 }
 
-func indexStreamMessage(tx sqlx.Ext, id uuid.UUID) error {
+// indexMessage writes the message_index row for one WebSocket or stream
+// message, replacing any row it already has.
+func indexMessage(tx sqlx.Ext, kind messageKind, id uuid.UUID) error {
+	p, err := prepareMessageIndex(tx, kind, id)
+	if err != nil {
+		return err
+	}
+	return writePreparedMessageIndex(tx, p)
+}
+
+func prepareWebSocketMessageIndex(q sqlx.Ext, id uuid.UUID) (preparedMessageIndex, error) {
+	var msg storedWebSocketMessage
+	err := sqlx.Get(q, &msg, `SELECT m.id, m.connection_id, c.request_id, m.payload, m.metadata
+		FROM websocket_messages m
+		JOIN websocket_connections c ON c.id = m.connection_id
+		WHERE m.id = ?`, id)
+	if err != nil {
+		return preparedMessageIndex{}, fmt.Errorf("reading websocket message %s to index: %w", id, err)
+	}
+	metadata, err := messageMetadataColumn.webSocketText(msg.Payload, msg.Metadata)
+	if err != nil {
+		return preparedMessageIndex{}, fmt.Errorf("reading metadata of websocket message %s: %w", id, err)
+	}
+	payload, err := messagePayloadColumn.webSocketText(msg.Payload, msg.Metadata)
+	if err != nil {
+		return preparedMessageIndex{}, fmt.Errorf("reading payload of websocket message %s: %w", id, err)
+	}
+	connID := msg.ConnectionID
+	return preparedMessageIndex{
+		kind:         messageKindWebSocket,
+		messageID:    msg.ID,
+		requestID:    msg.RequestID,
+		connectionID: &connID,
+		payload:      payload,
+		metadata:     metadata,
+	}, nil
+}
+
+func prepareStreamMessageIndex(q sqlx.Ext, id uuid.UUID) (preparedMessageIndex, error) {
 	var msg storedStreamMessage
-	err := sqlx.Get(tx, &msg, `SELECT m.id, m.request_id, m.direction, m.framing, m.payload, m.compressed, m.metadata,
+	err := sqlx.Get(q, &msg, `SELECT m.id, m.request_id, m.direction, m.framing, m.payload, m.compressed, m.metadata,
 			r.request_raw, r.response_raw, r.content_type
 		FROM stream_messages m
 		JOIN request r ON r.id = m.request_id
 		WHERE m.id = ?`, id)
 	if err != nil {
-		return fmt.Errorf("reading stream message %s to index: %w", id, err)
+		return preparedMessageIndex{}, fmt.Errorf("reading stream message %s to index: %w", id, err)
 	}
 	in := msg.textInput()
 	metadata, err := messageMetadataColumn.streamText(in)
 	if err != nil {
-		return fmt.Errorf("reading metadata of stream message %s: %w", id, err)
+		return preparedMessageIndex{}, fmt.Errorf("reading metadata of stream message %s: %w", id, err)
 	}
 	payload, err := messagePayloadColumn.streamText(in)
 	if err != nil {
-		return fmt.Errorf("reading payload of stream message %s: %w", id, err)
+		return preparedMessageIndex{}, fmt.Errorf("reading payload of stream message %s: %w", id, err)
 	}
-	keyID, err := keyMessage(tx, messageKindStream, msg.ID, msg.RequestID, nil)
-	if err != nil {
-		return err
-	}
-	row := messageIndexRow{
-		rowID:    keyID,
-		payload:  payload,
-		metadata: metadata,
-	}
-	if err := writeMessageIndexRow(tx, row); err != nil {
-		return fmt.Errorf("indexing stream message %s: %w", id, err)
-	}
-	return nil
+	needsResponseCheck := msg.Direction == domain.StreamDirectionResponse && len(msg.ResponseRaw) == 0 && msg.ResponseContentType.String == ""
+	return preparedMessageIndex{
+		kind:               messageKindStream,
+		messageID:          msg.ID,
+		requestID:          msg.RequestID,
+		payload:            payload,
+		metadata:           metadata,
+		needsResponseCheck: needsResponseCheck,
+	}, nil
 }
