@@ -140,6 +140,28 @@ number, its # in capture order, then its id.
       that tag, ignoring case, with no 3-character minimum (for example
       test_case.tags:"owasp" or test_case.tags:"v2"). test_case.tags:*
       matches pairs linked to a test case with at least one tag.
+  websocket
+      WebSocket connections. websocket:* matches pairs that upgraded to
+      a WebSocket connection, NOT websocket:* matches every other pair,
+      websocket = "<connection id>" matches the pair owning that
+      WebSocket connection UUID, and websocket != "<connection id>"
+      matches every other pair.
+  websocket_message
+      WebSocket messages. websocket_message:* matches pairs whose
+      WebSocket connection has at least one stored message, and
+      websocket_message:"text" searches WebSocket message payloads
+      (including UTF-8 text in binary frames; opaque binary payloads are
+      skipped) and metadata, ignoring case. Terms need at least 3
+      characters; only the first 256 KB of each message payload is
+      searched.
+  stream_message
+      Stream messages. stream_message:* matches streamed pairs with at
+      least one stored stream message, and stream_message:"text"
+      searches stream message payloads (including protobuf text form for
+      gRPC, gRPC-Web and Connect protobuf messages, plus SSE and NDJSON
+      text) and metadata, ignoring case. Terms need at least 3
+      characters; only the first 256 KB of each message payload is
+      searched.
   sitemap
       A sitemap node and everything below it, by node name, for example
       sitemap = "https://api.example.com/users/{int}". != matches every
@@ -151,8 +173,8 @@ number, its # in capture order, then its id.
       with any highlight, and NOT highlight:* matches pairs with none.
 
 Bare text, for example "hbGci", searches every text part, including
-notes, metadata, linked findings and linked test cases. Bare text terms
-need at least 3 characters.
+notes, metadata, linked findings, linked test cases, WebSocket messages
+and stream messages. Bare text terms need at least 3 characters.
 
 regex(<field>, "<pattern>") matches a Go RE2 regular expression against
 host, method, scheme, path, content_type, upstream_proxy,
@@ -167,11 +189,13 @@ case-sensitive unless the pattern starts with (?i); method and
 finding.severity match the case they were stored in. A pair with no
 value, such as an in-flight pair's status_code, never matches. The
 pattern is a quoted string, so write each regex backslash twice: "\\d",
-"\\.". On request_head, request_body, response_head, response_body and
-note, the pattern needs a literal of at least 3 characters, as in
-regex(response_body, "card=\\d{16}"); bodies are matched decoded.
-Patterns on finding, finding.severity, test_case, test_case.category and
-test_case.tags have no 3-character literal requirement.
+"\\.". On request_head, request_body, response_head, response_body,
+note, websocket_message and stream_message, the pattern needs a literal
+of at least 3 characters, as in regex(response_body, "card=\\d{16}") or
+regex(websocket_message, "user_\\d+"); bodies are matched decoded and
+protobuf stream messages in protobuf text form. Patterns on finding,
+finding.severity, test_case, test_case.category and test_case.tags have
+no 3-character literal requirement.
 
 Combine conditions with AND, OR, NOT, -, and parentheses. A space
 between conditions means AND. OR binds tighter than AND, so
