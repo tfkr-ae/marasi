@@ -616,6 +616,7 @@ func (lifecycle *ProjectLifecycle) prepareProject(ctx context.Context, path stri
 	}
 	armoryManager.SetRunUpdated(lifecycle.armoryRunUpdated)
 	armoryManager.SetFailedAttemptRecorded(lifecycle.armoryFailedAttemptRecorded)
+	armoryManager.SetProtoSchemas(lifecycle.proxy.ProtoSchemas())
 	resources.Armory = armoryManager
 	return resources, nil
 }
