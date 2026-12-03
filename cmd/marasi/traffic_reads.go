@@ -20,8 +20,9 @@ const (
 	// contentTypeDisplayLimit is the widest content type traffic types prints.
 	contentTypeDisplayLimit = 80
 
-	sitemapBuildingNotice = "notice: the sitemap is still building; counts may be incomplete"
-	indexBuildingNotice   = "notice: the traffic index is still building; text results may be incomplete"
+	sitemapBuildingNotice      = "notice: the sitemap is still building; counts may be incomplete"
+	indexBuildingNotice        = "notice: the traffic index is still building; text results may be incomplete"
+	messageIndexBuildingNotice = "notice: the message index is still building; text results may be incomplete"
 )
 
 var (
@@ -38,6 +39,7 @@ var (
 	trafficValidateQuery   string
 	trafficValidateExclude []string
 	trafficValidateOrderBy string
+	trafficValidateScope   string
 )
 
 func init() {
@@ -54,9 +56,10 @@ func init() {
 	trafficCountCmd.Flags().StringVar(&trafficCountBy, "by", "", "Count the pairs per value of a field, one of "+strings.Join(domain.CountFields, ", "))
 
 	flags = trafficValidateCmd.Flags()
-	flags.StringVarP(&trafficValidateQuery, "query", "q", "", "AIP-160 query to check; see traffic list --help")
-	flags.StringArrayVar(&trafficValidateExclude, "exclude", nil, "Content type exclusion to check; repeat for more")
-	flags.StringVar(&trafficValidateOrderBy, "order-by", "", "Sort to check, as traffic list --order-by takes it")
+	flags.StringVarP(&trafficValidateQuery, "query", "q", "", "AIP-160 query to check; see traffic list --help or websocket messages --help")
+	flags.StringArrayVar(&trafficValidateExclude, "exclude", nil, "Content type exclusion to check (scope traffic only); repeat for more")
+	flags.StringVar(&trafficValidateOrderBy, "order-by", "", "Sort to check (scope traffic only), as traffic list --order-by takes it")
+	flags.StringVar(&trafficValidateScope, "scope", "traffic", "Query scope: traffic or websocket_message")
 
 	trafficCmd.AddCommand(trafficSitemapCmd, trafficCountCmd, trafficTypesCmd, trafficValidateCmd)
 }
@@ -297,12 +300,14 @@ no content type yet counts under -. Use a type with traffic list --exclude.`,
 
 var trafficValidateCmd = &cobra.Command{
 	Use:   "validate",
-	Short: "Check a traffic query, exclusion and sort without running them",
-	Long: `Check a traffic query, content-type exclusion and sort without running
-them. It needs no open project. It exits 0 when they are valid. When one is
-not, it prints the error with its position in the query and exits 1.`,
+	Short: "Check a traffic or scoped message query without running it",
+	Long: `Check a traffic query (with optional content-type exclusion and sort) or a
+scoped message query (--scope websocket_message) without running it. It needs
+no open project. It exits 0 when valid. When not, it prints the error with its
+position in the query and exits 1.`,
 	Example: `  marasi traffic validate -q 'status_code >= 500 AND host = "*.example.com"'
-  marasi traffic validate --order-by 'length desc' --exclude 'image/*'`,
+  marasi traffic validate --order-by 'length desc' --exclude 'image/*'
+  marasi traffic validate --scope websocket_message -q 'direction = "client" AND opcode = "text"'`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		query := url.Values{}
@@ -314,6 +319,9 @@ not, it prints the error with its position in the query and exits 1.`,
 		}
 		if trafficValidateOrderBy != "" {
 			query.Set("order_by", trafficValidateOrderBy)
+		}
+		if cmd.Flags().Changed("scope") {
+			query.Set("scope", trafficValidateScope)
 		}
 		if _, err := runControlRequestStatus(cmd, http.MethodGet, "/traffic/query?"+query.Encode(), "validating query", nil, http.StatusNoContent); err != nil {
 			return err

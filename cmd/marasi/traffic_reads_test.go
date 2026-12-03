@@ -83,6 +83,12 @@ func TestTrafficReadCommands(t *testing.T) {
 			query:  url.Values{"q": {"status_code >= 500"}, "exclude": {"image/*"}, "order_by": {"length desc"}},
 			stderr: "query is valid\n", json: `{"valid":true}` + "\n",
 		},
+		{
+			name: "validate websocket_message scope", args: []string{"traffic", "validate", "--scope", "websocket_message", "-q", `opcode = "text"`},
+			status: http.StatusNoContent, path: "/traffic/query",
+			query:  url.Values{"scope": {"websocket_message"}, "q": {`opcode = "text"`}},
+			stderr: "query is valid\n", json: `{"valid":true}` + "\n",
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			configDir := serviceConfigDir(t)

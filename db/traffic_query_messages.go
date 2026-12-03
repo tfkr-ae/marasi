@@ -13,16 +13,10 @@ import (
 )
 
 const (
-	// wsMessageTextCheckFunction checks a repeated-trigram text term against
-	// the indexed payload and metadata text of a WebSocket message.
-	wsMessageTextCheckFunction = "ws_message_text_check"
 	// streamMessageTextCheckFunction checks a repeated-trigram text term
 	// against the indexed payload (including protobuf text form) and metadata
 	// text of a stream message.
 	streamMessageTextCheckFunction = "stream_message_text_check"
-	// wsMessageRegexCheckFunction checks a compiled RE2 pattern against the
-	// indexed payload and metadata text of a WebSocket message.
-	wsMessageRegexCheckFunction = "ws_message_regex_check"
 	// streamMessageRegexCheckFunction checks a compiled RE2 pattern against
 	// the indexed payload (including protobuf text form) and metadata text of
 	// a stream message.
@@ -37,25 +31,11 @@ const (
 )
 
 func init() {
-	sqlite.MustRegisterDeterministicScalarFunction(wsMessageTextCheckFunction, 4, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
-		payload := rawMessage(args[0])
-		metadata := sqlNullStringArg(args[1])
-		column, ok := args[2].(string)
-		if !ok {
-			return nil, fmt.Errorf("%s: column is %T, not text", wsMessageTextCheckFunction, args[2])
-		}
-		term, ok := args[3].(string)
-		if !ok {
-			return nil, fmt.Errorf("%s: term is %T, not text", wsMessageTextCheckFunction, args[3])
-		}
-		match, known, err := wsMessageTextCheck(payload, metadata, column, term)
-		return textCheckDriverResult(match, known, err)
-	})
 	sqlite.MustRegisterDeterministicScalarFunction(streamMessageTextCheckFunction, 9, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
 		payload := rawMessage(args[0])
 		compressed := sqlBoolArg(args[1])
 		direction := sqlStringArg(args[2])
-		metadata := sqlNullStringArg(args[3])
+		metadata := driverNullString(args[3])
 		requestRaw := rawMessage(args[4])
 		responseRaw := rawMessage(args[5])
 		responseContentType := sqlStringArg(args[6])
@@ -70,24 +50,11 @@ func init() {
 		match, known, err := streamMessageTextCheck(payload, compressed, direction, metadata, requestRaw, responseRaw, responseContentType, column, term)
 		return textCheckDriverResult(match, known, err)
 	})
-	sqlite.MustRegisterDeterministicScalarFunction(wsMessageRegexCheckFunction, 4, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
-		payload := rawMessage(args[0])
-		metadata := sqlNullStringArg(args[1])
-		column, ok := args[2].(string)
-		if !ok {
-			return nil, fmt.Errorf("%s: column is %T, not text", wsMessageRegexCheckFunction, args[2])
-		}
-		pattern, ok := args[3].(string)
-		if !ok {
-			return nil, fmt.Errorf("%s: pattern is %T, not text", wsMessageRegexCheckFunction, args[3])
-		}
-		return wsMessageRegexCheck(payload, metadata, column, pattern)
-	})
 	sqlite.MustRegisterDeterministicScalarFunction(streamMessageRegexCheckFunction, 9, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
 		payload := rawMessage(args[0])
 		compressed := sqlBoolArg(args[1])
 		direction := sqlStringArg(args[2])
-		metadata := sqlNullStringArg(args[3])
+		metadata := driverNullString(args[3])
 		requestRaw := rawMessage(args[4])
 		responseRaw := rawMessage(args[5])
 		responseContentType := sqlStringArg(args[6])
@@ -116,17 +83,6 @@ func textCheckDriverResult(match, known bool, err error) (driver.Value, error) {
 	}
 }
 
-func sqlNullStringArg(v driver.Value) sql.NullString {
-	switch s := v.(type) {
-	case string:
-		return sql.NullString{String: s, Valid: true}
-	case []byte:
-		return sql.NullString{String: string(s), Valid: true}
-	default:
-		return sql.NullString{}
-	}
-}
-
 func sqlStringArg(v driver.Value) string {
 	switch s := v.(type) {
 	case string:
@@ -150,40 +106,14 @@ func sqlBoolArg(v driver.Value) bool {
 }
 
 func parseMessageIndexColumns(column string) ([]messageIndexColumn, error) {
-	switch column {
-	case "":
-		return []messageIndexColumn{messagePayloadColumn, messageMetadataColumn}, nil
-	case string(messagePayloadColumn):
-		return []messageIndexColumn{messagePayloadColumn}, nil
-	case string(messageMetadataColumn):
-		return []messageIndexColumn{messageMetadataColumn}, nil
-	default:
+	if column == "" {
+		return messageIndexColumns, nil
+	}
+	one, ok := parseMessageIndexColumn(column)
+	if !ok {
 		return nil, fmt.Errorf("unknown message index column %q", column)
 	}
-}
-
-func wsMessageTextCheck(payload []byte, metadata sql.NullString, column, term string) (match, known bool, err error) {
-	if !utf8.ValidString(term) {
-		return false, false, nil
-	}
-	columns, err := parseMessageIndexColumns(column)
-	if err != nil {
-		return false, false, err
-	}
-	needle, final := foldASCII(term)
-	for _, c := range columns {
-		raw, err := c.webSocketText(payload, metadata)
-		if err != nil {
-			continue
-		}
-		text, _ := raw.(string)
-		folded, ascii := foldASCII(text)
-		if strings.Contains(folded, needle) {
-			return true, true, nil
-		}
-		final = final && ascii
-	}
-	return false, final, nil
+	return []messageIndexColumn{one}, nil
 }
 
 func streamMessageTextCheck(payload []byte, compressed bool, direction string, metadata sql.NullString, requestRaw, responseRaw []byte, responseContentType, column, term string) (match, known bool, err error) {
@@ -208,27 +138,6 @@ func streamMessageTextCheck(payload []byte, compressed bool, direction string, m
 		final = final && ascii
 	}
 	return false, final, nil
-}
-
-func wsMessageRegexCheck(payload []byte, metadata sql.NullString, column, pattern string) (driver.Value, error) {
-	columns, err := parseMessageIndexColumns(column)
-	if err != nil {
-		return nil, err
-	}
-	re, err := cachedQueryPattern(pattern)
-	if err != nil {
-		return nil, fmt.Errorf("calling %s: %w", wsMessageRegexCheckFunction, err)
-	}
-	for _, c := range columns {
-		raw, err := c.webSocketText(payload, metadata)
-		if err != nil {
-			continue
-		}
-		if text, ok := raw.(string); ok && re.matchString(text) {
-			return int64(1), nil
-		}
-	}
-	return int64(0), nil
 }
 
 func streamMessageRegexCheck(payload []byte, compressed bool, direction string, metadata sql.NullString, requestRaw, responseRaw []byte, responseContentType, column, pattern string) (driver.Value, error) {

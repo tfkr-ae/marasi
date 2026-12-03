@@ -74,6 +74,7 @@ type webSocketProgressResponse struct {
 type webSocketMessageList struct {
 	Items      []webSocketMessageResponse `json:"items"`
 	NextCursor *uuid.UUID                 `json:"next_cursor"`
+	Index      trafficIndex               `json:"index"`
 }
 
 func addWebSocketRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycle, proxy *marasi.Proxy) {
@@ -210,16 +211,29 @@ func addWebSocketRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 			writeJSON(w, r, http.StatusNotFound, map[string]string{"error": "not_found"})
 			return
 		}
-		messages, nextCursor, err := proxy.WebSocketRepo.ListMessages(id, cursor, limit)
+		page, err := proxy.WebSocketRepo.QueryMessages(id, domain.WebSocketMessageQuery{
+			Text:   r.URL.Query().Get("q"),
+			Cursor: cursor,
+			Limit:  limit,
+		})
+		var queryErr *domain.QueryError
+		if errors.As(err, &queryErr) {
+			writeJSON(w, r, http.StatusBadRequest, invalidQuery{Error: "invalid_query", Message: queryErr.Message, Position: queryErr.Position})
+			return
+		}
 		if err != nil {
 			writeJSON(w, r, http.StatusInternalServerError, map[string]string{"error": "internal_server_error"})
 			return
 		}
-		items := make([]webSocketMessageResponse, len(messages))
-		for i, message := range messages {
+		items := make([]webSocketMessageResponse, len(page.Items))
+		for i, message := range page.Items {
 			items[i] = webSocketMessageFromDomain(*message, connection.RequestID)
 		}
-		writeJSON(w, r, http.StatusOK, webSocketMessageList{Items: items, NextCursor: nextCursor})
+		writeJSON(w, r, http.StatusOK, webSocketMessageList{
+			Items:      items,
+			NextCursor: page.NextCursor,
+			Index:      trafficIndex{Complete: page.Complete[domain.JobMessageIndex]},
+		})
 	})
 
 	mux.HandleFunc("GET /websocket/{connection_id}", func(w http.ResponseWriter, r *http.Request) {
