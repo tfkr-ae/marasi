@@ -176,7 +176,7 @@ func TestTrafficRepo_RegexOnIndexedTextIsATextCondition(t *testing.T) {
 		if _, err := repo.writer.Exec(`UPDATE background_job SET complete = 0 WHERE name = ?`, domain.JobAnnotationIndex); err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
-		want := map[domain.JobName]bool{domain.JobTrafficIndex: true, domain.JobAnnotationIndex: false, domain.JobSitemap: true}
+		want := map[domain.JobName]bool{domain.JobTrafficIndex: true, domain.JobAnnotationIndex: false, domain.JobMessageIndex: true, domain.JobSitemap: true}
 		for _, query := range []string{`regex(response_body, "card=")`, `regex(note, "TODO")`} {
 			page, err := repo.ListSitemapChildren(context.Background(), domain.SitemapQuery{
 				Query: &domain.SelectionQuery{Text: query, AsOf: ids["token"]}, Limit: 10})

@@ -242,7 +242,7 @@ func TestAnnotationIndexJob(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ListTraffic: %v", err)
 		}
-		if want := map[domain.JobName]bool{domain.JobTrafficIndex: true, domain.JobAnnotationIndex: false}; !maps.Equal(page.Complete, want) {
+		if want := map[domain.JobName]bool{domain.JobTrafficIndex: true, domain.JobAnnotationIndex: false, domain.JobMessageIndex: true}; !maps.Equal(page.Complete, want) {
 			t.Fatalf("\nwanted:\n%v\ngot:\n%v", want, page.Complete)
 		}
 		assertListNames(t, repo, ids, "before backfill", `note:"backfilled-note"`, "")

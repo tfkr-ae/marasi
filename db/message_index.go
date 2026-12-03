@@ -1,0 +1,312 @@
+package db
+
+import (
+	"bytes"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/jmoiron/sqlx"
+	"github.com/tfkr-ae/marasi/domain"
+	"github.com/tfkr-ae/marasi/stream"
+)
+
+const (
+	// messageKindWebSocket identifies a WebSocket message in message_index_key
+	// and message_index_pending.
+	messageKindWebSocket = "websocket"
+	// messageKindStream identifies a stream message in message_index_key and
+	// message_index_pending.
+	messageKindStream = "stream"
+)
+
+// messageIndexColumn names a column of the per-message FTS5 index
+// (docs/adr/2026-12-03-message-index-is-a-per-message-fts5-index.md).
+type messageIndexColumn string
+
+const (
+	messagePayloadColumn  messageIndexColumn = "payload"
+	messageMetadataColumn messageIndexColumn = "metadata"
+)
+
+// messageIndexRow is the searchable text of one WebSocket message or stream
+// message, one field per column of message_index. A nil field indexes nothing.
+type messageIndexRow struct {
+	rowID    int64
+	payload  any
+	metadata any
+}
+
+// storedWebSocketMessage is the stored fields of a WebSocket message that
+// message_index is built from.
+type storedWebSocketMessage struct {
+	ID           uuid.UUID      `db:"id"`
+	ConnectionID uuid.UUID      `db:"connection_id"`
+	RequestID    uuid.UUID      `db:"request_id"`
+	Payload      []byte         `db:"payload"`
+	Metadata     sql.NullString `db:"metadata"`
+}
+
+// storedStreamMessage is the stored fields of a stream message and its parent
+// pair's head that message_index is built from.
+type storedStreamMessage struct {
+	ID                  uuid.UUID      `db:"id"`
+	RequestID           uuid.UUID      `db:"request_id"`
+	Direction           string         `db:"direction"`
+	Framing             string         `db:"framing"`
+	Payload             []byte         `db:"payload"`
+	Compressed          bool           `db:"compressed"`
+	Metadata            sql.NullString `db:"metadata"`
+	RequestRaw          []byte         `db:"request_raw"`
+	ResponseRaw         []byte         `db:"response_raw"`
+	ResponseContentType sql.NullString `db:"content_type"`
+}
+
+// webSocketMessageIndexPayload returns the indexed payload text of a WebSocket
+// message, or nil when it is empty or binary. It uses the same UTF-8 and
+// NUL-byte check as HTTP bodies (so UTF-8 text carried in a binary frame stays
+// searchable while opaque binary blobs are skipped) and caps the text at
+// maxIndexedBodyText backed off to a UTF-8 rune boundary.
+func webSocketMessageIndexPayload(payload []byte) any {
+	text, ok := indexableBody(payload).(string)
+	if !ok {
+		return nil
+	}
+	capped, _ := capIndexedText(text)
+	return capped
+}
+
+// streamMessagePayloadDecoded reports whether a stored stream message's
+// payload is decoded: not compressed, or compressed with an encoding Marasi
+// decodes and decoded without an inflate error. Matches service.payloadDecoded.
+func streamMessagePayloadDecoded(compressed bool, metadata map[string]any) bool {
+	if !compressed {
+		return true
+	}
+	encoding, _ := metadata["encoding"].(string)
+	_, failed := metadata["inflate_error"]
+	return stream.Decodable(encoding) && !failed
+}
+
+// streamHeadContentType returns the Content-Type of the parent pair's head in
+// direction. A response message uses the stored response Content-Type (or
+// response head) when present and falls back to the request head's Content-Type
+// while the streamed response is not yet stored.
+func streamHeadContentType(requestRaw, responseRaw []byte, responseContentType, direction string) string {
+	if direction == domain.StreamDirectionResponse {
+		if responseContentType != "" {
+			return responseContentType
+		}
+		if ct := headHeaderValue(responseRaw, "content-type"); ct != "" {
+			return ct
+		}
+	}
+	return headHeaderValue(requestRaw, "content-type")
+}
+
+// headHeaderValue returns the first header value matching name
+// (case-insensitive) in raw's HTTP head, skipping HTTP/2 pseudo-headers.
+func headHeaderValue(raw []byte, name string) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	head, _ := splitHTTPMessage(raw)
+	for _, line := range bytes.Split(head, []byte("\n")) {
+		line = bytes.TrimSuffix(line, []byte("\r"))
+		if bytes.HasPrefix(line, []byte(":")) {
+			continue
+		}
+		fieldName, value, ok := strings.Cut(string(line), ":")
+		if ok && len(fieldName) > 0 && strings.EqualFold(strings.TrimSpace(fieldName), name) {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
+// streamMessageIndexPayload returns the indexed payload text of a stream
+// message, or nil when it has no indexable text. Undecodable compressed
+// payloads index nil; protobuf framings decode via stream.TextForm; UTF-8 text
+// framings index valid UTF-8 without NUL bytes. All indexed payload text is
+// capped at maxIndexedBodyText backed off to a UTF-8 rune boundary.
+func streamMessageIndexPayload(contentType string, payload []byte, compressed bool, metadata map[string]any) any {
+	if len(payload) == 0 || !streamMessagePayloadDecoded(compressed, metadata) {
+		return nil
+	}
+	if text, ok := stream.TextForm(contentType, payload); ok {
+		if text == "" || strings.IndexByte(text, 0) >= 0 || !utf8.ValidString(text) {
+			return nil
+		}
+		capped, _ := capIndexedText(text)
+		return capped
+	}
+	text, ok := indexableBody(payload).(string)
+	if !ok {
+		return nil
+	}
+	capped, _ := capIndexedText(text)
+	return capped
+}
+
+// parseMessageMetadata parses a message's stored JSON metadata and returns the
+// indexed metadata column value (nil when empty or an empty JSON object) along
+// with the decoded map. Malformed JSON returns an error so corrupt rows are
+// caught rather than silently indexed as raw garbage.
+func parseMessageMetadata(raw sql.NullString) (any, map[string]any, error) {
+	if !raw.Valid {
+		return nil, nil, nil
+	}
+	trimmed := strings.TrimSpace(raw.String)
+	if trimmed == "" || trimmed == "{}" {
+		return nil, nil, nil
+	}
+	var meta map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &meta); err != nil {
+		return nil, nil, err
+	}
+	if len(meta) == 0 {
+		return nil, meta, nil
+	}
+	return indexableHead([]byte(trimmed)), meta, nil
+}
+
+// webSocketText returns the indexed text of column c for a stored WebSocket
+// message, shared by the indexer, candidate checks, and matched_in.
+func (c messageIndexColumn) webSocketText(payload []byte, metadataRaw sql.NullString) (any, error) {
+	switch c {
+	case messagePayloadColumn:
+		return webSocketMessageIndexPayload(payload), nil
+	case messageMetadataColumn:
+		text, _, err := parseMessageMetadata(metadataRaw)
+		return text, err
+	default:
+		return nil, fmt.Errorf("unknown message index column %q", c)
+	}
+}
+
+// streamText returns the indexed text of column c for a stored stream message,
+// shared by the indexer, candidate checks, and matched_in.
+func (c messageIndexColumn) streamText(payload []byte, compressed bool, direction string, metadataRaw sql.NullString, requestRaw, responseRaw []byte, responseContentType string) (any, error) {
+	metaText, meta, err := parseMessageMetadata(metadataRaw)
+	if err != nil {
+		return nil, err
+	}
+	switch c {
+	case messagePayloadColumn:
+		contentType := streamHeadContentType(requestRaw, responseRaw, responseContentType, direction)
+		return streamMessageIndexPayload(contentType, payload, compressed, meta), nil
+	case messageMetadataColumn:
+		return metaText, nil
+	default:
+		return nil, fmt.Errorf("unknown message index column %q", c)
+	}
+}
+
+// keyMessage gives the message its message_index_key id, the rowid of its row
+// in message_index. The key is assigned once and kept, so replacing an index
+// row replaces the message's own row.
+func keyMessage(tx sqlx.Ext, kind string, messageID, requestID uuid.UUID, connectionID *uuid.UUID) (int64, error) {
+	var connArg any
+	if connectionID != nil {
+		connArg = *connectionID
+	}
+	_, err := tx.Exec(`INSERT INTO message_index_key (kind, message_id, request_id, connection_id)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT (message_id) DO NOTHING`, kind, messageID, requestID, connArg)
+	if err != nil {
+		return 0, fmt.Errorf("keying %s message %s to index: %w", kind, messageID, err)
+	}
+	var keyID int64
+	if err := sqlx.Get(tx, &keyID, `SELECT id FROM message_index_key WHERE message_id = ?`, messageID); err != nil {
+		return 0, fmt.Errorf("reading key for %s message %s: %w", kind, messageID, err)
+	}
+	return keyID, nil
+}
+
+// writeMessageIndexRow replaces the message_index row whole.
+func writeMessageIndexRow(tx sqlx.Execer, row messageIndexRow) error {
+	_, err := tx.Exec(`INSERT OR REPLACE INTO message_index (rowid, payload, metadata) VALUES (?, ?, ?)`,
+		row.rowID, row.payload, row.metadata)
+	return err
+}
+
+// indexMessage writes the message_index row for one WebSocket or stream
+// message, replacing any row it already has.
+func indexMessage(tx sqlx.Ext, kind string, id uuid.UUID) error {
+	switch kind {
+	case messageKindWebSocket:
+		return indexWebSocketMessage(tx, id)
+	case messageKindStream:
+		return indexStreamMessage(tx, id)
+	default:
+		return fmt.Errorf("unknown message kind %q", kind)
+	}
+}
+
+func indexWebSocketMessage(tx sqlx.Ext, id uuid.UUID) error {
+	var msg storedWebSocketMessage
+	err := sqlx.Get(tx, &msg, `SELECT m.id, m.connection_id, c.request_id, m.payload, m.metadata
+		FROM websocket_messages m
+		JOIN websocket_connections c ON c.id = m.connection_id
+		WHERE m.id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("reading websocket message %s to index: %w", id, err)
+	}
+	metadata, err := messageMetadataColumn.webSocketText(msg.Payload, msg.Metadata)
+	if err != nil {
+		return fmt.Errorf("reading metadata of websocket message %s: %w", id, err)
+	}
+	payload, err := messagePayloadColumn.webSocketText(msg.Payload, msg.Metadata)
+	if err != nil {
+		return fmt.Errorf("reading payload of websocket message %s: %w", id, err)
+	}
+	keyID, err := keyMessage(tx, messageKindWebSocket, msg.ID, msg.RequestID, &msg.ConnectionID)
+	if err != nil {
+		return err
+	}
+	row := messageIndexRow{
+		rowID:    keyID,
+		payload:  payload,
+		metadata: metadata,
+	}
+	if err := writeMessageIndexRow(tx, row); err != nil {
+		return fmt.Errorf("indexing websocket message %s: %w", id, err)
+	}
+	return nil
+}
+
+func indexStreamMessage(tx sqlx.Ext, id uuid.UUID) error {
+	var msg storedStreamMessage
+	err := sqlx.Get(tx, &msg, `SELECT m.id, m.request_id, m.direction, m.framing, m.payload, m.compressed, m.metadata,
+			r.request_raw, r.response_raw, r.content_type
+		FROM stream_messages m
+		JOIN request r ON r.id = m.request_id
+		WHERE m.id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("reading stream message %s to index: %w", id, err)
+	}
+	metadata, err := messageMetadataColumn.streamText(msg.Payload, msg.Compressed, msg.Direction, msg.Metadata, msg.RequestRaw, msg.ResponseRaw, msg.ResponseContentType.String)
+	if err != nil {
+		return fmt.Errorf("reading metadata of stream message %s: %w", id, err)
+	}
+	payload, err := messagePayloadColumn.streamText(msg.Payload, msg.Compressed, msg.Direction, msg.Metadata, msg.RequestRaw, msg.ResponseRaw, msg.ResponseContentType.String)
+	if err != nil {
+		return fmt.Errorf("reading payload of stream message %s: %w", id, err)
+	}
+	keyID, err := keyMessage(tx, messageKindStream, msg.ID, msg.RequestID, nil)
+	if err != nil {
+		return err
+	}
+	row := messageIndexRow{
+		rowID:    keyID,
+		payload:  payload,
+		metadata: metadata,
+	}
+	if err := writeMessageIndexRow(tx, row); err != nil {
+		return fmt.Errorf("indexing stream message %s: %w", id, err)
+	}
+	return nil
+}

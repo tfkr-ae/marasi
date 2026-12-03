@@ -561,7 +561,8 @@ func (b *builder) indexBuild() error {
 		for {
 			_, remaining, err := b.repo.RunJobBatch(job.Name, 1<<20)
 			var skipped *db.SkippedPairError
-			if errors.As(err, &skipped) {
+			var skippedMsg *db.SkippedMessageError
+			if errors.As(err, &skipped) || errors.As(err, &skippedMsg) {
 				continue
 			}
 			if err != nil {

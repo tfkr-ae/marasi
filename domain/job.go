@@ -9,6 +9,9 @@ const (
 	// JobAnnotationIndex backfills the annotation index, which holds notes
 	// and metadata (docs/adr/2026-10-14-search-index-splits-annotations-from-bodies.md).
 	JobAnnotationIndex JobName = "annotation_index"
+	// JobMessageIndex backfills the per-message FTS5 index over WebSocket
+	// messages and stream messages (docs/adr/2026-12-03-message-index-is-a-per-message-fts5-index.md).
+	JobMessageIndex JobName = "message_index"
 	// JobSitemap adds pairs to the stored sitemap (docs/adr/2026-10-14-sitemap-is-stored-by-node-and-content-type.md).
 	JobSitemap JobName = "sitemap"
 	// JobPrettifiedMove moves prettified copies out of metadata (docs/adr/2026-10-14-prettified-bodies-leave-metadata.md).
@@ -24,4 +27,4 @@ const (
 
 // SearchIndexJobs are the jobs text search depends on. A traffic read's
 // index.complete is true when all of them are complete.
-var SearchIndexJobs = []JobName{JobTrafficIndex, JobAnnotationIndex}
+var SearchIndexJobs = []JobName{JobTrafficIndex, JobAnnotationIndex, JobMessageIndex}
