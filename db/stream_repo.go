@@ -23,7 +23,10 @@ type dbStreamMessage struct {
 	Metadata   Metadata      `db:"metadata"`
 }
 
-const streamMessageColumns = `id, request_id, direction, framing, flags, payload, compressed, created_at, metadata`
+const (
+	streamMessageColumns        = `id, request_id, direction, framing, flags, payload, compressed, created_at, metadata`
+	streamMessageAliasedColumns = `m.id, m.request_id, m.direction, m.framing, m.flags, m.payload, m.compressed, m.created_at, m.metadata`
+)
 
 func fromDomainStreamMessage(m *domain.StreamMessage) *dbStreamMessage {
 	row := &dbStreamMessage{
@@ -93,21 +96,63 @@ func (repo *Repository) GetStreamMessage(id uuid.UUID) (*domain.StreamMessage, e
 // ListStreamMessages returns a page of a pair's messages in the order they
 // arrived, after cursor.
 func (repo *Repository) ListStreamMessages(pairID uuid.UUID, cursor *uuid.UUID, limit int) ([]*domain.StreamMessage, *uuid.UUID, error) {
-	query := `SELECT ` + streamMessageColumns + ` FROM stream_messages WHERE request_id = ?`
+	page, err := repo.QueryStreamMessages(pairID, domain.StreamMessageQuery{
+		Cursor: cursor,
+		Limit:  limit,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return page.Items, page.NextCursor, nil
+}
+
+// QueryStreamMessages returns an oldest-first page of a pair's stream messages
+// matching q.Text, along with message_index job completeness from the same read
+// snapshot. Text and regex queries flush message_index_pending before reading.
+func (repo *Repository) QueryStreamMessages(pairID uuid.UUID, q domain.StreamMessageQuery) (domain.StreamMessagePage, error) {
+	translated, err := translateMessageQuery(streamMessageScope, q.Text, pairID)
+	if err != nil {
+		return domain.StreamMessagePage{}, err
+	}
+	if translated.text {
+		if err := repo.flushMessageIndexQueue(); err != nil {
+			return domain.StreamMessagePage{}, err
+		}
+	}
+
+	query := `SELECT ` + streamMessageAliasedColumns + ` FROM stream_messages m`
+	if translated.text {
+		query += ` JOIN request r ON r.id = m.request_id`
+	}
+	query += ` WHERE m.request_id = ?`
 	args := []any{pairID}
-	if cursor != nil {
-		query += ` AND id > ?`
-		args = append(args, *cursor)
+	if translated.where != "" {
+		query += ` AND (` + translated.where + `)`
+		args = append(args, translated.args...)
 	}
-	query += ` ORDER BY id ASC LIMIT ?`
-	args = append(args, limit+1)
+	if q.Cursor != nil {
+		query += ` AND m.id > ?`
+		args = append(args, *q.Cursor)
+	}
+	query += ` ORDER BY m.id ASC LIMIT ?`
+	args = append(args, q.Limit+1)
+
 	var rows []dbStreamMessage
-	if err := repo.reader.Select(&rows, query, args...); err != nil {
-		return nil, nil, fmt.Errorf("listing stream messages of pair %s: %w", pairID, err)
+	var complete map[domain.JobName]bool
+	err = repo.inReadTx(func(tx *sqlx.Tx) error {
+		jobs, err := jobCompleteness(tx, domain.JobMessageIndex)
+		if err != nil {
+			return err
+		}
+		complete = jobs
+		return tx.Select(&rows, query, args...)
+	})
+	if err != nil {
+		return domain.StreamMessagePage{}, fmt.Errorf("listing stream messages of pair %s: %w", pairID, err)
 	}
-	more := len(rows) > limit
+	more := len(rows) > q.Limit
 	if more {
-		rows = rows[:limit]
+		rows = rows[:q.Limit]
 	}
 	items := make([]*domain.StreamMessage, len(rows))
 	for i := range rows {
@@ -118,7 +163,11 @@ func (repo *Repository) ListStreamMessages(pairID uuid.UUID, cursor *uuid.UUID, 
 		id := items[len(items)-1].ID
 		next = &id
 	}
-	return items, next, nil
+	return domain.StreamMessagePage{
+		Items:      items,
+		NextCursor: next,
+		Complete:   complete,
+	}, nil
 }
 
 // RecordStreamedPair stores record's streamed state in the pair's

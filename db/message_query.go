@@ -47,21 +47,26 @@ type messageField struct {
 	foldCase    bool
 }
 
-// messageScope describes one scoped message query domain (websocket_message,
-// and stream_message when added) so both scopes share one AIP-160 translator.
+// messageScope describes one scoped message query domain (websocket_message
+// or stream_message) so both scopes share one AIP-160 translator.
 type messageScope struct {
 	name           string
 	kind           string
 	table          string
 	scopeColumn    string
 	metadataColumn string
+	regexHint      string
 	fields         map[string]messageField
 	textCheckFunc  string
 	regexCheckFunc string
+	// checkJoin optionally returns an extra SQL JOIN clause needed to supply
+	// parent pair columns to checkArgs (e.g. joining request r2 for stream
+	// messages inside repeated-trigram subqueries).
+	checkJoin func(tableAlias, pairAlias string) string
 	// checkArgs returns the SQL column expressions passed before (column, term)
 	// to textCheckFunc or regexCheckFunc, using tableAlias as the message table
-	// alias (e.g. "m" or "m2").
-	checkArgs func(tableAlias string) string
+	// alias (e.g. "m" or "m2") and pairAlias as the parent pair alias ("r" or "r2").
+	checkArgs func(tableAlias, pairAlias string) string
 }
 
 // webSocketOpcodeNames maps lowercase RFC 6455 opcode names to their wire
@@ -83,6 +88,7 @@ var webSocketMessageScope = messageScope{
 	table:          "websocket_messages",
 	scopeColumn:    "connection_id",
 	metadataColumn: "CAST(m.metadata AS TEXT)",
+	regexHint:      "payload, direction, or a metadata key",
 	fields: map[string]messageField{
 		"payload":     {kind: msgFieldIndexedText, column: string(messagePayloadColumn)},
 		"metadata":    {kind: msgFieldMetadata, column: "CAST(m.metadata AS TEXT)"},
@@ -96,8 +102,39 @@ var webSocketMessageScope = messageScope{
 	},
 	textCheckFunc:  wsMessageTextCheckFunction,
 	regexCheckFunc: wsMessageRegexCheckFunction,
-	checkArgs: func(alias string) string {
+	checkArgs: func(alias, _ string) string {
 		return alias + ".payload, " + alias + ".metadata"
+	},
+}
+
+// streamMessageScope declares the AIP-160 fields for
+// GET /stream/{pair_id}/message?q=... and
+// GET /traffic/query?scope=stream_message.
+var streamMessageScope = messageScope{
+	name:           "stream_message",
+	kind:           messageKindStream,
+	table:          "stream_messages",
+	scopeColumn:    "request_id",
+	metadataColumn: "CAST(m.metadata AS TEXT)",
+	regexHint:      "payload, direction, framing, or a metadata key",
+	fields: map[string]messageField{
+		"payload":    {kind: msgFieldIndexedText, column: string(messagePayloadColumn)},
+		"metadata":   {kind: msgFieldMetadata, column: "CAST(m.metadata AS TEXT)"},
+		"direction":  {kind: msgFieldExactText, column: "m.direction"},
+		"framing":    {kind: msgFieldExactText, column: "m.framing"},
+		"flags":      {kind: msgFieldInteger, column: "m.flags", hasPresence: true},
+		"length":     {kind: msgFieldInteger, column: "coalesce(octet_length(m.payload), 0)"},
+		"compressed": {kind: msgFieldBoolean, column: "m.compressed"},
+		"created_at": {kind: msgFieldTimestamp, column: sqlEpochSeconds("m.created_at")},
+	},
+	textCheckFunc:  streamMessageTextCheckFunction,
+	regexCheckFunc: streamMessageRegexCheckFunction,
+	checkJoin: func(tableAlias, pairAlias string) string {
+		return "JOIN request " + pairAlias + " ON " + pairAlias + ".id = " + tableAlias + ".request_id"
+	},
+	checkArgs: func(tableAlias, pairAlias string) string {
+		return tableAlias + ".payload, " + tableAlias + ".compressed, " + tableAlias + ".direction, " + tableAlias + ".metadata, " +
+			pairAlias + ".request_raw, " + pairAlias + ".response_raw, " + pairAlias + ".content_type"
 	},
 }
 
@@ -117,6 +154,14 @@ type messageQuery struct {
 // QueryMessages returns for the same text.
 func ValidateWebSocketMessageQuery(text string) error {
 	_, err := translateMessageQuery(webSocketMessageScope, text, uuid.Nil)
+	return err
+}
+
+// ValidateStreamMessageQuery checks a stream_message query without touching a
+// database. It returns the exact *domain.QueryError that QueryStreamMessages
+// returns for the same text.
+func ValidateStreamMessageQuery(text string) error {
+	_, err := translateMessageQuery(streamMessageScope, text, uuid.Nil)
 	return err
 }
 
@@ -391,10 +436,14 @@ func (t *messageQueryTranslator) textMatch(e *expr.Expr, column string) (string,
 	}
 	candidates := bodyCandidates(filter, term, phrase)
 	t.bind(t.scopeID, t.scope.kind, candidates, column, term, filter+" : "+phrase)
+	join := ""
+	if t.scope.checkJoin != nil {
+		join = " " + t.scope.checkJoin("m2", "r2")
+	}
 	return "m.id IN (SELECT k.message_id FROM message_index JOIN message_index_key k ON k.id = message_index.rowid" +
-		" JOIN " + t.scope.table + " m2 ON m2.id = k.message_id" +
+		" JOIN " + t.scope.table + " m2 ON m2.id = k.message_id" + join +
 		" WHERE k." + t.scope.scopeColumn + " = ? AND k.kind = ? AND message_index MATCH ?" +
-		" AND CASE " + t.scope.textCheckFunc + "(" + t.scope.checkArgs("m2") + ", ?, ?) WHEN 1 THEN 1 WHEN 0 THEN 0" +
+		" AND CASE " + t.scope.textCheckFunc + "(" + t.scope.checkArgs("m2", "r2") + ", ?, ?) WHEN 1 THEN 1 WHEN 0 THEN 0" +
 		" ELSE EXISTS (SELECT 1 FROM message_index WHERE message_index MATCH ? AND message_index.rowid = k.id) END)", nil
 }
 
@@ -454,7 +503,7 @@ func (t *messageQueryTranslator) regex(e *expr.Expr, args []*expr.Expr) (string,
 	case msgFieldIndexedText:
 		return t.indexedTextRegex(rhs, name, field.column, pattern)
 	}
-	return "", t.errorAt(lhs, "regex is not supported on %s; use it on payload, direction, or a metadata key", name)
+	return "", t.errorAt(lhs, "regex is not supported on %s; use it on %s", name, t.scope.regexHint)
 }
 
 func (t *messageQueryTranslator) indexedTextRegex(rhs *expr.Expr, name, column, pattern string) (string, error) {
@@ -476,7 +525,7 @@ func (t *messageQueryTranslator) indexedTextRegex(rhs *expr.Expr, name, column, 
 	t.bind(t.scopeID, t.scope.kind, candidates, column, pattern)
 	return "m.id IN (SELECT k.message_id FROM message_index JOIN message_index_key k ON k.id = message_index.rowid" +
 		" WHERE k." + t.scope.scopeColumn + " = ? AND k.kind = ? AND message_index MATCH ?)" +
-		" AND " + t.scope.regexCheckFunc + "(" + t.scope.checkArgs("m") + ", ?, ?)", nil
+		" AND " + t.scope.regexCheckFunc + "(" + t.scope.checkArgs("m", "r") + ", ?, ?)", nil
 }
 
 func (t *messageQueryTranslator) comparison(e *expr.Expr, op string, lhs, rhs *expr.Expr) (string, error) {
