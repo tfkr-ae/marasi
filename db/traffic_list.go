@@ -187,6 +187,9 @@ type trafficMatch struct {
 	text bool
 	// walked means a text condition on heads or bodies uses the walk plan.
 	walked bool
+	// provenance holds positive content and cross-source predicates for
+	// matched_in, or nil when the query has none.
+	provenance *matchProvenance
 }
 
 // jobs returns the background jobs whose progress changes which pairs m
@@ -234,7 +237,7 @@ func newPlannedTrafficMatch(text string, exclusion []string, after *uuid.UUID, p
 	if err != nil {
 		return trafficMatch{}, err
 	}
-	match := trafficMatch{sitemap: translated.sitemap, text: translated.text, walked: translated.walked}
+	match := trafficMatch{sitemap: translated.sitemap, text: translated.text, walked: translated.walked, provenance: translated.provenance}
 	if translated.where != "" {
 		match.add(translated.where, translated.args...)
 	}
@@ -342,6 +345,8 @@ func (repo *Repository) ListTrafficContext(ctx context.Context, q domain.Traffic
 
 	var page domain.TrafficPage
 	var rows []sortedRow
+	var hasMore bool
+	var matchedByID map[uuid.UUID][]string
 	err = repo.inReadTxContext(ctx, func(tx *sqlx.Tx) error {
 		complete, err := listCompleteness(tx, match)
 		if err != nil {
@@ -382,22 +387,39 @@ func (repo *Repository) ListTrafficContext(ctx context.Context, q domain.Traffic
 				break
 			}
 		}
+		hasMore = len(rows) > q.Limit
+		if hasMore {
+			rows = rows[:q.Limit]
+		}
+		if match.provenance.hasAny() && len(rows) > 0 {
+			pageRows := make([]provenancePageRow, len(rows))
+			for i := range rows {
+				pageRows[i] = provenancePageRow{
+					id:       rows[i].ID,
+					metadata: map[string]any(rows[i].Metadata),
+				}
+			}
+			matchedByID, err = computeMatchedIn(ctx, tx, match.provenance, pageRows)
+			if err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 	if err != nil {
 		return domain.TrafficPage{}, fmt.Errorf("listing traffic: %w", err)
 	}
 
-	hasMore := len(rows) > q.Limit
-	if hasMore {
-		rows = rows[:q.Limit]
-	}
 	if backward {
 		slices.Reverse(rows)
 	}
 	page.Items = make([]*domain.RequestResponseSummary, len(rows))
 	for i := range rows {
-		page.Items[i] = toDomainRequestResponseSummary(&rows[i].dbRequestResponseSummary)
+		item := toDomainRequestResponseSummary(&rows[i].dbRequestResponseSummary)
+		if matchedByID != nil {
+			item.MatchedIn = matchedByID[item.ID]
+		}
+		page.Items[i] = item
 	}
 
 	// Cursors point at the edge rows. The side the read came from has rows

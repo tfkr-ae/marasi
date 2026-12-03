@@ -236,6 +236,9 @@ type trafficQuery struct {
 	text bool
 	// walked means a text condition on heads or bodies uses the walk plan.
 	walked bool
+	// provenance holds positive content and cross-source predicates for
+	// matched_in, or nil when the query has none.
+	provenance *matchProvenance
 }
 
 // translateTrafficQuery parses query as an AIP-160 filter, checks it against
@@ -279,7 +282,12 @@ func translateTrafficQuery(query string, after *uuid.UUID, planner *textPlanner)
 	if err != nil {
 		return trafficQuery{}, err
 	}
-	return trafficQuery{where: where, args: t.args, sitemap: t.sitemap, text: t.text, walked: t.walked}, nil
+	var provenance *matchProvenance
+	if t.provenance.hasAny() {
+		p := t.provenance
+		provenance = &p
+	}
+	return trafficQuery{where: where, args: t.args, sitemap: t.sitemap, text: t.text, walked: t.walked, provenance: provenance}, nil
 }
 
 type queryTranslator struct {
@@ -306,6 +314,12 @@ type queryTranslator struct {
 	// windowed is set while translating the index searches of a condition
 	// that walks, which search only the planner's window of index keys.
 	windowed bool
+	// negated is set while translating any subtree under NOT.
+	negated bool
+	// mustMatch is set while translating a positive top-level AND leaf.
+	mustMatch bool
+	// provenance collects positive content and cross-source predicates.
+	provenance matchProvenance
 }
 
 // walks reports whether the text condition on heads or bodies whose body
@@ -484,6 +498,9 @@ func (t *queryTranslator) condition(e *expr.Expr) (string, error) {
 	// Only the root and the conditions it ANDs together are top level.
 	topLevel := t.topLevel
 	t.topLevel = false
+	prevMust := t.mustMatch
+	t.mustMatch = topLevel && !t.negated
+	defer func() { t.mustMatch = prevMust }()
 	call := e.GetCallExpr()
 	if call == nil {
 		// Bare text searches every indexed text part.
@@ -499,7 +516,10 @@ func (t *queryTranslator) condition(e *expr.Expr) (string, error) {
 		}
 		return t.junction("OR", args, false)
 	case filtering.FunctionNot:
+		prevNegated := t.negated
+		t.negated = true
 		inner, err := t.condition(args[0])
+		t.negated = prevNegated
 		if err != nil {
 			return "", err
 		}
@@ -698,6 +718,7 @@ func (t *queryTranslator) has(e, lhs, rhs *expr.Expr) (string, error) {
 		// An unquoted note:* means the pair has a note. Any other value,
 		// including a quoted "*", stays a text search.
 		if name == "note" && t.sourceToken(rhs) == "*" {
+			t.recordNoteProbe(noteProbePresence, "")
 			return noteExists, nil
 		}
 		return t.textMatch(rhs, field.column)
@@ -717,6 +738,7 @@ func (t *queryTranslator) has(e, lhs, rhs *expr.Expr) (string, error) {
 			}
 			// json_type is NULL only when the key is absent; a JSON null
 			// value has the type 'null'.
+			t.recordMetadataProbe(metadataProbe{kind: metadataProbePresent, path: slices.Clone(path)})
 			t.bind(jsonPath)
 			return "json_type(" + field.column + ", ?) IS NOT NULL", nil
 		}
@@ -774,6 +796,7 @@ func (t *queryTranslator) textMatch(e *expr.Expr, column string) (string, error)
 	var search string
 	switch column {
 	case "":
+		t.recordBareText(term)
 		// The body index decides the plan, and a walk bounds the
 		// annotation index search to the same window. Findings and test
 		// cases are small tables scanned directly through their link tables
@@ -788,8 +811,16 @@ func (t *queryTranslator) textMatch(e *expr.Expr, column string) (string, error)
 			" UNION " + t.testCaseTextSearch(term)
 		t.windowed = false
 	case "note", "metadata":
+		if column == "note" {
+			t.recordNoteProbe(noteProbeText, term)
+		} else {
+			t.recordMetadataProbe(metadataProbe{kind: metadataProbeText, value: term})
+		}
 		search = t.indexSearch("traffic_annotation_index", column+" : "+phrase)
 	default:
+		if col, ok := parseBodyIndexColumn(column); ok {
+			t.recordHTTPProbe(col, false, term)
+		}
 		t.windowed = t.walks(bodyCandidates(column, term, phrase))
 		search = t.bodySearch(column, column, term, phrase)
 		t.windowed = false
@@ -1059,12 +1090,25 @@ func (t *queryTranslator) comparison(e *expr.Expr, op string, lhs, rhs *expr.Exp
 		if run, ok := armoryRunText(jsonPath, rhs); ok {
 			// The same match as metadataEquals for a string, through the
 			// run index.
+			if op == "=" {
+				t.recordMetadataProbe(metadataProbe{
+					kind:   metadataProbeEquals,
+					path:   slices.Clone(path),
+					eqKind: metaValString,
+					strVal: run,
+				})
+			}
 			t.bind(run)
 			return negate(op, "("+armoryRunKey+" = ? AND json_type(metadata, '"+armoryRunPath+"') = 'text')"), nil
 		}
 		cond, err := t.metadataEquals(rhs, jsonPath)
 		if err != nil {
 			return "", err
+		}
+		if op == "=" {
+			if probe, ok := metadataEqualsProbe(path, rhs); ok {
+				t.recordMetadataProbe(probe)
+			}
 		}
 		return negate(op, cond), nil
 	}

@@ -220,6 +220,9 @@ type trafficSummary struct {
 	GRPCStatus *int `json:"grpc_status,omitempty"`
 	// IndexCut is as in trafficDetail.
 	IndexCut trafficIndexCut `json:"index_cut"`
+	// MatchedIn names the canonical sources that matched a positive content or
+	// cross-source condition in the query; omitted when the query had none.
+	MatchedIn []string `json:"matched_in,omitempty"`
 }
 
 // trafficDetail is the GET /traffic/{id} response body.
@@ -971,6 +974,7 @@ func trafficSummaryFromDomain(item *domain.RequestResponseSummary) trafficSummar
 		Streamed:       streamedStateFromDomain(item.Streamed),
 		GRPCStatus:     item.GRPCStatus,
 		IndexCut:       trafficIndexCutFromDomain(item.IndexCut),
+		MatchedIn:      item.MatchedIn,
 	}
 	return summary
 }

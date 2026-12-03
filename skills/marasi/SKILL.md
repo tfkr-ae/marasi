@@ -210,6 +210,8 @@ In JSON, `index.complete: false` means the search index is still being built. Te
 
 A body longer than 256 KB of text is searched only up to that point. JSON pair reads (`traffic get --json`), traffic list items and `armory run traffic` items carry `index_cut: {"request_body": bool, "response_body": bool}`, `true` for a body that was cut; human `traffic get` prints `index_cut: request_body, response_body` (only the cut ones) after `responded_at:`. A text search that finds nothing proves nothing past the cut of such a pair: read the pair and search its body yourself. Pairs indexed by an older Marasi read `false` until the `index_body_cut` job reaches them.
 
+In JSON, when `-q` has a positive content or cross-source condition (bare text, `request_head:`, `request_body:`, `response_head:`, `response_body:`, `note:`, `metadata:`, `metadata.<key>`, `finding`, `test_case`, `websocket_message`, `stream_message`, or `regex(...)` on any of those), each matching item in `traffic list --json` and `launchpad get --json` includes a sorted, deduplicated `matched_in` array naming the sources that matched (`finding`, `metadata`, `note`, `request_body`, `request_head`, `response_body`, `response_head`, `stream_message`, `test_case`, `websocket_message`). `matched_in` is omitted when `-q` is empty, contains only structured traffic-column filters (such as `host` or `status_code`), or contains only negated conditions (`NOT ...`, `!=`).
+
 ## Task map
 
 Use the listed command group's `--help`, then the chosen subcommand's `--help` for flags.
