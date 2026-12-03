@@ -43,8 +43,7 @@ type protoSchemaDetail struct {
 }
 
 func init() {
-	protoAddCmd.Flags().StringVar(&protoAddDescriptorSet, "descriptor-set", "", "Descriptor set file to add, as protoc -o or buf build -o writes it")
-	protoAddCmd.MarkFlagRequired("descriptor-set")
+	protoAddCmd.Flags().StringVar(&protoAddDescriptorSet, "descriptor-set", "", "Descriptor set file to add, as protoc -o or buf build -o writes it, in place of .proto files")
 	protoCmd.AddCommand(protoListCmd, protoGetCmd, protoAddCmd, protoRemoveCmd)
 	rootCmd.AddCommand(protoCmd)
 }
@@ -105,25 +104,31 @@ var protoGetCmd = &cobra.Command{
 }
 
 var protoAddCmd = &cobra.Command{
-	Use:   "add NAME --descriptor-set FILE",
+	Use:   "add NAME (FILE|DIR)... | add NAME --descriptor-set FILE",
 	Short: "Add a protobuf schema, replacing the one of that name",
-	Long: `Add a protobuf schema named NAME to the open project from a descriptor
-set (protoc -o, buf build -o; include imports with --include_imports), or
-replace the schema of that name. The file is read here and its contents
-sent, so it works with --remote. A schema that defines a method another
-schema already defines is refused, naming the methods and that schema.`,
-	Args: cobra.ExactArgs(1),
+	Long: `Add a protobuf schema named NAME to the open project, or replace the
+schema of that name, from .proto files or from a descriptor set.
+
+.proto files are compiled together, with the well-known types
+(google/protobuf/timestamp.proto and the rest) available without being
+supplied. A directory gives every .proto file under it, named by its path
+inside the directory; a file is named by its path from the working
+directory, or by its file name when it lies outside it. Imports resolve
+against those names. A compile error is refused with its file, line and
+column, and a missing import is named. Only the compiled definitions are
+stored.
+
+--descriptor-set takes a descriptor set (protoc -o, buf build -o; include
+imports with --include_imports) in place of .proto files.
+
+Files are read here and their contents sent, so it works with --remote. A
+schema that defines a method another schema already defines is refused,
+naming the methods and that schema.`,
+	Args: cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		set, err := os.ReadFile(protoAddDescriptorSet)
+		request, err := protoAddRequest(args[0], args[1:])
 		if err != nil {
-			return fmt.Errorf("reading descriptor set: %w", err)
-		}
-		request, err := json.Marshal(struct {
-			Name          string `json:"name"`
-			DescriptorSet string `json:"descriptor_set"`
-		}{Name: args[0], DescriptorSet: base64.StdEncoding.EncodeToString(set)})
-		if err != nil {
-			return fmt.Errorf("encoding protobuf schema request: %w", err)
+			return err
 		}
 		body, err := runControlRequest(cmd, http.MethodPost, "/proto/schema", "adding protobuf schema", request)
 		if err != nil {
@@ -160,6 +165,32 @@ var protoRemoveCmd = &cobra.Command{
 		_, err = fmt.Fprintf(cmd.ErrOrStderr(), "protobuf schema %s removed\n", args[0])
 		return err
 	},
+}
+
+// protoAddRequest is the add request body for a schema named name, from
+// the .proto files and directories paths name, or from --descriptor-set.
+func protoAddRequest(name string, paths []string) ([]byte, error) {
+	if (len(paths) == 0) == (protoAddDescriptorSet == "") {
+		return nil, fmt.Errorf("give either .proto files or directories, or --descriptor-set")
+	}
+	if protoAddDescriptorSet != "" {
+		set, err := os.ReadFile(protoAddDescriptorSet)
+		if err != nil {
+			return nil, fmt.Errorf("reading descriptor set: %w", err)
+		}
+		return json.Marshal(struct {
+			Name          string `json:"name"`
+			DescriptorSet string `json:"descriptor_set"`
+		}{Name: name, DescriptorSet: base64.StdEncoding.EncodeToString(set)})
+	}
+	files, err := readProtoFiles(paths)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(struct {
+		Name  string            `json:"name"`
+		Files []protoFileUpload `json:"files"`
+	}{Name: name, Files: files})
 }
 
 // protoSchemaSource is a schema's source kind, followed by its origin for
