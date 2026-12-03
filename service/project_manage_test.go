@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -594,6 +595,135 @@ func TestListProjectsPairs(t *testing.T) {
 		var list ProjectList
 		if err := json.Unmarshal(response.Body.Bytes(), &list); err != nil || response.Code != http.StatusOK || len(list.Items) != 1 || list.Items[0].Pairs == nil || *list.Items[0].Pairs != 2 {
 			t.Fatalf("\nwanted:\n200 with listed at 2 pairs\ngot:\n%d %s", response.Code, response.Body.String())
+		}
+	})
+}
+
+// swapDirForSymlink replaces dir with a symlink to target, as an attacker who
+// can write dir's parent could between a check and an action, and returns
+// where dir's files went.
+func swapDirForSymlink(t *testing.T, dir, target string) string {
+	t.Helper()
+	moved := dir + "-moved"
+	if err := os.Rename(dir, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, dir); err != nil {
+		t.Skipf("creating symlink: %v", err)
+	}
+	return moved
+}
+
+func TestProjectActionsStayInTheCheckedDirectory(t *testing.T) {
+	type setup struct {
+		lifecycle     *ProjectLifecycle
+		entry         projectEntry
+		victim, moved string
+		victimBefore  []string
+	}
+	// prepare resolves a real project in an attacker's directory by path,
+	// then swaps that directory for a symlink to a victim directory holding
+	// a file of the same name that is not a project.
+	prepare := func(t *testing.T) setup {
+		t.Helper()
+		_, lifecycle, _, _ := newProjectManageServer(t)
+		base, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		attacker := filepath.Join(base, "attacker")
+		victim := filepath.Join(base, "victim")
+		for _, dir := range []string{attacker, victim} {
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeProjectWithPairs(t, filepath.Join(attacker, "x.marasi"), 2)
+		for _, name := range []string{"x.marasi", "x.marasi-wal", "x.marasi.lock"} {
+			if err := os.WriteFile(filepath.Join(victim, name), []byte("victim's"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		entry, err := resolveProjectEntry(filepath.Join(attacker, "x.marasi"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(entry.close)
+		moved := swapDirForSymlink(t, attacker, victim)
+		return setup{lifecycle: lifecycle, entry: entry, victim: victim, moved: moved, victimBefore: dirNames(t, victim)}
+	}
+	assertVictimUntouched := func(t *testing.T, s setup) {
+		t.Helper()
+		if names := dirNames(t, s.victim); !slices.Equal(names, s.victimBefore) {
+			t.Fatalf("\nwanted:\n%v\ngot:\n%v", s.victimBefore, names)
+		}
+		for _, name := range s.victimBefore {
+			if body, err := os.ReadFile(filepath.Join(s.victim, name)); err != nil || string(body) != "victim's" {
+				t.Fatalf("\nwanted:\n%s unchanged\ngot:\n%q, %v", name, body, err)
+			}
+		}
+	}
+
+	t.Run("should delete the checked project, not the file the path now names", func(t *testing.T) {
+		s := prepare(t)
+		if err := s.lifecycle.DeleteProject(s.entry, true); err != nil {
+			t.Fatal(err)
+		}
+		assertVictimUntouched(t, s)
+		if names := dirNames(t, s.moved); len(names) != 0 {
+			t.Fatalf("\nwanted:\nthe checked project deleted\ngot:\n%v", names)
+		}
+	})
+
+	t.Run("should rename the checked project, not the file the path now names", func(t *testing.T) {
+		s := prepare(t)
+		if _, err := s.lifecycle.RenameProject(s.entry, "y", true); err != nil {
+			t.Fatal(err)
+		}
+		assertVictimUntouched(t, s)
+		if names := dirNames(t, s.moved); !slices.Equal(names, []string{"y.marasi"}) {
+			t.Fatalf("\nwanted:\n[y.marasi]\ngot:\n%v", names)
+		}
+	})
+
+	t.Run("should copy nothing into or out of the directory the path now names", func(t *testing.T) {
+		s := prepare(t)
+		// SQLite reads and writes through a staging directory made in root,
+		// which the swapped path does not reach, so the copy fails safe.
+		if _, err := s.lifecycle.DuplicateProject(s.entry, "y", true); err == nil {
+			t.Fatal("\nwanted:\nan error\ngot:\n<nil>")
+		}
+		assertVictimUntouched(t, s)
+		if names := dirNames(t, s.moved); !slices.Equal(names, []string{"x.marasi"}) {
+			t.Fatalf("\nwanted:\n[x.marasi], with no staging left\ngot:\n%v", names)
+		}
+	})
+
+	t.Run("should refuse a project file replaced by one that is not a project after it was resolved", func(t *testing.T) {
+		_, lifecycle, _, _ := newProjectManageServer(t)
+		dir, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "x.marasi")
+		writeProjectWithPairs(t, path, 1)
+		entry, err := resolveProjectEntry(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer entry.close()
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("not a project"), 0600); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := lifecycle.DeleteProject(entry, true); !errors.Is(err, ErrNotAProject) {
+			t.Fatalf("\nwanted:\n%v\ngot:\n%v", ErrNotAProject, err)
+		}
+		if body, err := os.ReadFile(path); err != nil || string(body) != "not a project" {
+			t.Fatalf("\nwanted:\nthe file kept\ngot:\n%q, %v", body, err)
 		}
 	})
 }

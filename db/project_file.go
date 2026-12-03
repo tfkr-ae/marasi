@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 
 	"github.com/jmoiron/sqlx"
 )
@@ -65,36 +64,23 @@ func ReadPairCount(path string) (int64, error) {
 
 // SnapshotProject writes a consistent copy of the project at source to
 // destination with VACUUM INTO, which reads one transaction, so pairs still
-// in a live -wal are copied and a write in progress is not. It copies into an
-// empty temporary file beside destination and links that to destination, so
-// it never replaces a file there and a failed copy leaves nothing behind.
-func SnapshotProject(source, destination string) (err error) {
+// in a live -wal are copied and a write in progress is not. destination must
+// not exist: SnapshotProject never replaces a file. A failed copy may leave a
+// partial file at destination, so write it in a directory the caller removes.
+func SnapshotProject(source, destination string) error {
+	if _, err := os.Lstat(destination); err == nil {
+		return fmt.Errorf("copying project: %s: %w", destination, os.ErrExist)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("copying project: %w", err)
+	}
 	connection, err := openProjectReadOnly(source, false)
 	if err != nil {
 		return err
 	}
 	defer connection.Close()
-	temporary, err := os.CreateTemp(filepath.Dir(destination), "."+filepath.Base(destination)+".copy-*")
-	if err != nil {
-		return fmt.Errorf("creating project copy: %w", err)
-	}
-	temporaryPath := temporary.Name()
-	defer func() {
-		removeErr := os.Remove(temporaryPath)
-		if errors.Is(removeErr, os.ErrNotExist) {
-			removeErr = nil
-		}
-		err = errors.Join(err, removeErr)
-	}()
-	if err := temporary.Close(); err != nil {
-		return fmt.Errorf("creating project copy: %w", err)
-	}
-	// VACUUM INTO writes into an empty file.
-	if _, err := connection.Exec(`VACUUM INTO ?`, temporaryPath); err != nil {
+	// VACUUM INTO refuses a destination that exists and is not empty.
+	if _, err := connection.Exec(`VACUUM INTO ?`, destination); err != nil {
 		return fmt.Errorf("copying project: %w", err)
-	}
-	if err := os.Link(temporaryPath, destination); err != nil {
-		return fmt.Errorf("naming project copy: %w", err)
 	}
 	return nil
 }
@@ -106,32 +92,35 @@ const migrationTable = "goose_db_version"
 // sqliteHeader starts every SQLite database file.
 const sqliteHeader = "SQLite format 3\x00"
 
-// IsMarasiProject reports whether the file at path is a Marasi project: a
-// SQLite database holding Marasi's migration table. It reads the file as
-// ReadPairCount does, without opening the project. A file that cannot be
-// read is an error.
-func IsMarasiProject(path string) (bool, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return false, fmt.Errorf("checking project: %w", err)
-	}
+// IsMarasiProjectFile reports whether file, open for reading, is a Marasi
+// project: a SQLite database holding Marasi's migration table. It reads
+// through file itself rather than a path, so the file checked is the file
+// the caller holds, even if its path now names another. It reads the
+// project file only, as an immutable database, so it takes no lock, creates
+// no file, and does not see a table that is still only in a -wal.
+func IsMarasiProjectFile(file *os.File) (bool, error) {
 	header := make([]byte, len(sqliteHeader))
-	_, err = io.ReadFull(file, header)
-	file.Close()
-	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || (err == nil && string(header) != sqliteHeader) {
+	_, err := file.ReadAt(header, 0)
+	if errors.Is(err, io.EOF) || (err == nil && string(header) != sqliteHeader) {
 		return false, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("checking project: %w", err)
 	}
-	connection, err := openProjectReadOnly(path, true)
+	dsn, err := fileDSN(openFilePath(file))
 	if err != nil {
 		return false, err
 	}
+	connection, err := sqlx.Open("sqlite", dsn+"?mode=ro&immutable=1&_pragma=query_only(1)")
+	if err != nil {
+		return false, fmt.Errorf("checking project: %w", err)
+	}
 	defer connection.Close()
+	connection.SetMaxOpenConns(1)
 	var tables int
 	if err := connection.Get(&tables, `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, migrationTable); err != nil {
-		return false, fmt.Errorf("checking project: %w", err)
+		// A file with a SQLite header that SQLite cannot read is not one.
+		return false, nil
 	}
 	return tables == 1, nil
 }

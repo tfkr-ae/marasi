@@ -110,7 +110,7 @@ func TestSnapshotProject(t *testing.T) {
 			t.Fatal(err)
 		}
 		if names := projectDirNames(t, dir); !slices.Equal(names, []string{"copy.marasi", "source.marasi", "source.marasi-shm", "source.marasi-wal"}) {
-			t.Fatalf("\nwanted:\nno temporary file left\ngot:\n%v", names)
+			t.Fatalf("\nwanted:\nthe copy beside the source\ngot:\n%v", names)
 		}
 		connection, err := New(destination, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		if err != nil {
@@ -139,12 +139,12 @@ func TestSnapshotProject(t *testing.T) {
 			t.Fatalf("\nwanted:\nkeep\ngot:\n%q, %v", body, err)
 		}
 		if names := projectDirNames(t, dir); !slices.Equal(names, []string{"source.marasi", "taken.marasi"}) {
-			t.Fatalf("\nwanted:\nno temporary file left\ngot:\n%v", names)
+			t.Fatalf("\nwanted:\nno file added\ngot:\n%v", names)
 		}
 	})
 }
 
-func TestIsMarasiProject(t *testing.T) {
+func TestIsMarasiProjectFile(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	project := filepath.Join(dir, "project.marasi")
@@ -160,22 +160,49 @@ func TestIsMarasiProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	other.Close()
-	for path, body := range map[string]string{"text.marasi": "not a database at all", "empty.marasi": "", "short.marasi": "SQLite"} {
+	for path, body := range map[string]string{"text.marasi": "not a database at all", "empty.marasi": "", "short.marasi": "SQLite", "header.marasi": "SQLite format 3\x00 and then garbage"} {
 		if err := os.WriteFile(filepath.Join(dir, path), []byte(body), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
+	check := func(name string) bool {
+		t.Helper()
+		file, err := os.Open(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer file.Close()
+		isProject, err := IsMarasiProjectFile(file)
+		if err != nil {
+			t.Fatalf("\nwanted:\nno error for %s\ngot:\n%v", name, err)
+		}
+		return isProject
+	}
 	before := projectDirNames(t, dir)
 
-	for name, want := range map[string]bool{"project.marasi": true, "other.marasi": false, "text.marasi": false, "empty.marasi": false, "short.marasi": false} {
-		if got, err := IsMarasiProject(filepath.Join(dir, name)); err != nil || got != want {
-			t.Errorf("\nwanted:\n%s: %v, <nil>\ngot:\n%v, %v", name, want, got, err)
+	for name, want := range map[string]bool{"project.marasi": true, "other.marasi": false, "text.marasi": false, "empty.marasi": false, "short.marasi": false, "header.marasi": false} {
+		if got := check(name); got != want {
+			t.Errorf("\nwanted:\n%s: %v\ngot:\n%v", name, want, got)
 		}
-	}
-	if _, err := IsMarasiProject(filepath.Join(dir, "missing.marasi")); err == nil {
-		t.Error("\nwanted:\nan error for a missing file\ngot:\n<nil>")
 	}
 	if after := projectDirNames(t, dir); !slices.Equal(before, after) {
 		t.Fatalf("\nwanted:\nno files created\ngot:\n%v", after)
 	}
+
+	t.Run("should check the file it holds after its name is given to another file", func(t *testing.T) {
+		held, err := os.Open(filepath.Join(dir, "text.marasi"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer held.Close()
+		if err := os.Rename(filepath.Join(dir, "text.marasi"), filepath.Join(dir, "moved.txt")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(project, filepath.Join(dir, "text.marasi")); err != nil {
+			t.Fatal(err)
+		}
+		if isProject, err := IsMarasiProjectFile(held); err != nil || isProject {
+			t.Fatalf("\nwanted:\nfalse, <nil> for the held text file\ngot:\n%v, %v", isProject, err)
+		}
+	})
 }
