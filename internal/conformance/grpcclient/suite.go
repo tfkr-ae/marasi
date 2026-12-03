@@ -18,7 +18,8 @@
 // at TargetHost, which it resolves to loopback, on the same port the
 // direct run dials.
 //
-// The suite is a required check on all four conformance runs.
+// The suite is a required check on every proxied conformance run, the
+// checkpoint-edit-named run among them.
 package grpcclient
 
 import (
@@ -67,7 +68,7 @@ var (
 // Name is "grpc-client".
 func (s Suite) Name() string { return Name }
 
-// Runs is all four proxied runs.
+// Runs is every proxied run, checkpoint-edit-named among them.
 func (s Suite) Runs() []conformance.RunName { return conformance.ProxiedRuns }
 
 // Approaches is TLS inside CONNECT, with ALPN h2.
@@ -91,6 +92,7 @@ func (s Suite) Setup() conformance.Setup {
 	setup.Traffic = conformance.TrafficTLS
 	setup.Container = true
 	setup.Hosts = []string{TargetHost}
+	setup.ProtoSchema = ProtoSchema
 	return setup
 }
 

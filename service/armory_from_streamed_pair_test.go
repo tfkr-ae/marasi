@@ -115,7 +115,7 @@ func TestArmoryTemplateFromStreamedPair(t *testing.T) {
 
 	t.Run("should render with no payloads to the captured messages' bytes", func(t *testing.T) {
 		template := create(t, clientStreaming)
-		rendered, err := armorymanager.Render(template.RawTemplate, template.Framing)
+		rendered, err := armorymanager.Render(template.RawTemplate, template.Framing, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -144,7 +144,7 @@ func TestArmoryTemplateFromStreamedPair(t *testing.T) {
 		pair := insertStreamedPair(t, head, "grpc")
 		insertMessage(t, pair, domain.StreamDirectionRequest, "grpc", payload, nil)
 		template := create(t, pair)
-		rendered, err := armorymanager.Render(template.RawTemplate, template.Framing)
+		rendered, err := armorymanager.Render(template.RawTemplate, template.Framing, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -201,7 +201,7 @@ func TestArmoryTemplateFromStreamedPair(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		rendered, err := armorymanager.Render(stored.RawTemplate, stored.Framing)
+		rendered, err := armorymanager.Render(stored.RawTemplate, stored.Framing, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -219,7 +219,7 @@ func TestArmoryTemplateFromStreamedPair(t *testing.T) {
 		if template.Framing != "grpc-web" {
 			t.Fatalf("\nwanted:\ngrpc-web\ngot:\n%q", template.Framing)
 		}
-		rendered, err := armorymanager.Render(template.RawTemplate, template.Framing)
+		rendered, err := armorymanager.Render(template.RawTemplate, template.Framing, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -240,7 +240,7 @@ func TestArmoryTemplateFromStreamedPair(t *testing.T) {
 		if template.Framing != "connect" {
 			t.Fatalf("\nwanted:\nconnect\ngot:\n%q", template.Framing)
 		}
-		rendered, err := armorymanager.Render(template.RawTemplate, template.Framing)
+		rendered, err := armorymanager.Render(template.RawTemplate, template.Framing, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -279,7 +279,7 @@ func TestArmoryTemplateFromStreamedPair(t *testing.T) {
 			if want := unaryHead + tt.want; template.RawTemplate != want {
 				t.Fatalf("\nwanted:\n%q\ngot:\n%q", want, template.RawTemplate)
 			}
-			rendered, err := armorymanager.Render(template.RawTemplate, template.Framing)
+			rendered, err := armorymanager.Render(template.RawTemplate, template.Framing, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -96,7 +96,7 @@ func TestProxy_InjectStreamText(t *testing.T) {
 		req := callPair(t, call)
 		call.client.data(1, false, grpcEnvelope(0, protoAlice))
 		awaitData(t, call.upstream, "the origin", call.id, grpcEnvelope(0, protoAlice))
-		_, err := call.proxy.InjectStreamText(context.Background(), req.ID, "request", "1:VARINT nope", StreamInjectOptions{})
+		_, err := call.proxy.InjectStreamText(context.Background(), req.ID, "request", "1:VARINT nope", "", StreamInjectOptions{})
 		if !errors.Is(err, ErrStreamText) || !errors.Is(err, protoscope.ErrSyntax) || !strings.Contains(err.Error(), "line 1 column 10") {
 			t.Fatalf("the refusal\nwanted:\n%v at line 1 column 10\ngot:\n%v", ErrStreamText, err)
 		}
@@ -112,7 +112,7 @@ func TestProxy_InjectStreamText(t *testing.T) {
 func injectTextOnceCarried(t *testing.T, proxy *Proxy, pair uuid.UUID, text string) domain.StreamMessage {
 	t.Helper()
 	awaitCarried(t, proxy, pair, domain.StreamDirectionRequest)
-	message, err := proxy.InjectStreamText(context.Background(), pair, domain.StreamDirectionRequest, text, StreamInjectOptions{})
+	message, err := proxy.InjectStreamText(context.Background(), pair, domain.StreamDirectionRequest, text, "", StreamInjectOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

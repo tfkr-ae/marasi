@@ -14,6 +14,19 @@ import (
 // streamMessageType is the Lua type of a stream message.
 const streamMessageType = "streammsg"
 
+// checkForm is the optional text form argument at index, "" when it is
+// absent or nil.
+func checkForm(l *lua.State, index int) stream.Form {
+	if l.IsNoneOrNil(index) {
+		return ""
+	}
+	form, err := stream.ParseForm(lua.CheckString(l, index))
+	if err != nil {
+		lua.ArgumentError(l, index, err.Error())
+	}
+	return form
+}
+
 // RegisterStreamMessageType registers the stream message type and its
 // methods with the Lua state. It mirrors wsmsg.
 func RegisterStreamMessageType(extension *Runtime) {
@@ -45,8 +58,13 @@ func RegisterStreamMessageType(extension *Runtime) {
 			l.PushString(string(check(l).Payload))
 			return 1
 		}},
-		{Name: "text", Signature: "() -> string?", Summary: "Returns the payload in its text form: the protoscope text of a protobuf gRPC, gRPC-Web or Connect message, or the text of a JSON one. Returns nil for a message with no text form, or one editable() is false for.", Function: func(l *lua.State) int {
-			if text, ok := check(l).Text(); ok {
+		{Name: "text", Signature: "(form: string?) -> string?", Summary: "Returns the payload in its text form: a protobuf gRPC, gRPC-Web or Connect message in its protobuf named form (field names) when a protobuf schema of the project defines the pair's method and the payload parses against it, and in its protoscope text otherwise; the text of a JSON one. form \"protoscope\" asks for the protoscope text, and \"named\" for the named form, raising an error when no schema matches; a JSON message ignores form. Returns nil for a message with no text form, or one editable() is false for.", Function: func(l *lua.State) int {
+			form := checkForm(l, 2)
+			text, ok, err := check(l).Text(form)
+			if err != nil {
+				lua.Errorf(l, "text: %s", err.Error())
+			}
+			if ok {
 				l.PushString(text)
 			} else {
 				l.PushNil()
@@ -58,9 +76,10 @@ func RegisterStreamMessageType(extension *Runtime) {
 			message.Payload = []byte(lua.CheckString(l, 2))
 			return 0
 		}},
-		{Name: "set_text", Signature: "(text: string)", Summary: "Replaces the message payload with what its text form encodes to, as text() shows it: protoscope text is encoded with every enclosing length following the edit, and a JSON codec's text is the payload. Raises an error, leaving the payload unchanged, for text that does not parse, naming its line and column, or for a message with no text form; pcall it to recover. Otherwise it is set_payload, and is ignored and logged where set_payload would be.", Function: func(l *lua.State) int {
+		{Name: "set_text", Signature: "(text: string, form: string?)", Summary: "Replaces the message payload with what its text form encodes to: a protobuf named form is re-encoded from the schema, keeping fields written in protoscope syntax; protoscope text is encoded with every enclosing length following the edit; a JSON codec's text is the payload. form says which form text is in, \"named\" or \"protoscope\"; left out, it is the form text() shows by default. Text equal to that text is no change, so the message keeps its bytes. Raises an error, leaving the payload unchanged, for text that does not parse or names a field the type does not have, naming its line and column, for \"named\" when no schema matches, or for a message with no text form; pcall it to recover. Otherwise it is set_payload, and is ignored and logged where set_payload would be.", Function: func(l *lua.State) int {
 			message := check(l)
-			if err := message.SetText(lua.CheckString(l, 2)); err != nil {
+			text := lua.CheckString(l, 2)
+			if err := message.SetText(text, checkForm(l, 3)); err != nil {
 				lua.Errorf(l, "set_text: %s", err.Error())
 			}
 			return 0

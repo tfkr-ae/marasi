@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -21,7 +22,7 @@ import (
 // payload without its envelope, or the compressed bytes when Marasi does
 // not decode its encoding (metadata.encoding) or could not
 // (metadata.inflate_error). One message read by its ID also carries
-// its text form, when it has one (stream.TextForm).
+// its text form, when it has one (stream.TextSubject).
 
 // streamMessageResponse is one stream message. flags is null for a framing
 // without a flags byte.
@@ -42,6 +43,9 @@ type streamMessageResponse struct {
 type streamMessageWithText struct {
 	streamMessageResponse
 	Text *string `json:"text"`
+	// Form is the form a protobuf message's text is in, named or
+	// protoscope; null for a JSON codec's text or no text.
+	Form *string `json:"form"`
 }
 
 type streamMessageList struct {
@@ -87,7 +91,7 @@ func addStreamRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycl
 		release()
 		var message domain.StreamMessage
 		if inject.text != nil {
-			message, err = proxy.InjectStreamText(r.Context(), pairID, inject.direction, *inject.text, inject.options)
+			message, err = proxy.InjectStreamText(r.Context(), pairID, inject.direction, *inject.text, inject.form, inject.options)
 		} else {
 			message, err = proxy.InjectStreamMessage(r.Context(), pairID, inject.direction, inject.payload, inject.options)
 		}
@@ -155,6 +159,11 @@ func addStreamRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycl
 			writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "bad_request"})
 			return
 		}
+		want, err := parseTextForm(r)
+		if err != nil {
+			writeTextFormError(w, r, "invalid_stream_request", err)
+			return
+		}
 		if proxy.StreamRepo == nil {
 			writeJSON(w, r, http.StatusNotFound, map[string]string{"error": "not_found"})
 			return
@@ -171,8 +180,13 @@ func addStreamRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycl
 		item := streamMessageWithText{streamMessageResponse: streamMessageFromDomain(*message)}
 		if proxy.TrafficRepo != nil && payloadDecoded(message) {
 			if row, err := proxy.TrafficRepo.GetRequestResponseRow(pairID); err == nil {
-				if text, ok := stream.TextForm(streamContentType(row, message.Direction), message.Payload); ok {
-					item.Text = &text
+				text, form, ok, err := streamTextSubject(proxy, row, message).TextIn(message.Payload, want)
+				if err != nil {
+					writeTextFormError(w, r, "invalid_stream_request", err)
+					return
+				}
+				if ok {
+					item.Text, item.Form = &text, textFormOf(form)
 				}
 			}
 		}
@@ -191,14 +205,18 @@ type streamInjectRequest struct {
 	direction string
 	payload   []byte
 	// text is the payload in its text form, given instead of payload.
-	text    *string
+	text *string
+	// form is the form text is in, "" for the default.
+	form    stream.Form
 	options marasi.StreamInjectOptions
 }
 
 // decodeStreamInject decodes an inject request: direction (request or
-// response), a base64 payload or the payload in its text form as text, and
-// an optional compress of "auto" (the
-// default: compress as the direction does) or "never".
+// response), a base64 payload or the payload in its text form as text,
+// with an optional form of text ("named" or "protoscope"; left out, named
+// when a schema matches and protoscope otherwise), and an optional
+// compress of "auto" (the default: compress as the direction does) or
+// "never".
 func decodeStreamInject(r *http.Request) (streamInjectRequest, error) {
 	invalid := errors.New("invalid stream request")
 	decoder := json.NewDecoder(r.Body)
@@ -207,6 +225,7 @@ func decodeStreamInject(r *http.Request) (streamInjectRequest, error) {
 		Direction *string `json:"direction"`
 		Payload   *[]byte `json:"payload"`
 		Text      *string `json:"text"`
+		Form      *string `json:"form"`
 		Compress  *string `json:"compress"`
 	}
 	if err := decoder.Decode(&body); err != nil {
@@ -219,6 +238,13 @@ func decodeStreamInject(r *http.Request) (streamInjectRequest, error) {
 		return streamInjectRequest{}, invalid
 	}
 	request := streamInjectRequest{direction: *body.Direction, text: body.Text}
+	if body.Form != nil {
+		form, err := parseStatedForm(*body.Form)
+		if err != nil || body.Text == nil {
+			return streamInjectRequest{}, invalid
+		}
+		request.form = form
+	}
 	if body.Payload != nil {
 		request.payload = *body.Payload
 	}
@@ -252,8 +278,8 @@ func writeStreamControlError(w http.ResponseWriter, r *http.Request, proxy *mara
 		writeRefusal(w, r, http.StatusConflict, "stream_not_open", err.Error())
 	case errors.Is(err, marasi.ErrStreamLengthDeclared):
 		writeRefusal(w, r, http.StatusConflict, "stream_inject_refused", err.Error())
-	case errors.Is(err, marasi.ErrStreamText):
-		writeRefusal(w, r, http.StatusBadRequest, "invalid_stream_request", err.Error())
+	case errors.Is(err, stream.ErrNoSchema), errors.Is(err, marasi.ErrStreamText):
+		writeTextFormError(w, r, "invalid_stream_request", err)
 	case errors.Is(err, r.Context().Err()):
 		// The caller left while the injection waited for its turn.
 	default:
@@ -272,6 +298,61 @@ func payloadDecoded(message *domain.StreamMessage) bool {
 	encoding, _ := message.Metadata["encoding"].(string)
 	_, failed := message.Metadata["inflate_error"]
 	return stream.Decodable(encoding) && !failed
+}
+
+// streamTextSubject is what decides the text form of message, stored in
+// the pair row: the pair's request path, the message's direction and
+// envelope flags, and the content type of the pair's head in that
+// direction, read with the open project's protobuf schemas.
+func streamTextSubject(proxy *marasi.Proxy, row *domain.RequestResponseRow, message *domain.StreamMessage) stream.TextSubject {
+	var flags byte
+	if message.Flags != nil {
+		flags = *message.Flags
+	}
+	return stream.TextSubject{
+		Path:         stream.RequestPath(row.Request.Path),
+		Direction:    message.Direction,
+		ContentType:  streamContentType(row, message.Direction),
+		Flags:        flags,
+		ProtoSchemas: proxy.ProtoSchemas(),
+	}
+}
+
+// parseTextForm reads the form query parameter of a text form read, ""
+// when it is absent.
+func parseTextForm(r *http.Request) (stream.Form, error) {
+	return stream.ParseForm(r.URL.Query().Get("form"))
+}
+
+// parseStatedForm reads a form field a request body gives: one given must
+// name a form, so "" is refused with stream.ErrForm like any other value.
+func parseStatedForm(value string) (stream.Form, error) {
+	form, err := stream.ParseForm(value)
+	if err == nil && form == "" {
+		err = fmt.Errorf("%w: %q", stream.ErrForm, value)
+	}
+	return form, err
+}
+
+// textFormOf is form as a read carries it, null for a text with no form.
+func textFormOf(form stream.Form) *string {
+	if form == "" {
+		return nil
+	}
+	value := string(form)
+	return &value
+}
+
+// writeTextFormError refuses a text form read or edit: no_protobuf_schema
+// for the named form of a message no schema matches, and code for anything
+// else, such as a form that is neither named nor protoscope or text that
+// does not encode.
+func writeTextFormError(w http.ResponseWriter, r *http.Request, code string, err error) {
+	if errors.Is(err, stream.ErrNoSchema) {
+		writeRefusal(w, r, http.StatusBadRequest, "no_protobuf_schema", err.Error())
+		return
+	}
+	writeRefusal(w, r, http.StatusBadRequest, code, err.Error())
 }
 
 // streamContentType is the content type of the pair's head in direction.

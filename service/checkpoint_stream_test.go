@@ -45,12 +45,19 @@ type streamCheckpointFixture struct {
 	origin   string
 	received chan []byte
 	client   *http.Client
+	// contentType is the content type of the calls the fixture makes.
+	contentType string
 }
 
 func newStreamCheckpointFixture(t *testing.T, extensions ...*domain.Extension) *streamCheckpointFixture {
 	t.Helper()
-	received := make(chan []byte, 16)
-	origin := httptest.NewServer(h2c.NewHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return newStreamFixture(t, "application/grpc", grpcOrigin, extensions...)
+}
+
+// grpcOrigin is a gRPC origin that answers each message it receives with
+// "reply", sends it to received, and ends the call with grpc-status 0.
+func grpcOrigin(received chan<- []byte) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/grpc")
 		w.Header().Set("Trailer", "Grpc-Status")
 		w.WriteHeader(http.StatusOK)
@@ -69,7 +76,15 @@ func newStreamCheckpointFixture(t *testing.T, extensions ...*domain.Extension) *
 			w.(http.Flusher).Flush()
 		}
 		w.Header().Set("Grpc-Status", "0")
-	}), &http2.Server{}))
+	}
+}
+
+// newStreamFixture is a streamCheckpointFixture in front of the origin
+// originOf makes, which calls of contentType go to.
+func newStreamFixture(t *testing.T, contentType string, originOf func(received chan<- []byte) http.HandlerFunc, extensions ...*domain.Extension) *streamCheckpointFixture {
+	t.Helper()
+	received := make(chan []byte, 16)
+	origin := httptest.NewServer(h2c.NewHandler(originOf(received), &http2.Server{}))
 	t.Cleanup(origin.Close)
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -123,30 +138,47 @@ func newStreamCheckpointFixture(t *testing.T, extensions ...*domain.Extension) *
 			return (&net.Dialer{}).DialContext(ctx, network, proxyAddr)
 		},
 	}}
-	return &streamCheckpointFixture{control: control, proxy: proxy, origin: origin.URL, received: received, client: client}
+	return &streamCheckpointFixture{control: control, proxy: proxy, origin: origin.URL, received: received, client: client, contentType: contentType}
 }
 
 // call starts a gRPC call with body, and returns the response once its head
 // arrived. contentLength declares the body's length when not -1.
+//
+// The call's head is waited for before the fixture closes, even when the
+// test never takes it: a close while the head is on its way cancels the
+// call, which would fail it.
 func (f *streamCheckpointFixture) call(t *testing.T, body io.Reader, contentLength int64) <-chan *http.Response {
 	t.Helper()
 	request, err := http.NewRequest(http.MethodPost, f.origin+"/test.Echo/PingPong", body)
 	if err != nil {
 		t.Fatal(err)
 	}
-	request.Header.Set("Content-Type", "application/grpc")
+	request.Header.Set("Content-Type", f.contentType)
 	request.Header.Set("Te", "trailers")
 	request.ContentLength = contentLength
 	responses := make(chan *http.Response, 1)
+	headed := make(chan *http.Response, 1)
 	go func() {
+		defer close(headed)
 		response, err := f.client.Do(request)
 		if err != nil {
 			t.Errorf("the call: %v", err)
 			close(responses)
 			return
 		}
+		headed <- response
 		responses <- response
 	}()
+	t.Cleanup(func() {
+		select {
+		case response := <-headed:
+			if response != nil {
+				response.Body.Close()
+			}
+		case <-time.After(10 * time.Second):
+			t.Error("the call's response head\nwanted:\nbefore the fixture closes\ngot:\nnone")
+		}
+	})
 	return responses
 }
 

@@ -19,6 +19,7 @@ import (
 	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
+	"github.com/tfkr-ae/marasi/stream"
 )
 
 var errInvalidMetadataRequest = errors.New("invalid metadata request")
@@ -338,6 +339,10 @@ type joinedRequest struct {
 	// decoded).
 	Messages int `json:"messages"`
 	Omitted  int `json:"omitted"`
+	// Framing is the framing a message-form raw is launched with, set
+	// only when the request asked for a form and raw is a message-form
+	// body.
+	Framing stream.Framing `json:"framing,omitempty"`
 }
 
 // trafficRoute is a pair's route snapshot: the upstream proxy that carried
@@ -638,11 +643,18 @@ func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 	// GET /traffic/{id}/request/joined is the pair's raw request ready to
 	// launch: a streamed pair's request messages joined into its body in
 	// their envelopes (marasi.Proxy.JoinedRequest), any other pair's raw
-	// request as stored.
+	// request as stored. With ?form=named or ?form=protoscope, a request
+	// that can be held in a message-form body is printed as one, unescaped,
+	// with the framing to launch it with (JoinedRequest.MessageForm).
 	mux.HandleFunc("GET /traffic/{id}/request/joined", func(w http.ResponseWriter, r *http.Request) {
 		id, err := uuid.Parse(r.PathValue("id"))
 		if err != nil {
 			writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "bad_request"})
+			return
+		}
+		form, err := parseTextForm(r)
+		if err != nil {
+			writeTextFormError(w, r, "invalid_traffic_request", err)
 			return
 		}
 		joined, err := proxy.JoinedRequest(id)
@@ -655,7 +667,13 @@ func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 			writeJSON(w, r, http.StatusNotFound, map[string]string{"error": "not_found"})
 			return
 		}
-		writeJSON(w, r, http.StatusOK, joinedRequest{ID: joined.ID, Raw: joined.Raw, Streamed: joined.Streamed, Messages: joined.Messages, Omitted: joined.Omitted})
+		response := joinedRequest{ID: joined.ID, Raw: joined.Raw, Streamed: joined.Streamed, Messages: joined.Messages, Omitted: joined.Omitted}
+		if form != "" {
+			if body, framing, ok := joined.MessageForm(proxy.ProtoSchemas(), form); ok {
+				response.Raw, response.Framing = []byte(body), framing
+			}
+		}
+		writeJSON(w, r, http.StatusOK, response)
 	})
 	// GET /traffic/{id}/response/joined streams an ended SSE response: the
 	// stored response head followed by its forwarded decoded SSE events in

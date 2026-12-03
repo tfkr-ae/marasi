@@ -32,7 +32,7 @@ EXCLUDE    ?=
 APPROACHES ?=
 MODES      ?= fuzzingclient,fuzzingserver
 PEERS      ?= strict,lenient
-RUNS       ?= proxy,checkpoint-forward,checkpoint-edit,extension
+RUNS       ?= proxy,checkpoint-forward,checkpoint-edit,checkpoint-edit-named,extension
 # The HTTP suites run Marasi in a Linux container, built for this architecture.
 LINUX_ARCH ?= $(shell $(GO) env GOARCH)
 CONFORMANCE      = $(GO) run ./internal/conformance/cmd/conformance
@@ -64,7 +64,8 @@ help:
 		'                     Narrow with SUITES=autobahn' \
 		'                     RUNS=proxy CASES=3.*,7.9.* EXCLUDE=9.* APPROACHES=connect-tls,' \
 		'                     and for autobahn MODES=fuzzingclient PEERS=strict (runs: proxy' \
-		'                     checkpoint-forward checkpoint-edit extension). VERBOSE=1 streams' \
+		'                     checkpoint-forward checkpoint-edit checkpoint-edit-named, which only' \
+		'                     grpc-client and connect-client run, extension). VERBOSE=1 streams' \
 		'                     tester output. Reports land in dist/conformance/<suite>/<run>/.' \
 		'                     Quick runs: SUITES=h1-origin RUNS=proxy,' \
 		'                     SUITES=h1-client RUNS=proxy CASES=SMUG-CL-TE-BOTH@* (exact IDs run' \

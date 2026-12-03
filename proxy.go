@@ -204,6 +204,9 @@ type Proxy struct {
 	ReportingRepo domain.ReportingRepository // Repository for reporting data.
 	WebSocketRepo domain.WebSocketRepository // Repository for websocket data
 	StreamRepo    domain.StreamRepository    // Repository for stream messages
+	// ProtoSchemaRepo stores the open project's protobuf schemas.
+	ProtoSchemaRepo domain.ProtoSchemaRepository
+	protoSchemas    protoSchemas // the open project's protobuf schemas, indexed
 
 	Armory          ArmoryService          // Provides persistence and execution operations for request fuzzing.
 	ReportGenerator domain.ReportGenerator // Generator for report templates and exports.
@@ -405,6 +408,8 @@ func (proxy *Proxy) SetProjectResources(resources ProjectResources) {
 	proxy.ReportingRepo = resources.Repository
 	proxy.WebSocketRepo = resources.Repository
 	proxy.StreamRepo = resources.Repository
+	proxy.ProtoSchemaRepo = resources.Repository
+	proxy.loadProtoSchemas(resources.Repository)
 	proxy.DBCloser = resources.Repository
 	proxy.Extensions = resources.Extensions
 	proxy.Scope = resources.Scope
@@ -974,6 +979,16 @@ func (proxy *Proxy) Serve(activeListener net.Listener) error {
 	}
 	proxy.dialer.Store(newOriginDialer(proxy.resolveRoute, proxy.CurrentRoute, proxy.dialTransport))
 	proxy.listenerMu.Lock()
+	// Close marks the engine closing before it takes listenerMu to close
+	// the active listener. A Serve that gets here after that would serve a
+	// listener Close never sees, so it closes it and stops instead.
+	if proxy.engine.closing.Load() {
+		proxy.listenerMu.Unlock()
+		if err := activeListener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			return err
+		}
+		return nil
+	}
 	proxy.activeListener = activeListener
 	serveDone := make(chan struct{})
 	proxy.activeServeDone = serveDone

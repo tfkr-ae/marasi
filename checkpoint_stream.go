@@ -34,8 +34,10 @@ var ErrStreamReadOnly = errors.New("the stream message cannot be edited")
 
 // ErrStreamText is returned for a Checkpoint edit or an injection given in
 // a text form that cannot be encoded: one that does not parse, which also
-// wraps protoscope.ErrSyntax and names its line and column, one for a
-// message with no text form, or one given with a payload as well.
+// wraps protoscope.ErrSyntax and names its line and column, one in the
+// named form for a message no schema matches, which also wraps
+// stream.ErrNoSchema, one for a message with no text form, or one given
+// with a payload as well.
 var ErrStreamText = errors.New("the text form cannot be encoded")
 
 // ErrTrailerEdit is returned for a Checkpoint edit of a trailer item with
@@ -47,10 +49,9 @@ type pendingStream struct {
 	item domain.CheckpointItem
 	sp   *streamedPair
 	done chan struct{}
-	// contentType is the content type of the message's direction's head,
-	// which names the codec a text form edit is encoded with; "" for a
-	// trailer block.
-	contentType string
+	// subject is what decides the message's text form, which a text form
+	// edit is encoded with; zero for a trailer block.
+	subject stream.TextSubject
 	// refuse says why a forward with payload, or a drop, cannot be
 	// carried, or nil when it can (streamedPair.handle).
 	refuse func(payload []byte, drop bool) error
@@ -95,9 +96,54 @@ func checkpointItemFromStream(message *stream.LiveMessage) domain.CheckpointItem
 		item.Flags = &flags
 	}
 	if !message.ReadOnly {
-		item.Text, item.HasText = message.Text()
+		setItemText(&item, message.TextSubject())
 	}
 	return item
+}
+
+// setItemText sets a stream item's text form, and the form it is in, as
+// subject reads its payload now.
+func setItemText(item *domain.CheckpointItem, subject stream.TextSubject) {
+	text, form, ok, _ := subject.TextIn(item.Payload, "")
+	item.Text, item.HasText, item.TextForm = text, ok, form
+}
+
+// read is a copy of the held item with its text form read with the
+// protobuf schemas as they are now, so a schema added while it is held
+// shows its named form. The caller holds the Checkpoint lock.
+func (pending *pendingStream) read() domain.CheckpointItem {
+	item := cloneCheckpointItem(pending.item)
+	if item.HasText {
+		setItemText(&item, pending.subject)
+	}
+	return item
+}
+
+// CheckpointStreamText is the held stream message id's text form in want
+// ("" for the default), the form it is in, and whether it has one, read
+// with the protobuf schemas as they are now. want stream.FormNamed for a
+// message no schema matches fails with stream.ErrNoSchema. It reports
+// ErrCheckpointNotFound when no stream message id is held.
+func (proxy *Proxy) CheckpointStreamText(id uuid.UUID, want stream.Form) (string, stream.Form, bool, error) {
+	if proxy.checkpoint == nil {
+		return "", "", false, fmt.Errorf("%w: %s", ErrCheckpointNotFound, id)
+	}
+	proxy.checkpoint.mu.Lock()
+	pending, ok := proxy.checkpoint.stream[id]
+	var item domain.CheckpointItem
+	if ok {
+		item = pending.item
+	}
+	proxy.checkpoint.mu.Unlock()
+	if !ok || item.Type != domain.CheckpointTypeStream {
+		return "", "", false, fmt.Errorf("%w: %s", ErrCheckpointNotFound, id)
+	}
+	if !item.HasText {
+		// A message with no text form, or one compressed with an encoding
+		// Marasi does not decode, has none in any form.
+		return "", "", false, nil
+	}
+	return pending.subject.TextIn(item.Payload, want)
 }
 
 // holdStreamMessage holds message until it is forwarded, dropped or
@@ -111,11 +157,11 @@ func (proxy *Proxy) holdStreamMessage(sp *streamedPair, message *stream.LiveMess
 		item.Raw, item.Payload = item.Payload, nil
 		item.Text, item.HasText = "", false
 	}
-	contentType := message.ContentType
-	if item.Type == domain.CheckpointTypeTrailer {
-		contentType = ""
+	var subject stream.TextSubject
+	if item.Type != domain.CheckpointTypeTrailer {
+		subject = message.TextSubject()
 	}
-	decision, held := proxy.holdStreamItem(sp, item, contentType, refuse, cutOff)
+	decision, held := proxy.holdStreamItem(sp, item, subject, refuse, cutOff)
 	if !held {
 		// Nothing would resolve the hold.
 		return streamHoldDecision{dropped: true}
@@ -143,7 +189,7 @@ func (sp *streamedPair) holdTrailers(name string, d *streamedDirection, trailers
 		_, err := parseTrailerBlock(raw)
 		return err
 	}
-	decision, held := sp.proxy.holdStreamItem(sp, item, "", refuse, cutOff)
+	decision, held := sp.proxy.holdStreamItem(sp, item, stream.TextSubject{}, refuse, cutOff)
 	switch {
 	case !held:
 		return trailers, false
@@ -160,13 +206,13 @@ func (sp *streamedPair) holdTrailers(name string, d *streamedDirection, trailers
 }
 
 // holdStreamItem holds a stream or trailer item until it is forwarded,
-// dropped or abandoned, and returns how its hold ended. contentType is the
-// content type of a stream message's direction's head. It reports false,
-// holding nothing, once the proxy is closing.
-func (proxy *Proxy) holdStreamItem(sp *streamedPair, item domain.CheckpointItem, contentType string, refuse func(payload []byte, drop bool) error, cutOff <-chan struct{}) (streamHoldDecision, bool) {
+// dropped or abandoned, and returns how its hold ended. subject is what
+// decides a stream message's text form, zero for a trailer block. It
+// reports false, holding nothing, once the proxy is closing.
+func (proxy *Proxy) holdStreamItem(sp *streamedPair, item domain.CheckpointItem, subject stream.TextSubject, refuse func(payload []byte, drop bool) error, cutOff <-chan struct{}) (streamHoldDecision, bool) {
 	state := proxy.checkpoint
 	item.InterceptedAt = state.now()
-	pending := &pendingStream{item: item, sp: sp, contentType: contentType, refuse: refuse, done: make(chan struct{})}
+	pending := &pendingStream{item: item, sp: sp, subject: subject, refuse: refuse, done: make(chan struct{})}
 
 	state.mu.Lock()
 	if proxy.engine != nil && proxy.engine.closing.Load() {
@@ -258,7 +304,7 @@ func (proxy *Proxy) forwardStream(id uuid.UUID, fwd CheckpointForward) error {
 		edit = fwd.Raw
 	}
 	if fwd.Text != nil {
-		encoded, err := pending.fromText(*fwd.Text, edit != nil)
+		encoded, err := pending.fromText(*fwd.Text, fwd.Form, edit != nil)
 		if err != nil {
 			state.mu.Unlock()
 			return fmt.Errorf("%s: %w", id, err)
@@ -280,23 +326,18 @@ func (proxy *Proxy) forwardStream(id uuid.UUID, fwd CheckpointForward) error {
 	return nil
 }
 
-// fromText is the payload a text form edit of the held message encodes
-// to, or why it cannot be encoded. withPayload means the edit gave a
-// payload as well.
-func (pending *pendingStream) fromText(text string, withPayload bool) ([]byte, error) {
+// fromText is the payload a text form edit of the held message, in form,
+// encodes to, or why it cannot be encoded: the held payload itself when
+// text is its text unchanged. withPayload means the edit gave a payload as
+// well.
+func (pending *pendingStream) fromText(text string, form stream.Form, withPayload bool) ([]byte, error) {
 	switch {
 	case withPayload:
 		return nil, fmt.Errorf("%w: give a payload or a text form, not both", ErrStreamText)
 	case pending.item.Type != domain.CheckpointTypeStream:
 		return nil, fmt.Errorf("%w: a trailer block is edited as its raw lines", ErrStreamText)
 	}
-	return encodeStreamText(pending.contentType, text)
-}
-
-// encodeStreamText is the payload text encodes to for a direction whose
-// head has contentType, or an error wrapping ErrStreamText.
-func encodeStreamText(contentType, text string) ([]byte, error) {
-	payload, err := stream.FromText(contentType, text)
+	payload, err := pending.subject.Edit(pending.item.Payload, text, form)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrStreamText, err)
 	}
