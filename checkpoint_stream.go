@@ -47,10 +47,9 @@ type pendingStream struct {
 	item domain.CheckpointItem
 	sp   *streamedPair
 	done chan struct{}
-	// contentType is the content type of the message's direction's head,
-	// which names the codec a text form edit is encoded with; "" for a
-	// trailer block.
-	contentType string
+	// subject is what decides the message's text form, which a text form
+	// edit is encoded with; zero for a trailer block.
+	subject stream.TextSubject
 	// refuse says why a forward with payload, or a drop, cannot be
 	// carried, or nil when it can (streamedPair.handle).
 	refuse func(payload []byte, drop bool) error
@@ -111,11 +110,11 @@ func (proxy *Proxy) holdStreamMessage(sp *streamedPair, message *stream.LiveMess
 		item.Raw, item.Payload = item.Payload, nil
 		item.Text, item.HasText = "", false
 	}
-	contentType := message.ContentType
-	if item.Type == domain.CheckpointTypeTrailer {
-		contentType = ""
+	var subject stream.TextSubject
+	if item.Type != domain.CheckpointTypeTrailer {
+		subject = message.TextSubject()
 	}
-	decision, held := proxy.holdStreamItem(sp, item, contentType, refuse, cutOff)
+	decision, held := proxy.holdStreamItem(sp, item, subject, refuse, cutOff)
 	if !held {
 		// Nothing would resolve the hold.
 		return streamHoldDecision{dropped: true}
@@ -143,7 +142,7 @@ func (sp *streamedPair) holdTrailers(name string, d *streamedDirection, trailers
 		_, err := parseTrailerBlock(raw)
 		return err
 	}
-	decision, held := sp.proxy.holdStreamItem(sp, item, "", refuse, cutOff)
+	decision, held := sp.proxy.holdStreamItem(sp, item, stream.TextSubject{}, refuse, cutOff)
 	switch {
 	case !held:
 		return trailers, false
@@ -160,13 +159,13 @@ func (sp *streamedPair) holdTrailers(name string, d *streamedDirection, trailers
 }
 
 // holdStreamItem holds a stream or trailer item until it is forwarded,
-// dropped or abandoned, and returns how its hold ended. contentType is the
-// content type of a stream message's direction's head. It reports false,
-// holding nothing, once the proxy is closing.
-func (proxy *Proxy) holdStreamItem(sp *streamedPair, item domain.CheckpointItem, contentType string, refuse func(payload []byte, drop bool) error, cutOff <-chan struct{}) (streamHoldDecision, bool) {
+// dropped or abandoned, and returns how its hold ended. subject is what
+// decides a stream message's text form, zero for a trailer block. It
+// reports false, holding nothing, once the proxy is closing.
+func (proxy *Proxy) holdStreamItem(sp *streamedPair, item domain.CheckpointItem, subject stream.TextSubject, refuse func(payload []byte, drop bool) error, cutOff <-chan struct{}) (streamHoldDecision, bool) {
 	state := proxy.checkpoint
 	item.InterceptedAt = state.now()
-	pending := &pendingStream{item: item, sp: sp, contentType: contentType, refuse: refuse, done: make(chan struct{})}
+	pending := &pendingStream{item: item, sp: sp, subject: subject, refuse: refuse, done: make(chan struct{})}
 
 	state.mu.Lock()
 	if proxy.engine != nil && proxy.engine.closing.Load() {
@@ -290,13 +289,13 @@ func (pending *pendingStream) fromText(text string, withPayload bool) ([]byte, e
 	case pending.item.Type != domain.CheckpointTypeStream:
 		return nil, fmt.Errorf("%w: a trailer block is edited as its raw lines", ErrStreamText)
 	}
-	return encodeStreamText(pending.contentType, text)
+	return encodeStreamText(pending.subject, text)
 }
 
-// encodeStreamText is the payload text encodes to for a direction whose
-// head has contentType, or an error wrapping ErrStreamText.
-func encodeStreamText(contentType, text string) ([]byte, error) {
-	payload, err := stream.FromText(contentType, text)
+// encodeStreamText is the payload text encodes to for subject, or an error
+// wrapping ErrStreamText.
+func encodeStreamText(subject stream.TextSubject, text string) ([]byte, error) {
+	payload, err := subject.Payload(text)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrStreamText, err)
 	}

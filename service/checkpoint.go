@@ -36,7 +36,7 @@ type checkpointWebSocketItem struct {
 }
 
 // checkpointStreamItem is a held stream message. Text is its text form
-// (stream.TextForm), null when its framing and codec have none.
+// (stream.TextSubject), null when its framing and codec have none.
 type checkpointStreamItem struct {
 	ID            uuid.UUID      `json:"id"`
 	Type          string         `json:"type"`

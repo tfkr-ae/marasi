@@ -49,7 +49,7 @@ type CheckpointItem struct {
 	// without one.
 	Flags *uint8
 	// Text is a stream message's payload in its text form, for a framing
-	// and codec that has one (stream.TextForm); HasText reports it.
+	// and codec that has one (stream.TextSubject); HasText reports it.
 	Text    string
 	HasText bool
 	// ConnectionID is the WebSocket connection that carried the frame.

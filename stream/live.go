@@ -16,6 +16,9 @@ type LiveMessage struct {
 	PairID uuid.UUID
 	// Direction is "request" or "response".
 	Direction string
+	// Path is the pair's request path, without its query, which with
+	// Direction and ContentType decides the text form (TextSubject).
+	Path string
 	// Framing is the direction's message framing.
 	Framing Framing
 	// ContentType is the content type of the direction's head, which
@@ -68,20 +71,26 @@ func Uncompressed(flags byte) byte {
 	return flags &^ flagCompressed
 }
 
-// Text is the payload in its text form (TextForm), and false when the
-// framing and codec have none or the payload is compressed with an encoding
-// the proxy does not decode.
+// TextSubject is what decides the message's text form.
+func (m *LiveMessage) TextSubject() TextSubject {
+	return TextSubject{Path: m.Path, Direction: m.Direction, ContentType: m.ContentType}
+}
+
+// Text is the payload in its text form (TextSubject.Text), and false when
+// the framing and codec have none or the payload is compressed with an
+// encoding the proxy does not decode.
 func (m *LiveMessage) Text() (string, bool) {
 	if m.ReadOnly {
 		return "", false
 	}
-	return TextForm(m.ContentType, m.Payload)
+	return m.TextSubject().Text(m.Payload)
 }
 
-// SetText replaces the payload with what text encodes to (FromText). Text
-// that cannot be encoded is refused, and the payload is unchanged.
+// SetText replaces the payload with what text encodes to
+// (TextSubject.Payload). Text that cannot be encoded is refused, and the
+// payload is unchanged.
 func (m *LiveMessage) SetText(text string) error {
-	payload, err := FromText(m.ContentType, text)
+	payload, err := m.TextSubject().Payload(text)
 	if err != nil {
 		return err
 	}

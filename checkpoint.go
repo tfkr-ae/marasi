@@ -36,7 +36,7 @@ type CheckpointForward struct {
 	// payload, when non-nil.
 	Payload *[]byte
 	// Text replaces the stream message payload with what its text form
-	// encodes to when non-nil (stream.FromText). It is refused with
+	// encodes to when non-nil (stream.TextSubject.Payload). It is refused with
 	// ErrStreamText alongside Payload.
 	Text *string
 	// Opcode replaces the WebSocket frame opcode when non-nil.

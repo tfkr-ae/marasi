@@ -21,7 +21,7 @@ import (
 // payload without its envelope, or the compressed bytes when Marasi does
 // not decode its encoding (metadata.encoding) or could not
 // (metadata.inflate_error). One message read by its ID also carries
-// its text form, when it has one (stream.TextForm).
+// its text form, when it has one (stream.TextSubject).
 
 // streamMessageResponse is one stream message. flags is null for a framing
 // without a flags byte.
@@ -171,7 +171,7 @@ func addStreamRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycl
 		item := streamMessageWithText{streamMessageResponse: streamMessageFromDomain(*message)}
 		if proxy.TrafficRepo != nil && payloadDecoded(message) {
 			if row, err := proxy.TrafficRepo.GetRequestResponseRow(pairID); err == nil {
-				if text, ok := stream.TextForm(streamContentType(row, message.Direction), message.Payload); ok {
+				if text, ok := streamTextSubject(row, message.Direction).Text(message.Payload); ok {
 					item.Text = &text
 				}
 			}
@@ -272,6 +272,17 @@ func payloadDecoded(message *domain.StreamMessage) bool {
 	encoding, _ := message.Metadata["encoding"].(string)
 	_, failed := message.Metadata["inflate_error"]
 	return stream.Decodable(encoding) && !failed
+}
+
+// streamTextSubject is what decides the text form of the stored pair's
+// messages in direction: its request path, direction, and the content
+// type of its head in direction.
+func streamTextSubject(row *domain.RequestResponseRow, direction string) stream.TextSubject {
+	return stream.TextSubject{
+		Path:        stream.RequestPath(row.Request.Path),
+		Direction:   direction,
+		ContentType: streamContentType(row, direction),
+	}
 }
 
 // streamContentType is the content type of the pair's head in direction.

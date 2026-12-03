@@ -30,7 +30,7 @@ func quotedPositions(raw, literal string, framing stream.Framing, positions []ma
 	if blank == "" {
 		return quoted, nil
 	}
-	if contentType, _ := headField(head, "content-type"); !stream.HasProtoscopeText(messageContentType(contentType)) {
+	if !requestSubject(head).Protoscope() {
 		return quoted, nil
 	}
 	states := stringStates(literal, len(head)+len(blank))

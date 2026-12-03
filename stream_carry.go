@@ -128,6 +128,9 @@ type streamedPair struct {
 	id          uuid.UUID
 	extensionID uuid.UUID
 	requestName string
+	// path is the request's path without its query, which decides its
+	// stream messages' text form (stream.TextSubject).
+	path string
 	// limit is the per-message limit in bytes.
 	limit int64
 
@@ -204,12 +207,13 @@ func (proxy *Proxy) streamed(pair *Pair) *streamedPair {
 		if limit <= 0 {
 			limit = stream.DefaultMaxMessageSize
 		}
-		requestName := "request"
+		requestName, path := "request", ""
 		if req := pair.Request; req != nil && req.URL != nil {
 			requestName = fmt.Sprintf("request %s %s", req.Method, req.URL.Redacted())
+			path = req.URL.EscapedPath()
 		}
 		pair.stream = &streamedPair{
-			proxy: proxy, pair: pair, id: pair.ID, extensionID: pair.ExtensionID, requestName: requestName,
+			proxy: proxy, pair: pair, id: pair.ID, extensionID: pair.ExtensionID, requestName: requestName, path: path,
 			limit: limit, directions: make(map[string]*streamedDirection), cancelledCh: make(chan struct{}),
 		}
 	}

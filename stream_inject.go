@@ -59,12 +59,12 @@ func (proxy *Proxy) InjectStreamMessage(ctx context.Context, pairID uuid.UUID, d
 	if !ok {
 		return domain.StreamMessage{}, fmt.Errorf("%w: %s", ErrStreamedPairNotFound, pairID)
 	}
-	return sp.inject(ctx, direction, func(string) ([]byte, error) { return payload, nil }, options)
+	return sp.inject(ctx, direction, func(stream.TextSubject) ([]byte, error) { return payload, nil }, options)
 }
 
 // InjectStreamText is InjectStreamMessage with the payload given in its
-// text form, encoded with the codec the direction's head names
-// (stream.FromText). Text that cannot be encoded is refused with
+// text form, encoded as the direction's text form decides
+// (stream.TextSubject.Payload). Text that cannot be encoded is refused with
 // ErrStreamText, naming the line and column of a syntax error, and nothing
 // is sent.
 func (proxy *Proxy) InjectStreamText(ctx context.Context, pairID uuid.UUID, direction, text string, options StreamInjectOptions) (domain.StreamMessage, error) {
@@ -75,7 +75,7 @@ func (proxy *Proxy) InjectStreamText(ctx context.Context, pairID uuid.UUID, dire
 	if !ok {
 		return domain.StreamMessage{}, fmt.Errorf("%w: %s", ErrStreamedPairNotFound, pairID)
 	}
-	return sp.inject(ctx, direction, func(contentType string) ([]byte, error) { return encodeStreamText(contentType, text) }, options)
+	return sp.inject(ctx, direction, func(subject stream.TextSubject) ([]byte, error) { return encodeStreamText(subject, text) }, options)
 }
 
 // CancelStreamedPair cancels the streamed pair pairID on both legs:
@@ -139,8 +139,8 @@ func (proxy *Proxy) liveStreamedPair(pairID uuid.UUID) (*streamedPair, bool) {
 }
 
 // inject puts a message into direction name. payloadOf gives its payload
-// from the content type of the direction's head as it went out.
-func (sp *streamedPair) inject(ctx context.Context, name string, payloadOf func(contentType string) ([]byte, error), options StreamInjectOptions) (domain.StreamMessage, error) {
+// from what decides the direction's text form (streamedPair.textSubject).
+func (sp *streamedPair) inject(ctx context.Context, name string, payloadOf func(subject stream.TextSubject) ([]byte, error), options StreamInjectOptions) (domain.StreamMessage, error) {
 	sp.mu.Lock()
 	d := sp.directions[name]
 	sp.mu.Unlock()
@@ -165,7 +165,7 @@ func (sp *streamedPair) inject(ctx context.Context, name string, payloadOf func(
 	case sp.declaresLength(d):
 		return domain.StreamMessage{}, fmt.Errorf("%w: the %s head declares a length, so an injected message cannot be carried", ErrStreamLengthDeclared, name)
 	}
-	payload, err := payloadOf(sp.contentType(d))
+	payload, err := payloadOf(sp.textSubject(d))
 	if err != nil {
 		return domain.StreamMessage{}, err
 	}

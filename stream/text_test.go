@@ -8,7 +8,7 @@ import (
 	"github.com/tfkr-ae/marasi/protoscope"
 )
 
-func TestTextForm(t *testing.T) {
+func TestTextSubjectText(t *testing.T) {
 	proto := []byte{0x08, 0x96, 0x01}
 	cases := []struct {
 		name        string
@@ -31,7 +31,7 @@ func TestTextForm(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got, ok := TextForm(c.contentType, c.payload)
+			got, ok := TextSubject{Path: "/pkg.Service/Call", Direction: "request", ContentType: c.contentType}.Text(c.payload)
 			if got != c.want || ok != c.wantOK {
 				t.Fatalf("\nwanted:\n%q %t\ngot:\n%q %t", c.want, c.wantOK, got, ok)
 			}
@@ -39,7 +39,7 @@ func TestTextForm(t *testing.T) {
 	}
 }
 
-func TestFromText(t *testing.T) {
+func TestTextSubjectPayload(t *testing.T) {
 	cases := []struct {
 		name        string
 		contentType string
@@ -55,9 +55,29 @@ func TestFromText(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got, err := FromText(c.contentType, c.text)
+			got, err := TextSubject{Path: "/pkg.Service/Call", Direction: "request", ContentType: c.contentType}.Payload(c.text)
 			if !errors.Is(err, c.wantErr) || !bytes.Equal(got, c.want) {
 				t.Fatalf("\nwanted:\n%x %v\ngot:\n%x %v", c.want, c.wantErr, got, err)
+			}
+		})
+	}
+}
+
+func TestRequestPath(t *testing.T) {
+	cases := []struct {
+		name   string
+		target string
+		want   string
+	}{
+		{"should keep an origin-form path", "/pkg.Service/Call", "/pkg.Service/Call"},
+		{"should drop the query", "/pkg.Service/Call?x=1", "/pkg.Service/Call"},
+		{"should take the path of an absolute-form target", "https://example.com/pkg.Service/Call?x=1", "/pkg.Service/Call"},
+		{"should give an empty target an empty path", "", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := RequestPath(c.target); got != c.want {
+				t.Fatalf("\nwanted:\n%q\ngot:\n%q", c.want, got)
 			}
 		})
 	}

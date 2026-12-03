@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/protoscope"
 	"github.com/tfkr-ae/marasi/rawhttp"
 	"github.com/tfkr-ae/marasi/stream"
@@ -134,14 +135,31 @@ func connectUnaryCodec(contentType string) (string, bool) {
 }
 
 // messageContentType is the content type a message of a request whose head
-// has contentType is read and written with by stream.TextForm and
-// stream.FromText: a Connect unary type is read as its Connect streaming
-// type, which names the same codec.
+// has contentType is read and written with (requestSubject): a Connect
+// unary type is read as its Connect streaming type, which names the same
+// codec.
 func messageContentType(contentType string) string {
 	if codec, ok := connectUnaryCodec(contentType); ok {
 		return "application/connect+" + codec
 	}
 	return contentType
+}
+
+// requestSubject is what decides the text form of the messages of a
+// request whose head is head: its request target's path, the request
+// direction, and its content type as messageContentType reads it.
+func requestSubject(head string) stream.TextSubject {
+	contentType, _ := headField(head, "content-type")
+	line, _, _ := strings.Cut(head, "\n")
+	var target string
+	if fields := strings.Fields(line); len(fields) == 3 {
+		target = fields[1]
+	}
+	return stream.TextSubject{
+		Path:        stream.RequestPath(target),
+		Direction:   domain.StreamDirectionRequest,
+		ContentType: messageContentType(contentType),
+	}
 }
 
 // namesFraming reports whether contentType names framing, a Connect unary
@@ -178,8 +196,8 @@ func encodeMessageForm(raw string, framing stream.Framing) (string, error) {
 	if unary && len(messages) != 1 {
 		return "", fmt.Errorf("a Connect unary body must hold exactly one message, not %d", len(messages))
 	}
-	textType := messageContentType(contentType)
-	protoscopeText := stream.HasProtoscopeText(textType)
+	subject := requestSubject(head)
+	protoscopeText := subject.Protoscope()
 	var encoded []byte
 	for i, message := range messages {
 		text := message.text
@@ -188,11 +206,11 @@ func encodeMessageForm(raw string, framing stream.Framing) (string, error) {
 			// body, is the separator's, not the JSON text's.
 			text = strings.TrimSuffix(strings.TrimSuffix(text, "\n"), "\r")
 		}
-		payload, err := stream.FromText(textType, text)
+		payload, err := subject.Payload(text)
 		if errors.Is(err, protoscope.ErrSyntax) {
 			// Encoding again behind the lines before it numbers the error's
 			// line in the whole request; whitespace encodes to nothing.
-			_, err = stream.FromText(textType, strings.Repeat("\n", message.line-1)+text)
+			_, err = subject.Payload(strings.Repeat("\n", message.line-1) + text)
 		}
 		if err != nil {
 			return "", fmt.Errorf("message %d: %w", i+1, err)
@@ -316,12 +334,11 @@ func MessageFormTemplate(head string, messages []TemplateMessage) (string, bool)
 		head = withoutContentLength(head)
 	}
 	headText, _, _ := splitHead(head)
-	contentType, _ := headField(headText, "content-type")
-	contentType = messageContentType(contentType)
-	protoscopeText := stream.HasProtoscopeText(contentType)
+	subject := requestSubject(headText)
+	protoscopeText := subject.Protoscope()
 	var body strings.Builder
 	for _, message := range messages {
-		text, ok := stream.TextForm(contentType, message.Payload)
+		text, ok := subject.Text(message.Payload)
 		if !ok {
 			return "", false
 		}
