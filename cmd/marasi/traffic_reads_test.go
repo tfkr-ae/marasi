@@ -89,6 +89,12 @@ func TestTrafficReadCommands(t *testing.T) {
 			query:  url.Values{"scope": {"websocket_message"}, "q": {`opcode = "text"`}},
 			stderr: "query is valid\n", json: `{"valid":true}` + "\n",
 		},
+		{
+			name: "validate stream_message scope", args: []string{"traffic", "validate", "--scope", "stream_message", "-q", `framing = "grpc" AND flags:*`},
+			status: http.StatusNoContent, path: "/traffic/query",
+			query:  url.Values{"scope": {"stream_message"}, "q": {`framing = "grpc" AND flags:*`}},
+			stderr: "query is valid\n", json: `{"valid":true}` + "\n",
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			configDir := serviceConfigDir(t)

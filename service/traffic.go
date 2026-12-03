@@ -610,7 +610,7 @@ func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 		switch scope {
 		case "", "traffic":
 			err = db.ValidateTrafficQuery(query.Get("q"), query["exclude"], query.Get("order_by"))
-		case "websocket_message":
+		case "websocket_message", "stream_message":
 			if query.Has("exclude") || query.Has("order_by") {
 				writeJSON(w, r, http.StatusBadRequest, invalidQuery{
 					Error:   "bad_request",
@@ -618,11 +618,15 @@ func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 				})
 				return
 			}
-			err = db.ValidateWebSocketMessageQuery(query.Get("q"))
+			if scope == "websocket_message" {
+				err = db.ValidateWebSocketMessageQuery(query.Get("q"))
+			} else {
+				err = db.ValidateStreamMessageQuery(query.Get("q"))
+			}
 		default:
 			writeJSON(w, r, http.StatusBadRequest, invalidQuery{
 				Error:   "bad_request",
-				Message: fmt.Sprintf("unknown scope %q; use traffic or websocket_message", scope),
+				Message: fmt.Sprintf("unknown scope %q; use traffic, websocket_message, or stream_message", scope),
 			})
 			return
 		}
