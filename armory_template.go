@@ -74,7 +74,7 @@ func (proxy *Proxy) CreateArmoryTemplateFromPair(id uuid.UUID, form stream.Form)
 // protobuf text form otherwise. It reports false when the request's
 // messages cannot be held in a message-form body (messageFormParts) or
 // have no text form, and for any other request.
-func (joined JoinedRequest) MessageForm(schemas stream.Schemas, form stream.Form) (string, stream.Framing, bool) {
+func (joined JoinedRequest) MessageForm(schemas stream.ProtoSchemas, form stream.Form) (string, stream.Framing, bool) {
 	if framing, messages, ok := messageFormParts(joined); ok {
 		body, ok := armory.MessageFormBody(string(joined.head), messages, schemas, form)
 		return body, framing, ok

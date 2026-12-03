@@ -85,7 +85,7 @@ func (proxy *Proxy) outOfScope(origin *url.URL) bool {
 // listener and reads the origin's definitions from it.
 func (proxy *Proxy) reflect(ctx context.Context, origin *url.URL, header http.Header, path string) ([]byte, error) {
 	if proxy.Port == "" {
-		return nil, errors.New("the proxy listener is not running")
+		return nil, ErrProxyListenerNotRunning
 	}
 	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(proxy.Addr, proxy.Port))
 	if err != nil {
@@ -139,7 +139,7 @@ func (proxy *Proxy) reflect(ctx context.Context, origin *url.URL, header http.He
 	response, err := cc.RoundTrip(request)
 	if err != nil {
 		sender.CloseWithError(err)
-		return nil, fmt.Errorf("the reflection call: %w", err)
+		return nil, fmt.Errorf("making the reflection call: %w", err)
 	}
 	defer response.Body.Close()
 	call.response = response
@@ -246,7 +246,7 @@ func (c *reflectionCall) files() (*descriptorpb.FileDescriptorSet, error) {
 		for _, data := range files {
 			file := &descriptorpb.FileDescriptorProto{}
 			if err := proto.Unmarshal(data, file); err != nil {
-				return fmt.Errorf("the origin sent a file that is not a descriptor: %w", err)
+				return fmt.Errorf("reading a file the origin sent as a descriptor: %w", err)
 			}
 			if known[file.GetName()] {
 				continue

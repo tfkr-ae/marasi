@@ -37,7 +37,7 @@ type protoSchemas struct {
 	index atomic.Pointer[protoschema.Index]
 }
 
-var _ stream.Schemas = (*protoSchemas)(nil)
+var _ stream.ProtoSchemas = (*protoSchemas)(nil)
 
 // MessageType is the message type of direction of the method path names,
 // from the current index.
@@ -46,8 +46,8 @@ func (s *protoSchemas) MessageType(path, direction string) (protoreflect.Message
 }
 
 // ProtoSchemas is the open project's protobuf schemas, which match a
-// stream message through its pair's path (stream.TextSubject.Schemas).
-func (proxy *Proxy) ProtoSchemas() stream.Schemas {
+// stream message through its pair's path (stream.TextSubject.ProtoSchemas).
+func (proxy *Proxy) ProtoSchemas() stream.ProtoSchemas {
 	return &proxy.protoSchemas
 }
 
@@ -69,7 +69,7 @@ func (proxy *Proxy) loadProtoSchemas(repo domain.ProtoSchemaRepository) {
 			proxy.Logger.Error("loading protobuf schemas", "error", err)
 		}
 		for _, row := range stored {
-			schema, err := protoschema.Compile(row.Name, protoschema.SourceKind(row.Kind), row.Origin, row.DescriptorSet, row.AddedAt)
+			schema, err := protoschema.Compile(row)
 			if err != nil {
 				proxy.Logger.Error("loading protobuf schema", "name", row.Name, "error", err)
 				continue
@@ -80,15 +80,16 @@ func (proxy *Proxy) loadProtoSchemas(repo domain.ProtoSchemaRepository) {
 	proxy.protoSchemas.index.Store(protoschema.NewIndex(schemas))
 }
 
-// AddProtoSchema compiles descriptorSet into the schema name and stores it
-// in the open project, replacing the schema of that name. A schema that
+// AddProtoSchema compiles added's descriptor set and stores it in the open
+// project, added now, replacing the schema of its name. A schema that
 // defines a method another schema defines is refused with a
 // *protoschema.ClashError.
-func (proxy *Proxy) AddProtoSchema(name string, kind protoschema.SourceKind, origin string, descriptorSet []byte) (*protoschema.Schema, ProtoSchemaChange, error) {
+func (proxy *Proxy) AddProtoSchema(added domain.ProtoSchema) (*protoschema.Schema, ProtoSchemaChange, error) {
 	if proxy.ProtoSchemaRepo == nil {
 		return nil, "", ErrProtoSchemaRepoNotFound
 	}
-	schema, err := protoschema.Compile(name, kind, origin, descriptorSet, time.Now().UTC())
+	added.AddedAt = time.Now().UTC()
+	schema, err := protoschema.Compile(added)
 	if err != nil {
 		return nil, "", err
 	}
@@ -99,12 +100,10 @@ func (proxy *Proxy) AddProtoSchema(name string, kind protoschema.SourceKind, ori
 		return nil, "", err
 	}
 	change := ProtoSchemaAdded
-	if _, ok := index.Schema(name); ok {
+	if _, ok := index.Schema(schema.Name); ok {
 		change = ProtoSchemaReplaced
 	}
-	err = proxy.ProtoSchemaRepo.PutProtoSchema(domain.ProtoSchema{
-		Name: name, Kind: string(kind), Origin: origin, DescriptorSet: schema.DescriptorSet, AddedAt: schema.AddedAt,
-	})
+	err = proxy.ProtoSchemaRepo.PutProtoSchema(schema.ProtoSchema)
 	if err != nil {
 		return nil, "", fmt.Errorf("adding protobuf schema: %w", err)
 	}

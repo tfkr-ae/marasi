@@ -37,7 +37,7 @@ func runMessageFormAttempts(t *testing.T, raw string, framing stream.Framing, at
 
 // runWithSchemas runs raw as runMessageFormAttempts does, with the
 // manager reading named messages against schemas.
-func runWithSchemas(t *testing.T, raw string, framing stream.Framing, attack domain.ArmoryAttackType, wordlists map[string][]string, schemas stream.Schemas) ([]string, []*domain.ArmoryFailedAttempt) {
+func runWithSchemas(t *testing.T, raw string, framing stream.Framing, attack domain.ArmoryAttackType, wordlists map[string][]string, schemas stream.ProtoSchemas) ([]string, []*domain.ArmoryFailedAttempt) {
 	t.Helper()
 	run := newTestArmoryRun(t)
 	run.TemplateSnapshot = raw

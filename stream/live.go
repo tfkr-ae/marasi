@@ -19,9 +19,9 @@ type LiveMessage struct {
 	// Path is the pair's request path, without its query, which with
 	// Direction and ContentType decides the text form (TextSubject).
 	Path string
-	// Schemas are the open project's protobuf schemas
-	// (TextSubject.Schemas).
-	Schemas Schemas
+	// ProtoSchemas are the open project's protobuf schemas
+	// (TextSubject.ProtoSchemas).
+	ProtoSchemas ProtoSchemas
 	// Framing is the direction's message framing.
 	Framing Framing
 	// ContentType is the content type of the direction's head, which
@@ -68,6 +68,17 @@ func IsTrailersFrame(framing Framing, flags byte) bool {
 	return framing == FramingGRPCWeb && flags&flagTrailers != 0
 }
 
+// flagEndStream is the envelope flag bit of a Connect end-of-stream
+// message.
+const flagEndStream = 0x02
+
+// IsEndOfStream reports whether a message with flags is a Connect
+// end-of-stream message, whose payload is JSON (the end-of-stream error
+// and trailers) whatever codec the content type names.
+func IsEndOfStream(framing Framing, flags byte) bool {
+	return framing == FramingConnect && flags&flagEndStream != 0
+}
+
 // Uncompressed is flags with the compressed flag cleared: the flags of an
 // edited message, which goes out uncompressed.
 func Uncompressed(flags byte) byte {
@@ -76,7 +87,7 @@ func Uncompressed(flags byte) byte {
 
 // TextSubject is what decides the message's text form.
 func (m *LiveMessage) TextSubject() TextSubject {
-	return TextSubject{Path: m.Path, Direction: m.Direction, ContentType: m.ContentType, Schemas: m.Schemas}
+	return TextSubject{Path: m.Path, Direction: m.Direction, ContentType: m.ContentType, Flags: m.Flags, ProtoSchemas: m.ProtoSchemas}
 }
 
 // Text is the payload in its text form in want, "" for the default

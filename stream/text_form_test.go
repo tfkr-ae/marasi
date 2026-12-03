@@ -50,9 +50,9 @@ func TestTextSubjectPayloadForm(t *testing.T) {
 	t.Parallel()
 
 	schemas := newUserSchemas(t)
-	matched := TextSubject{Path: "/test.Users/Get", Direction: "request", ContentType: "application/grpc", Schemas: schemas}
-	unmatched := TextSubject{Path: "/other.Svc/Call", Direction: "request", ContentType: "application/grpc", Schemas: schemas}
-	json := TextSubject{Path: "/test.Users/Get", Direction: "request", ContentType: "application/grpc+json", Schemas: schemas}
+	matched := TextSubject{Path: "/test.Users/Get", Direction: "request", ContentType: "application/grpc", ProtoSchemas: schemas}
+	unmatched := TextSubject{Path: "/other.Svc/Call", Direction: "request", ContentType: "application/grpc", ProtoSchemas: schemas}
+	json := TextSubject{Path: "/test.Users/Get", Direction: "request", ContentType: "application/grpc+json", ProtoSchemas: schemas}
 	cases := []struct {
 		name    string
 		subject TextSubject
@@ -82,7 +82,7 @@ func TestTextSubjectPayloadForm(t *testing.T) {
 func TestTextSubjectEdit(t *testing.T) {
 	t.Parallel()
 
-	subject := TextSubject{Path: "/test.Users/Get", Direction: "request", ContentType: "application/grpc", Schemas: newUserSchemas(t)}
+	subject := TextSubject{Path: "/test.Users/Get", Direction: "request", ContentType: "application/grpc", ProtoSchemas: newUserSchemas(t)}
 	// role before name, and role's varint one byte longer than it needs:
 	// re-encoding would change both.
 	original := []byte{0x10, 0x82, 0x00, 0x0a, 0x01, 'a'}

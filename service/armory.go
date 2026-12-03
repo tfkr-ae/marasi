@@ -896,8 +896,8 @@ func decodeFromPairForm(r *http.Request) (stream.Form, error) {
 	if body.Form == nil {
 		return "", nil
 	}
-	form, err := stream.ParseForm(*body.Form)
-	if err != nil || form == "" {
+	form, err := parseStatedForm(*body.Form)
+	if err != nil {
 		return "", errInvalidArmoryRequest
 	}
 	return form, nil

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/tfkr-ae/marasi/service"
+	"github.com/tfkr-ae/marasi/stream"
 )
 
 // Instance is a Marasi service instance started by the harness through the CLI.
@@ -355,6 +356,11 @@ type Resolver struct {
 // loggedRefusals is how many refusals a resolver logs the reason of.
 const loggedRefusals = 10
 
+// refusalReadLimit is how much of a refused control API answer is read
+// into a log line or error: enough for its code and message, and bounded
+// so a runaway body cannot flood the log.
+const refusalReadLimit = 4 << 10
+
 // resolverPoll is how often the resolver lists held items when no
 // checkpoint.held event woke it. Events wake it at once; the poll only
 // covers an event stream that dropped or has not connected yet.
@@ -451,13 +457,13 @@ func streamHolds(ctx context.Context, client *service.Client, wake chan<- struct
 // for a stream message, with its text form and the form that is in when it
 // has one.
 type heldItem struct {
-	ID      string  `json:"id"`
-	Type    string  `json:"type"`
-	Raw     []byte  `json:"raw"`
-	Payload []byte  `json:"payload"`
-	Opcode  int     `json:"opcode"`
-	Text    *string `json:"text"`
-	Form    *string `json:"form"`
+	ID      string       `json:"id"`
+	Type    string       `json:"type"`
+	Raw     []byte       `json:"raw"`
+	Payload []byte       `json:"payload"`
+	Opcode  int          `json:"opcode"`
+	Text    *string      `json:"text"`
+	Form    *stream.Form `json:"form"`
 }
 
 func (r *Resolver) pending(ctx context.Context, client *service.Client) ([]heldItem, error) {
@@ -504,16 +510,16 @@ func (r *Resolver) forward(ctx context.Context, client *service.Client, item hel
 		r.Forwarded.Add(1)
 		if r.Named && item.Type == "stream" && item.Form != nil {
 			switch *item.Form {
-			case "named":
+			case stream.FormNamed:
 				r.ForwardedNamed.Add(1)
-			case "protoscope":
+			case stream.FormProtoscope:
 				r.ForwardedProtoscope.Add(1)
 			}
 		}
 	case http.StatusNotFound:
 	default:
 		if n := r.Failed.Add(1); n <= loggedRefusals && r.Log != nil {
-			reason, _ := io.ReadAll(io.LimitReader(response.Body, 4<<10))
+			reason, _ := io.ReadAll(io.LimitReader(response.Body, refusalReadLimit))
 			fmt.Fprintf(r.Log, "resolver: forwarding %s item %s was refused: %s %s\n", item.Type, item.ID, response.Status, bytes.TrimSpace(reason))
 		}
 	}
@@ -545,7 +551,7 @@ func (i *Instance) AddProtoSchema(ctx context.Context, name string, files []Prot
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		reason, _ := io.ReadAll(io.LimitReader(response.Body, 4<<10))
+		reason, _ := io.ReadAll(io.LimitReader(response.Body, refusalReadLimit))
 		return fmt.Errorf("adding the protobuf schema %s: %s %s", name, response.Status, bytes.TrimSpace(reason))
 	}
 	return nil
@@ -563,8 +569,8 @@ func namedEditBody(item heldItem) []byte {
 		return editBody(item)
 	}
 	body, _ := json.Marshal(struct {
-		Text string `json:"text"`
-		Form string `json:"form"`
+		Text string      `json:"text"`
+		Form stream.Form `json:"form"`
 	}{*item.Text + "\n", *item.Form})
 	return body
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tfkr-ae/marasi/internal/upstreamtest"
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/h2c"
 	"google.golang.org/protobuf/encoding/prototext"
@@ -264,6 +266,26 @@ func TestProtoSchemaFetch(t *testing.T) {
 		origin.mu.Unlock()
 		if calls != 0 {
 			t.Fatalf("calls to the origin\nwanted:\n0\ngot:\n%d", calls)
+		}
+	})
+
+	t.Run("should send the fetch through the project's selected upstream proxy", func(t *testing.T) {
+		t.Parallel()
+		service := newUpstreamProxyService(t)
+		fake := socksService(t, service, func(fake *upstreamtest.Proxy) string { return fake.URL("socks5", "", "") })
+		origin := newReflectionOrigin(t, "v1")
+		_, port, _ := net.SplitHostPort(strings.TrimPrefix(origin.URL, "http://"))
+		// Only the SOCKS5 proxy resolves internalOrigin, so a fetch that
+		// reaches the origin went through it.
+		host := net.JoinHostPort(internalOrigin, port)
+
+		status, body := service.call(t, http.MethodPost, "/proto/schema/fetch", fmt.Sprintf(`{"origin":"http://%s"}`, host))
+		if status != http.StatusOK || !strings.Contains(body, wantServices) {
+			t.Fatalf("fetching the schema\nwanted:\n200 with %s\ngot:\n%d %s", wantServices, status, body)
+		}
+		tunnels := fake.Tunnels()
+		if len(tunnels) != 1 || tunnels[0].Target != host {
+			t.Fatalf("the upstream proxy's connections\nwanted:\none to %s\ngot:\n%v", host, fake.Targets())
 		}
 	})
 

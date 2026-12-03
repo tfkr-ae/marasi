@@ -11,11 +11,11 @@ var _ domain.ProtoSchemaRepository = (*Repository)(nil)
 
 // dbProtoSchema is a protobuf schema as stored.
 type dbProtoSchema struct {
-	Name          string    `db:"name"`
-	Kind          string    `db:"kind"`
-	Origin        string    `db:"origin"`
-	DescriptorSet []byte    `db:"descriptor_set"`
-	AddedAt       time.Time `db:"added_at"`
+	Name          string                   `db:"name"`
+	Kind          domain.ProtoSchemaSource `db:"kind"`
+	Origin        string                   `db:"origin"`
+	DescriptorSet []byte                   `db:"descriptor_set"`
+	AddedAt       time.Time                `db:"added_at"`
 }
 
 // ListProtoSchemas is every protobuf schema, sorted by name.

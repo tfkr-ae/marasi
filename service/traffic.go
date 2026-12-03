@@ -652,9 +652,9 @@ func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 			writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "bad_request"})
 			return
 		}
-		form, err := stream.ParseForm(r.URL.Query().Get("form"))
+		form, err := parseTextForm(r)
 		if err != nil {
-			writeRefusal(w, r, http.StatusBadRequest, "bad_request", err.Error())
+			writeTextFormError(w, r, "invalid_traffic_request", err)
 			return
 		}
 		joined, err := proxy.JoinedRequest(id)

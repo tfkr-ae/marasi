@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/tfkr-ae/marasi"
+	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/protoschema"
 )
 
@@ -66,7 +67,9 @@ func addProtoSchemaFetchRoute(mux routeMux, proxy *marasi.Proxy, events *eventBr
 		}
 
 		originName := origin.Scheme + "://" + origin.Host
-		schema, change, err := proxy.AddProtoSchema(name, protoschema.SourceReflection, originName, set)
+		schema, change, err := proxy.AddProtoSchema(domain.ProtoSchema{
+			Name: name, Kind: domain.ProtoSchemaFromReflection, Origin: originName, DescriptorSet: set,
+		})
 		var clash *protoschema.ClashError
 		switch {
 		case errors.As(err, &clash):

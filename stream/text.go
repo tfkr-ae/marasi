@@ -16,8 +16,9 @@ import (
 )
 
 // TextSubject is what decides a stream message's text form: the pair's
-// request path, the message's direction, and the content type of the
-// direction's head, which names the framing and the codec. It is the one
+// request path, the message's direction, the content type of the
+// direction's head, which names the framing and the codec, and the
+// message's envelope flags. It is the one
 // place that decides it. The control API, Checkpoint, stream inject, Lua
 // and Armory read and encode a stream message's text form through a
 // TextSubject, so they show and take the same text for the same message,
@@ -29,16 +30,20 @@ type TextSubject struct {
 	Direction string
 	// ContentType is the content type of the direction's head.
 	ContentType string
-	// Schemas are the open project's protobuf schemas. A protobuf
+	// Flags is the message's envelope flags byte. A Connect end-of-stream
+	// message (IsEndOfStream) is JSON whatever codec ContentType names,
+	// so its text is its JSON.
+	Flags byte
+	// ProtoSchemas are the open project's protobuf schemas. A protobuf
 	// message's text is in the protobuf named form when one defines the
 	// method Path names; nil reads as no schemas.
-	Schemas Schemas
+	ProtoSchemas ProtoSchemas
 }
 
-// Schemas finds the protobuf message type of a direction ("request" or
+// ProtoSchemas finds the protobuf message type of a direction ("request" or
 // "response") of the method a request path names, with the types that
 // resolve its extensions (protoschema.Index).
-type Schemas interface {
+type ProtoSchemas interface {
 	MessageType(path, direction string) (protoreflect.MessageDescriptor, *dynamicpb.Types, bool)
 }
 
@@ -88,7 +93,7 @@ func (s TextSubject) Text(payload []byte) (string, bool) {
 // FormProtoscope. want FormNamed for a message no schema matches is refused
 // with ErrNoSchema. A JSON codec's text ignores want and has no form ("").
 func (s TextSubject) TextIn(payload []byte, want Form) (string, Form, bool, error) {
-	switch codecOf(s.ContentType) {
+	switch s.codec() {
 	case codecProto:
 		md, types, matched := s.messageType()
 		switch {
@@ -113,10 +118,10 @@ func (s TextSubject) TextIn(payload []byte, want Form) (string, Form, bool, erro
 // messageType is the protobuf message type of the subject's messages, when
 // a schema defines the method Path names.
 func (s TextSubject) messageType() (protoreflect.MessageDescriptor, *dynamicpb.Types, bool) {
-	if s.Schemas == nil {
+	if s.ProtoSchemas == nil {
 		return nil, nil, false
 	}
-	return s.Schemas.MessageType(s.Path, s.Direction)
+	return s.ProtoSchemas.MessageType(s.Path, s.Direction)
 }
 
 // ErrNoTextForm is returned for a text form given for a message whose
@@ -135,7 +140,7 @@ var ErrNoTextForm = errors.New("the message has no text form")
 // names its line and column; text for a message with no text form with
 // ErrNoTextForm.
 func (s TextSubject) Payload(text string, form Form) ([]byte, error) {
-	switch codecOf(s.ContentType) {
+	switch s.codec() {
 	case codecProto:
 		md, types, matched := s.messageType()
 		switch {
@@ -175,7 +180,17 @@ func (s TextSubject) Edit(original []byte, text string, form Form) ([]byte, erro
 // Protoscope reports whether the subject's text form is protoscope text,
 // that is, a gRPC, gRPC-Web or Connect message whose codec is protobuf.
 func (s TextSubject) Protoscope() bool {
-	return codecOf(s.ContentType) == codecProto
+	return s.codec() == codecProto
+}
+
+// codec is the codec the subject's message is encoded with: the one its
+// content type names, except that a Connect end-of-stream message is JSON
+// by the Connect protocol whatever the content type names.
+func (s TextSubject) codec() codec {
+	if IsEndOfStream(FramingOf(s.ContentType, false), s.Flags) {
+		return codecJSON
+	}
+	return codecOf(s.ContentType)
 }
 
 // RequestPath is the path of a request target without its query: an

@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/tfkr-ae/marasi/stream"
 )
 
 const (
@@ -54,7 +55,7 @@ type CheckpointItem struct {
 	HasText bool
 	// TextForm is the form Text is in for a protobuf message, named or
 	// protoscope; "" for a JSON codec's text or none.
-	TextForm string
+	TextForm stream.Form
 	// ConnectionID is the WebSocket connection that carried the frame.
 	ConnectionID uuid.UUID
 	// RequestID is the HTTP upgrade request that opened the WebSocket connection.

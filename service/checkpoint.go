@@ -140,7 +140,7 @@ func addCheckpointRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadca
 				writeTextFormError(w, r, "invalid_checkpoint_request", err)
 				return
 			}
-			item.Text, item.HasText, item.TextForm = text, ok, string(form)
+			item.Text, item.HasText, item.TextForm = text, ok, form
 		}
 		writeJSON(w, r, http.StatusOK, checkpointItemFromDomain(item))
 	})
@@ -364,7 +364,7 @@ func checkpointItemFromDomain(item domain.CheckpointItem) any {
 		if item.HasText {
 			text := item.Text
 			streamItem.Text = &text
-			streamItem.Form = textFormOf(stream.Form(item.TextForm))
+			streamItem.Form = textFormOf(item.TextForm)
 		}
 		return streamItem
 	}
@@ -472,8 +472,8 @@ func decodeCheckpointForward(r *http.Request, itemType string) (marasi.Checkpoin
 				if err := json.Unmarshal(raw, &value); err != nil {
 					return marasi.CheckpointForward{}, errInvalidCheckpointRequest
 				}
-				form, err := stream.ParseForm(value)
-				if err != nil || form == "" {
+				form, err := parseStatedForm(value)
+				if err != nil {
 					return marasi.CheckpointForward{}, errInvalidCheckpointRequest
 				}
 				fwd.Form = form
@@ -572,7 +572,7 @@ func writeCheckpointForwardError(w http.ResponseWriter, r *http.Request, err err
 	case errors.Is(err, marasi.ErrCheckpointNotFound):
 		writeCheckpointError(w, r, http.StatusNotFound, "not_found")
 	case errors.Is(err, stream.ErrNoSchema):
-		writeRefusal(w, r, http.StatusBadRequest, "no_protobuf_schema", err.Error())
+		writeTextFormError(w, r, "invalid_checkpoint_request", err)
 	case errors.Is(err, marasi.ErrInterceptResponseNotAllowed),
 		errors.Is(err, marasi.ErrRebuildRequest),
 		errors.Is(err, marasi.ErrRebuildResponse),

@@ -25,13 +25,13 @@ service Echo {
 `
 
 // echoSchemas is echoProto compiled and indexed as one protobuf schema.
-func echoSchemas(t *testing.T) stream.Schemas {
+func echoSchemas(t *testing.T) stream.ProtoSchemas {
 	t.Helper()
 	set, err := protoschema.CompileProtoFiles(context.Background(), map[string]string{"echo.proto": echoProto})
 	if err != nil {
 		t.Fatal(err)
 	}
-	schema, err := protoschema.Compile("echo", protoschema.SourceProto, "", set, time.Now())
+	schema, err := protoschema.Compile(domain.ProtoSchema{Name: "echo", Kind: domain.ProtoSchemaFromProto, DescriptorSet: set, AddedAt: time.Now()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +198,7 @@ func TestMessageFormTemplate_Named(t *testing.T) {
 
 	t.Run("should write the protobuf text form when forced, or when no schema matches", func(t *testing.T) {
 		for _, tt := range []struct {
-			schemas stream.Schemas
+			schemas stream.ProtoSchemas
 			form    stream.Form
 		}{{schemas, stream.FormProtoscope}, {nil, ""}} {
 			raw, ok := MessageFormTemplate(grpcHead, []TemplateMessage{{Payload: payload}}, tt.schemas, tt.form)

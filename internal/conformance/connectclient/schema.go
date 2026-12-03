@@ -32,7 +32,7 @@ func ProtoSchema(ctx context.Context, log io.Writer) ([]conformance.ProtoFile, e
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("go mod download %s@%s: %w: %s", Runner, RunnerVersion, err, strings.TrimSpace(stderr.String()))
+		return nil, fmt.Errorf("downloading %s@%s with go mod download: %w: %s", Runner, RunnerVersion, err, strings.TrimSpace(stderr.String()))
 	}
 	var module struct{ Dir string }
 	if err := json.Unmarshal(out, &module); err != nil || module.Dir == "" {

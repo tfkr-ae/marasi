@@ -42,7 +42,7 @@ type Manager struct {
 	failedAttemptRecorded func(*domain.ArmoryFailedAttempt)
 	// schemas are the open project's protobuf schemas, which a named
 	// message is encoded against when its request renders.
-	schemas stream.Schemas
+	schemas stream.ProtoSchemas
 
 	// mu protects activeRuns.
 	mu sync.Mutex
@@ -253,7 +253,7 @@ func (manager *Manager) SetFailedAttemptRecorded(callback func(*domain.ArmoryFai
 // SetProtoSchemas sets the protobuf schemas a named message is encoded
 // against. Each request looks its method up in them as it renders, so
 // schemas should read the current set on every call.
-func (manager *Manager) SetProtoSchemas(schemas stream.Schemas) {
+func (manager *Manager) SetProtoSchemas(schemas stream.ProtoSchemas) {
 	manager.mu.Lock()
 	manager.schemas = schemas
 	manager.mu.Unlock()

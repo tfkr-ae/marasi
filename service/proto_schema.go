@@ -123,7 +123,7 @@ func addProtoSchemaRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadc
 		if !ok {
 			return
 		}
-		schema, change, err := proxy.AddProtoSchema(name, kind, "", set)
+		schema, change, err := proxy.AddProtoSchema(domain.ProtoSchema{Name: name, Kind: kind, DescriptorSet: set})
 		var clash *protoschema.ClashError
 		switch {
 		case errors.As(err, &clash):
@@ -166,14 +166,14 @@ func addProtoSchemaRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadc
 // protoSchemaDefinitions is the source kind and descriptor set of an add
 // request, compiling its .proto files when it has them. It writes the
 // refusal and returns false when they do not compile or decode.
-func protoSchemaDefinitions(w http.ResponseWriter, r *http.Request, request protoSchemaAddRequest) (protoschema.SourceKind, []byte, bool) {
+func protoSchemaDefinitions(w http.ResponseWriter, r *http.Request, request protoSchemaAddRequest) (domain.ProtoSchemaSource, []byte, bool) {
 	if request.DescriptorSet != nil {
 		set, err := base64.StdEncoding.DecodeString(*request.DescriptorSet)
 		if err != nil {
 			writeRefusal(w, r, http.StatusBadRequest, "invalid_proto_schema", "descriptor_set is not base64")
 			return "", nil, false
 		}
-		return protoschema.SourceDescriptorSet, set, true
+		return domain.ProtoSchemaFromDescriptorSet, set, true
 	}
 	files := make(map[string]string, len(request.Files))
 	for _, file := range request.Files {
@@ -192,7 +192,7 @@ func protoSchemaDefinitions(w http.ResponseWriter, r *http.Request, request prot
 		writeRefusal(w, r, http.StatusBadRequest, "invalid_proto_schema", err.Error())
 		return "", nil, false
 	}
-	return protoschema.SourceProto, set, true
+	return domain.ProtoSchemaFromProto, set, true
 }
 
 func protoSchemaSummaryOf(schema *protoschema.Schema) protoSchemaSummary {

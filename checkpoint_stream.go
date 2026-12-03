@@ -105,7 +105,7 @@ func checkpointItemFromStream(message *stream.LiveMessage) domain.CheckpointItem
 // subject reads its payload now.
 func setItemText(item *domain.CheckpointItem, subject stream.TextSubject) {
 	text, form, ok, _ := subject.TextIn(item.Payload, "")
-	item.Text, item.HasText, item.TextForm = text, ok, string(form)
+	item.Text, item.HasText, item.TextForm = text, ok, form
 }
 
 // read is a copy of the held item with its text form read with the

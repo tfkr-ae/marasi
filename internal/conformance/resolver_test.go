@@ -1,6 +1,10 @@
 package conformance
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/tfkr-ae/marasi/stream"
+)
 
 func TestResolverEditBody(t *testing.T) {
 	t.Run("should send a stream message's payload back as its edit", func(t *testing.T) {
@@ -18,7 +22,7 @@ func TestResolverEditBody(t *testing.T) {
 	})
 
 	t.Run("should send a named message back as its named form with the whitespace changed", func(t *testing.T) {
-		text, form := "id: 150", "named"
+		text, form := "id: 150", stream.FormNamed
 		body := namedEditBody(heldItem{ID: "x", Type: "stream", Payload: []byte{0x08, 0x96, 0x01}, Text: &text, Form: &form})
 		if want := `{"text":"id: 150\n","form":"named"}`; string(body) != want {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%s", want, body)
@@ -26,7 +30,7 @@ func TestResolverEditBody(t *testing.T) {
 	})
 
 	t.Run("should send a message that fell back to protoscope back in protoscope", func(t *testing.T) {
-		text, form := "1: 150", "protoscope"
+		text, form := "1: 150", stream.FormProtoscope
 		body := namedEditBody(heldItem{ID: "x", Type: "stream", Payload: []byte{0x08, 0x96, 0x01}, Text: &text, Form: &form})
 		if want := `{"text":"1: 150\n","form":"protoscope"}`; string(body) != want {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%s", want, body)

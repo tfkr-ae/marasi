@@ -166,6 +166,10 @@ type rawResponse struct {
 	upgrade    io.ReadCloser
 }
 
+// ErrProxyListenerNotRunning means there is no proxy listener for Marasi's
+// own requests, such as a launch or a reflection fetch, to go through.
+var ErrProxyListenerNotRunning = errors.New("the proxy listener is not running")
+
 // sendRaw writes r to the proxy's own listener on a new connection, with the
 // internal fields appended to its head, and reads the response to its end.
 // The connection is closed when sendRaw returns, except for a 101, whose
@@ -178,7 +182,7 @@ type rawResponse struct {
 // carries the credentials, then TLS, with its text unchanged.
 func (proxy *Proxy) sendRaw(ctx context.Context, r *rawRequest, internal [][2]string) (res *rawResponse, err error) {
 	if proxy.Port == "" {
-		return nil, errors.New("the proxy listener is not running")
+		return nil, ErrProxyListenerNotRunning
 	}
 	var dialer net.Dialer
 	conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(proxy.Addr, proxy.Port))

@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
+	"github.com/tfkr-ae/marasi/stream"
 )
 
 func init() {
@@ -48,11 +49,10 @@ var streamGetForm string
 
 // checkTextForm refuses a --form that is neither named nor protoscope.
 func checkTextForm(form string) error {
-	switch form {
-	case "", "named", "protoscope":
-		return nil
+	if _, err := stream.ParseForm(form); err != nil {
+		return fmt.Errorf("--form must be named or protoscope, not %q", form)
 	}
-	return fmt.Errorf("--form must be named or protoscope, not %q", form)
+	return nil
 }
 
 var streamMessagesLimit string

@@ -76,9 +76,10 @@ func TestTrafficRequestMessageForm(t *testing.T) {
 		}
 	})
 
-	t.Run("should refuse a form that is neither named nor protoscope", func(t *testing.T) {
-		if status, answer := f.send(t, http.MethodGet, "/traffic/"+pair+"/request/joined?form=typed", ""); status != http.StatusBadRequest {
-			t.Fatalf("\nwanted:\n400\ngot:\n%d %s", status, answer)
+	t.Run("should refuse with invalid_traffic_request a form that is neither named nor protoscope", func(t *testing.T) {
+		status, answer := f.send(t, http.MethodGet, "/traffic/"+pair+"/request/joined?form=typed", "")
+		if status != http.StatusBadRequest || !strings.Contains(answer, `"error":"invalid_traffic_request"`) {
+			t.Fatalf("\nwanted:\n400 invalid_traffic_request\ngot:\n%d %s", status, answer)
 		}
 	})
 }

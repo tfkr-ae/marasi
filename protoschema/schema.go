@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
@@ -17,6 +16,8 @@ import (
 	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/dynamicpb"
+
+	"github.com/tfkr-ae/marasi/domain"
 
 	// The well-known types register their files, so a descriptor set that
 	// imports them without carrying them still resolves.
@@ -32,19 +33,6 @@ import (
 	_ "google.golang.org/protobuf/types/known/wrapperspb"
 )
 
-// SourceKind is how a schema was added.
-type SourceKind string
-
-const (
-	// SourceProto is a schema compiled from .proto files.
-	SourceProto SourceKind = "proto"
-	// SourceDescriptorSet is a schema read from a descriptor set.
-	SourceDescriptorSet SourceKind = "descriptor-set"
-	// SourceReflection is a schema fetched from an origin's reflection
-	// service.
-	SourceReflection SourceKind = "reflection"
-)
-
 // ErrInvalidDescriptorSet means the bytes are not a descriptor set whose
 // files resolve.
 var ErrInvalidDescriptorSet = errors.New("invalid descriptor set")
@@ -53,17 +41,10 @@ var ErrInvalidDescriptorSet = errors.New("invalid descriptor set")
 // descriptor set may import without carrying.
 const wellKnownPrefix = "google/protobuf/"
 
-// Schema is one compiled protobuf schema.
+// Schema is one compiled protobuf schema. Its DescriptorSet carries every
+// file it imports.
 type Schema struct {
-	Name string
-	Kind SourceKind
-	// Origin is the origin a reflection schema was fetched from, "" for
-	// the other kinds.
-	Origin  string
-	AddedAt time.Time
-	// DescriptorSet is the compiled definitions, a serialized
-	// FileDescriptorSet that carries every file it imports.
-	DescriptorSet []byte
+	domain.ProtoSchema
 
 	files *protoregistry.Files
 	types *dynamicpb.Types
@@ -86,12 +67,13 @@ type Service struct {
 	Methods []Method
 }
 
-// Compile reads descriptorSet into a schema. Files it imports from
-// google/protobuf/ without carrying them are taken from the well-known
-// types and added to the stored definitions, so they stand alone.
-func Compile(name string, kind SourceKind, origin string, descriptorSet []byte, addedAt time.Time) (*Schema, error) {
+// Compile reads stored's descriptor set into a schema. Files it imports
+// from google/protobuf/ without carrying them are taken from the
+// well-known types and added to the schema's descriptor set, so it stands
+// alone.
+func Compile(stored domain.ProtoSchema) (*Schema, error) {
 	var set descriptorpb.FileDescriptorSet
-	if err := proto.Unmarshal(descriptorSet, &set); err != nil {
+	if err := proto.Unmarshal(stored.DescriptorSet, &set); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidDescriptorSet, err)
 	}
 	if len(set.GetFile()) == 0 {
@@ -118,14 +100,11 @@ func Compile(name string, kind SourceKind, origin string, descriptorSet []byte, 
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidDescriptorSet, err)
 	}
-	stored, err := proto.MarshalOptions{Deterministic: true}.Marshal(&set)
+	stored.DescriptorSet, err = proto.MarshalOptions{Deterministic: true}.Marshal(&set)
 	if err != nil {
 		return nil, fmt.Errorf("encoding descriptor set: %w", err)
 	}
-	return &Schema{
-		Name: name, Kind: kind, Origin: origin, AddedAt: addedAt, DescriptorSet: stored,
-		files: files, types: dynamicpb.NewTypes(files),
-	}, nil
+	return &Schema{ProtoSchema: stored, files: files, types: dynamicpb.NewTypes(files)}, nil
 }
 
 // Services is the schema's services, sorted by full name, each with its

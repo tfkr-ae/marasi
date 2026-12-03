@@ -37,7 +37,7 @@ type armoryTemplate struct {
 	framing stream.Framing
 	// schemas are the protobuf schemas a named message is encoded against
 	// when a request renders; nil reads as none.
-	schemas stream.Schemas
+	schemas stream.ProtoSchemas
 }
 
 // Payload returns the value assigned to a position or its original fallback.
@@ -360,7 +360,7 @@ func EscapeTemplate(raw string) string {
 // fallback value, as the request it sends: a template whose framing is set
 // has its message-form body encoded into envelopes, a named message against
 // the schema in schemas for the method the head's path names.
-func Render(raw string, framing stream.Framing, schemas stream.Schemas) (string, error) {
+func Render(raw string, framing stream.Framing, schemas stream.ProtoSchemas) (string, error) {
 	tmpl, err := parseFramedTemplate(raw, framing)
 	if err != nil {
 		return "", err

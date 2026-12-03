@@ -32,7 +32,7 @@ type separator struct {
 // separator that names no form keeps meaning the protobuf text form, as it
 // did before the named form, so older templates keep their meaning.
 var separators = map[string]separator{
-	"--- message ---":                  {form: stream.FormProtoscope},
+	messageSeparator:                   {form: stream.FormProtoscope},
 	"--- message compressed ---":       {form: stream.FormProtoscope, compressed: true},
 	"--- message named ---":            {form: stream.FormNamed},
 	"--- message named compressed ---": {form: stream.FormNamed, compressed: true},
@@ -45,18 +45,24 @@ func separatorLine(line string) (separator, bool) {
 	return s, ok
 }
 
-// separatorFor is the separator line for a message in form, compressed or
-// not.
-func separatorFor(form stream.Form, compressed bool) string {
-	switch {
-	case form == stream.FormNamed && compressed:
-		return "--- message named compressed ---"
-	case form == stream.FormNamed:
-		return "--- message named ---"
-	case compressed:
-		return "--- message compressed ---"
+// separatorLines is separators turned around: the line that says each
+// separator. Every separator has one line, so the order the map is read in
+// does not matter.
+var separatorLines = func() map[separator]string {
+	lines := make(map[separator]string, len(separators))
+	for line, s := range separators {
+		lines[s] = line
 	}
-	return messageSeparator
+	return lines
+}()
+
+// separatorFor is the separator line for a message in form, compressed or
+// not. Any form but named is the protobuf text form.
+func separatorFor(form stream.Form, compressed bool) string {
+	if form != stream.FormNamed {
+		form = stream.FormProtoscope
+	}
+	return separatorLines[separator{form: form, compressed: compressed}]
 }
 
 // formMessage is one message of a rendered message-form body.
@@ -175,7 +181,7 @@ func messageContentType(contentType string) string {
 // request whose head is head: its request target's path, the request
 // direction, its content type as messageContentType reads it, and the
 // protobuf schemas a named message is encoded against.
-func requestSubject(head string, schemas stream.Schemas) stream.TextSubject {
+func requestSubject(head string, schemas stream.ProtoSchemas) stream.TextSubject {
 	contentType, _ := headField(head, "content-type")
 	line, _, _ := strings.Cut(head, "\n")
 	var target string
@@ -183,10 +189,10 @@ func requestSubject(head string, schemas stream.Schemas) stream.TextSubject {
 		target = fields[1]
 	}
 	return stream.TextSubject{
-		Path:        stream.RequestPath(target),
-		Direction:   domain.StreamDirectionRequest,
-		ContentType: messageContentType(contentType),
-		Schemas:     schemas,
+		Path:         stream.RequestPath(target),
+		Direction:    domain.StreamDirectionRequest,
+		ContentType:  messageContentType(contentType),
+		ProtoSchemas: schemas,
 	}
 }
 
@@ -204,7 +210,7 @@ func namesFraming(contentType string, framing stream.Framing) bool {
 // into the request to send (encodeMessageForm), as a Launchpad launch
 // that names a framing is sent. An empty framing, or one Marasi does not
 // encode, is an error.
-func EncodeMessageForm(raw string, framing stream.Framing, schemas stream.Schemas) (string, error) {
+func EncodeMessageForm(raw string, framing stream.Framing, schemas stream.ProtoSchemas) (string, error) {
 	if framing == stream.FramingNone || validateFraming(framing) != nil {
 		return "", fmt.Errorf("a message-form request's framing must be grpc, grpc-web or connect, not %q", framing)
 	}
@@ -220,7 +226,7 @@ func EncodeMessageForm(raw string, framing stream.Framing, schemas stream.Schema
 // the body's length. A message under a named separator is encoded against
 // the schema in schemas that defines the method the head's path names,
 // looked up now; with none, it is refused with ErrNoSchema.
-func encodeMessageForm(raw string, framing stream.Framing, schemas stream.Schemas) (string, error) {
+func encodeMessageForm(raw string, framing stream.Framing, schemas stream.ProtoSchemas) (string, error) {
 	head, blank, body := splitHead(raw)
 	if blank == "" {
 		return "", errors.New("a message-form request needs a blank line after its head")
@@ -370,7 +376,7 @@ type TemplateMessage struct {
 // MessageFormTemplate is MessageFormBody escaped as an Armory template
 // (EscapeTemplate), so the template renders back to head and the
 // payloads' bytes.
-func MessageFormTemplate(head string, messages []TemplateMessage, schemas stream.Schemas, form stream.Form) (string, bool) {
+func MessageFormTemplate(head string, messages []TemplateMessage, schemas stream.ProtoSchemas, form stream.Form) (string, bool) {
 	body, ok := MessageFormBody(head, messages, schemas, form)
 	if !ok {
 		return "", false
@@ -389,7 +395,7 @@ func MessageFormTemplate(head string, messages []TemplateMessage, schemas stream
 // compressed separator. It reports false when the content type gives the
 // messages no text form. An HTTP/2 head loses its content-length field,
 // which encoding would drop (withContentLength).
-func MessageFormBody(head string, messages []TemplateMessage, schemas stream.Schemas, form stream.Form) (string, bool) {
+func MessageFormBody(head string, messages []TemplateMessage, schemas stream.ProtoSchemas, form stream.Form) (string, bool) {
 	if rawhttp.IsHTTP2Text(head) {
 		head = withoutContentLength(head)
 	}
@@ -420,7 +426,7 @@ func MessageFormBody(head string, messages []TemplateMessage, schemas stream.Sch
 
 // ConnectUnaryTemplate is ConnectUnaryBody escaped as an Armory template
 // (EscapeTemplate), for the framing connect.
-func ConnectUnaryTemplate(raw string, schemas stream.Schemas, form stream.Form) (string, bool) {
+func ConnectUnaryTemplate(raw string, schemas stream.ProtoSchemas, form stream.Form) (string, bool) {
 	body, ok := ConnectUnaryBody(raw, schemas, form)
 	if !ok {
 		return "", false
@@ -436,7 +442,7 @@ func ConnectUnaryTemplate(raw string, schemas stream.Schemas, form stream.Form) 
 // with a Connect-Protocol-Version field, which an ordinary JSON API does
 // not send. A body with a Content-Encoding or Transfer-Encoding is not
 // read.
-func ConnectUnaryBody(raw string, schemas stream.Schemas, form stream.Form) (string, bool) {
+func ConnectUnaryBody(raw string, schemas stream.ProtoSchemas, form stream.Form) (string, bool) {
 	head, blank, body := splitHead(raw)
 	if blank == "" {
 		return "", false
