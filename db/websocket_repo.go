@@ -1,14 +1,18 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jmoiron/sqlx"
 	"github.com/tfkr-ae/marasi/domain"
 )
+
+var _ domain.WebSocketRepository = (*Repository)(nil)
 
 type dbWebSocketConnection struct {
 	ID          uuid.UUID    `db:"id"`
@@ -284,11 +288,19 @@ func (repo *Repository) InsertMessage(msg *domain.WebSocketMessage) error {
 				:id, :connection_id, :direction, :opcode, :frame_count, :compressed, :payload, :is_binary, :created_at, :metadata
 			  )`
 
-	_, err := repo.writer.NamedExec(query, row)
+	err := repo.inTx(func(tx *sqlx.Tx) error {
+		if _, err := tx.NamedExec(query, row); err != nil {
+			return fmt.Errorf("inserting websocket message %s: %w", msg.ID, err)
+		}
+		if err := queueMessageIndex(tx, messageKindWebSocket, msg.ID); err != nil {
+			return err
+		}
+		return advanceMessageHighWater(tx, msg.ID)
+	})
 	if err != nil {
-		return fmt.Errorf("inserting websocket message %s: %w", msg.ID, err)
+		return err
 	}
-
+	repo.messageIndexQueued()
 	return nil
 }
 
@@ -326,24 +338,68 @@ func (repo *Repository) GetMessages(connectionID uuid.UUID) ([]*domain.WebSocket
 	return messages, nil
 }
 
-// ListMessages returns a newest-first page of stored frames older than cursor.
+// ListMessages returns a newest-first page of stored WebSocket messages older than cursor.
 func (repo *Repository) ListMessages(connectionID uuid.UUID, cursor *uuid.UUID, limit int) ([]*domain.WebSocketMessage, *uuid.UUID, error) {
-	query := `SELECT id, connection_id, direction, opcode, frame_count, compressed, payload, is_binary, created_at, metadata
-			  FROM websocket_messages WHERE connection_id = ?`
+	page, err := repo.QueryMessages(connectionID, domain.WebSocketMessageQuery{
+		Cursor: cursor,
+		Limit:  limit,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return page.Items, page.NextCursor, nil
+}
+
+// QueryMessages returns a newest-first page of stored WebSocket messages for
+// connectionID matching q.Text, along with message_index job completeness from
+// the same read snapshot. Text and regex queries flush message_index_pending
+// before reading.
+func (repo *Repository) QueryMessages(connectionID uuid.UUID, q domain.WebSocketMessageQuery) (domain.WebSocketMessagePage, error) {
+	return repo.QueryMessagesContext(context.Background(), connectionID, q)
+}
+
+// QueryMessagesContext is QueryMessages for a read that stops when ctx ends.
+func (repo *Repository) QueryMessagesContext(ctx context.Context, connectionID uuid.UUID, q domain.WebSocketMessageQuery) (domain.WebSocketMessagePage, error) {
+	translated, err := translateMessageQuery(webSocketMessageScope, q.Text, connectionID)
+	if err != nil {
+		return domain.WebSocketMessagePage{}, err
+	}
+	if translated.text {
+		if err := repo.flushMessageIndexQueue(); err != nil {
+			return domain.WebSocketMessagePage{}, err
+		}
+	}
+
+	query := `SELECT m.id, m.connection_id, m.direction, m.opcode, m.frame_count, m.compressed, m.payload, m.is_binary, m.created_at, m.metadata
+			  FROM websocket_messages m WHERE m.connection_id = ?`
 	args := []any{connectionID}
-	if cursor != nil {
-		query += ` AND id < ?`
-		args = append(args, *cursor)
+	if translated.where != "" {
+		query += ` AND (` + translated.where + `)`
+		args = append(args, translated.args...)
 	}
-	query += ` ORDER BY id DESC LIMIT ?`
-	args = append(args, limit+1)
+	if q.Cursor != nil {
+		query += ` AND m.id < ?`
+		args = append(args, *q.Cursor)
+	}
+	query += ` ORDER BY m.id DESC LIMIT ?`
+	args = append(args, q.Limit+1)
+
 	var rows []dbWebSocketMessage
-	if err := repo.reader.Select(&rows, query, args...); err != nil {
-		return nil, nil, fmt.Errorf("listing websocket messages for connection %s: %w", connectionID, err)
+	var complete map[domain.JobName]bool
+	err = repo.inReadTxContext(ctx, func(tx *sqlx.Tx) error {
+		jobs, err := jobCompleteness(tx, domain.JobMessageIndex)
+		if err != nil {
+			return err
+		}
+		complete = jobs
+		return tx.SelectContext(ctx, &rows, query, args...)
+	})
+	if err != nil {
+		return domain.WebSocketMessagePage{}, fmt.Errorf("listing websocket messages for connection %s: %w", connectionID, err)
 	}
-	hasMore := len(rows) > limit
+	hasMore := len(rows) > q.Limit
 	if hasMore {
-		rows = rows[:limit]
+		rows = rows[:q.Limit]
 	}
 	items := make([]*domain.WebSocketMessage, len(rows))
 	for i := range rows {
@@ -354,7 +410,11 @@ func (repo *Repository) ListMessages(connectionID uuid.UUID, cursor *uuid.UUID, 
 		id := items[len(items)-1].ID
 		nextCursor = &id
 	}
-	return items, nextCursor, nil
+	return domain.WebSocketMessagePage{
+		Items:      items,
+		NextCursor: nextCursor,
+		Complete:   complete,
+	}, nil
 }
 
 func (repo *Repository) CountMessages(connectionID uuid.UUID) (int, error) {

@@ -35,6 +35,19 @@ func (repo *Repository) DeleteTraffic(sel domain.Selection) (int, error) {
 				(SELECT k.id FROM temp.deleting d JOIN traffic_index_key k ON k.request_id = d.id)`, nil},
 			{"deleting annotation index rows", `DELETE FROM traffic_annotation_index WHERE rowid IN
 				(SELECT k.id FROM temp.deleting d JOIN traffic_index_key k ON k.request_id = d.id)`, nil},
+			{"deleting message index rows", `DELETE FROM message_index WHERE rowid IN
+				(SELECT k.id FROM temp.deleting d JOIN message_index_key k ON k.request_id = d.id)`, nil},
+			{"deleting queued websocket message index rows", `DELETE FROM message_index_pending
+				WHERE kind = 'websocket' AND message_id IN (
+					SELECT m.id FROM temp.deleting d
+					JOIN websocket_connections c ON c.request_id = d.id
+					JOIN websocket_messages m ON m.connection_id = c.id
+				)`, nil},
+			{"deleting queued stream message index rows", `DELETE FROM message_index_pending
+				WHERE kind = 'stream' AND message_id IN (
+					SELECT m.id FROM temp.deleting d
+					JOIN stream_messages m ON m.request_id = d.id
+				)`, nil},
 			{"taking deleted pairs off the sitemap", uncountDeleted, nil},
 			{"taking deleted pairs off the sitemap", `DELETE FROM sitemap_count WHERE pairs <= 0`, nil},
 		}

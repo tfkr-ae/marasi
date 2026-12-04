@@ -2,6 +2,7 @@ package db
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -34,30 +35,39 @@ func (t *queryTranslator) regex(e *expr.Expr, args []*expr.Expr) (string, error)
 	if err != nil {
 		return "", err
 	}
-	if field.kind != fieldMetadata && len(path) > 0 {
-		return "", t.errorAt(lhs, "field %q has no member %q", name, path[0])
+	switch field.kind {
+	case fieldMetadata:
+	case fieldFinding:
+		if err := t.validateFindingPath(lhs, path); err != nil {
+			return "", err
+		}
+	case fieldTestCase:
+		if err := t.validateTestCasePath(lhs, path); err != nil {
+			return "", err
+		}
+	default:
+		if len(path) > 0 {
+			return "", t.errorAt(lhs, "field %q has no member %q", name, path[0])
+		}
 	}
 	// The pattern is checked before the field kind, so a pattern error is
 	// reported however the field is later supported.
-	constant, ok := rhs.GetConstExpr().GetConstantKind().(*expr.Constant_StringValue)
-	if !ok {
-		example := name + `, "^/api/"`
-		if field.kind == fieldMetadata {
-			// regex(metadata, …) with no key is refused, so the example
-			// names a key.
-			example = `metadata.extension, "^\\d+$"`
-			if len(path) > 0 {
-				example = metadataFieldText(path) + `, "^\\d+$"`
-			}
+	fullName := name
+	if len(path) > 0 {
+		fullName = name + "." + strings.Join(path, ".")
+	}
+	example := fullName + `, "^/api/"`
+	if field.kind == fieldMetadata {
+		// regex(metadata, …) with no key is refused, so the example
+		// names a key.
+		example = `metadata.extension, "^\\d+$"`
+		if len(path) > 0 {
+			example = metadataFieldText(path) + `, "^\\d+$"`
 		}
-		return "", t.errorAt(rhs, `regex needs a quoted pattern, as in regex(%s)`, example)
 	}
-	pattern := constant.StringValue
-	if strings.ContainsRune(pattern, '\b') {
-		return "", t.errorAt(rhs, `\b in a quoted string is a backspace; write \\b for a word boundary`)
-	}
-	if _, err := compiledQueryRegexp(pattern); err != nil {
-		return "", t.errorAt(rhs, "%s", err)
+	pattern, err := t.validateRegexPattern(rhs, example)
+	if err != nil {
+		return "", err
 	}
 
 	switch field.kind {
@@ -76,6 +86,7 @@ func (t *queryTranslator) regex(e *expr.Expr, args []*expr.Expr) (string, error)
 		if err != nil {
 			return "", err
 		}
+		t.recordMetadataProbe(metadataProbe{kind: metadataProbeRegex, path: slices.Clone(path), value: pattern})
 		// Only a JSON string matches. CASE settles the type first, because
 		// json_extract gives a number its value and an object its JSON text,
 		// either of which a pattern could match.
@@ -94,6 +105,12 @@ func (t *queryTranslator) regex(e *expr.Expr, args []*expr.Expr) (string, error)
 		return regexMatchFunction + "(CAST(" + field.column + " AS TEXT), ?)", nil
 	case fieldIndexedText:
 		return t.indexedTextRegex(lhs, rhs, name, field.column, pattern)
+	case fieldMessageText:
+		return t.messageTextRegex(rhs, name, field.messageKind, pattern)
+	case fieldFinding:
+		return t.findingRegex(lhs, pattern, path)
+	case fieldTestCase:
+		return t.testCaseRegex(lhs, pattern, path)
 	}
 	return "", t.errorAt(lhs, "regex is not supported on %s; use it on a text field such as host or path, or on status_code", name)
 }

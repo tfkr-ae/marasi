@@ -221,6 +221,9 @@ type trafficSummary struct {
 	GRPCStatus *int `json:"grpc_status,omitempty"`
 	// IndexCut is as in trafficDetail.
 	IndexCut trafficIndexCut `json:"index_cut"`
+	// MatchedIn names the canonical sources that matched a positive content or
+	// cross-source condition in the query; omitted when the query had none.
+	MatchedIn []string `json:"matched_in,omitempty"`
 }
 
 // trafficDetail is the GET /traffic/{id} response body.
@@ -602,13 +605,42 @@ func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 		}
 		writeJSON(w, r, http.StatusOK, body)
 	})
-	// GET /traffic/query checks q and exclude without running them, so it
-	// needs no open project. It returns 204, or the invalid_query body
-	// GET /traffic would return.
+	// GET /traffic/query checks q (and exclude/order_by for scope traffic)
+	// without running them, so it needs no open project. It returns 204, or the
+	// invalid_query body the matching list route would return.
 	mux.HandleFunc("GET /traffic/query", func(w http.ResponseWriter, r *http.Request) {
 		query := r.URL.Query()
+		rawScope := query.Get("scope")
+		scope := queryScope(rawScope)
+		if scope == "" {
+			scope = queryScopeTraffic
+		}
+		var err error
+		switch scope {
+		case queryScopeTraffic:
+			err = db.ValidateTrafficQuery(query.Get("q"), query["exclude"], query.Get("order_by"))
+		case queryScopeWebSocketMessage, queryScopeStreamMessage:
+			if query.Has("exclude") || query.Has("order_by") {
+				writeJSON(w, r, http.StatusBadRequest, invalidQuery{
+					Error:   "bad_request",
+					Message: "exclude and order_by are only supported for scope traffic",
+				})
+				return
+			}
+			if scope == queryScopeWebSocketMessage {
+				err = db.ValidateWebSocketMessageQuery(query.Get("q"))
+			} else {
+				err = db.ValidateStreamMessageQuery(query.Get("q"))
+			}
+		default:
+			writeJSON(w, r, http.StatusBadRequest, invalidQuery{
+				Error:   "bad_request",
+				Message: fmt.Sprintf("unknown scope %q; use traffic, websocket_message, or stream_message", rawScope),
+			})
+			return
+		}
 		var queryErr *domain.QueryError
-		switch err := db.ValidateTrafficQuery(query.Get("q"), query["exclude"], query.Get("order_by")); {
+		switch {
 		case errors.As(err, &queryErr):
 			writeJSON(w, r, http.StatusBadRequest, invalidQuery{Error: "invalid_query", Message: queryErr.Message, Position: queryErr.Position})
 		case err != nil:
@@ -776,6 +808,15 @@ func decodeMetadataBody(r *http.Request) (map[string]any, error) {
 // invalidQuery is the 400 body for an invalid traffic query. Position is the
 // 1-based character offset of the problem in q, omitted when the problem is
 // not in q.
+// queryScope names the AIP-160 query grammar GET /traffic/query validates.
+type queryScope string
+
+const (
+	queryScopeTraffic          queryScope = "traffic"
+	queryScopeWebSocketMessage queryScope = "websocket_message"
+	queryScopeStreamMessage    queryScope = "stream_message"
+)
+
 type invalidQuery struct {
 	Error    string `json:"error"`
 	Message  string `json:"message"`
@@ -968,6 +1009,7 @@ func trafficSummaryFromDomain(item *domain.RequestResponseSummary) trafficSummar
 		Streamed:       streamedStateFromDomain(item.Streamed),
 		GRPCStatus:     item.GRPCStatus,
 		IndexCut:       trafficIndexCutFromDomain(item.IndexCut),
+		MatchedIn:      item.MatchedIn,
 	}
 	return summary
 }

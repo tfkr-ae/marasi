@@ -187,6 +187,9 @@ type trafficMatch struct {
 	text bool
 	// walked means a text condition on heads or bodies uses the walk plan.
 	walked bool
+	// provenance holds positive content and cross-source predicates for
+	// matched_in, or nil when the query has none.
+	provenance *matchProvenance
 }
 
 // jobs returns the background jobs whose progress changes which pairs m
@@ -234,7 +237,7 @@ func newPlannedTrafficMatch(text string, exclusion []string, after *uuid.UUID, p
 	if err != nil {
 		return trafficMatch{}, err
 	}
-	match := trafficMatch{sitemap: translated.sitemap, text: translated.text, walked: translated.walked}
+	match := trafficMatch{sitemap: translated.sitemap, text: translated.text, walked: translated.walked, provenance: translated.provenance}
 	if translated.where != "" {
 		match.add(translated.where, translated.args...)
 	}
@@ -342,6 +345,8 @@ func (repo *Repository) ListTrafficContext(ctx context.Context, q domain.Traffic
 
 	var page domain.TrafficPage
 	var rows []sortedRow
+	var hasMore bool
+	var matchedByID map[uuid.UUID][]string
 	err = repo.inReadTxContext(ctx, func(tx *sqlx.Tx) error {
 		complete, err := listCompleteness(tx, match)
 		if err != nil {
@@ -382,22 +387,39 @@ func (repo *Repository) ListTrafficContext(ctx context.Context, q domain.Traffic
 				break
 			}
 		}
+		hasMore = len(rows) > q.Limit
+		if hasMore {
+			rows = rows[:q.Limit]
+		}
+		if match.provenance.hasAny() && len(rows) > 0 {
+			pageRows := make([]provenancePageRow, len(rows))
+			for i := range rows {
+				pageRows[i] = provenancePageRow{
+					id:       rows[i].ID,
+					metadata: map[string]any(rows[i].Metadata),
+				}
+			}
+			matchedByID, err = computeMatchedIn(ctx, tx, match.provenance, pageRows, page.Complete)
+			if err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 	if err != nil {
 		return domain.TrafficPage{}, fmt.Errorf("listing traffic: %w", err)
 	}
 
-	hasMore := len(rows) > q.Limit
-	if hasMore {
-		rows = rows[:q.Limit]
-	}
 	if backward {
 		slices.Reverse(rows)
 	}
 	page.Items = make([]*domain.RequestResponseSummary, len(rows))
 	for i := range rows {
-		page.Items[i] = toDomainRequestResponseSummary(&rows[i].dbRequestResponseSummary)
+		item := toDomainRequestResponseSummary(&rows[i].dbRequestResponseSummary)
+		if matchedByID != nil {
+			item.MatchedIn = matchedByID[item.ID]
+		}
+		page.Items[i] = item
 	}
 
 	// Cursors point at the edge rows. The side the read came from has rows
@@ -485,19 +507,41 @@ func walkSegment(ctx context.Context, tx *sqlx.Tx, q domain.TrafficQuery, sort t
 	window := `SELECT request.id AS id, ` + sort.column() + ` AS sort_key` + trafficSummarySource +
 		bounds.where() + ` ORDER BY ` + segment.order
 	var keys struct {
-		From sql.NullInt64 `db:"key_from"`
-		To   sql.NullInt64 `db:"key_to"`
+		From    sql.NullInt64  `db:"key_from"`
+		To      sql.NullInt64  `db:"key_to"`
+		ReqFrom sql.NullString `db:"req_from"`
+		ReqTo   sql.NullString `db:"req_to"`
 	}
-	err := tx.GetContext(ctx, &keys, `SELECT min(k.id) AS key_from, max(k.id) AS key_to FROM (`+window+` LIMIT ?) w
-		JOIN traffic_index_key k ON k.request_id = w.id`, append(slices.Clone(bounds.args), pairs)...)
+	err := tx.GetContext(ctx, &keys, `SELECT min(k.id) AS key_from, max(k.id) AS key_to, min(w.id) AS req_from, max(w.id) AS req_to FROM (`+window+` LIMIT ?) w
+		LEFT JOIN traffic_index_key k ON k.request_id = w.id`, append(slices.Clone(bounds.args), pairs)...)
 	if err != nil {
 		return nil, err
 	}
-	// A window none of whose pairs the index has reached searches nothing.
-	planner.window = &keyWindow{from: 1, to: 0}
+	// A window none of whose pairs traffic_index has reached searches nothing
+	// in traffic_index or traffic_annotation_index, while message_index still
+	// bounds by the window's pair request_id range.
+	win := &keyWindow{from: 1, to: 0}
 	if keys.From.Valid {
-		planner.window = &keyWindow{from: keys.From.Int64, to: keys.To.Int64}
+		win.from, win.to = keys.From.Int64, keys.To.Int64
 	}
+	if keys.ReqFrom.Valid {
+		win.hasReqRange = true
+		win.reqFrom, win.reqTo = keys.ReqFrom.String, keys.ReqTo.String
+		var msgKeys struct {
+			From sql.NullInt64 `db:"msg_from"`
+			To   sql.NullInt64 `db:"msg_to"`
+		}
+		if err := tx.GetContext(ctx, &msgKeys,
+			`SELECT min(id) AS msg_from, max(id) AS msg_to FROM message_index_key WHERE request_id BETWEEN ? AND ?`,
+			win.reqFrom, win.reqTo); err != nil {
+			return nil, err
+		}
+		if msgKeys.From.Valid {
+			win.hasMsgRange = true
+			win.msgFrom, win.msgTo = msgKeys.From.Int64, msgKeys.To.Int64
+		}
+	}
+	planner.window = win
 	walk, err := newPlannedTrafficMatch(q.Text, q.Exclusion, nil, planner)
 	if err != nil {
 		return nil, err

@@ -30,6 +30,7 @@ func main() {
 func run() error {
 	seed := flag.Uint64("seed", 1, "random seed")
 	pairs := flag.Int("pairs", fixture.ReferencePairs, "request/response pairs to write (1000000 for the reference project, 100000 for iterating)")
+	maxBody := flag.Int("max-body", 0, "cap each request/response body at about this many bytes (0 for uncapped reference bodies)")
 	out := flag.String("out", "", "path of the .marasi project to write; must not exist")
 	cpuProfile := flag.String("cpuprofile", "", "write a CPU profile of the build to this file")
 	flag.Parse()
@@ -57,7 +58,7 @@ func run() error {
 		last[stage] = time.Now()
 		fmt.Fprintf(os.Stderr, "%7s %-10s %d/%d\n", time.Since(started).Round(time.Second), stage, done, total)
 	}
-	manifest, err := fixture.Build(*out, fixture.Config{Seed: *seed, Pairs: *pairs, Progress: progress})
+	manifest, err := fixture.Build(*out, fixture.Config{Seed: *seed, Pairs: *pairs, MaxBody: *maxBody, Progress: progress})
 	if err != nil {
 		return err
 	}

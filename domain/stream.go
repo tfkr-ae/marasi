@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"context"
 	"errors"
 	"time"
 
@@ -45,6 +46,24 @@ type StreamMessage struct {
 	Metadata map[string]any
 }
 
+// StreamMessageQuery narrows a streamed pair's stored messages.
+type StreamMessageQuery struct {
+	// Text is an optional AIP-160 query over stream_message fields.
+	Text string
+	// Cursor is the UUID of the last message from the previous page.
+	Cursor *uuid.UUID
+	// Limit is the maximum number of messages to return.
+	Limit int
+}
+
+// StreamMessagePage is one oldest-first page of a streamed pair's stored
+// messages.
+type StreamMessagePage struct {
+	Items      []*StreamMessage
+	NextCursor *uuid.UUID
+	Complete   map[JobName]bool
+}
+
 // StreamRepository persists stream messages. Deleting a pair deletes them.
 type StreamRepository interface {
 	InsertStreamMessage(message *StreamMessage) error
@@ -56,6 +75,13 @@ type StreamRepository interface {
 	// included. The returned cursor is the last message's id when more
 	// remain, nil otherwise. limit must be positive.
 	ListStreamMessages(pairID uuid.UUID, cursor *uuid.UUID, limit int) ([]*StreamMessage, *uuid.UUID, error)
+	// QueryStreamMessages returns at most q.Limit of the pair's messages
+	// matching q.Text in the order they arrived, along with message_index
+	// completeness. Invalid q.Text returns a *QueryError.
+	QueryStreamMessages(pairID uuid.UUID, q StreamMessageQuery) (StreamMessagePage, error)
+	// QueryStreamMessagesContext is QueryStreamMessages for a read that stops
+	// when ctx ends.
+	QueryStreamMessagesContext(ctx context.Context, pairID uuid.UUID, q StreamMessageQuery) (StreamMessagePage, error)
 	// RecordStreamedPair stores how far the pair's streamed directions
 	// have gone, so traffic lists and queries see a streamed pair while it
 	// is live. A direction left nil, and an ending left "", keep what is

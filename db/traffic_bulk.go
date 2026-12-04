@@ -73,10 +73,13 @@ func (repo *Repository) bulkInTx(sel domain.Selection, apply func(tx *sqlx.Tx, s
 	if err != nil {
 		return 0, err
 	}
-	// A query selection may have a text term, which must see every pair
-	// captured before it.
+	// A query selection may have a text term, which must see every pair and
+	// message captured before it.
 	if sel.Query != nil {
 		if err := repo.flushIndexQueue(); err != nil {
+			return 0, err
+		}
+		if err := repo.flushMessageIndexQueue(); err != nil {
 			return 0, err
 		}
 	}
@@ -90,6 +93,11 @@ func (repo *Repository) bulkInTx(sel domain.Selection, apply func(tx *sqlx.Tx, s
 		}
 		if slices.Contains(jobs, domain.JobTrafficIndex) {
 			if err := indexQueuedUpTo(tx, sel.Query.AsOf); err != nil {
+				return err
+			}
+		}
+		if slices.Contains(jobs, domain.JobMessageIndex) {
+			if err := indexQueuedMessagesUpTo(tx, sel.Query.AsOf); err != nil {
 				return err
 			}
 		}

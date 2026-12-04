@@ -400,6 +400,7 @@ func (repo *Repository) InsertResponse(resp *domain.ProxyResponse) error {
 				grpc_status = :grpc_status,
 				metadata = json_patch(coalesce(metadata, '{}'), :metadata)
 			  WHERE id = :id`
+	var requeuedMessages bool
 	err := repo.inTx(func(tx *sqlx.Tx) error {
 		// Copies an older binary left in the stored metadata move out
 		// first, so the merge below cannot keep them there.
@@ -440,12 +441,33 @@ func (repo *Repository) InsertResponse(resp *domain.ProxyResponse) error {
 				return err
 			}
 		}
-		return queueIndex(tx, resp.ID)
+		if err := queueIndex(tx, resp.ID); err != nil {
+			return err
+		}
+		// Response stream messages captured while the streamed response was
+		// still live fell back to the request head's Content-Type. Re-queue
+		// any response stream messages for this pair now that the response
+		// head and Content-Type are stored so protobuf text form is indexed
+		// accurately. idx_stream_messages_request_id makes this a single
+		// B-tree lookup that touches zero rows for non-streamed HTTP pairs.
+		requeueRes, err := tx.Exec(`INSERT OR IGNORE INTO message_index_pending (kind, message_id)
+			SELECT ?, id FROM stream_messages WHERE request_id = ? AND direction = ?`,
+			messageKindStream, resp.ID, domain.StreamDirectionResponse)
+		if err != nil {
+			return fmt.Errorf("re-queueing response stream messages for pair %s: %w", resp.ID, err)
+		}
+		if n, err := requeueRes.RowsAffected(); err == nil && n > 0 {
+			requeuedMessages = true
+		}
+		return nil
 	})
 	if err != nil {
 		return fmt.Errorf("inserting response %s: %w", resp.ID, err)
 	}
 	repo.indexQueued()
+	if requeuedMessages {
+		repo.messageIndexQueued()
+	}
 	return nil
 }
 

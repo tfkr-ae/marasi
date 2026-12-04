@@ -186,6 +186,13 @@ func (lifecycle *ProjectLifecycle) runJob(ctx context.Context, path string, runn
 			lifecycle.logWarn("Skipped a pair the traffic index could not index", path, skipped.Err, "job", name, "id", skipped.ID)
 			continue
 		}
+		var skippedMsg *db.SkippedMessageError
+		if errors.As(err, &skippedMsg) {
+			// The job left the message out after retrying it; carry on
+			// with the rest.
+			lifecycle.logWarn("Skipped a message the message index could not index", path, skippedMsg.Err, "job", name, "kind", skippedMsg.Kind, "id", skippedMsg.ID)
+			continue
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return

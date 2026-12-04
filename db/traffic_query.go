@@ -1,9 +1,7 @@
 package db
 
 import (
-	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"strings"
 	"time"
@@ -14,16 +12,6 @@ import (
 	"go.einride.tech/aip/filtering"
 	expr "google.golang.org/genproto/googleapis/api/expr/v1alpha1"
 )
-
-// maxQueryLength caps a query in bytes so a pathological query cannot make the
-// recursive parser and translator run away.
-const maxQueryLength = 8192
-
-// maxQueryDepth caps how deeply a query's conditions nest. AND and OR chains
-// nest one level per condition, as does each NOT, and SQLite rejects an
-// expression nested more than 1000 levels, so a query within the length cap
-// could still fail as a database error instead of an invalid query.
-const maxQueryDepth = 200
 
 // trafficFieldKind is how a declared traffic field is compared.
 type trafficFieldKind int
@@ -59,6 +47,17 @@ const (
 	fieldID
 	// fieldStreamed matches a streamed pair (GLOSSARY) with :*.
 	fieldStreamed
+	// fieldFinding matches pairs linked to findings by UUID (=, !=), presence
+	// (:*), text (:"..."), regex, or member fields (finding.severity,
+	// finding.cvss_score).
+	fieldFinding
+	// fieldTestCase matches pairs linked to test cases by UUID (=, !=),
+	// presence (:*), text (:"..."), regex, or member fields
+	// (test_case.category, test_case.tags).
+	fieldTestCase
+	// fieldMessageText matches pairs by stored WebSocket messages or stream
+	// messages: :* for presence, :"..." and regex(...) over message_index.
+	fieldMessageText
 )
 
 // member is true for a pair linked to the target bound to its ?. It is an
@@ -77,6 +76,7 @@ var (
 	launchpadLinks = linkTables[domain.LinkLaunchpad]
 	findingLinks   = linkTables[domain.LinkFinding]
 	testCaseLinks  = linkTables[domain.LinkTestCase]
+	websocketLinks = linkTable{table: "websocket_connections", column: "id", noun: "WebSocket connection"}
 )
 
 // launchpadMember is true for a pair linked to the launchpad bound to its ?.
@@ -119,15 +119,13 @@ const armoryRunPath = `$."armory_run_id"`
 // index.
 const armoryRunKey = `CASE WHEN json_valid(metadata) THEN json_extract(metadata, '` + armoryRunPath + `') END`
 
-// minTextTermLength is the shortest text term the trigram index can find.
-// Shorter terms would silently match nothing, so they are rejected.
-const minTextTermLength = 3
-
 type trafficField struct {
 	kind trafficFieldKind
 	// column is the SQL expression for the field's value, or the index column
 	// for fieldIndexedText.
 	column string
+	// messageKind identifies the message table for fieldMessageText.
+	messageKind messageKind
 	// links is the link table of a fieldLink.
 	links linkTable
 	// indexed fields have an index on (column, id), so an equality or range
@@ -186,26 +184,20 @@ var trafficFields = map[string]trafficField{
 	// metadata, which pairs linked from captured traffic do not have.
 	// finding and test_case read their link tables the same way.
 	"launchpad": {kind: fieldLink, links: launchpadLinks},
-	"finding":   {kind: fieldLink, links: findingLinks},
-	"test_case": {kind: fieldLink, links: testCaseLinks},
+	"finding":   {kind: fieldFinding, links: findingLinks},
+	"test_case": {kind: fieldTestCase, links: testCaseLinks},
+	"websocket": {kind: fieldLink, links: websocketLinks},
 	"sitemap":   {kind: fieldSitemap, column: "pair_sitemap"},
 	"highlight": {kind: fieldHighlight, column: "pair_highlight"},
 	"number":    {kind: fieldNumber, column: "pair_number"},
 
-	"request_head":  {kind: fieldIndexedText, column: "request_head"},
-	"request_body":  {kind: fieldIndexedText, column: "request_body"},
-	"response_head": {kind: fieldIndexedText, column: "response_head"},
-	"response_body": {kind: fieldIndexedText, column: "response_body"},
-	"note":          {kind: fieldIndexedText, column: "note"},
-}
-
-var comparisonOperators = map[string]string{
-	filtering.FunctionEquals:        "=",
-	filtering.FunctionNotEquals:     "!=",
-	filtering.FunctionLessThan:      "<",
-	filtering.FunctionLessEquals:    "<=",
-	filtering.FunctionGreaterThan:   ">",
-	filtering.FunctionGreaterEquals: ">=",
+	"request_head":      {kind: fieldIndexedText, column: "request_head"},
+	"request_body":      {kind: fieldIndexedText, column: "request_body"},
+	"response_head":     {kind: fieldIndexedText, column: "response_head"},
+	"response_body":     {kind: fieldIndexedText, column: "response_body"},
+	"note":              {kind: fieldIndexedText, column: "note"},
+	"websocket_message": {kind: fieldMessageText, messageKind: messageKindWebSocket},
+	"stream_message":    {kind: fieldMessageText, messageKind: messageKindStream},
 }
 
 // trafficQuery is a translated query. where is an SQL condition over the
@@ -221,9 +213,12 @@ type trafficQuery struct {
 	text bool
 	// walked means a text condition on heads or bodies uses the walk plan.
 	walked bool
+	// provenance holds positive content and cross-source predicates for
+	// matched_in, or nil when the query has none.
+	provenance *matchProvenance
 }
 
-// translateTrafficQuery parses query as an AIP-160 filter, checks it against
+// translateTrafficQuery parses query as an AIP-160 query, checks it against
 // the declared traffic fields, and translates it to SQL. Invalid queries
 // return a *domain.QueryError.
 //
@@ -234,47 +229,34 @@ type trafficQuery struct {
 // planner, when set, chooses the plan of each text condition on heads and
 // bodies in a list read. Without it every condition uses the index plan.
 func translateTrafficQuery(query string, after *uuid.UUID, planner *textPlanner) (trafficQuery, error) {
-	trimmed := strings.TrimSpace(query)
-	if trimmed == "" {
-		return trafficQuery{}, nil
+	core, root, err := parseAIP160Query(query)
+	if err != nil || root == nil {
+		return trafficQuery{}, err
 	}
 	t := &queryTranslator{
-		raw:     query,
-		lead:    len(query) - len(strings.TrimLeft(query, " \t\r\n\v\f")),
-		after:   after,
-		planner: planner,
+		aip160Translator: core,
+		after:            after,
+		planner:          planner,
 	}
-	if len(query) > maxQueryLength {
-		return trafficQuery{}, &domain.QueryError{
-			Message:  fmt.Sprintf("query is longer than %d bytes", maxQueryLength),
-			Position: 1,
-		}
-	}
-
-	var parser filtering.Parser
-	parser.Init(query)
-	parsed, err := parser.Parse()
-	if err != nil {
-		return trafficQuery{}, t.parseError(err)
-	}
-	t.positions = parsed.GetSourceInfo().GetPositions()
+	t.prov = &t.provenance
 
 	t.topLevel = true
-	where, err := t.condition(parsed.GetExpr())
+	where, err := t.condition(root)
 	if err != nil {
 		return trafficQuery{}, err
 	}
-	return trafficQuery{where: where, args: t.args, sitemap: t.sitemap, text: t.text, walked: t.walked}, nil
+	var provenance *matchProvenance
+	if t.provenance.hasAny() {
+		p := t.provenance
+		provenance = &p
+	}
+	return trafficQuery{where: where, args: t.args, sitemap: t.sitemap, text: t.text, walked: t.walked, provenance: provenance}, nil
 }
 
 type queryTranslator struct {
-	raw       string
-	lead      int
-	positions map[int64]int32
-	args      []any
-	depth     int
-	sitemap   bool
-	text      bool
+	aip160Translator
+	sitemap bool
+	text    bool
 	// topLevel is set while translating the root, or a condition the root
 	// ANDs with others.
 	topLevel bool
@@ -291,6 +273,16 @@ type queryTranslator struct {
 	// windowed is set while translating the index searches of a condition
 	// that walks, which search only the planner's window of index keys.
 	windowed bool
+	// negated is set while translating an odd number of enclosing NOTs.
+	negated bool
+	// mustMatch is set while translating a positive top-level AND leaf.
+	mustMatch bool
+	// provenance collects positive content and cross-source predicates for the
+	// root query.
+	provenance matchProvenance
+	// prov points to the matchProvenance collecting probes in the current
+	// scope (&t.provenance at root, or a child provenance inside a gated OR arm).
+	prov *matchProvenance
 }
 
 // walks reports whether the text condition on heads or bodies whose body
@@ -315,150 +307,6 @@ func (t *queryTranslator) windowBound(table string) string {
 	return " AND " + table + ".rowid BETWEEN ? AND ?"
 }
 
-// position converts a byte offset in the trimmed query to a 1-based character
-// position in the raw query.
-func (t *queryTranslator) position(offset int32) int {
-	end := t.lead + int(offset)
-	if end > len(t.raw) {
-		end = len(t.raw)
-	}
-	return utf8.RuneCountInString(t.raw[:end]) + 1
-}
-
-func (t *queryTranslator) errorAt(e *expr.Expr, format string, args ...any) error {
-	return &domain.QueryError{
-		Message:  fmt.Sprintf(format, args...),
-		Position: t.position(t.positions[e.GetId()]),
-	}
-}
-
-// parseError turns a parser error into a QueryError at the deepest position
-// the parser reported.
-func (t *queryTranslator) parseError(err error) error {
-	if message, offset, ok := invalidEscape(strings.TrimSpace(t.raw)); ok {
-		return &domain.QueryError{Message: message, Position: t.position(offset)}
-	}
-	type positioned interface {
-		Position() filtering.Position
-		Message() string
-	}
-	var deepest positioned
-	var cause error
-	for e := err; e != nil; e = errors.Unwrap(e) {
-		if p, ok := e.(positioned); ok {
-			deepest = p
-			cause = nil
-			continue
-		}
-		cause = e
-	}
-	if deepest == nil {
-		return &domain.QueryError{Message: err.Error(), Position: 1}
-	}
-	message := deepest.Message()
-	offset := deepest.Position().Offset
-	if start, id, ok := t.unquotedUUID(offset); ok {
-		// The parser reads an unquoted UUID as a number or a word followed
-		// by a stray token, which says nothing useful.
-		return &domain.QueryError{Message: fmt.Sprintf("quote the UUID: %q", id), Position: t.position(start)}
-	}
-	switch {
-	case errors.Is(cause, io.EOF):
-		message = "unexpected end of query"
-	case cause != nil:
-		message = cause.Error()
-	case strings.HasPrefix(message, "unexpected "):
-		// The library names the token type, such as WS, and can point at
-		// the space before the token at fault. Name the token itself.
-		message, offset = t.unexpectedToken(offset)
-	case strings.HasPrefix(message, "expected "):
-		message = "expected " + describeTokenType(strings.TrimPrefix(message, "expected "))
-	}
-	return &domain.QueryError{Message: message, Position: t.position(offset)}
-}
-
-// unquotedUUID reports whether offset in the trimmed query falls in an
-// unquoted UUID, and returns the UUID's offset and text.
-func (t *queryTranslator) unquotedUUID(offset int32) (int32, string, bool) {
-	trimmed := strings.TrimSpace(t.raw)
-	if offset < 0 || int(offset) > len(trimmed) {
-		return 0, "", false
-	}
-	inUUID := func(c byte) bool {
-		return c == '-' || ('0' <= c && c <= '9') || ('a' <= c && c <= 'f') || ('A' <= c && c <= 'F')
-	}
-	start, end := int(offset), int(offset)
-	for start > 0 && inUUID(trimmed[start-1]) {
-		start--
-	}
-	for end < len(trimmed) && inUUID(trimmed[end]) {
-		end++
-	}
-	word := trimmed[start:end]
-	if start > 0 && trimmed[start-1] == '"' {
-		return 0, "", false
-	}
-	if len(word) != 36 {
-		return 0, "", false
-	}
-	if _, err := uuid.Parse(word); err != nil {
-		return 0, "", false
-	}
-	return int32(start), word, true
-}
-
-// unexpectedToken describes the first token at or after offset in the trimmed
-// query, skipping spaces, and returns its offset.
-func (t *queryTranslator) unexpectedToken(offset int32) (string, int32) {
-	trimmed := strings.TrimSpace(t.raw)
-	var lexer filtering.Lexer
-	lexer.Init(trimmed[offset:])
-	next := func() (filtering.Token, bool) {
-		for {
-			token, err := lexer.Lex()
-			if err != nil {
-				return filtering.Token{}, false
-			}
-			if token.Type != filtering.TokenTypeWhitespace {
-				return token, true
-			}
-		}
-	}
-	token, ok := next()
-	if !ok {
-		return "unexpected end of query", int32(len(trimmed))
-	}
-	offset += token.Position.Offset
-	switch token.Type {
-	case filtering.TokenTypeAnd, filtering.TokenTypeOr, filtering.TokenTypeNot:
-		if _, more := next(); !more {
-			return fmt.Sprintf("expected a condition after %s", token.Value), offset
-		}
-	case filtering.TokenTypeNumber, filtering.TokenTypeHexNumber:
-		return fmt.Sprintf("%s is not a valid number", token.Value), offset
-	}
-	return fmt.Sprintf("unexpected %q", token.Value), offset
-}
-
-// describeTokenType names a token type the library expected in words, or
-// returns what unchanged when it is not a token type.
-func describeTokenType(what string) string {
-	switch filtering.TokenType(what) {
-	case filtering.TokenTypeWhitespace:
-		return "a space"
-	case filtering.TokenTypeText:
-		return "a word"
-	case filtering.TokenTypeString:
-		return "a quoted string"
-	case filtering.TokenTypeNumber, filtering.TokenTypeHexNumber:
-		return "a number"
-	}
-	if strings.ContainsAny(what, " ") {
-		return what
-	}
-	return fmt.Sprintf("%q", what)
-}
-
 // condition translates a boolean expression.
 func (t *queryTranslator) condition(e *expr.Expr) (string, error) {
 	t.depth++
@@ -469,6 +317,9 @@ func (t *queryTranslator) condition(e *expr.Expr) (string, error) {
 	// Only the root and the conditions it ANDs together are top level.
 	topLevel := t.topLevel
 	t.topLevel = false
+	prevMust := t.mustMatch
+	t.mustMatch = topLevel && !t.negated
+	defer func() { t.mustMatch = prevMust }()
 	call := e.GetCallExpr()
 	if call == nil {
 		// Bare text searches every indexed text part.
@@ -482,9 +333,15 @@ func (t *queryTranslator) condition(e *expr.Expr) (string, error) {
 		if branches := orBranches(e); topLevel && t.allIndexDriven(branches) {
 			return t.union(branches)
 		}
+		if !t.negated {
+			return t.orJunction(args)
+		}
 		return t.junction("OR", args, false)
 	case filtering.FunctionNot:
+		prevNegated := t.negated
+		t.negated = !t.negated
 		inner, err := t.condition(args[0])
+		t.negated = prevNegated
 		if err != nil {
 			return "", err
 		}
@@ -516,6 +373,21 @@ func (t *queryTranslator) junction(op string, args []*expr.Expr, topLevel bool) 
 	return strings.Join(parts, " "+op+" "), nil
 }
 
+// orJunction translates a positive OR, gating any AND or NOT arm that carries
+// positive provenance probes so probes from an unmatched arm never leak into
+// matched_in.
+func (t *queryTranslator) orJunction(args []*expr.Expr) (string, error) {
+	parts := make([]string, len(args))
+	for i, arg := range args {
+		part, err := t.translateORArm(arg)
+		if err != nil {
+			return "", err
+		}
+		parts[i] = "(" + part + ")"
+	}
+	return strings.Join(parts, " OR "), nil
+}
+
 // union translates a top-level OR whose branches can each be read through
 // an index as a UNION of the branches, so each branch drives its own read
 // instead of every pair being checked against the whole OR.
@@ -525,13 +397,184 @@ func (t *queryTranslator) union(branches []*expr.Expr) (string, error) {
 	t.inUnion = true
 	defer func() { t.inUnion = inUnion }()
 	for i, branch := range branches {
-		part, err := t.condition(branch)
+		part, err := t.translateORArm(branch)
 		if err != nil {
 			return "", err
 		}
 		parts[i] = "SELECT request.id FROM request WHERE " + part
 	}
 	return "request.id IN (" + strings.Join(parts, " UNION ") + ")", nil
+}
+
+// translateORArm translates one arm of a positive OR. Single positive leaves
+// record directly onto t.prov (zero extra gating overhead), whereas AND and
+// NOT arms with positive probes are recorded as a gated provenanceBranch so
+// their probes apply only to page pairs that satisfy the whole arm.
+func (t *queryTranslator) translateORArm(arm *expr.Expr) (string, error) {
+	call := arm.GetCallExpr()
+	if call == nil {
+		return t.condition(arm)
+	}
+	switch call.GetFunction() {
+	case filtering.FunctionAnd, filtering.FunctionFuzzyAnd:
+		conjuncts, err := t.collectANDConjuncts(arm, t.depth)
+		if err != nil {
+			return "", err
+		}
+		t.depth++
+		defer func() { t.depth-- }()
+		parts := make([]string, len(conjuncts))
+		branchConjuncts := make([]provenanceConjunct, 0, len(conjuncts))
+		hasProv := false
+		for i, c := range conjuncts {
+			prevProv := t.prov
+			prevText := t.text
+			argStart := len(t.args)
+			var childProv matchProvenance
+			t.prov = &childProv
+			t.text = false
+			part, err := t.condition(c)
+			childText := t.text
+			t.text = prevText || childText
+			t.prov = prevProv
+			if err != nil {
+				return "", err
+			}
+			parts[i] = "(" + part + ")"
+			if childProv.hasAny() {
+				hasProv = true
+			}
+			branchConjuncts = append(branchConjuncts, provenanceConjunct{
+				sql:           part,
+				args:          slices.Clone(t.args[argStart:]),
+				hasText:       childText,
+				iffProvenance: childProv.hasAny() && t.isProvenanceIFF(c),
+				provenance:    childProv,
+			})
+		}
+		if hasProv {
+			t.prov.branches = append(t.prov.branches, provenanceBranch{conjuncts: branchConjuncts})
+		}
+		return strings.Join(parts, " AND "), nil
+
+	case filtering.FunctionNot:
+		prevProv := t.prov
+		prevText := t.text
+		argStart := len(t.args)
+		var childProv matchProvenance
+		t.prov = &childProv
+		t.text = false
+		part, err := t.condition(arm)
+		childText := t.text
+		t.text = prevText || childText
+		t.prov = prevProv
+		if err != nil {
+			return "", err
+		}
+		if childProv.hasAny() {
+			t.prov.branches = append(t.prov.branches, provenanceBranch{
+				conjuncts: []provenanceConjunct{{
+					sql:           part,
+					args:          slices.Clone(t.args[argStart:]),
+					hasText:       childText,
+					iffProvenance: t.isProvenanceIFF(arm),
+					provenance:    childProv,
+				}},
+			})
+		}
+		return part, nil
+
+	default:
+		return t.condition(arm)
+	}
+}
+
+func (t *queryTranslator) collectANDConjuncts(e *expr.Expr, depth int) ([]*expr.Expr, error) {
+	call := e.GetCallExpr()
+	if call == nil || (call.GetFunction() != filtering.FunctionAnd && call.GetFunction() != filtering.FunctionFuzzyAnd) {
+		return []*expr.Expr{e}, nil
+	}
+	depth++
+	if depth > maxQueryDepth {
+		return nil, t.errorAt(e, "query nests more than %d conditions; use fewer conditions or less nesting", maxQueryDepth)
+	}
+	var out []*expr.Expr
+	for _, arg := range call.GetArgs() {
+		sub, err := t.collectANDConjuncts(arg, depth)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, sub...)
+	}
+	return out, nil
+}
+
+// isProvenanceIFF reports whether a pair satisfies positive expression e if
+// and only if evaluating e's matchProvenance produces a non-zero matchSource.
+func (t *queryTranslator) isProvenanceIFF(e *expr.Expr) bool {
+	call := e.GetCallExpr()
+	if call == nil {
+		return true
+	}
+	args := call.GetArgs()
+	switch fn := call.GetFunction(); fn {
+	case filtering.FunctionOr:
+		for _, arg := range args {
+			if !t.isProvenanceIFF(arg) {
+				return false
+			}
+		}
+		return len(args) > 0
+	case filtering.FunctionNot:
+		if len(args) != 1 {
+			return false
+		}
+		inner := args[0].GetCallExpr()
+		if inner != nil && inner.GetFunction() == filtering.FunctionNot && len(inner.GetArgs()) == 1 {
+			return t.isProvenanceIFF(inner.GetArgs()[0])
+		}
+		return false
+	case filtering.FunctionHas:
+		if len(args) != 2 {
+			return false
+		}
+		name, _, err := t.fieldName(args[0])
+		if err != nil {
+			return false
+		}
+		switch trafficFields[name].kind {
+		case fieldIndexedText, fieldMetadata, fieldFinding, fieldTestCase, fieldMessageText:
+			return true
+		}
+		return false
+	case regexFunction:
+		if len(args) != 2 {
+			return false
+		}
+		name, _, err := t.fieldName(args[0])
+		if err != nil {
+			return false
+		}
+		switch trafficFields[name].kind {
+		case fieldIndexedText, fieldMetadata, fieldFinding, fieldTestCase, fieldMessageText:
+			return true
+		}
+		return false
+	default:
+		op, ok := comparisonOperators[fn]
+		if !ok || op == "!=" || len(args) != 2 {
+			return false
+		}
+		name, _, err := t.fieldName(args[0])
+		if err != nil {
+			return false
+		}
+		switch trafficFields[name].kind {
+		case fieldMetadata, fieldFinding, fieldTestCase:
+			return true
+		}
+		return false
+	}
 }
 
 // orBranches returns the branches of an OR, with nested ORs flattened.
@@ -573,19 +616,41 @@ func (t *queryTranslator) indexDriven(e *expr.Expr) bool {
 	case filtering.FunctionOr:
 		return t.allIndexDriven(orBranches(e))
 	case filtering.FunctionHas:
-		name, _, err := t.fieldName(args[0])
+		name, path, err := t.fieldName(args[0])
 		if err != nil {
 			return false
 		}
 		kind := trafficFields[name].kind
+		if kind == fieldFinding {
+			return len(path) == 0
+		}
+		if kind == fieldTestCase {
+			return len(path) == 0 || (len(path) == 1 && path[0] == "tags")
+		}
+		if kind == fieldMessageText {
+			return len(path) == 0
+		}
 		return kind == fieldIndexedText || kind == fieldMetadata || kind == fieldLink || kind == fieldHighlight
 	case regexFunction:
-		// A regex on indexed text reads its candidates from the index.
+		// A regex on indexed text reads its candidates from the index; a
+		// regex on finding or test_case reads their small tables via an IN set.
 		if len(args) != 2 {
 			return false
 		}
-		name, _, err := t.fieldName(args[0])
-		return err == nil && trafficFields[name].kind == fieldIndexedText
+		name, path, err := t.fieldName(args[0])
+		if err != nil {
+			return false
+		}
+		switch trafficFields[name].kind {
+		case fieldIndexedText, fieldMessageText:
+			return len(path) == 0
+		case fieldFinding:
+			return len(path) == 0 || (len(path) == 1 && path[0] == "severity")
+		case fieldTestCase:
+			return len(path) == 0 || (len(path) == 1 && (path[0] == "category" || path[0] == "tags"))
+		default:
+			return false
+		}
 	default:
 		op, ok := comparisonOperators[function]
 		if !ok || len(args) != 2 {
@@ -604,6 +669,19 @@ func (t *queryTranslator) indexDriven(e *expr.Expr) bool {
 			}
 			_, run := armoryRunText(jsonPath, args[1])
 			return run && op == "="
+		case field.kind == fieldFinding:
+			if len(path) == 0 || (len(path) == 1 && path[0] == "severity") {
+				return op == "="
+			}
+			if len(path) == 1 && path[0] == "cvss_score" {
+				return op != "!="
+			}
+			return false
+		case field.kind == fieldTestCase:
+			if len(path) == 0 || (len(path) == 1 && path[0] == "category") {
+				return op == "="
+			}
+			return false
 		case field.kind == fieldLink, field.kind == fieldSitemap, field.kind == fieldHighlight, field.kind == fieldID:
 			return op == "="
 		case field.kind == fieldNumber:
@@ -648,9 +726,12 @@ func (t *queryTranslator) has(e, lhs, rhs *expr.Expr) (string, error) {
 		// An unquoted note:* means the pair has a note. Any other value,
 		// including a quoted "*", stays a text search.
 		if name == "note" && t.sourceToken(rhs) == "*" {
+			t.recordNoteProbe(noteProbePresence, "")
 			return noteExists, nil
 		}
 		return t.textMatch(rhs, field.column)
+	case fieldMessageText:
+		return t.messageHas(lhs, rhs, name, field.messageKind, path)
 	case fieldExactText:
 		return "", t.errorAt(e, "operator : is not supported on %s; use = or !=, with * at the start or end", name)
 	case fieldMetadata:
@@ -665,11 +746,16 @@ func (t *queryTranslator) has(e, lhs, rhs *expr.Expr) (string, error) {
 			}
 			// json_type is NULL only when the key is absent; a JSON null
 			// value has the type 'null'.
+			t.recordMetadataProbe(metadataProbe{kind: metadataProbePresent, path: slices.Clone(path)})
 			t.bind(jsonPath)
 			return "json_type(" + field.column + ", ?) IS NOT NULL", nil
 		}
 		// metadata:"text" searches the whole indexed metadata.
 		return t.textMatch(rhs, field.column)
+	case fieldFinding:
+		return t.findingHas(e, lhs, rhs, path)
+	case fieldTestCase:
+		return t.testCaseHas(e, lhs, rhs, path)
 	case fieldLink:
 		if len(path) > 0 {
 			return "", t.errorAt(lhs, "field %q has no member %q", name, path[0])
@@ -718,32 +804,36 @@ func (t *queryTranslator) textMatch(e *expr.Expr, column string) (string, error)
 	var search string
 	switch column {
 	case "":
+		t.recordBareText(term)
 		// The body index decides the plan, and a walk bounds the
-		// annotation index search to the same window.
+		// annotation index search to the same window. Findings and test
+		// cases are small tables scanned directly through their link tables
+		// under both plans.
 		t.windowed = t.walks(bodyCandidates(bodyColumns, term, phrase))
-		// One IN over the union, not an OR of two INs, so SQLite builds a
-		// single match set and still drives the page from it.
+		// One IN over the union, not an OR of several INs, so SQLite builds
+		// a single match set and still drives the page from it.
 		search = t.bodySearch(bodyColumns, "", term, phrase) +
-			" UNION " + t.indexSearch("traffic_annotation_index", phrase)
+			" UNION " + t.indexSearch("traffic_annotation_index", phrase) +
+			" UNION " + t.messageSearch("", term, phrase) +
+			" UNION " + t.findingTextSearch(term) +
+			" UNION " + t.testCaseTextSearch(term)
 		t.windowed = false
 	case "note", "metadata":
+		if column == "note" {
+			t.recordNoteProbe(noteProbeText, term)
+		} else {
+			t.recordMetadataProbe(metadataProbe{kind: metadataProbeText, value: term})
+		}
 		search = t.indexSearch("traffic_annotation_index", column+" : "+phrase)
 	default:
+		if col, ok := parseBodyIndexColumn(column); ok {
+			t.recordHTTPProbe(col, false, term)
+		}
 		t.windowed = t.walks(bodyCandidates(column, term, phrase))
 		search = t.bodySearch(column, column, term, phrase)
 		t.windowed = false
 	}
 	return "request.id IN (" + search + ")", nil
-}
-
-// bodyCandidates returns the FTS5 expression whose matches in the body
-// index columns of filter are the candidates bodySearch finds for term,
-// which phrase quotes.
-func bodyCandidates(filter, term, phrase string) string {
-	if repeatsTrigram(term) {
-		return filter + " : (" + strings.Join(uniqueTrigramPhrases(termTrigrams(term)), " AND ") + ")"
-	}
-	return filter + " : " + phrase
 }
 
 // bodySearch selects the ids of pairs whose body index text in the columns
@@ -777,41 +867,6 @@ func (t *queryTranslator) bodySearch(filter, column, term, phrase string) string
 		" ELSE EXISTS (SELECT 1 FROM traffic_index WHERE traffic_index MATCH ? AND traffic_index.rowid = k.id) END"
 }
 
-// repeatsTrigram reports whether term has a trigram more than once, ignoring
-// case as the index does. Go's case folding is close to FTS5's but not the
-// same, so it only decides how bodySearch searches, never what matches.
-func repeatsTrigram(term string) bool {
-	trigrams := termTrigrams(strings.ToLower(term))
-	return len(uniqueTrigramPhrases(trigrams)) < len(trigrams)
-}
-
-// termTrigrams returns the trigrams the index's tokenizer makes of term, in
-// order and as written.
-func termTrigrams(term string) []string {
-	runes := []rune(term)
-	trigrams := make([]string, 0, max(len(runes)-2, 0))
-	for i := 0; i+3 <= len(runes); i++ {
-		trigrams = append(trigrams, string(runes[i:i+3]))
-	}
-	return trigrams
-}
-
-// uniqueTrigramPhrases returns each different trigram once, in first
-// appearance order, quoted as an FTS5 phrase. Trigrams that differ only in
-// case stay apart, so FTS5 folds each one itself.
-func uniqueTrigramPhrases(trigrams []string) []string {
-	seen := make(map[string]bool, len(trigrams))
-	var phrases []string
-	for _, trigram := range trigrams {
-		if seen[trigram] {
-			continue
-		}
-		seen[trigram] = true
-		phrases = append(phrases, `"`+strings.ReplaceAll(trigram, `"`, `""`)+`"`)
-	}
-	return phrases
-}
-
 // bodyColumns is the column filter on every body index match. Body index rows
 // written before the annotation index still hold note and metadata text, which
 // must never match (docs/adr/2026-10-14-search-index-splits-annotations-from-bodies.md).
@@ -841,44 +896,17 @@ func (t *queryTranslator) afterBound(table string) string {
 	return " AND " + table + ".rowid >= (SELECT min(id) FROM traffic_index_key WHERE request_id > ?)"
 }
 
-// textTerm returns the text of a quoted string, an unquoted word, or a number
-// as written in the query.
-func (t *queryTranslator) textTerm(e *expr.Expr) (string, bool) {
-	if text, ok := literalText(e); ok {
-		return text, true
-	}
-	switch e.GetConstExpr().GetConstantKind().(type) {
-	case *expr.Constant_Int64Value, *expr.Constant_DoubleValue, *expr.Constant_Uint64Value:
-		return t.sourceToken(e), true
-	}
-	return "", false
-}
-
-// sourceToken returns the query text of e from its position up to the next
-// space or parenthesis.
-func (t *queryTranslator) sourceToken(e *expr.Expr) string {
-	start := t.lead + int(t.positions[e.GetId()])
-	if start > len(t.raw) {
-		return ""
-	}
-	token := t.raw[start:]
-	if end := strings.IndexAny(token, " \t\r\n\v\f()"); end >= 0 {
-		token = token[:end]
-	}
-	return token
-}
-
 func (t *queryTranslator) comparison(e *expr.Expr, op string, lhs, rhs *expr.Expr) (string, error) {
 	name, field, path, err := t.field(lhs)
 	if err != nil {
 		return "", err
 	}
-	if field.kind != fieldMetadata && len(path) > 0 {
+	if field.kind != fieldMetadata && field.kind != fieldFinding && field.kind != fieldTestCase && len(path) > 0 {
 		return "", t.errorAt(lhs, "field %q has no member %q", name, path[0])
 	}
 
 	switch field.kind {
-	case fieldIndexedText:
+	case fieldIndexedText, fieldMessageText:
 		return "", t.errorAt(e, "operator %s is not supported on %s; use :, for example %s:\"text\"", op, name, name)
 
 	case fieldExactText:
@@ -889,7 +917,7 @@ func (t *queryTranslator) comparison(e *expr.Expr, op string, lhs, rhs *expr.Exp
 		if !ok {
 			return "", t.errorAt(rhs, "%s needs a text value, for example %s = \"value\"", name, name)
 		}
-		return negate(op, t.matchExactText(field, value)), nil
+		return negate(op, t.matchExactText(field.column, field.foldCase, value)), nil
 
 	case fieldInteger:
 		value := rhs.GetConstExpr()
@@ -918,6 +946,12 @@ func (t *queryTranslator) comparison(e *expr.Expr, op string, lhs, rhs *expr.Exp
 			cond = "(" + cond + ") AND id >= ?"
 		}
 		return cond, nil
+
+	case fieldFinding:
+		return t.findingComparison(e, op, lhs, rhs, path)
+
+	case fieldTestCase:
+		return t.testCaseComparison(e, op, lhs, rhs, path)
 
 	case fieldLink:
 		if op != "=" && op != "!=" {
@@ -992,12 +1026,25 @@ func (t *queryTranslator) comparison(e *expr.Expr, op string, lhs, rhs *expr.Exp
 		if run, ok := armoryRunText(jsonPath, rhs); ok {
 			// The same match as metadataEquals for a string, through the
 			// run index.
+			if op == "=" {
+				t.recordMetadataProbe(metadataProbe{
+					kind:   metadataProbeEquals,
+					path:   slices.Clone(path),
+					eqKind: metaValString,
+					strVal: run,
+				})
+			}
 			t.bind(run)
 			return negate(op, "("+armoryRunKey+" = ? AND json_type(metadata, '"+armoryRunPath+"') = 'text')"), nil
 		}
-		cond, err := t.metadataEquals(rhs, jsonPath)
+		cond, err := t.metadataEquals(field.column, false, rhs, jsonPath)
 		if err != nil {
 			return "", err
+		}
+		if op == "=" {
+			if probe, ok := metadataEqualsProbe(path, rhs); ok {
+				t.recordMetadataProbe(probe)
+			}
 		}
 		return negate(op, cond), nil
 	}
@@ -1018,109 +1065,6 @@ func (t *queryTranslator) field(e *expr.Expr) (string, trafficField, []string, e
 	return name, field, path, nil
 }
 
-// fieldName returns the root field name and any .member path of a field
-// reference.
-func (t *queryTranslator) fieldName(e *expr.Expr) (string, []string, error) {
-	var path []string
-	for {
-		switch kind := e.GetExprKind().(type) {
-		case *expr.Expr_IdentExpr:
-			return kind.IdentExpr.GetName(), path, nil
-		case *expr.Expr_SelectExpr:
-			path = append([]string{kind.SelectExpr.GetField()}, path...)
-			e = kind.SelectExpr.GetOperand()
-		default:
-			return "", nil, t.errorAt(e, "expected a field name before the comparison")
-		}
-	}
-}
-
-// literalText returns the text of a quoted string or an unquoted word such as
-// GET, /api/v1, or a.example.com.
-func literalText(e *expr.Expr) (string, bool) {
-	switch kind := e.GetExprKind().(type) {
-	case *expr.Expr_ConstExpr:
-		if s, ok := kind.ConstExpr.GetConstantKind().(*expr.Constant_StringValue); ok {
-			return s.StringValue, true
-		}
-	case *expr.Expr_IdentExpr:
-		return kind.IdentExpr.GetName(), true
-	case *expr.Expr_SelectExpr:
-		operand, ok := literalText(kind.SelectExpr.GetOperand())
-		if !ok {
-			return "", false
-		}
-		return operand + "." + kind.SelectExpr.GetField(), true
-	}
-	return "", false
-}
-
-func (t *queryTranslator) bind(values ...any) {
-	t.args = append(t.args, values...)
-}
-
-// negate wraps cond in NOT for !=. A NULL comparison counts as no match, so
-// NOT of it is a match.
-func negate(op, cond string) string {
-	if op == "!=" {
-		return "NOT coalesce((" + cond + "), 0)"
-	}
-	return cond
-}
-
-// compare treats != as NOT =, so a pair without a value, such as an in-flight
-// pair's status code, matches != like it matches NOT.
-func (t *queryTranslator) compare(column, op string, value any) string {
-	t.bind(value)
-	if op == "!=" {
-		return negate(op, column+" = ?")
-	}
-	return column + " " + op + " ?"
-}
-
-// matchExactText matches the field's column against value with exact case,
-// or ignoring ASCII case when the field sets foldCase. A * at the start or end of value matches
-// any run of characters there. It never uses LIKE, which ignores case and
-// treats % and _ as wildcards.
-func (t *queryTranslator) matchExactText(field trafficField, value string) string {
-	column, foldCase := field.column, field.foldCase
-	// NOCASE folds ASCII only, which suits tokens such as methods, and lets
-	// an equality read an index declared with the same collation.
-	collate := ""
-	if foldCase {
-		collate = " COLLATE NOCASE"
-	}
-	core := value
-	leadingWildcard := strings.HasPrefix(core, "*")
-	if leadingWildcard {
-		core = core[1:]
-	}
-	trailingWildcard := strings.HasSuffix(core, "*")
-	if trailingWildcard {
-		core = core[:len(core)-1]
-	}
-	switch {
-	case (leadingWildcard || trailingWildcard) && core == "":
-		return column + " IS NOT NULL"
-	case leadingWildcard && trailingWildcard:
-		t.bind(core)
-		if foldCase {
-			// instr has no collation; upper folds ASCII, as NOCASE does.
-			return "instr(upper(" + column + "), upper(?)) > 0"
-		}
-		return "instr(" + column + ", ?) > 0"
-	case trailingWildcard:
-		t.bind(core, core)
-		return "substr(" + column + ", 1, length(?)) = ?" + collate
-	case leadingWildcard:
-		t.bind(core, core)
-		return "substr(" + column + ", -length(?)) = ?" + collate
-	default:
-		t.bind(core)
-		return column + " = ?" + collate
-	}
-}
-
 // linkTargetID returns the id of the launchpad, finding or test case (noun)
 // that a quoted string names for the field name.
 func (t *queryTranslator) linkTargetID(e *expr.Expr, name, noun string) (uuid.UUID, error) {
@@ -1133,70 +1077,6 @@ func (t *queryTranslator) linkTargetID(e *expr.Expr, name, noun string) (uuid.UU
 		return uuid.Nil, t.errorAt(e, "%q is not a %s id; use a %s UUID", value.StringValue, noun, noun)
 	}
 	return id, nil
-}
-
-func (t *queryTranslator) timestamp(e *expr.Expr, name string) (time.Time, error) {
-	value := e
-	if call := e.GetCallExpr(); call != nil && call.GetFunction() == filtering.FunctionTimestamp && len(call.GetArgs()) == 1 {
-		value = call.GetArgs()[0]
-	}
-	text := value.GetConstExpr().GetStringValue()
-	if _, ok := value.GetConstExpr().GetConstantKind().(*expr.Constant_StringValue); !ok {
-		return time.Time{}, t.errorAt(e, "%s needs an RFC 3339 timestamp, for example %s > \"2024-01-02T15:04:05Z\"", name, name)
-	}
-	parsed, err := time.Parse(time.RFC3339Nano, text)
-	if err != nil {
-		return time.Time{}, t.errorAt(value, "%q is not an RFC 3339 timestamp, for example \"2024-01-02T15:04:05Z\"", text)
-	}
-	return parsed, nil
-}
-
-func (t *queryTranslator) metadataPath(lhs *expr.Expr, keys []string) (string, error) {
-	var b strings.Builder
-	b.WriteString("$")
-	for _, key := range keys {
-		if strings.ContainsAny(key, `"\`) {
-			return "", t.errorAt(lhs, "metadata key %q cannot contain a quote or backslash", key)
-		}
-		b.WriteString(`."`)
-		b.WriteString(key)
-		b.WriteString(`"`)
-	}
-	return b.String(), nil
-}
-
-// metadataEquals compares the JSON value at path with a query value. A string
-// matches only a JSON string, a number only a JSON number, and true, false,
-// and null only the JSON literal.
-func (t *queryTranslator) metadataEquals(rhs *expr.Expr, path string) (string, error) {
-	column := trafficFields["metadata"].column
-	var jsonTypes string
-	var value any
-	switch kind := rhs.GetExprKind().(type) {
-	case *expr.Expr_ConstExpr:
-		switch constant := kind.ConstExpr.GetConstantKind().(type) {
-		case *expr.Constant_StringValue:
-			jsonTypes, value = "('text')", constant.StringValue
-		case *expr.Constant_Int64Value:
-			jsonTypes, value = "('integer', 'real')", constant.Int64Value
-		case *expr.Constant_DoubleValue:
-			jsonTypes, value = "('integer', 'real')", constant.DoubleValue
-		}
-	case *expr.Expr_IdentExpr:
-		switch name := kind.IdentExpr.GetName(); name {
-		case "true", "false", "null":
-			t.bind(path)
-			return "json_type(" + column + ", ?) = '" + name + "'", nil
-		default:
-			// An unquoted word is a string.
-			jsonTypes, value = "('text')", name
-		}
-	}
-	if value == nil {
-		return "", t.errorAt(rhs, "metadata keys compare with a string, number, true, false, or null")
-	}
-	t.bind(path, path, value)
-	return "(json_type(" + column + ", ?) IN " + jsonTypes + " AND json_extract(" + column + ", ?) = ?)", nil
 }
 
 // armoryRunText returns the string a comparison of the metadata key at path
@@ -1239,19 +1119,4 @@ func idFloor(at time.Time) string {
 		id[i] = byte(ms >> (8 * (5 - i)))
 	}
 	return id.String()
-}
-
-// sqlEpochSeconds converts a timestamp column to Unix seconds. The SQLite
-// driver stores time.Time as Go's time.String() text, for example
-// "2024-01-02 03:04:05.123 +0400 +04", which SQLite date functions do not
-// read. The expression reads the date, fraction, and offset parts itself.
-// NULL columns stay NULL.
-func sqlEpochSeconds(column string) string {
-	x := column
-	zone := "19+instr(substr(" + x + ",20),' ')"
-	return "(unixepoch(substr(" + x + ",1,19))" +
-		" + coalesce(CASE WHEN substr(" + x + ",20,1)='.' THEN CAST('0'||substr(" + x + ",20,instr(substr(" + x + ",20),' ')-1) AS REAL) END,0)" +
-		" - (CASE substr(" + x + "," + zone + "+1,1) WHEN '-' THEN -1 ELSE 1 END)" +
-		" * (CAST(substr(" + x + "," + zone + "+2,2) AS INTEGER)*3600" +
-		" + CAST(substr(" + x + "," + zone + "+4,2) AS INTEGER)*60))"
 }

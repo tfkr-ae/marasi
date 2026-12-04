@@ -1,13 +1,11 @@
 package service
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -51,6 +49,7 @@ type streamMessageWithText struct {
 type streamMessageList struct {
 	Items      []streamMessageResponse `json:"items"`
 	NextCursor *uuid.UUID              `json:"next_cursor"`
+	Index      trafficIndex            `json:"index"`
 }
 
 func streamMessageFromDomain(message domain.StreamMessage) streamMessageResponse {
@@ -136,16 +135,31 @@ func addStreamRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycl
 			writeJSON(w, r, http.StatusNotFound, map[string]string{"error": "not_found"})
 			return
 		}
-		messages, next, err := proxy.StreamRepo.ListStreamMessages(pairID, cursor, limit)
-		if err != nil {
+		page, err := proxy.StreamRepo.QueryStreamMessagesContext(r.Context(), pairID, domain.StreamMessageQuery{
+			Text:   r.URL.Query().Get("q"),
+			Cursor: cursor,
+			Limit:  limit,
+		})
+		var queryErr *domain.QueryError
+		switch {
+		case r.Context().Err() != nil:
+			return // the client went away; nobody reads the answer
+		case errors.As(err, &queryErr):
+			writeJSON(w, r, http.StatusBadRequest, invalidQuery{Error: "invalid_query", Message: queryErr.Message, Position: queryErr.Position})
+			return
+		case err != nil:
 			writeJSON(w, r, http.StatusInternalServerError, map[string]string{"error": "internal_server_error"})
 			return
 		}
-		items := make([]streamMessageResponse, len(messages))
-		for i, message := range messages {
+		items := make([]streamMessageResponse, len(page.Items))
+		for i, message := range page.Items {
 			items[i] = streamMessageFromDomain(*message)
 		}
-		writeJSON(w, r, http.StatusOK, streamMessageList{Items: items, NextCursor: next})
+		writeJSON(w, r, http.StatusOK, streamMessageList{
+			Items:      items,
+			NextCursor: page.NextCursor,
+			Index:      trafficIndex{Complete: page.Complete[domain.JobMessageIndex]},
+		})
 	})
 
 	mux.HandleFunc("GET /stream/{pair_id}/message/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -178,7 +192,7 @@ func addStreamRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycl
 			return
 		}
 		item := streamMessageWithText{streamMessageResponse: streamMessageFromDomain(*message)}
-		if proxy.TrafficRepo != nil && payloadDecoded(message) {
+		if proxy.TrafficRepo != nil && stream.PayloadDecoded(message.Compressed, message.Metadata) {
 			if row, err := proxy.TrafficRepo.GetRequestResponseRow(pairID); err == nil {
 				text, form, ok, err := streamTextSubject(proxy, row, message).TextIn(message.Payload, want)
 				if err != nil {
@@ -287,19 +301,6 @@ func writeStreamControlError(w http.ResponseWriter, r *http.Request, proxy *mara
 	}
 }
 
-// payloadDecoded reports whether message's stored payload is decoded: it
-// was not compressed, or was compressed with an encoding Marasi decodes and
-// decoded without error. A payload stored as the compressed bytes has no
-// text form.
-func payloadDecoded(message *domain.StreamMessage) bool {
-	if !message.Compressed {
-		return true
-	}
-	encoding, _ := message.Metadata["encoding"].(string)
-	_, failed := message.Metadata["inflate_error"]
-	return stream.Decodable(encoding) && !failed
-}
-
 // streamTextSubject is what decides the text form of message, stored in
 // the pair row: the pair's request path, the message's direction and
 // envelope flags, and the content type of the pair's head in that
@@ -356,23 +357,8 @@ func writeTextFormError(w http.ResponseWriter, r *http.Request, code string, err
 }
 
 // streamContentType is the content type of the pair's head in direction.
-// A response message is read by the request's content type while the
-// streamed response is not yet stored, which happens when it ends.
 func streamContentType(row *domain.RequestResponseRow, direction string) string {
-	if direction == domain.StreamDirectionResponse && row.Response.ContentType != "" {
-		return row.Response.ContentType
-	}
-	// A stored HTTP/2 head has its pseudo-header fields as lines, which a
-	// MIME header reader refuses, so the lines are read one by one.
-	head, _, _ := bytes.Cut(row.Request.Raw, []byte("\r\n\r\n"))
-	lines := bytes.Split(head, []byte("\r\n"))
-	for _, line := range lines[1:] {
-		name, value, ok := bytes.Cut(line, []byte(":"))
-		if ok && len(name) > 0 && strings.EqualFold(string(name), "content-type") {
-			return strings.TrimSpace(string(value))
-		}
-	}
-	return ""
+	return stream.HeadContentType(row.Request.Raw, row.Response.Raw, row.Response.ContentType, direction == domain.StreamDirectionResponse)
 }
 
 // Streamed pair events (spec: Control API, CLI and events). The stream.

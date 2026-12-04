@@ -2,6 +2,7 @@ package db
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -184,13 +185,30 @@ func (repo *Repository) GetLaunchpadRequests(id uuid.UUID, trafficQuery string, 
 
 	var dbRequests []*dbRequestResponseSummary
 	var jobs map[domain.JobName]bool
+	var matchedByID map[uuid.UUID][]string
 	err = repo.inReadTx(func(tx *sqlx.Tx) error {
 		read, err := listCompleteness(tx, match)
 		if err != nil {
 			return err
 		}
 		jobs = read
-		return tx.Select(&dbRequests, query, append(slices.Clone(match.args), orderArgs...)...)
+		if err := tx.Select(&dbRequests, query, append(slices.Clone(match.args), orderArgs...)...); err != nil {
+			return err
+		}
+		if matching.provenance.hasAny() && len(dbRequests) > 0 {
+			pageRows := make([]provenancePageRow, len(dbRequests))
+			for i, dbReq := range dbRequests {
+				pageRows[i] = provenancePageRow{
+					id:       dbReq.ID,
+					metadata: map[string]any(dbReq.Metadata),
+				}
+			}
+			matchedByID, err = computeMatchedIn(context.Background(), tx, matching.provenance, pageRows, jobs)
+			if err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("getting launchpad requests: %w", err)
@@ -198,7 +216,11 @@ func (repo *Repository) GetLaunchpadRequests(id uuid.UUID, trafficQuery string, 
 
 	domainRequests := make([]*domain.RequestResponseSummary, len(dbRequests))
 	for i, dbReq := range dbRequests {
-		domainRequests[i] = toDomainRequestResponseSummary(dbReq)
+		item := toDomainRequestResponseSummary(dbReq)
+		if matchedByID != nil {
+			item.MatchedIn = matchedByID[item.ID]
+		}
+		domainRequests[i] = item
 	}
 	return domainRequests, jobs, nil
 }

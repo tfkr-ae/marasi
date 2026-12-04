@@ -14,20 +14,24 @@ import (
 	"github.com/tfkr-ae/marasi/domain"
 )
 
+// streamMessagePageItem is one item in a GET /stream/{pair_id}/message page.
+type streamMessagePageItem struct {
+	ID         uuid.UUID      `json:"id"`
+	PairID     uuid.UUID      `json:"pair_id"`
+	Direction  string         `json:"direction"`
+	Framing    string         `json:"framing"`
+	Flags      *int           `json:"flags"`
+	Payload    []byte         `json:"payload"`
+	Compressed bool           `json:"compressed"`
+	CreatedAt  time.Time      `json:"created_at"`
+	Metadata   map[string]any `json:"metadata"`
+}
+
 // streamMessagePage is a page of GET /stream/{pair_id}/message.
 type streamMessagePage struct {
-	Items []struct {
-		ID         uuid.UUID      `json:"id"`
-		PairID     uuid.UUID      `json:"pair_id"`
-		Direction  string         `json:"direction"`
-		Framing    string         `json:"framing"`
-		Flags      *int           `json:"flags"`
-		Payload    []byte         `json:"payload"`
-		Compressed bool           `json:"compressed"`
-		CreatedAt  time.Time      `json:"created_at"`
-		Metadata   map[string]any `json:"metadata"`
-	} `json:"items"`
-	NextCursor *uuid.UUID `json:"next_cursor"`
+	Items      []streamMessagePageItem `json:"items"`
+	NextCursor *uuid.UUID              `json:"next_cursor"`
+	Index      trafficIndex            `json:"index"`
 }
 
 func TestStreamMessageRoutes(t *testing.T) {

@@ -43,6 +43,19 @@ func Decodable(encoding string) bool {
 	return false
 }
 
+// PayloadDecoded reports whether a stored stream message's payload is decoded:
+// it was not compressed, or was compressed with an encoding Marasi decodes and
+// decoded without an inflate error. A payload stored as compressed bytes has no
+// text form and is not indexed as text.
+func PayloadDecoded(compressed bool, metadata map[string]any) bool {
+	if !compressed {
+		return true
+	}
+	encoding, _ := metadata["encoding"].(string)
+	_, failed := metadata["inflate_error"]
+	return Decodable(encoding) && !failed
+}
+
 // Decompress decodes payload compressed with encoding, a Decodable one. It
 // reads at most limit+1 bytes of output, so a payload that decodes past
 // limit costs no more than one at it; that is an error starting "too

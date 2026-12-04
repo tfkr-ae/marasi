@@ -19,6 +19,7 @@ import (
 func init() {
 	streamMessagesCmd.Flags().StringVar(&streamMessagesLimit, "limit", "200", "Maximum number of items to return, from 1 to 500")
 	streamMessagesCmd.Flags().StringVar(&streamMessagesCursor, "cursor", "", "ID of the last message of the page before, to fetch the next page")
+	streamMessagesCmd.Flags().StringVarP(&streamMessagesQuery, "query", "q", "", "Query messages with an AIP-160 query (payload, metadata, direction, framing, flags, length, compressed, created_at)")
 	streamInjectCmd.Flags().StringVar(&streamInjectDirection, "direction", "", "Direction to inject into: request (toward the origin) or response (toward the client). Required")
 	streamInjectCmd.Flags().StringVar(&streamInjectFile, "file", "", "Read the message's payload from a file. If omitted, use piped stdin or an empty payload")
 	streamInjectCmd.Flags().BoolVar(&streamInjectText, "text", false, "Read the message as its text form (for protobuf, the named form when a schema defines the pair's method and protoscope text otherwise; the text for JSON codecs), which the instance encodes; text that does not parse is refused with its line and column")
@@ -57,6 +58,7 @@ func checkTextForm(form string) error {
 
 var streamMessagesLimit string
 var streamMessagesCursor string
+var streamMessagesQuery string
 
 // streamMessage is a stream message as the control API returns it.
 type streamMessage struct {
@@ -80,7 +82,26 @@ type streamMessage struct {
 var streamMessagesCmd = &cobra.Command{
 	Use:   "messages PAIR_ID",
 	Short: "List a streamed pair's stream messages, oldest first",
-	Args:  cobra.ExactArgs(1),
+	Long: `List a streamed pair's stream messages, oldest first.
+
+-q/--query narrows the pair's messages with an AIP-160 query over:
+  bare text               search payload and metadata (at least 3 characters)
+  payload:"..."           search payload text (at least 3 characters; protobuf decoded to text form, UTF-8 text framings included, capped at 256 KB)
+  regex(payload, "...")   RE2 match over payload (needs a 3-character literal)
+  metadata:"..."          search metadata JSON text (at least 3 characters)
+  metadata.<key>          compare JSON key (=, !=, :*, regex)
+  direction               request or response (=, !=, leading/trailing *, regex)
+  framing                 grpc, grpc-web, connect, sse or ndjson (=, !=, leading/trailing *, regex)
+  flags                   nullable envelope flags byte (=, !=, <, <=, >, >=, flags:* for presence)
+  length                  payload byte length (=, !=, <, <=, >, >=)
+  compressed              boolean (= true|false, != true|false)
+  created_at              RFC 3339 timestamp comparisons (=, !=, <, <=, >, >=)
+
+Combine conditions with AND, OR, NOT and parentheses.`,
+	Example: `  marasi stream messages "$PAIR_ID"
+  marasi stream messages "$PAIR_ID" -q 'direction = "response" AND framing = "grpc"'
+  marasi stream messages "$PAIR_ID" -q 'flags:* AND regex(payload, "token=\\w+")'`,
+	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		id, err := parseServiceID(args[0])
 		if err != nil {
@@ -94,6 +115,9 @@ var streamMessagesCmd = &cobra.Command{
 		if err := setCursorQuery(query, streamMessagesCursor); err != nil {
 			return err
 		}
+		if cmd.Flags().Changed("query") {
+			query.Set("q", streamMessagesQuery)
+		}
 		body, err := runControlRequest(cmd, http.MethodGet, "/stream/"+id+"/message?"+query.Encode(), "listing stream messages", nil)
 		if err != nil {
 			return err
@@ -105,6 +129,9 @@ var streamMessagesCmd = &cobra.Command{
 		var page struct {
 			Items      []streamMessage `json:"items"`
 			NextCursor *string         `json:"next_cursor"`
+			Index      *struct {
+				Complete bool `json:"complete"`
+			} `json:"index"`
 		}
 		if err := json.Unmarshal(body, &page); err != nil {
 			return fmt.Errorf("decoding stream messages: %w", err)
@@ -117,7 +144,12 @@ var streamMessagesCmd = &cobra.Command{
 			return err
 		}
 		if page.NextCursor != nil {
-			_, err = fmt.Fprintf(cmd.ErrOrStderr(), "next_cursor=%s\n", *page.NextCursor)
+			if _, err = fmt.Fprintf(cmd.ErrOrStderr(), "next_cursor=%s\n", *page.NextCursor); err != nil {
+				return err
+			}
+		}
+		if page.Index != nil && !page.Index.Complete {
+			_, err = fmt.Fprintln(cmd.ErrOrStderr(), messageIndexBuildingNotice)
 		}
 		return err
 	},

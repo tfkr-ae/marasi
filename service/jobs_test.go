@@ -133,6 +133,7 @@ func TestJobs(t *testing.T) {
 		want := []listedJob{
 			{Name: domain.JobTrafficIndex, Complete: true},
 			{Name: domain.JobAnnotationIndex, Complete: true},
+			{Name: domain.JobMessageIndex, Complete: true},
 			{Name: domain.JobSitemap, Complete: true},
 		}
 		if fmt.Sprint(got) != fmt.Sprint(want) {
@@ -167,6 +168,7 @@ func TestJobs(t *testing.T) {
 		wantJobs := []listedJob{
 			{Name: domain.JobTrafficIndex, Complete: true, Done: 20, Total: 20},
 			{Name: domain.JobAnnotationIndex, Complete: true, Done: 20, Total: 20},
+			{Name: domain.JobMessageIndex, Complete: true, Done: 0, Total: 0},
 		}
 		if fmt.Sprint(jobs) != fmt.Sprint(wantJobs) {
 			t.Fatalf("\nwanted:\n%+v\ngot:\n%+v", wantJobs, jobs)

@@ -130,15 +130,5 @@ func crash(repo *Repository) {
 // stopIndexQueue stops repo's scheduled index flushes, without a final one,
 // and waits for a flush already in progress.
 func stopIndexQueue(repo *Repository) {
-	queue := &repo.indexQueue
-	queue.mu.Lock()
-	queue.closed = true
-	if queue.timer != nil {
-		queue.timer.Stop()
-		queue.timer = nil
-	}
-	queue.mu.Unlock()
-	queue.flushMu.Lock()
-	//lint:ignore SA2001 the empty critical section is a barrier: it waits for a flush in progress.
-	queue.flushMu.Unlock()
+	repo.indexQueue.stop()
 }

@@ -21,6 +21,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi/domain"
+	"google.golang.org/protobuf/encoding/protowire"
 )
 
 func BenchmarkCapturePair(b *testing.B) {
@@ -77,4 +78,170 @@ func BenchmarkCapturePair(b *testing.B) {
 		}
 	}
 	b.ReportMetric(float64(b.N)/time.Since(start).Seconds(), "pairs/s")
+}
+
+// BenchmarkCaptureWebSocketMessage measures the writer's throughput when
+// capturing WebSocket messages (queuing into message_index_pending) both with
+// and without the batched FTS5 index flush included.
+//
+//	GOWORK=off go test -run '^$' -bench CaptureWebSocketMessage -benchtime 20000x ./db/
+func BenchmarkCaptureWebSocketMessage(b *testing.B) {
+	for _, flush := range []bool{false, true} {
+		name := "queue-only"
+		if flush {
+			name = "with-flush"
+		}
+		b.Run(name, func(b *testing.B) {
+			conn, err := New(filepath.Join(b.TempDir(), "capture-ws.marasi"), slog.New(slog.NewTextHandler(io.Discard, nil)))
+			if err != nil {
+				b.Fatalf("opening the project: %v", err)
+			}
+			repo := NewProxyRepo(conn)
+			b.Cleanup(func() { repo.Close() })
+
+			pairID := uuid.Must(uuid.NewV7())
+			now := time.Now().UTC()
+			if err := repo.InsertRequest(&domain.ProxyRequest{
+				ID: pairID, Scheme: "wss", Method: "GET", Host: "127.0.0.1:63258", Path: "/ws",
+				Raw: []byte("GET /ws HTTP/1.1\r\nHost: 127.0.0.1:63258\r\nUpgrade: websocket\r\n\r\n"), Metadata: map[string]any{}, RequestedAt: now,
+			}); err != nil {
+				b.Fatal(err)
+			}
+			if err := repo.InsertResponse(&domain.ProxyResponse{
+				ID: pairID, Status: "101 Switching Protocols", StatusCode: 101, ContentType: "application/octet-stream",
+				Raw: []byte("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n"), Metadata: map[string]any{}, RespondedAt: now,
+			}); err != nil {
+				b.Fatal(err)
+			}
+			wsConnID := uuid.Must(uuid.NewV7())
+			if err := repo.InsertConnection(&domain.WebSocketConnection{
+				ID: wsConnID, RequestID: pairID, State: "open", Transport: "wss",
+				Host: "127.0.0.1:63258", Path: "/ws", StartedAt: now,
+			}); err != nil {
+				b.Fatal(err)
+			}
+
+			b.ResetTimer()
+			start := time.Now()
+			for i := range b.N {
+				id, err := uuid.NewV7()
+				if err != nil {
+					b.Fatal(err)
+				}
+				err = repo.InsertMessage(&domain.WebSocketMessage{
+					ID:           id,
+					ConnectionID: wsConnID,
+					RequestID:    pairID,
+					Direction:    "server",
+					Opcode:       1,
+					FrameCount:   1,
+					Payload:      fmt.Appendf(nil, `{"type":"tick","seq":%d,"body":"captured frame %d"}`, i, i),
+					CreatedAt:    time.Now().UTC(),
+					Metadata:     map[string]any{},
+				})
+				if err != nil {
+					b.Fatal(err)
+				}
+			}
+			if flush {
+				if err := repo.flushMessageIndexQueue(); err != nil {
+					b.Fatal(err)
+				}
+			}
+			elapsed := time.Since(start)
+			b.StopTimer()
+			b.ReportMetric(float64(b.N)/elapsed.Seconds(), "msgs/s")
+		})
+	}
+}
+
+// BenchmarkCaptureStreamMessage measures the writer's throughput when capturing
+// protobuf gRPC and SSE stream messages (queuing into message_index_pending),
+// both queue-only and with the batched FTS5 index flush included.
+//
+//	GOWORK=off go test -run '^$' -bench CaptureStreamMessage -benchtime 20000x ./db/
+func BenchmarkCaptureStreamMessage(b *testing.B) {
+	modes := []struct {
+		name        string
+		framing     string
+		contentType string
+		proto       bool
+	}{
+		{"proto", "grpc", "application/grpc", true},
+		{"sse", "sse", "text/event-stream", false},
+	}
+	for _, mode := range modes {
+		for _, flush := range []bool{false, true} {
+			suffix := "queue-only"
+			if flush {
+				suffix = "with-flush"
+			}
+			b.Run(mode.name+"/"+suffix, func(b *testing.B) {
+				conn, err := New(filepath.Join(b.TempDir(), "capture-stream.marasi"), slog.New(slog.NewTextHandler(io.Discard, nil)))
+				if err != nil {
+					b.Fatalf("opening the project: %v", err)
+				}
+				repo := NewProxyRepo(conn)
+				b.Cleanup(func() { repo.Close() })
+
+				pairID := uuid.Must(uuid.NewV7())
+				now := time.Now().UTC()
+				if err := repo.InsertRequest(&domain.ProxyRequest{
+					ID: pairID, Scheme: "https", Method: "POST", Host: "127.0.0.1:63258", Path: "/stream",
+					Raw: fmt.Appendf(nil, "POST /stream HTTP/1.1\r\nHost: 127.0.0.1:63258\r\nContent-Type: %s\r\n\r\n", mode.contentType), Metadata: map[string]any{}, RequestedAt: now,
+				}); err != nil {
+					b.Fatal(err)
+				}
+				if err := repo.InsertResponse(&domain.ProxyResponse{
+					ID: pairID, Status: "200 OK", StatusCode: 200, ContentType: mode.contentType,
+					Raw: fmt.Appendf(nil, "HTTP/1.1 200 OK\r\nContent-Type: %s\r\n\r\n", mode.contentType), Metadata: map[string]any{}, RespondedAt: now,
+				}); err != nil {
+					b.Fatal(err)
+				}
+				zero := uint8(0)
+				b.ResetTimer()
+				start := time.Now()
+				for i := range b.N {
+					id, err := uuid.NewV7()
+					if err != nil {
+						b.Fatal(err)
+					}
+					var payload []byte
+					var flags *uint8
+					if mode.proto {
+						flags = &zero
+						payload = protowire.AppendTag(payload, 1, protowire.BytesType)
+						payload = protowire.AppendString(payload, "event")
+						payload = protowire.AppendTag(payload, 2, protowire.VarintType)
+						payload = protowire.AppendVarint(payload, uint64(i))
+						payload = protowire.AppendTag(payload, 3, protowire.BytesType)
+						payload = protowire.AppendString(payload, fmt.Sprintf("captured stream message %d", i))
+					} else {
+						payload = fmt.Appendf(nil, "event: tick\ndata: {\"seq\":%d,\"msg\":\"captured stream message %d\"}\n\n", i, i)
+					}
+					err = repo.InsertStreamMessage(&domain.StreamMessage{
+						ID:        id,
+						PairID:    pairID,
+						Direction: domain.StreamDirectionResponse,
+						Framing:   mode.framing,
+						Flags:     flags,
+						Payload:   payload,
+						CreatedAt: time.Now().UTC(),
+						Metadata:  map[string]any{},
+					})
+					if err != nil {
+						b.Fatal(err)
+					}
+				}
+				if flush {
+					if err := repo.flushMessageIndexQueue(); err != nil {
+						b.Fatal(err)
+					}
+				}
+				elapsed := time.Since(start)
+				b.StopTimer()
+				b.ReportMetric(float64(b.N)/elapsed.Seconds(), "msgs/s")
+			})
+		}
+	}
 }
