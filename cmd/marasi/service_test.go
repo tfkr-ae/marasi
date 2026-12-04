@@ -2625,8 +2625,12 @@ func TestStartService(t *testing.T) {
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		result := make(chan error, 1)
+		ready := make(chan struct{})
 		go func() {
-			result <- startService(ctx, configDir, filepath.Join(configDir, "projects", "scratchpad.marasi"), filepath.Join(configDir, "instances", "work"), "127.0.0.1", 0, io.Discard)
+			result <- startServiceReady(ctx, configDir, filepath.Join(configDir, "projects", "scratchpad.marasi"), filepath.Join(configDir, "instances", "work"), "127.0.0.1", 0, func(string) error {
+				close(ready)
+				return nil
+			})
 		}()
 		finished := false
 		defer func() {
@@ -2636,7 +2640,7 @@ func TestStartService(t *testing.T) {
 			}
 		}()
 
-		waitForPath(t, socketPath)
+		waitForServiceReady(t, ready, result, &finished)
 		if probe, err := acquireInstanceLock(lockPath); err == nil {
 			filelock.Unlock(probe)
 			probe.Close()
@@ -2682,8 +2686,12 @@ func TestStartService(t *testing.T) {
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		result := make(chan error, 1)
+		ready := make(chan struct{})
 		go func() {
-			result <- startService(ctx, configDir, filepath.Join(configDir, "projects", "scratchpad.marasi"), filepath.Join(configDir, "instances", "work"), "127.0.0.1", 0, io.Discard)
+			result <- startServiceReady(ctx, configDir, filepath.Join(configDir, "projects", "scratchpad.marasi"), filepath.Join(configDir, "instances", "work"), "127.0.0.1", 0, func(string) error {
+				close(ready)
+				return nil
+			})
 		}()
 		finished := false
 		defer func() {
@@ -2693,7 +2701,7 @@ func TestStartService(t *testing.T) {
 			}
 		}()
 
-		waitForPath(t, socketPath)
+		waitForServiceReady(t, ready, result, &finished)
 		transport := &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 				return (&net.Dialer{}).DialContext(ctx, "unix", socketPath)
@@ -3098,11 +3106,25 @@ func TestServeControlAPI(t *testing.T) {
 	})
 }
 
+// waitForServiceReady waits until the service reports that its control
+// socket accepts connections, and fails the test if the service exits first.
+// It has no time limit: how long startup takes depends on the machine, and a
+// hang is left to go test's -timeout, which reports every goroutine.
+func waitForServiceReady(t *testing.T, ready <-chan struct{}, result <-chan error, finished *bool) {
+	t.Helper()
+	select {
+	case <-ready:
+	case err := <-result:
+		*finished = true
+		t.Fatalf("\nwanted:\nrunning service\ngot:\n%v", err)
+	}
+}
+
 func waitForPath(t *testing.T, path string) {
 	t.Helper()
-	// The wait only catches a hang. Startup migrates a new project
-	// database, which under the race detector, with other tests running,
-	// has taken more than 5 s in CI.
+	// The wait only catches a hang, for a path a separate process creates
+	// where the test has no other signal. A service started in this process
+	// reports readiness instead: see waitForServiceReady.
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		if _, err := os.Stat(path); err == nil {
