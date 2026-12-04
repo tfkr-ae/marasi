@@ -139,6 +139,15 @@ func compareCase(caseID string, wantData, gotData json.RawMessage) ([]conformanc
 			differences = append(differences, conformance.Difference{Case: caseID, Field: field.name, Want: field.want, Got: field.got})
 		}
 	}
+	if name, _, _ := strings.Cut(caseID, "@"); name == "cancel_after_begin" {
+		// grpc-go queues a call's HEADERS and cancels it at once, so
+		// whether HEADERS leave before the cancel is up to the client's
+		// scheduling: a run records the unanswered stream or no stream.
+		// Neither says anything about the proxy, so only streams the
+		// server answered are compared.
+		want.Streams = answered(want.Streams)
+		got.Streams = answered(got.Streams)
+	}
 	// h2 compares streams as one connection's; the suite's paths leave
 	// the connection out.
 	streams := h2.CompareRecordings(caseID,
@@ -149,6 +158,18 @@ func compareCase(caseID string, wantData, gotData json.RawMessage) ([]conformanc
 		differences = append(differences, d)
 	}
 	return differences, nil
+}
+
+// answered returns the streams on which the server sent anything:
+// headers, data, trailers, END_STREAM or a reset.
+func answered(streams []h2.Stream) []h2.Stream {
+	kept := []h2.Stream{}
+	for _, s := range streams {
+		if len(s.Headers) > 0 || len(s.Data) > 0 || s.DataLength > 0 || len(s.Trailers) > 0 || s.EndStream != "" || s.Reset != "" {
+			kept = append(kept, s)
+		}
+	}
+	return kept
 }
 
 // lessCase orders case IDs as Cases lists them.

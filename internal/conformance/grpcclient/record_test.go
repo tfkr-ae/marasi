@@ -215,6 +215,49 @@ func TestCompare(t *testing.T) {
 		}
 	})
 
+	t.Run("should match cancel_after_begin whether or not the client's HEADERS left before its cancel", func(t *testing.T) {
+		e := newExchange(t)
+		e.request(t, 1, "/grpc.testing.TestService/StreamingInputCall")
+		sent, err := record("cancel_after_begin", Outcome{Verdict: Passed}, []shim.Capture{e.capture()})
+		must(t, err)
+		unsent, err := record("cancel_after_begin", Outcome{Verdict: Passed}, []shim.Capture{newExchange(t).capture()})
+		must(t, err)
+		for _, test := range []struct {
+			name          string
+			baseline, run json.RawMessage
+		}{
+			{"sent baseline, unsent run", marshal(t, sent), marshal(t, unsent)},
+			{"unsent baseline, sent run", marshal(t, unsent), marshal(t, sent)},
+		} {
+			comparison, err := Suite{}.Compare(Target,
+				conformance.Recordings{"cancel_after_begin@connect-tls": test.baseline},
+				conformance.Recordings{"cancel_after_begin@connect-tls": test.run})
+			must(t, err)
+			if len(comparison.Differences) != 0 {
+				t.Fatalf("%s: wanted no differences, got %+v", test.name, comparison.Differences)
+			}
+		}
+	})
+
+	t.Run("should still report a response the server sent on cancel_after_begin", func(t *testing.T) {
+		e := newExchange(t)
+		e.request(t, 1, "/grpc.testing.TestService/StreamingInputCall")
+		want, err := record("cancel_after_begin", Outcome{Verdict: Passed}, []shim.Capture{e.capture()})
+		must(t, err)
+		e = newExchange(t)
+		e.request(t, 1, "/grpc.testing.TestService/StreamingInputCall")
+		e.headers(t, 1, true, ":status", "200", "content-type", "application/grpc", "grpc-status", "0")
+		got, err := record("cancel_after_begin", Outcome{Verdict: Passed}, []shim.Capture{e.capture()})
+		must(t, err)
+		comparison, err := Suite{}.Compare(Target,
+			conformance.Recordings{"cancel_after_begin@connect-tls": marshal(t, want)},
+			conformance.Recordings{"cancel_after_begin@connect-tls": marshal(t, got)})
+		must(t, err)
+		if len(comparison.Differences) == 0 {
+			t.Fatal("wanted the answered stream reported, got no differences")
+		}
+	})
+
 	t.Run("should report the verdict and error, and order cases as the suite lists them", func(t *testing.T) {
 		pass := marshal(t, Recording{Verdict: Passed, Streams: []h2.Stream{}})
 		fail := marshal(t, Recording{Verdict: TimedOut, Error: "no verdict in 30s", Streams: []h2.Stream{}})

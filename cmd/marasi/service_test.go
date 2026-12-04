@@ -2754,6 +2754,21 @@ func TestStartService(t *testing.T) {
 		configDir := serviceConfigDir(t)
 		projectPath := filepath.Join(configDir, "projects", "scratchpad.marasi")
 		instancePath := filepath.Join(configDir, "instances", "work")
+		// The open below is cancelled, but creating a project still runs
+		// its migrations to the end, and the control server's shutdown
+		// waits for that handler. Under the race detector on a loaded CI
+		// runner that took longer than the 5 s shutdown grace, so the
+		// project the open targets exists already.
+		if err := service.CreateProjectsDir(configDir); err != nil {
+			t.Fatal(err)
+		}
+		otherConn, err := db.New(filepath.Join(configDir, "projects", "other.marasi"), slog.New(slog.NewTextHandler(io.Discard, nil)))
+		if err != nil {
+			t.Fatalf("creating other project: %v", err)
+		}
+		if err := otherConn.Close(); err != nil {
+			t.Fatalf("closing other project: %v", err)
+		}
 		ctx, cancel := context.WithCancel(context.Background())
 		output := &lineWriter{lines: make(chan string, 1)}
 		result := make(chan error, 1)
@@ -2864,10 +2879,12 @@ func TestStartService(t *testing.T) {
 		if err := <-stopErr; err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
-		if err := <-result; err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
+		// result is read here, so the deferred cleanup must not wait on it.
+		serviceErr := <-result
 		finished = true
+		if serviceErr != nil {
+			t.Fatalf("\nwanted:\nnil\ngot:\n%v", serviceErr)
+		}
 		select {
 		case <-proxied:
 		case <-time.After(2 * time.Second):
@@ -3083,7 +3100,10 @@ func TestServeControlAPI(t *testing.T) {
 
 func waitForPath(t *testing.T, path string) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	// The wait only catches a hang. Startup migrates a new project
+	// database, which under the race detector, with other tests running,
+	// has taken more than 5 s in CI.
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		if _, err := os.Stat(path); err == nil {
 			return
