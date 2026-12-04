@@ -35,6 +35,7 @@ var (
 	trafficCountFilter *trafficQueryFlags
 	trafficCountAfter  string
 	trafficCountBy     string
+	trafficCountGroups []string
 
 	trafficValidateQuery   string
 	trafficValidateExclude []string
@@ -54,6 +55,7 @@ func init() {
 	trafficCountFilter = addTrafficQueryFlags(trafficCountCmd, false)
 	trafficCountCmd.Flags().StringVar(&trafficCountAfter, "after", "", "Count only pairs with an id above this UUID, such as a page's as_of")
 	trafficCountCmd.Flags().StringVar(&trafficCountBy, "by", "", "Count the pairs per value of a field, one of "+strings.Join(domain.CountFields, ", "))
+	trafficCountCmd.Flags().StringArrayVar(&trafficCountGroups, "matched-in", nil, "Also count the pairs whose matched_in names a source of this comma-joined group; repeat for more groups")
 
 	flags = trafficValidateCmd.Flags()
 	flags.StringVarP(&trafficValidateQuery, "query", "q", "", "AIP-160 query to check; see traffic list --help, websocket messages --help, or stream messages --help")
@@ -136,9 +138,17 @@ pairs per value of that field, most pairs first, with no cap. A pair with
 no value yet, such as one with no response, counts under -; so does a pair
 that is not gRPC under --by grpc_status. stderr shows the as_of the counts
 stop at; pass it back with --as-of to count the same pairs again. --by does
-not take --after.`,
+not take --after.
+
+--matched-in request_head,request_body also counts the matching pairs whose
+matched_in (see traffic list) names any source of that group. A pair counts
+once per group however many of its sources matched. Repeat it for up to 10
+groups, each printed as a row under the total with the same cap. A query with
+no positive content or cross-source condition has no matched_in, so it prints
+the total alone with a notice on stderr. --by does not take --matched-in.`,
 	Example: `  marasi traffic count -q 'status_code >= 500'
   marasi traffic count --after "$AS_OF"
+  marasi traffic count -q zephyr --matched-in request_head,request_body --matched-in note,metadata
   marasi traffic count --by status_code -q 'metadata.armory_run_id = "'"$RUN"'"'
   marasi traffic count --by grpc_status -q 'metadata.armory_run_id = "'"$RUN"'"'`,
 	Args: cobra.NoArgs,
@@ -148,7 +158,13 @@ not take --after.`,
 			return err
 		}
 		if cmd.Flags().Changed("by") {
+			if len(trafficCountGroups) > 0 {
+				return errors.New("--by does not take --matched-in")
+			}
 			return runTrafficCountByField(cmd, query)
+		}
+		for _, group := range trafficCountGroups {
+			query.Add("matched_in", group)
 		}
 		if cmd.Flags().Changed("after") {
 			if trafficCountAfter == "" {
@@ -176,16 +192,28 @@ not take --after.`,
 			Sitemap *struct {
 				Complete bool `json:"complete"`
 			} `json:"sitemap"`
+			MatchedIn []struct {
+				Sources []string `json:"sources"`
+				Count   int      `json:"count"`
+				Capped  bool     `json:"capped"`
+			} `json:"matched_in"`
 		}
 		if err := json.Unmarshal(body, &count); err != nil {
 			return fmt.Errorf("decoding traffic count: %w", err)
 		}
-		suffix := ""
-		if count.Capped {
-			suffix = "+"
-		}
-		if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%d%s\n", count.Count, suffix); err != nil {
+		if _, err := fmt.Fprintln(cmd.OutOrStdout(), cappedCount(count.Count, count.Capped)); err != nil {
 			return err
+		}
+		if len(count.MatchedIn) > 0 {
+			table := newListTable(cmd.OutOrStdout(), "MATCHED IN", "PAIRS")
+			for _, group := range count.MatchedIn {
+				table.row(strings.Join(group.Sources, ","), cappedCount(group.Count, group.Capped))
+			}
+			if err := table.flush(); err != nil {
+				return err
+			}
+		} else if len(trafficCountGroups) > 0 {
+			fmt.Fprintln(cmd.ErrOrStderr(), noMatchedInNotice)
 		}
 		if count.Sitemap != nil && !count.Sitemap.Complete {
 			fmt.Fprintln(cmd.ErrOrStderr(), sitemapBuildingNotice)
@@ -195,6 +223,18 @@ not take --after.`,
 		}
 		return nil
 	},
+}
+
+// noMatchedInNotice explains a count asked for matched_in groups whose query
+// gives no pair a matched_in.
+const noMatchedInNotice = "notice: the query has no positive content or cross-source condition, so no pair has a matched_in to count"
+
+// cappedCount prints a count, with a trailing + when it is capped.
+func cappedCount(count int, capped bool) string {
+	if capped {
+		return fmt.Sprintf("%d+", count)
+	}
+	return fmt.Sprint(count)
 }
 
 // runTrafficCountByField runs traffic count --by: it counts the pairs that

@@ -69,3 +69,63 @@ func TestMatchedInJSONPassthrough(t *testing.T) {
 		}
 	})
 }
+
+func TestTrafficCountMatchedIn(t *testing.T) {
+	body := `{"count":250,"capped":false,"index":{"complete":true},"matched_in":[` +
+		`{"sources":["request_body","request_head"],"count":120,"capped":false},` +
+		`{"sources":["metadata","note"],"count":0,"capped":false}]}` + "\n"
+	run := func(t *testing.T, body string, args ...string) (string, string, *cannedControlRequest) {
+		t.Helper()
+		t.Cleanup(func() { trafficCountGroups = nil })
+		configDir := serviceConfigDir(t)
+		got := startCannedControlAPI(t, configDir, "work", http.StatusOK, body)
+		stdout, stderr, err := executeRoot(t, append([]string{"--config-dir", configDir, "--instance", "work", "traffic", "count"}, args...)...)
+		if err != nil {
+			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
+		}
+		return stdout, stderr, got
+	}
+
+	t.Run("should send each --matched-in group as one matched_in parameter", func(t *testing.T) {
+		_, _, got := run(t, body, "-q", "zephyr", "--matched-in", "request_head,request_body", "--matched-in", "note,metadata")
+		got.mu.Lock()
+		defer got.mu.Unlock()
+		want := "matched_in=request_head%2Crequest_body&matched_in=note%2Cmetadata&q=zephyr"
+		if got.Path != "/traffic/count" || got.RawQuery != want {
+			t.Fatalf("\nwanted:\n/traffic/count?%s\ngot:\n%s?%s", want, got.Path, got.RawQuery)
+		}
+	})
+
+	t.Run("should print the total and a table of group counts", func(t *testing.T) {
+		stdout, _, _ := run(t, body, "-q", "zephyr", "--matched-in", "request_head,request_body", "--matched-in", "note,metadata")
+		lines := strings.Split(strings.TrimSpace(stdout), "\n")
+		if len(lines) != 5 || lines[0] != "250" || !strings.HasPrefix(lines[1], "MATCHED IN") ||
+			strings.Join(strings.Fields(lines[2]), " ") != "request_body,request_head 120" ||
+			strings.Join(strings.Fields(lines[3]), " ") != "metadata,note 0" || !strings.HasPrefix(lines[4], "MATCHED IN") {
+			t.Fatalf("\nwanted:\nthe total, then a MATCHED IN table\ngot:\n%s", stdout)
+		}
+	})
+
+	t.Run("should pass matched_in through with --json", func(t *testing.T) {
+		stdout, _, _ := run(t, body, "-q", "zephyr", "--matched-in", "request_head,request_body", "--matched-in", "note,metadata", "--json")
+		var count struct {
+			MatchedIn []struct {
+				Sources []string `json:"sources"`
+				Count   int      `json:"count"`
+			} `json:"matched_in"`
+		}
+		if err := json.Unmarshal([]byte(stdout), &count); err != nil {
+			t.Fatal(err)
+		}
+		if len(count.MatchedIn) != 2 || count.MatchedIn[0].Count != 120 || !reflect.DeepEqual(count.MatchedIn[1].Sources, []string{"metadata", "note"}) {
+			t.Fatalf("\nwanted:\nboth groups\ngot:\n%s", stdout)
+		}
+	})
+
+	t.Run("should explain a count with no matched_in", func(t *testing.T) {
+		stdout, stderr, _ := run(t, `{"count":3,"capped":false,"index":{"complete":true}}`+"\n", "-q", `host = "a.test"`, "--matched-in", "note")
+		if stdout != "3\n" || !strings.Contains(stderr, noMatchedInNotice) {
+			t.Fatalf("\nwanted:\n3 and the notice\ngot:\n%q %q", stdout, stderr)
+		}
+	})
+}

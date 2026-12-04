@@ -48,6 +48,18 @@ type trafficCount struct {
 	Index  trafficIndex `json:"index"`
 	// Sitemap is set when the query has a sitemap condition.
 	Sitemap *jobCompleteness `json:"sitemap,omitempty"`
+	// MatchedIn holds one count per requested matched_in group, in request
+	// order. It is left out when no group was requested or when the query
+	// has no positive content or cross-source condition.
+	MatchedIn []trafficMatchedInCount `json:"matched_in,omitempty"`
+}
+
+// trafficMatchedInCount counts the matching pairs whose matched_in names a
+// source of Sources, under the same cap as the count itself.
+type trafficMatchedInCount struct {
+	Sources []string `json:"sources"`
+	Count   int      `json:"count"`
+	Capped  bool     `json:"capped"`
 }
 
 // trafficFieldCounts is the GET /traffic/count/by-field response body.
@@ -551,6 +563,9 @@ func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 		switch {
 		case r.Context().Err() != nil:
 			return // the client went away; nobody reads the answer
+		case errors.Is(err, domain.ErrInvalidMatchedIn):
+			writeJSON(w, r, http.StatusBadRequest, invalidQuery{Error: "invalid_matched_in", Message: err.Error()})
+			return
 		case errors.As(err, &queryErr):
 			writeJSON(w, r, http.StatusBadRequest, invalidQuery{Error: "invalid_query", Message: queryErr.Message, Position: queryErr.Position})
 			return
@@ -558,12 +573,16 @@ func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 			writeJSON(w, r, http.StatusInternalServerError, map[string]string{"error": "internal_server_error"})
 			return
 		}
-		writeJSON(w, r, http.StatusOK, trafficCount{
+		body := trafficCount{
 			Count:   count.Count,
 			Capped:  count.Capped,
 			Index:   trafficIndex{Complete: searchComplete(count.Complete)},
 			Sitemap: sitemapCompleteness(count.Complete),
-		})
+		}
+		for _, group := range count.MatchedIn {
+			body.MatchedIn = append(body.MatchedIn, trafficMatchedInCount{Sources: group.Sources, Count: group.Count, Capped: group.Capped})
+		}
+		writeJSON(w, r, http.StatusOK, body)
 	})
 	// GET /traffic/count/by-field reads as_of in the same transaction as the
 	// counts when the request omits it, so a client can pass the bound back
@@ -941,11 +960,20 @@ func parseSitemapQuery(r *http.Request) (domain.SitemapQuery, bool) {
 	return q, true
 }
 
-// parseTrafficCountQuery reads q, exclude, as_of and after from a
-// GET /traffic/count request. It reports false for a malformed id.
+// parseTrafficCountQuery reads q, exclude, as_of, after and matched_in from
+// a GET /traffic/count request. Each matched_in value is one group, its
+// sources joined with commas; the repository checks them. It reports false
+// for a malformed id.
 func parseTrafficCountQuery(r *http.Request) (domain.TrafficCountQuery, bool) {
 	query := r.URL.Query()
 	q := domain.TrafficCountQuery{Text: query.Get("q"), Exclusion: query["exclude"]}
+	for _, group := range query["matched_in"] {
+		var sources []string
+		if group != "" {
+			sources = strings.Split(group, ",")
+		}
+		q.MatchedIn = append(q.MatchedIn, sources)
+	}
 	for name, bound := range map[string]**uuid.UUID{"as_of": &q.AsOf, "after": &q.After} {
 		raw := query.Get(name)
 		if raw == "" {
