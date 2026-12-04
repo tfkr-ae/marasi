@@ -832,6 +832,71 @@ func BenchmarkRegexCount(b *testing.B) {
 	}
 }
 
+// matchedInGroups are the six source groups the Ledger's facet bar counts.
+var matchedInGroups = [][]string{
+	{"request_head", "request_body"},
+	{"response_head", "response_body"},
+	{"note", "metadata"},
+	{"finding"},
+	{"test_case"},
+	{"websocket_message", "stream_message"},
+}
+
+// BenchmarkMatchedInCount counts a bare common term and a bare rare term,
+// alone and with the six matched_in groups the Ledger's facet bar asks for
+// (docs/adr/2026-12-04-traffic-counts-count-matched-in-groups.md). The
+// groups must keep the whole request inside the count's own budget: a
+// common term counts, like a query-mode sitemap read of it, every match,
+// (P) at 3 s; a rare term is 150 ms.
+func BenchmarkMatchedInCount(b *testing.B) {
+	p := benchProject(b)
+	repo := openRepo(b, p.path)
+	server := service.NewServer(&marasi.Proxy{TrafficRepo: repo}, nil, nil, func() {}, "bench", "bench", p.path)
+	common := ledgerbench.Target{Max: 3 * time.Second, Pathological: true}
+	rare := ledgerbench.Target{Max: ms(150)}
+	for _, c := range []struct {
+		name   string
+		text   string
+		groups [][]string
+		target ledgerbench.Target
+	}{
+		{"count-common-text", p.manifest.CommonTerm, nil, common},
+		{"count-common-text-matched-in", p.manifest.CommonTerm, matchedInGroups, common},
+		{"count-rare-text", fmt.Sprintf("%q", p.manifest.RareTerm), nil, rare},
+		{"count-rare-text-matched-in", fmt.Sprintf("%q", p.manifest.RareTerm), matchedInGroups, rare},
+	} {
+		check, err := repo.CountTraffic(domain.TrafficCountQuery{Text: c.text, MatchedIn: c.groups})
+		if err != nil {
+			b.Fatalf("%s pre-check: %v", c.name, err)
+		}
+		if check.Count == 0 || len(check.MatchedIn) != len(c.groups) {
+			b.Fatalf("%s pre-check: %q counted %d with groups %+v", c.name, c.text, check.Count, check.MatchedIn)
+		}
+		fmt.Printf("%s: count %d capped %v matched_in %+v\n", c.name, check.Count, check.Capped, check.MatchedIn)
+		values := url.Values{"q": {c.text}}
+		for _, group := range c.groups {
+			values.Add("matched_in", strings.Join(group, ","))
+		}
+		target := "/traffic/count?" + values.Encode()
+		b.Run(c.name+"/repo", func(b *testing.B) {
+			ledgerbench.Measure(b, c.target, func() error {
+				_, err := repo.CountTraffic(domain.TrafficCountQuery{Text: c.text, MatchedIn: c.groups})
+				return err
+			})
+		})
+		b.Run(c.name+"/service", func(b *testing.B) {
+			ledgerbench.Measure(b, c.target, func() error {
+				response := httptest.NewRecorder()
+				server.ServeHTTP(response, httptest.NewRequest(http.MethodGet, target, nil))
+				if response.Code != http.StatusOK {
+					return fmt.Errorf("GET %s: %d %s", target, response.Code, response.Body)
+				}
+				return nil
+			})
+		})
+	}
+}
+
 // Case 21 adds a node with wideChildren children, one pair each, to a copy
 // of the fixture, under wideHost.
 const (

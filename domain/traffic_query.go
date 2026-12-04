@@ -77,6 +77,12 @@ type TrafficCountQuery struct {
 	// a snapshot's as_of, it counts the matches newer than the snapshot,
 	// whatever the list's sort (docs/adr/2026-10-14-traffic-lists-sort-by-any-ledger-column.md).
 	After *uuid.UUID
+	// MatchedIn, when set, also counts, per group of MatchSources, the
+	// matching pairs whose matched_in names a source in the group. A pair
+	// counts once per group however many of its sources matched. At most
+	// MaxMatchedInGroups groups; an unknown or empty source wraps
+	// ErrInvalidMatchedIn.
+	MatchedIn [][]string
 }
 
 // TrafficCount is the result of a traffic count.
@@ -88,7 +94,36 @@ type TrafficCount struct {
 	// Complete reports, for each background job the answer depends on,
 	// whether the job had finished. See TrafficPage.Complete.
 	Complete map[JobName]bool
+	// MatchedIn holds one count per requested group, in request order. It
+	// is nil when no group was requested or when the query has no positive
+	// content or cross-source condition, so no pair has a matched_in.
+	MatchedIn []TrafficMatchedInCount
 }
+
+// TrafficMatchedInCount is the number of matching pairs whose matched_in
+// names at least one source of a group.
+type TrafficMatchedInCount struct {
+	// Sources is the group's sources, deduplicated, in MatchSources order.
+	Sources []string
+	// Count is the number of such pairs, at most MaxTrafficCount.
+	Count int
+	// Capped is true when more than MaxTrafficCount such pairs match.
+	Capped bool
+}
+
+// MatchSources are the sources a traffic item's matched_in can name, sorted.
+var MatchSources = []string{
+	"finding", "metadata", "note", "request_body", "request_head",
+	"response_body", "response_head", "stream_message", "test_case", "websocket_message",
+}
+
+// MaxMatchedInGroups is the most matched_in groups one traffic count takes:
+// one per source.
+const MaxMatchedInGroups = 10
+
+// ErrInvalidMatchedIn reports a matched_in group a traffic count cannot
+// count: an unknown or empty source, or too many groups.
+var ErrInvalidMatchedIn = errors.New("invalid matched_in")
 
 // ErrInvalidCountField reports a count by field for a field it cannot count
 // by. The fields are the ones in CountFields.

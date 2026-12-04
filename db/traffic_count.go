@@ -13,14 +13,20 @@ import (
 
 // CountTraffic counts the pairs that match q, exactly up to
 // domain.MaxTrafficCount. It reads at most one row past the cap, so a
-// larger result costs no more than the cap. An invalid query or exclusion
-// returns a *domain.QueryError.
+// larger result costs no more than the cap. With q.MatchedIn it also counts
+// each group's pairs under the same cap. An invalid query or exclusion
+// returns a *domain.QueryError; an invalid group wraps
+// domain.ErrInvalidMatchedIn.
 func (repo *Repository) CountTraffic(q domain.TrafficCountQuery) (domain.TrafficCount, error) {
 	return repo.CountTrafficContext(context.Background(), q)
 }
 
 // CountTrafficContext is CountTraffic for a count that stops when ctx ends.
 func (repo *Repository) CountTrafficContext(ctx context.Context, q domain.TrafficCountQuery) (domain.TrafficCount, error) {
+	sources, err := parseMatchedInGroups(q.MatchedIn)
+	if err != nil {
+		return domain.TrafficCount{}, err
+	}
 	match, err := newTrafficMatchAfter(q.Text, q.Exclusion, q.After)
 	if err != nil {
 		return domain.TrafficCount{}, err
@@ -28,8 +34,21 @@ func (repo *Repository) CountTrafficContext(ctx context.Context, q domain.Traffi
 	if err := repo.indexReadyFor(match); err != nil {
 		return domain.TrafficCount{}, err
 	}
+	// Groups are counted only when asked for and when a pair can have a
+	// matched_in at all.
+	var groups []matchedInGroup
+	var base trafficMatch
+	if len(sources) > 0 && match.provenance != nil {
+		if groups, err = translateMatchedInGroups(q.Text, q.After, sources); err != nil {
+			return domain.TrafficCount{}, err
+		}
+		if base, err = newTrafficMatchAfter("", q.Exclusion, q.After); err != nil {
+			return domain.TrafficCount{}, err
+		}
+	}
 	if q.AsOf != nil {
 		match.add(`id <= ?`, *q.AsOf)
+		base.add(`id <= ?`, *q.AsOf)
 	}
 
 	var result domain.TrafficCount
@@ -40,13 +59,20 @@ func (repo *Repository) CountTrafficContext(ctx context.Context, q domain.Traffi
 		}
 		result.Complete = complete
 
-		return tx.GetContext(ctx, &result.Count, trafficCountSQL(match), append(match.args, domain.MaxTrafficCount+1)...)
+		if err := tx.GetContext(ctx, &result.Count, trafficCountSQL(match), append(match.args, domain.MaxTrafficCount+1)...); err != nil {
+			return err
+		}
+		if result.Count > domain.MaxTrafficCount {
+			result.Count, result.Capped = domain.MaxTrafficCount, true
+		}
+		if groups == nil {
+			return nil
+		}
+		result.MatchedIn, err = countMatchedIn(ctx, tx, match, base, q.MatchedIn, groups, result)
+		return err
 	})
 	if err != nil {
 		return domain.TrafficCount{}, fmt.Errorf("counting traffic: %w", err)
-	}
-	if result.Count > domain.MaxTrafficCount {
-		result.Count, result.Capped = domain.MaxTrafficCount, true
 	}
 	return result, nil
 }
