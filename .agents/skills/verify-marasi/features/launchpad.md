@@ -16,6 +16,7 @@ Users group captured traffic into named launchpads in the open project and fire 
 - Link or unlink many pairs to a launchpad, finding, or test case with `traffic bulk link` and `traffic bulk unlink`.
 - Launch a working copy with `launchpad launch --scheme` and `--raw-file` or piped stdin, waiting for its final record by default or returning at once with `--detach`.
 - Launch a working copy written as HTTP/2 (request line ending `HTTP/2`, such as a stored HTTP/2 pair's request) over HTTP/2: `--scheme https` offers the origin `h2` alone, `--scheme http` uses prior knowledge, and an origin that will not speak HTTP/2 gets a 502 instead of a fallback.
+- Launch a message-form body of a gRPC, gRPC-Web or Connect request, as `traffic request --form` prints it, with `launchpad launch --framing grpc|grpc-web|connect`: the instance encodes each message and rebuilds every envelope and length (see [streamed pair](streamed-pair.md)).
 - List pending launches with `launchpad pending`.
 - Read one launch, pending or finished, with `launchpad status`.
 - Cancel a pending launch by its launch id with `launchpad cancel`.
