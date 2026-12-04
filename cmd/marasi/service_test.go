@@ -3083,7 +3083,10 @@ func TestServeControlAPI(t *testing.T) {
 
 func waitForPath(t *testing.T, path string) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	// The wait only catches a hang. Startup migrates a new project
+	// database, which under the race detector, with other tests running,
+	// has taken more than 5 s in CI.
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		if _, err := os.Stat(path); err == nil {
 			return
