@@ -142,7 +142,7 @@ func TestH2Engine_BodyThreshold(t *testing.T) {
 			f.WriteWindowUpdate(0, received)
 			return f.WriteWindowUpdate(id, received)
 		})
-		sent += sendWithinWindow(t, client, 1, body[sent:])
+		sent += sendAll(t, client, 1, body[sent:])
 		client.data(1, true, "")
 		if got := upstream.stream(t, id).data; sent != len(body) || string(got) != body {
 			t.Fatalf("the origin's request body once it read again\nwanted:\nall %d bytes\ngot:\n%d sent, %d received", len(body), sent, len(got))
@@ -176,7 +176,7 @@ func TestH2Engine_BodyThreshold(t *testing.T) {
 			f.WriteWindowUpdate(0, received)
 			return f.WriteWindowUpdate(1, received)
 		})
-		sent += sendWithinWindow(t, upstream, id, body[sent:])
+		sent += sendAll(t, upstream, id, body[sent:])
 		upstream.data(id, true, "")
 		if got := client.stream(t, 1).data; sent != len(body) || string(got) != body {
 			t.Fatalf("the client's response body once it read again\nwanted:\nall %d bytes\ngot:\n%d sent, %d received", len(body), sent, len(got))
