@@ -1,6 +1,8 @@
 package db
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -383,4 +385,65 @@ func TestMessageIndexQueue_InsertResponseRequeuesLiveStreamMessages(t *testing.T
 			t.Fatalf("\nwanted:\n[%s]\ngot:\n%v", pairID, trafficPage.Items)
 		}
 	})
+}
+
+func TestMessageIndexQueue_PagesPendingWithoutTempSortAndDrainsAll(t *testing.T) {
+	t.Parallel()
+	repo, teardown := setupTestDB(t)
+	defer teardown()
+	stopIndexQueue(repo)
+	stopMessageIndexQueue(repo)
+
+	// Verify the paged queue read uses the WITHOUT ROWID primary key without a temp B-tree sort.
+	type planRow struct {
+		ID      int    `db:"id"`
+		Parent  int    `db:"parent"`
+		NotUsed int    `db:"notused"`
+		Detail  string `db:"detail"`
+	}
+	var plan []planRow
+	if err := repo.reader.Select(&plan, `EXPLAIN QUERY PLAN SELECT kind, message_id FROM message_index_pending ORDER BY kind, message_id LIMIT ?`, messageIndexQueuePageSize); err != nil {
+		t.Fatalf("EXPLAIN QUERY PLAN: %v", err)
+	}
+	for _, row := range plan {
+		if strings.Contains(strings.ToUpper(row.Detail), "TEMP B-TREE") {
+			t.Fatalf("\nwanted:\nPK-ordered scan of message_index_pending without temp B-tree\ngot:\n%v", plan)
+		}
+	}
+
+	// Queue more than messageIndexQueuePageSize messages and confirm flushMessageIndexQueue drains all pages.
+	pair := insertPairWithHeaders(t, repo, []byte("GET /ws HTTP/1.1\r\nHost: api.example.com\r\n\r\n"), nil, "")
+	connID := insertWSConn(t, repo, pair)
+	const count = messageIndexQueuePageSize + 25
+	now := time.Now().UTC()
+	var lastID uuid.UUID
+	if err := repo.inTx(func(tx *sqlx.Tx) error {
+		for i := range count {
+			id := uuid.Must(uuid.NewV7())
+			lastID = id
+			payload := fmt.Sprintf("paged-queue-token-%04d", i)
+			if _, err := tx.Exec(`INSERT INTO websocket_messages (id, connection_id, direction, opcode, frame_count, compressed, payload, is_binary, created_at, metadata)
+				VALUES (?, ?, 'client', 1, 1, 0, ?, 0, ?, '{}')`, id, connID, []byte(payload), now); err != nil {
+				return err
+			}
+			if err := queueMessageIndex(tx, messageKindWebSocket, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seeding %d queued messages: %v", count, err)
+	}
+
+	if err := repo.flushMessageIndexQueue(); err != nil {
+		t.Fatalf("flushMessageIndexQueue: %v", err)
+	}
+	var remaining int
+	if err := repo.reader.Get(&remaining, `SELECT count(*) FROM message_index_pending`); err != nil || remaining != 0 {
+		t.Fatalf("\nwanted:\n0 pending after full flush\ngot:\n%d, %v", remaining, err)
+	}
+	wantNeedle := fmt.Sprintf(`payload : "paged-queue-token-%04d"`, count-1)
+	if hits := messageIndexMatches(t, repo, wantNeedle); len(hits) != 1 || hits[0] != lastID {
+		t.Fatalf("\nwanted:\nlast queued message indexed [%s]\ngot:\n%v", lastID, hits)
+	}
 }

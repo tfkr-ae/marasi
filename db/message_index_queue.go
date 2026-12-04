@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
@@ -27,17 +28,35 @@ func queueMessageIndex(tx sqlx.Execer, kind messageKind, id uuid.UUID) error {
 	return nil
 }
 
+// messageIndexQueuePageSize bounds how many pending IDs each flush iteration
+// reads from message_index_pending so a large burst (such as hundreds of
+// thousands of WebSocket messages) never triggers O(N^2) queue scans.
+const messageIndexQueuePageSize = 512
+
+// messageIndexQueueLiveTxBudget caps how long a single background flush writer
+// transaction may hold the SQLite writer lock before yielding so live proxy
+// capture (InsertStreamMessage, InsertMessage, InsertRequest) never stalls even
+// under heavy load or the race detector.
+const messageIndexQueueLiveTxBudget = 50 * time.Millisecond
+
+// messageIndexQueueCloseBudget bounds how long Repository.Close spends draining
+// message_index_pending on shutdown. Normal sessions drain completely in
+// milliseconds; an extreme backlog stops cleanly and resumes on next open.
+const messageIndexQueueCloseBudget = 5 * time.Second
+
 // messageIndexQueued schedules a flush of the message index queue within
 // indexQueueDelay, unless one is already scheduled or the repository is closed.
 func (repo *Repository) messageIndexQueued() {
-	repo.messageIndexQueue.schedule(repo.flushMessageIndexQueue)
+	repo.messageIndexQueue.schedule(repo.flushMessageIndexQueueBackground)
 }
 
-// closeMessageIndexQueue stops scheduled flushes and indexes what is still
-// queued. Messages a failed flush leaves queued are indexed when the project
-// next opens.
+// closeMessageIndexQueue stops scheduled flushes and indexes queued messages
+// within messageIndexQueueCloseBudget. Messages left queued are indexed when
+// the project next opens.
 func (repo *Repository) closeMessageIndexQueue() {
-	repo.messageIndexQueue.close(repo.flushMessageIndexQueueLocked)
+	repo.messageIndexQueue.close(func() error {
+		return repo.flushMessageIndexQueueWithBudget(messageIndexQueueCloseBudget, 0)
+	})
 }
 
 // flushMessageIndexQueue indexes every queued message in transactions capped
@@ -53,32 +72,75 @@ func (repo *Repository) flushMessageIndexQueue() error {
 	)
 }
 
+// flushMessageIndexQueueBackground drains one bounded slice of
+// message_index_pending per timer tick and re-schedules when more remain, so a
+// sustained message firehose never starves live capture or delays shutdown.
+func (repo *Repository) flushMessageIndexQueueBackground() error {
+	var remaining bool
+	err := repo.messageIndexQueue.flushIfPending(
+		repo.reader,
+		`SELECT EXISTS (SELECT 1 FROM message_index_pending)`,
+		"the message index queue",
+		func() error {
+			if repo.messageIndexQueue.isClosed() {
+				return nil
+			}
+			var batchErr error
+			remaining, batchErr = repo.flushMessageIndexStep(messageIndexQueueLiveTxBudget)
+			return batchErr
+		},
+	)
+	if err != nil {
+		return err
+	}
+	if remaining && !repo.messageIndexQueue.isClosed() {
+		repo.messageIndexQueued()
+	}
+	return nil
+}
+
 func (repo *Repository) flushMessageIndexQueueLocked() error {
+	return repo.flushMessageIndexQueueWithBudget(0, 0)
+}
+
+// flushMessageIndexQueueWithBudget drains message_index_pending until empty or
+// until totalBudget (when > 0) elapses.
+func (repo *Repository) flushMessageIndexQueueWithBudget(totalBudget, txBudget time.Duration) error {
+	var deadline time.Time
+	if totalBudget > 0 {
+		deadline = time.Now().Add(totalBudget)
+	}
 	for {
-		remaining, failed, err := repo.flushMessageIndexBatch()
-		if failed != nil {
-			// The message failed for an error in its own data. It leaves the
-			// queue unindexed, as the background build skips such a message,
-			// and the rest of the batch is indexed without it.
-			_, err = repo.writer.Exec(`DELETE FROM message_index_pending WHERE kind = ? AND message_id = ?`, failed.Kind, failed.ID)
-			remaining = true
-		}
+		remaining, err := repo.flushMessageIndexStep(txBudget)
 		if err != nil {
-			return fmt.Errorf("indexing captured messages: %w", err)
+			return err
 		}
 		if !remaining {
+			return nil
+		}
+		if !deadline.IsZero() && time.Now().After(deadline) {
 			return nil
 		}
 	}
 }
 
-// messageIndexQueueBatchBytes bounds how many indexed text bytes one flush
-// transaction writes to FTS5 before releasing the SQLite writer lock so live
-// capture writes (InsertStreamMessage, InsertMessage, InsertRequest) never
-// stall behind a large FTS5 batch. Small messages still batch dozens per
-// transaction; large payloads (such as 16–256 KB messages or hex-dumped
-// protobuf) flush one at a time between writer turns.
-const messageIndexQueueBatchBytes = 32 << 10
+// flushMessageIndexStep runs one bounded batch from message_index_pending,
+// dropping any single message whose own data fails to decode without wedging
+// the queue, and reports whether more rows remain queued.
+func (repo *Repository) flushMessageIndexStep(txBudget time.Duration) (bool, error) {
+	remaining, failed, err := repo.flushMessageIndexBatch(txBudget)
+	if failed != nil {
+		// The message failed for an error in its own data. It leaves the
+		// queue unindexed, as the background build skips such a message,
+		// and the rest of the batch is indexed without it.
+		_, err = repo.writer.Exec(`DELETE FROM message_index_pending WHERE kind = ? AND message_id = ?`, failed.Kind, failed.ID)
+		remaining = true
+	}
+	if err != nil {
+		return false, fmt.Errorf("indexing captured messages: %w", err)
+	}
+	return remaining, nil
+}
 
 func preparedMessageTextBytes(p preparedMessageIndex) int {
 	n := 0
@@ -91,15 +153,17 @@ func preparedMessageTextBytes(p preparedMessageIndex) int {
 	return n
 }
 
-// flushMessageIndexBatch prepares a size-capped batch of queued messages on the
+// flushMessageIndexBatch prepares a bounded page of queued messages on the
 // reader pool (keeping protobuf decoding and payload reading off the writer
-// lock), then writes their message_index rows in one brief writer transaction
-// and reports whether more remain queued. When a message fails to index for an
-// error in its own data, that message is returned so the caller can drop it
-// from the queue; a failure of the database returns only the error.
-func (repo *Repository) flushMessageIndexBatch() (bool, *pendingMessage, error) {
+// lock), then writes their message_index rows in one writer transaction capped
+// by indexQueueBatchBytes and txBudget (when > 0), reporting whether more
+// remain queued.
+func (repo *Repository) flushMessageIndexBatch(txBudget time.Duration) (bool, *pendingMessage, error) {
 	var pending []pendingMessage
-	err := repo.reader.Select(&pending, `SELECT kind, message_id FROM message_index_pending ORDER BY message_id`)
+	// ORDER BY kind, message_id matches message_index_pending's WITHOUT ROWID
+	// primary key so SQLite stops after messageIndexQueuePageSize rows instead
+	// of scanning and sorting the whole queue.
+	err := repo.reader.Select(&pending, `SELECT kind, message_id FROM message_index_pending ORDER BY kind, message_id LIMIT ?`, messageIndexQueuePageSize)
 	if err != nil {
 		return false, nil, fmt.Errorf("reading the message index queue: %w", err)
 	}
@@ -107,16 +171,17 @@ func (repo *Repository) flushMessageIndexBatch() (bool, *pendingMessage, error) 
 		return false, nil, nil
 	}
 
-	var remaining bool
+	remaining := len(pending) == messageIndexQueuePageSize
 	type batchEntry struct {
 		pending  pendingMessage
 		prepared preparedMessageIndex
 		missing  bool
 	}
-	batch := make([]batchEntry, 0, min(len(pending), 64))
+	batch := make([]batchEntry, 0, len(pending))
 	total := 0
+	prepStart := time.Now()
 	for i, msg := range pending {
-		if i > 0 && total >= messageIndexQueueBatchBytes {
+		if i > 0 && (total >= indexQueueBatchBytes || (txBudget > 0 && time.Since(prepStart) >= txBudget)) {
 			remaining = true
 			break
 		}
@@ -133,7 +198,7 @@ func (repo *Repository) flushMessageIndexBatch() (bool, *pendingMessage, error) 
 			return false, nil, err
 		}
 		textBytes := preparedMessageTextBytes(p)
-		if i > 0 && total+textBytes > messageIndexQueueBatchBytes {
+		if i > 0 && total+textBytes > indexQueueBatchBytes {
 			remaining = true
 			break
 		}
@@ -143,7 +208,13 @@ func (repo *Repository) flushMessageIndexBatch() (bool, *pendingMessage, error) 
 
 	var failed *pendingMessage
 	err = repo.inTx(func(tx *sqlx.Tx) error {
+		txStart := time.Now()
+		written := 0
 		for _, entry := range batch {
+			if txBudget > 0 && written > 0 && time.Since(txStart) >= txBudget {
+				remaining = true
+				break
+			}
 			res, err := tx.Exec(`DELETE FROM message_index_pending WHERE kind = ? AND message_id = ?`, entry.pending.Kind, entry.pending.ID)
 			if err != nil {
 				return err
@@ -183,6 +254,7 @@ func (repo *Repository) flushMessageIndexBatch() (bool, *pendingMessage, error) 
 				}
 				return err
 			}
+			written++
 		}
 		return nil
 	})
@@ -195,7 +267,7 @@ func (repo *Repository) flushMessageIndexBatch() (bool, *pendingMessage, error) 
 // resumeMessageIndexQueue schedules a flush when the project holds messages a
 // previous run queued but never indexed.
 func (repo *Repository) resumeMessageIndexQueue() {
-	repo.messageIndexQueue.resumeIfPending(repo.reader, `SELECT EXISTS (SELECT 1 FROM message_index_pending)`, repo.flushMessageIndexQueue)
+	repo.messageIndexQueue.resumeIfPending(repo.reader, `SELECT EXISTS (SELECT 1 FROM message_index_pending)`, repo.flushMessageIndexQueueBackground)
 }
 
 // indexQueuedMessagesUpTo indexes, in tx, any queued messages whose parent pair

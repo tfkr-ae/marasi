@@ -54,6 +54,13 @@ func (q *indexQueue) schedule(flush func() error) {
 	})
 }
 
+// isClosed reports whether close or stop has been called on the queue.
+func (q *indexQueue) isClosed() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.closed
+}
+
 // close stops scheduled flushes and runs a final serialised flush.
 func (q *indexQueue) close(flushLocked func() error) {
 	q.mu.Lock()
