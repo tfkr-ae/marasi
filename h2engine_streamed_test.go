@@ -288,7 +288,7 @@ func TestH2Engine_StreamedPair(t *testing.T) {
 			f.WriteWindowUpdate(0, received)
 			return f.WriteWindowUpdate(call.id, received)
 		})
-		sent += sendWithinWindow(t, call.client, 1, body[sent:])
+		sent += sendAll(t, call.client, 1, body[sent:])
 		if sent != len(body) {
 			t.Fatalf("the client's sending once the origin read again\nwanted:\nall %d bytes\ngot:\n%d", len(body), sent)
 		}
@@ -332,16 +332,40 @@ func TestH2Engine_StreamedPair(t *testing.T) {
 // sendWithinWindow sends body on stream id in DATA frames as the receive
 // window the proxy gives allows, starting from what the peer was given so
 // far, and returns how much it sent before the window stayed shut for
-// 300ms.
+// 300ms. Use it where the proxy is expected to stop the sender: no
+// progress is the only sign of that.
 func sendWithinWindow(t *testing.T, p *h2TestPeer, id uint32, body string) int {
+	t.Helper()
+	return sendOnWindow(t, p, id, body, true)
+}
+
+// sendAll sends all of body on stream id as the proxy's window allows,
+// waiting as long as the proxy takes to give more. Use it where the proxy
+// must let the sender finish, so a slow machine cannot pass for flow
+// control holding the sender; a proxy that never gives more is left to go
+// test's -timeout.
+func sendAll(t *testing.T, p *h2TestPeer, id uint32, body string) int {
+	t.Helper()
+	return sendOnWindow(t, p, id, body, false)
+}
+
+func sendOnWindow(t *testing.T, p *h2TestPeer, id uint32, body string, stopWhenIdle bool) int {
 	t.Helper()
 	sent := 0
 	for sent < len(body) {
 		p.mu.Lock()
 		window := h2DefaultWindow + p.credit[id] - p.sentOn[id]
 		changed := p.changed
+		connErr := p.err
 		p.mu.Unlock()
 		if window <= 0 {
+			if !stopWhenIdle {
+				if connErr != nil {
+					t.Fatalf("sending all %d bytes\nwanted:\nthe window to open\ngot:\nthe connection ended after %d: %v", len(body), sent, connErr)
+				}
+				<-changed
+				continue
+			}
 			select {
 			case <-changed:
 				continue
