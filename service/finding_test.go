@@ -503,7 +503,7 @@ func TestFindingControlAPI(t *testing.T) {
 		for _, body := range []string{
 			`{}`, `{"title":""}`, `{"title":null}`, `{"title":"x","severity":"urgent"}`,
 			`{"title":"x","severity":null}`, `{"title":"x","test_case_id":""}`,
-			`{"title":"x","requests":[]}`, `{"title":"x"} {}`, `{`,
+			`{"title":"x","requests":["nope"]}`, `{"title":"x"} {}`, `{`,
 		} {
 			response := httptest.NewRecorder()
 			server.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/finding", strings.NewReader(body)))

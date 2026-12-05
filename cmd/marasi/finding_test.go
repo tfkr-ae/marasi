@@ -12,18 +12,19 @@ func TestFindingCommands(t *testing.T) {
 	binary := buildMarasi(t)
 	id := "01938032-1b17-7243-b035-e6a9f4645904"
 	testCaseID := "0193802f-f0e7-73d9-a764-06d21e367809"
+	pairA, pairB := "0193802f-f0e7-73d9-a764-06d21e367801", "0193802f-f0e7-73d9-a764-06d21e367802"
 
 	t.Run("create sends every supplied field and reports on stderr", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
 		response := `{"id":"` + id + `","test_case_id":"` + testCaseID + `","title":"Access control","severity":"High","cvss_vector":"CVSS:3.1/example","cvss_score":8.1,"writeup":"Details","treatment_plan":"Fix it","created_at":"2026-09-16T10:00:00Z"}` + "\n"
 		sent := startCannedControlAPI(t, configDir, "work", http.StatusOK, response)
 
-		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "finding", "create", "--title", "Access control", "--severity", "High", "--cvss-vector", "CVSS:3.1/example", "--cvss-score", "8.1", "--writeup", "Details", "--treatment-plan", "Fix it", "--test-case", testCaseID)
+		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "finding", "create", "--title", "Access control", "--severity", "High", "--cvss-vector", "CVSS:3.1/example", "--cvss-score", "8.1", "--writeup", "Details", "--treatment-plan", "Fix it", "--test-case", testCaseID, "--request", pairA, "--request", pairB)
 		if err != nil {
 			t.Fatalf("wanted nil error, got %v", err)
 		}
 		got := sent.snapshot()
-		wantBody := `{"title":"Access control","severity":"High","cvss_vector":"CVSS:3.1/example","cvss_score":8.1,"writeup":"Details","treatment_plan":"Fix it","test_case_id":"` + testCaseID + `"}`
+		wantBody := `{"title":"Access control","severity":"High","cvss_vector":"CVSS:3.1/example","cvss_score":8.1,"writeup":"Details","treatment_plan":"Fix it","test_case_id":"` + testCaseID + `","requests":["` + pairA + `","` + pairB + `"]}`
 		if got.Method != http.MethodPost || got.Path != "/finding" || got.Body != wantBody {
 			t.Fatalf("wanted POST /finding body %q, got %s %s body %q", wantBody, got.Method, got.Path, got.Body)
 		}

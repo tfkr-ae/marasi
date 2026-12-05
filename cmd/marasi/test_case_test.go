@@ -11,18 +11,19 @@ func TestTestCaseCommands(t *testing.T) {
 
 	binary := buildMarasi(t)
 	id := "01938032-1b17-7243-b035-e6a9f4645904"
+	pairA, pairB := "0193802f-f0e7-73d9-a764-06d21e367801", "0193802f-f0e7-73d9-a764-06d21e367802"
 
 	t.Run("create sends every supplied field and reports the mutation on stderr", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
 		response := `{"id":"` + id + `","title":"Access control","description":"Try another user","category":"Web","tags":["auth","idor"],"note":"Started","created_at":"2026-09-16T10:00:00Z"}` + "\n"
 		sent := startCannedControlAPI(t, configDir, "work", http.StatusOK, response)
 
-		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "test-case", "create", "--title", "Access control", "--description", "Try another user", "--category", "Web", "--tag", "auth", "--tag", "idor", "--note", "Started")
+		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "test-case", "create", "--title", "Access control", "--description", "Try another user", "--category", "Web", "--tag", "auth", "--tag", "idor", "--note", "Started", "--request", pairA, "--request", pairB)
 		if err != nil {
 			t.Fatalf("wanted nil error, got %v", err)
 		}
 		got := sent.snapshot()
-		wantBody := `{"title":"Access control","description":"Try another user","category":"Web","tags":["auth","idor"],"note":"Started"}`
+		wantBody := `{"title":"Access control","description":"Try another user","category":"Web","tags":["auth","idor"],"note":"Started","requests":["` + pairA + `","` + pairB + `"]}`
 		if got.Method != http.MethodPost || got.Path != "/test-case" || got.Body != wantBody {
 			t.Fatalf("wanted POST /test-case body %q, got %s %s body %q", wantBody, got.Method, got.Path, got.Body)
 		}

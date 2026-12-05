@@ -358,7 +358,7 @@ func TestTestCaseControlAPI(t *testing.T) {
 			`{"title":""}`,
 			`{"title":null}`,
 			`{"title":"x","tags":null}`,
-			`{"title":"x","requests":[]}`,
+			`{"title":"x","requests":["nope"]}`,
 			`{"title":"x"} {}`,
 			`{`,
 		} {

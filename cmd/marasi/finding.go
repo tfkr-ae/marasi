@@ -21,6 +21,7 @@ var findingCreateCVSSScore float64
 var findingCreateWriteUp string
 var findingCreateTreatmentPlan string
 var findingCreateTestCase string
+var findingCreateRequests []string
 var findingUpdateTitle string
 var findingUpdateSeverity string
 var findingUpdateCVSSVector string
@@ -41,6 +42,7 @@ type findingRequest struct {
 	WriteUp       *string  `json:"writeup,omitempty"`
 	TreatmentPlan *string  `json:"treatment_plan,omitempty"`
 	TestCaseID    **string `json:"test_case_id,omitempty"`
+	Requests      []string `json:"requests,omitempty"`
 }
 
 func init() {
@@ -51,6 +53,7 @@ func init() {
 	findingCreateCmd.Flags().StringVar(&findingCreateWriteUp, "writeup", "", "Write-up text")
 	findingCreateCmd.Flags().StringVar(&findingCreateTreatmentPlan, "treatment-plan", "", "Treatment plan text")
 	findingCreateCmd.Flags().StringVar(&findingCreateTestCase, "test-case", "", "Related test case UUID")
+	findingCreateCmd.Flags().StringArrayVar(&findingCreateRequests, "request", nil, "UUID of a request/response pair to link as evidence. Repeat the flag to link more than one. An unknown pair refuses the whole create")
 	findingCreateCmd.MarkFlagRequired("title")
 	findingUpdateCmd.Flags().StringVar(&findingUpdateTitle, "title", "", "Replacement title")
 	findingUpdateCmd.Flags().StringVar(&findingUpdateSeverity, "severity", "", "Severity: Critical, High, Medium, Low, or Informational")
@@ -222,6 +225,7 @@ func applyFindingCreateFlags(cmd *cobra.Command, request *findingRequest) {
 		value := &findingCreateTestCase
 		request.TestCaseID = &value
 	}
+	request.Requests = findingCreateRequests
 }
 
 func runFindingCommand(cmd *cobra.Command, method, path, operation, human string, payload findingRequest) error {
