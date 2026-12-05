@@ -154,10 +154,19 @@ func (o *origin) serve(c *originConn) {
 				}
 			}
 		case StepSend:
-			n, _ := io.WriteString(c.conn, step.Bytes)
+			// The bytes are recorded before they are sent, so once the client
+			// has them the snapshot has them too, however long this goroutine
+			// waits to run again after the write. A short write takes back
+			// what did not go.
 			o.mu.Lock()
-			c.sent = append(c.sent, step.Bytes[:n]...)
+			before := len(c.sent)
+			c.sent = append(c.sent, step.Bytes...)
 			o.mu.Unlock()
+			if n, _ := io.WriteString(c.conn, step.Bytes); n < len(step.Bytes) {
+				o.mu.Lock()
+				c.sent = c.sent[:before+n]
+				o.mu.Unlock()
+			}
 		case StepDelay:
 			time.Sleep(step.Delay)
 		case StepHalfClose:
