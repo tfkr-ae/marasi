@@ -1,6 +1,6 @@
 # Streamed pair
 
-Users send a gRPC call (or gRPC-Web, Connect, server-sent events, NDJSON) through `proxy_listener`. Marasi carries it as a streamed pair: each stream message goes on as soon as it is whole and is stored as its own row. Users read the messages over the CLI, and hold and edit one in Checkpoint while the call is in flight. Everything about streamed pairs is in `marasi skill` (the `stream` and `checkpoint` rows); this file is the proof recipe.
+Users send a gRPC call (or gRPC-Web, Connect, server-sent events, NDJSON) through `proxy_listener`. Marasi carries it as a streamed pair: each stream message goes on as soon as it is whole and is stored as its own row. Users read the messages over the CLI, and hold and edit one in Checkpoint while the call is in flight. How an agent drives streamed pairs is in `marasi skill streams`; this file is the proof recipe.
 
 ## Sub-features
 
