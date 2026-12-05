@@ -51,6 +51,7 @@ func TestH2Engine_CheckpointTrailers(t *testing.T) {
 	t.Run("should hold a streamed response's trailers as a trailer item, and send and store an edited grpc-status", func(t *testing.T) {
 		call := startGRPCCall(t, func(proxy *Proxy) { proxy.SetStreamIntercept(true) })
 		call.client.data(1, true, "")
+		call.upstream.await(t, "the request's end", func(p *h2TestPeer) bool { return p.streams[call.id].ended })
 		call.upstream.headers(call.id, false, ":status", "200", "content-type", "application/grpc")
 		call.upstream.headers(call.id, true, "grpc-status", "0", "grpc-message", "")
 
@@ -136,6 +137,7 @@ func TestH2Engine_CheckpointTrailers(t *testing.T) {
 	t.Run("should refuse a trailer edit with a line that is not a field, keeping it held", func(t *testing.T) {
 		call := startGRPCCall(t, func(proxy *Proxy) { proxy.SetStreamIntercept(true) })
 		call.client.data(1, true, "")
+		call.upstream.await(t, "the request's end", func(p *h2TestPeer) bool { return p.streams[call.id].ended })
 		call.upstream.headers(call.id, false, ":status", "200", "content-type", "application/grpc")
 		call.upstream.headers(call.id, true, "grpc-status", "0")
 
@@ -157,6 +159,10 @@ func TestH2Engine_CheckpointTrailers(t *testing.T) {
 	t.Run("should end the response without trailers when a held trailer item is dropped", func(t *testing.T) {
 		call := startGRPCCall(t, func(proxy *Proxy) { proxy.SetStreamIntercept(true) })
 		call.client.data(1, true, "")
+		// The origin answers once it has the whole request. Answering sooner
+		// lets the response end before the proxy reads the client's
+		// END_STREAM, which it then answers with RST_STREAM STREAM_CLOSED.
+		call.upstream.await(t, "the request's end", func(p *h2TestPeer) bool { return p.streams[call.id].ended })
 		call.upstream.headers(call.id, false, ":status", "200", "content-type", "application/grpc")
 		call.upstream.headers(call.id, true, "grpc-status", "0")
 
@@ -173,6 +179,7 @@ func TestH2Engine_CheckpointTrailers(t *testing.T) {
 	t.Run("should hold a gRPC-Web trailers frame as a trailer item and send an edit in a trailers frame", func(t *testing.T) {
 		call := startGRPCWebCall(t, func(proxy *Proxy) { proxy.SetStreamIntercept(true) })
 		call.client.data(1, true, "")
+		call.upstream.await(t, "the request's end", func(p *h2TestPeer) bool { return p.streams[call.id].ended })
 		call.upstream.headers(call.id, false, ":status", "200", "content-type", "application/grpc-web+proto")
 		call.upstream.data(call.id, true, grpcEnvelope(0x80, "grpc-status: 0\r\n"))
 

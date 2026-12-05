@@ -3,6 +3,7 @@ package db
 import (
 	"crypto/rand"
 	"encoding/base64"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -162,17 +163,15 @@ func TestTrafficRepo_IndexCutJobCapsPairsIndexedBeforeTheCap(t *testing.T) {
 	assertIndexCut(t, repo, ids, map[string]domain.IndexCut{"old": {ResponseBody: true}, "small": {}})
 }
 
-// largeResponseIndexBudget bounds how long indexing the 11 MB response may
-// take. Whole, it took 13 to 20 s; capped it takes about 0.4 s on a laptop
-// and 1.6 s on a loaded CI runner, so the bound sits well between the two.
-const largeResponseIndexBudget = 2 * time.Second
-
-// An 11 MB base64 response, which FTS5 took about 13 s to index whole,
-// indexes in a small fraction of that. It runs alone, not in parallel, so
-// other tests do not share the measured time.
-func TestTrafficRepo_LargeBase64ResponseIndexesQuickly(t *testing.T) {
+// An 11 MB base64 response, which FTS5 took about 13 s to index whole, gives
+// the index no more than the cap's worth of tokens. FTS5's cost grows with
+// the tokens it indexes, so the count stands for the time without depending
+// on how loaded the machine is: whole, the body is about 11.5 million
+// trigrams; capped, at most maxIndexedBodyText.
+func TestTrafficRepo_LargeBase64ResponseIndexesAtMostTheCap(t *testing.T) {
+	t.Parallel()
 	if raceEnabled {
-		t.Skip("timing under the race detector does not reflect the index's cost")
+		t.Skip("one goroutine indexing one large body; the race detector only slows it")
 	}
 	repo, teardown := setupTestDB(t)
 	defer teardown()
@@ -181,10 +180,48 @@ func TestTrafficRepo_LargeBase64ResponseIndexesQuickly(t *testing.T) {
 
 	start := time.Now()
 	indexCapturedTraffic(t, repo)
-	if elapsed := time.Since(start); elapsed > largeResponseIndexBudget {
-		t.Fatalf("indexing an 11 MB base64 response took %v, wanted under %v", elapsed, largeResponseIndexBudget)
-	} else {
-		t.Logf("indexing an 11 MB base64 response took %v", elapsed)
+	t.Logf("indexing an 11 MB base64 response took %v", time.Since(start))
+	if tokens := bodyIndexTokens(t, repo, id, responseBodyColumn); tokens == 0 || tokens > maxIndexedBodyText {
+		t.Fatalf("the response body's tokens in the body index\nwanted:\n1 to %d\ngot:\n%d", maxIndexedBodyText, tokens)
 	}
 	assertIndexCut(t, repo, map[string]uuid.UUID{"large": id}, map[string]domain.IndexCut{"large": {ResponseBody: true}})
+}
+
+// bodyIndexTokens returns how many tokens the body index holds for column of
+// the pair with id, from the FTS5 docsize table: one varint per column of
+// traffic_index, in table order.
+func bodyIndexTokens(t *testing.T, repo *Repository, id uuid.UUID, column bodyIndexColumn) uint64 {
+	t.Helper()
+	var size []byte
+	err := repo.reader.Get(&size, `SELECT d.sz FROM traffic_index_docsize d
+		JOIN traffic_index_key k ON k.id = d.id WHERE k.request_id = ?`, id)
+	if err != nil {
+		t.Fatalf("reading the body index docsize: %v", err)
+	}
+	want := slices.Index(bodyIndexColumns, column)
+	for i := 0; len(size) > 0; i++ {
+		tokens, n := sqliteVarint(size)
+		if i == want {
+			return tokens
+		}
+		size = size[n:]
+	}
+	t.Fatalf("the body index docsize %x has no column %s", size, column)
+	return 0
+}
+
+// sqliteVarint decodes the SQLite varint at the start of b, which FTS5's
+// docsize table uses, and returns it with its length in bytes.
+func sqliteVarint(b []byte) (uint64, int) {
+	var v uint64
+	for i := 0; i < len(b) && i < 9; i++ {
+		if i == 8 {
+			return v<<8 | uint64(b[i]), 9
+		}
+		v = v<<7 | uint64(b[i]&0x7f)
+		if b[i]&0x80 == 0 {
+			return v, i + 1
+		}
+	}
+	return v, len(b)
 }
