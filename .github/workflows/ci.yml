@@ -7,11 +7,9 @@ on:
   pull_request:
 
 jobs:
-  # The race tests run in three jobs. The root package (the proxy engine)
-  # and service, the two slowest under the race detector, each have one to
-  # themselves, so they do not share a runner with each other or with the
-  # db race tests and their time does not swing with that load.
-  # -timeout applies to each package's test binary.
+  # The race tests run in three jobs, one per part of scripts/test-race.sh,
+  # so the root package and service do not share a runner with each other
+  # or with the db race tests and their time does not swing with that load.
   test:
     name: test (${{ matrix.part }})
     runs-on: ubuntu-latest
@@ -26,17 +24,7 @@ jobs:
           go-version-file: go.mod
           cache: true
       - name: go test -race
-        env:
-          PART: ${{ matrix.part }}
-        run: |
-          root=$(go list .)
-          service=$(go list ./service)
-          case "$PART" in
-            proxy) packages=$root ;;
-            service) packages=$service ;;
-            *) packages=$(go list ./... | grep -vxF -e "$root" -e "$service") ;;
-          esac
-          go test -v -race -timeout 20m $packages
+        run: scripts/test-race.sh ${{ matrix.part }}
 
   # Tests that sweep many reads from one goroutine skip under the race
   # detector, which finds nothing there and slows SQLite about 25 times.
