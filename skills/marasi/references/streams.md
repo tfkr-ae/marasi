@@ -10,6 +10,7 @@ Each stream message goes on as soon as it is whole and is stored as its own reco
 - `stream get <pair-id> <message-id>` prints one message, ending with its text form.
 - Every pair read carries `streamed`: `null`, or each direction's `framing` and `ending` (`null` while live, then `complete`, `cancelled`, `reset` or `cut short`). `metadata.streamed.<direction>.trailers` holds `grpc-status`.
 - Query them with `streamed:*`, `request_framing`, `response_framing`, `grpc_status` and `stream_message:"text"`.
+- Count calls per method with `traffic count --by path -q 'request_framing = "grpc" OR request_framing = "grpc-web" OR request_framing = "connect"'`: one row per origin and path without its query, the exact path a protobuf schema matches.
 
 Payloads in JSON are base64 of the message without its 5-byte envelope. gzip and deflate messages are stored decompressed (`compressed` true); other encodings are stored as received and have no text form.
 

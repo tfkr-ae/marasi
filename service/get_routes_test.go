@@ -80,6 +80,7 @@ var readOnlyGetRoutes = map[string][]string{
 	"GET /traffic/content-types":             {"/traffic/content-types"},
 	"GET /traffic/count":                     {"/traffic/count"},
 	"GET /traffic/count/by-field":            {"/traffic/count/by-field?field=host"},
+	"GET /traffic/count/by-path":             {"/traffic/count/by-path"},
 	"GET /traffic/query":                     {"/traffic/query?q=host"},
 	"GET /traffic/sitemap":                   {"/traffic/sitemap"},
 	"GET /traffic/{id}":                      {"/traffic/0190f0c4-7b6e-7000-8000-000000000001"},

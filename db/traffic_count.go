@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 	"github.com/tfkr-ae/marasi/domain"
 )
@@ -119,23 +120,8 @@ func (repo *Repository) CountTrafficByFieldContext(ctx context.Context, q domain
 		Count int           `db:"count"`
 	}
 	result := domain.TrafficFieldCounts{Counts: []*domain.TrafficFieldCount{}}
-	err = repo.inReadTxContext(ctx, func(tx *sqlx.Tx) error {
-		complete, err := listCompleteness(tx, match)
-		if err != nil {
-			return err
-		}
-		result.Complete = complete
-
-		result.AsOf = q.AsOf
-		if result.AsOf == nil {
-			newest, err := newestPairID(ctx, tx)
-			if err != nil || newest == nil {
-				return err
-			}
-			result.AsOf = newest
-		}
-		match.add(`id <= ?`, *result.AsOf)
-		return tx.SelectContext(ctx, &rows, trafficFieldCountSQL(match, key), match.args...)
+	result.Complete, result.AsOf, err = repo.selectGroupedCounts(ctx, match, q.AsOf, &rows, func(match trafficMatch) string {
+		return trafficFieldCountSQL(match, key)
 	})
 	if err != nil {
 		return domain.TrafficFieldCounts{}, fmt.Errorf("counting traffic by %s: %w", q.Field, err)
@@ -155,4 +141,71 @@ func (repo *Repository) CountTrafficByFieldContext(ctx context.Context, q domain
 func trafficFieldCountSQL(match trafficMatch, key string) string {
 	return `SELECT ` + key + ` AS value, count(*) AS count FROM request` + match.where() +
 		` GROUP BY value ORDER BY count DESC, value IS NULL, value ASC`
+}
+
+// selectGroupedCounts runs the grouped count query builds for match, bounded
+// by asOf, into rows, in one read transaction. Without asOf it bounds the
+// count by the newest pair and returns that bound, so passing it back counts
+// the same pairs; with no pair it returns a nil bound and reads nothing.
+func (repo *Repository) selectGroupedCounts(ctx context.Context, match trafficMatch, asOf *uuid.UUID, rows any, query func(trafficMatch) string) (map[domain.JobName]bool, *uuid.UUID, error) {
+	var complete map[domain.JobName]bool
+	err := repo.inReadTxContext(ctx, func(tx *sqlx.Tx) error {
+		var err error
+		if complete, err = listCompleteness(tx, match); err != nil {
+			return err
+		}
+		if asOf == nil {
+			if asOf, err = newestPairID(ctx, tx); err != nil || asOf == nil {
+				return err
+			}
+		}
+		match.add(`id <= ?`, *asOf)
+		return tx.SelectContext(ctx, rows, query(match), match.args...)
+	})
+	return complete, asOf, err
+}
+
+// pathWithoutQuery is the stored path up to its first "?", the path
+// stream.RequestPath gives a protobuf schema lookup for the same pair.
+const pathWithoutQuery = `CASE WHEN instr(path, '?') > 0 THEN substr(path, 1, instr(path, '?') - 1) ELSE path END`
+
+// CountTrafficByPath counts the pairs that match q by origin and by path
+// without its query, exactly. An invalid query or exclusion returns a
+// *domain.QueryError.
+func (repo *Repository) CountTrafficByPath(q domain.TrafficPathCountQuery) (domain.TrafficPathCounts, error) {
+	return repo.CountTrafficByPathContext(context.Background(), q)
+}
+
+// CountTrafficByPathContext is CountTrafficByPath for a count that stops
+// when ctx ends.
+func (repo *Repository) CountTrafficByPathContext(ctx context.Context, q domain.TrafficPathCountQuery) (domain.TrafficPathCounts, error) {
+	match, err := newTrafficMatch(q.Text, q.Exclusion)
+	if err != nil {
+		return domain.TrafficPathCounts{}, err
+	}
+	if err := repo.indexReadyFor(match); err != nil {
+		return domain.TrafficPathCounts{}, err
+	}
+
+	var rows []struct {
+		Origin string `db:"origin"`
+		Path   string `db:"method_path"`
+		Count  int    `db:"count"`
+	}
+	result := domain.TrafficPathCounts{Counts: []*domain.TrafficPathCount{}}
+	result.Complete, result.AsOf, err = repo.selectGroupedCounts(ctx, match, q.AsOf, &rows, trafficPathCountSQL)
+	if err != nil {
+		return domain.TrafficPathCounts{}, fmt.Errorf("counting traffic by path: %w", err)
+	}
+	for _, row := range rows {
+		result.Counts = append(result.Counts, &domain.TrafficPathCount{Origin: row.Origin, Path: row.Path, Count: row.Count})
+	}
+	return result, nil
+}
+
+// trafficPathCountSQL counts the pairs match selects by origin and by path
+// without its query, most common first.
+func trafficPathCountSQL(match trafficMatch) string {
+	return `SELECT scheme || '://' || host AS origin, ` + pathWithoutQuery + ` AS method_path, count(*) AS count FROM request` + match.where() +
+		` GROUP BY origin, method_path ORDER BY count DESC, origin ASC, method_path ASC`
 }

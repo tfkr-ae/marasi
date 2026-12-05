@@ -145,7 +145,7 @@ Read the group's `--help`, then the subcommand's.
 | --- | --- | --- |
 | Annotate traffic | `notes`, `traffic metadata` | Metadata updates replace the whole JSON. |
 | Change or delete many pairs | `traffic bulk` | Select with `--id`, `--ids-file`, or `-q` with the list page's `--as-of`. Nothing asks for confirmation, and `delete` also removes notes, links and logs. |
-| Count, map or check traffic | `traffic count`, `traffic sitemap`, `traffic types`, `traffic validate` | `count --by status_code` counts per value. `sitemap --node` reads a node's children; repeat it for several levels. |
+| Count, map or check traffic | `traffic count`, `traffic sitemap`, `traffic types`, `traffic validate` | `count --by status_code` counts per value; `count --by path` counts per origin and path without its query. `sitemap --node` reads a node's children; repeat it for several levels. |
 | Hold, edit, forward or drop traffic | `checkpoint` | An HTTP edit replaces the whole raw request or response, written in the form `checkpoint get` shows. A held item blocks its client until you forward or drop it, so resolve every item you hold. `forward` and `drop` take several ids. For held stream messages and trailers, see `marasi skill streams`. |
 | Inspect or inject WebSocket messages | `websocket`, `traffic websocket` | `websocket messages <connection-id> -q` searches one connection's messages. Injection and close need a live connection; choose the direction and opcode explicitly. |
 | Read the scope or test a URL | `scope` | `scope check <url>` sends nothing. Rules change only through Lua `marasi:scope()`. |

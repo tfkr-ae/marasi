@@ -80,6 +80,24 @@ type trafficFieldCount struct {
 	Count int    `json:"count"`
 }
 
+// trafficPathCounts is the GET /traffic/count/by-path response body. Items
+// hold every origin and path, uncapped, most pairs first. AsOf is the newest
+// pair id the counts could include, null when there is no pair.
+type trafficPathCounts struct {
+	Items []trafficPathCount `json:"items"`
+	AsOf  *uuid.UUID         `json:"as_of"`
+	Index trafficIndex       `json:"index"`
+	// Sitemap is set when the query has a sitemap condition.
+	Sitemap *jobCompleteness `json:"sitemap,omitempty"`
+}
+
+// trafficPathCount is one origin and path, without its query, and its pairs.
+type trafficPathCount struct {
+	Origin string `json:"origin"`
+	Path   string `json:"path"`
+	Count  int    `json:"count"`
+}
+
 // trafficList is the body of a traffic list paged by UUID, such as an
 // Armory run's traffic.
 type trafficList struct {
@@ -624,6 +642,45 @@ func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 		}
 		writeJSON(w, r, http.StatusOK, body)
 	})
+	// GET /traffic/count/by-path counts the matching pairs by origin and
+	// by path without its query, the key a protobuf schema matches a gRPC
+	// method by (docs/adr/2026-12-05-traffic-counts-count-by-path.md). It
+	// reads as_of as GET /traffic/count/by-field does.
+	mux.HandleFunc("GET /traffic/count/by-path", func(w http.ResponseWriter, r *http.Request) {
+		fieldQuery, ok := parseTrafficFieldCountQuery(r)
+		if !ok {
+			writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "bad_request"})
+			return
+		}
+		repo, err := proxy.GetTrafficRepo()
+		if err != nil {
+			writeJSON(w, r, http.StatusNotFound, map[string]string{"error": "not_found"})
+			return
+		}
+		query := domain.TrafficPathCountQuery{Text: fieldQuery.Text, Exclusion: fieldQuery.Exclusion, AsOf: fieldQuery.AsOf}
+		counts, err := repo.CountTrafficByPathContext(r.Context(), query)
+		var queryErr *domain.QueryError
+		switch {
+		case r.Context().Err() != nil:
+			return // the client went away; nobody reads the answer
+		case errors.As(err, &queryErr):
+			writeJSON(w, r, http.StatusBadRequest, invalidQuery{Error: "invalid_query", Message: queryErr.Message, Position: queryErr.Position})
+			return
+		case err != nil:
+			writeJSON(w, r, http.StatusInternalServerError, map[string]string{"error": "internal_server_error"})
+			return
+		}
+		body := trafficPathCounts{
+			Items:   make([]trafficPathCount, len(counts.Counts)),
+			AsOf:    counts.AsOf,
+			Index:   trafficIndex{Complete: searchComplete(counts.Complete)},
+			Sitemap: sitemapCompleteness(counts.Complete),
+		}
+		for i, count := range counts.Counts {
+			body.Items[i] = trafficPathCount{Origin: count.Origin, Path: count.Path, Count: count.Count}
+		}
+		writeJSON(w, r, http.StatusOK, body)
+	})
 	// GET /traffic/query checks q (and exclude/order_by for scope traffic)
 	// without running them, so it needs no open project. It returns 204, or the
 	// invalid_query body the matching list route would return.
@@ -989,7 +1046,7 @@ func parseTrafficCountQuery(r *http.Request) (domain.TrafficCountQuery, bool) {
 }
 
 // parseTrafficFieldCountQuery reads field, q, exclude and as_of from a
-// GET /traffic/count/by-field request. It reports false for a malformed
+// GET /traffic/count/by-field or GET /traffic/count/by-path request. It reports false for a malformed
 // as_of; the repository checks the field.
 func parseTrafficFieldCountQuery(r *http.Request) (domain.TrafficFieldCountQuery, bool) {
 	query := r.URL.Query()

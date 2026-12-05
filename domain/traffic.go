@@ -103,6 +103,16 @@ type TrafficRepository interface {
 	// stops when ctx ends.
 	CountTrafficByFieldContext(ctx context.Context, q TrafficFieldCountQuery) (TrafficFieldCounts, error)
 
+	// CountTrafficByPath counts the pairs that match q by origin and by
+	// path without its query, exactly, with the completeness of each
+	// background job the answer depends on. An invalid query or exclusion
+	// returns a *QueryError.
+	CountTrafficByPath(q TrafficPathCountQuery) (TrafficPathCounts, error)
+
+	// CountTrafficByPathContext is CountTrafficByPath for a count that
+	// stops when ctx ends.
+	CountTrafficByPathContext(ctx context.Context, q TrafficPathCountQuery) (TrafficPathCounts, error)
+
 	// ListSitemapChildren returns one page of the children of the sitemap
 	// node q.Node, or of the origins when it is empty, by pair count,
 	// highest first, over all traffic or, in query mode, over q.Query. The

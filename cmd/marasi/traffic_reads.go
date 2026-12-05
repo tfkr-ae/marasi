@@ -54,7 +54,7 @@ func init() {
 
 	trafficCountFilter = addTrafficQueryFlags(trafficCountCmd, false)
 	trafficCountCmd.Flags().StringVar(&trafficCountAfter, "after", "", "Count only pairs with an id above this UUID, such as a page's as_of")
-	trafficCountCmd.Flags().StringVar(&trafficCountBy, "by", "", "Count the pairs per value of a field, one of "+strings.Join(domain.CountFields, ", "))
+	trafficCountCmd.Flags().StringVar(&trafficCountBy, "by", "", "Count the pairs per value of a field, one of "+strings.Join(domain.CountFields, ", ")+", or per origin and path with path")
 	trafficCountCmd.Flags().StringArrayVar(&trafficCountGroups, "matched-in", nil, "Also count the pairs whose matched_in names a source of this comma-joined group; repeat for more groups")
 
 	flags = trafficValidateCmd.Flags()
@@ -140,6 +140,10 @@ that is not gRPC under --by grpc_status. stderr shows the as_of the counts
 stop at; pass it back with --as-of to count the same pairs again. --by does
 not take --after.
 
+--by path counts the matching pairs per origin (scheme://host) and path
+without its query, the path a protobuf schema matches a gRPC method by,
+most pairs first, with no cap. A pair with an empty path counts under -.
+
 --matched-in request_head,request_body also counts the matching pairs whose
 matched_in (see traffic list) names any source of that group. A pair counts
 once per group however many of its sources matched. Repeat it for up to 10
@@ -150,7 +154,8 @@ the total alone with a notice on stderr. --by does not take --matched-in.`,
   marasi traffic count --after "$AS_OF"
   marasi traffic count -q zephyr --matched-in request_head,request_body --matched-in note,metadata
   marasi traffic count --by status_code -q 'metadata.armory_run_id = "'"$RUN"'"'
-  marasi traffic count --by grpc_status -q 'metadata.armory_run_id = "'"$RUN"'"'`,
+  marasi traffic count --by grpc_status -q 'metadata.armory_run_id = "'"$RUN"'"'
+  marasi traffic count --by path -q 'request_framing = "grpc" OR request_framing = "grpc-web" OR request_framing = "connect"'`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		query := url.Values{}
@@ -237,14 +242,21 @@ func cappedCount(count int, capped bool) string {
 	return fmt.Sprint(count)
 }
 
+// countByPath is the --by value that counts by origin and path rather than
+// by a field.
+const countByPath = "path"
+
 // runTrafficCountByField runs traffic count --by: it counts the pairs that
-// match query per value of the --by field.
+// match query per value of the --by field, or per origin and path.
 func runTrafficCountByField(cmd *cobra.Command, query url.Values) error {
-	if !slices.Contains(domain.CountFields, trafficCountBy) {
-		return fmt.Errorf("--by must be one of %s", strings.Join(domain.CountFields, ", "))
+	if trafficCountBy != countByPath && !slices.Contains(domain.CountFields, trafficCountBy) {
+		return fmt.Errorf("--by must be one of %s, %s", strings.Join(domain.CountFields, ", "), countByPath)
 	}
 	if cmd.Flags().Changed("after") {
 		return errors.New("--by does not take --after; pass --as-of")
+	}
+	if trafficCountBy == countByPath {
+		return runTrafficCountByPath(cmd, query)
 	}
 	query.Set("field", trafficCountBy)
 	body, err := runControlRequest(cmd, http.MethodGet, "/traffic/count/by-field?"+query.Encode(), "counting traffic by "+trafficCountBy, nil)
@@ -259,13 +271,7 @@ func runTrafficCountByField(cmd *cobra.Command, query url.Values) error {
 			Value string `json:"value"`
 			Count int    `json:"count"`
 		} `json:"items"`
-		AsOf  *string `json:"as_of"`
-		Index struct {
-			Complete bool `json:"complete"`
-		} `json:"index"`
-		Sitemap *struct {
-			Complete bool `json:"complete"`
-		} `json:"sitemap"`
+		groupedCountFooter
 	}
 	if err := json.Unmarshal(body, &counts); err != nil {
 		return fmt.Errorf("decoding traffic counts: %w", err)
@@ -281,16 +287,69 @@ func runTrafficCountByField(cmd *cobra.Command, query url.Values) error {
 	if err := table.flush(); err != nil {
 		return err
 	}
+	writeGroupedCountNotices(cmd, counts.groupedCountFooter)
+	return nil
+}
+
+// groupedCountFooter is what a grouped count reports besides its items.
+type groupedCountFooter struct {
+	AsOf  *string `json:"as_of"`
+	Index struct {
+		Complete bool `json:"complete"`
+	} `json:"index"`
+	Sitemap *struct {
+		Complete bool `json:"complete"`
+	} `json:"sitemap"`
+}
+
+// writeGroupedCountNotices prints a grouped count's as_of and any notice
+// about a background job still running to stderr.
+func writeGroupedCountNotices(cmd *cobra.Command, footer groupedCountFooter) {
 	stderr := cmd.ErrOrStderr()
-	if counts.AsOf != nil {
-		fmt.Fprintf(stderr, "as_of=%s\n", *counts.AsOf)
+	if footer.AsOf != nil {
+		fmt.Fprintf(stderr, "as_of=%s\n", *footer.AsOf)
 	}
-	if counts.Sitemap != nil && !counts.Sitemap.Complete {
+	if footer.Sitemap != nil && !footer.Sitemap.Complete {
 		fmt.Fprintln(stderr, sitemapBuildingNotice)
 	}
-	if !counts.Index.Complete {
+	if !footer.Index.Complete {
 		fmt.Fprintln(stderr, indexBuildingNotice)
 	}
+}
+
+// runTrafficCountByPath runs traffic count --by path: it counts the pairs
+// that match query per origin and path without its query.
+func runTrafficCountByPath(cmd *cobra.Command, query url.Values) error {
+	body, err := runControlRequest(cmd, http.MethodGet, "/traffic/count/by-path?"+query.Encode(), "counting traffic by path", nil)
+	if err != nil {
+		return err
+	}
+	if jsonOutput {
+		return writeJSONBody(cmd, body)
+	}
+	var counts struct {
+		Items []struct {
+			Origin string `json:"origin"`
+			Path   string `json:"path"`
+			Count  int    `json:"count"`
+		} `json:"items"`
+		groupedCountFooter
+	}
+	if err := json.Unmarshal(body, &counts); err != nil {
+		return fmt.Errorf("decoding traffic counts: %w", err)
+	}
+	table := newListTable(cmd.OutOrStdout(), "ORIGIN", "PATH", "PAIRS")
+	for _, item := range counts.Items {
+		path := item.Path
+		if path == "" {
+			path = "-"
+		}
+		table.row(item.Origin, path, item.Count)
+	}
+	if err := table.flush(); err != nil {
+		return err
+	}
+	writeGroupedCountNotices(cmd, counts.groupedCountFooter)
 	return nil
 }
 
