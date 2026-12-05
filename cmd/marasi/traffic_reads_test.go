@@ -73,6 +73,18 @@ func TestTrafficReadCommands(t *testing.T) {
 			query: url.Values{"field": {"length"}},
 		},
 		{
+			name: "count by path", args: []string{"traffic", "count", "--by", "path", "-q", "request_framing = \"grpc\"", "--exclude", "font/*", "--as-of", bulkAsOf},
+			status: http.StatusOK, body: `{"items":[{"origin":"https://a.test","path":"/chat.v1.Chat/Send","count":3},{"origin":"http://b.test:8080","path":"","count":1}],"as_of":"` + bulkAsOf + `","index":{"complete":true}}`, path: "/traffic/count/by-path",
+			query:  url.Values{"q": {"request_framing = \"grpc\""}, "exclude": {"font/*"}, "as_of": {bulkAsOf}},
+			stdout: "ORIGIN              PATH                PAIRS\nhttps://a.test      /chat.v1.Chat/Send  3\nhttp://b.test:8080  -                   1\nORIGIN              PATH                PAIRS\n",
+			stderr: "as_of=" + bulkAsOf + "\n",
+		},
+		{
+			name: "count by path with no pairs", args: []string{"traffic", "count", "--by", "path"},
+			status: http.StatusOK, body: `{"items":[],"as_of":null,"index":{"complete":true}}`, path: "/traffic/count/by-path",
+			query: url.Values{},
+		},
+		{
 			name: "types", args: []string{"traffic", "types"},
 			status: http.StatusOK, body: `{"items":[{"content_type":"text/html","count":4},{"content_type":"","count":1}],"sitemap":{"complete":false}}`, path: "/traffic/content-types", query: url.Values{},
 			stdout: "CONTENT TYPE  PAIRS\ntext/html     4\n-             1\nCONTENT TYPE  PAIRS\n", stderr: "notice: the sitemap is still building; counts may be incomplete\n",
@@ -238,6 +250,8 @@ func TestTrafficReadUsage(t *testing.T) {
 		{"traffic", "count", "--by", "host"},
 		{"traffic", "count", "--by", ""},
 		{"traffic", "count", "--by", "status_code", "--after", bulkIDA},
+		{"traffic", "count", "--by", "path", "--after", bulkIDA},
+		{"traffic", "count", "--by", "path", "--matched-in", "note"},
 		{"traffic", "sitemap", "-q", "a", "--as-of", ""},
 		{"traffic", "types", "extra"},
 		{"traffic", "validate", "extra"},

@@ -9,7 +9,7 @@ Each stream message goes on as soon as it is whole and is stored as its own reco
 - `stream messages <pair-id>` pages both directions, oldest first; `-q` searches them (`stream messages --help` lists the fields).
 - `stream get <pair-id> <message-id>` prints one message, ending with its text form.
 - Every pair read carries `streamed`: `null`, or each direction's `framing` and `ending` (`null` while live, then `complete`, `cancelled`, `reset` or `cut short`). `metadata.streamed.<direction>.trailers` holds `grpc-status`.
-- Query them with `streamed:*`, `request_framing`, `response_framing`, `grpc_status` and `stream_message:"text"`.
+- Query them with `streamed:*`, `request_framing`, `response_framing`, `grpc_status` and `stream_message:"text"`. To count calls per gRPC method, use `traffic count --by path` with a `request_framing` query, not a traffic list page.
 
 Payloads in JSON are base64 of the message without its 5-byte envelope. gzip and deflate messages are stored decompressed (`compressed` true); other encodings are stored as received and have no text form.
 

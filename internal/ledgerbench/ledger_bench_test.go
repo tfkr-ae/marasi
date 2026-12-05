@@ -817,6 +817,10 @@ func BenchmarkRegexCount(b *testing.B) {
 			_, err := repo.CountTrafficByField(domain.TrafficFieldCountQuery{Text: text, Field: "status_code"})
 			return err
 		}, "/traffic/count/by-field?" + url.Values{"q": {text}, "field": {"status_code"}}.Encode()},
+		{"regex-count-by-path-common", func() error {
+			_, err := repo.CountTrafficByPath(domain.TrafficPathCountQuery{Text: text})
+			return err
+		}, "/traffic/count/by-path?" + url.Values{"q": {text}}.Encode()},
 	} {
 		b.Run(c.name+"/repo", func(b *testing.B) { ledgerbench.Measure(b, target, c.repo) })
 		b.Run(c.name+"/service", func(b *testing.B) {

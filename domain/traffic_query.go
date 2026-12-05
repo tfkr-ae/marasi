@@ -169,3 +169,40 @@ type TrafficFieldCounts struct {
 	// whether the job had finished. See TrafficPage.Complete.
 	Complete map[JobName]bool
 }
+
+// TrafficPathCountQuery describes the pairs a count by path counts.
+type TrafficPathCountQuery struct {
+	// Text is an AIP-160 traffic query. Empty matches every pair.
+	Text string
+	// Exclusion hides pairs with these content types (see NormalizeExclusion).
+	// Pairs with no content type are never hidden.
+	Exclusion []string
+	// AsOf, when set, bounds the count to pairs with an id at or below it.
+	AsOf *uuid.UUID
+}
+
+// TrafficPathCount is the number of matching pairs with one origin and one
+// path.
+type TrafficPathCount struct {
+	// Origin is the pair's scheme and host, as in "https://api.example".
+	Origin string
+	// Path is the pair's path without its query, the path a protobuf schema
+	// matches a gRPC method by.
+	Path  string
+	Count int
+}
+
+// TrafficPathCounts is the result of a count by path.
+type TrafficPathCounts struct {
+	// Counts holds every distinct origin and path with its exact count, by
+	// count descending and then by origin and path ascending. The counts
+	// add up to the number of matching pairs.
+	Counts []*TrafficPathCount
+	// AsOf is the newest pair id the count could include: the query's AsOf,
+	// or the newest pair at read time when it is nil. It is nil when there
+	// is no pair.
+	AsOf *uuid.UUID
+	// Complete reports, for each background job the answer depends on,
+	// whether the job had finished. See TrafficPage.Complete.
+	Complete map[JobName]bool
+}

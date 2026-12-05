@@ -167,6 +167,14 @@ func (m *mockTrafficRepo) CountTraffic(q domain.TrafficCountQuery) (domain.Traff
 	return domain.TrafficCount{Count: len(m.summaryData), Complete: map[domain.JobName]bool{domain.JobTrafficIndex: true}}, nil
 }
 
+func (m *mockTrafficRepo) CountTrafficByPathContext(_ context.Context, q domain.TrafficPathCountQuery) (domain.TrafficPathCounts, error) {
+	return m.CountTrafficByPath(q)
+}
+
+func (m *mockTrafficRepo) CountTrafficByPath(domain.TrafficPathCountQuery) (domain.TrafficPathCounts, error) {
+	return domain.TrafficPathCounts{}, nil
+}
+
 func (m *mockTrafficRepo) CountTrafficByFieldContext(_ context.Context, q domain.TrafficFieldCountQuery) (domain.TrafficFieldCounts, error) {
 	return m.CountTrafficByField(q)
 }
