@@ -5,6 +5,7 @@ Users record findings in the open project, optionally point them at a test case,
 ## Sub-features
 
 - Create with `finding create --title`.
+- Link evidence at creation with `finding create --request UUID` (repeatable). An unknown request refuses the create with `not_found` and a message naming the pair, and leaves no finding; each link publishes `finding.linked` after `finding.created`.
 - List newest first with `finding list`. Order is by creation time to the second; findings created in the same second keep creation order.
 - List every finding as `finding get` returns it, with linked traffic and artifacts, with `finding list --full`.
 - Read one finding and its linked traffic with `finding get`.

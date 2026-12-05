@@ -21,6 +21,7 @@ var testCaseCreateDescription string
 var testCaseCreateCategory string
 var testCaseCreateTags []string
 var testCaseCreateNote string
+var testCaseCreateRequests []string
 var testCaseUpdateTitle string
 var testCaseUpdateDescription string
 var testCaseUpdateCategory string
@@ -36,6 +37,7 @@ type testCaseRequest struct {
 	Category    *string   `json:"category,omitempty"`
 	Tags        *[]string `json:"tags,omitempty"`
 	Note        *string   `json:"note,omitempty"`
+	Requests    []string  `json:"requests,omitempty"`
 }
 
 func init() {
@@ -44,6 +46,7 @@ func init() {
 	testCaseCreateCmd.Flags().StringVar(&testCaseCreateCategory, "category", "", "Test case category")
 	testCaseCreateCmd.Flags().StringSliceVar(&testCaseCreateTags, "tag", nil, "Tag. Repeat the flag to set more than one")
 	testCaseCreateCmd.Flags().StringVar(&testCaseCreateNote, "note", "", "Test case note")
+	testCaseCreateCmd.Flags().StringArrayVar(&testCaseCreateRequests, "request", nil, "UUID of a request/response pair to link as evidence. Repeat the flag to link more than one. An unknown pair refuses the whole create")
 	testCaseCreateCmd.MarkFlagRequired("title")
 	testCaseUpdateCmd.Flags().StringVar(&testCaseUpdateTitle, "title", "", "Test case title")
 	testCaseUpdateCmd.Flags().StringVar(&testCaseUpdateDescription, "description", "", "Test case description")
@@ -94,6 +97,7 @@ var testCaseCreateCmd = &cobra.Command{
 		if cmd.Flags().Changed("note") {
 			request.Note = &testCaseCreateNote
 		}
+		request.Requests = testCaseCreateRequests
 		return runTestCaseCommand(cmd, http.MethodPost, "/test-case", "creating test case", "create", request)
 	},
 }

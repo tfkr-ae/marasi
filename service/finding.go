@@ -97,7 +97,7 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 	})
 
 	mux.HandleFunc("POST /finding", func(w http.ResponseWriter, r *http.Request) {
-		mutation, err := decodeFindingMutation(r)
+		mutation, requests, err := decodeFindingMutation(r)
 		if err != nil || mutation.Title == nil || *mutation.Title == "" {
 			writeFindingError(w, r, http.StatusBadRequest, "invalid_finding_request")
 			return
@@ -110,12 +110,18 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 		if mutation.TestCaseIDSet && mutation.TestCaseID != nil && !findingTestCaseExists(w, r, repo, *mutation.TestCaseID) {
 			return
 		}
+		if writeMissingCreateRequest(w, r, proxy, requests) {
+			return
+		}
 		id, err := uuid.NewV7()
 		if err != nil {
 			writeFindingError(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
-		finding := &domain.Finding{ID: id, Title: *mutation.Title, Requests: []uuid.UUID{}, Artifacts: []*domain.ArtifactMetadata{}}
+		if requests == nil {
+			requests = []uuid.UUID{}
+		}
+		finding := &domain.Finding{ID: id, Title: *mutation.Title, Requests: requests, Artifacts: []*domain.ArtifactMetadata{}}
 		if err := scoreFindingCVSS(&mutation, finding); err != nil {
 			writeFindingCVSSRefusal(w, r, err)
 			return
@@ -132,6 +138,9 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 		}
 		response := findingResponseFromDomain(finding)
 		events.publish("finding.created", response)
+		for _, requestID := range requests {
+			events.publish("finding.linked", findingTrafficResponse{FindingID: id, ID: requestID})
+		}
 		writeJSON(w, r, http.StatusOK, response)
 	})
 
@@ -228,8 +237,8 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 		if !ok {
 			return
 		}
-		mutation, err := decodeFindingMutation(r)
-		if err != nil || mutation.Title != nil && *mutation.Title == "" {
+		mutation, requests, err := decodeFindingMutation(r)
+		if err != nil || requests != nil || mutation.Title != nil && *mutation.Title == "" {
 			writeFindingError(w, r, http.StatusBadRequest, "invalid_finding_request")
 			return
 		}
@@ -290,54 +299,63 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 	})
 }
 
-func decodeFindingMutation(r *http.Request) (findingMutation, error) {
+// decodeFindingMutation reads a finding create or update body. requests is
+// nil unless the body sends "requests", which only a create takes.
+func decodeFindingMutation(r *http.Request) (findingMutation, []uuid.UUID, error) {
 	if r.Body == nil {
-		return findingMutation{}, errors.New("invalid finding request")
+		return findingMutation{}, nil, errors.New("invalid finding request")
 	}
 	decoder := json.NewDecoder(r.Body)
 	var fields map[string]json.RawMessage
 	if err := decoder.Decode(&fields); err != nil || fields == nil {
-		return findingMutation{}, errors.New("invalid finding request")
+		return findingMutation{}, nil, errors.New("invalid finding request")
 	}
 	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return findingMutation{}, errors.New("invalid finding request")
+		return findingMutation{}, nil, errors.New("invalid finding request")
 	}
 	var mutation findingMutation
+	var requests []uuid.UUID
 	for name, raw := range fields {
 		isNull := bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
 		if isNull && name != "test_case_id" {
-			return findingMutation{}, errors.New("invalid finding request")
+			return findingMutation{}, nil, errors.New("invalid finding request")
 		}
 		switch name {
 		case "title":
 			if err := json.Unmarshal(raw, &mutation.Title); err != nil {
-				return findingMutation{}, err
+				return findingMutation{}, nil, err
 			}
 		case "severity":
 			if err := json.Unmarshal(raw, &mutation.Severity); err != nil || mutation.Severity == nil {
-				return findingMutation{}, errors.New("invalid finding severity")
+				return findingMutation{}, nil, errors.New("invalid finding severity")
 			}
 			canonical, ok := canonicalFindingSeverity(*mutation.Severity)
 			if !ok {
-				return findingMutation{}, errors.New("invalid finding severity")
+				return findingMutation{}, nil, errors.New("invalid finding severity")
 			}
 			*mutation.Severity = canonical
 		case "cvss_vector":
 			if err := json.Unmarshal(raw, &mutation.CVSSVector); err != nil {
-				return findingMutation{}, err
+				return findingMutation{}, nil, err
 			}
 		case "cvss_score":
 			if err := json.Unmarshal(raw, &mutation.CVSSScore); err != nil {
-				return findingMutation{}, err
+				return findingMutation{}, nil, err
 			}
 		case "writeup":
 			if err := json.Unmarshal(raw, &mutation.WriteUp); err != nil {
-				return findingMutation{}, err
+				return findingMutation{}, nil, err
 			}
 		case "treatment_plan":
 			if err := json.Unmarshal(raw, &mutation.TreatmentPlan); err != nil {
-				return findingMutation{}, err
+				return findingMutation{}, nil, err
 			}
+		case "requests":
+			ids, err := decodeCreateRequests(raw)
+			if err != nil {
+				return findingMutation{}, nil, err
+			}
+			requests = ids
 		case "test_case_id":
 			mutation.TestCaseIDSet = true
 			if isNull {
@@ -345,18 +363,18 @@ func decodeFindingMutation(r *http.Request) (findingMutation, error) {
 			}
 			var value string
 			if err := json.Unmarshal(raw, &value); err != nil || value == "" {
-				return findingMutation{}, errors.New("invalid test case id")
+				return findingMutation{}, nil, errors.New("invalid test case id")
 			}
 			id, err := uuid.Parse(value)
 			if err != nil {
-				return findingMutation{}, errors.New("invalid test case id")
+				return findingMutation{}, nil, errors.New("invalid test case id")
 			}
 			mutation.TestCaseID = &id
 		default:
-			return findingMutation{}, errors.New("invalid finding request")
+			return findingMutation{}, nil, errors.New("invalid finding request")
 		}
 	}
-	return mutation, nil
+	return mutation, requests, nil
 }
 
 func canonicalFindingSeverity(severity string) (string, bool) {

@@ -80,7 +80,7 @@ var skillDriftAllowed = map[string]string{
 // Add a deliberate mismatch, such as a note about a removed flag, to
 // skillDriftAllowed with its reason instead of loosening these rules.
 func TestSkillProseMatchesCLI(t *testing.T) {
-	docs := map[string]string{"skills/marasi/SKILL.md": skills.Marasi}
+	docs := skillDocs()
 	root := moduleRoot(t)
 	err := filepath.WalkDir(filepath.Join(root, verifySkillDir), func(file string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() || filepath.Ext(file) != ".md" {
@@ -97,7 +97,7 @@ func TestSkillProseMatchesCLI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("\nwanted:\nthe verify-marasi skill files\ngot:\n%v", err)
 	}
-	if len(docs) < 2 {
+	if len(docs) < 2+len(skills.Topics) {
 		t.Fatalf("\nwanted:\nverify-marasi files under %s\ngot:\nnone", verifySkillDir)
 	}
 

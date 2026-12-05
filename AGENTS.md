@@ -1,6 +1,8 @@
 ## CLI skill
 
-When a change adds or changes a CLI command, flag, or output, update `skills/marasi/SKILL.md` in the same change. `marasi skill` prints it.
+`skills/marasi/SKILL.md` and its references in `skills/marasi/references/` teach an agent to drive Marasi; `marasi skill` prints them. They hold what `--help` cannot say: workflow, safety rules and traps. Flags, fields, output shapes, routes and error codes belong in `--help`, and how the proxy works inside belongs in the code.
+
+When a change adds or changes a CLI command, flag or output, update its `--help`. Update the skill only when an agent would otherwise take a wrong step, and then replace text rather than add to it. Put material that only some sessions need in a reference, and name it in the skill's topic table.
 
 ## Before you commit
 

@@ -94,7 +94,7 @@ func addTestCaseRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 	})
 
 	mux.HandleFunc("POST /test-case", func(w http.ResponseWriter, r *http.Request) {
-		mutation, err := decodeTestCaseMutation(r)
+		mutation, requests, err := decodeTestCaseMutation(r)
 		if err != nil || mutation.Title == nil || *mutation.Title == "" {
 			writeTestCaseError(w, r, http.StatusBadRequest, "invalid_test_case_request")
 			return
@@ -104,12 +104,18 @@ func addTestCaseRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 			writeTestCaseError(w, r, http.StatusNotFound, "not_found")
 			return
 		}
+		if writeMissingCreateRequest(w, r, proxy, requests) {
+			return
+		}
 		id, err := uuid.NewV7()
 		if err != nil {
 			writeTestCaseError(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
-		testCase := &domain.TestCase{ID: id, Title: *mutation.Title, Tags: []string{}, Requests: []uuid.UUID{}, Artifacts: []*domain.ArtifactMetadata{}}
+		if requests == nil {
+			requests = []uuid.UUID{}
+		}
+		testCase := &domain.TestCase{ID: id, Title: *mutation.Title, Tags: []string{}, Requests: requests, Artifacts: []*domain.ArtifactMetadata{}}
 		applyTestCaseMutation(testCase, mutation)
 		if err := repo.SaveTestCase(testCase); err != nil {
 			writeTestCaseError(w, r, http.StatusInternalServerError, "internal_server_error")
@@ -122,6 +128,9 @@ func addTestCaseRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 		}
 		response := testCaseResponseFromDomain(testCase)
 		events.publish("test-case.created", response)
+		for _, requestID := range requests {
+			events.publish("test-case.linked", testCaseTrafficResponse{TestCaseID: id, ID: requestID})
+		}
 		writeJSON(w, r, http.StatusOK, response)
 	})
 
@@ -226,8 +235,8 @@ func addTestCaseRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 			writeTestCaseError(w, r, http.StatusBadRequest, "bad_request")
 			return
 		}
-		mutation, err := decodeTestCaseMutation(r)
-		if err != nil || mutation.Title != nil && *mutation.Title == "" {
+		mutation, requests, err := decodeTestCaseMutation(r)
+		if err != nil || requests != nil || mutation.Title != nil && *mutation.Title == "" {
 			writeTestCaseError(w, r, http.StatusBadRequest, "invalid_test_case_request")
 			return
 		}
@@ -281,52 +290,61 @@ func addTestCaseRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 	})
 }
 
-func decodeTestCaseMutation(r *http.Request) (testCaseMutation, error) {
+// decodeTestCaseMutation reads a test case create or update body. requests is
+// nil unless the body sends "requests", which only a create takes.
+func decodeTestCaseMutation(r *http.Request) (testCaseMutation, []uuid.UUID, error) {
 	if r.Body == nil {
-		return testCaseMutation{}, errors.New("invalid test case request")
+		return testCaseMutation{}, nil, errors.New("invalid test case request")
 	}
 	decoder := json.NewDecoder(r.Body)
 	var fields map[string]json.RawMessage
 	if err := decoder.Decode(&fields); err != nil {
-		return testCaseMutation{}, err
+		return testCaseMutation{}, nil, err
 	}
 	if fields == nil {
-		return testCaseMutation{}, errors.New("invalid test case request")
+		return testCaseMutation{}, nil, errors.New("invalid test case request")
 	}
 	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return testCaseMutation{}, errors.New("invalid test case request")
+		return testCaseMutation{}, nil, errors.New("invalid test case request")
 	}
 	var mutation testCaseMutation
+	var requests []uuid.UUID
 	for name, raw := range fields {
 		if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-			return testCaseMutation{}, errors.New("invalid test case request")
+			return testCaseMutation{}, nil, errors.New("invalid test case request")
 		}
 		switch name {
 		case "title":
 			if err := json.Unmarshal(raw, &mutation.Title); err != nil {
-				return testCaseMutation{}, err
+				return testCaseMutation{}, nil, err
 			}
 		case "description":
 			if err := json.Unmarshal(raw, &mutation.Description); err != nil {
-				return testCaseMutation{}, err
+				return testCaseMutation{}, nil, err
 			}
 		case "category":
 			if err := json.Unmarshal(raw, &mutation.Category); err != nil {
-				return testCaseMutation{}, err
+				return testCaseMutation{}, nil, err
 			}
 		case "tags":
 			if err := json.Unmarshal(raw, &mutation.Tags); err != nil {
-				return testCaseMutation{}, err
+				return testCaseMutation{}, nil, err
 			}
 		case "note":
 			if err := json.Unmarshal(raw, &mutation.Note); err != nil {
-				return testCaseMutation{}, err
+				return testCaseMutation{}, nil, err
 			}
+		case "requests":
+			ids, err := decodeCreateRequests(raw)
+			if err != nil {
+				return testCaseMutation{}, nil, err
+			}
+			requests = ids
 		default:
-			return testCaseMutation{}, errors.New("invalid test case request")
+			return testCaseMutation{}, nil, errors.New("invalid test case request")
 		}
 	}
-	return mutation, nil
+	return mutation, requests, nil
 }
 
 func decodeTrafficLink(r *http.Request) (uuid.UUID, error) {

@@ -5,6 +5,7 @@ Users record named test cases in the open project, attach captured traffic, and 
 ## Sub-features
 
 - Create with `test-case create --title`.
+- Link evidence at creation with `test-case create --request UUID` (repeatable). An unknown request refuses the create with `not_found` and a message naming the pair, and leaves no test case; each link publishes `test-case.linked` after `test-case.created`.
 - List newest first with `test-case list`. Order is by creation time to the second; test cases created in the same second keep creation order.
 - List every case as `test-case get` returns it, with linked traffic and artifacts, with `test-case list --full`.
 - Read one case and its linked traffic with `test-case get`.
