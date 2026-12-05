@@ -27,16 +27,23 @@ jobs:
             exit 1
           fi
 
+  # The race tests in the same three jobs as CI (scripts/test-race.sh).
   test:
+    name: test (${{ matrix.part }})
     needs: gate
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [proxy, service, rest]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
-      - run: go test -v -race -timeout 20m ./...
+      - name: go test -race
+        run: scripts/test-race.sh ${{ matrix.part }}
 
   build-linux:
     needs: test
