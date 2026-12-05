@@ -183,6 +183,7 @@ type Proxy struct {
 	activeServeDone      chan struct{}
 	dbWriterStarted      atomic.Bool
 	writerIdleDelay      time.Duration // quiet period before the writer refreshes statistics; 0 means dbWriterIdleDelay
+	writeQueueBudget     int           // bytes of queued writes held in memory; 0 means dbWriteQueueBudget
 	launchpadWSMu        sync.Mutex
 	launchpadWS          map[io.Closer]struct{}
 	launchMu             sync.Mutex
@@ -689,9 +690,8 @@ func dumpedBody(raw []byte) []byte {
 
 // dbWriterIdleDelay is how long the database writer must go without an item
 // before it refreshes the planner statistics that captures have marked due
-// (docs/adr/2026-10-14-traffic-lists-sort-by-any-ledger-column.md). A refresh holds the writer, and a WebSocket relay blocked on a
-// full DBWriteChannel meanwhile can miss its close deadline, so the refresh
-// waits for a pause in traffic.
+// (docs/adr/2026-10-14-traffic-lists-sort-by-any-ledger-column.md). A refresh holds the writer while
+// captures queue behind it, so the refresh waits for a pause in traffic.
 const dbWriterIdleDelay = 2 * time.Second
 
 // statisticsRefresher is a traffic repository that refreshes its planner
@@ -704,9 +704,25 @@ type statisticsRefresher interface {
 var _ statisticsRefresher = RepositoryProvider(nil)
 
 // WriteToDB reads from the DBWriteChannel and writes items to their respective repositories.
-// It handles proxy traffic, websocket traffic, and log items. Once the channel has been
-// empty for dbWriterIdleDelay, it refreshes the traffic repository's planner statistics.
+// It handles proxy traffic, websocket traffic, and log items, in the order they were sent.
+// Items are taken off the channel as they arrive and queued in memory up to
+// dbWriteQueueBudget, so a sender does not wait for the database while it is slow.
+// Once the queue has been empty for dbWriterIdleDelay, it refreshes the traffic
+// repository's planner statistics. It returns once the channel is closed and every
+// item sent before is written.
 func (proxy *Proxy) WriteToDB() {
+	budget := proxy.writeQueueBudget
+	if budget == 0 {
+		budget = dbWriteQueueBudget
+	}
+	queue := newDBWriteQueue(budget)
+	go func() {
+		for item := range proxy.DBWriteChannel {
+			queue.push(item)
+		}
+		queue.close()
+	}()
+
 	delay := proxy.writerIdleDelay
 	if delay == 0 {
 		delay = dbWriterIdleDelay
@@ -719,14 +735,18 @@ func (proxy *Proxy) WriteToDB() {
 	// refreshes the repository last written to.
 	var refresher statisticsRefresher
 	for {
-		select {
-		case proxyItem, ok := <-proxy.DBWriteChannel:
-			if !ok {
-				return
-			}
+		proxyItem, ok, closed := queue.pop()
+		if ok {
 			refresher, _ = proxy.TrafficRepo.(statisticsRefresher)
 			proxy.writeItem(proxyItem)
 			idle.Reset(delay)
+			continue
+		}
+		if closed {
+			return
+		}
+		select {
+		case <-queue.ready:
 		case <-idle.C:
 			// The timer is not reset until the next item, so one idle
 			// period refreshes once.
