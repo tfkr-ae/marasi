@@ -79,6 +79,13 @@ func (origin *webSocketOrigin) serve(conn net.Conn) {
 // modifiers in after, which run after Prepare.
 func serveH1EngineWebSocketProxy(t *testing.T, after ...PairModifier) (*Proxy, string, *capturedPair) {
 	t.Helper()
+	return serveH1EngineWebSocketProxyWith(t, nil, after...)
+}
+
+// serveH1EngineWebSocketProxyWith is serveH1EngineWebSocketProxy with options
+// applied after the defaults, such as a repository in place of the database's.
+func serveH1EngineWebSocketProxyWith(t *testing.T, options []func(*Proxy) error, after ...PairModifier) (*Proxy, string, *capturedPair) {
+	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	database, err := db.New(":memory:", logger)
 	if err != nil {
@@ -86,7 +93,7 @@ func serveH1EngineWebSocketProxy(t *testing.T, after ...PairModifier) (*Proxy, s
 	}
 	repository := db.NewProxyRepo(database)
 	captured := &capturedPair{request: make(chan domain.ProxyRequest, 16), response: make(chan domain.ProxyResponse, 16)}
-	proxy, err := New(
+	proxy, err := New(append([]func(*Proxy) error{
 		WithLogger(logger),
 		WithConfigDir(t.TempDir()),
 		WithDefaultRepositories(repository),
@@ -94,7 +101,7 @@ func serveH1EngineWebSocketProxy(t *testing.T, after ...PairModifier) (*Proxy, s
 		WithRequestHandler(func(req domain.ProxyRequest) error { captured.request <- req; return nil }),
 		WithResponseHandler(func(res domain.ProxyResponse) error { captured.response <- res; return nil }),
 		WithBasePipeline(),
-	)
+	}, options...)...)
 	if err != nil {
 		repository.Close()
 		t.Fatalf("creating proxy: %v", err)
@@ -219,4 +226,62 @@ func TestH1Engine_WebSocket(t *testing.T) {
 		}
 		waitEnded(t, origin, "after a dropped 101")
 	})
+}
+
+// stallingWebSocketRepository is a WebSocket repository whose InsertMessage
+// waits until release closes, as on a disk that has stopped answering.
+type stallingWebSocketRepository struct {
+	domain.WebSocketRepository
+	release chan struct{}
+}
+
+func (repo *stallingWebSocketRepository) InsertMessage(message *domain.WebSocketMessage) error {
+	<-repo.release
+	return repo.WebSocketRepository.InsertMessage(message)
+}
+
+func TestH1Engine_WebSocketRelayDoesNotWaitForTheDatabase(t *testing.T) {
+	t.Parallel()
+
+	stalled := &stallingWebSocketRepository{release: make(chan struct{})}
+	// Wraps the project's own repository, which holds the upgrade request.
+	stall := func(proxy *Proxy) error {
+		stalled.WebSocketRepository = proxy.WebSocketRepo
+		proxy.WebSocketRepo = stalled
+		return nil
+	}
+	// Released before the proxy closes, which flushes the writer.
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			close(stalled.release)
+		}
+	}
+	origin := newWebSocketOrigin(t)
+	_, addr, _ := serveH1EngineWebSocketProxyWith(t, []func(*Proxy) error{stall})
+	t.Cleanup(release)
+	conn, br := dialProxy(t, addr)
+
+	io.WriteString(conn, upgradeRequest(origin.addr))
+	readExactly(t, br, originSwitch)
+
+	// Each message is captured before it is forwarded. With every message
+	// write stalled, a relay that waits for the database stops echoing once
+	// the writer's channel fills, long before the last.
+	conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	for i := range 100 {
+		payload := fmt.Sprintf("message %d", i)
+		if err := marasiws.WriteFrame(conn, marasiws.Frame{Fin: true, Opcode: marasiws.OpText, Payload: []byte(payload)}, true); err != nil {
+			t.Fatalf("writing message %d: %v", i, err)
+		}
+		got, err := marasiws.ReadFrame(br)
+		if err != nil {
+			t.Fatalf("\nwanted:\nmessage %d echoed while the database stalls\ngot:\n%v", i, err)
+		}
+		if string(got.Payload) != payload {
+			t.Fatalf("\nwanted:\n%q\ngot:\n%q", payload, got.Payload)
+		}
+	}
+	release()
 }
