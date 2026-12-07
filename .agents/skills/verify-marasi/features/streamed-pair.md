@@ -6,6 +6,7 @@ Users send a gRPC call (or gRPC-Web, Connect, server-sent events, NDJSON) throug
 
 - Carry a gRPC call as a streamed pair, over HTTP/2 or HTTP/1.1.
 - Watch it with `events`: `streamed_pair.started`, `stream_message`, `traffic.response`, `streamed_pair.ended`.
+- Narrow its messages with `stream messages PAIR_ID -q QUERY` (`GET /stream/{id}/message?q=`; fields `payload`, `metadata`, `direction`, `framing`, `flags`, `length`, `compressed`, `created_at`, `regex(payload, "…")`). A bad query exits 1 with `listing stream messages: invalid_query: <message> at position N`; JSON carries `index.complete`.
 - Page its messages with `stream messages PAIR_ID`, and read one with `stream get PAIR_ID MESSAGE_ID`, including its protobuf text form.
 - Hold its messages and trailers with `checkpoint stream-intercept on`; list them with `checkpoint list --kind stream` or `--kind trailer`.
 - Edit a held message's text form with `checkpoint forward ID --text --file FILE`.
