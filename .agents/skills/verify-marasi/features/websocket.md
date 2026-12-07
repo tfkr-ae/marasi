@@ -9,6 +9,7 @@ Users list proxied WebSocket connections, open one, page its stored messages, an
 - Read one connection with `websocket get CONNECTION_ID`.
 - List stored messages with `websocket messages CONNECTION_ID`.
 - Page messages with `--limit` and `--cursor`.
+- Narrow a connection's messages with `websocket messages CONNECTION_ID -q QUERY` (an AIP-160 query; `GET /websocket/{id}/message?q=`). Bare text and `payload:"…"` search payload text and metadata with at least 3 characters, and bare text containing `-` must be quoted (`-q '"srv-to-client"'`); `direction = "server"` filters by side. A bad query exits 1 with `listing websocket messages: invalid_query: <message> at position N`. JSON carries `index.complete`; while the message index builds, human output prints a `notice: the message index is still building` line on stderr.
 - Open the connection for a traffic pair with `traffic websocket REQUEST_ID`.
 - Inject a message as one frame with `websocket inject CONNECTION_ID --direction client|server --opcode N`, from `--file` or stdin. With permessage-deflate, `--compress never` sends it uncompressed.
 - Close a live connection with `websocket close CONNECTION_ID`, optionally `--code` and `--reason`.

@@ -4,7 +4,7 @@ The open project runs background jobs that build the search indexes and the site
 
 ## Sub-features
 
-- List the jobs with `jobs list` (`GET /jobs`): `traffic_index`, `annotation_index`, `sitemap`, `prettified_move`, `intercepted_count`, and `index_body_cut`, each with `complete`, `done`, and `total`.
+- List the jobs with `jobs list` (`GET /jobs`): `traffic_index`, `annotation_index`, `message_index` (the search index over WebSocket and stream messages), `sitemap`, `prettified_move`, `intercepted_count`, and `index_body_cut`, each with `complete`, `done`, and `total`.
 - Restart one with `jobs rebuild NAME` (`POST /jobs/{name}/rebuild`, 202).
 - Choose human-readable or `--json` output.
 
