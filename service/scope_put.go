@@ -21,11 +21,11 @@ type scopePutResponse struct {
 	BlockedBy *scopeRuleBody `json:"blocked_by"`
 }
 
-func optionalScopeRuleBody(rule *domain.ScopeRule) *scopeRuleBody {
+func optionalScopeRuleBody(state scope.State, rule *domain.ScopeRule) *scopeRuleBody {
 	if rule == nil {
 		return nil
 	}
-	body := scopeRuleBodyFromDomain(*rule)
+	body := scopeRuleBodyIn(state, *rule)
 	return &body
 }
 
@@ -60,10 +60,11 @@ func addScopePutRoute(mux routeMux, proxy *marasi.Proxy) {
 			writeScopeWriteError(w, r, err)
 			return
 		}
+		state := store.State()
 		writeJSON(w, r, http.StatusOK, scopePutResponse{
 			TestedURL: parsed.String(), Status: status, InScope: result.InScope,
-			Deleted: optionalScopeRuleBody(result.Deleted), Added: optionalScopeRuleBody(result.Added),
-			Enabled: optionalScopeRuleBody(result.Enabled), BlockedBy: optionalScopeRuleBody(result.BlockedBy),
+			Deleted: optionalScopeRuleBody(state, result.Deleted), Added: optionalScopeRuleBody(state, result.Added),
+			Enabled: optionalScopeRuleBody(state, result.Enabled), BlockedBy: optionalScopeRuleBody(state, result.BlockedBy),
 		})
 	})
 }

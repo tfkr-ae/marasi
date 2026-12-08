@@ -78,22 +78,25 @@ func scopePatternErrors(errs []scope.PatternError) []scopePatternError {
 	return out
 }
 
-func scopeRuleBodyFromDomain(rule domain.ScopeRule) scopeRuleBody {
-	return scopeRuleBody{
+// scopeRuleBodyIn is rule as scope list gives it, with a global copy's
+// orphaned status judged against state.
+func scopeRuleBodyIn(state scope.State, rule domain.ScopeRule) scopeRuleBody {
+	body := scopeRuleBody{
 		ID: rule.ID, Action: rule.Action, Scheme: rule.Scheme, Host: rule.Host, Port: rule.Port, Path: rule.Path,
 		Enabled: rule.Enabled, Note: rule.Note, Owner: rule.Owner, OwnerID: rule.OwnerID,
 	}
+	if rule.Owner == domain.ScopeOwnedByGlobal {
+		orphaned := state.Orphaned(rule)
+		body.Orphaned = &orphaned
+	}
+	return body
 }
 
 // scopeBodyFromState is the body of GET /scope and of scope.updated.
 func scopeBodyFromState(state scope.State) scopeBody {
 	rules := make([]scopeRuleBody, len(state.Rules))
 	for i, rule := range state.Rules {
-		rules[i] = scopeRuleBodyFromDomain(rule)
-		if rule.Owner == domain.ScopeOwnedByGlobal {
-			orphaned := state.Orphaned(rule)
-			rules[i].Orphaned = &orphaned
-		}
+		rules[i] = scopeRuleBodyIn(state, rule)
 	}
 	return scopeBody{Enabled: state.Settings.Enabled, Default: state.Settings.Default, Rules: rules}
 }
@@ -127,7 +130,7 @@ func addScopeRoutes(mux routeMux, proxy *marasi.Proxy) {
 			writeScopeWriteError(w, r, err)
 			return
 		}
-		writeJSON(w, r, http.StatusOK, scopeRuleBodyFromDomain(rule))
+		writeJSON(w, r, http.StatusOK, scopeRuleBodyIn(s.State(), rule))
 	})
 
 	mux.HandleFunc("POST /scope/rules/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -149,7 +152,7 @@ func addScopeRoutes(mux routeMux, proxy *marasi.Proxy) {
 			writeScopeWriteError(w, r, err)
 			return
 		}
-		writeJSON(w, r, http.StatusOK, scopeRuleBodyFromDomain(rule))
+		writeJSON(w, r, http.StatusOK, scopeRuleBodyIn(s.State(), rule))
 	})
 
 	mux.HandleFunc("DELETE /scope/rules/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -166,7 +169,7 @@ func addScopeRoutes(mux routeMux, proxy *marasi.Proxy) {
 			writeScopeWriteError(w, r, err)
 			return
 		}
-		writeJSON(w, r, http.StatusOK, scopeRuleBodyFromDomain(rule))
+		writeJSON(w, r, http.StatusOK, scopeRuleBodyIn(s.State(), rule))
 	})
 
 	// Checks a draft rule and stores nothing. Compass calls it as the
@@ -261,7 +264,7 @@ func addScopeRoutes(mux routeMux, proxy *marasi.Proxy) {
 		decision := s.Check(scope.PartsOfURL(parsed))
 		response := scopeCheckResponse{InScope: decision.InScope, TestedURL: parsed.String(), ScopeEnabled: s.State().Settings.Enabled}
 		if decision.Rule != nil {
-			rule := scopeRuleBodyFromDomain(*decision.Rule)
+			rule := scopeRuleBodyIn(s.State(), *decision.Rule)
 			response.Rule = &rule
 		}
 		writeJSON(w, r, http.StatusOK, response)

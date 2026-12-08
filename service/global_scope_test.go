@@ -105,6 +105,28 @@ func TestGlobalScopeRules(t *testing.T) {
 		}
 	})
 
+	t.Run("should give a copy's orphaned status in every single-rule response, as GET /scope does", func(t *testing.T) {
+		service := newUpstreamProxyServiceIn(t, t.TempDir())
+		global := service.addGlobal(t, `{"action":"exclude","host":"noise\\.test"}`)
+		copied, _ := service.copyOf(t, global.ID)
+		id := strconv.FormatInt(copied.ID, 10)
+
+		updated := decodeJSON[listedCopyRule](t, service.mustCall(t, http.MethodPost, "/scope/rules/"+id, `{"enabled":false}`))
+		service.mustCall(t, http.MethodPost, "/scope/rules/"+id, `{"enabled":true}`)
+		checked := decodeJSON[struct {
+			Rule listedCopyRule `json:"rule"`
+		}](t, service.mustCall(t, http.MethodPost, "/scope/check", `{"url":"https://noise.test/"}`)).Rule
+		blocking := decodeJSON[struct {
+			BlockedBy listedCopyRule `json:"blocked_by"`
+		}](t, service.mustCall(t, http.MethodPost, "/scope/url", `{"url":"https://noise.test/","status":"in"}`)).BlockedBy
+
+		for name, rule := range map[string]listedCopyRule{"update": updated, "check": checked, "put url blocked_by": blocking} {
+			if rule.ID != copied.ID || rule.Orphaned == nil || *rule.Orphaned {
+				t.Fatalf("\nwanted:\n%s to give the copy with orphaned false\ngot:\n%+v", name, rule)
+			}
+		}
+	})
+
 	t.Run("should update a copy's content on the next open and keep the project's enabled flag", func(t *testing.T) {
 		configDir := t.TempDir()
 		first := newUpstreamProxyServiceIn(t, configDir)
