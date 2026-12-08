@@ -146,13 +146,32 @@ func TestScopePutURL(t *testing.T) {
 		}
 	})
 
-	t.Run("should change nothing when the URL already has the status asked for", func(t *testing.T) {
+	t.Run("should add the rule even when the default policy already gives the status asked for", func(t *testing.T) {
 		service := newUpstreamProxyService(t)
 
 		got := service.putURL(t, "https://target.test/a", "in")
 
-		if got.Added != nil || got.Deleted != nil || got.Enabled != nil || !got.InScope || got.BlockedBy != nil || got.TestedURL != "https://target.test/a" || got.Status != "in" {
+		want := listedRule{ID: got.ruleID(), Action: "include", Host: `target\.test`, Path: "/a(/.*)?", Enabled: true, Owner: "project"}
+		if got.Added == nil || *got.Added != want || got.Deleted != nil || got.Enabled != nil || !got.InScope || got.BlockedBy != nil || got.TestedURL != "https://target.test/a" || got.Status != "in" {
+			t.Fatalf("\nwanted:\n%+v added, in scope\ngot:\n%+v", want, got)
+		}
+		service.mustCall(t, http.MethodPost, "/scope/default", `{"default":"out"}`)
+		if check := service.scopeCheck(t, "https://target.test/a/b"); !check.InScope {
+			t.Fatalf("\nwanted:\nthe tester's include kept the URL in scope under a changed default\ngot:\n%+v", check)
+		}
+	})
+
+	t.Run("should change nothing when an identical enabled project rule exists", func(t *testing.T) {
+		service := newUpstreamProxyService(t)
+		include := service.addRule(t, `{"action":"include","host":"target\\.test","path":"/a(/.*)?"}`)
+
+		got := service.putURL(t, "https://target.test/a", "in")
+
+		if got.Added != nil || got.Deleted != nil || got.Enabled != nil || !got.InScope || got.BlockedBy != nil {
 			t.Fatalf("\nwanted:\nno change, in scope\ngot:\n%+v", got)
+		}
+		if rules := service.scope(t).Rules; !reflect.DeepEqual(rules, []listedRule{include}) {
+			t.Fatalf("\nwanted:\n%+v\ngot:\n%+v", []listedRule{include}, rules)
 		}
 	})
 
@@ -220,7 +239,7 @@ func TestScopePutURL(t *testing.T) {
 func TestScopePutURLEvents(t *testing.T) {
 	t.Parallel()
 
-	t.Run("should publish scope.updated for each change", func(t *testing.T) {
+	t.Run("should publish scope.updated once for the whole change", func(t *testing.T) {
 		server, _, _, reader := openExtensionEventServer(t)
 		for _, write := range []string{`{"action":"include","host":"target\\.test","path":"/api(/.*)?"}`} {
 			if response := requestControlAPI(server, http.MethodPost, "/scope/rules", write); response.Code != http.StatusOK {
@@ -232,13 +251,15 @@ func TestScopePutURLEvents(t *testing.T) {
 		if response := requestControlAPI(server, http.MethodPost, "/scope/url", `{"url":"https://target.test/api","status":"out"}`); response.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", response.Code, response.Body.String())
 		}
-		for _, want := range []string{
-			`{"enabled":true,"default":"in","rules":[]}`,
-			`{"enabled":true,"default":"in","rules":[{"id":2,"action":"exclude","scheme":"","host":"target\\.test","port":"","path":"/api(/.*)?","enabled":true,"note":"","owner":"project"}]}`,
-		} {
-			if got := nextHTTPServiceEvent(t, reader); got.name != "scope.updated" || string(got.data) != want {
-				t.Fatalf("\nwanted:\nscope.updated %s\ngot:\n%s %s", want, got.name, got.data)
-			}
+		want := `{"enabled":true,"default":"in","rules":[{"id":2,"action":"exclude","scheme":"","host":"target\\.test","port":"","path":"/api(/.*)?","enabled":true,"note":"","owner":"project"}]}`
+		if got := nextHTTPServiceEvent(t, reader); got.name != "scope.updated" || string(got.data) != want {
+			t.Fatalf("\nwanted:\none scope.updated %s\ngot:\n%s %s", want, got.name, got.data)
+		}
+		if response := requestControlAPI(server, http.MethodPost, "/scope/enabled", `{"enabled":false}`); response.Code != http.StatusOK {
+			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", response.Code, response.Body.String())
+		}
+		if got := nextHTTPServiceEvent(t, reader); got.name != "scope.updated" || !strings.HasPrefix(string(got.data), `{"enabled":false`) {
+			t.Fatalf("\nwanted:\nthe switch's scope.updated next, after one for the URL\ngot:\n%s %s", got.name, got.data)
 		}
 	})
 }

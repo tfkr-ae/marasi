@@ -103,11 +103,7 @@ func scopeBodyFromState(state scope.State) scopeBody {
 // and publishes scope.updated.
 func addScopeRoutes(mux routeMux, proxy *marasi.Proxy) {
 	store := func(w http.ResponseWriter, r *http.Request) (*scope.Store, bool) {
-		if proxy == nil || proxy.Scope == nil {
-			writeScopeError(w, r, http.StatusNotFound, "not_found", "")
-			return nil, false
-		}
-		return proxy.Scope, true
+		return scopeStore(proxy, w, r)
 	}
 
 	mux.HandleFunc("GET /scope", func(w http.ResponseWriter, r *http.Request) {
@@ -274,6 +270,15 @@ func addScopeRoutes(mux routeMux, proxy *marasi.Proxy) {
 	addScopePutRoute(mux, proxy)
 }
 
+// scopeStore is the open project's scope, or answers not_found.
+func scopeStore(proxy *marasi.Proxy, w http.ResponseWriter, r *http.Request) (*scope.Store, bool) {
+	if proxy == nil || proxy.Scope == nil {
+		writeScopeError(w, r, http.StatusNotFound, "not_found", "")
+		return nil, false
+	}
+	return proxy.Scope, true
+}
+
 func parseScopeRuleID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
@@ -294,8 +299,8 @@ func writeScopeWriteError(w http.ResponseWriter, r *http.Request, err error) {
 			Message  string              `json:"message"`
 			Patterns []scopePatternError `json:"patterns"`
 		}{Error: "invalid_scope_rule", Message: invalid.Error(), Patterns: scopePatternErrors(invalid.Patterns)})
-	case errors.Is(err, scope.ErrInvalidPolicy):
-		writeScopeError(w, r, http.StatusBadRequest, "invalid_scope_request", "the default policy is in or out")
+	case errors.Is(err, scope.ErrInvalidStatus):
+		writeScopeError(w, r, http.StatusBadRequest, "invalid_scope_request", err.Error())
 	case errors.Is(err, domain.ErrScopeRuleNotFound):
 		writeScopeError(w, r, http.StatusNotFound, "scope_rule_not_found", "")
 	case errors.Is(err, scope.ErrOwnerForbids):

@@ -283,10 +283,10 @@ func (s *Store) DeleteRule(actor Actor, id int64) (domain.ScopeRule, error) {
 	return deleted, err
 }
 
-// SetDefault sets the default policy.
+// SetDefault sets the default policy, in or out (ParseStatus).
 func (s *Store) SetDefault(policy domain.ScopePolicy) error {
-	if policy != domain.ScopeIn && policy != domain.ScopeOut {
-		return ErrInvalidPolicy
+	if _, err := ParseStatus(string(policy)); err != nil {
+		return err
 	}
 	return s.setSettings(func(settings *domain.ScopeSettings) { settings.Default = policy })
 }

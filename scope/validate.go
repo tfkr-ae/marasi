@@ -23,8 +23,6 @@ var (
 	ErrInvalidRule = errors.New("invalid scope rule")
 	// ErrOwnerForbids means the rule's owner does not allow the change.
 	ErrOwnerForbids = errors.New("the rule's owner forbids this change")
-	// ErrInvalidPolicy means a default policy is neither in nor out.
-	ErrInvalidPolicy = errors.New("invalid default policy")
 )
 
 // PatternError is a pattern that does not compile.

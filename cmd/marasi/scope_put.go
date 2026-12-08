@@ -26,13 +26,14 @@ func scopePutCommand(in bool) *cobra.Command {
 		Long: fmt.Sprintf(`Put a URL %[1]s scope, the same way as marasi-app's sitemap menu.
 
 A URL with no scheme is taken as https. The command deletes the project
-%[3]s rule that matches the URL exactly, if there is one. If the URL is still
-not %[1]s scope, it adds a project %[2]s rule: its host and path are the URL's,
-escaped, and its path pattern covers that path and everything below it. A URL
-with no path, or the path /, gives a host-only rule. Scheme, port and the query
-string are not part of the rule. An identical disabled project rule is enabled
-instead of a second one being added. Nothing changes when the URL already is
-%[1]s scope.
+%[3]s rule that matches the URL exactly, if there is one, and stops there if
+that leaves the URL %[1]s scope. Otherwise it adds a project %[2]s rule, even
+when the default policy already puts the URL %[1]s scope, so the rule outlasts
+a change of default. The rule's host and path are the URL's, escaped, and its
+path pattern covers that path and everything below it. A URL with no path, or
+the path /, gives a host-only rule. Scheme, port and the query string are not
+part of the rule. An identical disabled project rule is enabled instead of a
+second one being added, and an identical enabled one means nothing changes.
 
 It never edits or deletes a global or extension-owned rule. When one of them
 still keeps the URL from being %[1]s scope, the response names it as
