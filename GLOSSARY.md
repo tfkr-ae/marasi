@@ -131,7 +131,7 @@ A rule on a scope that either includes or excludes the requests it matches, by p
 _Avoid_: filter, regex
 
 **Global scope rule**:
-A scope rule kept on an instance machine and carried into every project opened there. The project keeps its copy when it is shared. Deleting the rule also removes it from the open project, but never from other projects.
+A scope rule kept on an instance machine and carried into every project opened there. The project keeps its copy when it is shared. Deleting the rule also removes it from the open project, but never from other projects. Marasi ships some with fixed ids, the Chrome noise excludes, which a machine is given once and can reset to their shipped state.
 _Avoid_: built-in rule, default rule, machine rule
 
 **Orphaned copy**:

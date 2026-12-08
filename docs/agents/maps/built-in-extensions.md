@@ -4,7 +4,7 @@ Where the Lua of Marasi's built-in extensions (Checkpoint, Workshop) lives and w
 
 ## Where the Lua lives
 
-There are no `.lua` files. Each built-in is a SQL string literal in `db/migrations/00001_db_setup.sql`: an `INSERT INTO extensions` row with `source_url` `'marasi-internal'` and the script in `lua_content`. Compass, the scope, is no longer an extension: `00040_stored_scope.sql` deletes its row from every project, and scope is stored data in the `scope_rule` and `scope_setting` tables (`scope/`, docs/adr/2026-12-08-scope-is-stored-data-not-a-lua-extension.md). A later migration can change a built-in's Lua in every project: `00030_checkpoint_intercept_stream_message.sql` appends Checkpoint's `interceptStreamMessage` (which returns false) unless the script already names it, so a user's edits stay.
+There are no `.lua` files. Each built-in is a SQL string literal in `db/migrations/00001_db_setup.sql`: an `INSERT INTO extensions` row with `source_url` `'marasi-internal'` and the script in `lua_content`. Compass, the scope, is no longer an extension: `00040_stored_scope.sql` deletes its row from every project, and scope is stored data in the `scope_rule` and `scope_setting` tables (`scope/`, docs/adr/2026-12-08-scope-is-stored-data-not-a-lua-extension.md). The Chrome noise rules its script seeded are built-in global scope rules in `builtin_scope_rules.go`, given to each machine config once on project open (`service/global_scope.go`). A later migration can change a built-in's Lua in every project: `00030_checkpoint_intercept_stream_message.sql` appends Checkpoint's `interceptStreamMessage` (which returns false) unless the script already names it, so a user's edits stay.
 
 ## What an edit reaches
 

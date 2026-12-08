@@ -62,6 +62,10 @@ type Config struct {
 	// global_scope_rules section of marasi_config.yaml. Every project opened
 	// with this config carries a copy of each.
 	GlobalScopeRules []GlobalScopeRuleConfig `mapstructure:"global_scope_rules"`
+	// GivenBuiltinScopeRules are the ids of the built-in global scope rules
+	// this config has ever been given, the given_builtin_scope_rules section
+	// of marasi_config.yaml. A built-in whose id is here is not added again.
+	GivenBuiltinScopeRules []string `mapstructure:"given_builtin_scope_rules"`
 }
 
 // UpdatesConfig is how the installed build looks for updates.

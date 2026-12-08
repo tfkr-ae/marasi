@@ -81,11 +81,30 @@ func TestScopeGlobalCommands(t *testing.T) {
 			{"scope", "global", "update", id, "--enable", "--disable"},
 			{"scope", "global", "remove"},
 			{"scope", "global", "list", "extra"},
+			{"scope", "global", "reset", "extra"},
 		} {
 			stdout, _, err := runMarasi(binary, append([]string{"--config-dir", configDir, "--instance", "work"}, args...)...)
 			if err == nil || stdout != "" || len(sent.requests()) != 0 {
 				t.Fatalf("\nwanted:\ninvalid invocation before dialing\ngot:\nargs %v, stdout %q, error %v, requests %#v", args, stdout, err, sent.requests())
 			}
+		}
+	})
+
+	t.Run("should reset the built-ins and confirm, or print the globals with --json", func(t *testing.T) {
+		configDir := serviceConfigDir(t)
+		body := `{"items":[` + strings.TrimSpace(global) + `]}` + "\n"
+		sent := startCannedControlAPI(t, configDir, "work", http.StatusOK, body)
+		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "scope", "global", "reset")
+		request := sent.snapshot()
+		if err != nil || stdout != "" || stderr != "built-in global scope rules reset\n" || request.Method != http.MethodPost || request.Path != "/scope/globals/reset" || request.Body != "" {
+			t.Fatalf("\nwanted:\nPOST /scope/globals/reset and a confirmation on stderr\ngot:\n%s %s %q, stdout %q, stderr %q, error %v", request.Method, request.Path, request.Body, stdout, stderr, err)
+		}
+
+		configDir = serviceConfigDir(t)
+		startCannedControlAPI(t, configDir, "work", http.StatusOK, body)
+		stdout, stderr, err = runMarasi(binary, "--json", "--config-dir", configDir, "--instance", "work", "scope", "global", "reset")
+		if err != nil || stdout != body || stderr != "" {
+			t.Fatalf("\nwanted:\nthe response on stdout\ngot:\nstdout %q, stderr %q, error %v", stdout, stderr, err)
 		}
 	})
 
@@ -115,6 +134,8 @@ func TestScopeGlobalCommands(t *testing.T) {
 			{[]string{"scope", "global", "add", "--help"}, "must match the whole of"},
 			{[]string{"scope", "global", "update", "--help"}, "keeps its enabled state"},
 			{[]string{"scope", "global", "remove", "--help"}, "orphaned"},
+			{[]string{"scope", "global", "reset", "--help"}, "shipped state"},
+			{[]string{"scope", "global", "--help"}, "built-in"},
 			{[]string{"scope", "list", "--help"}, `"orphaned"`},
 		} {
 			stdout, stderr, err := runMarasi(binary, test.args...)

@@ -35,7 +35,7 @@ func init() {
 	scopeGlobalUpdateCmd.Flags().BoolVar(&scopeGlobalEnable, "enable", false, "Enable the global")
 	scopeGlobalUpdateCmd.Flags().BoolVar(&scopeGlobalDisable, "disable", false, "Disable the global")
 	scopeGlobalUpdateCmd.MarkFlagsMutuallyExclusive("enable", "disable")
-	scopeGlobalCmd.AddCommand(scopeGlobalListCmd, scopeGlobalAddCmd, scopeGlobalUpdateCmd, scopeGlobalRemoveCmd)
+	scopeGlobalCmd.AddCommand(scopeGlobalListCmd, scopeGlobalAddCmd, scopeGlobalUpdateCmd, scopeGlobalRemoveCmd, scopeGlobalResetCmd)
 	scopeCmd.AddCommand(scopeGlobalCmd)
 }
 
@@ -51,6 +51,12 @@ lacks and updates copies whose action, patterns or note changed; it never
 deletes a copy and keeps the project's enabled choice. A change made here
 reaches the open project of the instance you ask at once, and another
 instance's project when it next opens.
+
+Marasi ships built-in globals with fixed ids: excludes for Chrome's background
+traffic. A machine is given each built-in once, so one you remove or change
+stays that way, and a built-in a later release adds still arrives. Because the
+ids are fixed, two testers' copies of a built-in are one rule in a shared
+project. marasi scope global reset puts them back as shipped.
 
 In scope list, a copy shows owner global. Inside a project it can only be
 enabled or disabled, unless it is orphaned (this machine has no global with its
@@ -157,6 +163,28 @@ Text output confirms on stderr. --json prints the removed global.`,
 			return err
 		}
 		return runScopeGlobalWrite(cmd, http.MethodDelete, "/scope/globals/"+id, "removing global scope rule", nil, "removed")
+	},
+}
+
+var scopeGlobalResetCmd = &cobra.Command{
+	Use:   "reset",
+	Short: "Put the built-in global scope rules back as shipped",
+	Long: `Put every built-in global scope rule back to its shipped state: its action,
+patterns, note and enabled flag, and add back any you removed. Your own globals
+are left alone.
+
+The open project's copies take the shipped action, patterns and note at once,
+and keep the project's enabled state.
+
+Text output confirms on stderr. --json prints the globals after the reset, as
+scope global list gives them.`,
+	Args: cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, _ []string) error {
+		response, err := runControlRequest(cmd, http.MethodPost, "/scope/globals/reset", "resetting built-in global scope rules", nil)
+		if err != nil {
+			return err
+		}
+		return writeScopeMutationResult(cmd, response, "built-in global scope rules reset")
 	},
 }
 

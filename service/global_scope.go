@@ -90,7 +90,14 @@ func (g *globalScope) open(ctx context.Context, store *scope.Store) error {
 		return nil
 	}
 	err := g.withConfig(ctx, func(cfg *marasi.Config) error {
-		_, err := store.MergeGlobals(globalRules(cfg.GlobalScopeRules))
+		rules, given, changed := marasi.GiveBuiltinScopeRules(cfg.GlobalScopeRules, cfg.GivenBuiltinScopeRules)
+		if changed {
+			if err := cfg.SaveBuiltinScopeRules(rules, given); err != nil {
+				return fmt.Errorf("adding the built-in scope rules: %w", err)
+			}
+			g.remember(rules)
+		}
+		_, err := store.MergeGlobals(globalRules(rules))
 		return err
 	})
 	if err != nil {
@@ -184,6 +191,28 @@ func (g *globalScope) Remove(ctx context.Context, open *scope.Store, id string) 
 	return entry, err
 }
 
+// Reset restores every built-in to its shipped state, adds back the ones
+// deleted, and brings open's copies up to date; each copy keeps the
+// project's enabled flag. The tester's own globals are left alone. It
+// returns the globals after the reset.
+func (g *globalScope) Reset(ctx context.Context, open *scope.Store) ([]marasi.GlobalScopeRuleConfig, error) {
+	var rules []marasi.GlobalScopeRuleConfig
+	err := g.withConfig(ctx, func(cfg *marasi.Config) error {
+		var given []string
+		rules, given = marasi.ResetBuiltinScopeRules(cfg.GlobalScopeRules, cfg.GivenBuiltinScopeRules)
+		if err := cfg.SaveBuiltinScopeRules(rules, given); err != nil {
+			return err
+		}
+		g.remember(rules)
+		if open == nil {
+			return nil
+		}
+		_, err := open.MergeGlobals(globalRules(marasi.BuiltinScopeRules()))
+		return err
+	})
+	return rules, err
+}
+
 func mergeInto(open *scope.Store, rule domain.ScopeRule) error {
 	if open == nil {
 		return nil
@@ -236,13 +265,7 @@ func addGlobalScopeRoutes(mux routeMux, proxy *marasi.Proxy, projects *ProjectLi
 			writeGlobalScopeError(w, r, err)
 			return
 		}
-		items := make([]globalScopeRuleBody, len(rules))
-		for i, rule := range rules {
-			items[i] = globalScopeRuleBodyFromConfig(rule)
-		}
-		writeJSON(w, r, http.StatusOK, struct {
-			Items []globalScopeRuleBody `json:"items"`
-		}{Items: items})
+		writeGlobalScopeRuleList(w, r, rules)
 	})
 
 	mux.HandleFunc("POST /scope/globals", func(w http.ResponseWriter, r *http.Request) {
@@ -261,6 +284,23 @@ func addGlobalScopeRoutes(mux routeMux, proxy *marasi.Proxy, projects *ProjectLi
 			return
 		}
 		writeJSON(w, r, http.StatusOK, globalScopeRuleBodyFromConfig(entry))
+	})
+
+	mux.HandleFunc("POST /scope/globals/reset", func(w http.ResponseWriter, r *http.Request) {
+		if !emptyRequestBody(r) {
+			writeScopeError(w, r, http.StatusBadRequest, "invalid_scope_request", "")
+			return
+		}
+		g, ok := globals(w, r)
+		if !ok {
+			return
+		}
+		rules, err := g.Reset(r.Context(), open())
+		if err != nil {
+			writeGlobalScopeError(w, r, err)
+			return
+		}
+		writeGlobalScopeRuleList(w, r, rules)
 	})
 
 	mux.HandleFunc("POST /scope/globals/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -297,6 +337,16 @@ func addGlobalScopeRoutes(mux routeMux, proxy *marasi.Proxy, projects *ProjectLi
 		}
 		writeJSON(w, r, http.StatusOK, globalScopeRuleBodyFromConfig(entry))
 	})
+}
+
+func writeGlobalScopeRuleList(w http.ResponseWriter, r *http.Request, rules []marasi.GlobalScopeRuleConfig) {
+	items := make([]globalScopeRuleBody, len(rules))
+	for i, rule := range rules {
+		items[i] = globalScopeRuleBodyFromConfig(rule)
+	}
+	writeJSON(w, r, http.StatusOK, struct {
+		Items []globalScopeRuleBody `json:"items"`
+	}{Items: items})
 }
 
 func writeGlobalScopeError(w http.ResponseWriter, r *http.Request, err error) {
