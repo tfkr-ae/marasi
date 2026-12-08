@@ -34,7 +34,7 @@ func TestLogRepo_GetLogs(t *testing.T) {
 		want := 2
 		fixedTime := time.Date(2025, 10, 20, 12, 0, 0, 0, time.UTC)
 		reqID := testRequest(t, repo, nil)
-		extID := uuid.MustParse("01937d13-9632-72aa-83b9-c10ea1abbdd6")
+		extID := uuid.MustParse("01937d13-9632-7f84-add5-14ec2c2c7f43")
 
 		logs := []*domain.Log{
 			{

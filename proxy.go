@@ -35,11 +35,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/tfkr-ae/marasi/compass"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/extensions"
 	"github.com/tfkr-ae/marasi/listener"
 	"github.com/tfkr-ae/marasi/rawhttp"
+	"github.com/tfkr-ae/marasi/scope"
 	marasiws "github.com/tfkr-ae/marasi/websocket"
 	"github.com/tfkr-ae/marasi/wordlist"
 )
@@ -145,7 +145,7 @@ type Proxy struct {
 	SPKIHash              string                // SPKI Hash of the current certificate
 	Cert                  *x509.Certificate     // The proxy's TLS certificate.
 	MarasiClientTLSConfig *tls.Config           // TLSConfig for the proxy.Client
-	Scope                 *compass.Scope        // Proxy scope configuration through Compass
+	Scope                 *scope.Store          // The open project's scope
 	Waypoints             map[string]string     // Published host:port overrides. Replaced, never mutated.
 	waypointMu            sync.RWMutex
 	// WebSocketRegistry tracks live WebSocket connections.
@@ -221,7 +221,7 @@ type Proxy struct {
 type ProjectResources struct {
 	Repository      RepositoryProvider
 	Extensions      []*extensions.Runtime
-	Scope           *compass.Scope
+	Scope           *scope.Store
 	Waypoints       map[string]string
 	Armory          ArmoryService
 	ReportGenerator domain.ReportGenerator
@@ -254,7 +254,7 @@ func (proxy *Proxy) GetWordlistManager() (wordlist.Provider, error) {
 
 // GetScope returns the current scope configuration.
 // It returns an error if the scope is not set.
-func (proxy *Proxy) GetScope() (*compass.Scope, error) {
+func (proxy *Proxy) GetScope() (*scope.Store, error) {
 	if proxy.Scope == nil {
 		return nil, ErrScopeNotFound
 	}
@@ -371,7 +371,7 @@ func New(options ...func(*Proxy) error) (*Proxy, error) {
 		DBWriteChannel:       make(chan any, 10),
 		Extensions:           make([]*extensions.Runtime, 0),
 		Client:               &http.Client{},
-		Scope:                compass.NewScope(true),
+		Scope:                scope.NewMemory(),
 		Waypoints:            make(map[string]string),
 		Logger:               slog.Default(),
 		WebSocketRegistry:    marasiws.NewRegistry(),

@@ -158,7 +158,7 @@ func TestProxy_TunnelAdmission(t *testing.T) {
 	})
 
 	t.Run("should open a tunnel to a host out of scope, as before", func(t *testing.T) {
-		h := startTunnelHarness(t, func(proxy *Proxy) { proxy.Scope.SetDefaultAllow(false) })
+		h := startTunnelHarness(t, func(proxy *Proxy) { _ = proxy.Scope.SetDefault(domain.ScopeOut) })
 		_, _, res, err := h.connect(t, "example.test:443", false)
 		if err != nil {
 			t.Fatalf("reading CONNECT response: %v", err)

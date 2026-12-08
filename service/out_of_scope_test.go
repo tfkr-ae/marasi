@@ -93,26 +93,17 @@ func (s *upstreamProxyService) setLua(t *testing.T, name, lua string) {
 	s.mustCall(t, http.MethodPost, "/extension/"+s.extensionID(t, name), fmt.Sprintf(`{"lua_content":%q}`, lua))
 }
 
-// exclude makes Compass take every request to host (host:port) out of
-// scope, as a tester's exclude rule does.
+// exclude adds a project rule that takes every request to host, a host
+// or host:port, out of scope.
 func (s *upstreamProxyService) exclude(t *testing.T, host string) {
 	t.Helper()
-	s.setLua(t, "compass", fmt.Sprintf(`local scope = marasi:scope()
-scope:clear_rules()
-scope:add_rule(%q, "host")
-
-function processRequest(request)
-  if not scope:matches(request) then
-      request:skip()
-  end
-end
-
-function processResponse(response)
-  if not scope:matches(response) then
-      response:skip()
-  end
-end
-`, "-"+regexp.QuoteMeta(host)))
+	fields := map[string]any{"action": "exclude"}
+	if name, port, err := net.SplitHostPort(host); err == nil {
+		fields["host"], fields["port"] = regexp.QuoteMeta(name), port
+	} else {
+		fields["host"] = regexp.QuoteMeta(host)
+	}
+	s.addRule(t, ruleJSON(fields))
 }
 
 // storedPaths returns the paths of the stored pairs.

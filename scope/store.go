@@ -1,0 +1,268 @@
+package scope
+
+import (
+	"fmt"
+	"slices"
+	"sync"
+	"sync/atomic"
+
+	"github.com/tfkr-ae/marasi/domain"
+)
+
+// DefaultSettings are a new project's: scope on, unmatched traffic in scope.
+var DefaultSettings = domain.ScopeSettings{Enabled: true, Default: domain.ScopeIn}
+
+// State is the scope as listed: every rule by id, and the settings.
+type State struct {
+	Rules    []domain.ScopeRule
+	Settings domain.ScopeSettings
+}
+
+// Actor is who asks for a change: the project (the control API), a global
+// scope rule's sync, or an extension. An actor may change any field of a
+// rule it owns; the project may also enable or disable any rule.
+type Actor struct {
+	Owner domain.ScopeOwner
+	ID    string
+}
+
+// ProjectActor is the tester, through the control API or the CLI.
+var ProjectActor = Actor{Owner: domain.ScopeOwnedByProject}
+
+func (a Actor) owns(rule domain.ScopeRule) bool {
+	return rule.Owner == a.Owner && rule.OwnerID == a.ID
+}
+
+// RuleChange is a partial update of a rule; nil fields are kept.
+type RuleChange struct {
+	Action  *domain.ScopeAction
+	Scheme  *string
+	Host    *string
+	Port    *string
+	Path    *string
+	Enabled *bool
+	Note    *string
+}
+
+// onlyEnabled reports whether change touches nothing but the enabled flag.
+func (c RuleChange) onlyEnabled() bool {
+	return c.Action == nil && c.Scheme == nil && c.Host == nil && c.Port == nil && c.Path == nil && c.Note == nil
+}
+
+// Apply is rule with change made.
+func (c RuleChange) Apply(rule domain.ScopeRule) domain.ScopeRule {
+	set := func(dst *string, src *string) {
+		if src != nil {
+			*dst = *src
+		}
+	}
+	if c.Action != nil {
+		rule.Action = *c.Action
+	}
+	set(&rule.Scheme, c.Scheme)
+	set(&rule.Host, c.Host)
+	set(&rule.Port, c.Port)
+	set(&rule.Path, c.Path)
+	set(&rule.Note, c.Note)
+	if c.Enabled != nil {
+		rule.Enabled = *c.Enabled
+	}
+	return rule
+}
+
+// Store is one project's scope. Reads take the current compiled snapshot
+// without locking. Every write is persisted first, then the snapshot is
+// swapped, then the change callback runs, so the next request sees it.
+type Store struct {
+	repo     domain.ScopeRepository // nil for a scope kept in memory only
+	mu       sync.Mutex             // serialises writes
+	current  atomic.Pointer[snapshot]
+	nextID   int64 // for a memory scope
+	onChange atomic.Pointer[func(*Store, State)]
+}
+
+// NewMemory is a scope with the default settings and no rules, kept in
+// memory. The proxy holds one until a project opens.
+func NewMemory() *Store {
+	store := &Store{}
+	snap, _ := compile(nil, DefaultSettings)
+	store.current.Store(snap)
+	return store
+}
+
+// Open loads the scope stored in repo.
+func Open(repo domain.ScopeRepository) (*Store, error) {
+	rules, settings, err := repo.GetScope()
+	if err != nil {
+		return nil, fmt.Errorf("loading the project scope: %w", err)
+	}
+	snap, err := compile(rules, settings)
+	if err != nil {
+		return nil, fmt.Errorf("compiling the project scope: %w", err)
+	}
+	store := &Store{repo: repo}
+	store.current.Store(snap)
+	return store, nil
+}
+
+// OnChange sets the callback run after each write, with the store and the
+// new state. It replaces any earlier callback.
+func (s *Store) OnChange(callback func(*Store, State)) {
+	s.onChange.Store(&callback)
+}
+
+// Decide is where a request with parts falls: in scope while the switch is
+// off, otherwise by the rules, otherwise by the default policy.
+func (s *Store) Decide(parts Parts) Decision {
+	return s.current.Load().decide(parts)
+}
+
+// Check is Decide, except it reports what the rules say even while the
+// switch is off, as a scope check does
+// (docs/adr/2026-10-06-scope-check-tests-rules-when-compass-is-disabled.md).
+func (s *Store) Check(parts Parts) Decision {
+	return s.current.Load().match(parts)
+}
+
+// State is every rule by id and the settings.
+func (s *Store) State() State {
+	snap := s.current.Load()
+	return State{Rules: slices.Clone(snap.rules), Settings: snap.settings}
+}
+
+// Rule is the rule of id.
+func (s *Store) Rule(id int64) (domain.ScopeRule, bool) {
+	snap := s.current.Load()
+	i, ok := slices.BinarySearchFunc(snap.rules, id, func(rule domain.ScopeRule, id int64) int { return compareID(rule.ID, id) })
+	if !ok {
+		return domain.ScopeRule{}, false
+	}
+	return snap.rules[i], true
+}
+
+// CreateRule stores rule, with its owner as given, under a new id.
+func (s *Store) CreateRule(rule domain.ScopeRule) (domain.ScopeRule, error) {
+	if err := validate(rule); err != nil {
+		return domain.ScopeRule{}, err
+	}
+	if rule.Owner == "" {
+		rule.Owner = domain.ScopeOwnedByProject
+	}
+	var created domain.ScopeRule
+	err := s.write(func(snap *snapshot) ([]domain.ScopeRule, domain.ScopeSettings, error) {
+		if s.repo != nil {
+			id, err := s.repo.InsertScopeRule(rule)
+			if err != nil {
+				return nil, domain.ScopeSettings{}, err
+			}
+			rule.ID = id
+		} else {
+			s.nextID++
+			rule.ID = s.nextID
+		}
+		created = rule
+		return append(slices.Clone(snap.rules), rule), snap.settings, nil
+	})
+	return created, err
+}
+
+// UpdateRule applies change to the rule of id, as actor asks.
+func (s *Store) UpdateRule(actor Actor, id int64, change RuleChange) (domain.ScopeRule, error) {
+	var updated domain.ScopeRule
+	err := s.write(func(snap *snapshot) ([]domain.ScopeRule, domain.ScopeSettings, error) {
+		i := slices.IndexFunc(snap.rules, func(rule domain.ScopeRule) bool { return rule.ID == id })
+		if i < 0 {
+			return nil, domain.ScopeSettings{}, domain.ErrScopeRuleNotFound
+		}
+		current := snap.rules[i]
+		if !actor.owns(current) && !(actor.Owner == domain.ScopeOwnedByProject && change.onlyEnabled()) {
+			return nil, domain.ScopeSettings{}, ErrOwnerForbids
+		}
+		updated = change.Apply(current)
+		if err := validate(updated); err != nil {
+			return nil, domain.ScopeSettings{}, err
+		}
+		if s.repo != nil {
+			if err := s.repo.UpdateScopeRule(updated); err != nil {
+				return nil, domain.ScopeSettings{}, err
+			}
+		}
+		rules := slices.Clone(snap.rules)
+		rules[i] = updated
+		return rules, snap.settings, nil
+	})
+	return updated, err
+}
+
+// DeleteRule removes the rule of id, as actor asks. Only a rule's owner may
+// delete it.
+func (s *Store) DeleteRule(actor Actor, id int64) (domain.ScopeRule, error) {
+	var deleted domain.ScopeRule
+	err := s.write(func(snap *snapshot) ([]domain.ScopeRule, domain.ScopeSettings, error) {
+		i := slices.IndexFunc(snap.rules, func(rule domain.ScopeRule) bool { return rule.ID == id })
+		if i < 0 {
+			return nil, domain.ScopeSettings{}, domain.ErrScopeRuleNotFound
+		}
+		deleted = snap.rules[i]
+		if !actor.owns(deleted) {
+			return nil, domain.ScopeSettings{}, ErrOwnerForbids
+		}
+		if s.repo != nil {
+			if err := s.repo.DeleteScopeRule(id); err != nil {
+				return nil, domain.ScopeSettings{}, err
+			}
+		}
+		return slices.Delete(slices.Clone(snap.rules), i, i+1), snap.settings, nil
+	})
+	return deleted, err
+}
+
+// SetDefault sets the default policy.
+func (s *Store) SetDefault(policy domain.ScopePolicy) error {
+	if policy != domain.ScopeIn && policy != domain.ScopeOut {
+		return ErrInvalidPolicy
+	}
+	return s.setSettings(func(settings *domain.ScopeSettings) { settings.Default = policy })
+}
+
+// SetEnabled switches scope on or off.
+func (s *Store) SetEnabled(enabled bool) error {
+	return s.setSettings(func(settings *domain.ScopeSettings) { settings.Enabled = enabled })
+}
+
+func (s *Store) setSettings(change func(*domain.ScopeSettings)) error {
+	return s.write(func(snap *snapshot) ([]domain.ScopeRule, domain.ScopeSettings, error) {
+		settings := snap.settings
+		change(&settings)
+		if s.repo != nil {
+			if err := s.repo.SetScopeSettings(settings); err != nil {
+				return nil, domain.ScopeSettings{}, err
+			}
+		}
+		return snap.rules, settings, nil
+	})
+}
+
+// write runs change under the write lock; change persists and returns the
+// new rules and settings, which become the snapshot.
+func (s *Store) write(change func(*snapshot) ([]domain.ScopeRule, domain.ScopeSettings, error)) error {
+	s.mu.Lock()
+	rules, settings, err := change(s.current.Load())
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	snap, err := compile(rules, settings)
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	s.current.Store(snap)
+	// Under the lock, so callbacks see the writes in order. A callback
+	// must not write to the store.
+	if callback := s.onChange.Load(); callback != nil && *callback != nil {
+		(*callback)(s, State{Rules: slices.Clone(snap.rules), Settings: snap.settings})
+	}
+	s.mu.Unlock()
+	return nil
+}

@@ -21,6 +21,7 @@ import (
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/extensions"
 	"github.com/tfkr-ae/marasi/internal/contentcoding"
+	"github.com/tfkr-ae/marasi/scope"
 	marasiws "github.com/tfkr-ae/marasi/websocket"
 )
 
@@ -230,46 +231,29 @@ func OverrideWaypointsModifier(proxy *Proxy, pair *Pair) error {
 	return nil
 }
 
-// CompassRequestModifier will run the `processRequest` function in the compass extension to determine if the request is in scope.
-// After `processRequest`, it will check if the request is passed through (nil), stopped (Stop), or dropped (Drop).
-// If the compass extension is not found the modifier will return `ErrExtensionNotFound` as "compass" is considered a core extension.
-// Compass's skip decision does not apply to a launch or an Armory request (see compassSkips).
-// A skipped pair is out of scope: it goes upstream as if Marasi's hooks were absent, with its
-// waypoint applied and no further modifier.
-func CompassRequestModifier(proxy *Proxy, pair *Pair) error {
-	if compassExt, ok := proxy.GetExtension("compass"); ok {
-		if !compassExt.MetadataSnapshot().Enabled {
-			return nil
-		}
-		hookReq := hookRequest(pair)
-		err := compassExt.CallRequestHandler(hookReq)
-		pair.Skipped = pair.Skipped || hookReq.Skip
-		if err != nil {
-			proxy.WriteLog("ERROR", fmt.Sprintf("Running processRequest : %s", err.Error()), core.LogWithExtensionID(compassExt.Data.ID))
-			if hookInterrupted(pair.Context(), compassExt) {
-				pair.Drop()
-				return nil
-			}
-			// Continue as a err in Lua should not bring down the proxy
-		}
-		if proxy.compassSkips(pair) {
-			if err := OverrideWaypointsModifier(proxy, pair); err != nil {
-				return err
-			}
-			pair.Stop()
-			return nil
-		}
-
-		if hookReq.Drop {
-			pair.Drop()
-			return nil
-		}
+// ScopeRequestModifier decides once, when the request arrives, whether the
+// pair is in scope (GLOSSARY Scope, Out of scope). It runs right after
+// SetupRequestModifier, so a claimed launch and an Armory request, which are
+// always in scope, are known. An out-of-scope pair goes upstream as if
+// Marasi's hooks were absent: its waypoint is applied, then the chain stops,
+// so no extension, Checkpoint or capture runs on it, and the response and
+// any stream messages follow the same decision (pair.Skipped).
+func ScopeRequestModifier(proxy *Proxy, pair *Pair) error {
+	if proxy.Scope == nil || proxy.isLaunch(pair) || pair.ArmoryRunID != uuid.Nil {
 		return nil
 	}
-	return ErrExtensionNotFound
+	if proxy.Scope.Decide(scope.PartsOfRequest(pair.Request)).InScope {
+		return nil
+	}
+	pair.Skipped = true
+	if err := OverrideWaypointsModifier(proxy, pair); err != nil {
+		return err
+	}
+	pair.Stop()
+	return nil
 }
 
-// ExtensionsRequestModifier will run the `processRequest` function (if it is defined) for all the loaded extensions (except compass and checkpoint),
+// ExtensionsRequestModifier will run the `processRequest` function (if it is defined) for all the loaded extensions (except checkpoint),
 // but not in the extension that sent the request, which SetupRequestModifier recorded on the pair.
 // After processRequest, it will check if the request is passed through (nil), stopped (Stop), or dropped (Drop).
 func ExtensionsRequestModifier(proxy *Proxy, pair *Pair) error {
@@ -278,7 +262,7 @@ func ExtensionsRequestModifier(proxy *Proxy, pair *Pair) error {
 		defer proxy.keepPassedBody(pair, &req.Body, "request")()
 	}
 	for _, ext := range proxy.Extensions {
-		if ext.Data.Name != "checkpoint" && ext.Data.Name != "compass" && ext.MetadataSnapshot().Enabled {
+		if ext.Data.Name != "checkpoint" && ext.MetadataSnapshot().Enabled {
 			if pair.ExtensionID != ext.Data.ID {
 				hookReq := hookRequest(pair)
 				err := ext.CallRequestHandler(hookReq)
@@ -814,43 +798,7 @@ func callResponseHook(pair *Pair, hook func(*http.Response) error) (responseHook
 	return marks, err
 }
 
-// CompassResponseModifier will run the `processResponse` function in the compass extension to determine if the response is in scope.
-// After `processResponse`, it will check if the response is passed through (nil), stopped (Stop), or dropped (Drop).
-// If the compass extension is not found the modifier will return `ErrExtensionNotFound` as "compass" is considered a core extension.
-// Compass's skip decision does not apply to a launch (see compassSkips).
-func CompassResponseModifier(proxy *Proxy, pair *Pair) error {
-	// Marasi made the response, so there is nothing for a hook to judge or edit.
-	if pair.FromMarasi() {
-		return nil
-	}
-	if compassExt, ok := proxy.GetExtension("compass"); ok {
-		if !compassExt.MetadataSnapshot().Enabled {
-			return nil
-		}
-		marks, err := callResponseHook(pair, compassExt.CallResponseHandler)
-		if err != nil {
-			proxy.WriteLog("ERROR", fmt.Sprintf("Running processResponse : %s", err.Error()), core.LogWithExtensionID(compassExt.Data.ID))
-			if hookInterrupted(pair.Context(), compassExt) {
-				pair.Drop()
-				return nil
-			}
-			// Continue as a err in Lua should not bring down the proxy
-		}
-		pair.Skipped = pair.Skipped || marks.skipped
-		if proxy.compassSkips(pair) {
-			pair.Stop()
-			return nil
-		}
-		if marks.dropped {
-			pair.Drop()
-			return nil
-		}
-		return nil
-	}
-	return ErrExtensionNotFound
-}
-
-// ExtensionsResponseModifier will run the `processResponse` function (if it is defined) for all the loaded extensions (except compass and checkpoint).
+// ExtensionsResponseModifier will run the `processResponse` function (if it is defined) for all the loaded extensions (except checkpoint).
 // The modifier will check if the extension ID in request context matches the current extension and skip execution if it does.
 // After `processResponse`, it will check if the request is passed through (nil), stopped (Stop), or dropped (Drop).
 func ExtensionsResponseModifier(proxy *Proxy, pair *Pair) error {
@@ -862,7 +810,7 @@ func ExtensionsResponseModifier(proxy *Proxy, pair *Pair) error {
 		defer proxy.keepPassedBody(pair, &pair.Response.Body, "response")()
 	}
 	for _, ext := range proxy.Extensions {
-		if ext.Data.Name != "checkpoint" && ext.Data.Name != "compass" && ext.MetadataSnapshot().Enabled {
+		if ext.Data.Name != "checkpoint" && ext.MetadataSnapshot().Enabled {
 			if pair.ExtensionID != ext.Data.ID {
 				marks, err := callResponseHook(pair, ext.CallResponseHandler)
 				if err != nil {

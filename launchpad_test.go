@@ -741,11 +741,12 @@ func TestProxy_LaunchStoresItsRequest(t *testing.T) {
 		}
 	})
 
-	t.Run("should run Compass on a launch out of scope and ignore only its skip decision", func(t *testing.T) {
+	t.Run("should send, run the pipeline on and store a launch out of scope", func(t *testing.T) {
 		h := startLaunchHarness(t)
 		origin := startLaunchOrigin(t)
-		h.compass(t, `function processRequest(request) request:headers():set("X-Compass", "request") request:skip() end
-function processResponse(response) response:headers():set("X-Compass", "response") response:skip() end`)
+		if err := h.proxy.Scope.SetDefault(domain.ScopeOut); err != nil {
+			t.Fatal(err)
+		}
 		marker, ok := h.proxy.GetExtension("workshop")
 		if !ok {
 			t.Fatal("getting workshop extension")
@@ -771,17 +772,14 @@ function processResponse(response) response:headers():set("X-Compass", "response
 		if got := row.Metadata["workshop"]; !reflect.DeepEqual(got, map[string]any{"pipeline": "ran"}) || row.Response.StatusCode != http.StatusOK {
 			t.Fatalf("\nwanted:\npipeline ran and response stored\ngot:\n%v %d", row.Metadata, row.Response.StatusCode)
 		}
-		if !strings.Contains(string(row.Request.Raw), "X-Compass: request\r\n") || !strings.Contains(string(row.Response.Raw), "X-Compass: response\r\n") {
-			t.Fatalf("\nwanted:\nCompass ran on the request and the response\ngot:\n%q\n%q", row.Request.Raw, row.Response.Raw)
-		}
 	})
 
-	t.Run("should fail a launch Compass drops with dropped and store it as launched", func(t *testing.T) {
+	t.Run("should fail a launch an extension drops with dropped and store it as launched", func(t *testing.T) {
 		h := startLaunchHarness(t)
 		origin := startLaunchOrigin(t)
-		h.compass(t, `function processRequest(request) request:drop() end`)
+		h.workshop(t, `function processRequest(request) request:drop() end`)
 
-		id, err := h.proxy.Launch(rawGet(origin.Server, "/compass-dropped"), h.launchpadID.String(), false)
+		id, err := h.proxy.Launch(rawGet(origin.Server, "/extension-dropped"), h.launchpadID.String(), false)
 		if err != nil {
 			t.Fatalf("Launch() returned unexpected error: %v", err)
 		}
@@ -790,7 +788,7 @@ function processResponse(response) response:headers():set("X-Compass", "response
 		if got := h.waitFinished(t); got != want {
 			t.Fatalf("\nwanted:\n%+v\ngot:\n%+v", want, got)
 		}
-		h.assertStoredAsLaunched(t, id, "/compass-dropped", map[string]any{"status": "failed", "reason": "dropped"})
+		h.assertStoredAsLaunched(t, id, "/extension-dropped", map[string]any{"status": "failed", "reason": "dropped"})
 		select {
 		case seen := <-origin.seen:
 			t.Fatalf("\nwanted:\nno request at the origin\ngot:\n%s", seen.URL.Path)
@@ -798,10 +796,10 @@ function processResponse(response) response:headers():set("X-Compass", "response
 		}
 	})
 
-	t.Run("should fail a launch whose response Compass drops with dropped", func(t *testing.T) {
+	t.Run("should fail a launch whose response an extension drops with dropped", func(t *testing.T) {
 		h := startLaunchHarness(t)
 		origin := startLaunchOrigin(t)
-		h.compass(t, `function processResponse(response) response:drop() end`)
+		h.workshop(t, `function processResponse(response) response:drop() end`)
 
 		id, err := h.proxy.Launch(rawGet(origin.Server, "/response-dropped"), h.launchpadID.String(), false)
 		if err != nil {
@@ -816,15 +814,15 @@ function processResponse(response) response:headers():set("X-Compass", "response
 	})
 }
 
-// compass replaces the Compass extension's script.
-func (h *launchHarness) compass(t *testing.T, script string) {
+// workshop runs script in the Workshop extension.
+func (h *launchHarness) workshop(t *testing.T, script string) {
 	t.Helper()
-	compass, ok := h.proxy.GetExtension("compass")
+	workshop, ok := h.proxy.GetExtension("workshop")
 	if !ok {
-		t.Fatal("getting compass extension")
+		t.Fatal("getting workshop extension")
 	}
-	if err := compass.ExecuteLua(script); err != nil {
-		t.Fatalf("updating compass: %v", err)
+	if err := workshop.ExecuteLua(script); err != nil {
+		t.Fatalf("updating workshop: %v", err)
 	}
 }
 

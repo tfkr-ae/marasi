@@ -8,8 +8,8 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/tfkr-ae/marasi/compass"
 	"github.com/tfkr-ae/marasi/domain"
+	"github.com/tfkr-ae/marasi/scope"
 )
 
 type erroringReader struct{}
@@ -24,7 +24,7 @@ func (er *erroringReader) Close() error {
 
 type mockProxyService struct {
 	GetConfigDirFunc     func() (string, error)
-	GetScopeFunc         func() (*compass.Scope, error)
+	GetScopeFunc         func() (*scope.Store, error)
 	GetClientFunc        func() (*http.Client, error)
 	WriteLogFunc         func(level string, message string, options ...func(log *domain.Log) error) error
 	GetExtensionRepoFunc func() (domain.ExtensionRepository, error)
@@ -38,11 +38,11 @@ func (m *mockProxyService) GetConfigDir() (string, error) {
 	return "/tmp/marasi-test", nil
 }
 
-func (m *mockProxyService) GetScope() (*compass.Scope, error) {
+func (m *mockProxyService) GetScope() (*scope.Store, error) {
 	if m.GetScopeFunc != nil {
 		return m.GetScopeFunc()
 	}
-	return compass.NewScope(true), nil
+	return scope.NewMemory(), nil
 }
 
 func (m *mockProxyService) GetClient() (*http.Client, error) {

@@ -12,8 +12,8 @@ import (
 	"sync/atomic"
 
 	"github.com/tfkr-ae/marasi"
-	"github.com/tfkr-ae/marasi/compass"
 	"github.com/tfkr-ae/marasi/domain"
+	"github.com/tfkr-ae/marasi/scope"
 	marasiws "github.com/tfkr-ae/marasi/websocket"
 )
 
@@ -53,8 +53,6 @@ type listenerProxy interface {
 	CloseWebSockets(int, string) error
 	CloseTransportContext(context.Context) error
 	ForceCloseTransport()
-	// GetScope returns the open project's live scope.
-	GetScope() (*compass.Scope, error)
 }
 
 var _ listenerProxy = (*marasi.Proxy)(nil)
@@ -222,6 +220,9 @@ func (l *listenerLifecycle) BindProject(projects *ProjectLifecycle) {
 	}
 	projects.logAdded = func(entry *domain.Log) {
 		l.events.publish("log.added", proxyLogFromDomain(entry))
+	}
+	projects.scopeChanged = func(state scope.State) {
+		l.events.publish("scope.updated", scopeBodyFromState(state))
 	}
 	projects.armoryRunUpdated = func(run *domain.ArmoryRun) {
 		publishArmoryRunUpdated(l.events, run)

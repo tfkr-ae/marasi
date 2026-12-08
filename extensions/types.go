@@ -19,9 +19,9 @@ import (
 	"github.com/Shopify/go-lua"
 	"github.com/Shopify/goluago/util"
 	"github.com/google/uuid"
-	"github.com/tfkr-ae/marasi/compass"
 	"github.com/tfkr-ae/marasi/core"
 	"github.com/tfkr-ae/marasi/domain"
+	"github.com/tfkr-ae/marasi/scope"
 	marasiws "github.com/tfkr-ae/marasi/websocket"
 )
 
@@ -93,111 +93,64 @@ func NewRequestBuilder(client *http.Client) *RequestBuilder {
 	}
 }
 
-// RegisterScopeType registers the `compass.Scope` type and its methods with the Lua state.
-// This allows Lua scripts to interact with the proxy's scope, adding, removing, and checking rules.
+// RegisterScopeType registers the scope type, from marasi:scope(). It reads
+// the open project's stored scope; it cannot change it
+// (docs/adr/2026-12-08-scope-is-stored-data-not-a-lua-extension.md).
 func RegisterScopeType(extension *Runtime) {
+	pushDecision := func(l *lua.State, decision scope.Decision) int {
+		l.PushBoolean(decision.InScope)
+		if decision.Rule == nil {
+			l.PushNil()
+		} else {
+			l.PushInteger(int(decision.Rule.ID))
+		}
+		return 2
+	}
 	funcs := []APIFunction{
-		{Name: "add_rule", Signature: "(rule: string, matchType: string)", Summary: "Adds a regular expression rule. matchType is \"host\" or \"url\". A rule that starts with - excludes.", Function: func(l *lua.State) int {
-			scope := lua.CheckUserData(l, 1, "scope").(*compass.Scope)
-			ruleSring := lua.CheckString(l, 2)
-			matchType := lua.CheckString(l, 3)
-			isExclude := strings.HasPrefix(ruleSring, "-")
-
-			err := scope.AddRule(ruleSring, matchType, isExclude)
-			if err != nil {
-				lua.Errorf(l, fmt.Sprintf("adding rule : %s", err.Error()))
-				return 0
-			}
-			extension.changedScope = scope
-
-			return 0
-		}},
-		{Name: "remove_rule", Signature: "(rule: string, matchType: string)", Summary: "Removes a rule added with the same rule and matchType.", Function: func(l *lua.State) int {
-			scope := lua.CheckUserData(l, 1, "scope").(*compass.Scope)
-			ruleSring := lua.CheckString(l, 2)
-			matchType := lua.CheckString(l, 3)
-			isExclude := strings.HasPrefix(ruleSring, "-")
-
-			err := scope.RemoveRule(ruleSring, matchType, isExclude)
-			if err != nil {
-				lua.Errorf(l, fmt.Sprintf("removing rule : %s", err.Error()))
-				return 0
-			}
-			extension.changedScope = scope
-			return 0
-		}},
-		{Name: "matches", Signature: "(input: req|res) -> boolean", Summary: "Checks if a request or response matches the scope.", Function: func(l *lua.State) int {
-			scope := lua.CheckUserData(l, 1, "scope").(*compass.Scope)
-			input := l.ToUserData(2)
-
-			switch v := input.(type) {
+		{Name: "matches", Signature: "(input: req|res) -> boolean, integer?", Summary: "Whether a request, or a response's request, is in scope as the proxy decides it, and the id of the deciding rule (nil when the default policy or the scope switch decided).", Function: func(l *lua.State) int {
+			store := lua.CheckUserData(l, 1, "scope").(*scope.Store)
+			var request *http.Request
+			switch v := l.ToUserData(2).(type) {
 			case *Request:
-				input = v.Request
+				request = v.Request
 			case *http.Response:
+				request = v.Request
 			default:
 				lua.ArgumentError(l, 2, "expected request / response object")
 			}
-
-			result := scope.Matches(input)
-
-			l.PushBoolean(result)
-			return 1
+			return pushDecision(l, store.Decide(scope.PartsOfRequest(request)))
 		}},
-		{Name: "set_default_allow", Signature: "(allow: boolean)", Summary: "Sets the default scope policy.", Function: func(l *lua.State) int {
-			scope := lua.CheckUserData(l, 1, "scope").(*compass.Scope)
-			allow := l.ToBoolean(2)
-
-			scope.SetDefaultAllow(allow)
-			extension.changedScope = scope
-			return 0
-		}},
-		{Name: "matches_string", Signature: "(input: string, matchType: string) -> boolean", Summary: "Checks if a string matches a specific rule type in the scope.", Function: func(l *lua.State) int {
-			scope := lua.CheckUserData(l, 1, "scope").(*compass.Scope)
-			input := lua.CheckString(l, 2)
-			matchType := lua.CheckString(l, 3)
-			result := scope.MatchesString(input, matchType)
-
-			l.PushBoolean(result)
-			return 1
-		}},
-		{Name: "clear_rules", Signature: "()", Summary: "Removes all rules from the scope.", Function: func(l *lua.State) int {
-			scope := lua.CheckUserData(l, 1, "scope").(*compass.Scope)
-			scope.ClearRules()
-			extension.changedScope = scope
-			return 0
+		{Name: "check", Signature: "(url: string) -> boolean, integer?", Summary: "Whether url is in scope as the proxy would decide it, and the id of the deciding rule. A url with no scheme is taken as https.", Function: func(l *lua.State) int {
+			store := lua.CheckUserData(l, 1, "scope").(*scope.Store)
+			parsed, ok := scope.ParseCheckURL(lua.CheckString(l, 2))
+			if !ok {
+				lua.ArgumentError(l, 2, "expected a URL")
+				return 0
+			}
+			return pushDecision(l, store.Decide(scope.PartsOfURL(parsed)))
 		}},
 	}
 
-	RegisterType(extension, "scope", "The proxy scope, from marasi:scope(). Rules decide which traffic is in scope.", funcs, func(l *lua.State) int {
-		scope := lua.CheckUserData(l, 1, "scope").(*compass.Scope)
-		includeRules, excludeRules, defaultAllow := scope.Snapshot()
-
-		policy := "Block"
-		if defaultAllow {
-			policy = "Allow"
+	RegisterType(extension, "scope", "The open project's scope, from marasi:scope(). Its rules are stored in the project and edited through the control API.", funcs, func(l *lua.State) int {
+		store := lua.CheckUserData(l, 1, "scope").(*scope.Store)
+		state := store.State()
+		switchState := "on"
+		if !state.Settings.Enabled {
+			switchState = "off"
 		}
-
-		formatRules := func(rules map[string]compass.Rule) string {
-			if len(rules) == 0 {
-				return " [None]"
-			}
-			var parts []string
-			for _, r := range rules {
-				parts = append(parts, fmt.Sprintf("%s (%s)", r.Pattern.String(), r.MatchType))
-			}
-			slices.Sort(parts)
-
-			return "\n    - " + strings.Join(parts, "\n    - ")
+		var b strings.Builder
+		fmt.Fprintf(&b, "Scope (%s, default: %s)", switchState, state.Settings.Default)
+		if len(state.Rules) == 0 {
+			b.WriteString("\n  [No rules]")
 		}
-
-		result := fmt.Sprintf(
-			"Scope (Default: %s)\n  Include Rules:%s\n  Exclude Rules:%s",
-			policy,
-			formatRules(includeRules),
-			formatRules(excludeRules),
-		)
-
-		l.PushString(result)
+		for _, rule := range state.Rules {
+			enabled := ""
+			if !rule.Enabled {
+				enabled = " (disabled)"
+			}
+			fmt.Fprintf(&b, "\n  - %d %s scheme=%q host=%q port=%q path=%q%s", rule.ID, rule.Action, rule.Scheme, rule.Host, rule.Port, rule.Path, enabled)
+		}
+		l.PushString(b.String())
 		return 1
 	})
 }

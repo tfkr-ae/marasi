@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tfkr-ae/marasi/scope"
 	"golang.org/x/net/http2"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
@@ -30,7 +31,7 @@ var (
 	// ErrNoReflectionService means the origin answered neither reflection
 	// version, or answered as no gRPC server.
 	ErrNoReflectionService = errors.New("the origin serves no gRPC reflection service")
-	// ErrOriginOutOfScope means Compass would skip the origin, so a fetch
+	// ErrOriginOutOfScope means the origin is out of scope, so a fetch
 	// from it would not be stored.
 	ErrOriginOutOfScope = errors.New("the origin is out of scope")
 )
@@ -68,17 +69,9 @@ func (proxy *Proxy) FetchProtoSchema(ctx context.Context, origin *url.URL, heade
 	return nil, ErrNoReflectionService
 }
 
-// outOfScope reports whether Compass, when enabled, would skip a request to
-// origin.
+// outOfScope reports whether the scope puts a request to origin out of scope.
 func (proxy *Proxy) outOfScope(origin *url.URL) bool {
-	if proxy.Scope == nil {
-		return false
-	}
-	compass, ok := proxy.GetExtension("compass")
-	if !ok || !compass.MetadataSnapshot().Enabled {
-		return false
-	}
-	return !proxy.Scope.Matches(&http.Request{URL: origin, Host: origin.Host})
+	return proxy.Scope != nil && !proxy.Scope.Decide(scope.PartsOfURL(origin)).InScope
 }
 
 // reflect makes one ServerReflectionInfo call at path through the proxy

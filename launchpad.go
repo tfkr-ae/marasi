@@ -405,22 +405,6 @@ func (proxy *Proxy) isLaunch(pair *Pair) bool {
 	return id != uuid.Nil && proxy.launchIs(id, func(entry *launchEntry) bool { return !entry.claimed })
 }
 
-// compassSkips reports whether Compass marked pair out of scope. A launch is
-// deliberate and must appear in its launchpad, so Compass runs on it but its
-// skip decision does not apply (docs/adr/2026-10-13-launches-are-tracked-and-cancellable.md): the mark is cleared and the launch
-// goes on through the pipeline. An Armory request is sent on purpose too, and
-// is exempt the same way. A Compass drop still applies to both.
-func (proxy *Proxy) compassSkips(pair *Pair) bool {
-	if !pair.Skipped {
-		return false
-	}
-	if !proxy.isLaunch(pair) && pair.ArmoryRunID == uuid.Nil {
-		return true
-	}
-	pair.Skipped = false
-	return false
-}
-
 // recordLaunchFailure records why the pipeline failed a claimed launch.
 // It does nothing for ordinary traffic. The first recorded reason stands.
 func (proxy *Proxy) recordLaunchFailure(id uuid.UUID, reason domain.LaunchReason) {
@@ -437,8 +421,8 @@ func (proxy *Proxy) recordLaunchFailure(id uuid.UUID, reason domain.LaunchReason
 }
 
 // recordLaunchDropped records that the pipeline dropped a launch.
-// Compass runs before Setup claims a launch, so a launch dropped there is
-// claimed here. A second claim of a launch was refused by Setup, so it cannot
+// A launch dropped before Setup claims it, as by Marasi's own pages or the
+// loop check, is claimed here. A second claim of a launch was refused by Setup, so it cannot
 // claim the launch again here and cannot fail the launch it named.
 func (proxy *Proxy) recordLaunchDropped(pair *Pair) {
 	if pair == nil {

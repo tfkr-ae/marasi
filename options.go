@@ -46,6 +46,7 @@ type RepositoryProvider interface {
 	domain.WebSocketRepository
 	domain.StreamRepository
 	domain.ProtoSchemaRepository
+	domain.ScopeRepository
 	io.Closer
 	// RefreshStatisticsIfDue refreshes the planner statistics when captures
 	// have marked them due (docs/adr/2026-10-14-traffic-lists-sort-by-any-ledger-column.md). The database writer calls it when idle.
@@ -920,7 +921,7 @@ func WithDefaultModifierPipeline() func(*Proxy) error {
 		proxy.AddRequestPairModifier(MarasiPagesModifier)
 		proxy.AddRequestPairModifier(PreventLoopModifier)
 		proxy.AddRequestPairModifier(SetupRequestModifier)
-		proxy.AddRequestPairModifier(CompassRequestModifier)
+		proxy.AddRequestPairModifier(ScopeRequestModifier)
 		proxy.AddRequestPairModifier(OverrideWaypointsModifier)
 		proxy.AddRequestPairModifier(ExtensionsRequestModifier)
 		proxy.AddRequestPairModifier(CheckpointRequestModifier)
@@ -931,7 +932,6 @@ func WithDefaultModifierPipeline() func(*Proxy) error {
 		proxy.AddResponsePairModifier(ResponseFilterModifier)
 		proxy.AddResponsePairModifier(WebSocketPrepareModifier)
 		proxy.AddResponsePairModifier(CompressedResponseModifier)
-		proxy.AddResponsePairModifier(CompassResponseModifier)
 		proxy.AddResponsePairModifier(ExtensionsResponseModifier)
 		proxy.AddResponsePairModifier(CheckpointResponseModifier)
 		proxy.AddResponsePairModifier(WebSocketNegotiationModifier)

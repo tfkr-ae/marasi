@@ -10,7 +10,6 @@ import (
 )
 
 var (
-	compassID    = uuid.MustParse("01937d13-9632-72aa-83b9-c10ea1abbdd6")
 	checkpointID = uuid.MustParse("01937d13-9632-75b1-9e73-c5129b06fa8c")
 	workshopID   = uuid.MustParse("01937d13-9632-7f84-add5-14ec2c2c7f43")
 )
@@ -26,12 +25,11 @@ func TestExtensionRepo_GetExtensions(t *testing.T) {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
 
-		if len(extensions) != 3 {
-			t.Fatalf("\nwanted:\n3\ngot:\n%d", len(extensions))
+		if len(extensions) != 2 {
+			t.Fatalf("\nwanted:\n2\ngot:\n%d", len(extensions))
 		}
 
 		wantNames := map[uuid.UUID]string{
-			compassID:    "compass",
 			checkpointID: "checkpoint",
 			workshopID:   "workshop",
 		}
@@ -50,8 +48,8 @@ func TestExtensionRepo_GetExtensionByName(t *testing.T) {
 		repo, teardown := setupTestDB(t)
 		defer teardown()
 
-		wantName := "compass"
-		wantID := compassID
+		wantName := "workshop"
+		wantID := workshopID
 
 		ext, err := repo.GetExtensionByName(wantName)
 		if err != nil {
@@ -87,15 +85,15 @@ func TestExtensionRepo_GetExtensionByUUID(t *testing.T) {
 		repo, teardown := setupTestDB(t)
 		defer teardown()
 
-		ext, err := repo.GetExtensionByUUID(compassID)
+		ext, err := repo.GetExtensionByUUID(workshopID)
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
-		if ext.ID != compassID || ext.Name != "compass" {
-			t.Fatalf("\nwanted:\ncompass %s\ngot:\n%s %s", compassID, ext.Name, ext.ID)
+		if ext.ID != workshopID || ext.Name != "workshop" {
+			t.Fatalf("\nwanted:\nworkshop %s\ngot:\n%s %s", workshopID, ext.Name, ext.ID)
 		}
-		if !strings.Contains(ext.LuaContent, "marasi:scope()") {
-			t.Fatalf("\nwanted:\nlua containing marasi:scope()\ngot:\n%s", ext.LuaContent)
+		if !strings.Contains(ext.LuaContent, "Welcome to the Marasi Workshop") {
+			t.Fatalf("\nwanted:\nthe Workshop's Lua\ngot:\n%s", ext.LuaContent)
 		}
 	})
 
@@ -119,13 +117,13 @@ func TestExtensionRepo_GetExtensionLuaCodeByName(t *testing.T) {
 		repo, teardown := setupTestDB(t)
 		defer teardown()
 
-		code, err := repo.GetExtensionLuaCodeByName("compass")
+		code, err := repo.GetExtensionLuaCodeByName("workshop")
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
 
-		if !strings.Contains(code, "marasi:scope()") {
-			t.Fatalf("\nwanted:\ncode containing 'marasi:scope()'\ngot:\n%s", code)
+		if !strings.Contains(code, "Welcome to the Marasi Workshop") {
+			t.Fatalf("\nwanted:\nthe Workshop's Lua\ngot:\n%s", code)
 		}
 	})
 
@@ -209,7 +207,7 @@ func TestExtensionRepo_UpdateExtensionLuaCodeByName(t *testing.T) {
 		defer teardown()
 
 		wantCode := "function processRequest(req) end"
-		extName := "compass"
+		extName := "workshop"
 
 		err := repo.UpdateExtensionLuaCodeByName(extName, wantCode)
 		if err != nil {
@@ -245,7 +243,7 @@ func TestExtensionRepo_GetExtensionSettingsByUUID(t *testing.T) {
 
 		wantSettings := make(map[string]any)
 
-		gotSettings, err := repo.GetExtensionSettingsByUUID(compassID)
+		gotSettings, err := repo.GetExtensionSettingsByUUID(workshopID)
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
@@ -348,12 +346,12 @@ func TestExtensionRepo_SetExtensionSettingsByUUID(t *testing.T) {
 			"num":     float64(123),
 		}
 
-		err := repo.SetExtensionSettingsByUUID(compassID, wantSettings)
+		err := repo.SetExtensionSettingsByUUID(workshopID, wantSettings)
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
 
-		gotSettings, err := repo.GetExtensionSettingsByUUID(compassID)
+		gotSettings, err := repo.GetExtensionSettingsByUUID(workshopID)
 		if err != nil {
 			t.Fatalf("getting updated settings: %v", err)
 		}
@@ -369,19 +367,19 @@ func TestExtensionRepo_SetExtensionSettingsByUUID(t *testing.T) {
 
 		initialSettings := map[string]any{"key": "old_value"}
 
-		err := repo.SetExtensionSettingsByUUID(compassID, initialSettings)
+		err := repo.SetExtensionSettingsByUUID(workshopID, initialSettings)
 		if err != nil {
 			t.Fatalf("setting initial settings: %v", err)
 		}
 
 		wantSettings := map[string]any{"key": "new_value", "new_key": true}
 
-		err = repo.SetExtensionSettingsByUUID(compassID, wantSettings)
+		err = repo.SetExtensionSettingsByUUID(workshopID, wantSettings)
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
 
-		gotSettings, err := repo.GetExtensionSettingsByUUID(compassID)
+		gotSettings, err := repo.GetExtensionSettingsByUUID(workshopID)
 		if err != nil {
 			t.Fatalf("getting updated settings: %v", err)
 		}
@@ -416,18 +414,15 @@ func TestExtensionRepo_GetExtensionsOrdering(t *testing.T) {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
 
-		if len(extensions) != 3 {
-			t.Fatalf("\nwanted:\n3\ngot:\n%d", len(extensions))
+		if len(extensions) != 2 {
+			t.Fatalf("\nwanted:\n2\ngot:\n%d", len(extensions))
 		}
 
-		if extensions[0].ID != compassID || extensions[0].Name != "compass" {
-			t.Fatalf("\nwanted:\nindex 0 to be compass\ngot:\n%v", extensions[0].Name)
+		if extensions[0].ID != checkpointID || extensions[0].Name != "checkpoint" {
+			t.Fatalf("\nwanted:\nindex 0 to be checkpoint\ngot:\n%v", extensions[0].Name)
 		}
-		if extensions[1].ID != checkpointID || extensions[1].Name != "checkpoint" {
-			t.Fatalf("\nwanted:\nindex 0 to be checkpoint\ngot:\n%v", extensions[1].Name)
-		}
-		if extensions[2].ID != workshopID || extensions[2].Name != "workshop" {
-			t.Fatalf("\nwanted:\nindex 0 to be workshop\ngot:\n%v", extensions[2].Name)
+		if extensions[1].ID != workshopID || extensions[1].Name != "workshop" {
+			t.Fatalf("\nwanted:\nindex 1 to be workshop\ngot:\n%v", extensions[1].Name)
 		}
 	})
 
@@ -458,15 +453,15 @@ func TestExtensionRepo_GetExtensionsOrdering(t *testing.T) {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
 
-		if len(extensions) != 4 {
-			t.Fatalf("\nwanted:\n4\ngot:\n%d", len(extensions))
+		if len(extensions) != 3 {
+			t.Fatalf("\nwanted:\n3\ngot:\n%d", len(extensions))
 		}
 
 		if extensions[0].ID != newExt.ID || extensions[0].Name != newExt.Name {
 			t.Fatalf("\nwanted:\nindex 0 to be Marasi Test Extension\ngot:\n%v", extensions[0].Name)
 		}
-		if extensions[1].ID != compassID || extensions[1].Name != "compass" {
-			t.Fatalf("\nwanted:\nindex 1 to be compass\ngot:\n%v", extensions[1].Name)
+		if extensions[1].ID != checkpointID || extensions[1].Name != "checkpoint" {
+			t.Fatalf("\nwanted:\nindex 1 to be checkpoint\ngot:\n%v", extensions[1].Name)
 		}
 	})
 }

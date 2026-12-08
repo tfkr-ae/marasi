@@ -386,9 +386,11 @@ func TestProxy_MarasiPages(t *testing.T) {
 		h.assertNothingCaptured(t, 0)
 	})
 
-	t.Run("should serve the certificate when Compass would exclude it", func(t *testing.T) {
+	t.Run("should serve the certificate when scope would exclude it", func(t *testing.T) {
 		h := startViewHarness(t, viewHarnessConfig{})
-		h.proxy.Scope.SetDefaultAllow(false)
+		if err := h.proxy.Scope.SetDefault(domain.ScopeOut); err != nil {
+			t.Fatal(err)
+		}
 
 		res, _ := get(t, h.client(t, "127.0.0.1"), "http://marasi/cert")
 

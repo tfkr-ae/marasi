@@ -18,7 +18,7 @@ import (
 
 	"github.com/andybalholm/brotli"
 	"github.com/google/uuid"
-	"github.com/tfkr-ae/marasi/compass"
+	"github.com/tfkr-ae/marasi/scope"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/extensions"
 	"github.com/tfkr-ae/marasi/rawhttp"
@@ -81,27 +81,6 @@ func testResponse(body string) *http.Response {
 var errForced = errors.New("forced error")
 
 var testExtensions = map[string]*domain.Extension{
-	"compass": {
-		Name: "compass",
-		ID:   uuid.MustParse("01937d13-9632-72aa-83b9-c10ea1abbdd6"),
-		LuaContent: `
-			local scope = marasi:scope()
-			scope:clear_rules()
-			scope:add_rule("-blocked\\.com", "host")
-
-			function processRequest(request)
-			  if not scope:matches(request) then
-				  request:skip()
-			  end
-			end
-
-			function processResponse(response)
-			  if not scope:matches(response) then
-				  response:skip()
-			  end
-			end 
-		`,
-	},
 	"workshop": {
 		Name: "workshop",
 		ID:   uuid.MustParse("01937d13-9632-7f84-add5-14ec2c2c7f43"),
@@ -146,7 +125,7 @@ func newTestProxy(t *testing.T, exts ...*domain.Extension) *Proxy {
 	t.Helper()
 
 	proxy := &Proxy{
-		Scope:                compass.NewScope(true),
+		Scope:                scope.NewMemory(),
 		Extensions:           make([]*extensions.Runtime, 0),
 		DBWriteChannel:       make(chan any, 10),
 		checkpoint:           newCheckpointState(),
@@ -339,117 +318,6 @@ func TestPreventLoopModifier(t *testing.T) {
 		pair := NewTestPair(req)
 		err := PreventLoopModifier(proxy, pair)
 		assertControl(t, pair, err, controlRespond)
-	})
-}
-
-func TestCompassRequestModifier(t *testing.T) {
-	t.Parallel()
-
-	t.Run("request that matches blocked rule should be skipped", func(t *testing.T) {
-		proxy := newTestProxy(t, testExtensions["compass"])
-		req := httptest.NewRequest(http.MethodGet, "https://www.blocked.com/examplePage", nil)
-
-		pair := NewTestPair(req)
-
-		err := CompassRequestModifier(proxy, pair)
-
-		assertControl(t, pair, err, controlStop)
-
-		if skip := pair.Skipped; !skip {
-			t.Errorf("expected skipped flag to be set in context and true")
-		}
-	})
-
-	t.Run("request that doesn't match rule should be allowed when default policy is true", func(t *testing.T) {
-		proxy := newTestProxy(t, testExtensions["compass"])
-		req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
-
-		pair := NewTestPair(req)
-
-		err := CompassRequestModifier(proxy, pair)
-
-		if err != nil {
-			t.Fatalf("wanted: nil\ngot: %v", err)
-		}
-
-		if skip := pair.Skipped; skip {
-			t.Errorf("expected skipflag to not be set and should not be true")
-		}
-	})
-
-	t.Run("request that doesn't match rule should be skipped when default policy is false", func(t *testing.T) {
-		proxy := newTestProxy(t, testExtensions["compass"])
-		proxy.Scope.DefaultAllow = false
-		req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
-
-		pair := NewTestPair(req)
-
-		err := CompassRequestModifier(proxy, pair)
-
-		assertControl(t, pair, err, controlStop)
-
-		if skip := pair.Skipped; !skip {
-			t.Errorf("expected skipflag to be set in context and to be equal to true")
-		}
-	})
-
-	t.Run("request that matches blocked rule should be dropped when :drop() method is used", func(t *testing.T) {
-		proxy := newTestProxy(t, testExtensions["compass"])
-		updateExtension(t, proxy, "compass", `
-			local scope = marasi:scope()
-			scope:clear_rules()
-			scope:add_rule("-blocked\\.com", "host")
-
-			function processRequest(request)
-			  if not scope:matches(request) then
-				  request:drop()
-			  end
-			end
-		`)
-		req := httptest.NewRequest(http.MethodGet, "https://www.blocked.com/examplePage", nil)
-
-		pair := NewTestPair(req)
-
-		err := CompassRequestModifier(proxy, pair)
-
-		assertControl(t, pair, err, controlDrop)
-
-	})
-
-	t.Run("CompassRequestModifier should return an error if the proxy has no compass extension configured", func(t *testing.T) {
-		proxy := newTestProxy(t)
-		req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
-
-		pair := NewTestPair(req)
-		err := CompassRequestModifier(proxy, pair)
-
-		if err == nil {
-			t.Fatalf("wanted: %q\ngot: nil", ErrExtensionNotFound)
-		}
-
-		if !errors.Is(err, ErrExtensionNotFound) {
-			t.Fatalf("wanted: %q\ngot: %v", ErrExtensionNotFound, err)
-		}
-	})
-
-	t.Run("disabled compass should skip scope filtering without returning ErrExtensionNotFound", func(t *testing.T) {
-		proxy := newTestProxy(t, testExtensions["compass"])
-		compassExt, ok := proxy.GetExtension("compass")
-		if !ok {
-			t.Fatalf("getting compass extension")
-		}
-		compassExt.Data.Enabled = false
-		req := httptest.NewRequest(http.MethodGet, "https://www.blocked.com/examplePage", nil)
-
-		pair := NewTestPair(req)
-
-		err := CompassRequestModifier(proxy, pair)
-		if err != nil {
-			t.Fatalf("wanted: nil\ngot: %v", err)
-		}
-		if skip := pair.Skipped; skip {
-			t.Errorf("expected skipflag to not be set")
-		}
 	})
 }
 
@@ -701,12 +569,7 @@ func TestExtensionsRequestModifier(t *testing.T) {
 	t.Parallel()
 
 	t.Run("multiple extensions should run on and modify requests", func(t *testing.T) {
-		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"], testExtensions["compass"])
-		updateExtension(t, proxy, "compass", `
-			function processRequest(request)
-				request:drop()
-			end
-		`)
+		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"])
 		req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
 
 		pair := NewTestPair(req)
@@ -725,7 +588,7 @@ func TestExtensionsRequestModifier(t *testing.T) {
 	})
 
 	t.Run("if first extension skips the remaining should not run", func(t *testing.T) {
-		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"], testExtensions["compass"])
+		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"])
 		updateExtension(t, proxy, "workshop", `
 			function processRequest(request)
 				request:headers():set("x-workshop-ran", "true")
@@ -748,7 +611,7 @@ func TestExtensionsRequestModifier(t *testing.T) {
 	})
 
 	t.Run("if first extension drops the remaining should not run", func(t *testing.T) {
-		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"], testExtensions["compass"])
+		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"])
 		updateExtension(t, proxy, "workshop", `
 			function processRequest(request)
 				request:headers():set("x-workshop-ran", "true")
@@ -773,7 +636,7 @@ func TestExtensionsRequestModifier(t *testing.T) {
 	})
 
 	t.Run("if request x-extension-id matches extensionID it should skip execution", func(t *testing.T) {
-		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"], testExtensions["compass"])
+		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"])
 		req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
 
 		req.Header.Set("x-extension-id", testExtensions["workshop"].ID.String())
@@ -801,7 +664,7 @@ func TestExtensionsRequestModifier(t *testing.T) {
 	})
 
 	t.Run("extensions without processRequest defined should not be executed on requests", func(t *testing.T) {
-		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"], testExtensions["compass"])
+		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"])
 		updateExtension(t, proxy, "workshop", "processRequest = nil")
 		req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
 		pair := NewTestPair(req)
@@ -821,7 +684,7 @@ func TestExtensionsRequestModifier(t *testing.T) {
 	})
 
 	t.Run("extensions with a lua error should not crash the proxy", func(t *testing.T) {
-		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"], testExtensions["compass"])
+		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"])
 		updateExtension(t, proxy, "workshop", `
 			function processRequest(request)
 				request:headers():st("x-workshop-ran", "true")
@@ -845,7 +708,7 @@ func TestExtensionsRequestModifier(t *testing.T) {
 	})
 
 	t.Run("extensions should run in order", func(t *testing.T) {
-		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"], testExtensions["compass"])
+		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"])
 		updateExtension(t, proxy, "testExtension", `
 			function processRequest(request)
 				request:headers():set("x-workshop-ran", "overwritten")
@@ -2412,114 +2275,6 @@ func TestCompressedResponseModifier(t *testing.T) {
 	})
 }
 
-func TestCompassResponseModifier(t *testing.T) {
-	t.Parallel()
-
-	t.Run("should return ErrExtensionNotFound if no compass extension was loaded", func(t *testing.T) {
-		proxy := newTestProxy(t)
-		req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
-		res := &http.Response{
-			Request: req,
-		}
-
-		err := CompassResponseModifier(proxy, newResponsePair(res))
-		if !errors.Is(err, ErrExtensionNotFound) {
-			t.Fatalf("wanted: %q\ngot: %q", ErrExtensionNotFound, err)
-		}
-	})
-
-	t.Run("responses matching rule should be skipped", func(t *testing.T) {
-		proxy := newTestProxy(t, testExtensions["compass"])
-		req := httptest.NewRequest(http.MethodGet, "https://www.blocked.com/examplePage", nil)
-
-		res := &http.Response{
-			Request: req,
-		}
-
-		pair := newResponsePair(res)
-		err := CompassResponseModifier(proxy, pair)
-
-		assertControl(t, pair, err, controlStop)
-
-	})
-
-	t.Run("responses matching rule should be dropped if :drop() is used", func(t *testing.T) {
-		proxy := newTestProxy(t, testExtensions["compass"])
-		updateExtension(t, proxy, "compass", `
-			local scope = marasi:scope()
-			scope:clear_rules()
-			scope:add_rule("-blocked\\.com", "host")
-
-			function processResponse(response)
-			  if not scope:matches(response) then
-				  response:drop()
-			  end
-			end
-		`)
-		req := httptest.NewRequest(http.MethodGet, "https://www.blocked.com/examplePage", nil)
-
-		res := &http.Response{
-			Request: req,
-		}
-
-		pair := newResponsePair(res)
-		err := CompassResponseModifier(proxy, pair)
-
-		assertControl(t, pair, err, controlDrop)
-
-	})
-
-	t.Run("responses that don't match rule should be allowed when default policy is true", func(t *testing.T) {
-		proxy := newTestProxy(t, testExtensions["compass"])
-		req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
-
-		res := &http.Response{
-			Request: req,
-		}
-
-		err := CompassResponseModifier(proxy, newResponsePair(res))
-
-		if err != nil {
-			t.Fatalf("wanted: nil\ngot: %v", err)
-		}
-
-	})
-
-	t.Run("responses that don't match rule should be skipped when default policy is false", func(t *testing.T) {
-		proxy := newTestProxy(t, testExtensions["compass"])
-		proxy.Scope.DefaultAllow = false
-		req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
-
-		res := &http.Response{
-			Request: req,
-		}
-
-		pair := newResponsePair(res)
-		err := CompassResponseModifier(proxy, pair)
-
-		assertControl(t, pair, err, controlStop)
-
-	})
-
-	t.Run("disabled compass should skip scope filtering without returning ErrExtensionNotFound", func(t *testing.T) {
-		proxy := newTestProxy(t, testExtensions["compass"])
-		compassExt, ok := proxy.GetExtension("compass")
-		if !ok {
-			t.Fatalf("getting compass extension")
-		}
-		compassExt.Data.Enabled = false
-		req := httptest.NewRequest(http.MethodGet, "https://www.blocked.com/examplePage", nil)
-
-		res := &http.Response{
-			Request: req,
-		}
-
-		err := CompassResponseModifier(proxy, newResponsePair(res))
-		if err != nil {
-			t.Fatalf("wanted: nil\ngot: %v", err)
-		}
-	})
-}
 
 func TestExtensionsResponseModifier(t *testing.T) {
 	t.Parallel()
@@ -2547,7 +2302,7 @@ func TestExtensionsResponseModifier(t *testing.T) {
 		}
 	})
 	t.Run("extensions should run in the order they are defined", func(t *testing.T) {
-		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"], testExtensions["compass"])
+		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"])
 		updateExtension(t, proxy, "testExtension", `
 			function processResponse(response)
 				response:headers():set("x-workshop-ran-response", "overwritten")
@@ -2579,7 +2334,7 @@ func TestExtensionsResponseModifier(t *testing.T) {
 	})
 
 	t.Run("if first extension skips the remaining should not run", func(t *testing.T) {
-		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"], testExtensions["compass"])
+		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"])
 		updateExtension(t, proxy, "workshop", `
 			function processResponse(response)
 				response:headers():set("x-workshop-ran-response", "true")
@@ -2607,7 +2362,7 @@ func TestExtensionsResponseModifier(t *testing.T) {
 	})
 
 	t.Run("if first extension drops the remaining should not run", func(t *testing.T) {
-		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"], testExtensions["compass"])
+		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"])
 		updateExtension(t, proxy, "workshop", `
 			function processResponse(response)
 				response:headers():set("x-workshop-ran-response", "true")
@@ -2635,7 +2390,7 @@ func TestExtensionsResponseModifier(t *testing.T) {
 	})
 
 	t.Run("if response x-extension-id matches extensionID it should skip execution", func(t *testing.T) {
-		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"], testExtensions["compass"])
+		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"])
 		req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
 
 		res := &http.Response{
@@ -2660,7 +2415,7 @@ func TestExtensionsResponseModifier(t *testing.T) {
 	})
 
 	t.Run("extensions without processResponse defined should not be executed on responses", func(t *testing.T) {
-		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"], testExtensions["compass"])
+		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"])
 		updateExtension(t, proxy, "workshop", "processResponse = nil")
 		req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
 
@@ -2685,7 +2440,7 @@ func TestExtensionsResponseModifier(t *testing.T) {
 	})
 
 	t.Run("extensions with a lua error should not crash the proxy", func(t *testing.T) {
-		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"], testExtensions["compass"])
+		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"])
 		updateExtension(t, proxy, "workshop", `
 			function processResponse(response)
 				response:headers():set("x-workshop-ran", "true")

@@ -16,7 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/armory"
-	"github.com/tfkr-ae/marasi/compass"
+	"github.com/tfkr-ae/marasi/scope"
 	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/extensions"
@@ -77,6 +77,8 @@ type ProjectLifecycle struct {
 	waiting          func(target string, waits []ProjectWait)
 	waitReportDelay  time.Duration
 	logAdded         func(*domain.Log)
+	// scopeChanged is called after each write to the live project's scope.
+	scopeChanged func(scope.State)
 	armoryRunUpdated func(*domain.ArmoryRun)
 	// armoryFailedAttemptRecorded announces each failed attempt a run stores.
 	armoryFailedAttemptRecorded func(*domain.ArmoryFailedAttempt)
@@ -538,13 +540,26 @@ func (lifecycle *ProjectLifecycle) prepareProject(ctx context.Context, path stri
 		RepositoryProvider: repository,
 		onStored:           lifecycle.publishLogAdded,
 	}
-	resources := marasi.ProjectResources{Repository: logRepository, Scope: compass.NewScope(true)}
+	resources := marasi.ProjectResources{Repository: logRepository}
 	fail := func(err error) (marasi.ProjectResources, error) {
 		return resources, err
 	}
 	if err := ctx.Err(); err != nil {
 		return fail(err)
 	}
+
+	resources.Scope, err = scope.Open(repository)
+	if err != nil {
+		return fail(err)
+	}
+	// Only the live scope is announced: a project that is still opening
+	// goes live only if the open succeeds, and clients reread the scope on
+	// project.opened.
+	resources.Scope.OnChange(func(store *scope.Store, state scope.State) {
+		if lifecycle.proxy.Scope == store && lifecycle.scopeChanged != nil {
+			lifecycle.scopeChanged(state)
+		}
+	})
 
 	waypoints, err := repository.GetWaypoints()
 	if err != nil {
@@ -631,11 +646,11 @@ type stagedExtensionService struct {
 	configDir  string
 	client     *http.Client
 	repository marasi.RepositoryProvider
-	scope      *compass.Scope
+	scope      *scope.Store
 }
 
 func (service stagedExtensionService) GetConfigDir() (string, error)     { return service.configDir, nil }
-func (service stagedExtensionService) GetScope() (*compass.Scope, error) { return service.scope, nil }
+func (service stagedExtensionService) GetScope() (*scope.Store, error) { return service.scope, nil }
 func (service stagedExtensionService) GetClient() (*http.Client, error)  { return service.client, nil }
 func (service stagedExtensionService) GetExtensionRepo() (domain.ExtensionRepository, error) {
 	return service.repository, nil
