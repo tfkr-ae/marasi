@@ -56,11 +56,11 @@ func TestScopeType(t *testing.T) {
 		code string
 		want []any
 	}{
-		{"scope:check should name the deciding include", `return marasi:scope():check("https://www.marasi.app/x")`, []any{true, 2.0}},
-		{"scope:check should name the deciding exclude", `return marasi:scope():check("admin.marasi.app")`, []any{false, 1.0}},
-		{"scope:check should fall back to the default policy with no rule", `return marasi:scope():check("https://example.com")`, []any{false, nil}},
-		{"scope:matches should judge a request", `return marasi:scope():matches(admin_request)`, []any{false, 1.0}},
-		{"the removed rule methods should be gone", `local s = marasi:scope()
+		{"should name the deciding include in scope:check", `return marasi:scope():check("https://www.marasi.app/x")`, []any{true, 2.0}},
+		{"should name the deciding exclude in scope:check", `return marasi:scope():check("admin.marasi.app")`, []any{false, 1.0}},
+		{"should fall back to the default policy with no rule in scope:check", `return marasi:scope():check("https://example.com")`, []any{false, nil}},
+		{"should judge a request in scope:matches", `return marasi:scope():matches(admin_request)`, []any{false, 1.0}},
+		{"should no longer have the removed rule methods", `local s = marasi:scope()
 			return s.add_rule == nil and s.remove_rule == nil and s.clear_rules == nil and s.set_default_allow == nil, s.matches_string == nil`, []any{true, true}},
 	}
 	for _, tt := range tests {
@@ -72,7 +72,7 @@ func TestScopeType(t *testing.T) {
 		})
 	}
 
-	t.Run("scope:matches should follow the scope switch", func(t *testing.T) {
+	t.Run("should follow the scope switch in scope:check", func(t *testing.T) {
 		store := newScope(t)
 		if err := store.SetEnabled(false); err != nil {
 			t.Fatal(err)
@@ -83,7 +83,7 @@ func TestScopeType(t *testing.T) {
 		}
 	})
 
-	t.Run("tostring should list the switch, the default policy and the rules", func(t *testing.T) {
+	t.Run("should list the switch, the default policy and the rules in tostring", func(t *testing.T) {
 		got := run(t, newScope(t), `return nil, tostring(marasi:scope())`)[1]
 		want := "Scope (on, default: out)\n  - 1 exclude scheme=\"\" host=\"admin\\\\.marasi\\\\.app\" port=\"\" path=\"\"\n  - 2 include scheme=\"\" host=\"(.*\\\\.)?marasi\\\\.app\" port=\"\" path=\"\""
 		if got != want {

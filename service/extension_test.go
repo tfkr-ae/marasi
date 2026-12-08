@@ -220,14 +220,14 @@ version = "2"`})
 
 	t.Run("should encode missing settings as an empty object", func(t *testing.T) {
 		repo, _ := preparedWorkshop(t, "")
-		id := uuid.MustParse("01937d13-9632-72aa-83b9-c10ea1abbdd6")
+		id := uuid.MustParse("01937d13-9632-7f84-add5-14ec2c2c7f43")
 		updatedAt := time.Date(2026, 9, 19, 10, 0, 0, 0, time.UTC)
 		server := newTestServer(&marasi.Proxy{ExtensionRepo: repo, Extensions: []*extensions.Runtime{
-			{Data: &domain.Extension{ID: id, Name: "compass", Enabled: true, UpdatedAt: updatedAt}},
+			{Data: &domain.Extension{ID: id, Name: "workshop", Enabled: true, UpdatedAt: updatedAt}},
 		}}, func() {})
 
 		response := requestControlAPI(server, http.MethodGet, "/extension/"+id.String(), "")
-		want := `{"id":"01937d13-9632-72aa-83b9-c10ea1abbdd6","name":"compass","enabled":true,"author":"","description":"","source_url":"","updated_at":"2026-09-19T10:00:00Z","lua_content":"","settings":{},"ui_code":"","version":""}` + "\n"
+		want := `{"id":"01937d13-9632-7f84-add5-14ec2c2c7f43","name":"workshop","enabled":true,"author":"","description":"","source_url":"","updated_at":"2026-09-19T10:00:00Z","lua_content":"","settings":{},"ui_code":"","version":""}` + "\n"
 		assertControlAPIResponse(t, response, http.StatusOK, want)
 	})
 

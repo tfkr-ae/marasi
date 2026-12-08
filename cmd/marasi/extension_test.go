@@ -392,14 +392,12 @@ func TestExtensionCommandLifecycle(t *testing.T) {
 		t.Fatalf("starting service: %v", err)
 	}
 
-	compassID := "01937d13-9632-72aa-83b9-c10ea1abbdd6"
 	checkpointID := "01937d13-9632-75b1-9e73-c5129b06fa8c"
 	workshopID := "01937d13-9632-7f84-add5-14ec2c2c7f43"
 
 	stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "list")
 	header := "ID                                    NAME        STATE\n"
 	wantList := header +
-		compassID + "  compass     enabled\n" +
 		checkpointID + "  checkpoint  enabled\n" +
 		workshopID + "  workshop    enabled\n" +
 		header
@@ -429,11 +427,10 @@ func TestExtensionCommandLifecycle(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &listed); err != nil {
 		t.Fatalf("decoding extension list: %v", err)
 	}
-	if len(listed.Items) != 3 ||
-		listed.Items[0].ID != compassID || listed.Items[0].Name != "compass" ||
-		listed.Items[1].ID != checkpointID || listed.Items[1].Name != "checkpoint" ||
-		listed.Items[2].ID != workshopID || listed.Items[2].Name != "workshop" {
-		t.Fatalf("wanted seeded compass, checkpoint, workshop in id order, got %#v", listed.Items)
+	if len(listed.Items) != 2 ||
+		listed.Items[0].ID != checkpointID || listed.Items[0].Name != "checkpoint" ||
+		listed.Items[1].ID != workshopID || listed.Items[1].Name != "workshop" {
+		t.Fatalf("wanted seeded checkpoint, workshop in id order, got %#v", listed.Items)
 	}
 	for _, item := range listed.Items {
 		if item.LuaContent != nil || item.Settings != nil || item.Logs != nil || item.Core != nil {
@@ -561,7 +558,6 @@ end`
 	}
 	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "list")
 	wantDisabled := header +
-		compassID + "  compass     enabled\n" +
 		checkpointID + "  checkpoint  enabled\n" +
 		workshopID + "  workshop    disabled\n" +
 		header
