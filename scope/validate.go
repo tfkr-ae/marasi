@@ -9,12 +9,15 @@ import (
 	"github.com/tfkr-ae/marasi/domain"
 )
 
-// The URL parts a rule has a pattern for, as named in errors.
+// Part names a URL part a rule has a pattern for, as errors name it.
+type Part string
+
+// The URL parts a rule has a pattern for.
 const (
-	PartScheme = "scheme"
-	PartHost   = "host"
-	PartPort   = "port"
-	PartPath   = "path"
+	PartScheme Part = "scheme"
+	PartHost   Part = "host"
+	PartPort   Part = "port"
+	PartPath   Part = "path"
 )
 
 var (
@@ -28,7 +31,7 @@ var (
 // PatternError is a pattern that does not compile.
 type PatternError struct {
 	// Part is the URL part the pattern is for.
-	Part string
+	Part Part
 	// Message is Go's message.
 	Message string
 	// Position is the byte offset in the pattern of the fragment Go
@@ -56,7 +59,7 @@ func (e *InvalidRuleError) Error() string {
 
 func (e *InvalidRuleError) Unwrap() error { return ErrInvalidRule }
 
-func patternError(part, src string, err error) *PatternError {
+func patternError(part Part, src string, err error) *PatternError {
 	position := -1
 	var syntaxErr *syntax.Error
 	if errors.As(err, &syntaxErr) && syntaxErr.Expr != "" {
@@ -69,7 +72,10 @@ func patternError(part, src string, err error) *PatternError {
 // the order scheme, host, port, path. It ignores the action.
 func ValidatePatterns(rule domain.ScopeRule) []PatternError {
 	var errs []PatternError
-	for _, part := range []struct{ name, src string }{
+	for _, part := range []struct {
+		name Part
+		src  string
+	}{
 		{PartScheme, rule.Scheme}, {PartHost, rule.Host}, {PartPort, rule.Port}, {PartPath, rule.Path},
 	} {
 		if _, err := compilePattern(part.name, part.src); err != nil {

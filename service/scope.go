@@ -65,9 +65,9 @@ func (f scopeRuleFields) draft() domain.ScopeRule {
 }
 
 type scopePatternError struct {
-	Part     string `json:"part"`
-	Message  string `json:"message"`
-	Position int    `json:"position"`
+	Part     scope.Part `json:"part"`
+	Message  string     `json:"message"`
+	Position int        `json:"position"`
 }
 
 func scopePatternErrors(errs []scope.PatternError) []scopePatternError {

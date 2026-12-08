@@ -182,7 +182,7 @@ func (snap *snapshot) match(parts Parts) Decision {
 func compileRule(rule domain.ScopeRule) (compiledRule, error) {
 	compiled := compiledRule{rule: rule}
 	for _, part := range []struct {
-		name string
+		name Part
 		src  string
 		dst  *pattern
 	}{
@@ -201,7 +201,7 @@ func compileRule(rule domain.ScopeRule) (compiledRule, error) {
 }
 
 // compilePattern compiles src to match the whole of a part.
-func compilePattern(part, src string) (pattern, *PatternError) {
+func compilePattern(part Part, src string) (pattern, *PatternError) {
 	if src == "" {
 		return pattern{any: true}, nil
 	}

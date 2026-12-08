@@ -8,6 +8,7 @@ import (
 	"strconv"
 
 	"github.com/spf13/cobra"
+	"github.com/tfkr-ae/marasi/scope"
 )
 
 // scopeRulePatterns explains the pattern flags in every rule command's help.
@@ -21,31 +22,10 @@ An enabled exclude that matches puts a request out of scope, whatever else
 matches. Otherwise an enabled include that matches puts it in scope. Otherwise
 the default policy decides. Rules have no order.`
 
-var (
-	scopeRuleScheme   string
-	scopeRuleHost     string
-	scopeRulePort     string
-	scopeRulePath     string
-	scopeRuleNote     string
-	scopeRuleAction   string
-	scopeRuleDisabled bool
-	scopeRuleEnable   bool
-	scopeRuleDisable  bool
-)
+var scopeRuleFlags = scopeRuleFlagSet{noun: "scope rule"}
 
 func init() {
-	for _, cmd := range []*cobra.Command{scopeRuleAddCmd, scopeRuleUpdateCmd} {
-		cmd.Flags().StringVar(&scopeRuleScheme, "scheme", "", "Pattern for the scheme, such as https")
-		cmd.Flags().StringVar(&scopeRuleHost, "host", "", `Pattern for the host, such as (.*\.)?target\.com`)
-		cmd.Flags().StringVar(&scopeRulePort, "port", "", "Pattern for the port, such as 8443")
-		cmd.Flags().StringVar(&scopeRulePath, "path", "", "Pattern for the path, such as /api/.*")
-		cmd.Flags().StringVar(&scopeRuleNote, "note", "", "Why the rule exists")
-	}
-	scopeRuleAddCmd.Flags().BoolVar(&scopeRuleDisabled, "disabled", false, "Add the rule disabled")
-	scopeRuleUpdateCmd.Flags().StringVar(&scopeRuleAction, "action", "", "include or exclude")
-	scopeRuleUpdateCmd.Flags().BoolVar(&scopeRuleEnable, "enable", false, "Enable the rule")
-	scopeRuleUpdateCmd.Flags().BoolVar(&scopeRuleDisable, "disable", false, "Disable the rule; it takes no part in matching")
-	scopeRuleUpdateCmd.MarkFlagsMutuallyExclusive("enable", "disable")
+	scopeRuleFlags.register(scopeRuleAddCmd, scopeRuleUpdateCmd, `(.*\.)?target\.com`, "Add the rule disabled")
 	scopeRuleCmd.AddCommand(scopeRuleAddCmd, scopeRuleUpdateCmd, scopeRuleRemoveCmd)
 	scopeCmd.AddCommand(scopeListCmd, scopeCheckCmd, scopeRuleCmd, scopeDefaultCmd, scopeEnableCmd, scopeDisableCmd)
 	rootCmd.AddCommand(scopeCmd)
@@ -148,16 +128,9 @@ reason. Text output confirms the new rule's id on stderr. --json prints the
 rule as scope list gives it.`,
 	Example: `  marasi scope rule add include --host '(.*\.)?target\.com'
   marasi scope rule add exclude --host 'target\.com' --path '/logout.*' --note 'keeps the session'`,
-	Args:      cobra.ExactArgs(1),
+	Args:      cobra.MatchAll(cobra.ExactArgs(1), cobra.OnlyValidArgs),
 	ValidArgs: []string{"include", "exclude"},
-	RunE: func(cmd *cobra.Command, args []string) error {
-		fields := scopeRuleFlags(cmd)
-		fields["action"] = args[0]
-		if scopeRuleDisabled {
-			fields["enabled"] = false
-		}
-		return runScopeRuleWrite(cmd, http.MethodPost, "/scope/rules", "adding scope rule", fields, "added")
-	},
+	RunE:      scopeRuleFlags.addRunE("/scope/rules"),
 }
 
 var scopeRuleUpdateCmd = &cobra.Command{
@@ -172,26 +145,7 @@ Text output confirms on stderr. --json prints the rule as scope list gives it.`,
 	Example: `  marasi scope rule update 3 --path '/api/.*'
   marasi scope rule update 3 --disable`,
 	Args: cobra.ExactArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		id, err := scopeRuleID(args[0])
-		if err != nil {
-			return err
-		}
-		fields := scopeRuleFlags(cmd)
-		if cmd.Flags().Changed("action") {
-			fields["action"] = scopeRuleAction
-		}
-		if scopeRuleEnable {
-			fields["enabled"] = true
-		}
-		if scopeRuleDisable {
-			fields["enabled"] = false
-		}
-		if len(fields) == 0 {
-			return fmt.Errorf("%s: give at least one change", cmd.CommandPath())
-		}
-		return runScopeRuleWrite(cmd, http.MethodPost, "/scope/rules/"+id, "updating scope rule", fields, "updated")
-	},
+	RunE: scopeRuleFlags.updateRunE("/scope/rules/", scopeRuleID),
 }
 
 var scopeRuleRemoveCmd = &cobra.Command{
@@ -207,7 +161,7 @@ Text output confirms on stderr. --json prints the removed rule.`,
 		if err != nil {
 			return err
 		}
-		return runScopeRuleWrite(cmd, http.MethodDelete, "/scope/rules/"+id, "removing scope rule", nil, "removed")
+		return runScopeRuleWrite(cmd, scopeRuleFlags.noun, http.MethodDelete, "/scope/rules/"+id, "removing scope rule", nil, "removed")
 	},
 }
 
@@ -221,7 +175,7 @@ Text output confirms on stderr. --json prints the scope as scope list gives it.`
 	Args:      cobra.ExactArgs(1),
 	ValidArgs: []string{"in", "out"},
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if args[0] != "in" && args[0] != "out" {
+		if _, err := scope.ParseStatus(args[0]); err != nil {
 			return fmt.Errorf("%s: the default policy is in or out, not %q", cmd.CommandPath(), args[0])
 		}
 		body, _ := json.Marshal(map[string]string{"default": args[0]})
@@ -260,44 +214,12 @@ check still reports what the rules say.`, "scope switched off"
 }
 
 // scopeRuleFlags are the pattern and note flags given on cmd.
-func scopeRuleFlags(cmd *cobra.Command) map[string]any {
-	fields := map[string]any{}
-	for name, value := range map[string]string{"scheme": scopeRuleScheme, "host": scopeRuleHost, "port": scopeRulePort, "path": scopeRulePath, "note": scopeRuleNote} {
-		if cmd.Flags().Changed(name) {
-			fields[name] = value
-		}
-	}
-	return fields
-}
-
 func scopeRuleID(arg string) (string, error) {
 	id, err := strconv.ParseInt(arg, 10, 64)
 	if err != nil || id <= 0 {
 		return "", fmt.Errorf("invalid scope rule id %q: use the id scope list gives", arg)
 	}
 	return strconv.FormatInt(id, 10), nil
-}
-
-func runScopeRuleWrite(cmd *cobra.Command, method, path, operation string, fields map[string]any, done string) error {
-	var body []byte
-	if fields != nil {
-		encoded, err := json.Marshal(fields)
-		if err != nil {
-			return fmt.Errorf("encoding scope rule: %w", err)
-		}
-		body = encoded
-	}
-	response, err := runControlRequest(cmd, method, path, operation, body)
-	if err != nil {
-		return err
-	}
-	var rule struct {
-		ID int64 `json:"id"`
-	}
-	if err := json.Unmarshal(response, &rule); err != nil {
-		return fmt.Errorf("decoding scope rule: %w", err)
-	}
-	return writeScopeMutationResult(cmd, response, fmt.Sprintf("scope rule %d %s", rule.ID, done))
 }
 
 func writeScopeMutationResult(cmd *cobra.Command, response []byte, confirmation string) error {

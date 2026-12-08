@@ -10,31 +10,10 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var (
-	scopeGlobalScheme   string
-	scopeGlobalHost     string
-	scopeGlobalPort     string
-	scopeGlobalPath     string
-	scopeGlobalNote     string
-	scopeGlobalAction   string
-	scopeGlobalDisabled bool
-	scopeGlobalEnable   bool
-	scopeGlobalDisable  bool
-)
+var scopeGlobalFlags = scopeRuleFlagSet{noun: "global scope rule"}
 
 func init() {
-	for _, cmd := range []*cobra.Command{scopeGlobalAddCmd, scopeGlobalUpdateCmd} {
-		cmd.Flags().StringVar(&scopeGlobalScheme, "scheme", "", "Pattern for the scheme, such as https")
-		cmd.Flags().StringVar(&scopeGlobalHost, "host", "", `Pattern for the host, such as (.*\.)?google\.com`)
-		cmd.Flags().StringVar(&scopeGlobalPort, "port", "", "Pattern for the port, such as 443")
-		cmd.Flags().StringVar(&scopeGlobalPath, "path", "", "Pattern for the path, such as /api/.*")
-		cmd.Flags().StringVar(&scopeGlobalNote, "note", "", "Why the rule exists")
-	}
-	scopeGlobalAddCmd.Flags().BoolVar(&scopeGlobalDisabled, "disabled", false, "Add the global disabled; projects that lack it get a disabled copy")
-	scopeGlobalUpdateCmd.Flags().StringVar(&scopeGlobalAction, "action", "", "include or exclude")
-	scopeGlobalUpdateCmd.Flags().BoolVar(&scopeGlobalEnable, "enable", false, "Enable the global")
-	scopeGlobalUpdateCmd.Flags().BoolVar(&scopeGlobalDisable, "disable", false, "Disable the global")
-	scopeGlobalUpdateCmd.MarkFlagsMutuallyExclusive("enable", "disable")
+	scopeGlobalFlags.register(scopeGlobalAddCmd, scopeGlobalUpdateCmd, `(.*\.)?google\.com`, "Add the global disabled; projects that lack it get a disabled copy")
 	scopeGlobalCmd.AddCommand(scopeGlobalListCmd, scopeGlobalAddCmd, scopeGlobalUpdateCmd, scopeGlobalRemoveCmd, scopeGlobalResetCmd)
 	scopeCmd.AddCommand(scopeGlobalCmd)
 }
@@ -100,14 +79,7 @@ global as scope global list gives it.`,
 	Example:   `  marasi scope global add exclude --host '(.*\.)?google-analytics\.com' --note 'tracking noise'`,
 	Args:      cobra.MatchAll(cobra.ExactArgs(1), cobra.OnlyValidArgs),
 	ValidArgs: []string{"include", "exclude"},
-	RunE: func(cmd *cobra.Command, args []string) error {
-		fields := scopeGlobalFlags(cmd)
-		fields["action"] = args[0]
-		if scopeGlobalDisabled {
-			fields["enabled"] = false
-		}
-		return runScopeGlobalWrite(cmd, http.MethodPost, "/scope/globals", "adding global scope rule", fields, "added")
-	},
+	RunE:      scopeGlobalFlags.addRunE("/scope/globals"),
 }
 
 var scopeGlobalUpdateCmd = &cobra.Command{
@@ -126,26 +98,7 @@ Text output confirms on stderr. --json prints the global as scope global list
 gives it.`,
 	Example: `  marasi scope global update 0b6f5f7c-3c43-4b39-9a8e-0d0f1c2a3b4c --path '/collect.*'`,
 	Args:    cobra.ExactArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		id, err := scopeGlobalID(args[0])
-		if err != nil {
-			return err
-		}
-		fields := scopeGlobalFlags(cmd)
-		if cmd.Flags().Changed("action") {
-			fields["action"] = scopeGlobalAction
-		}
-		if scopeGlobalEnable {
-			fields["enabled"] = true
-		}
-		if scopeGlobalDisable {
-			fields["enabled"] = false
-		}
-		if len(fields) == 0 {
-			return fmt.Errorf("%s: give at least one change", cmd.CommandPath())
-		}
-		return runScopeGlobalWrite(cmd, http.MethodPost, "/scope/globals/"+id, "updating global scope rule", fields, "updated")
-	},
+	RunE:    scopeGlobalFlags.updateRunE("/scope/globals/", scopeGlobalID),
 }
 
 var scopeGlobalRemoveCmd = &cobra.Command{
@@ -162,7 +115,7 @@ Text output confirms on stderr. --json prints the removed global.`,
 		if err != nil {
 			return err
 		}
-		return runScopeGlobalWrite(cmd, http.MethodDelete, "/scope/globals/"+id, "removing global scope rule", nil, "removed")
+		return runScopeRuleWrite(cmd, scopeGlobalFlags.noun, http.MethodDelete, "/scope/globals/"+id, "removing global scope rule", nil, "removed")
 	},
 }
 
@@ -188,45 +141,12 @@ scope global list gives them.`,
 	},
 }
 
-// scopeGlobalFlags are the pattern and note flags given on cmd.
-func scopeGlobalFlags(cmd *cobra.Command) map[string]any {
-	fields := map[string]any{}
-	for name, value := range map[string]string{"scheme": scopeGlobalScheme, "host": scopeGlobalHost, "port": scopeGlobalPort, "path": scopeGlobalPath, "note": scopeGlobalNote} {
-		if cmd.Flags().Changed(name) {
-			fields[name] = value
-		}
-	}
-	return fields
-}
-
 func scopeGlobalID(arg string) (string, error) {
 	id, err := uuid.Parse(arg)
 	if err != nil {
 		return "", fmt.Errorf("invalid global scope rule id %q: use the id scope global list gives", arg)
 	}
 	return id.String(), nil
-}
-
-func runScopeGlobalWrite(cmd *cobra.Command, method, path, operation string, fields map[string]any, done string) error {
-	var body []byte
-	if fields != nil {
-		encoded, err := json.Marshal(fields)
-		if err != nil {
-			return fmt.Errorf("encoding global scope rule: %w", err)
-		}
-		body = encoded
-	}
-	response, err := runControlRequest(cmd, method, path, operation, body)
-	if err != nil {
-		return err
-	}
-	var global struct {
-		ID string `json:"id"`
-	}
-	if err := json.Unmarshal(response, &global); err != nil {
-		return fmt.Errorf("decoding global scope rule: %w", err)
-	}
-	return writeScopeMutationResult(cmd, response, fmt.Sprintf("global scope rule %s %s", global.ID, done))
 }
 
 func writeScopeGlobalListHuman(body []byte, stdout io.Writer) error {
