@@ -826,7 +826,7 @@ const responseBodyEndingMetadataKey = "response_body_ending"
 // origin cut short, with metadata.response_body_ending, when its request was
 // stored. It is admitted as project work like any response.
 func (proxy *Proxy) captureCutShortResponse(pair *Pair) {
-	if pair.ID == uuid.Nil || !pair.requestCaptured || pair.Skipped {
+	if pair.ID == uuid.Nil || !pair.requestCaptured || pair.OutOfScope {
 		return
 	}
 	if admission := pair.admission; admission != nil {

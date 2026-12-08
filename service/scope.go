@@ -169,8 +169,8 @@ func addScopeRoutes(mux routeMux, proxy *marasi.Proxy) {
 		writeJSON(w, r, http.StatusOK, scopeRuleBodyFromDomain(rule))
 	})
 
-	// A dry run: it stores nothing. Compass calls it as the tester types,
-	// so RE2 stays the only judge of a pattern.
+	// Checks a draft rule and stores nothing. Compass calls it as the
+	// tester types, so RE2 stays the only judge of a pattern.
 	mux.HandleFunc("POST /scope/rules/check", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			scopeRuleFields

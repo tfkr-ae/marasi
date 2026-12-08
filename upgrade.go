@@ -70,12 +70,12 @@ func (proxy *Proxy) handOffUpgrade(pair *Pair) error {
 // detachOpaqueUpgrade takes the origin connection out of the body of a 101 to
 // any protocol but WebSocket, such as h2c, before the response chain runs, so
 // no modifier reads the connection as a body. WebSocketPrepareModifier
-// detaches a WebSocket upgrade's, unless the pair is out of scope (skipped
+// detaches a WebSocket upgrade's, unless the pair is out of scope (decided
 // when its request arrived): that one is relayed opaquely too, so it works and
 // records nothing.
 func detachOpaqueUpgrade(pair *Pair) {
 	res := pair.Response
-	if res == nil || res.StatusCode != http.StatusSwitchingProtocols || (marasiws.IsUpgradeResponse(res) && !pair.Skipped) {
+	if res == nil || res.StatusCode != http.StatusSwitchingProtocols || (marasiws.IsUpgradeResponse(res) && !pair.OutOfScope) {
 		return
 	}
 	upstream, ok := res.Body.(io.ReadWriteCloser)

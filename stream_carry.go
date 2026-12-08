@@ -128,7 +128,7 @@ type streamedPair struct {
 	id          uuid.UUID
 	extensionID uuid.UUID
 	requestName string
-	// untouched is set for a pair out of scope (skipped when its request
+	// untouched is set for a pair out of scope (decided when its request
 	// arrived): its stream messages are carried with no extension hook and
 	// no Checkpoint hold, and its trailers are never held.
 	untouched bool
@@ -217,7 +217,7 @@ func (proxy *Proxy) streamed(pair *Pair) *streamedPair {
 			path = req.URL.EscapedPath()
 		}
 		pair.stream = &streamedPair{
-			proxy: proxy, pair: pair, id: pair.ID, extensionID: pair.ExtensionID, untouched: pair.Skipped, requestName: requestName, path: path,
+			proxy: proxy, pair: pair, id: pair.ID, extensionID: pair.ExtensionID, untouched: pair.OutOfScope, requestName: requestName, path: path,
 			limit: limit, directions: make(map[string]*streamedDirection), cancelledCh: make(chan struct{}),
 		}
 	}
@@ -675,7 +675,7 @@ func (sp *streamedPair) message(id uuid.UUID, name string, d *streamedDirection,
 }
 
 // queue queues message for storage and announces it. A pair that is not
-// stored, out of scope or skipped, has its messages carried and neither
+// stored, such as one out of scope, has its messages carried and neither
 // stored nor announced.
 func (sp *streamedPair) queue(message domain.StreamMessage) {
 	if !sp.announced() {

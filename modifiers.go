@@ -241,7 +241,7 @@ func OverrideWaypointsModifier(proxy *Proxy, pair *Pair) error {
 // always in scope, are known. An out-of-scope pair goes upstream as if
 // Marasi's hooks were absent: its waypoint is applied, then the chain stops,
 // so no extension, Checkpoint or capture runs on it, and the response and
-// any stream messages follow the same decision (pair.Skipped).
+// any stream messages follow the same decision (pair.OutOfScope).
 func ScopeRequestModifier(proxy *Proxy, pair *Pair) error {
 	if proxy.Scope == nil || proxy.isLaunch(pair) || pair.ArmoryRunID != uuid.Nil {
 		return nil
@@ -249,7 +249,7 @@ func ScopeRequestModifier(proxy *Proxy, pair *Pair) error {
 	if proxy.Scope.Decide(scope.PartsOfRequest(pair.Request)).InScope {
 		return nil
 	}
-	pair.Skipped = true
+	pair.OutOfScope = true
 	if err := OverrideWaypointsModifier(proxy, pair); err != nil {
 		return err
 	}
@@ -270,7 +270,7 @@ func ExtensionsRequestModifier(proxy *Proxy, pair *Pair) error {
 			if pair.ExtensionID != ext.Data.ID {
 				hookReq := hookRequest(pair)
 				err := ext.CallRequestHandler(hookReq)
-				pair.Skipped = pair.Skipped || hookReq.Skip
+				pair.OutOfScope = pair.OutOfScope || hookReq.Skip
 				if err != nil {
 					proxy.WriteLog("ERROR", fmt.Sprintf("Running processRequest : %s", err.Error()), core.LogWithExtensionID(ext.Data.ID))
 					if hookInterrupted(pair.Context(), ext) {
@@ -280,7 +280,7 @@ func ExtensionsRequestModifier(proxy *Proxy, pair *Pair) error {
 					// Continue as a err in Lua should not bring down the proxy
 				}
 
-				if pair.Skipped {
+				if pair.OutOfScope {
 					pair.Stop()
 					return nil
 				}
@@ -403,7 +403,7 @@ func WriteRequestModifier(proxy *Proxy, pair *Pair) error {
 // was read on the pair. A CONNECT never reaches the chain (see admitTunnel), and
 // neither does a response to a request a request modifier answered or dropped (see WithBasePipeline).
 func ResponseFilterModifier(proxy *Proxy, pair *Pair) error {
-	if pair.Skipped {
+	if pair.OutOfScope {
 		pair.Stop()
 		return nil
 	}

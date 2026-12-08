@@ -30,7 +30,7 @@ type pairValues struct {
 	armoryRunID uuid.UUID
 
 	extensionID       uuid.UUID
-	skipped           bool
+	outOfScope        bool
 	interceptResponse bool
 	removedOffers     []string
 }
@@ -46,7 +46,7 @@ func (pair *Pair) values() pairValues {
 		armoryRunID: pair.ArmoryRunID,
 
 		extensionID:       pair.ExtensionID,
-		skipped:           pair.Skipped,
+		outOfScope:        pair.OutOfScope,
 		interceptResponse: pair.InterceptResponse,
 		removedOffers:     pair.removedWebSocketExtensions,
 	}
@@ -66,7 +66,7 @@ func contextPairValues(ctx context.Context) pairValues {
 	if id, ok := core.ExtensionIDFromContext(ctx); ok {
 		values.extensionID, _ = uuid.Parse(id)
 	}
-	values.skipped, _ = core.SkipFlagFromContext(ctx)
+	values.outOfScope, _ = core.SkipFlagFromContext(ctx)
 	values.interceptResponse, _ = core.InterceptFlagFromContext(ctx)
 	values.removedOffers, _ = ctx.Value(webSocketRemovedExtensionsKey{}).([]string)
 	return values
@@ -90,7 +90,7 @@ func loadPair(pair *Pair, req *http.Request, res *http.Response) pairValues {
 	pair.ArmoryRunID = values.armoryRunID
 
 	pair.ExtensionID = values.extensionID
-	pair.Skipped = values.skipped
+	pair.OutOfScope = values.outOfScope
 	pair.InterceptResponse = values.interceptResponse
 	pair.removedWebSocketExtensions = values.removedOffers
 	pair.ctx = req.Context()
@@ -136,8 +136,8 @@ func storePair(pair *Pair, loaded pairValues, req *http.Request) {
 		out = core.ContextWithExtensionID(out, now.extensionID.String())
 	}
 	// A flag is written back when it changed either way.
-	if now.skipped != loaded.skipped {
-		out = core.ContextWithSkipFlag(out, now.skipped)
+	if now.outOfScope != loaded.outOfScope {
+		out = core.ContextWithSkipFlag(out, now.outOfScope)
 	}
 	if now.interceptResponse != loaded.interceptResponse {
 		out = core.ContextWithInterceptFlag(out, now.interceptResponse)

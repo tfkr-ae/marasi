@@ -1471,7 +1471,7 @@ func TestResponseFilterModifier(t *testing.T) {
 	t.Run("should skip the response of a skipped pair", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
 		pair := newResponsePair(&http.Response{Request: req})
-		pair.Skipped = true
+		pair.OutOfScope = true
 
 		err := ResponseFilterModifier(&Proxy{}, pair)
 		assertControl(t, pair, err, controlStop)
