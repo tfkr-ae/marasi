@@ -186,3 +186,40 @@ func (repo *Repository) SetExtensionEnabledByUUID(id uuid.UUID, enabled bool) er
 
 	return nil
 }
+
+// InsertExtension implements the domain.ExtensionRepository interface.
+func (repo *Repository) InsertExtension(extension *domain.Extension) error {
+	query := `INSERT INTO extensions (id, name, source_url, author, lua_content, update_at, enabled, description, settings)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}')
+		ON CONFLICT (name) DO NOTHING`
+	result, err := repo.writer.Exec(query, extension.ID, extension.Name, extension.SourceURL, extension.Author,
+		extension.LuaContent, extension.UpdatedAt.UTC(), extension.Enabled, extension.Description)
+	if err != nil {
+		return fmt.Errorf("inserting extension %s: %w", extension.Name, err)
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("inserting extension %s: %w", extension.Name, err)
+	}
+	if rows == 0 {
+		return fmt.Errorf("inserting extension %s: %w", extension.Name, domain.ErrExtensionNameTaken)
+	}
+	return nil
+}
+
+// DeleteExtensionByUUID implements the domain.ExtensionRepository interface.
+// The extension's logs go with it (ON DELETE CASCADE).
+func (repo *Repository) DeleteExtensionByUUID(id uuid.UUID) error {
+	result, err := repo.writer.Exec(`DELETE FROM extensions WHERE id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("deleting extension %s: %w", id, err)
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("deleting extension %s: %w", id, err)
+	}
+	if rows == 0 {
+		return fmt.Errorf("deleting extension %s: %w", id, sql.ErrNoRows)
+	}
+	return nil
+}

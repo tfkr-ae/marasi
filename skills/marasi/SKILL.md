@@ -164,7 +164,7 @@ Read the group's `--help`, then the subcommand's.
 
 ## Write Lua extensions
 
-An extension is Lua source stored in the project. Read `extension get` and its settings before enabling, calling or changing one. Read the API for the installed version, then each library or type you use:
+An extension is Lua source stored in the project. Add your own with `extension add NAME --file F` rather than rewriting `workshop` or `checkpoint`, and `extension remove` it when done. Read `extension get` and its settings before enabling, calling or changing one. Read the API for the installed version, then each library or type you use:
 
 ```sh
 marasi extension api
@@ -177,6 +177,7 @@ marasi extension api req
 - Hooks: `startup`, `processRequest`, `processResponse`, `processWebSocketMessage` and `processStreamMessage`. Only the `checkpoint` extension's `intercept*` hooks decide what Checkpoint holds. `drop()` stops the item.
 - A Lua error in a hook is logged and the item goes on. Check `extension logs` after a change.
 - `extension update` runs the new source in a fresh Lua state and stores it only if it succeeds; a failure is `lua_error` and leaves the old source running.
+- Scope rules an extension adds with `marasi:scope():add_rule{…}` belong to it: `scope rule update` can only enable or disable them, `scope rule remove` is refused, and `extension remove` deletes them. `add_rule` returns the id of an identical existing rule and never re-enables it.
 
 ## Verify and finish
 

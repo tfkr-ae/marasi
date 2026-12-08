@@ -66,6 +66,20 @@ type extensionUpdateRequest struct {
 	LuaContent *string `json:"lua_content"`
 }
 
+// extensionAddRequest is POST /extension. Name and LuaContent are required.
+type extensionAddRequest struct {
+	Name        *string `json:"name"`
+	LuaContent  *string `json:"lua_content"`
+	Description string  `json:"description"`
+	Author      string  `json:"author"`
+	SourceURL   string  `json:"source_url"`
+}
+
+// builtInExtensionSource is the source_url of the extensions every project
+// is seeded with (docs/agents/maps/built-in-extensions.md). They cannot be
+// removed, and an added extension cannot claim to be one.
+const builtInExtensionSource = "marasi-internal"
+
 type extensionSettingsRequest struct {
 	Settings *map[string]any `json:"settings"`
 }
@@ -274,6 +288,83 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 		writeJSON(w, r, http.StatusOK, summary)
 	})
 
+	// Adding runs the extension's Lua, which can send through the proxy, so
+	// it is project work like an update.
+	raw.HandleFunc("POST /extension", func(w http.ResponseWriter, r *http.Request) {
+		if projects == nil {
+			writeExtensionError(w, r, http.StatusNotFound, "not_found")
+			return
+		}
+		release, admitted := admitProjectWork(projects, w, r)
+		if !admitted {
+			return
+		}
+		defer release()
+		var request extensionAddRequest
+		if r.Body == nil || !decodeStrictJSON(r.Body, &request) || request.Name == nil || *request.Name == "" || request.LuaContent == nil || request.SourceURL == builtInExtensionSource {
+			writeExtensionError(w, r, http.StatusBadRequest, "invalid_extension_request")
+			return
+		}
+		id, err := uuid.NewV7()
+		if err != nil {
+			writeExtensionError(w, r, http.StatusInternalServerError, "internal_server_error")
+			return
+		}
+		stored := &domain.Extension{
+			ID: id, Name: *request.Name, LuaContent: *request.LuaContent, Enabled: true,
+			Author: request.Author, Description: request.Description, SourceURL: request.SourceURL,
+			UpdatedAt: time.Now().UTC().Truncate(time.Second), Settings: map[string]any{},
+		}
+		runtime, err := projects.addExtension(stored)
+		if err != nil {
+			switch {
+			case errors.Is(err, domain.ErrExtensionNameTaken):
+				writeExtensionError(w, r, http.StatusConflict, "extension_name_taken")
+			case errors.As(err, new(*extensions.LuaError)):
+				writeLuaRefusal(w, r, err)
+			default:
+				writeExtensionError(w, r, http.StatusInternalServerError, "internal_server_error")
+			}
+			return
+		}
+		events.publish("extension.added", extensionSummaryFromData(runtime.MetadataSnapshot()))
+		writeJSON(w, r, http.StatusOK, extensionDetailFromRuntime(runtime, map[string]any{}))
+	})
+
+	// Removing waits for the extension's running Lua to stop, so it is
+	// project work too.
+	raw.HandleFunc("DELETE /extension/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if projects == nil {
+			writeExtensionError(w, r, http.StatusNotFound, "not_found")
+			return
+		}
+		release, admitted := admitProjectWork(projects, w, r)
+		if !admitted {
+			return
+		}
+		defer release()
+		id, ok := parseExtensionID(w, r)
+		if !ok {
+			return
+		}
+		runtime := findExtensionRuntime(proxy, id)
+		if runtime == nil {
+			writeExtensionError(w, r, http.StatusNotFound, "not_found")
+			return
+		}
+		summary := extensionSummaryFromData(runtime.MetadataSnapshot())
+		if summary.SourceURL == builtInExtensionSource {
+			writeExtensionError(w, r, http.StatusConflict, "extension_built_in")
+			return
+		}
+		if err := projects.removeExtension(runtime); err != nil {
+			writeExtensionError(w, r, http.StatusInternalServerError, "internal_server_error")
+			return
+		}
+		events.publish("extension.removed", summary)
+		writeJSON(w, r, http.StatusOK, summary)
+	})
+
 	// ExecuteLua can send through the proxy. Keep the execution project-owned
 	// until it returns; nested admits proceed so a switch cannot deadlock on it.
 	raw.HandleFunc("POST /extension/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -331,8 +422,8 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 }
 
 func listExtensionSummaries(proxy *marasi.Proxy) []extensionSummary {
-	items := make([]extensionSummary, 0, len(proxy.Extensions))
-	for _, runtime := range proxy.Extensions {
+	items := make([]extensionSummary, 0, len(proxy.LoadedExtensions()))
+	for _, runtime := range proxy.LoadedExtensions() {
 		items = append(items, extensionSummaryFromData(runtime.MetadataSnapshot()))
 	}
 	slices.SortFunc(items, func(a, b extensionSummary) int {
@@ -390,7 +481,7 @@ func extensionLogsFromRuntime(runtime *extensions.Runtime) extensionLogs {
 }
 
 func findExtensionRuntime(proxy *marasi.Proxy, id uuid.UUID) *extensions.Runtime {
-	for _, runtime := range proxy.Extensions {
+	for _, runtime := range proxy.LoadedExtensions() {
 		if runtime.Data.ID == id {
 			return runtime
 		}

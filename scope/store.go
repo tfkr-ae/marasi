@@ -1,6 +1,7 @@
 package scope
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -142,6 +143,67 @@ func (s *Store) Rule(id int64) (domain.ScopeRule, bool) {
 
 // CreateRule stores rule, with its owner as given, under a new id.
 func (s *Store) CreateRule(rule domain.ScopeRule) (domain.ScopeRule, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.createLocked(rule)
+}
+
+// AddRule is CreateRule, unless a rule with the same action and the same
+// four patterns exists, whoever owns it: then it is that rule, unchanged,
+// and added is false. Running an extension's script again thus neither
+// duplicates its rules nor enables one the tester disabled.
+func (s *Store) AddRule(rule domain.ScopeRule) (stored domain.ScopeRule, added bool, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, existing := range s.current.Load().rules {
+		if existing.Action == rule.Action && existing.Scheme == rule.Scheme && existing.Host == rule.Host &&
+			existing.Port == rule.Port && existing.Path == rule.Path {
+			return existing, false, nil
+		}
+	}
+	created, err := s.createLocked(rule)
+	return created, err == nil, err
+}
+
+// DeleteOwnedRules removes every rule actor owns, and returns them.
+func (s *Store) DeleteOwnedRules(actor Actor) ([]domain.ScopeRule, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !slices.ContainsFunc(s.current.Load().rules, actor.owns) {
+		return nil, nil // nothing to publish
+	}
+	var deleted []domain.ScopeRule
+	var deleteErr error
+	err := s.writeLocked(func(snap *snapshot) ([]domain.ScopeRule, domain.ScopeSettings, error) {
+		kept := make([]domain.ScopeRule, 0, len(snap.rules))
+		for _, rule := range snap.rules {
+			if !actor.owns(rule) || deleteErr != nil {
+				kept = append(kept, rule)
+				continue
+			}
+			if s.repo != nil {
+				if err := s.repo.DeleteScopeRule(rule.ID); err != nil && !errors.Is(err, domain.ErrScopeRuleNotFound) {
+					// Keep the rest, so the snapshot still matches the
+					// project; the rules already deleted are gone.
+					deleteErr = err
+					kept = append(kept, rule)
+					continue
+				}
+			}
+			deleted = append(deleted, rule)
+		}
+		if len(deleted) == 0 && deleteErr != nil {
+			return nil, domain.ScopeSettings{}, deleteErr
+		}
+		return kept, snap.settings, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return deleted, deleteErr
+}
+
+func (s *Store) createLocked(rule domain.ScopeRule) (domain.ScopeRule, error) {
 	if err := validate(rule); err != nil {
 		return domain.ScopeRule{}, err
 	}
@@ -149,7 +211,7 @@ func (s *Store) CreateRule(rule domain.ScopeRule) (domain.ScopeRule, error) {
 		rule.Owner = domain.ScopeOwnedByProject
 	}
 	var created domain.ScopeRule
-	err := s.write(func(snap *snapshot) ([]domain.ScopeRule, domain.ScopeSettings, error) {
+	err := s.writeLocked(func(snap *snapshot) ([]domain.ScopeRule, domain.ScopeSettings, error) {
 		if s.repo != nil {
 			id, err := s.repo.InsertScopeRule(rule)
 			if err != nil {
@@ -247,14 +309,18 @@ func (s *Store) setSettings(change func(*domain.ScopeSettings)) error {
 // new rules and settings, which become the snapshot.
 func (s *Store) write(change func(*snapshot) ([]domain.ScopeRule, domain.ScopeSettings, error)) error {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.writeLocked(change)
+}
+
+// writeLocked is write for a caller that holds the write lock.
+func (s *Store) writeLocked(change func(*snapshot) ([]domain.ScopeRule, domain.ScopeSettings, error)) error {
 	rules, settings, err := change(s.current.Load())
 	if err != nil {
-		s.mu.Unlock()
 		return err
 	}
 	snap, err := compile(rules, settings)
 	if err != nil {
-		s.mu.Unlock()
 		return err
 	}
 	s.current.Store(snap)
@@ -263,6 +329,10 @@ func (s *Store) write(change func(*snapshot) ([]domain.ScopeRule, domain.ScopeSe
 	if callback := s.onChange.Load(); callback != nil && *callback != nil {
 		(*callback)(s, State{Rules: slices.Clone(snap.rules), Settings: snap.settings})
 	}
-	s.mu.Unlock()
 	return nil
+}
+
+// ExtensionActor is the extension of id, from its Lua.
+func ExtensionActor(id string) Actor {
+	return Actor{Owner: domain.ScopeOwnedByExtension, ID: id}
 }

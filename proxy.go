@@ -28,6 +28,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -136,17 +137,21 @@ type Proxy struct {
 	// OnLaunchStarted is called once a launch is accepted, before it is sent.
 	OnLaunchStarted func(domain.Launch)
 	// OnLaunchFinished is called once per launch when it reaches a terminal state.
-	OnLaunchFinished      func(domain.Launch)
-	Addr                  string                // IP Address of the proxy
-	Port                  string                // Port of the proxy
-	Client                *http.Client          // Sends through Marasi's own listener, so launches, Armory and extensions run the full pipeline and are captured
-	Extensions            []*extensions.Runtime // Slice of loaded extensions
-	WordlistManager       wordlist.Provider     // Provider for available wordlists.
-	SPKIHash              string                // SPKI Hash of the current certificate
-	Cert                  *x509.Certificate     // The proxy's TLS certificate.
-	MarasiClientTLSConfig *tls.Config           // TLSConfig for the proxy.Client
-	Scope                 *scope.Store          // The open project's scope
-	Waypoints             map[string]string     // Published host:port overrides. Replaced, never mutated.
+	OnLaunchFinished func(domain.Launch)
+	Addr             string       // IP Address of the proxy
+	Port             string       // Port of the proxy
+	Client           *http.Client // Sends through Marasi's own listener, so launches, Armory and extensions run the full pipeline and are captured
+	// Extensions are the loaded extensions. Set it only before the proxy
+	// starts; once it runs, read it with LoadedExtensions and change it
+	// with SetProjectResources, AddExtension and RemoveExtension.
+	Extensions            []*extensions.Runtime
+	extensionsMu          sync.RWMutex
+	WordlistManager       wordlist.Provider // Provider for available wordlists.
+	SPKIHash              string            // SPKI Hash of the current certificate
+	Cert                  *x509.Certificate // The proxy's TLS certificate.
+	MarasiClientTLSConfig *tls.Config       // TLSConfig for the proxy.Client
+	Scope                 *scope.Store      // The open project's scope
+	Waypoints             map[string]string // Published host:port overrides. Replaced, never mutated.
 	waypointMu            sync.RWMutex
 	// WebSocketRegistry tracks live WebSocket connections.
 	WebSocketRegistry *marasiws.Registry
@@ -412,7 +417,9 @@ func (proxy *Proxy) SetProjectResources(resources ProjectResources) {
 	proxy.ProtoSchemaRepo = resources.Repository
 	proxy.loadProtoSchemas(resources.Repository)
 	proxy.DBCloser = resources.Repository
+	proxy.extensionsMu.Lock()
 	proxy.Extensions = resources.Extensions
+	proxy.extensionsMu.Unlock()
 	proxy.Scope = resources.Scope
 	proxy.waypointMu.Lock()
 	proxy.Waypoints = cloneWaypointRoutes(resources.Waypoints)
@@ -486,10 +493,40 @@ func cloneWaypointRoutes(routes map[string]string) map[string]string {
 	return snapshot
 }
 
+// LoadedExtensions is the loaded extensions, in load order. The slice is
+// never changed in place, so a caller may range over it while extensions are
+// added or removed.
+func (proxy *Proxy) LoadedExtensions() []*extensions.Runtime {
+	proxy.extensionsMu.RLock()
+	defer proxy.extensionsMu.RUnlock()
+	return proxy.Extensions
+}
+
+// AddExtension loads runtime after the loaded extensions. Its hooks run on
+// the next pair.
+func (proxy *Proxy) AddExtension(runtime *extensions.Runtime) {
+	proxy.extensionsMu.Lock()
+	defer proxy.extensionsMu.Unlock()
+	proxy.Extensions = append(slices.Clip(proxy.Extensions), runtime)
+}
+
+// RemoveExtension unloads runtime, reporting whether it was loaded. A pair
+// that already took the list may still call its hooks.
+func (proxy *Proxy) RemoveExtension(runtime *extensions.Runtime) bool {
+	proxy.extensionsMu.Lock()
+	defer proxy.extensionsMu.Unlock()
+	i := slices.Index(proxy.Extensions, runtime)
+	if i < 0 {
+		return false
+	}
+	proxy.Extensions = slices.Delete(slices.Clone(proxy.Extensions), i, i+1)
+	return true
+}
+
 // GetExtension retrieves a loaded extension by its name.
 // It returns the extension and true if found, otherwise nil and false.
 func (proxy *Proxy) GetExtension(name string) (*extensions.Runtime, bool) {
-	for _, ext := range proxy.Extensions {
+	for _, ext := range proxy.LoadedExtensions() {
 		if ext.Data.Name == name {
 			return ext, true
 		}

@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -60,8 +61,8 @@ func TestScopeType(t *testing.T) {
 		{"should name the deciding exclude in scope:check", `return marasi:scope():check("admin.marasi.app")`, []any{false, 1.0}},
 		{"should fall back to the default policy with no rule in scope:check", `return marasi:scope():check("https://example.com")`, []any{false, nil}},
 		{"should judge a request in scope:matches", `return marasi:scope():matches(admin_request)`, []any{false, 1.0}},
-		{"should no longer have the removed rule methods", `local s = marasi:scope()
-			return s.add_rule == nil and s.remove_rule == nil and s.clear_rules == nil and s.set_default_allow == nil, s.matches_string == nil`, []any{true, true}},
+		{"should no longer have the Compass rule methods", `local s = marasi:scope()
+			return s.clear_rules == nil and s.set_default_allow == nil and s.matches_string == nil, (pcall(s.add_rule, s, "-.*", "host"))`, []any{true, false}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -71,6 +72,22 @@ func TestScopeType(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("should describe every scope method in the Lua API reference", func(t *testing.T) {
+		var methods []string
+		for _, typ := range Reference().Types {
+			if typ.Name == "scope" {
+				for _, method := range typ.Methods {
+					methods = append(methods, method.Name)
+				}
+			}
+		}
+		slices.Sort(methods)
+		want := []string{"add_rule", "check", "default_policy", "enabled", "matches", "remove_rule", "rules", "set_default", "update_rule"}
+		if !slices.Equal(methods, want) {
+			t.Errorf("\nwanted:\n%v\ngot:\n%v", want, methods)
+		}
+	})
 
 	t.Run("should follow the scope switch in scope:check", func(t *testing.T) {
 		store := newScope(t)
