@@ -321,6 +321,28 @@ end`)
 		service.pairID(t, "/armory/a")
 	})
 
+	t.Run("should keep out of scope a request whose Armory run id names no live run", func(t *testing.T) {
+		service := newUpstreamProxyService(t)
+		origin := newRecordingOrigin(t)
+		service.exclude(t, origin.host())
+
+		request, err := http.NewRequest(http.MethodGet, origin.URL+"/forged", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("x-armory-run-id", uuid.NewString())
+		response, err := service.client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, response.Body)
+		response.Body.Close()
+		if values := origin.head(t, "/forged").Values("x-armory-run-id"); len(values) != 0 {
+			t.Errorf("\nwanted:\nno x-armory-run-id at the origin\ngot:\n%v", values)
+		}
+		service.assertNothingStored(t)
+	})
+
 	t.Run("should skip a request an extension sends to an origin out of scope", func(t *testing.T) {
 		service := newUpstreamProxyService(t)
 		origin := newRecordingOrigin(t)

@@ -359,11 +359,11 @@ func TestSetupRequestModifier(t *testing.T) {
 	})
 
 	t.Run("requests sent from armory should set the run ID in context and metadata", func(t *testing.T) {
-		proxy := &Proxy{}
 		want, err := uuid.NewV7()
 		if err != nil {
 			t.Fatalf("creating uuid: %v", err)
 		}
+		proxy := &Proxy{Armory: &testProxyArmoryService{active: []uuid.UUID{want}}}
 		req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
 		req.Header.Set(armoryRunIDHeader, want.String())
 

@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -63,10 +64,13 @@ var (
 // extensionIDHeader is the internal field naming the extension that sent a request.
 const extensionIDHeader = "x-extension-id"
 
-// armoryRunID returns the Armory run ID carried by an internal request header.
-func armoryRunID(req *http.Request) (uuid.UUID, bool) {
+// armoryRunID returns the Armory run ID carried by an internal request
+// header, when it names a run the Armory has live. Any other value is
+// ignored, as a launch id naming no pending launch is, so a client cannot
+// exempt its request from scope by sending a made-up run id.
+func (proxy *Proxy) armoryRunID(req *http.Request) (uuid.UUID, bool) {
 	runID, err := uuid.Parse(req.Header.Get(armoryRunIDHeader))
-	if err != nil {
+	if err != nil || proxy.Armory == nil || !slices.Contains(proxy.Armory.ActiveRunIDs(), runID) {
 		return uuid.Nil, false
 	}
 	return runID, true
@@ -175,7 +179,7 @@ func SetupRequestModifier(proxy *Proxy, pair *Pair) error {
 		}
 	}
 
-	if runID, exists := armoryRunID(req); exists {
+	if runID, exists := proxy.armoryRunID(req); exists {
 		metadata["armory_run_id"] = runID
 		pair.ArmoryRunID = runID
 	}
