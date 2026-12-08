@@ -1,6 +1,7 @@
 package scope
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -16,6 +17,9 @@ var DefaultSettings = domain.ScopeSettings{Enabled: true, Default: domain.ScopeI
 type State struct {
 	Rules    []domain.ScopeRule
 	Settings domain.ScopeSettings
+	// isGlobal reports whether this machine has the global of an id; nil
+	// when the store was given no check.
+	isGlobal func(id string) bool
 }
 
 // Actor is who asks for a change: the project (the control API), a global
@@ -80,6 +84,7 @@ type Store struct {
 	nextID   int64 // for a memory scope
 	onChange atomic.Pointer[func(*Store, State)]
 	status   atomic.Pointer[statusMemo] // see StoredInScope
+	isGlobal atomic.Pointer[func(id string) bool]
 }
 
 // NewMemory is a scope with the default settings and no rules, kept in
@@ -127,8 +132,7 @@ func (s *Store) Check(parts Parts) Decision {
 
 // State is every rule by id and the settings.
 func (s *Store) State() State {
-	snap := s.current.Load()
-	return State{Rules: slices.Clone(snap.rules), Settings: snap.settings}
+	return s.state(s.current.Load())
 }
 
 // Rule is the rule of id.
@@ -196,7 +200,7 @@ func (s *Store) UpdateRule(actor Actor, id int64, change RuleChange) (domain.Sco
 }
 
 // DeleteRule removes the rule of id, as actor asks. Only a rule's owner may
-// delete it.
+// delete it, except that the project may delete an orphaned copy.
 func (s *Store) DeleteRule(actor Actor, id int64) (domain.ScopeRule, error) {
 	var deleted domain.ScopeRule
 	err := s.write(func(snap *snapshot) ([]domain.ScopeRule, domain.ScopeSettings, error) {
@@ -205,7 +209,7 @@ func (s *Store) DeleteRule(actor Actor, id int64) (domain.ScopeRule, error) {
 			return nil, domain.ScopeSettings{}, domain.ErrScopeRuleNotFound
 		}
 		deleted = snap.rules[i]
-		if !actor.owns(deleted) {
+		if !actor.owns(deleted) && !(actor.Owner == domain.ScopeOwnedByProject && s.Orphaned(deleted)) {
 			return nil, domain.ScopeSettings{}, ErrOwnerForbids
 		}
 		if s.repo != nil {
@@ -249,6 +253,10 @@ func (s *Store) setSettings(change func(*domain.ScopeSettings)) error {
 func (s *Store) write(change func(*snapshot) ([]domain.ScopeRule, domain.ScopeSettings, error)) error {
 	s.mu.Lock()
 	rules, settings, err := change(s.current.Load())
+	if errors.Is(err, errUnchanged) {
+		s.mu.Unlock()
+		return nil
+	}
 	if err != nil {
 		s.mu.Unlock()
 		return err
@@ -262,7 +270,7 @@ func (s *Store) write(change func(*snapshot) ([]domain.ScopeRule, domain.ScopeSe
 	// Under the lock, so callbacks see the writes in order. A callback
 	// must not write to the store.
 	if callback := s.onChange.Load(); callback != nil && *callback != nil {
-		(*callback)(s, State{Rules: slices.Clone(snap.rules), Settings: snap.settings})
+		(*callback)(s, s.state(snap))
 	}
 	s.mu.Unlock()
 	return nil
