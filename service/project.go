@@ -552,6 +552,8 @@ func (lifecycle *ProjectLifecycle) prepareProject(ctx context.Context, path stri
 	if err != nil {
 		return fail(err)
 	}
+	// The in_scope query field judges stored pairs against this scope.
+	repository.SetScopeStatus(resources.Scope)
 	// Only the live scope is announced: a project that is still opening
 	// goes live only if the open succeeds, and clients reread the scope on
 	// project.opened.

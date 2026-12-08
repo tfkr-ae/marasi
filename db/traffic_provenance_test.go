@@ -185,9 +185,9 @@ func TestTrafficProvenance_WalkPlanAndPaginationEquivalence(t *testing.T) {
 
 	t.Run("should take zero-cost fast paths for structured-only, negated, and top-level AND queries", func(t *testing.T) {
 		for _, q := range []string{"", `host = "a.example.com" AND status_code >= 200`, `NOT "shared_needle"`, `NOT finding:"x"`} {
-			m, err := newTrafficMatch(q, nil)
+			m, err := newTrafficMatch(noScope, q, nil)
 			if err != nil {
-				t.Fatalf("newTrafficMatch(%q): %v", q, err)
+				t.Fatalf("newTrafficMatch(noScope, %q): %v", q, err)
 			}
 			if m.provenance.hasAny() {
 				t.Errorf("query %q: expected provenance.hasAny() == false", q)
@@ -199,9 +199,9 @@ func TestTrafficProvenance_WalkPlanAndPaginationEquivalence(t *testing.T) {
 			`response_body:"abc" AND note:"def"`,
 			`note:"todo" AND (note:"urgent" OR host = "a.example.com")`,
 		} {
-			m, err := newTrafficMatch(q, nil)
+			m, err := newTrafficMatch(noScope, q, nil)
 			if err != nil {
-				t.Fatalf("newTrafficMatch(%q): %v", q, err)
+				t.Fatalf("newTrafficMatch(noScope, %q): %v", q, err)
 			}
 			if !m.provenance.hasAny() {
 				t.Errorf("query %q: expected provenance.hasAny() == true", q)
@@ -215,9 +215,9 @@ func TestTrafficProvenance_WalkPlanAndPaginationEquivalence(t *testing.T) {
 			`host = "a.example.com" OR note:"todo"`,
 			`note:"todo" OR finding:"xss"`,
 		} {
-			m, err := newTrafficMatch(q, nil)
+			m, err := newTrafficMatch(noScope, q, nil)
 			if err != nil {
-				t.Fatalf("newTrafficMatch(%q): %v", q, err)
+				t.Fatalf("newTrafficMatch(noScope, %q): %v", q, err)
 			}
 			if !m.provenance.needsDynamicEval() {
 				t.Errorf("query %q: expected dynamic evaluation (needsDynamicEval() == true)", q)
@@ -373,7 +373,7 @@ func TestTrafficProvenance_FTSColumnFastPathMatchesGoFallback(t *testing.T) {
 		{domain.JobTrafficIndex: true, domain.JobAnnotationIndex: true},
 		{domain.JobTrafficIndex: false, domain.JobAnnotationIndex: false},
 	} {
-		match, err := newTrafficMatch(`"prismtoken"`, nil)
+		match, err := newTrafficMatch(noScope, `"prismtoken"`, nil)
 		if err != nil {
 			t.Fatalf("newTrafficMatch: %v", err)
 		}

@@ -87,3 +87,12 @@ type ScopeRepository interface {
 	// SetScopeSettings stores the scope switch and default policy.
 	SetScopeSettings(settings ScopeSettings) error
 }
+
+// ScopeStatus judges stored pairs against the live scope (GLOSSARY Scope
+// status). Traffic queries ask it for their in_scope field.
+type ScopeStatus interface {
+	// StoredInScope reports whether a stored pair with scheme, host (which
+	// may carry a port) and path (which may carry a query) is in scope
+	// under the scope as it is now.
+	StoredInScope(scheme, host, path string) bool
+}

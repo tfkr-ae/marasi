@@ -84,7 +84,11 @@ Paging: stderr shows next_cursor; pass it back with --cursor.
 
 Repeat --node, or pass --scope, to read several levels in one call. Each
 level prints under a "# <node>" line, and each row adds the matching pairs
-and 5xx responses, or - without -q. With -q, --scope matching (the default)
+and 5xx responses, or - without -q, and SCOPE: in or out under the
+project's scope as it is now, judged on the node's own URL, with a
+placeholder such as {int} taken as literal text. While scope is switched
+off, every node is in. The scope status of the pairs themselves is the
+in_scope field of traffic list -q. With -q, --scope matching (the default)
 lists only the children with matches, and --scope all lists every child,
 counted over all traffic, with its matching counts. --exclude applies to
 both counts. A node that does not exist prints as (missing).`,
@@ -512,6 +516,7 @@ func writeSitemapLevelsHuman(body []byte, stdout, stderr io.Writer) error {
 				HasChildren    bool   `json:"has_children"`
 				Matching       *int64 `json:"matching"`
 				MatchingErrors *int64 `json:"matching_errors"`
+				InScope        bool   `json:"in_scope"`
 			} `json:"items"`
 			NextCursor *string `json:"next_cursor"`
 			Missing    bool    `json:"missing"`
@@ -541,13 +546,17 @@ func writeSitemapLevelsHuman(body []byte, stdout, stderr io.Writer) error {
 			header += " (missing)"
 		}
 		fmt.Fprintln(stdout, header)
-		table := newListTable(stdout, "NAME", "PAIRS", "5XX", "MATCHING", "MATCHING 5XX", "CHILDREN")
+		table := newListTable(stdout, "NAME", "PAIRS", "5XX", "MATCHING", "MATCHING 5XX", "SCOPE", "CHILDREN")
 		for _, item := range level.Items {
 			children := ""
 			if item.HasChildren {
 				children = "+"
 			}
-			table.row(item.Name, item.Pairs, item.Errors, count(item.Matching), count(item.MatchingErrors), children)
+			status := "out"
+			if item.InScope {
+				status = "in"
+			}
+			table.row(item.Name, item.Pairs, item.Errors, count(item.Matching), count(item.MatchingErrors), status, children)
 		}
 		if err := table.flush(); err != nil {
 			return err

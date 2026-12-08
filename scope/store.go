@@ -79,6 +79,7 @@ type Store struct {
 	current  atomic.Pointer[snapshot]
 	nextID   int64 // for a memory scope
 	onChange atomic.Pointer[func(*Store, State)]
+	status   atomic.Pointer[statusMemo] // see StoredInScope
 }
 
 // NewMemory is a scope with the default settings and no rules, kept in

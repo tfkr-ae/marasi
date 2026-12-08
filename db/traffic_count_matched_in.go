@@ -441,14 +441,15 @@ type matchedInGroup struct {
 
 // translateMatchedInGroups builds the count condition of each group for
 // query. after is as in translateTrafficQuery.
-func translateMatchedInGroups(query string, after *uuid.UUID, groups []matchSource) ([]matchedInGroup, error) {
+func translateMatchedInGroups(scope scopeRef, query string, after *uuid.UUID, groups []matchSource) ([]matchedInGroup, error) {
 	core, root, err := parseAIP160Query(query)
 	if err != nil || root == nil {
 		return nil, err
 	}
+	root = bareScopeFields(root)
 	out := make([]matchedInGroup, len(groups))
 	for i, group := range groups {
-		t := &queryTranslator{aip160Translator: core, after: after}
+		t := &queryTranslator{aip160Translator: core, after: after, scope: scope}
 		t.prov = &t.provenance
 		m := &matchedInTranslator{t: t, group: group}
 		cond, withQuery, same, err := m.groupCondition(root)
