@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/tfkr-ae/marasi"
 )
@@ -209,6 +210,27 @@ func TestBuiltinScopeRules(t *testing.T) {
 		}
 		if got, _ := service.copyOf(t, builtinListAccounts); got.ID != listAccounts.ID || got.Host != `accounts\.google\.com` || got.Enabled {
 			t.Fatalf("\nwanted:\nthe same ListAccounts copy restored and still disabled\ngot:\n%+v", got)
+		}
+	})
+
+	t.Run("should publish scope.updated when a reset ends a copy's orphaned status without changing it", func(t *testing.T) {
+		configDir := builtinConfigDir(t)
+		service := newUpstreamProxyServiceIn(t, configDir)
+		other := newUpstreamProxyServiceIn(t, configDir)
+		other.mustCall(t, http.MethodDelete, "/scope/globals/"+builtinGCM, "")
+		// This instance's own change rereads the config, so it sees the GCM
+		// built-in gone.
+		service.addGlobal(t, `{"action":"exclude","host":"noise\\.test"}`)
+		if copied, _ := service.copyOf(t, builtinGCM); copied.Orphaned == nil || !*copied.Orphaned {
+			t.Fatalf("\nwanted:\nthe GCM copy orphaned\ngot:\n%+v", copied)
+		}
+		subscriber := service.server.events.subscribe()
+		t.Cleanup(func() { service.server.events.unsubscribe(subscriber) })
+
+		service.mustCall(t, http.MethodPost, "/scope/globals/reset", "")
+
+		if got := nextEvent(subscriber, 5*time.Second); !strings.HasPrefix(got, "scope.updated ") || !strings.Contains(got, `"owner_id":"`+builtinGCM+`","orphaned":false`) {
+			t.Fatalf("\nwanted:\nscope.updated with the GCM copy no longer orphaned\ngot:\n%s", got)
 		}
 	})
 

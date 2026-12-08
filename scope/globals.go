@@ -11,12 +11,6 @@ import (
 // change callback.
 var errUnchanged = errors.New("scope unchanged")
 
-// Validate refuses a rule that could not be stored: an unknown action or a
-// pattern that does not compile.
-func Validate(rule domain.ScopeRule) error {
-	return validate(rule)
-}
-
 // GlobalActor is the sync of the global scope rule of id, the only actor
 // that may edit or delete that global's copy.
 func GlobalActor(id string) Actor {
@@ -50,7 +44,7 @@ func (s *Store) MergeGlobals(globals []domain.ScopeRule) (bool, error) {
 		rules := snap.rules
 		cloned := false
 		for _, global := range globals {
-			if global.OwnerID == "" || validate(global) != nil {
+			if global.OwnerID == "" || Validate(global) != nil {
 				continue
 			}
 			global.Owner = domain.ScopeOwnedByGlobal

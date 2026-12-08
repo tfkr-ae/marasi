@@ -79,8 +79,9 @@ func ValidatePatterns(rule domain.ScopeRule) []PatternError {
 	return errs
 }
 
-// validate refuses a rule that could not be stored.
-func validate(rule domain.ScopeRule) error {
+// Validate refuses a rule that could not be stored: an unknown action or a
+// pattern that does not compile.
+func Validate(rule domain.ScopeRule) error {
 	refusal := &InvalidRuleError{Patterns: ValidatePatterns(rule)}
 	if rule.Action != domain.ScopeInclude && rule.Action != domain.ScopeExclude {
 		refusal.Action = string(rule.Action)

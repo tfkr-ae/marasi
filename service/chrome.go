@@ -44,8 +44,8 @@ type chromeStartResponse struct {
 }
 
 const (
-	chromeLockPollDelay  = 10 * time.Millisecond
-	chromeConfigLockFile = "marasi_config.lock"
+	fileLockPollDelay = 10 * time.Millisecond
+	configLockFile    = "marasi_config.lock"
 	// chromeCDPWait bounds how long Start waits for a CDP endpoint to answer.
 	chromeCDPWait      = 5 * time.Second
 	chromeCDPPollDelay = 50 * time.Millisecond
@@ -616,7 +616,7 @@ func (c *Chrome) acquireConfigLock(ctx context.Context) (*os.File, error) {
 // acquireConfigLock takes the lock every instance holds while it rereads
 // and writes marasi_config.yaml (docs/adr/2026-10-06-chrome-config-lock-reread.md).
 func acquireConfigLock(ctx context.Context, configDir string) (*os.File, error) {
-	return acquireFileLock(ctx, filepath.Join(configDir, chromeConfigLockFile), "chrome config")
+	return acquireFileLock(ctx, filepath.Join(configDir, configLockFile), "config")
 }
 
 // acquireFileLock polls for an exclusive lock on path until ctx is done.
@@ -625,7 +625,7 @@ func acquireFileLock(ctx context.Context, path, name string) (*os.File, error) {
 	if err != nil {
 		return nil, fmt.Errorf("opening %s lock %s: %w", name, path, err)
 	}
-	ticker := time.NewTicker(chromeLockPollDelay)
+	ticker := time.NewTicker(fileLockPollDelay)
 	defer ticker.Stop()
 	for {
 		if err := ctx.Err(); err != nil {

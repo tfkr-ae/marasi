@@ -23,11 +23,16 @@ var errGlobalScopeRuleNotFound = errors.New("global scope rule not found")
 // the config directory shares the rules. A change reaches the open project
 // of the instance that made it at once, and another instance's project when
 // it next opens.
+//
+// A change is made in two steps, so that neither waits holding what the
+// other needs (CODING_STANDARDS.md "Release before waiting"): the config is
+// written under the config lock, which is then released, and the open
+// project's copies are brought up to date as admitted project work (apply).
 type globalScope struct {
 	configDir string
-	// known are the ids of the globals as last read, which decide whether
-	// a copy is orphaned.
-	known atomic.Pointer[map[string]struct{}]
+	// rules are the globals as last read, which decide whether a copy is
+	// orphaned and what apply brings a copy up to.
+	rules atomic.Pointer[[]marasi.GlobalScopeRuleConfig]
 }
 
 func newGlobalScope(configDir string) *globalScope {
@@ -37,12 +42,8 @@ func newGlobalScope(configDir string) *globalScope {
 // has reports whether the machine had the global of id when the config was
 // last read.
 func (g *globalScope) has(id string) bool {
-	known := g.known.Load()
-	if known == nil {
-		return true
-	}
-	_, ok := (*known)[id]
-	return ok
+	rules := g.rules.Load()
+	return rules == nil || marasi.GlobalScopeRuleIndex(*rules, id) >= 0
 }
 
 // withConfig rereads marasi_config.yaml under the config lock
@@ -64,8 +65,8 @@ func (g *globalScope) withConfig(ctx context.Context, operation func(*marasi.Con
 	return operation(cfg)
 }
 
-// save writes rules to cfg and remembers them before the open project's
-// copies change, so the scope.updated that follows judges orphans by them.
+// save writes rules to cfg and remembers them, so the scope.updated that
+// apply causes judges orphans by them.
 func (g *globalScope) save(cfg *marasi.Config, rules []marasi.GlobalScopeRuleConfig) error {
 	if err := cfg.SaveGlobalScopeRules(rules); err != nil {
 		return err
@@ -75,11 +76,8 @@ func (g *globalScope) save(cfg *marasi.Config, rules []marasi.GlobalScopeRuleCon
 }
 
 func (g *globalScope) remember(rules []marasi.GlobalScopeRuleConfig) {
-	known := make(map[string]struct{}, len(rules))
-	for _, rule := range rules {
-		known[rule.ID] = struct{}{}
-	}
-	g.known.Store(&known)
+	rules = slices.Clone(rules)
+	g.rules.Store(&rules)
 }
 
 // open merges the globals into store, the scope of a project being opened,
@@ -103,6 +101,39 @@ func (g *globalScope) open(ctx context.Context, store *scope.Store) error {
 	if err != nil {
 		return fmt.Errorf("merging the global scope rules: %w", err)
 	}
+	store.SyncOrphaned()
+	return nil
+}
+
+// apply brings open's copies of the globals of ids up to date with the
+// globals as last read: a global this machine has is merged, which keeps
+// the project's enabled flag, and the copy of one it no longer has is
+// deleted. It then publishes scope.updated if only a copy's orphaned status
+// changed. The caller has admitted it as project work.
+func (g *globalScope) apply(open *scope.Store, ids []string) error {
+	if open == nil {
+		return nil
+	}
+	var rules []marasi.GlobalScopeRuleConfig
+	if remembered := g.rules.Load(); remembered != nil {
+		rules = *remembered
+	}
+	var merge []domain.ScopeRule
+	for _, id := range ids {
+		if i := marasi.GlobalScopeRuleIndex(rules, id); i >= 0 {
+			merge = append(merge, rules[i].Rule())
+			continue
+		}
+		if copied, ok := open.GlobalCopy(id); ok {
+			if _, err := open.DeleteRule(scope.GlobalActor(id), copied.ID); err != nil && !errors.Is(err, domain.ErrScopeRuleNotFound) {
+				return err
+			}
+		}
+	}
+	if _, err := open.MergeGlobals(merge); err != nil {
+		return err
+	}
+	open.SyncOrphaned()
 	return nil
 }
 
@@ -124,26 +155,21 @@ func (g *globalScope) List(ctx context.Context) ([]marasi.GlobalScopeRuleConfig,
 	return rules, err
 }
 
-// Add stores rule as a new global with a random id and copies it into
-// open, the open project's scope, when there is one.
-func (g *globalScope) Add(ctx context.Context, open *scope.Store, rule domain.ScopeRule) (marasi.GlobalScopeRuleConfig, error) {
+// Add stores rule as a new global with a random id.
+func (g *globalScope) Add(ctx context.Context, rule domain.ScopeRule) (marasi.GlobalScopeRuleConfig, error) {
 	rule.Owner, rule.OwnerID = domain.ScopeOwnedByGlobal, uuid.NewString()
 	if err := scope.Validate(rule); err != nil {
 		return marasi.GlobalScopeRuleConfig{}, err
 	}
 	entry := marasi.GlobalScopeRuleFromRule(rule)
 	err := g.withConfig(ctx, func(cfg *marasi.Config) error {
-		if err := g.save(cfg, append(slices.Clone(cfg.GlobalScopeRules), entry)); err != nil {
-			return err
-		}
-		return mergeInto(open, rule)
+		return g.save(cfg, append(slices.Clone(cfg.GlobalScopeRules), entry))
 	})
 	return entry, err
 }
 
-// Update changes the global of id and brings open's copy up to date. The
-// copy keeps the project's enabled flag.
-func (g *globalScope) Update(ctx context.Context, open *scope.Store, id string, change scope.RuleChange) (marasi.GlobalScopeRuleConfig, error) {
+// Update changes the global of id.
+func (g *globalScope) Update(ctx context.Context, id string, change scope.RuleChange) (marasi.GlobalScopeRuleConfig, error) {
 	var entry marasi.GlobalScopeRuleConfig
 	err := g.withConfig(ctx, func(cfg *marasi.Config) error {
 		i := marasi.GlobalScopeRuleIndex(cfg.GlobalScopeRules, id)
@@ -157,17 +183,14 @@ func (g *globalScope) Update(ctx context.Context, open *scope.Store, id string, 
 		entry = marasi.GlobalScopeRuleFromRule(rule)
 		rules := slices.Clone(cfg.GlobalScopeRules)
 		rules[i] = entry
-		if err := g.save(cfg, rules); err != nil {
-			return err
-		}
-		return mergeInto(open, rule)
+		return g.save(cfg, rules)
 	})
 	return entry, err
 }
 
-// Remove deletes the global of id and open's copy of it. Copies in other
-// projects stay, and are orphaned there.
-func (g *globalScope) Remove(ctx context.Context, open *scope.Store, id string) (marasi.GlobalScopeRuleConfig, error) {
+// Remove deletes the global of id. Copies in other projects stay, and are
+// orphaned there.
+func (g *globalScope) Remove(ctx context.Context, id string) (marasi.GlobalScopeRuleConfig, error) {
 	var entry marasi.GlobalScopeRuleConfig
 	err := g.withConfig(ctx, func(cfg *marasi.Config) error {
 		i := marasi.GlobalScopeRuleIndex(cfg.GlobalScopeRules, id)
@@ -175,27 +198,15 @@ func (g *globalScope) Remove(ctx context.Context, open *scope.Store, id string) 
 			return errGlobalScopeRuleNotFound
 		}
 		entry = cfg.GlobalScopeRules[i]
-		if err := g.save(cfg, slices.Delete(slices.Clone(cfg.GlobalScopeRules), i, i+1)); err != nil {
-			return err
-		}
-		if open == nil {
-			return nil
-		}
-		copied, ok := open.GlobalCopy(id)
-		if !ok {
-			return nil
-		}
-		_, err := open.DeleteRule(scope.GlobalActor(id), copied.ID)
-		return err
+		return g.save(cfg, slices.Delete(slices.Clone(cfg.GlobalScopeRules), i, i+1))
 	})
 	return entry, err
 }
 
-// Reset restores every built-in to its shipped state, adds back the ones
-// deleted, and brings open's copies up to date; each copy keeps the
-// project's enabled flag. The tester's own globals are left alone. It
-// returns the globals after the reset.
-func (g *globalScope) Reset(ctx context.Context, open *scope.Store) ([]marasi.GlobalScopeRuleConfig, error) {
+// Reset restores every built-in to its shipped state and adds back the ones
+// deleted. The tester's own globals are left alone. It returns the globals
+// after the reset.
+func (g *globalScope) Reset(ctx context.Context) ([]marasi.GlobalScopeRuleConfig, error) {
 	var rules []marasi.GlobalScopeRuleConfig
 	err := g.withConfig(ctx, func(cfg *marasi.Config) error {
 		var given []string
@@ -204,21 +215,9 @@ func (g *globalScope) Reset(ctx context.Context, open *scope.Store) ([]marasi.Gl
 			return err
 		}
 		g.remember(rules)
-		if open == nil {
-			return nil
-		}
-		_, err := open.MergeGlobals(globalRules(marasi.BuiltinScopeRules()))
-		return err
+		return nil
 	})
 	return rules, err
-}
-
-func mergeInto(open *scope.Store, rule domain.ScopeRule) error {
-	if open == nil {
-		return nil
-	}
-	_, err := open.MergeGlobals([]domain.ScopeRule{rule})
-	return err
 }
 
 // globalScopeRuleBody is a global scope rule on the control API.
@@ -237,10 +236,12 @@ func globalScopeRuleBodyFromConfig(entry marasi.GlobalScopeRuleConfig) globalSco
 	return globalScopeRuleBody(entry)
 }
 
-// addGlobalScopeRoutes registers the machine's global scope rules. Each
-// write also changes the open project's copy, so the routes are admitted
-// as project work and never land while a project is switching.
-func addGlobalScopeRoutes(mux routeMux, proxy *marasi.Proxy, projects *ProjectLifecycle) {
+// addGlobalScopeRoutes registers the machine's global scope rules on mux,
+// unadmitted: a read or write of the config is not project work, and the
+// config lock may wait on another instance. A write then brings the open
+// project's copies up to date as admitted project work, after the lock is
+// released, so it never lands while a project is switching.
+func addGlobalScopeRoutes(mux *http.ServeMux, proxy *marasi.Proxy, projects *ProjectLifecycle) {
 	globals := func(w http.ResponseWriter, r *http.Request) (*globalScope, bool) {
 		if projects == nil || projects.globalScope == nil || projects.globalScope.configDir == "" {
 			writeScopeError(w, r, http.StatusNotFound, "not_found", "")
@@ -248,11 +249,18 @@ func addGlobalScopeRoutes(mux routeMux, proxy *marasi.Proxy, projects *ProjectLi
 		}
 		return projects.globalScope, true
 	}
-	open := func() *scope.Store {
-		if proxy == nil {
-			return nil
+	// apply brings the open project's copies of ids up to date.
+	apply := func(r *http.Request, g *globalScope, ids ...string) error {
+		release, err := projects.Admit(r.Context())
+		if err != nil {
+			return err
 		}
-		return proxy.Scope
+		defer release()
+		var open *scope.Store
+		if proxy != nil {
+			open = proxy.Scope
+		}
+		return g.apply(open, ids)
 	}
 
 	mux.HandleFunc("GET /scope/globals", func(w http.ResponseWriter, r *http.Request) {
@@ -278,7 +286,10 @@ func addGlobalScopeRoutes(mux routeMux, proxy *marasi.Proxy, projects *ProjectLi
 		if !ok {
 			return
 		}
-		entry, err := g.Add(r.Context(), open(), fields.draft())
+		entry, err := g.Add(r.Context(), fields.draft())
+		if err == nil {
+			err = apply(r, g, entry.ID)
+		}
 		if err != nil {
 			writeGlobalScopeError(w, r, err)
 			return
@@ -295,7 +306,14 @@ func addGlobalScopeRoutes(mux routeMux, proxy *marasi.Proxy, projects *ProjectLi
 		if !ok {
 			return
 		}
-		rules, err := g.Reset(r.Context(), open())
+		rules, err := g.Reset(r.Context())
+		if err == nil {
+			var ids []string
+			for _, builtin := range marasi.BuiltinScopeRules() {
+				ids = append(ids, builtin.ID)
+			}
+			err = apply(r, g, ids...)
+		}
 		if err != nil {
 			writeGlobalScopeError(w, r, err)
 			return
@@ -313,7 +331,10 @@ func addGlobalScopeRoutes(mux routeMux, proxy *marasi.Proxy, projects *ProjectLi
 		if !ok {
 			return
 		}
-		entry, err := g.Update(r.Context(), open(), r.PathValue("id"), fields.change())
+		entry, err := g.Update(r.Context(), r.PathValue("id"), fields.change())
+		if err == nil {
+			err = apply(r, g, entry.ID)
+		}
 		if err != nil {
 			writeGlobalScopeError(w, r, err)
 			return
@@ -330,7 +351,10 @@ func addGlobalScopeRoutes(mux routeMux, proxy *marasi.Proxy, projects *ProjectLi
 		if !ok {
 			return
 		}
-		entry, err := g.Remove(r.Context(), open(), r.PathValue("id"))
+		entry, err := g.Remove(r.Context(), r.PathValue("id"))
+		if err == nil {
+			err = apply(r, g, entry.ID)
+		}
 		if err != nil {
 			writeGlobalScopeError(w, r, err)
 			return

@@ -85,6 +85,9 @@ type Store struct {
 	onChange atomic.Pointer[func(*Store, State)]
 	status   atomic.Pointer[statusMemo] // see StoredInScope
 	isGlobal atomic.Pointer[func(id string) bool]
+	// orphaned are the ids of the copies orphaned in the state last given
+	// to the change callback, under mu (see SyncOrphaned).
+	orphaned []int64
 }
 
 // NewMemory is a scope with the default settings and no rules, kept in
@@ -208,7 +211,7 @@ func (s *Store) DeleteOwnedRules(actor Actor) ([]domain.ScopeRule, error) {
 }
 
 func (s *Store) createLocked(rule domain.ScopeRule) (domain.ScopeRule, error) {
-	if err := validate(rule); err != nil {
+	if err := Validate(rule); err != nil {
 		return domain.ScopeRule{}, err
 	}
 	if rule.Owner == "" {
@@ -245,7 +248,7 @@ func (s *Store) UpdateRule(actor Actor, id int64, change RuleChange) (domain.Sco
 			return nil, domain.ScopeSettings{}, ErrOwnerForbids
 		}
 		updated = change.Apply(current)
-		if err := validate(updated); err != nil {
+		if err := Validate(updated); err != nil {
 			return nil, domain.ScopeSettings{}, err
 		}
 		if s.repo != nil {
@@ -331,12 +334,42 @@ func (s *Store) writeLocked(change func(*snapshot) ([]domain.ScopeRule, domain.S
 		return err
 	}
 	s.current.Store(snap)
-	// Under the lock, so callbacks see the writes in order. A callback
-	// must not write to the store.
-	if callback := s.onChange.Load(); callback != nil && *callback != nil {
-		(*callback)(s, s.state(snap))
-	}
+	s.announceLocked(s.state(snap))
 	return nil
+}
+
+// SyncOrphaned runs the change callback when a copy's orphaned status
+// differs from the state last given to it, as when this machine's globals
+// change but no copy does. Orphaned status is worked out when listed, so no
+// write runs the callback for it.
+func (s *Store) SyncOrphaned() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state := s.state(s.current.Load())
+	if !slices.Equal(orphanedIDs(state), s.orphaned) {
+		s.announceLocked(state)
+	}
+}
+
+// announceLocked gives state to the change callback. It runs under the
+// write lock, so callbacks see the writes in order. A callback must not
+// write to the store.
+func (s *Store) announceLocked(state State) {
+	s.orphaned = orphanedIDs(state)
+	if callback := s.onChange.Load(); callback != nil && *callback != nil {
+		(*callback)(s, state)
+	}
+}
+
+// orphanedIDs are the ids of state's orphaned copies, in id order.
+func orphanedIDs(state State) []int64 {
+	var ids []int64
+	for _, rule := range state.Rules {
+		if state.Orphaned(rule) {
+			ids = append(ids, rule.ID)
+		}
+	}
+	return ids
 }
 
 // ExtensionActor is the extension of id, from its Lua.
