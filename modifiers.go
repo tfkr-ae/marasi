@@ -261,7 +261,7 @@ func ExtensionsRequestModifier(proxy *Proxy, pair *Pair) error {
 	if pair.RequestBodyEnding == BodyTooLarge {
 		defer proxy.keepPassedBody(pair, &req.Body, "request")()
 	}
-	for _, ext := range proxy.Extensions {
+	for _, ext := range proxy.LoadedExtensions() {
 		if ext.Data.Name != "checkpoint" && ext.MetadataSnapshot().Enabled {
 			if pair.ExtensionID != ext.Data.ID {
 				hookReq := hookRequest(pair)
@@ -482,7 +482,7 @@ func shouldInterceptWebSocketMessage(proxy *Proxy, message *marasiws.Message) bo
 // Dropped and skipped messages stop further extension processing.
 // An interrupted hook drops the message.
 func processWebSocketMessageExtensions(proxy *Proxy, message *marasiws.Message) {
-	for _, extension := range proxy.Extensions {
+	for _, extension := range proxy.LoadedExtensions() {
 		if extension == nil || extension.Data == nil || !extension.MetadataSnapshot().Enabled || extension.Data.Name == "checkpoint" {
 			continue
 		}
@@ -809,7 +809,7 @@ func ExtensionsResponseModifier(proxy *Proxy, pair *Pair) error {
 	if pair.ResponseBodyEnding == BodyTooLarge {
 		defer proxy.keepPassedBody(pair, &pair.Response.Body, "response")()
 	}
-	for _, ext := range proxy.Extensions {
+	for _, ext := range proxy.LoadedExtensions() {
 		if ext.Data.Name != "checkpoint" && ext.MetadataSnapshot().Enabled {
 			if pair.ExtensionID != ext.Data.ID {
 				marks, err := callResponseHook(pair, ext.CallResponseHandler)

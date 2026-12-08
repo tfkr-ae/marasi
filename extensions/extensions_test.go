@@ -102,6 +102,9 @@ func (m *mockExtensionRepo) SetExtensionEnabledByUUID(id uuid.UUID, enabled bool
 	return nil
 }
 
+func (m *mockExtensionRepo) InsertExtension(extension *domain.Extension) error { return nil }
+func (m *mockExtensionRepo) DeleteExtensionByUUID(id uuid.UUID) error          { return nil }
+
 func (m *mockExtensionRepo) SetExtensionSettingsByUUID(id uuid.UUID, settings map[string]any) error {
 	if m.forceSetError {
 		return errors.New("forced set error")

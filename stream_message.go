@@ -262,7 +262,7 @@ func (sp *streamedPair) lengthRefused(name string, dropped bool) {
 // A drop or skip stops later extensions. An interrupted hook drops the
 // message; another Lua error leaves it as it was.
 func processStreamMessageExtensions(proxy *Proxy, sentBy uuid.UUID, message *stream.LiveMessage) {
-	for _, extension := range proxy.Extensions {
+	for _, extension := range proxy.LoadedExtensions() {
 		if extension == nil || extension.Data == nil || !extension.MetadataSnapshot().Enabled || extension.Data.Name == "checkpoint" {
 			continue
 		}

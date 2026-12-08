@@ -45,7 +45,10 @@ var (
 type openProject struct {
 	path      string
 	resources marasi.ProjectResources
-	unlock    func() error
+	// extensionsMu guards resources.Extensions, which changes when an
+	// extension is added or removed.
+	extensionsMu sync.Mutex
+	unlock       func() error
 	// cancelJobs stops the project's background jobs, and jobsDone closes
 	// when they have returned. They are set and used only with
 	// ProjectLifecycle.mu held.
@@ -610,10 +613,9 @@ func (lifecycle *ProjectLifecycle) prepareProject(ctx context.Context, path stri
 		if err := ctx.Err(); err != nil {
 			return fail(err)
 		}
-		executionContext, cancel := context.WithCancel(lifecycle.executionContext)
-		runtime := &extensions.Runtime{Data: stored, ExecutionContext: executionContext, CancelExecution: cancel, TrackExecution: func() func() { return lifecycle.gate.trackExtension(stored.Name) }}
+		runtime := lifecycle.newExtensionRuntime(stored)
 		resources.Extensions = append(resources.Extensions, runtime)
-		stop := context.AfterFunc(ctx, cancel)
+		stop := context.AfterFunc(ctx, runtime.CancelExecution)
 		if err := runtime.PrepareState(extensionService, lifecycle.extensionOptions); err != nil {
 			stop()
 			return fail(fmt.Errorf("preparing project extension %s: %w", stored.Name, err))
@@ -704,7 +706,10 @@ func cleanupPreparedProject(path string, existed bool, resources marasi.ProjectR
 
 func closeProject(project *openProject) error {
 	stopJobs(project)
-	for _, runtime := range project.resources.Extensions {
+	project.extensionsMu.Lock()
+	loaded := project.resources.Extensions
+	project.extensionsMu.Unlock()
+	for _, runtime := range loaded {
 		if runtime.CancelExecution != nil {
 			runtime.CancelExecution()
 		}
