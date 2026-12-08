@@ -15,7 +15,8 @@ Marasi is an application security testing proxy for HTTP/1.1, HTTP/2, WebSockets
 - **Checkpoint**: Hold, edit, forward, or drop in-flight HTTP requests, responses, WebSocket messages, stream messages, and trailers (`checkpoint`).
 - **Launchpad**: Group captured pairs and launch edited raw HTTP/1.1, HTTP/2, or streamed requests (`launchpad`).
 - **Armory**: Wordlist-driven request templates with payload positions (`armory`, `wordlist`).
-- **Lua extensions**: Scriptable hooks for requests, responses, WebSockets, and stream messages (`extension`). New projects include `compass` (scope), `checkpoint` (interception rules), and `workshop` (Lua scratchpad).
+- **Lua extensions**: Scriptable hooks for requests, responses, WebSockets, and stream messages (`extension`). New projects include `checkpoint` (interception rules) and `workshop` (Lua scratchpad).
+- **Scope**: Include and exclude rules stored in the project, with a default policy and a switch (`scope`). Out-of-scope traffic reaches the origin untouched and is not stored.
 - **Routing and Chrome**: Scope checks (`scope`), host:port overrides (`waypoint`), HTTP/HTTPS/SOCKS5 upstream proxies (`upstream`), and managed Chrome profiles with optional CDP (`chrome`).
 - **Assessment and reporting**: Test cases, CVSS 3.1 findings, file artifacts, and template-based reports (`test-case`, `finding`, `artifact`, `report`).
 - **SQLite projects**: Self-contained `.marasi` files holding traffic and assessment data.

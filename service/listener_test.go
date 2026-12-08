@@ -83,7 +83,6 @@ func (p *listenerTestProxy) Serve(listener net.Listener) error {
 
 func (p *listenerTestProxy) ForceCloseTransport() {}
 
-
 func (p *listenerTestProxy) CloseTransportContext(context.Context) error {
 	p.mu.Lock()
 	p.closeCalls++

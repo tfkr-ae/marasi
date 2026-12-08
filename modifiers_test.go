@@ -18,10 +18,10 @@ import (
 
 	"github.com/andybalholm/brotli"
 	"github.com/google/uuid"
-	"github.com/tfkr-ae/marasi/scope"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/extensions"
 	"github.com/tfkr-ae/marasi/rawhttp"
+	"github.com/tfkr-ae/marasi/scope"
 	marasiws "github.com/tfkr-ae/marasi/websocket"
 )
 
@@ -2274,7 +2274,6 @@ func TestCompressedResponseModifier(t *testing.T) {
 		}
 	})
 }
-
 
 func TestExtensionsResponseModifier(t *testing.T) {
 	t.Parallel()

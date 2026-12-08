@@ -22,9 +22,9 @@ import (
 	"golang.org/x/net/http2/h2c"
 
 	"github.com/tfkr-ae/marasi"
-	"github.com/tfkr-ae/marasi/scope"
 	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
+	"github.com/tfkr-ae/marasi/scope"
 )
 
 // grpcFrame is payload in a gRPC envelope with flags 0.

@@ -35,8 +35,9 @@ type Pair struct {
 	// ExtensionID is the extension that sent the request, or uuid.Nil. That
 	// extension's hooks do not run on its own pair.
 	ExtensionID uuid.UUID
-	// Skipped is set when an extension skipped the pair: it goes on with no
-	// further extension or Checkpoint and is not stored.
+	// Skipped is set when the pair is out of scope (ScopeRequestModifier) or
+	// an extension skipped it: it goes on with no further extension or
+	// Checkpoint and is not stored.
 	Skipped bool
 	// InterceptResponse is set when Checkpoint was asked, while holding the
 	// request, to hold the response too.

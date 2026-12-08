@@ -18,8 +18,8 @@ import (
 	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
-	"github.com/tfkr-ae/marasi/scope"
 	"github.com/tfkr-ae/marasi/internal/update"
+	"github.com/tfkr-ae/marasi/scope"
 )
 
 const eventHeartbeatInterval = 15 * time.Second

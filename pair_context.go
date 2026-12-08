@@ -135,8 +135,7 @@ func storePair(pair *Pair, loaded pairValues, req *http.Request) {
 	if now.extensionID != loaded.extensionID && now.extensionID != uuid.Nil {
 		out = core.ContextWithExtensionID(out, now.extensionID.String())
 	}
-	// A flag is written back when it changed either way: Compass clears
-	// the skip of a launch.
+	// A flag is written back when it changed either way.
 	if now.skipped != loaded.skipped {
 		out = core.ContextWithSkipFlag(out, now.skipped)
 	}

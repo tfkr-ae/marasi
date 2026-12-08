@@ -16,12 +16,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/armory"
-	"github.com/tfkr-ae/marasi/scope"
 	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/extensions"
 	"github.com/tfkr-ae/marasi/internal/filelock"
 	"github.com/tfkr-ae/marasi/report"
+	"github.com/tfkr-ae/marasi/scope"
 	"github.com/tfkr-ae/marasi/wordlist"
 )
 
@@ -74,11 +74,11 @@ type ProjectLifecycle struct {
 	opened        func(string)
 	// waiting receives what a switch to the target project is still waiting
 	// for. waitReportDelay is how long a switch waits before it reports.
-	waiting          func(target string, waits []ProjectWait)
-	waitReportDelay  time.Duration
-	logAdded         func(*domain.Log)
+	waiting         func(target string, waits []ProjectWait)
+	waitReportDelay time.Duration
+	logAdded        func(*domain.Log)
 	// scopeChanged is called after each write to the live project's scope.
-	scopeChanged func(scope.State)
+	scopeChanged     func(scope.State)
 	armoryRunUpdated func(*domain.ArmoryRun)
 	// armoryFailedAttemptRecorded announces each failed attempt a run stores.
 	armoryFailedAttemptRecorded func(*domain.ArmoryFailedAttempt)
@@ -649,9 +649,9 @@ type stagedExtensionService struct {
 	scope      *scope.Store
 }
 
-func (service stagedExtensionService) GetConfigDir() (string, error)     { return service.configDir, nil }
-func (service stagedExtensionService) GetScope() (*scope.Store, error) { return service.scope, nil }
-func (service stagedExtensionService) GetClient() (*http.Client, error)  { return service.client, nil }
+func (service stagedExtensionService) GetConfigDir() (string, error)    { return service.configDir, nil }
+func (service stagedExtensionService) GetScope() (*scope.Store, error)  { return service.scope, nil }
+func (service stagedExtensionService) GetClient() (*http.Client, error) { return service.client, nil }
 func (service stagedExtensionService) GetExtensionRepo() (domain.ExtensionRepository, error) {
 	return service.repository, nil
 }

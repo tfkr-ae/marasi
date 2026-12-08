@@ -13,9 +13,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
-	"github.com/tfkr-ae/marasi/scope"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/report"
+	"github.com/tfkr-ae/marasi/scope"
 )
 
 func TestReportTemplateListControlAPI(t *testing.T) {
