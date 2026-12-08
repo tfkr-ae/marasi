@@ -162,7 +162,7 @@ func RegisterScopeType(extension *Runtime) {
 		}},
 		{Name: "add_rule", Signature: "(rule: {action: string, scheme?: string, host?: string, port?: string, path?: string, note?: string}) -> integer", Summary: "Stores an enabled rule owned by this extension and returns its id. When a rule with the same action and the same four patterns exists, whoever owns it, returns that rule's id and changes nothing: it is not enabled again, and its owner stays. Raises an error when a pattern does not compile.", Function: func(l *lua.State) int {
 			store := lua.CheckUserData(l, 1, "scope").(*scope.Store)
-			change := checkScopeRuleTable(l, 2, false)
+			change := checkScopeRuleTable(l, 2)
 			writable(l)
 			if change.Action == nil {
 				lua.ArgumentError(l, 2, "action is required")
@@ -176,10 +176,10 @@ func RegisterScopeType(extension *Runtime) {
 			l.PushInteger(int(stored.ID))
 			return 1
 		}},
-		{Name: "update_rule", Signature: "(id: integer, fields: {action?: string, scheme?: string, host?: string, port?: string, path?: string, enabled?: boolean, note?: string})", Summary: "Changes the given fields of a rule this extension owns. Raises an error for a rule it does not own, an unknown id, or a pattern that does not compile.", Function: func(l *lua.State) int {
+		{Name: "update_rule", Signature: "(id: integer, fields: {action?: string, scheme?: string, host?: string, port?: string, path?: string, note?: string})", Summary: "Changes the given fields of a rule this extension owns. Whether a rule is enabled is the project's choice, so enabled is not a field. Raises an error for an enabled field, a rule it does not own, an unknown id, or a pattern that does not compile.", Function: func(l *lua.State) int {
 			store := lua.CheckUserData(l, 1, "scope").(*scope.Store)
 			id := lua.CheckInteger(l, 2)
-			change := checkScopeRuleTable(l, 3, true)
+			change := checkScopeRuleTable(l, 3)
 			writable(l)
 			if _, err := store.UpdateRule(actor(), int64(id), change); err != nil {
 				lua.Errorf(l, "scope: updating rule %d: %s", id, err.Error())
@@ -250,8 +250,9 @@ func pushScopeRule(l *lua.State, rule domain.ScopeRule, orphaned bool) {
 
 // checkScopeRuleTable reads the rule fields of the table at index, raising an
 // argument error for a field it does not know or a value of the wrong type.
-// enabled is a field only when withEnabled is set.
-func checkScopeRuleTable(l *lua.State, index int, withEnabled bool) scope.RuleChange {
+// enabled is refused: the project alone decides whether a rule is enabled,
+// so a script run again never enables a rule the tester disabled.
+func checkScopeRuleTable(l *lua.State, index int) scope.RuleChange {
 	lua.CheckType(l, index, lua.TypeTable)
 	var change scope.RuleChange
 	text := func(key string) *string {
@@ -284,14 +285,7 @@ func checkScopeRuleTable(l *lua.State, index int, withEnabled bool) scope.RuleCh
 		case "note":
 			change.Note = text(key)
 		case "enabled":
-			if !withEnabled {
-				lua.ArgumentError(l, index, "unknown rule field enabled: a rule an extension adds starts enabled")
-			}
-			if l.TypeOf(-1) != lua.TypeBoolean {
-				lua.ArgumentError(l, index, "enabled must be a boolean")
-			}
-			enabled := l.ToBoolean(-1)
-			change.Enabled = &enabled
+			lua.ArgumentError(l, index, "enabled is not a rule field here: the project alone decides whether a rule is enabled")
 		default:
 			lua.ArgumentError(l, index, "unknown rule field "+key)
 		}

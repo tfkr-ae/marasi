@@ -166,8 +166,9 @@ rule_id = scope:add_rule{action = "include", host = "api\\.example\\.com", path 
 local scope = marasi:scope()
 local mine = scope:add_rule{action = "include", host = "a\\.example\\.com"}
 function edit_mine()
-  scope:update_rule(mine, {host = "b\\.example\\.com", note = "moved", enabled = false})
+  scope:update_rule(mine, {host = "b\\.example\\.com", note = "moved"})
 end
+function disable_mine() scope:update_rule(mine, {enabled = false}) end
 function remove_mine() scope:remove_rule(mine) end
 function edit_project() scope:update_rule(%[1]d, {enabled = false}) end
 function remove_project() scope:remove_rule(%[1]d) end
@@ -176,7 +177,7 @@ function remove_other() scope:remove_rule(%[2]d) end
 function edit_unknown() scope:update_rule(999, {note = "nobody"}) end
 `, project.ID, otherRule.ID))
 
-		for _, name := range []string{"edit_project", "remove_project", "edit_other", "remove_other", "edit_unknown"} {
+		for _, name := range []string{"disable_mine", "edit_project", "remove_project", "edit_other", "remove_other", "edit_unknown"} {
 			if code, body := service.callExtension(t, id, name); code != http.StatusBadRequest || !strings.Contains(body, `"lua_error"`) {
 				t.Fatalf("%s\nwanted:\n400 lua_error\ngot:\n%d %s", name, code, body)
 			}
@@ -188,7 +189,7 @@ function edit_unknown() scope:update_rule(999, {note = "nobody"}) end
 		if len(rules) != 3 || rules[0].listedRule != project || rules[1] != otherRule {
 			t.Fatalf("\nwanted:\nthe project's and the other extension's rules unchanged\ngot:\n%+v", rules)
 		}
-		if mine := rules[2]; mine.Host != `b\.example\.com` || mine.Note != "moved" || mine.Enabled || mine.OwnerID != id {
+		if mine := rules[2]; mine.Host != `b\.example\.com` || mine.Note != "moved" || !mine.Enabled || mine.OwnerID != id {
 			t.Fatalf("\nwanted:\nthe extension's rule edited\ngot:\n%+v", mine)
 		}
 		if code, body := service.callExtension(t, id, "remove_mine"); code != http.StatusOK {
