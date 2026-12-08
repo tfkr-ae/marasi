@@ -270,6 +270,8 @@ func addScopeRoutes(mux routeMux, proxy *marasi.Proxy) {
 		}
 		writeJSON(w, r, http.StatusOK, response)
 	})
+
+	addScopePutRoute(mux, proxy)
 }
 
 func parseScopeRuleID(w http.ResponseWriter, r *http.Request) (int64, bool) {
