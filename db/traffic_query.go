@@ -58,6 +58,10 @@ const (
 	// fieldMessageText matches pairs by stored WebSocket messages or stream
 	// messages: :* for presence, :"..." and regex(...) over message_index.
 	fieldMessageText
+	// fieldScope is the in_scope boolean: whether a pair is in scope under
+	// the live scope (GLOSSARY Scope status). A bare in_scope is
+	// in_scope = true, and = or != compare it with true or false.
+	fieldScope
 )
 
 // member is true for a pair linked to the target bound to its ?. It is an
@@ -190,6 +194,7 @@ var trafficFields = map[string]trafficField{
 	"sitemap":   {kind: fieldSitemap, column: "pair_sitemap"},
 	"highlight": {kind: fieldHighlight, column: "pair_highlight"},
 	"number":    {kind: fieldNumber, column: "pair_number"},
+	"in_scope":  {kind: fieldScope},
 
 	"request_head":      {kind: fieldIndexedText, column: "request_head"},
 	"request_body":      {kind: fieldIndexedText, column: "request_body"},
@@ -228,15 +233,19 @@ type trafficQuery struct {
 //
 // planner, when set, chooses the plan of each text condition on heads and
 // bodies in a list read. Without it every condition uses the index plan.
-func translateTrafficQuery(query string, after *uuid.UUID, planner *textPlanner) (trafficQuery, error) {
+//
+// scope is the repository whose live scope the in_scope field asks.
+func translateTrafficQuery(scope scopeRef, query string, after *uuid.UUID, planner *textPlanner) (trafficQuery, error) {
 	core, root, err := parseAIP160Query(query)
 	if err != nil || root == nil {
 		return trafficQuery{}, err
 	}
+	root = bareScopeFields(root)
 	t := &queryTranslator{
 		aip160Translator: core,
 		after:            after,
 		planner:          planner,
+		scope:            scope,
 	}
 	t.prov = &t.provenance
 
@@ -255,6 +264,8 @@ func translateTrafficQuery(query string, after *uuid.UUID, planner *textPlanner)
 
 type queryTranslator struct {
 	aip160Translator
+	// scope is the repository whose live scope in_scope asks.
+	scope   scopeRef
 	sitemap bool
 	text    bool
 	// topLevel is set while translating the root, or a condition the root
@@ -1012,6 +1023,17 @@ func (t *queryTranslator) comparison(e *expr.Expr, op string, lhs, rhs *expr.Exp
 	case fieldStreamed:
 		return "", t.errorAt(e, "operator %s is not supported on streamed; use streamed:* or NOT streamed:*", op)
 
+	case fieldScope:
+		value := rhs.GetIdentExpr().GetName()
+		if (op != "=" && op != "!=") || (value != "true" && value != "false") {
+			return "", t.errorAt(e, "in_scope is true or false; use in_scope, NOT in_scope, or in_scope = false")
+		}
+		if value == "false" {
+			op = map[string]string{"=": "!=", "!=": "="}[op]
+		}
+		t.bind(int64(t.scope))
+		return negate(op, scopeStatusCondition), nil
+
 	case fieldMetadata:
 		if len(path) == 0 {
 			return "", t.errorAt(lhs, "compare a metadata key, for example metadata.extension = \"value\"")
@@ -1119,4 +1141,30 @@ func idFloor(at time.Time) string {
 		id[i] = byte(ms >> (8 * (5 - i)))
 	}
 	return id.String()
+}
+
+// bareScopeFields rewrites each bare in_scope that stands as a condition,
+// alone or under AND, OR and NOT, as in_scope = true, so every walk of the
+// query sees a comparison rather than bare text.
+func bareScopeFields(e *expr.Expr) *expr.Expr {
+	if e.GetIdentExpr().GetName() == "in_scope" {
+		return &expr.Expr{Id: e.GetId(), ExprKind: &expr.Expr_CallExpr{CallExpr: &expr.Expr_Call{
+			Function: filtering.FunctionEquals,
+			Args: []*expr.Expr{
+				e,
+				{Id: e.GetId(), ExprKind: &expr.Expr_IdentExpr{IdentExpr: &expr.Expr_Ident{Name: "true"}}},
+			},
+		}}}
+	}
+	call := e.GetCallExpr()
+	switch call.GetFunction() {
+	case filtering.FunctionAnd, filtering.FunctionFuzzyAnd, filtering.FunctionOr, filtering.FunctionNot:
+	default:
+		return e
+	}
+	args := make([]*expr.Expr, len(call.GetArgs()))
+	for i, arg := range call.GetArgs() {
+		args[i] = bareScopeFields(arg)
+	}
+	return &expr.Expr{Id: e.GetId(), ExprKind: &expr.Expr_CallExpr{CallExpr: &expr.Expr_Call{Function: call.GetFunction(), Args: args}}}
 }

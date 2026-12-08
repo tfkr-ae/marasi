@@ -171,6 +171,13 @@ number, its # in capture order, then its id.
       matches pairs with highlight 3, highlight != 3 matches every other
       pair, including pairs with no highlight, highlight:* matches pairs
       with any highlight, and NOT highlight:* matches pairs with none.
+  in_scope
+      Whether the pair is in scope under the project's scope as it is
+      now, not as it was when the pair was captured. in_scope matches
+      pairs in scope and NOT in_scope (or in_scope = false) pairs out of
+      it, for example NOT in_scope AND host = "cdn.example.com". While
+      scope is switched off, every pair is in scope. A rule change
+      applies to the next query.
 
 Bare text, for example "hbGci", searches every text part, including
 notes, metadata, linked findings, linked test cases, WebSocket messages

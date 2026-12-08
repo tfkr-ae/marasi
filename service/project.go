@@ -559,6 +559,8 @@ func (lifecycle *ProjectLifecycle) prepareProject(ctx context.Context, path stri
 	if err != nil {
 		return fail(err)
 	}
+	// The in_scope query field judges stored pairs against this scope.
+	repository.SetScopeStatus(resources.Scope)
 	// Before the change callback: clients reread the merged scope on
 	// project.opened.
 	if err := lifecycle.globalScope.open(ctx, resources.Scope); err != nil {

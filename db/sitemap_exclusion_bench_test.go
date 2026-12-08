@@ -143,12 +143,12 @@ func BenchmarkSitemapExclusion(b *testing.B) {
 // condition on content_type, as it was before ticket 25.
 func sameAsPlainCondition(b *testing.B, repo *Repository, text string, exclusion []string, asOf uuid.UUID) {
 	b.Helper()
-	match, err := newTrafficMatch(text, exclusion)
+	match, err := newTrafficMatch(noScope, text, exclusion)
 	if err != nil {
 		b.Fatal(err)
 	}
 	match.add(`id <= ?`, asOf)
-	translated, err := translateTrafficQuery(text, nil, nil)
+	translated, err := translateTrafficQuery(noScope, text, nil, nil)
 	if err != nil {
 		b.Fatal(err)
 	}

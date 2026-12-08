@@ -83,6 +83,7 @@ type Store struct {
 	current  atomic.Pointer[snapshot]
 	nextID   int64 // for a memory scope
 	onChange atomic.Pointer[func(*Store, State)]
+	status   atomic.Pointer[statusMemo] // see StoredInScope
 	isGlobal atomic.Pointer[func(id string) bool]
 }
 

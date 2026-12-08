@@ -258,7 +258,7 @@ func TestTrafficRepo_TextPlanChoosesByDensity(t *testing.T) {
 		`response_body:"@example.com" OR host = "c.test"`: false,
 	} {
 		t.Run(query, func(t *testing.T) {
-			match, err := newTrafficMatch(query, nil)
+			match, err := newTrafficMatch(noScope, query, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

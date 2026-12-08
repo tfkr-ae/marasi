@@ -229,9 +229,9 @@ func TestTranslateTrafficQuery_ReportingUnionOptimization(t *testing.T) {
 		`finding.cvss_score >= 7.0 OR test_case.tags:"owasp"`,
 		`test_case.tags:* OR regex(test_case.tags, "^v2$")`,
 	} {
-		translated, err := translateTrafficQuery(query, nil, nil)
+		translated, err := translateTrafficQuery(noScope, query, nil, nil)
 		if err != nil {
-			t.Fatalf("translateTrafficQuery(%q): %v", query, err)
+			t.Fatalf("translateTrafficQuery(noScope, %q): %v", query, err)
 		}
 		if !strings.Contains(translated.where, " UNION ") {
 			t.Errorf("expected UNION optimization for %q, got SQL: %s", query, translated.where)
@@ -246,9 +246,9 @@ func TestTranslateTrafficQuery_ReportingUnionOptimization(t *testing.T) {
 		`finding.cvss_score != 7.0 OR host = "a.example"`,
 		`test_case.category != "Auth" OR host = "a.example"`,
 	} {
-		translated, err := translateTrafficQuery(query, nil, nil)
+		translated, err := translateTrafficQuery(noScope, query, nil, nil)
 		if err != nil {
-			t.Fatalf("translateTrafficQuery(%q): %v", query, err)
+			t.Fatalf("translateTrafficQuery(noScope, %q): %v", query, err)
 		}
 		if strings.Contains(translated.where, " UNION ") {
 			t.Errorf("did not expect UNION optimization for negated branch in %q, got SQL: %s", query, translated.where)

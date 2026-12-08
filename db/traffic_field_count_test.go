@@ -255,7 +255,7 @@ func TestTrafficRepo_CountTrafficByFieldForAnArmoryRun(t *testing.T) {
 	for _, narrowed := range []string{text, text + ` AND status_code = 403`, text + ` AND length = 0`} {
 		for field, key := range countFields {
 			t.Run("should read "+narrowed+" by "+field+" through the run index", func(t *testing.T) {
-				match, err := newTrafficMatch(narrowed, nil)
+				match, err := newTrafficMatch(noScope, narrowed, nil)
 				if err != nil {
 					t.Fatal(err)
 				}

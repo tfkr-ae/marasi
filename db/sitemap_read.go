@@ -123,7 +123,7 @@ func (repo *Repository) listSitemapLevels(ctx context.Context, q domain.SitemapL
 	jobs := []domain.JobName{domain.JobSitemap}
 	var match *trafficMatch
 	if q.Selection != nil {
-		m, err := newTrafficMatch(q.Selection.Text, q.Selection.Exclusion)
+		m, err := newTrafficMatch(repo.scope(), q.Selection.Text, q.Selection.Exclusion)
 		if err != nil {
 			return domain.SitemapLevels{}, err
 		}
