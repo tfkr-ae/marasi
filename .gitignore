@@ -26,3 +26,5 @@ go.work
 
 # Local verification evidence
 .agents/verification-artifacts/
+/marasi
+/cmd/marasi/marasi
