@@ -69,7 +69,7 @@ func TestScopeCheckCommand(t *testing.T) {
 			t.Fatalf("\nwanted:\nhelp before dialing\ngot:\nstdout %q, stderr %q, error %v, requests %#v", stdout, stderr, err, sent.requests())
 		}
 		stdout, stderr, err = runMarasi(binary, "--json", "--config-dir", configDir, "--instance", "work", "scope")
-		assertJSONCommandError(t, stdout, stderr, err, "marasi scope: choose check, default, disable, enable, list, or rule")
+		assertJSONCommandError(t, stdout, stderr, err, "marasi scope: choose check, default, disable, enable, exclude, include, list, or rule")
 		if len(sent.requests()) != 0 {
 			t.Fatalf("\nwanted:\nno requests\ngot:\n%#v", sent.requests())
 		}
