@@ -69,10 +69,18 @@ var scopeListCmd = &cobra.Command{
 	Short: "List the scope switch, the default policy and every rule",
 	Long: `List the scope switch, the default policy and every rule by id.
 
+Owner is project, global (a copy of one of this machine's global scope rules,
+see marasi scope global) or extension. A global copy can only be enabled or
+disabled, unless it is orphaned: this machine has no global with its id. An
+orphaned copy can also be removed.
+
 Text output prints enabled and default lines, then a table with each rule's id,
-action, owner, enabled state, patterns and note. An empty pattern prints as -.
---json prints the control API body: {"enabled", "default", "rules": [{"id",
-"action", "scheme", "host", "port", "path", "enabled", "note", "owner"}]}.`,
+action, owner (global (orphaned) for an orphaned copy), enabled state, patterns
+and note. An empty pattern prints as -. --json prints the control API body:
+{"enabled", "default", "rules": [{"id", "action", "scheme", "host", "port",
+"path", "enabled", "note", "owner", "owner_id", "orphaned"}]}, where owner_id
+names the global or extension and is absent for a project rule, and "orphaned"
+is present only on a global copy.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		response, err := runControlRequest(cmd, http.MethodGet, "/scope", "listing scope rules", nil)
@@ -311,6 +319,16 @@ type scopeRuleOutput struct {
 	Enabled bool   `json:"enabled"`
 	Note    string `json:"note"`
 	Owner   string `json:"owner"`
+	// Orphaned is present only on a global's copy.
+	Orphaned *bool `json:"orphaned"`
+}
+
+// ownerLabel is the rule's owner as the text table prints it.
+func (rule scopeRuleOutput) ownerLabel() string {
+	if rule.Orphaned != nil && *rule.Orphaned {
+		return rule.Owner + " (orphaned)"
+	}
+	return rule.Owner
 }
 
 func orDash(pattern string) string {
@@ -334,7 +352,7 @@ func writeScopeListHuman(body []byte, stdout io.Writer) error {
 	}
 	table := newListTable(stdout, "ID", "ACTION", "OWNER", "ENABLED", "SCHEME", "HOST", "PORT", "PATH", "NOTE")
 	for _, rule := range response.Rules {
-		table.row(rule.ID, rule.Action, rule.Owner, rule.Enabled, orDash(rule.Scheme), orDash(rule.Host), orDash(rule.Port), orDash(rule.Path), rule.Note)
+		table.row(rule.ID, rule.Action, rule.ownerLabel(), rule.Enabled, orDash(rule.Scheme), orDash(rule.Host), orDash(rule.Port), orDash(rule.Path), rule.Note)
 	}
 	return table.flush()
 }

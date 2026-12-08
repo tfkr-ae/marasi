@@ -23,6 +23,9 @@ type scopeRuleBody struct {
 	Note    string             `json:"note"`
 	Owner   domain.ScopeOwner  `json:"owner"`
 	OwnerID string             `json:"owner_id,omitempty"`
+	// Orphaned is set on a global's copy in a listing: true when this
+	// machine has no global with its owner_id.
+	Orphaned *bool `json:"orphaned,omitempty"`
 }
 
 // scopeBody is GET /scope and the scope.updated event: the rules by id, the
@@ -87,6 +90,10 @@ func scopeBodyFromState(state scope.State) scopeBody {
 	rules := make([]scopeRuleBody, len(state.Rules))
 	for i, rule := range state.Rules {
 		rules[i] = scopeRuleBodyFromDomain(rule)
+		if rule.Owner == domain.ScopeOwnedByGlobal {
+			orphaned := state.Orphaned(rule)
+			rules[i].Orphaned = &orphaned
+		}
 	}
 	return scopeBody{Enabled: state.Settings.Enabled, Default: state.Settings.Default, Rules: rules}
 }
@@ -263,6 +270,8 @@ func addScopeRoutes(mux routeMux, proxy *marasi.Proxy) {
 		}
 		writeJSON(w, r, http.StatusOK, response)
 	})
+
+	addScopePutRoute(mux, proxy)
 }
 
 func parseScopeRuleID(w http.ResponseWriter, r *http.Request) (int64, bool) {

@@ -68,6 +68,7 @@ var readOnlyGetRoutes = map[string][]string{
 	"GET /pairing":                           nil,
 	"GET /report/template":                   {"/report/template"},
 	"GET /scope":                             {"/scope"},
+	"GET /scope/globals":                     {"/scope/globals"},
 	"GET /status":                            nil,
 	"GET /proto/schema":                      {"/proto/schema"},
 	"GET /proto/schema/{name}":               {"/proto/schema/echo"},
