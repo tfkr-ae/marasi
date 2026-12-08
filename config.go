@@ -58,6 +58,10 @@ type Config struct {
 	// when they are added or updated, not when the file loads, so a bad hand
 	// edit fails only the route that uses it.
 	UpstreamProxies []UpstreamProxyConfig `mapstructure:"upstream_proxies"`
+	// GlobalScopeRules are the machine's global scope rules, the
+	// global_scope_rules section of marasi_config.yaml. Every project opened
+	// with this config carries a copy of each.
+	GlobalScopeRules []GlobalScopeRuleConfig `mapstructure:"global_scope_rules"`
 }
 
 // UpdatesConfig is how the installed build looks for updates.
@@ -258,6 +262,9 @@ func ReadConfig(configDir string) (*Config, error) {
 	}
 	if loaded.UpstreamProxies == nil {
 		loaded.UpstreamProxies = []UpstreamProxyConfig{}
+	}
+	if loaded.GlobalScopeRules == nil {
+		loaded.GlobalScopeRules = []GlobalScopeRuleConfig{}
 	}
 	if err := restrictConfigWithCredentials(config.ConfigFileUsed(), loaded.UpstreamProxies); err != nil {
 		return nil, err

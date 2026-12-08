@@ -78,7 +78,10 @@ type ProjectLifecycle struct {
 	waitReportDelay time.Duration
 	logAdded        func(*domain.Log)
 	// scopeChanged is called after each write to the live project's scope.
-	scopeChanged     func(scope.State)
+	scopeChanged func(scope.State)
+	// globalScope merges the machine's global scope rules into each
+	// project it opens.
+	globalScope      *globalScope
 	armoryRunUpdated func(*domain.ArmoryRun)
 	// armoryFailedAttemptRecorded announces each failed attempt a run stores.
 	armoryFailedAttemptRecorded func(*domain.ArmoryFailedAttempt)
@@ -108,6 +111,7 @@ func NewProjectLifecycle(proxy *marasi.Proxy, configDir string, wordlists wordli
 		extensionOptions: extensionOptions,
 		lock:             acquireProjectOwnership,
 		gate:             newProjectGate(),
+		globalScope:      newGlobalScope(configDir),
 	}
 	lifecycle.prepare = lifecycle.prepareProject
 	lifecycle.jobBatch = runJobBatch
@@ -550,6 +554,11 @@ func (lifecycle *ProjectLifecycle) prepareProject(ctx context.Context, path stri
 
 	resources.Scope, err = scope.Open(repository)
 	if err != nil {
+		return fail(err)
+	}
+	// Before the change callback: clients reread the merged scope on
+	// project.opened.
+	if err := lifecycle.globalScope.open(ctx, resources.Scope); err != nil {
 		return fail(err)
 	}
 	// Only the live scope is announced: a project that is still opening

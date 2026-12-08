@@ -7,6 +7,7 @@ Users manage the open project's scope (its rules, default policy and switch) and
 - List the switch, the default policy and every rule with `scope list`.
 - Add, update and remove project rules with `scope rule add|update|remove`.
 - Set the default policy with `scope default in|out`; switch scope with `scope enable|disable`.
+- Keep machine-wide global scope rules with `scope global list|add|update|remove`; each open project carries a copy (owner `global`, `owner_id` the global's id, `orphaned`).
 - Check one URL with `scope check <url>`: the verdict, the deciding rule and `scope_enabled`.
 - Follow changes live with `events`: `scope.updated`.
 
@@ -23,6 +24,8 @@ Run `scope rule add include --host '(.*\.)?target\.example' --note target --json
 Proxy a request to an origin the rules put out of scope and require it to reach the origin and not appear in `traffic list`. Run `scope disable`, send it again, and require it stored. Run `scope rule update <id> --disable` and `scope rule remove <id>` and require `scope list` to show each change.
 
 Run `scope rule add include --host '('` and require failure with `adding scope rule: invalid_scope_rule: invalid scope rule: host pattern: error parsing regexp: missing closing ): `(``.
+
+Run `scope global add exclude --host 'noise\.example' --json` and require an `id` (a UUID). `scope list --json` then requires a rule with `owner` `global`, `owner_id` that id and `orphaned` false. `scope rule remove <copy id>` and `scope rule update <copy id> --host x` fail with `scope_rule_owner_forbids`; `scope rule update <copy id> --disable` succeeds. `scope global update <id> --note changed` changes the copy's note and leaves it disabled. `scope global remove <id>` removes the copy. With a second instance on the same `--config-dir`, a global change reaches its project only when that project next opens. A project opened with another `--config-dir` shows the copy `orphaned` true, and then `scope rule remove <copy id>` succeeds.
 
 ## Gotchas
 
