@@ -59,6 +59,9 @@ var (
 	ErrWebSocketUpstreamUnavailable = errors.New("websocket upstream stream unavailable")
 )
 
+// extensionIDHeader is the internal field naming the extension that sent a request.
+const extensionIDHeader = "x-extension-id"
+
 // armoryRunID returns the Armory run ID carried by an internal request header.
 func armoryRunID(req *http.Request) (uuid.UUID, bool) {
 	runID, err := uuid.Parse(req.Header.Get(armoryRunIDHeader))
@@ -141,8 +144,11 @@ func PreventLoopModifier(proxy *Proxy, pair *Pair) error {
 }
 
 // SetupRequestModifier sets up the pair: its UUID, request time, metadata and route record.
-// It also captures internal Launchpad and Armory correlation IDs. A claimed launch's id
-// becomes the pair's UUID, and a second claim of the same launch is dropped.
+// It also captures internal Launchpad and Armory correlation IDs and the extension that sent
+// the request. A claimed launch's id becomes the pair's UUID, and a second claim of the same
+// launch is dropped. It runs before the scope decision and removes Marasi's own fields
+// (x-armory-run-id, x-marasi-metadata, x-extension-id), so no pair, in scope or out, takes
+// them upstream.
 func SetupRequestModifier(proxy *Proxy, pair *Pair) error {
 	req := pair.Request
 	requested := time.Now()
@@ -173,6 +179,10 @@ func SetupRequestModifier(proxy *Proxy, pair *Pair) error {
 		pair.ArmoryRunID = runID
 	}
 	req.Header.Del(armoryRunIDHeader)
+
+	// The extension that sent the request: its hooks run on neither half of its own pair.
+	pair.ExtensionID, _ = uuid.Parse(req.Header.Get(extensionIDHeader))
+	req.Header.Del(extensionIDHeader)
 
 	if metadataString := req.Header.Get("x-marasi-metadata"); metadataString != "" {
 		var headerMetadata map[string]any
@@ -223,7 +233,9 @@ func OverrideWaypointsModifier(proxy *Proxy, pair *Pair) error {
 // CompassRequestModifier will run the `processRequest` function in the compass extension to determine if the request is in scope.
 // After `processRequest`, it will check if the request is passed through (nil), stopped (Stop), or dropped (Drop).
 // If the compass extension is not found the modifier will return `ErrExtensionNotFound` as "compass" is considered a core extension.
-// Compass's skip decision does not apply to a launch (see compassSkips).
+// Compass's skip decision does not apply to a launch or an Armory request (see compassSkips).
+// A skipped pair is out of scope: it goes upstream as if Marasi's hooks were absent, with its
+// waypoint applied and no further modifier.
 func CompassRequestModifier(proxy *Proxy, pair *Pair) error {
 	if compassExt, ok := proxy.GetExtension("compass"); ok {
 		if !compassExt.MetadataSnapshot().Enabled {
@@ -241,6 +253,9 @@ func CompassRequestModifier(proxy *Proxy, pair *Pair) error {
 			// Continue as a err in Lua should not bring down the proxy
 		}
 		if proxy.compassSkips(pair) {
+			if err := OverrideWaypointsModifier(proxy, pair); err != nil {
+				return err
+			}
 			pair.Stop()
 			return nil
 		}
@@ -254,24 +269,17 @@ func CompassRequestModifier(proxy *Proxy, pair *Pair) error {
 	return ErrExtensionNotFound
 }
 
-// ExtensionsRequestModifier will run the `processRequest` function (if it is defined) for all the loaded extensions (except compass and checkpoint).
-// Initially the modifier will check if the request originated from an extension by reading the "x-extension-id" header. That
-// extension is recorded on the pair, so that its hooks run on neither half of its own pair.
+// ExtensionsRequestModifier will run the `processRequest` function (if it is defined) for all the loaded extensions (except compass and checkpoint),
+// but not in the extension that sent the request, which SetupRequestModifier recorded on the pair.
 // After processRequest, it will check if the request is passed through (nil), stopped (Stop), or dropped (Drop).
 func ExtensionsRequestModifier(proxy *Proxy, pair *Pair) error {
 	req := pair.Request
 	if pair.RequestBodyEnding == BodyTooLarge {
 		defer proxy.keepPassedBody(pair, &req.Body, "request")()
 	}
-	extensionID := req.Header.Get("x-extension-id")
-	pair.ExtensionID, _ = uuid.Parse(extensionID)
-
-	// header is removed after processing
-	req.Header.Del("x-extension-id")
-
 	for _, ext := range proxy.Extensions {
 		if ext.Data.Name != "checkpoint" && ext.Data.Name != "compass" && ext.MetadataSnapshot().Enabled {
-			if extensionID != ext.Data.ID.String() {
+			if pair.ExtensionID != ext.Data.ID {
 				hookReq := hookRequest(pair)
 				err := ext.CallRequestHandler(hookReq)
 				pair.Skipped = pair.Skipped || hookReq.Skip

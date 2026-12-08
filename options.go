@@ -919,8 +919,8 @@ func WithDefaultModifierPipeline() func(*Proxy) error {
 		// Request Modifiers
 		proxy.AddRequestPairModifier(MarasiPagesModifier)
 		proxy.AddRequestPairModifier(PreventLoopModifier)
-		proxy.AddRequestPairModifier(CompassRequestModifier)
 		proxy.AddRequestPairModifier(SetupRequestModifier)
+		proxy.AddRequestPairModifier(CompassRequestModifier)
 		proxy.AddRequestPairModifier(OverrideWaypointsModifier)
 		proxy.AddRequestPairModifier(ExtensionsRequestModifier)
 		proxy.AddRequestPairModifier(CheckpointRequestModifier)

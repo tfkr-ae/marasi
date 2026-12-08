@@ -27,7 +27,16 @@ import (
 // sender until it returns: a held message stops only its own direction.
 // cutOff closes when the direction is reset or cut off, which abandons a
 // hold.
+//
+// A message of a pair out of scope is forwarded as it came, undecoded,
+// unhooked, unheld and unstored.
 func (sp *streamedPair) handle(name string, d *streamedDirection, message *stream.Message, cutOff <-chan struct{}) ([]byte, error) {
+	if sp.untouched {
+		sp.mu.Lock()
+		d.messages++
+		sp.mu.Unlock()
+		return message.Raw, nil
+	}
 	raw, _, err := sp.process(name, d, message, cutOff, nil)
 	return raw, err
 }

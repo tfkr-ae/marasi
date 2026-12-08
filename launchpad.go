@@ -408,12 +408,13 @@ func (proxy *Proxy) isLaunch(pair *Pair) bool {
 // compassSkips reports whether Compass marked pair out of scope. A launch is
 // deliberate and must appear in its launchpad, so Compass runs on it but its
 // skip decision does not apply (docs/adr/2026-10-13-launches-are-tracked-and-cancellable.md): the mark is cleared and the launch
-// goes on through the pipeline. A Compass drop still applies to a launch.
+// goes on through the pipeline. An Armory request is sent on purpose too, and
+// is exempt the same way. A Compass drop still applies to both.
 func (proxy *Proxy) compassSkips(pair *Pair) bool {
 	if !pair.Skipped {
 		return false
 	}
-	if !proxy.isLaunch(pair) {
+	if !proxy.isLaunch(pair) && pair.ArmoryRunID == uuid.Nil {
 		return true
 	}
 	pair.Skipped = false

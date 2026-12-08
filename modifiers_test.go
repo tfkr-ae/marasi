@@ -778,6 +778,10 @@ func TestExtensionsRequestModifier(t *testing.T) {
 
 		req.Header.Set("x-extension-id", testExtensions["workshop"].ID.String())
 		pair := NewTestPair(req)
+		// Setup reads the sender and removes the field.
+		if err := SetupRequestModifier(proxy, pair); err != nil {
+			t.Fatalf("wanted: nil\ngot: %v", err)
+		}
 		err := ExtensionsRequestModifier(proxy, pair)
 		if err != nil {
 			t.Fatalf("wanted: nil\ngot: %v", err)
