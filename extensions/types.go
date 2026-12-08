@@ -120,10 +120,10 @@ func RegisterScopeType(extension *Runtime) {
 	funcs := []APIFunction{
 		{Name: "rules", Signature: "() -> table", Summary: "The rules by id, each a table with id, action (\"include\" or \"exclude\"), scheme, host, port and path (Go regular expressions that must match the whole part; \"\" matches anything), enabled, note, owner (\"project\", \"global\" or \"extension\"), owner_id and orphaned.", Function: func(l *lua.State) int {
 			store := lua.CheckUserData(l, 1, "scope").(*scope.Store)
-			rules := store.State().Rules
-			l.CreateTable(len(rules), 0)
-			for i, rule := range rules {
-				pushScopeRule(l, rule, scopeRuleOrphaned(extension.service, rule))
+			state := store.State()
+			l.CreateTable(len(state.Rules), 0)
+			for i, rule := range state.Rules {
+				pushScopeRule(l, rule, state.Orphaned(rule))
 				l.RawSetInt(-2, i+1)
 			}
 			return 1
@@ -228,19 +228,6 @@ func RegisterScopeType(extension *Runtime) {
 		l.PushString(b.String())
 		return 1
 	})
-}
-
-// scopeOrphans is a ProxyService that knows this machine's global scope
-// rules, and so whether a project's copy of one is orphaned.
-type scopeOrphans interface {
-	ScopeRuleOrphaned(rule domain.ScopeRule) bool
-}
-
-// scopeRuleOrphaned is whether rule is an orphaned copy (GLOSSARY): only a
-// global copy can be, and only a service that knows the globals can say.
-func scopeRuleOrphaned(service ProxyService, rule domain.ScopeRule) bool {
-	orphans, ok := service.(scopeOrphans)
-	return ok && rule.Owner == domain.ScopeOwnedByGlobal && orphans.ScopeRuleOrphaned(rule)
 }
 
 // pushScopeRule pushes rule as a table.

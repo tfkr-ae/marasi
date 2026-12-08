@@ -320,7 +320,6 @@ func (s *Store) write(change func(*snapshot) ([]domain.ScopeRule, domain.ScopeSe
 func (s *Store) writeLocked(change func(*snapshot) ([]domain.ScopeRule, domain.ScopeSettings, error)) error {
 	rules, settings, err := change(s.current.Load())
 	if errors.Is(err, errUnchanged) {
-		s.mu.Unlock()
 		return nil
 	}
 	if err != nil {

@@ -1,11 +1,9 @@
 package service
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -54,18 +52,6 @@ func (s *upstreamProxyService) extensionLogs(t *testing.T, id string) []string {
 func (s *upstreamProxyService) callExtension(t *testing.T, id, name string) (int, string) {
 	t.Helper()
 	return s.call(t, http.MethodPost, "/extension/"+id+"/call", fmt.Sprintf(`{"function":%q}`, name))
-}
-
-// reopen opens another project, then the service's project again, so its
-// extensions' scripts run again from what the project stored.
-func (s *upstreamProxyService) reopen(t *testing.T) {
-	t.Helper()
-	other := canonicalProjectPath(t, filepath.Join(t.TempDir(), "other.marasi"))
-	for _, path := range []string{other, s.project} {
-		if err := s.lifecycle.Open(context.Background(), path); err != nil {
-			t.Fatalf("opening %s: %v", path, err)
-		}
-	}
 }
 
 // reconLua adds one include rule each time it runs.
@@ -352,6 +338,28 @@ end
 		}
 		if got := service.extensionLogs(t, id); !slices.Equal(got, want) {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%s", strings.Join(want, "\n"), strings.Join(got, "\n"))
+		}
+	})
+
+	t.Run("should mark a global's copy orphaned when this machine no longer has the global", func(t *testing.T) {
+		configDir := t.TempDir()
+		first := newUpstreamProxyServiceIn(t, configDir)
+		second := newUpstreamProxyServiceIn(t, configDir)
+		kept := first.addGlobal(t, `{"action":"exclude","host":"kept\\.test"}`)
+		gone := first.addGlobal(t, `{"action":"exclude","host":"gone\\.test"}`)
+		second.reopen(t)
+		first.mustCall(t, http.MethodDelete, "/scope/globals/"+gone.ID, "")
+		second.reopen(t)
+
+		id := second.addExtension(t, "reader", `
+for _, rule in ipairs(marasi:scope():rules()) do
+  print(rule.owner .. " " .. rule.owner_id .. " " .. tostring(rule.orphaned))
+end
+`)
+
+		want := []string{"global " + kept.ID + " false", "global " + gone.ID + " true"}
+		if got := second.extensionLogs(t, id); !slices.Equal(got, want) {
+			t.Fatalf("\nwanted:\n%v\ngot:\n%v", want, got)
 		}
 	})
 
