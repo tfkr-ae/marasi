@@ -265,12 +265,17 @@ func ParseCheckURL(input string) (*url.URL, bool) {
 	if input == "" {
 		return nil, false
 	}
-	parsed, err := url.Parse(input)
-	if err != nil || parsed.Scheme == "" {
-		parsed, err = url.Parse("https://" + input)
-		if err != nil {
-			return nil, false
+	// Only an input with no scheme is read as https: one that names a
+	// scheme and fails to parse stays unparseable.
+	if !strings.Contains(input, "://") {
+		if parsed, err := url.Parse(input); err == nil && parsed.Scheme != "" {
+			return parsed, true
 		}
+		input = "https://" + input
+	}
+	parsed, err := url.Parse(input)
+	if err != nil {
+		return nil, false
 	}
 	return parsed, true
 }

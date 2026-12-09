@@ -33,6 +33,7 @@ func TestScopeCheckValidation(t *testing.T) {
 			{name: "empty URL", body: `{"url":""}`, status: http.StatusBadRequest, want: "bad_request"},
 			{name: "whitespace URL", body: `{"url":" \t "}`, status: http.StatusBadRequest, want: "bad_request"},
 			{name: "unparseable URL", body: `{"url":"https://%zz"}`, status: http.StatusBadRequest, want: "bad_request"},
+			{name: "unclosed IPv6 host", body: `{"url":"https://[::1"}`, status: http.StatusBadRequest, want: "bad_request"},
 			{name: "valid URL and missing scope", body: `{"url":"https://example.com"}`, status: http.StatusNotFound, want: "not_found"},
 		}
 		for _, test := range tests {
