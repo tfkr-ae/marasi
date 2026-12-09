@@ -256,7 +256,9 @@ func TestProtoSchemaFetch(t *testing.T) {
 		t.Parallel()
 		f := newStreamCheckpointFixture(t)
 		origin := newReflectionOrigin(t, "v1")
-		f.proxy.Scope.SetDefaultAllow(false)
+		if status, body := f.post(t, "/scope/rules", `{"action":"exclude","host":"127\\.0\\.0\\.1"}`); status != http.StatusOK {
+			t.Fatalf("adding the exclude\nwanted:\n200\ngot:\n%d %s", status, body)
+		}
 		status, body := f.post(t, "/proto/schema/fetch", fmt.Sprintf(`{"origin":%q}`, origin.URL))
 		if status != http.StatusForbidden || !strings.Contains(body, `"error":"out_of_scope"`) {
 			t.Fatalf("fetching the schema\nwanted:\n403 out_of_scope\ngot:\n%d %s", status, body)

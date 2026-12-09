@@ -27,7 +27,16 @@ import (
 // sender until it returns: a held message stops only its own direction.
 // cutOff closes when the direction is reset or cut off, which abandons a
 // hold.
+//
+// A message of a pair out of scope is forwarded as it came, undecoded,
+// unhooked, unheld and unstored.
 func (sp *streamedPair) handle(name string, d *streamedDirection, message *stream.Message, cutOff <-chan struct{}) ([]byte, error) {
+	if sp.untouched {
+		sp.mu.Lock()
+		d.messages++
+		sp.mu.Unlock()
+		return message.Raw, nil
+	}
 	raw, _, err := sp.process(name, d, message, cutOff, nil)
 	return raw, err
 }
@@ -253,7 +262,7 @@ func (sp *streamedPair) lengthRefused(name string, dropped bool) {
 // A drop or skip stops later extensions. An interrupted hook drops the
 // message; another Lua error leaves it as it was.
 func processStreamMessageExtensions(proxy *Proxy, sentBy uuid.UUID, message *stream.LiveMessage) {
-	for _, extension := range proxy.Extensions {
+	for _, extension := range proxy.LoadedExtensions() {
 		if extension == nil || extension.Data == nil || !extension.MetadataSnapshot().Enabled || extension.Data.Name == "checkpoint" {
 			continue
 		}

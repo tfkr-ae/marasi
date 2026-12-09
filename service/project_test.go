@@ -54,6 +54,7 @@ func newTestProjectLifecycle(t *testing.T, extensionOptions ...func(*extensions.
 // another instance in the same test may share.
 func newTestProjectLifecycleIn(t *testing.T, configDir string, extensionOptions ...func(*extensions.Runtime) error) (*ProjectLifecycle, *marasi.Proxy, string) {
 	t.Helper()
+	skipBuiltinScopeRules(t, configDir)
 	manager, err := wordlist.NewManager(configDir)
 	if err != nil {
 		t.Fatalf("creating wordlist manager: %v", err)

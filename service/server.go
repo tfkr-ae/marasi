@@ -19,6 +19,7 @@ import (
 	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/internal/update"
+	"github.com/tfkr-ae/marasi/scope"
 )
 
 const eventHeartbeatInterval = 15 * time.Second
@@ -138,6 +139,12 @@ func NewServer(proxy *marasi.Proxy, listener ListenerLifecycle, projects *Projec
 		}
 		projects.logAdded = func(entry *domain.Log) {
 			events.publish("log.added", proxyLogFromDomain(entry))
+		}
+		projects.scopeChanged = func(state scope.State) {
+			events.publish("scope.updated", scopeBodyFromState(state))
+		}
+		projects.globalScope.changed = func(rules []marasi.GlobalScopeRuleConfig) {
+			events.publish("scope.globals.updated", globalScopeListFromConfig(rules))
 		}
 		projects.armoryRunUpdated = func(run *domain.ArmoryRun) {
 			publishArmoryRunUpdated(events, run)

@@ -16,12 +16,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/armory"
-	"github.com/tfkr-ae/marasi/compass"
 	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/extensions"
 	"github.com/tfkr-ae/marasi/internal/filelock"
 	"github.com/tfkr-ae/marasi/report"
+	"github.com/tfkr-ae/marasi/scope"
 	"github.com/tfkr-ae/marasi/wordlist"
 )
 
@@ -45,7 +45,10 @@ var (
 type openProject struct {
 	path      string
 	resources marasi.ProjectResources
-	unlock    func() error
+	// extensionsMu guards resources.Extensions, which changes when an
+	// extension is added or removed.
+	extensionsMu sync.Mutex
+	unlock       func() error
 	// cancelJobs stops the project's background jobs, and jobsDone closes
 	// when they have returned. They are set and used only with
 	// ProjectLifecycle.mu held.
@@ -74,9 +77,14 @@ type ProjectLifecycle struct {
 	opened        func(string)
 	// waiting receives what a switch to the target project is still waiting
 	// for. waitReportDelay is how long a switch waits before it reports.
-	waiting          func(target string, waits []ProjectWait)
-	waitReportDelay  time.Duration
-	logAdded         func(*domain.Log)
+	waiting         func(target string, waits []ProjectWait)
+	waitReportDelay time.Duration
+	logAdded        func(*domain.Log)
+	// scopeChanged is called after each write to the live project's scope.
+	scopeChanged func(scope.State)
+	// globalScope merges the machine's global scope rules into each
+	// project it opens.
+	globalScope      *globalScope
 	armoryRunUpdated func(*domain.ArmoryRun)
 	// armoryFailedAttemptRecorded announces each failed attempt a run stores.
 	armoryFailedAttemptRecorded func(*domain.ArmoryFailedAttempt)
@@ -106,6 +114,7 @@ func NewProjectLifecycle(proxy *marasi.Proxy, configDir string, wordlists wordli
 		extensionOptions: extensionOptions,
 		lock:             acquireProjectOwnership,
 		gate:             newProjectGate(),
+		globalScope:      newGlobalScope(configDir),
 	}
 	lifecycle.prepare = lifecycle.prepareProject
 	lifecycle.jobBatch = runJobBatch
@@ -538,13 +547,33 @@ func (lifecycle *ProjectLifecycle) prepareProject(ctx context.Context, path stri
 		RepositoryProvider: repository,
 		onStored:           lifecycle.publishLogAdded,
 	}
-	resources := marasi.ProjectResources{Repository: logRepository, Scope: compass.NewScope(true)}
+	resources := marasi.ProjectResources{Repository: logRepository}
 	fail := func(err error) (marasi.ProjectResources, error) {
 		return resources, err
 	}
 	if err := ctx.Err(); err != nil {
 		return fail(err)
 	}
+
+	resources.Scope, err = scope.Open(repository)
+	if err != nil {
+		return fail(err)
+	}
+	// The in_scope query field judges stored pairs against this scope.
+	repository.SetScopeStatus(resources.Scope)
+	// Before the change callback: clients reread the merged scope on
+	// project.opened.
+	if err := lifecycle.globalScope.open(ctx, resources.Scope); err != nil {
+		return fail(err)
+	}
+	// Only the live scope is announced: a project that is still opening
+	// goes live only if the open succeeds, and clients reread the scope on
+	// project.opened.
+	resources.Scope.OnChange(func(store *scope.Store, state scope.State) {
+		if lifecycle.proxy.Scope == store && lifecycle.scopeChanged != nil {
+			lifecycle.scopeChanged(state)
+		}
+	})
 
 	waypoints, err := repository.GetWaypoints()
 	if err != nil {
@@ -586,10 +615,9 @@ func (lifecycle *ProjectLifecycle) prepareProject(ctx context.Context, path stri
 		if err := ctx.Err(); err != nil {
 			return fail(err)
 		}
-		executionContext, cancel := context.WithCancel(lifecycle.executionContext)
-		runtime := &extensions.Runtime{Data: stored, ExecutionContext: executionContext, CancelExecution: cancel, TrackExecution: func() func() { return lifecycle.gate.trackExtension(stored.Name) }}
+		runtime := lifecycle.newExtensionRuntime(stored)
 		resources.Extensions = append(resources.Extensions, runtime)
-		stop := context.AfterFunc(ctx, cancel)
+		stop := context.AfterFunc(ctx, runtime.CancelExecution)
 		if err := runtime.PrepareState(extensionService, lifecycle.extensionOptions); err != nil {
 			stop()
 			return fail(fmt.Errorf("preparing project extension %s: %w", stored.Name, err))
@@ -631,12 +659,12 @@ type stagedExtensionService struct {
 	configDir  string
 	client     *http.Client
 	repository marasi.RepositoryProvider
-	scope      *compass.Scope
+	scope      *scope.Store
 }
 
-func (service stagedExtensionService) GetConfigDir() (string, error)     { return service.configDir, nil }
-func (service stagedExtensionService) GetScope() (*compass.Scope, error) { return service.scope, nil }
-func (service stagedExtensionService) GetClient() (*http.Client, error)  { return service.client, nil }
+func (service stagedExtensionService) GetConfigDir() (string, error)    { return service.configDir, nil }
+func (service stagedExtensionService) GetScope() (*scope.Store, error)  { return service.scope, nil }
+func (service stagedExtensionService) GetClient() (*http.Client, error) { return service.client, nil }
 func (service stagedExtensionService) GetExtensionRepo() (domain.ExtensionRepository, error) {
 	return service.repository, nil
 }
@@ -680,7 +708,10 @@ func cleanupPreparedProject(path string, existed bool, resources marasi.ProjectR
 
 func closeProject(project *openProject) error {
 	stopJobs(project)
-	for _, runtime := range project.resources.Extensions {
+	project.extensionsMu.Lock()
+	loaded := project.resources.Extensions
+	project.extensionsMu.Unlock()
+	for _, runtime := range loaded {
 		if runtime.CancelExecution != nil {
 			runtime.CancelExecution()
 		}

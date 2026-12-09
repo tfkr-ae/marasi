@@ -78,7 +78,6 @@ func TestRequestModifiersFailClosedWhenInterrupted(t *testing.T) {
 		hookCase
 		modifier PairModifier
 	}{
-		{hookCase{"compass", "processRequest"}, CompassRequestModifier},
 		{hookCase{"workshop", "processRequest"}, ExtensionsRequestModifier},
 		{hookCase{"checkpoint", "interceptRequest"}, CheckpointRequestModifier},
 	}
@@ -149,7 +148,6 @@ func TestResponseModifiersFailClosedWhenInterrupted(t *testing.T) {
 		hookCase
 		modifier PairModifier
 	}{
-		{hookCase{"compass", "processResponse"}, CompassResponseModifier},
 		{hookCase{"workshop", "processResponse"}, ExtensionsResponseModifier},
 		{hookCase{"checkpoint", "interceptResponse"}, CheckpointResponseModifier},
 	}

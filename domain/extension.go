@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -44,7 +45,18 @@ type ExtensionRepository interface {
 	// SetExtensionEnabledByUUID sets the enabled flag for a specific extension using its UUID.
 	// It returns an error if the extension is not found.
 	SetExtensionEnabledByUUID(id uuid.UUID, enabled bool) error
+
+	// InsertExtension stores extension with no settings. It fails with
+	// ErrExtensionNameTaken when another extension has its name.
+	InsertExtension(extension *Extension) error
+
+	// DeleteExtensionByUUID removes the extension of id and its logs. It
+	// fails with sql.ErrNoRows when there is none.
+	DeleteExtensionByUUID(id uuid.UUID) error
 }
+
+// ErrExtensionNameTaken means another extension in the project has the name.
+var ErrExtensionNameTaken = errors.New("extension name taken")
 
 // Extension represents the domain model for a Lua-based extension in Marasi.
 // This struct holds all necessary information for the runtime to execute the extension,

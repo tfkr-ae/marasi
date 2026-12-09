@@ -18,7 +18,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
-	"github.com/tfkr-ae/marasi/compass"
 	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/extensions"
@@ -221,14 +220,14 @@ version = "2"`})
 
 	t.Run("should encode missing settings as an empty object", func(t *testing.T) {
 		repo, _ := preparedWorkshop(t, "")
-		id := uuid.MustParse("01937d13-9632-72aa-83b9-c10ea1abbdd6")
+		id := uuid.MustParse("01937d13-9632-7f84-add5-14ec2c2c7f43")
 		updatedAt := time.Date(2026, 9, 19, 10, 0, 0, 0, time.UTC)
 		server := newTestServer(&marasi.Proxy{ExtensionRepo: repo, Extensions: []*extensions.Runtime{
-			{Data: &domain.Extension{ID: id, Name: "compass", Enabled: true, UpdatedAt: updatedAt}},
+			{Data: &domain.Extension{ID: id, Name: "workshop", Enabled: true, UpdatedAt: updatedAt}},
 		}}, func() {})
 
 		response := requestControlAPI(server, http.MethodGet, "/extension/"+id.String(), "")
-		want := `{"id":"01937d13-9632-72aa-83b9-c10ea1abbdd6","name":"compass","enabled":true,"author":"","description":"","source_url":"","updated_at":"2026-09-19T10:00:00Z","lua_content":"","settings":{},"ui_code":"","version":""}` + "\n"
+		want := `{"id":"01937d13-9632-7f84-add5-14ec2c2c7f43","name":"workshop","enabled":true,"author":"","description":"","source_url":"","updated_at":"2026-09-19T10:00:00Z","lua_content":"","settings":{},"ui_code":"","version":""}` + "\n"
 		assertControlAPIResponse(t, response, http.StatusOK, want)
 	})
 
@@ -1597,91 +1596,42 @@ marasi.gui:update("hidden", true)`); err != nil {
 func TestScopeUpdatedEvent(t *testing.T) {
 	t.Parallel()
 
-	t.Run("should publish the whole rule list once per Lua run that changes it", func(t *testing.T) {
-		server, _, runtime, reader := openExtensionEventServer(t)
-		err := runtime.ExecuteLua(`local scope = marasi:scope()
-scope:clear_rules()
-scope:add_rule("example\\.com", "host")
-scope:add_rule("-/admin", "url")
-scope:set_default_allow(false)`)
-		if err != nil {
-			t.Fatalf("changing scope: %v", err)
+	t.Run("should publish the whole scope after each write", func(t *testing.T) {
+		server, _, _, reader := openExtensionEventServer(t)
+		writes := []struct{ method, path, body, want string }{
+			{http.MethodPost, "/scope/rules", `{"action":"include","host":"example\\.com","note":"target"}`,
+				`{"enabled":true,"default":"in","rules":[{"id":1,"action":"include","scheme":"","host":"example\\.com","port":"","path":"","enabled":true,"note":"target","owner":"project"}]}`},
+			{http.MethodPost, "/scope/rules/1", `{"enabled":false}`,
+				`{"enabled":true,"default":"in","rules":[{"id":1,"action":"include","scheme":"","host":"example\\.com","port":"","path":"","enabled":false,"note":"target","owner":"project"}]}`},
+			{http.MethodPost, "/scope/default", `{"default":"out"}`,
+				`{"enabled":true,"default":"out","rules":[{"id":1,"action":"include","scheme":"","host":"example\\.com","port":"","path":"","enabled":false,"note":"target","owner":"project"}]}`},
+			{http.MethodPost, "/scope/enabled", `{"enabled":false}`,
+				`{"enabled":false,"default":"out","rules":[{"id":1,"action":"include","scheme":"","host":"example\\.com","port":"","path":"","enabled":false,"note":"target","owner":"project"}]}`},
+			{http.MethodDelete, "/scope/rules/1", "",
+				`{"enabled":false,"default":"out","rules":[]}`},
 		}
-		want := `{"default_allow":false,"include":[{"pattern":"example\\.com","match_type":"host"}],"exclude":[{"pattern":"/admin","match_type":"url"}]}`
-		got := nextHTTPServiceEvent(t, reader)
-		if got.name != "scope.updated" || string(got.data) != want {
-			t.Fatalf("\nwanted:\nscope.updated %s\ngot:\n%s %s", want, got.name, got.data)
+		for _, write := range writes {
+			if response := requestControlAPI(server, write.method, write.path, write.body); response.Code != http.StatusOK {
+				t.Fatalf("%s %s\nwanted:\n200\ngot:\n%d %s", write.method, write.path, response.Code, response.Body.String())
+			}
+			got := nextHTTPServiceEvent(t, reader)
+			if got.name != "scope.updated" || string(got.data) != write.want {
+				t.Fatalf("%s %s\nwanted:\nscope.updated %s\ngot:\n%s %s", write.method, write.path, write.want, got.name, got.data)
+			}
+			assertControlAPIResponse(t, requestControlAPI(server, http.MethodGet, "/scope", ""), http.StatusOK, write.want+"\n")
 		}
-		assertControlAPIResponse(t, requestControlAPI(server, http.MethodGet, "/scope", ""), http.StatusOK, want+"\n")
+	})
 
-		// A run that only reads the scope publishes nothing; the next event
-		// is the marker update.
-		if err := runtime.ExecuteLua(`assert(not marasi:scope():matches_string("other.test", "host"))
-marasi.gui:update("marker", true)`); err != nil {
-			t.Fatalf("reading scope: %v", err)
+	t.Run("should publish nothing for a refused write", func(t *testing.T) {
+		server, _, runtime, reader := openExtensionEventServer(t)
+		if response := requestControlAPI(server, http.MethodPost, "/scope/rules", `{"action":"include","host":"("}`); response.Code != http.StatusBadRequest {
+			t.Fatalf("\nwanted:\n400\ngot:\n%d %s", response.Code, response.Body.String())
+		}
+		if err := runtime.ExecuteLua(`marasi.gui:update("marker", true)`); err != nil {
+			t.Fatal(err)
 		}
 		if got := nextHTTPServiceEvent(t, reader); got.name != "extension.gui.updated" {
 			t.Fatalf("\nwanted:\nextension.gui.updated\ngot:\n%s %s", got.name, got.data)
-		}
-	})
-
-	t.Run("should publish nothing for a scope that is not live", func(t *testing.T) {
-		conn, err := db.New(filepath.Join(t.TempDir(), "project.marasi"), slog.New(slog.NewTextHandler(io.Discard, nil)))
-		if err != nil {
-			t.Fatalf("opening project db: %v", err)
-		}
-		repo := db.NewProxyRepo(conn)
-		t.Cleanup(func() { repo.Close() })
-		stored, err := repo.GetExtensionByUUID(uuid.MustParse("01937d13-9632-7f84-add5-14ec2c2c7f43"))
-		if err != nil {
-			t.Fatalf("getting workshop: %v", err)
-		}
-		stored.LuaContent = ""
-		// The runtime's proxy holds the scope Lua changes, as an opening
-		// project's does; live is the scope the instance serves.
-		opening, live := compass.NewScope(true), compass.NewScope(true)
-		events := newEventBroadcaster()
-		subscriber := events.subscribe()
-		defer events.unsubscribe(subscriber)
-		runtime := &extensions.Runtime{Data: stored}
-		liveScope := func() (*compass.Scope, error) { return live, nil }
-		if err := runtime.PrepareState(&marasi.Proxy{ExtensionRepo: repo, Scope: opening}, []func(*extensions.Runtime) error{extensionEvents(events, liveScope)}); err != nil {
-			t.Fatalf("preparing workshop: %v", err)
-		}
-
-		if err := runtime.ExecuteLua(`marasi:scope():add_rule("opening\\.test", "host")`); err != nil {
-			t.Fatalf("changing scope: %v", err)
-		}
-		select {
-		case event := <-subscriber.events:
-			t.Fatalf("\nwanted:\nno event\ngot:\n%s %s", event.name, event.data)
-		default:
-		}
-
-		live = opening
-		if err := runtime.ExecuteLua(`marasi:scope():add_rule("live\\.test", "host")`); err != nil {
-			t.Fatalf("changing scope: %v", err)
-		}
-		select {
-		case event := <-subscriber.events:
-			if event.name != "scope.updated" {
-				t.Fatalf("\nwanted:\nscope.updated\ngot:\n%s %s", event.name, event.data)
-			}
-		default:
-			t.Fatal("\nwanted:\nscope.updated once the scope is live\ngot:\nno event")
-		}
-	})
-
-	t.Run("should publish a change even when the Lua run then fails", func(t *testing.T) {
-		_, _, runtime, reader := openExtensionEventServer(t)
-		err := runtime.ExecuteLua(`marasi:scope():add_rule("kept\\.test", "host")
-error("after the change")`)
-		if err == nil {
-			t.Fatal("\nwanted:\nan error\ngot:\nnil")
-		}
-		got := nextHTTPServiceEvent(t, reader)
-		if got.name != "scope.updated" || !strings.Contains(string(got.data), `{"pattern":"kept\\.test","match_type":"host"}`) {
-			t.Fatalf("\nwanted:\nscope.updated with kept\\.test\ngot:\n%s %s", got.name, got.data)
 		}
 	})
 }

@@ -15,11 +15,12 @@ import (
 
 	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
+	"github.com/tfkr-ae/marasi/scope"
 )
 
 // BenchmarkProxyCapture measures one proxied, captured pair end to end: a
 // keep-alive client sends through the proxy with the default modifier
-// pipeline and the seeded extensions to a local origin, and the pair is
+// pipeline, the seeded extensions and scope on to a local origin, and the pair is
 // stored in a project on disk, as the app runs it. ns/op is the time per
 // pair, client to origin and back, capture included.
 //
@@ -103,6 +104,22 @@ func serveCaptureBenchProxy(b *testing.B) *http.Client {
 	if err != nil {
 		repository.Close()
 		b.Fatalf("creating proxy: %v", err)
+	}
+	// Scope is on, with excludes like the Chrome noise rules a project
+	// carries, so each pair pays for a decision that scans them all.
+	proxy.Scope, err = scope.Open(repository)
+	if err != nil {
+		b.Fatalf("opening the scope: %v", err)
+	}
+	for _, rule := range []domain.ScopeRule{
+		{Host: `.*\.gstatic\.com`}, {Host: `.*\.googleapis\.com`}, {Path: `/complete/search.*`},
+		{Path: `.*GetAsyncData.*`}, {Path: `/optimizationguide.*`}, {Path: `.*tbn:ANd9Gc.*`},
+		{Host: `android\.clients\.google\.com`}, {Host: `accounts\.google\.com`, Path: `/ListAccounts.*`}, {Host: `.*\.gvt1\.com`},
+	} {
+		rule.Action, rule.Enabled = domain.ScopeExclude, true
+		if _, err := proxy.Scope.CreateRule(rule); err != nil {
+			b.Fatal(err)
+		}
 	}
 	listener, err := proxy.GetListener("127.0.0.1", "0")
 	if err != nil {

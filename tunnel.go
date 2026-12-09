@@ -61,11 +61,10 @@ func (proxy *Proxy) admitTunnel(req *http.Request, internal bool) error {
 		return err
 	}
 	release()
-	// Compass scope and the loop check judge each request inside the tunnel,
-	// so neither refuses a tunnel, as before.
-	inScope := proxy.Scope == nil || proxy.Scope.Matches(req)
-	if loop := proxy.targetsListener(req); (loop || !inScope) && proxy.Logger != nil {
-		proxy.Logger.Debug("admitting tunnel; its requests are judged one by one", "host", req.Host, "in_scope", inScope, "loop", loop)
+	// Scope and the loop check judge each request inside the tunnel, so
+	// neither refuses a tunnel.
+	if proxy.targetsListener(req) && proxy.Logger != nil {
+		proxy.Logger.Debug("admitting tunnel; its requests are judged one by one", "host", req.Host, "loop", true)
 	}
 	return nil
 }

@@ -8,8 +8,8 @@ import (
 	"testing"
 
 	"github.com/Shopify/go-lua"
-	"github.com/tfkr-ae/marasi/compass"
 	"github.com/tfkr-ae/marasi/domain"
+	"github.com/tfkr-ae/marasi/scope"
 )
 
 func TestMarasiLog(t *testing.T) {
@@ -264,9 +264,9 @@ func TestMarasiBuilder(t *testing.T) {
 func TestMarasiScope(t *testing.T) {
 	t.Run("marasi:scope() should return the scope user data", func(t *testing.T) {
 		ext, mockProxy := setupTestExtension(t, "")
-		want := compass.NewScope(true)
+		want := scope.NewMemory()
 
-		mockProxy.GetScopeFunc = func() (*compass.Scope, error) {
+		mockProxy.GetScopeFunc = func() (*scope.Store, error) {
 			return want, nil
 		}
 
@@ -291,7 +291,7 @@ func TestMarasiScope(t *testing.T) {
 	t.Run("marasi:scope() should return nil and log error if GetScope fails", func(t *testing.T) {
 		ext, mockProxy := setupTestExtension(t, "")
 
-		mockProxy.GetScopeFunc = func() (*compass.Scope, error) {
+		mockProxy.GetScopeFunc = func() (*scope.Store, error) {
 			return nil, errors.New("scope error")
 		}
 
@@ -316,24 +316,6 @@ func TestMarasiScope(t *testing.T) {
 
 		if !strings.Contains(errStr, "getting scope : scope error") {
 			t.Errorf("wanted:\nerror containing 'getting scope : scope error'\ngot:\n%v", errStr)
-		}
-	})
-
-	t.Run("marasi:scope() interaction should modify core scope", func(t *testing.T) {
-		ext, proxy := setupTestExtension(t, "")
-		coreScope, _ := proxy.GetScope()
-
-		script := `
-			local s = marasi:scope()
-			s:add_rule("marasi.app", "host")
-		`
-		err := ext.ExecuteLua(script)
-		if err != nil {
-			t.Fatalf("executing lua: %v", err)
-		}
-
-		if !coreScope.MatchesString("marasi.app", "host") {
-			t.Errorf("wanted:\ntrue\ngot:\nfalse")
 		}
 	})
 }

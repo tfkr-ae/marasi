@@ -190,6 +190,8 @@ type trafficMatch struct {
 	// provenance holds positive content and cross-source predicates for
 	// matched_in, or nil when the query has none.
 	provenance *matchProvenance
+	// scope is the repository whose live scope in_scope asks.
+	scope scopeRef
 }
 
 // jobs returns the background jobs whose progress changes which pairs m
@@ -216,20 +218,20 @@ func listCompleteness(q sqlx.Queryer, m trafficMatch) (map[domain.JobName]bool, 
 
 // newTrafficMatch translates text and normalises exclusion. An invalid query
 // or exclusion returns a *domain.QueryError.
-func newTrafficMatch(text string, exclusion []string) (trafficMatch, error) {
-	return newTrafficMatchAfter(text, exclusion, nil)
+func newTrafficMatch(scope scopeRef, text string, exclusion []string) (trafficMatch, error) {
+	return newTrafficMatchAfter(scope, text, exclusion, nil)
 }
 
 // newTrafficMatchAfter is newTrafficMatch for a read of only the pairs
 // with an id above after, which it adds as a condition when set.
-func newTrafficMatchAfter(text string, exclusion []string, after *uuid.UUID) (trafficMatch, error) {
-	return newPlannedTrafficMatch(text, exclusion, after, nil)
+func newTrafficMatchAfter(scope scopeRef, text string, exclusion []string, after *uuid.UUID) (trafficMatch, error) {
+	return newPlannedTrafficMatch(scope, text, exclusion, after, nil)
 }
 
 // newPlannedTrafficMatch is newTrafficMatchAfter for a list read, whose text
 // conditions on heads and bodies planner may make walk.
-func newPlannedTrafficMatch(text string, exclusion []string, after *uuid.UUID, planner *textPlanner) (trafficMatch, error) {
-	translated, err := translateTrafficQuery(text, after, planner)
+func newPlannedTrafficMatch(scope scopeRef, text string, exclusion []string, after *uuid.UUID, planner *textPlanner) (trafficMatch, error) {
+	translated, err := translateTrafficQuery(scope, text, after, planner)
 	if err != nil {
 		return trafficMatch{}, err
 	}
@@ -237,7 +239,7 @@ func newPlannedTrafficMatch(text string, exclusion []string, after *uuid.UUID, p
 	if err != nil {
 		return trafficMatch{}, err
 	}
-	match := trafficMatch{sitemap: translated.sitemap, text: translated.text, walked: translated.walked, provenance: translated.provenance}
+	match := trafficMatch{scope: scope, sitemap: translated.sitemap, text: translated.text, walked: translated.walked, provenance: translated.provenance}
 	if translated.where != "" {
 		match.add(translated.where, translated.args...)
 	}
@@ -258,7 +260,7 @@ func ValidateTrafficQuery(text string, exclusion []string, orderBy string) error
 	if _, err := parseTrafficOrderBy(orderBy); err != nil {
 		return err
 	}
-	_, err := newTrafficMatch(text, exclusion)
+	_, err := newTrafficMatch(noScope, text, exclusion)
 	return err
 }
 
@@ -317,7 +319,7 @@ func (repo *Repository) ListTrafficContext(ctx context.Context, q domain.Traffic
 	if err != nil {
 		return domain.TrafficPage{}, err
 	}
-	match, err := newTrafficMatch(q.Text, q.Exclusion)
+	match, err := newTrafficMatch(repo.scope(), q.Text, q.Exclusion)
 	if err != nil {
 		return domain.TrafficPage{}, err
 	}
@@ -477,7 +479,7 @@ func (repo *Repository) textPlanner(ctx context.Context, q domain.TrafficQuery, 
 		cap = repo.walkCap
 	}
 	planner := &textPlanner{ctx: ctx, q: repo.reader, force: repo.textPlan, limit: q.Limit + 1, cap: cap}
-	walk, err := newPlannedTrafficMatch(q.Text, q.Exclusion, nil, planner)
+	walk, err := newPlannedTrafficMatch(match.scope, q.Text, q.Exclusion, nil, planner)
 	if err != nil {
 		return nil, err
 	}
@@ -542,7 +544,7 @@ func walkSegment(ctx context.Context, tx *sqlx.Tx, q domain.TrafficQuery, sort t
 		}
 	}
 	planner.window = win
-	walk, err := newPlannedTrafficMatch(q.Text, q.Exclusion, nil, planner)
+	walk, err := newPlannedTrafficMatch(index.scope, q.Text, q.Exclusion, nil, planner)
 	if err != nil {
 		return nil, err
 	}

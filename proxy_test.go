@@ -64,6 +64,22 @@ type testArmoryEntryRepository struct {
 type testProxyArmoryService struct {
 	ArmoryService
 	repository domain.ArmoryRepository
+	active     []uuid.UUID
+}
+
+func (service *testProxyArmoryService) ActiveRunIDs() []uuid.UUID {
+	return service.active
+}
+
+func (service *testProxyArmoryService) Shutdown() {}
+
+// liveArmoryRun gives the proxy an Armory with runID live, so a request
+// naming it is taken as the run's.
+func liveArmoryRun(runID uuid.UUID) func(*Proxy) error {
+	return func(proxy *Proxy) error {
+		proxy.Armory = &testProxyArmoryService{active: []uuid.UUID{runID}}
+		return nil
+	}
 }
 
 func (repository *testArmoryTrafficRepository) InsertRequest(request *domain.ProxyRequest) error {
@@ -92,7 +108,7 @@ func TestProxy_SendArmoryRequest(t *testing.T) {
 	t.Run("should send the raw text through the proxy with armory correlation", func(t *testing.T) {
 		runID := uuid.Must(uuid.NewV7())
 		origin := newWireOrigin(t)
-		h := startLaunchHarness(t)
+		h := startLaunchHarness(t, liveArmoryRun(runID))
 		raw := "POST /submit HTTP/1.1\r\nHost: " + origin.addr + "\r\ncontent-length: 100\r\n\r\npayload"
 
 		if err := h.proxy.SendArmoryRequest(context.Background(), raw, runID, false); err != nil {

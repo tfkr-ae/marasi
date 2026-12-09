@@ -4,7 +4,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/tfkr-ae/marasi/compass"
 	"github.com/tfkr-ae/marasi/extensions"
 )
 
@@ -45,10 +44,10 @@ type extensionUI struct {
 // extension marasi.gui and announces its print lines and marasi.gui calls on
 // /events, which is how a client of a service instance draws extension UI.
 func (l *listenerLifecycle) ExtensionEvents(runtime *extensions.Runtime) error {
-	return extensionEvents(l.events, l.proxy.GetScope)(runtime)
+	return extensionEvents(l.events)(runtime)
 }
 
-func extensionEvents(events *eventBroadcaster, liveScope func() (*compass.Scope, error)) func(*extensions.Runtime) error {
+func extensionEvents(events *eventBroadcaster) func(*extensions.Runtime) error {
 	return func(runtime *extensions.Runtime) error {
 		// A disabled extension still runs when called, but announces nothing
 		// (docs/adr/2026-10-06-extension-enabled-honored.md).
@@ -62,20 +61,6 @@ func extensionEvents(events *eventBroadcaster, liveScope func() (*compass.Scope,
 		err := extensions.ExtensionWithLogHandler(func(entry extensions.ExtensionLog) error {
 			publish("extension.log", extensionLogEvent{ID: id, Name: name, Time: entry.Time, Text: entry.Text})
 			return nil
-		})(runtime)
-		if err != nil {
-			return err
-		}
-		// Scope rules belong to the project, not the extension, so a change
-		// is announced whether or not the extension that made it is enabled.
-		// Only the live scope is announced: while a project opens, its Compass
-		// fills a scope that goes live only if the open succeeds, and clients
-		// reread the scope on project.opened.
-		err = extensions.ExtensionWithScopeChangeHandler(func(scope *compass.Scope) {
-			if live, err := liveScope(); err != nil || live != scope {
-				return
-			}
-			events.publish("scope.updated", scopeListFromScope(scope))
 		})(runtime)
 		if err != nil {
 			return err

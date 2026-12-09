@@ -21,8 +21,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
-	"github.com/tfkr-ae/marasi/compass"
 	"github.com/tfkr-ae/marasi/db"
+	"github.com/tfkr-ae/marasi/scope"
 	marasiws "github.com/tfkr-ae/marasi/websocket"
 )
 
@@ -1118,7 +1118,7 @@ func newWebSocketControlFixture(t *testing.T, upstreamFrames ...chan marasiws.Fr
 		_ = repository.Close()
 		t.Fatalf("creating proxy: %v", err)
 	}
-	proxy.Scope = compass.NewScope(true)
+	proxy.Scope = scope.NewMemory()
 	proxy.Waypoints = make(map[string]string)
 	if err := proxy.WithOptions(
 		marasi.WithExtensions(defaultExtensions),

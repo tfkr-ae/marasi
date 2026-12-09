@@ -25,8 +25,8 @@ const (
 // they are the one part of the reference that is not recorded at registration.
 var hooks = []Entry{
 	{Name: hookStartup, Signature: "()", Summary: "Called once after the extension's source runs. An error stops the extension from loading."},
-	{Name: hookProcessRequest, Signature: "(request: req)", Summary: "Called for each request before it is sent upstream. Change the request in place, or call request:drop() or request:skip(). compass runs first, then other enabled extensions. Not called in checkpoint."},
-	{Name: hookProcessResponse, Signature: "(response: res)", Summary: "Called for each response before it reaches the client. Change the response in place, or call response:drop() or response:skip(). compass runs first, then other enabled extensions. Not called in checkpoint."},
+	{Name: hookProcessRequest, Signature: "(request: req)", Summary: "Called for each in-scope request before it is sent upstream. Change the request in place, or call request:drop() or request:skip(). An out-of-scope request never reaches it. Not called in checkpoint."},
+	{Name: hookProcessResponse, Signature: "(response: res)", Summary: "Called for each response to an in-scope request before it reaches the client. Change the response in place, or call response:drop() or response:skip(). Not called in checkpoint."},
 	{Name: hookProcessWebSocketMessage, Signature: "(message: wsmsg)", Summary: "Called for each WebSocket message in either direction. Change the message in place, or call message:drop() or message:skip(). Called in enabled extensions other than checkpoint."},
 	{Name: hookProcessStreamMessage, Signature: "(message: streammsg)", Summary: "Called for each stream message of a streamed pair, such as each gRPC message, in either direction, before it is forwarded. Change the message in place, or call message:drop() or message:skip(). On a direction whose head declares a length, a change to the length is ignored. Called in enabled extensions other than checkpoint."},
 	{Name: hookInterceptRequest, Signature: "(request: req) -> boolean", Summary: "Called only in checkpoint. Return true to hold the request for review."},

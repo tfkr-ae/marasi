@@ -22,9 +22,9 @@ import (
 	"golang.org/x/net/http2/h2c"
 
 	"github.com/tfkr-ae/marasi"
-	"github.com/tfkr-ae/marasi/compass"
 	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
+	"github.com/tfkr-ae/marasi/scope"
 )
 
 // grpcFrame is payload in a gRPC envelope with flags 0.
@@ -101,7 +101,7 @@ func newStreamFixture(t *testing.T, contentType string, originOf func(received c
 	if err != nil {
 		t.Fatal(err)
 	}
-	proxy.Scope = compass.NewScope(true)
+	proxy.Scope = scope.NewMemory()
 	proxy.Waypoints = make(map[string]string)
 	if err := proxy.WithOptions(
 		marasi.WithExtensions(append(builtIn, extensions...)),

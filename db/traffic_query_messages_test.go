@@ -412,9 +412,9 @@ func TestTrafficRepo_WalkPlanBoundsMessageIndexByRequestID(t *testing.T) {
 	}
 
 	for _, query := range []string{`"@example.com"`, `"bbbbbb"`} {
-		translated, err := translateTrafficQuery(query, nil, planner)
+		translated, err := translateTrafficQuery(noScope, query, nil, planner)
 		if err != nil {
-			t.Fatalf("translateTrafficQuery(%q): %v", query, err)
+			t.Fatalf("translateTrafficQuery(noScope, %q): %v", query, err)
 		}
 		if !translated.walked {
 			t.Fatalf("expected walked=true for %q", query)
@@ -448,9 +448,9 @@ func TestTrafficRepo_WalkPlanBoundsMessageIndexByRequestID(t *testing.T) {
 			hasMsgRange: false,
 		},
 	}
-	translated, err := translateTrafficQuery(`"@example.com"`, nil, emptyPlanner)
+	translated, err := translateTrafficQuery(noScope, `"@example.com"`, nil, emptyPlanner)
 	if err != nil {
-		t.Fatalf("translateTrafficQuery(empty msg window): %v", err)
+		t.Fatalf("translateTrafficQuery(noScope, empty msg window): %v", err)
 	}
 	if !strings.Contains(translated.where, "SELECT request_id FROM message_index_key WHERE 0") {
 		t.Fatalf("expected empty message window to skip message_index, got SQL:\n%s", translated.where)
@@ -486,9 +486,9 @@ func TestTranslateTrafficQuery_MessageUnionAndTextFlags(t *testing.T) {
 		{query: `NOT websocket:* OR host = "a.example"`, wantUnion: false, wantText: false},
 		{query: `NOT websocket_message:* OR host = "a.example"`, wantUnion: false, wantText: false},
 	} {
-		translated, err := translateTrafficQuery(tc.query, nil, nil)
+		translated, err := translateTrafficQuery(noScope, tc.query, nil, nil)
 		if err != nil {
-			t.Fatalf("translateTrafficQuery(%q): %v", tc.query, err)
+			t.Fatalf("translateTrafficQuery(noScope, %q): %v", tc.query, err)
 		}
 		if gotUnion := strings.Contains(translated.where, " UNION "); gotUnion != tc.wantUnion {
 			t.Errorf("%q: UNION=%v, want %v (SQL: %s)", tc.query, gotUnion, tc.wantUnion, translated.where)

@@ -89,6 +89,59 @@ func TestExtensionCommands(t *testing.T) {
 		}
 	})
 
+	t.Run("should add an extension from a file and name its id on stderr", func(t *testing.T) {
+		configDir := serviceConfigDir(t)
+		luaFile := filepath.Join(t.TempDir(), "recon.lua")
+		if err := os.WriteFile(luaFile, []byte("print(1)\n"), 0o600); err != nil {
+			t.Fatalf("writing lua file: %v", err)
+		}
+		addedID := "0193a000-0000-7000-8000-000000000001"
+		response := `{"id":"` + addedID + `","name":"recon","enabled":true,"lua_content":"print(1)\n","settings":{}}` + "\n"
+		sent := startCannedControlAPI(t, configDir, "add", http.StatusOK, response)
+
+		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "add", "extension", "add", "recon", "--file", luaFile, "--description", "finds hosts")
+		got := sent.snapshot()
+		wantBody := `{"name":"recon","lua_content":"print(1)\n","description":"finds hosts"}`
+		if err != nil || stdout != "" || stderr != "extension recon added as "+addedID+"\n" || got.Method != http.MethodPost || got.Path != "/extension" || got.Body != wantBody {
+			t.Fatalf("\nwanted:\nPOST /extension body %q, empty stdout, the id on stderr\ngot:\n%s %s body %q, stdout %q, stderr %q, error %v", wantBody, got.Method, got.Path, got.Body, stdout, stderr, err)
+		}
+
+		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "add", "extension", "add", "recon", "--file", luaFile, "--json")
+		if err != nil || stdout != response || stderr != "" {
+			t.Fatalf("\nwanted:\nthe API body on stdout\ngot:\nstdout %q, stderr %q, error %v", stdout, stderr, err)
+		}
+	})
+
+	t.Run("should remove an extension and write success on stderr", func(t *testing.T) {
+		configDir := serviceConfigDir(t)
+		removedID := "0193a000-0000-7000-8000-000000000001"
+		response := `{"id":"` + removedID + `","name":"recon"}` + "\n"
+		sent := startCannedControlAPI(t, configDir, "remove", http.StatusOK, response)
+
+		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "remove", "extension", "remove", removedID)
+		got := sent.snapshot()
+		if err != nil || stdout != "" || stderr != "extension "+removedID+" removed\n" || got.Method != http.MethodDelete || got.Path != "/extension/"+removedID || got.Body != "" {
+			t.Fatalf("\nwanted:\nDELETE /extension/%s, success on stderr\ngot:\n%s %s body %q, stdout %q, stderr %q, error %v", removedID, got.Method, got.Path, got.Body, stdout, stderr, err)
+		}
+	})
+
+	t.Run("should document add and remove refusals in help", func(t *testing.T) {
+		for command, codes := range map[string][]string{
+			"add":    {"--file", "extension_name_taken", "lua_error", "scope rule"},
+			"remove": {"extension_built_in", "scope rules it owns"},
+		} {
+			stdout, _, err := runMarasi(binary, "extension", command, "--help")
+			if err != nil {
+				t.Fatalf("%s --help: %v", command, err)
+			}
+			for _, code := range codes {
+				if !strings.Contains(stdout, code) {
+					t.Errorf("\nwanted:\nextension %s --help to mention %q\ngot:\n%s", command, code, stdout)
+				}
+			}
+		}
+	})
+
 	t.Run("should update lua from piped stdin", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
 		lua := []byte("print(2)")
@@ -392,14 +445,12 @@ func TestExtensionCommandLifecycle(t *testing.T) {
 		t.Fatalf("starting service: %v", err)
 	}
 
-	compassID := "01937d13-9632-72aa-83b9-c10ea1abbdd6"
 	checkpointID := "01937d13-9632-75b1-9e73-c5129b06fa8c"
 	workshopID := "01937d13-9632-7f84-add5-14ec2c2c7f43"
 
 	stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "list")
 	header := "ID                                    NAME        STATE\n"
 	wantList := header +
-		compassID + "  compass     enabled\n" +
 		checkpointID + "  checkpoint  enabled\n" +
 		workshopID + "  workshop    enabled\n" +
 		header
@@ -429,11 +480,10 @@ func TestExtensionCommandLifecycle(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &listed); err != nil {
 		t.Fatalf("decoding extension list: %v", err)
 	}
-	if len(listed.Items) != 3 ||
-		listed.Items[0].ID != compassID || listed.Items[0].Name != "compass" ||
-		listed.Items[1].ID != checkpointID || listed.Items[1].Name != "checkpoint" ||
-		listed.Items[2].ID != workshopID || listed.Items[2].Name != "workshop" {
-		t.Fatalf("wanted seeded compass, checkpoint, workshop in id order, got %#v", listed.Items)
+	if len(listed.Items) != 2 ||
+		listed.Items[0].ID != checkpointID || listed.Items[0].Name != "checkpoint" ||
+		listed.Items[1].ID != workshopID || listed.Items[1].Name != "workshop" {
+		t.Fatalf("wanted seeded checkpoint, workshop in id order, got %#v", listed.Items)
 	}
 	for _, item := range listed.Items {
 		if item.LuaContent != nil || item.Settings != nil || item.Logs != nil || item.Core != nil {
@@ -561,7 +611,6 @@ end`
 	}
 	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "list")
 	wantDisabled := header +
-		compassID + "  compass     enabled\n" +
 		checkpointID + "  checkpoint  enabled\n" +
 		workshopID + "  workshop    disabled\n" +
 		header

@@ -46,6 +46,7 @@ type RepositoryProvider interface {
 	domain.WebSocketRepository
 	domain.StreamRepository
 	domain.ProtoSchemaRepository
+	domain.ScopeRepository
 	io.Closer
 	// RefreshStatisticsIfDue refreshes the planner statistics when captures
 	// have marked them due (docs/adr/2026-10-14-traffic-lists-sort-by-any-ledger-column.md). The database writer calls it when idle.
@@ -825,7 +826,7 @@ const responseBodyEndingMetadataKey = "response_body_ending"
 // origin cut short, with metadata.response_body_ending, when its request was
 // stored. It is admitted as project work like any response.
 func (proxy *Proxy) captureCutShortResponse(pair *Pair) {
-	if pair.ID == uuid.Nil || !pair.requestCaptured || pair.Skipped {
+	if pair.ID == uuid.Nil || !pair.requestCaptured || pair.OutOfScope {
 		return
 	}
 	if admission := pair.admission; admission != nil {
@@ -919,8 +920,8 @@ func WithDefaultModifierPipeline() func(*Proxy) error {
 		// Request Modifiers
 		proxy.AddRequestPairModifier(MarasiPagesModifier)
 		proxy.AddRequestPairModifier(PreventLoopModifier)
-		proxy.AddRequestPairModifier(CompassRequestModifier)
 		proxy.AddRequestPairModifier(SetupRequestModifier)
+		proxy.AddRequestPairModifier(ScopeRequestModifier)
 		proxy.AddRequestPairModifier(OverrideWaypointsModifier)
 		proxy.AddRequestPairModifier(ExtensionsRequestModifier)
 		proxy.AddRequestPairModifier(CheckpointRequestModifier)
@@ -931,7 +932,6 @@ func WithDefaultModifierPipeline() func(*Proxy) error {
 		proxy.AddResponsePairModifier(ResponseFilterModifier)
 		proxy.AddResponsePairModifier(WebSocketPrepareModifier)
 		proxy.AddResponsePairModifier(CompressedResponseModifier)
-		proxy.AddResponsePairModifier(CompassResponseModifier)
 		proxy.AddResponsePairModifier(ExtensionsResponseModifier)
 		proxy.AddResponsePairModifier(CheckpointResponseModifier)
 		proxy.AddResponsePairModifier(WebSocketNegotiationModifier)

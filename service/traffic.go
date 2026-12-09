@@ -538,6 +538,9 @@ func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 			Sitemap: jobCompleteness{Complete: levels.Complete[domain.JobSitemap]},
 		}
 		for i, level := range levels.Levels {
+			for j := range level.Children {
+				level.Children[j].InScope = proxy.Scope == nil || proxy.Scope.NodeInScope(level.Children[j].Name)
+			}
 			body.Levels[i] = sitemapLevel{Node: level.Node, Items: level.Children, NextCursor: level.NextCursor, Missing: level.Missing}
 		}
 		if _, ok := levels.Complete[domain.JobTrafficIndex]; ok {

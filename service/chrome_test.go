@@ -324,7 +324,7 @@ func TestChromeLockCancellation(t *testing.T) {
 	t.Run("should honor cancellation while waiting for the config file lock", func(t *testing.T) {
 		configDir := t.TempDir()
 		module := NewChrome(newChromeTestProxy(t, configDir), &statusListener{status: ListenerStatus{Status: ListenerInactive}}, io.Discard)
-		lock, err := os.OpenFile(filepath.Join(configDir, chromeConfigLockFile), os.O_RDWR|os.O_CREATE, 0600)
+		lock, err := os.OpenFile(filepath.Join(configDir, configLockFile), os.O_RDWR|os.O_CREATE, 0600)
 		if err != nil {
 			t.Fatalf("opening config lock: %v", err)
 		}

@@ -139,8 +139,8 @@ func TestTrafficSitemapLevels(t *testing.T) {
 
 	binary := buildMarasi(t)
 	body := `{"levels":[` +
-		`{"node":"","items":[{"name":"https://a.test","segment":"https://a.test","pairs":12,"errors":1,"has_children":true,"matching":3,"matching_errors":1}],"next_cursor":"opaque","missing":false},` +
-		`{"node":"https://a.test/api","items":[{"name":"https://a.test/api/v2","segment":"v2","pairs":7,"errors":0,"has_children":false,"matching":null,"matching_errors":null}],"next_cursor":null,"missing":false},` +
+		`{"node":"","items":[{"name":"https://a.test","segment":"https://a.test","pairs":12,"errors":1,"has_children":true,"matching":3,"matching_errors":1,"in_scope":true}],"next_cursor":"opaque","missing":false},` +
+		`{"node":"https://a.test/api","items":[{"name":"https://a.test/api/v2","segment":"v2","pairs":7,"errors":0,"has_children":false,"matching":null,"matching_errors":null,"in_scope":false}],"next_cursor":null,"missing":false},` +
 		`{"node":"https://gone.test","items":[],"next_cursor":null,"missing":true}` +
 		`],"sitemap":{"complete":false}}` + "\n"
 	for _, test := range []struct {
@@ -173,13 +173,13 @@ func TestTrafficSitemapLevels(t *testing.T) {
 			args := append([]string{"--config-dir", configDir, "--instance", "work", "traffic", "sitemap"}, test.args...)
 			stdout, stderr, err := runMarasi(binary, args...)
 			wantStdout := "# (origins)\n" +
-				"NAME            PAIRS  5XX  MATCHING  MATCHING 5XX  CHILDREN\n" +
-				"https://a.test  12     1    3         1             +\n" +
-				"NAME            PAIRS  5XX  MATCHING  MATCHING 5XX  CHILDREN\n" +
+				"NAME            PAIRS  5XX  MATCHING  MATCHING 5XX  SCOPE  CHILDREN\n" +
+				"https://a.test  12     1    3         1             in     +\n" +
+				"NAME            PAIRS  5XX  MATCHING  MATCHING 5XX  SCOPE  CHILDREN\n" +
 				"# https://a.test/api\n" +
-				"NAME                   PAIRS  5XX  MATCHING  MATCHING 5XX  CHILDREN\n" +
-				"https://a.test/api/v2  7      0    -         -             \n" +
-				"NAME                   PAIRS  5XX  MATCHING  MATCHING 5XX  CHILDREN\n" +
+				"NAME                   PAIRS  5XX  MATCHING  MATCHING 5XX  SCOPE  CHILDREN\n" +
+				"https://a.test/api/v2  7      0    -         -             out    \n" +
+				"NAME                   PAIRS  5XX  MATCHING  MATCHING 5XX  SCOPE  CHILDREN\n" +
 				"# https://gone.test (missing)\n"
 			wantStderr := "next_cursor=opaque node=\nnotice: the sitemap is still building; counts may be incomplete\n"
 			if err != nil || stdout != wantStdout || stderr != wantStderr {

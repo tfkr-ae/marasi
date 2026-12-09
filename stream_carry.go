@@ -128,6 +128,10 @@ type streamedPair struct {
 	id          uuid.UUID
 	extensionID uuid.UUID
 	requestName string
+	// untouched is set for a pair out of scope (decided when its request
+	// arrived): its stream messages are carried with no extension hook and
+	// no Checkpoint hold, and its trailers are never held.
+	untouched bool
 	// path is the request's path without its query, which decides its
 	// stream messages' text form (stream.TextSubject).
 	path string
@@ -213,7 +217,7 @@ func (proxy *Proxy) streamed(pair *Pair) *streamedPair {
 			path = req.URL.EscapedPath()
 		}
 		pair.stream = &streamedPair{
-			proxy: proxy, pair: pair, id: pair.ID, extensionID: pair.ExtensionID, requestName: requestName, path: path,
+			proxy: proxy, pair: pair, id: pair.ID, extensionID: pair.ExtensionID, untouched: pair.OutOfScope, requestName: requestName, path: path,
 			limit: limit, directions: make(map[string]*streamedDirection), cancelledCh: make(chan struct{}),
 		}
 	}
@@ -536,7 +540,7 @@ func (sp *streamedPair) carry(name string, d *streamedDirection, src streamSourc
 		switch {
 		case errors.Is(readErr, io.EOF):
 			trailers := src.trailers()
-			if len(trailers) > 0 && shouldInterceptTrailers(sp.proxy) {
+			if len(trailers) > 0 && !sp.untouched && shouldInterceptTrailers(sp.proxy) {
 				var abandoned bool
 				if trailers, abandoned = sp.holdTrailers(name, d, trailers, src.cutOff()); abandoned {
 					sp.end(d, streamCancelled, 0)
@@ -671,7 +675,7 @@ func (sp *streamedPair) message(id uuid.UUID, name string, d *streamedDirection,
 }
 
 // queue queues message for storage and announces it. A pair that is not
-// stored, out of scope or skipped, has its messages carried and neither
+// stored, such as one out of scope, has its messages carried and neither
 // stored nor announced.
 func (sp *streamedPair) queue(message domain.StreamMessage) {
 	if !sp.announced() {

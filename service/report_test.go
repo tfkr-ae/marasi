@@ -13,9 +13,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
-	"github.com/tfkr-ae/marasi/compass"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/report"
+	"github.com/tfkr-ae/marasi/scope"
 )
 
 func TestReportTemplateListControlAPI(t *testing.T) {
@@ -388,7 +388,7 @@ func TestReportExportRendersOpenProject(t *testing.T) {
 	server := newTestServer(&marasi.Proxy{
 		ReportGenerator: generator,
 		ReportingRepo:   repo,
-		Scope:           compass.NewScope(true),
+		Scope:           scope.NewMemory(),
 	}, func() {})
 	subscriber := server.events.subscribe()
 	defer server.events.unsubscribe(subscriber)
@@ -653,5 +653,5 @@ func newReportExportServer(t *testing.T, repo *stubExportReporting) (*Server, st
 	if err := os.WriteFile(filepath.Join(templates, "fixture.md"), []byte(reportExportFixture), 0600); err != nil {
 		t.Fatal(err)
 	}
-	return newTestServer(&marasi.Proxy{ReportGenerator: generator, ReportingRepo: repo, Scope: compass.NewScope(true)}, func() {}), templates, generator
+	return newTestServer(&marasi.Proxy{ReportGenerator: generator, ReportingRepo: repo, Scope: scope.NewMemory()}, func() {}), templates, generator
 }

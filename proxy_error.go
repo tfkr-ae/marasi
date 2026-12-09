@@ -103,7 +103,7 @@ func (proxy *Proxy) failRequestChain(pair *Pair, err error) {
 		return
 	}
 	proxy.respondWithProxyError(pair, http.StatusBadGateway, cause)
-	if pair.ID != uuid.Nil && !pair.Skipped && !pair.requestCaptured {
+	if pair.ID != uuid.Nil && !pair.OutOfScope && !pair.requestCaptured {
 		if err := WriteRequestModifier(proxy, pair); err != nil {
 			log.Printf("capturing the request of a proxy error response: %v", err)
 		}
@@ -125,7 +125,7 @@ func (proxy *Proxy) failResponseChain(pair *Pair, err error) {
 	}
 	cause := fmt.Errorf("running the response chain: %w", err)
 	proxy.respondWithProxyError(pair, http.StatusBadGateway, cause)
-	if pair.ID != uuid.Nil && pair.requestCaptured && !pair.responseCaptured && !pair.Skipped {
+	if pair.ID != uuid.Nil && pair.requestCaptured && !pair.responseCaptured && !pair.OutOfScope {
 		if err := WriteResponseModifier(proxy, pair); err != nil {
 			log.Printf("capturing a proxy error response: %v", err)
 		}

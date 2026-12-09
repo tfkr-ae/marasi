@@ -120,6 +120,10 @@ type SitemapLevelChild struct {
 	// a 5xx response, that the selection matches. Nil without a selection.
 	Matching       *int64 `json:"matching"`
 	MatchingErrors *int64 `json:"matching_errors"`
+	// InScope is the node's scope status (GLOSSARY Scope status) under the
+	// live scope, judged on the node's own URL. The service sets it; a
+	// repository read leaves it false.
+	InScope bool `json:"in_scope"`
 }
 
 // SitemapLevel is one page of one node's children in a sitemap levels read,

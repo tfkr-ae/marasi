@@ -115,15 +115,39 @@ An in-flight request, response, WebSocket message, stream message, or trailer bl
 _Avoid_: intercepted item, intercept, paused traffic, held flow
 
 **Scope**:
-The live include and exclude rules on a service instance, plus whether traffic that matches no rule is allowed. Not stored as its own record.
+The open project's scope rules, plus the default policy for traffic that matches no rule. Stored in the project and changed only through the control API, never by running code.
 _Avoid_: report scope, compass scope, filter
 
+**Compass**:
+The GUI name for the scope view. It is not an Extension and has no Lua of its own.
+_Avoid_: compass extension, using Compass as a synonym for scope
+
+**Scope status**:
+Whether a stored request/response pair is in scope under the scope as it is now. It is worked out whenever it is asked for, never stamped on the pair, so changing a rule changes the status of pairs already stored.
+_Avoid_: capture-time scope, in-scope flag
+
 **Scope rule**:
-A host or url pattern on a scope that either includes or excludes.
+A rule on a scope that either includes or excludes the requests it matches, by patterns on the scheme, host, port and path. Each pattern must match the whole of its part, and the query string is never matched. An exclude match always wins over an include match, and rules have no order. Each rule has one owner (the project, a global scope rule, or an extension) that decides whether it exists, while the project decides whether it is enabled.
 _Avoid_: filter, regex
 
+**Global scope rule**:
+A scope rule kept on an instance machine and carried into every project opened there. The project keeps its copy when it is shared. Deleting the rule also removes it from the open project, but never from other projects. Marasi ships some with fixed ids, the Chrome noise excludes, which a machine is given once and can reset to their shipped state. The shipped ones are called built-in global scope rules (`builtin` in code), but "built-in rule" alone is still avoided as a synonym for global scope rules.
+_Avoid_: built-in rule, default rule, machine rule
+
+**Orphaned copy**:
+A project's copy of a global scope rule that the instance machine does not have, because it was deleted there or came from another tester's machine. Unlike other copies, it can be deleted from the project.
+_Avoid_: stale rule, dangling rule
+
+**Default policy**:
+Whether a request that matches no scope rule is in scope or out of scope.
+_Avoid_: default allow, default deny
+
+**Out of scope**:
+What happens to a request the scope rejects: it reaches the origin as if Marasi's hooks were absent, with no extension, no Checkpoint and nothing stored. Launches and Armory runs are never out of scope, because the tester sent them on purpose.
+_Avoid_: skipped, filtered, blocked
+
 **Scope check**:
-A question to the live scope about whether a URL is in scope, together with whether Compass is enabled. It is not stored and has no id, and it does not send traffic.
+A question to the live scope about whether a URL is in scope, together with whether scope is enabled for the project. It is not stored and has no id, and it does not send traffic.
 _Avoid_: dry run, scope test, scope tester
 
 **WebSocket connection**:
@@ -263,7 +287,7 @@ A file attached to either one test case or one finding, never both, identified b
 _Avoid_: artefact, attachment
 
 **Extension**:
-A Lua program stored in the open project, identified by UUID, with a unique name. Every new project includes compass, checkpoint, and workshop.
+A Lua program stored in the open project, identified by UUID, with a unique name. Every new project includes checkpoint and workshop.
 _Avoid_: plugin, script, special extension
 
 **Hook**:

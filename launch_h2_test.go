@@ -106,8 +106,8 @@ func TestProxy_LaunchOverH2(t *testing.T) {
 
 	t.Run("should send an Armory request written as HTTP/2 over HTTP/2, its run kept off the wire", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
-		h := startViewHarness(t, viewHarnessConfig{secureOrigin: true})
 		runID := uuid.Must(uuid.NewV7())
+		h := startViewHarness(t, viewHarnessConfig{secureOrigin: true, options: []func(*Proxy) error{liveArmoryRun(runID)}})
 		raw := "GET /fuzz HTTP/2\r\n:authority: " + origin.addr + "\r\nx-payload: 1\r\n\r\n"
 
 		sent := make(chan error, 1)
@@ -131,7 +131,8 @@ func TestProxy_LaunchOverH2(t *testing.T) {
 
 	t.Run("should send a message-form gRPC Armory template as well-formed envelopes over HTTP/2 with no stale content-length, stored as a streamed pair", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
-		h := startViewHarness(t, viewHarnessConfig{secureOrigin: true})
+		runID := uuid.Must(uuid.NewV7())
+		h := startViewHarness(t, viewHarnessConfig{secureOrigin: true, options: []func(*Proxy) error{liveArmoryRun(runID)}})
 		configDir := t.TempDir()
 		wordlists, err := wordlist.NewManager(configDir)
 		if err != nil {
@@ -142,7 +143,7 @@ func TestProxy_LaunchOverH2(t *testing.T) {
 			t.Fatal(err)
 		}
 		run := &domain.ArmoryRun{
-			ID:               uuid.Must(uuid.NewV7()),
+			ID:               runID,
 			TemplateSnapshot: "POST /test.Echo/Say HTTP/2\r\n:authority: " + origin.addr + "\r\ncontent-type: application/grpc\r\nte: trailers\r\ncontent-length: 12\r\n\r\n--- message ---\n1:LEN {\"@@short@@\"}\n",
 			TemplateFraming:  "grpc",
 			UseHTTPS:         true,

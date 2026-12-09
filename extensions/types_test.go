@@ -8,518 +8,105 @@ import (
 	"net/url"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Shopify/go-lua"
 	"github.com/google/uuid"
-	"github.com/tfkr-ae/marasi/compass"
 	"github.com/tfkr-ae/marasi/core"
+	"github.com/tfkr-ae/marasi/domain"
+	"github.com/tfkr-ae/marasi/scope"
 	marasiws "github.com/tfkr-ae/marasi/websocket"
 )
 
 func TestScopeType(t *testing.T) {
-	tests := []struct {
-		name          string
-		luaCode       string
-		options       []func(*Runtime) error
-		setupScope    func() *compass.Scope
-		validatorFunc func(t *testing.T, scope *compass.Scope, ext *Runtime, got any)
-	}{
-		{
-			name: "scope:add_rule should add inclusion rule if '-' prefix is not found",
-			luaCode: `
-				local s = marasi:scope()
-				s:add_rule("marasi\\.app", "host")
-			`,
-			setupScope: func() *compass.Scope { return compass.NewScope(false) },
-			validatorFunc: func(t *testing.T, scope *compass.Scope, ext *Runtime, got any) {
-				pattern, err := regexp.Compile(`marasi\.app`)
-				if err != nil {
-					t.Fatalf("compiling regex")
-				}
-				want := map[string]compass.Rule{
-					"marasi\\.app|host": {
-						Pattern:   pattern,
-						MatchType: "host",
-					},
-				}
-
-				if len(scope.ExcludeRules) != 0 {
-					t.Errorf("\nwanted:\n0 exclude rules\ngot:\n%d", len(scope.ExcludeRules))
-				}
-
-				if len(scope.IncludeRules) != 1 {
-					t.Errorf("\nwanted:\n1 include rule\ngot:\n%d", len(scope.IncludeRules))
-				}
-				if !reflect.DeepEqual(want, scope.IncludeRules) {
-					t.Errorf("\nwanted:\n%v\ngot:\n%v", want, scope.IncludeRules)
-				}
-			},
-		},
-		{
-			name: "scope:add_rule should add exclusion rule if '-' prefix is found",
-			luaCode: `
-				local s = marasi:scope()
-				s:add_rule("-marasi\\.app", "host")
-			`,
-			setupScope: func() *compass.Scope { return compass.NewScope(false) },
-			validatorFunc: func(t *testing.T, scope *compass.Scope, ext *Runtime, got any) {
-				pattern, err := regexp.Compile(`marasi\.app`)
-				if err != nil {
-					t.Fatalf("compiling regex")
-				}
-				want := map[string]compass.Rule{
-					"marasi\\.app|host": {
-						Pattern:   pattern,
-						MatchType: "host",
-					},
-				}
-
-				if len(scope.IncludeRules) != 0 {
-					t.Errorf("\nwanted:\n0 include rules\ngot:\n%d", len(scope.IncludeRules))
-				}
-
-				if len(scope.ExcludeRules) != 1 {
-					t.Errorf("\nwanted:\n1 exclude rule\ngot:\n%d", len(scope.ExcludeRules))
-				}
-				if !reflect.DeepEqual(want, scope.ExcludeRules) {
-					t.Errorf("\nwanted:\n%v\ngot:\n%v", want, scope.ExcludeRules)
-				}
-			},
-		},
-		{
-			name: "scope:add_rule should raise an error if scope.AddRule errors",
-			luaCode: `
-				local s = marasi:scope()
-				local ok, res = pcall(s.add_rule, s, "-marasi\\.app", "non-existent")
-				if ok then
-					return "expected error but got success"
-				end
-				return res
-			`,
-			setupScope: func() *compass.Scope { return compass.NewScope(false) },
-			validatorFunc: func(t *testing.T, scope *compass.Scope, ext *Runtime, got any) {
-				errString, ok := got.(string)
-				if !ok {
-					t.Fatalf("\nwanted:\nstring error\ngot:\n%T", got)
-				}
-				if !strings.Contains(errString, "adding rule") {
-					t.Errorf("\nwanted:\nerror message: %s\ngot:\n%s", "adding rule", errString)
-				}
-			},
-		},
-		{
-			name: "scope:remove_rule should remove rule",
-			luaCode: `
-				local s = marasi:scope()
-				s:add_rule("marasi\\.app", "host")
-				s:add_rule("marasi\\.com", "host")
-				s:remove_rule("marasi\\.app", "host")
-			`,
-			setupScope: func() *compass.Scope { return compass.NewScope(false) },
-			validatorFunc: func(t *testing.T, scope *compass.Scope, ext *Runtime, got any) {
-				pattern, err := regexp.Compile(`marasi\.com`)
-				if err != nil {
-					t.Fatalf("compiling regex")
-				}
-				want := map[string]compass.Rule{
-					"marasi\\.com|host": {
-						Pattern:   pattern,
-						MatchType: "host",
-					},
-				}
-
-				if len(scope.ExcludeRules) != 0 {
-					t.Errorf("\nwanted:\n0 exclude rules\ngot:\n%d", len(scope.ExcludeRules))
-				}
-
-				if len(scope.IncludeRules) != 1 {
-					t.Errorf("\nwanted:\n1 include rule\ngot:\n%d", len(scope.IncludeRules))
-				}
-				if !reflect.DeepEqual(want, scope.IncludeRules) {
-					t.Errorf("\nwanted:\n%v\ngot:\n%v", want, scope.IncludeRules)
-				}
-			},
-		},
-		{
-			name: "scope:remove_rule should raise an error if scope.RemoveRule errors",
-			luaCode: `
-				local s = marasi:scope()
-				local ok, res = pcall(s.remove_rule, s, "-marasi\\.app", "host")
-				if ok then
-					return "expected error but got success"
-				end
-				return res
-			`,
-			setupScope: func() *compass.Scope { return compass.NewScope(false) },
-			validatorFunc: func(t *testing.T, scope *compass.Scope, ext *Runtime, got any) {
-				errString, ok := got.(string)
-				if !ok {
-					t.Fatalf("\nwanted:\nstring error\ngot:\n%T", got)
-				}
-				if !strings.Contains(errString, "removing rule") {
-					t.Errorf("\nwanted:\nerror message: %s\ngot:\n%s", "removing rule", errString)
-				}
-			},
-		},
-		{
-			name: "scope:matches should return true on successful match (host - request)",
-			options: []func(*Runtime) error{
-				func(r *Runtime) error {
-					req := httptest.NewRequest("GET", "https://marasi.app/path", nil)
-					r.LuaState.PushUserData(&Request{Request: req})
-					lua.SetMetaTableNamed(r.LuaState, "req")
-					r.LuaState.SetGlobal("test_req")
-					return nil
-				},
-			},
-			luaCode: `
-				local s = marasi:scope()
-				s:add_rule("marasi\\.app", "host")
-				return s:matches(test_req)
-			`,
-			setupScope: func() *compass.Scope { return compass.NewScope(false) },
-			validatorFunc: func(t *testing.T, scope *compass.Scope, ext *Runtime, got any) {
-				matched, ok := got.(bool)
-				if !ok {
-					t.Fatalf("\nwanted:\nboolean\ngot:\n%T", got)
-				}
-
-				if !matched {
-					t.Fatalf("\nwanted:\ntrue\ngot:\n%t", matched)
-				}
-			},
-		},
-		{
-			name: "scope:matches should return true on successful match (url - request)",
-			options: []func(*Runtime) error{
-				func(r *Runtime) error {
-					req := httptest.NewRequest("GET", "https://marasi.app/admin/dashboard", nil)
-					r.LuaState.PushUserData(&Request{Request: req})
-					lua.SetMetaTableNamed(r.LuaState, "req")
-					r.LuaState.SetGlobal("test_req")
-					return nil
-				},
-			},
-			luaCode: `
-				local s = marasi:scope()
-				s:add_rule("admin", "url")
-				return s:matches(test_req)
-			`,
-			setupScope: func() *compass.Scope { return compass.NewScope(false) },
-			validatorFunc: func(t *testing.T, scope *compass.Scope, ext *Runtime, got any) {
-				matched, ok := got.(bool)
-				if !ok {
-					t.Fatalf("\nwanted:\nboolean\ngot:\n%T", got)
-				}
-				if !matched {
-					t.Fatalf("\nwanted:\ntrue\ngot:\n%t", matched)
-				}
-			},
-		},
-		{
-			name: "scope:matches should return false on mismatch (url - request) with default allow policy=false",
-			options: []func(*Runtime) error{
-				func(r *Runtime) error {
-					req := httptest.NewRequest("GET", "https://marasi.app/public/home", nil)
-					r.LuaState.PushUserData(&Request{Request: req})
-					lua.SetMetaTableNamed(r.LuaState, "req")
-					r.LuaState.SetGlobal("test_req")
-					return nil
-				},
-			},
-			luaCode: `
-				local s = marasi:scope()
-				s:add_rule("admin", "url")
-				return s:matches(test_req)
-			`,
-			setupScope: func() *compass.Scope { return compass.NewScope(false) },
-			validatorFunc: func(t *testing.T, scope *compass.Scope, ext *Runtime, got any) {
-				matched, ok := got.(bool)
-				if !ok {
-					t.Fatalf("\nwanted:\nboolean\ngot:\n%T", got)
-				}
-				if matched {
-					t.Fatalf("\nwanted:\nfalse\ngot:\n%t", matched)
-				}
-			},
-		},
-		{
-			name: "scope:matches should return true on successful match (host - response)",
-			options: []func(*Runtime) error{
-				func(r *Runtime) error {
-					req := httptest.NewRequest("GET", "https://marasi.app/path", nil)
-					res := &http.Response{Request: req}
-					r.LuaState.PushUserData(res)
-					lua.SetMetaTableNamed(r.LuaState, "res")
-					r.LuaState.SetGlobal("test_res")
-					return nil
-				},
-			},
-			luaCode: `
-				local s = marasi:scope()
-				s:add_rule("marasi\\.app", "host")
-				return s:matches(test_res)
-			`,
-			setupScope: func() *compass.Scope { return compass.NewScope(false) },
-			validatorFunc: func(t *testing.T, scope *compass.Scope, ext *Runtime, got any) {
-				matched, ok := got.(bool)
-				if !ok {
-					t.Fatalf("\nwanted:\nboolean\ngot:\n%T", got)
-				}
-				if !matched {
-					t.Fatalf("\nwanted:\ntrue\ngot:\n%t", matched)
-				}
-			},
-		},
-		{
-			name: "scope:matches should return true on successful match (url - response)",
-			options: []func(*Runtime) error{
-				func(r *Runtime) error {
-					req := httptest.NewRequest("GET", "https://marasi.app/admin/dashboard", nil)
-					res := &http.Response{Request: req}
-					r.LuaState.PushUserData(res)
-					lua.SetMetaTableNamed(r.LuaState, "res")
-					r.LuaState.SetGlobal("test_res")
-					return nil
-				},
-			},
-			luaCode: `
-				local s = marasi:scope()
-				s:add_rule("admin", "url")
-				return s:matches(test_res)
-			`,
-			setupScope: func() *compass.Scope { return compass.NewScope(false) },
-			validatorFunc: func(t *testing.T, scope *compass.Scope, ext *Runtime, got any) {
-				matched, ok := got.(bool)
-				if !ok {
-					t.Fatalf("\nwanted:\nboolean\ngot:\n%T", got)
-				}
-				if !matched {
-					t.Fatalf("\nwanted:\ntrue\ngot:\n%t", matched)
-				}
-			},
-		},
-		{
-			name: "scope:matches should return false on mismatch (url - response) with default allow policy=false",
-			options: []func(*Runtime) error{
-				func(r *Runtime) error {
-					req := httptest.NewRequest("GET", "https://marasi.app/public/home", nil)
-					res := &http.Response{Request: req}
-					r.LuaState.PushUserData(res)
-					lua.SetMetaTableNamed(r.LuaState, "res")
-					r.LuaState.SetGlobal("test_res")
-					return nil
-				},
-			},
-			luaCode: `
-				local s = marasi:scope()
-				s:add_rule("admin", "url")
-				return s:matches(test_res)
-			`,
-			setupScope: func() *compass.Scope { return compass.NewScope(false) },
-			validatorFunc: func(t *testing.T, scope *compass.Scope, ext *Runtime, got any) {
-				matched, ok := got.(bool)
-				if !ok {
-					t.Fatalf("\nwanted:\nboolean\ngot:\n%T", got)
-				}
-				if matched {
-					t.Fatalf("\nwanted:\nfalse\ngot:\n%t", matched)
-				}
-			},
-		},
-		{
-			name: "scope:matches should raise error on invalid input type",
-			luaCode: `
-				local s = marasi:scope()
-				local ok, res = pcall(s.matches, s, "invalid-type")
-				if ok then
-					return "expected error but got success"
-				end
-				return res
-			`,
-			setupScope: func() *compass.Scope { return compass.NewScope(false) },
-			validatorFunc: func(t *testing.T, scope *compass.Scope, ext *Runtime, got any) {
-				errString, ok := got.(string)
-				if !ok {
-					t.Fatalf("\nwanted:\nstring error\ngot:\n%T", got)
-				}
-
-				if !strings.Contains(errString, "expected request / response object") {
-					t.Errorf("\nwanted error containing 'expected request / response object', got:\n%s", errString)
-				}
-			},
-		},
-		{
-			name: "scope:matches_string should return true for matching host string",
-			luaCode: `
-				local s = marasi:scope()
-				s:add_rule("marasi\\.app", "host")
-				return s:matches_string("marasi.app", "host")
-			`,
-			setupScope: func() *compass.Scope { return compass.NewScope(false) },
-			validatorFunc: func(t *testing.T, scope *compass.Scope, ext *Runtime, got any) {
-				matched, ok := got.(bool)
-				if !ok {
-					t.Fatalf("\nwanted:\nboolean\ngot:\n%T", got)
-				}
-				if !matched {
-					t.Fatalf("\nwanted:\ntrue\ngot:\n%t", matched)
-				}
-			},
-		},
-		{
-			name: "scope:matches_string should return true for matching url string",
-			luaCode: `
-				local s = marasi:scope()
-				s:add_rule("v1/api", "url")
-				return s:matches_string("https://marasi.app/v1/api/users", "url")
-			`,
-			setupScope: func() *compass.Scope { return compass.NewScope(false) },
-			validatorFunc: func(t *testing.T, scope *compass.Scope, ext *Runtime, got any) {
-				matched, ok := got.(bool)
-				if !ok {
-					t.Fatalf("\nwanted:\nboolean\ngot:\n%T", got)
-				}
-				if !matched {
-					t.Fatalf("\nwanted:\ntrue\ngot:\n%t", matched)
-				}
-			},
-		},
-		{
-			name: "scope:set_default_allow should change default behavior to block",
-			luaCode: `
-				local s = marasi:scope()
-				s:set_default_allow(false)
-			`,
-			setupScope: func() *compass.Scope { return compass.NewScope(true) },
-			validatorFunc: func(t *testing.T, scope *compass.Scope, ext *Runtime, got any) {
-				if scope.DefaultAllow {
-					t.Errorf("\nwanted:\nDefaultAllow false\ngot:\ntrue")
-				}
-			},
-		},
-		{
-			name: "scope:set_default_allow should change default behavior to allow",
-			luaCode: `
-				local s = marasi:scope()
-				s:set_default_allow(true)
-			`,
-			setupScope: func() *compass.Scope { return compass.NewScope(false) },
-			validatorFunc: func(t *testing.T, scope *compass.Scope, ext *Runtime, got any) {
-				if !scope.DefaultAllow {
-					t.Errorf("\nwanted:\nDefaultAllow true\ngot:\nfalse")
-				}
-			},
-		},
-		{
-			name: "scope:set_default_allow should change default behavior to block",
-			luaCode: `
-				local s = marasi:scope()
-				s:set_default_allow(false)
-				-- No rules added, should return false (block)
-				return s:matches_string("marasi.app", "host")
-			`,
-			setupScope: func() *compass.Scope { return compass.NewScope(true) },
-			validatorFunc: func(t *testing.T, scope *compass.Scope, ext *Runtime, got any) {
-				if scope.DefaultAllow {
-					t.Errorf("\nwanted:\nDefaultAllow false\ngot:\ntrue")
-				}
-
-				matched, ok := got.(bool)
-				if !ok {
-					t.Fatalf("\nwanted:\nboolean\ngot:\n%T", got)
-				}
-				if matched {
-					t.Fatalf("\nwanted:\nfalse (blocked)\ngot:\n%t", matched)
-				}
-			},
-		},
-		{
-			name: "scope:set_default_allow should change default behavior to allow",
-			luaCode: `
-				local s = marasi:scope()
-				s:set_default_allow(true)
-				-- No rules added, should return true (allow)
-				return s:matches_string("marasi.app", "host")
-			`,
-			setupScope: func() *compass.Scope { return compass.NewScope(false) },
-			validatorFunc: func(t *testing.T, scope *compass.Scope, ext *Runtime, got any) {
-				if !scope.DefaultAllow {
-					t.Errorf("\nwanted:\nDefaultAllow true\ngot:\nfalse")
-				}
-
-				matched, ok := got.(bool)
-				if !ok {
-					t.Fatalf("\nwanted:\nboolean\ngot:\n%T", got)
-				}
-				if !matched {
-					t.Fatalf("\nwanted:\ntrue (allowed)\ngot:\n%t", matched)
-				}
-			},
-		},
-		{
-			name: "scope:clear_rules should remove all rules",
-			luaCode: `
-				local s = marasi:scope()
-				s:add_rule("marasi\\.app", "host")
-				s:add_rule("-marasi\\.com", "host")
-				s:clear_rules()
-			`,
-			setupScope: func() *compass.Scope { return compass.NewScope(false) },
-			validatorFunc: func(t *testing.T, scope *compass.Scope, ext *Runtime, got any) {
-				if len(scope.IncludeRules) != 0 {
-					t.Errorf("\nwanted:\n0 include rules\ngot:\n%d", len(scope.IncludeRules))
-				}
-				if len(scope.ExcludeRules) != 0 {
-					t.Errorf("\nwanted:\n0 exclude rules\ngot:\n%d", len(scope.ExcludeRules))
-				}
-			},
-		},
-		{
-			name: "scope:tostring should return formatted string representation",
-			luaCode: `
-				local s = marasi:scope()
-				s:add_rule("marasi\\.app", "host")
-				s:add_rule("-marasi\\.com", "url")
-				return tostring(s)
-			`,
-			setupScope: func() *compass.Scope { return compass.NewScope(false) },
-			validatorFunc: func(t *testing.T, scope *compass.Scope, ext *Runtime, got any) {
-				want := "Scope (Default: Block)\n  Include Rules:\n    - marasi\\.app (host)\n  Exclude Rules:\n    - marasi\\.com (url)"
-				str, ok := got.(string)
-				if !ok {
-					t.Fatalf("\nwanted:\nstring\ngot:\n%T", got)
-				}
-
-				if want != str {
-					t.Errorf("\nwanted:\n%q\ngot:\n%q", want, str)
-				}
-			},
-		},
+	// newScope is a scope with one exclude, id 1, and one include, id 2.
+	newScope := func(t *testing.T) *scope.Store {
+		t.Helper()
+		store := scope.NewMemory()
+		for _, rule := range []domain.ScopeRule{
+			{Action: domain.ScopeExclude, Host: `admin\.marasi\.app`, Enabled: true},
+			{Action: domain.ScopeInclude, Host: `(.*\.)?marasi\.app`, Enabled: true},
+		} {
+			if _, err := store.CreateRule(rule); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := store.SetDefault(domain.ScopeOut); err != nil {
+			t.Fatal(err)
+		}
+		return store
+	}
+	run := func(t *testing.T, store *scope.Store, code string) []any {
+		t.Helper()
+		extension, mockProxy := setupTestExtension(t, "")
+		mockProxy.GetScopeFunc = func() (*scope.Store, error) { return store, nil }
+		extension.LuaState.PushUserData(&Request{Request: httptest.NewRequest(http.MethodGet, "https://admin.marasi.app/", nil)})
+		lua.SetMetaTableNamed(extension.LuaState, "req")
+		extension.LuaState.SetGlobal("admin_request")
+		if err := extension.ExecuteLua(code); err != nil {
+			t.Fatalf("executing lua code %s : %v", code, err)
+		}
+		return []any{GoValue(extension.LuaState, -2), GoValue(extension.LuaState, -1)}
 	}
 
+	tests := []struct {
+		name string
+		code string
+		want []any
+	}{
+		{"should name the deciding include in scope:check", `return marasi:scope():check("https://www.marasi.app/x")`, []any{true, 2.0}},
+		{"should name the deciding exclude in scope:check", `return marasi:scope():check("admin.marasi.app")`, []any{false, 1.0}},
+		{"should fall back to the default policy with no rule in scope:check", `return marasi:scope():check("https://example.com")`, []any{false, nil}},
+		{"should judge a request in scope:matches", `return marasi:scope():matches(admin_request)`, []any{false, 1.0}},
+		{"should no longer have the Compass rule methods", `local s = marasi:scope()
+			return s.clear_rules == nil and s.set_default_allow == nil and s.matches_string == nil, (pcall(s.add_rule, s, "-.*", "host"))`, []any{true, false}},
+	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			extension, mockProxy := setupTestExtension(t, "", tt.options...)
-			scope := tt.setupScope()
-			mockProxy.GetScopeFunc = func() (*compass.Scope, error) {
-				return scope, nil
-			}
-
-			err := extension.ExecuteLua(tt.luaCode)
-			if err != nil {
-				t.Fatalf("executing lua code %s : %v", tt.luaCode, err)
-			}
-
-			got := GoValue(extension.LuaState, -1)
-			if tt.validatorFunc != nil {
-				tt.validatorFunc(t, scope, extension, got)
+			got := run(t, newScope(t), tt.code)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("\nwanted:\n%#v\ngot:\n%#v", tt.want, got)
 			}
 		})
 	}
+
+	t.Run("should describe every scope method in the Lua API reference", func(t *testing.T) {
+		var methods []string
+		for _, typ := range Reference().Types {
+			if typ.Name == "scope" {
+				for _, method := range typ.Methods {
+					methods = append(methods, method.Name)
+				}
+			}
+		}
+		slices.Sort(methods)
+		want := []string{"add_rule", "check", "default_policy", "enabled", "matches", "remove_rule", "rules", "set_default", "update_rule"}
+		if !slices.Equal(methods, want) {
+			t.Errorf("\nwanted:\n%v\ngot:\n%v", want, methods)
+		}
+	})
+
+	t.Run("should follow the scope switch in scope:check", func(t *testing.T) {
+		store := newScope(t)
+		if err := store.SetEnabled(false); err != nil {
+			t.Fatal(err)
+		}
+		got := run(t, store, `return marasi:scope():check("admin.marasi.app")`)
+		if want := []any{true, nil}; !reflect.DeepEqual(got, want) {
+			t.Errorf("\nwanted:\n%#v\ngot:\n%#v", want, got)
+		}
+	})
+
+	t.Run("should list the switch, the default policy and the rules in tostring", func(t *testing.T) {
+		got := run(t, newScope(t), `return nil, tostring(marasi:scope())`)[1]
+		want := "Scope (on, default: out)\n  - 1 exclude scheme=\"\" host=\"admin\\\\.marasi\\\\.app\" port=\"\" path=\"\"\n  - 2 include scheme=\"\" host=\"(.*\\\\.)?marasi\\\\.app\" port=\"\" path=\"\""
+		if got != want {
+			t.Errorf("\nwanted:\n%q\ngot:\n%q", want, got)
+		}
+	})
 }
 
 func TestWebSocketMessageType(t *testing.T) {

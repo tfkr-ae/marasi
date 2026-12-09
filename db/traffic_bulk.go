@@ -20,10 +20,10 @@ import (
 // whose progress changes which pairs the query matches. An invalid query
 // selection returns a *domain.QueryError; a selection with neither or both
 // forms wraps domain.ErrInvalidSelection.
-func selectionSubquery(sel domain.Selection) (string, []any, []domain.JobName, error) {
+func selectionSubquery(scope scopeRef, sel domain.Selection) (string, []any, []domain.JobName, error) {
 	switch {
 	case sel.Query != nil && sel.IDs == nil:
-		match, err := newTrafficMatch(sel.Query.Text, sel.Query.Exclusion)
+		match, err := newTrafficMatch(scope, sel.Query.Text, sel.Query.Exclusion)
 		if err != nil {
 			return "", nil, nil, err
 		}
@@ -69,7 +69,7 @@ func selectionReady(q sqlx.Queryer, jobs []domain.JobName) error {
 // or the sitemap is building, a query such as NOT note:"keep" would select
 // pairs the finished job would leave out.
 func (repo *Repository) bulkInTx(sel domain.Selection, apply func(tx *sqlx.Tx, selected string, args []any) (int, error)) (int, error) {
-	selected, args, jobs, err := selectionSubquery(sel)
+	selected, args, jobs, err := selectionSubquery(repo.scope(), sel)
 	if err != nil {
 		return 0, err
 	}

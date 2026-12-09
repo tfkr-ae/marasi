@@ -148,7 +148,7 @@ Read the group's `--help`, then the subcommand's.
 | Count, map or check traffic | `traffic count`, `traffic sitemap`, `traffic types`, `traffic validate` | `count --by status_code` counts per value. `sitemap --node` reads a node's children; repeat it for several levels. |
 | Hold, edit, forward or drop traffic | `checkpoint` | An HTTP edit replaces the whole raw request or response, written in the form `checkpoint get` shows. A held item blocks its client until you forward or drop it, so resolve every item you hold. `forward` and `drop` take several ids. For held stream messages and trailers, see `marasi skill streams`. |
 | Inspect or inject WebSocket messages | `websocket`, `traffic websocket` | `websocket messages <connection-id> -q` searches one connection's messages. Injection and close need a live connection; choose the direction and opcode explicitly. |
-| Read the scope or test a URL | `scope` | `scope check <url>` sends nothing. Rules change only through Lua `marasi:scope()`. |
+| Read, change or test the scope | `scope` | A pattern matches the whole of one URL part, never the full URL: write `--host '(.*\.)?target\.com'`, not `https://target\.com/.*`. Out-of-scope traffic is never stored, so set scope before you browse. A rule with owner `global` is a machine-wide rule's copy: change it with `scope global`, not `scope rule`. Lua `add_rule` returns the id of an identical existing rule, whoever owns it, and never re-enables it. |
 | Send traffic through an upstream proxy | `upstream` | The list is shared by every instance on the config directory; `upstream use` selects one for the open project. Test an entry with `upstream check <name> <url>` first: a broken one makes every request fail with a 502, and traffic never falls back to a direct connection. |
 | Redirect a host without DNS | `waypoint` | Maps host:port to another host:port. |
 | Change the proxy listener | `listener` | `start` and `update` need both `--address` and `--port`. Stopping it leaves the service running. |
@@ -164,7 +164,7 @@ Read the group's `--help`, then the subcommand's.
 
 ## Write Lua extensions
 
-An extension is Lua source stored in the project. Read `extension get` and its settings before enabling, calling or changing one. Read the API for the installed version, then each library or type you use:
+An extension is Lua source stored in the project. Add your own with `extension add NAME --file F` rather than rewriting `workshop` or `checkpoint`, and `extension remove` it when done. Read `extension get` and its settings before enabling, calling or changing one. Read the API for the installed version, then each library or type you use:
 
 ```sh
 marasi extension api
@@ -177,6 +177,7 @@ marasi extension api req
 - Hooks: `startup`, `processRequest`, `processResponse`, `processWebSocketMessage` and `processStreamMessage`. Only the `checkpoint` extension's `intercept*` hooks decide what Checkpoint holds. `drop()` stops the item.
 - A Lua error in a hook is logged and the item goes on. Check `extension logs` after a change.
 - `extension update` runs the new source in a fresh Lua state and stores it only if it succeeds; a failure is `lua_error` and leaves the old source running.
+- Scope rules an extension adds with `marasi:scope():add_rule{…}` belong to it: `scope rule update` can only enable or disable them, `scope rule remove` is refused, and `extension remove` deletes them.
 
 ## Verify and finish
 

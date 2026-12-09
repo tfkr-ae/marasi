@@ -124,6 +124,9 @@ type Repository struct {
 	messageIndexQueue indexQueue
 	// pairNumber is the last pair number issued (docs/adr/2026-10-16-pairs-are-numbered-in-capture-order.md).
 	pairNumber atomic.Int64
+	// scopeHandle is the repository's handle for the in_scope query field,
+	// 0 until SetScopeStatus (db/scope_status.go).
+	scopeHandle atomic.Int64
 	// afterBulkFlush, when set by a test, runs between a bulk operation's
 	// index flush and its transaction.
 	afterBulkFlush func()
@@ -161,6 +164,7 @@ func (repo *Repository) Close() error {
 	// Close refreshes the statistics below, so a refresh the writer would
 	// run later is not due, and would find the connection closed.
 	repo.statisticsDue.Store(false)
+	repo.forgetScope()
 	repo.closeIndexQueue()
 	repo.closeMessageIndexQueue()
 	// Close the reader pool first and wait for in-flight reads to finish and

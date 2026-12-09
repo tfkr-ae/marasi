@@ -65,6 +65,7 @@ func addRoutes(mux *http.ServeMux, projects *ProjectLifecycle, proxy *marasi.Pro
 	mux.Handle("/service/", http.StripPrefix("/service", serviceMux))
 	projectRoutes := admittingMux{ServeMux: mux, projects: projects}
 	addScopeRoutes(projectRoutes, proxy)
+	addGlobalScopeRoutes(mux, proxy, projects)
 	addCertificateRoutes(mux, proxy)
 	addTrafficRoutes(projectRoutes, proxy, events)
 	addTrafficBulkRoutes(projectRoutes, proxy, events)
