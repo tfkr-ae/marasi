@@ -95,10 +95,4 @@ type ScopeStatus interface {
 	// may carry a port) and path (which may carry a query) is in scope
 	// under the scope as it is now.
 	StoredInScope(scheme, host, path string) bool
-	// HostInScope reports the status every stored pair with host shares,
-	// with decided false when the host alone does not decide it.
-	HostInScope(host string) (inScope, decided bool)
-	// HostsCanDecide is false when HostInScope decides no host, because
-	// an enabled rule for any host has a scheme, port or path pattern.
-	HostsCanDecide() bool
 }

@@ -17,9 +17,7 @@ const maxStatusMemo = 1 << 16
 // swaps the snapshot, which starts a new memo.
 type statusMemo struct {
 	snap *snapshot
-	// seen maps scheme "\x00" host "\x00" path, or "\x01" node name, to a
-	// bool, and "\x02" host to a hostStatus.
-	seen sync.Map
+	seen sync.Map // scheme "\x00" host "\x00" path, or "\x01" node name -> bool
 	size atomic.Int64
 }
 
@@ -75,63 +73,6 @@ func (s *Store) NodeInScope(name string) bool {
 	return status
 }
 
-// hostStatus is HostInScope's answer for one stored host.
-type hostStatus struct{ inScope, decided bool }
-
-// HostInScope is the scope status every stored pair with host (which may
-// carry a port) shares, when the host alone decides it: decided is false
-// when an enabled rule that could apply to the host has a scheme, port or
-// path pattern, so its pairs must be judged one by one. While the switch is
-// off every host is decided in scope. It is worked out once per host until
-// the scope next changes.
-func (s *Store) HostInScope(host string) (inScope, decided bool) {
-	snap := s.current.Load()
-	if !snap.settings.Enabled {
-		return true, true
-	}
-	memo := s.memo(snap)
-	key := "\x02" + host // no stored scheme starts with \x02
-	if memo != nil {
-		if status, ok := memo.seen.Load(key); ok {
-			return status.(hostStatus).inScope, status.(hostStatus).decided
-		}
-	}
-	status := snap.hostStatus(PartsOfStored("http", host, "/"))
-	memo.remember(key, status)
-	return status.inScope, status.decided
-}
-
-// HostsCanDecide is false when HostInScope decides no host: the switch is
-// on and an enabled rule for any host has a scheme, port or path pattern.
-func (s *Store) HostsCanDecide() bool {
-	snap := s.current.Load()
-	if !snap.settings.Enabled {
-		return true
-	}
-	for _, rules := range [][]compiledRule{snap.excludes, snap.includes} {
-		for i := range rules {
-			if r := &rules[i]; r.host.any && !(r.scheme.any && r.port.any && r.path.any) {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-// hostStatus decides parts by host alone, when no enabled rule whose host
-// pattern matches parts.Host has another pattern.
-func (snap *snapshot) hostStatus(parts Parts) hostStatus {
-	for _, rules := range [][]compiledRule{snap.excludes, snap.includes} {
-		for i := range rules {
-			r := &rules[i]
-			if r.host.match(parts.Host) && !(r.scheme.any && r.port.any && r.path.any) {
-				return hostStatus{}
-			}
-		}
-	}
-	return hostStatus{inScope: snap.match(parts).InScope, decided: true}
-}
-
 // memo is the status memo of snap, or nil when another reader has just
 // started one for a newer snapshot.
 func (s *Store) memo(snap *snapshot) *statusMemo {
@@ -151,7 +92,7 @@ func (s *Store) memo(snap *snapshot) *statusMemo {
 
 // remember keeps status for key while the memo has room. A nil memo keeps
 // nothing.
-func (m *statusMemo) remember(key string, status any) {
+func (m *statusMemo) remember(key string, status bool) {
 	if m != nil && m.size.Add(1) <= maxStatusMemo {
 		m.seen.Store(key, status)
 	}

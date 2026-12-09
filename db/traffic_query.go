@@ -236,13 +236,6 @@ type trafficQuery struct {
 //
 // scope is the repository whose live scope the in_scope field asks.
 func translateTrafficQuery(scope scopeRef, query string, after *uuid.UUID, planner *textPlanner) (trafficQuery, error) {
-	return translateTrafficQueryFor(scope, query, after, planner, false)
-}
-
-// translateTrafficQueryFor is translateTrafficQuery, with in_scope judged
-// once per host where it can be when scopeByHost is set (see
-// scopeStatusByHostCondition).
-func translateTrafficQueryFor(scope scopeRef, query string, after *uuid.UUID, planner *textPlanner, scopeByHost bool) (trafficQuery, error) {
 	core, root, err := parseAIP160Query(query)
 	if err != nil || root == nil {
 		return trafficQuery{}, err
@@ -253,7 +246,6 @@ func translateTrafficQueryFor(scope scopeRef, query string, after *uuid.UUID, pl
 		after:            after,
 		planner:          planner,
 		scope:            scope,
-		scopeByHost:      scopeByHost,
 	}
 	t.prov = &t.provenance
 
@@ -273,13 +265,9 @@ func translateTrafficQueryFor(scope scopeRef, query string, after *uuid.UUID, pl
 type queryTranslator struct {
 	aip160Translator
 	// scope is the repository whose live scope in_scope asks.
-	scope scopeRef
-	// scopeByHost translates in_scope with scopeStatusByHostCondition,
-	// which costs a walk of the stored hosts and pays off for a count that
-	// reads many pairs.
-	scopeByHost bool
-	sitemap     bool
-	text        bool
+	scope   scopeRef
+	sitemap bool
+	text    bool
 	// topLevel is set while translating the root, or a condition the root
 	// ANDs with others.
 	topLevel bool
@@ -1043,13 +1031,6 @@ func (t *queryTranslator) comparison(e *expr.Expr, op string, lhs, rhs *expr.Exp
 		if value == "false" {
 			op = map[string]string{"=": "!=", "!=": "="}[op]
 		}
-		if t.scopeByHost && hostsCanDecide(t.scope) {
-			t.bind(int64(t.scope), int64(t.scope), int64(t.scope))
-			if op == "!=" {
-				return notInScopeByHostCondition, nil
-			}
-			return inScopeByHostCondition, nil
-		}
 		t.bind(int64(t.scope))
 		return negate(op, scopeStatusCondition), nil
 
@@ -1163,9 +1144,8 @@ func idFloor(at time.Time) string {
 }
 
 // bareScopeFields rewrites each bare in_scope that stands as a condition,
-// alone or under AND, OR and NOT, as in_scope = true, and NOT in_scope as
-// in_scope = false, so every walk of the query sees a comparison rather
-// than bare text.
+// alone or under AND, OR and NOT, as in_scope = true, so every walk of the
+// query sees a comparison rather than bare text.
 func bareScopeFields(e *expr.Expr) *expr.Expr {
 	if e.GetIdentExpr().GetName() == "in_scope" {
 		return &expr.Expr{Id: e.GetId(), ExprKind: &expr.Expr_CallExpr{CallExpr: &expr.Expr_Call{
@@ -1177,18 +1157,6 @@ func bareScopeFields(e *expr.Expr) *expr.Expr {
 		}}}
 	}
 	call := e.GetCallExpr()
-	// NOT in_scope is in_scope = false, which lets a count read only the
-	// pairs out of scope (see notInScopeByHostCondition).
-	if call.GetFunction() == filtering.FunctionNot && len(call.GetArgs()) == 1 && call.GetArgs()[0].GetIdentExpr().GetName() == "in_scope" {
-		ident := call.GetArgs()[0]
-		return &expr.Expr{Id: e.GetId(), ExprKind: &expr.Expr_CallExpr{CallExpr: &expr.Expr_Call{
-			Function: filtering.FunctionEquals,
-			Args: []*expr.Expr{
-				ident,
-				{Id: ident.GetId(), ExprKind: &expr.Expr_IdentExpr{IdentExpr: &expr.Expr_Ident{Name: "false"}}},
-			},
-		}}}
-	}
 	switch call.GetFunction() {
 	case filtering.FunctionAnd, filtering.FunctionFuzzyAnd, filtering.FunctionOr, filtering.FunctionNot:
 	default:

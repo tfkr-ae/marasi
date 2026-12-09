@@ -11,7 +11,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/internal/ledgerbench"
@@ -199,50 +198,4 @@ func serve(server http.Handler, method, path, body string) error {
 		return fmt.Errorf("%s %s: %d %s", method, path, response.Code, response.Body)
 	}
 	return nil
-}
-
-// BenchmarkHostRulesScopeCount measures the in_scope and NOT in_scope
-// counts under benchScopeRules without the any-host path exclude, so every
-// host but auth.example.com is decided by its host alone. Before timing,
-// it checks each count against the same count of the pairs after the nil
-// id, which judges every pair one by one.
-func BenchmarkHostRulesScopeCount(b *testing.B) {
-	p := benchProject(b)
-	repo := openRepo(b, p.path)
-	store, _ := benchScope(b)
-	last := store.State().Rules[len(store.State().Rules)-1]
-	if last.Path == "" || last.Host != "" {
-		b.Fatalf("last bench rule is not the any-host path exclude: %+v", last)
-	}
-	if _, err := store.DeleteRule(scope.ProjectActor, last.ID); err != nil {
-		b.Fatal(err)
-	}
-	repo.SetScopeStatus(store)
-
-	for _, text := range []string{"in_scope", "NOT in_scope"} {
-		byHost, err := repo.CountTraffic(domain.TrafficCountQuery{Text: text})
-		if err != nil {
-			b.Fatal(err)
-		}
-		nilID := uuid.Nil
-		perRow, err := repo.CountTraffic(domain.TrafficCountQuery{Text: text, After: &nilID})
-		if err != nil {
-			b.Fatal(err)
-		}
-		if byHost.Count != perRow.Count || byHost.Capped != perRow.Capped {
-			b.Fatalf("%s: count %d capped %v, but one by one %d capped %v", text, byHost.Count, byHost.Capped, perRow.Count, perRow.Capped)
-		}
-		fmt.Printf("host rules %s: count %d capped %v (one by one the same)\n", text, byHost.Count, byHost.Capped)
-	}
-	for _, c := range []struct{ name, text string }{
-		{"scope-in-count", "in_scope"},
-		{"scope-not-in-count", "NOT in_scope"},
-	} {
-		b.Run(c.name+"/repo", func(b *testing.B) {
-			ledgerbench.Measure(b, ledgerbench.Target{}, func() error {
-				_, err := repo.CountTraffic(domain.TrafficCountQuery{Text: c.text})
-				return err
-			})
-		})
-	}
 }

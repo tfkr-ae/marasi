@@ -28,7 +28,7 @@ func (repo *Repository) CountTrafficContext(ctx context.Context, q domain.Traffi
 	if err != nil {
 		return domain.TrafficCount{}, err
 	}
-	match, err := newCountTrafficMatch(repo.scope(), q.Text, q.Exclusion, q.After)
+	match, err := newTrafficMatchAfter(repo.scope(), q.Text, q.Exclusion, q.After)
 	if err != nil {
 		return domain.TrafficCount{}, err
 	}

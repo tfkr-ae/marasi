@@ -24,38 +24,6 @@ const scopeStatusFunction = "marasi_in_scope"
 // scopeStatusCondition is the in_scope condition; its ? is the handle.
 const scopeStatusCondition = scopeStatusFunction + "(?, scheme, host, path)"
 
-// hostScopeFunction is marasi_host_scope(handle, host): 1 or 0 when host
-// alone decides the scope status of every stored pair with that host, and
-// NULL when its pairs must be judged one by one.
-const hostScopeFunction = "marasi_host_scope"
-
-// storedHosts lists each distinct stored host whose marasi_host_scope
-// result, for the handle in its ?, satisfies the test that follows it. It
-// costs one index seek per host.
-const storedHosts = `WITH RECURSIVE stored_host(host) AS (
-	SELECT min(host) FROM request
-	UNION ALL SELECT (SELECT min(host) FROM request WHERE host > stored_host.host) FROM stored_host WHERE stored_host.host IS NOT NULL)
-SELECT host FROM stored_host WHERE host IS NOT NULL AND ` + hostScopeFunction + `(?, host) `
-
-// inScopeByHostCondition and notInScopeByHostCondition are the in_scope
-// and NOT in_scope conditions for a count. They ask the scope once per
-// host, and read only the pairs of the hosts decided the asked way, through
-// the host index, plus the pairs of the undecided hosts, which they judge
-// one by one. Each is written as a plain OR of host lists so SQLite can
-// read each list's hosts by index; each ? is the handle.
-const (
-	inScopeByHostCondition    = `host IN (` + storedHosts + `= 1) OR (host IN (` + storedHosts + `IS NULL) AND ` + scopeStatusCondition + `)`
-	notInScopeByHostCondition = `host IN (` + storedHosts + `= 0) OR (host IN (` + storedHosts + `IS NULL) AND NOT ` + scopeStatusCondition + `)`
-)
-
-// hostsCanDecide reports whether the scope of handle may decide some
-// host's pairs by the host alone, so a count gains from
-// scopeStatusByHostCondition.
-func hostsCanDecide(handle scopeRef) bool {
-	status, ok := scopeStatuses.Load(handle)
-	return ok && status.(domain.ScopeStatus).HostsCanDecide()
-}
-
 // scopeRef is a repository's handle in scopeStatuses, or noScope.
 type scopeRef int64
 
@@ -83,25 +51,6 @@ func init() {
 		host, _ := args[2].(string)
 		path, _ := args[3].(string)
 		if status.(domain.ScopeStatus).StoredInScope(scheme, host, path) {
-			return int64(1), nil
-		}
-		return int64(0), nil
-	})
-	sqlite.MustRegisterScalarFunction(hostScopeFunction, 2, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
-		handle, ok := args[0].(int64)
-		if !ok {
-			return nil, fmt.Errorf("%s: handle is %T, not an integer", hostScopeFunction, args[0])
-		}
-		status, ok := scopeStatuses.Load(scopeRef(handle))
-		if !ok {
-			return int64(1), nil
-		}
-		host, _ := args[1].(string)
-		inScope, decided := status.(domain.ScopeStatus).HostInScope(host)
-		switch {
-		case !decided:
-			return nil, nil
-		case inScope:
 			return int64(1), nil
 		}
 		return int64(0), nil
