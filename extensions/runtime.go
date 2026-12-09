@@ -240,6 +240,43 @@ func (extension *Runtime) Reload(ctx context.Context, code string) error {
 	return nil
 }
 
+// Reactivate runs the extension again from its own stored source, as Reload
+// does, so its startup hook draws its GUI once more. Enabling an extension
+// calls it: disabling forgot the drawing (ForgetGUI) and its hooks stopped
+// running, so a fresh run is all there is to bring back. An error leaves the
+// previous state untouched, as Reload does.
+func (extension *Runtime) Reactivate(ctx context.Context) error {
+	extension.dataMu.RLock()
+	code := extension.Data.LuaContent
+	extension.dataMu.RUnlock()
+	return extension.Reload(ctx, code)
+}
+
+// ReactivateAsync runs Reactivate without blocking the caller, so enabling an
+// extension from the control API never waits on a hook that still holds the
+// VM (CODING_STANDARDS.md, "Release before waiting"). The run is tracked as
+// project work, as send_async is, so WaitExecution waits for it before the
+// project closes. A failure goes to the extension's log, since no caller is
+// left to return it to.
+func (extension *Runtime) ReactivateAsync() {
+	ctx := extension.ExecutionContext
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	release := func() {}
+	if extension.TrackExecution != nil {
+		release = extension.TrackExecution()
+	}
+	extension.asyncExecutions.Add(1)
+	go func() {
+		defer extension.asyncExecutions.Done()
+		defer release()
+		if err := extension.Reactivate(ctx); err != nil && extension.OnLog != nil {
+			_ = extension.OnLog(ExtensionLog{Time: time.Now(), Text: "enabling: " + err.Error()})
+		}
+	}()
+}
+
 // buildStateLocked builds a new Lua state running code and its startup. The
 // caller holds Mu.
 func (extension *Runtime) buildStateLocked(ctx context.Context, code string) error {
