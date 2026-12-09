@@ -39,7 +39,11 @@ project. marasi scope global reset puts them back as shipped.
 
 In scope list, a copy shows owner global. Inside a project it can only be
 enabled or disabled, unless it is orphaned (this machine has no global with its
-id); an orphaned copy can also be removed with marasi scope rule remove.`,
+id); an orphaned copy can also be removed with marasi scope rule remove.
+
+Each change to the globals made through an instance, including the built-ins
+an open gives, publishes scope.globals.updated on its events stream with the
+body scope global list --json prints, even when no project copy changed.`,
 	Args: cobra.NoArgs,
 	RunE: showSubcommandHelp,
 }

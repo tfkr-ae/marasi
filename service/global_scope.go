@@ -33,6 +33,9 @@ type globalScope struct {
 	// rules are the globals as last read, which decide whether a copy is
 	// orphaned and what apply brings a copy up to.
 	rules atomic.Pointer[[]marasi.GlobalScopeRuleConfig]
+	// changed is called with the globals each time this instance changes
+	// them. It is set before the first open.
+	changed func([]marasi.GlobalScopeRuleConfig)
 }
 
 func newGlobalScope(configDir string) *globalScope {
@@ -71,8 +74,16 @@ func (g *globalScope) save(cfg *marasi.Config, rules []marasi.GlobalScopeRuleCon
 	if err := cfg.SaveGlobalScopeRules(rules); err != nil {
 		return err
 	}
-	g.remember(rules)
+	g.saved(rules)
 	return nil
+}
+
+// saved remembers rules, just written, and announces them.
+func (g *globalScope) saved(rules []marasi.GlobalScopeRuleConfig) {
+	g.remember(rules)
+	if g.changed != nil {
+		g.changed(slices.Clone(rules))
+	}
 }
 
 func (g *globalScope) remember(rules []marasi.GlobalScopeRuleConfig) {
@@ -93,7 +104,7 @@ func (g *globalScope) open(ctx context.Context, store *scope.Store) error {
 			if err := cfg.SaveBuiltinScopeRules(rules, given); err != nil {
 				return fmt.Errorf("adding the built-in scope rules: %w", err)
 			}
-			g.remember(rules)
+			g.saved(rules)
 		}
 		_, err := store.MergeGlobals(globalRules(rules))
 		return err
@@ -214,7 +225,7 @@ func (g *globalScope) Reset(ctx context.Context) ([]marasi.GlobalScopeRuleConfig
 		if err := cfg.SaveBuiltinScopeRules(rules, given); err != nil {
 			return err
 		}
-		g.remember(rules)
+		g.saved(rules)
 		return nil
 	})
 	return rules, err
@@ -368,14 +379,22 @@ func addGlobalScopeRoutes(mux *http.ServeMux, proxy *marasi.Proxy, projects *Pro
 	})
 }
 
-func writeGlobalScopeRuleList(w http.ResponseWriter, r *http.Request, rules []marasi.GlobalScopeRuleConfig) {
+// globalScopeListBody is the body of GET /scope/globals and of
+// scope.globals.updated.
+type globalScopeListBody struct {
+	Items []globalScopeRuleBody `json:"items"`
+}
+
+func globalScopeListFromConfig(rules []marasi.GlobalScopeRuleConfig) globalScopeListBody {
 	items := make([]globalScopeRuleBody, len(rules))
 	for i, rule := range rules {
 		items[i] = globalScopeRuleBodyFromConfig(rule)
 	}
-	writeJSON(w, r, http.StatusOK, struct {
-		Items []globalScopeRuleBody `json:"items"`
-	}{Items: items})
+	return globalScopeListBody{Items: items}
+}
+
+func writeGlobalScopeRuleList(w http.ResponseWriter, r *http.Request, rules []marasi.GlobalScopeRuleConfig) {
+	writeJSON(w, r, http.StatusOK, globalScopeListFromConfig(rules))
 }
 
 func writeGlobalScopeError(w http.ResponseWriter, r *http.Request, err error) {

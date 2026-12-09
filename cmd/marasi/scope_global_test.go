@@ -143,6 +143,7 @@ func TestScopeGlobalCommands(t *testing.T) {
 			{[]string{"scope", "global", "remove", "--help"}, "orphaned"},
 			{[]string{"scope", "global", "reset", "--help"}, "shipped state"},
 			{[]string{"scope", "global", "--help"}, "built-in"},
+			{[]string{"scope", "global", "--help"}, "scope.globals.updated"},
 			{[]string{"scope", "list", "--help"}, `"orphaned"`},
 			{[]string{"scope", "list", "--help"}, `"builtin"`},
 			{[]string{"scope", "global", "list", "--help"}, `"builtin"`},

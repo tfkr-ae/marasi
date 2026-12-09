@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/tfkr-ae/marasi"
 )
@@ -229,7 +228,7 @@ func TestBuiltinScopeRules(t *testing.T) {
 
 		service.mustCall(t, http.MethodPost, "/scope/globals/reset", "")
 
-		if got := nextEvent(subscriber, 5*time.Second); !strings.HasPrefix(got, "scope.updated ") || !strings.Contains(got, `"owner_id":"`+builtinGCM+`","orphaned":false`) {
+		if got := nextNamedEvent(t, subscriber, "scope.updated"); !strings.Contains(got, `"owner_id":"`+builtinGCM+`","orphaned":false`) {
 			t.Fatalf("\nwanted:\nscope.updated with the GCM copy no longer orphaned\ngot:\n%s", got)
 		}
 	})

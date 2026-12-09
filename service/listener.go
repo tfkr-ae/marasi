@@ -224,6 +224,9 @@ func (l *listenerLifecycle) BindProject(projects *ProjectLifecycle) {
 	projects.scopeChanged = func(state scope.State) {
 		l.events.publish("scope.updated", scopeBodyFromState(state))
 	}
+	projects.globalScope.changed = func(rules []marasi.GlobalScopeRuleConfig) {
+		l.events.publish("scope.globals.updated", globalScopeListFromConfig(rules))
+	}
 	projects.armoryRunUpdated = func(run *domain.ArmoryRun) {
 		publishArmoryRunUpdated(l.events, run)
 	}
