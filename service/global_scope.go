@@ -230,10 +230,15 @@ type globalScopeRuleBody struct {
 	Path    string             `json:"path"`
 	Enabled bool               `json:"enabled"`
 	Note    string             `json:"note"`
+	// Builtin is true for a shipped built-in.
+	Builtin bool `json:"builtin"`
 }
 
 func globalScopeRuleBodyFromConfig(entry marasi.GlobalScopeRuleConfig) globalScopeRuleBody {
-	return globalScopeRuleBody(entry)
+	return globalScopeRuleBody{
+		ID: entry.ID, Action: entry.Action, Scheme: entry.Scheme, Host: entry.Host, Port: entry.Port, Path: entry.Path,
+		Enabled: entry.Enabled, Note: entry.Note, Builtin: marasi.IsBuiltinScopeRule(entry.ID),
+	}
 }
 
 // addGlobalScopeRoutes registers the machine's global scope rules on mux,

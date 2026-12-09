@@ -15,7 +15,7 @@ func TestScopeGlobalCommands(t *testing.T) {
 
 	t.Run("should list the globals as a table", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
-		body := `{"items":[` + strings.TrimSpace(global) + `,{"id":"7d0c1e2f-0000-4000-8000-000000000001","action":"include","scheme":"https","host":"target\\.test","port":"443","path":"/api.*","enabled":false,"note":""}]}` + "\n"
+		body := `{"items":[` + strings.TrimSpace(global) + `,{"id":"7d0c1e2f-0000-4000-8000-000000000001","action":"include","scheme":"https","host":"target\\.test","port":"443","path":"/api.*","enabled":false,"note":"","builtin":true}]}` + "\n"
 		sent := startCannedControlAPI(t, configDir, "work", http.StatusOK, body)
 
 		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "scope", "global", "list")
@@ -23,10 +23,10 @@ func TestScopeGlobalCommands(t *testing.T) {
 		if err != nil || request.Method != http.MethodGet || request.Path != "/scope/globals" || request.Body != "" {
 			t.Fatalf("\nwanted:\nGET /scope/globals\ngot:\n%s %s %q, error %v", request.Method, request.Path, request.Body, err)
 		}
-		want := "ID                                    ACTION   ENABLED  SCHEME  HOST          PORT  PATH    NOTE\n" +
-			id + "  exclude  true     -       noise\\.test   -     -       noise\n" +
-			"7d0c1e2f-0000-4000-8000-000000000001  include  false    https   target\\.test  443   /api.*  \n" +
-			"ID                                    ACTION   ENABLED  SCHEME  HOST          PORT  PATH    NOTE\n"
+		want := "ID                                    ACTION   ENABLED  BUILTIN  SCHEME  HOST          PORT  PATH    NOTE\n" +
+			id + "  exclude  true     false    -       noise\\.test   -     -       noise\n" +
+			"7d0c1e2f-0000-4000-8000-000000000001  include  false    true     https   target\\.test  443   /api.*  \n" +
+			"ID                                    ACTION   ENABLED  BUILTIN  SCHEME  HOST          PORT  PATH    NOTE\n"
 		if stdout != want || stderr != "" {
 			t.Fatalf("\nwanted:\nstdout %q, empty stderr\ngot:\nstdout %q, stderr %q", want, stdout, stderr)
 		}
@@ -115,12 +115,19 @@ func TestScopeGlobalCommands(t *testing.T) {
 		assertJSONCommandError(t, stdout, stderr, err, "removing global scope rule: global_scope_rule_not_found")
 	})
 
-	t.Run("should mark an orphaned copy in the scope list", func(t *testing.T) {
+	t.Run("should mark an orphaned copy and a built-in's copy in the scope list", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
-		startCannedControlAPI(t, configDir, "work", http.StatusOK, `{"enabled":true,"default":"in","rules":[{"id":1,"action":"exclude","scheme":"","host":"a","port":"","path":"","enabled":true,"note":"","owner":"global","owner_id":"`+id+`","orphaned":true},{"id":2,"action":"exclude","scheme":"","host":"b","port":"","path":"","enabled":true,"note":"","owner":"global","owner_id":"x","orphaned":false}]}`+"\n")
+		startCannedControlAPI(t, configDir, "work", http.StatusOK, `{"enabled":true,"default":"in","rules":[{"id":1,"action":"exclude","scheme":"","host":"a","port":"","path":"","enabled":true,"note":"","owner":"global","owner_id":"`+id+`","orphaned":true,"builtin":false},{"id":2,"action":"exclude","scheme":"","host":"b","port":"","path":"","enabled":true,"note":"","owner":"global","owner_id":"x","orphaned":false,"builtin":false},{"id":3,"action":"exclude","scheme":"","host":"c","port":"","path":"","enabled":true,"note":"","owner":"global","owner_id":"y","orphaned":false,"builtin":true},{"id":4,"action":"exclude","scheme":"","host":"d","port":"","path":"","enabled":true,"note":"","owner":"global","owner_id":"z","orphaned":true,"builtin":true}]}`+"\n")
 		stdout, _, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "scope", "list")
-		if err != nil || !strings.Contains(stdout, "1   exclude  global (orphaned)  true") || !strings.Contains(stdout, "2   exclude  global             true") {
-			t.Fatalf("\nwanted:\nthe orphaned copy marked\ngot:\nstdout %q, error %v", stdout, err)
+		for _, want := range []string{
+			"1   exclude  global (orphaned)            true",
+			"2   exclude  global                       true",
+			"3   exclude  global (built-in)            true",
+			"4   exclude  global (built-in, orphaned)  true",
+		} {
+			if err != nil || !strings.Contains(stdout, want) {
+				t.Fatalf("\nwanted:\na line %q\ngot:\nstdout %q, error %v", want, stdout, err)
+			}
 		}
 	})
 
@@ -137,6 +144,8 @@ func TestScopeGlobalCommands(t *testing.T) {
 			{[]string{"scope", "global", "reset", "--help"}, "shipped state"},
 			{[]string{"scope", "global", "--help"}, "built-in"},
 			{[]string{"scope", "list", "--help"}, `"orphaned"`},
+			{[]string{"scope", "list", "--help"}, `"builtin"`},
+			{[]string{"scope", "global", "list", "--help"}, `"builtin"`},
 		} {
 			stdout, stderr, err := runMarasi(binary, test.args...)
 			if err != nil || stderr != "" || !strings.Contains(stdout, test.want) {

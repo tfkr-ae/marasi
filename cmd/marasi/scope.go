@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"github.com/tfkr-ae/marasi/scope"
@@ -55,12 +56,13 @@ disabled, unless it is orphaned: this machine has no global with its id. An
 orphaned copy can also be removed.
 
 Text output prints enabled and default lines, then a table with each rule's id,
-action, owner (global (orphaned) for an orphaned copy), enabled state, patterns
-and note. An empty pattern prints as -. --json prints the control API body:
-{"enabled", "default", "rules": [{"id", "action", "scheme", "host", "port",
-"path", "enabled", "note", "owner", "owner_id", "orphaned"}]}, where owner_id
-names the global or extension and is absent for a project rule, and "orphaned"
-is present only on a global copy.`,
+action, owner (a global copy is marked built-in when it copies a built-in
+global and orphaned when orphaned), enabled state, patterns and note. An empty
+pattern prints as -. --json prints the control API body: {"enabled",
+"default", "rules": [{"id", "action", "scheme", "host", "port", "path",
+"enabled", "note", "owner", "owner_id", "orphaned", "builtin"}]}, where
+owner_id names the global or extension and is absent for a project rule, and
+"orphaned" and "builtin" are present only on a global copy.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		response, err := runControlRequest(cmd, http.MethodGet, "/scope", "listing scope rules", nil)
@@ -243,14 +245,23 @@ type scopeRuleOutput struct {
 	Owner   string `json:"owner"`
 	// Orphaned is present only on a global's copy.
 	Orphaned *bool `json:"orphaned"`
+	// Builtin is present only on a global's copy.
+	Builtin *bool `json:"builtin"`
 }
 
 // ownerLabel is the rule's owner as the text table prints it.
 func (rule scopeRuleOutput) ownerLabel() string {
-	if rule.Orphaned != nil && *rule.Orphaned {
-		return rule.Owner + " (orphaned)"
+	var marks []string
+	if rule.Builtin != nil && *rule.Builtin {
+		marks = append(marks, "built-in")
 	}
-	return rule.Owner
+	if rule.Orphaned != nil && *rule.Orphaned {
+		marks = append(marks, "orphaned")
+	}
+	if len(marks) == 0 {
+		return rule.Owner
+	}
+	return rule.Owner + " (" + strings.Join(marks, ", ") + ")"
 }
 
 func orDash(pattern string) string {

@@ -50,9 +50,10 @@ var scopeGlobalListCmd = &cobra.Command{
 	Long: `List this machine's global scope rules in the order they were added.
 
 Text output prints a table with each global's id, action, enabled state,
-patterns and note. An empty pattern prints as -. --json prints the control API
-body: {"items": [{"id", "action", "scheme", "host", "port", "path", "enabled",
-"note"}]}.`,
+whether it is a built-in, patterns and note. An empty pattern prints as -.
+--json prints the control API body: {"items": [{"id", "action", "scheme",
+"host", "port", "path", "enabled", "note", "builtin"}]}, where "builtin" is
+true for a global Marasi ships.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		response, err := runControlRequest(cmd, http.MethodGet, "/scope/globals", "listing global scope rules", nil)
@@ -160,14 +161,15 @@ func writeScopeGlobalListHuman(body []byte, stdout io.Writer) error {
 			Path    string `json:"path"`
 			Enabled bool   `json:"enabled"`
 			Note    string `json:"note"`
+			Builtin bool   `json:"builtin"`
 		} `json:"items"`
 	}
 	if err := json.Unmarshal(body, &response); err != nil {
 		return fmt.Errorf("decoding global scope rule list: %w", err)
 	}
-	table := newListTable(stdout, "ID", "ACTION", "ENABLED", "SCHEME", "HOST", "PORT", "PATH", "NOTE")
+	table := newListTable(stdout, "ID", "ACTION", "ENABLED", "BUILTIN", "SCHEME", "HOST", "PORT", "PATH", "NOTE")
 	for _, global := range response.Items {
-		table.row(global.ID, global.Action, global.Enabled, orDash(global.Scheme), orDash(global.Host), orDash(global.Port), orDash(global.Path), global.Note)
+		table.row(global.ID, global.Action, global.Enabled, global.Builtin, orDash(global.Scheme), orDash(global.Host), orDash(global.Port), orDash(global.Path), global.Note)
 	}
 	return table.flush()
 }

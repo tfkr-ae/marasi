@@ -21,6 +21,7 @@ type listedGlobal struct {
 	Path    string `json:"path"`
 	Enabled bool   `json:"enabled"`
 	Note    string `json:"note"`
+	Builtin bool   `json:"builtin"`
 }
 
 // listedCopyRule is a rule as GET /scope lists it, with the fields a
@@ -29,6 +30,7 @@ type listedCopyRule struct {
 	listedRule
 	OwnerID  string `json:"owner_id"`
 	Orphaned *bool  `json:"orphaned"`
+	Builtin  *bool  `json:"builtin"`
 }
 
 func (s *upstreamProxyService) globals(t *testing.T) []listedGlobal {

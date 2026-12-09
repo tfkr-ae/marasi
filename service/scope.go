@@ -26,6 +26,9 @@ type scopeRuleBody struct {
 	// Orphaned is set on a global's copy in a listing: true when this
 	// machine has no global with its owner_id.
 	Orphaned *bool `json:"orphaned,omitempty"`
+	// Builtin is set on a global's copy: true when owner_id is a shipped
+	// built-in's.
+	Builtin *bool `json:"builtin,omitempty"`
 }
 
 // scopeBody is GET /scope and the scope.updated event: the rules by id, the
@@ -79,7 +82,7 @@ func scopePatternErrors(errs []scope.PatternError) []scopePatternError {
 }
 
 // scopeRuleBodyIn is rule as scope list gives it, with a global copy's
-// orphaned status judged against state.
+// orphaned status judged against state and whether it is a built-in's.
 func scopeRuleBodyIn(state scope.State, rule domain.ScopeRule) scopeRuleBody {
 	body := scopeRuleBody{
 		ID: rule.ID, Action: rule.Action, Scheme: rule.Scheme, Host: rule.Host, Port: rule.Port, Path: rule.Path,
@@ -87,7 +90,8 @@ func scopeRuleBodyIn(state scope.State, rule domain.ScopeRule) scopeRuleBody {
 	}
 	if rule.Owner == domain.ScopeOwnedByGlobal {
 		orphaned := state.Orphaned(rule)
-		body.Orphaned = &orphaned
+		builtin := marasi.IsBuiltinScopeRule(rule.OwnerID)
+		body.Orphaned, body.Builtin = &orphaned, &builtin
 	}
 	return body
 }
