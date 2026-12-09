@@ -1587,6 +1587,37 @@ marasi.gui:update("hidden", true)`); err != nil {
 		assertControlAPIResponse(t, requestControlAPI(server, http.MethodGet, "/extension/"+id+"/ui", ""), http.StatusOK, empty)
 	})
 
+	t.Run("should draw an extension's startup GUI again when it is enabled", func(t *testing.T) {
+		server, _, runtime, _ := openExtensionEventServer(t)
+		id := runtime.Data.ID.String()
+
+		// A source that draws from its startup hook, so running it draws it.
+		updated := requestControlAPI(server, http.MethodPost, "/extension/"+id,
+			`{"lua_content":"function startup() marasi.gui:render(\"panel\", {title = \"live\"}) end"}`)
+		if updated.Code != http.StatusOK {
+			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", updated.Code, updated.Body.String())
+		}
+		drawn := `{"id":"` + id + `","name":"workshop","renders":{"panel":{"title":"live"}},"state":{}}` + "\n"
+		assertControlAPIResponse(t, requestControlAPI(server, http.MethodGet, "/extension/"+id+"/ui", ""), http.StatusOK, drawn)
+
+		// Disabling forgets the drawing, as the test above pins.
+		disabled := requestControlAPI(server, http.MethodPost, "/extension/"+id+"/enable", `{"enabled":false}`)
+		if disabled.Code != http.StatusOK {
+			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", disabled.Code, disabled.Body.String())
+		}
+		empty := `{"id":"` + id + `","name":"workshop","renders":{},"state":{}}` + "\n"
+		assertControlAPIResponse(t, requestControlAPI(server, http.MethodGet, "/extension/"+id+"/ui", ""), http.StatusOK, empty)
+
+		// Enabling runs the extension again, so its startup hook draws it anew.
+		// The run is off the request path; WaitExecution waits for it.
+		reEnabled := requestControlAPI(server, http.MethodPost, "/extension/"+id+"/enable", `{"enabled":true}`)
+		if reEnabled.Code != http.StatusOK {
+			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", reEnabled.Code, reEnabled.Body.String())
+		}
+		runtime.WaitExecution()
+		assertControlAPIResponse(t, requestControlAPI(server, http.MethodGet, "/extension/"+id+"/ui", ""), http.StatusOK, drawn)
+	})
+
 	t.Run("should answer not_found for an extension that is not loaded", func(t *testing.T) {
 		server, _, _, _ := openExtensionEventServer(t)
 		assertControlAPIResponse(t, requestControlAPI(server, http.MethodGet, "/extension/0193802f-f0e7-73d9-a764-06d21e3678ff/ui", ""), http.StatusNotFound, `{"error":"not_found"}`+"\n")

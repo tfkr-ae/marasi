@@ -278,9 +278,15 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 			writeExtensionError(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
-		// A disabled extension's drawing is gone from every client, so a
-		// client that joins later must not draw it either.
-		if !enabled {
+		if enabled {
+			// Enabling runs the extension again so its startup hook draws its
+			// GUI once more: disabling forgot the drawing, so a fresh run is
+			// all there is to bring back. It runs off the request path, so
+			// enabling answers at once even while a hook holds the VM.
+			runtime.ReactivateAsync()
+		} else {
+			// A disabled extension's drawing is gone from every client, so a
+			// client that joins later must not draw it either.
 			runtime.ForgetGUI()
 		}
 		summary := extensionSummaryFromData(runtime.MetadataSnapshot())
