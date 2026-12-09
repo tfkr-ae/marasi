@@ -29,17 +29,32 @@ const scopeStatusCondition = scopeStatusFunction + "(?, scheme, host, path)"
 // NULL when its pairs must be judged one by one.
 const hostScopeFunction = "marasi_host_scope"
 
-// storedHosts lists each distinct stored host, one index seek per host.
+// storedHosts lists each distinct stored host whose marasi_host_scope
+// result, for the handle in its ?, satisfies the test that follows it. It
+// costs one index seek per host.
 const storedHosts = `WITH RECURSIVE stored_host(host) AS (
 	SELECT min(host) FROM request
 	UNION ALL SELECT (SELECT min(host) FROM request WHERE host > stored_host.host) FROM stored_host WHERE stored_host.host IS NOT NULL)
-SELECT host FROM stored_host WHERE host IS NOT NULL AND ` + hostScopeFunction + `(?, host) = `
+SELECT host FROM stored_host WHERE host IS NOT NULL AND ` + hostScopeFunction + `(?, host) `
 
-// scopeStatusByHostCondition is scopeStatusCondition for a count: it asks
-// the scope once per host for the hosts whose status the host alone
-// decides, so their pairs cost no call into Go, and judges the pairs of
-// every other host one by one. Its three ? are the handle.
-const scopeStatusByHostCondition = `host IN (` + storedHosts + `1) OR (host NOT IN (` + storedHosts + `0) AND ` + scopeStatusCondition + `)`
+// inScopeByHostCondition and notInScopeByHostCondition are the in_scope
+// and NOT in_scope conditions for a count. They ask the scope once per
+// host, and read only the pairs of the hosts decided the asked way, through
+// the host index, plus the pairs of the undecided hosts, which they judge
+// one by one. Each is written as a plain OR of host lists so SQLite can
+// read each list's hosts by index; each ? is the handle.
+const (
+	inScopeByHostCondition    = `host IN (` + storedHosts + `= 1) OR (host IN (` + storedHosts + `IS NULL) AND ` + scopeStatusCondition + `)`
+	notInScopeByHostCondition = `host IN (` + storedHosts + `= 0) OR (host IN (` + storedHosts + `IS NULL) AND NOT ` + scopeStatusCondition + `)`
+)
+
+// hostsCanDecide reports whether the scope of handle may decide some
+// host's pairs by the host alone, so a count gains from
+// scopeStatusByHostCondition.
+func hostsCanDecide(handle scopeRef) bool {
+	status, ok := scopeStatuses.Load(handle)
+	return ok && status.(domain.ScopeStatus).HostsCanDecide()
+}
 
 // scopeRef is a repository's handle in scopeStatuses, or noScope.
 type scopeRef int64

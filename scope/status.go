@@ -101,6 +101,23 @@ func (s *Store) HostInScope(host string) (inScope, decided bool) {
 	return status.inScope, status.decided
 }
 
+// HostsCanDecide is false when HostInScope decides no host: the switch is
+// on and an enabled rule for any host has a scheme, port or path pattern.
+func (s *Store) HostsCanDecide() bool {
+	snap := s.current.Load()
+	if !snap.settings.Enabled {
+		return true
+	}
+	for _, rules := range [][]compiledRule{snap.excludes, snap.includes} {
+		for i := range rules {
+			if r := &rules[i]; r.host.any && !(r.scheme.any && r.port.any && r.path.any) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // hostStatus decides parts by host alone, when no enabled rule whose host
 // pattern matches parts.Host has another pattern.
 func (snap *snapshot) hostStatus(parts Parts) hostStatus {
