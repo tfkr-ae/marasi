@@ -7,9 +7,9 @@ Users manage the open project's scope (its rules, default policy and switch) and
 - List the switch, the default policy and every rule with `scope list`.
 - Add, update and remove project rules with `scope rule add|update|remove`.
 - Set the default policy with `scope default in|out`; switch scope with `scope enable|disable`.
-- Keep machine-wide global scope rules with `scope global list|add|update|remove`; each open project carries a copy (owner `global`, `owner_id` the global's id, `orphaned`).
+- Keep machine-wide global scope rules with `scope global list|add|update|remove`; each open project carries a copy (owner `global`, `owner_id` the global's id, `orphaned`, `builtin`). A global and a copy have `builtin` true when the id is a shipped built-in's.
 - Check one URL with `scope check <url>`: the verdict, the deciding rule and `scope_enabled`.
-- Follow changes live with `events`: `scope.updated`.
+- Follow changes live with `events`: `scope.updated` and `scope.globals.updated`.
 
 ## How to get to it (user POV)
 
@@ -35,6 +35,8 @@ Run `scope global add exclude --host 'noise\.example' --json` and require an `id
 - Launches and Armory runs are always in scope and stored.
 - A disabled rule takes no part in matching.
 - Every write publishes one `scope.updated` with the same body as `scope list --json`. `scope check` and `scope list` publish nothing.
+- Every `scope global add|update|remove|reset`, and an open that gives a new built-in, publishes `scope.globals.updated` with the same body as `scope global list --json`, before any `scope.updated` it causes. Toggling a global's enabled flag publishes it and no `scope.updated`.
+- `POST /scope/rules/check` (no CLI command) answers 200 for a URL that does not parse, with `valid` and `patterns` but no `tested_url` or `matches`; only a malformed body is a 400.
 - JSON escapes `&` in `tested_url` as `&`. Decode the JSON before comparing. `tested_url` is the normalized URL; a schemeless input gains `https://`.
 - An empty `scope list` prints only the `enabled:` and `default:` lines. `--json` keeps `rules` as `[]`.
 - An empty or unparseable URL fails with `checking scope: bad_request`. A missing instance fails with `instance $VERIFY_INSTANCE is not running`.

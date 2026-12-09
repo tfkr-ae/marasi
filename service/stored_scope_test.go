@@ -389,6 +389,21 @@ func TestStoredScopeRules(t *testing.T) {
 			t.Fatalf("\nwanted:\nnothing stored\ngot:\n%+v", rules)
 		}
 	})
+
+	t.Run("should still judge a draft's patterns while its URL is half typed", func(t *testing.T) {
+		service := newUpstreamProxyService(t)
+		for _, url := range []string{"http://%zz", "target.test/%", " "} {
+			body := ruleJSON(map[string]any{"host": "(target", "url": url})
+			code, got := service.call(t, http.MethodPost, "/scope/rules/check", body)
+			want := `{"valid":false,"patterns":[{"part":"host","message":"error parsing regexp: missing closing ): ` + "`(target`" + `","position":0}]}` + "\n"
+			if code != http.StatusOK || got != want {
+				t.Errorf("%q\nwanted:\n200 %s\ngot:\n%d %s", url, want, code, got)
+			}
+		}
+		if code, got := service.call(t, http.MethodPost, "/scope/rules/check", `{"host":`); code != http.StatusBadRequest || !strings.Contains(got, "invalid_scope_request") {
+			t.Fatalf("\nwanted:\n400 invalid_scope_request for a malformed body\ngot:\n%d %s", code, got)
+		}
+	})
 }
 
 func TestStoredScopeReopen(t *testing.T) {

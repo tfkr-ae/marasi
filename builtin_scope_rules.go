@@ -28,6 +28,11 @@ func BuiltinScopeRules() []GlobalScopeRuleConfig {
 	return slices.Clone(builtinScopeRules)
 }
 
+// IsBuiltinScopeRule reports whether id is the id of a shipped built-in.
+func IsBuiltinScopeRule(id string) bool {
+	return slices.ContainsFunc(builtinScopeRules, func(builtin GlobalScopeRuleConfig) bool { return builtin.ID == id })
+}
+
 // GiveBuiltinScopeRules adds to rules each shipped built-in whose id is not
 // in given, the ids of the built-ins this config has ever been given, and
 // records it. A built-in the tester deleted stays in given and is not added

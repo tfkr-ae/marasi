@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -21,6 +22,7 @@ type listedGlobal struct {
 	Path    string `json:"path"`
 	Enabled bool   `json:"enabled"`
 	Note    string `json:"note"`
+	Builtin bool   `json:"builtin"`
 }
 
 // listedCopyRule is a rule as GET /scope lists it, with the fields a
@@ -29,6 +31,28 @@ type listedCopyRule struct {
 	listedRule
 	OwnerID  string `json:"owner_id"`
 	Orphaned *bool  `json:"orphaned"`
+	Builtin  *bool  `json:"builtin"`
+}
+
+// nextNamedEvent is the next event called name, skipping others.
+func nextNamedEvent(t *testing.T, subscriber *eventSubscriber, name string) string {
+	t.Helper()
+	for {
+		got := nextEvent(subscriber, 5*time.Second)
+		if got == "" {
+			t.Fatalf("\nwanted:\na %s event\ngot:\nnone", name)
+		}
+		if strings.HasPrefix(got, name+" ") {
+			return got
+		}
+	}
+}
+
+// globalsEvent is the scope.globals.updated event the globals as listed
+// now would give.
+func (s *upstreamProxyService) globalsEvent(t *testing.T) string {
+	t.Helper()
+	return "scope.globals.updated " + strings.TrimSuffix(s.mustCall(t, http.MethodGet, "/scope/globals", ""), "\n")
 }
 
 func (s *upstreamProxyService) globals(t *testing.T) []listedGlobal {
@@ -261,19 +285,68 @@ func TestGlobalScopeRules(t *testing.T) {
 		t.Cleanup(func() { service.server.events.unsubscribe(subscriber) })
 
 		global := service.addGlobal(t, `{"action":"exclude","host":"noise\\.test"}`)
-		if got := nextEvent(subscriber, 5*time.Second); !strings.HasPrefix(got, "scope.updated ") || !strings.Contains(got, `"owner_id":"`+global.ID+`","orphaned":false`) {
+		if got := nextNamedEvent(t, subscriber, "scope.updated"); !strings.HasPrefix(got, "scope.updated ") || !strings.Contains(got, `"owner_id":"`+global.ID+`","orphaned":false`) {
 			t.Fatalf("\nwanted:\nscope.updated with the copy\ngot:\n%s", got)
 		}
 		// An update that changes only the global's enabled flag changes no
 		// copy.
 		service.mustCall(t, http.MethodPost, "/scope/globals/"+global.ID, `{"enabled":false}`)
 		service.mustCall(t, http.MethodPost, "/scope/globals/"+global.ID, `{"note":"changed"}`)
-		if got := nextEvent(subscriber, 5*time.Second); !strings.HasPrefix(got, "scope.updated ") || !strings.Contains(got, `"note":"changed"`) {
+		if got := nextNamedEvent(t, subscriber, "scope.updated"); !strings.HasPrefix(got, "scope.updated ") || !strings.Contains(got, `"note":"changed"`) {
 			t.Fatalf("\nwanted:\nscope.updated with the changed note\ngot:\n%s", got)
 		}
 		service.mustCall(t, http.MethodDelete, "/scope/globals/"+global.ID, "")
-		if got := nextEvent(subscriber, 5*time.Second); got != `scope.updated {"enabled":true,"default":"in","rules":[]}` {
+		if got := nextNamedEvent(t, subscriber, "scope.updated"); got != `scope.updated {"enabled":true,"default":"in","rules":[]}` {
 			t.Fatalf("\nwanted:\nscope.updated with no rules\ngot:\n%s", got)
+		}
+	})
+
+	t.Run("should publish scope.globals.updated with the list on every change to the globals, even one no copy shows", func(t *testing.T) {
+		service := newUpstreamProxyService(t)
+		subscriber := service.server.events.subscribe()
+		t.Cleanup(func() { service.server.events.unsubscribe(subscriber) })
+
+		global := service.addGlobal(t, `{"action":"exclude","host":"noise\\.test"}`)
+		if got, want := nextEvent(subscriber, 5*time.Second), service.globalsEvent(t); got != want {
+			t.Fatalf("\nwanted:\n%s\ngot:\n%s", want, got)
+		}
+		nextNamedEvent(t, subscriber, "scope.updated")
+
+		// The global's enabled flag changes no copy: the globals event
+		// comes, and no scope.updated before the next change's.
+		service.mustCall(t, http.MethodPost, "/scope/globals/"+global.ID, `{"enabled":false}`)
+		if got, want := nextEvent(subscriber, 5*time.Second), service.globalsEvent(t); got != want || !strings.Contains(got, `"enabled":false`) {
+			t.Fatalf("\nwanted:\n%s\ngot:\n%s", want, got)
+		}
+		service.mustCall(t, http.MethodDelete, "/scope/globals/"+global.ID, "")
+		if got, want := nextEvent(subscriber, 5*time.Second), `scope.globals.updated {"items":[]}`; got != want {
+			t.Fatalf("\nwanted:\n%s straight after the toggle's\ngot:\n%s", want, got)
+		}
+		nextNamedEvent(t, subscriber, "scope.updated")
+
+		service.mustCall(t, http.MethodPost, "/scope/globals/reset", "")
+		if got := nextEvent(subscriber, 5*time.Second); got != service.globalsEvent(t) || !strings.Contains(got, `"builtin":true`) {
+			t.Fatalf("\nwanted:\nthe reset's built-ins in scope.globals.updated\ngot:\n%s", got)
+		}
+	})
+
+	t.Run("should publish scope.globals.updated when an open gives a built-in", func(t *testing.T) {
+		configDir := builtinConfigDir(t)
+		service := newUpstreamProxyServiceIn(t, configDir)
+		// A later release ships the GCM built-in: the config was given every
+		// built-in but it.
+		given := slices.DeleteFunc(builtinIDs(), func(id string) bool { return id == builtinGCM })
+		if err := os.WriteFile(filepath.Join(configDir, "marasi_config.yaml"), []byte("given_builtin_scope_rules: ["+strings.Join(given, ", ")+"]\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		subscriber := service.server.events.subscribe()
+		t.Cleanup(func() { service.server.events.unsubscribe(subscriber) })
+
+		service.reopen(t)
+
+		got := nextNamedEvent(t, subscriber, "scope.globals.updated")
+		if want := service.globalsEvent(t); got != want || !strings.Contains(got, builtinGCM) {
+			t.Fatalf("\nwanted:\n%s\ngot:\n%s", want, got)
 		}
 	})
 }

@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/tfkr-ae/marasi"
 )
@@ -229,8 +228,52 @@ func TestBuiltinScopeRules(t *testing.T) {
 
 		service.mustCall(t, http.MethodPost, "/scope/globals/reset", "")
 
-		if got := nextEvent(subscriber, 5*time.Second); !strings.HasPrefix(got, "scope.updated ") || !strings.Contains(got, `"owner_id":"`+builtinGCM+`","orphaned":false`) {
+		if got := nextNamedEvent(t, subscriber, "scope.updated"); !strings.Contains(got, `"owner_id":"`+builtinGCM+`","orphaned":false`) {
 			t.Fatalf("\nwanted:\nscope.updated with the GCM copy no longer orphaned\ngot:\n%s", got)
+		}
+	})
+
+	t.Run("should flag a shipped built-in and not a tester's global, in both lists and every response", func(t *testing.T) {
+		service := newUpstreamProxyServiceIn(t, builtinConfigDir(t))
+		own := service.addGlobal(t, `{"action":"exclude","host":"noise\\.test"}`)
+		if own.Builtin {
+			t.Fatalf("\nwanted:\nthe added global not built-in\ngot:\n%+v", own)
+		}
+		for _, global := range service.globals(t) {
+			if want := global.ID != own.ID; global.Builtin != want {
+				t.Fatalf("\nwanted:\nbuiltin %t on %s\ngot:\n%+v", want, global.ID, global)
+			}
+		}
+		updated := decodeJSON[listedGlobal](t, service.mustCall(t, http.MethodPost, "/scope/globals/"+builtinGCM, `{"note":"mine"}`))
+		if !updated.Builtin {
+			t.Fatalf("\nwanted:\nthe updated GCM built-in flagged\ngot:\n%+v", updated)
+		}
+		reset := decodeJSON[struct {
+			Items []listedGlobal `json:"items"`
+		}](t, service.mustCall(t, http.MethodPost, "/scope/globals/reset", "")).Items
+		if i := slices.IndexFunc(reset, func(g listedGlobal) bool { return g.ID == builtinGCM }); i < 0 || !reset[i].Builtin {
+			t.Fatalf("\nwanted:\nthe reset list to flag the GCM built-in\ngot:\n%+v", reset)
+		}
+
+		project := service.addRule(t, `{"action":"exclude","host":"project\\.test"}`)
+		for _, rule := range service.copies(t) {
+			switch {
+			case rule.ID == project.ID:
+				if rule.Builtin != nil && *rule.Builtin {
+					t.Fatalf("\nwanted:\na project rule not built-in\ngot:\n%+v", rule)
+				}
+			case rule.Builtin == nil || *rule.Builtin != (rule.OwnerID != own.ID):
+				t.Fatalf("\nwanted:\nbuiltin %t on the copy of %s\ngot:\n%+v", rule.OwnerID != own.ID, rule.OwnerID, rule)
+			}
+		}
+		gcm, _ := service.copyOf(t, builtinGCM)
+		single := decodeJSON[listedCopyRule](t, service.mustCall(t, http.MethodPost, "/scope/rules/"+strconv.FormatInt(gcm.ID, 10), `{"enabled":false}`))
+		if single.Builtin == nil || !*single.Builtin {
+			t.Fatalf("\nwanted:\nthe single-rule response to flag the built-in's copy\ngot:\n%+v", single)
+		}
+		removed := decodeJSON[listedGlobal](t, service.mustCall(t, http.MethodDelete, "/scope/globals/"+own.ID, ""))
+		if removed.Builtin {
+			t.Fatalf("\nwanted:\nthe removed tester's global not built-in\ngot:\n%+v", removed)
 		}
 	})
 

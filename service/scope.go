@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"net/http"
+	"net/url"
 	"strconv"
 
 	"github.com/tfkr-ae/marasi"
@@ -26,6 +27,9 @@ type scopeRuleBody struct {
 	// Orphaned is set on a global's copy in a listing: true when this
 	// machine has no global with its owner_id.
 	Orphaned *bool `json:"orphaned,omitempty"`
+	// Builtin is set on a global's copy: true when owner_id is a shipped
+	// built-in's.
+	Builtin *bool `json:"builtin,omitempty"`
 }
 
 // scopeBody is GET /scope and the scope.updated event: the rules by id, the
@@ -79,7 +83,7 @@ func scopePatternErrors(errs []scope.PatternError) []scopePatternError {
 }
 
 // scopeRuleBodyIn is rule as scope list gives it, with a global copy's
-// orphaned status judged against state.
+// orphaned status judged against state and whether it is a built-in's.
 func scopeRuleBodyIn(state scope.State, rule domain.ScopeRule) scopeRuleBody {
 	body := scopeRuleBody{
 		ID: rule.ID, Action: rule.Action, Scheme: rule.Scheme, Host: rule.Host, Port: rule.Port, Path: rule.Path,
@@ -87,7 +91,8 @@ func scopeRuleBodyIn(state scope.State, rule domain.ScopeRule) scopeRuleBody {
 	}
 	if rule.Owner == domain.ScopeOwnedByGlobal {
 		orphaned := state.Orphaned(rule)
-		body.Orphaned = &orphaned
+		builtin := marasi.IsBuiltinScopeRule(rule.OwnerID)
+		body.Orphaned, body.Builtin = &orphaned, &builtin
 	}
 	return body
 }
@@ -173,7 +178,8 @@ func addScopeRoutes(mux routeMux, proxy *marasi.Proxy) {
 	})
 
 	// Checks a draft rule and stores nothing. Compass calls it as the
-	// tester types, so RE2 stays the only judge of a pattern.
+	// tester types, so RE2 stays the only judge of a pattern. Only a
+	// malformed body is refused.
 	mux.HandleFunc("POST /scope/rules/check", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			scopeRuleFields
@@ -191,12 +197,9 @@ func addScopeRoutes(mux routeMux, proxy *marasi.Proxy) {
 			Matches   *bool               `json:"matches,omitempty"`
 		}{Patterns: scopePatternErrors(scope.ValidatePatterns(draft))}
 		response.Valid = len(response.Patterns) == 0
-		if body.URL != nil {
-			parsed, ok := scope.ParseCheckURL(*body.URL)
-			if !ok {
-				writeScopeError(w, r, http.StatusBadRequest, "bad_request", "")
-				return
-			}
+		// A URL that does not parse yet, as one half typed, leaves out
+		// tested_url and matches but still judges the patterns.
+		if parsed, ok := parseOptionalCheckURL(body.URL); ok {
 			tested := parsed.String()
 			matches := response.Valid && scope.Matches(draft, scope.PartsOfURL(parsed))
 			response.TestedURL, response.Matches = &tested, &matches
@@ -271,6 +274,15 @@ func addScopeRoutes(mux routeMux, proxy *marasi.Proxy) {
 	})
 
 	addScopePutRoute(mux, proxy)
+}
+
+// parseOptionalCheckURL parses rawURL as a scope check does, and reports
+// false when it is absent or does not parse.
+func parseOptionalCheckURL(rawURL *string) (*url.URL, bool) {
+	if rawURL == nil {
+		return nil, false
+	}
+	return scope.ParseCheckURL(*rawURL)
 }
 
 // scopeStore is the open project's scope, or answers not_found.

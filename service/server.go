@@ -143,6 +143,9 @@ func NewServer(proxy *marasi.Proxy, listener ListenerLifecycle, projects *Projec
 		projects.scopeChanged = func(state scope.State) {
 			events.publish("scope.updated", scopeBodyFromState(state))
 		}
+		projects.globalScope.changed = func(rules []marasi.GlobalScopeRuleConfig) {
+			events.publish("scope.globals.updated", globalScopeListFromConfig(rules))
+		}
 		projects.armoryRunUpdated = func(run *domain.ArmoryRun) {
 			publishArmoryRunUpdated(events, run)
 		}
