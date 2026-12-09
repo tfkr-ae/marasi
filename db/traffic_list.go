@@ -231,7 +231,18 @@ func newTrafficMatchAfter(scope scopeRef, text string, exclusion []string, after
 // newPlannedTrafficMatch is newTrafficMatchAfter for a list read, whose text
 // conditions on heads and bodies planner may make walk.
 func newPlannedTrafficMatch(scope scopeRef, text string, exclusion []string, after *uuid.UUID, planner *textPlanner) (trafficMatch, error) {
-	translated, err := translateTrafficQuery(scope, text, after, planner)
+	return buildTrafficMatch(scope, text, exclusion, after, planner, false)
+}
+
+// newCountTrafficMatch is newTrafficMatchAfter for CountTraffic. Without
+// after it judges in_scope once per host where it can: a count may read up
+// to the cap, while a count of the pairs after an id reads few.
+func newCountTrafficMatch(scope scopeRef, text string, exclusion []string, after *uuid.UUID) (trafficMatch, error) {
+	return buildTrafficMatch(scope, text, exclusion, after, nil, after == nil)
+}
+
+func buildTrafficMatch(scope scopeRef, text string, exclusion []string, after *uuid.UUID, planner *textPlanner, scopeByHost bool) (trafficMatch, error) {
+	translated, err := translateTrafficQueryFor(scope, text, after, planner, scopeByHost)
 	if err != nil {
 		return trafficMatch{}, err
 	}

@@ -236,6 +236,13 @@ type trafficQuery struct {
 //
 // scope is the repository whose live scope the in_scope field asks.
 func translateTrafficQuery(scope scopeRef, query string, after *uuid.UUID, planner *textPlanner) (trafficQuery, error) {
+	return translateTrafficQueryFor(scope, query, after, planner, false)
+}
+
+// translateTrafficQueryFor is translateTrafficQuery, with in_scope judged
+// once per host where it can be when scopeByHost is set (see
+// scopeStatusByHostCondition).
+func translateTrafficQueryFor(scope scopeRef, query string, after *uuid.UUID, planner *textPlanner, scopeByHost bool) (trafficQuery, error) {
 	core, root, err := parseAIP160Query(query)
 	if err != nil || root == nil {
 		return trafficQuery{}, err
@@ -246,6 +253,7 @@ func translateTrafficQuery(scope scopeRef, query string, after *uuid.UUID, plann
 		after:            after,
 		planner:          planner,
 		scope:            scope,
+		scopeByHost:      scopeByHost,
 	}
 	t.prov = &t.provenance
 
@@ -265,9 +273,13 @@ func translateTrafficQuery(scope scopeRef, query string, after *uuid.UUID, plann
 type queryTranslator struct {
 	aip160Translator
 	// scope is the repository whose live scope in_scope asks.
-	scope   scopeRef
-	sitemap bool
-	text    bool
+	scope scopeRef
+	// scopeByHost translates in_scope with scopeStatusByHostCondition,
+	// which costs a walk of the stored hosts and pays off for a count that
+	// reads many pairs.
+	scopeByHost bool
+	sitemap     bool
+	text        bool
 	// topLevel is set while translating the root, or a condition the root
 	// ANDs with others.
 	topLevel bool
@@ -1030,6 +1042,10 @@ func (t *queryTranslator) comparison(e *expr.Expr, op string, lhs, rhs *expr.Exp
 		}
 		if value == "false" {
 			op = map[string]string{"=": "!=", "!=": "="}[op]
+		}
+		if t.scopeByHost {
+			t.bind(int64(t.scope), int64(t.scope), int64(t.scope))
+			return negate(op, scopeStatusByHostCondition), nil
 		}
 		t.bind(int64(t.scope))
 		return negate(op, scopeStatusCondition), nil

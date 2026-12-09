@@ -24,6 +24,23 @@ const scopeStatusFunction = "marasi_in_scope"
 // scopeStatusCondition is the in_scope condition; its ? is the handle.
 const scopeStatusCondition = scopeStatusFunction + "(?, scheme, host, path)"
 
+// hostScopeFunction is marasi_host_scope(handle, host): 1 or 0 when host
+// alone decides the scope status of every stored pair with that host, and
+// NULL when its pairs must be judged one by one.
+const hostScopeFunction = "marasi_host_scope"
+
+// storedHosts lists each distinct stored host, one index seek per host.
+const storedHosts = `WITH RECURSIVE stored_host(host) AS (
+	SELECT min(host) FROM request
+	UNION ALL SELECT (SELECT min(host) FROM request WHERE host > stored_host.host) FROM stored_host WHERE stored_host.host IS NOT NULL)
+SELECT host FROM stored_host WHERE host IS NOT NULL AND ` + hostScopeFunction + `(?, host) = `
+
+// scopeStatusByHostCondition is scopeStatusCondition for a count: it asks
+// the scope once per host for the hosts whose status the host alone
+// decides, so their pairs cost no call into Go, and judges the pairs of
+// every other host one by one. Its three ? are the handle.
+const scopeStatusByHostCondition = `host IN (` + storedHosts + `1) OR (host NOT IN (` + storedHosts + `0) AND ` + scopeStatusCondition + `)`
+
 // scopeRef is a repository's handle in scopeStatuses, or noScope.
 type scopeRef int64
 
@@ -51,6 +68,25 @@ func init() {
 		host, _ := args[2].(string)
 		path, _ := args[3].(string)
 		if status.(domain.ScopeStatus).StoredInScope(scheme, host, path) {
+			return int64(1), nil
+		}
+		return int64(0), nil
+	})
+	sqlite.MustRegisterScalarFunction(hostScopeFunction, 2, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		handle, ok := args[0].(int64)
+		if !ok {
+			return nil, fmt.Errorf("%s: handle is %T, not an integer", hostScopeFunction, args[0])
+		}
+		status, ok := scopeStatuses.Load(scopeRef(handle))
+		if !ok {
+			return int64(1), nil
+		}
+		host, _ := args[1].(string)
+		inScope, decided := status.(domain.ScopeStatus).HostInScope(host)
+		switch {
+		case !decided:
+			return nil, nil
+		case inScope:
 			return int64(1), nil
 		}
 		return int64(0), nil
