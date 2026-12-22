@@ -15,7 +15,7 @@ import (
 func startGRPCWebCall(t *testing.T, configure ...func(*Proxy)) grpcCall {
 	t.Helper()
 	origin := newH2TestOrigin(t)
-	addr, captured, ca := serveH1EngineMITMProxy(t, true, configure...)
+	addr, captured, ca := serveH1EngineMITMProxy(t, configure...)
 	client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 	upstream := origin.accept(t)
 	client.headers(1, false, ":method", "POST", ":scheme", "https", ":authority", origin.addr, ":path", "/test.Echo/Say",
@@ -206,7 +206,7 @@ func TestH2Engine_CheckpointStreamedHeads(t *testing.T) {
 
 	t.Run("should hold a streamed pair's heads with an empty body, a held response head holding the origin's messages while the client's flow", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
-		addr, _, ca := serveH1EngineMITMProxy(t, true, holdEverything(t))
+		addr, _, ca := serveH1EngineMITMProxy(t, holdEverything(t))
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 		upstream := origin.accept(t)
 		client.headers(1, false, ":method", "POST", ":scheme", "https", ":authority", origin.addr, ":path", "/test.Echo/PingPong",

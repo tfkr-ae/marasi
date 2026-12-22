@@ -185,7 +185,7 @@ func TestH2Engine_StreamMessageHooks(t *testing.T) {
 		logs := &proxyLogs{}
 		message := grpcEnvelope(0, "abc")
 		origin := newH2TestOrigin(t)
-		addr, captured, ca := serveH1EngineMITMProxy(t, true, logs.record, withStreamExtension(t, "editor", `
+		addr, captured, ca := serveH1EngineMITMProxy(t, logs.record, withStreamExtension(t, "editor", `
 			function processStreamMessage(message)
 				if message:payload() == "abc" then
 					message:set_payload("abcdef")

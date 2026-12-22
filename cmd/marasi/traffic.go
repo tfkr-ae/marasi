@@ -92,6 +92,12 @@ number, its # in capture order, then its id.
       = and != against the JSON value at that key, for example
       metadata.extension = "workshop". metadata.<key>:* matches pairs
       that have the key, with any value, including null.
+      metadata.origin_certificate_error says why the origin's TLS
+      certificate did not verify, for example because it is self-signed
+      or expired. Such an origin is accepted, so
+      metadata.origin_certificate_error:* finds the pairs sent to one.
+      metadata.origin_outdated_tls is "TLS 1.0" or "TLS 1.1" when the
+      origin speaks nothing newer.
   request_head, request_body, response_head, response_body
       : (contains), ignoring case, for example response_body:"password".
       A head is the request or status line plus headers. Binary bodies

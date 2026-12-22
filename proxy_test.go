@@ -2890,7 +2890,7 @@ func testProxyWebSocketIntegration(
 	}
 	serveResult := make(chan error, 1)
 	if secure {
-		proxy.dialer.Store(newDirectDialer(nil, true))
+		proxy.dialer.Store(newDirectDialer(nil))
 		go proxy.WriteToDB()
 		go func() {
 			serveResult <- proxy.engine.serve(proxyListener)

@@ -72,7 +72,8 @@ var upstreamCheckCmd = &cobra.Command{
 upstream proxy, selected or not, and print the outcome: ok, refused,
 auth_rejected, tls_verification, timeout, or rejected, invalid or failed.
 The connection is dialled as traffic is, and for an https target the
-target's certificate is verified. No request is sent, nothing is stored,
+target's certificate must verify, though traffic accepts one that does
+not and records it on the pair. No request is sent, nothing is stored,
 no event is published and the selection does not change. The command
 succeeds whatever the outcome; read outcome to tell.`,
 	Args: cobra.ExactArgs(2),

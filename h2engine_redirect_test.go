@@ -65,7 +65,7 @@ func TestH2Engine_RedirectedRequest(t *testing.T) {
 		h1Origin := newScriptedTLSOrigin(t, func(conn net.Conn) {
 			io.WriteString(conn, "HTTP/1.1 201 Created\r\nContent-Type: text/plain\r\nConnection: keep-alive, X-Hop\r\nX-Hop: 1\r\nX-Origin: h1\r\nTransfer-Encoding: chunked\r\n\r\n4\r\npong\r\n0\r\nX-Sum: 1\r\n\r\n")
 		})
-		addr, captured, ca := serveH1EngineMITMProxy(t, true)
+		addr, captured, ca := serveH1EngineMITMProxy(t)
 		proxy := proxyOf(t, addr)
 		proxy.AddRequestPairModifier(redirectPaths("/elsewhere", h1Origin.addr))
 		protocols := make(pairProtocols, 4)
@@ -100,7 +100,7 @@ func TestH2Engine_RedirectedRequest(t *testing.T) {
 		h1Origin := newScriptedTLSOrigin(t, func(conn net.Conn) {
 			io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
 		})
-		addr, _, ca := serveH1EngineMITMProxy(t, true, holdEverything(t))
+		addr, _, ca := serveH1EngineMITMProxy(t, holdEverything(t))
 		proxy := proxyOf(t, addr)
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2", "http/1.1")
 		origin.accept(t)
@@ -124,7 +124,7 @@ func TestH2Engine_RedirectedRequest(t *testing.T) {
 			<-release
 			io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nlate")
 		})
-		addr, _, ca := serveH1EngineMITMProxy(t, true)
+		addr, _, ca := serveH1EngineMITMProxy(t)
 		proxyOf(t, addr).AddRequestPairModifier(redirectPaths("/elsewhere", h1Origin.addr))
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2", "http/1.1")
 		upstream := origin.accept(t)
@@ -154,7 +154,7 @@ func TestH2Engine_RedirectedRequest(t *testing.T) {
 	t.Run("should offer a redirected request's origin the client's ALPN list", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
 		other := newH2TestOrigin(t)
-		addr, _, ca := serveH1EngineMITMProxy(t, true)
+		addr, _, ca := serveH1EngineMITMProxy(t)
 		proxyOf(t, addr).AddRequestPairModifier(redirectPaths("/elsewhere", other.addr))
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 		origin.accept(t)
@@ -171,7 +171,7 @@ func TestH2Engine_RedirectedRequest(t *testing.T) {
 	t.Run("should send a redirected request as it is to an origin that chooses h2, on a connection of its own", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
 		other := newH2TestOrigin(t)
-		addr, _, ca := serveH1EngineMITMProxy(t, true)
+		addr, _, ca := serveH1EngineMITMProxy(t)
 		protocols := make(pairProtocols, 4)
 		proxy := proxyOf(t, addr)
 		proxy.AddRequestPairModifier(redirectPaths("/elsewhere", other.addr))
@@ -223,7 +223,7 @@ func TestH2Engine_TranslatedBodyThreshold(t *testing.T) {
 	// h1Origin, and a client connected to it.
 	redirected := func(t *testing.T, h1Origin string, threshold int64) *h2TestPeer {
 		origin := newH2TestOrigin(t)
-		addr, _, ca := serveH1EngineMITMProxy(t, true, withBodyThreshold(threshold))
+		addr, _, ca := serveH1EngineMITMProxy(t, withBodyThreshold(threshold))
 		proxyOf(t, addr).AddRequestPairModifier(redirectPaths("/elsewhere", h1Origin))
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2", "http/1.1")
 		origin.accept(t)
@@ -331,7 +331,7 @@ func TestH2Engine_RedirectedH2BodyThreshold(t *testing.T) {
 	redirected := func(t *testing.T, threshold int64) (*h2TestPeer, *h2TestOrigin) {
 		origin := newH2TestOrigin(t)
 		other := newH2TestOrigin(t)
-		addr, _, ca := serveH1EngineMITMProxy(t, true, withBodyThreshold(threshold))
+		addr, _, ca := serveH1EngineMITMProxy(t, withBodyThreshold(threshold))
 		proxyOf(t, addr).AddRequestPairModifier(redirectPaths("/elsewhere", other.addr))
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 		origin.accept(t)

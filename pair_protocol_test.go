@@ -34,7 +34,7 @@ func TestPairProtocols(t *testing.T) {
 
 	t.Run("should capture an HTTP/2 pair with h2 on both legs", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
-		addr, captured, ca := serveH1EngineMITMProxy(t, true)
+		addr, captured, ca := serveH1EngineMITMProxy(t)
 		_, port, _ := net.SplitHostPort(origin.addr)
 		authority := net.JoinHostPort("localhost", port)
 		client, _ := dialH2(t, addr, authority, "localhost", ca, "h2", "http/1.1")
@@ -69,7 +69,7 @@ func TestPairProtocols(t *testing.T) {
 
 	t.Run("should capture an HTTPS HTTP/1.1 pair with http/1.1 on both legs", func(t *testing.T) {
 		origin := newRawTLSOrigin(t, originResponse)
-		addr, captured, ca := serveH1EngineMITMProxy(t, true)
+		addr, captured, ca := serveH1EngineMITMProxy(t)
 		_, port, _ := net.SplitHostPort(origin.addr)
 		authority := net.JoinHostPort("localhost", port)
 		conn, br := dialProxy(t, addr)

@@ -62,7 +62,7 @@ func TestH2Engine_CompressedEventStream(t *testing.T) {
 
 	t.Run("should inflate a gzipped event stream, send each event on to the client as it arrives, compressed again, and store each event decoded", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
-		addr, captured, ca := serveH1EngineMITMProxy(t, true)
+		addr, captured, ca := serveH1EngineMITMProxy(t)
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 		upstream := origin.accept(t)
 		client.headers(1, true, ":method", "GET", ":scheme", "https", ":authority", origin.addr, ":path", "/events")
@@ -101,7 +101,7 @@ func TestH2Engine_CompressedEventStream(t *testing.T) {
 
 	t.Run("should show a hook each event decoded and send its edit to the client compressed again", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
-		addr, captured, ca := serveH1EngineMITMProxy(t, true, withStreamExtension(t, "rewriter", `
+		addr, captured, ca := serveH1EngineMITMProxy(t, withStreamExtension(t, "rewriter", `
 			function processStreamMessage(message)
 				if message:payload() == "data: first\n\n" then
 					message:set_payload("data: edited\n\n")
@@ -128,7 +128,7 @@ func TestH2Engine_CompressedEventStream(t *testing.T) {
 
 	t.Run("should send an injected event to the client inside the stream compressed again, between the origin's events", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
-		addr, captured, ca := serveH1EngineMITMProxy(t, true)
+		addr, captured, ca := serveH1EngineMITMProxy(t)
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 		upstream := origin.accept(t)
 		client.headers(1, true, ":method", "GET", ":scheme", "https", ":authority", origin.addr, ":path", "/events")
@@ -159,7 +159,7 @@ func TestH2Engine_CompressedEventStream(t *testing.T) {
 	for _, c := range readWhole {
 		t.Run("should read "+c.name+" whole, as an ordinary pair", func(t *testing.T) {
 			origin := newH2TestOrigin(t)
-			addr, captured, ca := serveH1EngineMITMProxy(t, true)
+			addr, captured, ca := serveH1EngineMITMProxy(t)
 			client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 			upstream := origin.accept(t)
 			client.headers(1, true, ":method", "GET", ":scheme", "https", ":authority", origin.addr, ":path", "/events")
@@ -205,7 +205,7 @@ func TestH2Engine_CompressedEventStream(t *testing.T) {
 				configure = append(configure, func(proxy *Proxy) { proxy.Config.StreamMaxMessageSize = c.limit })
 			}
 			origin := newH2TestOrigin(t)
-			addr, captured, ca := serveH1EngineMITMProxy(t, true, configure...)
+			addr, captured, ca := serveH1EngineMITMProxy(t, configure...)
 			client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 			upstream := origin.accept(t)
 			client.headers(1, true, ":method", "GET", ":scheme", "https", ":authority", origin.addr, ":path", "/events")

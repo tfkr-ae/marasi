@@ -12,13 +12,11 @@ import (
 )
 
 // newDirectDialer builds the origin dialer as Serve does, on a route that is
-// always direct. insecure trusts a self-signed origin.
-func newDirectDialer(dial func(context.Context, string, string) (net.Conn, error), insecure bool) *originDialer {
+// always direct.
+func newDirectDialer(dial func(context.Context, string, string) (net.Conn, error)) *originDialer {
 	direct := DirectRoute()
 	always := func() *Route { return direct }
-	dialer := newOriginDialer(always, always, dial)
-	dialer.insecureSkipVerify = insecure
-	return dialer
+	return newOriginDialer(always, always, dial)
 }
 
 func TestH1Engine_OriginTLS(t *testing.T) {
@@ -34,7 +32,7 @@ func TestH1Engine_OriginTLS(t *testing.T) {
 		origin.StartTLS()
 		t.Cleanup(origin.Close)
 		authority := strings.TrimPrefix(origin.URL, "https://")
-		addr, _, ca := serveH1EngineMITMProxy(t, true)
+		addr, _, ca := serveH1EngineMITMProxy(t)
 		conn, br := dialProxy(t, addr)
 		openTunnel(t, conn, br, authority)
 		tlsConn, tlsReader := clientTLS(t, conn, br, ca, "127.0.0.1")
@@ -54,7 +52,7 @@ func TestH1Engine_OriginTLS(t *testing.T) {
 
 	t.Run("should answer a TLS origin on a closed port with a 502 naming the refusal", func(t *testing.T) {
 		authority := closedAddress(t)
-		addr, _, ca := serveH1EngineMITMProxy(t, true)
+		addr, _, ca := serveH1EngineMITMProxy(t)
 		conn, br := dialProxy(t, addr)
 		openTunnel(t, conn, br, authority)
 		tlsConn, tlsReader := clientTLS(t, conn, br, ca, "127.0.0.1")

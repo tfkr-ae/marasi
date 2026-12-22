@@ -58,7 +58,7 @@ func TestH2Engine_BodyThreshold(t *testing.T) {
 
 	t.Run("should send a request declaring a length over the threshold head first and give the client the origin's early answer", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
-		addr, captured, ca := serveH1EngineMITMProxy(t, true)
+		addr, captured, ca := serveH1EngineMITMProxy(t)
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 		upstream := origin.accept(t)
 
@@ -77,7 +77,7 @@ func TestH2Engine_BodyThreshold(t *testing.T) {
 
 	t.Run("should relay the origin's 100 to a request whose body goes as it arrives", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
-		addr, _, ca := serveH1EngineMITMProxy(t, true, withBodyThreshold(4))
+		addr, _, ca := serveH1EngineMITMProxy(t, withBodyThreshold(4))
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 		upstream := origin.accept(t)
 
@@ -95,7 +95,7 @@ func TestH2Engine_BodyThreshold(t *testing.T) {
 
 	t.Run("should forward a request body from the point it passes the threshold, as it arrives, and store it up to the threshold", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
-		addr, captured, ca := serveH1EngineMITMProxy(t, true, withBodyThreshold(8))
+		addr, captured, ca := serveH1EngineMITMProxy(t, withBodyThreshold(8))
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 		upstream := origin.accept(t)
 
@@ -118,7 +118,7 @@ func TestH2Engine_BodyThreshold(t *testing.T) {
 
 	t.Run("should stop a passed request body's sender once the origin stops reading, then forward all of it once it reads again", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
-		addr, _, ca := serveH1EngineMITMProxy(t, true, withBodyThreshold(8))
+		addr, _, ca := serveH1EngineMITMProxy(t, withBodyThreshold(8))
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 		upstream := origin.accept(t)
 		upstream.mu.Lock()
@@ -153,7 +153,7 @@ func TestH2Engine_BodyThreshold(t *testing.T) {
 
 	t.Run("should stop a passed response body's origin once the client stops reading, then forward all of it once it reads again", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
-		addr, _, ca := serveH1EngineMITMProxy(t, true, withBodyThreshold(8))
+		addr, _, ca := serveH1EngineMITMProxy(t, withBodyThreshold(8))
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 		upstream := origin.accept(t)
 		client.mu.Lock()
@@ -185,7 +185,7 @@ func TestH2Engine_BodyThreshold(t *testing.T) {
 
 	t.Run("should forward a request body that stalls after some arrived", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
-		addr, _, ca := serveH1EngineMITMProxy(t, true)
+		addr, _, ca := serveH1EngineMITMProxy(t)
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 		upstream := origin.accept(t)
 
@@ -203,7 +203,7 @@ func TestH2Engine_BodyThreshold(t *testing.T) {
 
 	t.Run("should send the rest of a passed request body to an origin that answered first", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
-		addr, _, ca := serveH1EngineMITMProxy(t, true, withBodyThreshold(8))
+		addr, _, ca := serveH1EngineMITMProxy(t, withBodyThreshold(8))
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 		upstream := origin.accept(t)
 
@@ -224,7 +224,7 @@ func TestH2Engine_BodyThreshold(t *testing.T) {
 
 	t.Run("should forward a response body from the point it passes the threshold, as it arrives, and store it up to the threshold", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
-		addr, captured, ca := serveH1EngineMITMProxy(t, true, withBodyThreshold(8))
+		addr, captured, ca := serveH1EngineMITMProxy(t, withBodyThreshold(8))
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 		upstream := origin.accept(t)
 
@@ -246,7 +246,7 @@ func TestH2Engine_BodyThreshold(t *testing.T) {
 
 	t.Run("should forward a response body that stalls after some arrived, and pass on the origin's reset", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
-		addr, _, ca := serveH1EngineMITMProxy(t, true)
+		addr, _, ca := serveH1EngineMITMProxy(t)
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 		upstream := origin.accept(t)
 
@@ -264,7 +264,7 @@ func TestH2Engine_BodyThreshold(t *testing.T) {
 	t.Run("should not hold a passed request in Checkpoint, and name the skipped hold in a proxy log", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
 		logs := make(chan string, 64)
-		addr, _, ca := serveH1EngineMITMProxy(t, true, withBodyThreshold(4), collectLogs(logs), holdEverything(t))
+		addr, _, ca := serveH1EngineMITMProxy(t, withBodyThreshold(4), collectLogs(logs), holdEverything(t))
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 		upstream := origin.accept(t)
 

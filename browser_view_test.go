@@ -82,9 +82,8 @@ func startViewHarness(t *testing.T, config viewHarnessConfig) *viewHarness {
 	}
 	serveResult := make(chan error, 1)
 	if config.secureOrigin {
-		// As Serve does, with an origin dialer that trusts the origin's
-		// self-signed certificate.
-		proxy.dialer.Store(newDirectDialer(proxy.dialTransport, true))
+		// As Serve does, with an origin dialer that is always direct.
+		proxy.dialer.Store(newDirectDialer(proxy.dialTransport))
 		proxy.dbWriterStarted.Store(true)
 		go proxy.WriteToDB()
 		go func() { serveResult <- proxy.engine.serve(proxyListener) }()

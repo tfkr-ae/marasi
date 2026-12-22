@@ -323,7 +323,7 @@ func startH2Client(t *testing.T, tlsConn *tls.Conn) *h2TestPeer {
 func TestH2Engine(t *testing.T) {
 	t.Run("should give a client that offers h2 the origin's h2, carry its request on an origin stream and store the pair in the text form", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
-		addr, captured, ca := serveH1EngineMITMProxy(t, true)
+		addr, captured, ca := serveH1EngineMITMProxy(t)
 		_, port, _ := net.SplitHostPort(origin.addr)
 		authority := net.JoinHostPort("localhost", port)
 		client, protocol := dialH2(t, addr, authority, "localhost", ca, "h2", "http/1.1")
@@ -359,7 +359,7 @@ func TestH2Engine(t *testing.T) {
 		}
 		unreachable := closed.Addr().String()
 		closed.Close()
-		addr, _, ca := serveH1EngineMITMProxy(t, true)
+		addr, _, ca := serveH1EngineMITMProxy(t)
 
 		if _, protocol := dialH2(t, addr, unreachable, "127.0.0.1", ca, "h2", "http/1.1"); protocol != "http/1.1" {
 			t.Fatalf("ALPN offering h2 and http/1.1\nwanted:\nhttp/1.1\ngot:\n%q", protocol)
@@ -379,7 +379,7 @@ func TestH2Engine(t *testing.T) {
 
 	t.Run("should send the origin ENABLE_PUSH=0, tell the client the origin's MAX_CONCURRENT_STREAMS and no ENABLE_CONNECT_PROTOCOL, and carry streams side by side", func(t *testing.T) {
 		origin := newH2TestOrigin(t, http2.Setting{ID: http2.SettingMaxConcurrentStreams, Val: 7}, http2.Setting{ID: http2.SettingEnableConnectProtocol, Val: 1})
-		addr, _, ca := serveH1EngineMITMProxy(t, true)
+		addr, _, ca := serveH1EngineMITMProxy(t)
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 		upstream := origin.accept(t)
 		if !hasSetting(upstream.settings, http2.SettingEnablePush, 0) {
@@ -411,7 +411,7 @@ func TestH2Engine(t *testing.T) {
 
 	t.Run("should forward what arrived of a body the origin resets, reset the client's stream with the same code, and store the pair as cut short", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
-		addr, captured, ca := serveH1EngineMITMProxy(t, true)
+		addr, captured, ca := serveH1EngineMITMProxy(t)
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 		upstream := origin.accept(t)
 		client.headers(1, true, ":method", "GET", ":scheme", "https", ":authority", origin.addr, ":path", "/reset")
@@ -439,7 +439,7 @@ func TestH2Engine(t *testing.T) {
 
 	t.Run("should relay the origin's GOAWAY in the client's stream IDs and leave the streams it did not process unanswered", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
-		addr, _, ca := serveH1EngineMITMProxy(t, true)
+		addr, _, ca := serveH1EngineMITMProxy(t)
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 		upstream := origin.accept(t)
 		client.headers(1, true, ":method", "GET", ":scheme", "https", ":authority", origin.addr, ":path", "/first")
@@ -484,7 +484,7 @@ func TestH2Engine(t *testing.T) {
 		}
 		t.Cleanup(func() { h2AfterHeadSent = nil })
 		origin := newH2TestOrigin(t)
-		addr, _, ca := serveH1EngineMITMProxy(t, true)
+		addr, _, ca := serveH1EngineMITMProxy(t)
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 		upstream := origin.accept(t)
 		client.headers(1, true, ":method", "GET", ":scheme", "https", ":authority", origin.addr, ":path", "/first")
@@ -509,7 +509,7 @@ func TestH2Engine(t *testing.T) {
 
 	t.Run("should send a graceful GOAWAY on a route swap, finish the stream in flight, then close both legs", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
-		addr, _, ca := serveH1EngineMITMProxy(t, true)
+		addr, _, ca := serveH1EngineMITMProxy(t)
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 		upstream := origin.accept(t)
 		client.headers(1, true, ":method", "GET", ":scheme", "https", ":authority", origin.addr, ":path", "/")
@@ -529,7 +529,7 @@ func TestH2Engine(t *testing.T) {
 
 	t.Run("should intercept h2 sent straight to the listener, dialling the SNI's origin through its waypoint", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
-		addr, _, ca := serveH1EngineMITMProxy(t, true)
+		addr, _, ca := serveH1EngineMITMProxy(t)
 		proxy := proxyOf(t, addr)
 		proxy.waypointMu.Lock()
 		proxy.Waypoints = map[string]string{"origin.example:443": origin.addr}

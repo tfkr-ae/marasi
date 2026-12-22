@@ -50,7 +50,7 @@ func TestH2Engine_HeaderBlocks(t *testing.T) {
 
 	t.Run("should keep HPACK in step with an origin header block split across CONTINUATION on a stream that is no longer open", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
-		addr, _, ca := serveH1EngineMITMProxy(t, true)
+		addr, _, ca := serveH1EngineMITMProxy(t)
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 		upstream := origin.accept(t)
 
@@ -73,7 +73,7 @@ func TestH2Engine_HeaderBlocks(t *testing.T) {
 
 	t.Run("should end a client connection with ENHANCE_YOUR_CALM once a header block runs past the head limit", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
-		addr, _, ca := serveH1EngineMITMProxy(t, true)
+		addr, _, ca := serveH1EngineMITMProxy(t)
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 		origin.accept(t)
 
@@ -85,7 +85,7 @@ func TestH2Engine_HeaderBlocks(t *testing.T) {
 
 	t.Run("should end a client connection with ENHANCE_YOUR_CALM when a header block decodes past the head limit", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
-		addr, _, ca := serveH1EngineMITMProxy(t, true)
+		addr, _, ca := serveH1EngineMITMProxy(t)
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 		origin.accept(t)
 
@@ -103,7 +103,7 @@ func TestH2Engine_HeaderBlocks(t *testing.T) {
 
 	t.Run("should end the origin connection with ENHANCE_YOUR_CALM once a response header block runs past the head limit, and answer the stream with a 502", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
-		addr, _, ca := serveH1EngineMITMProxy(t, true)
+		addr, _, ca := serveH1EngineMITMProxy(t)
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 		upstream := origin.accept(t)
 
@@ -123,7 +123,7 @@ func TestH2Engine_OriginStreams(t *testing.T) {
 
 	t.Run("should relay every interim response the origin sends before its final one", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
-		addr, _, ca := serveH1EngineMITMProxy(t, true)
+		addr, _, ca := serveH1EngineMITMProxy(t)
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 		upstream := origin.accept(t)
 
@@ -141,7 +141,7 @@ func TestH2Engine_OriginStreams(t *testing.T) {
 
 	t.Run("should reset an origin stream whose send window the origin overflows with FLOW_CONTROL_ERROR, and answer the client with a 502", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
-		addr, _, ca := serveH1EngineMITMProxy(t, true)
+		addr, _, ca := serveH1EngineMITMProxy(t)
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 		upstream := origin.accept(t)
 

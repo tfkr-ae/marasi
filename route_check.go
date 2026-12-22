@@ -46,7 +46,8 @@ type UpstreamProxyCheck struct {
 // CheckUpstreamProxy makes one test connection to target through the named
 // entry of this machine's list, selected or not, and reports how it went.
 // It dials exactly as traffic does: the same route dial and, for an https
-// target, the same TLS handshake with the origin. It sends no request, so
+// target, the same TLS handshake with the origin, except that a certificate
+// that does not verify is a failure. It sends no request, so
 // it stores no pair or proxy log, publishes nothing and leaves the
 // selection alone. A name missing from the list is ErrUpstreamProxyNotFound
 // and a bad target is ErrInvalidUpstreamProxyTarget.
@@ -76,6 +77,14 @@ func (proxy *Proxy) CheckUpstreamProxy(ctx context.Context, name, target string)
 		return result, nil
 	}
 	conn.Close()
+	// Traffic accepts an origin certificate that does not verify, and records
+	// it. A check reports it, since the usual cause is an intercepting
+	// upstream proxy whose entry has no CA.
+	if err := conn.(*routedConn).certificateError(); err != nil {
+		failure := route.handshakeFailure("the target", err)
+		result.Outcome, result.Message = checkOutcome(failure.Failure), failure.Error()
+		return result, nil
+	}
 	result.Outcome = UpstreamProxyCheckOK
 	result.Message = fmt.Sprintf("upstream proxy %q (%s) connected to %s", name, result.Address, address)
 	if useTLS {

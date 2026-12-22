@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -21,7 +20,7 @@ import (
 )
 
 // newRawTLSOrigin is a rawOrigin served over TLS with a certificate no
-// client trusts, so only a proxy that skips origin verification reaches it.
+// client trusts, which the proxy accepts and records.
 // It speaks only HTTP/1.1, and says so by ALPN.
 func newRawTLSOrigin(t *testing.T, response string) *rawOrigin {
 	t.Helper()
@@ -50,17 +49,16 @@ func newRawTLSOrigin(t *testing.T, response string) *rawOrigin {
 }
 
 // serveH1EngineMITMProxy serves the engine as serveH1EngineProxy does,
-// with the proxy's CA loaded. trustOrigin makes the origin leg trust any
-// certificate. Each configure runs on the proxy before capture is added.
+// with the proxy's CA loaded. Each configure runs on the proxy before capture is added.
 // It returns the listener's address, the captures and the CA.
-func serveH1EngineMITMProxy(t *testing.T, trustOrigin bool, configure ...func(proxy *Proxy)) (string, *capturedPair, *x509.Certificate) {
+func serveH1EngineMITMProxy(t *testing.T, configure ...func(proxy *Proxy)) (string, *capturedPair, *x509.Certificate) {
 	t.Helper()
-	return serveH1EngineMITMProxyOn(t, trustOrigin, nil, configure...)
+	return serveH1EngineMITMProxyOn(t, nil, configure...)
 }
 
 // serveH1EngineMITMProxyOn is serveH1EngineMITMProxy with the engine taking
 // client connections from wrap's listener; nil wrap takes them as they come.
-func serveH1EngineMITMProxyOn(t *testing.T, trustOrigin bool, wrap func(net.Listener) net.Listener, configure ...func(proxy *Proxy)) (string, *capturedPair, *x509.Certificate) {
+func serveH1EngineMITMProxyOn(t *testing.T, wrap func(net.Listener) net.Listener, configure ...func(proxy *Proxy)) (string, *capturedPair, *x509.Certificate) {
 	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	database, err := db.New(":memory:", logger)
@@ -95,10 +93,8 @@ func serveH1EngineMITMProxyOn(t *testing.T, trustOrigin bool, wrap func(net.List
 		proxy.Close()
 		t.Fatalf("creating proxy listener: %v", err)
 	}
-	// As Serve does, with the origin dialer the test asks for.
-	dialer := newOriginDialer(proxy.resolveRoute, proxy.CurrentRoute, proxy.dialTransport)
-	dialer.insecureSkipVerify = trustOrigin
-	proxy.dialer.Store(dialer)
+	// As Serve does.
+	proxy.dialer.Store(newOriginDialer(proxy.resolveRoute, proxy.CurrentRoute, proxy.dialTransport))
 	proxy.dbWriterStarted.Store(true)
 	go proxy.WriteToDB()
 	serveResult := make(chan error, 1)
@@ -184,7 +180,7 @@ func TestH1Engine_MITM(t *testing.T) {
 
 	t.Run("should intercept HTTPS inside CONNECT with a leaf the client verifies against the CA, answer an h2 offer with the HTTP/1.1 origin's http/1.1, and capture it", func(t *testing.T) {
 		origin := newRawTLSOrigin(t, originResponse)
-		addr, captured, ca := serveH1EngineMITMProxy(t, true)
+		addr, captured, ca := serveH1EngineMITMProxy(t)
 		_, port, _ := net.SplitHostPort(origin.addr)
 		authority := net.JoinHostPort("localhost", port)
 		conn, br := dialProxy(t, addr)
@@ -220,7 +216,7 @@ func TestH1Engine_MITM(t *testing.T) {
 
 	t.Run("should name an IP CONNECT host in an IP SAN when the client sends no SNI", func(t *testing.T) {
 		origin := newRawTLSOrigin(t, originResponse)
-		addr, captured, ca := serveH1EngineMITMProxy(t, true)
+		addr, captured, ca := serveH1EngineMITMProxy(t)
 		conn, br := dialProxy(t, addr)
 		openTunnel(t, conn, br, origin.addr)
 
@@ -238,7 +234,7 @@ func TestH1Engine_MITM(t *testing.T) {
 
 	t.Run("should send a request inside a tunnel to the tunnel's origin, whatever its Host says", func(t *testing.T) {
 		origin := newRawTLSOrigin(t, originResponse)
-		addr, captured, ca := serveH1EngineMITMProxy(t, true)
+		addr, captured, ca := serveH1EngineMITMProxy(t)
 		conn, br := dialProxy(t, addr)
 		openTunnel(t, conn, br, origin.addr)
 
@@ -255,7 +251,7 @@ func TestH1Engine_MITM(t *testing.T) {
 
 	t.Run("should intercept TLS sent straight to the proxy listener", func(t *testing.T) {
 		origin := newRawTLSOrigin(t, originResponse)
-		addr, captured, ca := serveH1EngineMITMProxy(t, true)
+		addr, captured, ca := serveH1EngineMITMProxy(t)
 		conn, br := dialProxy(t, addr)
 
 		tlsConn, tbr := clientTLS(t, conn, br, ca, "direct.example")
@@ -267,32 +263,6 @@ func TestH1Engine_MITM(t *testing.T) {
 			t.Fatalf("wanted the origin to receive over TLS:\n%q\ngot:\n%q", request, requests)
 		}
 		expectCaptured(t, captured, "https", request, originResponse)
-	})
-
-	t.Run("should answer a TLS origin whose certificate does not verify with a 502", func(t *testing.T) {
-		origin := newRawTLSOrigin(t, originResponse)
-		addr, captured, ca := serveH1EngineMITMProxy(t, false)
-		conn, br := dialProxy(t, addr)
-		openTunnel(t, conn, br, origin.addr)
-		tlsConn, tbr := clientTLS(t, conn, br, ca, "127.0.0.1")
-
-		io.WriteString(tlsConn, "GET / HTTP/1.1\r\nHost: "+origin.addr+"\r\n\r\n")
-		res, err := http.ReadResponse(tbr, nil)
-		if err != nil || res.StatusCode != http.StatusBadGateway {
-			t.Fatalf("wanted a 502\ngot: %v, %v", res, err)
-		}
-		body, _ := io.ReadAll(res.Body)
-		if !strings.Contains(string(body), "certificate") {
-			t.Fatalf("wanted the cause to name the certificate\ngot: %q", body)
-		}
-		select {
-		case stored := <-captured.response:
-			if stored.Metadata["proxy_error"] == nil {
-				t.Fatalf("wanted the 502 stored with metadata.proxy_error\ngot: %v", stored.Metadata)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("the 502 was not captured")
-		}
 	})
 }
 
@@ -341,7 +311,7 @@ func TestH1Engine_MITMLoopBack(t *testing.T) {
 		// Host field says, so the loop is made by a modifier that sends it
 		// to the listener, as a waypoint would.
 		var listenerAddr atomic.Value
-		addr, _, ca := serveH1EngineMITMProxyOn(t, true, func(l net.Listener) net.Listener {
+		addr, _, ca := serveH1EngineMITMProxyOn(t, func(l net.Listener) net.Listener {
 			probe.Listener = l
 			listenerAddr.Store(l.Addr().String())
 			return probe

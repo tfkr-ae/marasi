@@ -41,14 +41,6 @@ func (proxy *Proxy) dialOrigin(ctx context.Context, scheme, addr string) (*route
 	return conn.(*routedConn), nil
 }
 
-// recordRoute records the route of the origin connection that carries the
-// pair's request as the pair's route.
-func recordRoute(pair *Pair, origin *originConn) {
-	if pair.Route != nil {
-		pair.Route.Connected(origin.route.Snapshot())
-	}
-}
-
 // retireOrigin closes the origin connection once a swap has made its route
 // old. The next request finds the route changed and dials anew.
 func (c *h1Conn) retireOrigin() {

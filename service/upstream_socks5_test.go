@@ -89,8 +89,6 @@ func TestSOCKS5UpstreamProxy(t *testing.T) {
 		_, port, _ := net.SplitHostPort(strings.TrimPrefix(origin.URL, "https://"))
 		host := net.JoinHostPort(internalOrigin, port)
 
-		// The test origin's certificate does not verify, so the request
-		// fails after the ClientHello went through the connection.
 		service.get(t, "https://"+host+"/secure")
 		tunnels := fake.Tunnels()
 		if len(tunnels) != 1 || tunnels[0].Target != host || tunnels[0].AddressType != upstreamtest.AddressDomain {
