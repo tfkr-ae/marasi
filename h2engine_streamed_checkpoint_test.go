@@ -181,7 +181,7 @@ func TestH2Engine_CheckpointStreamMessages(t *testing.T) {
 
 	t.Run("should refuse an edit that changes the length, and a drop, on a direction whose head declared a length, keeping the message held", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
-		addr, _, ca := serveH1EngineMITMProxy(t, true, func(proxy *Proxy) { proxy.SetStreamIntercept(true) })
+		addr, _, ca := serveH1EngineMITMProxy(t, func(proxy *Proxy) { proxy.SetStreamIntercept(true) })
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 		upstream := origin.accept(t)
 		body := grpcEnvelope(0, "abc")

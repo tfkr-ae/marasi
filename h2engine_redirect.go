@@ -96,9 +96,7 @@ func (h *h2Conn) sendRedirected(pair *Pair, st *h2Stream, addr string) (*http.Re
 		}
 		release()
 	}()
-	if pair.Route != nil {
-		pair.Route.Connected(conn.route.Snapshot())
-	}
+	recordOriginConn(pair, conn)
 	if conn.protocol() == domain.ProtocolHTTP2 {
 		pair.originProtocol = domain.ProtocolHTTP2
 		origin, err = startH2Origin(conn, addr, nil, nil, h.engine.proxy.bodyThreshold())

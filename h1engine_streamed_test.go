@@ -371,7 +371,7 @@ func TestH2Engine_StreamedPairTranslatedToHTTP1(t *testing.T) {
 			io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Type: application/grpc\r\nTransfer-Encoding: chunked\r\n\r\n"+
 				chunk(grpcEnvelope(0, "pong"))+"0\r\nGrpc-Status: 0\r\nGrpc-Message: \r\n\r\n")
 		})
-		addr, _, ca := serveH1EngineMITMProxy(t, true)
+		addr, _, ca := serveH1EngineMITMProxy(t)
 		proxyOf(t, addr).AddRequestPairModifier(redirectPaths("/test.Echo", h1Origin.addr))
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2", "http/1.1")
 		origin.accept(t)

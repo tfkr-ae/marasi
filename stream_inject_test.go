@@ -158,7 +158,7 @@ func TestProxy_InjectStreamMessage(t *testing.T) {
 
 	t.Run("should refuse an injection into a direction whose head declared a length", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
-		addr, captured, ca := serveH1EngineMITMProxy(t, true)
+		addr, captured, ca := serveH1EngineMITMProxy(t)
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 		upstream := origin.accept(t)
 		body := grpcEnvelope(0, "abc") + grpcEnvelope(0, "def")

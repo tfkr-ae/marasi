@@ -33,7 +33,7 @@ type grpcCall struct {
 func startGRPCCall(t *testing.T, configure ...func(*Proxy)) grpcCall {
 	t.Helper()
 	origin := newH2TestOrigin(t)
-	addr, captured, ca := serveH1EngineMITMProxy(t, true, configure...)
+	addr, captured, ca := serveH1EngineMITMProxy(t, configure...)
 	client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 	upstream := origin.accept(t)
 	client.headers(1, false, ":method", "POST", ":scheme", "https", ":authority", origin.addr, ":path", "/test.Echo/PingPong",
@@ -217,7 +217,7 @@ func TestH2Engine_StreamedPair(t *testing.T) {
 	t.Run("should still send the origin a streamed request's head, then the client's reset, when the client resets it while the request chain runs", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
 		chainRunning := make(chan struct{})
-		addr, _, ca := serveH1EngineMITMProxy(t, true, func(proxy *Proxy) {
+		addr, _, ca := serveH1EngineMITMProxy(t, func(proxy *Proxy) {
 			proxy.AddRequestPairModifier(func(proxy *Proxy, pair *Pair) error {
 				close(chainRunning)
 				time.Sleep(200 * time.Millisecond)
@@ -300,7 +300,7 @@ func TestH2Engine_StreamedPair(t *testing.T) {
 
 	t.Run("should carry a pair whose heads name no framing as before, read whole", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
-		addr, captured, ca := serveH1EngineMITMProxy(t, true)
+		addr, captured, ca := serveH1EngineMITMProxy(t)
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 		upstream := origin.accept(t)
 		client.headers(1, false, ":method", "POST", ":scheme", "https", ":authority", origin.addr, ":path", "/", "content-type", "application/proto")
@@ -422,7 +422,7 @@ func TestH2Engine_StreamedFramings(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			origin := newH2TestOrigin(t)
-			addr, captured, ca := serveH1EngineMITMProxy(t, true)
+			addr, captured, ca := serveH1EngineMITMProxy(t)
 			client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 			upstream := origin.accept(t)
 			head := []string{":method", "GET", ":scheme", "https", ":authority", origin.addr, ":path", c.path}
@@ -482,7 +482,7 @@ func TestH2Engine_StreamedFramings(t *testing.T) {
 	for _, c := range ordinary {
 		t.Run(c.name, func(t *testing.T) {
 			origin := newH2TestOrigin(t)
-			addr, captured, ca := serveH1EngineMITMProxy(t, true)
+			addr, captured, ca := serveH1EngineMITMProxy(t)
 			client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 			upstream := origin.accept(t)
 			client.headers(1, false, ":method", "POST", ":scheme", "https", ":authority", origin.addr, ":path", c.path, "content-type", c.contentType)

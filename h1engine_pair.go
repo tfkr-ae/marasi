@@ -412,7 +412,7 @@ func (c *h1Conn) relayInterim(req *http.Request, head *h1.ResponseHead, passing 
 // originConn is the origin connection of one client connection.
 type originConn struct {
 	addr string
-	conn net.Conn
+	conn *routedConn
 	br   *bufio.Reader
 	bw   *bufio.Writer
 
@@ -433,7 +433,7 @@ type originConn struct {
 }
 
 // originFor returns the client connection's origin connection to addr on
-// route, over TLS for an https request, and records its route on the pair.
+// route, over TLS for an https request, and records it on the pair.
 // The first request dials it; a request for another origin, scheme or route
 // closes the old one and dials anew through the route (h1engine_route.go).
 func (c *h1Conn) originFor(pair *Pair, route *Route, addr string) (*originConn, error) {
@@ -452,7 +452,7 @@ func (c *h1Conn) originFor(pair *Pair, route *Route, addr string) (*originConn, 
 		}
 		c.origin = &originConn{addr: addr, scheme: scheme, route: conn.route, conn: conn, br: bufio.NewReader(conn), bw: bufio.NewWriter(conn)}
 	}
-	recordRoute(pair, c.origin)
+	recordOriginConn(pair, c.origin.conn)
 	pair.originProtocol = domain.ProtocolHTTP1
 	return c.origin, nil
 }

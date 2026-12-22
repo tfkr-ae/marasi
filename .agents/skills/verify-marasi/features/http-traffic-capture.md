@@ -25,7 +25,7 @@ Start a service and read `proxy_listener` from `service status --json`. Without 
 
 Start a local HTTP origin that returns a unique body. Start `events` first and wait until stderr is `: connected`. Run `curl --fail --show-error --noproxy '' --proxy "http://$PROXY_LISTENER" "http://127.0.0.1:$ORIGIN_PORT/proof.txt"`, saving request command, response headers, and response body. Require the unique body and HTTP 200. Require events stdout to contain `traffic.request` then `traffic.response` whose JSON `id` matches. Then use `traffic list -q 'path = "/proof.txt" AND status_code = 200' --json` and `traffic get "$TRAFFIC_ID" --json` to prove Marasi recorded the same exchange.
 
-For HTTPS, trust `$VERIFY_CONFIG_DIR/marasi_cert.pem` with `curl --cacert` and request `https://example.com/` through the same proxy with `--noproxy ''`. Require `traffic list -q 'host = "example.com"' --json` to show `scheme` `https`, path `/`, and status 200. A self-signed local origin is not this proof.
+For HTTPS, trust `$VERIFY_CONFIG_DIR/marasi_cert.pem` with `curl --cacert` and request `https://example.com/` through the same proxy with `--noproxy ''`. Require `traffic list -q 'host = "example.com"' --json` to show `scheme` `https`, path `/`, and status 200. For an origin whose certificate does not verify, serve a self-signed certificate locally and require the origin's own 200, `metadata.origin_certificate_error` on the pair and in its `traffic.response` event, and the pair in `traffic list -q 'metadata.origin_certificate_error:*'`; the `example.com` pair has no such field. Limit that origin to TLS 1.0 or 1.1 and require a 200 and `metadata.origin_outdated_tls` naming the version.
 
 For HTTP/2 over TLS, add `--http2` to that curl and require `-w '%{http_version}'` `2` and a pair with `client_protocol` and `origin_protocol` `h2`. For h2c, serve a local Go `http.Server` with `Protocols.SetUnencryptedHTTP2(true)` that echoes `r.Proto`, and run `curl --http2-prior-knowledge -p --noproxy '' --proxy "http://$PROXY_LISTENER" "http://127.0.0.1:$H2C_PORT/h2c-proof"` (tunnel) and `curl --http2-prior-knowledge --noproxy '*' --connect-to "127.0.0.1:$H2C_PORT:127.0.0.1:$PROXY_PORT" "http://127.0.0.1:$H2C_PORT/h2c-direct"` (preface straight to the listener); each body must show `HTTP/2.0` and each pair `h2`/`h2`.
 
@@ -36,7 +36,7 @@ For the body threshold, use a second scratch config directory and instance: star
 ## Gotchas
 
 - `NO_PROXY` commonly contains localhost. `--proxy` alone may bypass Marasi, so include `--noproxy ''`.
-- The origin certificate is checked by the system trust store on the outbound hop. A self-signed local origin returns 502. There is no flag to skip that check. Use a publicly trusted host for the HTTPS drive.
+- The origin certificate is checked by the system trust store on the outbound hop. One that does not verify is accepted and recorded in `metadata.origin_certificate_error`.
 - `events` replays nothing on a fresh subscription. Subscribe before the request. In human mode stderr is `: connected`; stdout is `event-name id json`.
 - A successful origin response alone does not prove capture. The events CLI and traffic CLI are the evidence. Events follow queueing, not database commit; retry traffic reads briefly until the matching pair and response are persisted.
 - `body_threshold` is read when the instance starts; change it with the instance stopped. curl sends `Expect: 100-continue` for a large POST body; Marasi answers it itself.

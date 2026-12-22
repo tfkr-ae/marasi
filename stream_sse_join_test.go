@@ -136,7 +136,7 @@ func TestProxy_JoinedSSEResponse(t *testing.T) {
 		joinedOnEvent := make(chan string, 1)
 		errOnEvent := make(chan error, 1)
 		var proxy *Proxy
-		addr, captured, ca := serveH1EngineMITMProxy(t, true, func(p *Proxy) {
+		addr, captured, ca := serveH1EngineMITMProxy(t, func(p *Proxy) {
 			proxy = p
 		})
 		origOnResponse := proxy.OnResponse
@@ -212,7 +212,7 @@ func TestProxy_JoinedSSEResponse(t *testing.T) {
 
 		t.Run("should decode HTTP/2 deflate SSE", func(t *testing.T) {
 			origin := newH2TestOrigin(t)
-			addr, captured, ca := serveH1EngineMITMProxy(t, true)
+			addr, captured, ca := serveH1EngineMITMProxy(t)
 			client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 			upstream := origin.accept(t)
 			client.headers(1, true, ":method", "GET", ":scheme", "https", ":authority", origin.addr, ":path", "/events")
@@ -269,7 +269,7 @@ func TestProxy_JoinedSSEResponse(t *testing.T) {
 
 		t.Run("should retain complete forwarded events when cancelled", func(t *testing.T) {
 			origin := newH2TestOrigin(t)
-			addr, captured, ca := serveH1EngineMITMProxy(t, true)
+			addr, captured, ca := serveH1EngineMITMProxy(t)
 			client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 			upstream := origin.accept(t)
 			client.headers(1, true, ":method", "GET", ":scheme", "https", ":authority", origin.addr, ":path", "/events")
@@ -288,7 +288,7 @@ func TestProxy_JoinedSSEResponse(t *testing.T) {
 
 		t.Run("should exclude oversized events and keep earlier complete events", func(t *testing.T) {
 			origin := newH2TestOrigin(t)
-			addr, captured, ca := serveH1EngineMITMProxy(t, true, func(p *Proxy) { p.Config.StreamMaxMessageSize = 24 })
+			addr, captured, ca := serveH1EngineMITMProxy(t, func(p *Proxy) { p.Config.StreamMaxMessageSize = 24 })
 			client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 			upstream := origin.accept(t)
 			client.headers(1, true, ":method", "GET", ":scheme", "https", ":authority", origin.addr, ":path", "/events")
@@ -306,7 +306,7 @@ func TestProxy_JoinedSSEResponse(t *testing.T) {
 
 		t.Run("should exclude undecodable gzip chunks and keep earlier complete events", func(t *testing.T) {
 			origin := newH2TestOrigin(t)
-			addr, captured, ca := serveH1EngineMITMProxy(t, true)
+			addr, captured, ca := serveH1EngineMITMProxy(t)
 			client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 			upstream := origin.accept(t)
 			client.headers(1, true, ":method", "GET", ":scheme", "https", ":authority", origin.addr, ":path", "/events")

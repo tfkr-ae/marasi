@@ -23,9 +23,6 @@ type originDialer struct {
 	resolveRoute func() *Route
 	currentRoute func() *Route
 	dial         func(context.Context, string, string) (net.Conn, error)
-	// insecureSkipVerify turns off origin certificate verification. Only
-	// tests set it, to reach a self-signed origin.
-	insecureSkipVerify bool
 }
 
 // newOriginDialer builds the dialer to the origin. Each new connection asks
@@ -57,14 +54,29 @@ func (rt *originDialer) dialTLS(ctx context.Context, network, addr string) (net.
 }
 
 // openTLS dials through route and, inside it, runs a utls handshake that
-// mimics Chrome.
+// mimics Chrome. An origin that speaks none of Chrome's TLS versions is
+// dialled once more and offered older ones
+// (docs/adr/2026-12-22-an-origin-limited-to-outdated-tls-is-retried-with-it.md).
 func (rt *originDialer) openTLS(ctx context.Context, network, addr string, route *Route) (net.Conn, error) {
+	conn, err := rt.dialAndHandshake(ctx, network, addr, route, chromeTLSClient)
+	if errors.Is(err, errOutdatedTLS) {
+		return rt.dialAndHandshake(ctx, network, addr, route, outdatedTLSClient)
+	}
+	return conn, err
+}
+
+// dialAndHandshake dials addr through route and runs client's handshake.
+func (rt *originDialer) dialAndHandshake(ctx context.Context, network, addr string, route *Route, client originTLSClient) (net.Conn, error) {
 	tcpConn, err := route.dial(ctx, rt.dial, network, addr)
 	if err != nil {
 		return nil, err
 	}
-	return handshakeOrigin(ctx, tcpConn, addr, route, rt.insecureSkipVerify)
+	return handshakeOrigin(ctx, tcpConn, addr, route, client)
 }
+
+// originTLSClient makes the TLS client that speaks to an origin over conn,
+// before its handshake, offering by ALPN from what originALPN(ctx) gives.
+type originTLSClient func(ctx context.Context, conn net.Conn, config *utls.Config) (*utls.UConn, error)
 
 // originALPNKey carries, on a dial's context, the protocols the origin's TLS
 // handshake offers by ALPN.
@@ -86,12 +98,11 @@ func originALPN(ctx context.Context) []string {
 	return []string{domain.ProtocolHTTP1}
 }
 
-// handshakeOrigin runs a utls handshake that mimics Chrome with the origin
-// at addr over conn, opened through route, offering by ALPN what
-// originALPN(ctx) gives. It verifies the origin against the system roots
-// plus the route's CA, unless insecure is set (tests only). It closes conn
-// when the handshake fails.
-func handshakeOrigin(ctx context.Context, conn net.Conn, addr string, route *Route, insecure bool) (net.Conn, error) {
+// handshakeOrigin runs client's handshake with the origin at addr over conn,
+// opened through route. A failure over the TLS version is errOutdatedTLS. An origin certificate that does not verify against
+// the system roots plus the route's CA is accepted, and the *originTLSConn it
+// returns says why. It closes conn when the handshake fails.
+func handshakeOrigin(ctx context.Context, conn net.Conn, addr string, route *Route, client originTLSClient) (net.Conn, error) {
 	sniHost, _, err := net.SplitHostPort(addr)
 	if err != nil {
 		sniHost = addr
@@ -102,45 +113,51 @@ func handshakeOrigin(ctx context.Context, conn net.Conn, addr string, route *Rou
 		conn.Close()
 		return nil, route.fail(UpstreamProxyInvalid, err.Error(), err)
 	}
-	// Only connections through this route trust its CA. Direct
-	// connections and other routes keep the system roots.
+	// The handshake accepts any certificate: verifyOriginCertificate checks
+	// it below.
 	uTlsConfig := &utls.Config{
 		ServerName:         sniHost,
-		RootCAs:            roots,
-		InsecureSkipVerify: insecure,
+		InsecureSkipVerify: true,
 	}
-
-	uConn := utls.UClient(conn, uTlsConfig, utls.HelloChrome_Auto)
 
 	// Every failure below closes conn: when the route is a tunnel
 	// through an upstream proxy, nothing else would.
-	if err := uConn.BuildHandshakeState(); err != nil {
+	uConn, err := client(ctx, conn, uTlsConfig)
+	if err != nil {
 		conn.Close()
-		return nil, fmt.Errorf("building handshake state: %w", err)
+		return nil, err
 	}
-
-	// HelloChrome_Auto ignores the config's NextProtos, so the ALPN
-	// extension is given the list itself, before the handshake.
-	foundALPN := false
-	for _, ext := range uConn.Extensions {
-		if alpnExt, ok := ext.(*utls.ALPNExtension); ok {
-			alpnExt.AlpnProtocols = originALPN(ctx)
-			foundALPN = true
-			break
-		}
-	}
-
-	if !foundALPN {
-		conn.Close()
-		return nil, errors.New("could not find ALPNExtension")
-	}
-
 	if err := uConn.HandshakeContext(ctx); err != nil {
 		conn.Close()
+		if isTLSVersionError(err) {
+			err = fmt.Errorf("%w: %w", errOutdatedTLS, err)
+		}
 		return nil, route.originHandshakeFailure(err)
 	}
 
-	return uConn, nil
+	// Only connections through this route trust its CA. Direct
+	// connections and other routes keep the system roots.
+	return &originTLSConn{
+		UConn:          uConn,
+		certificateErr: verifyOriginCertificate(uConn.ConnectionState().PeerCertificates, sniHost, roots),
+	}, nil
+}
+
+// chromeTLSClient is a TLS client over conn that mimics Chrome.
+func chromeTLSClient(ctx context.Context, conn net.Conn, config *utls.Config) (*utls.UConn, error) {
+	uConn := utls.UClient(conn, config, utls.HelloChrome_Auto)
+	if err := uConn.BuildHandshakeState(); err != nil {
+		return nil, fmt.Errorf("building handshake state: %w", err)
+	}
+	// HelloChrome_Auto ignores the config's NextProtos, so the ALPN
+	// extension is given the list itself, before the handshake.
+	for _, ext := range uConn.Extensions {
+		if alpnExt, ok := ext.(*utls.ALPNExtension); ok {
+			alpnExt.AlpnProtocols = originALPN(ctx)
+			return uConn, nil
+		}
+	}
+	return nil, errors.New("could not find ALPNExtension")
 }
 
 // dialOnCurrentRoute opens a connection with open on the resolved route.

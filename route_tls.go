@@ -46,13 +46,14 @@ func (route *Route) handshakeFailure(peer string, err error) *UpstreamProxyError
 }
 
 // isCertificateVerificationError reports whether err says a certificate did
-// not verify, from crypto/tls or utls.
+// not verify, from crypto/tls, utls or verifyOriginCertificate.
 func isCertificateVerificationError(err error) bool {
+	var originErr *originCertificateError
 	var stdErr *tls.CertificateVerificationError
 	var uErr *utls.CertificateVerificationError
 	var authority x509.UnknownAuthorityError
 	var hostname x509.HostnameError
 	var invalid x509.CertificateInvalidError
-	return errors.As(err, &stdErr) || errors.As(err, &uErr) || errors.As(err, &authority) ||
+	return errors.As(err, &originErr) || errors.As(err, &stdErr) || errors.As(err, &uErr) || errors.As(err, &authority) ||
 		errors.As(err, &hostname) || errors.As(err, &invalid)
 }

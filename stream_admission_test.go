@@ -209,7 +209,7 @@ func TestStreamedResponseAdmission(t *testing.T) {
 		gate := newTestGate()
 		events := &streamCounts{}
 		origin := newH2TestOrigin(t)
-		addr, captured, ca := serveH1EngineMITMProxy(t, true, func(proxy *Proxy) {
+		addr, captured, ca := serveH1EngineMITMProxy(t, func(proxy *Proxy) {
 			proxy.admitWork = gate.admit
 			events.configure(proxy)
 		})

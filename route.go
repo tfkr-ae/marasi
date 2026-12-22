@@ -63,7 +63,7 @@ func (route *Route) Address() string {
 
 // rootCAs returns the pool that verifies certificates reached through the
 // route: nil, meaning the system roots, when the entry has no CA, and the
-// system roots plus the CA otherwise. Verification is never turned off.
+// system roots plus the CA otherwise.
 func (route *Route) rootCAs() (*x509.CertPool, error) {
 	if route.ca == "" {
 		return nil, nil

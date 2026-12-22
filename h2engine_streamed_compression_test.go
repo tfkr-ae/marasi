@@ -13,7 +13,7 @@ import (
 func startCompressedCall(t *testing.T, encoding string, configure ...func(*Proxy)) grpcCall {
 	t.Helper()
 	origin := newH2TestOrigin(t)
-	addr, captured, ca := serveH1EngineMITMProxy(t, true, configure...)
+	addr, captured, ca := serveH1EngineMITMProxy(t, configure...)
 	client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 	upstream := origin.accept(t)
 	client.headers(1, false, ":method", "POST", ":scheme", "https", ":authority", origin.addr, ":path", "/test.Echo/PingPong",

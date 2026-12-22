@@ -6,8 +6,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/internal/upstreamtest"
@@ -33,6 +35,44 @@ func newTLSOrigin(t *testing.T) *httptest.Server {
 func TestUpstreamProxyTLSTrust(t *testing.T) {
 	t.Parallel()
 
+	t.Run("should accept a direct origin whose certificate does not verify and say why in the pair and its event", func(t *testing.T) {
+		service := newUpstreamProxyService(t, marasi.WithTLS())
+		origin := newTLSOrigin(t)
+		subscriber := service.server.events.subscribe()
+		defer service.server.events.unsubscribe(subscriber)
+
+		response, body := service.get(t, origin.URL+"/self-signed")
+		if response.StatusCode != http.StatusOK || body != "tls origin /self-signed" {
+			t.Fatalf("\nwanted:\n200 tls origin /self-signed\ngot:\n%d %s", response.StatusCode, body)
+		}
+		cause := service.certificateError(t, "/self-signed")
+		if cause == "" {
+			t.Fatal("\nwanted:\nmetadata.origin_certificate_error on the pair\ngot:\nnone")
+		}
+		deadline := time.After(5 * time.Second)
+		for {
+			select {
+			case event := <-subscriber.events:
+				if event.name != "traffic.response" {
+					continue
+				}
+				got := decodeJSON[trafficResponseEvent](t, string(event.data))
+				if got.Metadata["origin_certificate_error"] != cause {
+					t.Fatalf("\nwanted:\n%q in the traffic.response event\ngot:\n%v", cause, got.Metadata)
+				}
+			case <-deadline:
+				t.Fatal("no traffic.response event")
+			}
+			break
+		}
+		list := decodeJSON[struct {
+			Items []trafficSummary `json:"items"`
+		}](t, service.mustCall(t, http.MethodGet, "/traffic?q="+url.QueryEscape("metadata.origin_certificate_error:*"), ""))
+		if len(list.Items) != 1 || list.Items[0].Path != "/self-signed" {
+			t.Fatalf("\nwanted:\nthe pair found by metadata.origin_certificate_error:*\ngot:\n%+v", list.Items)
+		}
+	})
+
 	t.Run("should verify origin certificates signed by the CA of the intercepting upstream proxy it is attached to", func(t *testing.T) {
 		service := newUpstreamProxyService(t, marasi.WithTLS())
 		origin := newTLSOrigin(t)
@@ -48,9 +88,12 @@ func TestUpstreamProxyTLSTrust(t *testing.T) {
 		if !carried(fake, "GET /trusted HTTP/1.1\r\n") {
 			t.Fatalf("\nwanted:\n/trusted through the intercepting upstream proxy\ngot:\ntargets %v", fake.Targets())
 		}
+		if got := service.certificateError(t, "/trusted"); got != "" {
+			t.Fatalf("\nwanted:\nno certificate error\ngot:\n%s", got)
+		}
 	})
 
-	t.Run("should fail closed naming TLS verification when the intercepting upstream proxy's entry has no CA", func(t *testing.T) {
+	t.Run("should record a certificate error when the intercepting upstream proxy's entry has no CA", func(t *testing.T) {
 		service := newUpstreamProxyService(t, marasi.WithTLS())
 		origin := newTLSOrigin(t)
 		ca := upstreamtest.NewCA(t, "Fake Burp CA")
@@ -58,14 +101,12 @@ func TestUpstreamProxyTLSTrust(t *testing.T) {
 		service.addUpstreamProxy(t, "burp", fake.URL("http", "", ""))
 		service.use(t, "burp")
 
-		response, _ := service.get(t, origin.URL+"/untrusted")
-		if response.StatusCode != http.StatusBadGateway {
-			t.Fatalf("\nwanted:\n502\ngot:\n%d", response.StatusCode)
+		if response, _ := service.get(t, origin.URL+"/untrusted"); response.StatusCode != http.StatusOK {
+			t.Fatalf("\nwanted:\n200\ngot:\n%d", response.StatusCode)
 		}
-		if carried(fake, "GET /untrusted") {
-			t.Fatalf("\nwanted:\nno request sent over the unverified connection\ngot:\n%q", fake.Tunnels()[0].Sent())
+		if service.certificateError(t, "/untrusted") == "" {
+			t.Fatal("\nwanted:\na certificate error\ngot:\nnone")
 		}
-		assertTLSVerificationLog(t, service, "/untrusted", "burp", "http://"+fake.Addr)
 	})
 
 	t.Run("should not trust an entry's CA on a direct connection", func(t *testing.T) {
@@ -80,8 +121,14 @@ func TestUpstreamProxyTLSTrust(t *testing.T) {
 		}
 		service.use(t, "")
 
-		if response, _ := service.get(t, origin.URL+"/direct"); response.StatusCode != http.StatusBadGateway {
-			t.Fatalf("\nwanted:\n502 for a direct connection to an origin only the CA signed\ngot:\n%d", response.StatusCode)
+		if response, _ := service.get(t, origin.URL+"/direct"); response.StatusCode != http.StatusOK {
+			t.Fatalf("\nwanted:\n200\ngot:\n%d", response.StatusCode)
+		}
+		if got := service.certificateError(t, "/through?close"); got != "" {
+			t.Fatalf("\nwanted:\nno certificate error through burp\ngot:\n%s", got)
+		}
+		if service.certificateError(t, "/direct") == "" {
+			t.Fatal("\nwanted:\na certificate error for a direct connection to an origin only the CA signed\ngot:\nnone")
 		}
 		if len(fake.Tunnels()) != 1 {
 			t.Fatalf("\nwanted:\nonly the first request through burp\ngot:\n%v", fake.Targets())
@@ -98,10 +145,12 @@ func TestUpstreamProxyTLSTrust(t *testing.T) {
 		service.addUpstreamProxy(t, "corp", plain.URL("http", "", ""))
 		service.use(t, "corp")
 
-		if response, _ := service.get(t, origin.URL+"/other"); response.StatusCode != http.StatusBadGateway {
-			t.Fatalf("\nwanted:\n502\ngot:\n%d", response.StatusCode)
+		if response, _ := service.get(t, origin.URL+"/other"); response.StatusCode != http.StatusOK {
+			t.Fatalf("\nwanted:\n200\ngot:\n%d", response.StatusCode)
 		}
-		assertTLSVerificationLog(t, service, "/other", "corp", "http://"+plain.Addr)
+		if service.certificateError(t, "/other") == "" {
+			t.Fatal("\nwanted:\na certificate error\ngot:\nnone")
+		}
 	})
 }
 
@@ -161,6 +210,29 @@ func TestHTTPSUpstreamProxy(t *testing.T) {
 		}
 		assertTLSVerificationLog(t, service, "/untrusted-proxy", "corp", "https://"+fake.Addr)
 	})
+}
+
+// certificateError returns metadata.origin_certificate_error of the pair at
+// path once its response is stored, "" when it has none.
+func (s *upstreamProxyService) certificateError(t *testing.T, path string) string {
+	t.Helper()
+	id := s.pairID(t, path)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		list := decodeJSON[struct {
+			Items []trafficSummary `json:"items"`
+		}](t, s.mustCall(t, http.MethodGet, "/traffic", ""))
+		for _, item := range list.Items {
+			if item.ID.String() == id && item.RespondedAt != nil {
+				cause, _ := item.Metadata["origin_certificate_error"].(string)
+				return cause
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the response of %s was not stored", path)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // newCASignedOrigin starts an HTTPS origin whose certificate ca signed.

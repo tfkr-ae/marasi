@@ -24,7 +24,7 @@ func holdEverything(t *testing.T) func(proxy *Proxy) {
 func TestH2Engine_Checkpoint(t *testing.T) {
 	t.Run("should show a held request in the text form and send an edit as typed to the held request's origin", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
-		addr, _, ca := serveH1EngineMITMProxy(t, true, holdEverything(t))
+		addr, _, ca := serveH1EngineMITMProxy(t, holdEverything(t))
 		proxy := proxyOf(t, addr)
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 		upstream := origin.accept(t)
@@ -46,7 +46,7 @@ func TestH2Engine_Checkpoint(t *testing.T) {
 
 	t.Run("should send a request and response forwarded as shown exactly as they came, even ones that break RFC 9113", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
-		addr, _, ca := serveH1EngineMITMProxy(t, true, holdEverything(t))
+		addr, _, ca := serveH1EngineMITMProxy(t, holdEverything(t))
 		proxy := proxyOf(t, addr)
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 		upstream := origin.accept(t)
@@ -79,7 +79,7 @@ func TestH2Engine_Checkpoint(t *testing.T) {
 	t.Run("should send a compressed response forwarded as shown with its coded body and its fields in the origin's order", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
 		decode := func(proxy *Proxy) { proxy.AddResponsePairModifier(CompressedResponseModifier) }
-		addr, _, ca := serveH1EngineMITMProxy(t, true, decode, holdEverything(t))
+		addr, _, ca := serveH1EngineMITMProxy(t, decode, holdEverything(t))
 		proxy := proxyOf(t, addr)
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 		upstream := origin.accept(t)
@@ -104,7 +104,7 @@ func TestH2Engine_Checkpoint(t *testing.T) {
 	t.Run("should send a response with stacked codings forwarded as shown with its coded body and both content-encoding fields in place", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
 		decode := func(proxy *Proxy) { proxy.AddResponsePairModifier(CompressedResponseModifier) }
-		addr, _, ca := serveH1EngineMITMProxy(t, true, decode, holdEverything(t))
+		addr, _, ca := serveH1EngineMITMProxy(t, decode, holdEverything(t))
 		proxy := proxyOf(t, addr)
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 		upstream := origin.accept(t)
@@ -128,7 +128,7 @@ func TestH2Engine_Checkpoint(t *testing.T) {
 
 	t.Run("should send an edited response as typed", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
-		addr, captured, ca := serveH1EngineMITMProxy(t, true, holdEverything(t))
+		addr, captured, ca := serveH1EngineMITMProxy(t, holdEverything(t))
 		proxy := proxyOf(t, addr)
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 		upstream := origin.accept(t)
@@ -156,7 +156,7 @@ func TestH2Engine_Checkpoint(t *testing.T) {
 		h2OrderWait = 2 * time.Second
 		t.Cleanup(func() { h2OrderWait = wait })
 		origin := newH2TestOrigin(t)
-		addr, _, ca := serveH1EngineMITMProxy(t, true, holdEverything(t))
+		addr, _, ca := serveH1EngineMITMProxy(t, holdEverything(t))
 		proxy := proxyOf(t, addr)
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 		upstream := origin.accept(t)
@@ -201,7 +201,7 @@ func TestH2Engine_Extensions(t *testing.T) {
 
 	t.Run("should fold a Lua extension's header edits back into the field list by the HTTP/1.1 rules and give Lua the protocol h2", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
-		addr, _, ca := serveH1EngineMITMProxy(t, true, func(proxy *Proxy) {
+		addr, _, ca := serveH1EngineMITMProxy(t, func(proxy *Proxy) {
 			ext := &domain.Extension{Name: "workshop", ID: testExtensions["workshop"].ID, Enabled: true, LuaContent: `
 				function processRequest(request)
 					request:headers():set("X-Changed", "new")

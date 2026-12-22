@@ -331,7 +331,7 @@ func TestH2Conn_Finish(t *testing.T) {
 
 	t.Run("should drain pipelined frames after client GOAWAY without resetting the TCP connection", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
-		addr, _, ca := serveH1EngineMITMProxy(t, true)
+		addr, _, ca := serveH1EngineMITMProxy(t)
 		conn, br := dialProxy(t, addr)
 		openTunnel(t, conn, br, origin.addr)
 		tlsConn, _ := clientTLS(t, conn, br, ca, "127.0.0.1", "h2")
@@ -458,7 +458,7 @@ func TestH2Conn_Finish(t *testing.T) {
 
 	t.Run("should half-close and drain pipelined frames after origin close ends an idle connection", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
-		addr, _, ca := serveH1EngineMITMProxy(t, true)
+		addr, _, ca := serveH1EngineMITMProxy(t)
 		conn, br := dialProxy(t, addr)
 		openTunnel(t, conn, br, origin.addr)
 		tlsConn, _ := clientTLS(t, conn, br, ca, "127.0.0.1", "h2")

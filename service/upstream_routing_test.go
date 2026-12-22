@@ -213,8 +213,6 @@ func TestUpstreamProxyRouting(t *testing.T) {
 		service.addUpstreamProxy(t, "corp", fake.URL("http", "", ""))
 		service.use(t, "corp")
 
-		// The test origin's certificate does not verify, so the request
-		// fails after the ClientHello went through the tunnel.
 		service.get(t, origin.URL+"/secure")
 		host := strings.TrimPrefix(origin.URL, "https://")
 		tunnels := fake.Tunnels()
