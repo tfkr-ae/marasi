@@ -22,14 +22,10 @@ func TestTrafficMetadataControlAPI(t *testing.T) {
 		assertControlAPIResponse(t, response, http.StatusOK, "{}\n")
 	})
 
-	t.Run("should omit prettified metadata keys", func(t *testing.T) {
+	t.Run("should return stored metadata", func(t *testing.T) {
 		repo := &stubTrafficRepository{row: &domain.RequestResponseRow{
-			Request: domain.ProxyRequest{ID: id},
-			Metadata: map[string]any{
-				"foo":                 "bar",
-				"prettified-request":  "GET /",
-				"prettified-response": "200 OK",
-			},
+			Request:  domain.ProxyRequest{ID: id},
+			Metadata: map[string]any{"foo": "bar"},
 		}}
 		server := newTestServer(&marasi.Proxy{TrafficRepo: repo}, func() {})
 		subscriber := server.events.subscribe()
@@ -86,15 +82,13 @@ func TestTrafficMetadataControlAPI(t *testing.T) {
 		}
 	})
 
-	t.Run("should drop prettified keys the client sends and recompute has_note", func(t *testing.T) {
+	t.Run("should recompute has_note from the notes table", func(t *testing.T) {
 		repo := &stubTrafficRepository{
 			row: &domain.RequestResponseRow{
 				Request: domain.ProxyRequest{ID: id},
 				Metadata: map[string]any{
-					"highlight":           "blue",
-					"has_note":            false,
-					"prettified-request":  "GET /",
-					"prettified-response": "200 OK",
+					"highlight": "blue",
+					"has_note":  false,
 				},
 			},
 			notes: map[uuid.UUID]string{id: "needs review"},
@@ -103,14 +97,9 @@ func TestTrafficMetadataControlAPI(t *testing.T) {
 		subscriber := server.events.subscribe()
 		defer server.events.unsubscribe(subscriber)
 
-		response := requestControlAPI(server, http.MethodPut, "/traffic/"+id.String()+"/metadata", `{"highlight":"red","has_note":false,"prettified-request":"client","prettified-response":"client"}`)
+		response := requestControlAPI(server, http.MethodPut, "/traffic/"+id.String()+"/metadata", `{"highlight":"red","has_note":false}`)
 		want := `{"has_note":true,"highlight":"red"}` + "\n"
 		assertControlAPIResponse(t, response, http.StatusOK, want)
-		if repo.row.Metadata["highlight"] != "red" || repo.row.Metadata["has_note"] != true {
-			t.Fatalf("\nwanted:\nhighlight red and has_note true\ngot:\n%v", repo.row.Metadata)
-		}
-		// Prettified copies live outside metadata (docs/adr/2026-10-14-prettified-bodies-leave-metadata.md), so the
-		// overlay neither stores the client's nor copies the previous ones.
 		if want := map[string]any{"highlight": "red", "has_note": true}; !reflect.DeepEqual(repo.row.Metadata, want) {
 			t.Fatalf("\nwanted:\n%v\ngot:\n%v", want, repo.row.Metadata)
 		}
@@ -125,8 +114,7 @@ func TestTrafficMetadataControlAPI(t *testing.T) {
 		repo := &stubTrafficRepository{row: &domain.RequestResponseRow{
 			Request: domain.ProxyRequest{ID: id},
 			Metadata: map[string]any{
-				"highlight":          "red",
-				"prettified-request": "GET /",
+				"highlight": "red",
 			},
 		}}
 		server := newTestServer(&marasi.Proxy{TrafficRepo: repo}, func() {})

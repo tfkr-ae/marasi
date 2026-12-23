@@ -68,7 +68,7 @@ type TrafficRepository interface {
 	// GetRequestResponseRows will return the entire request - response data for a slice of IDs.
 	GetRequestResponseRows(ids []uuid.UUID) ([]*RequestResponseRow, error)
 
-	//GetRequestResponseSummary will return the request-response data without the raw and prettified fields
+	//GetRequestResponseSummary will return the request-response data without the raw fields
 	GetRequestResponseSummary() ([]*RequestResponseSummary, error)
 
 	// ListTraffic returns one page of the pairs that match q, in display
@@ -221,8 +221,8 @@ type TrafficRepository interface {
 	// DeleteTraffic deletes every pair in sel in one transaction, with
 	// everything each one owns: its note, its launchpad, finding, test case
 	// and Armory links, its WebSocket connection and messages, its proxy
-	// logs, its search index rows, its highlight, its prettified bodies and
-	// its sitemap counts (docs/adr/2026-10-14-deleting-a-pair-deletes-everything-it-owns.md). It returns the number of pairs deleted.
+	// logs, its search index rows, its highlight and its sitemap counts
+	// (docs/adr/2026-10-14-deleting-a-pair-deletes-everything-it-owns.md). It returns the number of pairs deleted.
 	// Unknown ids in an id selection are ignored; an invalid query selection
 	// returns a *QueryError. It does not check for pending launches;
 	// Proxy.DeleteTraffic does (docs/adr/2026-10-18-a-pending-launchs-pair-stays-in-its-launchpad.md).
@@ -242,7 +242,6 @@ type ProxyRequest struct {
 	Path        string         // Request path including query parameters
 	Raw         RawField       // Complete raw HTTP request
 	Metadata    map[string]any // Additional metadata and extension data
-	Prettified  string         // Prettified copy of Raw, or "" when the body could not be prettified
 	RequestedAt time.Time      // Timestamp when request was made
 	// ClientProtocol and OriginProtocol are the pair's protocol on each leg
 	// (GLOSSARY Protocol): ProtocolHTTP1 or ProtocolHTTP2. They differ only
@@ -265,7 +264,6 @@ type ProxyResponse struct {
 	Length      string         // Content length
 	Raw         RawField       // Complete raw HTTP response
 	Metadata    map[string]any // Additional metadata and extension data
-	Prettified  string         // Prettified copy of Raw, or "" when the body could not be prettified
 	RespondedAt time.Time      // Timestamp when response was received
 	// Route is the route that carried the request, or the one tried when
 	// the round trip failed reaching it. It is nil when unknown.
@@ -303,12 +301,11 @@ type RouteSnapshot struct {
 // RequestResponseRow represents a complete request-response pair with associated metadata,
 // typically used when retrieving data from the database.
 type RequestResponseRow struct {
-	Request    ProxyRequest   // The HTTP request
-	Response   ProxyResponse  // The corresponding HTTP response
-	Metadata   map[string]any // Combined metadata from request and response
-	Note       string         // Note contents
-	Highlight  *int           // Highlight from 1 to 8, or nil when the pair has none
-	Prettified Prettified     // Prettified copies of the request and response
+	Request   ProxyRequest   // The HTTP request
+	Response  ProxyResponse  // The corresponding HTTP response
+	Metadata  map[string]any // Combined metadata from request and response
+	Note      string         // Note contents
+	Highlight *int           // Highlight from 1 to 8, or nil when the pair has none
 	// Route is the route snapshot written with the response, or nil for a
 	// pair with no response or one captured before snapshots existed.
 	Route *RouteSnapshot
@@ -330,16 +327,8 @@ type IndexCut struct {
 	ResponseBody bool
 }
 
-// Prettified holds the prettified copies of a pair's request and response
-// that the proxy stores at capture (docs/adr/2026-10-14-prettified-bodies-leave-metadata.md). A copy is "" when the proxy
-// could not prettify that body. Prettified copies are never part of metadata.
-type Prettified struct {
-	Request  string
-	Response string
-}
-
 // RequestResponseSummary provides a summary of a request-response pair,
-// excluding raw body and prettified data
+// excluding raw body data
 type RequestResponseSummary struct {
 	ID          uuid.UUID
 	Number      int64 // the pair's number in capture order (docs/adr/2026-10-16-pairs-are-numbered-in-capture-order.md)

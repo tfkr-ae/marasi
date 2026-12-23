@@ -24,7 +24,6 @@ var ownedRows = map[string]string{
 	"stream_messages":   `SELECT count(*) FROM stream_messages WHERE request_id = ?`,
 	"logs":              `SELECT count(*) FROM logs WHERE request_id = ?`,
 	"pair_highlight":    `SELECT count(*) FROM pair_highlight WHERE request_id = ?`,
-	"pair_prettified":   `SELECT count(*) FROM pair_prettified WHERE request_id = ?`,
 	"pair_sitemap":      `SELECT count(*) FROM pair_sitemap WHERE request_id = ?`,
 	"traffic_index_key": `SELECT count(*) FROM traffic_index_key WHERE request_id = ?`,
 	"message_index_key": `SELECT count(*) FROM message_index_key WHERE request_id = ?`,
@@ -77,7 +76,7 @@ func captureOwnedPair(t *testing.T, repo *Repository, owners pairOwners, text st
 	}
 	err = repo.InsertRequest(&domain.ProxyRequest{
 		ID: id, Scheme: "https", Method: "POST", Host: "a.example.com", Path: "/" + text,
-		Raw: []byte("POST /" + text + " HTTP/1.1\r\n\r\nrequest-" + text), Prettified: "pretty-request",
+		Raw:      []byte("POST /" + text + " HTTP/1.1\r\n\r\nrequest-" + text),
 		Metadata: map[string]any{}, RequestedAt: time.Now(),
 	})
 	if err != nil {
@@ -85,7 +84,7 @@ func captureOwnedPair(t *testing.T, repo *Repository, owners pairOwners, text st
 	}
 	err = repo.InsertResponse(&domain.ProxyResponse{
 		ID: id, Status: "500", StatusCode: 500, ContentType: "application/json",
-		Raw: []byte("HTTP/1.1 500 Internal Server Error\r\n\r\nresponse-" + text), Prettified: "pretty-response",
+		Raw:      []byte("HTTP/1.1 500 Internal Server Error\r\n\r\nresponse-" + text),
 		Metadata: map[string]any{}, RespondedAt: time.Now(),
 	})
 	if err != nil {

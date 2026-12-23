@@ -1306,7 +1306,7 @@ func TestWriteRequestModifier(t *testing.T) {
 		}
 		req := httptest.NewRequest(http.MethodGet, "https://marasi.app/blog", nil)
 
-		raw, _, err := rawhttp.DumpRequest(req)
+		raw, err := rawhttp.DumpRequest(req)
 		if err != nil {
 			t.Fatalf("dumping http request (rawhttp) : %v", err)
 		}
@@ -1327,28 +1327,6 @@ func TestWriteRequestModifier(t *testing.T) {
 			t.Fatalf("wanted: %v\ngot: %v", want, got)
 		}
 
-	})
-
-	t.Run("should carry a request's prettified copy outside metadata", func(t *testing.T) {
-		proxy := newTestProxy(t)
-		proxy.OnRequest = func(req domain.ProxyRequest) error { return nil }
-		req := httptest.NewRequest(http.MethodPost, "https://marasi.app/api", strings.NewReader(`{"b":2,"a":1}`))
-		req.Header.Set("Content-Type", "application/json")
-		metadata := map[string]any{"source": "test"}
-		pair := NewTestPair(req)
-		pair.Metadata = metadata
-
-		if err := WriteRequestModifier(proxy, pair); err != nil {
-			t.Fatalf("wanted: nil\ngot: %v", err)
-		}
-
-		got := (<-proxy.DBWriteChannel).(*domain.ProxyRequest)
-		if !strings.Contains(got.Prettified, "{\n  \"a\": 1,\n  \"b\": 2\n}") {
-			t.Fatalf("wanted: the prettified JSON body\ngot: %q", got.Prettified)
-		}
-		if want := map[string]any{"source": "test"}; !reflect.DeepEqual(got.Metadata, want) || !reflect.DeepEqual(metadata, want) {
-			t.Fatalf("wanted: %v in the request and the context\ngot: %v and %v", want, got.Metadata, metadata)
-		}
 	})
 
 	t.Run("requests coming from launchpad should include launchpad_id in metadata", func(t *testing.T) {
@@ -1424,7 +1402,7 @@ func TestWriteRequestModifier(t *testing.T) {
 		}
 		req := httptest.NewRequest(http.MethodGet, "https://marasi.app/blog", nil)
 
-		raw, _, err := rawhttp.DumpRequest(req)
+		raw, err := rawhttp.DumpRequest(req)
 		if err != nil {
 			t.Fatalf("dumping http request (rawhttp) : %v", err)
 		}
@@ -2897,33 +2875,6 @@ func TestWriteResponseModifier(t *testing.T) {
 
 	})
 
-	t.Run("should carry a response's prettified copy outside metadata", func(t *testing.T) {
-		proxy := newTestProxy(t)
-		proxy.OnResponse = func(res domain.ProxyResponse) error { return nil }
-		req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
-		res := &http.Response{
-			Status: "200 OK", StatusCode: http.StatusOK, Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
-			Header:  http.Header{"Content-Type": {"application/json"}},
-			Request: req,
-			Body:    io.NopCloser(strings.NewReader(`{"b":2,"a":1}`)),
-		}
-
-		pair := newResponsePair(res)
-		pair.Timing.Responded = time.Now()
-		pair.Metadata = map[string]any{"source": "test"}
-		if err := WriteResponseModifier(proxy, pair); err != nil {
-			t.Fatalf("wanted: nil\ngot: %v", err)
-		}
-
-		got := (<-proxy.DBWriteChannel).(*domain.ProxyResponse)
-		if !strings.Contains(got.Prettified, "{\n  \"a\": 1,\n  \"b\": 2\n}") {
-			t.Fatalf("wanted: the prettified JSON body\ngot: %q", got.Prettified)
-		}
-		if want := map[string]any{"source": "test"}; !reflect.DeepEqual(got.Metadata, want) {
-			t.Fatalf("wanted: %v\ngot: %v", want, got.Metadata)
-		}
-	})
-
 	t.Run("responses should still be written to the DB when onresponse is undefined", func(t *testing.T) {
 		proxy := newTestProxy(t)
 		req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
@@ -2983,7 +2934,7 @@ func TestWriteResponseModifier(t *testing.T) {
 		res.Header.Set("Content-Type", "text/plain")
 		res.Header.Set("Content-Length", fmt.Sprintf("%d", (len(responseBody))))
 
-		raw, _, err := rawhttp.DumpResponse(res)
+		raw, err := rawhttp.DumpResponse(res)
 		if err != nil {
 			t.Fatalf("dumping http response (rawhttp) : %v", err)
 		}
@@ -3044,7 +2995,7 @@ func TestWriteResponseModifier(t *testing.T) {
 		res.Header.Set("Content-Type", "text/plain")
 		res.Header.Set("Content-Length", fmt.Sprintf("%d", (len(responseBody))))
 
-		raw, _, err := rawhttp.DumpResponse(res)
+		raw, err := rawhttp.DumpResponse(res)
 		if err != nil {
 			t.Fatalf("dumping http response (rawhttp) : %v", err)
 		}

@@ -224,7 +224,7 @@ func TestServiceEvents(t *testing.T) {
 			Host:        "example.com",
 			Path:        "/a?b=c",
 			Raw:         []byte("raw request"),
-			Metadata:    map[string]any{"foo": "bar", "prettified-request": "pretty request", "prettified-response": "pretty response"},
+			Metadata:    map[string]any{"foo": "bar"},
 			RequestedAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
 		}); err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
@@ -236,7 +236,7 @@ func TestServiceEvents(t *testing.T) {
 			ContentType: "application/json",
 			Length:      "12",
 			Raw:         []byte("raw response"),
-			Metadata:    map[string]any{"foo": "bar", "prettified-request": "pretty request", "prettified-response": "pretty response"},
+			Metadata:    map[string]any{"foo": "bar"},
 			RespondedAt: time.Date(2026, 1, 2, 3, 4, 6, 0, time.UTC),
 		}); err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
@@ -707,7 +707,7 @@ func TestEventBroadcaster(t *testing.T) {
 			Host:        "example.com",
 			Path:        "/a?b=c",
 			Raw:         []byte("raw request"),
-			Metadata:    map[string]any{"foo": "bar", "prettified-request": "pretty request", "prettified-response": "pretty response"},
+			Metadata:    map[string]any{"foo": "bar"},
 			RequestedAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
 		})
 		broadcaster.publishResponse(domain.ProxyResponse{
@@ -717,7 +717,7 @@ func TestEventBroadcaster(t *testing.T) {
 			ContentType: "application/json",
 			Length:      "12",
 			Raw:         []byte("raw response"),
-			Metadata:    map[string]any{"foo": "bar", "prettified-request": "pretty request", "prettified-response": "pretty response"},
+			Metadata:    map[string]any{"foo": "bar"},
 			RespondedAt: time.Date(2026, 1, 2, 3, 4, 6, 0, time.UTC),
 		})
 

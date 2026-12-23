@@ -431,14 +431,13 @@ func TestTrafficRepo_ListTrafficMetadataSearchAtCapture(t *testing.T) {
 		Host:        "example.com",
 		Path:        "/",
 		Raw:         []byte("GET / HTTP/1.1\r\n\r\n"),
-		Metadata:    map[string]any{"extension": "intercepted-by-lua", "prettified-request": "prettyrequestonly"},
+		Metadata:    map[string]any{"extension": "intercepted-by-lua"},
 		RequestedAt: time.Now(),
 	})
 	if err != nil {
 		t.Fatalf("inserting request: %v", err)
 	}
 	assertListNames(t, repo, ids, "after request", `metadata:"intercepted-by-lua"`, "tagged")
-	assertListNames(t, repo, ids, "after request", `"prettyrequestonly"`, "")
 
 	err = repo.InsertResponse(&domain.ProxyResponse{
 		ID:          id,
@@ -448,9 +447,7 @@ func TestTrafficRepo_ListTrafficMetadataSearchAtCapture(t *testing.T) {
 		Length:      "0",
 		Raw:         []byte("HTTP/1.1 200 OK\r\n\r\n"),
 		Metadata: map[string]any{
-			"extension":           "response-tagger",
-			"prettified-request":  "prettyrequestonly",
-			"prettified-response": "prettyresponseonly",
+			"extension": "response-tagger",
 		},
 		RespondedAt: time.Now(),
 	})
@@ -459,14 +456,10 @@ func TestTrafficRepo_ListTrafficMetadataSearchAtCapture(t *testing.T) {
 	}
 	assertListNames(t, repo, ids, "after response", `metadata:"response-tagger"`, "tagged")
 	assertListNames(t, repo, ids, "after response", `metadata:"intercepted-by-lua"`, "")
-	assertListNames(t, repo, ids, "after response", `"prettyrequestonly"`, "")
-	assertListNames(t, repo, ids, "after response", `"prettyresponseonly"`, "")
-	assertListNames(t, repo, ids, "after response", `metadata:"prettified"`, "")
 
-	if err := repo.UpdateMetadata(map[string]any{"prettified-response": "prettyresponseonly", "kept": "visiblevalue"}, id); err != nil {
+	if err := repo.UpdateMetadata(map[string]any{"kept": "visiblevalue"}, id); err != nil {
 		t.Fatalf("updating metadata: %v", err)
 	}
-	assertListNames(t, repo, ids, "after update", `"prettyresponseonly"`, "")
 	assertListNames(t, repo, ids, "after update", `metadata:"visiblevalue"`, "tagged")
 }
 

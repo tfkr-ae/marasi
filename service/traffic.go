@@ -235,7 +235,7 @@ type trafficSummary struct {
 	StatusCode  int            `json:"status_code"`  // HTTP status code
 	ContentType string         `json:"content_type"` // response content type
 	Length      string         `json:"length"`       // content length
-	Metadata    map[string]any `json:"metadata"`     // request metadata without prettified bodies
+	Metadata    map[string]any `json:"metadata"`     // request metadata
 	RequestedAt time.Time      `json:"requested_at"` // when the request was made
 	RespondedAt *time.Time     `json:"responded_at"` // when the response arrived; nil if none
 	Highlight   *int           `json:"highlight"`    // highlight from 1 to 8; nil if none
@@ -261,13 +261,10 @@ type trafficDetail struct {
 	ID        uuid.UUID       `json:"id"`        // request UUID
 	Number    int64           `json:"number"`    // pair number in capture order (docs/adr/2026-10-16-pairs-are-numbered-in-capture-order.md)
 	Note      string          `json:"note"`      // user note, empty if none
-	Metadata  map[string]any  `json:"metadata"`  // combined metadata without prettified bodies
+	Metadata  map[string]any  `json:"metadata"`  // combined metadata
 	Highlight *int            `json:"highlight"` // highlight from 1 to 8; nil if none
 	Request   trafficRequest  `json:"request"`   // captured request
 	Response  trafficResponse `json:"response"`  // captured response; StatusCode is -1 if none yet
-	// Prettified holds the prettified copies the proxy stored at capture
-	// (docs/adr/2026-10-14-prettified-bodies-leave-metadata.md). They are never part of metadata.
-	Prettified trafficPrettified `json:"prettified"`
 	// UpstreamProxy is the route that carried the pair, written with its
 	// response. It is null before the response or for a pair captured
 	// before route snapshots existed.
@@ -393,13 +390,6 @@ func trafficRouteFromDomain(route *domain.RouteSnapshot) *trafficRoute {
 		return nil
 	}
 	return &trafficRoute{Name: route.Name, Address: route.Address}
-}
-
-// trafficPrettified is the prettified copies of a traffic detail. A copy is
-// null when the proxy could not prettify that body.
-type trafficPrettified struct {
-	Request  *string `json:"request"`  // prettified request, or null
-	Response *string `json:"response"` // prettified response, or null
 }
 
 // trafficRequest is the request half of a traffic detail.
@@ -832,7 +822,7 @@ func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 			writeJSON(w, r, http.StatusNotFound, map[string]string{"error": "not_found"})
 			return
 		}
-		writeJSON(w, r, http.StatusOK, metadataWithoutPrettified(metadata))
+		writeJSON(w, r, http.StatusOK, nonNilMetadata(metadata))
 	})
 	mux.HandleFunc("PUT /traffic/{id}/metadata", func(w http.ResponseWriter, r *http.Request) {
 		id, err := uuid.Parse(r.PathValue("id"))
@@ -1086,7 +1076,7 @@ func trafficSummaryFromDomain(item *domain.RequestResponseSummary) trafficSummar
 		StatusCode:    item.StatusCode,
 		ContentType:   item.ContentType,
 		Length:        item.Length,
-		Metadata:      metadataWithoutPrettified(item.Metadata),
+		Metadata:      nonNilMetadata(item.Metadata),
 		RequestedAt:   item.RequestedAt,
 		RespondedAt:   respondedAt(item.RespondedAt),
 		Highlight:     item.Highlight,
@@ -1112,7 +1102,7 @@ func respondedAt(at time.Time) *time.Time {
 
 // trafficDetailFromRow maps a repository row to a detail response.
 func trafficDetailFromRow(row *domain.RequestResponseRow) trafficDetail {
-	metadata := metadataWithoutPrettified(row.Metadata)
+	metadata := nonNilMetadata(row.Metadata)
 	return trafficDetail{
 		ID:        row.Request.ID,
 		Number:    row.Request.Number,
@@ -1135,10 +1125,6 @@ func trafficDetailFromRow(row *domain.RequestResponseRow) trafficDetail {
 			Raw:         row.Response.Raw,
 			RespondedAt: respondedAt(row.Response.RespondedAt),
 		},
-		Prettified: trafficPrettified{
-			Request:  prettifiedCopy(row.Prettified.Request),
-			Response: prettifiedCopy(row.Prettified.Response),
-		},
 		UpstreamProxy: trafficRouteFromDomain(row.Route),
 
 		ClientProtocol: row.Request.ClientProtocol,
@@ -1150,28 +1136,25 @@ func trafficDetailFromRow(row *domain.RequestResponseRow) trafficDetail {
 }
 
 // pairParts are the large parts of a pair read a client asked for. A pair
-// with a large body is mostly its raw messages and prettified copies, so a
-// client that shows only some of them can leave the rest out.
+// with a large body is mostly its raw messages, so a client that does not need
+// them can leave them out.
 type pairParts struct {
-	raw        bool
-	prettified bool
+	raw bool
 }
 
-// parsePairParts reads the raw and prettified query parameters of GET
-// /traffic/{id}. Each defaults to true; otherwise it must parse as a bool.
+// parsePairParts reads the raw query parameter of GET /traffic/{id}. It
+// defaults to true; otherwise it must parse as a bool.
 func parsePairParts(r *http.Request) (pairParts, bool) {
-	parts := pairParts{raw: true, prettified: true}
+	parts := pairParts{raw: true}
 	query := r.URL.Query()
-	for name, include := range map[string]*bool{"raw": &parts.raw, "prettified": &parts.prettified} {
-		if !query.Has(name) {
-			continue
-		}
-		value, err := strconv.ParseBool(query.Get(name))
-		if err != nil {
-			return pairParts{}, false
-		}
-		*include = value
+	if !query.Has("raw") {
+		return parts, true
 	}
+	value, err := strconv.ParseBool(query.Get("raw"))
+	if err != nil {
+		return pairParts{}, false
+	}
+	parts.raw = value
 	return parts, true
 }
 
@@ -1180,27 +1163,15 @@ func (p pairParts) apply(detail trafficDetail) trafficDetail {
 	if !p.raw {
 		detail.Request.Raw, detail.Response.Raw = nil, nil
 	}
-	if !p.prettified {
-		detail.Prettified = trafficPrettified{}
-	}
 	return detail
 }
 
-// prettifiedCopy returns copy, or nil when the pair has no such copy.
-func prettifiedCopy(copy string) *string {
-	if copy == "" {
-		return nil
-	}
-	return &copy
-}
-
 // overlayMetadata replaces client-owned keys and sets has_note from the notes
-// table (docs/adr/2026-10-06-metadata-replace-with-overlay.md). Prettified copies are not metadata (docs/adr/2026-10-14-prettified-bodies-leave-metadata.md), so keys of
-// that name from the client are dropped.
+// table (docs/adr/2026-10-06-metadata-replace-with-overlay.md).
 func overlayMetadata(client map[string]any, hasNote bool) map[string]any {
 	stored := make(map[string]any, len(client)+1)
 	for key, value := range client {
-		if key == "prettified-request" || key == "prettified-response" || key == "has_note" {
+		if key == "has_note" {
 			continue
 		}
 		stored[key] = value
@@ -1211,14 +1182,11 @@ func overlayMetadata(client map[string]any, hasNote bool) map[string]any {
 	return stored
 }
 
-// metadataWithoutPrettified copies metadata without prettified-request and prettified-response.
-func metadataWithoutPrettified(metadata map[string]any) map[string]any {
-	out := make(map[string]any, len(metadata))
-	for key, value := range metadata {
-		if key == "prettified-request" || key == "prettified-response" {
-			continue
-		}
-		out[key] = value
+// nonNilMetadata returns metadata, or an empty map when it is nil so JSON
+// encodes {} rather than null.
+func nonNilMetadata(metadata map[string]any) map[string]any {
+	if metadata == nil {
+		return map[string]any{}
 	}
-	return out
+	return metadata
 }

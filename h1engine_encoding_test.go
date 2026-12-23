@@ -17,7 +17,6 @@ import (
 	"github.com/klauspost/compress/zstd"
 	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
-	"github.com/tfkr-ae/marasi/rawhttp"
 )
 
 // serveEncodingProxy serves a proxy with the default pipeline and the seeded
@@ -297,9 +296,9 @@ func TestCompressedResponses_StoredAsToday(t *testing.T) {
 	coded := gzipped(t, text)
 	response := fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Encoding: gzip\r\nContent-Length: %d\r\n\r\n%s", len(coded), coded)
 
-	// What Martian stored is what every reader shows: search, prettify, the
-	// CLI, reports and the browser view all read the stored raw text, its
-	// prettified copy and its content type and length.
+	// What the proxy stores is what every reader shows: search, the CLI,
+	// reports and the browser view all read the stored raw text and its
+	// content type and length.
 	origin := newRawOrigin(t, response)
 	_, addr, responses := serveEncodingProxy(t)
 	conn, br := dialProxy(t, addr)
@@ -312,15 +311,6 @@ func TestCompressedResponses_StoredAsToday(t *testing.T) {
 	t.Run("should store the decoded body", func(t *testing.T) {
 		if got := storedBody(t, stored.Raw); got != text {
 			t.Fatalf("wanted the stored body %q\ngot: %q", text, got)
-		}
-	})
-	t.Run("should store the prettified body", func(t *testing.T) {
-		want, err := rawhttp.Prettify([]byte(text))
-		if err != nil {
-			t.Fatalf("prettifying: %v", err)
-		}
-		if got := storedBody(t, []byte(stored.Prettified)); got != string(want) || got == "" {
-			t.Fatalf("wanted the prettified body %q\ngot: %q", want, got)
 		}
 	})
 	t.Run("should store the content type, the decoded length and no Content-Encoding", func(t *testing.T) {

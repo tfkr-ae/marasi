@@ -106,9 +106,9 @@ func dbWriteItemSize(item any) int {
 	case *domain.StreamMessage:
 		size += len(item.Payload)
 	case *domain.ProxyRequest:
-		size += len(item.Raw) + len(item.Prettified)
+		size += len(item.Raw)
 	case *domain.ProxyResponse:
-		size += len(item.Raw) + len(item.Prettified)
+		size += len(item.Raw)
 	}
 	return size
 }

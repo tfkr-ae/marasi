@@ -108,8 +108,7 @@ number, its # in capture order, then its id.
       have none.
   metadata
       : (contains), ignoring case, anywhere in the metadata, for example
-      metadata:"workshop". Prettified copies of bodies are not metadata
-      and are not searched.
+      metadata:"workshop".
   launchpad
       Launchpad membership. launchpad = "<launchpad id>" matches pairs
       in that launchpad, launchpad != "<launchpad id>" matches pairs not

@@ -13,9 +13,7 @@ import (
 // reservedMetadataKeys are the top-level metadata keys only Marasi writes, so
 // a bulk set or clear refuses them.
 var reservedMetadataKeys = map[string]bool{
-	"prettified-request":  true,
-	"prettified-response": true,
-	"has_note":            true,
+	"has_note": true,
 }
 
 // metadataKeyPath converts a dotted key path, as written in a query, to a

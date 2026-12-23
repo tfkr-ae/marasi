@@ -47,10 +47,9 @@ type dbRequestResponse struct {
 	OriginProtocol sql.NullString `db:"origin_protocol"`
 
 	// Common
-	Metadata  pairMetadata   `db:"metadata"`
+	Metadata  Metadata       `db:"metadata"`
 	Note      sql.NullString `db:"note"`
 	Highlight sql.NullInt64  `db:"highlight"`
-	dbPrettified
 	dbStreamedState
 	// GRPCStatus is NULL for a pair that is not gRPC
 	// (db/migrations/00032_pair_grpc_status.sql).
@@ -87,7 +86,7 @@ type dbRequestResponseSummary struct {
 	OriginProtocol sql.NullString `db:"origin_protocol"`
 
 	// Common
-	Metadata  pairMetadata  `db:"metadata"`
+	Metadata  Metadata      `db:"metadata"`
 	Highlight sql.NullInt64 `db:"highlight"`
 	dbStreamedState
 	// GRPCStatus is as in dbRequestResponse.
@@ -110,14 +109,11 @@ func fromDomainProxyRequest(preq *domain.ProxyRequest) *dbRequestResponse {
 		Path:        preq.Path,
 		RequestRaw:  preq.Raw,
 		RequestedAt: preq.RequestedAt,
-		Metadata:    pairMetadata(preq.Metadata),
+		Metadata:    Metadata(preq.Metadata),
 		// Empty is HTTP/1.1, the protocol of every pair before HTTP/2; an empty
 		// origin protocol is the client's.
 		ClientProtocol: cmp.Or(preq.ClientProtocol, domain.ProtocolHTTP1),
 		OriginProtocol: sql.NullString{String: cmp.Or(preq.OriginProtocol, preq.ClientProtocol, domain.ProtocolHTTP1), Valid: true},
-		dbPrettified: dbPrettified{Request: sql.NullString{
-			String: prettifiedCopy(preq.Prettified, preq.Metadata, prettifiedRequestKey),
-		}},
 	}
 }
 
@@ -133,7 +129,6 @@ func toDomainProxyRequest(dbReqRes *dbRequestResponse) *domain.ProxyRequest {
 		Raw:         dbReqRes.RequestRaw,
 		RequestedAt: dbReqRes.RequestedAt,
 		Metadata:    map[string]any(dbReqRes.Metadata),
-		Prettified:  dbReqRes.dbPrettified.Request.String,
 
 		ClientProtocol: dbReqRes.ClientProtocol,
 		OriginProtocol: dbReqRes.OriginProtocol.String,
@@ -168,14 +163,11 @@ func fromDomainProxyResponse(presp *domain.ProxyResponse) *dbRequestResponse {
 			Time:  presp.RespondedAt,
 			Valid: !presp.RespondedAt.IsZero(),
 		},
-		Metadata:             pairMetadata(presp.Metadata),
+		Metadata:             Metadata(presp.Metadata),
 		UpstreamProxyName:    routeName(presp.Route),
 		UpstreamProxyAddress: routeAddress(presp.Route),
 		OriginProtocol:       sql.NullString{String: presp.OriginProtocol, Valid: presp.OriginProtocol != ""},
 		GRPCStatus:           grpcStatusColumn(presp.GRPCStatus),
-		dbPrettified: dbPrettified{Response: sql.NullString{
-			String: prettifiedCopy(presp.Prettified, presp.Metadata, prettifiedResponseKey),
-		}},
 	}
 }
 
@@ -186,7 +178,6 @@ func toDomainProxyResponse(dbReqRes *dbRequestResponse) *domain.ProxyResponse {
 		ID:         dbReqRes.ID,
 		Raw:        dbReqRes.ResponseRaw,
 		Metadata:   map[string]any(dbReqRes.Metadata),
-		Prettified: dbReqRes.dbPrettified.Response.String,
 		GRPCStatus: grpcStatusOf(dbReqRes.GRPCStatus),
 	}
 
@@ -222,10 +213,6 @@ func toDomainRequestResponseRow(dbReqRes *dbRequestResponse) *domain.RequestResp
 		Request:  *req,
 		Response: *resp,
 		Metadata: map[string]any(dbReqRes.Metadata),
-		Prettified: domain.Prettified{
-			Request:  req.Prettified,
-			Response: resp.Prettified,
-		},
 	}
 
 	if dbReqRes.Note.Valid {
@@ -362,9 +349,6 @@ func (repo *Repository) InsertRequest(req *domain.ProxyRequest) error {
 		if err := advanceHighWater(tx, req.ID); err != nil {
 			return err
 		}
-		if err := savePrettified(tx, req.ID, "request", dbRequest.dbPrettified.Request.String); err != nil {
-			return err
-		}
 		if err := linkPairToSitemap(tx, req.ID, req.Scheme, req.Host, req.Path, sitemapBucket{}); err != nil {
 			return err
 		}
@@ -402,11 +386,6 @@ func (repo *Repository) InsertResponse(resp *domain.ProxyResponse) error {
 			  WHERE id = :id`
 	var requeuedMessages bool
 	err := repo.inTx(func(tx *sqlx.Tx) error {
-		// Copies an older binary left in the stored metadata move out
-		// first, so the merge below cannot keep them there.
-		if _, err := movePrettified(tx, resp.ID); err != nil {
-			return err
-		}
 		node, before, err := sitemapState(tx, resp.ID)
 		if err != nil {
 			return err
@@ -421,9 +400,6 @@ func (repo *Repository) InsertResponse(resp *domain.ProxyResponse) error {
 		}
 		if rowsAffected == 0 {
 			return domain.ErrPairNotFound
-		}
-		if err := savePrettified(tx, resp.ID, "response", dbResponse.dbPrettified.Response.String); err != nil {
-			return err
 		}
 		// Sorted walks started before this write keep the pair with the
 		// pairs that have no value (docs/adr/2026-10-14-traffic-lists-sort-by-any-ledger-column.md).
@@ -475,10 +451,8 @@ func (repo *Repository) InsertResponse(resp *domain.ProxyResponse) error {
 // It returns a domain.ProxyResponse or an error if the ID is not found.
 func (repo *Repository) GetResponse(id uuid.UUID) (*domain.ProxyResponse, error) {
 	var dbRow dbRequestResponse
-	query := `SELECT r.id, r.status, r.status_code, r.response_raw, r.content_type, r.length, r.responded_at, r.metadata,
-			  ` + prettifiedColumns + `
+	query := `SELECT r.id, r.status, r.status_code, r.response_raw, r.content_type, r.length, r.responded_at, r.metadata
 			  FROM request r
-			  LEFT JOIN pair_prettified p ON p.request_id = r.id
 			  WHERE r.id = ?`
 
 	err := repo.reader.Get(&dbRow, query, id)
@@ -499,12 +473,11 @@ func (repo *Repository) GetRequestResponseRow(id uuid.UUID) (*domain.RequestResp
 			  r.upstream_proxy_name, r.upstream_proxy_address,
 			  r.client_protocol, r.origin_protocol,
 			  r.request_framing, r.response_framing, r.request_stream_ending, r.response_stream_ending, r.grpc_status,
-			  r.metadata, n.note, h.highlight, pn.number, ` + prettifiedColumns + `, ` + indexCutColumns + `
+			  r.metadata, n.note, h.highlight, pn.number, ` + indexCutColumns + `
 			  FROM request r
 			  LEFT JOIN notes n ON r.id = n.request_id
 			  LEFT JOIN pair_highlight h ON h.request_id = r.id
 			  LEFT JOIN pair_number pn ON pn.request_id = r.id
-			  LEFT JOIN pair_prettified p ON p.request_id = r.id
 			  LEFT JOIN traffic_index_key index_cut ON index_cut.request_id = r.id
 			  WHERE r.id = ?`
 
@@ -529,12 +502,11 @@ func (repo *Repository) GetRequestResponseRows(ids []uuid.UUID) ([]*domain.Reque
 			  r.upstream_proxy_name, r.upstream_proxy_address,
 			  r.client_protocol, r.origin_protocol,
 			  r.request_framing, r.response_framing, r.request_stream_ending, r.response_stream_ending, r.grpc_status,
-			  r.metadata, n.note, h.highlight, pn.number, ` + prettifiedColumns + `, ` + indexCutColumns + `
+			  r.metadata, n.note, h.highlight, pn.number, ` + indexCutColumns + `
 			  FROM request r
 			  LEFT JOIN notes n ON r.id = n.request_id
 			  LEFT JOIN pair_highlight h ON h.request_id = r.id
 			  LEFT JOIN pair_number pn ON pn.request_id = r.id
-			  LEFT JOIN pair_prettified p ON p.request_id = r.id
 			  LEFT JOIN traffic_index_key index_cut ON index_cut.request_id = r.id
 			  WHERE r.id IN (?)`
 
@@ -567,7 +539,7 @@ func (repo *Repository) GetRequestResponseRows(ids []uuid.UUID) ([]*domain.Reque
 }
 
 // GetRequestResponseSummary retrieves a list of summarized request-response entries.
-// It excludes raw request/response bodies and prettified copies for efficiency.
+// It excludes raw request/response bodies for efficiency.
 func (repo *Repository) GetRequestResponseSummary() ([]*domain.RequestResponseSummary, error) {
 	var dbSummary []*dbRequestResponseSummary
 	query := `SELECT
@@ -595,7 +567,7 @@ func (repo *Repository) GetRequestResponseSummary() ([]*domain.RequestResponseSu
 
 // GetMetadata retrieves the metadata map for a specific request ID.
 func (repo *Repository) GetMetadata(id uuid.UUID) (map[string]any, error) {
-	var dbMeta pairMetadata
+	var dbMeta Metadata
 	query := `SELECT metadata FROM request WHERE id = ?`
 
 	err := repo.reader.Get(&dbMeta, query, id)
@@ -609,15 +581,10 @@ func (repo *Repository) GetMetadata(id uuid.UUID) (map[string]any, error) {
 // UpdateMetadata updates the metadata for one or more requests identified by their IDs.
 // All requests and their index rows are updated in one transaction.
 func (repo *Repository) UpdateMetadata(metadata map[string]any, ids ...uuid.UUID) error {
-	dbMeta := pairMetadata(metadata)
+	dbMeta := Metadata(metadata)
 	query := `UPDATE request SET metadata = ? WHERE id = ?`
 
 	return repo.inTx(func(tx *sqlx.Tx) error {
-		// The new metadata replaces the old, so copies an older binary left
-		// there move out first.
-		if _, err := movePrettified(tx, ids...); err != nil {
-			return err
-		}
 		for _, id := range ids {
 			result, err := tx.Exec(query, dbMeta, id)
 			if err != nil {
