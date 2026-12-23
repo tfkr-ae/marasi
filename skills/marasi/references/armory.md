@@ -16,7 +16,7 @@ The template is a Go template, so these characters are escaped: `\` as `\\`, `@`
 
 A payload position is `@@fallback@@`, optionally followed by functions applied in order: `@@x@@.urlencode()`. The functions are `upper`, `lower`, `reverse`, `trim`, `base64`, `hex`, `sha256`, `urlencode`, `pathescape` and `raw`.
 
-A template whose request line ends `HTTP/2` is sent over HTTP/2. On HTTP/1.1 every request's `Content-Length` is set to its body's length.
+A template whose request line ends `HTTP/2` is sent over HTTP/2. On HTTP/1.1 every request's `Content-Length` is set to its body's length. On HTTP/2 a template whose fallback has a single `content-length` equal to its body's byte length (with no `transfer-encoding` and no payload position on that line) updates that value in place for each request; any other HTTP/2 head is sent as typed.
 
 ## Fuzz a gRPC, gRPC-Web or Connect call
 
