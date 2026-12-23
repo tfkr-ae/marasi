@@ -1,9 +1,7 @@
 package service
 
 import (
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"time"
 
@@ -34,7 +32,8 @@ type launchConnectionList struct {
 // launchConnectionClosed is the 409 conflict response when closing an already
 // closed launch connection, carrying its closed record next to the error code.
 type launchConnectionClosed struct {
-	Error string `json:"error"`
+	Error   string `json:"error"`
+	Message string `json:"message,omitempty"`
 	launchConnectionRecord
 }
 
@@ -71,16 +70,16 @@ func addLaunchConnectionRoutes(raw *http.ServeMux, proxy *marasi.Proxy) {
 	raw.HandleFunc("GET /launch/connection/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id, err := uuid.Parse(r.PathValue("id"))
 		if err != nil {
-			writeLaunchError(w, r, http.StatusBadRequest, "bad_request")
+			writeRefusal(w, r, http.StatusBadRequest, "bad_request", "launch connection id must be a UUID")
 			return
 		}
 		conn, err := proxy.GetLaunchConnection(id)
 		if errors.Is(err, domain.ErrLaunchConnectionNotFound) {
-			writeLaunchError(w, r, http.StatusNotFound, "not_found")
+			writeRefusal(w, r, http.StatusNotFound, "not_found", err.Error())
 			return
 		}
 		if err != nil {
-			writeLaunchError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeRefusal(w, r, http.StatusInternalServerError, "internal_server_error", err.Error())
 			return
 		}
 		writeJSON(w, r, http.StatusOK, launchConnectionRecordFromDomain(conn))
@@ -89,20 +88,21 @@ func addLaunchConnectionRoutes(raw *http.ServeMux, proxy *marasi.Proxy) {
 	raw.HandleFunc("POST /launch/connection/{id}/close", func(w http.ResponseWriter, r *http.Request) {
 		id, err := uuid.Parse(r.PathValue("id"))
 		if err != nil {
-			writeLaunchError(w, r, http.StatusBadRequest, "bad_request")
+			writeRefusal(w, r, http.StatusBadRequest, "bad_request", "launch connection id must be a UUID")
 			return
 		}
 		conn, err := proxy.CloseLaunchConnection(id)
 		switch {
 		case errors.Is(err, domain.ErrLaunchConnectionNotFound):
-			writeLaunchError(w, r, http.StatusNotFound, "not_found")
+			writeRefusal(w, r, http.StatusNotFound, "not_found", err.Error())
 		case errors.Is(err, domain.ErrLaunchConnectionClosed):
 			writeJSON(w, r, http.StatusConflict, launchConnectionClosed{
 				Error:                  "connection_closed",
+				Message:                err.Error(),
 				launchConnectionRecord: launchConnectionRecordFromDomain(conn),
 			})
 		case err != nil:
-			writeLaunchError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeRefusal(w, r, http.StatusInternalServerError, "internal_server_error", err.Error())
 		default:
 			writeJSON(w, r, http.StatusOK, launchConnectionRecordFromDomain(conn))
 		}
@@ -110,11 +110,6 @@ func addLaunchConnectionRoutes(raw *http.ServeMux, proxy *marasi.Proxy) {
 }
 
 func decodeLaunchConnectionOpen(r *http.Request) (domain.LaunchConnectionOptions, error) {
-	if r.Body == nil {
-		return domain.LaunchConnectionOptions{}, errInvalidLaunchConnectionRequest
-	}
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
 	var body struct {
 		Host     string `json:"host"`
 		Port     *int   `json:"port"`
@@ -123,10 +118,7 @@ func decodeLaunchConnectionOpen(r *http.Request) (domain.LaunchConnectionOptions
 		Protocol string `json:"protocol"`
 		Name     string `json:"name"`
 	}
-	if err := decoder.Decode(&body); err != nil {
-		return domain.LaunchConnectionOptions{}, errInvalidLaunchConnectionRequest
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+	if r.Body == nil || !decodeStrictJSON(r.Body, &body) {
 		return domain.LaunchConnectionOptions{}, errInvalidLaunchConnectionRequest
 	}
 

@@ -197,6 +197,9 @@ func SetupRequestModifier(proxy *Proxy, pair *Pair) error {
 		}
 		req.Header.Del("x-marasi-metadata")
 	}
+	if pinned, ok := pinnedLaunchFromContext(req.Context()); ok {
+		maps.Copy(metadata, pinned.metadata)
+	}
 
 	if marasiws.IsUpgradeRequest(req) {
 		metadata["protocol"] = "websocket"
@@ -225,7 +228,7 @@ func OverrideWaypointsModifier(proxy *Proxy, pair *Pair) error {
 	if pair.Metadata == nil {
 		return ErrMetadataNotFound
 	}
-	if _, pinned := pair.Metadata["connection_id"].(string); pinned {
+	if pair.pinnedConnection {
 		// Launch connections apply waypoints when opened and preserve the
 		// typed Host/:authority header unchanged.
 		return nil

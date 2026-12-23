@@ -68,6 +68,7 @@ type h2Conn struct {
 	lazyOrigin   bool
 	pinnedOrigin bool
 	pinnedTarget string
+	pinnedLaunch *pinnedLaunchMeta
 	dialMu       sync.Mutex
 
 	// The header block being read, until its END_HEADERS.

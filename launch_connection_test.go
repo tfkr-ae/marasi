@@ -18,6 +18,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/internal/h1"
+	"github.com/tfkr-ae/marasi/internal/upstreamtest"
+	"golang.org/x/net/http2"
 )
 
 func TestProxy_LaunchConnection_OpenListGetCloseAndEvents(t *testing.T) {
@@ -1007,6 +1009,299 @@ func TestProxy_LaunchConnection_IdleWatch_RouteSwap_Lifecycle_AndDeleteLaunchpad
 		}
 		if row.Metadata["original_host"] != "wp.example:80" || row.Metadata["override_host"] != origin.addr || row.Metadata["connection_id"] != connID.String() {
 			t.Fatalf("unexpected waypoint metadata on reused connection: %#v", row.Metadata)
+		}
+	})
+
+	t.Run("should close multiple connections in deterministic oldest-first order on CloseLaunchConnections and route swap", func(t *testing.T) {
+		t.Parallel()
+		origin := newScriptedRawOrigin(t, func(conn net.Conn, _ chan<- []byte) {
+			_, _ = io.Copy(io.Discard, conn)
+		})
+
+		var (
+			mu        sync.Mutex
+			closedIDs []uuid.UUID
+		)
+		h := startLaunchHarness(t, WithLaunchConnectionClosedHandler(func(lc domain.LaunchConnection) {
+			mu.Lock()
+			closedIDs = append(closedIDs, lc.ID)
+			mu.Unlock()
+		}))
+
+		var wantOrder []uuid.UUID
+		for range 5 {
+			lc, err := h.proxy.OpenLaunchConnection(context.Background(), domain.LaunchConnectionOptions{
+				Target: domain.LaunchTarget{Host: origin.host, Port: origin.port, TLS: false},
+			})
+			if err != nil {
+				t.Fatalf("OpenLaunchConnection: %v", err)
+			}
+			wantOrder = append(wantOrder, lc.ID)
+			time.Sleep(2 * time.Millisecond)
+		}
+
+		h.proxy.setRoute(&Route{Name: "swap-order", Scheme: UpstreamProxyHTTP, Host: "127.0.0.1", Port: 9})
+		mu.Lock()
+		gotSwap := append([]uuid.UUID(nil), closedIDs...)
+		closedIDs = nil
+		mu.Unlock()
+		if len(gotSwap) != len(wantOrder) {
+			t.Fatalf("\nwanted:\n%v\ngot:\n%v", wantOrder, gotSwap)
+		}
+		for i := range wantOrder {
+			if gotSwap[i] != wantOrder[i] {
+				t.Fatalf("route swap close order\nwanted:\n%v\ngot:\n%v", wantOrder, gotSwap)
+			}
+		}
+
+		h.proxy.setRoute(DirectRoute())
+		wantClose := wantOrder[:0]
+		for range 5 {
+			lc, err := h.proxy.OpenLaunchConnection(context.Background(), domain.LaunchConnectionOptions{
+				Target: domain.LaunchTarget{Host: origin.host, Port: origin.port, TLS: false},
+			})
+			if err != nil {
+				t.Fatalf("OpenLaunchConnection: %v", err)
+			}
+			wantClose = append(wantClose, lc.ID)
+			time.Sleep(2 * time.Millisecond)
+		}
+
+		h.proxy.CloseLaunchConnections(domain.LaunchConnectionReasonInterrupted)
+		mu.Lock()
+		gotClose := append([]uuid.UUID(nil), closedIDs...)
+		mu.Unlock()
+		if len(gotClose) != len(wantClose) {
+			t.Fatalf("\nwanted:\n%v\ngot:\n%v", wantClose, gotClose)
+		}
+		for i := range wantClose {
+			if gotClose[i] != wantClose[i] {
+				t.Fatalf("CloseLaunchConnections order\nwanted:\n%v\ngot:\n%v", wantClose, gotClose)
+			}
+		}
+	})
+}
+
+func TestProxy_LaunchConnection_ConcurrencyAndRouteEnforcement(t *testing.T) {
+	t.Parallel()
+
+	t.Run("should never allow concurrent acquire to borrow a connection during release-close or detach", func(t *testing.T) {
+		t.Parallel()
+		origin := newScriptedRawOrigin(t, func(conn net.Conn, _ chan<- []byte) {
+			_, _ = io.Copy(io.Discard, conn)
+		})
+		h := startLaunchHarness(t)
+
+		for _, detach := range []bool{false, true} {
+			for range 20 {
+				opened, err := h.proxy.OpenLaunchConnection(context.Background(), domain.LaunchConnectionOptions{
+					Target: domain.LaunchTarget{Host: origin.host, Port: origin.port, TLS: false},
+				})
+				if err != nil {
+					t.Fatalf("OpenLaunchConnection: %v", err)
+				}
+				lc, err := h.proxy.acquireLaunchConnection(opened.ID, domain.LaunchConnectionProtocolDefault)
+				if err != nil {
+					t.Fatalf("acquireLaunchConnection: %v", err)
+				}
+				var detachedSocket *routedConn
+				if detach {
+					detachedSocket = lc.conn
+				}
+
+				start := make(chan struct{})
+				var wg sync.WaitGroup
+				var borrowed atomic.Int32
+				for range 6 {
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						<-start
+						if err := lc.acquire(); err == nil {
+							borrowed.Add(1)
+							lc.release("")
+						}
+					}()
+				}
+				close(start)
+				if detach {
+					lc.detachAndClose(domain.LaunchConnectionReasonOriginClosed)
+				} else {
+					lc.release(domain.LaunchConnectionReasonOriginClosed)
+				}
+				wg.Wait()
+				if detachedSocket != nil {
+					_ = detachedSocket.Close()
+				}
+				if got := borrowed.Load(); got != 0 {
+					t.Fatalf("detach=%v: concurrent acquire must never borrow a dying connection, got %d", detach, got)
+				}
+			}
+		}
+	})
+
+	t.Run("should fail closed with route_swapped on raw launch after upstream proxy config edit", func(t *testing.T) {
+		t.Parallel()
+		var originHits atomic.Int32
+		origin := newScriptedRawOrigin(t, func(conn net.Conn, _ chan<- []byte) {
+			br := bufio.NewReader(conn)
+			for {
+				if _, err := h1.ReadRequestHead(br); err != nil {
+					return
+				}
+				originHits.Add(1)
+				if _, err := io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"); err != nil {
+					return
+				}
+			}
+		})
+		upstream := upstreamtest.NewHTTP(t)
+		h := startLaunchHarness(t)
+		cfg, err := ReadConfig(h.proxy.ConfigDir)
+		if err != nil {
+			t.Fatalf("ReadConfig: %v", err)
+		}
+		if err := cfg.AddUpstreamProxy(UpstreamProxyConfig{Name: "corp", URL: upstream.URL("http", "", "")}); err != nil {
+			t.Fatalf("AddUpstreamProxy: %v", err)
+		}
+		h.proxy.SelectUpstreamProxy("corp")
+
+		lc, err := h.proxy.OpenLaunchConnection(context.Background(), domain.LaunchConnectionOptions{
+			Target: domain.LaunchTarget{Host: origin.host, Port: origin.port, TLS: false},
+		})
+		if err != nil {
+			t.Fatalf("OpenLaunchConnection: %v", err)
+		}
+		connID := lc.ID
+
+		// Edit marasi_config.yaml by removing "corp" without calling SelectUpstreamProxy.
+		// Ensure file mtime/size changes so routeResolver detects the edit.
+		cfg, err = ReadConfig(h.proxy.ConfigDir)
+		if err != nil {
+			t.Fatalf("ReadConfig before remove: %v", err)
+		}
+		if err := cfg.RemoveUpstreamProxy("corp"); err != nil {
+			t.Fatalf("RemoveUpstreamProxy: %v", err)
+		}
+
+		_, err = h.proxy.LaunchSyncWithOptions(context.Background(), domain.LaunchOptions{
+			Raw:          []byte("GET /retired HTTP/1.1\r\nHost: x\r\n\r\n"),
+			LaunchpadID:  h.launchpadID,
+			Mode:         domain.LaunchModeRaw,
+			ConnectionID: &connID,
+		})
+		if !errors.Is(err, domain.ErrLaunchConnectionClosed) {
+			t.Fatalf("\nwanted:\n%v\ngot:\n%v", domain.ErrLaunchConnectionClosed, err)
+		}
+		got, getErr := h.proxy.GetLaunchConnection(connID)
+		if getErr != nil || got.State != domain.LaunchConnectionClosed || got.Reason != domain.LaunchConnectionReasonRouteSwapped {
+			t.Fatalf("\nwanted:\nclosed (route_swapped)\ngot:\n%+v err=%v", got, getErr)
+		}
+		if hits := originHits.Load(); hits != 0 {
+			t.Fatalf("retired route must not receive any request, got %d hits", hits)
+		}
+	})
+
+	t.Run("should not register a launch connection when CloseLaunchConnections interrupts an in-flight dial", func(t *testing.T) {
+		t.Parallel()
+		for _, proto := range []domain.LaunchConnectionProtocol{
+			domain.LaunchConnectionProtocolDefault,
+			domain.LaunchConnectionProtocolH2,
+		} {
+			t.Run("should discard "+string(proto)+" connection dialed across project switch", func(t *testing.T) {
+				t.Parallel()
+				cert := newSelfSigned(t, "mid-dial.example", time.Now().Add(24*time.Hour))
+				dialArrived := make(chan struct{}, 1)
+				releaseHandshake := make(chan struct{})
+				connClosed := make(chan struct{}, 1)
+
+				rawLn, err := net.Listen("tcp", "127.0.0.1:0")
+				if err != nil {
+					t.Fatalf("listen: %v", err)
+				}
+				t.Cleanup(func() { rawLn.Close() })
+
+				alpn := []string{"http/1.1"}
+				if proto == domain.LaunchConnectionProtocolH2 {
+					alpn = []string{domain.ProtocolHTTP2}
+				}
+				tlsLn := tls.NewListener(rawLn, &tls.Config{
+					Certificates: []tls.Certificate{cert},
+					NextProtos:   alpn,
+					GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+						select {
+						case dialArrived <- struct{}{}:
+						default:
+						}
+						<-releaseHandshake
+						return nil, nil
+					},
+				})
+				go func() {
+					conn, err := tlsLn.Accept()
+					if err != nil {
+						return
+					}
+					defer func() {
+						conn.Close()
+						select {
+						case connClosed <- struct{}{}:
+						default:
+						}
+					}()
+					if tlsConn, ok := conn.(*tls.Conn); ok {
+						if err := tlsConn.Handshake(); err != nil {
+							return
+						}
+					}
+					if proto == domain.LaunchConnectionProtocolH2 {
+						// Complete the HTTP/2 server preface so startH2Origin
+						// finishes and reaches the post-dial generation check.
+						framer := http2.NewFramer(conn, conn)
+						_ = framer.WriteSettings()
+					}
+					_, _ = io.Copy(io.Discard, conn)
+				}()
+				host, portStr, _ := net.SplitHostPort(rawLn.Addr().String())
+				port, _ := strconv.Atoi(portStr)
+
+				h := startLaunchHarness(t, WithTLS())
+				openErrCh := make(chan error, 1)
+				go func() {
+					_, openErr := h.proxy.OpenLaunchConnection(context.Background(), domain.LaunchConnectionOptions{
+						Target:   domain.LaunchTarget{Host: host, Port: port, TLS: true, SNI: "mid-dial.example"},
+						Protocol: proto,
+					})
+					openErrCh <- openErr
+				}()
+
+				select {
+				case <-dialArrived:
+				case <-time.After(5 * time.Second):
+					t.Fatal("timed out waiting for in-flight dial to reach TLS origin")
+				}
+
+				// Simulate project switch closing all launch connections mid-dial.
+				h.proxy.CloseLaunchConnections(domain.LaunchConnectionReasonInterrupted)
+				close(releaseHandshake)
+
+				select {
+				case openErr := <-openErrCh:
+					if !errors.Is(openErr, errLaunchConnectionInterrupted) {
+						t.Fatalf("\nwanted:\n%v\ngot:\n%v", errLaunchConnectionInterrupted, openErr)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatal("timed out waiting for OpenLaunchConnection to return")
+				}
+				if openConns := h.proxy.LaunchConnections(); len(openConns) != 0 {
+					t.Fatalf("expected 0 registered launch connections after interrupted dial, got %+v", openConns)
+				}
+				select {
+				case <-connClosed:
+				case <-time.After(5 * time.Second):
+					t.Fatal("expected discarded socket to be closed immediately")
+				}
+			})
 		}
 	})
 }

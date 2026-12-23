@@ -239,13 +239,13 @@ func TestLaunchConnectionH2ControlAPI(t *testing.T) {
 		h1Raw := base64.StdEncoding.EncodeToString([]byte("GET /step HTTP/1.1\r\nHost: tenant.internal\r\n\r\n"))
 
 		// Protocol mismatches -> 400 invalid_launchpad_request.
-		assertLaunchpadError(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
+		assertControlRefusal(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
 			`{"raw":"`+h1Raw+`","mode":"raw","connection_id":"`+tlsRec.ID.String()+`"}`),
 			http.StatusBadRequest, "invalid_launchpad_request")
-		assertLaunchpadError(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
+		assertControlRefusal(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
 			`{"raw":"`+h1Raw+`","mode":"normal","connection_id":"`+tlsRec.ID.String()+`"}`),
 			http.StatusBadRequest, "invalid_launchpad_request")
-		assertLaunchpadError(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
+		assertControlRefusal(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
 			`{"raw":"`+h2Raw+`","mode":"normal","connection_id":"`+defRec.ID.String()+`"}`),
 			http.StatusBadRequest, "invalid_launchpad_request")
 
@@ -257,7 +257,7 @@ func TestLaunchConnectionH2ControlAPI(t *testing.T) {
 		}
 
 		// Concurrent launch on busy h2 connection -> 409 connection_busy.
-		assertLaunchpadError(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
+		assertControlRefusal(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
 			`{"raw":"`+h2Raw+`","connection_id":"`+tlsRec.ID.String()+`"}`),
 			http.StatusConflict, "connection_busy")
 
@@ -348,7 +348,7 @@ func TestLaunchConnectionH2ControlAPI(t *testing.T) {
 		waitForConnectionClosedEvent(t, subscriber, cancelRec.ID, "cancelled")
 
 		// Launching again on cancelled connection -> 409 connection_closed.
-		assertLaunchpadError(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
+		assertControlRefusal(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
 			`{"raw":"`+h2Raw+`","connection_id":"`+cancelRec.ID.String()+`"}`),
 			http.StatusConflict, "connection_closed")
 

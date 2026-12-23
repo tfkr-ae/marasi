@@ -9,6 +9,8 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
+	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
@@ -19,6 +21,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/internal/h1"
+	"github.com/tfkr-ae/marasi/internal/upstreamtest"
 )
 
 func TestProxy_LaunchConnection_NormalH1Reuse_HostPreservation_Decoding_AndIdleWatch(t *testing.T) {
@@ -1004,6 +1007,174 @@ func TestProxy_LaunchConnection_NormalH1_ProtocolMismatch_Guards_Cancel_AndOrigi
 					t.Fatal("timed out waiting for launch.connection.closed (origin_closed)")
 				}
 			})
+		}
+	})
+
+	t.Run("should fail closed with route_swapped on normal launch after upstream proxy config edit", func(t *testing.T) {
+		t.Parallel()
+		var originHits atomic.Int32
+		origin := newScriptedRawOrigin(t, func(conn net.Conn, _ chan<- []byte) {
+			br := bufio.NewReader(conn)
+			for {
+				if _, err := h1.ReadRequestHead(br); err != nil {
+					return
+				}
+				originHits.Add(1)
+				if _, err := io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"); err != nil {
+					return
+				}
+			}
+		})
+		upstream := upstreamtest.NewHTTP(t)
+		h := startLaunchHarness(t)
+		cfg, err := ReadConfig(h.proxy.ConfigDir)
+		if err != nil {
+			t.Fatalf("ReadConfig: %v", err)
+		}
+		if err := cfg.AddUpstreamProxy(UpstreamProxyConfig{Name: "corp", URL: upstream.URL("http", "", "")}); err != nil {
+			t.Fatalf("AddUpstreamProxy: %v", err)
+		}
+		h.proxy.SelectUpstreamProxy("corp")
+
+		lc, err := h.proxy.OpenLaunchConnection(context.Background(), domain.LaunchConnectionOptions{
+			Target: domain.LaunchTarget{Host: origin.host, Port: origin.port, TLS: false},
+		})
+		if err != nil {
+			t.Fatalf("OpenLaunchConnection: %v", err)
+		}
+		connID := lc.ID
+
+		cfg, err = ReadConfig(h.proxy.ConfigDir)
+		if err != nil {
+			t.Fatalf("ReadConfig before remove: %v", err)
+		}
+		if err := cfg.RemoveUpstreamProxy("corp"); err != nil {
+			t.Fatalf("RemoveUpstreamProxy: %v", err)
+		}
+
+		_, err = h.proxy.LaunchSyncWithOptions(context.Background(), domain.LaunchOptions{
+			Raw:          []byte("GET /retired HTTP/1.1\r\nHost: x\r\n\r\n"),
+			LaunchpadID:  h.launchpadID,
+			Mode:         domain.LaunchModeNormal,
+			ConnectionID: &connID,
+		})
+		if !errors.Is(err, domain.ErrLaunchConnectionClosed) {
+			t.Fatalf("\nwanted:\n%v\ngot:\n%v", domain.ErrLaunchConnectionClosed, err)
+		}
+		got, getErr := h.proxy.GetLaunchConnection(connID)
+		if getErr != nil || got.State != domain.LaunchConnectionClosed || got.Reason != domain.LaunchConnectionReasonRouteSwapped {
+			t.Fatalf("\nwanted:\nclosed (route_swapped)\ngot:\n%+v err=%v", got, getErr)
+		}
+		if hits := originHits.Load(); hits != 0 {
+			t.Fatalf("retired route must not receive any request, got %d hits", hits)
+		}
+	})
+
+	t.Run("should preserve user Proxy-Authorization and claim launch on pinned HTTP/1.1 launch connection", func(t *testing.T) {
+		t.Parallel()
+		receivedAuth := make(chan string, 1)
+		origin := newScriptedRawOrigin(t, func(conn net.Conn, _ chan<- []byte) {
+			br := bufio.NewReader(conn)
+			head, err := h1.ReadRequestHead(br)
+			if err != nil {
+				return
+			}
+			receivedAuth <- head.Header.Get("Proxy-Authorization")
+			_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+			_, _ = io.Copy(io.Discard, br)
+		})
+
+		h := startLaunchHarness(t)
+		lc, err := h.proxy.OpenLaunchConnection(context.Background(), domain.LaunchConnectionOptions{
+			Target: domain.LaunchTarget{Host: origin.host, Port: origin.port, TLS: false},
+		})
+		if err != nil {
+			t.Fatalf("OpenLaunchConnection: %v", err)
+		}
+		connID := lc.ID
+
+		raw := "GET /auth HTTP/1.1\r\nHost: auth.internal\r\nProxy-Authorization: Basic dXNlcjpwYXNz\r\nX-Marasi-Metadata: {\"connection_id\":\"spoofed\"}\r\n\r\n"
+		l, err := h.proxy.LaunchSyncWithOptions(context.Background(), domain.LaunchOptions{
+			Raw:          []byte(raw),
+			LaunchpadID:  h.launchpadID,
+			Mode:         domain.LaunchModeNormal,
+			ConnectionID: &connID,
+		})
+		if err != nil || l.Status != domain.LaunchCompleted {
+			t.Fatalf("\nwanted:\ncompleted\ngot:\n%+v err=%v", l, err)
+		}
+
+		select {
+		case gotAuth := <-receivedAuth:
+			if gotAuth != "Basic dXNlcjpwYXNz" {
+				t.Fatalf("origin Proxy-Authorization\nwanted:\nBasic dXNlcjpwYXNz\ngot:\n%q", gotAuth)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for origin request")
+		}
+
+		row, err := h.repository.GetRequestResponseRow(l.ID)
+		if err != nil {
+			t.Fatalf("GetRequestResponseRow: %v", err)
+		}
+		if row.Metadata["connection_id"] != connID.String() {
+			t.Fatalf("metadata.connection_id\nwanted:\n%s\ngot:\n%#v", connID.String(), row.Metadata["connection_id"])
+		}
+		if row.Metadata["launchpad_id"] != h.launchpadID.String() {
+			t.Fatalf("metadata.launchpad_id\nwanted:\n%s\ngot:\n%#v", h.launchpadID.String(), row.Metadata["launchpad_id"])
+		}
+	})
+
+	t.Run("should still obey configured waypoints when an ordinary proxied client sends X-Marasi-Metadata with connection_id", func(t *testing.T) {
+		t.Parallel()
+		waypointHit := make(chan string, 1)
+		waypointOrigin := newScriptedRawOrigin(t, func(conn net.Conn, _ chan<- []byte) {
+			br := bufio.NewReader(conn)
+			head, err := h1.ReadRequestHead(br)
+			if err != nil {
+				return
+			}
+			waypointHit <- head.Target
+			_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nwp")
+		})
+
+		h := startLaunchHarness(t)
+		h.proxy.waypointMu.Lock()
+		h.proxy.Waypoints["spoof-target.invalid:80"] = waypointOrigin.addr
+		h.proxy.waypointMu.Unlock()
+
+		proxyURL, err := url.Parse("http://" + net.JoinHostPort(h.proxy.Addr, h.proxy.Port))
+		if err != nil {
+			t.Fatalf("parsing proxy url: %v", err)
+		}
+		client := &http.Client{
+			Transport: &http.Transport{
+				Proxy:              http.ProxyURL(proxyURL),
+				DisableCompression: true,
+			},
+		}
+		req, err := http.NewRequest(http.MethodGet, "http://spoof-target.invalid/wp-check", nil)
+		if err != nil {
+			t.Fatalf("creating request: %v", err)
+		}
+		req.Header.Set("X-Marasi-Metadata", `{"connection_id":"fake"}`)
+
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("proxied request failed: %v", err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusOK || string(body) != "wp" {
+			t.Fatalf("\nwanted:\n200 wp from waypoint origin\ngot:\n%d %q", resp.StatusCode, string(body))
+		}
+		select {
+		case gotTarget := <-waypointHit:
+			if gotTarget != "/wp-check" {
+				t.Fatalf("\nwanted:\n/wp-check\ngot:\n%q", gotTarget)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("expected ordinary proxied client to hit waypoint origin despite X-Marasi-Metadata connection_id")
 		}
 	})
 }

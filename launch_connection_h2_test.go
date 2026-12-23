@@ -1085,4 +1085,59 @@ func TestProxy_LaunchConnection_H2_LifecycleAndClosures(t *testing.T) {
 			t.Fatal("timed out waiting for interrupted close event")
 		}
 	})
+
+	t.Run("should preserve user Proxy-Authorization, claim launch, and record origin TLS metadata on pinned HTTP/2 launch connection", func(t *testing.T) {
+		origin := newH2TestOrigin(t)
+		host, port := splitHostPortInt(t, origin.addr)
+
+		h := startLaunchHarness(t, WithTLS())
+		lc, err := h.proxy.OpenLaunchConnection(context.Background(), domain.LaunchConnectionOptions{
+			Target:   domain.LaunchTarget{Host: host, Port: port, TLS: true},
+			Protocol: domain.LaunchConnectionProtocolH2,
+		})
+		if err != nil {
+			t.Fatalf("OpenLaunchConnection: %v", err)
+		}
+		upstream := origin.accept(t)
+
+		raw := "GET /h2-auth HTTP/2\r\n:authority: auth.internal\r\nproxy-authorization: Basic dXNlcjpwYXNz\r\nx-marasi-metadata: {\"connection_id\":\"spoofed\"}\r\n\r\n"
+		done := make(chan domain.Launch, 1)
+		go func() {
+			l, launchErr := h.proxy.LaunchSyncWithOptions(context.Background(), domain.LaunchOptions{
+				Raw:          []byte(raw),
+				LaunchpadID:  h.launchpadID,
+				Mode:         domain.LaunchModeNormal,
+				ConnectionID: &lc.ID,
+			})
+			if launchErr != nil {
+				t.Errorf("LaunchSyncWithOptions: %v", launchErr)
+			}
+			done <- l
+		}()
+
+		id1 := upstream.nthStream(t, 0)
+		req1 := upstream.stream(t, id1)
+		if gotAuth, _ := req1.headers[0].get("proxy-authorization"); gotAuth != "Basic dXNlcjpwYXNz" {
+			t.Fatalf("origin h2 proxy-authorization\nwanted:\nBasic dXNlcjpwYXNz\ngot:\n%q", gotAuth)
+		}
+		upstream.headers(id1, true, ":status", "200")
+
+		l := waitLaunch(t, done)
+		if l.Status != domain.LaunchCompleted {
+			t.Fatalf("\nwanted:\ncompleted\ngot:\n%+v", l)
+		}
+		row, err := h.repository.GetRequestResponseRow(l.ID)
+		if err != nil {
+			t.Fatalf("GetRequestResponseRow: %v", err)
+		}
+		if row.Metadata["connection_id"] != lc.ID.String() {
+			t.Fatalf("metadata.connection_id\nwanted:\n%s\ngot:\n%#v", lc.ID.String(), row.Metadata["connection_id"])
+		}
+		if row.Metadata["launchpad_id"] != h.launchpadID.String() {
+			t.Fatalf("metadata.launchpad_id\nwanted:\n%s\ngot:\n%#v", h.launchpadID.String(), row.Metadata["launchpad_id"])
+		}
+		if certErr, _ := row.Metadata[originCertificateErrorMetadataKey].(string); certErr == "" {
+			t.Fatalf("expected %s recorded on self-signed pinned HTTP/2 launch, got %#v", originCertificateErrorMetadataKey, row.Metadata)
+		}
+	})
 }

@@ -128,16 +128,18 @@ func (c *h1Conn) dialHandshakeOrigin(hello *tls.ClientHelloInfo, connectHost, ex
 		addr = override
 	}
 	dialCtx := withOriginALPN(c.ctx, offered)
-	if explicitSNI != "" {
-		dialCtx = withOriginSNI(dialCtx, explicitSNI)
-	} else if connectHost != "" && hello.ServerName != "" {
-		connectHostName := connectHost
-		if host, _, err := net.SplitHostPort(connectHost); err == nil {
-			connectHostName = host
-		}
-		connectHostName = strings.Trim(connectHostName, "[]")
-		if !strings.EqualFold(hello.ServerName, connectHostName) {
-			dialCtx = withOriginSNI(dialCtx, hello.ServerName)
+	if proxy.isSelfClientConnection(c.conn.RemoteAddr().String()) {
+		if explicitSNI != "" {
+			dialCtx = withOriginSNI(dialCtx, explicitSNI)
+		} else if connectHost != "" && hello.ServerName != "" {
+			connectHostName := connectHost
+			if host, _, err := net.SplitHostPort(connectHost); err == nil {
+				connectHostName = host
+			}
+			connectHostName = strings.Trim(connectHostName, "[]")
+			if !strings.EqualFold(hello.ServerName, connectHostName) {
+				dialCtx = withOriginSNI(dialCtx, hello.ServerName)
+			}
 		}
 	}
 	ctx, cancel := context.WithTimeout(dialCtx, tlsHandshakeTimeout)

@@ -137,7 +137,11 @@ func (h *h2Conn) prepare(req *http.Request, st *h2Stream) *http.Request {
 	req.URL.Scheme, _ = h.scheme()
 	req.URL.Host = cmp.Or(withoutDefaultPort(h.c.tunnel, req.URL.Scheme), req.Host)
 	// The streams behind a held stream do not wait for it while it is held.
-	return req.WithContext(withHoldHooks(st.ctx, holdHooks{started: func() { h.held(st, true) }, ended: func() { h.held(st, false) }}))
+	ctx := withHoldHooks(st.ctx, holdHooks{started: func() { h.held(st, true) }, ended: func() { h.held(st, false) }})
+	if h.pinnedLaunch != nil {
+		ctx = withPinnedLaunch(ctx, h.pinnedLaunch)
+	}
+	return req.WithContext(ctx)
 }
 
 // roundTrip gets the pair's response, as h1Conn.roundTrip does. A nil

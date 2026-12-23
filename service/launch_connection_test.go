@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -20,6 +21,20 @@ import (
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/internal/h1"
 )
+
+func assertControlRefusal(t *testing.T, response *httptest.ResponseRecorder, status int, code string) {
+	t.Helper()
+	if response.Code != status {
+		t.Fatalf("\nwanted:\nstatus %d code %q\ngot:\n%d %s", status, code, response.Code, response.Body.String())
+	}
+	var payload struct {
+		Error   string `json:"error"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil || payload.Error != code || payload.Message == "" {
+		t.Fatalf("\nwanted:\n%d {\"error\":%q,\"message\":\"...\"}\ngot:\n%d %s", status, code, response.Code, response.Body.String())
+	}
+}
 
 func newLaunchConnectionServer(t *testing.T, launchpadID uuid.UUID) (*Server, *marasi.Proxy) {
 	t.Helper()
@@ -176,10 +191,10 @@ func TestLaunchConnectionControlAPI(t *testing.T) {
 
 		// Unknown and bad UUIDs.
 		unknownID := uuid.New().String()
-		assertLaunchpadError(t, requestLaunchpad(server, http.MethodGet, "/launch/connection/"+unknownID, ""), http.StatusNotFound, "not_found")
-		assertLaunchpadError(t, requestLaunchpad(server, http.MethodGet, "/launch/connection/not-a-uuid", ""), http.StatusBadRequest, "bad_request")
-		assertLaunchpadError(t, requestLaunchpad(server, http.MethodPost, "/launch/connection/"+unknownID+"/close", ""), http.StatusNotFound, "not_found")
-		assertLaunchpadError(t, requestLaunchpad(server, http.MethodPost, "/launch/connection/not-a-uuid/close", ""), http.StatusBadRequest, "bad_request")
+		assertControlRefusal(t, requestLaunchpad(server, http.MethodGet, "/launch/connection/"+unknownID, ""), http.StatusNotFound, "not_found")
+		assertControlRefusal(t, requestLaunchpad(server, http.MethodGet, "/launch/connection/not-a-uuid", ""), http.StatusBadRequest, "bad_request")
+		assertControlRefusal(t, requestLaunchpad(server, http.MethodPost, "/launch/connection/"+unknownID+"/close", ""), http.StatusNotFound, "not_found")
+		assertControlRefusal(t, requestLaunchpad(server, http.MethodPost, "/launch/connection/not-a-uuid/close", ""), http.StatusBadRequest, "bad_request")
 	})
 
 	t.Run("should validate POST /launch/connection requests and return 502 on dial failure", func(t *testing.T) {
@@ -260,7 +275,7 @@ func TestLaunchConnectionControlAPI(t *testing.T) {
 			http.StatusBadRequest, "invalid_launchpad_request")
 
 		// Unknown connection_id -> 404 not_found.
-		assertLaunchpadError(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
+		assertControlRefusal(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
 			`{"raw":"`+rawEnc+`","mode":"raw","connection_id":"`+uuid.New().String()+`"}`),
 			http.StatusNotFound, "not_found")
 
@@ -270,7 +285,7 @@ func TestLaunchConnectionControlAPI(t *testing.T) {
 		<-started
 
 		// Second concurrent launch on same connection -> 409 connection_busy.
-		assertLaunchpadError(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
+		assertControlRefusal(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
 			`{"raw":"`+rawEnc+`","mode":"raw","connection_id":"`+opened.ID.String()+`"}`),
 			http.StatusConflict, "connection_busy")
 
@@ -290,7 +305,7 @@ func TestLaunchConnectionControlAPI(t *testing.T) {
 		if resp := requestLaunchpad(server, http.MethodPost, "/launch/connection/"+opened.ID.String()+"/close", ""); resp.Code != http.StatusOK {
 			t.Fatalf("close: %d %s", resp.Code, resp.Body.String())
 		}
-		assertLaunchpadError(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
+		assertControlRefusal(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
 			`{"raw":"`+rawEnc+`","mode":"raw","connection_id":"`+opened.ID.String()+`"}`),
 			http.StatusConflict, "connection_closed")
 	})

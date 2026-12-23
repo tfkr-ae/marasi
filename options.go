@@ -674,10 +674,16 @@ var errNoClientConnection = errors.New("no client connection for the pair")
 // baseRequest is the base pipeline's request step, run for every request the
 // engine reads from client, including a CONNECT.
 func (proxy *Proxy) baseRequest(req *http.Request, client clientHijacker, wire *wireRequest) error {
-	// Proxy credentials must not reach the origin or extension scripts.
-	expected := "Basic " + base64.StdEncoding.EncodeToString([]byte("marasi:"+proxy.clientWorkToken))
-	internal := req.Header.Get("Proxy-Authorization") == expected
-	req.Header.Del("Proxy-Authorization")
+	pinned, isPinned := pinnedLaunchFromContext(req.Context())
+	var internal bool
+	if isPinned {
+		internal = true
+	} else {
+		// Proxy credentials must not reach the origin or extension scripts.
+		expected := "Basic " + base64.StdEncoding.EncodeToString([]byte("marasi:"+proxy.clientWorkToken))
+		internal = req.Header.Get("Proxy-Authorization") == expected
+		req.Header.Del("Proxy-Authorization")
+	}
 	// A CONNECT the engine read with a wire message was sent inside a
 	// tunnel: it is a request for the tunnel's origin, not a tunnel.
 	if req.Method == http.MethodConnect && wire == nil {
@@ -687,9 +693,18 @@ func (proxy *Proxy) baseRequest(req *http.Request, client clientHijacker, wire *
 		return nil
 	}
 	internal = internal || proxy.isSelfClientConnection(req.RemoteAddr)
-	// Only the proxy's own client may name a launch. The header never leaves the proxy.
-	launchID, launchErr := uuid.Parse(req.Header.Get(launchIDHeader))
-	req.Header.Del(launchIDHeader)
+	var (
+		launchID  uuid.UUID
+		launchErr error
+	)
+	if isPinned {
+		launchID = pinned.launchID
+		req.Header.Del(launchIDHeader)
+	} else {
+		// Only the proxy's own client may name a launch. The header never leaves the proxy.
+		launchID, launchErr = uuid.Parse(req.Header.Get(launchIDHeader))
+		req.Header.Del(launchIDHeader)
+	}
 	// The body is the wait on the client, so it is read before
 	// the request side is admitted.
 	bodyEnding := readRequestBody(req)
@@ -701,8 +716,9 @@ func (proxy *Proxy) baseRequest(req *http.Request, client clientHijacker, wire *
 	// side releases its admission before the round trip (docs/adr/2026-10-17-project-switch-never-waits-on-the-network.md).
 	defer release()
 	pair := &Pair{requestState: requestState{
-		admission: &projectAdmission{internal: internal, generation: generation},
-		client:    client,
+		admission:        &projectAdmission{internal: internal, generation: generation},
+		client:           client,
+		pinnedConnection: isPinned,
 	}, RequestBodyEnding: bodyEnding, requestWire: wire}
 	if internal && launchErr == nil {
 		pair.requestedLaunch = launchID

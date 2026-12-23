@@ -46,6 +46,18 @@ func TestLaunchpadConnectionCommands(t *testing.T) {
 		}
 	})
 
+	t.Run("should surface 502 upstream_error and cause message in human mode on open failure", func(t *testing.T) {
+		configDir := serviceConfigDir(t)
+		startCannedControlAPI(t, configDir, "work", http.StatusBadGateway,
+			`{"error":"upstream_error","message":"dial tcp 127.0.0.1:9: connect: connection refused"}`)
+
+		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work",
+			"launchpad", "connection", "open", "--host", "127.0.0.1", "--port", "9")
+		if err == nil || stdout != "" || !strings.Contains(stderr, "upstream_error") || !strings.Contains(stderr, "connection refused") {
+			t.Fatalf("\nwanted:\nnon-zero error with upstream_error and cause\ngot:\nstdout=%q stderr=%q err=%v", stdout, stderr, err)
+		}
+	})
+
 	t.Run("should list open launch connections in human table and json modes", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
 		sent := startCannedControlAPI(t, configDir, "work", http.StatusOK, listRecord)

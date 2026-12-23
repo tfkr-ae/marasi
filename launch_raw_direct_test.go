@@ -403,9 +403,9 @@ func TestProxy_RawLaunch_NonHTTPAndTimeouts(t *testing.T) {
 		if err != nil {
 			t.Fatalf("reading stored pair: %v", err)
 		}
-		if !bytes.Equal(stored.Response.Raw, reply) || stored.Response.Status != "" || stored.Response.StatusCode != 0 || stored.Response.Length != strconv.Itoa(len(reply)) {
-			t.Fatalf("stored non-HTTP reply\nwanted:\n%q status='' code=0 len=%d\ngot:\n%q status=%q code=%d len=%q",
-				reply, len(reply), stored.Response.Raw, stored.Response.Status, stored.Response.StatusCode, stored.Response.Length)
+		if !bytes.Equal(stored.Response.Raw, reply) || stored.Response.Status != "" || stored.Response.StatusCode != 0 || stored.Response.ContentType != "" || stored.Response.Length != strconv.Itoa(len(reply)) {
+			t.Fatalf("stored non-HTTP reply\nwanted:\n%q status='' code=0 ct='' len=%d\ngot:\n%q status=%q code=%d ct=%q len=%q",
+				reply, len(reply), stored.Response.Raw, stored.Response.Status, stored.Response.StatusCode, stored.Response.ContentType, stored.Response.Length)
 		}
 	})
 
@@ -426,6 +426,14 @@ func TestProxy_RawLaunch_NonHTTPAndTimeouts(t *testing.T) {
 			{
 				name:  "truncated HTTP/1. prefix without newline",
 				reply: []byte("HTTP/1"),
+			},
+			{
+				name:  "malformed first chunk-size line preserves offending line and trailing bytes",
+				reply: []byte("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nNOTHEX\r\ntrailing-bytes"),
+			},
+			{
+				name:  "malformed subsequent chunk-size line preserves prior chunks, offending line, and trailing bytes",
+				reply: []byte("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\nZZZ\r\ntrailing-bytes"),
 			},
 		}
 		for _, tc := range cases {
@@ -455,9 +463,9 @@ func TestProxy_RawLaunch_NonHTTPAndTimeouts(t *testing.T) {
 				if !bytes.Equal(stored.Response.Raw, tc.reply) {
 					t.Fatalf("fallback response raw\nwanted:\n%q\ngot:\n%q", tc.reply, stored.Response.Raw)
 				}
-				if stored.Response.Status != "" || stored.Response.StatusCode != 0 || stored.Response.Length != strconv.Itoa(len(tc.reply)) {
-					t.Fatalf("fallback response columns\nwanted:\nstatus='' code=0 len=%d\ngot:\nstatus=%q code=%d len=%q",
-						len(tc.reply), stored.Response.Status, stored.Response.StatusCode, stored.Response.Length)
+				if stored.Response.Status != "" || stored.Response.StatusCode != 0 || stored.Response.ContentType != "" || stored.Response.Length != strconv.Itoa(len(tc.reply)) {
+					t.Fatalf("fallback response columns\nwanted:\nstatus='' code=0 ct='' len=%d\ngot:\nstatus=%q code=%d ct=%q len=%q",
+						len(tc.reply), stored.Response.Status, stored.Response.StatusCode, stored.Response.ContentType, stored.Response.Length)
 				}
 			})
 		}

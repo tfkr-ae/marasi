@@ -2,11 +2,9 @@ package marasi
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/json"
-	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"os"
 	"sync"
@@ -15,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi/domain"
+	"github.com/tfkr-ae/marasi/listener"
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/hpack"
 )
@@ -25,6 +24,7 @@ import (
 // and publishes OnLaunchConnectionOpened.
 func (proxy *Proxy) openH2LaunchConnection(
 	ctx context.Context,
+	gen uint64,
 	id uuid.UUID,
 	name string,
 	target domain.LaunchTarget,
@@ -72,6 +72,11 @@ func (proxy *Proxy) openH2LaunchConnection(
 	}
 
 	proxy.launchConnMu.Lock()
+	if proxy.launchConnClosing || proxy.launchConnGen != gen {
+		proxy.launchConnMu.Unlock()
+		origin.close()
+		return domain.LaunchConnection{}, errLaunchConnectionInterrupted
+	}
 	if current := proxy.CurrentRoute(); current != nil && conn.route != current {
 		proxy.launchConnMu.Unlock()
 		origin.close()
@@ -93,30 +98,38 @@ func (proxy *Proxy) openH2LaunchConnection(
 
 	lc.mu.Lock()
 	lc.h2Opening = false
-	closedEarly := !lc.closed && !lc.busy && (lc.h2OriginGone || lc.h2OriginEnded)
+	var plan launchConnectionClosePlan
+	var transitioned bool
+	if !lc.closed && !lc.busy && (lc.h2GoAwayReceived || lc.h2OriginEnded) {
+		plan, transitioned = lc.markClosedLocked(domain.LaunchConnectionReasonOriginClosed)
+	}
 	lc.mu.Unlock()
-	if closedEarly {
-		lc.close(domain.LaunchConnectionReasonOriginClosed, false)
+	if transitioned {
+		lc.finishClose(plan, false)
 	}
 	return opened, nil
 }
 
-// onH2OriginGoAway handles a GOAWAY frame sent by the origin on an h2 launch
-// connection. While busy it forwards the GOAWAY to the active h2Conn; while
-// idle it immediately transitions the launch connection to closed with reason
-// "origin_closed".
+// onH2OriginGoAway handles a GOAWAY frame sent by the origin on an HTTP/2
+// launch connection. While busy it forwards the GOAWAY to the active h2Conn;
+// while idle it immediately transitions the launch connection to closed with
+// reason "origin_closed".
 func (lc *launchConnection) onH2OriginGoAway(last uint32, code http2.ErrCode, debug []byte) {
 	lc.mu.Lock()
-	lc.h2OriginGone = true
+	lc.h2GoAwayReceived = true
 	active := lc.activeH2
-	closeNow := !lc.closed && !lc.busy && !lc.h2Opening
+	var plan launchConnectionClosePlan
+	var transitioned bool
+	if !lc.closed && !lc.busy && !lc.h2Opening {
+		plan, transitioned = lc.markClosedLocked(domain.LaunchConnectionReasonOriginClosed)
+	}
 	lc.mu.Unlock()
 
 	if active != nil {
 		active.originGoAway(last, code, debug)
 	}
-	if closeNow {
-		lc.close(domain.LaunchConnectionReasonOriginClosed, false)
+	if transitioned {
+		lc.finishClose(plan, false)
 	}
 }
 
@@ -128,19 +141,23 @@ func (lc *launchConnection) onH2OriginEnd() {
 	lc.mu.Lock()
 	lc.h2OriginEnded = true
 	active := lc.activeH2
-	closeNow := !lc.closed && !lc.busy && !lc.h2Opening
+	var plan launchConnectionClosePlan
+	var transitioned bool
+	if !lc.closed && !lc.busy && !lc.h2Opening {
+		plan, transitioned = lc.markClosedLocked(domain.LaunchConnectionReasonOriginClosed)
+	}
 	lc.mu.Unlock()
 
 	if active != nil {
 		active.originGone()
 	}
-	if closeNow {
-		lc.close(domain.LaunchConnectionReasonOriginClosed, false)
+	if transitioned {
+		lc.finishClose(plan, false)
 	}
 }
 
 // startH2LaunchOnConnection validates and launches a normal HTTP/2 request on
-// an open h2 launch connection through the full HTTP/2 proxy pipeline.
+// an open HTTP/2 launch connection through the full HTTP/2 proxy pipeline.
 func (proxy *Proxy) startH2LaunchOnConnection(options domain.LaunchOptions) (*launchEntry, error) {
 	lc, err := proxy.acquireLaunchConnection(*options.ConnectionID, domain.LaunchConnectionProtocolH2)
 	if err != nil {
@@ -166,51 +183,27 @@ func (proxy *Proxy) startH2LaunchOnConnection(options domain.LaunchOptions) (*la
 		return nil, err
 	}
 
-	launched, err := launchedRequest(request, entry.launch)
+	extraMetadata := lc.launchHeaderMetadata()
+	launched, err := launchedRequestWithMetadata(request, entry.launch, extraMetadata)
 	if err != nil {
 		proxy.removeLaunch(entry.launch.ID)
 		cancel()
 		lc.release("")
 		return nil, err
 	}
-	if launched.Metadata == nil {
-		launched.Metadata = make(map[string]any)
-	}
-	launched.Metadata["connection_id"] = lc.meta.ID.String()
-	if lc.waypointOverride != "" {
-		launched.Metadata["original_host"] = lc.waypointOriginal
-		launched.Metadata["override_host"] = lc.waypointOverride
-	}
 	proxy.launchMu.Lock()
 	entry.launched = launched
 	proxy.launchMu.Unlock()
 
-	credentials := "Basic " + base64.StdEncoding.EncodeToString([]byte("marasi:"+proxy.clientWorkToken))
-	headerMetadata := map[string]any{
-		"connection_id": lc.meta.ID.String(),
-		"target":        target.Metadata(),
-	}
-	if lc.waypointOverride != "" {
-		headerMetadata["original_host"] = lc.waypointOriginal
-		headerMetadata["override_host"] = lc.waypointOverride
-	}
-	encodedMeta, err := json.Marshal(headerMetadata)
-	if err != nil {
-		proxy.removeLaunch(entry.launch.ID)
-		cancel()
-		lc.release("")
-		return nil, fmt.Errorf("encoding launch metadata: %w", err)
-	}
-	internal := [][2]string{
-		{"Proxy-Authorization", credentials},
-		{"x-marasi-metadata", string(encodedMeta)},
-		{launchIDHeader, entry.launch.ID.String()},
+	pinned := &pinnedLaunchMeta{
+		launchID: entry.launch.ID,
+		metadata: maps.Clone(extraMetadata),
 	}
 
 	if proxy.OnLaunchStarted != nil {
 		proxy.OnLaunchStarted(entry.launch)
 	}
-	go proxy.runH2LaunchOnConnection(ctx, entry.launch.ID, request, internal, lc)
+	go proxy.runH2LaunchOnConnection(ctx, entry.launch.ID, request, pinned, lc)
 	return entry, nil
 }
 
@@ -221,7 +214,7 @@ func (proxy *Proxy) runH2LaunchOnConnection(
 	ctx context.Context,
 	id uuid.UUID,
 	request *rawRequest,
-	internal [][2]string,
+	pinned *pinnedLaunchMeta,
 	lc *launchConnection,
 ) {
 	clientConn, serverConn := newH2LaunchPipe()
@@ -248,6 +241,7 @@ func (proxy *Proxy) runH2LaunchOnConnection(
 		originAddr:   lc.dialAddr,
 		pinnedOrigin: true,
 		pinnedTarget: lc.meta.Target.HostPort(),
+		pinnedLaunch: pinned,
 	}
 	h.framer = http2.NewFramer(c.bw, c.br)
 	h.framer.AllowIllegalWrites = true
@@ -283,7 +277,7 @@ func (proxy *Proxy) runH2LaunchOnConnection(
 		_ = clientConn.Close()
 	})
 
-	_, err := sendH2Raw(clientConn, request, internal, func(reset func()) {
+	_, err := sendH2Raw(clientConn, request, nil, func(reset func()) {
 		cancelStream.Store(&reset)
 	})
 	stop()
@@ -292,17 +286,13 @@ func (proxy *Proxy) runH2LaunchOnConnection(
 
 	lc.mu.Lock()
 	lc.activeH2 = nil
-	originFailed := lc.h2OriginGone || lc.h2OriginEnded
+	originFailed := lc.h2GoAwayReceived || lc.h2OriginEnded
 	lc.mu.Unlock()
 
 	var closeReason domain.LaunchConnectionCloseReason
 	switch {
 	case ctx.Err() != nil:
-		if proxy.isLaunchInterrupted(id) {
-			closeReason = domain.LaunchConnectionReasonInterrupted
-		} else {
-			closeReason = domain.LaunchConnectionReasonCancelled
-		}
+		closeReason = proxy.launchCancelConnReason(id)
 	case originFailed:
 		closeReason = domain.LaunchConnectionReasonOriginClosed
 	}
@@ -450,6 +440,8 @@ type memPipeConn struct {
 	r, w          *memPipeBuf
 	local, remote memPipeAddr
 }
+
+var _ listener.CloseWriter = (*memPipeConn)(nil)
 
 func (c *memPipeConn) Read(p []byte) (int, error)  { return c.r.read(p) }
 func (c *memPipeConn) Write(p []byte) (int, error) { return c.w.write(p) }

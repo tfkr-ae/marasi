@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"time"
 
@@ -309,13 +308,13 @@ func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, proxy *marasi.Proxy, e
 		if err != nil {
 			switch {
 			case errors.Is(err, domain.ErrLaunchConnectionNotFound):
-				writeLaunchpadError(w, r, http.StatusNotFound, "not_found")
+				writeRefusal(w, r, http.StatusNotFound, "not_found", err.Error())
 			case errors.Is(err, domain.ErrLaunchConnectionBusy):
-				writeLaunchpadError(w, r, http.StatusConflict, "connection_busy")
+				writeRefusal(w, r, http.StatusConflict, "connection_busy", err.Error())
 			case errors.Is(err, domain.ErrLaunchConnectionClosed):
-				writeLaunchpadError(w, r, http.StatusConflict, "connection_closed")
+				writeRefusal(w, r, http.StatusConflict, "connection_closed", err.Error())
 			case errors.Is(err, domain.ErrLaunchConnectionProtocolMismatch):
-				writeLaunchpadError(w, r, http.StatusBadRequest, "invalid_launchpad_request")
+				writeRefusal(w, r, http.StatusBadRequest, "invalid_launchpad_request", err.Error())
 			default:
 				writeLaunchpadError(w, r, http.StatusBadRequest, "invalid_launchpad_request")
 			}
@@ -395,15 +394,8 @@ func parseLaunchpadID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) 
 }
 
 func decodeLaunchpadMutation(r *http.Request, requireName bool) (launchpadMutation, error) {
-	if r.Body == nil {
-		return launchpadMutation{}, errInvalidLaunchpadRequest
-	}
-	decoder := json.NewDecoder(r.Body)
 	var fields map[string]json.RawMessage
-	if err := decoder.Decode(&fields); err != nil || fields == nil {
-		return launchpadMutation{}, errInvalidLaunchpadRequest
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+	if r.Body == nil || !decodeStrictJSON(r.Body, &fields) || fields == nil {
 		return launchpadMutation{}, errInvalidLaunchpadRequest
 	}
 	var mutation launchpadMutation
@@ -431,18 +423,10 @@ func decodeLaunchpadMutation(r *http.Request, requireName bool) (launchpadMutati
 }
 
 func decodeLaunchpadLink(r *http.Request) (uuid.UUID, error) {
-	if r.Body == nil {
-		return uuid.Nil, errInvalidLaunchpadRequest
-	}
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
 	var body struct {
 		RequestID string `json:"request_id"`
 	}
-	if err := decoder.Decode(&body); err != nil {
-		return uuid.Nil, errInvalidLaunchpadRequest
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+	if r.Body == nil || !decodeStrictJSON(r.Body, &body) {
 		return uuid.Nil, errInvalidLaunchpadRequest
 	}
 	requestID, err := uuid.Parse(body.RequestID)
@@ -456,20 +440,12 @@ func decodeLaunchpadLink(r *http.Request) (uuid.UUID, error) {
 // target defaults to the source and the entry to place them before to none,
 // the end.
 func decodeLaunchpadMove(r *http.Request, sourceID uuid.UUID) (domain.LaunchpadMove, error) {
-	if r.Body == nil {
-		return domain.LaunchpadMove{}, errInvalidLaunchpadRequest
-	}
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
 	var body struct {
 		RequestIDs        []uuid.UUID `json:"request_ids"`
 		TargetLaunchpadID *uuid.UUID  `json:"target_launchpad_id"`
 		BeforeRequestID   *uuid.UUID  `json:"before_request_id"`
 	}
-	if err := decoder.Decode(&body); err != nil {
-		return domain.LaunchpadMove{}, errInvalidLaunchpadRequest
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+	if r.Body == nil || !decodeStrictJSON(r.Body, &body) {
 		return domain.LaunchpadMove{}, errInvalidLaunchpadRequest
 	}
 	if len(body.RequestIDs) == 0 {
@@ -521,14 +497,9 @@ type decodedLaunchRequest struct {
 // decodeLaunchpadLaunch reads a launch body: the raw request, optional mode
 // ("normal" default or "raw"), whether its scheme is https, an optional
 // explicit launch target or launch connection id, optional read_timeout_ms
-// (raw mode only), and the framing of a message-form body (normal mode only,
-// empty for raw bytes).
+// (raw launches only), and the framing of a message-form body (normal launches
+// only, empty for raw bytes).
 func decodeLaunchpadLaunch(r *http.Request) (decodedLaunchRequest, error) {
-	if r.Body == nil {
-		return decodedLaunchRequest{}, errInvalidLaunchpadRequest
-	}
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
 	var body struct {
 		Raw           string               `json:"raw"`
 		Mode          *string              `json:"mode"`
@@ -538,10 +509,7 @@ func decodeLaunchpadLaunch(r *http.Request) (decodedLaunchRequest, error) {
 		ConnectionID  *string              `json:"connection_id"`
 		ReadTimeoutMS *int                 `json:"read_timeout_ms"`
 	}
-	if err := decoder.Decode(&body); err != nil {
-		return decodedLaunchRequest{}, errInvalidLaunchpadRequest
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+	if r.Body == nil || !decodeStrictJSON(r.Body, &body) {
 		return decodedLaunchRequest{}, errInvalidLaunchpadRequest
 	}
 

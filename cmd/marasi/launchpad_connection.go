@@ -32,6 +32,23 @@ type launchConnectionOpenRequest struct {
 	Name     string `json:"name,omitempty"`
 }
 
+// launchConnectionRecord decodes a launch connection object (or 409
+// connection_closed conflict body) returned by the control API.
+type launchConnectionRecord struct {
+	Error    string `json:"error,omitempty"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Host     string `json:"host"`
+	Port     int    `json:"port"`
+	TLS      bool   `json:"tls"`
+	SNI      string `json:"sni"`
+	Protocol string `json:"protocol"`
+	State    string `json:"state"`
+	Reason   string `json:"reason"`
+	OpenedAt string `json:"opened_at"`
+	ClosedAt string `json:"closed_at"`
+}
+
 func init() {
 	launchpadConnectionOpenCmd.Flags().StringVar(&launchConnOpenHost, "host", "", "Origin host to connect to (required)")
 	launchpadConnectionOpenCmd.Flags().IntVar(&launchConnOpenPort, "port", 0, "Origin port (1-65535; defaults to 443 with --tls and 80 without)")
@@ -74,7 +91,7 @@ var launchpadConnectionOpenCmd = &cobra.Command{
 			Protocol: domain.LaunchConnectionProtocol(launchConnOpenProtocol),
 		}).Normalize()
 		if err != nil {
-			return fmt.Errorf("launchpad connection open: %w", err)
+			return fmt.Errorf("validating launch connection options: %w", err)
 		}
 		normalized := normalizedOpts.Target
 		req := launchConnectionOpenRequest{
@@ -150,7 +167,7 @@ func runLaunchConnectionCommand(cmd *cobra.Command, method, path, operation, act
 		if action == "close" {
 			return launchConnectionCloseError(operation, called)
 		}
-		return rejectLaunchpadStatus(operation, called, jsonOutput)
+		return rejectLaunchConnectionStatus(operation, called, jsonOutput)
 	}
 	if jsonOutput {
 		_, err = cmd.OutOrStdout().Write(called.Body)
@@ -170,12 +187,18 @@ func runLaunchConnectionCommand(cmd *cobra.Command, method, path, operation, act
 	}
 }
 
-func launchConnectionCloseError(operation string, response instanceResponse) error {
-	var closed struct {
-		Error  string `json:"error"`
-		ID     string `json:"id"`
-		Reason string `json:"reason"`
+// rejectLaunchConnectionStatus surfaces structured control API refusals
+// (including 502 upstream_error with cause messages) in human mode as well as
+// JSON mode.
+func rejectLaunchConnectionStatus(operation string, response instanceResponse, asJSON bool) error {
+	if code, _ := controlRefusal(response); code != "" {
+		return controlAPIError(operation, response.Status, response.Body)
 	}
+	return rejectLaunchpadStatus(operation, response, asJSON)
+}
+
+func launchConnectionCloseError(operation string, response instanceResponse) error {
+	var closed launchConnectionRecord
 	if json.Unmarshal(response.Body, &closed) == nil && closed.Error == "connection_closed" {
 		if closed.ID != "" && closed.Reason != "" {
 			return fmt.Errorf("%s: connection_closed: connection %s is closed (%s)", operation, closed.ID, closed.Reason)
@@ -185,13 +208,11 @@ func launchConnectionCloseError(operation string, response instanceResponse) err
 		}
 		return fmt.Errorf("%s: connection_closed", operation)
 	}
-	return rejectLaunchpadStatus(operation, response, jsonOutput)
+	return rejectLaunchConnectionStatus(operation, response, jsonOutput)
 }
 
 func writeLaunchConnectionChanged(cmd *cobra.Command, body []byte, done string) error {
-	var record struct {
-		ID string `json:"id"`
-	}
+	var record launchConnectionRecord
 	if err := json.Unmarshal(body, &record); err != nil || record.ID == "" {
 		return errors.New("decoding launch connection response")
 	}
@@ -201,16 +222,7 @@ func writeLaunchConnectionChanged(cmd *cobra.Command, body []byte, done string) 
 
 func writeLaunchConnectionListHuman(body []byte, stdout io.Writer) error {
 	var response struct {
-		Items []struct {
-			ID       string `json:"id"`
-			Name     string `json:"name"`
-			Host     string `json:"host"`
-			Port     int    `json:"port"`
-			TLS      bool   `json:"tls"`
-			SNI      string `json:"sni"`
-			Protocol string `json:"protocol"`
-			State    string `json:"state"`
-		} `json:"items"`
+		Items []launchConnectionRecord `json:"items"`
 	}
 	if err := json.Unmarshal(body, &response); err != nil {
 		return fmt.Errorf("decoding launch connection list: %w", err)
@@ -231,19 +243,7 @@ func writeLaunchConnectionListHuman(body []byte, stdout io.Writer) error {
 }
 
 func writeLaunchConnectionGetHuman(body []byte, stdout io.Writer) error {
-	var record struct {
-		ID       string `json:"id"`
-		Name     string `json:"name"`
-		Host     string `json:"host"`
-		Port     int    `json:"port"`
-		TLS      bool   `json:"tls"`
-		SNI      string `json:"sni"`
-		Protocol string `json:"protocol"`
-		State    string `json:"state"`
-		Reason   string `json:"reason"`
-		OpenedAt string `json:"opened_at"`
-		ClosedAt string `json:"closed_at"`
-	}
+	var record launchConnectionRecord
 	if err := json.Unmarshal(body, &record); err != nil || record.ID == "" {
 		return errors.New("decoding launch connection response")
 	}

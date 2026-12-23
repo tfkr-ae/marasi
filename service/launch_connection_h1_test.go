@@ -74,12 +74,12 @@ func TestLaunchConnectionControlAPI_NormalH1(t *testing.T) {
 		h2Req := base64.StdEncoding.EncodeToString([]byte("GET /h2 HTTP/2\r\n:authority: h2.internal\r\n\r\n"))
 
 		// HTTP/2 text on default TCP/TLS launch connection -> 400 invalid_launchpad_request.
-		assertLaunchpadError(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
+		assertControlRefusal(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
 			`{"raw":"`+h2Req+`","mode":"normal","connection_id":"`+opened.ID.String()+`"}`),
 			http.StatusBadRequest, "invalid_launchpad_request")
 
 		// Unknown connection_id on normal launch -> 404 not_found.
-		assertLaunchpadError(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
+		assertControlRefusal(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
 			`{"raw":"`+normalReq+`","connection_id":"`+uuid.New().String()+`"}`),
 			http.StatusNotFound, "not_found")
 
@@ -89,7 +89,7 @@ func TestLaunchConnectionControlAPI_NormalH1(t *testing.T) {
 		<-started
 
 		// Concurrent normal launch while busy -> 409 connection_busy.
-		assertLaunchpadError(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
+		assertControlRefusal(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
 			`{"raw":"`+normalReq+`","connection_id":"`+opened.ID.String()+`"}`),
 			http.StatusConflict, "connection_busy")
 
@@ -129,7 +129,7 @@ func TestLaunchConnectionControlAPI_NormalH1(t *testing.T) {
 		}
 
 		// Subsequent normal launch on closed connection -> 409 connection_closed.
-		assertLaunchpadError(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
+		assertControlRefusal(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
 			`{"raw":"`+normalReq+`","connection_id":"`+opened.ID.String()+`"}`),
 			http.StatusConflict, "connection_closed")
 	})

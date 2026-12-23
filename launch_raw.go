@@ -324,7 +324,7 @@ func openRawTunnel(conn net.Conn, authority, credentials, sni string) error {
 	var connect strings.Builder
 	connect.WriteString("CONNECT " + authority + " HTTP/1.1\r\nHost: " + authority + "\r\nProxy-Authorization: " + credentials + "\r\n")
 	if sni != "" {
-		connect.WriteString("X-Marasi-Origin-SNI: " + sni + "\r\n")
+		connect.WriteString(originSNIHeader + ": " + sni + "\r\n")
 	}
 	connect.WriteString("\r\n")
 	if _, err := io.WriteString(conn, connect.String()); err != nil {

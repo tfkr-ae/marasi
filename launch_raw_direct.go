@@ -22,18 +22,27 @@ import (
 	"github.com/tfkr-ae/marasi/internal/h1"
 )
 
+// Raw launches dial the origin directly through proxy.dialOrigin without
+// transiting the proxy listener or running HTTP hooks, Checkpoint, Marasi
+// pages, or WebSocket hijacking
+// (docs/adr/2026-12-24-raw-launches-dial-the-origin-directly-and-skip-http-hooks.md).
+
 // rawLaunchIdleSettle is how long a raw launch waits after the last byte of a
 // non-HTTP reply arrives before treating the reply as complete.
 const rawLaunchIdleSettle = 2 * time.Second
+
+// rawLaunchReadChunkSize is the read buffer size used when draining non-HTTP
+// bytes from a raw launch connection.
+const rawLaunchReadChunkSize = 32 * 1024
 
 // rawResponseTimedOutMetadataKey is set to true on a raw launch's pair
 // metadata when a positive read_timeout elapsed with zero response bytes.
 const rawResponseTimedOutMetadataKey = "raw_response_timed_out"
 
 // rawExchangeResult describes the outcome of writing a raw launch payload and
-// reading its response on a connection. Ticket 03 reuses this over persistent
-// launch connections, relying on keepAlive and trailing bytes remaining unread
-// in the connection's bufio.Reader.
+// reading its response on a connection. Launch connections reuse this helper,
+// relying on keepAlive and trailing bytes remaining unread in the connection's
+// bufio.Reader.
 type rawExchangeResult struct {
 	hasResponse bool
 	skippedRead bool
@@ -132,13 +141,6 @@ func (proxy *Proxy) runRawLaunch(ctx context.Context, launch domain.Launch, targ
 		}
 	}()
 
-	cancelConnReason := func() domain.LaunchConnectionCloseReason {
-		if proxy.isLaunchInterrupted(launch.ID) {
-			return domain.LaunchConnectionReasonInterrupted
-		}
-		return domain.LaunchConnectionReasonCancelled
-	}
-
 	if _, claim := proxy.claimLaunch(launch.ID); claim != launchClaimed {
 		releaseConn("")
 		proxy.endLaunch(launch.ID, domain.LaunchFailed, domain.LaunchReasonNetworkError)
@@ -198,7 +200,7 @@ func (proxy *Proxy) runRawLaunch(ctx context.Context, launch domain.Launch, targ
 	release, generation, err := proxy.admitWork(ctx, true)
 	if err != nil {
 		if ctx.Err() != nil {
-			releaseConn(cancelConnReason())
+			releaseConn(proxy.launchCancelConnReason(launch.ID))
 		} else {
 			releaseConn("")
 		}
@@ -275,7 +277,7 @@ func (proxy *Proxy) runRawLaunch(ctx context.Context, launch domain.Launch, targ
 	var stop func() bool
 	if lc != nil {
 		stop = context.AfterFunc(ctx, func() {
-			lc.close(cancelConnReason(), false)
+			lc.close(proxy.launchCancelConnReason(launch.ID), false)
 		})
 	} else {
 		stop = context.AfterFunc(ctx, func() { _ = conn.Close() })
@@ -287,7 +289,7 @@ func (proxy *Proxy) runRawLaunch(ctx context.Context, launch domain.Launch, targ
 
 	if err != nil {
 		if ctx.Err() != nil {
-			releaseConn(cancelConnReason())
+			releaseConn(proxy.launchCancelConnReason(launch.ID))
 			proxy.setLaunchExtraMetadata(launch.ID, originExtra)
 			proxy.endLaunch(launch.ID, domain.LaunchFailed, domain.LaunchReasonNetworkError)
 			return
@@ -437,7 +439,7 @@ func (proxy *Proxy) buildRawProxyResponse(pair *Pair, result rawExchangeResult) 
 		ID:             pair.ID,
 		Status:         "",
 		StatusCode:     0,
-		ContentType:    "application/octet-stream",
+		ContentType:    "",
 		Length:         strconv.Itoa(len(result.rawBytes)),
 		Raw:            domain.RawField(result.rawBytes),
 		Metadata:       maps.Clone(pair.Metadata),
@@ -542,19 +544,7 @@ func exchangeRawLaunch(
 		matched, prefix, prefixErr := readHTTP1Prefix(ctx, conn, br, overallDeadline, idleSettle)
 		recorded = append(recorded, prefix...)
 		if prefixErr != nil {
-			if ctx.Err() != nil {
-				return rawExchangeResult{}, ctx.Err()
-			}
-			if errors.Is(prefixErr, io.EOF) {
-				return rawExchangeResult{hasResponse: len(recorded) > 0, rawBytes: recorded, keepAlive: false}, nil
-			}
-			if isNetTimeout(prefixErr) {
-				return rawExchangeResult{hasResponse: len(recorded) > 0, rawBytes: recorded, keepAlive: true}, nil
-			}
-			if len(recorded) > 0 {
-				return rawExchangeResult{hasResponse: true, rawBytes: recorded, keepAlive: false}, nil
-			}
-			return rawExchangeResult{}, fmt.Errorf("reading raw launch response: %w", prefixErr)
+			return classifyRawReadErr(ctx, prefixErr, recorded, "reading raw launch response")
 		}
 		if !matched {
 			return readNonHTTP(ctx, conn, br, recorded, overallDeadline, idleSettle)
@@ -566,22 +556,10 @@ func exchangeRawLaunch(
 			recorded = append(recorded, section[len(prefix):]...)
 		}
 		if secErr != nil {
-			if ctx.Err() != nil {
-				return rawExchangeResult{}, ctx.Err()
-			}
-			if errors.Is(secErr, io.EOF) {
-				return rawExchangeResult{hasResponse: len(recorded) > 0, rawBytes: recorded, keepAlive: false}, nil
-			}
-			if isNetTimeout(secErr) {
-				return rawExchangeResult{hasResponse: len(recorded) > 0, rawBytes: recorded, keepAlive: true}, nil
-			}
-			if errors.Is(secErr, h1.ErrHeadTooLarge) {
+			if ctx.Err() == nil && errors.Is(secErr, h1.ErrHeadTooLarge) {
 				return readNonHTTP(ctx, conn, br, recorded, overallDeadline, idleSettle)
 			}
-			if len(recorded) > 0 {
-				return rawExchangeResult{hasResponse: true, rawBytes: recorded, keepAlive: false}, nil
-			}
-			return rawExchangeResult{}, fmt.Errorf("reading raw launch response head: %w", secErr)
+			return classifyRawReadErr(ctx, secErr, recorded, "reading raw launch response head")
 		}
 		if !complete {
 			return readNonHTTP(ctx, conn, br, recorded, overallDeadline, idleSettle)
@@ -597,16 +575,7 @@ func exchangeRawLaunch(
 				return rawExchangeResult{}, fmt.Errorf("setting interim read deadline: %w", err)
 			}
 			if _, err := br.Peek(1); err != nil {
-				if ctx.Err() != nil {
-					return rawExchangeResult{}, ctx.Err()
-				}
-				if errors.Is(err, io.EOF) {
-					return rawExchangeResult{hasResponse: true, rawBytes: recorded, keepAlive: false}, nil
-				}
-				if isNetTimeout(err) {
-					return rawExchangeResult{hasResponse: true, rawBytes: recorded, keepAlive: true}, nil
-				}
-				return rawExchangeResult{hasResponse: true, rawBytes: recorded, keepAlive: false}, nil
+				return classifyRawReadErr(ctx, err, recorded, "reading raw launch response")
 			}
 			continue
 		}
@@ -645,9 +614,9 @@ func exchangeRawLaunch(
 					keepAlive:   true,
 				}, nil
 			}
-			if errors.As(bodyErr, &framingErr) {
-				// Malformed chunked response body: preserve head + partial body
-				// and drain remaining raw bytes verbatim.
+			if errors.As(bodyErr, &framingErr) || errors.Is(bodyErr, h1.ErrMalformedHead) || errors.Is(bodyErr, h1.ErrHeadTooLarge) {
+				// Malformed chunked response body: preserve head + every byte
+				// consumed during body parsing and drain remaining raw bytes verbatim.
 				var partial bytes.Buffer
 				if body != nil {
 					_, _ = body.WriteTo(&partial)
@@ -773,8 +742,27 @@ func looksLikeHTTP1StatusLine(line []byte) bool {
 	return len(line) == 12 || line[12] == ' '
 }
 
+// classifyRawReadErr turns a read error during a raw launch exchange into a
+// completed raw result when bytes already arrived or the peer closed / timed
+// out, or a wrapped error when the launch was cancelled or nothing arrived.
+func classifyRawReadErr(ctx context.Context, err error, recorded []byte, op string) (rawExchangeResult, error) {
+	if ctx.Err() != nil {
+		return rawExchangeResult{}, ctx.Err()
+	}
+	if errors.Is(err, io.EOF) {
+		return rawExchangeResult{hasResponse: len(recorded) > 0, rawBytes: recorded, keepAlive: false}, nil
+	}
+	if isNetTimeout(err) {
+		return rawExchangeResult{hasResponse: len(recorded) > 0, rawBytes: recorded, keepAlive: true}, nil
+	}
+	if len(recorded) > 0 {
+		return rawExchangeResult{hasResponse: true, rawBytes: recorded, keepAlive: false}, nil
+	}
+	return rawExchangeResult{}, fmt.Errorf("%s: %w", op, err)
+}
+
 func readNonHTTP(ctx context.Context, conn net.Conn, br *bufio.Reader, buf []byte, overallDeadline time.Time, idleSettle time.Duration) (rawExchangeResult, error) {
-	chunk := make([]byte, 32*1024)
+	chunk := make([]byte, rawLaunchReadChunkSize)
 	for {
 		if br.Buffered() == 0 {
 			if err := conn.SetReadDeadline(nextRawDeadline(overallDeadline, idleSettle)); err != nil && ctx.Err() == nil {
@@ -786,19 +774,7 @@ func readNonHTTP(ctx context.Context, conn net.Conn, br *bufio.Reader, buf []byt
 			buf = append(buf, chunk[:n]...)
 		}
 		if err != nil {
-			if ctx.Err() != nil {
-				return rawExchangeResult{}, ctx.Err()
-			}
-			if errors.Is(err, io.EOF) {
-				return rawExchangeResult{hasResponse: len(buf) > 0, rawBytes: buf, keepAlive: false}, nil
-			}
-			if isNetTimeout(err) {
-				return rawExchangeResult{hasResponse: len(buf) > 0, rawBytes: buf, keepAlive: true}, nil
-			}
-			if len(buf) > 0 {
-				return rawExchangeResult{hasResponse: true, rawBytes: buf, keepAlive: false}, nil
-			}
-			return rawExchangeResult{}, fmt.Errorf("reading raw launch response: %w", err)
+			return classifyRawReadErr(ctx, err, buf, "reading raw launch response")
 		}
 	}
 }
@@ -835,7 +811,6 @@ func inspectRawRequestPayload(payload []byte, target domain.LaunchTarget) (metho
 		headRegion = headRegion[:h1.MaxHeadBytes]
 	}
 
-	// Split off the first line.
 	firstLine, rest, hasNewline := bytes.Cut(headRegion, []byte("\n"))
 	firstLine = bytes.TrimSuffix(firstLine, []byte("\r"))
 

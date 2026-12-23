@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"slices"
 	"strconv"
@@ -16,6 +17,11 @@ import (
 	"github.com/tfkr-ae/marasi/domain"
 )
 
+// Launch connections are explicit in-memory routed origin handles owned by the
+// service instance for the open project, global across launchpads, that fail
+// closed on busy, closed, cancelled, interrupted, or route-swapped states
+// (docs/adr/2026-12-24-launch-connections-are-explicit-global-handles-that-fail-closed.md).
+
 // maxClosedLaunchConnections bounds how many recently closed launch connections
 // the proxy keeps in memory so clients can inspect why a connection closed.
 const maxClosedLaunchConnections = 1024
@@ -24,10 +30,45 @@ const maxClosedLaunchConnections = 1024
 // changed while a launch connection was being dialed.
 var errLaunchConnectionRouteSwapped = errors.New("upstream proxy route changed while opening launch connection")
 
+// errLaunchConnectionInterrupted is returned when a project switch or service
+// shutdown interrupted a launch connection while it was being dialed.
+var errLaunchConnectionInterrupted = errors.New("launch connection interrupted while opening")
+
 // errLaunchConnectionRedirected is returned when a Lua hook, Go modifier,
 // Checkpoint edit, or absolute-form request tries to redirect a normal launch
 // away from its pinned launch connection.
 var errLaunchConnectionRedirected = errors.New("launch connection refused redirect away from pinned origin")
+
+type pinnedLaunchKey struct{}
+
+// pinnedLaunchMeta carries trusted launch identity and connection metadata on
+// an in-memory pipe pinned to a launch connection, bypassing header smuggling
+// so user-supplied Proxy-Authorization or X-Marasi-Metadata headers cannot
+// interfere with internal launch auth or reachability.
+type pinnedLaunchMeta struct {
+	launchID uuid.UUID
+	metadata map[string]any
+}
+
+func withPinnedLaunch(ctx context.Context, meta *pinnedLaunchMeta) context.Context {
+	return context.WithValue(ctx, pinnedLaunchKey{}, meta)
+}
+
+func pinnedLaunchFromContext(ctx context.Context) (*pinnedLaunchMeta, bool) {
+	meta, ok := ctx.Value(pinnedLaunchKey{}).(*pinnedLaunchMeta)
+	return meta, ok && meta != nil
+}
+
+// launchConnectionClosePlan holds the resources captured while transitioning a
+// launchConnection to closed under lc.mu so socket closing and callbacks run
+// after locks are released.
+type launchConnectionClosePlan struct {
+	record    domain.LaunchConnection
+	watchDone chan struct{}
+	conn      *routedConn
+	h2Origin  *h2Origin
+	retired   bool
+}
 
 // launchConnection is a live, in-memory routed origin connection owned by the
 // proxy for the open project and shared across launchpads.
@@ -46,11 +87,11 @@ type launchConnection struct {
 	bw   *bufio.Writer
 
 	// Underlying transport for HTTP/2 launch connections (Protocol == "h2").
-	h2Origin      *h2Origin
-	activeH2      *h2Conn
-	h2Opening     bool
-	h2OriginGone  bool
-	h2OriginEnded bool
+	h2Origin         *h2Origin
+	activeH2         *h2Conn
+	h2Opening        bool
+	h2GoAwayReceived bool
+	h2OriginEnded    bool
 
 	mu                sync.Mutex
 	closed            bool
@@ -68,11 +109,6 @@ func (proxy *Proxy) OpenLaunchConnection(ctx context.Context, options domain.Lau
 	normalized, err := options.Normalize()
 	if err != nil {
 		return domain.LaunchConnection{}, err
-	}
-	switch normalized.Protocol {
-	case domain.LaunchConnectionProtocolDefault, domain.LaunchConnectionProtocolH2:
-	default:
-		return domain.LaunchConnection{}, fmt.Errorf("%w: unsupported protocol %q", domain.ErrInvalidLaunchConnection, normalized.Protocol)
 	}
 
 	target := normalized.Target
@@ -103,8 +139,16 @@ func (proxy *Proxy) OpenLaunchConnection(ctx context.Context, options domain.Lau
 		name = id.String()
 	}
 
+	proxy.launchConnMu.Lock()
+	if proxy.launchConnClosing {
+		proxy.launchConnMu.Unlock()
+		return domain.LaunchConnection{}, errLaunchConnectionInterrupted
+	}
+	gen := proxy.launchConnGen
+	proxy.launchConnMu.Unlock()
+
 	if normalized.Protocol == domain.LaunchConnectionProtocolH2 {
-		return proxy.openH2LaunchConnection(ctx, id, name, target, dialAddr, wpOrig, wpOver)
+		return proxy.openH2LaunchConnection(ctx, gen, id, name, target, dialAddr, wpOrig, wpOver)
 	}
 
 	dialCtx := ctx
@@ -137,6 +181,11 @@ func (proxy *Proxy) OpenLaunchConnection(ctx context.Context, options domain.Lau
 	}
 
 	proxy.launchConnMu.Lock()
+	if proxy.launchConnClosing || proxy.launchConnGen != gen {
+		proxy.launchConnMu.Unlock()
+		_ = conn.Close()
+		return domain.LaunchConnection{}, errLaunchConnectionInterrupted
+	}
 	if current := proxy.CurrentRoute(); current != nil && conn.route != current {
 		proxy.launchConnMu.Unlock()
 		_ = conn.Close()
@@ -165,7 +214,11 @@ func (proxy *Proxy) LaunchConnections() []domain.LaunchConnection {
 
 	items := make([]domain.LaunchConnection, 0, len(proxy.launchConns))
 	for _, lc := range proxy.launchConns {
-		items = append(items, lc.snapshot())
+		snap := lc.snapshot()
+		if snap.State == domain.LaunchConnectionClosed {
+			continue
+		}
+		items = append(items, snap)
 	}
 	slices.SortFunc(items, func(a, b domain.LaunchConnection) int {
 		if cmp := a.OpenedAt.Compare(b.OpenedAt); cmp != 0 {
@@ -217,30 +270,61 @@ func (proxy *Proxy) CloseLaunchConnection(id uuid.UUID) (domain.LaunchConnection
 }
 
 // CloseLaunchConnections closes every currently open launch connection with
-// the given reason (used on project switch and service stop).
+// the given reason (used on project switch and service stop) in deterministic
+// oldest-first order, and advances launchConnGen so in-flight dials cannot
+// register afterwards.
 func (proxy *Proxy) CloseLaunchConnections(reason domain.LaunchConnectionCloseReason) {
+	type pendingClose struct {
+		lc   *launchConnection
+		plan launchConnectionClosePlan
+	}
+
 	proxy.launchConnMu.Lock()
+	proxy.launchConnGen++
 	conns := make([]*launchConnection, 0, len(proxy.launchConns))
 	for _, lc := range proxy.launchConns {
 		conns = append(conns, lc)
 	}
+	sortLaunchConnections(conns)
+
+	toClose := make([]pendingClose, 0, len(conns))
+	for _, lc := range conns {
+		lc.mu.Lock()
+		plan, transitioned := lc.markClosedLocked(reason)
+		lc.mu.Unlock()
+		if transitioned {
+			proxy.retireLaunchConnectionLocked(plan.record)
+			plan.retired = true
+			toClose = append(toClose, pendingClose{lc: lc, plan: plan})
+		}
+	}
 	proxy.launchConnMu.Unlock()
 
-	for _, lc := range conns {
-		lc.close(reason, true)
+	for _, item := range toClose {
+		item.lc.finishClose(item.plan, true)
 	}
 }
 
 // launchConnectionsRouteSwapped closes idle connections on an old route
-// immediately with reason "route_swapped" and marks busy ones to retire once
-// their in-flight launch finishes.
+// immediately with reason "route_swapped" in oldest-first order and marks busy
+// ones to retire once their in-flight launch finishes.
 func (proxy *Proxy) launchConnectionsRouteSwapped(newRoute *Route) {
+	type pendingClose struct {
+		lc   *launchConnection
+		plan launchConnectionClosePlan
+	}
+
 	proxy.launchConnMu.Lock()
-	var toClose []*launchConnection
+	conns := make([]*launchConnection, 0, len(proxy.launchConns))
 	for _, lc := range proxy.launchConns {
-		if lc.route == newRoute {
-			continue
+		if lc.route != newRoute {
+			conns = append(conns, lc)
 		}
+	}
+	sortLaunchConnections(conns)
+
+	var toClose []pendingClose
+	for _, lc := range conns {
 		lc.mu.Lock()
 		if lc.closed {
 			lc.mu.Unlock()
@@ -251,20 +335,50 @@ func (proxy *Proxy) launchConnectionsRouteSwapped(newRoute *Route) {
 			lc.mu.Unlock()
 			continue
 		}
+		plan, transitioned := lc.markClosedLocked(domain.LaunchConnectionReasonRouteSwapped)
 		lc.mu.Unlock()
-		toClose = append(toClose, lc)
+		if transitioned {
+			proxy.retireLaunchConnectionLocked(plan.record)
+			plan.retired = true
+			toClose = append(toClose, pendingClose{lc: lc, plan: plan})
+		}
 	}
 	proxy.launchConnMu.Unlock()
 
-	for _, lc := range toClose {
-		lc.close(domain.LaunchConnectionReasonRouteSwapped, true)
+	for _, item := range toClose {
+		item.lc.finishClose(item.plan, true)
 	}
 }
 
-// acquireLaunchConnection looks up id, verifies protocol compatibility, and
-// borrows the connection exclusively for one launch. It pauses the idle
-// watcher before returning.
+// sortLaunchConnections orders conns oldest-first by (OpenedAt, ID).
+// Both fields are immutable once constructed.
+func sortLaunchConnections(conns []*launchConnection) {
+	slices.SortFunc(conns, func(a, b *launchConnection) int {
+		if cmp := a.meta.OpenedAt.Compare(b.meta.OpenedAt); cmp != 0 {
+			return cmp
+		}
+		return bytes.Compare(a.meta.ID[:], b.meta.ID[:])
+	})
+}
+
+// launchCancelConnReason maps a cancelled launch on a launch connection to the
+// connection's close reason: "interrupted" for project switch or service stop,
+// and "cancelled" for an explicit cancel.
+func (proxy *Proxy) launchCancelConnReason(id uuid.UUID) domain.LaunchConnectionCloseReason {
+	if proxy.isLaunchInterrupted(id) {
+		return domain.LaunchConnectionReasonInterrupted
+	}
+	return domain.LaunchConnectionReasonCancelled
+}
+
+// acquireLaunchConnection resolves any pending route change, looks up id,
+// verifies protocol compatibility, and borrows the connection exclusively for
+// one launch. It pauses the idle watcher before returning.
 func (proxy *Proxy) acquireLaunchConnection(id uuid.UUID, expectedProtocol domain.LaunchConnectionProtocol) (*launchConnection, error) {
+	// Resolve route before taking launchConnMu so edits to marasi_config.yaml
+	// retire old-route connections before a launch can borrow one.
+	proxy.resolveRoute()
+
 	proxy.launchConnMu.Lock()
 	lc, ok := proxy.launchConns[id]
 	if !ok {
@@ -298,6 +412,14 @@ func (lc *launchConnection) acquire() error {
 		lc.mu.Unlock()
 		return domain.ErrLaunchConnectionBusy
 	}
+	if current := lc.proxy.CurrentRoute(); lc.retireAfterLaunch || (current != nil && lc.route != current) {
+		plan, transitioned := lc.markClosedLocked(domain.LaunchConnectionReasonRouteSwapped)
+		lc.mu.Unlock()
+		if transitioned {
+			lc.finishClose(plan, true)
+		}
+		return domain.ErrLaunchConnectionClosed
+	}
 	lc.busy = true
 	watchDone := lc.watchDone
 	if watchDone != nil {
@@ -318,40 +440,62 @@ func (lc *launchConnection) acquire() error {
 		lc.mu.Unlock()
 		return domain.ErrLaunchConnectionClosed
 	}
+	if current := lc.proxy.CurrentRoute(); lc.retireAfterLaunch || (current != nil && lc.route != current) {
+		lc.busy = false
+		plan, transitioned := lc.markClosedLocked(domain.LaunchConnectionReasonRouteSwapped)
+		lc.mu.Unlock()
+		if transitioned {
+			lc.finishClose(plan, false)
+		}
+		return domain.ErrLaunchConnectionClosed
+	}
 	lc.mu.Unlock()
 	return nil
 }
 
-// release returns lc to the idle pool after a launch finishes, or closes it if
-// closeReason is non-empty or a route swap retired it while busy.
+// release returns lc to the idle state after a launch finishes, or atomically
+// closes it if closeReason is non-empty, the origin ended, or a route swap
+// retired it while busy.
 func (lc *launchConnection) release(closeReason domain.LaunchConnectionCloseReason) {
-	if closeReason != "" {
-		lc.mu.Lock()
-		lc.busy = false
-		lc.mu.Unlock()
-		lc.close(closeReason, false)
-		return
-	}
-
 	lc.mu.Lock()
 	lc.busy = false
 	if lc.closed {
 		lc.mu.Unlock()
 		return
 	}
-	if lc.h2OriginGone || lc.h2OriginEnded {
-		lc.mu.Unlock()
-		lc.close(domain.LaunchConnectionReasonOriginClosed, false)
-		return
+	var reason domain.LaunchConnectionCloseReason
+	switch {
+	case closeReason != "":
+		reason = closeReason
+	case lc.h2GoAwayReceived || lc.h2OriginEnded:
+		reason = domain.LaunchConnectionReasonOriginClosed
+	case lc.retireAfterLaunch || (lc.proxy.CurrentRoute() != nil && lc.route != lc.proxy.CurrentRoute()):
+		reason = domain.LaunchConnectionReasonRouteSwapped
 	}
-	retired := lc.retireAfterLaunch || (lc.proxy.CurrentRoute() != nil && lc.route != lc.proxy.CurrentRoute())
-	if retired {
+	if reason != "" {
+		plan, transitioned := lc.markClosedLocked(reason)
 		lc.mu.Unlock()
-		lc.close(domain.LaunchConnectionReasonRouteSwapped, false)
+		if transitioned {
+			lc.finishClose(plan, false)
+		}
 		return
 	}
 	lc.startWatchLocked()
 	lc.mu.Unlock()
+}
+
+// detachAndClose atomically detaches lc.conn (for a 101 Switching Protocols
+// upgrade whose socket now belongs to the upgrade handler) and transitions lc
+// to closed under lc.mu without closing the detached socket.
+func (lc *launchConnection) detachAndClose(reason domain.LaunchConnectionCloseReason) {
+	lc.mu.Lock()
+	lc.conn = nil
+	lc.busy = false
+	plan, transitioned := lc.markClosedLocked(reason)
+	lc.mu.Unlock()
+	if transitioned {
+		lc.finishClose(plan, false)
+	}
 }
 
 // startWatchLocked starts the idle origin-close watcher when no unread bytes
@@ -397,48 +541,67 @@ func (lc *launchConnection) watchLoop(done chan struct{}) {
 	lc.close(domain.LaunchConnectionReasonOriginClosed, false)
 }
 
-// close transitions lc to closed exactly once, closes the underlying socket,
-// moves the record to the proxy's bounded closed history, and emits
-// OnLaunchConnectionClosed. It returns the closed record and whether this call
-// performed the transition.
-func (lc *launchConnection) close(reason domain.LaunchConnectionCloseReason, waitWatch bool) (domain.LaunchConnection, bool) {
-	lc.mu.Lock()
+// markClosedLocked transitions lc to closed under lc.mu and returns the plan
+// needed to finish closing outside the lock. Caller must hold lc.mu.
+func (lc *launchConnection) markClosedLocked(reason domain.LaunchConnectionCloseReason) (launchConnectionClosePlan, bool) {
 	if lc.closed {
-		record := lc.meta
-		lc.mu.Unlock()
-		return record, false
+		return launchConnectionClosePlan{record: lc.meta}, false
 	}
 	lc.closed = true
 	now := time.Now().UTC()
 	lc.meta.State = domain.LaunchConnectionClosed
 	lc.meta.Reason = reason
 	lc.meta.ClosedAt = &now
-	record := lc.meta
-	watchDone := lc.watchDone
-	conn := lc.conn
-	h2Origin := lc.h2Origin
-	lc.mu.Unlock()
+	return launchConnectionClosePlan{
+		record:    lc.meta,
+		watchDone: lc.watchDone,
+		conn:      lc.conn,
+		h2Origin:  lc.h2Origin,
+	}, true
+}
 
-	if h2Origin != nil {
-		h2Origin.close()
-	} else if conn != nil {
-		_ = conn.Close()
+// finishClose closes the underlying transport, optionally waits for the idle
+// watcher, retires the record into closed history if not already retired, and
+// emits OnLaunchConnectionClosed. Caller must not hold lc.mu or launchConnMu.
+func (lc *launchConnection) finishClose(plan launchConnectionClosePlan, waitWatch bool) {
+	if plan.h2Origin != nil {
+		plan.h2Origin.close()
+	} else if plan.conn != nil {
+		_ = plan.conn.Close()
 	}
-	if waitWatch && watchDone != nil {
-		<-watchDone
+	if waitWatch && plan.watchDone != nil {
+		<-plan.watchDone
 	}
-
-	lc.proxy.retireLaunchConnection(record)
+	if !plan.retired {
+		lc.proxy.retireLaunchConnection(plan.record)
+	}
 	if lc.proxy.OnLaunchConnectionClosed != nil {
-		lc.proxy.OnLaunchConnectionClosed(record)
+		lc.proxy.OnLaunchConnectionClosed(plan.record)
 	}
-	return record, true
+}
+
+// close transitions lc to closed exactly once, closes the underlying socket,
+// moves the record to the proxy's bounded closed history, and emits
+// OnLaunchConnectionClosed. It returns the closed record and whether this call
+// performed the transition.
+func (lc *launchConnection) close(reason domain.LaunchConnectionCloseReason, waitWatch bool) (domain.LaunchConnection, bool) {
+	lc.mu.Lock()
+	plan, transitioned := lc.markClosedLocked(reason)
+	lc.mu.Unlock()
+	if !transitioned {
+		return plan.record, false
+	}
+	lc.finishClose(plan, waitWatch)
+	return plan.record, true
 }
 
 func (proxy *Proxy) retireLaunchConnection(record domain.LaunchConnection) {
 	proxy.launchConnMu.Lock()
 	defer proxy.launchConnMu.Unlock()
+	proxy.retireLaunchConnectionLocked(record)
+}
 
+func (proxy *Proxy) retireLaunchConnectionLocked(record domain.LaunchConnection) {
 	delete(proxy.launchConns, record.ID)
 	if proxy.closedLaunchConns == nil {
 		proxy.closedLaunchConns = make(map[uuid.UUID]domain.LaunchConnection)
@@ -464,6 +627,49 @@ func (lc *launchConnection) snapshot() domain.LaunchConnection {
 	lc.mu.Lock()
 	defer lc.mu.Unlock()
 	return lc.meta
+}
+
+// launchHeaderMetadata returns the connection, target, waypoint, and origin
+// TLS metadata that every pair sent on lc records.
+func (lc *launchConnection) launchHeaderMetadata() map[string]any {
+	meta := map[string]any{
+		"connection_id": lc.meta.ID.String(),
+		"target":        lc.meta.Target.Metadata(),
+	}
+	if lc.waypointOverride != "" {
+		meta["original_host"] = lc.waypointOriginal
+		meta["override_host"] = lc.waypointOverride
+	}
+	if lc.conn != nil {
+		if certErr := lc.conn.certificateError(); certErr != nil {
+			meta[originCertificateErrorMetadataKey] = certErr.Error()
+		}
+		if version := lc.conn.outdatedTLS(); version != "" {
+			meta[originOutdatedTLSMetadataKey] = version
+		}
+	}
+	return meta
+}
+
+func launchedRequestWithMetadata(request *rawRequest, launch domain.Launch, extra map[string]any) (*domain.ProxyRequest, error) {
+	metadata := make(map[string]any, len(extra)+3)
+	setLaunchMetadata(metadata, launch)
+	if request.target != nil {
+		metadata["target"] = request.target.Metadata()
+	}
+	maps.Copy(metadata, extra)
+	launched, err := NewProxyRequest(&Pair{
+		Request:      request.view,
+		requestWire:  request.wire(),
+		ID:           launch.ID,
+		Metadata:     metadata,
+		Timing:       PairTiming{Requested: time.Now()},
+		requestState: requestState{pinnedConnection: true},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("recording launched request: %w", err)
+	}
+	return launched, nil
 }
 
 // recordMetadata copies connection, target, waypoint, and origin TLS/route

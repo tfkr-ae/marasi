@@ -4,15 +4,12 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"maps"
 	"net"
 	"net/http"
-	"time"
 
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/internal/h1"
@@ -59,75 +56,23 @@ func (proxy *Proxy) startNormalConnectionLaunch(options domain.LaunchOptions) (*
 	if marasiws.IsUpgradeRequest(request.view) {
 		headerMetadata["websocket.held_by"] = "launchpad"
 	}
-	encoded, err := json.Marshal(headerMetadata)
-	if err != nil {
-		proxy.removeLaunch(entry.launch.ID)
-		cancel()
-		lc.release("")
-		return nil, fmt.Errorf("encoding launch metadata: %w", err)
-	}
-
-	credentials := "Basic " + base64.StdEncoding.EncodeToString([]byte("marasi:"+proxy.clientWorkToken))
-	internal := [][2]string{
-		{"Proxy-Authorization", credentials},
-		{"x-marasi-metadata", string(encoded)},
-		{launchIDHeader, entry.launch.ID.String()},
+	pinned := &pinnedLaunchMeta{
+		launchID: entry.launch.ID,
+		metadata: headerMetadata,
 	}
 
 	if proxy.OnLaunchStarted != nil {
 		proxy.OnLaunchStarted(entry.launch)
 	}
-	go proxy.runNormalH1ConnectionLaunch(ctx, entry.launch, request, internal, lc)
+	go proxy.runNormalH1ConnectionLaunch(ctx, entry.launch, request, pinned, lc)
 	return entry, nil
-}
-
-// launchHeaderMetadata returns the connection, target, waypoint, and origin
-// TLS metadata that every pair sent on lc records.
-func (lc *launchConnection) launchHeaderMetadata() map[string]any {
-	meta := map[string]any{
-		"connection_id": lc.meta.ID.String(),
-		"target":        lc.meta.Target.Metadata(),
-	}
-	if lc.waypointOverride != "" {
-		meta["original_host"] = lc.waypointOriginal
-		meta["override_host"] = lc.waypointOverride
-	}
-	if lc.conn != nil {
-		if certErr := lc.conn.certificateError(); certErr != nil {
-			meta[originCertificateErrorMetadataKey] = certErr.Error()
-		}
-		if version := lc.conn.outdatedTLS(); version != "" {
-			meta[originOutdatedTLSMetadataKey] = version
-		}
-	}
-	return meta
-}
-
-func launchedRequestWithMetadata(request *rawRequest, launch domain.Launch, extra map[string]any) (*domain.ProxyRequest, error) {
-	metadata := make(map[string]any, len(extra)+3)
-	setLaunchMetadata(metadata, launch)
-	if request.target != nil {
-		metadata["target"] = request.target.Metadata()
-	}
-	maps.Copy(metadata, extra)
-	launched, err := NewProxyRequest(&Pair{
-		Request:     request.view,
-		requestWire: request.wire(),
-		ID:          launch.ID,
-		Metadata:    metadata,
-		Timing:      PairTiming{Requested: time.Now()},
-	})
-	if err != nil {
-		return nil, fmt.Errorf("recording launched request: %w", err)
-	}
-	return launched, nil
 }
 
 // runNormalH1ConnectionLaunch runs one normal HTTP/1.1 launch through the full
 // h1Engine modifier pipeline over an in-memory pipe pinned to lc's live origin
 // connection, keeping lc open when keep-alive allows and closing it on cancel,
 // origin close, or route swap.
-func (proxy *Proxy) runNormalH1ConnectionLaunch(ctx context.Context, launch domain.Launch, request *rawRequest, internal [][2]string, lc *launchConnection) {
+func (proxy *Proxy) runNormalH1ConnectionLaunch(ctx context.Context, launch domain.Launch, request *rawRequest, pinned *pinnedLaunchMeta, lc *launchConnection) {
 	released := false
 	releaseConn := func(reason domain.LaunchConnectionCloseReason) {
 		if released {
@@ -142,15 +87,8 @@ func (proxy *Proxy) runNormalH1ConnectionLaunch(ctx context.Context, launch doma
 		}
 	}()
 
-	cancelConnReason := func() domain.LaunchConnectionCloseReason {
-		if proxy.isLaunchInterrupted(launch.ID) {
-			return domain.LaunchConnectionReasonInterrupted
-		}
-		return domain.LaunchConnectionReasonCancelled
-	}
-
 	clientPipe, serverPipe := net.Pipe()
-	c := newPinnedH1Conn(ctx, proxy.engine, serverPipe, lc)
+	c := newPinnedH1Conn(ctx, proxy.engine, serverPipe, lc, pinned)
 
 	stop := context.AfterFunc(ctx, func() {
 		c.cancel()
@@ -170,7 +108,7 @@ func (proxy *Proxy) runNormalH1ConnectionLaunch(ctx context.Context, launch doma
 		serverDone <- serverOutcome{originClosed: originClosed, detached: detached}
 	}()
 
-	res, err := sendPinnedH1Request(clientPipe, request, internal)
+	res, err := sendPinnedH1Request(clientPipe, request)
 	if err != nil || res == nil || res.upgrade == nil {
 		_ = clientPipe.Close()
 	}
@@ -179,17 +117,13 @@ func (proxy *Proxy) runNormalH1ConnectionLaunch(ctx context.Context, launch doma
 
 	switch {
 	case ctx.Err() != nil:
-		releaseConn(cancelConnReason())
+		releaseConn(proxy.launchCancelConnReason(launch.ID))
 	case outcome.detached:
 		// A 101 Switching Protocols upgrade transferred ownership of lc.conn
-		// to the upgrade handler; retire the launch connection record without
-		// closing the live upgraded socket.
-		lc.mu.Lock()
-		lc.conn = nil
-		lc.busy = false
-		lc.mu.Unlock()
+		// to the upgrade handler; atomically detach and retire the launch
+		// connection without closing the live upgraded socket.
 		released = true
-		lc.close(domain.LaunchConnectionReasonOriginClosed, false)
+		lc.detachAndClose(domain.LaunchConnectionReasonOriginClosed)
 	case outcome.originClosed:
 		releaseConn(domain.LaunchConnectionReasonOriginClosed)
 	default:
@@ -209,7 +143,7 @@ func (proxy *Proxy) runNormalH1ConnectionLaunch(ctx context.Context, launch doma
 
 // newPinnedH1Conn builds an h1Conn that serves a single normal HTTP/1.1 pair
 // pinned to lc's underlying origin connection.
-func newPinnedH1Conn(parentCtx context.Context, engine *h1Engine, pipe net.Conn, lc *launchConnection) *h1Conn {
+func newPinnedH1Conn(parentCtx context.Context, engine *h1Engine, pipe net.Conn, lc *launchConnection, pinned *pinnedLaunchMeta) *h1Conn {
 	ctx, cancel := context.WithCancel(parentCtx)
 	return &h1Conn{
 		engine:       engine,
@@ -222,6 +156,7 @@ func newPinnedH1Conn(parentCtx context.Context, engine *h1Engine, pipe net.Conn,
 		pinnedOrigin: true,
 		pinnedScheme: lc.meta.Target.Scheme(),
 		pinnedTarget: lc.meta.Target.HostPort(),
+		pinnedLaunch: pinned,
 		origin: &originConn{
 			addr:   lc.dialAddr,
 			scheme: lc.meta.Target.Scheme(),
@@ -252,20 +187,16 @@ func (c *h1Conn) serveSinglePinnedPair() (originClosed, detached bool) {
 	return c.pinnedOriginClosed, c.origin == nil && !c.pinnedOriginClosed
 }
 
-// sendPinnedH1Request writes request and internal headers to the client end of
-// a pinned pipe and reads the single HTTP/1.1 response back. Writing runs in a
-// goroutine so an early response (such as 100 Continue or 400 refusal) never
-// deadlocks on the unbuffered pipe.
-func sendPinnedH1Request(pipe net.Conn, r *rawRequest, internal [][2]string) (*rawResponse, error) {
+// sendPinnedH1Request writes request to the client end of a pinned pipe and
+// reads the single HTTP/1.1 response back. Writing runs in a goroutine so an
+// early response (such as 100 Continue or 400 refusal) never deadlocks on the
+// unbuffered pipe.
+func sendPinnedH1Request(pipe net.Conn, r *rawRequest) (*rawResponse, error) {
 	var out bytes.Buffer
 	out.Write(r.head.Lead)
 	out.Write(r.head.Line)
 	for _, field := range r.head.Header.Fields {
 		out.Write(field.Raw)
-	}
-	eol := lineEnd(&r.head.Header)
-	for _, field := range internal {
-		out.WriteString(field[0] + ": " + field[1] + eol)
 	}
 	out.Write(r.head.Header.End)
 	out.Write(r.body)

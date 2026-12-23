@@ -202,6 +202,8 @@ type Proxy struct {
 	finishedLaunchLimit   int                         // bound on finishedLaunches; 0 means maxFinishedLaunches
 	newLaunchID           func() (uuid.UUID, error)
 	launchConnMu          sync.Mutex
+	launchConnGen         uint64
+	launchConnClosing     bool
 	launchConns           map[uuid.UUID]*launchConnection
 	closedLaunchConns     map[uuid.UUID]domain.LaunchConnection // recently closed launch connections, bounded by closedLaunchConnLimit
 	closedLaunchConnOrder []uuid.UUID                           // closedLaunchConns ids, oldest close first
@@ -571,7 +573,7 @@ func NewProxyRequest(pair *Pair) (*domain.ProxyRequest, error) {
 		currentURLHost := req.URL.Host
 		originalHost := ""
 
-		if _, pinned := metadata["connection_id"].(string); !pinned {
+		if !pair.pinnedConnection {
 			if host, ok := metadata["original_host"].(string); ok && host != "" { // Waypoint redirect
 				originalHost = host
 			}
@@ -1097,6 +1099,9 @@ func (proxy *Proxy) close(ctx context.Context, closeDatabase bool) error {
 	// A stop interrupts pending launches instead of waiting for them, and
 	// records their outcomes while the project and its writer are still open.
 	proxy.InterruptLaunches()
+	proxy.launchConnMu.Lock()
+	proxy.launchConnClosing = true
+	proxy.launchConnMu.Unlock()
 	proxy.CloseLaunchConnections(domain.LaunchConnectionReasonInterrupted)
 	proxy.webSocketLifecycleMu.Lock()
 	proxy.webSocketsClosing = true

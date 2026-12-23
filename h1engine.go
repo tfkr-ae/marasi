@@ -202,6 +202,7 @@ type h1Conn struct {
 	pinnedScheme       string
 	pinnedTarget       string
 	pinnedOriginClosed bool
+	pinnedLaunch       *pinnedLaunchMeta
 }
 
 func newH1Conn(engine *h1Engine, conn net.Conn) *h1Conn {
@@ -371,7 +372,11 @@ func (c *h1Conn) prepare(req *http.Request) *http.Request {
 		if req.URL.Host == "" {
 			req.URL.Host = withoutDefaultPort(c.tunnel, req.URL.Scheme)
 		}
-		return req.WithContext(c.ctx)
+		ctx := c.ctx
+		if c.pinnedLaunch != nil {
+			ctx = withPinnedLaunch(ctx, c.pinnedLaunch)
+		}
+		return req.WithContext(ctx)
 	}
 	// A CONNECT outside a tunnel opens one and is not sent on; inside a
 	// tunnel it is a request for the tunnel's origin like any other.
