@@ -362,6 +362,10 @@ type RequestResponseSummary struct {
 	// a positive content or cross-source query condition, or nil when the query
 	// had none.
 	MatchedIn []string
+	// EntryName is the pair's name as an entry of the launchpad whose entries
+	// were read. It is empty when the entry has no name, and in every other
+	// read.
+	EntryName string
 }
 
 // ContentTypeCount is the number of request-response pairs with one response

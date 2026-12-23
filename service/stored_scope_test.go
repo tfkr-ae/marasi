@@ -455,8 +455,8 @@ func TestStoredScopeReopen(t *testing.T) {
 const storedScopeMigration = 40
 
 // downgradeToCompass turns the closed project at path back into one made
-// before storedScopeMigration: no scope tables, the Compass extension seeded
-// with its noise rules, and the migration not applied.
+// before storedScopeMigration: no scope tables, no launchpad entry names, the
+// Compass extension seeded with its noise rules, and the migration not applied.
 func downgradeToCompass(t *testing.T, path string) {
 	t.Helper()
 	conn, err := sql.Open("sqlite", path+"?_pragma=foreign_keys(1)")
@@ -467,6 +467,7 @@ func downgradeToCompass(t *testing.T, path string) {
 	for _, statement := range []string{
 		`DROP TABLE scope_rule`,
 		`DROP TABLE scope_setting`,
+		`ALTER TABLE launchpad_request DROP COLUMN name`,
 		`INSERT INTO extensions (id, name, source_url, author, lua_content, update_at, enabled, description, settings)
 			VALUES ('01937d13-9632-72aa-83b9-c10ea1abbdd6', 'compass', 'marasi-internal', 'Steris',
 			'local scope = marasi:scope()
