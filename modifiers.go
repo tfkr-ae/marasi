@@ -225,6 +225,11 @@ func OverrideWaypointsModifier(proxy *Proxy, pair *Pair) error {
 	if pair.Metadata == nil {
 		return ErrMetadataNotFound
 	}
+	if _, pinned := pair.Metadata["connection_id"].(string); pinned {
+		// Launch connections apply waypoints when opened and preserve the
+		// typed Host header unchanged.
+		return nil
+	}
 	req := pair.Request
 	if override, ok := proxy.waypointOverride(getHostPort(req)); ok {
 		pair.Metadata["original_host"] = getHostPort(req)

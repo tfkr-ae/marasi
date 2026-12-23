@@ -45,8 +45,11 @@ func rebuildWireRequest(raw []byte, original *http.Request, wire *wireRequest) (
 	view.RemoteAddr = original.RemoteAddr
 	view.TLS = original.TLS
 	// Checkpoint holds only requests the engine carries, a CONNECT sent
-	// inside a tunnel included, so every one needs the scheme.
-	view.URL.Scheme = original.URL.Scheme
+	// inside a tunnel included, so every one needs the scheme. Preserve an
+	// explicit scheme when an absolute-form edit names one.
+	if view.URL.Scheme == "" {
+		view.URL.Scheme = original.URL.Scheme
+	}
 	// An edit goes where the held request was going: its Host is only a
 	// field. An edit whose request line names a target goes there.
 	if view.URL.Host == "" {

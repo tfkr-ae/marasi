@@ -571,10 +571,15 @@ func NewProxyRequest(pair *Pair) (*domain.ProxyRequest, error) {
 		currentURLHost := req.URL.Host
 		originalHost := ""
 
-		if host, ok := metadata["original_host"].(string); ok && host != "" { // Lua heading override
-			originalHost = host
-		} else if host, ok := metadata["original_host_header"].(string); ok && host != "" { // Waypoint redirect
-			originalHost = host
+		if _, pinned := metadata["connection_id"].(string); !pinned {
+			if host, ok := metadata["original_host"].(string); ok && host != "" { // Waypoint redirect
+				originalHost = host
+			}
+		}
+		if originalHost == "" {
+			if host, ok := metadata["original_host_header"].(string); ok && host != "" { // Lua heading override
+				originalHost = host
+			}
 		}
 
 		if originalHost != "" {

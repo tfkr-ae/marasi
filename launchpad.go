@@ -144,7 +144,7 @@ func (proxy *Proxy) startLaunch(options domain.LaunchOptions) (*launchEntry, err
 			return nil, errors.New("read_timeout is only valid in raw launch mode")
 		}
 		if options.ConnectionID != nil {
-			return nil, errors.New("normal launches on launch connections are not supported")
+			return proxy.startNormalConnectionLaunch(options)
 		}
 	case domain.LaunchModeRaw:
 		return proxy.startRawLaunch(options)
