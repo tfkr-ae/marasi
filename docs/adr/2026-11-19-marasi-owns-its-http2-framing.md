@@ -6,6 +6,8 @@ An HTTP/2 request/response pair is stored and shown in an HTTP/1 text form that 
 
 Text a user writes is sent as typed wherever HPACK can encode it, even when it breaks RFC 9113: uppercase names, `transfer-encoding`, `connection`, or a `content-length` that does not match the body. These are the inputs of HTTP/2 desync testing. A message no one edited is never normalised.
 
+**Amended 2026-12-23 (Armory HTTP/2 `content-length`):** An Armory run over HTTP/2 updates a template's `content-length` value in place to each rendered request's body length in bytes, keeping the field's name, position, spacing, line ending and every other byte, only when the template rendered with its fallback payloads has a single static `content-length` field whose value is a plain decimal number equal to that fallback body's length in bytes and has no `transfer-encoding` field. Any other template — a wrong length, several `content-length` fields, a non-decimal value, a `transfer-encoding` field, no `content-length`, or a payload position on the `content-length` line — is sent as typed, so HTTP/2 desync testing still works unchanged. A rendered request where a payload injected another `content-length`, injected `transfer-encoding`, or pushed the template's `content-length` past a blank line is also sent as typed so nothing the payload wrote is altered. Launchpad launches, Checkpoint edits, HTTP/1.1 runs and message-form Armory templates (which drop `content-length` on HTTP/2) do not change.
+
 ## Considered options
 
 - **`x/net/http2.Server` and `Transport`.** Rejected because the `http.Header` map loses field order and Marasi could not keep the wire form.

@@ -24,6 +24,11 @@ const payloadMarker = "@@"
 type templateCtx struct {
 	// payloads maps zero-based template positions to their current values.
 	payloads map[int]string
+	// output is the builder Execute writes to, read by h2ContentLength to
+	// record where the template's own content-length value lands.
+	output *strings.Builder
+	// cl records the byte range of the template's own content-length value.
+	cl *clSpan
 }
 
 // armoryTemplate is a parsed Armory request template.
@@ -38,6 +43,10 @@ type armoryTemplate struct {
 	// schemas are the protobuf schemas a named message is encoded against
 	// when a request renders; nil reads as none.
 	schemas stream.ProtoSchemas
+	// trackH2ContentLength is set when an HTTP/2 template's fallback has a
+	// static, matching content-length that each rendered request updates in
+	// place.
+	trackH2ContentLength bool
 }
 
 // Payload returns the value assigned to a position or its original fallback.
@@ -271,6 +280,9 @@ func parseFramedTemplate(raw string, framing stream.Framing) (*armoryTemplate, e
 		return nil, err
 	}
 	tmpl.framing = framing
+	if framing == stream.FramingNone {
+		prepareH2ContentLength(tmpl)
+	}
 	return tmpl, nil
 }
 
@@ -297,22 +309,37 @@ func parseExpanded(expanded string) (*armoryTemplate, error) {
 	}, nil
 }
 
-// render executes the template with the provided payload values.
-func (tmpl *armoryTemplate) render(payloads map[int]string) (string, error) {
+// execute runs the compiled Go template and returns the rendered text and any
+// tracked HTTP/2 content-length span.
+func (tmpl *armoryTemplate) execute(payloads map[int]string) (string, clSpan, error) {
 	var output strings.Builder
-
+	var cl clSpan
 	err := tmpl.template.Execute(&output, templateCtx{
 		payloads: payloads,
+		output:   &output,
+		cl:       &cl,
 	})
 	if err != nil {
-		return "", fmt.Errorf("rendering armory template: %w", err)
+		return "", clSpan{}, fmt.Errorf("rendering armory template: %w", err)
 	}
-	if tmpl.framing == stream.FramingNone {
-		return output.String(), nil
-	}
-	raw, err := encodeMessageForm(output.String(), tmpl.framing, tmpl.schemas)
+	return output.String(), cl, nil
+}
+
+// render executes the template with the provided payload values.
+func (tmpl *armoryTemplate) render(payloads map[int]string) (string, error) {
+	raw, cl, err := tmpl.execute(payloads)
 	if err != nil {
-		return "", &messageError{err: err}
+		return "", err
+	}
+	if tmpl.framing != stream.FramingNone {
+		encoded, err := encodeMessageForm(raw, tmpl.framing, tmpl.schemas)
+		if err != nil {
+			return "", &messageError{err: err}
+		}
+		return encoded, nil
+	}
+	if tmpl.trackH2ContentLength {
+		raw = adjustH2ContentLength(raw, cl)
 	}
 	return raw, nil
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -205,6 +206,137 @@ func TestProxy_LaunchOverH2(t *testing.T) {
 		}
 		if d := direction(t, metadata, "request"); d["framing"] != "grpc" || d["ending"] != "complete" {
 			t.Fatalf("metadata.streamed.request\nwanted:\ngrpc, complete\ngot:\n%v", d)
+		}
+	})
+
+	t.Run("should update a matching HTTP/2 Armory content-length for each payload length and keep name case and position", func(t *testing.T) {
+		origin := newH2TestOrigin(t)
+		runID := uuid.Must(uuid.NewV7())
+		h := startViewHarness(t, viewHarnessConfig{secureOrigin: true, options: []func(*Proxy) error{liveArmoryRun(runID)}})
+		configDir := t.TempDir()
+		wordlists, err := wordlist.NewManager(configDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		payloads := []string{"a", "hello world!", "é🌍", ""}
+		if err := os.WriteFile(filepath.Join(configDir, "wordlists", "words.txt"), []byte(strings.Join(payloads, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		run := &domain.ArmoryRun{
+			ID:               runID,
+			TemplateSnapshot: "POST /echo HTTP/2\r\n:authority: " + origin.addr + "\r\nContent-Length: 5\r\nx-after: keep\r\n\r\n@@hello@@",
+			UseHTTPS:         true,
+			Wordlists:        []string{"words.txt"},
+			Status:           domain.ArmoryRunDraft,
+			AttackType:       domain.ArmoryAttackHarpoon,
+			MaxConcurrent:    1,
+		}
+		repo := &wireArmoryRepository{run: run, updates: make(chan domain.ArmoryRunStatus, 4)}
+		manager, err := armory.NewManager(repo, wordlists, h.proxy.SendArmoryRequest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := manager.StartRun(run.ID); err != nil {
+			t.Fatalf("StartRun() returned unexpected error: %v", err)
+		}
+
+		for _, payload := range payloads {
+			upstream := origin.accept(t)
+			id := upstream.nthStream(t, 0)
+			request := upstream.stream(t, id)
+			wantFields := h2Fields{
+				{":method", "POST", false}, {":path", "/echo", false}, {":authority", origin.addr, false}, {":scheme", "https", false},
+				{"Content-Length", strconv.Itoa(len(payload)), false}, {"x-after", "keep", false},
+			}
+			if len(request.headers) != 1 || !equalFields(request.headers[0], wantFields) || string(request.data) != payload {
+				t.Fatalf("the origin's request for payload %q\nwanted:\n%v %q\ngot:\n%v %q", payload, wantFields, payload, request.headers, request.data)
+			}
+			upstream.headers(id, true, ":status", "200")
+		}
+
+		for status := range repo.updates {
+			if status == domain.ArmoryRunCompleted {
+				break
+			}
+			if status != domain.ArmoryRunInProgress {
+				t.Fatalf("the run\nwanted:\ncomplete\ngot:\n%s", status)
+			}
+		}
+	})
+
+	t.Run("should send a deliberately wrong HTTP/2 Armory content-length as typed", func(t *testing.T) {
+		origin := newH2TestOrigin(t)
+		runID := uuid.Must(uuid.NewV7())
+		h := startViewHarness(t, viewHarnessConfig{secureOrigin: true, options: []func(*Proxy) error{liveArmoryRun(runID)}})
+		configDir := t.TempDir()
+		wordlists, err := wordlist.NewManager(configDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(configDir, "wordlists", "words.txt"), []byte("longer payload\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		run := &domain.ArmoryRun{
+			ID:               runID,
+			TemplateSnapshot: "POST /desync HTTP/2\r\n:authority: " + origin.addr + "\r\ncontent-length: 99\r\n\r\n@@hello@@",
+			UseHTTPS:         true,
+			Wordlists:        []string{"words.txt"},
+			Status:           domain.ArmoryRunDraft,
+			AttackType:       domain.ArmoryAttackHarpoon,
+			MaxConcurrent:    1,
+		}
+		repo := &wireArmoryRepository{run: run, updates: make(chan domain.ArmoryRunStatus, 4)}
+		manager, err := armory.NewManager(repo, wordlists, h.proxy.SendArmoryRequest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := manager.StartRun(run.ID); err != nil {
+			t.Fatalf("StartRun() returned unexpected error: %v", err)
+		}
+
+		upstream := origin.accept(t)
+		id := upstream.nthStream(t, 0)
+		request := upstream.stream(t, id)
+		wantFields := h2Fields{
+			{":method", "POST", false}, {":path", "/desync", false}, {":authority", origin.addr, false}, {":scheme", "https", false},
+			{"content-length", "99", false},
+		}
+		if len(request.headers) != 1 || !equalFields(request.headers[0], wantFields) || string(request.data) != "longer payload" {
+			t.Fatalf("the origin's request\nwanted:\n%v %q\ngot:\n%v %q", wantFields, "longer payload", request.headers, request.data)
+		}
+		upstream.headers(id, true, ":status", "200")
+
+		for status := range repo.updates {
+			if status == domain.ArmoryRunCompleted {
+				break
+			}
+			if status != domain.ArmoryRunInProgress {
+				t.Fatalf("the run\nwanted:\ncomplete\ngot:\n%s", status)
+			}
+		}
+	})
+
+	t.Run("should keep sending a wrong content-length on an HTTP/2 launchpad launch as typed", func(t *testing.T) {
+		origin := newH2TestOrigin(t)
+		h := startViewHarness(t, viewHarnessConfig{secureOrigin: true})
+		raw := "POST /launch HTTP/2\r\n:scheme: https\r\n:authority: " + origin.addr + "\r\ncontent-length: 99\r\n\r\nbody"
+
+		done := launchH2(t, h, raw)
+		upstream := origin.accept(t)
+		id := upstream.nthStream(t, 0)
+		request := upstream.stream(t, id)
+		upstream.headers(id, true, ":status", "200")
+
+		want := h2Fields{
+			{":method", "POST", false}, {":path", "/launch", false},
+			{":scheme", "https", false}, {":authority", origin.addr, false},
+			{"content-length", "99", false},
+		}
+		if len(request.headers) != 1 || !equalFields(request.headers[0], want) || string(request.data) != "body" {
+			t.Fatalf("the origin's request\nwanted:\n%v %q\ngot:\n%v %q", want, "body", request.headers, request.data)
+		}
+		if launch := waitLaunch(t, done); launch.Status != domain.LaunchCompleted {
+			t.Fatalf("the launch\nwanted:\ncompleted\ngot:\n%+v", launch)
 		}
 	})
 
