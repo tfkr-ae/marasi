@@ -46,7 +46,7 @@ type LaunchpadRepository interface {
 	DeleteLaunchpad(launchpadID uuid.UUID) error
 
 	// GetLaunchpadRequests retrieves traffic summaries for requests linked
-	// to a launchpad that match a traffic query and are not hidden by a
+	// to a launchpad, each with its EntryName, that match a traffic query and are not hidden by a
 	// content-type exclusion, in the AIP-132 orderBy order (see
 	// TrafficQuery.OrderBy). An empty orderBy lists them in entry order. An
 	// empty query matches every linked request. complete reports, for each
@@ -56,6 +56,7 @@ type LaunchpadRepository interface {
 	GetLaunchpadRequests(id uuid.UUID, query string, exclusion []string, orderBy string) (items []*RequestResponseSummary, complete map[JobName]bool, err error)
 
 	// LinkRequestToLaunchpad makes a request the launchpad's last entry.
+	// The entry's name starts as the pair's path with its query.
 	// It returns ErrLaunchpadAlreadyLinked, and leaves the entry in its
 	// place, if the request is already an entry, and an error if either the
 	// request or the launchpad does not exist.
@@ -69,7 +70,7 @@ type LaunchpadRepository interface {
 
 	// MoveLaunchpadEntries moves entries in one transaction (docs/adr/2026-10-18-launchpad-entry-order-is-a-fractional-key-on-the-link.md) and
 	// returns the moved pair ids, deduplicated, in their new entry order.
-	// Only the moved entries change place. Moved to another launchpad, the
+	// Only the moved entries change place, and they keep their names. Moved to another launchpad, the
 	// pairs leave the source; a move never copies. It refuses the whole
 	// move, and changes nothing, with ErrLaunchpadNotFound if the source or
 	// the target launchpad does not exist, ErrLaunchpadNotLinked if a pair

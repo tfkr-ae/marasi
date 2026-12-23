@@ -110,7 +110,11 @@ var launchpadGetCmd = &cobra.Command{
 launchpad gains goes last.
 
 --query (-q) takes the same AIP-160 query as marasi traffic list and keeps
-only the entries that match it. See marasi traffic list --help for the fields.`,
+only the entries that match it. See marasi traffic list --help for the fields.
+
+With --json each entry also has a name, which belongs to the entry in this
+launchpad and starts as the pair's path with its query. It is empty when the
+entry has no name.`,
 	Example: `  marasi launchpad get UUID -q 'response_body:"token" AND status_code >= 500'`,
 	Args:    cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {

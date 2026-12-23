@@ -32,9 +32,15 @@ type launchpadList struct {
 	Items []launchpadListItem `json:"items"`
 }
 
+// launchpadEntry is one entry in the GET /launchpad/{id} response body.
+type launchpadEntry struct {
+	trafficSummary
+	Name string `json:"name"` // the entry's name in this launchpad; empty if none
+}
+
 type launchpadDetail struct {
 	launchpadSummary
-	Items []trafficSummary `json:"items"`
+	Items []launchpadEntry `json:"items"`
 	Index trafficIndex     `json:"index"`
 	// Sitemap is set when the query has a sitemap condition.
 	Sitemap *jobCompleteness `json:"sitemap,omitempty"`
@@ -162,9 +168,13 @@ func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, proxy *marasi.Proxy, e
 			writeLaunchpadRepositoryError(w, r, err)
 			return
 		}
+		entries := make([]launchpadEntry, 0, len(members))
+		for _, member := range members {
+			entries = append(entries, launchpadEntry{trafficSummary: trafficSummaryFromDomain(member), Name: member.EntryName})
+		}
 		writeJSON(w, r, http.StatusOK, launchpadDetail{
 			launchpadSummary: launchpadSummaryFromDomain(launchpad),
-			Items:            trafficListFromSummaries(members, nil).Items,
+			Items:            entries,
 			Index:            trafficIndex{Complete: searchComplete(complete)},
 			Sitemap:          sitemapCompleteness(complete),
 		})

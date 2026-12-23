@@ -28,6 +28,13 @@ type dbLaunchpad struct {
 	LastStatusCode  sql.NullInt64  `db:"last_status_code"`  // Newest entry's status code; NULL if none.
 }
 
+// dbLaunchpadEntry is a launchpad entry's summary with its name in the
+// launchpad.
+type dbLaunchpadEntry struct {
+	dbRequestResponseSummary
+	Name string `db:"entry_name"`
+}
+
 // toDomainLaunchpad converts a dbLaunchpad to a domain.Launchpad.
 func toDomainLaunchpad(dbLaunchpad *dbLaunchpad) *domain.Launchpad {
 	launchpad := &domain.Launchpad{
@@ -156,8 +163,9 @@ func (repo *Repository) DeleteLaunchpad(launchpadID uuid.UUID) error {
 // match trafficQuery and are not hidden by exclusion, in the orderBy order
 // that ListTraffic uses, or in entry order (docs/adr/2026-10-18-launchpad-entry-order-is-a-fractional-key-on-the-link.md) when orderBy is empty, with the
 // completeness of each background job the answer depends on, as ListTraffic
-// reports it. The read is the launchpad's membership plus the translated
-// traffic query and the exclusion. An invalid query, exclusion or orderBy
+// reports it. Each item's EntryName is its name in this launchpad. The read
+// is the launchpad's membership plus the translated traffic query and the
+// exclusion. An invalid query, exclusion or orderBy
 // returns a *domain.QueryError.
 func (repo *Repository) GetLaunchpadRequests(id uuid.UUID, trafficQuery string, exclusion []string, orderBy string) ([]*domain.RequestResponseSummary, map[domain.JobName]bool, error) {
 	order := `(SELECT position FROM launchpad_request WHERE request_id = request.id AND launchpad_id = ?)`
@@ -181,9 +189,12 @@ func (repo *Repository) GetLaunchpadRequests(id uuid.UUID, trafficQuery string, 
 	match.add(launchpadMember, id)
 	match.conditions = append(match.conditions, matching.conditions...)
 	match.args = append(match.args, matching.args...)
-	query := `SELECT ` + trafficSummaryColumns + trafficSummarySource + match.where() + ` ORDER BY ` + order
+	query := `SELECT ` + trafficSummaryColumns + `,
+		(SELECT name FROM launchpad_request WHERE request_id = request.id AND launchpad_id = ?) AS entry_name` +
+		trafficSummarySource + match.where() + ` ORDER BY ` + order
+	args := slices.Concat([]any{id}, match.args, orderArgs)
 
-	var dbRequests []*dbRequestResponseSummary
+	var dbRequests []*dbLaunchpadEntry
 	var jobs map[domain.JobName]bool
 	var matchedByID map[uuid.UUID][]string
 	err = repo.inReadTx(func(tx *sqlx.Tx) error {
@@ -192,7 +203,7 @@ func (repo *Repository) GetLaunchpadRequests(id uuid.UUID, trafficQuery string, 
 			return err
 		}
 		jobs = read
-		if err := tx.Select(&dbRequests, query, append(slices.Clone(match.args), orderArgs...)...); err != nil {
+		if err := tx.Select(&dbRequests, query, args...); err != nil {
 			return err
 		}
 		if matching.provenance.hasAny() && len(dbRequests) > 0 {
@@ -216,7 +227,8 @@ func (repo *Repository) GetLaunchpadRequests(id uuid.UUID, trafficQuery string, 
 
 	domainRequests := make([]*domain.RequestResponseSummary, len(dbRequests))
 	for i, dbReq := range dbRequests {
-		item := toDomainRequestResponseSummary(dbReq)
+		item := toDomainRequestResponseSummary(&dbReq.dbRequestResponseSummary)
+		item.EntryName = dbReq.Name
 		if matchedByID != nil {
 			item.MatchedIn = matchedByID[item.ID]
 		}
@@ -242,7 +254,7 @@ func (repo *Repository) LinkRequestToLaunchpad(requestID uuid.UUID, launchpadID 
 		if err != nil {
 			return err
 		}
-		return insertEntries(tx, launchpadID, []uuid.UUID{requestID}, keys)
+		return insertEntries(tx, launchpadID, []uuid.UUID{requestID}, keys, nil)
 	})
 	if errors.Is(err, domain.ErrLaunchpadAlreadyLinked) {
 		return err
@@ -277,15 +289,19 @@ func keysBetween(previous, next string, n int) ([]string, error) {
 }
 
 // insertEntries links each of requestIDs to the launchpad with the
-// entry-order key of the same index in keys.
-func insertEntries(tx *sqlx.Tx, launchpadID uuid.UUID, requestIDs []uuid.UUID, keys []string) error {
-	insert, err := tx.Prepare(`INSERT INTO launchpad_request (request_id, launchpad_id, position) VALUES (?, ?, ?)`)
+// entry-order key of the same index in keys. An entry takes its name from
+// names, which moved entries bring with them; one that is not in names is
+// named after its pair's path.
+func insertEntries(tx *sqlx.Tx, launchpadID uuid.UUID, requestIDs []uuid.UUID, keys []string, names map[uuid.UUID]string) error {
+	insert, err := tx.Prepare(`INSERT INTO launchpad_request (request_id, launchpad_id, position, name)
+		VALUES (?1, ?2, ?3, coalesce(?4, (SELECT path FROM request WHERE id = ?1), ''))`)
 	if err != nil {
 		return err
 	}
 	defer insert.Close()
 	for i, id := range requestIDs {
-		if _, err := insert.Exec(id, launchpadID, keys[i]); err != nil {
+		name, named := names[id]
+		if _, err := insert.Exec(id, launchpadID, keys[i], sql.NullString{String: name, Valid: named}); err != nil {
 			return err
 		}
 	}
@@ -315,8 +331,9 @@ func (repo *Repository) UnlinkRequestFromLaunchpad(requestID uuid.UUID, launchpa
 
 // MoveLaunchpadEntries moves entries in one transaction, as
 // domain.LaunchpadRepository describes. The moved links are deleted from the
-// source and inserted into the target with new keys between the keys of the
-// target's entry before BeforeID and BeforeID, or after its last entry. It
+// source and inserted into the target, names included, with new keys between
+// the keys of the target's entry before BeforeID and BeforeID, or after its
+// last entry. It
 // does not check for pending launches; Proxy.MoveLaunchpadEntries does
 // (docs/adr/2026-10-18-a-pending-launchs-pair-stays-in-its-launchpad.md).
 func (repo *Repository) MoveLaunchpadEntries(move domain.LaunchpadMove) ([]uuid.UUID, error) {
@@ -339,12 +356,21 @@ func (repo *Repository) MoveLaunchpadEntries(move domain.LaunchpadMove) ([]uuid.
 		if len(requested) == 0 {
 			return nil
 		}
-		query, args, err = sqlx.In(`SELECT request_id FROM launchpad_request WHERE launchpad_id = ? AND request_id IN (?) ORDER BY position`, move.SourceID, requested)
+		query, args, err = sqlx.In(`SELECT request_id, name FROM launchpad_request WHERE launchpad_id = ? AND request_id IN (?) ORDER BY position`, move.SourceID, requested)
 		if err != nil {
 			return err
 		}
-		if err := tx.Select(&moved, tx.Rebind(query), args...); err != nil {
+		var links []struct {
+			RequestID uuid.UUID `db:"request_id"`
+			Name      string    `db:"name"`
+		}
+		if err := tx.Select(&links, tx.Rebind(query), args...); err != nil {
 			return err
+		}
+		names := make(map[uuid.UUID]string, len(links))
+		for _, link := range links {
+			moved = append(moved, link.RequestID)
+			names[link.RequestID] = link.Name
 		}
 		if len(moved) != len(requested) {
 			return domain.ErrLaunchpadNotLinked
@@ -377,7 +403,7 @@ func (repo *Repository) MoveLaunchpadEntries(move domain.LaunchpadMove) ([]uuid.
 		if err != nil {
 			return err
 		}
-		return insertEntries(tx, move.TargetID, moved, keys)
+		return insertEntries(tx, move.TargetID, moved, keys, names)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("moving launchpad entries: %w", err)

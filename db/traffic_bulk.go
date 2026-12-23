@@ -202,7 +202,7 @@ func appendEntries(tx *sqlx.Tx, launchpadID uuid.UUID, selected string, args []a
 	if err != nil {
 		return 0, err
 	}
-	if err := insertEntries(tx, launchpadID, ids, keys); err != nil {
+	if err := insertEntries(tx, launchpadID, ids, keys, nil); err != nil {
 		return 0, fmt.Errorf("linking traffic to launchpad %s: %w", launchpadID, err)
 	}
 	return len(ids), nil

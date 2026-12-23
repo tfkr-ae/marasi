@@ -214,6 +214,10 @@ _Avoid_: Repeater, folder, tag
 A request/response pair linked to a launchpad. The same pair can be an entry in several launchpads.
 _Avoid_: item, member row, copy
 
+**Entry name**:
+What a launchpad entry is called in its launchpad. It starts as the pair's path with its query, belongs to the entry rather than the pair, and stays with the entry when it moves. An entry with no name is shown by its path.
+_Avoid_: title, label, URL
+
 **Entry order**:
 The order of a launchpad's entries, which changes only when a researcher moves entries. Every entry a launchpad gains goes last.
 _Avoid_: sort order, position, original order
