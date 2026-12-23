@@ -98,14 +98,38 @@ func originALPN(ctx context.Context) []string {
 	return []string{domain.ProtocolHTTP1}
 }
 
+// originSNIKey carries, on a dial's context, an explicit SNI override for the
+// origin's TLS handshake and certificate verification.
+type originSNIKey struct{}
+
+// withOriginSNI asks origin TLS handshakes under ctx to send sni as ServerName
+// and verify the origin certificate against sni. An empty sni leaves default
+// derivation from the dial address unchanged.
+func withOriginSNI(ctx context.Context, sni string) context.Context {
+	if sni == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, originSNIKey{}, sni)
+}
+
+// originSNI returns the explicit SNI override on ctx, or "" when unset.
+func originSNI(ctx context.Context) string {
+	sni, _ := ctx.Value(originSNIKey{}).(string)
+	return sni
+}
+
 // handshakeOrigin runs client's handshake with the origin at addr over conn,
 // opened through route. A failure over the TLS version is errOutdatedTLS. An origin certificate that does not verify against
 // the system roots plus the route's CA is accepted, and the *originTLSConn it
 // returns says why. It closes conn when the handshake fails.
 func handshakeOrigin(ctx context.Context, conn net.Conn, addr string, route *Route, client originTLSClient) (net.Conn, error) {
-	sniHost, _, err := net.SplitHostPort(addr)
-	if err != nil {
-		sniHost = addr
+	sniHost := originSNI(ctx)
+	if sniHost == "" {
+		var err error
+		sniHost, _, err = net.SplitHostPort(addr)
+		if err != nil {
+			sniHost = addr
+		}
 	}
 
 	roots, err := route.rootCAs()

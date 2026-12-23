@@ -8,10 +8,16 @@ import (
 	"errors"
 	"net"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/tfkr-ae/marasi/domain"
 )
+
+// originSNIHeader carries an explicit origin TLS SNI override on a self-client
+// CONNECT request. CONNECT never leaves the proxy listener, and the header is
+// honoured only for the proxy's own client connections.
+const originSNIHeader = "x-marasi-origin-sni"
 
 // MITM on Marasi's own engine: the client leg's TLS, inside a CONNECT or sent
 // straight to the listener. The handshake is origin first
@@ -61,7 +67,7 @@ type handshakeDial struct {
 // connection then carries the client's requests over TLS, which prepare
 // marks https, and protocol is what was negotiated. It reports whether the
 // handshake succeeded.
-func (c *h1Conn) intercept(connectHost string) bool {
+func (c *h1Conn) intercept(connectHost, explicitSNI string) bool {
 	if c.engine.leaves == nil {
 		return false
 	}
@@ -69,7 +75,7 @@ func (c *h1Conn) intercept(connectHost string) bool {
 	config := c.engine.leaves.config(connectHost)
 	base := config.Clone()
 	config.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
-		dialled = c.dialHandshakeOrigin(hello, connectHost)
+		dialled = c.dialHandshakeOrigin(hello, connectHost, explicitSNI)
 		if c.ownH2Only(hello.SupportedProtos) {
 			refuseNonH2Origin(dialled)
 		}
@@ -107,7 +113,7 @@ func (c *h1Conn) intercept(connectHost string) bool {
 // current route: the CONNECT authority, or the SNI on port 443 for TLS sent
 // straight to the listener, either one sent to its waypoint when it has
 // one. It offers the origin the client's ALPN list.
-func (c *h1Conn) dialHandshakeOrigin(hello *tls.ClientHelloInfo, connectHost string) *handshakeDial {
+func (c *h1Conn) dialHandshakeOrigin(hello *tls.ClientHelloInfo, connectHost, explicitSNI string) *handshakeDial {
 	proxy := c.engine.proxy
 	offered := hello.SupportedProtos
 	addr := connectHost
@@ -121,7 +127,20 @@ func (c *h1Conn) dialHandshakeOrigin(hello *tls.ClientHelloInfo, connectHost str
 	if override, ok := proxy.waypointOverride(addr); ok {
 		addr = override
 	}
-	ctx, cancel := context.WithTimeout(withOriginALPN(c.ctx, offered), tlsHandshakeTimeout)
+	dialCtx := withOriginALPN(c.ctx, offered)
+	if explicitSNI != "" {
+		dialCtx = withOriginSNI(dialCtx, explicitSNI)
+	} else if connectHost != "" && hello.ServerName != "" {
+		connectHostName := connectHost
+		if host, _, err := net.SplitHostPort(connectHost); err == nil {
+			connectHostName = host
+		}
+		connectHostName = strings.Trim(connectHostName, "[]")
+		if !strings.EqualFold(hello.ServerName, connectHostName) {
+			dialCtx = withOriginSNI(dialCtx, hello.ServerName)
+		}
+	}
+	ctx, cancel := context.WithTimeout(dialCtx, tlsHandshakeTimeout)
 	defer cancel()
 	conn, err := proxy.dialOrigin(ctx, "https", addr)
 	if err != nil {

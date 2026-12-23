@@ -3,6 +3,7 @@ package marasi
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -66,7 +67,22 @@ type launchOutcomeWrite struct {
 // launch completes at the handshake, and the client body stays open until the
 // peer closes, CloseWebSocket is used, or the proxy shuts down.
 func (proxy *Proxy) Launch(raw string, launchpadID string, useHttps bool) (uuid.UUID, error) {
-	entry, err := proxy.startLaunch(raw, launchpadID, useHttps)
+	launchpad, err := uuid.Parse(launchpadID)
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("parsing launchpad id: %w", err)
+	}
+	return proxy.LaunchWithOptions(domain.LaunchOptions{
+		Raw:         []byte(raw),
+		LaunchpadID: launchpad,
+		Mode:        domain.LaunchModeNormal,
+		UseHTTPS:    useHttps,
+	})
+}
+
+// LaunchWithOptions starts a launch configured by options and returns the
+// launch id once accepted.
+func (proxy *Proxy) LaunchWithOptions(options domain.LaunchOptions) (uuid.UUID, error) {
+	entry, err := proxy.startLaunch(options)
 	if err != nil {
 		return uuid.Nil, err
 	}
@@ -79,7 +95,22 @@ func (proxy *Proxy) Launch(raw string, launchpadID string, useHttps bool) (uuid.
 //
 // Errors from starting the launch are returned at once, as from Launch.
 func (proxy *Proxy) LaunchSync(ctx context.Context, raw string, launchpadID string, useHttps bool) (domain.Launch, error) {
-	entry, err := proxy.startLaunch(raw, launchpadID, useHttps)
+	launchpad, err := uuid.Parse(launchpadID)
+	if err != nil {
+		return domain.Launch{}, fmt.Errorf("parsing launchpad id: %w", err)
+	}
+	return proxy.LaunchSyncWithOptions(ctx, domain.LaunchOptions{
+		Raw:         []byte(raw),
+		LaunchpadID: launchpad,
+		Mode:        domain.LaunchModeNormal,
+		UseHTTPS:    useHttps,
+	})
+}
+
+// LaunchSyncWithOptions starts a launch configured by options and waits for it
+// to reach a terminal state, cancelling the launch if ctx is cancelled first.
+func (proxy *Proxy) LaunchSyncWithOptions(ctx context.Context, options domain.LaunchOptions) (domain.Launch, error) {
+	entry, err := proxy.startLaunch(options)
 	if err != nil {
 		return domain.Launch{}, err
 	}
@@ -95,18 +126,42 @@ func (proxy *Proxy) LaunchSync(ctx context.Context, raw string, launchpadID stri
 
 // startLaunch accepts a launch, sends it in the background, and returns its
 // registry entry, which stays readable after the launch leaves the registry.
-func (proxy *Proxy) startLaunch(raw string, launchpadID string, useHttps bool) (*launchEntry, error) {
-	launchpad, err := uuid.Parse(launchpadID)
-	if err != nil {
-		return nil, fmt.Errorf("parsing launchpad id: %w", err)
+func (proxy *Proxy) startLaunch(options domain.LaunchOptions) (*launchEntry, error) {
+	if options.LaunchpadID == uuid.Nil {
+		return nil, errors.New("parsing launchpad id: launchpad id is required")
 	}
-	request, err := readRawRequest(raw, useHttps)
+	mode := options.Mode
+	if mode == "" {
+		mode = domain.LaunchModeNormal
+	}
+	if mode != domain.LaunchModeNormal {
+		return nil, fmt.Errorf("unsupported launch mode %q", mode)
+	}
+	if options.ConnectionID != nil {
+		return nil, errors.New("launch connections are not supported")
+	}
+	if options.ReadTimeout != nil {
+		return nil, errors.New("read_timeout is only valid in raw launch mode")
+	}
+
+	var target *domain.LaunchTarget
+	useHTTPS := options.UseHTTPS
+	if options.Target != nil {
+		normalized, err := options.Target.Normalize()
+		if err != nil {
+			return nil, err
+		}
+		target = &normalized
+		useHTTPS = normalized.TLS
+	}
+
+	request, err := readRawRequestWithTarget(string(options.Raw), useHTTPS, target)
 	if err != nil {
 		return nil, err
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	entry, err := proxy.registerLaunch(launchpad, cancel)
+	entry, err := proxy.registerLaunch(options.LaunchpadID, cancel)
 	if err != nil {
 		cancel()
 		return nil, err
@@ -122,8 +177,21 @@ func (proxy *Proxy) startLaunch(raw string, launchpadID string, useHttps bool) (
 	proxy.launchMu.Unlock()
 
 	var internal [][2]string
+	headerMetadata := make(map[string]any)
 	if marasiws.IsUpgradeRequest(request.view) {
-		internal = append(internal, [2]string{"x-marasi-metadata", `{"websocket.held_by":"launchpad"}`})
+		headerMetadata["websocket.held_by"] = "launchpad"
+	}
+	if target != nil {
+		headerMetadata["target"] = target.Metadata()
+	}
+	if len(headerMetadata) > 0 {
+		encoded, err := json.Marshal(headerMetadata)
+		if err != nil {
+			proxy.removeLaunch(entry.launch.ID)
+			cancel()
+			return nil, fmt.Errorf("encoding launch metadata: %w", err)
+		}
+		internal = append(internal, [2]string{"x-marasi-metadata", string(encoded)})
 	}
 	internal = append(internal, [2]string{launchIDHeader, entry.launch.ID.String()})
 
@@ -140,6 +208,9 @@ func (proxy *Proxy) startLaunch(raw string, launchpadID string, useHttps bool) (
 func launchedRequest(request *rawRequest, launch domain.Launch) (*domain.ProxyRequest, error) {
 	metadata := make(map[string]any)
 	setLaunchMetadata(metadata, launch)
+	if request.target != nil {
+		metadata["target"] = request.target.Metadata()
+	}
 	launched, err := NewProxyRequest(&Pair{
 		Request:     request.view,
 		requestWire: request.wire(),

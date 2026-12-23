@@ -218,7 +218,7 @@ func (c *h1Conn) serve() {
 	// preface is h2c by prior knowledge (h2engine_h2c.go).
 	switch c.opening() {
 	case openingTLS:
-		if !c.intercept("") {
+		if !c.intercept("", "") {
 			return
 		}
 	case openingH2C:
@@ -331,7 +331,11 @@ func (c *h1Conn) connect(head *h1.RequestHead) bool {
 	}
 	switch {
 	case first[0] == 0x16:
-		if !c.intercept(req.URL.Host) {
+		var explicitSNI string
+		if c.engine.proxy.isSelfClientConnection(c.conn.RemoteAddr().String()) {
+			explicitSNI = req.Header.Get(originSNIHeader)
+		}
+		if !c.intercept(req.URL.Host, explicitSNI) {
 			return false
 		}
 	case c.startsPriorKnowledge():

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/tfkr-ae/marasi/domain"
 )
 
 var launchpadCreateName string
@@ -29,6 +30,10 @@ var launchpadLaunchScheme string
 var launchpadLaunchRawFile string
 var launchpadLaunchDetach bool
 var launchpadLaunchFraming string
+var launchpadLaunchHost string
+var launchpadLaunchPort int
+var launchpadLaunchTLS bool
+var launchpadLaunchSNI string
 var launchpadGetQuery string
 var launchpadGetExclude []string
 var launchpadGetOrderBy string
@@ -36,13 +41,21 @@ var launchpadMoveBefore string
 var launchpadMoveTarget string
 var launchpadSearchQuery string
 
+type launchpadTargetRequest struct {
+	Host string `json:"host"`
+	Port *int   `json:"port,omitempty"`
+	TLS  bool   `json:"tls"`
+	SNI  string `json:"sni,omitempty"`
+}
+
 type launchpadRequest struct {
-	Name        *string `json:"name,omitempty"`
-	Description *string `json:"description,omitempty"`
-	RequestID   *string `json:"request_id,omitempty"`
-	Raw         *string `json:"raw,omitempty"`
-	Scheme      *string `json:"scheme,omitempty"`
-	Framing     *string `json:"framing,omitempty"`
+	Name        *string                 `json:"name,omitempty"`
+	Description *string                 `json:"description,omitempty"`
+	RequestID   *string                 `json:"request_id,omitempty"`
+	Raw         *string                 `json:"raw,omitempty"`
+	Scheme      *string                 `json:"scheme,omitempty"`
+	Framing     *string                 `json:"framing,omitempty"`
+	Target      *launchpadTargetRequest `json:"target,omitempty"`
 
 	RequestIDs        []string `json:"request_ids,omitempty"`
 	TargetLaunchpadID *string  `json:"target_launchpad_id,omitempty"`
@@ -61,11 +74,14 @@ func init() {
 	launchpadUpdateCmd.Flags().StringVar(&launchpadUpdateDescription, "description", "", "Launchpad description")
 	launchpadLinkCmd.Flags().StringVar(&launchpadLinkRequest, "request", "", "UUID of the request/response pair")
 	launchpadLinkCmd.MarkFlagRequired("request")
-	launchpadLaunchCmd.Flags().StringVar(&launchpadLaunchScheme, "scheme", "", "Request scheme: http or https. Required")
+	launchpadLaunchCmd.Flags().StringVar(&launchpadLaunchScheme, "scheme", "", "Request scheme: http or https. Required unless --host is set; must agree with --tls when both are set")
 	launchpadLaunchCmd.Flags().StringVar(&launchpadLaunchRawFile, "raw-file", "", "Read the raw HTTP request from a file. If omitted, read it from stdin")
 	launchpadLaunchCmd.Flags().BoolVar(&launchpadLaunchDetach, "detach", false, "Print the launch id and pending status, and return without waiting for the launch to finish")
 	launchpadLaunchCmd.Flags().StringVar(&launchpadLaunchFraming, "framing", "", "The raw request's body is a message-form body to encode for this framing: grpc, grpc-web or connect. Empty sends the raw bytes as given")
-	launchpadLaunchCmd.MarkFlagRequired("scheme")
+	launchpadLaunchCmd.Flags().StringVar(&launchpadLaunchHost, "host", "", "Explicit launch target host (separates where Marasi connects from the request's Host or :authority header)")
+	launchpadLaunchCmd.Flags().IntVar(&launchpadLaunchPort, "port", 0, "Explicit launch target port (1-65535; defaults to 443 with --tls and 80 without). Requires --host")
+	launchpadLaunchCmd.Flags().BoolVar(&launchpadLaunchTLS, "tls", false, "Connect to --host over TLS. Requires --host")
+	launchpadLaunchCmd.Flags().StringVar(&launchpadLaunchSNI, "sni", "", "Explicit TLS SNI override for --host. Requires --host and --tls")
 	launchpadMoveCmd.Flags().StringVar(&launchpadMoveBefore, "before", "", "UUID of the entry to place the moved entries before. If omitted, they go after the last entry")
 	launchpadMoveCmd.Flags().StringVar(&launchpadMoveTarget, "target", "", "UUID of the launchpad to move the entries to. If omitted, the entries stay in their launchpad")
 	launchpadCmd.AddCommand(launchpadCreateCmd, launchpadListCmd, launchpadGetCmd, launchpadSearchCmd, launchpadUpdateCmd, launchpadDeleteCmd, launchpadLinkCmd, launchpadUnlinkCmd, launchpadMoveCmd, launchpadLaunchCmd, launchpadPendingCmd, launchpadStatusCmd, launchpadCancelCmd)
@@ -276,12 +292,59 @@ var launchpadMoveCmd = &cobra.Command{
 var launchpadLaunchCmd = &cobra.Command{
 	Use:   "launch UUID",
 	Short: "Launch a raw HTTP working copy and wait for its outcome",
-	Long:  "Launch a raw HTTP working copy for a launchpad. Pass --raw-file or piped stdin. Set --scheme to http or https. The launch id is the UUID of the traffic pair the launch creates.\n\nBy default the command waits until the launch ends and prints its final record: completed, cancelled, or failed with a reason. A failed launch exits non-zero. An interrupt (Ctrl-C or SIGTERM) while waiting cancels the launch and prints the cancelled record. If the launch finished before the cancel took effect, the command exits non-zero and reports the launch's final status.\n\nWith --detach the command prints the launch id and its pending status, and returns without waiting. Use launchpad cancel to cancel a detached launch.\n\nWith --framing grpc, grpc-web or connect, the body is a message-form body, as traffic request --form prints it: each message in its text form under a separator naming its form. The instance encodes each message, a named one against the schema for the request's path, and rebuilds every envelope and length before sending. A body that does not encode is refused with the message, line and column, and nothing is sent. Without --framing the raw bytes are sent as given.\n\nWith --json the command writes one JSON value: the final launch record, the start response with --detach, or an error.",
+	Long:  "Launch a raw HTTP working copy for a launchpad. Pass --raw-file or piped stdin. Set --scheme to http or https, or pass an explicit launch target with --host [--port] [--tls] [--sni]. The launch id is the UUID of the traffic pair the launch creates.\n\nAn explicit launch target separates where Marasi connects from the Host or :authority header in the request. --port defaults to 443 with --tls and 80 without. When --host is given, --scheme is optional and must agree with --tls if set.\n\nBy default the command waits until the launch ends and prints its final record: completed, cancelled, or failed with a reason. A failed launch exits non-zero. An interrupt (Ctrl-C or SIGTERM) while waiting cancels the launch and prints the cancelled record. If the launch finished before the cancel took effect, the command exits non-zero and reports the launch's final status.\n\nWith --detach the command prints the launch id and its pending status, and returns without waiting. Use launchpad cancel to cancel a detached launch.\n\nWith --framing grpc, grpc-web or connect, the body is a message-form body, as traffic request --form prints it: each message in its text form under a separator naming its form. The instance encodes each message, a named one against the schema for the request's path, and rebuilds every envelope and length before sending. A body that does not encode is refused with the message, line and column, and nothing is sent. Without --framing the raw bytes are sent as given.\n\nWith --json the command writes one JSON value: the final launch record, the start response with --detach, or an error.",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if launchpadLaunchScheme != "http" && launchpadLaunchScheme != "https" {
-			return errors.New("launchpad launch requires --scheme http or https")
+		hasHost := cmd.Flags().Changed("host")
+		hasPort := cmd.Flags().Changed("port")
+		hasTLS := cmd.Flags().Changed("tls")
+		hasSNI := cmd.Flags().Changed("sni")
+		hasScheme := cmd.Flags().Changed("scheme")
+
+		var target *launchpadTargetRequest
+		if hasHost {
+			if hasPort && (launchpadLaunchPort < 1 || launchpadLaunchPort > 65535) {
+				return errors.New("launchpad launch --port must be between 1 and 65535")
+			}
+			checkPort := 0
+			if hasPort {
+				checkPort = launchpadLaunchPort
+			}
+			normalized, err := (domain.LaunchTarget{
+				Host: launchpadLaunchHost,
+				Port: checkPort,
+				TLS:  launchpadLaunchTLS,
+				SNI:  launchpadLaunchSNI,
+			}).Normalize()
+			if err != nil {
+				return fmt.Errorf("launchpad launch: %w", err)
+			}
+			if hasScheme {
+				if launchpadLaunchScheme != "http" && launchpadLaunchScheme != "https" {
+					return errors.New("launchpad launch requires --scheme http or https")
+				}
+				if (launchpadLaunchScheme == "https") != normalized.TLS {
+					return errors.New("launchpad launch --scheme disagrees with --tls")
+				}
+			}
+			target = &launchpadTargetRequest{
+				Host: normalized.Host,
+				TLS:  normalized.TLS,
+				SNI:  normalized.SNI,
+			}
+			if hasPort {
+				port := normalized.Port
+				target.Port = &port
+			}
+		} else {
+			if hasPort || hasTLS || hasSNI {
+				return errors.New("launchpad launch --port, --tls, and --sni require --host")
+			}
+			if launchpadLaunchScheme != "http" && launchpadLaunchScheme != "https" {
+				return errors.New("launchpad launch requires --scheme http or https (or --host)")
+			}
 		}
+
 		var raw []byte
 		var err error
 		if cmd.Flags().Changed("raw-file") {
@@ -310,7 +373,10 @@ var launchpadLaunchCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		request := launchpadRequest{Raw: &encoded, Scheme: &launchpadLaunchScheme}
+		request := launchpadRequest{Raw: &encoded, Target: target}
+		if hasScheme {
+			request.Scheme = &launchpadLaunchScheme
+		}
 		if launchpadLaunchFraming != "" {
 			request.Framing = &launchpadLaunchFraming
 		}
