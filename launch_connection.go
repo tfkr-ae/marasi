@@ -40,6 +40,13 @@ type launchConnection struct {
 	br   *bufio.Reader
 	bw   *bufio.Writer
 
+	// Underlying transport for HTTP/2 launch connections (Protocol == "h2").
+	h2Origin      *h2Origin
+	activeH2      *h2Conn
+	h2Opening     bool
+	h2OriginGone  bool
+	h2OriginEnded bool
+
 	mu                sync.Mutex
 	closed            bool
 	busy              bool
@@ -58,7 +65,7 @@ func (proxy *Proxy) OpenLaunchConnection(ctx context.Context, options domain.Lau
 		return domain.LaunchConnection{}, err
 	}
 	switch normalized.Protocol {
-	case domain.LaunchConnectionProtocolDefault:
+	case domain.LaunchConnectionProtocolDefault, domain.LaunchConnectionProtocolH2:
 	default:
 		return domain.LaunchConnection{}, fmt.Errorf("%w: unsupported protocol %q", domain.ErrInvalidLaunchConnection, normalized.Protocol)
 	}
@@ -89,6 +96,10 @@ func (proxy *Proxy) OpenLaunchConnection(ctx context.Context, options domain.Lau
 	name := normalized.Name
 	if name == "" {
 		name = id.String()
+	}
+
+	if normalized.Protocol == domain.LaunchConnectionProtocolH2 {
+		return proxy.openH2LaunchConnection(ctx, id, name, target, dialAddr, wpOrig, wpOver)
 	}
 
 	dialCtx := ctx
@@ -323,6 +334,11 @@ func (lc *launchConnection) release(closeReason domain.LaunchConnectionCloseReas
 		lc.mu.Unlock()
 		return
 	}
+	if lc.h2OriginGone || lc.h2OriginEnded {
+		lc.mu.Unlock()
+		lc.close(domain.LaunchConnectionReasonOriginClosed, false)
+		return
+	}
 	retired := lc.retireAfterLaunch || (lc.proxy.CurrentRoute() != nil && lc.route != lc.proxy.CurrentRoute())
 	if retired {
 		lc.mu.Unlock()
@@ -339,7 +355,7 @@ func (lc *launchConnection) release(closeReason domain.LaunchConnectionCloseReas
 // arrive while idle, the watcher exits leaving them intact in lc.br.
 // Caller must hold lc.mu.
 func (lc *launchConnection) startWatchLocked() {
-	if lc.closed || lc.busy || lc.conn == nil || lc.br == nil || lc.watchDone != nil {
+	if lc.closed || lc.busy || lc.h2Origin != nil || lc.conn == nil || lc.br == nil || lc.watchDone != nil {
 		return
 	}
 	if lc.br.Buffered() > 0 {
@@ -395,9 +411,12 @@ func (lc *launchConnection) close(reason domain.LaunchConnectionCloseReason, wai
 	record := lc.meta
 	watchDone := lc.watchDone
 	conn := lc.conn
+	h2Origin := lc.h2Origin
 	lc.mu.Unlock()
 
-	if conn != nil {
+	if h2Origin != nil {
+		h2Origin.close()
+	} else if conn != nil {
 		_ = conn.Close()
 	}
 	if waitWatch && watchDone != nil {

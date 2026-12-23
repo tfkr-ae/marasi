@@ -20,14 +20,16 @@ var launchConnOpenHost string
 var launchConnOpenPort int
 var launchConnOpenTLS bool
 var launchConnOpenSNI string
+var launchConnOpenProtocol string
 var launchConnOpenName string
 
 type launchConnectionOpenRequest struct {
-	Host string `json:"host"`
-	Port *int   `json:"port,omitempty"`
-	TLS  bool   `json:"tls"`
-	SNI  string `json:"sni,omitempty"`
-	Name string `json:"name,omitempty"`
+	Host     string `json:"host"`
+	Port     *int   `json:"port,omitempty"`
+	TLS      bool   `json:"tls"`
+	SNI      string `json:"sni,omitempty"`
+	Protocol string `json:"protocol,omitempty"`
+	Name     string `json:"name,omitempty"`
 }
 
 func init() {
@@ -35,6 +37,7 @@ func init() {
 	launchpadConnectionOpenCmd.Flags().IntVar(&launchConnOpenPort, "port", 0, "Origin port (1-65535; defaults to 443 with --tls and 80 without)")
 	launchpadConnectionOpenCmd.Flags().BoolVar(&launchConnOpenTLS, "tls", false, "Perform a TLS handshake on open (omit for raw TCP, even to port 443)")
 	launchpadConnectionOpenCmd.Flags().StringVar(&launchConnOpenSNI, "sni", "", "Explicit TLS SNI override. Requires --tls")
+	launchpadConnectionOpenCmd.Flags().StringVar(&launchConnOpenProtocol, "protocol", "", `Optional protocol to negotiate on open ("h2" for HTTP/2 via ALPN over TLS or prior-knowledge h2c over plain TCP; omit for raw TCP/TLS)`)
 	launchpadConnectionOpenCmd.Flags().StringVar(&launchConnOpenName, "name", "", "Optional human-readable name (defaults to the connection's UUID)")
 	launchpadConnectionOpenCmd.MarkFlagRequired("host")
 	launchpadConnectionCmd.AddCommand(launchpadConnectionOpenCmd, launchpadConnectionListCmd, launchpadConnectionGetCmd, launchpadConnectionCloseCmd)
@@ -49,7 +52,7 @@ var launchpadConnectionCmd = &cobra.Command{
 var launchpadConnectionOpenCmd = &cobra.Command{
 	Use:   "open",
 	Short: "Open a launch connection to an origin",
-	Long:  "Open a live launch connection immediately through the proxy's origin dialer, enforcing loop prevention, waypoints, and the selected upstream proxy. Without --tls, Marasi opens a raw TCP socket with no protocol handshake (even to port 443, for manual TLS or custom binary protocols). With --tls, Marasi completes the origin TLS handshake up front (with optional --sni). If --name is omitted, the connection's UUID is used as its name.\n\nWith --json the command writes the opened launch connection record from the control API.",
+	Long:  "Open a live launch connection immediately through the proxy's origin dialer, enforcing loop prevention, waypoints, and the selected upstream proxy. Without --tls and --protocol, Marasi opens a raw TCP socket with no protocol handshake (even to port 443, for manual TLS or custom binary protocols). With --tls, Marasi completes the origin TLS handshake up front (with optional --sni). Pass --protocol h2 to negotiate HTTP/2 up front (ALPN h2 alone over TLS with no HTTP/1.1 fallback, or prior-knowledge h2c preface and SETTINGS over plain TCP) for sequential normal HTTP/2 launches on shared streams 1, 3, 5.... If --name is omitted, the connection's UUID is used as its name.\n\nWith --json the command writes the opened launch connection record from the control API.",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		hasPort := cmd.Flags().Changed("port")
@@ -60,20 +63,26 @@ var launchpadConnectionOpenCmd = &cobra.Command{
 		if hasPort {
 			checkPort = launchConnOpenPort
 		}
-		normalized, err := (domain.LaunchTarget{
-			Host: launchConnOpenHost,
-			Port: checkPort,
-			TLS:  launchConnOpenTLS,
-			SNI:  launchConnOpenSNI,
+		normalizedOpts, err := (domain.LaunchConnectionOptions{
+			Target: domain.LaunchTarget{
+				Host: launchConnOpenHost,
+				Port: checkPort,
+				TLS:  launchConnOpenTLS,
+				SNI:  launchConnOpenSNI,
+			},
+			Name:     launchConnOpenName,
+			Protocol: domain.LaunchConnectionProtocol(launchConnOpenProtocol),
 		}).Normalize()
 		if err != nil {
 			return fmt.Errorf("launchpad connection open: %w", err)
 		}
+		normalized := normalizedOpts.Target
 		req := launchConnectionOpenRequest{
-			Host: normalized.Host,
-			TLS:  normalized.TLS,
-			SNI:  normalized.SNI,
-			Name: launchConnOpenName,
+			Host:     normalized.Host,
+			TLS:      normalized.TLS,
+			SNI:      normalized.SNI,
+			Protocol: string(normalizedOpts.Protocol),
+			Name:     normalizedOpts.Name,
 		}
 		if hasPort {
 			port := normalized.Port
@@ -193,25 +202,30 @@ func writeLaunchConnectionChanged(cmd *cobra.Command, body []byte, done string) 
 func writeLaunchConnectionListHuman(body []byte, stdout io.Writer) error {
 	var response struct {
 		Items []struct {
-			ID    string `json:"id"`
-			Name  string `json:"name"`
-			Host  string `json:"host"`
-			Port  int    `json:"port"`
-			TLS   bool   `json:"tls"`
-			SNI   string `json:"sni"`
-			State string `json:"state"`
+			ID       string `json:"id"`
+			Name     string `json:"name"`
+			Host     string `json:"host"`
+			Port     int    `json:"port"`
+			TLS      bool   `json:"tls"`
+			SNI      string `json:"sni"`
+			Protocol string `json:"protocol"`
+			State    string `json:"state"`
 		} `json:"items"`
 	}
 	if err := json.Unmarshal(body, &response); err != nil {
 		return fmt.Errorf("decoding launch connection list: %w", err)
 	}
-	table := newListTable(stdout, "ID", "NAME", "HOST", "PORT", "TLS", "SNI", "STATE")
+	table := newListTable(stdout, "ID", "NAME", "HOST", "PORT", "TLS", "SNI", "PROTOCOL", "STATE")
 	for _, item := range response.Items {
 		sni := item.SNI
 		if sni == "" {
 			sni = "-"
 		}
-		table.row(item.ID, truncateDisplay(item.Name, trafficPathDisplayLimit), item.Host, strconv.Itoa(item.Port), strconv.FormatBool(item.TLS), sni, item.State)
+		protocol := item.Protocol
+		if protocol == "" {
+			protocol = "-"
+		}
+		table.row(item.ID, truncateDisplay(item.Name, trafficPathDisplayLimit), item.Host, strconv.Itoa(item.Port), strconv.FormatBool(item.TLS), sni, protocol, item.State)
 	}
 	return table.flush()
 }

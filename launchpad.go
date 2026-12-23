@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi/core"
 	"github.com/tfkr-ae/marasi/domain"
+	"github.com/tfkr-ae/marasi/rawhttp"
 	marasiws "github.com/tfkr-ae/marasi/websocket"
 )
 
@@ -144,6 +145,16 @@ func (proxy *Proxy) startLaunch(options domain.LaunchOptions) (*launchEntry, err
 			return nil, errors.New("read_timeout is only valid in raw launch mode")
 		}
 		if options.ConnectionID != nil {
+			if rawhttp.IsHTTP2Text(string(options.Raw)) {
+				return proxy.startH2LaunchOnConnection(options)
+			}
+			proto, err := proxy.launchConnectionProtocol(*options.ConnectionID)
+			if err != nil {
+				return nil, err
+			}
+			if proto == domain.LaunchConnectionProtocolH2 {
+				return nil, domain.ErrLaunchConnectionProtocolMismatch
+			}
 			return nil, errors.New("normal launches on launch connections are not supported")
 		}
 	case domain.LaunchModeRaw:

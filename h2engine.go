@@ -61,12 +61,14 @@ type h2Conn struct {
 	// (openOriginFor, under dialMu), which sets the other three.
 	// originDial is read without dialMu by a stream redirected elsewhere,
 	// which does not wait for the dial (redirectedALPN), so it is atomic.
-	origin     *h2Origin
-	originErr  error
-	originAddr string
-	originDial atomic.Pointer[handshakeDial]
-	lazyOrigin bool
-	dialMu     sync.Mutex
+	origin       *h2Origin
+	originErr    error
+	originAddr   string
+	originDial   atomic.Pointer[handshakeDial]
+	lazyOrigin   bool
+	pinnedOrigin bool
+	pinnedTarget string
+	dialMu       sync.Mutex
 
 	// The header block being read, until its END_HEADERS.
 	block         h2Block
@@ -727,8 +729,10 @@ func (h *h2Conn) clientGoAway(f *http2.GoAwayFrame) {
 	h.mu.Lock()
 	h.clientGone = true
 	h.mu.Unlock()
-	if origin := h.originLeg(); origin != nil {
-		origin.relayGoAway(f.ErrCode, f.DebugData())
+	if !h.pinnedOrigin {
+		if origin := h.originLeg(); origin != nil {
+			origin.relayGoAway(f.ErrCode, f.DebugData())
+		}
 	}
 	h.finishIfDone()
 }
@@ -987,12 +991,19 @@ func (h *h2Conn) close() {
 		streams = append(streams, st)
 	}
 	h.mu.Unlock()
+	var originCode *http2.ErrCode
+	if h.pinnedOrigin {
+		cancel := http2.ErrCodeCancel
+		originCode = &cancel
+	}
 	for _, st := range streams {
-		h.closeStream(st, nil)
+		h.closeStream(st, originCode)
 	}
 	h.flow.close()
-	if origin := h.originLeg(); origin != nil {
-		origin.close()
+	if !h.pinnedOrigin {
+		if origin := h.originLeg(); origin != nil {
+			origin.close()
+		}
 	}
 	h.streamsWG.Wait()
 }

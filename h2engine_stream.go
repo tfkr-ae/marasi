@@ -131,6 +131,8 @@ func (h *h2Conn) prepare(req *http.Request, st *h2Stream) *http.Request {
 	if tlsConn, ok := h.conn.(*tls.Conn); ok {
 		state := tlsConn.ConnectionState()
 		req.TLS = &state
+	} else if h.pinnedOrigin && !h.cleartext() {
+		req.TLS = &tls.ConnectionState{NegotiatedProtocol: domain.ProtocolHTTP2}
 	}
 	req.URL.Scheme, _ = h.scheme()
 	req.URL.Host = cmp.Or(withoutDefaultPort(h.c.tunnel, req.URL.Scheme), req.Host)
@@ -186,6 +188,9 @@ func (h *h2Conn) sendUpstream(pair *Pair, st *h2Stream) (*http.Response, *wireRe
 	// redirected to.
 	scheme, defaultPort := h.scheme()
 	if req.URL.Scheme != scheme {
+		if h.pinnedOrigin {
+			return nil, nil, nil, errLaunchConnectionRedirected
+		}
 		port, ok := carried(req.URL.Scheme)
 		if !ok {
 			return nil, nil, nil, errRouteNotCarried
@@ -195,7 +200,10 @@ func (h *h2Conn) sendUpstream(pair *Pair, st *h2Stream) (*http.Response, *wireRe
 	addr := hostPort(req.URL.Host, defaultPort)
 	h.openOriginFor(req.Context(), addr)
 	dialled := h.originDial.Load()
-	if addr != h.originAddr && (dialled == nil || addr != dialled.target) {
+	if addr != h.originAddr && (dialled == nil || addr != dialled.target) && (!h.pinnedOrigin || addr != h.pinnedTarget) {
+		if h.pinnedOrigin {
+			return nil, nil, nil, errLaunchConnectionRedirected
+		}
 		return h.sendRedirected(pair, st, addr)
 	}
 	origin := h.originLeg()

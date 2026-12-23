@@ -230,7 +230,9 @@ func OverrideWaypointsModifier(proxy *Proxy, pair *Pair) error {
 		pair.Metadata["original_host"] = getHostPort(req)
 		pair.Metadata["override_host"] = override
 		req.URL.Host = override
-		req.Host = override
+		if _, pinned := pair.Metadata["connection_id"]; !pinned {
+			req.Host = override
+		}
 	}
 	return nil
 }
