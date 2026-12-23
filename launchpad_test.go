@@ -78,6 +78,24 @@ func startLaunchHarness(t *testing.T, extra ...func(*Proxy) error) *launchHarnes
 	}
 	serveResult := make(chan error, 1)
 	go func() { serveResult <- proxy.Serve(proxyListener) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, active := proxy.ActiveListenerAddress(); active {
+			break
+		}
+		select {
+		case err := <-serveResult:
+			proxy.Close()
+			t.Fatalf("proxy.Serve exited before becoming active: %v", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			proxyListener.Close()
+			proxy.Close()
+			t.Fatalf("proxy.Serve did not become active within 5s")
+		}
+		time.Sleep(time.Millisecond)
+	}
 	t.Cleanup(func() {
 		proxyListener.Close()
 		proxy.Close()

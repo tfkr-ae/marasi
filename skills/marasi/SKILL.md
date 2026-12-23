@@ -132,7 +132,7 @@ marasi --config-dir "$CONFIG_DIR" --instance "$INSTANCE" launchpad launch "$LAUN
   --scheme https --raw-file "$REQUEST_FILE" --json
 ```
 
-`launch` sends the raw request bytes as written, `--scheme` `http` or `https`, and stores the result as a new pair whose id is the launch id. A request line ending `HTTP/2` goes over HTTP/2 and never falls back to HTTP/1.1. To replay a captured pair, decode its `request.raw` into the file and edit it; for a streamed pair, write the file with `traffic request <pair-id>` instead (see `marasi skill streams`). A launch waits for its result; `--detach` returns at once, and `launchpad cancel` ends it. A failed launch exits non-zero with its id.
+Normal `launch` parses the HTTP text, recalculates HTTP/1.1 `Content-Length`, runs extensions and Checkpoint, and stores a new pair whose id is the launch id. A request line ending `HTTP/2` goes over HTTP/2 and never falls back to HTTP/1.1. To connect to a different origin or SNI while keeping hooks active, pass `--host` (and `--tls`/`--sni`); to send malformed framing, wrong `Content-Length`, or non-HTTP bytes untouched (skipping extensions and Checkpoint), pass `--raw`. To reuse one live TCP/TLS or HTTP/2 socket across launches (even from different launchpads), open a handle with `launchpad connection open` and pass `--connection` without `--host` or `--scheme`: a connection runs one launch at a time (`connection_busy`), never reconnects once closed (`connection_closed`), and closes if a launch is cancelled. To replay a captured pair, decode its `request.raw` into the file and edit it; for a streamed pair, write the file with `traffic request <pair-id>` instead (see `marasi skill streams`). A launch waits for its result; `--detach` returns at once, and `launchpad cancel` ends it. A failed launch exits non-zero with its id.
 
 After a launch, run `traffic get <launch-id>` and check `metadata.launch.status`: `completed`, `cancelled`, or `failed` with `metadata.launch.reason`.
 
@@ -182,7 +182,7 @@ marasi extension api req
 
 After each change, read the affected record or status. After an Armory run, inspect its traffic. After a report export or artifact download, inspect the output file. Report the instance, project, relevant ids and output paths, or the failed command and its error.
 
-Then clean up what this session started: stop event subscribers, cancel detached launches you no longer need, resolve held Checkpoint items, and restore interception settings you changed. Stop only a service this session started:
+Then clean up what this session started: stop event subscribers, cancel detached launches you no longer need, close launch connections you opened, resolve held Checkpoint items, and restore interception settings you changed. Stop only a service this session started:
 
 ```sh
 marasi --config-dir "$CONFIG_DIR" --instance "$INSTANCE" service stop --json
