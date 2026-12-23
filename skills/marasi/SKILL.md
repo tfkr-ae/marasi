@@ -1,7 +1,6 @@
 ---
 name: marasi
 description: Use the Marasi CLI to capture and inspect proxy traffic, launch edited requests, record test cases and findings with their evidence, and export reports.
-disable-model-invocation: true
 metadata:
   version: SKILL_VERSION
 ---
