@@ -148,14 +148,7 @@ func (proxy *Proxy) startLaunch(options domain.LaunchOptions) (*launchEntry, err
 			if rawhttp.IsHTTP2Text(string(options.Raw)) {
 				return proxy.startH2LaunchOnConnection(options)
 			}
-			proto, err := proxy.launchConnectionProtocol(*options.ConnectionID)
-			if err != nil {
-				return nil, err
-			}
-			if proto == domain.LaunchConnectionProtocolH2 {
-				return nil, domain.ErrLaunchConnectionProtocolMismatch
-			}
-			return nil, errors.New("normal launches on launch connections are not supported")
+			return proxy.startNormalConnectionLaunch(options)
 		}
 	case domain.LaunchModeRaw:
 		return proxy.startRawLaunch(options)

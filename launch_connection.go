@@ -24,6 +24,11 @@ const maxClosedLaunchConnections = 1024
 // changed while a launch connection was being dialed.
 var errLaunchConnectionRouteSwapped = errors.New("upstream proxy route changed while opening launch connection")
 
+// errLaunchConnectionRedirected is returned when a Lua hook, Go modifier,
+// Checkpoint edit, or absolute-form request tries to redirect a normal launch
+// away from its pinned launch connection.
+var errLaunchConnectionRedirected = errors.New("launch connection refused redirect away from pinned origin")
+
 // launchConnection is a live, in-memory routed origin connection owned by the
 // proxy for the open project and shared across launchpads.
 type launchConnection struct {

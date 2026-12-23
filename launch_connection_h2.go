@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -19,11 +18,6 @@ import (
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/hpack"
 )
-
-// errLaunchConnectionRedirected is returned when a Lua extension, Checkpoint
-// edit, or newly added waypoint tries to redirect a normal launch off its
-// pinned launch connection.
-var errLaunchConnectionRedirected = errors.New("launch connection cannot be redirected to another origin")
 
 // openH2LaunchConnection dials an origin for an HTTP/2 launch connection,
 // negotiating ALPN "h2" alone over TLS (refusing fallback) or prior-knowledge
@@ -218,23 +212,6 @@ func (proxy *Proxy) startH2LaunchOnConnection(options domain.LaunchOptions) (*la
 	}
 	go proxy.runH2LaunchOnConnection(ctx, entry.launch.ID, request, internal, lc)
 	return entry, nil
-}
-
-// launchConnectionProtocol returns the protocol of an open launch connection if
-// present, along with whether it exists in the open or closed registry.
-func (proxy *Proxy) launchConnectionProtocol(id uuid.UUID) (domain.LaunchConnectionProtocol, error) {
-	proxy.launchConnMu.Lock()
-	if lc, ok := proxy.launchConns[id]; ok {
-		proto := lc.meta.Protocol
-		proxy.launchConnMu.Unlock()
-		return proto, nil
-	}
-	_, wasClosed := proxy.closedLaunchConns[id]
-	proxy.launchConnMu.Unlock()
-	if wasClosed {
-		return "", domain.ErrLaunchConnectionClosed
-	}
-	return "", domain.ErrLaunchConnectionNotFound
 }
 
 // runH2LaunchOnConnection carries one normal HTTP/2 launch through a pinned

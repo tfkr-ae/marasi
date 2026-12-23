@@ -314,6 +314,8 @@ func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, proxy *marasi.Proxy, e
 				writeLaunchpadError(w, r, http.StatusConflict, "connection_busy")
 			case errors.Is(err, domain.ErrLaunchConnectionClosed):
 				writeLaunchpadError(w, r, http.StatusConflict, "connection_closed")
+			case errors.Is(err, domain.ErrLaunchConnectionProtocolMismatch):
+				writeLaunchpadError(w, r, http.StatusBadRequest, "invalid_launchpad_request")
 			default:
 				writeLaunchpadError(w, r, http.StatusBadRequest, "invalid_launchpad_request")
 			}
