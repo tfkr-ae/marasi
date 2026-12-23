@@ -72,7 +72,7 @@ func TestTrafficBulkMetadataAPI(t *testing.T) {
 		id := p.insertPair(t, "GET")
 		subscriber := p.server.events.subscribe()
 		defer p.server.events.unsubscribe(subscriber)
-		for _, key := range []string{"prettified-request", "prettified-response", "has_note"} {
+		for _, key := range []string{"has_note"} {
 			for _, op := range []string{`"value":1`, `"clear":true`} {
 				body := fmt.Sprintf(`{"selection":{"ids":[%q]},"key":%q,%s}`, id, key, op)
 				response := requestControlAPI(p.server, http.MethodPost, "/traffic/bulk/metadata", body)

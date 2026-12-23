@@ -342,7 +342,7 @@ func TestTrafficRepo_IndexMissingTraffic(t *testing.T) {
 		repo, teardown := setupTestDB(t)
 		defer teardown()
 		ids := legacyPairs(t, repo, "tagged")
-		_, err := repo.writer.Exec(`UPDATE request SET metadata = '{"extension":"workshop","prettified-response":"hidden-pretty"}' WHERE id = ?`, ids["tagged"])
+		_, err := repo.writer.Exec(`UPDATE request SET metadata = '{"extension":"workshop"}' WHERE id = ?`, ids["tagged"])
 		if err != nil {
 			t.Fatalf("writing legacy metadata: %v", err)
 		}
@@ -353,9 +353,8 @@ func TestTrafficRepo_IndexMissingTraffic(t *testing.T) {
 		indexMissing(t, repo, indexAll)
 
 		for query, want := range map[string]string{
-			`note:"idor"`:           "tagged",
-			`metadata:"workshop"`:   "tagged",
-			`metadata:"hidden-pre"`: "",
+			`note:"idor"`:         "tagged",
+			`metadata:"workshop"`: "tagged",
 		} {
 			if got := listNames(t, repo, ids, query); got != want {
 				t.Fatalf("\nwanted:\n%s -> %q\ngot:\n%q", query, want, got)

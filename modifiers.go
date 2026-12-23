@@ -325,7 +325,7 @@ func CheckpointRequestModifier(proxy *Proxy, pair *Pair) error {
 			var original []byte
 			var edit *checkpointEdit
 			if pair.requestWire != nil {
-				original, _, err = dumpWireRequest(pair.requestWire, req)
+				original, err = dumpWireRequest(pair.requestWire, req)
 				edit = wireRequestEdit(req, pair.requestWire)
 			} else {
 				original, err = httputil.DumpRequest(req, true)
@@ -879,7 +879,7 @@ func CheckpointResponseModifier(proxy *Proxy, pair *Pair) error {
 			var original []byte
 			var edit *checkpointEdit
 			if pair.responseWire != nil {
-				original, _, _, err = dumpWireResponse(pair.responseWire, pair.Response)
+				original, _, err = dumpWireResponse(pair.responseWire, pair.Response)
 				edit = wireResponseEdit(pair.Response, pair.responseWire)
 			} else {
 				original, err = httputil.DumpResponse(pair.Response, true)

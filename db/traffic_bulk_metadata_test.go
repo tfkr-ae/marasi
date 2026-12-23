@@ -222,15 +222,13 @@ func TestTrafficRepo_MetadataKey_RefusesKeys(t *testing.T) {
 	id := metadataPair(t, repo, map[string]any{})
 	sel := domain.Selection{IDs: []uuid.UUID{id}}
 	for path, named := range map[string]string{
-		"prettified-request":  `"prettified-request"`,
-		"prettified-response": `"prettified-response"`,
-		"has_note":            `"has_note"`,
-		"has_note.x":          `"has_note"`,
-		"":                    `""`,
-		"a..b":                `"a..b"`,
-		"a.":                  `"a."`,
-		`a"b`:                 `"a\"b"`,
-		`a\b`:                 `"a\\b"`,
+		"has_note":   `"has_note"`,
+		"has_note.x": `"has_note"`,
+		"":           `""`,
+		"a..b":       `"a..b"`,
+		"a.":         `"a."`,
+		`a"b`:        `"a\"b"`,
+		`a\b`:        `"a\\b"`,
 	} {
 		t.Run(path, func(t *testing.T) {
 			for name, run := range map[string]func() (int, error){

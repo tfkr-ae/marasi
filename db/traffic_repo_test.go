@@ -56,7 +56,7 @@ func TestTrafficRepo_InsertRequest(t *testing.T) {
 		if got.Host != "marasi.app" {
 			t.Fatalf("\nwanted:\nmarasi.app\ngot:\n%s", got.Host)
 		}
-		if !reflect.DeepEqual(got.Metadata, pairMetadata(wantMeta)) {
+		if !reflect.DeepEqual(got.Metadata, Metadata(wantMeta)) {
 			t.Fatalf("\nwanted:\n%v\ngot:\n%v", wantMeta, got.Metadata)
 		}
 		if !got.RequestedAt.Equal(wantTime) {
@@ -134,7 +134,7 @@ func TestTrafficRepo_InsertResponse(t *testing.T) {
 		if !got.RespondedAt.Time.Equal(want.RespondedAt) {
 			t.Fatalf("\nwanted:\n%v\ngot:\n%v", want.RespondedAt, got.RespondedAt.Time)
 		}
-		if !reflect.DeepEqual(got.Metadata, pairMetadata(want.Metadata)) {
+		if !reflect.DeepEqual(got.Metadata, Metadata(want.Metadata)) {
 			t.Fatalf("\nwanted:\n%v\ngot:\n%v", want.Metadata, got.Metadata)
 		}
 	})
@@ -200,31 +200,6 @@ func TestTrafficRepo_GetResponse(t *testing.T) {
 
 		if !reflect.DeepEqual(want, got) {
 			t.Fatalf("\nwanted:\n%v\ngot:\n%v", want, got)
-		}
-	})
-
-	t.Run("should return the stored prettified response", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		reqID := testRequest(t, repo, nil)
-		resp := &domain.ProxyResponse{
-			ID: reqID, Status: "200 OK", StatusCode: 200, ContentType: "application/json", Length: "13",
-			Raw:         []byte("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"b\":2,\"a\":1}"),
-			Prettified:  "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\n  \"a\": 1,\n  \"b\": 2\n}",
-			Metadata:    map[string]any{},
-			RespondedAt: time.Now().UTC().Truncate(time.Millisecond),
-		}
-		if err := repo.InsertResponse(resp); err != nil {
-			t.Fatalf("InsertResponse() error = %v", err)
-		}
-
-		got, err := repo.GetResponse(reqID)
-		if err != nil {
-			t.Fatalf("GetResponse() error = %v", err)
-		}
-		if got.Prettified != resp.Prettified {
-			t.Fatalf("GetResponse() Prettified = %q, want %q", got.Prettified, resp.Prettified)
 		}
 	})
 
@@ -483,16 +458,16 @@ func TestTrafficRepo_GetRequestResponseSummary(t *testing.T) {
 		repo, teardown := setupTestDB(t)
 		defer teardown()
 
-		reqID1 := testRequest(t, repo, map[string]any{"prettified-request": "pretty1"})
+		reqID1 := testRequest(t, repo, nil)
 		time.Sleep(2 * time.Millisecond)
 
 		reqID2 := testRequest(t, repo, map[string]any{"key": "val"})
 		time.Sleep(2 * time.Millisecond)
 
-		reqID3 := testRequest(t, repo, map[string]any{"prettified-response": "pretty3"})
+		reqID3 := testRequest(t, repo, nil)
 
 		insertTestResponseAndGet(t, repo, reqID1, nil)
-		insertTestResponseAndGet(t, repo, reqID3, map[string]any{"prettified-response": "pretty3-resp", "foo": "bar"})
+		insertTestResponseAndGet(t, repo, reqID3, map[string]any{"foo": "bar"})
 
 		summary, err := repo.GetRequestResponseSummary()
 		if err != nil {
@@ -991,14 +966,12 @@ func TestTrafficRepo_ListNotes(t *testing.T) {
 		}
 	})
 
-	t.Run("should include in-flight rows and omit prettified metadata keys", func(t *testing.T) {
+	t.Run("should include in-flight rows", func(t *testing.T) {
 		repo, teardown := setupTestDB(t)
 		defer teardown()
 
 		id := testRequest(t, repo, map[string]any{
-			"foo":                 "bar",
-			"prettified-request":  "pretty-req",
-			"prettified-response": "pretty-res",
+			"foo": "bar",
 		})
 		if err := repo.UpdateNote(id, "in flight"); err != nil {
 			t.Fatalf("updating note: %v", err)
@@ -1255,29 +1228,6 @@ func TestTrafficRepo_ListTraffic(t *testing.T) {
 		}
 		if nextCursor != nil {
 			t.Fatalf("\nwanted:\nnil next_cursor\ngot:\n%v", nextCursor)
-		}
-	})
-
-	t.Run("should omit prettified metadata keys", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		id := testRequest(t, repo, map[string]any{
-			"foo":                 "bar",
-			"prettified-request":  "pretty-req",
-			"prettified-response": "pretty-res",
-		})
-
-		items, _, _, err := listPage(repo, nil, 200, "")
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		if len(items) != 1 || items[0].ID != id {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", id, idsOf(items))
-		}
-		wantMeta := map[string]any{"foo": "bar"}
-		if !reflect.DeepEqual(items[0].Metadata, wantMeta) {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", wantMeta, items[0].Metadata)
 		}
 	})
 

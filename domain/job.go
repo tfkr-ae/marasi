@@ -14,8 +14,6 @@ const (
 	JobMessageIndex JobName = "message_index"
 	// JobSitemap adds pairs to the stored sitemap (docs/adr/2026-10-14-sitemap-is-stored-by-node-and-content-type.md).
 	JobSitemap JobName = "sitemap"
-	// JobPrettifiedMove moves prettified copies out of metadata (docs/adr/2026-10-14-prettified-bodies-leave-metadata.md).
-	JobPrettifiedMove JobName = "prettified_move"
 	// JobInterceptedCount counts the intercepted pairs captured before the
 	// dashboard's maintained counts existed.
 	JobInterceptedCount JobName = "intercepted_count"

@@ -30,15 +30,13 @@ func benchmarkTrafficRequest(index int) domain.ProxyRequest {
 		Host:   "api.example.com",
 		Path:   fmt.Sprintf("/v2/accounts/%d/orders?include=items,shipping&page=%d", index, index%50),
 		Metadata: map[string]any{
-			"content-type":        "application/json",
-			"content-length":      "1834",
-			"user-agent":          "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
-			"cookies":             []string{"session", "csrftoken", "_ga", "_gid"},
-			"in_scope":            true,
-			"compass":             map[string]any{"matched": []string{"json-api", "auth-bearer"}, "score": 3},
-			"extension.tags":      []string{"idor-candidate", "numeric-id"},
-			"prettified-request":  strings.Repeat("p", 2048), // stripped before publishing
-			"prettified-response": strings.Repeat("p", 2048), // stripped before publishing
+			"content-type":   "application/json",
+			"content-length": "1834",
+			"user-agent":     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
+			"cookies":        []string{"session", "csrftoken", "_ga", "_gid"},
+			"in_scope":       true,
+			"compass":        map[string]any{"matched": []string{"json-api", "auth-bearer"}, "score": 3},
+			"extension.tags": []string{"idor-candidate", "numeric-id"},
 		},
 		RequestedAt: time.Date(2026, 11, 7, 12, 0, 0, index, time.UTC),
 	}

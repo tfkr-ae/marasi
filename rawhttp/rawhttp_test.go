@@ -25,113 +25,6 @@ func (er *erroringReader) Close() error {
 	return nil
 }
 
-func TestPrettify(t *testing.T) {
-	t.Run("Prettify Valid JSON", func(t *testing.T) {
-		want := []byte("{\n  \"a\": 1,\n  \"b\": 2\n}")
-		got, err := Prettify([]byte(`{"b":2,"a":1}`))
-		if err != nil {
-			t.Fatalf("prettifying json: %v", err)
-		}
-		if !bytes.Equal(want, got) {
-			t.Fatalf("wanted:\n%q\ngot:    %q", want, got)
-		}
-	})
-
-	t.Run("Invalid JSON", func(t *testing.T) {
-		got, err := Prettify([]byte(`{"b":2,"a":2,}`))
-		if err != nil {
-			t.Fatalf("prettifying invalid json: %v", err)
-		}
-		if len(got) != 0 {
-			t.Fatalf("expected an empty string got %q", got)
-		}
-	})
-
-	t.Run("Prettify Valid XML", func(t *testing.T) {
-		want := []byte("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<root>\n <item>1</item>\n</root>\n")
-		got, err := Prettify([]byte(`<?xml version="1.0" encoding="UTF-8"?><root><item>1</item></root>`))
-		if err != nil {
-			t.Fatalf("prettying xml: %v", err)
-		}
-		if !bytes.Equal(want, got) {
-			t.Fatalf("wanted:\n%q\ngot:    %q", want, got)
-		}
-	})
-
-	t.Run("Invalid XML", func(t *testing.T) {
-		got, err := Prettify([]byte(`<?xml version="1.0" encoding="UTF-8"?<root><item>1</item></root>`))
-		if err != nil {
-			t.Fatalf("prettifying invalid xml: %v", err)
-		}
-		if len(got) != 0 {
-			t.Fatalf("expected an empty string got %q", got)
-		}
-	})
-
-	t.Run("Prettify Valid HTML", func(t *testing.T) {
-		want := []byte("<html>\n <body>\n  <p>Hello</p>\n </body>\n</html>\n")
-		got, err := Prettify([]byte(`<html><body><p>Hello</p></body></html>`))
-		if err != nil {
-			t.Fatalf("prettifying HTML: %v", err)
-		}
-		if !bytes.Equal(want, got) {
-			t.Fatalf("wanted:\n%q\ngot:    %q", want, got)
-		}
-	})
-
-	t.Run("Prettify Valid HTML with DOCTYPE", func(t *testing.T) {
-		want := []byte("<!DOCTYPE html>\n<html>\n <body>\n  <p>Hello</p>\n </body>\n</html>\n")
-		got, err := Prettify([]byte(`<!DOCTYPE html><html><body><p>Hello</p></body></html>`))
-		if err != nil {
-			t.Fatalf("prettifying HTML with doctype: %v", err)
-		}
-		if !bytes.Equal(want, got) {
-			t.Fatalf("wanted:\n%q\ngot:    %q", want, got)
-		}
-	})
-	t.Run("Prettify Valid HTML Fragment", func(t *testing.T) {
-		want := []byte("<div>\n <p>Hello</p>\n</div>\n")
-		got, err := Prettify([]byte(`<div><p>Hello</p></div>`))
-		if err != nil {
-			t.Fatalf("prettifying html fragment: %v", err)
-		}
-		if !bytes.Equal(want, got) {
-			t.Fatalf("wanted:\n%q\ngot:    %q", want, got)
-		}
-	})
-
-	t.Run("Plaintext should not be prettified", func(t *testing.T) {
-		got, err := Prettify([]byte(`hello, marasi`))
-		if err != nil {
-			t.Fatalf("prettifying plaintext: %v", err)
-		}
-		if len(got) != 0 {
-			t.Fatalf("expected an empty string got %q", got)
-		}
-	})
-
-	t.Run("Empty body", func(t *testing.T) {
-		got, err := Prettify([]byte(``))
-		if err != nil {
-			t.Fatalf("prettifying empty body: %v", err)
-		}
-		if len(got) != 0 {
-			t.Fatalf("expected an empty string got %q", got)
-		}
-	})
-
-	t.Run("Prettify with whitespace", func(t *testing.T) {
-		want := []byte("{\n  \"a\": 1,\n  \"b\": 2\n}")
-		got, err := Prettify([]byte(`   {"b":2,"a":1}`))
-		if err != nil {
-			t.Fatalf("prettifying with whitespace : %v", err)
-		}
-		if !bytes.Equal(want, got) {
-			t.Fatalf("wanted:\n%q\ngot:    %q", want, got)
-		}
-	})
-}
-
 func TestRecalculateContentLength(t *testing.T) {
 	t.Run("Missing content-length", func(t *testing.T) {
 		want := []byte("GET /get?id=1 HTTP/1.1\r\n" +
@@ -268,16 +161,15 @@ func TestRecalculateContentLength(t *testing.T) {
 }
 
 func TestDumpRequest(t *testing.T) {
-	t.Run("DumpRequest with Prettifiable Body (JSON)", func(t *testing.T) {
+	t.Run("should dump request with JSON body verbatim", func(t *testing.T) {
 		inputBody := []byte(`{"b":2,"a":1}`)
-		wantPrettyBody := "{\n  \"a\": 1,\n  \"b\": 2\n}"
 
 		req, err := http.NewRequest(http.MethodGet, "/", io.NopCloser(bytes.NewReader(inputBody)))
 		if err != nil {
 			t.Fatalf("creating new request: %v", err)
 		}
 
-		rawDump, prettyDump, err := DumpRequest(req)
+		rawDump, err := DumpRequest(req)
 		if err != nil {
 			t.Fatalf("dumping request: %v", err)
 		}
@@ -285,11 +177,6 @@ func TestDumpRequest(t *testing.T) {
 		// Check that rawDump ends with the compact, original body
 		if !bytes.HasSuffix(rawDump, inputBody) {
 			t.Errorf("expected raw dump to end with\n%s\nbut got\n%q", inputBody, rawDump)
-		}
-
-		// Check that prettyDump ends with the formatted body
-		if !strings.HasSuffix(prettyDump, wantPrettyBody) {
-			t.Errorf("expected pretty dump to end with\n%s\nbut got\n%q", wantPrettyBody, prettyDump)
 		}
 
 		// Check that the body is still readable
@@ -309,7 +196,7 @@ func TestDumpRequest(t *testing.T) {
 			t.Fatalf("creating new request: %v", err)
 		}
 
-		rawDump, prettyDump, err := DumpRequest(req)
+		rawDump, err := DumpRequest(req)
 		if err != nil {
 			t.Fatalf("dumping request: %v", err)
 		}
@@ -317,11 +204,6 @@ func TestDumpRequest(t *testing.T) {
 		// Check that wantRaw is there
 		if !bytes.HasSuffix(rawDump, wantRaw) {
 			t.Errorf("expected raw dump to end with\n%s but got\n%q", wantRaw, rawDump)
-		}
-
-		// Check that prettyDump is empty
-		if prettyDump != "" {
-			t.Errorf("expected prettyDump to be empty but got : %q", prettyDump)
 		}
 
 		// Check that the body is still readable
@@ -346,14 +228,9 @@ func TestDumpRequest(t *testing.T) {
 			t.Fatalf("dumping request (httputil): %v", err)
 		}
 
-		rawDump, prettyDump, err := DumpRequest(req)
+		rawDump, err := DumpRequest(req)
 		if err != nil {
 			t.Fatalf("dumping request (rawhttp): %v", err)
-		}
-
-		// Check that prettyDump is empty
-		if prettyDump != "" {
-			t.Errorf("expected prettyDump to be empty but got : %q", prettyDump)
 		}
 
 		// Check that the rawDump is equivalent to the headers
@@ -379,7 +256,7 @@ func TestDumpRequest(t *testing.T) {
 			t.Fatalf("creating request: %v", err)
 		}
 
-		_, _, err = DumpRequest(req)
+		_, err = DumpRequest(req)
 
 		// Check if err is nil
 		if err == nil {
@@ -399,15 +276,14 @@ func TestDumpRequest(t *testing.T) {
 }
 
 func TestDumpResponse(t *testing.T) {
-	t.Run("DumpResponse with Prettifiable Body (JSON)", func(t *testing.T) {
+	t.Run("should dump response with JSON body verbatim", func(t *testing.T) {
 		responseBody := []byte(`{"b":2,"a":1}`)
-		wantPrettyBody := "{\n  \"a\": 1,\n  \"b\": 2\n}"
 
 		res := &http.Response{
 			Body: io.NopCloser(bytes.NewReader(responseBody)),
 		}
 
-		rawDump, prettyDump, err := DumpResponse(res)
+		rawDump, err := DumpResponse(res)
 		if err != nil {
 			t.Fatalf("dumping response: %v", err)
 		}
@@ -415,11 +291,6 @@ func TestDumpResponse(t *testing.T) {
 		// Check that rawDump ends with the original body
 		if !bytes.HasSuffix(rawDump, responseBody) {
 			t.Errorf("expected raw dump to end with\n%s\nbut got\n%q", responseBody, rawDump)
-		}
-
-		// Check that prettyDump ends with the formatted body
-		if !strings.HasSuffix(prettyDump, wantPrettyBody) {
-			t.Errorf("expected pretty dump to end with\n%q\nbut got\n%q", wantPrettyBody, prettyDump)
 		}
 
 		// Check that the body is still readable
@@ -439,7 +310,7 @@ func TestDumpResponse(t *testing.T) {
 			Body: io.NopCloser(bytes.NewReader(responseBody)),
 		}
 
-		rawDump, prettyDump, err := DumpResponse(res)
+		rawDump, err := DumpResponse(res)
 		if err != nil {
 			t.Fatalf("dumping response: %v", err)
 		}
@@ -447,11 +318,6 @@ func TestDumpResponse(t *testing.T) {
 		// Check that responseBody is there
 		if !bytes.HasSuffix(rawDump, responseBody) {
 			t.Errorf("expected raw dump to end with\n%s but got\n%q", responseBody, rawDump)
-		}
-
-		// Check that prettyDump is empty
-		if prettyDump != "" {
-			t.Errorf("expected prettyDump to be empty but got : %q", prettyDump)
 		}
 
 		// Check that the body is still readable
@@ -476,14 +342,9 @@ func TestDumpResponse(t *testing.T) {
 			t.Fatalf("dumping response (httputil): %v", err)
 		}
 
-		rawDump, prettyDump, err := DumpResponse(res)
+		rawDump, err := DumpResponse(res)
 		if err != nil {
 			t.Fatalf("dumping response (rawhttp): %v", err)
-		}
-
-		// Check that prettyDump is empty
-		if prettyDump != "" {
-			t.Errorf("expected prettyDump to be empty but got : %q", prettyDump)
 		}
 
 		// Check that the rawDump is equivalent to the headers
@@ -508,7 +369,7 @@ func TestDumpResponse(t *testing.T) {
 			Body: &erroringReader{},
 		}
 
-		_, _, err := DumpResponse(res)
+		_, err := DumpResponse(res)
 
 		// Check if err is nil
 		if err == nil {
@@ -541,13 +402,9 @@ func TestDumpResponse(t *testing.T) {
 			t.Fatalf("dumping response (httputil): %v", err)
 		}
 
-		rawDump, prettyDump, err := DumpResponse(res)
+		rawDump, err := DumpResponse(res)
 		if err != nil {
 			t.Fatalf("dumping response (rawhttp): %v", err)
-		}
-
-		if prettyDump != "" {
-			t.Errorf("expected prettyDump to be empty but got : %q", prettyDump)
 		}
 
 		if !bytes.Equal(rawDump, headers) {
@@ -754,7 +611,7 @@ func TestDumpRequestLength(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "http://example.com/", strings.NewReader("hello"))
 		req.Header.Set("Content-Length", "3")
 
-		raw, _, err := DumpRequest(req)
+		raw, err := DumpRequest(req)
 		if err != nil {
 			t.Fatalf("dumping: %v", err)
 		}

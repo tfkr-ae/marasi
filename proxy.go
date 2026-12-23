@@ -594,12 +594,11 @@ func NewProxyRequest(pair *Pair) (*domain.ProxyRequest, error) {
 		// The raw text is the request as it goes upstream: the wire form,
 		// or a dump of the view for a pair built outside the engine.
 		var rawReq []byte
-		var prettified string
 		var err error
 		if pair.requestWire != nil {
-			rawReq, prettified, err = dumpWireRequest(pair.requestWire, req)
+			rawReq, err = dumpWireRequest(pair.requestWire, req)
 		} else {
-			rawReq, prettified, err = rawhttp.DumpRequest(req)
+			rawReq, err = rawhttp.DumpRequest(req)
 		}
 
 		req.Host = currentHost
@@ -610,7 +609,6 @@ func NewProxyRequest(pair *Pair) (*domain.ProxyRequest, error) {
 		}
 
 		proxyRequest.Raw = domain.RawField(rawReq)
-		proxyRequest.Prettified = prettified
 		// The response pipeline goes on changing the request's metadata while
 		// the database writer stores this request, so the request gets its own copy.
 		proxyRequest.Metadata = maps.Clone(metadata)
@@ -649,7 +647,6 @@ func NewProxyResponse(pair *Pair) (*domain.ProxyResponse, error) {
 	}
 
 	var rawRes []byte
-	var prettified string
 	var err error
 	// Length is the stored body's length. A response from the origin may
 	// have no Content-Length (chunked, or read until close), so it is the
@@ -659,10 +656,10 @@ func NewProxyResponse(pair *Pair) (*domain.ProxyResponse, error) {
 	length := res.Header.Get("Content-Length")
 	if pair.responseWire != nil && !pair.FromMarasi() {
 		var payload int
-		rawRes, prettified, payload, err = dumpWireResponse(pair.responseWire, res)
+		rawRes, payload, err = dumpWireResponse(pair.responseWire, res)
 		length = strconv.Itoa(payload)
 	} else {
-		rawRes, prettified, err = rawhttp.DumpResponse(res)
+		rawRes, err = rawhttp.DumpResponse(res)
 		if length == "" && res.ContentLength >= 0 {
 			length = strconv.FormatInt(res.ContentLength, 10)
 		}
@@ -706,7 +703,6 @@ func NewProxyResponse(pair *Pair) (*domain.ProxyResponse, error) {
 		Length:      length,
 		Raw:         domain.RawField(rawRes),
 		Metadata:    metadata,
-		Prettified:  prettified,
 		RespondedAt: responseTime,
 		Route:       route,
 		// Empty for a pair that never reached the origin, which keeps the

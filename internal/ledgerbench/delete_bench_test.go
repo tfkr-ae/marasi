@@ -72,8 +72,8 @@ func readAll(path string) error {
 // BenchmarkDelete is case 25: deleting 200 pairs spread over the project,
 // 10k contiguous pairs and 10k pairs spread over the project, through the Repository and POST /traffic/bulk/delete. The
 // fixture's child tables (notes, launchpad, finding, test case and Armory
-// links, WebSocket connections and messages, proxy logs, highlights,
-// prettified bodies), both search indexes and the sitemap are populated.
+// links, WebSocket connections and messages, proxy logs, highlights), both
+// search indexes and the sitemap are populated.
 // Every run deletes from a fresh copy of the fixture, cloned and opened
 // untimed.
 func BenchmarkDelete(b *testing.B) {

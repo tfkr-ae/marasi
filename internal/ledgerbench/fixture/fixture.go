@@ -30,7 +30,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
-	"github.com/tfkr-ae/marasi/rawhttp"
 )
 
 // Reference sizes.
@@ -489,9 +488,6 @@ func (b *builder) capturedPair(i int) *captured {
 	}
 	head.WriteString("\r\n")
 	requestRaw := append([]byte(head.String()), reqBody...)
-	if pretty, err := rawhttp.Prettify(reqBody); err == nil && len(pretty) > 0 {
-		metadata["prettified-request"] = head.String() + string(pretty)
-	}
 	request := &domain.ProxyRequest{
 		ID: plan.id, Scheme: scheme, Method: plan.method, Host: host, Path: plan.path,
 		Raw: requestRaw, Metadata: maps.Clone(metadata), RequestedAt: plan.at,
@@ -524,10 +520,6 @@ func (b *builder) capturedPair(i int) *captured {
 			plant = multiSourceTerm
 		}
 		body = textBody(rng, ct.kind, plan.respSize, plant)
-	}
-	var pretty []byte
-	if plan.codings == nil && len(body) > 0 && ct.kind != bodyBinary {
-		pretty, _ = rawhttp.Prettify(body)
 	}
 	stored := body
 	if plan.codings != nil {
@@ -572,9 +564,6 @@ func (b *builder) capturedPair(i int) *captured {
 	responseRaw := append([]byte(head.String()), stored...)
 
 	responseMetadata := maps.Clone(metadata)
-	if len(pretty) > 0 {
-		responseMetadata["prettified-response"] = head.String() + string(pretty)
-	}
 	return &captured{
 		request: request,
 		response: &domain.ProxyResponse{

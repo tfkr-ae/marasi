@@ -3,6 +3,7 @@ package db
 import (
 	"bytes"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -47,8 +48,7 @@ type storedPair struct {
 type storedAnnotations struct {
 	IndexRowID int64          `db:"index_rowid"`
 	Note       sql.NullString `db:"note"`
-	// Metadata is the metadata JSON without the prettified-request and
-	// prettified-response keys, which repeat the raw text.
+	// Metadata is the stored metadata JSON.
 	Metadata sql.NullString `db:"metadata"`
 }
 
@@ -256,14 +256,16 @@ func indexAnnotations(tx sqlx.Ext, id uuid.UUID) error {
 		return err
 	}
 	var annotations storedAnnotations
-	err := sqlx.Get(tx, &annotations, `SELECT k.id AS index_rowid, n.note,
-		json_remove(r.metadata, '$."prettified-request"', '$."prettified-response"') AS metadata
+	err := sqlx.Get(tx, &annotations, `SELECT k.id AS index_rowid, n.note, r.metadata
 		FROM request r
 		JOIN traffic_index_key k ON k.request_id = r.id
 		LEFT JOIN notes n ON n.request_id = r.id
 		WHERE r.id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("reading the annotations of pair %s to index: %w", id, err)
+	}
+	if annotations.Metadata.Valid && annotations.Metadata.String != "" && !json.Valid([]byte(annotations.Metadata.String)) {
+		return fmt.Errorf("malformed metadata JSON for pair %s", id)
 	}
 	if err := writeAnnotationIndexRow(tx, newAnnotationIndexRow(annotations)); err != nil {
 		return fmt.Errorf("indexing the annotations of pair %s: %w", id, err)

@@ -155,14 +155,6 @@ var jobRegistry = []jobDefinition{
 		forget:      func(repo *Repository) { repo.messageIndex.reset() },
 		rebuildable: true,
 	},
-	{
-		name:    domain.JobPrettifiedMove,
-		version: 1,
-		batch: func(repo *Repository, maxBytes int) (int, bool, error) {
-			return repo.MovePrettified(maxBytes)
-		},
-		forget: func(repo *Repository) { repo.prettifiedMovedTo = nil },
-	},
 	sitemapJob,
 	interceptedCountJob,
 	indexCutJob,

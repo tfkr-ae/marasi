@@ -120,7 +120,7 @@ type trafficRequestEvent struct {
 	Method      string         `json:"method"`       // HTTP method
 	Host        string         `json:"host"`         // request host
 	Path        string         `json:"path"`         // path including query
-	Metadata    map[string]any `json:"metadata"`     // request metadata without prettified bodies
+	Metadata    map[string]any `json:"metadata"`     // request metadata
 	RequestedAt time.Time      `json:"requested_at"` // when the request was made
 	SitemapNode string         `json:"sitemap_node"` // name of the pair's leaf node in the sitemap
 	// ClientProtocol and OriginProtocol are as pair reads show them. The
@@ -136,7 +136,7 @@ type trafficResponseEvent struct {
 	StatusCode  int            `json:"status_code"`  // HTTP status code
 	ContentType string         `json:"content_type"` // response content type
 	Length      string         `json:"length"`       // content length
-	Metadata    map[string]any `json:"metadata"`     // response metadata without prettified bodies
+	Metadata    map[string]any `json:"metadata"`     // response metadata
 	RespondedAt time.Time      `json:"responded_at"` // when the response arrived
 	// UpstreamProxy is the route that carried the pair, as pair reads show it.
 	UpstreamProxy *trafficRoute `json:"upstream_proxy"`
@@ -249,7 +249,7 @@ func (b *eventBroadcaster) publishRequest(request domain.ProxyRequest) {
 		Method:      request.Method,
 		Host:        request.Host,
 		Path:        request.Path,
-		Metadata:    metadataWithoutPrettified(request.Metadata),
+		Metadata:    nonNilMetadata(request.Metadata),
 		RequestedAt: request.RequestedAt,
 		// The repository stores an empty protocol as HTTP/1.1.
 		ClientProtocol: cmp.Or(request.ClientProtocol, domain.ProtocolHTTP1),
@@ -274,7 +274,7 @@ func (b *eventBroadcaster) publishResponse(response domain.ProxyResponse) {
 		StatusCode:     response.StatusCode,
 		ContentType:    response.ContentType,
 		Length:         response.Length,
-		Metadata:       metadataWithoutPrettified(response.Metadata),
+		Metadata:       nonNilMetadata(response.Metadata),
 		RespondedAt:    response.RespondedAt,
 		UpstreamProxy:  trafficRouteFromDomain(response.Route),
 		OriginProtocol: response.OriginProtocol,

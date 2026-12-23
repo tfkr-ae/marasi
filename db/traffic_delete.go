@@ -14,9 +14,8 @@ import (
 // first, by index key; the pairs' sitemap counts are then taken off their
 // leaf and every ancestor. Deleting the request rows cascades to the rest:
 // notes, launchpad, finding, test case and Armory links, WebSocket
-// connections and messages, proxy logs, the highlight, the prettified
-// bodies, the sitemap link and the index key. A sitemap node left with no
-// pairs stays until the next rebuild.
+// connections and messages, proxy logs, the highlight, the sitemap link and
+// the index key. A sitemap node left with no pairs stays until the next rebuild.
 //
 // It does not check for pending launches; clients call the Proxy method of
 // the same name, which refuses a pending launch's pair (docs/adr/2026-10-18-a-pending-launchs-pair-stays-in-its-launchpad.md).

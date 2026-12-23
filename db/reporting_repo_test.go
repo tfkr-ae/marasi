@@ -27,7 +27,7 @@ func TestReportingRepo_LinkedTrafficSummaries(t *testing.T) {
 	}
 	for _, request := range []*domain.ProxyRequest{
 		{ID: newerID, Scheme: "https", Method: "POST", Host: "example.com", Path: "/newer", Raw: []byte("POST /newer HTTP/1.1\r\n\r\n"), Metadata: map[string]any{}, RequestedAt: time.Date(2026, 9, 16, 10, 0, 1, 0, time.UTC)},
-		{ID: olderID, Scheme: "https", Method: "GET", Host: "example.com", Path: "/older", Raw: []byte("GET /older HTTP/1.1\r\n\r\n"), Metadata: map[string]any{"prettified-request": "omit"}, RequestedAt: time.Date(2026, 9, 16, 10, 0, 0, 0, time.UTC)},
+		{ID: olderID, Scheme: "https", Method: "GET", Host: "example.com", Path: "/older", Raw: []byte("GET /older HTTP/1.1\r\n\r\n"), Metadata: map[string]any{}, RequestedAt: time.Date(2026, 9, 16, 10, 0, 0, 0, time.UTC)},
 	} {
 		if err := repo.InsertRequest(request); err != nil {
 			t.Fatal(err)
@@ -59,9 +59,6 @@ func TestReportingRepo_LinkedTrafficSummaries(t *testing.T) {
 			}
 			if items[0].StatusCode != -1 || items[0].Status != "N/A" || !items[0].RespondedAt.IsZero() {
 				t.Fatalf("wanted in-flight defaults, got %+v", items[0])
-			}
-			if _, ok := items[0].Metadata["prettified-request"]; ok {
-				t.Fatalf("wanted prettified metadata removed, got %+v", items[0].Metadata)
 			}
 			if items[1].StatusCode != 200 || items[1].RespondedAt.IsZero() {
 				t.Fatalf("wanted response status, got %+v", items[1])

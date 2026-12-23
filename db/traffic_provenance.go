@@ -996,7 +996,7 @@ func evalHTTPNoteMetadataProbes(ctx context.Context, tx *sqlx.Tx, p *matchProven
 	}
 	metaExpr := "NULL AS metadata"
 	if needMetaText {
-		metaExpr = `CASE WHEN json_valid(r.metadata) THEN json_remove(r.metadata, '$."prettified-request"', '$."prettified-response"') ELSE r.metadata END AS metadata`
+		metaExpr = "r.metadata AS metadata"
 	}
 	noteJoin := ""
 	noteExpr := "NULL AS note, 0 AS has_note"

@@ -3,7 +3,6 @@ package rawhttp
 import (
 	"bufio"
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,10 +10,6 @@ import (
 	"net/http/httputil"
 	"strconv"
 	"strings"
-
-	"github.com/beevik/etree"
-	"github.com/gabriel-vasile/mimetype"
-	"github.com/yosssi/gohtml"
 )
 
 // ErrMissingHeaderEnd is returned when a raw request or response has no blank
@@ -31,84 +26,30 @@ func IsHTTP2Text(raw string) bool {
 	return strings.HasSuffix(strings.TrimSuffix(line, "\r"), " HTTP/2")
 }
 
-// Prettify will atempt to prettify the body or return an empty byte slice if it fails
-// JSON, XML, HTML can be prettified if it cannot prettify the body it will return an empty string
-func Prettify(bodyBytes []byte) ([]byte, error) {
-	if len(bodyBytes) == 0 {
-		return []byte{}, nil
-	}
-
-	trimmedBody := bytes.TrimSpace(bodyBytes)
-
-	// Check JSON
-	var jsonData any
-
-	err := json.Unmarshal(trimmedBody, &jsonData)
-	// Contiue if there are no errors
-	if err == nil {
-		output, err := json.MarshalIndent(jsonData, "", "  ")
-		if err != nil {
-			return []byte{}, fmt.Errorf("remarshalling JSON: %w", err)
-		}
-		return output, nil
-	}
-
-	// Check XML
-	doc := etree.NewDocument()
-	err = doc.ReadFromBytes(trimmedBody)
-	if err == nil && doc.Root() != nil {
-		doc.Indent(1)
-		var output bytes.Buffer
-		_, err := doc.WriteTo(&output)
-		if err != nil {
-			return []byte{}, fmt.Errorf("writing indented XML: %w", err)
-		}
-		// etree adds a newline at the end, which you might not want
-		return output.Bytes(), nil
-	}
-
-	// Check HTML (mimetype OR prefix)
-	contentType := mimetype.Detect(trimmedBody).String()
-	if strings.Contains(contentType, "text/html") ||
-		(bytes.HasPrefix(trimmedBody, []byte("<")) && !bytes.HasPrefix(trimmedBody, []byte("<?xml"))) {
-		output := gohtml.FormatBytes(trimmedBody)
-
-		// Check if gohtml formatted anything
-		if !bytes.Equal(output, trimmedBody) && len(output) > 0 {
-			return output, nil
-		}
-	}
-
-	return []byte{}, nil
-}
-
-// DumpResponse will take a *http.Response, dumps the raw response and reset the body so it can be consumed
-// Returns the full dump, prettified dump, and and error
-func DumpResponse(res *http.Response) (rawDump []byte, prettyDump string, error error) {
+// DumpResponse will take a *http.Response, dumps the raw response and reset the body so it can be consumed.
+func DumpResponse(res *http.Response) ([]byte, error) {
 	responseDump, err := httputil.DumpResponse(res, false)
 	if err != nil {
-		return []byte{}, "", fmt.Errorf("dumping response: %w", err)
+		return []byte{}, fmt.Errorf("dumping response: %w", err)
 	}
 
 	if res.Body == nil {
-		return responseDump, "", nil
+		return responseDump, nil
 	}
 	bodyBytes, err := io.ReadAll(res.Body)
 	if err != nil {
-		return []byte{}, "", fmt.Errorf("reading response body: %w", err)
+		return []byte{}, fmt.Errorf("reading response body: %w", err)
 	}
 	res.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 
-	fullDump, prettified := Assemble(responseDump, bodyBytes)
-	return fullDump, prettified, nil
+	return Assemble(responseDump, bodyBytes), nil
 }
 
-// DumpRequest takes a *http.Request, dumps the raw request and resets the body so it can be consumed
-// Returns the full dump, prettified dump and an error
-func DumpRequest(req *http.Request) (rawDump []byte, prettyDump string, err error) {
+// DumpRequest takes a *http.Request, dumps the raw request and resets the body so it can be consumed.
+func DumpRequest(req *http.Request) ([]byte, error) {
 	bodyBytes, err := io.ReadAll(req.Body)
 	if err != nil {
-		return []byte{}, "", fmt.Errorf("reading request body: %w", err)
+		return []byte{}, fmt.Errorf("reading request body: %w", err)
 	}
 	head := req
 	if length := strconv.Itoa(len(bodyBytes)); req.Header.Get("Content-Length") != "" && req.Header.Get("Content-Length") != length {
@@ -121,7 +62,7 @@ func DumpRequest(req *http.Request) (rawDump []byte, prettyDump string, err erro
 	}
 	requestDump, err := httputil.DumpRequest(head, false)
 	if err != nil {
-		return []byte{}, "", fmt.Errorf("dumping request: %w", err)
+		return []byte{}, fmt.Errorf("dumping request: %w", err)
 	}
 	// An empty body goes back as http.NoBody, or net/http sends it chunked.
 	if len(bodyBytes) == 0 {
@@ -130,23 +71,15 @@ func DumpRequest(req *http.Request) (rawDump []byte, prettyDump string, err erro
 		req.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 	}
 
-	fullDump, prettified := Assemble(requestDump, bodyBytes)
-	return fullDump, prettified, nil
+	return Assemble(requestDump, bodyBytes), nil
 }
 
-// Assemble returns a message's raw text, its head followed by its body, and
-// the same head followed by the prettified body, or "" when the body does not
-// prettify. head ends with the empty line that ends the header section.
-func Assemble(head, body []byte) (raw []byte, prettified string) {
-	raw = make([]byte, 0, len(head)+len(body))
+// Assemble returns a message's raw text: its head followed by its body.
+// head ends with the empty line that ends the header section.
+func Assemble(head, body []byte) []byte {
+	raw := make([]byte, 0, len(head)+len(body))
 	raw = append(append(raw, head...), body...)
-	pretty, err := Prettify(body)
-	if err != nil || len(pretty) == 0 {
-		return raw, ""
-	}
-	prettyDump := make([]byte, 0, len(head)+len(pretty))
-	prettyDump = append(append(prettyDump, head...), pretty...)
-	return raw, string(prettyDump)
+	return raw
 }
 
 // Takes a raw request / response and updates the content-length to match the body length

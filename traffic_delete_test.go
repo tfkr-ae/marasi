@@ -50,7 +50,7 @@ func TestProxy_WriteToDBResponseForDeletedPair(t *testing.T) {
 		}
 		proxy.DBWriteChannel <- &domain.ProxyResponse{
 			ID: id, Status: "200 OK", StatusCode: 200, ContentType: "text/html",
-			Raw: []byte("HTTP/1.1 200 OK\r\n\r\nlate"), Prettified: "late", Metadata: map[string]any{}, RespondedAt: time.Now(),
+			Raw: []byte("HTTP/1.1 200 OK\r\n\r\nlate"), Metadata: map[string]any{}, RespondedAt: time.Now(),
 		}
 		close(proxy.DBWriteChannel)
 

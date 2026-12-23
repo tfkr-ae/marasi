@@ -328,7 +328,7 @@ func TestArmoryRepo_RunTraffic(t *testing.T) {
 				Method:      "GET",
 				Host:        "example.com",
 				Path:        "/" + id.String(),
-				Metadata:    map[string]any{"armory_run_id": run.ID.String(), "prettified-request": "omit"},
+				Metadata:    map[string]any{"armory_run_id": run.ID.String()},
 				RequestedAt: time.Date(2026, time.September, 17, 10, 30, 0, 0, time.UTC),
 			})
 			if err != nil {
@@ -351,9 +351,6 @@ func TestArmoryRepo_RunTraffic(t *testing.T) {
 		}
 		if len(firstPage) != 1 || firstPage[0].ID != olderID || firstPage[0].StatusCode != -1 {
 			t.Fatalf("expected older in-flight request, got %+v", firstPage)
-		}
-		if _, ok := firstPage[0].Metadata["prettified-request"]; ok {
-			t.Fatalf("prettified metadata was not removed: %+v", firstPage[0].Metadata)
 		}
 		if nextCursor == nil || *nextCursor != olderID {
 			t.Fatalf("expected next cursor %s, got %v", olderID, nextCursor)

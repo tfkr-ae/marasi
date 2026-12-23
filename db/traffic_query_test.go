@@ -81,7 +81,7 @@ func queryTestPairs() []queryPair {
 		{
 			name: "a", scheme: "https", method: "GET", host: "api.example.com", path: "/api/users?id=1",
 			requestedAt: time.Date(2024, 1, 1, 10, 0, 0, 0, time.UTC),
-			metadata:    map[string]any{"extension": "workshop", "count": 5, "flag": true, "prettified-request": "x"},
+			metadata:    map[string]any{"extension": "workshop", "count": 5, "flag": true},
 			statusCode:  200, contentType: "application/json",
 		},
 		{

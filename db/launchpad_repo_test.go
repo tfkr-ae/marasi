@@ -348,7 +348,7 @@ func TestLaunchpadRepo_GetLaunchpadRequests(t *testing.T) {
 			t.Fatalf("creating launchpad 2: %v", err)
 		}
 
-		reqID1 := testRequest(t, repo, map[string]any{"prettified-request": "omit", "source": "seed"})
+		reqID1 := testRequest(t, repo, map[string]any{"source": "seed"})
 		reqID2 := testRequest(t, repo, nil)
 		response2 := insertTestResponseAndGet(t, repo, reqID2, nil)
 		_ = testRequest(t, repo, nil)
@@ -386,9 +386,6 @@ func TestLaunchpadRepo_GetLaunchpadRequests(t *testing.T) {
 		}
 		if got[0].Metadata["source"] != "seed" {
 			t.Fatalf("\nwanted:\nseed metadata\ngot:\n%v", got[0].Metadata)
-		}
-		if _, ok := got[0].Metadata["prettified-request"]; ok {
-			t.Fatalf("\nwanted:\nprettified metadata omitted\ngot:\n%v", got[0].Metadata)
 		}
 		if got[1].StatusCode != response2.StatusCode || got[1].Status != response2.Status || !got[1].RespondedAt.Equal(response2.RespondedAt) {
 			t.Fatalf("\nwanted:\nresponse fields from %+v\ngot:\n%+v", response2, got[1])

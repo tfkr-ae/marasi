@@ -217,7 +217,7 @@ func TestNotesList(t *testing.T) {
 		assertControlAPIResponse(t, requestControlAPI(server, http.MethodGet, "/notes", ""), http.StatusOK, want)
 	})
 
-	t.Run("should include in-flight rows and strip prettified metadata", func(t *testing.T) {
+	t.Run("should include in-flight rows", func(t *testing.T) {
 		withNote := uuid.MustParse("0193802f-f0e7-73d9-a764-06d21e367809")
 		empty := uuid.MustParse("01938032-1b17-7243-b035-e6a9f4645904")
 		repo := &stubTrafficRepository{
@@ -231,7 +231,7 @@ func TestNotesList(t *testing.T) {
 					Status:      "N/A",
 					StatusCode:  -1,
 					Length:      "0",
-					Metadata:    map[string]any{"foo": "bar", "prettified-request": "pretty-req", "prettified-response": "pretty-res"},
+					Metadata:    map[string]any{"foo": "bar"},
 					RequestedAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
 					Note:        "needs review",
 				},
