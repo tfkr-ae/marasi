@@ -103,3 +103,69 @@ func TestLaunchTargetNormalize(t *testing.T) {
 		}
 	})
 }
+
+func TestLaunchConnectionOptionsValidate(t *testing.T) {
+	t.Parallel()
+
+	t.Run("should normalize target and accept default protocol", func(t *testing.T) {
+		opts, err := (LaunchConnectionOptions{
+			Target: LaunchTarget{Host: "example.com", TLS: true, SNI: "front.example"},
+			Name:   "front-conn",
+		}).Normalize()
+		if err != nil {
+			t.Fatalf("Normalize() unexpected error: %v", err)
+		}
+		if opts.Target.Port != 443 || opts.Target.Host != "example.com" || !opts.Target.TLS || opts.Target.SNI != "front.example" {
+			t.Fatalf("unexpected normalized target: %+v", opts.Target)
+		}
+		if opts.Name != "front-conn" || opts.Protocol != LaunchConnectionProtocolDefault {
+			t.Fatalf("unexpected options: %+v", opts)
+		}
+	})
+
+	t.Run("should reject invalid target and unknown protocols", func(t *testing.T) {
+		if _, err := (LaunchConnectionOptions{Target: LaunchTarget{Host: ""}}).Normalize(); !errors.Is(err, ErrInvalidLaunchTarget) {
+			t.Fatalf("\nwanted:\n%v\ngot:\n%v", ErrInvalidLaunchTarget, err)
+		}
+		if _, err := (LaunchConnectionOptions{
+			Target:   LaunchTarget{Host: "127.0.0.1", Port: 80},
+			Protocol: LaunchConnectionProtocol("http3"),
+		}).Normalize(); !errors.Is(err, ErrInvalidLaunchConnection) {
+			t.Fatalf("\nwanted:\n%v\ngot:\n%v", ErrInvalidLaunchConnection, err)
+		}
+	})
+
+	t.Run("should expose distinct sentinel errors and constants", func(t *testing.T) {
+		sentinels := []error{
+			ErrLaunchConnectionNotFound,
+			ErrLaunchConnectionClosed,
+			ErrLaunchConnectionBusy,
+			ErrLaunchConnectionProtocolMismatch,
+			ErrInvalidLaunchConnection,
+		}
+		for i := range sentinels {
+			if sentinels[i] == nil {
+				t.Fatalf("sentinel %d is nil", i)
+			}
+			for j := i + 1; j < len(sentinels); j++ {
+				if errors.Is(sentinels[i], sentinels[j]) {
+					t.Fatalf("sentinels %v and %v should be distinct", sentinels[i], sentinels[j])
+				}
+			}
+		}
+		if LaunchConnectionOpen != "open" || LaunchConnectionClosed != "closed" {
+			t.Fatalf("unexpected states: %q %q", LaunchConnectionOpen, LaunchConnectionClosed)
+		}
+		reasons := []LaunchConnectionCloseReason{
+			LaunchConnectionReasonUser,
+			LaunchConnectionReasonOriginClosed,
+			LaunchConnectionReasonRouteSwapped,
+			LaunchConnectionReasonCancelled,
+			LaunchConnectionReasonInterrupted,
+		}
+		wantReasons := []LaunchConnectionCloseReason{"user", "origin_closed", "route_swapped", "cancelled", "interrupted"}
+		if !reflect.DeepEqual(reasons, wantReasons) {
+			t.Fatalf("\nwanted:\n%v\ngot:\n%v", wantReasons, reasons)
+		}
+	})
+}

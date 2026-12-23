@@ -138,9 +138,13 @@ type Proxy struct {
 	OnLaunchStarted func(domain.Launch)
 	// OnLaunchFinished is called once per launch when it reaches a terminal state.
 	OnLaunchFinished func(domain.Launch)
-	Addr             string       // IP Address of the proxy
-	Port             string       // Port of the proxy
-	Client           *http.Client // Sends through Marasi's own listener, so launches, Armory and extensions run the full pipeline and are captured
+	// OnLaunchConnectionOpened is called once a launch connection opens.
+	OnLaunchConnectionOpened func(domain.LaunchConnection)
+	// OnLaunchConnectionClosed is called once a launch connection transitions to closed.
+	OnLaunchConnectionClosed func(domain.LaunchConnection)
+	Addr                     string       // IP Address of the proxy
+	Port                     string       // Port of the proxy
+	Client                   *http.Client // Sends through Marasi's own listener, so launches, Armory and extensions run the full pipeline and are captured
 	// Extensions are the loaded extensions. Set it only before the proxy
 	// starts; once it runs, read it with LoadedExtensions and change it
 	// with SetProjectResources, AddExtension and RemoveExtension.
@@ -164,40 +168,45 @@ type Proxy struct {
 	// streamedPairs are the streamed pairs being carried, by pair ID,
 	// for injection and cancel (stream_inject.go). streamedClosing is set
 	// once the proxy closes: a pair that starts afterwards is cancelled.
-	streamedPairs        sync.Map
-	streamedClosing      atomic.Bool
-	webSocketLifecycleMu sync.RWMutex
-	webSocketSessions    sync.WaitGroup
-	webSocketsClosing    bool
-	upgradeHandler       UpgradeHandler // takes over a pair whose response switched protocols
-	requestModifiers     *ModifierGroup // the request chain
-	responseModifiers    *ModifierGroup // the response chain
-	connectionMu         sync.Mutex
-	connectionSessions   sync.WaitGroup
-	connections          map[net.Conn]struct{}
-	clientConnections    map[string]*clientConnection
-	connectionsClosing   bool
-	transportContext     context.Context
-	cancelTransport      context.CancelFunc
-	route                atomic.Pointer[Route]        // the route new connections to the origin use
-	dialer               atomic.Pointer[originDialer] // the origin dialer the latest Serve built
-	routes               routeResolver                // turns the upstream proxy selection into routes
-	routeMu              sync.Mutex                   // serializes route swaps from the resolver
-	listenerMu           sync.Mutex
-	activeListener       net.Listener
-	activeServeDone      chan struct{}
-	dbWriterStarted      atomic.Bool
-	writerIdleDelay      time.Duration // quiet period before the writer refreshes statistics; 0 means dbWriterIdleDelay
-	writeQueueBudget     int           // bytes of queued writes held in memory; 0 means dbWriteQueueBudget
-	launchpadWSMu        sync.Mutex
-	launchpadWS          map[io.Closer]struct{}
-	launchMu             sync.Mutex
-	launches             map[uuid.UUID]*launchEntry
-	finishedLaunches     map[uuid.UUID]domain.Launch // launches that left the registry, kept across project switches
-	finishedOrder        []uuid.UUID                 // finishedLaunches ids, oldest finish first
-	finishedLaunchLimit  int                         // bound on finishedLaunches; 0 means maxFinishedLaunches
-	newLaunchID          func() (uuid.UUID, error)
-	browserViews         browserViews // pending browser views (docs/adr/2026-10-20-a-browser-view-serves-the-stored-response-once-at-its-original-url.md)
+	streamedPairs         sync.Map
+	streamedClosing       atomic.Bool
+	webSocketLifecycleMu  sync.RWMutex
+	webSocketSessions     sync.WaitGroup
+	webSocketsClosing     bool
+	upgradeHandler        UpgradeHandler // takes over a pair whose response switched protocols
+	requestModifiers      *ModifierGroup // the request chain
+	responseModifiers     *ModifierGroup // the response chain
+	connectionMu          sync.Mutex
+	connectionSessions    sync.WaitGroup
+	connections           map[net.Conn]struct{}
+	clientConnections     map[string]*clientConnection
+	connectionsClosing    bool
+	transportContext      context.Context
+	cancelTransport       context.CancelFunc
+	route                 atomic.Pointer[Route]        // the route new connections to the origin use
+	dialer                atomic.Pointer[originDialer] // the origin dialer the latest Serve built
+	routes                routeResolver                // turns the upstream proxy selection into routes
+	routeMu               sync.Mutex                   // serializes route swaps from the resolver
+	listenerMu            sync.Mutex
+	activeListener        net.Listener
+	activeServeDone       chan struct{}
+	dbWriterStarted       atomic.Bool
+	writerIdleDelay       time.Duration // quiet period before the writer refreshes statistics; 0 means dbWriterIdleDelay
+	writeQueueBudget      int           // bytes of queued writes held in memory; 0 means dbWriteQueueBudget
+	launchpadWSMu         sync.Mutex
+	launchpadWS           map[io.Closer]struct{}
+	launchMu              sync.Mutex
+	launches              map[uuid.UUID]*launchEntry
+	finishedLaunches      map[uuid.UUID]domain.Launch // launches that left the registry, kept across project switches
+	finishedOrder         []uuid.UUID                 // finishedLaunches ids, oldest finish first
+	finishedLaunchLimit   int                         // bound on finishedLaunches; 0 means maxFinishedLaunches
+	newLaunchID           func() (uuid.UUID, error)
+	launchConnMu          sync.Mutex
+	launchConns           map[uuid.UUID]*launchConnection
+	closedLaunchConns     map[uuid.UUID]domain.LaunchConnection // recently closed launch connections, bounded by closedLaunchConnLimit
+	closedLaunchConnOrder []uuid.UUID                           // closedLaunchConns ids, oldest close first
+	closedLaunchConnLimit int                                   // bound on closedLaunchConns; 0 means maxClosedLaunchConnections
+	browserViews          browserViews                          // pending browser views (docs/adr/2026-10-20-a-browser-view-serves-the-stored-response-once-at-its-original-url.md)
 
 	TrafficRepo   domain.TrafficRepository   // Repository for traffic data.
 	LaunchpadRepo domain.LaunchpadRepository // Repository for launchpad data.
@@ -403,6 +412,7 @@ func New(options ...func(*Proxy) error) (*Proxy, error) {
 // first, so their outcomes are written to the project they were launched in.
 func (proxy *Proxy) SetProjectResources(resources ProjectResources) {
 	proxy.InterruptLaunches()
+	proxy.CloseLaunchConnections(domain.LaunchConnectionReasonInterrupted)
 	proxy.browserViews.clear()
 	proxy.TrafficRepo = resources.Repository
 	proxy.LaunchpadRepo = resources.Repository
@@ -1082,6 +1092,7 @@ func (proxy *Proxy) close(ctx context.Context, closeDatabase bool) error {
 	// A stop interrupts pending launches instead of waiting for them, and
 	// records their outcomes while the project and its writer are still open.
 	proxy.InterruptLaunches()
+	proxy.CloseLaunchConnections(domain.LaunchConnectionReasonInterrupted)
 	proxy.webSocketLifecycleMu.Lock()
 	proxy.webSocketsClosing = true
 	proxy.webSocketLifecycleMu.Unlock()

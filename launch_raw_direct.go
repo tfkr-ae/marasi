@@ -45,15 +45,12 @@ type rawExchangeResult struct {
 	rawBytes    []byte
 }
 
-// startRawLaunch validates raw launch options, registers the launch in the
-// registry, and runs the direct origin exchange in a background goroutine.
+// startRawLaunch validates raw launch options, acquires any specified launch
+// connection, registers the launch in the registry, and runs the direct origin
+// exchange in a background goroutine.
 func (proxy *Proxy) startRawLaunch(options domain.LaunchOptions) (*launchEntry, error) {
-	if options.Target == nil {
-		return nil, fmt.Errorf("%w: target is required for raw launch", domain.ErrInvalidLaunchTarget)
-	}
-	target, err := options.Target.Normalize()
-	if err != nil {
-		return nil, err
+	if options.ConnectionID != nil && options.Target != nil {
+		return nil, fmt.Errorf("%w: connection_id cannot be combined with target", domain.ErrInvalidLaunchTarget)
 	}
 	var readTimeout *time.Duration
 	if options.ReadTimeout != nil {
@@ -64,15 +61,47 @@ func (proxy *Proxy) startRawLaunch(options domain.LaunchOptions) (*launchEntry, 
 		readTimeout = &d
 	}
 
+	var (
+		target        domain.LaunchTarget
+		lc            *launchConnection
+		fallbackExtra map[string]any
+		err           error
+	)
+	if options.ConnectionID != nil {
+		lc, err = proxy.acquireLaunchConnection(*options.ConnectionID, domain.LaunchConnectionProtocolDefault)
+		if err != nil {
+			return nil, err
+		}
+		target = lc.meta.Target
+		fallbackExtra = map[string]any{
+			"connection_id": lc.meta.ID.String(),
+		}
+		if lc.waypointOverride != "" {
+			fallbackExtra["original_host"] = lc.waypointOriginal
+			fallbackExtra["override_host"] = lc.waypointOverride
+		}
+	} else {
+		if options.Target == nil {
+			return nil, fmt.Errorf("%w: target or connection_id is required for raw launch", domain.ErrInvalidLaunchTarget)
+		}
+		target, err = options.Target.Normalize()
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	payload := bytes.Clone(options.Raw)
 	ctx, cancel := context.WithCancel(context.Background())
 	entry, err := proxy.registerLaunch(options.LaunchpadID, cancel)
 	if err != nil {
 		cancel()
+		if lc != nil {
+			lc.release("")
+		}
 		return nil, err
 	}
 
-	fallbackReq := buildRawProxyRequest(entry.launch, target, payload, time.Now(), nil)
+	fallbackReq := buildRawProxyRequest(entry.launch, target, payload, time.Now(), fallbackExtra)
 	proxy.launchMu.Lock()
 	entry.launched = fallbackReq
 	proxy.launchMu.Unlock()
@@ -80,15 +109,38 @@ func (proxy *Proxy) startRawLaunch(options domain.LaunchOptions) (*launchEntry, 
 	if proxy.OnLaunchStarted != nil {
 		proxy.OnLaunchStarted(entry.launch)
 	}
-	go proxy.runRawLaunch(ctx, entry.launch, target, payload, readTimeout)
+	go proxy.runRawLaunch(ctx, entry.launch, target, payload, readTimeout, lc)
 	return entry, nil
 }
 
-// runRawLaunch executes a one-shot raw launch directly through proxy.dialOrigin
+// runRawLaunch executes a raw launch directly through proxy.dialOrigin (when lc
+// is nil) or over an already-open launch connection (when lc is non-nil),
 // without transiting the proxy listener or running HTTP hooks, Checkpoint,
 // Marasi pages, or WebSocket hijacking.
-func (proxy *Proxy) runRawLaunch(ctx context.Context, launch domain.Launch, target domain.LaunchTarget, payload []byte, readTimeout *time.Duration) {
+func (proxy *Proxy) runRawLaunch(ctx context.Context, launch domain.Launch, target domain.LaunchTarget, payload []byte, readTimeout *time.Duration, lc *launchConnection) {
+	released := false
+	releaseConn := func(reason domain.LaunchConnectionCloseReason) {
+		if lc == nil || released {
+			return
+		}
+		released = true
+		lc.release(reason)
+	}
+	defer func() {
+		if lc != nil && !released {
+			lc.release("")
+		}
+	}()
+
+	cancelConnReason := func() domain.LaunchConnectionCloseReason {
+		if proxy.isLaunchInterrupted(launch.ID) {
+			return domain.LaunchConnectionReasonInterrupted
+		}
+		return domain.LaunchConnectionReasonCancelled
+	}
+
 	if _, claim := proxy.claimLaunch(launch.ID); claim != launchClaimed {
+		releaseConn("")
 		proxy.endLaunch(launch.ID, domain.LaunchFailed, domain.LaunchReasonNetworkError)
 		return
 	}
@@ -100,11 +152,14 @@ func (proxy *Proxy) runRawLaunch(ctx context.Context, launch domain.Launch, targ
 
 	method, reqPath, host := inspectRawRequestPayload(payload, target)
 
-	dialAddr := target.HostPort()
-	if override, ok := proxy.waypointOverride(dialAddr); ok {
-		metadata["original_host"] = dialAddr
-		metadata["override_host"] = override
-		dialAddr = override
+	var dialAddr string
+	if lc == nil {
+		dialAddr = target.HostPort()
+		if override, ok := proxy.waypointOverride(dialAddr); ok {
+			metadata["original_host"] = dialAddr
+			metadata["override_host"] = override
+			dialAddr = override
+		}
 	}
 
 	reqURL := &url.URL{Scheme: target.Scheme(), Host: host, Path: reqPath}
@@ -124,19 +179,29 @@ func (proxy *Proxy) runRawLaunch(ctx context.Context, launch domain.Launch, targ
 		ctx:            req.Context(),
 	}
 
-	looped := proxy.targetsListenerHostPort(target.Host, strconv.Itoa(target.Port))
-	if !looped {
-		if dialHost, dialPort, err := net.SplitHostPort(dialAddr); err == nil {
-			looped = proxy.targetsListenerHostPort(dialHost, dialPort)
+	looped := false
+	if lc != nil {
+		lc.recordMetadata(pair)
+	} else {
+		looped = proxy.targetsListenerHostPort(target.Host, strconv.Itoa(target.Port))
+		if !looped {
+			if dialHost, dialPort, err := net.SplitHostPort(dialAddr); err == nil {
+				looped = proxy.targetsListenerHostPort(dialHost, dialPort)
+			}
 		}
-	}
-	if looped {
-		pair.Metadata[proxyErrorMetadataKey] = errLoop.Error()
+		if looped {
+			pair.Metadata[proxyErrorMetadataKey] = errLoop.Error()
+		}
 	}
 
 	// Admit project work for request capture, releasing before network I/O.
 	release, generation, err := proxy.admitWork(ctx, true)
 	if err != nil {
+		if ctx.Err() != nil {
+			releaseConn(cancelConnReason())
+		} else {
+			releaseConn("")
+		}
 		proxy.endLaunch(launch.ID, domain.LaunchFailed, domain.LaunchReasonNetworkError)
 		return
 	}
@@ -175,41 +240,65 @@ func (proxy *Proxy) runRawLaunch(ctx context.Context, launch domain.Launch, targ
 	}
 	release()
 
-	dialCtx := pair.Context()
-	if target.TLS && target.SNI != "" {
-		dialCtx = withOriginSNI(dialCtx, target.SNI)
-	}
-	conn, err := proxy.dialOrigin(dialCtx, target.Scheme(), dialAddr)
-	if err != nil {
-		if ctx.Err() != nil {
-			proxy.endLaunch(launch.ID, domain.LaunchFailed, domain.LaunchReasonNetworkError)
+	var (
+		conn net.Conn
+		br   *bufio.Reader
+		bw   *bufio.Writer
+	)
+	if lc != nil {
+		conn = lc.conn
+		br = lc.br
+		bw = lc.bw
+	} else {
+		dialCtx := pair.Context()
+		if target.TLS && target.SNI != "" {
+			dialCtx = withOriginSNI(dialCtx, target.SNI)
+		}
+		routed, err := proxy.dialOrigin(dialCtx, target.Scheme(), dialAddr)
+		if err != nil {
+			if ctx.Err() != nil {
+				proxy.endLaunch(launch.ID, domain.LaunchFailed, domain.LaunchReasonNetworkError)
+				return
+			}
+			proxy.failRawLaunch(ctx, generation, pair, err)
 			return
 		}
-		proxy.failRawLaunch(ctx, generation, pair, err)
-		return
+		defer routed.Close()
+		recordOriginConn(pair, routed)
+		conn = routed
+		br = bufio.NewReader(routed)
+		bw = bufio.NewWriter(routed)
 	}
-	defer conn.Close()
 
-	recordOriginConn(pair, conn)
 	originExtra := extractOriginMetadata(pair.Metadata)
 
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	defer stop()
+	var stop func() bool
+	if lc != nil {
+		stop = context.AfterFunc(ctx, func() {
+			lc.close(cancelConnReason(), false)
+		})
+	} else {
+		stop = context.AfterFunc(ctx, func() { _ = conn.Close() })
+	}
 
-	br := bufio.NewReader(conn)
-	bw := bufio.NewWriter(conn)
 	result, err := exchangeRawLaunch(ctx, conn, br, bw, payload, method, readTimeout, rawLaunchIdleSettle)
+	// Stop the cancel hook before endLaunch, because finishLaunch cancels ctx.
+	stop()
+
 	if err != nil {
 		if ctx.Err() != nil {
+			releaseConn(cancelConnReason())
 			proxy.setLaunchExtraMetadata(launch.ID, originExtra)
 			proxy.endLaunch(launch.ID, domain.LaunchFailed, domain.LaunchReasonNetworkError)
 			return
 		}
+		releaseConn(domain.LaunchConnectionReasonOriginClosed)
 		proxy.failRawLaunch(ctx, generation, pair, err)
 		return
 	}
 
 	if result.timedOut {
+		releaseConn("")
 		pair.Metadata[rawResponseTimedOutMetadataKey] = true
 		if originExtra == nil {
 			originExtra = make(map[string]any, 1)
@@ -221,11 +310,21 @@ func (proxy *Proxy) runRawLaunch(ctx context.Context, launch domain.Launch, targ
 	}
 
 	if result.skippedRead || !result.hasResponse {
+		if !result.keepAlive {
+			releaseConn(domain.LaunchConnectionReasonOriginClosed)
+		} else {
+			releaseConn("")
+		}
 		proxy.setLaunchExtraMetadata(launch.ID, originExtra)
 		proxy.endLaunch(launch.ID, domain.LaunchCompleted, "")
 		return
 	}
 
+	if !result.keepAlive {
+		releaseConn(domain.LaunchConnectionReasonOriginClosed)
+	} else {
+		releaseConn("")
+	}
 	proxy.captureRawLaunchResponse(ctx, generation, pair, result)
 	proxy.endLaunch(launch.ID, domain.LaunchCompleted, "")
 }
@@ -543,7 +642,7 @@ func exchangeRawLaunch(
 					hasResponse: true,
 					httpHead:    head,
 					httpBody:    body,
-					keepAlive:   false,
+					keepAlive:   true,
 				}, nil
 			}
 			if errors.As(bodyErr, &framingErr) {

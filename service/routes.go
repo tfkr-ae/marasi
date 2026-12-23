@@ -86,6 +86,7 @@ func addRoutes(mux *http.ServeMux, projects *ProjectLifecycle, proxy *marasi.Pro
 	addCheckpointRoutes(mux, proxy, events)
 	addLaunchpadRoutes(projectRoutes, mux, proxy, events)
 	addLaunchRoutes(mux, proxy)
+	addLaunchConnectionRoutes(mux, proxy)
 	addWaypointRoutes(projectRoutes, proxy, events)
 	addTestCaseRoutes(projectRoutes, proxy, events)
 	addFindingRoutes(projectRoutes, proxy, events)

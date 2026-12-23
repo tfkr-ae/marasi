@@ -135,13 +135,16 @@ func (proxy *Proxy) startLaunch(options domain.LaunchOptions) (*launchEntry, err
 	if mode == "" {
 		mode = domain.LaunchModeNormal
 	}
-	if options.ConnectionID != nil {
-		return nil, errors.New("launch connections are not supported")
+	if options.ConnectionID != nil && options.Target != nil {
+		return nil, fmt.Errorf("%w: connection_id cannot be combined with target", domain.ErrInvalidLaunchTarget)
 	}
 	switch mode {
 	case domain.LaunchModeNormal:
 		if options.ReadTimeout != nil {
 			return nil, errors.New("read_timeout is only valid in raw launch mode")
+		}
+		if options.ConnectionID != nil {
+			return nil, errors.New("normal launches on launch connections are not supported")
 		}
 	case domain.LaunchModeRaw:
 		return proxy.startRawLaunch(options)
@@ -479,6 +482,12 @@ func (proxy *Proxy) isLaunch(pair *Pair) bool {
 	}
 	id := pair.requestedLaunch
 	return id != uuid.Nil && proxy.launchIs(id, func(entry *launchEntry) bool { return !entry.claimed })
+}
+
+// isLaunchInterrupted reports whether launch id was ended by InterruptLaunches
+// (project switch or service stop) rather than an explicit user cancel.
+func (proxy *Proxy) isLaunchInterrupted(id uuid.UUID) bool {
+	return proxy.launchIs(id, func(entry *launchEntry) bool { return entry.interrupted })
 }
 
 // recordLaunchFailure records why the pipeline failed a claimed launch.

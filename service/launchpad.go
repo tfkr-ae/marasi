@@ -298,15 +298,25 @@ func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, proxy *marasi.Proxy, e
 			return
 		}
 		launchID, err := proxy.LaunchWithOptions(domain.LaunchOptions{
-			Raw:         decoded.raw,
-			LaunchpadID: id,
-			Mode:        decoded.mode,
-			UseHTTPS:    decoded.useHTTPS,
-			Target:      decoded.target,
-			ReadTimeout: decoded.readTimeout,
+			Raw:          decoded.raw,
+			LaunchpadID:  id,
+			Mode:         decoded.mode,
+			UseHTTPS:     decoded.useHTTPS,
+			Target:       decoded.target,
+			ConnectionID: decoded.connectionID,
+			ReadTimeout:  decoded.readTimeout,
 		})
 		if err != nil {
-			writeLaunchpadError(w, r, http.StatusBadRequest, "invalid_launchpad_request")
+			switch {
+			case errors.Is(err, domain.ErrLaunchConnectionNotFound):
+				writeLaunchpadError(w, r, http.StatusNotFound, "not_found")
+			case errors.Is(err, domain.ErrLaunchConnectionBusy):
+				writeLaunchpadError(w, r, http.StatusConflict, "connection_busy")
+			case errors.Is(err, domain.ErrLaunchConnectionClosed):
+				writeLaunchpadError(w, r, http.StatusConflict, "connection_closed")
+			default:
+				writeLaunchpadError(w, r, http.StatusBadRequest, "invalid_launchpad_request")
+			}
 			return
 		}
 		writeJSON(w, r, http.StatusOK, launchStarted{LaunchID: launchID, Status: string(domain.LaunchPending)})
@@ -497,18 +507,20 @@ func (req *launchTargetRequest) toDomain() (domain.LaunchTarget, error) {
 }
 
 type decodedLaunchRequest struct {
-	raw         []byte
-	mode        domain.LaunchMode
-	useHTTPS    bool
-	framing     stream.Framing
-	target      *domain.LaunchTarget
-	readTimeout *time.Duration
+	raw          []byte
+	mode         domain.LaunchMode
+	useHTTPS     bool
+	framing      stream.Framing
+	target       *domain.LaunchTarget
+	connectionID *uuid.UUID
+	readTimeout  *time.Duration
 }
 
 // decodeLaunchpadLaunch reads a launch body: the raw request, optional mode
 // ("normal" default or "raw"), whether its scheme is https, an optional
-// explicit launch target, optional read_timeout_ms (raw mode only), and the
-// framing of a message-form body (normal mode only, empty for raw bytes).
+// explicit launch target or launch connection id, optional read_timeout_ms
+// (raw mode only), and the framing of a message-form body (normal mode only,
+// empty for raw bytes).
 func decodeLaunchpadLaunch(r *http.Request) (decodedLaunchRequest, error) {
 	if r.Body == nil {
 		return decodedLaunchRequest{}, errInvalidLaunchpadRequest
@@ -521,6 +533,7 @@ func decodeLaunchpadLaunch(r *http.Request) (decodedLaunchRequest, error) {
 		Scheme        *string              `json:"scheme"`
 		Framing       stream.Framing       `json:"framing"`
 		Target        *launchTargetRequest `json:"target"`
+		ConnectionID  *string              `json:"connection_id"`
 		ReadTimeoutMS *int                 `json:"read_timeout_ms"`
 	}
 	if err := decoder.Decode(&body); err != nil {
@@ -542,8 +555,19 @@ func decodeLaunchpadLaunch(r *http.Request) (decodedLaunchRequest, error) {
 		}
 	}
 
+	if body.ConnectionID != nil {
+		parsed, err := uuid.Parse(*body.ConnectionID)
+		if err != nil {
+			return decodedLaunchRequest{}, errInvalidLaunchpadRequest
+		}
+		if body.Target != nil || body.Scheme != nil {
+			return decodedLaunchRequest{}, errInvalidLaunchpadRequest
+		}
+		decoded.connectionID = &parsed
+	}
+
 	if decoded.mode == domain.LaunchModeRaw {
-		if body.Target == nil {
+		if body.Target == nil && decoded.connectionID == nil {
 			return decodedLaunchRequest{}, errInvalidLaunchpadRequest
 		}
 		if body.Framing != "" {
@@ -560,26 +584,28 @@ func decodeLaunchpadLaunch(r *http.Request) (decodedLaunchRequest, error) {
 		return decodedLaunchRequest{}, errInvalidLaunchpadRequest
 	}
 
-	if body.Target != nil {
-		target, err := body.Target.toDomain()
-		if err != nil {
-			return decodedLaunchRequest{}, errInvalidLaunchpadRequest
-		}
-		decoded.target = &target
-		decoded.useHTTPS = target.TLS
-		if body.Scheme != nil {
-			if *body.Scheme != "http" && *body.Scheme != "https" {
+	if decoded.connectionID == nil {
+		if body.Target != nil {
+			target, err := body.Target.toDomain()
+			if err != nil {
 				return decodedLaunchRequest{}, errInvalidLaunchpadRequest
 			}
-			if (*body.Scheme == "https") != target.TLS {
+			decoded.target = &target
+			decoded.useHTTPS = target.TLS
+			if body.Scheme != nil {
+				if *body.Scheme != "http" && *body.Scheme != "https" {
+					return decodedLaunchRequest{}, errInvalidLaunchpadRequest
+				}
+				if (*body.Scheme == "https") != target.TLS {
+					return decodedLaunchRequest{}, errInvalidLaunchpadRequest
+				}
+			}
+		} else {
+			if body.Scheme == nil || (*body.Scheme != "http" && *body.Scheme != "https") {
 				return decodedLaunchRequest{}, errInvalidLaunchpadRequest
 			}
+			decoded.useHTTPS = *body.Scheme == "https"
 		}
-	} else {
-		if body.Scheme == nil || (*body.Scheme != "http" && *body.Scheme != "https") {
-			return decodedLaunchRequest{}, errInvalidLaunchpadRequest
-		}
-		decoded.useHTTPS = *body.Scheme == "https"
 	}
 
 	raw, err := base64.StdEncoding.DecodeString(body.Raw)

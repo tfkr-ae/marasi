@@ -217,6 +217,30 @@ func WithLaunchFinishedHandler(handler func(domain.Launch)) func(*Proxy) error {
 	}
 }
 
+// WithLaunchConnectionOpenedHandler sets OnLaunchConnectionOpened, called once
+// a launch connection is opened.
+func WithLaunchConnectionOpenedHandler(handler func(domain.LaunchConnection)) func(*Proxy) error {
+	return func(proxy *Proxy) error {
+		if proxy.OnLaunchConnectionOpened != nil {
+			return errors.New("proxy already has a launch connection opened handler defined")
+		}
+		proxy.OnLaunchConnectionOpened = handler
+		return nil
+	}
+}
+
+// WithLaunchConnectionClosedHandler sets OnLaunchConnectionClosed, called once
+// a launch connection transitions to closed.
+func WithLaunchConnectionClosedHandler(handler func(domain.LaunchConnection)) func(*Proxy) error {
+	return func(proxy *Proxy) error {
+		if proxy.OnLaunchConnectionClosed != nil {
+			return errors.New("proxy already has a launch connection closed handler defined")
+		}
+		proxy.OnLaunchConnectionClosed = handler
+		return nil
+	}
+}
+
 // WithCheckpointAbandonedHandler sets OnCheckpointAbandoned for Checkpoint items
 // dropped because their client left or their WebSocket connection closed. Its return
 // error is ignored.

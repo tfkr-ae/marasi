@@ -191,6 +191,7 @@ func (lifecycle *ProjectLifecycle) Open(ctx context.Context, target string) (err
 	// A launch held at Checkpoint keeps the project busy. Interrupt pending
 	// launches first, so they end in the project they were launched in.
 	lifecycle.proxy.InterruptLaunches()
+	lifecycle.proxy.CloseLaunchConnections(domain.LaunchConnectionReasonInterrupted)
 	old := lifecycle.openProject()
 	stopReporting := lifecycle.reportWaits(path)
 	defer stopReporting()
@@ -422,6 +423,7 @@ func (lifecycle *ProjectLifecycle) Shutdown() error {
 		return nil
 	}
 	lifecycle.proxy.InterruptLaunches()
+	lifecycle.proxy.CloseLaunchConnections(domain.LaunchConnectionReasonInterrupted)
 	unblock, err := lifecycle.gate.block(context.Background(), nil)
 	if err != nil {
 		return err
@@ -459,6 +461,7 @@ func (lifecycle *ProjectLifecycle) release(ctx context.Context, dropHeld func() 
 		return projectRelease{}, errors.New("no open project")
 	}
 	lifecycle.proxy.InterruptLaunches()
+	lifecycle.proxy.CloseLaunchConnections(domain.LaunchConnectionReasonInterrupted)
 	if project.resources.Armory != nil {
 		project.resources.Armory.Shutdown()
 	}
