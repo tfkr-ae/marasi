@@ -423,3 +423,163 @@ func TestLaunchControlAPI_Target(t *testing.T) {
 		}
 	})
 }
+
+func TestLaunchControlAPI_Raw(t *testing.T) {
+	t.Parallel()
+
+	launchpadID := uuid.MustParse("01938032-1b17-7243-b035-e6a9f4645904")
+
+	t.Run("should send exact unparsed bytes in raw mode and publish launch and traffic events", func(t *testing.T) {
+		payload := []byte("POST /smuggle HTTP/1.1\r\nHost: spoofed.internal\r\nContent-Length: 99\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n")
+		received := make(chan []byte, 1)
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listening raw origin: %v", err)
+		}
+		defer ln.Close()
+		go func() {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			buf := make([]byte, len(payload))
+			if _, err := io.ReadFull(conn, buf); err != nil {
+				return
+			}
+			received <- buf
+			_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+		}()
+		host, portStr, _ := net.SplitHostPort(ln.Addr().String())
+		port, _ := strconv.Atoi(portStr)
+
+		server := newLaunchServer(t, launchpadID, true)
+		if err := server.proxy.WithOptions(
+			marasi.WithRequestHandler(server.HandleRequest),
+			marasi.WithResponseHandler(server.HandleResponse),
+		); err != nil {
+			t.Fatalf("installing traffic handlers: %v", err)
+		}
+		subscriber := server.events.subscribe()
+		defer server.events.unsubscribe(subscriber)
+
+		raw := base64.StdEncoding.EncodeToString(payload)
+		body := fmt.Sprintf(`{"mode":"raw","raw":%q,"target":{"host":%q,"port":%d,"tls":false}}`, raw, host, port)
+		id := startLaunch(t, server, launchpadID, body)
+
+		select {
+		case got := <-received:
+			if string(got) != string(payload) {
+				t.Fatalf("origin wire\nwanted:\n%q\ngot:\n%q", payload, got)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for raw origin bytes")
+		}
+
+		var sawStarted, sawRequest, sawResponse, sawCompleted bool
+		wantCompleted := `launch.completed {"launch_id":"` + id.String() + `","launchpad_id":"` + launchpadID.String() + `","status":"completed"}`
+		for !sawCompleted {
+			event := nextEvent(subscriber, 5*time.Second)
+			if event == "" {
+				t.Fatalf("timed out waiting for raw launch events (started=%v req=%v res=%v)", sawStarted, sawRequest, sawResponse)
+			}
+			switch {
+			case strings.HasPrefix(event, "launch.started ") && strings.Contains(event, id.String()):
+				sawStarted = true
+			case strings.HasPrefix(event, "traffic.request ") && strings.Contains(event, id.String()):
+				sawRequest = true
+			case strings.HasPrefix(event, "traffic.response ") && strings.Contains(event, id.String()):
+				sawResponse = true
+			case event == wantCompleted:
+				sawCompleted = true
+			}
+		}
+		if !sawStarted || !sawRequest || !sawResponse {
+			t.Fatalf("expected launch.started, traffic.request, traffic.response before launch.completed (started=%v req=%v res=%v)", sawStarted, sawRequest, sawResponse)
+		}
+	})
+
+	t.Run("should accept read_timeout_ms 0 and positive read_timeout_ms in raw mode", func(t *testing.T) {
+		holdOpen := make(chan struct{})
+		defer close(holdOpen)
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listening stalling origin: %v", err)
+		}
+		defer ln.Close()
+		go func() {
+			for {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				go func(c net.Conn) {
+					defer c.Close()
+					buf := make([]byte, 32)
+					_, _ = c.Read(buf)
+					<-holdOpen
+				}(conn)
+			}
+		}()
+		host, portStr, _ := net.SplitHostPort(ln.Addr().String())
+		port, _ := strconv.Atoi(portStr)
+
+		server := newLaunchServer(t, launchpadID, true)
+		subscriber := server.events.subscribe()
+		defer server.events.unsubscribe(subscriber)
+
+		raw := base64.StdEncoding.EncodeToString([]byte("PARTIAL"))
+
+		// read_timeout_ms: 0
+		id0 := startLaunch(t, server, launchpadID, fmt.Sprintf(`{"mode":"raw","raw":%q,"target":{"host":%q,"port":%d,"tls":false},"read_timeout_ms":0}`, raw, host, port))
+		want0 := `launch.completed {"launch_id":"` + id0.String() + `","launchpad_id":"` + launchpadID.String() + `","status":"completed"}`
+		for {
+			got := nextEvent(subscriber, 5*time.Second)
+			if got == want0 {
+				break
+			}
+		}
+
+		// positive read_timeout_ms expiring with 0 bytes
+		idPos := startLaunch(t, server, launchpadID, fmt.Sprintf(`{"mode":"raw","raw":%q,"target":{"host":%q,"port":%d,"tls":false},"read_timeout_ms":100}`, raw, host, port))
+		wantPos := `launch.completed {"launch_id":"` + idPos.String() + `","launchpad_id":"` + launchpadID.String() + `","status":"completed"}`
+		for {
+			got := nextEvent(subscriber, 5*time.Second)
+			if got == wantPos {
+				break
+			}
+		}
+
+		row, err := server.proxy.TrafficRepo.GetRequestResponseRow(idPos)
+		if err != nil {
+			t.Fatalf("reading timed-out raw pair: %v", err)
+		}
+		if timedOut, _ := row.Metadata["raw_response_timed_out"].(bool); !timedOut {
+			t.Fatalf("metadata.raw_response_timed_out\nwanted:\ntrue\ngot:\n%#v", row.Metadata["raw_response_timed_out"])
+		}
+	})
+
+	t.Run("should reject invalid raw mode and read_timeout_ms combinations with 400 invalid_launchpad_request", func(t *testing.T) {
+		server := newLaunchServer(t, launchpadID, false)
+		raw := base64.StdEncoding.EncodeToString([]byte("GET / HTTP/1.1\r\nHost: example.com\r\n\r\n"))
+		cases := []struct {
+			name string
+			body string
+		}{
+			{"raw without target", fmt.Sprintf(`{"mode":"raw","raw":%q,"scheme":"http"}`, raw)},
+			{"raw with framing", fmt.Sprintf(`{"mode":"raw","raw":%q,"framing":"grpc","target":{"host":"127.0.0.1","port":80,"tls":false}}`, raw)},
+			{"normal mode with read_timeout_ms", fmt.Sprintf(`{"mode":"normal","raw":%q,"scheme":"http","read_timeout_ms":100}`, raw)},
+			{"default mode with read_timeout_ms", fmt.Sprintf(`{"raw":%q,"scheme":"http","read_timeout_ms":0}`, raw)},
+			{"raw with negative read_timeout_ms", fmt.Sprintf(`{"mode":"raw","raw":%q,"target":{"host":"127.0.0.1","port":80,"tls":false},"read_timeout_ms":-1}`, raw)},
+			{"unknown mode", fmt.Sprintf(`{"mode":"bogus","raw":%q,"scheme":"http"}`, raw)},
+			{"empty string mode", fmt.Sprintf(`{"mode":"","raw":%q,"scheme":"http"}`, raw)},
+			{"raw with disagreeing scheme", fmt.Sprintf(`{"mode":"raw","raw":%q,"scheme":"https","target":{"host":"127.0.0.1","port":80,"tls":false}}`, raw)},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				response := requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch", tc.body)
+				assertLaunchpadError(t, response, http.StatusBadRequest, "invalid_launchpad_request")
+			})
+		}
+	})
+}

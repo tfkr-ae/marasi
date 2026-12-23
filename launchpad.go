@@ -29,17 +29,18 @@ const maxFinishedLaunches = 1024
 
 // launchEntry is a launch held in the registry until it reaches a terminal state.
 type launchEntry struct {
-	launch      domain.Launch
-	claimed     bool                 // the pipeline has used the id as a pair UUID
-	cancel      context.CancelFunc   // cancels the proxy client's request context
-	done        chan struct{}        // closed once the launch is terminal
-	outcome     domain.Launch        // terminal state reported by the proxy client
-	failReason  domain.LaunchReason  // failure the pipeline recorded; wins over outcome
-	duplicate   bool                 // storing the pair hit an existing row
-	cancelled   bool                 // CancelLaunch was called while pending; wins over everything
-	interrupted bool                 // a project switch or service stop ended it; wins over failures
-	finished    bool                 // its final state is fixed and being stored; it leaves once stored
-	launched    *domain.ProxyRequest // the request as launched, stored if the pipeline never wrote it
+	launch        domain.Launch
+	claimed       bool                 // the pipeline has used the id as a pair UUID
+	cancel        context.CancelFunc   // cancels the proxy client's request context
+	done          chan struct{}        // closed once the launch is terminal
+	outcome       domain.Launch        // terminal state reported by the proxy client
+	failReason    domain.LaunchReason  // failure the pipeline recorded; wins over outcome
+	duplicate     bool                 // storing the pair hit an existing row
+	cancelled     bool                 // CancelLaunch was called while pending; wins over everything
+	interrupted   bool                 // a project switch or service stop ended it; wins over failures
+	finished      bool                 // its final state is fixed and being stored; it leaves once stored
+	launched      *domain.ProxyRequest // the request as launched, stored if the pipeline never wrote it
+	extraMetadata map[string]any       // extra metadata merged into the pair on finish (e.g. raw timeout, origin TLS)
 }
 
 type launchClaim int
@@ -134,14 +135,18 @@ func (proxy *Proxy) startLaunch(options domain.LaunchOptions) (*launchEntry, err
 	if mode == "" {
 		mode = domain.LaunchModeNormal
 	}
-	if mode != domain.LaunchModeNormal {
-		return nil, fmt.Errorf("unsupported launch mode %q", mode)
-	}
 	if options.ConnectionID != nil {
 		return nil, errors.New("launch connections are not supported")
 	}
-	if options.ReadTimeout != nil {
-		return nil, errors.New("read_timeout is only valid in raw launch mode")
+	switch mode {
+	case domain.LaunchModeNormal:
+		if options.ReadTimeout != nil {
+			return nil, errors.New("read_timeout is only valid in raw launch mode")
+		}
+	case domain.LaunchModeRaw:
+		return proxy.startRawLaunch(options)
+	default:
+		return nil, fmt.Errorf("unsupported launch mode %q", mode)
 	}
 
 	var target *domain.LaunchTarget
@@ -567,7 +572,7 @@ func (proxy *Proxy) finishLaunch(id uuid.UUID) {
 
 	if !entry.duplicate {
 		proxy.storeLaunchedRequest(entry)
-		if err := proxy.applyLaunchOutcome(final); err != nil {
+		if err := proxy.applyLaunchOutcome(final, entry.extraMetadata); err != nil {
 			log.Printf("recording launch %s outcome : %v", id, err)
 		}
 	}
@@ -593,9 +598,30 @@ func (proxy *Proxy) storeLaunchedRequest(entry *launchEntry) {
 	proxy.writeRequest(entry.launched)
 }
 
-// applyLaunchOutcome merges the launch's terminal state into its pair's metadata.
-// A launch whose pair was never stored has nothing to update.
-func (proxy *Proxy) applyLaunchOutcome(launch domain.Launch) error {
+// setLaunchExtraMetadata records additional metadata fields on a pending launch
+// to be merged into the stored pair when the launch finishes, even when no
+// response row is stored.
+func (proxy *Proxy) setLaunchExtraMetadata(id uuid.UUID, extra map[string]any) {
+	if len(extra) == 0 {
+		return
+	}
+	proxy.launchMu.Lock()
+	defer proxy.launchMu.Unlock()
+	entry, ok := proxy.launches[id]
+	if !ok || entry.finished {
+		return
+	}
+	if entry.extraMetadata == nil {
+		entry.extraMetadata = make(map[string]any, len(extra))
+	}
+	for k, v := range extra {
+		entry.extraMetadata[k] = v
+	}
+}
+
+// applyLaunchOutcome merges the launch's terminal state and any extra metadata
+// into its pair's metadata. A launch whose pair was never stored has nothing to update.
+func (proxy *Proxy) applyLaunchOutcome(launch domain.Launch, extra map[string]any) error {
 	if proxy.TrafficRepo == nil {
 		return nil
 	}
@@ -605,6 +631,9 @@ func (proxy *Proxy) applyLaunchOutcome(launch domain.Launch) error {
 	}
 	if metadata == nil {
 		metadata = make(map[string]any)
+	}
+	for k, v := range extra {
+		metadata[k] = v
 	}
 	outcome := map[string]any{"status": string(launch.Status)}
 	if launch.Reason != "" {

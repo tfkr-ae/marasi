@@ -277,6 +277,9 @@ func TestTrafficRepo_PairNumbers(t *testing.T) {
 		}
 		rebuilt, ok := strings.CutPrefix(schema, "CREATE TABLE request")
 		if !ok {
+			rebuilt, ok = strings.CutPrefix(schema, `CREATE TABLE "request"`)
+		}
+		if !ok {
 			t.Fatalf("unexpected request schema %q", schema)
 		}
 		for _, stmt := range []string{

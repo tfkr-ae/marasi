@@ -390,6 +390,7 @@ func New(options ...func(*Proxy) error) (*Proxy, error) {
 	}
 	proxy.engine = newH1Engine(proxy)
 	proxy.route.Store(DirectRoute())
+	proxy.dialer.Store(newOriginDialer(proxy.resolveRoute, proxy.CurrentRoute, proxy.dialTransport))
 	err := proxy.WithOptions(options...)
 	if err != nil {
 		return nil, err

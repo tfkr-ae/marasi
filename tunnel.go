@@ -97,6 +97,15 @@ func (proxy *Proxy) targetsListener(req *http.Request) bool {
 			port = "80"
 		}
 	}
+	return proxy.targetsListenerHostPort(host, port)
+}
+
+// targetsListenerHostPort reports whether host:port addresses the proxy's own
+// listener. It returns false when no listener port is bound.
+func (proxy *Proxy) targetsListenerHostPort(host, port string) bool {
+	if proxy.Port == "" {
+		return false
+	}
 	return loopbackAlias(host) == loopbackAlias(proxy.Addr) && port == proxy.Port
 }
 
