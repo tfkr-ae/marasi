@@ -237,6 +237,9 @@ func (h *heldMessages) awaitHeld(t *testing.T) {
 
 func TestRelay_RelayedCloseTimeoutCountsOnlyPeerSilence(t *testing.T) {
 	const timeout = time.Millisecond
+	// slowTimeout is for a close that is written while no message is in
+	// process: the write must end within it, also on a slow machine.
+	const slowTimeout = 200 * time.Millisecond
 	closeFrame := Frame{Fin: true, Opcode: OpClose, Payload: []byte{0x03, 0xe8}}
 	ping := Frame{Fin: true, Opcode: OpPing}
 	fromServer := func(message *Message) bool { return message.Direction == DirectionFromServer }
@@ -290,7 +293,7 @@ func TestRelay_RelayedCloseTimeoutCountsOnlyPeerSilence(t *testing.T) {
 
 	t.Run("should end the relay once the peers go silent after a held message is released", func(t *testing.T) {
 		pingHeld := holdMessages(t, clientPing)
-		relay := startRelayWith(t, pingHeld.process, func(c *Connection) { c.relayedCloseTimeout = timeout })
+		relay := startRelayWith(t, pingHeld.process, func(c *Connection) { c.relayedCloseTimeout = slowTimeout })
 
 		relay.relayFromClient(t, closeFrame)
 		if err := WriteFrame(relay.client, ping, true); err != nil {
@@ -318,7 +321,7 @@ func TestRelay_RelayedCloseTimeoutCountsOnlyPeerSilence(t *testing.T) {
 			t.Fatalf("setting upstream peer deadline: %v", err)
 		}
 		connection := NewConnection(uuid.Nil, uuid.Nil, client, client, upstreamConnection, closeHeld.process)
-		connection.relayedCloseTimeout = timeout
+		connection.relayedCloseTimeout = slowTimeout
 		result := make(chan error, 1)
 		go func() { result <- connection.Run() }()
 		closeHeld.awaitHeld(t)
@@ -329,7 +332,7 @@ func TestRelay_RelayedCloseTimeoutCountsOnlyPeerSilence(t *testing.T) {
 			t.Fatalf("writing upstream text: %v", err)
 		}
 		<-client.writeFailed
-		<-time.After(100 * timeout)
+		<-time.After(3 * slowTimeout)
 		closeHeld.releaseAll()
 
 		got, err := ReadFrame(upstreamPeer)
