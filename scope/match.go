@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"regexp/syntax"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/tfkr-ae/marasi/domain"
@@ -259,16 +260,23 @@ func literals(tree *syntax.Regexp) (prefix, suffix string, complete bool) {
 }
 
 // ParseCheckURL reads input as a scope check does: trimmed, and taken as
-// https when it names no scheme.
+// https when it names no scheme
+// (docs/adr/2026-10-06-scope-check-prefixes-a-missing-scheme.md).
 func ParseCheckURL(input string) (*url.URL, bool) {
 	input = strings.TrimSpace(input)
 	if input == "" {
 		return nil, false
 	}
+	// head is the scheme or the authority. A "://" further on is part of the
+	// path or query.
+	head, rest := input, ""
+	if i := strings.IndexAny(input, "/?#"); i >= 0 {
+		head, rest = input[:i], input[i:]
+	}
 	// Only an input with no scheme is read as https: one that names a
 	// scheme and fails to parse stays unparseable.
-	if !strings.Contains(input, "://") {
-		if parsed, err := url.Parse(input); err == nil && parsed.Scheme != "" {
+	if !strings.HasSuffix(head, ":") || !strings.HasPrefix(rest, "//") {
+		if parsed, err := url.Parse(input); err == nil && parsed.Scheme != "" && !endsInPort(head) {
 			return parsed, true
 		}
 		input = "https://" + input
@@ -278,4 +286,13 @@ func ParseCheckURL(input string) (*url.URL, bool) {
 		return nil, false
 	}
 	return parsed, true
+}
+
+// endsInPort reports whether a port follows the first colon of head.
+// url.Parse reads the host of "example.com:443" as a scheme, which the port
+// tells apart from a real one such as "mailto:a@example.com".
+func endsInPort(head string) bool {
+	_, port, _ := strings.Cut(head, ":")
+	_, err := strconv.ParseUint(port, 10, 16)
+	return err == nil
 }
