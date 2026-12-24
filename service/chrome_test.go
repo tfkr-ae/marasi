@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -121,6 +122,78 @@ func TestChromeProfiles(t *testing.T) {
 		}
 	})
 
+	t.Run("should refuse to add or start a name that is not its own directory", func(t *testing.T) {
+		module := NewChrome(newChromeTestProxy(t, t.TempDir()), &statusListener{status: ListenerStatus{Status: ListenerInactive}}, io.Discard)
+		names := []string{".", " . ", "..", "a/b"}
+		if runtime.GOOS == "windows" {
+			names = append(names, "...", ". .", "pentest.", "pentest::$INDEX_ALLOCATION")
+		}
+		for _, name := range names {
+			if _, err := module.AddProfile(context.Background(), name); !errors.Is(err, ErrInvalidChromeRequest) {
+				t.Errorf("adding %q: wanted invalid chrome request, got %v", name, err)
+			}
+			if err := module.proxy.Config.AddChromeProfile(name); err == nil {
+				t.Errorf("adding %q to the config: wanted an error, got nil", name)
+			}
+			if _, err := module.Start(context.Background(), name, ChromeStartOptions{}); !errors.Is(err, ErrInvalidChromeRequest) {
+				t.Errorf("starting %q: wanted invalid chrome request, got %v", name, err)
+			}
+			if _, err := module.RemoveProfile(context.Background(), name); !errors.Is(err, ErrInvalidChromeRequest) {
+				t.Errorf("removing unlisted %q: wanted invalid chrome request, got %v", name, err)
+			}
+		}
+	})
+
+	t.Run("should unregister a listed invalid name without deleting anything", func(t *testing.T) {
+		configDir := t.TempDir()
+		module := NewChrome(newChromeTestProxy(t, configDir), &statusListener{status: ListenerStatus{Status: ListenerInactive}}, io.Discard)
+		names := []string{".", "..", "pentest/Default", " pentest ", "...", "pentest.", "pentest::$INDEX_ALLOCATION"}
+		config := "chrome_profiles:\n    - pentest\n"
+		for _, name := range names {
+			config += fmt.Sprintf("    - %q\n", name)
+		}
+		if err := os.WriteFile(filepath.Join(configDir, "marasi_config.yaml"), []byte(config), 0600); err != nil {
+			t.Fatalf("writing config: %v", err)
+		}
+		profileData := filepath.Join(configDir, "chrome_profiles", "pentest", "Default")
+		if err := os.MkdirAll(profileData, 0700); err != nil {
+			t.Fatalf("creating profile directory: %v", err)
+		}
+
+		for i, name := range names {
+			profiles, err := module.RemoveProfile(context.Background(), name)
+			if err != nil {
+				t.Fatalf("removing %q: %v", name, err)
+			}
+			if want := append([]string{"pentest"}, names[i+1:]...); !slices.Equal(profiles, want) {
+				t.Fatalf("removing %q:\nwanted:\n%q\ngot:\n%q", name, want, profiles)
+			}
+			if _, err := os.Stat(profileData); err != nil {
+				t.Fatalf("removing %q deleted another profile's data: %v", name, err)
+			}
+		}
+	})
+
+	t.Run("should keep the directory of a profile whose name differs only in case", func(t *testing.T) {
+		configDir := t.TempDir()
+		module := NewChrome(newChromeTestProxy(t, configDir), &statusListener{status: ListenerStatus{Status: ListenerInactive}}, io.Discard)
+		for _, name := range []string{"pentest", "PENTEST"} {
+			if _, err := module.AddProfile(context.Background(), name); err != nil {
+				t.Fatalf("adding %q: %v", name, err)
+			}
+		}
+		profileDir := filepath.Join(configDir, "chrome_profiles", "pentest")
+		if err := os.MkdirAll(profileDir, 0700); err != nil {
+			t.Fatalf("creating profile directory: %v", err)
+		}
+		profiles, err := module.RemoveProfile(context.Background(), "PENTEST")
+		if err != nil || !slices.Equal(profiles, []string{"pentest"}) {
+			t.Fatalf("\nwanted:\n[pentest]\ngot:\n%v, %v", profiles, err)
+		}
+		if _, err := os.Stat(profileDir); err != nil {
+			t.Fatalf("removing PENTEST deleted the data of pentest: %v", err)
+		}
+	})
 }
 
 func TestChromePaths(t *testing.T) {

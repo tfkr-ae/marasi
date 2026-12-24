@@ -86,7 +86,7 @@ func TestChromeControlRoutes(t *testing.T) {
 
 		profileBodies := []string{
 			`null`, `{}`, `{"name":null}`, `{"name":""}`, `{"name":"../pentest"}`,
-			`{"name":"profiles/pentest"}`, `{"name":"/pentest"}`, `{"name":"pentest","extra":true}`,
+			`{"name":"profiles/pentest"}`, `{"name":"/pentest"}`, `{"name":"."}`, `{"name":"pentest","extra":true}`,
 		}
 		for _, body := range profileBodies {
 			assertChromeError(t, requestChrome(server, http.MethodPost, "/chrome/profile", body), http.StatusBadRequest, "invalid_chrome_request")

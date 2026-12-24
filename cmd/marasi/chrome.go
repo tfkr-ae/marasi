@@ -269,7 +269,14 @@ func writeChromeProfiles(body []byte, stdout io.Writer) error {
 	return nil
 }
 
+// chromeProfileSegment escapes name as one URL path segment. "." and ".." are
+// invalid names, but the config file may already list them and the service can
+// unregister them. The router redirects a bare dot segment, and url.PathEscape
+// leaves dots alone.
 func chromeProfileSegment(name string) (string, error) {
+	if name == "." || name == ".." {
+		return strings.ReplaceAll(name, ".", "%2E"), nil
+	}
 	if name == "" || strings.ContainsRune(name, 0) || !filepath.IsLocal(name) || filepath.Base(name) != name {
 		return "", fmt.Errorf("invalid chrome profile name %q", name)
 	}

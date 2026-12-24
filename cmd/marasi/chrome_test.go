@@ -75,6 +75,20 @@ func TestChromePathCommand(t *testing.T) {
 	}
 }
 
+func TestChromeProfileSegment(t *testing.T) {
+	// The router redirects a bare "." or ".." segment instead of serving it.
+	for name, want := range map[string]string{".": "%2E", "..": "%2E%2E", "v1.2": "v1.2", "with space": "with%20space"} {
+		if got, err := chromeProfileSegment(name); err != nil || got != want {
+			t.Errorf("chromeProfileSegment(%q): wanted %q, got %q, %v", name, want, got, err)
+		}
+	}
+	for _, name := range []string{"", "a/b", "../pentest"} {
+		if _, err := chromeProfileSegment(name); err == nil {
+			t.Errorf("chromeProfileSegment(%q): wanted an error, got nil", name)
+		}
+	}
+}
+
 func TestChromeProfileAndStartCommands(t *testing.T) {
 	t.Parallel()
 
@@ -109,6 +123,15 @@ func TestChromeProfileAndStartCommands(t *testing.T) {
 			method:     http.MethodDelete,
 			path:       "/chrome/profile/pentest",
 			wantStderr: "chrome profile pentest removed\n",
+		},
+		{
+			name:       "should reach a listed profile named with a dot",
+			instance:   "profile-remove-dot",
+			args:       []string{"chrome", "profile", "remove", "."},
+			response:   `{"items":[]}` + "\n",
+			method:     http.MethodDelete,
+			path:       "/chrome/profile/.",
+			wantStderr: "chrome profile . removed\n",
 		},
 		{
 			name:       "should list profiles one per line",

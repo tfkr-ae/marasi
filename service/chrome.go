@@ -18,6 +18,7 @@ import (
 	"github.com/tfkr-ae/marasi"
 	marasichrome "github.com/tfkr-ae/marasi/chrome"
 	"github.com/tfkr-ae/marasi/internal/filelock"
+	"github.com/tfkr-ae/marasi/internal/filename"
 )
 
 type chromePath struct {
@@ -343,15 +344,20 @@ func (c *Chrome) Profiles(ctx context.Context) ([]string, error) {
 }
 
 // RemoveProfile unregisters a Chrome profile and removes its user-data directory.
+// A listed name that AddProfile would refuse is unregistered and nothing on
+// disk is removed.
 func (c *Chrome) RemoveProfile(ctx context.Context, name string) ([]string, error) {
 	var profiles []string
 	err := c.withConfig(ctx, func() error {
-		profile, err := validProfileName(name)
-		if err != nil {
-			return err
-		}
+		profile := name
 		if !slices.Contains(c.proxy.Config.ChromeProfiles, profile) {
-			return ErrChromeNotFound
+			var err error
+			if profile, err = validProfileName(name); err != nil {
+				return err
+			}
+			if !slices.Contains(c.proxy.Config.ChromeProfiles, profile) {
+				return ErrChromeNotFound
+			}
 		}
 		if err := c.proxy.Config.DeleteChromeProfile(profile); err != nil {
 			return err
@@ -569,7 +575,7 @@ func (c *Chrome) waitForCDPEndpoint(ctx context.Context, launcher *marasichrome.
 
 func validProfileName(name string) (string, error) {
 	name = strings.TrimSpace(name)
-	if name == "" || !filepath.IsLocal(name) || filepath.Base(name) != name {
+	if !filename.ValidDir(name) {
 		return "", ErrInvalidChromeRequest
 	}
 	return name, nil
