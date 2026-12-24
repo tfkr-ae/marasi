@@ -3,7 +3,6 @@ package marasi
 import (
 	"errors"
 	"strconv"
-	"sync"
 	"testing"
 	"time"
 
@@ -40,6 +39,26 @@ func awaitStreamItems(t *testing.T, proxy *Proxy, n int) []domain.CheckpointItem
 			t.Fatalf("held stream items\nwanted:\n%d\ngot:\n%d %+v", n, len(items), items)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// awaitAbandoned waits for OnCheckpointAbandoned to report the held item id,
+// and only that item. The report comes after the item leaves Checkpoint, so
+// an empty Checkpoint does not mean it has arrived.
+func awaitAbandoned(t *testing.T, abandoned <-chan domain.CheckpointItem, id uuid.UUID) {
+	t.Helper()
+	select {
+	case item := <-abandoned:
+		if item.ID != id {
+			t.Errorf("abandoned item\nwanted:\n%s\ngot:\n%+v", id, item)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("abandoned items\nwanted:\n%s\ngot:\nnone within 5s", id)
+	}
+	select {
+	case item := <-abandoned:
+		t.Errorf("abandoned items\nwanted:\nonly %s\ngot:\nalso %+v", id, item)
+	default:
 	}
 }
 
@@ -123,14 +142,11 @@ func TestH2Engine_CheckpointStreamMessages(t *testing.T) {
 	})
 
 	t.Run("should drop a held message as abandoned when the client cancels the call", func(t *testing.T) {
-		var mu sync.Mutex
-		var abandoned []domain.CheckpointItem
+		abandoned := make(chan domain.CheckpointItem, 2)
 		call := startGRPCCall(t, func(proxy *Proxy) {
 			proxy.SetStreamIntercept(true)
 			proxy.OnCheckpointAbandoned = func(item domain.CheckpointItem) error {
-				mu.Lock()
-				defer mu.Unlock()
-				abandoned = append(abandoned, item)
+				abandoned <- item
 				return nil
 			}
 		})
@@ -140,11 +156,7 @@ func TestH2Engine_CheckpointStreamMessages(t *testing.T) {
 
 		call.upstream.await(t, "the reset", func(p *h2TestPeer) bool { return p.streams[call.id].reset != "" })
 		awaitStreamItems(t, call.proxy, 0)
-		mu.Lock()
-		if len(abandoned) != 1 || abandoned[0].ID != held.ID {
-			t.Errorf("abandoned items\nwanted:\nthe held message\ngot:\n%+v", abandoned)
-		}
-		mu.Unlock()
+		awaitAbandoned(t, abandoned, held.ID)
 		if s := arrived(call.upstream, call.id); len(s.data) != 0 || s.reset != "CANCEL" {
 			t.Errorf("the origin's stream\nwanted:\nno data, RST_STREAM CANCEL\ngot:\n%q, reset %q", s.data, s.reset)
 		}
@@ -154,29 +166,22 @@ func TestH2Engine_CheckpointStreamMessages(t *testing.T) {
 	})
 
 	t.Run("should drop a held origin message as abandoned when the origin resets the call", func(t *testing.T) {
-		var mu sync.Mutex
-		var abandoned int
+		abandoned := make(chan domain.CheckpointItem, 2)
 		call := startGRPCCall(t, func(proxy *Proxy) {
 			proxy.SetStreamIntercept(true)
-			proxy.OnCheckpointAbandoned = func(domain.CheckpointItem) error {
-				mu.Lock()
-				defer mu.Unlock()
-				abandoned++
+			proxy.OnCheckpointAbandoned = func(item domain.CheckpointItem) error {
+				abandoned <- item
 				return nil
 			}
 		})
 		call.upstream.headers(call.id, false, ":status", "200", "content-type", "application/grpc")
 		call.upstream.data(call.id, false, grpcEnvelope(0, "held"))
-		awaitStreamItems(t, call.proxy, 1)
+		held := awaitStreamItems(t, call.proxy, 1)[0]
 		call.upstream.write(func(f *http2.Framer) error { return f.WriteRSTStream(call.id, http2.ErrCodeInternal) })
 
 		awaitStreamItems(t, call.proxy, 0)
 		call.client.await(t, "the reset", func(p *h2TestPeer) bool { return p.streams[1] != nil && p.streams[1].reset != "" })
-		mu.Lock()
-		defer mu.Unlock()
-		if abandoned != 1 {
-			t.Errorf("abandoned items\nwanted:\n1\ngot:\n%d", abandoned)
-		}
+		awaitAbandoned(t, abandoned, held.ID)
 	})
 
 	t.Run("should refuse an edit that changes the length, and a drop, on a direction whose head declared a length, keeping the message held", func(t *testing.T) {
