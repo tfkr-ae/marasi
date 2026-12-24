@@ -30,11 +30,12 @@ import (
 // rawRequest is the raw text of a launch or Armory request, read with the
 // codec and with its Content-Length recalculated.
 type rawRequest struct {
-	head   *h1.RequestHead // nil for HTTP/2 text
-	h2     *h2Request      // the HTTP/2 text read as a field list, else nil
-	body   []byte          // the body exactly as typed
-	view   *http.Request   // a view of the request, for the launch record and checks
-	scheme string          // http or https
+	head   *h1.RequestHead      // nil for HTTP/2 text
+	h2     *h2Request           // the HTTP/2 text read as a field list, else nil
+	body   []byte               // the body exactly as typed
+	view   *http.Request        // a view of the request, for the launch record and checks
+	scheme string               // http or https
+	target *domain.LaunchTarget // optional explicit origin destination
 }
 
 // readRawRequest reads raw as a request head followed by its body, sets the
@@ -44,12 +45,25 @@ type rawRequest struct {
 // Text whose request line names HTTP/2 is read in the HTTP/2 text form
 // instead (readH2RawRequest), and its Content-Length is left as typed.
 func readRawRequest(raw string, useHTTPS bool) (*rawRequest, error) {
+	return readRawRequestWithTarget(raw, useHTTPS, nil)
+}
+
+func readRawRequestWithTarget(raw string, useHTTPS bool, target *domain.LaunchTarget) (*rawRequest, error) {
+	var normalizedTarget *domain.LaunchTarget
 	scheme := "http"
 	if useHTTPS {
 		scheme = "https"
 	}
+	if target != nil {
+		normalized, err := target.Normalize()
+		if err != nil {
+			return nil, err
+		}
+		normalizedTarget = &normalized
+		scheme = normalized.Scheme()
+	}
 	if rawhttp.IsHTTP2Text(raw) {
-		return readH2RawRequest(raw, scheme)
+		return readH2RawRequest(raw, scheme, normalizedTarget)
 	}
 	br := bufio.NewReader(strings.NewReader(raw))
 	head, err := h1.ReadRequestHead(br)
@@ -65,14 +79,19 @@ func readRawRequest(raw string, useHTTPS bool) (*rawRequest, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading http request: %w", err)
 	}
-	if view.Host == "" {
-		return nil, rawhttp.ErrMissingHost
+	if normalizedTarget != nil {
+		view.URL.Scheme = scheme
+		view.URL.Host = withoutDefaultPort(normalizedTarget.HostPort(), scheme)
+	} else {
+		if view.Host == "" {
+			return nil, rawhttp.ErrMissingHost
+		}
+		view.URL.Scheme, view.URL.Host = scheme, view.Host
 	}
-	view.URL.Scheme, view.URL.Host = scheme, view.Host
 	if payload := wireBody(head, body).Payload(); len(payload) > 0 {
 		view.Body = io.NopCloser(bytes.NewReader(payload))
 	}
-	return &rawRequest{head: head, body: body, view: view, scheme: scheme}, nil
+	return &rawRequest{head: head, body: body, view: view, scheme: scheme, target: normalizedTarget}, nil
 }
 
 // wire is the request as the engine would have read it, so the launch record
@@ -220,8 +239,14 @@ func (proxy *Proxy) sendRaw(ctx context.Context, r *rawRequest, internal [][2]st
 	}()
 
 	credentials := "Basic " + base64.StdEncoding.EncodeToString([]byte("marasi:"+proxy.clientWorkToken))
+	dest := r.view.Host
+	sni := ""
+	if r.target != nil {
+		dest = r.target.HostPort()
+		sni = r.target.SNI
+	}
 	if r.h2 != nil {
-		stream, err := proxy.connectRaw(ctx, conn, r.view.Host, credentials, r.scheme)
+		stream, err := proxy.connectRaw(ctx, conn, dest, credentials, r.scheme, sni)
 		if err != nil {
 			return nil, err
 		}
@@ -229,11 +254,19 @@ func (proxy *Proxy) sendRaw(ctx context.Context, r *rawRequest, internal [][2]st
 	}
 	var stream net.Conn = conn
 	line := r.head.Line
-	if r.scheme == "https" {
-		if stream, err = proxy.connectRaw(ctx, conn, r.view.Host, credentials, ""); err != nil {
+	switch {
+	case r.scheme == "https":
+		if stream, err = proxy.connectRaw(ctx, conn, dest, credentials, "", sni); err != nil {
 			return nil, err
 		}
-	} else {
+	case r.target != nil:
+		// Plain HTTP with an explicit launch target tunnels through a plain
+		// CONNECT so the proxy routes to the target authority without
+		// rewriting the request's typed Host header.
+		if err = openRawTunnel(conn, dest, credentials, ""); err != nil {
+			return nil, err
+		}
+	default:
 		line = absoluteForm(r.head, r.view.Host)
 		internal = append([][2]string{{"Proxy-Authorization", credentials}}, internal...)
 	}
@@ -285,12 +318,34 @@ func (proxy *Proxy) sendRaw(ctx context.Context, r *rawRequest, internal [][2]st
 // lost.
 const tunnelHeadBuffer = 16
 
+// openRawTunnel sends a CONNECT to authority through the proxy listener and
+// reads the 200 OK response head without starting TLS.
+func openRawTunnel(conn net.Conn, authority, credentials, sni string) error {
+	var connect strings.Builder
+	connect.WriteString("CONNECT " + authority + " HTTP/1.1\r\nHost: " + authority + "\r\nProxy-Authorization: " + credentials + "\r\n")
+	if sni != "" {
+		connect.WriteString(originSNIHeader + ": " + sni + "\r\n")
+	}
+	connect.WriteString("\r\n")
+	if _, err := io.WriteString(conn, connect.String()); err != nil {
+		return fmt.Errorf("opening the tunnel: %w", err)
+	}
+	head, err := h1.ReadResponseHead(bufio.NewReaderSize(conn, tunnelHeadBuffer))
+	if err != nil {
+		return fmt.Errorf("opening the tunnel: %w", err)
+	}
+	if head.StatusCode != http.StatusOK {
+		return fmt.Errorf("opening the tunnel: the proxy answered %d", head.StatusCode)
+	}
+	return nil
+}
+
 // connectRaw opens a tunnel to host through the proxy's listener and starts
 // TLS inside it, as a proxy client does for an HTTPS request. h2Scheme is
 // the scheme of an HTTP/2 request, or "" for HTTP/1.1: an https one offers h2
 // alone by ALPN and fails unless the proxy chose it, and an http one gets
 // the plain tunnel, for prior knowledge.
-func (proxy *Proxy) connectRaw(ctx context.Context, conn net.Conn, host, credentials, h2Scheme string) (net.Conn, error) {
+func (proxy *Proxy) connectRaw(ctx context.Context, conn net.Conn, host, credentials, h2Scheme, sni string) (net.Conn, error) {
 	port := "443"
 	if h2Scheme == "http" {
 		port = "80"
@@ -299,16 +354,8 @@ func (proxy *Proxy) connectRaw(ctx context.Context, conn net.Conn, host, credent
 	if _, _, err := net.SplitHostPort(host); err != nil {
 		authority = net.JoinHostPort(strings.Trim(host, "[]"), port)
 	}
-	connect := "CONNECT " + authority + " HTTP/1.1\r\nHost: " + authority + "\r\nProxy-Authorization: " + credentials + "\r\n\r\n"
-	if _, err := io.WriteString(conn, connect); err != nil {
-		return nil, fmt.Errorf("opening the tunnel: %w", err)
-	}
-	head, err := h1.ReadResponseHead(bufio.NewReaderSize(conn, tunnelHeadBuffer))
-	if err != nil {
-		return nil, fmt.Errorf("opening the tunnel: %w", err)
-	}
-	if head.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("opening the tunnel: the proxy answered %d", head.StatusCode)
+	if err := openRawTunnel(conn, authority, credentials, sni); err != nil {
+		return nil, err
 	}
 	if h2Scheme == "http" {
 		return conn, nil
@@ -319,6 +366,9 @@ func (proxy *Proxy) connectRaw(ctx context.Context, conn net.Conn, host, credent
 	}
 	if h2Scheme != "" {
 		config.NextProtos = []string{domain.ProtocolHTTP2}
+	}
+	if sni != "" && net.ParseIP(strings.Trim(sni, "[]")) == nil {
+		config.ServerName = sni
 	}
 	if config.ServerName == "" {
 		name, _, err := net.SplitHostPort(authority)

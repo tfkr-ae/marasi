@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/rawhttp"
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/hpack"
@@ -31,7 +32,7 @@ import (
 // readH2RawRequest reads raw in the HTTP/2 text form. A :scheme field is
 // added after the pseudo-header fields when the text has none; everything
 // else is kept as typed.
-func readH2RawRequest(raw string, scheme string) (*rawRequest, error) {
+func readH2RawRequest(raw string, scheme string, target *domain.LaunchTarget) (*rawRequest, error) {
 	text, err := readH2RequestText([]byte(raw), nil)
 	if err != nil {
 		return nil, fmt.Errorf("reading http request: %w", err)
@@ -45,14 +46,19 @@ func readH2RawRequest(raw string, scheme string) (*rawRequest, error) {
 	}
 	message := &h2Request{fields: fields, body: text.body, endsOnData: len(text.body) > 0}
 	view := message.request()
-	if view.Host == "" {
-		return nil, rawhttp.ErrMissingHost
+	if target != nil {
+		view.URL.Scheme = scheme
+		view.URL.Host = withoutDefaultPort(target.HostPort(), scheme)
+	} else {
+		if view.Host == "" {
+			return nil, rawhttp.ErrMissingHost
+		}
+		view.URL.Scheme, view.URL.Host = scheme, view.Host
 	}
-	view.URL.Scheme, view.URL.Host = scheme, view.Host
 	if len(text.body) > 0 {
 		view.Body = io.NopCloser(bytes.NewReader(text.body))
 	}
-	return &rawRequest{h2: message, view: view, scheme: scheme}, nil
+	return &rawRequest{h2: message, view: view, scheme: scheme, target: target}, nil
 }
 
 // errNoH2 is the cause when the proxy listener did not give a launch HTTP/2.

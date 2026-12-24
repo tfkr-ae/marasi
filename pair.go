@@ -114,6 +114,10 @@ type requestState struct {
 	admission *projectAdmission
 	// requestedLaunch is the launch an internal request named, or uuid.Nil.
 	requestedLaunch uuid.UUID
+	// pinnedConnection is set when the request came over a pinned launch
+	// connection's in-memory pipe, so waypoints are not reapplied and the
+	// typed Host header is kept.
+	pinnedConnection bool
 	// removedWebSocketExtensions are the extension offers removed from an
 	// upgrade request.
 	removedWebSocketExtensions []string

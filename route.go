@@ -135,4 +135,5 @@ func (proxy *Proxy) setRoute(route *Route) {
 	if proxy.engine != nil {
 		proxy.engine.routeSwapped(route)
 	}
+	proxy.launchConnectionsRouteSwapped(route)
 }

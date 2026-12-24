@@ -195,15 +195,18 @@ func readFields(br *bufio.Reader, buf []byte, limit int) ([]byte, fieldSpans, er
 		if content[0] == ' ' || content[0] == '\t' {
 			// An obsolete line fold continues the field above it.
 			if len(s.starts) == 0 {
+				s.end, s.stop = start, start
 				return buf, s, fmt.Errorf("parsing field line %q: continuation without a field: %w", content, ErrMalformedHead)
 			}
 			if !validValue(content) {
+				s.end, s.stop = start, start
 				return buf, s, fmt.Errorf("parsing field line %q: %w", content, ErrMalformedHead)
 			}
 			continue
 		}
 		name, value, ok := bytes.Cut(content, []byte(":"))
 		if !ok || !isToken(name) || !validValue(value) {
+			s.end, s.stop = start, start
 			return buf, s, fmt.Errorf("parsing field line %q: %w", content, ErrMalformedHead)
 		}
 		s.starts = append(s.starts, start)

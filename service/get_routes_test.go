@@ -59,6 +59,8 @@ var readOnlyGetRoutes = map[string][]string{
 	"GET /finding/{id}":                      {"/finding/0190f0c4-7b6e-7000-8000-000000000001"},
 	"GET /jobs":                              {"/jobs"},
 	"GET /launch":                            {"/launch"},
+	"GET /launch/connection":                 {"/launch/connection"},
+	"GET /launch/connection/{id}":            {"/launch/connection/0190f0c4-7b6e-7000-8000-000000000001"},
 	"GET /launch/{id}":                       {"/launch/0190f0c4-7b6e-7000-8000-000000000001"},
 	"GET /launchpad":                         {"/launchpad"},
 	"GET /launchpad/search":                  {"/launchpad/search?q=x"},

@@ -195,6 +195,14 @@ type h1Conn struct {
 	// before intercepted TLS.
 	protocol  string
 	handshake *handshakeDial
+
+	// pinnedOrigin pins this h1Conn to a borrowed launch connection's
+	// originConn without dialling a replacement or closing it on keep-alive.
+	pinnedOrigin       bool
+	pinnedScheme       string
+	pinnedTarget       string
+	pinnedOriginClosed bool
+	pinnedLaunch       *pinnedLaunchMeta
 }
 
 func newH1Conn(engine *h1Engine, conn net.Conn) *h1Conn {
@@ -218,7 +226,7 @@ func (c *h1Conn) serve() {
 	// preface is h2c by prior knowledge (h2engine_h2c.go).
 	switch c.opening() {
 	case openingTLS:
-		if !c.intercept("") {
+		if !c.intercept("", "") {
 			return
 		}
 	case openingH2C:
@@ -282,7 +290,9 @@ func (c *h1Conn) opening() opening {
 func (c *h1Conn) end() {
 	c.engine.forget(c)
 	c.cancel()
-	c.closeOrigin()
+	if !c.pinnedOrigin {
+		c.closeOrigin()
+	}
 	if !c.hijacked {
 		c.conn.Close()
 	}
@@ -331,7 +341,11 @@ func (c *h1Conn) connect(head *h1.RequestHead) bool {
 	}
 	switch {
 	case first[0] == 0x16:
-		if !c.intercept(req.URL.Host) {
+		var explicitSNI string
+		if c.engine.proxy.isSelfClientConnection(c.conn.RemoteAddr().String()) {
+			explicitSNI = req.Header.Get(originSNIHeader)
+		}
+		if !c.intercept(req.URL.Host, explicitSNI) {
 			return false
 		}
 	case c.startsPriorKnowledge():
@@ -348,6 +362,22 @@ func (c *h1Conn) connect(head *h1.RequestHead) bool {
 // address, a scheme, the URL's host and the connection's context.
 func (c *h1Conn) prepare(req *http.Request) *http.Request {
 	req.RemoteAddr = c.conn.RemoteAddr().String()
+	if c.pinnedOrigin {
+		if req.URL.Scheme == "" {
+			req.URL.Scheme = c.pinnedScheme
+		}
+		if c.pinnedScheme == "https" {
+			req.TLS = &tls.ConnectionState{}
+		}
+		if req.URL.Host == "" {
+			req.URL.Host = withoutDefaultPort(c.tunnel, req.URL.Scheme)
+		}
+		ctx := c.ctx
+		if c.pinnedLaunch != nil {
+			ctx = withPinnedLaunch(ctx, c.pinnedLaunch)
+		}
+		return req.WithContext(ctx)
+	}
 	// A CONNECT outside a tunnel opens one and is not sent on; inside a
 	// tunnel it is a request for the tunnel's origin like any other.
 	if req.Method != http.MethodConnect || c.tunnel != "" {

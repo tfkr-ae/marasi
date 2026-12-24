@@ -167,6 +167,7 @@ func readChunked(br *bufio.Reader, b *Body) error {
 			var err error
 			wire, err = readLine(br, wire, len(wire)+maxChunkLine)
 			if err == ErrHeadTooLarge {
+				tail = sp.line
 				return &FramingError{Cause: CauseBadChunkSize, Detail: "chunk size line too long"}
 			}
 			if err != nil {
@@ -175,6 +176,7 @@ func readChunked(br *bufio.Reader, b *Body) error {
 			}
 			size, ok := parseChunkLine(trimEOL(wire[sp.line:]))
 			if !ok {
+				tail = sp.line
 				return &FramingError{Cause: CauseBadChunkSize, Detail: fmt.Sprintf("%q", trimEOL(wire[sp.line:]))}
 			}
 			sp.size = size
@@ -203,7 +205,7 @@ func readChunked(br *bufio.Reader, b *Body) error {
 		start := len(wire)
 		var err error
 		wire, fields, err = readFields(br, wire, start+MaxHeadBytes)
-		if err == io.ErrUnexpectedEOF {
+		if err != nil {
 			tail = fields.stop
 		}
 		return err

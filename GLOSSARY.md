@@ -234,6 +234,18 @@ _Avoid_: anchor, position, drop target
 Sending a raw request from a launchpad through the proxy. Its request/response pair joins the launchpad, and the launch id is that pair's UUID. A launch is pending until it is completed, cancelled, or failed. While a launch is pending, its pair cannot be removed from its launchpad or deleted.
 _Avoid_: replay, repeat, send
 
+**Launch target**:
+An explicit origin destination (host, port, TLS on/off, and optional SNI) given for a launch or launch connection, independent of the request's `Host` header.
+_Avoid_: override host, custom host, endpoint
+
+**Raw launch**:
+A launch whose payload is sent as unparsed bytes to a launch target without HTTP request parsing, framing validation, or `Content-Length` recalculation.
+_Avoid_: advanced mode, advanced launch, raw mode, unparsed launch
+
+**Launch connection**:
+A live, reusable origin connection owned by a service instance for the open project, identified by UUID, across which launches from any launchpad can be sent in sequence until closed.
+_Avoid_: persistent socket, raw session, connection pool
+
 **Browser view**:
 Showing a request/response pair's stored response, unchanged, in a browser at the pair's original URL, without contacting the origin. Only that one navigation gets the stored response. Everything the page then loads is ordinary traffic. A browser view never creates a pair.
 _Avoid_: replay, playback, revisit, show response, request in browser

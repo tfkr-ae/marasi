@@ -90,7 +90,7 @@ func (c *h1Conn) carryPair(head *h1.RequestHead) (keep bool) {
 	defer func() { keep = c.endStreams(pair, keep) }()
 
 	res, wire := c.roundTrip(pair)
-	if wire == nil && res.Close {
+	if wire == nil && res.Close && !c.pinnedOrigin {
 		// Marasi's own answer ends the connection, so the origin
 		// connection, which a handshake may have dialled before any
 		// request, is closed before it: the origin sees its end no
@@ -227,7 +227,9 @@ func (c *h1Conn) roundTrip(pair *Pair) (*http.Response, *wireResponse) {
 	if err == nil {
 		return res, wire
 	}
-	c.closeOrigin()
+	if !errors.Is(err, errLaunchConnectionRedirected) {
+		c.closeOrigin()
+	}
 	cancelled := c.streams != nil && c.streams.cancelled.Load()
 	if cancelled {
 		// Marasi cancelled the streamed pair while it waited for the
@@ -263,6 +265,9 @@ func (c *h1Conn) sendUpstream(pair *Pair) (*http.Response, *wireResponse, error)
 		return nil, nil, fmt.Errorf("reading the request body: %w", err)
 	}
 	route := c.engine.proxy.resolveRoute()
+	if c.pinnedOrigin && (c.origin == nil || req.URL.Scheme != c.origin.scheme) {
+		return nil, nil, errLaunchConnectionRedirected
+	}
 	port, ok := carried(req.URL.Scheme)
 	if !ok {
 		return nil, nil, errRouteNotCarried
@@ -438,6 +443,14 @@ type originConn struct {
 // closes the old one and dials anew through the route (h1engine_route.go).
 func (c *h1Conn) originFor(pair *Pair, route *Route, addr string) (*originConn, error) {
 	scheme := pair.Request.URL.Scheme
+	if c.pinnedOrigin {
+		if c.origin == nil || scheme != c.origin.scheme || (addr != c.pinnedTarget && addr != c.origin.addr) {
+			return nil, errLaunchConnectionRedirected
+		}
+		recordOriginConn(pair, c.origin.conn)
+		pair.originProtocol = domain.ProtocolHTTP1
+		return c.origin, nil
+	}
 	if c.origin == nil || c.origin.addr != addr || c.origin.route != route || c.origin.scheme != scheme {
 		c.closeOrigin()
 		if h := c.handshake; h != nil && h.err != nil && h.addr == addr && scheme == "https" {
@@ -460,6 +473,11 @@ func (c *h1Conn) originFor(pair *Pair, route *Route, addr string) (*originConn, 
 // closeOrigin closes the origin connection the engine owns, if any.
 func (c *h1Conn) closeOrigin() {
 	if c.origin != nil {
+		if c.pinnedOrigin {
+			c.pinnedOriginClosed = true
+			c.origin = nil
+			return
+		}
 		c.origin.conn.Close()
 		c.origin = nil
 	}

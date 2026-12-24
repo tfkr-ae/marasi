@@ -708,6 +708,8 @@ func startServiceInstance(ctx context.Context, options serviceOptions, ready fun
 		marasi.WithStreamedPairEndedHandler(serviceServer.HandleStreamedPairEnded),
 		marasi.WithLaunchStartedHandler(serviceServer.HandleLaunchStarted),
 		marasi.WithLaunchFinishedHandler(serviceServer.HandleLaunchFinished),
+		marasi.WithLaunchConnectionOpenedHandler(serviceServer.HandleLaunchConnectionOpened),
+		marasi.WithLaunchConnectionClosedHandler(serviceServer.HandleLaunchConnectionClosed),
 	); handlerErr != nil {
 		return fmt.Errorf("installing traffic event handlers: %w", handlerErr)
 	}

@@ -3,6 +3,7 @@ package marasi
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi/core"
 	"github.com/tfkr-ae/marasi/domain"
+	"github.com/tfkr-ae/marasi/rawhttp"
 	marasiws "github.com/tfkr-ae/marasi/websocket"
 )
 
@@ -28,17 +30,18 @@ const maxFinishedLaunches = 1024
 
 // launchEntry is a launch held in the registry until it reaches a terminal state.
 type launchEntry struct {
-	launch      domain.Launch
-	claimed     bool                 // the pipeline has used the id as a pair UUID
-	cancel      context.CancelFunc   // cancels the proxy client's request context
-	done        chan struct{}        // closed once the launch is terminal
-	outcome     domain.Launch        // terminal state reported by the proxy client
-	failReason  domain.LaunchReason  // failure the pipeline recorded; wins over outcome
-	duplicate   bool                 // storing the pair hit an existing row
-	cancelled   bool                 // CancelLaunch was called while pending; wins over everything
-	interrupted bool                 // a project switch or service stop ended it; wins over failures
-	finished    bool                 // its final state is fixed and being stored; it leaves once stored
-	launched    *domain.ProxyRequest // the request as launched, stored if the pipeline never wrote it
+	launch        domain.Launch
+	claimed       bool                 // the pipeline has used the id as a pair UUID
+	cancel        context.CancelFunc   // cancels the proxy client's request context
+	done          chan struct{}        // closed once the launch is terminal
+	outcome       domain.Launch        // terminal state reported by the proxy client
+	failReason    domain.LaunchReason  // failure the pipeline recorded; wins over outcome
+	duplicate     bool                 // storing the pair hit an existing row
+	cancelled     bool                 // CancelLaunch was called while pending; wins over everything
+	interrupted   bool                 // a project switch or service stop ended it; wins over failures
+	finished      bool                 // its final state is fixed and being stored; it leaves once stored
+	launched      *domain.ProxyRequest // the request as launched, stored if the pipeline never wrote it
+	extraMetadata map[string]any       // extra metadata merged into the pair on finish (e.g. raw timeout, origin TLS)
 }
 
 type launchClaim int
@@ -66,7 +69,22 @@ type launchOutcomeWrite struct {
 // launch completes at the handshake, and the client body stays open until the
 // peer closes, CloseWebSocket is used, or the proxy shuts down.
 func (proxy *Proxy) Launch(raw string, launchpadID string, useHttps bool) (uuid.UUID, error) {
-	entry, err := proxy.startLaunch(raw, launchpadID, useHttps)
+	launchpad, err := uuid.Parse(launchpadID)
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("parsing launchpad id: %w", err)
+	}
+	return proxy.LaunchWithOptions(domain.LaunchOptions{
+		Raw:         []byte(raw),
+		LaunchpadID: launchpad,
+		Mode:        domain.LaunchModeNormal,
+		UseHTTPS:    useHttps,
+	})
+}
+
+// LaunchWithOptions starts a launch configured by options and returns the
+// launch id once accepted.
+func (proxy *Proxy) LaunchWithOptions(options domain.LaunchOptions) (uuid.UUID, error) {
+	entry, err := proxy.startLaunch(options)
 	if err != nil {
 		return uuid.Nil, err
 	}
@@ -79,7 +97,22 @@ func (proxy *Proxy) Launch(raw string, launchpadID string, useHttps bool) (uuid.
 //
 // Errors from starting the launch are returned at once, as from Launch.
 func (proxy *Proxy) LaunchSync(ctx context.Context, raw string, launchpadID string, useHttps bool) (domain.Launch, error) {
-	entry, err := proxy.startLaunch(raw, launchpadID, useHttps)
+	launchpad, err := uuid.Parse(launchpadID)
+	if err != nil {
+		return domain.Launch{}, fmt.Errorf("parsing launchpad id: %w", err)
+	}
+	return proxy.LaunchSyncWithOptions(ctx, domain.LaunchOptions{
+		Raw:         []byte(raw),
+		LaunchpadID: launchpad,
+		Mode:        domain.LaunchModeNormal,
+		UseHTTPS:    useHttps,
+	})
+}
+
+// LaunchSyncWithOptions starts a launch configured by options and waits for it
+// to reach a terminal state, cancelling the launch if ctx is cancelled first.
+func (proxy *Proxy) LaunchSyncWithOptions(ctx context.Context, options domain.LaunchOptions) (domain.Launch, error) {
+	entry, err := proxy.startLaunch(options)
 	if err != nil {
 		return domain.Launch{}, err
 	}
@@ -95,18 +128,52 @@ func (proxy *Proxy) LaunchSync(ctx context.Context, raw string, launchpadID stri
 
 // startLaunch accepts a launch, sends it in the background, and returns its
 // registry entry, which stays readable after the launch leaves the registry.
-func (proxy *Proxy) startLaunch(raw string, launchpadID string, useHttps bool) (*launchEntry, error) {
-	launchpad, err := uuid.Parse(launchpadID)
-	if err != nil {
-		return nil, fmt.Errorf("parsing launchpad id: %w", err)
+func (proxy *Proxy) startLaunch(options domain.LaunchOptions) (*launchEntry, error) {
+	if options.LaunchpadID == uuid.Nil {
+		return nil, errors.New("parsing launchpad id: launchpad id is required")
 	}
-	request, err := readRawRequest(raw, useHttps)
+	mode := options.Mode
+	if mode == "" {
+		mode = domain.LaunchModeNormal
+	}
+	if options.ConnectionID != nil && options.Target != nil {
+		return nil, fmt.Errorf("%w: connection_id cannot be combined with target", domain.ErrInvalidLaunchTarget)
+	}
+	switch mode {
+	case domain.LaunchModeNormal:
+		if options.ReadTimeout != nil {
+			return nil, errors.New("read_timeout is only valid for raw launches")
+		}
+		if options.ConnectionID != nil {
+			if rawhttp.IsHTTP2Text(string(options.Raw)) {
+				return proxy.startH2LaunchOnConnection(options)
+			}
+			return proxy.startNormalConnectionLaunch(options)
+		}
+	case domain.LaunchModeRaw:
+		return proxy.startRawLaunch(options)
+	default:
+		return nil, fmt.Errorf("unsupported launch mode %q", mode)
+	}
+
+	var target *domain.LaunchTarget
+	useHTTPS := options.UseHTTPS
+	if options.Target != nil {
+		normalized, err := options.Target.Normalize()
+		if err != nil {
+			return nil, err
+		}
+		target = &normalized
+		useHTTPS = normalized.TLS
+	}
+
+	request, err := readRawRequestWithTarget(string(options.Raw), useHTTPS, target)
 	if err != nil {
 		return nil, err
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	entry, err := proxy.registerLaunch(launchpad, cancel)
+	entry, err := proxy.registerLaunch(options.LaunchpadID, cancel)
 	if err != nil {
 		cancel()
 		return nil, err
@@ -122,8 +189,21 @@ func (proxy *Proxy) startLaunch(raw string, launchpadID string, useHttps bool) (
 	proxy.launchMu.Unlock()
 
 	var internal [][2]string
+	headerMetadata := make(map[string]any)
 	if marasiws.IsUpgradeRequest(request.view) {
-		internal = append(internal, [2]string{"x-marasi-metadata", `{"websocket.held_by":"launchpad"}`})
+		headerMetadata["websocket.held_by"] = "launchpad"
+	}
+	if target != nil {
+		headerMetadata["target"] = target.Metadata()
+	}
+	if len(headerMetadata) > 0 {
+		encoded, err := json.Marshal(headerMetadata)
+		if err != nil {
+			proxy.removeLaunch(entry.launch.ID)
+			cancel()
+			return nil, fmt.Errorf("encoding launch metadata: %w", err)
+		}
+		internal = append(internal, [2]string{"x-marasi-metadata", string(encoded)})
 	}
 	internal = append(internal, [2]string{launchIDHeader, entry.launch.ID.String()})
 
@@ -140,6 +220,9 @@ func (proxy *Proxy) startLaunch(raw string, launchpadID string, useHttps bool) (
 func launchedRequest(request *rawRequest, launch domain.Launch) (*domain.ProxyRequest, error) {
 	metadata := make(map[string]any)
 	setLaunchMetadata(metadata, launch)
+	if request.target != nil {
+		metadata["target"] = request.target.Metadata()
+	}
 	launched, err := NewProxyRequest(&Pair{
 		Request:     request.view,
 		requestWire: request.wire(),
@@ -405,6 +488,12 @@ func (proxy *Proxy) isLaunch(pair *Pair) bool {
 	return id != uuid.Nil && proxy.launchIs(id, func(entry *launchEntry) bool { return !entry.claimed })
 }
 
+// isLaunchInterrupted reports whether launch id was ended by InterruptLaunches
+// (project switch or service stop) rather than an explicit user cancel.
+func (proxy *Proxy) isLaunchInterrupted(id uuid.UUID) bool {
+	return proxy.launchIs(id, func(entry *launchEntry) bool { return entry.interrupted })
+}
+
 // recordLaunchFailure records why the pipeline failed a claimed launch.
 // It does nothing for ordinary traffic. The first recorded reason stands.
 func (proxy *Proxy) recordLaunchFailure(id uuid.UUID, reason domain.LaunchReason) {
@@ -496,7 +585,7 @@ func (proxy *Proxy) finishLaunch(id uuid.UUID) {
 
 	if !entry.duplicate {
 		proxy.storeLaunchedRequest(entry)
-		if err := proxy.applyLaunchOutcome(final); err != nil {
+		if err := proxy.applyLaunchOutcome(final, entry.extraMetadata); err != nil {
 			log.Printf("recording launch %s outcome : %v", id, err)
 		}
 	}
@@ -522,9 +611,30 @@ func (proxy *Proxy) storeLaunchedRequest(entry *launchEntry) {
 	proxy.writeRequest(entry.launched)
 }
 
-// applyLaunchOutcome merges the launch's terminal state into its pair's metadata.
-// A launch whose pair was never stored has nothing to update.
-func (proxy *Proxy) applyLaunchOutcome(launch domain.Launch) error {
+// setLaunchExtraMetadata records additional metadata fields on a pending launch
+// to be merged into the stored pair when the launch finishes, even when no
+// response row is stored.
+func (proxy *Proxy) setLaunchExtraMetadata(id uuid.UUID, extra map[string]any) {
+	if len(extra) == 0 {
+		return
+	}
+	proxy.launchMu.Lock()
+	defer proxy.launchMu.Unlock()
+	entry, ok := proxy.launches[id]
+	if !ok || entry.finished {
+		return
+	}
+	if entry.extraMetadata == nil {
+		entry.extraMetadata = make(map[string]any, len(extra))
+	}
+	for k, v := range extra {
+		entry.extraMetadata[k] = v
+	}
+}
+
+// applyLaunchOutcome merges the launch's terminal state and any extra metadata
+// into its pair's metadata. A launch whose pair was never stored has nothing to update.
+func (proxy *Proxy) applyLaunchOutcome(launch domain.Launch, extra map[string]any) error {
 	if proxy.TrafficRepo == nil {
 		return nil
 	}
@@ -534,6 +644,9 @@ func (proxy *Proxy) applyLaunchOutcome(launch domain.Launch) error {
 	}
 	if metadata == nil {
 		metadata = make(map[string]any)
+	}
+	for k, v := range extra {
+		metadata[k] = v
 	}
 	outcome := map[string]any{"status": string(launch.Status)}
 	if launch.Reason != "" {

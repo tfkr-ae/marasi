@@ -103,7 +103,7 @@ func (proxy *Proxy) reflect(ctx context.Context, origin *url.URL, header http.He
 	}()
 
 	credentials := "Basic " + base64.StdEncoding.EncodeToString([]byte("marasi:"+proxy.clientWorkToken))
-	stream, err := proxy.connectRaw(ctx, conn, origin.Host, credentials, origin.Scheme)
+	stream, err := proxy.connectRaw(ctx, conn, origin.Host, credentials, origin.Scheme, "")
 	if err != nil {
 		return nil, err
 	}
