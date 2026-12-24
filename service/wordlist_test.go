@@ -110,6 +110,7 @@ func TestWordlistControlAPI(t *testing.T) {
 			{path: "/wordlist/.."},
 			{path: "/wordlist/foo/../bar"},
 			{path: "/wordlist/%2E%2E"},
+			{path: "/wordlist/%2E"},
 			{path: "/wordlist/passwords.txt?extra=true"},
 			{path: "/wordlist/passwords.txt", body: "not empty"},
 		} {

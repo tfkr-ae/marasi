@@ -40,6 +40,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi/domain"
+	"github.com/tfkr-ae/marasi/internal/filename"
 	"github.com/tfkr-ae/marasi/internal/stagedfile"
 )
 
@@ -354,7 +355,7 @@ func (g *Generator) AddTemplate(source string) (err error) {
 // one local filename that is not hidden, since the templates directory
 // stages its own files under hidden names and lists none of them.
 func validAddedTemplateName(name string) bool {
-	return filepath.IsLocal(name) && filepath.Base(name) == name && !strings.HasPrefix(name, ".") && !strings.ContainsRune(name, 0)
+	return filename.Valid(name) && !strings.HasPrefix(name, ".")
 }
 
 // UploadTemplate writes contents into the templates directory as template
@@ -387,9 +388,8 @@ func crossDeviceLink(err error) bool {
 }
 
 // ValidTemplateName reports whether name is one local filename.
-// "." is local, but it names the templates directory itself.
 func ValidTemplateName(name string) bool {
-	return name != "." && !strings.ContainsRune(name, 0) && filepath.IsLocal(name) && filepath.Base(name) == name
+	return filename.Valid(name)
 }
 
 // RemoveTemplate deletes the named templates-directory entry.

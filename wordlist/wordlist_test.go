@@ -381,6 +381,7 @@ func TestManagerOpen(t *testing.T) {
 
 		tests := []string{
 			"",
+			".",
 			"../words.txt",
 			filepath.Join("nested", "words.txt"),
 			filepath.Join(manager.wordlistDir, "words.txt"),
@@ -391,6 +392,12 @@ func TestManagerOpen(t *testing.T) {
 				_, openErr := manager.Open(name)
 				if openErr == nil {
 					t.Fatal("\nwanted:\nerror\ngot:\nnil")
+				}
+				if err := manager.Remove(name); err == nil {
+					t.Fatal("\nwanted:\nerror\ngot:\nnil")
+				}
+				if _, err := os.Stat(manager.wordlistDir); err != nil {
+					t.Fatalf("removing %q deleted the wordlists directory: %v", name, err)
 				}
 			})
 		}

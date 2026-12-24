@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/tfkr-ae/marasi/internal/filename"
 	"github.com/tfkr-ae/marasi/internal/stagedfile"
 )
 
@@ -276,7 +277,7 @@ func pathWithin(parent, path string) bool {
 
 // ValidName reports whether name is one local filename.
 func ValidName(name string) bool {
-	return name != "" && !strings.ContainsRune(name, 0) && filepath.IsLocal(name) && filepath.Base(name) == name
+	return filename.Valid(name)
 }
 
 // Open opens a regular wordlist file by name and returns an iterator for it.

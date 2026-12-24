@@ -26,6 +26,7 @@ import (
 	"github.com/spf13/viper"
 	"github.com/tfkr-ae/marasi/chrome"
 	"github.com/tfkr-ae/marasi/internal/filelock"
+	"github.com/tfkr-ae/marasi/internal/filename"
 	"github.com/tfkr-ae/marasi/internal/update"
 )
 
@@ -133,6 +134,10 @@ func (cfg *Config) AddChromeProfile(name string) error {
 		return errors.New("invalid profile name: subdirectories are not allowed")
 	}
 
+	if !filename.Valid(profileName) {
+		return fmt.Errorf("invalid profile name %q: it does not name a directory of its own", profileName)
+	}
+
 	if slices.Contains(cfg.ChromeProfiles, profileName) {
 		return fmt.Errorf("chrome profile %q already exists", profileName)
 	}
@@ -150,25 +155,20 @@ func (cfg *Config) AddChromeProfile(name string) error {
 }
 
 // DeleteChromeProfile deletes a chrome profile from the configuration
-// and removes its profile directory from disk.
+// and removes its profile directory from disk. A listed name that
+// AddChromeProfile would refuse has no directory of its own, so only its entry
+// is deleted.
 func (cfg *Config) DeleteChromeProfile(name string) error {
-	profileName := strings.TrimSpace(name)
-
-	if profileName == "" {
-		return errors.New("invalid profile name: cannot be empty")
-	}
-
-	if !filepath.IsLocal(profileName) || filepath.Base(profileName) != profileName {
-		return errors.New("invalid profile name")
+	profileName := name
+	if !slices.Contains(cfg.ChromeProfiles, profileName) {
+		profileName = strings.TrimSpace(name)
 	}
 
 	if !slices.Contains(cfg.ChromeProfiles, profileName) {
 		return fmt.Errorf("chrome profile %q does not exist", profileName)
 	}
 
-	profileDir := filepath.Join(cfg.ConfigDir, "chrome_profiles", profileName)
-
-	if err := os.RemoveAll(profileDir); err != nil {
+	if err := cfg.removeChromeProfileDir(profileName); err != nil {
 		return fmt.Errorf("failed to delete chrome profile directory: %w", err)
 	}
 
@@ -184,6 +184,30 @@ func (cfg *Config) DeleteChromeProfile(name string) error {
 	}
 	cfg.ChromeProfiles = profiles
 
+	return nil
+}
+
+// removeChromeProfileDir removes the profile's directory only when an entry of
+// chrome_profiles is spelled exactly like the profile. A file system that
+// ignores case opens pentest for the path PENTEST, so removing by path alone
+// could delete another profile's data.
+func (cfg *Config) removeChromeProfileDir(profileName string) error {
+	if !filename.Valid(profileName) || profileName != strings.TrimSpace(profileName) {
+		return nil
+	}
+	profilesDir := filepath.Join(cfg.ConfigDir, "chrome_profiles")
+	entries, err := os.ReadDir(profilesDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.Name() == profileName {
+			return os.RemoveAll(filepath.Join(profilesDir, profileName))
+		}
+	}
 	return nil
 }
 
