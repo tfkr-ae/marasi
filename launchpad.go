@@ -550,6 +550,20 @@ func (proxy *Proxy) runLaunch(ctx context.Context, id uuid.UUID, request *rawReq
 	proxy.endLaunch(id, domain.LaunchCompleted, "")
 }
 
+// settleLaunchCompleted fixes a pending launch's outcome as completed before
+// it ends, so a cancel that comes later gets domain.ErrLaunchFinished. It
+// reports false, and changes nothing, when a cancel or an interruption came first.
+func (proxy *Proxy) settleLaunchCompleted(id uuid.UUID) bool {
+	proxy.launchMu.Lock()
+	defer proxy.launchMu.Unlock()
+	entry, ok := proxy.launches[id]
+	if !ok || entry.cancelled || entry.interrupted {
+		return false
+	}
+	entry.outcome = domain.Launch{ID: id, LaunchpadID: entry.launch.LaunchpadID, Status: domain.LaunchCompleted}
+	return true
+}
+
 // endLaunch records the proxy client's outcome and finishes the launch.
 // When the database writer runs, the launch finishes from the writer so its
 // metadata update follows the pair's own writes.

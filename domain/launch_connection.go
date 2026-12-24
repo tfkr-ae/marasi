@@ -44,7 +44,8 @@ const (
 	// LaunchConnectionReasonUser means the caller closed the connection explicitly.
 	LaunchConnectionReasonUser LaunchConnectionCloseReason = "user"
 	// LaunchConnectionReasonOriginClosed means the origin closed the socket or
-	// ended the connection (EOF, Connection: close, reset, or GOAWAY).
+	// ended the connection (EOF, Connection: close, reset, or GOAWAY), or
+	// switched it to a WebSocket, which keeps the socket open.
 	LaunchConnectionReasonOriginClosed LaunchConnectionCloseReason = "origin_closed"
 	// LaunchConnectionReasonRouteSwapped means the upstream proxy route changed.
 	LaunchConnectionReasonRouteSwapped LaunchConnectionCloseReason = "route_swapped"

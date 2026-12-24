@@ -36,6 +36,9 @@ func (proxy *Proxy) handOffUpgrade(pair *Pair) error {
 			return nil
 		}
 		upstream, handler = pair.webSocketUpstream, proxy.upgradeHandler
+		if pinned, ok := pinnedLaunchFromContext(pair.Request.Context()); ok && upstream != nil {
+			pinned.webSocket = true
+		}
 	}
 	if upstream == nil {
 		return nil

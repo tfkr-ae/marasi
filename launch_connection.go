@@ -79,6 +79,9 @@ type pinnedLaunchKey struct{}
 type pinnedLaunchMeta struct {
 	launchID uuid.UUID
 	metadata map[string]any
+	// webSocket is set before the 101 is written when the WebSocket relay
+	// takes the connection over. Any other upgrade leaves it false.
+	webSocket bool
 }
 
 func withPinnedLaunch(ctx context.Context, meta *pinnedLaunchMeta) context.Context {
