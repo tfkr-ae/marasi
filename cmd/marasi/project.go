@@ -186,6 +186,7 @@ var projectOpenCmd = &cobra.Command{
 	Use:     "open",
 	Aliases: []string{"switch"},
 	Short:   "Open a project in the selected service instance",
+	Long:    "Open a project in the selected service instance. Every open WebSocket and other upgraded connection, in scope or not, belongs to the project it was opened in and is closed first.",
 	Args:    cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)

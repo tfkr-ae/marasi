@@ -76,7 +76,8 @@ func (proxy *Proxy) startNormalConnectionLaunch(options domain.LaunchOptions) (*
 // runNormalH1ConnectionLaunch runs one normal HTTP/1.1 launch through the full
 // h1Engine modifier pipeline over an in-memory pipe pinned to lc's live origin
 // connection, keeping lc open when keep-alive allows and closing it on cancel,
-// origin close, or route swap.
+// origin close, or route swap. An upgrade takes lc's socket, so the
+// launch completes and lc closes at the handshake while the relay goes on.
 func (proxy *Proxy) runNormalH1ConnectionLaunch(ctx context.Context, launch domain.Launch, request *rawRequest, pinned *pinnedLaunchMeta, lc *launchConnection) {
 	released := false
 	releaseConn := func(reason domain.LaunchConnectionCloseReason) {
@@ -93,7 +94,9 @@ func (proxy *Proxy) runNormalH1ConnectionLaunch(ctx context.Context, launch doma
 	}()
 
 	clientPipe, serverPipe := net.Pipe()
-	c := newPinnedH1Conn(ctx, proxy.engine, serverPipe, lc, pinned)
+	// An upgraded pair outlives its launch, whose end cancels ctx, so c is
+	// cancelled only by the AfterFunc below.
+	c := newPinnedH1Conn(context.WithoutCancel(ctx), proxy.engine, serverPipe, lc, pinned)
 
 	stop := context.AfterFunc(ctx, func() {
 		c.cancel()
@@ -118,15 +121,25 @@ func (proxy *Proxy) runNormalH1ConnectionLaunch(ctx context.Context, launch doma
 		_ = clientPipe.Close()
 	}
 
+	// serverDone arrives only when an upgrade's relay ends, so an
+	// upgraded launch ends here instead. The engine takes c over before it
+	// writes the 101 of a relay, so hijacked is settled.
+	if err == nil && res.upgrade != nil && c.hijacked && proxy.settleLaunchCompleted(launch.ID) {
+		stop()
+		released = true
+		lc.detachAndClose(domain.LaunchConnectionReasonOriginClosed)
+		proxy.holdLaunchpadWebSocket(res.upgrade)
+		proxy.endLaunch(launch.ID, domain.LaunchCompleted, "")
+		return
+	}
+
 	outcome := <-serverDone
 
 	switch {
 	case ctx.Err() != nil:
 		releaseConn(proxy.launchCancelConnReason(launch.ID))
 	case outcome.detached:
-		// A 101 Switching Protocols upgrade transferred ownership of lc.conn
-		// to the upgrade handler; atomically detach and retire the launch
-		// connection without closing the live upgraded socket.
+		// A 101 that reached no relay still took lc.conn.
 		released = true
 		lc.detachAndClose(domain.LaunchConnectionReasonOriginClosed)
 	case outcome.originClosed:

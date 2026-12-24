@@ -3,6 +3,7 @@ package websocket
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"sync"
 
@@ -134,5 +135,5 @@ func alreadyClosed(err error) bool {
 			return alreadyClosed(inner)
 		}
 	}
-	return errors.Is(err, ErrConnectionClosed) || errors.Is(err, net.ErrClosed)
+	return errors.Is(err, ErrConnectionClosed) || errors.Is(err, net.ErrClosed) || errors.Is(err, io.ErrClosedPipe)
 }
