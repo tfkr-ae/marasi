@@ -120,23 +120,32 @@ func (proxy *Proxy) CloseWebSocket(requestID uuid.UUID, code int, reason string)
 	return connection.Close(code, reason)
 }
 
-// CloseWebSockets closes every live WebSocket connection.
+// CloseWebSockets closes every live WebSocket connection, and every other
+// upgraded connection.
 func (proxy *Proxy) CloseWebSockets(code int, reason string) error {
 	return proxy.closeWebSockets(code, reason, false)
 }
 
-// CloseWebSocketsAndFlush normally closes live WebSockets and flushes their persistence updates.
+// CloseWebSocketsAndFlush normally closes live WebSockets, closes every other
+// upgraded connection, and flushes their persistence updates.
 func (proxy *Proxy) CloseWebSocketsAndFlush() error {
 	return proxy.closeWebSockets(marasiws.CloseNormalClosure, "", true)
 }
 
 func (proxy *Proxy) closeWebSockets(code int, reason string, flush bool) error {
-	if proxy.WebSocketRegistry == nil {
-		return nil
-	}
-
 	proxy.webSocketLifecycleMu.Lock()
 	defer proxy.webSocketLifecycleMu.Unlock()
+
+	// An opaque relay's bytes are not read, so no close frame can be put
+	// between them: its connections are closed.
+	proxy.opaqueRelays.Range(func(relay, _ any) bool {
+		_ = relay.(*opaqueRelay).close()
+		return true
+	})
+	if proxy.WebSocketRegistry == nil {
+		proxy.webSocketSessions.Wait()
+		return nil
+	}
 
 	closeErr := proxy.WebSocketRegistry.CloseAll(code, reason)
 	proxy.webSocketSessions.Wait()

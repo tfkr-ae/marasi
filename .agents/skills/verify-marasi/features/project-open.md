@@ -33,6 +33,7 @@ Run these against a project the instance does not have open: open `$OTHER_PROJEC
 
 ## Gotchas
 
+- A switch closes every upgraded connection of the old project: in-scope and out of scope WebSockets, and other upgrades such as h2c. To prove it, hold one of each open through `proxy_listener` with a client and origin that keep the socket, run `project open`, and require it to return and both ends to see the socket close. An out of scope WebSocket gets no close frame.
 - `--name` and `--path` are mutually exclusive and one is required.
 - `--name` uses `$configDir/projects/<name>.marasi`, same as `service start --project-name`. The name is trimmed, and one trailing `.marasi` suffix is stripped. `--path` must end in `.marasi`.
 - Opening the path that is already open succeeds, does not clear traffic, and publishes nothing. A switch to a different project publishes `project.opening`, its `project.upgrading` progress, and `project.opened` with `{"project":...}`, or `project.opening_failed` when it fails ([events](events.md)).

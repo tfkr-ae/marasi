@@ -173,6 +173,7 @@ type Proxy struct {
 	webSocketLifecycleMu  sync.RWMutex
 	webSocketSessions     sync.WaitGroup
 	webSocketsClosing     bool
+	opaqueRelays          sync.Map       // the *opaqueRelay of each upgrade relayed opaquely (upgrade.go)
 	upgradeHandler        UpgradeHandler // takes over a pair whose response switched protocols
 	requestModifiers      *ModifierGroup // the request chain
 	responseModifiers     *ModifierGroup // the response chain

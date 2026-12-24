@@ -172,19 +172,22 @@ func TestProxy_LaunchConnection_WebSocket(t *testing.T) {
 		waitUpgradeEnd(t, ended)
 	})
 
-	t.Run("should keep a launch upgraded to another protocol pending until it is interrupted", func(t *testing.T) {
+	t.Run("should complete a launch upgraded to another protocol, whose socket closes with the WebSockets", func(t *testing.T) {
 		t.Parallel()
 		h := startLaunchHarness(t)
-		connectionID, ended := openUpgradeConnection(t, h, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: h2c\r\nConnection: Upgrade\r\n\r\n")
+		connectionID, ended := openUpgradeConnection(t, h, h2cSwitch)
 		launchUpgrade(t, h, connectionID, "h2c")
-		select {
-		case final := <-h.finished:
-			t.Fatalf("launch\nwanted:\npending\ngot:\n%+v", final)
-		case <-time.After(300 * time.Millisecond):
+		if final := h.waitFinished(t); final.Status != domain.LaunchCompleted {
+			t.Fatalf("launch\nwanted:\ncompleted\ngot:\n%+v", final)
 		}
-		h.proxy.InterruptLaunches()
-		if final := h.waitFinished(t); final.Reason != domain.LaunchReasonInterrupted {
-			t.Fatalf("launch\nwanted:\ninterrupted\ngot:\n%+v", final)
+		wantConnection(t, h, connectionID, domain.LaunchConnectionClosed, domain.LaunchConnectionReasonOriginClosed)
+		select {
+		case <-ended:
+			t.Fatal("the socket must stay open after the launch completed")
+		case <-time.After(100 * time.Millisecond):
+		}
+		if err := h.proxy.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
 		}
 		waitUpgradeEnd(t, ended)
 	})

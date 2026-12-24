@@ -76,7 +76,7 @@ func (proxy *Proxy) startNormalConnectionLaunch(options domain.LaunchOptions) (*
 // runNormalH1ConnectionLaunch runs one normal HTTP/1.1 launch through the full
 // h1Engine modifier pipeline over an in-memory pipe pinned to lc's live origin
 // connection, keeping lc open when keep-alive allows and closing it on cancel,
-// origin close, or route swap. A WebSocket upgrade takes lc's socket, so the
+// origin close, or route swap. An upgrade takes lc's socket, so the
 // launch completes and lc closes at the handshake while the relay goes on.
 func (proxy *Proxy) runNormalH1ConnectionLaunch(ctx context.Context, launch domain.Launch, request *rawRequest, pinned *pinnedLaunchMeta, lc *launchConnection) {
 	released := false
@@ -121,11 +121,10 @@ func (proxy *Proxy) runNormalH1ConnectionLaunch(ctx context.Context, launch doma
 		_ = clientPipe.Close()
 	}
 
-	// serverDone arrives only when an upgrade's relay ends, so a WebSocket
-	// launch ends here instead. A launch upgraded to another protocol stays
-	// pending until its relay ends: that relay holds the project's admission,
-	// and ending the launch is what lets a project switch close it.
-	if err == nil && res.upgrade != nil && pinned.webSocket && proxy.settleLaunchCompleted(launch.ID) {
+	// serverDone arrives only when an upgrade's relay ends, so an
+	// upgraded launch ends here instead. The engine takes c over before it
+	// writes the 101 of a relay, so hijacked is settled.
+	if err == nil && res.upgrade != nil && c.hijacked && proxy.settleLaunchCompleted(launch.ID) {
 		stop()
 		released = true
 		lc.detachAndClose(domain.LaunchConnectionReasonOriginClosed)
@@ -140,8 +139,7 @@ func (proxy *Proxy) runNormalH1ConnectionLaunch(ctx context.Context, launch doma
 	case ctx.Err() != nil:
 		releaseConn(proxy.launchCancelConnReason(launch.ID))
 	case outcome.detached:
-		// An upgrade to another protocol took lc.conn, and its relay has
-		// ended.
+		// A 101 that reached no relay still took lc.conn.
 		released = true
 		lc.detachAndClose(domain.LaunchConnectionReasonOriginClosed)
 	case outcome.originClosed:

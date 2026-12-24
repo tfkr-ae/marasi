@@ -9,3 +9,5 @@ The same mechanism closes a gap in pair numbering ([Pairs are numbered in captur
 Lua hooks, nested Lua requests, held Checkpoint items, and WebSocket sessions are still project work, so a switch still waits for them, or refuses, as [Project switch publishes then releases](2026-10-06-project-open-then-release.md) describes.
 
 **Considered options:** bounding the drain with a timeout; cancelling in-flight round trips on a switch; binding each queued write to a repository at enqueue. Rejected because a timeout either fails a switch or abandons work that is still project-bound, cancelling breaks a client whose request did nothing wrong, and enqueue binding is the larger change [Project switch publishes then releases](2026-10-06-project-open-then-release.md) already declined.
+
+An upgrade relayed opaquely gives up its admission too, and a switch closes it: [A project switch closes every upgraded connection](2026-12-24-a-project-switch-closes-every-upgraded-connection.md).

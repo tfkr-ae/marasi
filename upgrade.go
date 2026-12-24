@@ -36,9 +36,6 @@ func (proxy *Proxy) handOffUpgrade(pair *Pair) error {
 			return nil
 		}
 		upstream, handler = pair.webSocketUpstream, proxy.upgradeHandler
-		if pinned, ok := pinnedLaunchFromContext(pair.Request.Context()); ok && upstream != nil {
-			pinned.webSocket = true
-		}
 	}
 	if upstream == nil {
 		return nil
@@ -89,10 +86,37 @@ func detachOpaqueUpgrade(pair *Pair) {
 	res.Body = http.NoBody
 }
 
+// opaqueRelay is the two connections of an upgrade being relayed opaquely.
+type opaqueRelay struct {
+	client, upstream io.Closer
+}
+
+func (relay *opaqueRelay) close() error {
+	return errors.Join(relay.client.Close(), relay.upstream.Close())
+}
+
 // relayOpaque carries the bytes of an upgrade to a protocol Marasi does not
-// read, both ways and unchanged, as a tunnel would, until either side ends.
-// The pair holds only the 101.
-func relayOpaque(_ *Proxy, _ *Pair, client, upstream io.ReadWriteCloser) error {
+// read, or of an out of scope WebSocket, both ways and unchanged, as a tunnel
+// would, until either side ends. The pair holds only the 101. Like a recorded
+// WebSocket, the relay gives up its project admission once it is registered,
+// and closeWebSockets closes it
+// (docs/adr/2026-12-24-a-project-switch-closes-every-upgraded-connection.md).
+func relayOpaque(proxy *Proxy, pair *Pair, client, upstream io.ReadWriteCloser) error {
+	upgrade := &opaqueRelay{client: client, upstream: upstream}
+	proxy.webSocketLifecycleMu.RLock()
+	if proxy.webSocketsClosing {
+		proxy.webSocketLifecycleMu.RUnlock()
+		return upgrade.close()
+	}
+	proxy.webSocketSessions.Add(1)
+	proxy.opaqueRelays.Store(upgrade, struct{}{})
+	proxy.webSocketLifecycleMu.RUnlock()
+	defer proxy.webSocketSessions.Done()
+	defer proxy.opaqueRelays.Delete(upgrade)
+	if pair.release != nil {
+		pair.release()
+	}
+
 	done := make(chan struct{}, 2)
 	relay := func(dst io.Writer, src io.Reader) {
 		io.Copy(dst, src)
@@ -101,7 +125,7 @@ func relayOpaque(_ *Proxy, _ *Pair, client, upstream io.ReadWriteCloser) error {
 	go relay(upstream, client)
 	go relay(client, upstream)
 	<-done
-	err := errors.Join(client.Close(), upstream.Close())
+	err := upgrade.close()
 	<-done
 	return err
 }
