@@ -85,6 +85,9 @@ func (o LaunchConnectionOptions) Normalize() (LaunchConnectionOptions, error) {
 	default:
 		return LaunchConnectionOptions{}, fmt.Errorf("%w: unsupported protocol %q", ErrInvalidLaunchConnection, o.Protocol)
 	}
+	if o.Protocol != LaunchConnectionProtocolDefault && target.ALPN != nil {
+		return LaunchConnectionOptions{}, fmt.Errorf("%w: alpn cannot be combined with protocol %q, which chooses its own", ErrInvalidLaunchConnection, o.Protocol)
+	}
 	return LaunchConnectionOptions{
 		Target:   target,
 		Name:     o.Name,
@@ -95,12 +98,15 @@ func (o LaunchConnectionOptions) Normalize() (LaunchConnectionOptions, error) {
 // LaunchConnection is an explicit, in-memory live origin connection owned by
 // the service instance for the open project, global across launchpads.
 type LaunchConnection struct {
-	ID       uuid.UUID                   `json:"id"`
-	Name     string                      `json:"name"`
-	Target   LaunchTarget                `json:"target"`
-	Protocol LaunchConnectionProtocol    `json:"protocol,omitempty"`
-	State    LaunchConnectionState       `json:"state"`
-	Reason   LaunchConnectionCloseReason `json:"reason,omitempty"`
-	OpenedAt time.Time                   `json:"opened_at"`
-	ClosedAt *time.Time                  `json:"closed_at,omitempty"`
+	ID       uuid.UUID                `json:"id"`
+	Name     string                   `json:"name"`
+	Target   LaunchTarget             `json:"target"`
+	Protocol LaunchConnectionProtocol `json:"protocol,omitempty"`
+	// NegotiatedALPN is the protocol the origin chose from Target.ALPN, empty
+	// when it chose none, and nil when the connection was opened without a list.
+	NegotiatedALPN *string                     `json:"negotiated_alpn,omitempty"`
+	State          LaunchConnectionState       `json:"state"`
+	Reason         LaunchConnectionCloseReason `json:"reason,omitempty"`
+	OpenedAt       time.Time                   `json:"opened_at"`
+	ClosedAt       *time.Time                  `json:"closed_at,omitempty"`
 }

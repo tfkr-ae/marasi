@@ -235,7 +235,7 @@ Sending a raw request from a launchpad through the proxy. Its request/response p
 _Avoid_: replay, repeat, send
 
 **Launch target**:
-An explicit origin destination (host, port, TLS on/off, and optional SNI) given for a launch or launch connection, independent of the request's `Host` header.
+An explicit origin destination (host, port, TLS on/off, and optional SNI and ALPN list) given for a launch or launch connection, independent of the request's `Host` header.
 _Avoid_: override host, custom host, endpoint
 
 **Raw launch**:

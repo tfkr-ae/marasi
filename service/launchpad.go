@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -273,6 +274,10 @@ func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, proxy *marasi.Proxy, e
 			return
 		}
 		decoded, err := decodeLaunchpadLaunch(r)
+		if errors.Is(err, domain.ErrInvalidLaunchALPN) {
+			writeRefusal(w, r, http.StatusBadRequest, "invalid_launchpad_request", err.Error())
+			return
+		}
 		if err != nil {
 			writeLaunchpadError(w, r, http.StatusBadRequest, "invalid_launchpad_request")
 			return
@@ -313,7 +318,7 @@ func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, proxy *marasi.Proxy, e
 				writeRefusal(w, r, http.StatusConflict, "connection_busy", err.Error())
 			case errors.Is(err, domain.ErrLaunchConnectionClosed):
 				writeRefusal(w, r, http.StatusConflict, "connection_closed", err.Error())
-			case errors.Is(err, domain.ErrLaunchConnectionProtocolMismatch):
+			case errors.Is(err, domain.ErrLaunchConnectionProtocolMismatch), errors.Is(err, domain.ErrInvalidLaunchALPN):
 				writeRefusal(w, r, http.StatusBadRequest, "invalid_launchpad_request", err.Error())
 			default:
 				writeLaunchpadError(w, r, http.StatusBadRequest, "invalid_launchpad_request")
@@ -466,6 +471,8 @@ type launchTargetRequest struct {
 	Port *int   `json:"port"`
 	TLS  bool   `json:"tls"`
 	SNI  string `json:"sni"`
+	// ALPN is nil when omitted and empty when the client sends [].
+	ALPN []string `json:"alpn"`
 }
 
 func (req *launchTargetRequest) toDomain() (domain.LaunchTarget, error) {
@@ -481,6 +488,7 @@ func (req *launchTargetRequest) toDomain() (domain.LaunchTarget, error) {
 		Port: port,
 		TLS:  req.TLS,
 		SNI:  req.SNI,
+		ALPN: req.ALPN,
 	}).Normalize()
 }
 
@@ -530,6 +538,9 @@ func decodeLaunchpadLaunch(r *http.Request) (decodedLaunchRequest, error) {
 		if err != nil {
 			return decodedLaunchRequest{}, errInvalidLaunchpadRequest
 		}
+		if body.Target != nil && body.Target.ALPN != nil {
+			return decodedLaunchRequest{}, fmt.Errorf("%w: alpn cannot be combined with connection_id; it is chosen when the connection opens", domain.ErrInvalidLaunchALPN)
+		}
 		if body.Target != nil || body.Scheme != nil {
 			return decodedLaunchRequest{}, errInvalidLaunchpadRequest
 		}
@@ -557,6 +568,9 @@ func decodeLaunchpadLaunch(r *http.Request) (decodedLaunchRequest, error) {
 	if decoded.connectionID == nil {
 		if body.Target != nil {
 			target, err := body.Target.toDomain()
+			if errors.Is(err, domain.ErrInvalidLaunchALPN) {
+				return decodedLaunchRequest{}, err
+			}
 			if err != nil {
 				return decodedLaunchRequest{}, errInvalidLaunchpadRequest
 			}

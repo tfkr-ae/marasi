@@ -39,6 +39,37 @@ var errLaunchConnectionInterrupted = errors.New("launch connection interrupted w
 // away from its pinned launch connection.
 var errLaunchConnectionRedirected = errors.New("launch connection refused redirect away from pinned origin")
 
+// negotiatedALPNMetadataKey is the metadata field that names the protocol the
+// origin chose for a pair launched with a launch target's ALPN list, empty when
+// it chose none. Any other pair has no such field.
+const negotiatedALPNMetadataKey = "negotiated_alpn"
+
+// negotiatedALPN is the protocol the origin chose on conn from target's ALPN
+// list, empty when it chose none, and nil when target has no list.
+func negotiatedALPN(target domain.LaunchTarget, conn *routedConn) *string {
+	if target.ALPN == nil {
+		return nil
+	}
+	protocol := conn.protocol()
+	return &protocol
+}
+
+// carriesHTTP1 fails with ErrLaunchConnectionProtocolMismatch when the origin
+// chose a protocol other than HTTP/1.x from the connection's ALPN list, since a
+// normal launch would write HTTP/1.1 into it. An origin that chose none is
+// taken to speak HTTP/1.1, as TLS without ALPN always was.
+func (lc *launchConnection) carriesHTTP1() error {
+	if lc.meta.NegotiatedALPN == nil {
+		return nil
+	}
+	switch protocol := *lc.meta.NegotiatedALPN; protocol {
+	case "", domain.ProtocolHTTP1, "http/1.0":
+		return nil
+	default:
+		return fmt.Errorf("%w: the origin chose %q, which carries raw launches only", domain.ErrLaunchConnectionProtocolMismatch, protocol)
+	}
+}
+
 type pinnedLaunchKey struct{}
 
 // pinnedLaunchMeta carries trusted launch identity and connection metadata on
@@ -151,11 +182,7 @@ func (proxy *Proxy) OpenLaunchConnection(ctx context.Context, options domain.Lau
 		return proxy.openH2LaunchConnection(ctx, gen, id, name, target, dialAddr, wpOrig, wpOver)
 	}
 
-	dialCtx := ctx
-	if target.TLS && target.SNI != "" {
-		dialCtx = withOriginSNI(dialCtx, target.SNI)
-	}
-	conn, err := proxy.dialOrigin(dialCtx, target.Scheme(), dialAddr)
+	conn, err := proxy.dialOrigin(withLaunchTarget(ctx, target), target.Scheme(), dialAddr)
 	if err != nil {
 		return domain.LaunchConnection{}, err
 	}
@@ -164,12 +191,13 @@ func (proxy *Proxy) OpenLaunchConnection(ctx context.Context, options domain.Lau
 	lc := &launchConnection{
 		proxy: proxy,
 		meta: domain.LaunchConnection{
-			ID:       id,
-			Name:     name,
-			Target:   target,
-			Protocol: normalized.Protocol,
-			State:    domain.LaunchConnectionOpen,
-			OpenedAt: now,
+			ID:             id,
+			Name:           name,
+			Target:         target,
+			Protocol:       normalized.Protocol,
+			NegotiatedALPN: negotiatedALPN(target, conn),
+			State:          domain.LaunchConnectionOpen,
+			OpenedAt:       now,
 		},
 		dialAddr:         dialAddr,
 		waypointOriginal: wpOrig,
@@ -640,6 +668,9 @@ func (lc *launchConnection) launchHeaderMetadata() map[string]any {
 		meta["original_host"] = lc.waypointOriginal
 		meta["override_host"] = lc.waypointOverride
 	}
+	if lc.meta.NegotiatedALPN != nil {
+		meta[negotiatedALPNMetadataKey] = *lc.meta.NegotiatedALPN
+	}
 	if lc.conn != nil {
 		if certErr := lc.conn.certificateError(); certErr != nil {
 			meta[originCertificateErrorMetadataKey] = certErr.Error()
@@ -678,6 +709,9 @@ func (lc *launchConnection) recordMetadata(pair *Pair) {
 	if pair.Metadata != nil {
 		pair.Metadata["connection_id"] = lc.meta.ID.String()
 		pair.Metadata["target"] = lc.meta.Target.Metadata()
+		if lc.meta.NegotiatedALPN != nil {
+			pair.Metadata[negotiatedALPNMetadataKey] = *lc.meta.NegotiatedALPN
+		}
 		if lc.waypointOverride != "" {
 			pair.Metadata["original_host"] = lc.waypointOriginal
 			pair.Metadata["override_host"] = lc.waypointOverride

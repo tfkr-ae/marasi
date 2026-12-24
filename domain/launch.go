@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,6 +21,18 @@ var ErrLaunchFinished = errors.New("launch finished")
 // ErrInvalidLaunchTarget means a launch target has an empty or malformed host,
 // a port outside 1–65535, or an invalid SNI.
 var ErrInvalidLaunchTarget = errors.New("invalid launch target")
+
+// ErrInvalidLaunchALPN means a launch target's ALPN list was given where it
+// cannot apply, or holds a protocol name a TLS handshake cannot carry. It is an
+// ErrInvalidLaunchTarget.
+var ErrInvalidLaunchALPN = fmt.Errorf("%w: invalid alpn", ErrInvalidLaunchTarget)
+
+// maxALPNNameBytes is the longest protocol name RFC 7301 can carry.
+const maxALPNNameBytes = 255
+
+// maxALPNListBytes bounds the encoded ALPN list. A ClientHello's extensions
+// share 65535 bytes, so this leaves the others room.
+const maxALPNListBytes = 32 * 1024
 
 // ErrLaunchPending means an operation was refused because it would remove a
 // pending launch's pair from its launchpad, delete that pair, or delete the
@@ -102,6 +115,10 @@ type LaunchTarget struct {
 	Port int    `json:"port"`
 	TLS  bool   `json:"tls"`
 	SNI  string `json:"sni,omitempty"`
+	// ALPN is the exact protocol list the origin TLS handshake offers, in
+	// order. Nil leaves the choice to Marasi; empty but not nil sends no ALPN
+	// extension. Only raw launches and default launch connections take one.
+	ALPN []string `json:"alpn,omitzero"`
 }
 
 // Normalize validates t and fills in the default port (443 for TLS, 80 for
@@ -150,12 +167,46 @@ func (t LaunchTarget) Normalize() (LaunchTarget, error) {
 		return LaunchTarget{}, fmt.Errorf("%w: sni requires tls", ErrInvalidLaunchTarget)
 	}
 
+	if t.ALPN != nil && !t.TLS {
+		return LaunchTarget{}, fmt.Errorf("%w: alpn requires tls", ErrInvalidLaunchALPN)
+	}
+	if err := validateALPN(t.ALPN); err != nil {
+		return LaunchTarget{}, err
+	}
+
 	return LaunchTarget{
 		Host: host,
 		Port: port,
 		TLS:  t.TLS,
 		SNI:  sni,
+		ALPN: slices.Clone(t.ALPN),
 	}, nil
+}
+
+// validateALPN refuses a protocol name that is empty, over 255 bytes, or not
+// printable ASCII without spaces, and a list too long for a ClientHello. JSON
+// cannot carry arbitrary bytes, so a name outside ASCII would not reach the
+// origin as it was meant.
+func validateALPN(protocols []string) error {
+	size := 0
+	for _, name := range protocols {
+		if name == "" {
+			return fmt.Errorf("%w: a protocol name is empty", ErrInvalidLaunchALPN)
+		}
+		if len(name) > maxALPNNameBytes {
+			return fmt.Errorf("%w: a protocol name is %d bytes, over the limit of %d", ErrInvalidLaunchALPN, len(name), maxALPNNameBytes)
+		}
+		for i := 0; i < len(name); i++ {
+			if name[i] <= ' ' || name[i] >= 0x7f {
+				return fmt.Errorf("%w: protocol name %q is not printable ASCII without spaces", ErrInvalidLaunchALPN, name)
+			}
+		}
+		size += 1 + len(name)
+	}
+	if size > maxALPNListBytes {
+		return fmt.Errorf("%w: the list is %d bytes, over the limit of %d", ErrInvalidLaunchALPN, size, maxALPNListBytes)
+	}
+	return nil
 }
 
 // HostPort returns the normalized host:port authority string.
@@ -180,6 +231,9 @@ func (t LaunchTarget) Metadata() map[string]any {
 	}
 	if t.SNI != "" {
 		m["sni"] = t.SNI
+	}
+	if t.ALPN != nil {
+		m["alpn"] = slices.Clone(t.ALPN)
 	}
 	return m
 }

@@ -6,7 +6,7 @@ When the handshake fails because of the TLS version, Marasi now dials the origin
 
 - **Only a version failure is retried.** A reset, a timeout or any other alert fails as before, so an origin that is down is not dialled twice.
 - **TLS 1.2 stays on offer in the retry**, so someone who forges the refusal cannot push an origin that speaks TLS 1.2 to an older version.
-- **HTTP/2 is not offered in the retry**, because it needs TLS 1.2. A launch written as `HTTP/2` still gets a 502.
+- **HTTP/2 is not offered in the retry**, because it needs TLS 1.2. A launch written as `HTTP/2` still gets a 502. The exception is a launch target's own ALPN list, offered as given ([A launch target can name the ALPN list it offers](2026-12-24-a-launch-target-can-name-the-alpn-list-it-offers.md)).
 - **The TLS of an HTTPS upstream proxy is not retried.** It carries credentials.
 
 **Considered options:** offer TLS 1.0 and 1.1 in the first handshake (rejected because it would no longer look like Chrome's to any origin); remember per host which origins need the retry (rejected because the cache can be stale, and the cost it saves is one extra connection to a rare origin).

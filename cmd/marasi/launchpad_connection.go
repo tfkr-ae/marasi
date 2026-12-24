@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 
 	"github.com/spf13/cobra"
@@ -20,33 +21,37 @@ var launchConnOpenHost string
 var launchConnOpenPort int
 var launchConnOpenTLS bool
 var launchConnOpenSNI string
+var launchConnOpenALPN []string
 var launchConnOpenProtocol string
 var launchConnOpenName string
 
 type launchConnectionOpenRequest struct {
-	Host     string `json:"host"`
-	Port     *int   `json:"port,omitempty"`
-	TLS      bool   `json:"tls"`
-	SNI      string `json:"sni,omitempty"`
-	Protocol string `json:"protocol,omitempty"`
-	Name     string `json:"name,omitempty"`
+	Host     string   `json:"host"`
+	Port     *int     `json:"port,omitempty"`
+	TLS      bool     `json:"tls"`
+	SNI      string   `json:"sni,omitempty"`
+	ALPN     []string `json:"alpn,omitzero"`
+	Protocol string   `json:"protocol,omitempty"`
+	Name     string   `json:"name,omitempty"`
 }
 
 // launchConnectionRecord decodes a launch connection object (or 409
 // connection_closed conflict body) returned by the control API.
 type launchConnectionRecord struct {
-	Error    string `json:"error,omitempty"`
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Host     string `json:"host"`
-	Port     int    `json:"port"`
-	TLS      bool   `json:"tls"`
-	SNI      string `json:"sni"`
-	Protocol string `json:"protocol"`
-	State    string `json:"state"`
-	Reason   string `json:"reason"`
-	OpenedAt string `json:"opened_at"`
-	ClosedAt string `json:"closed_at"`
+	Error          string   `json:"error,omitempty"`
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	Host           string   `json:"host"`
+	Port           int      `json:"port"`
+	TLS            bool     `json:"tls"`
+	SNI            string   `json:"sni"`
+	ALPN           []string `json:"alpn"`
+	NegotiatedALPN *string  `json:"negotiated_alpn"`
+	Protocol       string   `json:"protocol"`
+	State          string   `json:"state"`
+	Reason         string   `json:"reason"`
+	OpenedAt       string   `json:"opened_at"`
+	ClosedAt       string   `json:"closed_at"`
 }
 
 func init() {
@@ -54,6 +59,7 @@ func init() {
 	launchpadConnectionOpenCmd.Flags().IntVar(&launchConnOpenPort, "port", 0, "Origin port (1-65535; defaults to 443 with --tls and 80 without)")
 	launchpadConnectionOpenCmd.Flags().BoolVar(&launchConnOpenTLS, "tls", false, "Perform a TLS handshake on open (omit for raw TCP, even to port 443)")
 	launchpadConnectionOpenCmd.Flags().StringVar(&launchConnOpenSNI, "sni", "", "Explicit TLS SNI override. Requires --tls")
+	launchpadConnectionOpenCmd.Flags().StringSliceVar(&launchConnOpenALPN, "alpn", nil, "Protocols the TLS handshake offers the origin by ALPN, in order, such as h2; repeat it or separate them with commas (default http/1.1). An empty value sends no ALPN extension. Requires --tls and cannot be combined with --protocol")
 	launchpadConnectionOpenCmd.Flags().StringVar(&launchConnOpenProtocol, "protocol", "", `Optional protocol to negotiate on open ("h2" for HTTP/2 via ALPN over TLS or prior-knowledge h2c over plain TCP; omit for raw TCP/TLS)`)
 	launchpadConnectionOpenCmd.Flags().StringVar(&launchConnOpenName, "name", "", "Optional human-readable name (defaults to the connection's UUID)")
 	launchpadConnectionOpenCmd.MarkFlagRequired("host")
@@ -69,7 +75,7 @@ var launchpadConnectionCmd = &cobra.Command{
 var launchpadConnectionOpenCmd = &cobra.Command{
 	Use:   "open",
 	Short: "Open a launch connection to an origin",
-	Long:  "Open a live launch connection immediately through the proxy's origin dialer, enforcing loop prevention, waypoints, and the selected upstream proxy. Without --tls and --protocol, Marasi opens a raw TCP socket with no protocol handshake (even to port 443, for manual TLS or custom binary protocols). With --tls, Marasi completes the origin TLS handshake up front (with optional --sni). Pass --protocol h2 to negotiate HTTP/2 up front (ALPN h2 alone over TLS with no HTTP/1.1 fallback, or prior-knowledge h2c preface and SETTINGS over plain TCP) for sequential normal HTTP/2 launches on shared streams 1, 3, 5.... If --name is omitted, the connection's UUID is used as its name.\n\nWith --json the command writes the opened launch connection record from the control API.",
+	Long:  "Open a live launch connection immediately through the proxy's origin dialer, enforcing loop prevention, waypoints, and the selected upstream proxy. Without --tls and --protocol, Marasi opens a raw TCP socket with no protocol handshake (even to port 443, for manual TLS or custom binary protocols). With --tls, Marasi completes the origin TLS handshake up front (with optional --sni). --alpn chooses the protocols that handshake offers and leaves the bytes to you: Marasi adds no HTTP/2 framing even when the origin chooses h2, so raw launches can carry hand-written frames. The record's negotiated_alpn is what the origin chose from the list, empty when it chose none. A connection whose origin chose anything but HTTP/1.x carries raw launches only and refuses a normal launch. Pass --protocol h2 to negotiate HTTP/2 up front (ALPN h2 alone over TLS with no HTTP/1.1 fallback, or prior-knowledge h2c preface and SETTINGS over plain TCP) for sequential normal HTTP/2 launches on shared streams 1, 3, 5.... If --name is omitted, the connection's UUID is used as its name.\n\nWith --json the command writes the opened launch connection record from the control API.",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		hasPort := cmd.Flags().Changed("port")
@@ -86,6 +92,7 @@ var launchpadConnectionOpenCmd = &cobra.Command{
 				Port: checkPort,
 				TLS:  launchConnOpenTLS,
 				SNI:  launchConnOpenSNI,
+				ALPN: alpnFlag(cmd, launchConnOpenALPN),
 			},
 			Name:     launchConnOpenName,
 			Protocol: domain.LaunchConnectionProtocol(launchConnOpenProtocol),
@@ -98,6 +105,7 @@ var launchpadConnectionOpenCmd = &cobra.Command{
 			Host:     normalized.Host,
 			TLS:      normalized.TLS,
 			SNI:      normalized.SNI,
+			ALPN:     normalized.ALPN,
 			Protocol: string(normalizedOpts.Protocol),
 			Name:     normalizedOpts.Name,
 		}
@@ -145,6 +153,15 @@ var launchpadConnectionCloseCmd = &cobra.Command{
 		}
 		return runLaunchConnectionCommand(cmd, http.MethodPost, path, "closing launch connection", "close", nil)
 	},
+}
+
+// alpnFlag is the launch target ALPN list --alpn gives: nil when the flag is
+// absent, and empty but not nil for --alpn "", which sends no ALPN extension.
+func alpnFlag(cmd *cobra.Command, protocols []string) []string {
+	if !cmd.Flags().Changed("alpn") {
+		return nil
+	}
+	return append([]string{}, protocols...)
 }
 
 func runLaunchConnectionCommand(cmd *cobra.Command, method, path, operation, action string, body any) error {
@@ -252,6 +269,19 @@ func writeLaunchConnectionGetHuman(body []byte, stdout io.Writer) error {
 	}
 	if record.SNI != "" {
 		if _, err := fmt.Fprintf(stdout, "sni: %s\n", record.SNI); err != nil {
+			return err
+		}
+	}
+	if record.NegotiatedALPN != nil {
+		negotiated := *record.NegotiatedALPN
+		if negotiated == "" {
+			negotiated = "-"
+		}
+		offered := strings.Join(record.ALPN, ",")
+		if offered == "" {
+			offered = "-"
+		}
+		if _, err := fmt.Fprintf(stdout, "alpn: %s\nnegotiated_alpn: %s\n", offered, negotiated); err != nil {
 			return err
 		}
 	}

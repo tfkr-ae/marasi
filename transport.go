@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 
 	"github.com/tfkr-ae/marasi/core"
 	"github.com/tfkr-ae/marasi/domain"
@@ -82,20 +83,41 @@ type originTLSClient func(ctx context.Context, conn net.Conn, config *utls.Confi
 // handshake offers by ALPN.
 type originALPNKey struct{}
 
+// originALPNOffer is what an origin's TLS handshake offers by ALPN.
+type originALPNOffer struct {
+	protocols []string
+	// exact is set for a list the tester chose: it is offered as it is, on the
+	// outdated TLS retry too, and an empty one sends no ALPN extension.
+	exact bool
+}
+
 // withOriginALPN asks the origin dials under ctx to offer protocols by ALPN,
 // in order: the list the client offered Marasi, so the origin chooses what it
 // would choose going direct (docs/adr/2026-11-19-marasi-gives-the-client-the-origins-protocol.md).
 func withOriginALPN(ctx context.Context, protocols []string) context.Context {
-	return context.WithValue(ctx, originALPNKey{}, protocols)
+	return context.WithValue(ctx, originALPNKey{}, originALPNOffer{protocols: protocols})
+}
+
+// withLaunchTarget asks the origin dials under ctx for the TLS handshake target
+// names: its SNI, and its ALPN list when it has one, exactly as given.
+func withLaunchTarget(ctx context.Context, target domain.LaunchTarget) context.Context {
+	if !target.TLS {
+		return ctx
+	}
+	if target.ALPN != nil {
+		ctx = context.WithValue(ctx, originALPNKey{}, originALPNOffer{protocols: target.ALPN, exact: true})
+	}
+	return withOriginSNI(ctx, target.SNI)
 }
 
 // originALPN is what an origin dial under ctx offers: the list
-// withOriginALPN set, or http/1.1 alone when it set none or an empty one.
-func originALPN(ctx context.Context) []string {
-	if protocols, _ := ctx.Value(originALPNKey{}).([]string); len(protocols) > 0 {
-		return protocols
+// withLaunchTarget or withOriginALPN set, or http/1.1 alone when neither did or
+// withOriginALPN set an empty one.
+func originALPN(ctx context.Context) originALPNOffer {
+	if offer, _ := ctx.Value(originALPNKey{}).(originALPNOffer); offer.exact || len(offer.protocols) > 0 {
+		return offer
 	}
-	return []string{domain.ProtocolHTTP1}
+	return originALPNOffer{protocols: []string{domain.ProtocolHTTP1}}
 }
 
 // originSNIKey carries, on a dial's context, an explicit SNI override for the
@@ -173,15 +195,36 @@ func chromeTLSClient(ctx context.Context, conn net.Conn, config *utls.Config) (*
 	if err := uConn.BuildHandshakeState(); err != nil {
 		return nil, fmt.Errorf("building handshake state: %w", err)
 	}
+	offer := originALPN(ctx)
+	if len(offer.protocols) == 0 {
+		removeALPN(uConn, config)
+		return uConn, nil
+	}
 	// HelloChrome_Auto ignores the config's NextProtos, so the ALPN
 	// extension is given the list itself, before the handshake.
 	for _, ext := range uConn.Extensions {
 		if alpnExt, ok := ext.(*utls.ALPNExtension); ok {
-			alpnExt.AlpnProtocols = originALPN(ctx)
+			alpnExt.AlpnProtocols = offer.protocols
 			return uConn, nil
 		}
 	}
 	return nil, errors.New("could not find ALPNExtension")
+}
+
+// removeALPN takes the ALPN extension out of the ClientHello built on uConn,
+// with the application settings (ALPS) extensions that mean nothing without it.
+// The list the preset left in config and in the hello goes too, so an origin
+// that answers with a protocol nobody offered fails the handshake.
+func removeALPN(uConn *utls.UConn, config *utls.Config) {
+	uConn.Extensions = slices.DeleteFunc(uConn.Extensions, func(ext utls.TLSExtension) bool {
+		switch ext.(type) {
+		case *utls.ALPNExtension, *utls.ApplicationSettingsExtension, *utls.ApplicationSettingsExtensionNew:
+			return true
+		}
+		return false
+	})
+	config.NextProtos = nil
+	uConn.HandshakeState.Hello.AlpnProtocols = nil
 }
 
 // dialOnCurrentRoute opens a connection with open on the resolved route.
