@@ -98,6 +98,8 @@ number, its # in capture order, then its id.
       metadata.origin_certificate_error:* finds the pairs sent to one.
       metadata.origin_outdated_tls is "TLS 1.0" or "TLS 1.1" when the
       origin speaks nothing newer.
+      metadata.negotiated_alpn is the protocol the origin chose for a
+      pair launched with an --alpn list, "" when it chose none.
   request_head, request_body, response_head, response_body
       : (contains), ignoring case, for example response_body:"password".
       A head is the request or status line plus headers. Binary bodies

@@ -3,6 +3,8 @@ package domain
 import (
 	"errors"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -14,7 +16,7 @@ func TestLaunchTargetNormalize(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Normalize() returned unexpected error: %v", err)
 		}
-		if tlsTarget != (LaunchTarget{Host: "example.com", Port: 443, TLS: true}) {
+		if !reflect.DeepEqual(tlsTarget, LaunchTarget{Host: "example.com", Port: 443, TLS: true}) {
 			t.Fatalf("\nwanted:\n%+v\ngot:\n%+v", LaunchTarget{Host: "example.com", Port: 443, TLS: true}, tlsTarget)
 		}
 		if got := tlsTarget.HostPort(); got != "example.com:443" {
@@ -28,7 +30,7 @@ func TestLaunchTargetNormalize(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Normalize() returned unexpected error: %v", err)
 		}
-		if plainTarget != (LaunchTarget{Host: "example.com", Port: 80, TLS: false}) {
+		if !reflect.DeepEqual(plainTarget, LaunchTarget{Host: "example.com", Port: 80, TLS: false}) {
 			t.Fatalf("\nwanted:\n%+v\ngot:\n%+v", LaunchTarget{Host: "example.com", Port: 80, TLS: false}, plainTarget)
 		}
 		if got := plainTarget.HostPort(); got != "example.com:80" {
@@ -45,7 +47,7 @@ func TestLaunchTargetNormalize(t *testing.T) {
 			t.Fatalf("Normalize() returned unexpected error: %v", err)
 		}
 		want := LaunchTarget{Host: "::1", Port: 8443, TLS: true, SNI: "front.example"}
-		if target != want {
+		if !reflect.DeepEqual(target, want) {
 			t.Fatalf("\nwanted:\n%+v\ngot:\n%+v", want, target)
 		}
 		if got := target.HostPort(); got != "[::1]:8443" {
@@ -166,6 +168,53 @@ func TestLaunchConnectionOptionsValidate(t *testing.T) {
 		wantReasons := []LaunchConnectionCloseReason{"user", "origin_closed", "route_swapped", "cancelled", "interrupted"}
 		if !reflect.DeepEqual(reasons, wantReasons) {
 			t.Fatalf("\nwanted:\n%v\ngot:\n%v", wantReasons, reasons)
+		}
+	})
+}
+
+func TestLaunchTargetALPN(t *testing.T) {
+	t.Parallel()
+
+	t.Run("should keep the list in order and tell an empty one from none", func(t *testing.T) {
+		t.Parallel()
+		for _, alpn := range [][]string{nil, {}, {"h2", "http/1.1", "h2"}, {strings.Repeat("a", 255)}} {
+			target, err := (LaunchTarget{Host: "example.com", TLS: true, ALPN: alpn}).Normalize()
+			if err != nil || !reflect.DeepEqual(target.ALPN, alpn) {
+				t.Fatalf("\nwanted:\n%#v\ngot:\n%#v %v", alpn, target.ALPN, err)
+			}
+			if got, ok := target.Metadata()["alpn"]; ok != (alpn != nil) || ok && !reflect.DeepEqual(got, alpn) {
+				t.Fatalf("metadata\nwanted:\n%#v\ngot:\n%#v", alpn, got)
+			}
+		}
+	})
+
+	t.Run("should refuse a list without TLS and names a handshake cannot carry", func(t *testing.T) {
+		t.Parallel()
+		for name, target := range map[string]LaunchTarget{
+			"no TLS":            {ALPN: []string{"h2"}},
+			"empty, no TLS":     {ALPN: []string{}},
+			"empty name":        {TLS: true, ALPN: []string{"h2", ""}},
+			"name too long":     {TLS: true, ALPN: []string{strings.Repeat("a", 256)}},
+			"space":             {TLS: true, ALPN: []string{"h2", " http/1.1"}},
+			"control character": {TLS: true, ALPN: []string{"h2\n"}},
+			"not ASCII":         {TLS: true, ALPN: []string{"h\u00b2"}},
+			"list too long":     {TLS: true, ALPN: slices.Repeat([]string{strings.Repeat("a", 255)}, 129)},
+		} {
+			target.Host = "example.com"
+			if _, err := target.Normalize(); !errors.Is(err, ErrInvalidLaunchALPN) || !errors.Is(err, ErrInvalidLaunchTarget) {
+				t.Fatalf("%s\nwanted:\n%v\ngot:\n%v", name, ErrInvalidLaunchALPN, err)
+			}
+		}
+	})
+
+	t.Run("should refuse a list on an h2 launch connection", func(t *testing.T) {
+		t.Parallel()
+		_, err := (LaunchConnectionOptions{
+			Target:   LaunchTarget{Host: "example.com", TLS: true, ALPN: []string{"h2"}},
+			Protocol: LaunchConnectionProtocolH2,
+		}).Normalize()
+		if !errors.Is(err, ErrInvalidLaunchConnection) {
+			t.Fatalf("\nwanted:\n%v\ngot:\n%v", ErrInvalidLaunchConnection, err)
 		}
 	})
 }

@@ -12,17 +12,21 @@ import (
 
 // launchConnectionRecord is the control API JSON shape of a launch connection.
 type launchConnectionRecord struct {
-	ID       uuid.UUID `json:"id"`
-	Name     string    `json:"name"`
-	Host     string    `json:"host"`
-	Port     int       `json:"port"`
-	TLS      bool      `json:"tls"`
-	SNI      string    `json:"sni,omitempty"`
-	Protocol string    `json:"protocol,omitempty"`
-	State    string    `json:"state"`
-	Reason   string    `json:"reason,omitempty"`
-	OpenedAt string    `json:"opened_at"`
-	ClosedAt string    `json:"closed_at,omitempty"`
+	ID   uuid.UUID `json:"id"`
+	Name string    `json:"name"`
+	Host string    `json:"host"`
+	Port int       `json:"port"`
+	TLS  bool      `json:"tls"`
+	SNI  string    `json:"sni,omitempty"`
+	// ALPN is the list the connection was opened with, and NegotiatedALPN what
+	// the origin chose from it, "" for none. Both are absent without a list.
+	ALPN           []string `json:"alpn,omitzero"`
+	NegotiatedALPN *string  `json:"negotiated_alpn,omitempty"`
+	Protocol       string   `json:"protocol,omitempty"`
+	State          string   `json:"state"`
+	Reason         string   `json:"reason,omitempty"`
+	OpenedAt       string   `json:"opened_at"`
+	ClosedAt       string   `json:"closed_at,omitempty"`
 }
 
 type launchConnectionList struct {
@@ -111,10 +115,7 @@ func addLaunchConnectionRoutes(raw *http.ServeMux, proxy *marasi.Proxy) {
 
 func decodeLaunchConnectionOpen(r *http.Request) (domain.LaunchConnectionOptions, error) {
 	var body struct {
-		Host     string `json:"host"`
-		Port     *int   `json:"port"`
-		TLS      bool   `json:"tls"`
-		SNI      string `json:"sni"`
+		launchTargetRequest
 		Protocol string `json:"protocol"`
 		Name     string `json:"name"`
 	}
@@ -122,13 +123,7 @@ func decodeLaunchConnectionOpen(r *http.Request) (domain.LaunchConnectionOptions
 		return domain.LaunchConnectionOptions{}, errInvalidLaunchConnectionRequest
 	}
 
-	targetReq := launchTargetRequest{
-		Host: body.Host,
-		Port: body.Port,
-		TLS:  body.TLS,
-		SNI:  body.SNI,
-	}
-	target, err := targetReq.toDomain()
+	target, err := body.toDomain()
 	if err != nil {
 		return domain.LaunchConnectionOptions{}, err
 	}
@@ -141,16 +136,18 @@ func decodeLaunchConnectionOpen(r *http.Request) (domain.LaunchConnectionOptions
 
 func launchConnectionRecordFromDomain(conn domain.LaunchConnection) launchConnectionRecord {
 	rec := launchConnectionRecord{
-		ID:       conn.ID,
-		Name:     conn.Name,
-		Host:     conn.Target.Host,
-		Port:     conn.Target.Port,
-		TLS:      conn.Target.TLS,
-		SNI:      conn.Target.SNI,
-		Protocol: string(conn.Protocol),
-		State:    string(conn.State),
-		Reason:   string(conn.Reason),
-		OpenedAt: conn.OpenedAt.UTC().Format(time.RFC3339Nano),
+		ID:             conn.ID,
+		Name:           conn.Name,
+		Host:           conn.Target.Host,
+		Port:           conn.Target.Port,
+		TLS:            conn.Target.TLS,
+		SNI:            conn.Target.SNI,
+		ALPN:           conn.Target.ALPN,
+		NegotiatedALPN: conn.NegotiatedALPN,
+		Protocol:       string(conn.Protocol),
+		State:          string(conn.State),
+		Reason:         string(conn.Reason),
+		OpenedAt:       conn.OpenedAt.UTC().Format(time.RFC3339Nano),
 	}
 	if conn.ClosedAt != nil {
 		rec.ClosedAt = conn.ClosedAt.UTC().Format(time.RFC3339Nano)

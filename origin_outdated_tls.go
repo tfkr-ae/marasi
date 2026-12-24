@@ -33,14 +33,16 @@ func isTLSVersionError(err error) bool {
 // versions Chrome offers. It offers TLS 1.0 to 1.2 and every cipher suite
 // utls has, insecure ones too. TLS 1.2 stays on offer so that a forged
 // refusal cannot push an origin that speaks it to an older version. h2 is not
-// offered, since HTTP/2 needs TLS 1.2.
+// offered, since HTTP/2 needs TLS 1.2, unless the tester chose the list: that
+// one is offered as it is.
 func outdatedTLSClient(ctx context.Context, conn net.Conn, config *utls.Config) (*utls.UConn, error) {
 	config.MinVersion, config.MaxVersion = utls.VersionTLS10, utls.VersionTLS12
 	for _, suite := range slices.Concat(utls.CipherSuites(), utls.InsecureCipherSuites()) {
 		config.CipherSuites = append(config.CipherSuites, suite.ID)
 	}
-	for _, protocol := range originALPN(ctx) {
-		if protocol != domain.ProtocolHTTP2 {
+	offer := originALPN(ctx)
+	for _, protocol := range offer.protocols {
+		if offer.exact || protocol != domain.ProtocolHTTP2 {
 			config.NextProtos = append(config.NextProtos, protocol)
 		}
 	}

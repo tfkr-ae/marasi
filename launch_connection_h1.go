@@ -25,6 +25,11 @@ func (proxy *Proxy) startNormalConnectionLaunch(options domain.LaunchOptions) (*
 		return nil, err
 	}
 
+	if err := lc.carriesHTTP1(); err != nil {
+		lc.release("")
+		return nil, err
+	}
+
 	target := lc.meta.Target
 	request, err := readRawRequestWithTarget(string(options.Raw), target.TLS, &target)
 	if err != nil {

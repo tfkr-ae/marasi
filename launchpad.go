@@ -144,6 +144,9 @@ func (proxy *Proxy) startLaunch(options domain.LaunchOptions) (*launchEntry, err
 		if options.ReadTimeout != nil {
 			return nil, errors.New("read_timeout is only valid for raw launches")
 		}
+		if options.Target != nil && options.Target.ALPN != nil {
+			return nil, fmt.Errorf("%w: alpn is only valid for raw launches", domain.ErrInvalidLaunchALPN)
+		}
 		if options.ConnectionID != nil {
 			if rawhttp.IsHTTP2Text(string(options.Raw)) {
 				return proxy.startH2LaunchOnConnection(options)

@@ -252,11 +252,7 @@ func (proxy *Proxy) runRawLaunch(ctx context.Context, launch domain.Launch, targ
 		br = lc.br
 		bw = lc.bw
 	} else {
-		dialCtx := pair.Context()
-		if target.TLS && target.SNI != "" {
-			dialCtx = withOriginSNI(dialCtx, target.SNI)
-		}
-		routed, err := proxy.dialOrigin(dialCtx, target.Scheme(), dialAddr)
+		routed, err := proxy.dialOrigin(withLaunchTarget(pair.Context(), target), target.Scheme(), dialAddr)
 		if err != nil {
 			if ctx.Err() != nil {
 				proxy.endLaunch(launch.ID, domain.LaunchFailed, domain.LaunchReasonNetworkError)
@@ -267,6 +263,9 @@ func (proxy *Proxy) runRawLaunch(ctx context.Context, launch domain.Launch, targ
 		}
 		defer routed.Close()
 		recordOriginConn(pair, routed)
+		if negotiated := negotiatedALPN(target, routed); negotiated != nil {
+			pair.Metadata[negotiatedALPNMetadataKey] = *negotiated
+		}
 		conn = routed
 		br = bufio.NewReader(routed)
 		bw = bufio.NewWriter(routed)
@@ -477,10 +476,10 @@ func buildRawProxyRequest(launch domain.Launch, target domain.LaunchTarget, payl
 
 func extractOriginMetadata(metadata map[string]any) map[string]any {
 	var extra map[string]any
-	for _, key := range []string{originCertificateErrorMetadataKey, originOutdatedTLSMetadataKey} {
+	for _, key := range []string{originCertificateErrorMetadataKey, originOutdatedTLSMetadataKey, negotiatedALPNMetadataKey} {
 		if v, ok := metadata[key]; ok {
 			if extra == nil {
-				extra = make(map[string]any, 2)
+				extra = make(map[string]any, 3)
 			}
 			extra[key] = v
 		}
