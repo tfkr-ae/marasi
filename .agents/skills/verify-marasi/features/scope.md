@@ -44,4 +44,5 @@ Run `scope global add exclude --host 'noise\.example' --json` and require an `id
 - `POST /scope/rules/check` (no CLI command) answers 200 for a URL that does not parse, with `valid` and `patterns` but no `tested_url` or `matches`; only a malformed body is a 400.
 - JSON does not escape `&` in `tested_url`: the control API writes `<`, `>` and `&` as they are (`service/routes.go`, `encode`). `tested_url` is the normalized URL; a schemeless input gains `https://`.
 - An empty `scope list` prints only the `enabled:` and `default:` lines. `--json` keeps `rules` as `[]`.
+- A URL with no scheme is read as https, with or without a port: `scope check www.gstatic.com:443/x` gives the answer and rule of `https://www.gstatic.com:443/x`, which is its `tested_url`.
 - An empty or unparseable URL fails with `checking scope: bad_request`. A missing instance fails with `instance $VERIFY_INSTANCE is not running`.
