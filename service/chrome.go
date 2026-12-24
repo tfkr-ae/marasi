@@ -575,7 +575,7 @@ func (c *Chrome) waitForCDPEndpoint(ctx context.Context, launcher *marasichrome.
 
 func validProfileName(name string) (string, error) {
 	name = strings.TrimSpace(name)
-	if !filename.Valid(name) {
+	if !filename.ValidDir(name) {
 		return "", ErrInvalidChromeRequest
 	}
 	return name, nil

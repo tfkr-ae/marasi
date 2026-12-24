@@ -134,7 +134,7 @@ func (cfg *Config) AddChromeProfile(name string) error {
 		return errors.New("invalid profile name: subdirectories are not allowed")
 	}
 
-	if !filename.Valid(profileName) {
+	if !filename.ValidDir(profileName) {
 		return fmt.Errorf("invalid profile name %q: it does not name a directory of its own", profileName)
 	}
 
@@ -192,7 +192,7 @@ func (cfg *Config) DeleteChromeProfile(name string) error {
 // ignores case opens pentest for the path PENTEST, so removing by path alone
 // could delete another profile's data.
 func (cfg *Config) removeChromeProfileDir(profileName string) error {
-	if !filename.Valid(profileName) || profileName != strings.TrimSpace(profileName) {
+	if !filename.ValidDir(profileName) || profileName != strings.TrimSpace(profileName) {
 		return nil
 	}
 	profilesDir := filepath.Join(cfg.ConfigDir, "chrome_profiles")

@@ -6,23 +6,35 @@ import (
 )
 
 func TestValid(t *testing.T) {
-	for _, name := range []string{"pentest", "with space", ".hidden", "v1.2", "a..b", "~"} {
-		if !Valid(name) {
-			t.Errorf("Valid(%q): wanted true, got false", name)
+	windows := runtime.GOOS == "windows"
+	for _, test := range []struct {
+		names     []string
+		valid     bool
+		validDir  bool
+		asWindows bool // Windows opens another entry for these names.
+	}{
+		{names: []string{"pentest", "with space", ".hidden", "v1.2", "a..b", "~"}, valid: true, validDir: true},
+		{names: []string{"", ".", "..", "./", "a/b", "../a", "/a", "a/", "a\x00b"}},
+		// The directory itself on Windows, ordinary names elsewhere.
+		{names: []string{"...", ". .", " "}, valid: !windows, validDir: !windows, asWindows: true},
+		// Another entry on Windows, ordinary names elsewhere.
+		{names: []string{"a.", "a ", " a "}, valid: true, validDir: !windows, asWindows: true},
+	} {
+		for _, name := range test.names {
+			if got := Valid(name); got != test.valid {
+				t.Errorf("Valid(%q): wanted %t, got %t", name, test.valid, got)
+			}
+			if got := ValidDir(name); got != test.validDir {
+				t.Errorf("ValidDir(%q): wanted %t, got %t", name, test.validDir, got)
+			}
+			if test.asWindows && !windowsAlias(name) {
+				t.Errorf("windowsAlias(%q): wanted true, got false", name)
+			}
 		}
 	}
-	for _, name := range []string{"", ".", "..", "./", "a/b", "../a", "/a", "a/", "a\x00b"} {
-		if Valid(name) {
-			t.Errorf("Valid(%q): wanted false, got true", name)
-		}
-	}
-	// Only Windows reads these as another entry. Elsewhere they are ordinary names.
-	for _, name := range []string{"...", ". .", "a.", "a ", "a:b", "a::$INDEX_ALLOCATION"} {
-		if got, want := Valid(name), runtime.GOOS != "windows"; got != want {
-			t.Errorf("Valid(%q): wanted %t, got %t", name, want, got)
-		}
-		if !windowsAlias(name) {
-			t.Errorf("windowsAlias(%q): wanted true, got false", name)
+	for _, name := range []string{"a:b", "a::$INDEX_ALLOCATION"} {
+		if got := ValidDir(name); got == windows {
+			t.Errorf("ValidDir(%q): wanted %t, got %t", name, !windows, got)
 		}
 	}
 }
