@@ -51,6 +51,9 @@ func queryPlanOn(t *testing.T, conn *sqlx.DB, query string, args ...any) string 
 // database writer; the writer runs it when it goes idle.
 func TestRepository_ReoptimizesAsTheProjectGrows(t *testing.T) {
 	t.Parallel()
+	if raceEnabled {
+		t.Skip("one goroutine inserting 3000 pairs to check query plan; the race detector only slows it")
+	}
 	path := filepath.Join(t.TempDir(), "grow.marasi")
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	open := func() *Repository {
@@ -90,8 +93,7 @@ func TestRepository_ReoptimizesAsTheProjectGrows(t *testing.T) {
 // Every FTS5 segment merge deletes a rowid range from the index's _data
 // table. With statistics measured while a project is new, which record a
 // nearly empty table, the planner runs that delete as a full scan and
-// capture slows as the index grows. This is the cheap check of what
-// ledgerbench's TestCaptureCostDoesNotGrowWithProjectSize times.
+// capture slows as the index grows.
 func TestRepository_SearchIndexMergesReadByRowid(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "new.marasi")

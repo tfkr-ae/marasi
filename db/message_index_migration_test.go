@@ -12,7 +12,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
-	"github.com/pressly/goose/v3"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
@@ -122,12 +121,10 @@ func TestMessageIndexMigration(t *testing.T) {
 		if err != nil {
 			t.Fatalf("migrations fs: %v", err)
 		}
-		migrateMu.Lock()
-		provider, err := goose.NewProvider(goose.DialectSQLite3, raw.DB, migrationsFS)
+		provider, err := newMigrationProvider(raw.DB, migrationsFS)
 		if err == nil {
 			_, err = provider.DownTo(context.Background(), messageIndexMigrationVersion-1)
 		}
-		migrateMu.Unlock()
 		if err != nil {
 			raw.Close()
 			t.Fatalf("migrating down to %d: %v", messageIndexMigrationVersion-1, err)

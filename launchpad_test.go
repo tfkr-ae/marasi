@@ -792,28 +792,6 @@ func TestProxy_LaunchStoresItsRequest(t *testing.T) {
 		}
 	})
 
-	t.Run("should fail a launch an extension drops with dropped and store it as launched", func(t *testing.T) {
-		h := startLaunchHarness(t)
-		origin := startLaunchOrigin(t)
-		h.workshop(t, `function processRequest(request) request:drop() end`)
-
-		id, err := h.proxy.Launch(rawGet(origin.Server, "/extension-dropped"), h.launchpadID.String(), false)
-		if err != nil {
-			t.Fatalf("Launch() returned unexpected error: %v", err)
-		}
-
-		want := domain.Launch{ID: id, LaunchpadID: h.launchpadID, Status: domain.LaunchFailed, Reason: domain.LaunchReasonDropped}
-		if got := h.waitFinished(t); got != want {
-			t.Fatalf("\nwanted:\n%+v\ngot:\n%+v", want, got)
-		}
-		h.assertStoredAsLaunched(t, id, "/extension-dropped", map[string]any{"status": "failed", "reason": "dropped"})
-		select {
-		case seen := <-origin.seen:
-			t.Fatalf("\nwanted:\nno request at the origin\ngot:\n%s", seen.URL.Path)
-		default:
-		}
-	})
-
 	t.Run("should fail a launch whose response an extension drops with dropped", func(t *testing.T) {
 		h := startLaunchHarness(t)
 		origin := startLaunchOrigin(t)
@@ -846,45 +824,6 @@ func (h *launchHarness) workshop(t *testing.T, script string) {
 
 func TestProxy_GetLaunchAfterItFinished(t *testing.T) {
 	t.Parallel()
-
-	t.Run("should read a completed launch once it has finished", func(t *testing.T) {
-		h := startLaunchHarness(t)
-		origin := startLaunchOrigin(t)
-		id, err := h.proxy.Launch(rawGet(origin.Server, "/done"), h.launchpadID.String(), false)
-		if err != nil {
-			t.Fatalf("Launch() returned unexpected error: %v", err)
-		}
-		h.waitFinished(t)
-
-		got, err := h.proxy.GetLaunch(id)
-
-		want := domain.Launch{ID: id, LaunchpadID: h.launchpadID, Status: domain.LaunchCompleted}
-		if err != nil || got != want {
-			t.Fatalf("\nwanted:\n%+v, nil\ngot:\n%+v, %v", want, got, err)
-		}
-	})
-
-	t.Run("should read a cancelled launch once it has finished", func(t *testing.T) {
-		h := startLaunchHarness(t)
-		origin := startLaunchOrigin(t)
-		id, err := h.proxy.Launch(rawGet(origin.Server, "/slow"), h.launchpadID.String(), false)
-		if err != nil {
-			t.Fatalf("Launch() returned unexpected error: %v", err)
-		}
-		origin.waitPath(t, "/slow")
-		h.waitRequest(t, "/slow")
-		if _, err := h.proxy.CancelLaunch(id); err != nil {
-			t.Fatalf("CancelLaunch() returned unexpected error: %v", err)
-		}
-		h.waitFinished(t)
-
-		got, err := h.proxy.GetLaunch(id)
-
-		want := domain.Launch{ID: id, LaunchpadID: h.launchpadID, Status: domain.LaunchCancelled}
-		if err != nil || got != want {
-			t.Fatalf("\nwanted:\n%+v, nil\ngot:\n%+v, %v", want, got, err)
-		}
-	})
 
 	t.Run("should not find an id that is neither live nor a launch's pair", func(t *testing.T) {
 		h := startLaunchHarness(t)

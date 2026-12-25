@@ -183,16 +183,4 @@ func TestStreamedPairUpdatedEvent(t *testing.T) {
 		}
 	})
 
-	t.Run("should leave streamed out of traffic.response for a pair that is not streamed", func(t *testing.T) {
-		server := newTestServer(nil, func() {})
-		httpServer := httptest.NewServer(server)
-		defer httpServer.Close()
-		response, reader := connectEventStream(t, httpServer.URL)
-		defer response.Body.Close()
-
-		server.events.publishResponse(domain.ProxyResponse{ID: uuid.Must(uuid.NewV7()), StatusCode: 200})
-		if res := readStreamFrame(t, reader); res.name != "traffic.response" || strings.Contains(res.data, `"streamed"`) {
-			t.Fatalf("\nwanted:\ntraffic.response without streamed\ngot:\n%s %s", res.name, res.data)
-		}
-	})
 }

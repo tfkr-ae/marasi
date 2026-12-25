@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/jmoiron/sqlx"
-	"github.com/pressly/goose/v3"
 )
 
 func migrationNames(t *testing.T) []string {
@@ -68,12 +67,10 @@ func TestNewMigrationProgress(t *testing.T) {
 		}
 		names := migrationNames(t)
 		applied := len(names) - 2
-		migrateMu.Lock()
-		provider, err := goose.NewProvider(goose.DialectSQLite3, conn.DB, migrationsFS)
+		provider, err := newMigrationProvider(conn.DB, migrationsFS)
 		if err == nil {
 			_, err = provider.UpTo(context.Background(), int64(applied))
 		}
-		migrateMu.Unlock()
 		if err != nil {
 			t.Fatalf("migrating to %d: %v", applied, err)
 		}

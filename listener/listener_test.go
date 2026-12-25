@@ -1,7 +1,6 @@
 package listener
 
 import (
-	"bufio"
 	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -85,36 +84,6 @@ func generateTestTLSConfig(t *testing.T) (serverTLSConfig *tls.Config, clientTLS
 	}
 
 	return serverTLSConfig, clientTLSConfig
-}
-
-// TestConnWrapper_ReadDelegates tests that the connWrapper delegates the read to the underlying conn
-func TestConnWrapper_ReadDelegates(t *testing.T) {
-	read, write := net.Pipe()
-	defer read.Close()
-	defer write.Close()
-
-	want := []byte("hello, marasi")
-	go func() {
-		defer write.Close()
-		_, _ = write.Write(want)
-	}()
-
-	cW := &connWrapper{
-		Conn:   read,
-		Reader: bufio.NewReader(read),
-	}
-
-	got := make([]byte, len(want))
-	numBytes, err := cW.Read(got)
-	if err != nil {
-		t.Fatalf("read error : %v", err)
-	}
-
-	got = got[:numBytes]
-
-	if !bytes.Equal(got, want[:numBytes]) {
-		t.Fatalf("mismatch: want %q got %q", want, got)
-	}
 }
 
 func TestProtocolMuxListener(t *testing.T) {

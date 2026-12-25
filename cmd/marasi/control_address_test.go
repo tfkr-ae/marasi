@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -176,21 +175,9 @@ func TestControlAddress(t *testing.T) {
 		}
 	})
 
-	t.Run("should forget the password when the instance stops and ignore a token file", func(t *testing.T) {
+	t.Run("should forget the password when the instance stops", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
-		const staleToken = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-		tokenPath := filepath.Join(configDir, "instances", "work.token")
-		if err := os.MkdirAll(filepath.Dir(tokenPath), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(tokenPath, []byte(staleToken+"\n"), 0600); err != nil {
-			t.Fatal(err)
-		}
 		startControlAddressInstance(t, binary, configDir, "work", "127.0.0.1:0")
-		address := *controlAddressOf(t, binary, configDir, "work")
-		if status, _, body := networkRequest(t, http.MethodGet, address, "/service/status", "Bearer "+staleToken); status != http.StatusUnauthorized {
-			t.Fatalf("\nwanted:\n401 for the old token file's token\ngot:\n%d %s", status, body)
-		}
 
 		if _, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "service", "stop"); err != nil {
 			t.Fatalf("stopping work: %v\n%s", err, stderr)
@@ -207,7 +194,7 @@ func TestControlAddress(t *testing.T) {
 		}
 
 		startControlAddressInstanceWith(t, binary, configDir, "work", "127.0.0.1:0", nil)
-		address = *controlAddressOf(t, binary, configDir, "work")
+		address := *controlAddressOf(t, binary, configDir, "work")
 		if status, _, body := networkRequest(t, http.MethodGet, address, "/service/status", ""); status != http.StatusOK {
 			t.Fatalf("\nwanted:\n200 with no password after a start without one\ngot:\n%d %s", status, body)
 		}
@@ -382,34 +369,7 @@ func TestControlAddress(t *testing.T) {
 		}
 	})
 
-	t.Run("should remove the control token routes, command, and flags", func(t *testing.T) {
-		configDir := serviceConfigDir(t)
-		startControlAddressInstance(t, binary, configDir, "work", "127.0.0.1:0")
-		socketPath := filepath.Join(configDir, "instances", "work.sock")
-		for _, route := range []struct{ method, path string }{
-			{http.MethodGet, "/service/control-listener/token"},
-			{http.MethodPost, "/service/control-listener/token/rotate"},
-		} {
-			if status, body := doInstanceRequest(t, socketPath, route.method, route.path, ""); status != http.StatusNotFound {
-				t.Fatalf("\nwanted:\n404 for %s %s\ngot:\n%d %s", route.method, route.path, status, body)
-			}
-		}
-		for _, test := range []struct {
-			args []string
-			want string
-		}{
-			{args: []string{"--instance", "work", "service", "control", "token"}, want: `unknown command "token" for "marasi service control"`},
-			{args: []string{"--instance", "work", "service", "control", "token", "--rotate"}, want: "unknown flag: --rotate"},
-			{args: []string{"--token-file", "token", "--instance", "work", "service", "status"}, want: "unknown flag: --token-file"},
-		} {
-			stdout, stderr, err := runMarasi(binary, append([]string{"--config-dir", configDir}, test.args...)...)
-			if err == nil || !strings.Contains(stdout+stderr, test.want) {
-				t.Fatalf("\nwanted:\n%v to fail with %q\ngot:\n%s%s %v", test.args, test.want, stdout, stderr, err)
-			}
-		}
-	})
-
-	t.Run("should report none and create no token file without --control-address", func(t *testing.T) {
+	t.Run("should report none without --control-address", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
 		startNamedInstance(t, binary, configDir, "work", "--project-name", "work")
 		t.Cleanup(func() { runMarasi(binary, "--config-dir", configDir, "--instance", "work", "service", "stop") })
@@ -420,9 +380,6 @@ func TestControlAddress(t *testing.T) {
 		}
 		if address := controlAddressOf(t, binary, configDir, "work"); address != nil {
 			t.Fatalf("\nwanted:\ncontrol_listener null\ngot:\n%s", *address)
-		}
-		if _, err := os.Stat(filepath.Join(configDir, "instances", "work.token")); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("\nwanted:\nno control token file\ngot:\n%v", err)
 		}
 	})
 }

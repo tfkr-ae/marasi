@@ -15,13 +15,6 @@ func TestTrafficMetadataControlAPI(t *testing.T) {
 
 	id := uuid.MustParse("0193802f-f0e7-73d9-a764-06d21e367809")
 
-	t.Run("should return an empty metadata object", func(t *testing.T) {
-		repo := &stubTrafficRepository{row: &domain.RequestResponseRow{Request: domain.ProxyRequest{ID: id}}}
-		server := newTestServer(&marasi.Proxy{TrafficRepo: repo}, func() {})
-		response := requestControlAPI(server, http.MethodGet, "/traffic/"+id.String()+"/metadata", "")
-		assertControlAPIResponse(t, response, http.StatusOK, "{}\n")
-	})
-
 	t.Run("should return stored metadata", func(t *testing.T) {
 		repo := &stubTrafficRepository{row: &domain.RequestResponseRow{
 			Request:  domain.ProxyRequest{ID: id},

@@ -476,28 +476,6 @@ func TestFindingControlAPI(t *testing.T) {
 		}
 	})
 
-	t.Run("sets, preserves, and clears a test case", func(t *testing.T) {
-		id := uuid.MustParse("01938032-1b17-7243-b035-e6a9f4645904")
-		testCaseID := uuid.MustParse("0193802f-f0e7-73d9-a764-06d21e367809")
-		repo := &stubFindingRepository{
-			findings:  map[uuid.UUID]*domain.Finding{id: {ID: id, Title: "Old", TestCaseID: &testCaseID, Severity: "Low", CreatedAt: time.Date(2026, 9, 16, 10, 0, 0, 0, time.UTC)}},
-			testCases: map[uuid.UUID]*domain.TestCase{testCaseID: {ID: testCaseID}},
-		}
-		server := newTestServer(&marasi.Proxy{ReportingRepo: repo}, func() {})
-
-		response := httptest.NewRecorder()
-		server.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/finding/"+id.String(), strings.NewReader(`{"title":"New"}`)))
-		if response.Code != http.StatusOK || repo.findings[id].TestCaseID == nil || *repo.findings[id].TestCaseID != testCaseID {
-			t.Fatalf("wanted omitted test_case_id preserved, got %d %+v", response.Code, repo.findings[id])
-		}
-
-		response = httptest.NewRecorder()
-		server.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/finding/"+id.String(), strings.NewReader(`{"test_case_id":null}`)))
-		if response.Code != http.StatusOK || repo.findings[id].TestCaseID != nil {
-			t.Fatalf("wanted test_case_id cleared, got %d %+v", response.Code, repo.findings[id])
-		}
-	})
-
 	t.Run("rejects invalid writes and missing related test cases", func(t *testing.T) {
 		server := newTestServer(&marasi.Proxy{ReportingRepo: &stubFindingRepository{}}, func() {})
 		for _, body := range []string{

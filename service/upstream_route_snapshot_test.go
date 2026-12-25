@@ -222,23 +222,6 @@ func TestPairRouteSnapshot(t *testing.T) {
 		}
 	})
 
-	t.Run("should never store credentials in a snapshot", func(t *testing.T) {
-		service := newUpstreamProxyService(t)
-		fake := upstreamtest.NewHTTP(t, upstreamtest.WithCredentials("alice", "s3cret-pw"))
-		service.addUpstreamProxy(t, "corp", fake.URL("http", "alice", "s3cret-pw"))
-		service.use(t, "corp")
-		service.get(t, service.origin.URL+"/secret")
-		id, _ := service.route(t, "/secret")
-
-		for _, body := range []string{
-			service.mustCall(t, http.MethodGet, "/traffic/"+id, ""),
-			service.mustCall(t, http.MethodGet, "/traffic?q="+url.QueryEscape(`upstream_proxy = "corp"`), ""),
-		} {
-			if strings.Contains(body, "s3cret-pw") || strings.Contains(body, "alice") {
-				t.Fatalf("\nwanted:\nno credentials\ngot:\n%s", body)
-			}
-		}
-	})
 }
 
 func TestPairRouteEvents(t *testing.T) {

@@ -2,14 +2,17 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"embed"
 	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,16 +21,195 @@ import (
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 	"github.com/pressly/goose/v3"
-	_ "github.com/tfkr-ae/marasi/db/migrations"
-	_ "modernc.org/sqlite"
+	"github.com/tfkr-ae/marasi/db/migrations"
+	"modernc.org/sqlite"
 )
 
-//go:embed migrations/*.sql migrations/*.go
+//go:embed migrations/0*_*.sql migrations/0*_*.go
 var embedMigrations embed.FS
 
-// migrateMu serializes goose.NewProvider and Up. Goose's global Go migration
-// registry is not safe for concurrent providers.
-var migrateMu sync.Mutex
+type migrationMeta struct {
+	names         []string
+	latestVersion int64
+}
+
+var embeddedMigrationMeta = sync.OnceValues(func() (migrationMeta, error) {
+	var names []string
+	for _, pattern := range []string{"migrations/0*_*.sql", "migrations/0*_*.go"} {
+		matches, err := fs.Glob(embedMigrations, pattern)
+		if err != nil {
+			return migrationMeta{}, fmt.Errorf("listing migrations: %w", err)
+		}
+		for _, match := range matches {
+			names = append(names, filepath.Base(match))
+		}
+	}
+	slices.Sort(names)
+	var latest int64
+	if len(names) > 0 {
+		prefix, _, _ := strings.Cut(names[len(names)-1], "_")
+		v, err := strconv.ParseInt(prefix, 10, 64)
+		if err != nil {
+			return migrationMeta{}, fmt.Errorf("parsing migration version %q: %w", names[len(names)-1], err)
+		}
+		latest = v
+	}
+	return migrationMeta{names: names, latestVersion: latest}, nil
+})
+
+// emptyDBTemplate builds a freshly migrated, reconciled, and optimized empty
+// SQLite database once per process so creating a new project or in-memory DB
+// does not replay every historical migration from scratch.
+var emptyDBTemplate = sync.OnceValues(func() ([]byte, error) {
+	dir, err := os.MkdirTemp("", "marasi-db-template-*")
+	if err != nil {
+		return nil, fmt.Errorf("creating template dir: %w", err)
+	}
+	defer os.RemoveAll(dir)
+
+	path := filepath.Join(dir, "template.marasi")
+	dsn, err := fileDSN(path)
+	if err != nil {
+		return nil, err
+	}
+	writer, err := sqlx.Connect("sqlite", dsn+"?"+sqliteBasePragmas+"&_txlock=immediate")
+	if err != nil {
+		return nil, fmt.Errorf("connecting to template db: %w", err)
+	}
+	writer.SetMaxOpenConns(1)
+	writer.SetMaxIdleConns(1)
+
+	if _, err := writer.Exec("PRAGMA foreign_keys = ON;"); err != nil {
+		writer.Close()
+		return nil, fmt.Errorf("enabling foreign keys on template: %w", err)
+	}
+	migrationsFS, err := fs.Sub(embedMigrations, "migrations")
+	if err != nil {
+		writer.Close()
+		return nil, fmt.Errorf("creating migrations fs: %w", err)
+	}
+	reporter := &migrationReporter{}
+	if _, err := migrate(writer, migrationsFS, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError + 1})), reporter); err != nil {
+		writer.Close()
+		return nil, err
+	}
+	if err := reconcileJobs(writer); err != nil {
+		writer.Close()
+		return nil, fmt.Errorf("reconciling template jobs: %w", err)
+	}
+	if err := optimize(writer, `PRAGMA optimize = 0x10002`); err != nil {
+		writer.Close()
+		return nil, fmt.Errorf("optimizing template db: %w", err)
+	}
+	// Switch to rollback journal mode before closing so the resulting file has
+	// no WAL header and can be both copied for file DBs (which enable WAL on
+	// connect) and deserialized directly into :memory: connections.
+	if _, err := writer.Exec("PRAGMA journal_mode = DELETE;"); err != nil {
+		writer.Close()
+		return nil, fmt.Errorf("switching template journal mode: %w", err)
+	}
+	if err := writer.Close(); err != nil {
+		return nil, fmt.Errorf("closing template db: %w", err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("reading template db: %w", err)
+	}
+	return raw, nil
+})
+
+func newMigrationProvider(sqlDB *sql.DB, migrationsFS fs.FS, opts ...goose.ProviderOption) (*goose.Provider, error) {
+	baseOpts := make([]goose.ProviderOption, 0, 2+len(opts))
+	baseOpts = append(baseOpts,
+		goose.WithDisableGlobalRegistry(true),
+		goose.WithGoMigrations(migrations.GoMigrations()...),
+	)
+	baseOpts = append(baseOpts, opts...)
+	return goose.NewProvider(goose.DialectSQLite3, sqlDB, migrationsFS, baseOpts...)
+}
+
+func seedNewFile(path string, raw []byte) bool {
+	if _, err := os.Lstat(path); err == nil {
+		return false
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".marasi-init-*")
+	if err != nil {
+		return false
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		return false
+	}
+	if err := tmp.Close(); err != nil {
+		return false
+	}
+	return os.Link(tmpPath, path) == nil
+}
+
+func restoreInto(writer *sqlx.DB, raw []byte) error {
+	tmp, err := os.CreateTemp("", "marasi-mem-seed-*")
+	if err != nil {
+		return fmt.Errorf("creating memory seed file: %w", err)
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("writing memory seed file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("closing memory seed file: %w", err)
+	}
+	srcURI, err := fileDSN(tmpPath)
+	if err != nil {
+		return err
+	}
+	conn, err := writer.Conn(context.Background())
+	if err != nil {
+		return fmt.Errorf("acquiring sqlite connection: %w", err)
+	}
+	defer conn.Close()
+	return conn.Raw(func(driverConn any) error {
+		restorer, ok := driverConn.(interface {
+			NewRestore(string) (*sqlite.Backup, error)
+		})
+		if !ok {
+			return errors.New("sqlite driver does not support NewRestore")
+		}
+		backup, err := restorer.NewRestore(srcURI + "?mode=ro&immutable=1")
+		if err != nil {
+			return err
+		}
+		_, stepErr := backup.Step(-1)
+		finishErr := backup.Finish()
+		return errors.Join(stepErr, finishErr)
+	})
+}
+
+func isUpToDate(db *sqlx.DB) bool {
+	meta, err := embeddedMigrationMeta()
+	if err != nil || len(meta.names) == 0 {
+		return false
+	}
+	var count int
+	var maxVersion int64
+	err = db.QueryRow(`SELECT COUNT(DISTINCT version_id), COALESCE(MAX(version_id), 0) FROM goose_db_version WHERE is_applied = 1 AND version_id > 0`).Scan(&count, &maxVersion)
+	return err == nil && count == len(meta.names) && maxVersion == meta.latestVersion
+}
+
+func reportAllMigrations(reporter *migrationReporter) ([]string, error) {
+	meta, err := embeddedMigrationMeta()
+	if err != nil {
+		return nil, err
+	}
+	reporter.start(len(meta.names))
+	for i, name := range meta.names {
+		reporter.report(MigrationStep{Migration: name, Applied: i + 1, Total: len(meta.names)})
+	}
+	return meta.names, nil
+}
 
 const (
 	// readerMaxOpenConns is the size of the query-only reader pool. Four
@@ -234,10 +416,14 @@ func New(name string, logger *slog.Logger, options ...Option) (*DB, error) {
 
 	dsn := name
 	isFile := name != ":memory:" && name != ""
+	var seeded bool
 	if isFile {
 		var err error
 		if dsn, err = fileDSN(name); err != nil {
 			return nil, err
+		}
+		if tpl, tplErr := emptyDBTemplate(); tplErr == nil {
+			seeded = seedNewFile(name, tpl)
 		}
 	}
 	writer, err := sqlx.Connect("sqlite", dsn+"?"+sqliteBasePragmas+"&_txlock=immediate")
@@ -249,6 +435,14 @@ func New(name string, logger *slog.Logger, options ...Option) (*DB, error) {
 	writer.SetMaxOpenConns(1)
 	writer.SetMaxIdleConns(1)
 
+	if !isFile {
+		if tpl, tplErr := emptyDBTemplate(); tplErr == nil {
+			if err := restoreInto(writer, tpl); err == nil {
+				seeded = true
+			}
+		}
+	}
+
 	_, err = writer.Exec("PRAGMA foreign_keys = ON;")
 	if err != nil {
 		writer.Close()
@@ -256,36 +450,48 @@ func New(name string, logger *slog.Logger, options ...Option) (*DB, error) {
 		return nil, fmt.Errorf("enabling foreign keys: %w", err)
 	}
 
-	migrationsFS, err := fs.Sub(embedMigrations, "migrations")
-	if err != nil {
-		writer.Close()
-		dbLogger.Error("Failed to load migration file system", "error", err)
-		return nil, fmt.Errorf("creating migrations fs: %w", err)
-	}
-
 	reporter := &migrationReporter{progress: settings.migrationProgress}
-	applied, err := migrate(writer, migrationsFS, logger, reporter)
-	reporter.finish()
-	if err != nil {
-		writer.Close()
-		dbLogger.Error("Failed to apply migrations", "error", err)
-		return nil, err
-	}
-	if len(applied) > 0 {
+	var applied []string
+	if seeded {
+		applied, err = reportAllMigrations(reporter)
+		reporter.finish()
+		if err != nil {
+			writer.Close()
+			dbLogger.Error("Failed to report migrations", "error", err)
+			return nil, err
+		}
 		dbLogger.Info("Migrations completed", "count", len(applied), "applied", applied)
 	} else {
-		dbLogger.Info("Migrations up to date", "count", 0)
-	}
-	if err := reconcileJobs(writer); err != nil {
-		writer.Close()
-		dbLogger.Error("Failed to reconcile background jobs", "error", err)
-		return nil, fmt.Errorf("reconciling background jobs: %w", err)
-	}
-	// 0x10000 checks every table, not only those this connection has used.
-	if err := optimize(writer, `PRAGMA optimize = 0x10002`); err != nil {
-		writer.Close()
-		dbLogger.Error("Failed to optimize the database", "error", err)
-		return nil, fmt.Errorf("optimizing the database: %w", err)
+		migrationsFS, err := fs.Sub(embedMigrations, "migrations")
+		if err != nil {
+			writer.Close()
+			dbLogger.Error("Failed to load migration file system", "error", err)
+			return nil, fmt.Errorf("creating migrations fs: %w", err)
+		}
+
+		applied, err = migrate(writer, migrationsFS, logger, reporter)
+		reporter.finish()
+		if err != nil {
+			writer.Close()
+			dbLogger.Error("Failed to apply migrations", "error", err)
+			return nil, err
+		}
+		if len(applied) > 0 {
+			dbLogger.Info("Migrations completed", "count", len(applied), "applied", applied)
+		} else {
+			dbLogger.Info("Migrations up to date", "count", 0)
+		}
+		if err := reconcileJobs(writer); err != nil {
+			writer.Close()
+			dbLogger.Error("Failed to reconcile background jobs", "error", err)
+			return nil, fmt.Errorf("reconciling background jobs: %w", err)
+		}
+		// 0x10000 checks every table, not only those this connection has used.
+		if err := optimize(writer, `PRAGMA optimize = 0x10002`); err != nil {
+			writer.Close()
+			dbLogger.Error("Failed to optimize the database", "error", err)
+			return nil, fmt.Errorf("optimizing the database: %w", err)
+		}
 	}
 
 	reader := writer
@@ -321,11 +527,10 @@ func fileDSN(name string) (string, error) {
 // migrate applies the pending migrations one at a time, reporting each, and
 // returns the names of those it applied.
 func migrate(db *sqlx.DB, migrationsFS fs.FS, logger *slog.Logger, reporter *migrationReporter) ([]string, error) {
-	migrateMu.Lock()
-	defer migrateMu.Unlock()
-
-	provider, err := goose.NewProvider(
-		goose.DialectSQLite3,
+	if isUpToDate(db) {
+		return nil, nil
+	}
+	provider, err := newMigrationProvider(
 		db.DB,
 		migrationsFS,
 		goose.WithVerbose(true),

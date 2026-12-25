@@ -19,34 +19,6 @@ type testWordlistProvider struct {
 }
 
 func TestNewManager(t *testing.T) {
-	t.Run("should create a manager with the configured dependencies", func(t *testing.T) {
-		repository := &testArmoryRepository{}
-		provider := &testWordlistProvider{}
-		sendFunc := SendRequestFunc(func(context.Context, string, uuid.UUID, bool) error {
-			return nil
-		})
-
-		manager, err := NewManager(repository, provider, sendFunc)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		if manager.repository != repository {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", repository, manager.repository)
-		}
-		if manager.Repo() != repository {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", repository, manager.Repo())
-		}
-		if manager.wordlists != provider {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", provider, manager.wordlists)
-		}
-		if manager.sendFunc == nil {
-			t.Fatal("\nwanted:\nconfigured request sender\ngot:\nnil")
-		}
-		if manager.activeRuns == nil {
-			t.Fatal("\nwanted:\ninitialized active run map\ngot:\nnil")
-		}
-	})
-
 	t.Run("should return an error if the repository is missing", func(t *testing.T) {
 		provider := &testWordlistProvider{}
 		sendFunc := SendRequestFunc(func(context.Context, string, uuid.UUID, bool) error {

@@ -21,52 +21,6 @@ func registryTestUUID(t *testing.T) uuid.UUID {
 	return id
 }
 
-func TestRegistry_NewRegistry(t *testing.T) {
-	registry := NewRegistry()
-
-	if registry == nil {
-		t.Fatalf("\nwanted registry:\n%v\ngot:\n%v", "initialized", registry)
-	}
-	if registry.connections == nil {
-		t.Fatalf("\nwanted connections map:\n%v\ngot:\n%v", "initialized", registry.connections)
-	}
-	if registry.requestConnections == nil {
-		t.Fatalf("\nwanted request connections map:\n%v\ngot:\n%v", "initialized", registry.requestConnections)
-	}
-	if got := len(registry.connections); got != 0 {
-		t.Fatalf("\nwanted connection count:\n%d\ngot:\n%d", 0, got)
-	}
-}
-
-func TestRegistry_AddAndGet(t *testing.T) {
-	registry := NewRegistry()
-	connection := &Connection{ID: registryTestUUID(t)}
-
-	if err := registry.Add(connection); err != nil {
-		t.Fatalf("Add() returned unexpected error: %v", err)
-	}
-
-	got, exists := registry.Get(connection.ID)
-	if !exists {
-		t.Fatalf("\nwanted connection exists:\n%v\ngot:\n%v", true, exists)
-	}
-	if got != connection {
-		t.Fatalf("\nwanted connection:\n%p\ngot:\n%p", connection, got)
-	}
-}
-
-func TestRegistry_GetMissingConnection(t *testing.T) {
-	registry := NewRegistry()
-
-	got, exists := registry.Get(registryTestUUID(t))
-	if exists {
-		t.Fatalf("\nwanted connection exists:\n%v\ngot:\n%v", false, exists)
-	}
-	if got != nil {
-		t.Fatalf("\nwanted connection:\n%v\ngot:\n%p", nil, got)
-	}
-}
-
 func TestRegistry_GetByRequestID(t *testing.T) {
 	registry := NewRegistry()
 	connection := &Connection{

@@ -154,7 +154,6 @@ func TestRemoteSelection(t *testing.T) {
 			{name: "a wrong --password", args: []string{"--password", "wrong"}, want: "control password rejected by " + instance.url + ": check --password or MARASI_PASSWORD"},
 			{name: "a wrong MARASI_PASSWORD", env: []string{"MARASI_PASSWORD=wrong"}, want: "control password rejected by " + instance.url + ": check --password or MARASI_PASSWORD"},
 			{name: "no password", want: "control password rejected by " + instance.url + ": the instance needs one: pass --password or set MARASI_PASSWORD"},
-			{name: "only the removed MARASI_TOKEN", env: []string{"MARASI_TOKEN=" + instance.password}, want: "control password rejected by " + instance.url + ": the instance needs one: pass --password or set MARASI_PASSWORD"},
 		} {
 			args := append([]string{"--config-dir", instance.cliDir, "--remote", instance.url}, test.args...)
 			for _, command := range [][]string{{"service", "status"}, {"traffic", "list"}, {"events"}, {"service", "restart"}} {

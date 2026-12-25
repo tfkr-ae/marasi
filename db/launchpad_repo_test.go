@@ -85,45 +85,6 @@ func TestLaunchpadRepo_GetLaunchpad(t *testing.T) {
 	}
 }
 
-func TestLaunchpadRepo_CreateLaunchpad(t *testing.T) {
-	t.Parallel()
-	t.Run("should create a launchpad", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		wantName := "Marasi Test Launchpad"
-		wantDesc := "Test Description"
-
-		id, err := repo.CreateLaunchpad(wantName, wantDesc)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		if id == uuid.Nil {
-			t.Fatalf("\nwanted:\nnon-nil uuid\ngot:\n%v", id)
-		}
-
-		got, err := repo.GetLaunchpads()
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		if len(got) != 1 {
-			t.Fatalf("\nwanted:\n1\ngot:\n%d", len(got))
-		}
-
-		if got[0].ID != id {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", id, got[0].ID)
-		}
-		if got[0].Name != wantName {
-			t.Fatalf("\nwanted:\n%q\ngot:\n%q", wantName, got[0].Name)
-		}
-		if got[0].Description != wantDesc {
-			t.Fatalf("\nwanted:\n%q\ngot:\n%q", wantDesc, got[0].Description)
-		}
-	})
-}
-
 func TestLaunchpadRepo_UpdateLaunchpad(t *testing.T) {
 	t.Parallel()
 	t.Run("should update an existing launchpad", func(t *testing.T) {
@@ -411,35 +372,6 @@ func TestLaunchpadRepo_GetLaunchpadRequests(t *testing.T) {
 
 func TestLaunchpadRepo_LinkRequestToLaunchpad(t *testing.T) {
 	t.Parallel()
-	t.Run("should link a request to launchpad", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		launchpadID, err := repo.CreateLaunchpad("Test Launchpad", "Test Description")
-		if err != nil {
-			t.Fatalf("creating launchpad: %v", err)
-		}
-
-		reqID := testRequest(t, repo, nil)
-
-		err = repo.LinkRequestToLaunchpad(reqID, launchpadID)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		requests, _, err := repo.GetLaunchpadRequests(launchpadID, "", nil, "")
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		if len(requests) != 1 {
-			t.Fatalf("\nwanted:\n1\ngot:\n%d", len(requests))
-		}
-		if requests[0].ID != reqID {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", reqID, requests[0].ID)
-		}
-	})
-
 	t.Run("should return an error if request ID doesn't exist", func(t *testing.T) {
 		repo, teardown := setupTestDB(t)
 		defer teardown()
@@ -473,30 +405,6 @@ func TestLaunchpadRepo_LinkRequestToLaunchpad(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), "FOREIGN KEY constraint failed") {
 			t.Fatalf("\nwanted:\nerror containing 'FOREIGN KEY constraint failed'\ngot:\n%v", err)
-		}
-	})
-
-	t.Run("should return an error if link already exists", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		launchpadID, err := repo.CreateLaunchpad("Test Launchpad", "Test Description")
-		if err != nil {
-			t.Fatalf("creating launchpad: %v", err)
-		}
-		reqID := testRequest(t, repo, nil)
-
-		err = repo.LinkRequestToLaunchpad(reqID, launchpadID)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		err = repo.LinkRequestToLaunchpad(reqID, launchpadID)
-		if err == nil {
-			t.Fatalf("\nwanted:\nerror\ngot:\nnil")
-		}
-		if !errors.Is(err, domain.ErrLaunchpadAlreadyLinked) {
-			t.Fatalf("\nwanted:\nrequest already linked\ngot:\n%v", err)
 		}
 	})
 

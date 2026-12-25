@@ -12,7 +12,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
-	"github.com/pressly/goose/v3"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
@@ -121,12 +120,10 @@ func TestLaunchpadEntryNameMigration(t *testing.T) {
 		if err != nil {
 			t.Fatalf("migrations fs: %v", err)
 		}
-		migrateMu.Lock()
-		provider, err := goose.NewProvider(goose.DialectSQLite3, conn.DB, migrationsFS)
+		provider, err := newMigrationProvider(conn.DB, migrationsFS)
 		if err == nil {
 			_, err = provider.UpTo(context.Background(), entryNameMigrationVersion-1)
 		}
-		migrateMu.Unlock()
 		if err != nil {
 			t.Fatalf("migrating to %d: %v", entryNameMigrationVersion-1, err)
 		}

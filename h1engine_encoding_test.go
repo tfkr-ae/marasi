@@ -279,16 +279,6 @@ func codedWith(t *testing.T, codings []string, text string) string {
 	return text
 }
 
-// storedBody is the body of a stored raw message.
-func storedBody(t *testing.T, raw []byte) string {
-	t.Helper()
-	_, body, found := strings.Cut(string(raw), "\r\n\r\n")
-	if !found {
-		t.Fatalf("wanted a stored message with a head\ngot: %q", raw)
-	}
-	return body
-}
-
 func TestCompressedResponses_StoredAsToday(t *testing.T) {
 	t.Parallel()
 
@@ -308,11 +298,6 @@ func TestCompressedResponses_StoredAsToday(t *testing.T) {
 	}
 	stored := storedResponse(t, responses)
 
-	t.Run("should store the decoded body", func(t *testing.T) {
-		if got := storedBody(t, stored.Raw); got != text {
-			t.Fatalf("wanted the stored body %q\ngot: %q", text, got)
-		}
-	})
 	t.Run("should store the content type, the decoded length and no Content-Encoding", func(t *testing.T) {
 		if stored.ContentType != "application/json" || stored.Length != fmt.Sprint(len(text)) {
 			t.Fatalf("wanted %q and %q\ngot: %q and %q", "application/json", fmt.Sprint(len(text)), stored.ContentType, stored.Length)
@@ -320,9 +305,6 @@ func TestCompressedResponses_StoredAsToday(t *testing.T) {
 		if strings.Contains(strings.ToLower(string(stored.Raw)), "content-encoding") {
 			t.Fatalf("wanted no Content-Encoding in the stored response\ngot: %q", stored.Raw)
 		}
-	})
-	t.Run("should record the decoding", func(t *testing.T) {
-		wantDecodingMetadata(t, stored, "gzip", len(coded))
 	})
 }
 

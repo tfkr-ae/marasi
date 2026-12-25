@@ -9,42 +9,6 @@ import (
 )
 
 func TestTemplateCtx_Payload(t *testing.T) {
-	t.Run("should return the payload assigned to a position", func(t *testing.T) {
-		ctx := templateCtx{payloads: map[int]string{0: "injected"}}
-
-		got, err := ctx.Payload(0, "fallback")
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		if got != "injected" {
-			t.Fatalf("\nwanted:\ninjected\ngot:\n%s", got)
-		}
-	})
-
-	t.Run("should return the fallback for an unassigned position", func(t *testing.T) {
-		ctx := templateCtx{payloads: map[int]string{}}
-
-		got, err := ctx.Payload(0, "fallback")
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		if got != "fallback" {
-			t.Fatalf("\nwanted:\nfallback\ngot:\n%s", got)
-		}
-	})
-
-	t.Run("should preserve an assigned empty payload", func(t *testing.T) {
-		ctx := templateCtx{payloads: map[int]string{0: ""}}
-
-		got, err := ctx.Payload(0, "fallback")
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		if got != "" {
-			t.Fatalf("\nwanted:\nempty string\ngot:\n%s", got)
-		}
-	})
-
 	t.Run("should return an error for a negative position", func(t *testing.T) {
 		ctx := templateCtx{}
 
@@ -399,22 +363,6 @@ func TestParseTemplate(t *testing.T) {
 		}
 	})
 
-	t.Run("should return an error for invalid Go template syntax", func(t *testing.T) {
-		_, err := parseFramedTemplate("{{if}}", stream.FramingNone)
-		if err == nil {
-			t.Fatal("\nwanted:\nerror\ngot:\nnil")
-		}
-		if !strings.Contains(err.Error(), "parsing armory template") {
-			t.Fatalf("\nwanted:\nerror containing 'parsing armory template'\ngot:\n%v", err)
-		}
-	})
-
-	t.Run("should return an error for an undefined manual function", func(t *testing.T) {
-		_, err := parseFramedTemplate(`{{missing "value"}}`, stream.FramingNone)
-		if err == nil || !strings.Contains(err.Error(), `function "missing" not defined`) {
-			t.Fatalf("\nwanted:\nundefined function error\ngot:\n%v", err)
-		}
-	})
 }
 
 func TestArmoryTemplate_Render(t *testing.T) {

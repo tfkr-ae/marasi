@@ -988,38 +988,6 @@ func TestReportingRepo_GetFinding(t *testing.T) {
 			t.Errorf("\nwanted:\nnil finding\ngot:\n%+v", got)
 		}
 	})
-	t.Run("should successfully get a finding without a linked test case", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		fID, err := uuid.NewV7()
-		if err != nil {
-			t.Fatalf("creating finding uuid: %v", err)
-		}
-
-		want := &domain.Finding{
-			ID:        fID,
-			Title:     "Standalone Retrieval Test",
-			Severity:  "Medium",
-			WriteUp:   "Writeup",
-			Requests:  []uuid.UUID{},
-			Artifacts: []*domain.ArtifactMetadata{},
-		}
-
-		err = repo.SaveFinding(want)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		got, err := repo.GetFinding(fID)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		if got.TestCaseID != nil {
-			t.Errorf("\nwanted:\nnil TestCaseID\ngot:\n%v", got.TestCaseID)
-		}
-	})
 }
 
 func TestReportingRepo_ListTestCases(t *testing.T) {

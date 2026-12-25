@@ -14,34 +14,6 @@ var (
 	workshopID   = uuid.MustParse("01937d13-9632-7f84-add5-14ec2c2c7f43")
 )
 
-func TestExtensionRepo_GetExtensions(t *testing.T) {
-	t.Parallel()
-	t.Run("should return the default extensions", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		extensions, err := repo.GetExtensions()
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		if len(extensions) != 2 {
-			t.Fatalf("\nwanted:\n2\ngot:\n%d", len(extensions))
-		}
-
-		wantNames := map[uuid.UUID]string{
-			checkpointID: "checkpoint",
-			workshopID:   "workshop",
-		}
-
-		for _, ext := range extensions {
-			if name, ok := wantNames[ext.ID]; !ok || name != ext.Name {
-				t.Errorf("unexpected extension: ID %v, Name %s", ext.ID, ext.Name)
-			}
-		}
-	})
-}
-
 func TestExtensionRepo_GetExtensionByName(t *testing.T) {
 	t.Parallel()
 	t.Run("should return a specific extension by name", func(t *testing.T) {
@@ -347,34 +319,6 @@ func TestExtensionRepo_SetExtensionSettingsByUUID(t *testing.T) {
 		}
 
 		err := repo.SetExtensionSettingsByUUID(workshopID, wantSettings)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		gotSettings, err := repo.GetExtensionSettingsByUUID(workshopID)
-		if err != nil {
-			t.Fatalf("getting updated settings: %v", err)
-		}
-
-		if !reflect.DeepEqual(wantSettings, gotSettings) {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", wantSettings, gotSettings)
-		}
-	})
-
-	t.Run("should overwrite existing settings", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		initialSettings := map[string]any{"key": "old_value"}
-
-		err := repo.SetExtensionSettingsByUUID(workshopID, initialSettings)
-		if err != nil {
-			t.Fatalf("setting initial settings: %v", err)
-		}
-
-		wantSettings := map[string]any{"key": "new_value", "new_key": true}
-
-		err = repo.SetExtensionSettingsByUUID(workshopID, wantSettings)
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}

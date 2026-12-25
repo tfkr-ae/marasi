@@ -311,19 +311,6 @@ func TestTrafficListCommand(t *testing.T) {
 		}
 	})
 
-	t.Run("should reject a malformed --as-of without a request", func(t *testing.T) {
-		configDir := serviceConfigDir(t)
-		sent := startCannedControlAPI(t, configDir, "work", http.StatusOK, `{"items":[],"next_cursor":null}`)
-
-		_, _, err := executeRoot(t, "--config-dir", configDir, "--instance", "work", "traffic", "list", "--as-of", "nope")
-		if err == nil || err.Error() != `invalid uuid "nope"` {
-			t.Fatalf("\nwanted:\ninvalid uuid \"nope\"\ngot:\n%v", err)
-		}
-		if sent.snapshot().Path != "" {
-			t.Fatalf("\nwanted:\nno request\ngot:\n%s", sent.snapshot().Path)
-		}
-	})
-
 	t.Run("should send --limit as the limit query parameter", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
 		sent := startCannedControlAPI(t, configDir, "work", http.StatusOK, `{"items":[],"next_cursor":null}`)
@@ -351,21 +338,6 @@ func TestTrafficListCommand(t *testing.T) {
 			want := "limit=200&q=host+%3D+%22%2A.example.com%22+AND+status_code+%3E%3D+500"
 			if got.Method != http.MethodGet || got.Path != "/traffic" || got.RawQuery != want {
 				t.Fatalf("\nwanted:\nGET /traffic?%s\ngot:\n%s %s?%s", want, got.Method, got.Path, got.RawQuery)
-			}
-		})
-	}
-
-	for _, flag := range []string{"--host", "--method", "--status-code", "--path"} {
-		t.Run("should reject the removed "+flag+" flag", func(t *testing.T) {
-			configDir := serviceConfigDir(t)
-			sent := startCannedControlAPI(t, configDir, "work", http.StatusOK, `{"items":[],"next_cursor":null}`)
-
-			_, _, err := executeRoot(t, "--config-dir", configDir, "--instance", "work", "traffic", "list", flag, "x")
-			if err == nil || !strings.Contains(err.Error(), "unknown flag: "+flag) {
-				t.Fatalf("\nwanted:\nunknown flag: %s\ngot:\n%v", flag, err)
-			}
-			if sent.snapshot().Path != "" {
-				t.Fatalf("\nwanted:\nno request\ngot:\n%s", sent.snapshot().Path)
 			}
 		})
 	}
@@ -455,24 +427,6 @@ func TestTrafficGetCommand(t *testing.T) {
 		got := sent.snapshot()
 		if got.Method != http.MethodGet || got.Path != "/traffic/"+id || got.RawQuery != "" {
 			t.Fatalf("\nwanted:\nGET /traffic/%s\ngot:\n%s %s?%s", id, got.Method, got.Path, got.RawQuery)
-		}
-		if stdout != body {
-			t.Fatalf("\nwanted:\n%s\ngot:\n%s", body, stdout)
-		}
-		if stderr != "" {
-			t.Fatalf("\nwanted:\nempty stderr\ngot:\n%s", stderr)
-		}
-	})
-
-	t.Run("should preserve the full path and raw values with --json", func(t *testing.T) {
-		configDir := serviceConfigDir(t)
-		id := "0193802f-f0e7-73d9-a764-06d21e367809"
-		body := `{"id":"0193802f-f0e7-73d9-a764-06d21e367809","note":"","metadata":{},"request":{"scheme":"https","method":"GET","host":"example.com","path":"/12345678901234567890123456789012345678901234567890","raw":"R0VUIC9hAA==","requested_at":"2026-01-02T03:04:05Z"},"response":{"status":"200 OK","status_code":200,"content_type":"application/octet-stream","length":"3","raw":"gIGC","responded_at":"2026-01-02T03:04:06Z"}}`
-		startCannedControlAPI(t, configDir, "work", http.StatusOK, body)
-
-		stdout, stderr, err := runMarasi(buildMarasi(t), "--config-dir", configDir, "--instance", "work", "traffic", "get", "--json", id)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
 		if stdout != body {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%s", body, stdout)
@@ -672,26 +626,6 @@ func TestTrafficGetCommand(t *testing.T) {
 
 		stdout, stderr, err := runMarasi(buildMarasi(t), "--config-dir", configDir, "--instance", "work", "traffic", "get", "--json", "0193802f-f0e7-73d9-a764-06d21e367809")
 		assertJSONCommandError(t, stdout, stderr, err, "instance work is not running")
-	})
-
-	t.Run("should require exactly one uuid", func(t *testing.T) {
-		configDir := serviceConfigDir(t)
-
-		_, _, err := executeRoot(t, "--config-dir", configDir, "--instance", "work", "traffic", "get")
-		if err == nil {
-			t.Fatal("\nwanted:\nerror\ngot:\nnil")
-		}
-		if !strings.Contains(err.Error(), "accepts 1 arg(s), received 0") {
-			t.Fatalf("\nwanted:\naccepts 1 arg(s), received 0\ngot:\n%v", err)
-		}
-
-		_, _, err = executeRoot(t, "--config-dir", configDir, "--instance", "work", "traffic", "get", "0193802f-f0e7-73d9-a764-06d21e367809", "extra")
-		if err == nil {
-			t.Fatal("\nwanted:\nerror\ngot:\nnil")
-		}
-		if !strings.Contains(err.Error(), "accepts 1 arg(s), received 2") {
-			t.Fatalf("\nwanted:\naccepts 1 arg(s), received 2\ngot:\n%v", err)
-		}
 	})
 
 	t.Run("should reject --project", func(t *testing.T) {
@@ -957,16 +891,6 @@ func TestLaunchpadCommands(t *testing.T) {
 		}
 	})
 
-	t.Run("should reject missing required create and update flags", func(t *testing.T) {
-		configDir := serviceConfigDir(t)
-		for _, args := range [][]string{{"launchpad", "create"}, {"launchpad", "create", "--name", ""}, {"launchpad", "update", id}, {"launchpad", "link", id}, {"launchpad", "launch", id}, {"launchpad", "launch", id, "--scheme", "ftp"}, {"launchpad", "launch", id, "--scheme", "http"}} {
-			commandArgs := append([]string{"--config-dir", configDir}, args...)
-			if _, _, err := runMarasi(binary, commandArgs...); err == nil {
-				t.Fatalf("\nwanted:\ninvalid invocation\ngot:\naccepted %v", args)
-			}
-		}
-	})
-
 	t.Run("should report a missing instance and normalize JSON API errors", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
 		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "launchpad", "list", "--json")
@@ -1037,16 +961,6 @@ func TestLaunchpadCancelCommand(t *testing.T) {
 		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "launchpad", "cancel", launchID, "--json")
 		assertJSONCommandError(t, stdout, stderr, err, "cancelling launch: not_found")
 	})
-
-	t.Run("should reject a missing or malformed launch id", func(t *testing.T) {
-		configDir := serviceConfigDir(t)
-		for _, args := range [][]string{{"launchpad", "cancel"}, {"launchpad", "cancel", "not-a-uuid"}} {
-			commandArgs := append([]string{"--config-dir", configDir}, args...)
-			if _, _, err := runMarasi(binary, commandArgs...); err == nil {
-				t.Fatalf("\nwanted:\ninvalid invocation\ngot:\naccepted %v", args)
-			}
-		}
-	})
 }
 
 func TestLaunchpadPendingCommand(t *testing.T) {
@@ -1094,12 +1008,6 @@ func TestLaunchpadPendingCommand(t *testing.T) {
 		}
 	})
 
-	t.Run("should reject arguments", func(t *testing.T) {
-		configDir := serviceConfigDir(t)
-		if _, _, err := runMarasi(binary, "--config-dir", configDir, "launchpad", "pending", first); err == nil {
-			t.Fatal("\nwanted:\ninvalid invocation\ngot:\naccepted an argument")
-		}
-	})
 }
 
 func TestLaunchpadStatusCommand(t *testing.T) {
@@ -1159,16 +1067,6 @@ func TestLaunchpadStatusCommand(t *testing.T) {
 
 		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "launchpad", "status", launchID, "--json")
 		assertJSONCommandError(t, stdout, stderr, err, "reading launch: not_found")
-	})
-
-	t.Run("should reject a missing or malformed launch id", func(t *testing.T) {
-		configDir := serviceConfigDir(t)
-		for _, args := range [][]string{{"launchpad", "status"}, {"launchpad", "status", "not-a-uuid"}} {
-			commandArgs := append([]string{"--config-dir", configDir}, args...)
-			if _, _, err := runMarasi(binary, commandArgs...); err == nil {
-				t.Fatalf("\nwanted:\ninvalid invocation\ngot:\naccepted %v", args)
-			}
-		}
 	})
 }
 

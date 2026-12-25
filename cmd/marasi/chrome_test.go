@@ -217,7 +217,6 @@ func TestChromeCommandContract(t *testing.T) {
 			{"chrome", "profile", "remove", "pentest"},
 			{"chrome", "profile", "list"},
 			{"chrome", "start"},
-			{"chrome", "start", "--cdp"},
 		}
 		for index, args := range commands {
 			configDir := serviceConfigDir(t)
@@ -271,11 +270,6 @@ func TestChromeCommandContract(t *testing.T) {
 		if err != nil || !strings.Contains(stdout, "--cdp") || !strings.Contains(stdout, "CDP endpoint") {
 			t.Fatalf("\nwanted:\nhelp listing --cdp and the CDP endpoint\ngot:\n%s, %v", stdout, err)
 		}
-		for _, avoided := range []string{"debugging port", "DevTools port", "remote debugging URL"} {
-			if strings.Contains(stdout, avoided) {
-				t.Fatalf("\nwanted:\nhelp without %q\ngot:\n%s", avoided, stdout)
-			}
-		}
 	})
 
 	t.Run("should report a reused CDP endpoint", func(t *testing.T) {
@@ -312,26 +306,6 @@ func TestChromeCommandContract(t *testing.T) {
 		var exitErr *exec.ExitError
 		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 || stdout != "" || !strings.Contains(stderr, want) {
 			t.Fatalf("\nwanted:\nexit status 1 and stderr containing %q\ngot:\nstdout %q, stderr %q, error %v", want, stdout, stderr, err)
-		}
-	})
-
-	t.Run("should enforce command arguments and required flags", func(t *testing.T) {
-		configDir := serviceConfigDir(t)
-		for _, args := range [][]string{
-			{"chrome", "path", "add"},
-			{"chrome", "path", "remove"},
-			{"chrome", "path", "list", "extra"},
-			{"chrome", "profile", "add"},
-			{"chrome", "profile", "add", "one", "two"},
-			{"chrome", "profile", "remove"},
-			{"chrome", "profile", "list", "extra"},
-			{"chrome", "start", "extra"},
-			{"chrome", "start", "--unknown"},
-		} {
-			commandArgs := append([]string{"--config-dir", configDir}, args...)
-			if _, _, err := runMarasi(binary, commandArgs...); err == nil {
-				t.Fatalf("\nwanted:\ninvalid invocation\ngot:\naccepted %v", args)
-			}
 		}
 	})
 

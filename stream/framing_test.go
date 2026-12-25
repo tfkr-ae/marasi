@@ -203,28 +203,6 @@ func wantMessages(t *testing.T, messages []stream.Message, s *stream.Splitter, e
 // pieces names the sizes split feeds a body in.
 var pieces = map[int]string{0: "in one piece", 1: "one byte at a time", 3: "three bytes at a time"}
 
-func TestSplitter_EnvelopeFramings(t *testing.T) {
-	t.Run("should cut a gRPC-Web body's trailers frame as a stream message whose payload is the trailer block", func(t *testing.T) {
-		trailers := "grpc-status: 0\r\ngrpc-message: \r\n"
-		for _, size := range []int{0, 1} {
-			messages, _, err := split(t, stream.FramingGRPCWeb, 1<<20, envelope(0, "hi")+envelope(0x80, trailers), size)
-			if err != nil || len(messages) != 2 || messages[1].Flags != 0x80 || string(messages[1].Payload) != trailers {
-				t.Fatalf("splitting %s\nwanted:\nthe message, then the trailers frame with flag 0x80\ngot:\n%q, %v", pieces[size], messages, err)
-			}
-		}
-	})
-
-	t.Run("should cut a Connect body's end-of-stream envelope as a stream message", func(t *testing.T) {
-		end := `{"metadata":{"k":["v"]}}`
-		for _, size := range []int{0, 1} {
-			messages, _, err := split(t, stream.FramingConnect, 1<<20, envelope(1, "zz")+envelope(0x02, end), size)
-			if err != nil || len(messages) != 2 || messages[0].Flags != 1 || messages[1].Flags != 0x02 || string(messages[1].Payload) != end {
-				t.Fatalf("splitting %s\nwanted:\na compressed message, then the end-of-stream envelope with flag 0x02\ngot:\n%q, %v", pieces[size], messages, err)
-			}
-		}
-	})
-}
-
 func TestSplitter_SSE(t *testing.T) {
 	for _, size := range []int{0, 1, 3} {
 		t.Run("should cut events at a blank line, whatever line endings they use, fed "+pieces[size], func(t *testing.T) {

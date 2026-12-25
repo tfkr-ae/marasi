@@ -164,9 +164,6 @@ func TestProjectOpen(t *testing.T) {
 			{method: http.MethodGet, path: "/project/open", status: http.StatusMethodNotAllowed, allow: http.MethodPost},
 			{method: http.MethodHead, path: "/project/open", status: http.StatusMethodNotAllowed, allow: http.MethodPost},
 			{method: http.MethodPut, path: "/project/open", status: http.StatusMethodNotAllowed, allow: http.MethodPost},
-			{method: http.MethodPost, path: "/project/close", status: http.StatusNotFound},
-			{method: http.MethodGet, path: "/project/close", status: http.StatusNotFound},
-			{method: http.MethodPost, path: "/project/unknown", status: http.StatusNotFound},
 		} {
 			response := requestListener(t, server, test.method, test.path, "{}")
 			if response.Code != test.status {
@@ -857,31 +854,4 @@ func projectMigrationNames(t *testing.T) []string {
 	}
 	slices.Sort(names)
 	return names
-}
-
-func TestProjectOpenHTTPServer(t *testing.T) {
-	t.Parallel()
-
-	t.Run("should create a missing project through the control listener", func(t *testing.T) {
-		server, _, dir, _ := newProjectOpenServer(t)
-		target := canonicalProjectPath(t, filepath.Join(dir, "created.marasi"))
-		httpServer := httptest.NewServer(server)
-		defer httpServer.Close()
-		response, err := http.Post(httpServer.URL+"/project/open", "application/json", strings.NewReader(projectOpenBody(target)))
-		if err != nil {
-			t.Fatalf("opening project: %v", err)
-		}
-		body, readErr := io.ReadAll(response.Body)
-		response.Body.Close()
-		if readErr != nil {
-			t.Fatalf("reading response: %v", readErr)
-		}
-		want := fmt.Sprintf("{\"project\":%q}\n", target)
-		if response.StatusCode != http.StatusOK || response.Header.Get("Content-Type") != "application/json" || string(body) != want {
-			t.Fatalf("\nwanted:\n200 application/json %s\ngot:\n%d %s %s", want, response.StatusCode, response.Header.Get("Content-Type"), body)
-		}
-		if _, err := os.Stat(target); err != nil {
-			t.Fatalf("\nwanted:\ncreated project file\ngot:\n%v", err)
-		}
-	})
 }

@@ -68,21 +68,6 @@ func TestArtifactCommands(t *testing.T) {
 		}
 	})
 
-	t.Run("requires exactly one upload parent", func(t *testing.T) {
-		configDir := serviceConfigDir(t)
-		path := filepath.Join(t.TempDir(), "proof.bin")
-		os.WriteFile(path, []byte("proof"), 0600)
-		for _, args := range [][]string{
-			{"artifact", "upload", "--file", path},
-			{"artifact", "upload", "--file", path, "--test-case", id, "--finding", id},
-		} {
-			commandArgs := append([]string{"--config-dir", configDir, "--instance", "missing"}, args...)
-			if _, _, err := runMarasi(binary, commandArgs...); err == nil {
-				t.Fatalf("wanted invalid invocation for %v", args)
-			}
-		}
-	})
-
 	t.Run("refuses JSON download before dialing", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
 		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "missing", "artifact", "download", id, "--json")

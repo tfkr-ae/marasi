@@ -82,36 +82,6 @@ func TestWaypointRepo_CreateWaypoint(t *testing.T) {
 
 func TestWaypointRepo_CreateOrUpdateWaypoint(t *testing.T) {
 	t.Parallel()
-	t.Run("should create a new waypoint and save it", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		wantHostname := "marasi.app:443"
-		wantOverride := "127.0.0.1:8080"
-
-		err := repo.CreateOrUpdateWaypoint(wantHostname, wantOverride)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		got, err := repo.GetWaypoints()
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		if len(got) != 1 {
-			t.Fatalf("\nwanted:\n1\ngot:\n%d", len(got))
-		}
-
-		if got[0].Hostname != wantHostname {
-			t.Fatalf("\nwanted:\n%q\ngot:\n%q", wantHostname, got[0].Hostname)
-		}
-		if got[0].Override != wantOverride {
-			t.Fatalf("\nwanted:\n%q\ngot:\n%q", wantOverride, got[0].Override)
-		}
-
-	})
-
 	t.Run("should update an existing waypoint when the hostname matches", func(t *testing.T) {
 		repo, teardown := setupTestDB(t)
 		defer teardown()

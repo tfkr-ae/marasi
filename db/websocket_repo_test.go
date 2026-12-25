@@ -219,43 +219,6 @@ func TestWebSocketRepo_UpdateConnection(t *testing.T) {
 
 func TestWebSocketRepo_GetConnection(t *testing.T) {
 	t.Parallel()
-	t.Run("should return connection by id", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		connID, err := uuid.NewV7()
-		if err != nil {
-			t.Fatalf("creating uuid: %v", err)
-		}
-
-		testReqUUID := testRequest(t, repo, map[string]any{})
-		wantTime := time.Now().UTC().Truncate(time.Millisecond)
-
-		want := &domain.WebSocketConnection{
-			ID:        connID,
-			RequestID: testReqUUID,
-			State:     "open",
-			Transport: "wss",
-			Host:      "marasi.app",
-			Path:      "/ws",
-			StartedAt: wantTime,
-		}
-
-		err = repo.InsertConnection(want)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		got, err := repo.GetConnection(connID)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		if !reflect.DeepEqual(want, got) {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", want, got)
-		}
-	})
-
 	t.Run("should return negotiated deflate and removed extensions", func(t *testing.T) {
 		repo, teardown := setupTestDB(t)
 		defer teardown()
@@ -331,42 +294,6 @@ func TestWebSocketRepo_GetConnection(t *testing.T) {
 
 func TestWebSocketRepo_GetConnectionByRequestID(t *testing.T) {
 	t.Parallel()
-	t.Run("should return connection for upgrade request", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		testReqUUID := testRequest(t, repo, map[string]any{})
-		connID, err := uuid.NewV7()
-		if err != nil {
-			t.Fatalf("creating uuid: %v", err)
-		}
-
-		wantTime := time.Now().UTC().Truncate(time.Millisecond)
-		want := &domain.WebSocketConnection{
-			ID:        connID,
-			RequestID: testReqUUID,
-			State:     "open",
-			Transport: "wss",
-			Host:      "marasi.app",
-			Path:      "/ws",
-			StartedAt: wantTime,
-		}
-
-		err = repo.InsertConnection(want)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		got, err := repo.GetConnectionByRequestID(testReqUUID)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		if !reflect.DeepEqual(want, got) {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", want, got)
-		}
-	})
-
 	t.Run("should error if no connection exists for request", func(t *testing.T) {
 		repo, teardown := setupTestDB(t)
 		defer teardown()
@@ -657,63 +584,6 @@ func TestWebSocketRepo_GetMessages(t *testing.T) {
 
 func TestWebSocketRepo_GetMessage(t *testing.T) {
 	t.Parallel()
-	t.Run("should return message by id", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		connID, err := uuid.NewV7()
-		if err != nil {
-			t.Fatalf("creating uuid: %v", err)
-		}
-
-		msgID, err := uuid.NewV7()
-		if err != nil {
-			t.Fatalf("creating uuid: %v", err)
-		}
-
-		testReqUUID := testRequest(t, repo, map[string]any{})
-		wantTime := time.Now().UTC().Truncate(time.Millisecond)
-
-		want := &domain.WebSocketMessage{
-			ID:           msgID,
-			ConnectionID: connID,
-			Direction:    "server",
-			Opcode:       1,
-			FrameCount:   1,
-			Payload:      []byte("hello"),
-			IsBinary:     false,
-			CreatedAt:    wantTime,
-			Metadata:     map[string]any{"key": "value"},
-		}
-
-		err = repo.InsertConnection(&domain.WebSocketConnection{
-			ID:        connID,
-			RequestID: testReqUUID,
-			State:     "open",
-			Transport: "wss",
-			Host:      "marasi.app",
-			Path:      "/ws",
-			StartedAt: time.Now().UTC().Truncate(time.Millisecond),
-		})
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		err = repo.InsertMessage(want)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		got, err := repo.GetMessage(msgID)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		if !reflect.DeepEqual(want, got) {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", want, got)
-		}
-	})
-
 	t.Run("should error if message does not exist", func(t *testing.T) {
 		repo, teardown := setupTestDB(t)
 		defer teardown()

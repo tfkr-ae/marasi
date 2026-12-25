@@ -31,8 +31,9 @@ func TestReadWriteSplit_ReadsDoNotWaitForHeldWriteTransaction(t *testing.T) {
 	}
 	indexCapturedTraffic(t, repo)
 
-	// Hold a real write transaction on the writer for 2 seconds, forcing
-	// SQLite's write lock to stay acquired across the whole read phase.
+	// Hold a real write transaction on the writer until every concurrent read
+	// finishes, proving SQLite's read pool does not queue behind the writer.
+	// A safety timer prevents a broken split from hanging until the test timeout.
 	tx, err := repo.writer.Beginx()
 	if err != nil {
 		t.Fatalf("beginning write transaction: %v", err)
@@ -42,20 +43,24 @@ func TestReadWriteSplit_ReadsDoNotWaitForHeldWriteTransaction(t *testing.T) {
 		t.Fatalf("acquiring write lock: %v", err)
 	}
 
-	const holdDuration = 2 * time.Second
+	releaseWrite := make(chan struct{})
 	writeStarted := time.Now()
 	writeDone := make(chan error, 1)
 	go func() {
-		time.Sleep(holdDuration)
+		timer := time.NewTimer(10 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-releaseWrite:
+		case <-timer.C:
+		}
 		writeDone <- tx.Commit()
 	}()
 
 	// Run list, count, pair, and text-search reads concurrently across multiple
 	// goroutines (opening additional reader connections while the write lock is
-	// held) and verify every read returns without waiting for the writer.
+	// held) and verify every read returns while the write lock is still held.
 	var wg sync.WaitGroup
 	errs := make(chan error, 8)
-	readStart := time.Now()
 
 	wg.Go(func() {
 		page, err := repo.ListTraffic(domain.TrafficQuery{Limit: 10})
@@ -110,19 +115,18 @@ func TestReadWriteSplit_ReadsDoNotWaitForHeldWriteTransaction(t *testing.T) {
 
 	wg.Wait()
 	close(errs)
-	readElapsed := time.Since(readStart)
 	for err := range errs {
+		close(releaseWrite)
+		<-writeDone
 		t.Fatal(err)
-	}
-	if readElapsed >= holdDuration/2 {
-		t.Fatalf("reads took %v while write transaction was held for %v; expected reads not to wait for the writer", readElapsed, holdDuration)
 	}
 	// Verify the write transaction is still open when the reads finish.
 	select {
 	case err := <-writeDone:
-		t.Fatalf("write transaction finished before reads checked completion (elapsed %v, err %v)", time.Since(writeStarted), err)
+		t.Fatalf("write transaction timed out before reads completed (elapsed %v, err %v)", time.Since(writeStarted), err)
 	default:
 	}
+	close(releaseWrite)
 
 	if err := <-writeDone; err != nil {
 		t.Fatalf("committing held write transaction: %v", err)

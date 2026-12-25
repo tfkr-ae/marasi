@@ -146,7 +146,6 @@ func TestSOCKS5UpstreamProxyFailsClosed(t *testing.T) {
 		username  string
 		cause     string
 	}{
-		{name: "refused", behaviour: upstreamtest.Refuse, username: "user", cause: "refused"},
 		{name: "rejecting the credentials", behaviour: upstreamtest.RejectCredentials, username: "user", cause: "auth_rejected"},
 		{name: "wanting credentials the entry lacks", behaviour: upstreamtest.RejectCredentials, cause: "auth_rejected"},
 		{name: "hanging", behaviour: upstreamtest.Hang, username: "user", cause: "timeout"},

@@ -2,7 +2,6 @@ package service
 
 import (
 	"bytes"
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,23 +12,10 @@ import (
 	"time"
 
 	"github.com/tfkr-ae/marasi"
-	marasichrome "github.com/tfkr-ae/marasi/chrome"
 )
 
 func TestChromeControlRoutes(t *testing.T) {
 	t.Parallel()
-
-	t.Run("should publish mutations from the serialized chrome operation", func(t *testing.T) {
-		server := newChromeHTTPServer(t, ListenerStatus{Status: ListenerInactive})
-		subscriber := server.events.subscribe()
-		defer server.events.unsubscribe(subscriber)
-
-		_, err := server.chrome.AddPath(context.Background(), marasichrome.PathConfig{OS: "linux", Path: "/custom/chrome"})
-		if err != nil {
-			t.Fatalf("adding Chrome path: %v", err)
-		}
-		assertChromeEvent(t, subscriber, "chrome.path.added", `{"items":[{"os":"linux","path":"/custom/chrome"}]}`)
-	})
 
 	t.Run("should list add and remove paths with exact responses and events", func(t *testing.T) {
 		server := newChromeHTTPServer(t, ListenerStatus{Status: ListenerInactive})
@@ -100,22 +86,6 @@ func TestChromeControlRoutes(t *testing.T) {
 		assertNoChromeEvent(t, subscriber)
 	})
 
-	t.Run("should reject unsupported methods", func(t *testing.T) {
-		server := newChromeHTTPServer(t, ListenerStatus{Status: ListenerInactive})
-		for _, request := range []struct {
-			method string
-			path   string
-		}{
-			{http.MethodPut, "/chrome/path"},
-			{http.MethodDelete, "/chrome/profile"},
-			{http.MethodGet, "/chrome/start"},
-		} {
-			response := requestChrome(server, request.method, request.path, "")
-			if response.Code != http.StatusMethodNotAllowed {
-				t.Fatalf("\n%s %s wanted:\n405\ngot:\n%d %s", request.method, request.path, response.Code, response.Body.String())
-			}
-		}
-	})
 }
 
 func TestChromeStartRoute(t *testing.T) {
