@@ -537,11 +537,13 @@ func (lifecycle *ProjectLifecycle) setOpen(project *openProject) {
 }
 
 func (lifecycle *ProjectLifecycle) prepareProject(ctx context.Context, path string) (marasi.ProjectResources, error) {
-	connection, err := db.New(path, lifecycle.logger, db.WithMigrationProgress(func(step db.MigrationStep) {
-		if lifecycle.upgrading != nil {
+	var options []db.Option
+	if lifecycle.upgrading != nil {
+		options = append(options, db.WithMigrationProgress(func(step db.MigrationStep) {
 			lifecycle.upgrading(path, step)
-		}
-	}))
+		}))
+	}
+	connection, err := db.New(path, lifecycle.logger, options...)
 	if err != nil {
 		return marasi.ProjectResources{}, fmt.Errorf("opening project: %w", err)
 	}

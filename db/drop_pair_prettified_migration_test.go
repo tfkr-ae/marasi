@@ -12,7 +12,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
-	"github.com/pressly/goose/v3"
 )
 
 const dropPairPrettifiedMigrationVersion = 42
@@ -28,12 +27,10 @@ func openProjectAtVersion(t *testing.T, path string, version int64) *sqlx.DB {
 		raw.Close()
 		t.Fatalf("migrations fs: %v", err)
 	}
-	migrateMu.Lock()
-	provider, err := goose.NewProvider(goose.DialectSQLite3, raw.DB, migrationsFS)
+	provider, err := newMigrationProvider(raw.DB, migrationsFS)
 	if err == nil {
 		_, err = provider.UpTo(context.Background(), version)
 	}
-	migrateMu.Unlock()
 	if err != nil {
 		raw.Close()
 		t.Fatalf("migrating up to %d: %v", version, err)
@@ -175,12 +172,10 @@ func TestDropPairPrettifiedMigration(t *testing.T) {
 			raw.Close()
 			t.Fatalf("migrations fs: %v", err)
 		}
-		migrateMu.Lock()
-		provider, err := goose.NewProvider(goose.DialectSQLite3, raw.DB, migrationsFS)
+		provider, err := newMigrationProvider(raw.DB, migrationsFS)
 		if err == nil {
 			_, err = provider.DownTo(context.Background(), dropPairPrettifiedMigrationVersion-1)
 		}
-		migrateMu.Unlock()
 		if err != nil {
 			raw.Close()
 			t.Fatalf("migrating down: %v", err)

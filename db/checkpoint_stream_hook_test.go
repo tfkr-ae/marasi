@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/jmoiron/sqlx"
-	"github.com/pressly/goose/v3"
 )
 
 // checkpointStreamHookMigrationVersion is the migration that gives the
@@ -46,12 +45,10 @@ func TestCheckpointStreamHookMigration(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		migrateMu.Lock()
-		provider, err := goose.NewProvider(goose.DialectSQLite3, conn.DB, migrationsFS)
+		provider, err := newMigrationProvider(conn.DB, migrationsFS)
 		if err == nil {
 			_, err = provider.UpTo(context.Background(), checkpointStreamHookMigrationVersion-1)
 		}
-		migrateMu.Unlock()
 		if err != nil {
 			t.Fatalf("migrating to %d: %v", checkpointStreamHookMigrationVersion-1, err)
 		}

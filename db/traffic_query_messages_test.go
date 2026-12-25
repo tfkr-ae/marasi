@@ -200,6 +200,9 @@ func TestTrafficRepo_RegexOnMessageIndexIsSound(t *testing.T) {
 // and partially built indexes.
 func TestTrafficRepo_BareTextMessageWalkAndIndexPlansAgree(t *testing.T) {
 	t.Parallel()
+	if raceEnabled {
+		t.Skip("one goroutine sweeping many walk/index plans; the race detector only slows it")
+	}
 	repo, teardown := setupTestDB(t)
 	defer teardown()
 

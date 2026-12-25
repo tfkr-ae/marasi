@@ -9,7 +9,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -152,41 +151,8 @@ func TestNewPragmas(t *testing.T) {
 	})
 }
 
-// newProjectBytes is a new project file with every migration applied, made
-// once per test binary. Migrating takes about half a second under -race;
-// opening a copy takes a tenth of that.
-var newProjectBytes = sync.OnceValues(func() ([]byte, error) {
-	dir, err := os.MkdirTemp("", "marasi-db-test-")
-	if err != nil {
-		return nil, err
-	}
-	defer os.RemoveAll(dir)
-	path := filepath.Join(dir, "new.marasi")
-	conn, err := New(path, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		return nil, err
-	}
-	// Closing checkpoints the write-ahead log into the file.
-	if err := NewProxyRepo(conn).Close(); err != nil {
-		return nil, err
-	}
-	return os.ReadFile(path)
-})
-
-// writeNewProject writes a new, fully migrated project file at path.
-func writeNewProject(t *testing.T, path string) {
-	t.Helper()
-	raw, err := newProjectBytes()
-	if err != nil {
-		t.Fatalf("making a new project: %v", err)
-	}
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
-		t.Fatalf("writing a new project: %v", err)
-	}
-}
-
-// TestNewProjectCopy holds the copied project setupTestDB opens to what
-// New makes of an empty file.
+// TestNewProjectCopy holds a template-seeded project (file and in-memory) to
+// what New makes of an empty file migrated from scratch.
 func TestNewProjectCopy(t *testing.T) {
 	t.Parallel()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -212,27 +178,28 @@ func TestNewProjectCopy(t *testing.T) {
 		return rows
 	}
 
+	// Pre-create an empty file so New runs every migration from scratch.
 	fresh := filepath.Join(t.TempDir(), "fresh.marasi")
-	copied := filepath.Join(t.TempDir(), "copied.marasi")
-	writeNewProject(t, copied)
+	if err := os.WriteFile(fresh, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	seeded := filepath.Join(t.TempDir(), "seeded.marasi")
 
-	if want, got := dump(fresh), dump(copied); !slices.Equal(want, got) {
+	want := dump(fresh)
+	if got := dump(seeded); !slices.Equal(want, got) {
 		t.Fatalf("\nwanted:\n%s\ngot:\n%s", strings.Join(want, "\n"), strings.Join(got, "\n"))
+	}
+	if got := dump(":memory:"); !slices.Equal(want, got) {
+		t.Fatalf("\n:memory: wanted:\n%s\ngot:\n%s", strings.Join(want, "\n"), strings.Join(got, "\n"))
 	}
 }
 
 func setupTestDB(t *testing.T) (*Repository, func()) {
 	t.Helper()
 
-	tempFile, err := os.CreateTemp(t.TempDir(), "test_*.db")
-	if err != nil {
-		t.Fatalf("os.CreateTemp() failed: %v", err)
-	}
-	tempFile.Close()
-	writeNewProject(t, tempFile.Name())
-
+	path := filepath.Join(t.TempDir(), "test.db")
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	dbConn, err := New(tempFile.Name(), logger)
+	dbConn, err := New(path, logger)
 	if err != nil {
 		t.Fatalf("db.New() failed: %v", err)
 	}
@@ -241,7 +208,6 @@ func setupTestDB(t *testing.T) (*Repository, func()) {
 
 	teardown := func() {
 		repo.Close()
-		os.Remove(tempFile.Name())
 	}
 
 	return repo, teardown
