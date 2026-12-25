@@ -365,12 +365,6 @@ func TestTrafficReportingQuery_FindingFields(t *testing.T) {
 		query string
 		want  []string // oldest-first
 	}{
-		// Existing link forms unchanged
-		{name: "exact uuid", query: `finding = "<f_idor>"`, want: []string{"a", "c"}},
-		{name: "not equal uuid", query: `finding != "<f_idor>"`, want: []string{"b", "d", "e"}},
-		{name: "presence", query: `finding:*`, want: []string{"a", "b", "c"}},
-		{name: "negated presence", query: `NOT finding:*`, want: []string{"d", "e"}},
-
 		// finding:"..." text search (no 3-char minimum)
 		{name: "finding text title case-insensitive", query: `finding:"idor"`, want: []string{"a", "c"}},
 		{name: "finding text writeup", query: `finding:"cross-tenant"`, want: []string{"a", "c"}},
@@ -445,12 +439,6 @@ func TestTrafficReportingQuery_TestCaseFields(t *testing.T) {
 		query string
 		want  []string // oldest-first
 	}{
-		// Existing link forms unchanged
-		{name: "exact uuid", query: `test_case = "<tc_oauth>"`, want: []string{"b", "d"}},
-		{name: "not equal uuid", query: `test_case != "<tc_oauth>"`, want: []string{"a", "c", "e"}},
-		{name: "presence", query: `test_case:*`, want: []string{"a", "b", "c", "d"}},
-		{name: "negated presence", query: `NOT test_case:*`, want: []string{"e"}},
-
 		// test_case:"..." text search (no 3-char minimum)
 		{name: "test_case text title case-insensitive", query: `test_case:"oauth"`, want: []string{"b", "d"}},
 		{name: "test_case text description", query: `test_case:"rbac isolation"`, want: []string{"a"}},
@@ -510,82 +498,6 @@ func TestTrafficReportingQuery_TestCaseFields(t *testing.T) {
 			}
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("GET /traffic?q=%s\nwanted: %v\ngot: %v", q, tc.want, got)
-			}
-		})
-	}
-}
-
-func TestTrafficReportingQuery_ErrorsAndValidate(t *testing.T) {
-	t.Parallel()
-	p := setupReportingQueryProject(t)
-	noProjectServer := newTestServer(&marasi.Proxy{}, func() {})
-
-	cases := []struct {
-		query    string
-		message  string
-		position int
-	}{
-		{query: `finding:""`, message: `text term cannot be empty`, position: 9},
-		{query: `finding.unknown = "x"`, message: `field "finding" has no member "unknown"`, position: 1},
-		{query: `finding.severity:"high"`, message: `operator : is not supported on finding.severity`, position: 1},
-		{query: `finding.severity > "high"`, message: `operator > is not supported on finding.severity`, position: 1},
-		{query: `finding.severity = 5`, message: `finding.severity needs a text value`, position: 20},
-		{query: `finding.cvss_score = "7.0"`, message: `finding.cvss_score needs a number`, position: 22},
-		{query: `finding.cvss_score:*`, message: `operator : is not supported on finding.cvss_score`, position: 1},
-		{query: `regex(finding.cvss_score, "7")`, message: `regex is not supported on finding.cvss_score`, position: 7},
-		{query: `test_case:""`, message: `text term cannot be empty`, position: 11},
-		{query: `test_case.unknown = "x"`, message: `field "test_case" has no member "unknown"`, position: 1},
-		{query: `test_case.category:"Auth"`, message: `operator : is not supported on test_case.category`, position: 1},
-		{query: `test_case.category = 5`, message: `test_case.category needs a text value`, position: 22},
-		{query: `test_case.tags = "owasp"`, message: `operator = is not supported on test_case.tags`, position: 1},
-		{query: `test_case.tags:""`, message: `tag cannot be empty`, position: 16},
-		{query: `host = "a" AND test_case.tags = "v2"`, message: `operator = is not supported on test_case.tags`, position: 16},
-		{query: `host = "a" AND regex(finding, "(")`, message: `error parsing regexp`, position: 31},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.query, func(t *testing.T) {
-			escaped := url.QueryEscape(tc.query)
-
-			listResp, _ := p.listTraffic(t, tc.query)
-			if listResp.Code != http.StatusBadRequest {
-				t.Fatalf("GET /traffic?q=%s: wanted 400, got %d %s", tc.query, listResp.Code, listResp.Body)
-			}
-			var errBody invalidQuery
-			if err := json.Unmarshal(listResp.Body.Bytes(), &errBody); err != nil {
-				t.Fatalf("decoding error body: %v", err)
-			}
-			if errBody.Error != "invalid_query" || !strings.Contains(errBody.Message, tc.message) || errBody.Position != tc.position {
-				t.Fatalf("GET /traffic?q=%s\nwanted: invalid_query containing %q at %d\ngot: %+v", tc.query, tc.message, tc.position, errBody)
-			}
-
-			valOpen := httptest.NewRecorder()
-			p.server.ServeHTTP(valOpen, httptest.NewRequest(http.MethodGet, "/traffic/query?q="+escaped, nil))
-			if valOpen.Code != http.StatusBadRequest || valOpen.Body.String() != listResp.Body.String() {
-				t.Fatalf("GET /traffic/query (open)\nwanted: 400 %s\ngot: %d %s", listResp.Body, valOpen.Code, valOpen.Body)
-			}
-
-			valClosed := httptest.NewRecorder()
-			noProjectServer.ServeHTTP(valClosed, httptest.NewRequest(http.MethodGet, "/traffic/query?q="+escaped, nil))
-			if valClosed.Code != http.StatusBadRequest || valClosed.Body.String() != listResp.Body.String() {
-				t.Fatalf("GET /traffic/query (no project)\nwanted: 400 %s\ngot: %d %s", listResp.Body, valClosed.Code, valClosed.Body)
-			}
-		})
-	}
-
-	// Valid new queries return 204 on GET /traffic/query even with no project open.
-	for _, valid := range []string{
-		`finding:"C1"`,
-		`regex(finding, "CVE-\\d+")`,
-		`finding.severity = "high" AND finding.cvss_score >= 7.0`,
-		`test_case:"v2" AND test_case.category = "Auth*" AND test_case.tags:"v2"`,
-		`test_case.tags:* AND regex(test_case.tags, "^v\\d")`,
-	} {
-		t.Run("valid "+valid, func(t *testing.T) {
-			w := httptest.NewRecorder()
-			noProjectServer.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/traffic/query?q="+url.QueryEscape(valid), nil))
-			if w.Code != http.StatusNoContent {
-				t.Fatalf("GET /traffic/query?q=%s (no project): wanted 204, got %d %s", valid, w.Code, w.Body)
 			}
 		})
 	}

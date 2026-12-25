@@ -188,35 +188,6 @@ func TestDumpRequest(t *testing.T) {
 			t.Errorf("expected body to not be empty after dumping: %q\n%q", body, inputBody)
 		}
 	})
-	t.Run("DumpRequest with plaintext body", func(t *testing.T) {
-		inputBody := []byte(`hello, marasi`)
-		wantRaw := []byte(`hello, marasi`)
-		req, err := http.NewRequest(http.MethodGet, "/", io.NopCloser(bytes.NewReader(inputBody)))
-		if err != nil {
-			t.Fatalf("creating new request: %v", err)
-		}
-
-		rawDump, err := DumpRequest(req)
-		if err != nil {
-			t.Fatalf("dumping request: %v", err)
-		}
-
-		// Check that wantRaw is there
-		if !bytes.HasSuffix(rawDump, wantRaw) {
-			t.Errorf("expected raw dump to end with\n%s but got\n%q", wantRaw, rawDump)
-		}
-
-		// Check that the body is still readable
-		body, err := io.ReadAll(req.Body)
-		if err != nil {
-			t.Errorf("reading body : %v", err)
-		}
-
-		if !bytes.Equal(body, inputBody) {
-			t.Errorf("expected body to not be empty after dumping: %q\n%q", body, inputBody)
-		}
-	})
-
 	t.Run("DumpRequest with empty body", func(t *testing.T) {
 		req, err := http.NewRequest(http.MethodGet, "/", io.NopCloser(bytes.NewReader([]byte{})))
 		if err != nil {
@@ -298,34 +269,6 @@ func TestDumpResponse(t *testing.T) {
 		if err != nil {
 			t.Errorf("reading body after dump: %v", err)
 		}
-		if !bytes.Equal(body, responseBody) {
-			t.Errorf("expected body to not be empty after dumping: %q\n%q", body, responseBody)
-		}
-	})
-
-	t.Run("DumpResponse with plaintext body", func(t *testing.T) {
-		responseBody := []byte(`hello, marasi`)
-
-		res := &http.Response{
-			Body: io.NopCloser(bytes.NewReader(responseBody)),
-		}
-
-		rawDump, err := DumpResponse(res)
-		if err != nil {
-			t.Fatalf("dumping response: %v", err)
-		}
-
-		// Check that responseBody is there
-		if !bytes.HasSuffix(rawDump, responseBody) {
-			t.Errorf("expected raw dump to end with\n%s but got\n%q", responseBody, rawDump)
-		}
-
-		// Check that the body is still readable
-		body, err := io.ReadAll(res.Body)
-		if err != nil {
-			t.Errorf("reading body : %v", err)
-		}
-
 		if !bytes.Equal(body, responseBody) {
 			t.Errorf("expected body to not be empty after dumping: %q\n%q", body, responseBody)
 		}

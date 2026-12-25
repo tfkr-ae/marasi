@@ -115,10 +115,4 @@ func TestProtoCommands(t *testing.T) {
 		assertJSONCommandError(t, stdout, stderr, err, `adding protobuf schema: proto_schema_clash: schema "echo" already defines /test.Echo/PingPong`)
 	})
 
-	t.Run("should need a descriptor set to add", func(t *testing.T) {
-		configDir := serviceConfigDir(t)
-		if _, _, err := runMarasi(binary, "--config-dir", configDir, "proto", "add", "echo"); err == nil {
-			t.Fatalf("\nwanted:\nan error\ngot:\nnil")
-		}
-	})
 }

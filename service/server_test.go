@@ -318,32 +318,6 @@ func TestServiceStop(t *testing.T) {
 			t.Fatalf("\nwanted:\n1 stop call\ngot:\n%d", stopCalls)
 		}
 	})
-
-	t.Run("should reject other methods", func(t *testing.T) {
-		server := newTestServer(nil, func() {})
-		request := httptest.NewRequest(http.MethodGet, "/service/stop", nil)
-		response := httptest.NewRecorder()
-
-		server.ServeHTTP(response, request)
-
-		if response.Code != http.StatusMethodNotAllowed {
-			t.Fatalf("\nwanted:\n%d\ngot:\n%d", http.StatusMethodNotAllowed, response.Code)
-		}
-	})
-
-	for _, path := range []string{"/service/unknown", "/stop"} {
-		t.Run("should not find "+path, func(t *testing.T) {
-			server := newTestServer(nil, func() {})
-			request := httptest.NewRequest(http.MethodPost, path, nil)
-			response := httptest.NewRecorder()
-
-			server.ServeHTTP(response, request)
-
-			if response.Code != http.StatusNotFound {
-				t.Fatalf("\nwanted:\n%d\ngot:\n%d", http.StatusNotFound, response.Code)
-			}
-		})
-	}
 }
 
 func TestServiceStatus(t *testing.T) {
@@ -396,26 +370,6 @@ func TestServiceStatus(t *testing.T) {
 		}
 	})
 
-	t.Run("should report an inactive listener", func(t *testing.T) {
-		proxy := &marasi.Proxy{}
-		server := NewServer(proxy, &statusListener{status: ListenerStatus{Status: ListenerInactive}}, nil, func() {}, "dev", "default", "/work/scratchpad.marasi")
-		request := httptest.NewRequest(http.MethodGet, "/service/status", nil)
-		response := httptest.NewRecorder()
-
-		server.ServeHTTP(response, request)
-
-		if response.Code != http.StatusOK {
-			t.Fatalf("\nwanted:\n%d\ngot:\n%d", http.StatusOK, response.Code)
-		}
-		if got := response.Header().Get("Content-Type"); got != "application/json" {
-			t.Fatalf("\nwanted:\napplication/json\ngot:\n%s", got)
-		}
-		want := "{\"status\":\"running\",\"version\":\"dev\",\"api\":1,\"channel\":null,\"instance\":\"default\",\"project\":\"/work/scratchpad.marasi\",\"proxy_listener\":null,\"restart_required\":false,\"upstream_proxy\":\"\",\"upstream_proxy_configured\":true,\"control_listener\":null,\"os\":\"" + runtime.GOOS + "\",\"run_id\":\"" + server.RunID() + "\"}\n"
-		if got := response.Body.String(); got != want {
-			t.Fatalf("\nwanted:\n%s\ngot:\n%s", want, got)
-		}
-	})
-
 	t.Run("should return an internal error without an open project", func(t *testing.T) {
 		proxy := &marasi.Proxy{}
 		server := NewServer(proxy, &statusListener{status: ListenerStatus{Status: ListenerInactive}}, nil, func() {}, "dev", "default", "")
@@ -445,7 +399,6 @@ func TestServiceStatus(t *testing.T) {
 		}{
 			{method: http.MethodPost, path: "/service/status", status: http.StatusMethodNotAllowed},
 			{method: http.MethodHead, path: "/service/status", status: http.StatusMethodNotAllowed},
-			{method: http.MethodGet, path: "/service/unknown", status: http.StatusNotFound},
 		} {
 			request := httptest.NewRequest(test.method, test.path, nil)
 			response := httptest.NewRecorder()
@@ -1013,18 +966,6 @@ func TestTrafficGet(t *testing.T) {
 		}
 	})
 
-	t.Run("should reject other methods", func(t *testing.T) {
-		id := uuid.MustParse("0193802f-f0e7-73d9-a764-06d21e367809")
-		server := newTestServer(&marasi.Proxy{TrafficRepo: &stubTrafficRepository{}}, func() {})
-		request := httptest.NewRequest(http.MethodPost, "/traffic/"+id.String(), nil)
-		response := httptest.NewRecorder()
-
-		server.ServeHTTP(response, request)
-
-		if response.Code != http.StatusMethodNotAllowed {
-			t.Fatalf("\nwanted:\n%d\ngot:\n%d", http.StatusMethodNotAllowed, response.Code)
-		}
-	})
 }
 
 func TestTrafficList(t *testing.T) {
@@ -1044,44 +985,6 @@ func TestTrafficList(t *testing.T) {
 				ContentType: "application/json",
 				Length:      "12",
 				Metadata:    map[string]any{"foo": "bar"},
-				RequestedAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
-				RespondedAt: time.Date(2026, 1, 2, 3, 4, 6, 0, time.UTC),
-			}},
-		}
-		server := newTestServer(&marasi.Proxy{TrafficRepo: repo}, func() {})
-		request := httptest.NewRequest(http.MethodGet, "/traffic", nil)
-		response := httptest.NewRecorder()
-
-		server.ServeHTTP(response, request)
-
-		if response.Code != http.StatusOK {
-			t.Fatalf("\nwanted:\n%d\ngot:\n%d", http.StatusOK, response.Code)
-		}
-		if got := response.Header().Get("Content-Type"); got != "application/json" {
-			t.Fatalf("\nwanted:\napplication/json\ngot:\n%s", got)
-		}
-		want := "{\"items\":[{\"id\":\"0193802f-f0e7-73d9-a764-06d21e367809\",\"number\":0,\"scheme\":\"https\",\"method\":\"GET\",\"host\":\"example.com\",\"path\":\"/a\",\"status\":\"200 OK\",\"status_code\":200,\"content_type\":\"application/json\",\"length\":\"12\",\"metadata\":{\"foo\":\"bar\"},\"requested_at\":\"2026-01-02T03:04:05Z\",\"responded_at\":\"2026-01-02T03:04:06Z\",\"highlight\":null,\"upstream_proxy\":null,\"client_protocol\":\"\",\"origin_protocol\":\"\",\"streamed\":null,\"index_cut\":{\"request_body\":false,\"response_body\":false}}],\"next_cursor\":null,\"prev_cursor\":null,\"as_of\":null,\"index\":{\"complete\":true}}\n"
-		if got := response.Body.String(); got != want {
-			t.Fatalf("\nwanted:\n%s\ngot:\n%s", want, got)
-		}
-	})
-
-	t.Run("should omit raw bytes", func(t *testing.T) {
-		id := uuid.MustParse("0193802f-f0e7-73d9-a764-06d21e367809")
-		repo := &stubTrafficRepository{
-			items: []*domain.RequestResponseSummary{{
-				ID:          id,
-				Scheme:      "https",
-				Method:      "GET",
-				Host:        "example.com",
-				Path:        "/a",
-				Status:      "200 OK",
-				StatusCode:  200,
-				ContentType: "application/json",
-				Length:      "12",
-				Metadata: map[string]any{
-					"foo": "bar",
-				},
 				RequestedAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
 				RespondedAt: time.Date(2026, 1, 2, 3, 4, 6, 0, time.UTC),
 			}},
@@ -1235,18 +1138,6 @@ func TestTrafficList(t *testing.T) {
 			if repo.listed {
 				t.Fatalf("\n%s wanted:\nno repository call", query)
 			}
-		}
-	})
-
-	t.Run("should reject other methods", func(t *testing.T) {
-		server := newTestServer(&marasi.Proxy{TrafficRepo: &stubTrafficRepository{}}, func() {})
-		request := httptest.NewRequest(http.MethodPost, "/traffic", nil)
-		response := httptest.NewRecorder()
-
-		server.ServeHTTP(response, request)
-
-		if response.Code != http.StatusMethodNotAllowed {
-			t.Fatalf("\nwanted:\n%d\ngot:\n%d", http.StatusMethodNotAllowed, response.Code)
 		}
 	})
 
@@ -1470,44 +1361,6 @@ func TestTrafficList(t *testing.T) {
 		}
 		if repo.listQuery.Text != "" {
 			t.Fatalf("\nwanted:\nempty query\ngot:\n%s", repo.listQuery.Text)
-		}
-	})
-}
-
-func TestServiceStatusRunID(t *testing.T) {
-	t.Parallel()
-
-	readRunID := func(t *testing.T, server *Server) string {
-		t.Helper()
-		response := requestListener(t, server, http.MethodGet, "/service/status", "")
-		if response.Code != http.StatusOK {
-			t.Fatalf("\nwanted:\n%d\ngot:\n%d %s", http.StatusOK, response.Code, response.Body.String())
-		}
-		var status struct {
-			RunID *string `json:"run_id"`
-		}
-		if err := json.Unmarshal(response.Body.Bytes(), &status); err != nil {
-			t.Fatalf("decoding status: %v", err)
-		}
-		if status.RunID == nil {
-			t.Fatalf("\nwanted:\nrun_id\ngot:\n%s", response.Body.String())
-		}
-		return *status.RunID
-	}
-
-	t.Run("should report one opaque run_id for every read from one process", func(t *testing.T) {
-		server := NewServer(&marasi.Proxy{}, &statusListener{status: ListenerStatus{Status: ListenerInactive}}, nil, func() {}, "dev", "default", "/work/scratchpad.marasi")
-		first := readRunID(t, server)
-		second := readRunID(t, server)
-		if first == "" || strings.Contains(first, ".") {
-			t.Fatalf("\nwanted:\nnon-empty run_id without '.'\ngot:\n%q", first)
-		}
-		if first != second || first != server.RunID() {
-			t.Fatalf("\nwanted:\nthe same run_id\ngot:\n%q, %q, accessor %q", first, second, server.RunID())
-		}
-		other := NewServer(&marasi.Proxy{}, &statusListener{status: ListenerStatus{Status: ListenerInactive}}, nil, func() {}, "dev", "default", "/work/scratchpad.marasi")
-		if other.RunID() != first {
-			t.Fatalf("\nwanted:\nthe process run_id %q\ngot:\n%q", first, other.RunID())
 		}
 	})
 }

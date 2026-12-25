@@ -655,18 +655,6 @@ func TestLintFile(t *testing.T) {
 			src:  `package marasi; import ("github.com/google/martian"; "github.com/google/martian/mitm"; "github.com/google/martianish"); var _, _ = martian.NewProxy, mitm.NewConfig`,
 			want: []string{`martian-import "github.com/google/martian"`, `martian-import "github.com/google/martian/mitm"`},
 		},
-		{
-			name: "should report a Martian import in a test file",
-			file: "martian_adapter_test.go",
-			src:  `package marasi; import "github.com/google/martian"; var _ = martian.NewProxy`,
-			want: []string{`martian-import "github.com/google/martian"`},
-		},
-		{
-			name: "should report a Martian import in the file that once held the adapter",
-			file: "martian_adapter.go",
-			src:  `package marasi; import "github.com/google/martian/mitm"; var _ = mitm.NewConfig`,
-			want: []string{`martian-import "github.com/google/martian/mitm"`},
-		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

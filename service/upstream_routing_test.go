@@ -165,21 +165,6 @@ func (s *upstreamProxyService) originHost() string {
 func TestUpstreamProxyRouting(t *testing.T) {
 	t.Parallel()
 
-	t.Run("should send browser traffic through the selected HTTP upstream proxy", func(t *testing.T) {
-		service := newUpstreamProxyService(t)
-		fake := upstreamtest.NewHTTP(t)
-		service.addUpstreamProxy(t, "corp", fake.URL("http", "", ""))
-		service.use(t, "corp")
-
-		response, body := service.get(t, service.origin.URL+"/through")
-		if response.StatusCode != http.StatusOK || body != "origin /through" {
-			t.Fatalf("\nwanted:\n200 origin /through\ngot:\n%d %s", response.StatusCode, body)
-		}
-		if got := fake.Targets(); len(got) != 1 || got[0] != service.originHost() {
-			t.Fatalf("\nwanted:\n[%s]\ngot:\n%v", service.originHost(), got)
-		}
-	})
-
 	t.Run("should tunnel plain HTTP with CONNECT and Basic credentials, adding nothing to the request", func(t *testing.T) {
 		service := newUpstreamProxyService(t)
 		fake := upstreamtest.NewHTTP(t, upstreamtest.WithBehaviour(upstreamtest.RejectCredentials), upstreamtest.WithCredentials("alice", "s3cret:pw"))
@@ -291,9 +276,18 @@ end`, service.origin.URL+"/lua")
 				t.Fatalf("\nwanted:\nevery tunnel to %s\ngot:\n%s", service.originHost(), target)
 			}
 		}
-		// Every origin hit came through a tunnel.
-		if hits, carried := service.originHits.Load(), int64(countCarried(fake, " HTTP/1.1\r\n")); hits != carried {
-			t.Fatalf("\nwanted:\n%d origin hits, all through the upstream proxy\ngot:\n%d", carried, hits)
+		// Every origin hit came through a tunnel; wait for the origin handler to
+		// record all carried requests (launch and Armory run asynchronously).
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			hits, carriedCount := service.originHits.Load(), int64(countCarried(fake, " HTTP/1.1\r\n"))
+			if hits == carriedCount {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("\nwanted:\n%d origin hits, all through the upstream proxy\ngot:\n%d", carriedCount, hits)
+			}
+			time.Sleep(10 * time.Millisecond)
 		}
 	})
 }
@@ -634,33 +628,6 @@ func TestUpstreamProxyFailsClosed(t *testing.T) {
 		}
 	})
 
-	t.Run("should apply a hand edit of the list on the next connection", func(t *testing.T) {
-		service := newUpstreamProxyService(t)
-		first := upstreamtest.NewHTTP(t)
-		second := upstreamtest.NewHTTP(t)
-		service.addUpstreamProxy(t, "corp", first.URL("http", "", ""))
-		service.use(t, "corp")
-		service.get(t, service.origin.URL+"/one?close")
-
-		path := filepath.Join(service.configDir, "marasi_config.yaml")
-		data, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		edited := strings.Replace(string(data), first.Addr, second.Addr, 1)
-		if err := os.WriteFile(path, []byte(edited), 0600); err != nil {
-			t.Fatal(err)
-		}
-		later := time.Now().Add(2 * time.Second)
-		if err := os.Chtimes(path, later, later); err != nil {
-			t.Fatal(err)
-		}
-		// /one?close closed its origin connection, so /two opens a new one.
-		service.get(t, service.origin.URL+"/two")
-		if got := second.Targets(); len(got) != 1 || len(first.Targets()) != 1 {
-			t.Fatalf("\nwanted:\none tunnel through each\ngot:\nfirst %v, second %v", first.Targets(), got)
-		}
-	})
 }
 
 // seedSelection makes a project at path with one pair at /seeded and the

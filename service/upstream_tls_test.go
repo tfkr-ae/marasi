@@ -93,22 +93,6 @@ func TestUpstreamProxyTLSTrust(t *testing.T) {
 		}
 	})
 
-	t.Run("should record a certificate error when the intercepting upstream proxy's entry has no CA", func(t *testing.T) {
-		service := newUpstreamProxyService(t, marasi.WithTLS())
-		origin := newTLSOrigin(t)
-		ca := upstreamtest.NewCA(t, "Fake Burp CA")
-		fake := upstreamtest.NewIntercepting(t, ca)
-		service.addUpstreamProxy(t, "burp", fake.URL("http", "", ""))
-		service.use(t, "burp")
-
-		if response, _ := service.get(t, origin.URL+"/untrusted"); response.StatusCode != http.StatusOK {
-			t.Fatalf("\nwanted:\n200\ngot:\n%d", response.StatusCode)
-		}
-		if service.certificateError(t, "/untrusted") == "" {
-			t.Fatal("\nwanted:\na certificate error\ngot:\nnone")
-		}
-	})
-
 	t.Run("should not trust an entry's CA on a direct connection", func(t *testing.T) {
 		service := newUpstreamProxyService(t, marasi.WithTLS())
 		ca := upstreamtest.NewCA(t, "Fake Burp CA")

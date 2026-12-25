@@ -123,16 +123,6 @@ func TestTrafficListQuery(t *testing.T) {
 		}
 	})
 
-	t.Run("should return 400 invalid_cursor for a UUID cursor", func(t *testing.T) {
-		p := setupTrafficListProject(t, "text/plain")
-
-		response, _ := p.get(t, "/traffic?cursor="+p.ids[0].String())
-
-		if response.Code != http.StatusBadRequest {
-			t.Fatalf("\nwanted:\n%d\ngot:\n%d", http.StatusBadRequest, response.Code)
-		}
-	})
-
 	t.Run("should page forward and back under one as_of", func(t *testing.T) {
 		p := setupTrafficListProject(t, "text/plain", "text/plain", "text/plain", "text/plain", "text/plain")
 

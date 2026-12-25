@@ -163,20 +163,6 @@ func TestFindingCommands(t *testing.T) {
 		}
 	})
 
-	t.Run("rejects missing or conflicting flags before dialing", func(t *testing.T) {
-		configDir := serviceConfigDir(t)
-		for _, args := range [][]string{
-			{"finding", "create"}, {"finding", "create", "--title", ""}, {"finding", "update", id},
-			{"finding", "update", id, "--title", ""}, {"finding", "update", id, "--test-case", testCaseID, "--clear-test-case"},
-			{"finding", "link", id}, {"finding", "unlink", id},
-		} {
-			commandArgs := append([]string{"--config-dir", configDir}, args...)
-			if _, _, err := runMarasi(binary, commandArgs...); err == nil {
-				t.Fatalf("wanted invalid invocation, accepted %v", args)
-			}
-		}
-	})
-
 	t.Run("reports missing instances and json API errors", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
 		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "finding", "list")

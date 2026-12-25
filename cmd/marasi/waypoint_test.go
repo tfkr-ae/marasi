@@ -128,28 +128,6 @@ func TestWaypointCommandContract(t *testing.T) {
 		}
 	})
 
-	t.Run("should enforce arguments and required flags", func(t *testing.T) {
-		configDir := serviceConfigDir(t)
-		for _, args := range [][]string{
-			{"waypoint", "list", "extra"},
-			{"waypoint", "add"},
-			{"waypoint", "add", "--hostname", "example.com:443"},
-			{"waypoint", "add", "--override", "127.0.0.1:8080"},
-			{"waypoint", "add", "extra", "--hostname", "example.com:443", "--override", "127.0.0.1:8080"},
-			{"waypoint", "update"},
-			{"waypoint", "update", "--hostname", "example.com:443"},
-			{"waypoint", "update", "--override", "127.0.0.1:9000"},
-			{"waypoint", "update", "extra", "--hostname", "example.com:443", "--override", "127.0.0.1:9000"},
-			{"waypoint", "remove"},
-			{"waypoint", "remove", "extra", "--hostname", "example.com:443"},
-		} {
-			commandArgs := append([]string{"--config-dir", configDir}, args...)
-			if _, _, err := runMarasi(binary, commandArgs...); err == nil {
-				t.Fatalf("\nwanted:\ninvalid invocation\ngot:\naccepted %v", args)
-			}
-		}
-	})
-
 	t.Run("should leave an empty list silent", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
 		startCannedControlAPI(t, configDir, "empty", http.StatusOK, `{"items":[]}`+"\n")

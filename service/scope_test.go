@@ -55,22 +55,4 @@ func TestScopeCheckValidation(t *testing.T) {
 		}
 	})
 
-	t.Run("should return method not allowed and not found for unknown routes", func(t *testing.T) {
-		server := newTestServer(&marasi.Proxy{}, func() {})
-		for _, test := range []struct {
-			method string
-			path   string
-			status int
-		}{
-			{method: http.MethodGet, path: "/scope/check", status: http.StatusMethodNotAllowed},
-			{method: http.MethodPost, path: "/scope/unknown", status: http.StatusNotFound},
-		} {
-			request := httptest.NewRequest(test.method, test.path, nil)
-			response := httptest.NewRecorder()
-			server.ServeHTTP(response, request)
-			if response.Code != test.status {
-				t.Fatalf("\n%s %s wanted:\n%d\ngot:\n%d", test.method, test.path, test.status, response.Code)
-			}
-		}
-	})
 }

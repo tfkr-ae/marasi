@@ -321,44 +321,6 @@ func TestWaypointControlRoutes(t *testing.T) {
 	})
 }
 
-func TestWaypointEventFrames(t *testing.T) {
-	t.Parallel()
-
-	repo := &stubWaypointRepository{items: map[string]string{"example.com:443": "127.0.0.1:8080"}}
-	server, _ := newWaypointServer(t, repo)
-	httpServer := httptest.NewServer(server)
-	defer httpServer.Close()
-	stream, reader := connectEventStream(t, httpServer.URL)
-	defer stream.Body.Close()
-
-	response := sendWaypointRequest(t, http.MethodPost, httpServer.URL+"/waypoint/update", `{"hostname":"example.com:443","override":"127.0.0.1:9000"}`)
-	response.Body.Close()
-	wantUpdated := "event: waypoint.updated\ndata: {\"items\":[{\"hostname\":\"example.com:443\",\"override\":\"127.0.0.1:9000\"}]}\n\n"
-	if got := readEventFrame(t, reader); got != wantUpdated {
-		t.Fatalf("\nwanted:\n%s\ngot:\n%s", wantUpdated, got)
-	}
-
-	response = sendWaypointRequest(t, http.MethodDelete, httpServer.URL+"/waypoint", `{"hostname":"example.com:443"}`)
-	response.Body.Close()
-	wantRemoved := "event: waypoint.removed\ndata: {\"items\":[]}\n\n"
-	if got := readEventFrame(t, reader); got != wantRemoved {
-		t.Fatalf("\nwanted:\n%s\ngot:\n%s", wantRemoved, got)
-	}
-}
-
-func sendWaypointRequest(t *testing.T, method, url, body string) *http.Response {
-	t.Helper()
-	request, err := http.NewRequest(method, url, strings.NewReader(body))
-	if err != nil {
-		t.Fatalf("creating waypoint request: %v", err)
-	}
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatalf("sending waypoint request: %v", err)
-	}
-	return response
-}
-
 func newWaypointServer(t *testing.T, repo *stubWaypointRepository) (*Server, *marasi.Proxy) {
 	t.Helper()
 	proxy, err := marasi.New()

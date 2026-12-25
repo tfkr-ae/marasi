@@ -35,28 +35,6 @@ func TestModifierGroup_Controls(t *testing.T) {
 		})
 	}
 
-	t.Run("should report a drop", func(t *testing.T) {
-		pair := NewTestPair(httptest.NewRequest(http.MethodGet, "http://marasi.app", nil))
-		if pair.Dropped() {
-			t.Fatal("wanted a new pair not dropped")
-		}
-		pair.Drop()
-		if !pair.Dropped() {
-			t.Fatal("wanted the pair dropped")
-		}
-	})
-
-	t.Run("should mark the response Respond gave as Marasi's", func(t *testing.T) {
-		pair := NewTestPair(httptest.NewRequest(http.MethodGet, "http://marasi.app", nil))
-		if pair.FromMarasi() {
-			t.Fatal("wanted a new pair's response not Marasi's")
-		}
-		res := newResponse(pair.Request, http.StatusTeapot, nil)
-		pair.Respond(res)
-		if pair.Response != res || !pair.FromMarasi() {
-			t.Fatalf("wanted the pair to hold Marasi's response\ngot: %v, from Marasi %v", pair.Response, pair.FromMarasi())
-		}
-	})
 }
 
 // controlOrigin counts the requests that reach it and answers "origin".

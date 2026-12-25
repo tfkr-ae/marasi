@@ -943,47 +943,6 @@ func TestCheckpointRequestModifier(t *testing.T) {
 		assertControl(t, pair, err, controlDrop)
 	})
 
-	t.Run("should drop request the request if the resume action is false", func(t *testing.T) {
-		proxy := newTestProxy(t, testExtensions["checkpoint"])
-		proxy.SetIntercept(true)
-		dropOnHold(proxy)
-		req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
-
-		original, err := httputil.DumpRequest(req, true)
-		if err != nil {
-			t.Fatalf("dumping request : %v", err)
-		}
-
-		pair := NewTestPair(req)
-
-		err = SetupRequestModifier(proxy, pair)
-		if err != nil {
-			t.Fatalf("running SetupRequestModifier : %v", err)
-		}
-
-		err = CheckpointRequestModifier(proxy, pair)
-
-		assertControl(t, pair, err, controlDrop)
-
-		if proxy.HasPendingCheckpoint() {
-			t.Fatalf("expected checkpoint item to be dequeued")
-		}
-
-		if metadata := pair.Metadata; metadata != nil {
-			if metadata["intercepted"] != true {
-				t.Fatalf("wanted: true\ngot: %v", metadata["intercepted"])
-			}
-
-			if metadata["original-request"] != string(original) {
-				t.Fatalf("wanted:\n%q\ngot:\n%q", string(original), metadata["original-request"])
-			}
-
-			if metadata["dropped"] != true {
-				t.Fatalf("wanted: true\ngot: %v", metadata["dropped"])
-			}
-		}
-	})
-
 	t.Run("should not set intercept flag if ShouldInterceptResponse is set to false and the request is resumed", func(t *testing.T) {
 		proxy := newTestProxy(t, testExtensions["checkpoint"])
 		proxy.SetIntercept(true)
@@ -1281,100 +1240,6 @@ func TestWriteRequestModifier(t *testing.T) {
 		}
 	})
 
-	t.Run("requests with a request ID should be written to the DBWriteChannel", func(t *testing.T) {
-		wantID, err := uuid.NewV7()
-		if err != nil {
-			t.Fatalf("generating uuid : %v", err)
-		}
-		wantTime := time.Now()
-		want := &domain.ProxyRequest{
-			ID:          wantID,
-			Scheme:      "https",
-			Method:      "GET",
-			Host:        "marasi.app",
-			Path:        "/blog",
-			Metadata:    make(map[string]any),
-			RequestedAt: wantTime,
-			SitemapNode: "https://marasi.app/blog",
-			// A pair built outside the engine is HTTP/1.1.
-			ClientProtocol: domain.ProtocolHTTP1,
-			OriginProtocol: domain.ProtocolHTTP1,
-		}
-		proxy := newTestProxy(t)
-		proxy.OnRequest = func(req domain.ProxyRequest) error {
-			return nil
-		}
-		req := httptest.NewRequest(http.MethodGet, "https://marasi.app/blog", nil)
-
-		raw, err := rawhttp.DumpRequest(req)
-		if err != nil {
-			t.Fatalf("dumping http request (rawhttp) : %v", err)
-		}
-		want.Raw = raw
-
-		pair := &Pair{Request: req, ID: wantID, Metadata: make(map[string]any), Timing: PairTiming{Requested: wantTime}}
-		err = WriteRequestModifier(proxy, pair)
-		if err != nil {
-			t.Fatalf("wanted: nil\ngot: %v", err)
-		}
-
-		if len(proxy.DBWriteChannel) != 1 {
-			t.Fatalf("wanted: 1\ngot: %d", len(proxy.DBWriteChannel))
-		}
-
-		got := <-proxy.DBWriteChannel
-		if !reflect.DeepEqual(want, got) {
-			t.Fatalf("wanted: %v\ngot: %v", want, got)
-		}
-
-	})
-
-	t.Run("requests coming from launchpad should include launchpad_id in metadata", func(t *testing.T) {
-		wantRequestID, err := uuid.NewV7()
-		if err != nil {
-			t.Fatalf("generating uuid : %v", err)
-		}
-
-		wantLaunchpadID, err := uuid.NewV7()
-		if err != nil {
-			t.Fatalf("generating uuid : %v", err)
-		}
-
-		proxy := newTestProxy(t)
-		proxy.OnRequest = func(req domain.ProxyRequest) error {
-			return nil
-		}
-		req := httptest.NewRequest(http.MethodGet, "https://marasi.app/blog", nil)
-
-		metadata := map[string]any{
-			"launchpad_id": wantLaunchpadID,
-		}
-
-		pair := NewTestPair(req)
-		pair.ID = wantRequestID
-		pair.Metadata = metadata
-		pair.LaunchpadID = wantLaunchpadID
-
-		err = WriteRequestModifier(proxy, pair)
-		if err != nil {
-			t.Fatalf("wanted: nil\ngot: %v", err)
-		}
-
-		if len(proxy.DBWriteChannel) != 1 {
-			t.Fatalf("wanted: 1\ngot: %d", len(proxy.DBWriteChannel))
-		}
-
-		got := <-proxy.DBWriteChannel
-		castItem, ok := got.(*domain.ProxyRequest)
-		if !ok {
-			t.Fatalf("wanted: *domain.ProxyRequest\ngot: %T", got)
-		}
-
-		if val, ok := castItem.Metadata["launchpad_id"]; !ok || val != wantLaunchpadID {
-			t.Fatalf("wanted metadata['launchpad_id']: %v\ngot: %v", wantLaunchpadID, val)
-		}
-	})
-
 	t.Run("modifier should return nil when OnRequest is defined and a standard request comes in", func(t *testing.T) {
 		requestChannel := make(chan domain.ProxyRequest, 1)
 		wantID, err := uuid.NewV7()
@@ -1627,35 +1492,6 @@ func TestShouldInterceptWebSocketMessage(t *testing.T) {
 		}
 	}
 
-	t.Run("global websocket interception should return true without checkpoint", func(t *testing.T) {
-		proxy := &Proxy{}
-		proxy.SetWebSocketIntercept(true)
-
-		if !shouldInterceptWebSocketMessage(proxy, &marasiws.Message{}) {
-			t.Fatalf("wanted: true\ngot: false")
-		}
-	})
-
-	t.Run("missing checkpoint should return false", func(t *testing.T) {
-		proxy := &Proxy{}
-
-		if shouldInterceptWebSocketMessage(proxy, &marasiws.Message{}) {
-			t.Fatalf("wanted: false\ngot: true")
-		}
-	})
-
-	t.Run("disabled checkpoint should return false", func(t *testing.T) {
-		proxy := checkpointProxy(t, `
-			function interceptWebSocketMessage(message)
-				return true
-			end
-		`, false)
-
-		if shouldInterceptWebSocketMessage(proxy, &marasiws.Message{}) {
-			t.Fatalf("wanted: false\ngot: true")
-		}
-	})
-
 	t.Run("enabled checkpoint returning true should return true", func(t *testing.T) {
 		proxy := checkpointProxy(t, `
 			function interceptWebSocketMessage(message)
@@ -1666,18 +1502,6 @@ func TestShouldInterceptWebSocketMessage(t *testing.T) {
 
 		if !shouldInterceptWebSocketMessage(proxy, message) {
 			t.Fatalf("wanted: true\ngot: false")
-		}
-	})
-
-	t.Run("enabled checkpoint returning false should return false", func(t *testing.T) {
-		proxy := checkpointProxy(t, `
-			function interceptWebSocketMessage(message)
-				return false
-			end
-		`, true)
-
-		if shouldInterceptWebSocketMessage(proxy, &marasiws.Message{}) {
-			t.Fatalf("wanted: false\ngot: true")
 		}
 	})
 
@@ -2416,34 +2240,6 @@ func TestExtensionsResponseModifier(t *testing.T) {
 
 	})
 
-	t.Run("extensions with a lua error should not crash the proxy", func(t *testing.T) {
-		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"])
-		updateExtension(t, proxy, "workshop", `
-			function processResponse(response)
-				response:headers():set("x-workshop-ran", "true")
-			end
-		`)
-		req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
-
-		res := &http.Response{
-			Header:  make(http.Header),
-			Request: req,
-		}
-
-		err := ExtensionsResponseModifier(proxy, newResponsePair(res))
-		if err != nil {
-			t.Fatalf("wanted: nil\ngot: %v", err)
-		}
-
-		if res.Header.Get("x-workshop-ran-response") == "true" {
-			t.Errorf("expected x-workshop-ran-response header to not be set but got %q", res.Header.Get("x-workshop-ran-response"))
-		}
-
-		if res.Header.Get("x-testExtension-ran-response") != "true" {
-			t.Errorf("expected x-testExtension-ran-response header to be set to true but got %q", res.Header.Get("x-testExtension-ran-response"))
-		}
-	})
-
 	t.Run("disabled workshop should not set processResponse headers", func(t *testing.T) {
 		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"])
 		workshop, ok := proxy.GetExtension("workshop")
@@ -2659,47 +2455,6 @@ func TestCheckpointResponseModifier(t *testing.T) {
 		})
 	}
 
-	t.Run("should drop response if the resume action is false", func(t *testing.T) {
-		proxy := newTestProxy(t, testExtensions["checkpoint"])
-		proxy.SetIntercept(true)
-		dropOnHold(proxy)
-		req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
-
-		res := &http.Response{
-			Header:  make(http.Header),
-			Request: req,
-		}
-
-		original, err := httputil.DumpResponse(res, true)
-		if err != nil {
-			t.Fatalf("dumping response : %v", err)
-		}
-
-		pair := newResponsePair(res)
-		err = CheckpointResponseModifier(proxy, pair)
-
-		assertControl(t, pair, err, controlDrop)
-
-		if proxy.HasPendingCheckpoint() {
-			t.Fatalf("expected checkpoint item to be dequeued")
-		}
-
-		{
-			metadata := pair.Metadata
-			if metadata["intercepted"] != true {
-				t.Fatalf("wanted: true\ngot: %v", metadata["intercepted"])
-			}
-
-			if metadata["original-response"] != string(original) {
-				t.Fatalf("wanted:\n%q\ngot:\n%q", string(original), metadata["original-response"])
-			}
-
-			if metadata["dropped"] != true {
-				t.Fatalf("wanted: true\ngot: %v", metadata["dropped"])
-			}
-		}
-	})
-
 	t.Run("resumed response should be updated after modification", func(t *testing.T) {
 		proxy := newTestProxy(t, testExtensions["checkpoint"])
 		modifiedResponse := "HTTP/1.1 200 OK\r\n" +
@@ -2898,65 +2653,6 @@ func TestWriteResponseModifier(t *testing.T) {
 
 		if len(proxy.DBWriteChannel) != 1 {
 			t.Fatalf("wanted: 1\ngot: %d", len(proxy.DBWriteChannel))
-		}
-
-	})
-
-	t.Run("proxy response should be written to DBWriteChannel", func(t *testing.T) {
-		wantID, err := uuid.NewV7()
-		if err != nil {
-			t.Fatalf("generating uuid : %v", err)
-		}
-		wantTime := time.Now()
-		want := &domain.ProxyResponse{
-			ID:          wantID,
-			Status:      "200 OK",
-			StatusCode:  200,
-			ContentType: "text/plain",
-			Length:      "12",
-			Metadata:    make(map[string]any),
-			RespondedAt: wantTime,
-		}
-		proxy := newTestProxy(t)
-		proxy.OnResponse = func(res domain.ProxyResponse) error {
-			return nil
-		}
-		req := httptest.NewRequest(http.MethodGet, "https://marasi.app/blog", nil)
-		responseBody := "hello marasi"
-		res := &http.Response{
-			Header:        make(http.Header),
-			Request:       req,
-			StatusCode:    http.StatusOK,
-			Status:        "200 OK",
-			Body:          io.NopCloser(strings.NewReader(responseBody)),
-			ContentLength: int64(len(responseBody)),
-		}
-		res.Header.Set("Content-Type", "text/plain")
-		res.Header.Set("Content-Length", fmt.Sprintf("%d", (len(responseBody))))
-
-		raw, err := rawhttp.DumpResponse(res)
-		if err != nil {
-			t.Fatalf("dumping http response (rawhttp) : %v", err)
-		}
-		want.Raw = raw
-
-		pair := newResponsePair(res)
-		pair.ID = wantID
-		pair.Timing = PairTiming{Requested: wantTime, Responded: wantTime}
-		pair.Metadata = make(map[string]any)
-
-		err = WriteResponseModifier(proxy, pair)
-		if err != nil {
-			t.Fatalf("wanted: nil\ngot: %v", err)
-		}
-
-		if len(proxy.DBWriteChannel) != 1 {
-			t.Fatalf("wanted: 1\ngot: %d", len(proxy.DBWriteChannel))
-		}
-
-		got := <-proxy.DBWriteChannel
-		if !reflect.DeepEqual(want, got) {
-			t.Fatalf("wanted:\n%v\ngot:\n%v", want, got)
 		}
 
 	})

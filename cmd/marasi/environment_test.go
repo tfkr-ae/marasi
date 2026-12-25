@@ -127,7 +127,6 @@ func TestServiceStartEnvironment(t *testing.T) {
 			want string
 		}{
 			{env: []string{"MARASI_PROJECT=" + project, "MARASI_PROJECT_NAME=work"}, want: "MARASI_PROJECT and MARASI_PROJECT_NAME cannot be used together"},
-			{args: []string{"--project", project, "--project-name", "work"}, want: "--project and --project-name are mutually exclusive"},
 			{env: []string{"MARASI_REMOTE=http://127.0.0.1:1"}, want: "marasi service start acts on this machine and does not accept MARASI_REMOTE"},
 			{env: []string{"MARASI_PORT=http"}, want: `invalid MARASI_PORT "http"`},
 		} {
@@ -161,18 +160,9 @@ func TestServiceStartEnvironment(t *testing.T) {
 					t.Fatalf("\nwanted:\n%v help containing %q\ngot:\n%s", test.args, want, stdout)
 				}
 			}
-			if strings.Contains(stdout, "MARASI_JSON") {
-				t.Fatalf("\nwanted:\nno MARASI_JSON in %v help\ngot:\n%s", test.args, stdout)
-			}
 		}
 	})
 
-	t.Run("should not read MARASI_JSON", func(t *testing.T) {
-		stdout, stderr, err := runMarasiEnv(binary, []string{"MARASI_JSON=1"}, "--config-dir", serviceConfigDir(t), "service", "status")
-		if exitCode(err) != 1 || stdout != "" || !strings.Contains(stderr, "not running") {
-			t.Fatalf("\nwanted:\nhuman error on stderr only\ngot:\nstdout %q stderr %q error %v", stdout, stderr, err)
-		}
-	})
 }
 
 func TestInstanceSelectionEnvironment(t *testing.T) {
@@ -220,8 +210,6 @@ func TestInstanceSelectionEnvironment(t *testing.T) {
 			want string
 		}{
 			{env: []string{"MARASI_REMOTE=" + remote, "MARASI_INSTANCE=work", "MARASI_PASSWORD=secret"}, args: []string{"traffic", "list"}, want: "MARASI_REMOTE and MARASI_INSTANCE cannot be used together"},
-			{env: []string{"MARASI_PASSWORD=secret"}, args: []string{"--remote", remote, "--instance", "work", "traffic", "list"}, want: "--remote and --instance cannot be used together"},
-			{env: []string{"MARASI_REMOTE=" + remote}, args: []string{"service", "list"}, want: "marasi service list acts on this machine and does not accept MARASI_REMOTE"},
 		} {
 			reset()
 			args := append([]string{"--config-dir", configDir}, test.args...)

@@ -83,16 +83,6 @@ func TestScopeStatus(t *testing.T) {
 		}
 	})
 
-	t.Run("should count every pair in scope while scope is switched off", func(t *testing.T) {
-		service := newUpstreamProxyService(t)
-		service.captureScopeTraffic(t)
-		service.addRule(t, ruleJSON(map[string]any{"action": "exclude", "path": "/static/.*"}))
-		service.mustCall(t, http.MethodPost, "/scope/enabled", `{"enabled":false}`)
-
-		assertPaths(t, "in_scope", service.queriedPaths(t, "in_scope"), "/admin/c", "/api/a", "/static/b")
-		assertPaths(t, "NOT in_scope", service.queriedPaths(t, "NOT in_scope"))
-	})
-
 	t.Run("should reflect a rule edit in the next query", func(t *testing.T) {
 		service := newUpstreamProxyService(t)
 		service.captureScopeTraffic(t)

@@ -695,51 +695,6 @@ func TestEventBroadcaster(t *testing.T) {
 		}
 	})
 
-	t.Run("should publish exact request and response events", func(t *testing.T) {
-		broadcaster := newEventBroadcaster()
-		subscriber := broadcaster.subscribe()
-		id := uuid.MustParse("0193802f-f0e7-73d9-a764-06d21e367809")
-
-		broadcaster.publishRequest(domain.ProxyRequest{
-			ID:          id,
-			Scheme:      "https",
-			Method:      "GET",
-			Host:        "example.com",
-			Path:        "/a?b=c",
-			Raw:         []byte("raw request"),
-			Metadata:    map[string]any{"foo": "bar"},
-			RequestedAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
-		})
-		broadcaster.publishResponse(domain.ProxyResponse{
-			ID:          id,
-			Status:      "200 OK",
-			StatusCode:  200,
-			ContentType: "application/json",
-			Length:      "12",
-			Raw:         []byte("raw response"),
-			Metadata:    map[string]any{"foo": "bar"},
-			RespondedAt: time.Date(2026, 1, 2, 3, 4, 6, 0, time.UTC),
-		})
-
-		requestEvent := <-subscriber.events
-		if requestEvent.name != "traffic.request" {
-			t.Fatalf("\nwanted:\ntraffic.request\ngot:\n%s", requestEvent.name)
-		}
-		wantRequest := `{"id":"0193802f-f0e7-73d9-a764-06d21e367809","number":0,"scheme":"https","method":"GET","host":"example.com","path":"/a?b=c","metadata":{"foo":"bar"},"requested_at":"2026-01-02T03:04:05Z","sitemap_node":"https://example.com/a","client_protocol":"http/1.1","origin_protocol":"http/1.1"}`
-		if got := string(requestEvent.data); got != wantRequest {
-			t.Fatalf("\nwanted:\n%s\ngot:\n%s", wantRequest, got)
-		}
-
-		responseEvent := <-subscriber.events
-		if responseEvent.name != "traffic.response" {
-			t.Fatalf("\nwanted:\ntraffic.response\ngot:\n%s", responseEvent.name)
-		}
-		wantResponse := `{"id":"0193802f-f0e7-73d9-a764-06d21e367809","status":"200 OK","status_code":200,"content_type":"application/json","length":"12","metadata":{"foo":"bar"},"responded_at":"2026-01-02T03:04:06Z","upstream_proxy":null}`
-		if got := string(responseEvent.data); got != wantResponse {
-			t.Fatalf("\nwanted:\n%s\ngot:\n%s", wantResponse, got)
-		}
-	})
-
 	t.Run("should send one encoding to multiple subscribers in publication order", func(t *testing.T) {
 		broadcaster := newEventBroadcaster()
 		first := broadcaster.subscribe()

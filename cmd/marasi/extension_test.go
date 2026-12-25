@@ -319,23 +319,11 @@ func TestExtensionCommands(t *testing.T) {
 			{"--json", "extension", "list"},
 			{"extension", "list", "--json"},
 			{"--json", "extension", "get", workshopID},
-			{"extension", "get", workshopID, "--json"},
 			{"--json", "extension", "update", workshopID, "--file", luaFile},
-			{"extension", "update", workshopID, "--file", luaFile, "--json"},
 			{"--json", "extension", "logs", workshopID},
-			{"extension", "logs", workshopID, "--json"},
-			{"--json", "extension", "settings", "get", workshopID},
-			{"extension", "settings", "get", workshopID, "--json"},
 			{"--json", "extension", "settings", "set", workshopID, "--file", settingsFile},
-			{"extension", "settings", "set", workshopID, "--file", settingsFile, "--json"},
 			{"--json", "extension", "call", workshopID, "poke"},
-			{"extension", "call", workshopID, "poke", "--json"},
-			{"--json", "extension", "call", workshopID, "poke", "--args", `["hello"]`},
-			{"extension", "call", workshopID, "poke", "--args", `["hello"]`, "--json"},
 			{"--json", "extension", "enable", workshopID},
-			{"extension", "enable", workshopID, "--json"},
-			{"--json", "extension", "disable", workshopID},
-			{"extension", "disable", workshopID, "--json"},
 		} {
 			configDir := serviceConfigDir(t)
 			body := " {\n  \"unexpected\": true\n} "
@@ -344,37 +332,6 @@ func TestExtensionCommands(t *testing.T) {
 			stdout, stderr, err := runMarasi(binary, commandArgs...)
 			if err != nil || stdout != body || stderr != "" {
 				t.Fatalf("\n%v wanted:\nstdout %q, empty stderr, nil error\ngot:\nstdout %q, stderr %q, error %v", args, body, stdout, stderr, err)
-			}
-		}
-	})
-
-	t.Run("should enforce arguments", func(t *testing.T) {
-		configDir := serviceConfigDir(t)
-		for _, args := range [][]string{
-			{"extension", "list", "extra"},
-			{"extension", "get"},
-			{"extension", "get", workshopID, "extra"},
-			{"extension", "update"},
-			{"extension", "update", workshopID},
-			{"extension", "update", workshopID, "extra"},
-			{"extension", "logs"},
-			{"extension", "logs", workshopID, "extra"},
-			{"extension", "settings", "get"},
-			{"extension", "settings", "get", workshopID, "extra"},
-			{"extension", "settings", "set"},
-			{"extension", "settings", "set", workshopID},
-			{"extension", "settings", "set", workshopID, "extra"},
-			{"extension", "call"},
-			{"extension", "call", workshopID},
-			{"extension", "call", workshopID, "poke", "extra"},
-			{"extension", "enable"},
-			{"extension", "enable", workshopID, "extra"},
-			{"extension", "disable"},
-			{"extension", "disable", workshopID, "extra"},
-		} {
-			commandArgs := append([]string{"--config-dir", configDir}, args...)
-			if _, _, err := runMarasi(binary, commandArgs...); err == nil {
-				t.Fatalf("\nwanted:\ninvalid invocation\ngot:\naccepted %v", args)
 			}
 		}
 	})

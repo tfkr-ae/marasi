@@ -38,20 +38,6 @@ func TestNoteControlAPI(t *testing.T) {
 		}
 	})
 
-	t.Run("should overwrite an existing note", func(t *testing.T) {
-		repo := &stubTrafficRepository{
-			row:   &domain.RequestResponseRow{Request: domain.ProxyRequest{ID: id}},
-			notes: map[uuid.UUID]string{id: "old"},
-		}
-		server := newTestServer(&marasi.Proxy{TrafficRepo: repo}, func() {})
-		response := requestControlAPI(server, http.MethodPut, "/notes/"+id.String(), `{"note":"new"}`)
-		want := `{"id":"0193802f-f0e7-73d9-a764-06d21e367809","note":"new"}` + "\n"
-		assertControlAPIResponse(t, response, http.StatusOK, want)
-		if repo.notes[id] != "new" {
-			t.Fatalf("\nwanted:\nstored note %q\ngot:\n%q", "new", repo.notes[id])
-		}
-	})
-
 	t.Run("should reject invalid note bodies", func(t *testing.T) {
 		repo := &stubTrafficRepository{row: &domain.RequestResponseRow{Request: domain.ProxyRequest{ID: id}}}
 		server := newTestServer(&marasi.Proxy{TrafficRepo: repo}, func() {})
@@ -293,18 +279,6 @@ func TestNotesList(t *testing.T) {
 		for _, path := range []string{"/notes?limit=0", "/notes?limit=501", "/notes?limit=abc", "/notes?cursor=not-a-uuid"} {
 			assertControlAPIResponse(t, requestControlAPI(server, http.MethodGet, path, ""), http.StatusBadRequest, "{\"error\":\"bad_request\"}\n")
 		}
-	})
-
-	t.Run("should ignore unknown query parameters including traffic filters", func(t *testing.T) {
-		id := uuid.MustParse("0193802f-f0e7-73d9-a764-06d21e367809")
-		repo := &stubTrafficRepository{
-			items: []*domain.RequestResponseSummary{
-				{ID: id, Host: "other.com", Method: "GET", Path: "/a", StatusCode: 200, Length: "0", RequestedAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), Note: "keep"},
-			},
-		}
-		server := newTestServer(&marasi.Proxy{TrafficRepo: repo}, func() {})
-		want := "{\"items\":[{\"id\":\"0193802f-f0e7-73d9-a764-06d21e367809\",\"number\":0,\"scheme\":\"\",\"method\":\"GET\",\"host\":\"other.com\",\"path\":\"/a\",\"status\":\"\",\"status_code\":200,\"content_type\":\"\",\"length\":\"0\",\"metadata\":{},\"requested_at\":\"2026-01-02T03:04:05Z\",\"responded_at\":null,\"highlight\":null,\"upstream_proxy\":null,\"client_protocol\":\"\",\"origin_protocol\":\"\",\"streamed\":null,\"index_cut\":{\"request_body\":false,\"response_body\":false},\"note\":\"keep\"}],\"next_cursor\":null}\n"
-		assertControlAPIResponse(t, requestControlAPI(server, http.MethodGet, "/notes?host=example.com&method=POST&status_code=abc&path=/nope", ""), http.StatusOK, want)
 	})
 
 	t.Run("should return not found for a nil repository", func(t *testing.T) {

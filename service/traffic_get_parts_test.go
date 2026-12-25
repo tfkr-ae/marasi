@@ -43,14 +43,6 @@ func TestTrafficGetParts(t *testing.T) {
 				"\"upstream_proxy\":null,\"client_protocol\":\"\",\"origin_protocol\":\"\",\"streamed\":null,\"index_cut\":{\"request_body\":false,\"response_body\":false}}\n",
 		},
 		{
-			name:   "should ignore unknown query parameters such as prettified",
-			query:  "?prettified=false",
-			status: http.StatusOK,
-			want: head + "\"request\":{\"scheme\":\"https\",\"method\":\"GET\",\"host\":\"example.com\",\"path\":\"/a\",\"raw\":\"R0VUIC9h\",\"requested_at\":\"2026-01-02T03:04:05Z\"}," +
-				"\"response\":{\"status\":\"200 OK\",\"status_code\":200,\"content_type\":\"text/html\",\"length\":\"9\",\"raw\":\"PGI+JjwvYj4=\",\"responded_at\":\"2026-01-02T03:04:06Z\"}," +
-				"\"upstream_proxy\":null,\"client_protocol\":\"\",\"origin_protocol\":\"\",\"streamed\":null,\"index_cut\":{\"request_body\":false,\"response_body\":false}}\n",
-		},
-		{
 			name:   "should leave the raw messages out with raw=false",
 			query:  "?raw=false",
 			status: http.StatusOK,

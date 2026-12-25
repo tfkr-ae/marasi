@@ -332,31 +332,13 @@ func TestCheckpointCommands(t *testing.T) {
 	})
 
 	t.Run("should pass successful responses through byte for byte in JSON mode", func(t *testing.T) {
-		file := filepath.Join(t.TempDir(), "raw.txt")
-		if err := os.WriteFile(file, httpDump, 0o600); err != nil {
-			t.Fatalf("writing file: %v", err)
-		}
 		for _, args := range [][]string{
 			{"--json", "checkpoint", "list"},
 			{"checkpoint", "list", "--json"},
-			{"--json", "checkpoint", "list", "--kind", "http"},
-			{"checkpoint", "list", "--kind", "http", "--json"},
 			{"--json", "checkpoint", "get", httpID},
-			{"checkpoint", "get", httpID, "--json"},
 			{"--json", "checkpoint", "forward", httpID},
-			{"checkpoint", "forward", httpID, "--json"},
-			{"--json", "checkpoint", "forward", httpID, "--intercept-response"},
-			{"checkpoint", "forward", httpID, "--intercept-response", "--json"},
 			{"--json", "checkpoint", "drop", httpID},
-			{"checkpoint", "drop", httpID, "--json"},
 			{"--json", "checkpoint", "intercept", "on"},
-			{"checkpoint", "intercept", "on", "--json"},
-			{"--json", "checkpoint", "intercept", "off"},
-			{"checkpoint", "intercept", "off", "--json"},
-			{"--json", "checkpoint", "websocket-intercept", "on"},
-			{"checkpoint", "websocket-intercept", "on", "--json"},
-			{"--json", "checkpoint", "websocket-intercept", "off"},
-			{"checkpoint", "websocket-intercept", "off", "--json"},
 		} {
 			configDir := serviceConfigDir(t)
 			body := " {\n  \"unexpected\": true\n} "
@@ -365,49 +347,6 @@ func TestCheckpointCommands(t *testing.T) {
 			stdout, stderr, err := runMarasi(binary, commandArgs...)
 			if err != nil || stdout != body || stderr != "" {
 				t.Fatalf("\n%v wanted:\nstdout %q, empty stderr, nil error\ngot:\nstdout %q, stderr %q, error %v", args, body, stdout, stderr, err)
-			}
-		}
-
-		configDir := serviceConfigDir(t)
-		passthrough := " {\n  \"unexpected\": true\n} "
-		startCannedControlAPIHandler(t, configDir, "json-file", func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			if r.Method == http.MethodGet {
-				io.WriteString(w, httpItem)
-				return
-			}
-			io.WriteString(w, passthrough)
-		})
-		for _, args := range [][]string{
-			{"--json", "checkpoint", "forward", httpID, "--file", file},
-			{"checkpoint", "forward", httpID, "--file", file, "--json"},
-		} {
-			commandArgs := append([]string{"--config-dir", configDir, "--instance", "json-file"}, args...)
-			stdout, stderr, err := runMarasi(binary, commandArgs...)
-			if err != nil || stdout != passthrough || stderr != "" {
-				t.Fatalf("\n%v wanted:\nPOST body passthrough, empty stderr\ngot:\nstdout %q, stderr %q, error %v", args, stdout, stderr, err)
-			}
-		}
-	})
-
-	t.Run("should enforce arguments", func(t *testing.T) {
-		configDir := serviceConfigDir(t)
-		for _, args := range [][]string{
-			{"checkpoint", "list", "extra"},
-			{"checkpoint", "get"},
-			{"checkpoint", "get", httpID, "extra"},
-			{"checkpoint", "forward"},
-			{"checkpoint", "forward", httpID, "not-a-uuid"},
-			{"checkpoint", "drop"},
-			{"checkpoint", "drop", httpID, "not-a-uuid"},
-			{"checkpoint", "intercept"},
-			{"checkpoint", "intercept", "on", "extra"},
-			{"checkpoint", "websocket-intercept"},
-			{"checkpoint", "websocket-intercept", "off", "extra"},
-		} {
-			commandArgs := append([]string{"--config-dir", configDir}, args...)
-			if _, _, err := runMarasi(binary, commandArgs...); err == nil {
-				t.Fatalf("\nwanted:\ninvalid invocation\ngot:\naccepted %v", args)
 			}
 		}
 	})

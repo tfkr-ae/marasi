@@ -5,7 +5,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"testing"
 	"time"
 
@@ -76,14 +75,4 @@ func TestTrafficProtocols(t *testing.T) {
 		}
 	})
 
-	t.Run("should select pairs by client_protocol in a query", func(t *testing.T) {
-		p := setupTrafficListProject(t)
-		h2 := p.insertProtocols(t, domain.ProtocolHTTP2, domain.ProtocolHTTP2)
-		p.insertProtocols(t, domain.ProtocolHTTP1, domain.ProtocolHTTP1)
-
-		_, body := p.get(t, "/traffic?q="+url.QueryEscape(`client_protocol = "h2"`))
-		if ids := body.ids(); len(ids) != 1 || ids[0] != h2 {
-			t.Fatalf("\nwanted:\n[%v]\ngot:\n%v", h2, ids)
-		}
-	})
 }

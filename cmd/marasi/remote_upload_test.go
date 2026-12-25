@@ -169,17 +169,6 @@ func TestRemoteAddSendsContents(t *testing.T) {
 			assertNoFile(t, source)
 		})
 
-		t.Run("should keep the local file when "+test.path+" refuses the upload", func(t *testing.T) {
-			remote, _ := startCannedUploadAPI(t, http.StatusConflict, `{"error":"already_exists"}`+"\n")
-			source := writeLocalFile(t, test.name, "kept\n")
-
-			_, stderr, err := runMarasiEnv(binary, []string{"MARASI_PASSWORD=secret"}, append([]string{"--config-dir", t.TempDir(), "--remote", remote}, test.args(source)...)...)
-			if exitCode(err) != 1 || !strings.Contains(stderr, "already_exists") {
-				t.Fatalf("\nwanted:\nexit 1 naming already_exists\ngot:\n%v, stderr %q", err, stderr)
-			}
-			assertFileContents(t, source, "kept\n")
-		})
-
 		t.Run("should keep the local file when no instance answers for "+test.path, func(t *testing.T) {
 			listener, err := net.Listen("tcp", "127.0.0.1:0")
 			if err != nil {

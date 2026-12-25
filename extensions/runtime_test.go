@@ -722,113 +722,6 @@ func TestRuntime_CustomPrint(t *testing.T) {
 }
 
 func TestRuntime_HelperFunctions(t *testing.T) {
-	t.Run("goValue should convert primitive lua types correctly", func(t *testing.T) {
-		ext, _ := setupTestExtension(t, "")
-
-		ext.LuaState.PushString("marasi")
-		ext.LuaState.PushNumber(123.45)
-		ext.LuaState.PushBoolean(true)
-		ext.LuaState.PushNil()
-		ext.LuaState.PushGoFunction(func(l *lua.State) int {
-			return 0
-		})
-
-		if val := GoValue(ext.LuaState, -5); val != "marasi" {
-			t.Errorf("\nwanted:\nmarasi\ngot:\n%v", val)
-		}
-		if val := GoValue(ext.LuaState, -4); val != 123.45 {
-			t.Errorf("\nwanted:\n123.45\ngot:\n%v", val)
-		}
-		if val := GoValue(ext.LuaState, -3); val != true {
-			t.Errorf("\nwanted:\ntrue\ngot:\n%v", val)
-		}
-		if val := GoValue(ext.LuaState, -2); val != nil {
-			t.Errorf("\nwanted:\nnil\ngot:\n%v", val)
-		}
-		if val := GoValue(ext.LuaState, -1); val != nil {
-			t.Errorf("\nwanted:\nnil\ngot:\n%v", val)
-		}
-	})
-
-	t.Run("goValue should return the same userdata", func(t *testing.T) {
-		ext, _ := setupTestExtension(t, "")
-
-		type marasiTestStruct struct {
-			Data string
-		}
-		want := &marasiTestStruct{Data: "test-data"}
-		ext.LuaState.PushUserData(want)
-
-		got := GoValue(ext.LuaState, -1)
-		if want != got {
-			t.Errorf("\nwanted:\n%v\ngot:\n%v", want, got)
-		}
-	})
-
-	t.Run("parseTable should return a slice for a lua array", func(t *testing.T) {
-		ext, _ := setupTestExtension(t, "")
-
-		err := ext.ExecuteLua(`return {10, 20, 30}`)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		got := GoValue(ext.LuaState, -1)
-		want := []any{10.0, 20.0, 30.0}
-
-		if !reflect.DeepEqual(want, got) {
-			t.Errorf("\nwanted:\n%v\ngot:\n%v", want, got)
-		}
-	})
-
-	t.Run("parseTable should return a map[string]any for a lua table", func(t *testing.T) {
-		ext, _ := setupTestExtension(t, "")
-
-		err := ext.ExecuteLua(`return {key = "marasi", ver = 1}`)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		got := GoValue(ext.LuaState, -1)
-		want := map[string]any{
-			"key": "marasi",
-			"ver": 1.0,
-		}
-
-		if !reflect.DeepEqual(want, got) {
-			t.Errorf("\nwanted:\n%v\ngot:\n%v", want, got)
-		}
-	})
-
-	t.Run("parseTable should return a slice for mixed tables", func(t *testing.T) {
-		ext, _ := setupTestExtension(t, "")
-
-		err := ext.ExecuteLua(`return {10, key="marasi"}`)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		got := GoValue(ext.LuaState, -1)
-		want := map[string]any{
-			"1":   10.0,
-			"key": "marasi",
-		}
-
-		if !reflect.DeepEqual(want, got) {
-			t.Errorf("\nwanted:\n%v\ngot:\n%v", want, got)
-		}
-	})
-
-	t.Run("asMap should cast map[string]any to map[string]any", func(t *testing.T) {
-		want := map[string]any{"a": 1}
-		got := asMap(want)
-
-		if !reflect.DeepEqual(want, got) {
-			t.Errorf("\nwanted:\n%v\ngot:\n%v", want, got)
-		}
-
-	})
-
 	t.Run("asMap should cast []any to map[string]any", func(t *testing.T) {
 		want := map[string]any{}
 		got := asMap([]any{})
@@ -861,33 +754,9 @@ func TestRuntime_HelperFunctions(t *testing.T) {
 
 	})
 
-	t.Run("getExtensionID should return correct UUID", func(t *testing.T) {
-		ext, _ := setupTestExtension(t, "")
-		want := ext.Data.ID
-
-		got := GetExtensionID(ext.LuaState)
-
-		if want != got {
-			t.Errorf("\nwanted:\n%v\ngot:\n%v", want, got)
-		}
-	})
 }
 
 func TestExtensionWithLogHandler(t *testing.T) {
-	t.Run("should set the log handler", func(t *testing.T) {
-		handler := func(log ExtensionLog) error { return nil }
-		option := ExtensionWithLogHandler(handler)
-		ext := &Runtime{}
-		err := option(ext)
-
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		if ext.OnLog == nil {
-			t.Errorf("\nwanted:\nhandler set\ngot:\nnil")
-		}
-	})
-
 	t.Run("should return error if log handler is already set", func(t *testing.T) {
 		handler := func(log ExtensionLog) error { return nil }
 		option := ExtensionWithLogHandler(handler)

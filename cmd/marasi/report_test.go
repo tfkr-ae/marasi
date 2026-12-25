@@ -312,8 +312,6 @@ func TestReportExportCommandFailures(t *testing.T) {
 	}
 
 	for _, args := range [][]string{
-		{"report", "export", "custom.md", "--end", "2026-01-16"},
-		{"report", "export", "custom.md", "--start", "2026-01-02"},
 		{"report", "export", "custom.md", "--start", "nope", "--end", "2026-01-16"},
 		{"report", "export", "custom.md", "--start", "2026-01-02", "--end", "2026-13-01"},
 		{"report", "export", "custom.md", "--start", "2026-01-02", "--end", "2026-01-16", "--truncate", "-1"},

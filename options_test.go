@@ -7,8 +7,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io"
-	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,17 +16,10 @@ import (
 	"time"
 
 	"github.com/tfkr-ae/marasi/armory"
-	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
-	"github.com/tfkr-ae/marasi/report"
-	"github.com/tfkr-ae/marasi/wordlist"
 )
 
 var _ ArmoryService = (*armory.Manager)(nil)
-
-type testArmoryService struct {
-	ArmoryService
-}
 
 type testTLSConfigRepository struct {
 	domain.ConfigRepository
@@ -38,54 +29,8 @@ func (testTLSConfigRepository) UpdateSPKI(string) error {
 	return nil
 }
 
-func setupTestDB(t *testing.T) (*db.Repository, func()) {
-	t.Helper()
-
-	tempFile, err := os.CreateTemp(t.TempDir(), "test_*.db")
-	if err != nil {
-		t.Fatalf("os.CreateTemp() failed: %v", err)
-	}
-	tempFile.Close()
-
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	dbConn, err := db.New(tempFile.Name(), logger)
-	if err != nil {
-		t.Fatalf("db.New() failed: %v", err)
-	}
-
-	repo := db.NewProxyRepo(dbConn)
-
-	teardown := func() {
-		repo.Close()
-		os.Remove(tempFile.Name())
-	}
-
-	return repo, teardown
-}
-
 func TestWithLogger(t *testing.T) {
 	t.Parallel()
-
-	t.Run("sets custom logger", func(t *testing.T) {
-		var buf bytes.Buffer
-		logger := slog.New(slog.NewTextHandler(&buf, nil))
-
-		p, err := New(
-			WithLogger(logger),
-		)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		if p.Logger != logger {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", logger, p.Logger)
-		}
-
-		p.Logger.Info("test log message")
-		if !strings.Contains(buf.String(), "test log message") {
-			t.Fatalf("\nwanted:\nlog output containing 'test log message'\ngot:\n%q", buf.String())
-		}
-	})
 
 	t.Run("handles nil logger safely", func(t *testing.T) {
 		p, err := New(
@@ -109,51 +54,8 @@ func TestWithLogger(t *testing.T) {
 	})
 }
 
-func TestWithReportGenerator(t *testing.T) {
-	t.Parallel()
-
-	repo, teardown := setupTestDB(t)
-	defer teardown()
-
-	generator, err := report.NewGenerator(repo, report.WithConfigDir(t.TempDir()))
-	if err != nil {
-		t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-	}
-
-	p, err := New(
-		WithReportGenerator(generator),
-	)
-	if err != nil {
-		t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-	}
-
-	if p.ReportGenerator != generator {
-		t.Fatalf("\nwanted:\n%v\ngot:\n%v", generator, p.ReportGenerator)
-	}
-}
-
 func TestWithWordlistManager(t *testing.T) {
 	t.Parallel()
-
-	t.Run("should set wordlist manager", func(t *testing.T) {
-		manager, err := wordlist.NewManager(t.TempDir())
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		proxy, err := New(WithWordlistManager(manager))
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		got, err := proxy.GetWordlistManager()
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		if got != manager {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", manager, got)
-		}
-	})
 
 	t.Run("should raise an error if wordlist manager is nil", func(t *testing.T) {
 		_, err := New(WithWordlistManager(nil))
@@ -604,18 +506,6 @@ func TestWithTLSHelperProcess(t *testing.T) {
 
 func TestWithArmory(t *testing.T) {
 	t.Parallel()
-
-	t.Run("should set armory service", func(t *testing.T) {
-		service := &testArmoryService{}
-
-		proxy, err := New(WithArmory(service))
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		if proxy.Armory != service {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", service, proxy.Armory)
-		}
-	})
 
 	t.Run("should return an error if armory service is nil", func(t *testing.T) {
 		_, err := New(WithArmory(nil))

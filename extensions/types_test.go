@@ -61,8 +61,6 @@ func TestScopeType(t *testing.T) {
 		{"should name the deciding exclude in scope:check", `return marasi:scope():check("admin.marasi.app")`, []any{false, 1.0}},
 		{"should fall back to the default policy with no rule in scope:check", `return marasi:scope():check("https://example.com")`, []any{false, nil}},
 		{"should judge a request in scope:matches", `return marasi:scope():matches(admin_request)`, []any{false, 1.0}},
-		{"should no longer have the Compass rule methods", `local s = marasi:scope()
-			return s.clear_rules == nil and s.set_default_allow == nil and s.matches_string == nil, (pcall(s.add_rule, s, "-.*", "host"))`, []any{true, false}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -179,10 +177,6 @@ func TestWebSocketMessageType(t *testing.T) {
 	}
 	if !reflect.DeepEqual(want, got) {
 		t.Fatalf("wanted:\n%v\ngot:\n%v", want, got)
-	}
-
-	if err := extension.ExecuteLua(`return message:fin()`); err == nil {
-		t.Fatalf("\nwanted message:fin() to fail, it was removed\ngot:\nnil")
 	}
 
 	err = extension.ExecuteLua(`

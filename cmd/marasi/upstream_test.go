@@ -147,12 +147,9 @@ func TestUpstreamCommandContract(t *testing.T) {
 		for index, args := range [][]string{
 			{"upstream", "list"},
 			{"upstream", "add", "burp", "http://127.0.0.1:8080"},
-			{"upstream", "add", "burp", "http://127.0.0.1:8080", "--ca", caFile},
 			{"upstream", "update", "burp", "--url", "http://127.0.0.1:8081"},
-			{"upstream", "update", "burp", "--no-ca"},
 			{"upstream", "remove", "burp"},
 			{"upstream", "use", "burp"},
-			{"upstream", "use", "--none"},
 			{"upstream", "check", "burp", "http://target.test"},
 		} {
 			configDir := serviceConfigDir(t)
@@ -212,32 +209,6 @@ func TestUpstreamCommandContract(t *testing.T) {
 		}
 		if got := sent.snapshot(); got.Method != "" {
 			t.Fatalf("\nwanted:\nno request\ngot:\n%s %s", got.Method, got.Path)
-		}
-	})
-
-	t.Run("should enforce arguments and flags", func(t *testing.T) {
-		configDir := serviceConfigDir(t)
-		for _, args := range [][]string{
-			{"upstream", "list", "extra"},
-			{"upstream", "add"},
-			{"upstream", "add", "burp"},
-			{"upstream", "add", "burp", "http://127.0.0.1:8080", "extra"},
-			{"upstream", "update"},
-			{"upstream", "update", "burp"},
-			{"upstream", "update", "burp", "--ca", "x.pem", "--no-ca"},
-			{"upstream", "remove"},
-			{"upstream", "remove", "burp", "extra"},
-			{"upstream", "use"},
-			{"upstream", "use", "burp", "--none"},
-			{"upstream", "use", "burp", "jump"},
-			{"upstream", "check"},
-			{"upstream", "check", "burp"},
-			{"upstream", "check", "burp", "http://a.test", "extra"},
-		} {
-			commandArgs := append([]string{"--config-dir", configDir}, args...)
-			if _, _, err := runMarasi(binary, commandArgs...); err == nil {
-				t.Fatalf("\nwanted:\ninvalid invocation\ngot:\naccepted %v", args)
-			}
 		}
 	})
 

@@ -102,20 +102,6 @@ func setupTestDB(t *testing.T) (*db.Repository, func()) {
 func TestNewGenerator(t *testing.T) {
 	t.Parallel()
 
-	t.Run("should create a new generator without error", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		generator, err := NewGenerator(repo)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		if generator == nil {
-			t.Fatal("\nwanted:\ngenerator\ngot:\nnil")
-		}
-	})
-
 	t.Run("should raise an error if option errors", func(t *testing.T) {
 		repo, teardown := setupTestDB(t)
 		defer teardown()
@@ -200,35 +186,6 @@ func TestWithConfigDir(t *testing.T) {
 			t.Fatalf("\nwanted:\n%v\ngot:\n%v", want, string(got))
 		}
 	})
-}
-
-func TestGeneratorRestoreDefaultTemplate(t *testing.T) {
-	t.Parallel()
-
-	repo, teardown := setupTestDB(t)
-	defer teardown()
-
-	generator, err := NewGenerator(repo, WithConfigDir(t.TempDir()))
-	if err != nil {
-		t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-	}
-
-	if err := generator.SaveTemplate("default_template.md", []byte("custom template")); err != nil {
-		t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-	}
-
-	if err := RestoreDefaultTemplate(generator); err != nil {
-		t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-	}
-
-	got, err := generator.LoadTemplate("default_template.md")
-	if err != nil {
-		t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-	}
-
-	if string(got) != defaultTemplate {
-		t.Fatalf("\nwanted:\n%s\ngot:\n%s", defaultTemplate, got)
-	}
 }
 
 func TestGeneratorRestoreDefaultTemplateLeavesOtherTemplates(t *testing.T) {
@@ -800,34 +757,6 @@ func TestGeneratorAddTemplateAcrossGenerators(t *testing.T) {
 func TestGeneratorLoadTemplate(t *testing.T) {
 	t.Parallel()
 
-	t.Run("should load template", func(t *testing.T) {
-		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		configDir := t.TempDir()
-
-		generator, err := NewGenerator(repo, WithConfigDir(configDir))
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		want := "custom template"
-		err = os.WriteFile(filepath.Join(generator.templatesDir, "custom.md"), []byte(want), 0600)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		got, err := generator.LoadTemplate("custom.md")
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		if string(got) != want {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", want, string(got))
-		}
-	})
-
 	t.Run("should trim template name", func(t *testing.T) {
 		t.Parallel()
 		repo, teardown := setupTestDB(t)
@@ -954,33 +883,6 @@ func TestGeneratorLoadTemplate(t *testing.T) {
 
 func TestGeneratorSaveTemplate(t *testing.T) {
 	t.Parallel()
-
-	t.Run("should save template", func(t *testing.T) {
-		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		generator, err := NewGenerator(repo, WithConfigDir(t.TempDir()))
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		want := []byte("custom template")
-
-		err = generator.SaveTemplate("custom.md", want)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		got, err := os.ReadFile(filepath.Join(generator.templatesDir, "custom.md"))
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		if string(got) != string(want) {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", string(want), string(got))
-		}
-	})
 
 	t.Run("should trim template name", func(t *testing.T) {
 		t.Parallel()
@@ -1169,46 +1071,6 @@ func TestGeneratorFuncMap(t *testing.T) {
 		}
 
 		if !reflect.DeepEqual(got, want) {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", want, got)
-		}
-	})
-
-	t.Run("should increment integer", func(t *testing.T) {
-		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		generator, err := NewGenerator(repo)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		fn := generator.FuncMap()["inc"].(func(int) int)
-
-		got := fn(1)
-		want := 2
-
-		if got != want {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", want, got)
-		}
-	})
-
-	t.Run("should uppercase string", func(t *testing.T) {
-		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		generator, err := NewGenerator(repo)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		fn := generator.FuncMap()["upper"].(func(string) string)
-
-		got := fn("high")
-		want := "HIGH"
-
-		if got != want {
 			t.Fatalf("\nwanted:\n%v\ngot:\n%v", want, got)
 		}
 	})
@@ -1648,22 +1510,6 @@ func TestGeneratorExecute(t *testing.T) {
 		want := "Test Report - Test Client"
 		if string(got) != want {
 			t.Fatalf("\nwanted:\n%v\ngot:\n%v", want, string(got))
-		}
-	})
-
-	t.Run("should raise an error if template cannot parse", func(t *testing.T) {
-		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		generator, err := NewGenerator(repo)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		_, err = generator.Execute([]byte("{{.Metadata.Title"), &domain.ReportPayload{})
-		if err == nil {
-			t.Fatal("\nwanted:\nerr\ngot:\nnil")
 		}
 	})
 

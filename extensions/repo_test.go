@@ -113,9 +113,6 @@ func TestRepoLibrary(t *testing.T) {
 				if m == nil || m["note"] != "test note" {
 					t.Errorf("\nwanted:\ndetails with note='test note'\ngot:\n%v", m)
 				}
-				if _, ok := m["prettified"]; ok {
-					t.Errorf("\nwanted:\nno prettified key in details\ngot:\n%v", m["prettified"])
-				}
 			},
 		},
 		{

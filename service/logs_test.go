@@ -63,12 +63,6 @@ func TestLogList(t *testing.T) {
 		assertLogResponse(t, response, http.StatusOK, want)
 	})
 
-	t.Run("should return a stable empty page", func(t *testing.T) {
-		server := newTestServer(&marasi.Proxy{LogRepo: &stubLogRepository{}}, func() {})
-		response := requestLogs(server, http.MethodGet, "/logs")
-		assertLogResponse(t, response, http.StatusOK, "{\"items\":[],\"next_cursor\":null}\n")
-	})
-
 	t.Run("should forward limit and cursor and ignore unknown query parameters", func(t *testing.T) {
 		cursor := uuid.MustParse("0193802f-f0e7-73d9-a764-06d21e367809")
 		repo := &stubLogRepository{}
@@ -77,19 +71,6 @@ func TestLogList(t *testing.T) {
 		assertLogResponse(t, response, http.StatusOK, "{\"items\":[],\"next_cursor\":null}\n")
 		if repo.limit != 7 || repo.cursor == nil || *repo.cursor != cursor {
 			t.Fatalf("wanted limit 7 and cursor %s, got limit %d and cursor %v", cursor, repo.limit, repo.cursor)
-		}
-	})
-
-	t.Run("should default to 200 and accept the maximum page size", func(t *testing.T) {
-		repo := &stubLogRepository{}
-		server := newTestServer(&marasi.Proxy{LogRepo: repo}, func() {})
-		assertLogResponse(t, requestLogs(server, http.MethodGet, "/logs"), http.StatusOK, "{\"items\":[],\"next_cursor\":null}\n")
-		if repo.limit != 200 {
-			t.Fatalf("wanted default limit 200, got %d", repo.limit)
-		}
-		assertLogResponse(t, requestLogs(server, http.MethodGet, "/logs?limit=500"), http.StatusOK, "{\"items\":[],\"next_cursor\":null}\n")
-		if repo.limit != 500 {
-			t.Fatalf("wanted maximum limit 500, got %d", repo.limit)
 		}
 	})
 

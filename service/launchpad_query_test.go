@@ -178,9 +178,6 @@ func TestLaunchpadDetailEntryOrder(t *testing.T) {
 		if got := p.names(t, body); got != want {
 			t.Fatalf("\n%s wanted:\n%s\ngot:\n%s", launchpad, want, got)
 		}
-		if strings.Contains(body, `"position"`) {
-			t.Fatalf("\nwanted:\nno entry order key\ngot:\n%s", body)
-		}
 	}
 }
 

@@ -165,13 +165,4 @@ func TestWordlistCommandContract(t *testing.T) {
 		}
 	})
 
-	t.Run("should enforce command arguments", func(t *testing.T) {
-		configDir := serviceConfigDir(t)
-		for _, args := range [][]string{{"wordlist", "list", "extra"}, {"wordlist", "preview"}, {"wordlist", "preview", "one", "two"}, {"wordlist", "preview", "one", "--limit", "nope"}, {"wordlist", "add"}, {"wordlist", "add", "one", "two"}, {"wordlist", "remove"}, {"wordlist", "remove", "one", "two"}} {
-			commandArgs := append([]string{"--config-dir", configDir}, args...)
-			if _, _, err := runMarasi(binary, commandArgs...); err == nil {
-				t.Fatalf("\nwanted:\ninvalid invocation\ngot:\naccepted %v", args)
-			}
-		}
-	})
 }

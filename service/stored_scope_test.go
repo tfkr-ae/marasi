@@ -356,7 +356,7 @@ func TestStoredScopeRules(t *testing.T) {
 					StatusCode int `json:"status_code"`
 				} `json:"response"`
 			}](t, service.mustCall(t, http.MethodGet, "/traffic/"+id, ""))
-			if pair.Response != nil || time.Now().After(deadline) {
+			if (pair.Response != nil && pair.Response.StatusCode == http.StatusOK) || time.Now().After(deadline) {
 				break
 			}
 			time.Sleep(20 * time.Millisecond)

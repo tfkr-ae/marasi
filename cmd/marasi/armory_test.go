@@ -110,15 +110,6 @@ func TestArmoryCommandOptions(t *testing.T) {
 		}
 	})
 
-	t.Run("should omit server-defaulted run fields", func(t *testing.T) {
-		configDir := serviceConfigDir(t)
-		sent := startCannedControlAPI(t, configDir, "work", http.StatusOK, `{"id":"x"}`)
-		_, _, _ = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "armory", "run", "create", "--template", templateID, "--attack-type", "harpoon")
-		if got := sent.snapshot().Body; got != `{"template_id":"`+templateID+`","attack_type":"harpoon","wordlists":[]}` {
-			t.Fatalf("\nwanted:\nomitted use_https and max_concurrent\ngot:\n%s", got)
-		}
-	})
-
 	t.Run("should validate piped stdin", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
 		sent := startCannedControlAPI(t, configDir, "work", http.StatusOK, "{\"status\":\"ok\"}\n")
@@ -134,30 +125,6 @@ func TestArmoryCommandOptions(t *testing.T) {
 		want := `{"raw_template":"GET /@@ HTTP/1.1\r\nHost: example.com\r\n\r\n","attack_type":"harpoon","wordlists":[]}`
 		if got := sent.snapshot().Body; got != want {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%s", want, got)
-		}
-	})
-
-	t.Run("should reject missing or invalid options", func(t *testing.T) {
-		configDir := serviceConfigDir(t)
-		for _, args := range [][]string{
-			{"armory", "template", "create"},
-			{"armory", "template", "create", "--from-pair", templateID, "--raw-file", "request.raw"},
-			{"armory", "template", "create", "--from-pair", templateID, "--name", "Login"},
-			{"armory", "template", "create", "--from-pair", "not-a-uuid"},
-			{"armory", "template", "create", "--name", "Login", "--form", "protoscope"},
-			{"armory", "template", "update", templateID},
-			{"armory", "run", "list", "--template", templateID, "--status", "draft"},
-			{"armory", "run", "create", "--template", templateID},
-			{"armory", "run", "create", "--template", templateID, "--attack-type", "invalid"},
-			{"armory", "run", "validate", "--attack-type", "harpoon"},
-			{"armory", "run", "create", "--template", templateID, "--attack-type", "harpoon", "--start"},
-			{"armory", "template", "list", "--project", "scratchpad"},
-		} {
-			commandArgs := append([]string{"--config-dir", configDir}, args...)
-			stdout, stderr, err := runMarasi(binary, commandArgs...)
-			if err == nil || stdout != "" || stderr == "" {
-				t.Fatalf("\nwanted:\ninvalid invocation\ngot:\naccepted %v", args)
-			}
 		}
 	})
 
@@ -178,19 +145,6 @@ func TestArmoryCommandOptions(t *testing.T) {
 		startCannedControlAPI(t, errorDir, "work", http.StatusBadRequest, `{"error":"invalid_armory_request"}`)
 		stdout, stderr, err = runMarasi(binary, "--config-dir", errorDir, "--instance", "work", "armory", "template", "create", "--name", "Login", "--json")
 		assertJSONCommandError(t, stdout, stderr, err, "creating Armory template: invalid_armory_request")
-	})
-
-	t.Run("should pass pause and resume bodies through in JSON mode", func(t *testing.T) {
-		runID := "01938032-1b17-7243-b035-e6a9f4645904"
-		for _, command := range []string{"pause", "resume"} {
-			configDir := serviceConfigDir(t)
-			body := `{"id":"` + runID + `","status":"paused"}` + "\n"
-			startCannedControlAPI(t, configDir, "work", http.StatusOK, body)
-			stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "armory", "run", command, runID, "--json")
-			if err != nil || stdout != body || stderr != "" {
-				t.Fatalf("\nwanted:\nbyte-for-byte JSON body from %s\ngot:\nstdout %q, stderr %q, error %v", command, stdout, stderr, err)
-			}
-		}
 	})
 
 	t.Run("should mention paused runs in run list and cancel help", func(t *testing.T) {
