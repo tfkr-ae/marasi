@@ -1,9 +1,11 @@
 package ledgerbench_test
 
 import (
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -17,13 +19,37 @@ import (
 // build in seconds under -race. The bench1m tag builds full-size bodies.
 var testMaxBody = 1 << 10
 
+const smallFixturePairs = 100
+
+var (
+	sharedSmallOnce sync.Once
+	sharedSmallDir  string
+	sharedSmallPath string
+	sharedSmallErr  error
+)
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if sharedSmallDir != "" {
+		_ = os.RemoveAll(sharedSmallDir)
+	}
+	os.Exit(code)
+}
+
 func buildSmall(t *testing.T) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "small.marasi")
-	if _, err := fixture.Build(path, fixture.Config{Seed: 1, Pairs: 100, MaxBody: testMaxBody}); err != nil {
-		t.Fatalf("building: %v", err)
+	sharedSmallOnce.Do(func() {
+		sharedSmallDir, sharedSmallErr = os.MkdirTemp("", "marasi-ledgerbench-small-*")
+		if sharedSmallErr != nil {
+			return
+		}
+		sharedSmallPath = filepath.Join(sharedSmallDir, "small.marasi")
+		_, sharedSmallErr = fixture.Build(sharedSmallPath, fixture.Config{Seed: 1, Pairs: smallFixturePairs, MaxBody: testMaxBody})
+	})
+	if sharedSmallErr != nil {
+		t.Fatalf("building: %v", sharedSmallErr)
 	}
-	return path
+	return sharedSmallPath
 }
 
 func open(t *testing.T, path string) *db.Repository {
@@ -96,8 +122,8 @@ func TestCloneProject(t *testing.T) {
 
 		original, _ := open(t, path).CountRows()
 		after, _ := cloned.CountRows()
-		if before != 100 || after != 101 || original != 100 {
-			t.Fatalf("\nwanted:\n100 then 101 in the clone, 100 in the original\ngot:\n%d then %d, %d", before, after, original)
+		if before != smallFixturePairs || after != smallFixturePairs+1 || original != smallFixturePairs {
+			t.Fatalf("\nwanted:\n%d then %d in the clone, %d in the original\ngot:\n%d then %d, %d", smallFixturePairs, smallFixturePairs+1, smallFixturePairs, before, after, original)
 		}
 	})
 }

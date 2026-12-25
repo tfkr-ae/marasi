@@ -60,6 +60,9 @@ func TestTrafficRepo_CountTraffic(t *testing.T) {
 	})
 
 	t.Run("should count exactly up to 100,000 and report capped above it", func(t *testing.T) {
+		if raceEnabled {
+			t.Skip("one goroutine seeding 100,000 rows; the race detector only slows SQLite")
+		}
 		repo, teardown := setupTestDB(t)
 		defer teardown()
 

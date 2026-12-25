@@ -147,6 +147,9 @@ func wantGroupCounts(matched map[uuid.UUID][]string, groups [][]string) []int {
 
 func TestCountTrafficMatchedIn(t *testing.T) {
 	t.Parallel()
+	if raceEnabled {
+		t.Skip("one goroutine sweeping matched_in queries; the race detector only slows SQLite")
+	}
 	repo, teardown := setupTestDB(t)
 	defer teardown()
 	ids := seedMatchedInCorpus(t, repo, 60)
