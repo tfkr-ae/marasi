@@ -27,7 +27,7 @@ jobs:
             exit 1
           fi
 
-  # The race tests in the same three jobs as CI (scripts/test-race.sh).
+  # The race tests in the same four jobs as CI (scripts/test-race.sh).
   test:
     name: test (${{ matrix.part }})
     needs: gate
@@ -35,7 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [proxy, service, rest]
+        part: [proxy, service, db, rest]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5

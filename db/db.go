@@ -57,6 +57,11 @@ var embeddedMigrationMeta = sync.OnceValues(func() (migrationMeta, error) {
 	return migrationMeta{names: names, latestVersion: latest}, nil
 })
 
+// newDBCreates counts brand-new database creations in this process. Short-lived
+// CLI processes that create only one project skip building emptyDBTemplate so
+// they do not pay for an extra temp file and journal-mode flip.
+var newDBCreates atomic.Int64
+
 // emptyDBTemplate builds a freshly migrated, reconciled, and optimized empty
 // SQLite database once per process so creating a new project or in-memory DB
 // does not replay every historical migration from scratch.
@@ -422,8 +427,10 @@ func New(name string, logger *slog.Logger, options ...Option) (*DB, error) {
 		if dsn, err = fileDSN(name); err != nil {
 			return nil, err
 		}
-		if tpl, tplErr := emptyDBTemplate(); tplErr == nil {
-			seeded = seedNewFile(name, tpl)
+		if _, statErr := os.Lstat(name); errors.Is(statErr, os.ErrNotExist) && newDBCreates.Add(1) > 1 {
+			if tpl, tplErr := emptyDBTemplate(); tplErr == nil {
+				seeded = seedNewFile(name, tpl)
+			}
 		}
 	}
 	writer, err := sqlx.Connect("sqlite", dsn+"?"+sqliteBasePragmas+"&_txlock=immediate")
@@ -435,7 +442,7 @@ func New(name string, logger *slog.Logger, options ...Option) (*DB, error) {
 	writer.SetMaxOpenConns(1)
 	writer.SetMaxIdleConns(1)
 
-	if !isFile {
+	if !isFile && newDBCreates.Add(1) > 1 {
 		if tpl, tplErr := emptyDBTemplate(); tplErr == nil {
 			if err := restoreInto(writer, tpl); err == nil {
 				seeded = true

@@ -7,16 +7,16 @@ on:
   pull_request:
 
 jobs:
-  # The race tests run in three jobs, one per part of scripts/test-race.sh,
-  # so the root package and service do not share a runner with each other
-  # or with the db race tests and their time does not swing with that load.
+  # The race tests run in four jobs, one per part of scripts/test-race.sh,
+  # so the root package, service, db, and the remaining packages each get a
+  # runner to themselves and their time does not swing with shared CPU load.
   test:
     name: test (${{ matrix.part }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        part: [proxy, service, rest]
+        part: [proxy, service, db, rest]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5

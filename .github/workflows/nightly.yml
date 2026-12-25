@@ -46,7 +46,7 @@ jobs:
             echo 'EOF'
           } >> "$GITHUB_OUTPUT"
 
-  # The race tests in the same three jobs as CI (scripts/test-race.sh).
+  # The race tests in the same four jobs as CI (scripts/test-race.sh).
   test:
     name: test (${{ matrix.part }})
     needs: prepare
@@ -55,7 +55,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [proxy, service, rest]
+        part: [proxy, service, db, rest]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5

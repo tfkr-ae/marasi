@@ -183,6 +183,8 @@ func TestNewProjectCopy(t *testing.T) {
 	if err := os.WriteFile(fresh, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// Ensure the template path is active even when this test runs alone.
+	newDBCreates.Add(1)
 	seeded := filepath.Join(t.TempDir(), "seeded.marasi")
 
 	want := dump(fresh)

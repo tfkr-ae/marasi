@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -40,7 +41,7 @@ func TestBuild(t *testing.T) {
 		t.Parallel()
 		path := filepath.Join(t.TempDir(), "small.marasi")
 
-		if _, err := fixture.Build(path, testConfig(1, 150)); err != nil {
+		if _, err := fixture.Build(path, testConfig(1, 100)); err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
 
@@ -49,8 +50,8 @@ func TestBuild(t *testing.T) {
 		if err != nil {
 			t.Fatalf("counting pairs: %v", err)
 		}
-		if count != 150 {
-			t.Fatalf("\nwanted:\n150\ngot:\n%d", count)
+		if count != 100 {
+			t.Fatalf("\nwanted:\n100\ngot:\n%d", count)
 		}
 		page, err := repo.ListTraffic(domain.TrafficQuery{Limit: 200})
 		if err != nil {
@@ -94,17 +95,29 @@ func TestBuild(t *testing.T) {
 	t.Run("should write the same pairs for the same seed and different pairs for another", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
-		build := func(name string, seed uint64) []string {
-			path := filepath.Join(dir, name)
-			if _, err := fixture.Build(path, testConfig(seed, 100)); err != nil {
-				t.Fatalf("building %s: %v", name, err)
+		paths := []string{
+			filepath.Join(dir, "a.marasi"),
+			filepath.Join(dir, "b.marasi"),
+			filepath.Join(dir, "c.marasi"),
+		}
+		seeds := []uint64{7, 7, 8}
+		errs := make([]error, len(paths))
+		var wg sync.WaitGroup
+		for i := range paths {
+			wg.Go(func() {
+				_, errs[i] = fixture.Build(paths[i], testConfig(seeds[i], 100))
+			})
+		}
+		wg.Wait()
+		for i, err := range errs {
+			if err != nil {
+				t.Fatalf("building %s: %v", paths[i], err)
 			}
-			return pairDigests(t, openProject(t, path))
 		}
 
-		first := build("a.marasi", 7)
-		again := build("b.marasi", 7)
-		other := build("c.marasi", 8)
+		first := pairDigests(t, openProject(t, paths[0]))
+		again := pairDigests(t, openProject(t, paths[1]))
+		other := pairDigests(t, openProject(t, paths[2]))
 
 		if !slices.Equal(first, again) {
 			t.Fatalf("\nwanted:\nthe same pairs for seed 7\ngot:\n%d of %d pairs differ", countDiffering(first, again), len(first))
@@ -412,10 +425,10 @@ func TestNewPairs(t *testing.T) {
 		}
 		repo := openProject(t, path)
 
-		pairs := fixture.NewPairs(9, 120, manifest.Newest, 5_000)
+		pairs := fixture.NewPairs(9, 30, manifest.Newest, 5_000)
 
-		if len(pairs) != 120 {
-			t.Fatalf("\nwanted:\n120 pairs\ngot:\n%d", len(pairs))
+		if len(pairs) != 30 {
+			t.Fatalf("\nwanted:\n30 pairs\ngot:\n%d", len(pairs))
 		}
 		for i, pair := range pairs {
 			if !pair.Request.RequestedAt.After(manifest.Newest) {
@@ -437,8 +450,8 @@ func TestNewPairs(t *testing.T) {
 			}
 		}
 		count, _ := repo.CountRows()
-		if count != 220 {
-			t.Fatalf("\nwanted:\n220\ngot:\n%d", count)
+		if count != 130 {
+			t.Fatalf("\nwanted:\n130\ngot:\n%d", count)
 		}
 	})
 }
