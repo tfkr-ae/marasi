@@ -182,12 +182,21 @@ func TestSitemapEvents(t *testing.T) {
 
 	t.Run("should not announce sitemap.changed when another job is rebuilt", func(t *testing.T) {
 		path := canonicalProjectPath(t, filepath.Join(t.TempDir(), "rebuild.marasi"))
+		seedUnindexedProject(t, path, 5)
 		server, lifecycle, subscriber := newIndexServer(t)
 		openProjectPath(t, lifecycle, path)
+		// The index_body_cut job runs last, so its completion ends the first open's jobs.
+		if !jobCompleted(subscriber, domain.JobIndexCut, 30*time.Second) {
+			t.Fatal("the first build did not complete")
+		}
 
-		requestControlAPI(server, http.MethodPost, "/jobs/traffic_index/rebuild", "")
-		if got := eventNamed(subscriber, "sitemap.changed", 300*time.Millisecond); got != "" {
-			t.Fatalf("\nwanted:\nno sitemap.changed\ngot:\n%q", got)
+		response := requestControlAPI(server, http.MethodPost, "/jobs/traffic_index/rebuild", "")
+		if response.Code != http.StatusAccepted {
+			t.Fatalf("\nwanted:\n202\ngot:\n%d %s", response.Code, response.Body.String())
+		}
+		events := strings.Join(eventsUntil(subscriber, "traffic.index_complete", 30*time.Second), "\n")
+		if !strings.Contains(events, "traffic.index_complete ") || strings.Contains(events, "sitemap.changed ") {
+			t.Fatalf("\nwanted:\nthe rebuild to complete with no sitemap.changed\ngot:\n%s", events)
 		}
 	})
 }

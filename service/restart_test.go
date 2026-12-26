@@ -118,7 +118,7 @@ func TestServiceRestartRefusals(t *testing.T) {
 		server, lifecycle := newRestartServer(t, listener)
 		var holdDone <-chan error
 		listener.onStop = func() {
-			_, holdDone = startCheckpointWebSocketHold(t, lifecycle.proxy)
+			_, _, holdDone = startCheckpointWebSocketHold(t, lifecycle.proxy)
 			waitForCheckpointItems(t, lifecycle.proxy, 1)
 		}
 

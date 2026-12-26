@@ -27,8 +27,9 @@ func TestTrafficGetParts(t *testing.T) {
 			RespondedAt: time.Date(2026, 1, 2, 3, 4, 6, 0, time.UTC),
 		},
 		Metadata: map[string]any{},
+		Note:     "<b>&</b>",
 	}
-	head := "{\"id\":\"0193802f-f0e7-73d9-a764-06d21e367809\",\"number\":0,\"note\":\"\",\"metadata\":{},\"highlight\":null,"
+	head := "{\"id\":\"0193802f-f0e7-73d9-a764-06d21e367809\",\"number\":0,\"note\":\"<b>&</b>\",\"metadata\":{},\"highlight\":null,"
 	tests := []struct {
 		name   string
 		query  string

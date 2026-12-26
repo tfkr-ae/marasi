@@ -514,20 +514,18 @@ func TestLaunchControlAPI_Raw(t *testing.T) {
 		// read_timeout_ms: 0
 		id0 := startLaunch(t, server, launchpadID, fmt.Sprintf(`{"mode":"raw","raw":%q,"target":{"host":%q,"port":%d,"tls":false},"read_timeout_ms":0}`, raw, host, port))
 		want0 := `launch.completed {"launch_id":"` + id0.String() + `","launchpad_id":"` + launchpadID.String() + `","status":"completed"}`
-		for {
-			got := nextEvent(subscriber, 5*time.Second)
-			if got == want0 {
-				break
+		for got := ""; got != want0; {
+			if got = nextEvent(subscriber, 5*time.Second); got == "" {
+				t.Fatalf("\nwanted:\n%s\ngot:\nno more events", want0)
 			}
 		}
 
 		// positive read_timeout_ms expiring with 0 bytes
 		idPos := startLaunch(t, server, launchpadID, fmt.Sprintf(`{"mode":"raw","raw":%q,"target":{"host":%q,"port":%d,"tls":false},"read_timeout_ms":100}`, raw, host, port))
 		wantPos := `launch.completed {"launch_id":"` + idPos.String() + `","launchpad_id":"` + launchpadID.String() + `","status":"completed"}`
-		for {
-			got := nextEvent(subscriber, 5*time.Second)
-			if got == wantPos {
-				break
+		for got := ""; got != wantPos; {
+			if got = nextEvent(subscriber, 5*time.Second); got == "" {
+				t.Fatalf("\nwanted:\n%s\ngot:\nno more events", wantPos)
 			}
 		}
 

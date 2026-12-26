@@ -136,8 +136,9 @@ func TestStreamMessageRoutes(t *testing.T) {
 		}{{decoded, "1:VARINT 1\n"}, {raw, nil}, {failed, nil}} {
 			var item map[string]any
 			response := requestControlAPI(server, http.MethodGet, path+"/"+test.id.String(), "")
-			if json.Unmarshal(response.Body.Bytes(), &item) != nil || item["text"] != test.text {
-				t.Errorf("the text form of %s\nwanted:\n%v\ngot:\n%s", test.id, test.text, response.Body)
+			err := json.Unmarshal(response.Body.Bytes(), &item)
+			if text, ok := item["text"]; response.Code != http.StatusOK || err != nil || !ok || text != test.text {
+				t.Errorf("the text form of %s\nwanted:\n200 %v\ngot:\n%d %s", test.id, test.text, response.Code, response.Body)
 			}
 		}
 	})

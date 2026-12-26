@@ -36,9 +36,9 @@ func TestCheckpointControlRoutes(t *testing.T) {
 	t.Run("should list held http items in hold order with raw included", func(t *testing.T) {
 		server, proxy := newCheckpointServer(t)
 		proxy.SetIntercept(true)
-		firstReq, firstID, firstDone := startCheckpointHTTPHold(t, proxy)
+		firstPair, firstID, firstDone := startCheckpointHTTPHold(t, proxy)
 		waitForCheckpointItems(t, proxy, 1)
-		secondReq, secondID, secondDone := startCheckpointHTTPHold(t, proxy)
+		secondPair, secondID, secondDone := startCheckpointHTTPHold(t, proxy)
 		waitForCheckpointItems(t, proxy, 2)
 		t.Cleanup(func() {
 			_ = proxy.DropCheckpoint(firstID)
@@ -47,8 +47,8 @@ func TestCheckpointControlRoutes(t *testing.T) {
 			drainCheckpointHold(t, secondDone)
 		})
 
-		firstRaw := dumpCheckpointRequest(t, firstReq)
-		secondRaw := dumpCheckpointRequest(t, secondReq)
+		firstRaw := dumpCheckpointRequest(t, firstPair.Request)
+		secondRaw := dumpCheckpointRequest(t, secondPair.Request)
 		want := fmt.Sprintf(
 			`{"items":[{"id":"%s","type":"request","raw":"%s","intercepted_at":"%s"},{"id":"%s","type":"request","raw":"%s","intercepted_at":"%s"}],"intercept":true,"websocket_intercept":false,"stream_intercept":false}`+"\n",
 			firstID, firstRaw, checkpointHeldAt(t, proxy, firstID), secondID, secondRaw, checkpointHeldAt(t, proxy, secondID),
@@ -60,9 +60,9 @@ func TestCheckpointControlRoutes(t *testing.T) {
 	t.Run("should filter list by kind and reject an unknown kind", func(t *testing.T) {
 		server, proxy := newCheckpointServer(t)
 		proxy.SetIntercept(true)
-		req, reqID, reqDone := startCheckpointHTTPHold(t, proxy)
+		pair, reqID, reqDone := startCheckpointHTTPHold(t, proxy)
 		waitForCheckpointItems(t, proxy, 1)
-		messageID, messageDone := startCheckpointWebSocketHold(t, proxy)
+		_, messageID, messageDone := startCheckpointWebSocketHold(t, proxy)
 		waitForCheckpointItems(t, proxy, 2)
 		t.Cleanup(func() {
 			_ = proxy.DropCheckpoint(reqID)
@@ -71,7 +71,7 @@ func TestCheckpointControlRoutes(t *testing.T) {
 			drainCheckpointHold(t, messageDone)
 		})
 
-		raw := dumpCheckpointRequest(t, req)
+		raw := dumpCheckpointRequest(t, pair.Request)
 		httpBody := fmt.Sprintf(
 			`{"items":[{"id":"%s","type":"request","raw":"%s","intercepted_at":"%s"}],"intercept":true,"websocket_intercept":false,"stream_intercept":false}`+"\n",
 			reqID, raw, checkpointHeldAt(t, proxy, reqID),
@@ -88,14 +88,14 @@ func TestCheckpointControlRoutes(t *testing.T) {
 	t.Run("should get one item without flags", func(t *testing.T) {
 		server, proxy := newCheckpointServer(t)
 		proxy.SetIntercept(true)
-		req, reqID, done := startCheckpointHTTPHold(t, proxy)
+		pair, reqID, done := startCheckpointHTTPHold(t, proxy)
 		waitForCheckpointItems(t, proxy, 1)
 		t.Cleanup(func() {
 			_ = proxy.DropCheckpoint(reqID)
 			drainCheckpointHold(t, done)
 		})
 
-		want := fmt.Sprintf(`{"id":"%s","type":"request","raw":"%s","intercepted_at":"%s"}`+"\n", reqID, dumpCheckpointRequest(t, req), checkpointHeldAt(t, proxy, reqID))
+		want := fmt.Sprintf(`{"id":"%s","type":"request","raw":"%s","intercepted_at":"%s"}`+"\n", reqID, dumpCheckpointRequest(t, pair.Request), checkpointHeldAt(t, proxy, reqID))
 		assertControlAPIResponse(t, requestControlAPI(server, http.MethodGet, "/checkpoint/"+reqID.String(), ""), http.StatusOK, want)
 		assertControlAPIResponse(t, requestControlAPI(server, http.MethodGet, "/checkpoint/not-a-uuid", ""), http.StatusBadRequest, `{"error":"bad_request"}`+"\n")
 		assertControlAPIResponse(t, requestControlAPI(server, http.MethodGet, "/checkpoint/0193802f-f0e7-73d9-a764-06d21e367809", ""), http.StatusNotFound, `{"error":"not_found"}`+"\n")
@@ -127,7 +127,7 @@ func TestCheckpointControlRoutes(t *testing.T) {
 		proxy.SetIntercept(true)
 		_, reqID, reqDone := startCheckpointHTTPHold(t, proxy)
 		waitForCheckpointItems(t, proxy, 1)
-		messageID, messageDone := startCheckpointWebSocketHold(t, proxy)
+		_, messageID, messageDone := startCheckpointWebSocketHold(t, proxy)
 		waitForCheckpointItems(t, proxy, 2)
 		drainCheckpointHeld(t, subscriber)
 		drainCheckpointHeld(t, subscriber)
@@ -196,13 +196,13 @@ func TestCheckpointControlRoutes(t *testing.T) {
 		_, firstID, firstDone := startCheckpointHTTPHold(t, proxy)
 		waitForCheckpointItems(t, proxy, 1)
 		drainCheckpointHeld(t, subscriber)
-		secondReq, secondID, secondDone := startCheckpointHTTPHold(t, proxy)
+		secondPair, secondID, secondDone := startCheckpointHTTPHold(t, proxy)
 		waitForCheckpointItems(t, proxy, 2)
 		drainCheckpointHeld(t, subscriber)
 
 		wantRemaining := fmt.Sprintf(
 			`{"items":[{"id":"%s","type":"request","raw":"%s","intercepted_at":"%s"}],"intercept":true,"websocket_intercept":false,"stream_intercept":false}`+"\n",
-			secondID, dumpCheckpointRequest(t, secondReq), checkpointHeldAt(t, proxy, secondID),
+			secondID, dumpCheckpointRequest(t, secondPair.Request), checkpointHeldAt(t, proxy, secondID),
 		)
 		assertControlAPIResponse(t, requestControlAPI(server, http.MethodPost, "/checkpoint/"+firstID.String()+"/drop", ""), http.StatusOK, wantRemaining)
 		if err := receiveCheckpointHold(t, firstDone); !errors.Is(err, errHoldDropped) {
@@ -274,7 +274,7 @@ func TestCheckpointControlRoutes(t *testing.T) {
 		subscriber := server.events.subscribe()
 		defer server.events.unsubscribe(subscriber)
 		proxy.SetIntercept(true)
-		_, reqID, done := startCheckpointHTTPHold(t, proxy)
+		pair, reqID, done := startCheckpointHTTPHold(t, proxy)
 		waitForCheckpointItems(t, proxy, 1)
 		drainCheckpointHeld(t, subscriber)
 
@@ -283,6 +283,9 @@ func TestCheckpointControlRoutes(t *testing.T) {
 			t.Fatalf("wanted: nil\ngot: %v", err)
 		}
 		assertEvent(t, subscriber, "checkpoint.forwarded", fmt.Sprintf(`{"id":"%s","type":"request","request_id":null,"reason":"forwarded"}`, reqID))
+		if !pair.InterceptResponse {
+			t.Fatal("\nwanted:\nthe pair marked to hold its response\ngot:\nnot marked")
+		}
 	})
 
 	t.Run("should reject intercept_response on a response item", func(t *testing.T) {
@@ -345,7 +348,7 @@ func TestCheckpointControlRoutes(t *testing.T) {
 		_, reqID, reqDone := startCheckpointHTTPHold(t, proxy)
 		waitForCheckpointItems(t, proxy, 1)
 		after := time.Now()
-		messageID, messageDone := startCheckpointWebSocketHold(t, proxy)
+		_, messageID, messageDone := startCheckpointWebSocketHold(t, proxy)
 		waitForCheckpointItems(t, proxy, 2)
 		t.Cleanup(func() {
 			_ = proxy.DropCheckpoint(reqID)
@@ -382,14 +385,14 @@ func TestCheckpointControlRoutes(t *testing.T) {
 		defer server.events.unsubscribe(subscriber)
 		proxy.SetIntercept(true)
 
-		req, reqID, done := startCheckpointHTTPHold(t, proxy)
+		pair, reqID, done := startCheckpointHTTPHold(t, proxy)
 		waitForCheckpointItems(t, proxy, 1)
 		t.Cleanup(func() {
 			_ = proxy.DropCheckpoint(reqID)
 			drainCheckpointHold(t, done)
 		})
 
-		want := fmt.Sprintf(`{"id":"%s","type":"request","raw":"%s","intercepted_at":"%s"}`, reqID, dumpCheckpointRequest(t, req), checkpointHeldAt(t, proxy, reqID))
+		want := fmt.Sprintf(`{"id":"%s","type":"request","raw":"%s","intercepted_at":"%s"}`, reqID, dumpCheckpointRequest(t, pair.Request), checkpointHeldAt(t, proxy, reqID))
 		waitCheckpointEvent(t, subscriber, "checkpoint.held", want)
 		assertControlAPIResponse(t, requestControlAPI(server, http.MethodGet, "/checkpoint/"+reqID.String(), ""), http.StatusOK, want+"\n")
 		assertNoEvent(t, subscriber)
@@ -399,7 +402,7 @@ func TestCheckpointControlRoutes(t *testing.T) {
 		server, proxy := newCheckpointServer(t)
 		subscriber := server.events.subscribe()
 		defer server.events.unsubscribe(subscriber)
-		messageID, done := startCheckpointWebSocketHold(t, proxy)
+		_, messageID, done := startCheckpointWebSocketHold(t, proxy)
 		waitForCheckpointItems(t, proxy, 1)
 		t.Cleanup(func() {
 			_ = proxy.DropCheckpoint(messageID)
@@ -420,7 +423,7 @@ func TestCheckpointControlRoutes(t *testing.T) {
 		server, proxy := newCheckpointServer(t)
 		subscriber := server.events.subscribe()
 		defer server.events.unsubscribe(subscriber)
-		messageID, done := startCheckpointWebSocketHold(t, proxy)
+		message, messageID, done := startCheckpointWebSocketHold(t, proxy)
 		waitForCheckpointItems(t, proxy, 1)
 		drainCheckpointHeld(t, subscriber)
 
@@ -431,13 +434,16 @@ func TestCheckpointControlRoutes(t *testing.T) {
 			t.Fatalf("wanted: nil\ngot: %v", err)
 		}
 		assertEvent(t, subscriber, "checkpoint.forwarded", fmt.Sprintf(`{"id":"%s","type":"websocket","request_id":"%s","reason":"forwarded"}`, messageID, uuid.MustParse("0193802f-f0e7-73d9-a764-06d21e36780a")))
+		if string(message.Payload) != "edited" || message.Opcode != marasiws.OpBinary {
+			t.Fatalf("\nwanted:\nedited with opcode %d\ngot:\n%s with opcode %d", marasiws.OpBinary, message.Payload, message.Opcode)
+		}
 	})
 
 	t.Run("should publish a websocket drop with its request_id", func(t *testing.T) {
 		server, proxy := newCheckpointServer(t)
 		subscriber := server.events.subscribe()
 		defer server.events.unsubscribe(subscriber)
-		messageID, done := startCheckpointWebSocketHold(t, proxy)
+		_, messageID, done := startCheckpointWebSocketHold(t, proxy)
 		waitForCheckpointItems(t, proxy, 1)
 		drainCheckpointHeld(t, subscriber)
 
@@ -451,7 +457,7 @@ func TestCheckpointControlRoutes(t *testing.T) {
 
 	t.Run("should reject intercept_response on a websocket item", func(t *testing.T) {
 		server, proxy := newCheckpointServer(t)
-		messageID, done := startCheckpointWebSocketHold(t, proxy)
+		_, messageID, done := startCheckpointWebSocketHold(t, proxy)
 		waitForCheckpointItems(t, proxy, 1)
 		t.Cleanup(func() {
 			_ = proxy.DropCheckpoint(messageID)
@@ -525,7 +531,7 @@ func TestCheckpointServiceStop(t *testing.T) {
 		_, reqID, reqDone := startCheckpointHTTPHold(t, proxy)
 		waitForCheckpointItems(t, proxy, 1)
 		drainCheckpointHeld(t, subscriber)
-		messageID, messageDone := startCheckpointWebSocketHold(t, proxy)
+		_, messageID, messageDone := startCheckpointWebSocketHold(t, proxy)
 		waitForCheckpointItems(t, proxy, 2)
 		drainCheckpointHeld(t, subscriber)
 
@@ -554,11 +560,11 @@ func TestCheckpointEventFrames(t *testing.T) {
 	defer stream.Body.Close()
 
 	proxy.SetIntercept(true)
-	req, reqID, done := startCheckpointHTTPHold(t, proxy)
+	pair, reqID, done := startCheckpointHTTPHold(t, proxy)
 	waitForCheckpointItems(t, proxy, 1)
 	wantHeld := fmt.Sprintf(
 		"event: checkpoint.held\ndata: {\"id\":\"%s\",\"type\":\"request\",\"raw\":\"%s\",\"intercepted_at\":\"%s\"}\n\n",
-		reqID, dumpCheckpointRequest(t, req), checkpointHeldAt(t, proxy, reqID),
+		reqID, dumpCheckpointRequest(t, pair.Request), checkpointHeldAt(t, proxy, reqID),
 	)
 	if got := readEventFrame(t, reader); got != wantHeld {
 		t.Fatalf("\nwanted:\n%s\ngot:\n%s", wantHeld, got)
@@ -637,14 +643,14 @@ func newCheckpointServer(t *testing.T) (*Server, *marasi.Proxy) {
 	return server, proxy
 }
 
-func startCheckpointHTTPHold(t *testing.T, proxy *marasi.Proxy) (*http.Request, uuid.UUID, <-chan error) {
+func startCheckpointHTTPHold(t *testing.T, proxy *marasi.Proxy) (*marasi.Pair, uuid.UUID, <-chan error) {
 	t.Helper()
 	return startCheckpointHTTPHoldContext(t, proxy, context.Background())
 }
 
 // startCheckpointHTTPHoldContext holds a request whose context is ctx, so cancelling
 // ctx stands in for its client leaving.
-func startCheckpointHTTPHoldContext(t *testing.T, proxy *marasi.Proxy, ctx context.Context) (*http.Request, uuid.UUID, <-chan error) {
+func startCheckpointHTTPHoldContext(t *testing.T, proxy *marasi.Proxy, ctx context.Context) (*marasi.Pair, uuid.UUID, <-chan error) {
 	t.Helper()
 	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "https://marasi.app", nil)
 	pair := marasi.NewTestPair(req)
@@ -655,7 +661,7 @@ func startCheckpointHTTPHoldContext(t *testing.T, proxy *marasi.Proxy, ctx conte
 	go func() {
 		done <- holdResult(pair, marasi.CheckpointRequestModifier(proxy, pair))
 	}()
-	return req, pair.ID, done
+	return pair, pair.ID, done
 }
 
 func startCheckpointHTTPResponseHold(t *testing.T, proxy *marasi.Proxy) (uuid.UUID, <-chan error) {
@@ -682,7 +688,7 @@ func startCheckpointHTTPResponseHold(t *testing.T, proxy *marasi.Proxy) (uuid.UU
 // checkpointMessageHeldAt is the intercepted_at of the message startCheckpointWebSocketHold holds.
 const checkpointMessageHeldAt = "2026-10-31T09:00:00Z"
 
-func startCheckpointWebSocketHold(t *testing.T, proxy *marasi.Proxy) (uuid.UUID, <-chan error) {
+func startCheckpointWebSocketHold(t *testing.T, proxy *marasi.Proxy) (*marasiws.Message, uuid.UUID, <-chan error) {
 	t.Helper()
 	messageID := uuid.MustParse("0193802f-f0e7-73d9-a764-06d21e36780b")
 	message := &marasiws.Message{
@@ -705,7 +711,7 @@ func startCheckpointWebSocketHold(t *testing.T, proxy *marasi.Proxy) (uuid.UUID,
 			_ = proxy.OnWebSocketIntercept(snapshot)
 		})
 	}()
-	return messageID, done
+	return message, messageID, done
 }
 
 func waitForCheckpointItems(t *testing.T, proxy *marasi.Proxy, n int) {
