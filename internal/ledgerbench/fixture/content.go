@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
-	"strconv"
 	"strings"
 
 	"github.com/klauspost/compress/zstd"
@@ -169,8 +168,6 @@ func uuidString(rng *rand.Rand) string {
 	h := hexString(rng, 32)
 	return h[0:8] + "-" + h[8:12] + "-4" + h[13:16] + "-a" + h[17:20] + "-" + h[20:32]
 }
-
-func itoa(n int) string { return strconv.Itoa(n) }
 
 // capitalize upper-cases the first letter of an ASCII word.
 func capitalize(s string) string {

@@ -54,7 +54,7 @@
 //   - Any other case is a sub-benchmark of the Benchmark function for its
 //     area, or a new Benchmark function: get the project with
 //     benchProject(b), open what it needs, and call Measure or MeasureCold
-//     with the case's ledgerbench.Target. Mark (P) cases Pathological.
+//     with the case's ledgerbench.Target.
 //   - When the case needs a fact the fixture does not plant yet, add it to
 //     fixture.Manifest and plant it in the generator.
 //
@@ -65,7 +65,6 @@
 package ledgerbench_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -74,7 +73,6 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -325,13 +323,13 @@ var queryCases = []queryCase{
 	// Case 5: the newest 1% (10k at 1M) and 10% (100k at 1M) all excluded.
 	{"05-newest-1pct-excluded-exact", excludedStretch(100, stretchTypes), ledgerbench.Target{Max: ms(150)}},
 	{"05-newest-1pct-excluded-major", excludedStretch(100, stretchMajorForms), ledgerbench.Target{Max: ms(150)}},
-	{"05-newest-10pct-excluded-exact", excludedStretch(10, stretchTypes), ledgerbench.Target{Max: ms(500), Pathological: true}},
-	{"05-newest-10pct-excluded-major", excludedStretch(10, stretchMajorForms), ledgerbench.Target{Max: ms(500), Pathological: true}},
+	{"05-newest-10pct-excluded-exact", excludedStretch(10, stretchTypes), ledgerbench.Target{Max: ms(500)}},
+	{"05-newest-10pct-excluded-major", excludedStretch(10, stretchMajorForms), ledgerbench.Target{Max: ms(500)}},
 	// Case 6: pairs with no content type are never excluded, so
 	// status_code >= 0 leaves out the in-flight ones and the result is empty.
 	{"06-every-pair-excluded", func(p *project) domain.TrafficQuery {
 		return domain.TrafficQuery{Text: "status_code >= 0", Exclusion: p.contentTypes}
-	}, ledgerbench.Target{Max: 3 * time.Second, Pathological: true}},
+	}, ledgerbench.Target{Max: 3 * time.Second}},
 	{"07-sparse-host-spread", text("host = %q", func(m *fixture.Manifest) any { return m.SpreadHost }), ledgerbench.Target{Max: ms(150)}},
 	{"08-sparse-host-old", text("host = %q", func(m *fixture.Manifest) any { return m.OldHost }), ledgerbench.Target{Max: ms(150)}},
 	{"08-sparse-host-old-under-a-page", text("host = %q", func(m *fixture.Manifest) any { return m.RareOldHost }),
@@ -340,7 +338,7 @@ var queryCases = []queryCase{
 	{"09-host-wildcard-dense", text("host = %q", func(m *fixture.Manifest) any { return m.DenseHostPattern }), ledgerbench.Target{Max: ms(150)}},
 	{"09-host-negation-dense", text("host != %q", func(m *fixture.Manifest) any { return m.DominantHost }), ledgerbench.Target{Max: ms(150)}},
 	{"09-host-wildcard-sparse", text("host = %q", func(m *fixture.Manifest) any { return m.SparseHostPattern }),
-		ledgerbench.Target{Max: 3 * time.Second, Pathological: true}},
+		ledgerbench.Target{Max: 3 * time.Second}},
 	{"10-server-errors", text("status_code >= 500"), ledgerbench.Target{Max: ms(150)}},
 	{"11-highlight-old-cluster", text("highlight = %d", func(m *fixture.Manifest) any { return m.OldHighlight }),
 		ledgerbench.Target{Max: ms(50)}},
@@ -354,22 +352,22 @@ var queryCases = []queryCase{
 	{"14-requested-at-yesterday", text("requested_at >= %q AND requested_at < %q",
 		func(m *fixture.Manifest) any { return m.Newest.Add(-48 * time.Hour).Format(time.RFC3339) },
 		func(m *fixture.Manifest) any { return m.Newest.Add(-24 * time.Hour).Format(time.RFC3339) }),
-		ledgerbench.Target{Max: ms(500), Pathological: true}},
+		ledgerbench.Target{Max: ms(500)}},
 	{"13-metadata-extension", text("metadata.extension = %q", func(m *fixture.Manifest) any { return m.RareExtension }),
-		ledgerbench.Target{Max: 3 * time.Second, Pathological: true}},
+		ledgerbench.Target{Max: 3 * time.Second}},
 	{"15-rare-text", text("%q", func(m *fixture.Manifest) any { return m.RareTerm }), ledgerbench.Target{Max: ms(50)}},
 	{"16-common-text-term", text("%s", func(m *fixture.Manifest) any { return m.CommonTerm }),
-		ledgerbench.Target{Max: ms(500), Pathological: true}},
+		ledgerbench.Target{Max: ms(500)}},
 	{"16-common-text-phrase", text("response_head:%q", func(m *fixture.Manifest) any { return m.CommonPhrase }),
-		ledgerbench.Target{Max: ms(500), Pathological: true}},
+		ledgerbench.Target{Max: ms(500)}},
 	{"17-text-and-sparse-host", text("%s AND host = %q",
 		func(m *fixture.Manifest) any { return m.CommonTerm }, func(m *fixture.Manifest) any { return m.OldHost }),
-		ledgerbench.Target{Max: time.Second, Pathological: true}},
+		ledgerbench.Target{Max: time.Second}},
 	{"17-not-text", text("NOT %s", func(m *fixture.Manifest) any { return m.CommonTerm }),
-		ledgerbench.Target{Max: time.Second, Pathological: true}},
+		ledgerbench.Target{Max: time.Second}},
 	{"17-text-and-exclusion", func(p *project) domain.TrafficQuery {
 		return domain.TrafficQuery{Text: p.manifest.CommonTerm, Exclusion: fixture.SeedExclusion}
-	}, ledgerbench.Target{Max: time.Second, Pathological: true}},
+	}, ledgerbench.Target{Max: time.Second}},
 	// Ticket 07 makes a top-level OR of index-driven branches a UNION.
 	{"18-host-or-note", text("host = %q OR note:%q",
 		func(m *fixture.Manifest) any { return m.RareOldHost }, func(m *fixture.Manifest) any { return m.RareNoteTerm }),
@@ -384,12 +382,12 @@ var queryCases = []queryCase{
 	}), ledgerbench.Target{Max: ms(150)}},
 	{"regex-structured-sparse", text("regex(host, %q)", func(m *fixture.Manifest) any {
 		return regexp.QuoteMeta(strings.TrimPrefix(m.SparseHostPattern, "*")) + "$"
-	}), ledgerbench.Target{Max: 3 * time.Second, Pathological: true}},
+	}), ledgerbench.Target{Max: 3 * time.Second}},
 	// A metadata key is not indexed either, so a rare value checks every
 	// pair, as 13-metadata-extension does.
 	{"regex-metadata-rare", text("regex(metadata.extension, %q)", func(m *fixture.Manifest) any {
 		return "^" + regexp.QuoteMeta(m.RareExtension) + "$"
-	}), ledgerbench.Target{Max: 3 * time.Second, Pathological: true}},
+	}), ledgerbench.Target{Max: 3 * time.Second}},
 	// regex(...) on a body: the trigram index finds the candidates, and
 	// the pattern settles each one over its decoded body.
 	{"regex-body-rare", text("regex(response_body, %q)", func(m *fixture.Manifest) any {
@@ -398,12 +396,12 @@ var queryCases = []queryCase{
 	// The manifest's common term is in heads, not bodies. Every fixture JSON
 	// body has e-mail addresses at example.com: about 37% of bodies.
 	{"regex-body-common", text("regex(response_body, %q)", commonBodyPattern),
-		ledgerbench.Target{Max: ms(500), Pathological: true}},
+		ledgerbench.Target{Max: ms(500)}},
 	{"regex-body-not", text("NOT regex(response_body, %q)", commonBodyPattern),
-		ledgerbench.Target{Max: time.Second, Pathological: true}},
+		ledgerbench.Target{Max: time.Second}},
 	{"regex-body-large-program", text("regex(response_body, %q)", func(m *fixture.Manifest) any {
 		return regexp.QuoteMeta(m.RareTerm) + `(a|b){1000}`
-	}), ledgerbench.Target{Max: ms(500), Pathological: true}},
+	}), ledgerbench.Target{Max: ms(500)}},
 
 	// Universal Ledger search (bare text across all sources, explicit finding,
 	// test_case, websocket_message, stream_message, and multi-source matched_in).
@@ -487,12 +485,7 @@ func BenchmarkQuery(b *testing.B) {
 		b.Run(c.name+"/service", func(b *testing.B) {
 			target := trafficURL(query)
 			ledgerbench.Measure(b, c.target, func() error {
-				response := httptest.NewRecorder()
-				server.ServeHTTP(response, httptest.NewRequest(http.MethodGet, target, nil))
-				if response.Code != http.StatusOK {
-					return fmt.Errorf("GET %s: %d %s", target, response.Code, response.Body)
-				}
-				return nil
+				return serve(server, http.MethodGet, target, "")
 			})
 		})
 	}
@@ -542,12 +535,7 @@ func BenchmarkScopedMessageQuery(b *testing.B) {
 			}
 			target := fmt.Sprintf("/websocket/%s/message?%s", m.HighVolumeWSConnection, values.Encode())
 			ledgerbench.Measure(b, c.target, func() error {
-				response := httptest.NewRecorder()
-				server.ServeHTTP(response, httptest.NewRequest(http.MethodGet, target, nil))
-				if response.Code != http.StatusOK {
-					return fmt.Errorf("GET %s: %d %s", target, response.Code, response.Body)
-				}
-				return nil
+				return serve(server, http.MethodGet, target, "")
 			})
 		})
 	}
@@ -585,12 +573,7 @@ func BenchmarkScopedMessageQuery(b *testing.B) {
 			}
 			target := fmt.Sprintf("/stream/%s/message?%s", c.pairID, values.Encode())
 			ledgerbench.Measure(b, c.target, func() error {
-				response := httptest.NewRecorder()
-				server.ServeHTTP(response, httptest.NewRequest(http.MethodGet, target, nil))
-				if response.Code != http.StatusOK {
-					return fmt.Errorf("GET %s: %d %s", target, response.Code, response.Body)
-				}
-				return nil
+				return serve(server, http.MethodGet, target, "")
 			})
 		})
 	}
@@ -644,20 +627,25 @@ func BenchmarkSort(b *testing.B) {
 
 	// Case 30: a sort with a filter.
 	denseType := ""
-	if counts, err := repo.CountContentTypes(); err == nil {
-		top := 0
-		for _, count := range counts.Counts {
-			if count.ContentType != "" && count.Count > top {
-				denseType, top = count.ContentType, count.Count
-			}
+	counts, err := repo.CountContentTypes()
+	if err != nil {
+		b.Fatal(err)
+	}
+	top := 0
+	for _, count := range counts.Counts {
+		if count.ContentType != "" && count.Count > top {
+			denseType, top = count.ContentType, count.Count
 		}
+	}
+	if denseType == "" {
+		b.Fatal("the fixture has no content type to filter by")
 	}
 	cases = append(cases,
 		sortCase{"30-status-asc-sparse-host", domain.TrafficQuery{OrderBy: "status_code", Text: fmt.Sprintf("host = %q", p.manifest.SpreadHost)}, within},
 		sortCase{"30-length-desc-dense-type", domain.TrafficQuery{OrderBy: "length desc", Text: fmt.Sprintf("content_type = %q", denseType)}, within},
 		sortCase{"30-host-asc-highlight-any", domain.TrafficQuery{OrderBy: "host", Text: "highlight:*"}, within},
 		sortCase{"30-length-desc-common-text", domain.TrafficQuery{OrderBy: "length desc", Text: p.manifest.CommonTerm},
-			ledgerbench.Target{Max: ms(500), Pathological: true}},
+			ledgerbench.Target{Max: ms(500)}},
 	)
 
 	// Case 31: a backward page from an anchor halfway through a sorted
@@ -696,12 +684,7 @@ func BenchmarkSort(b *testing.B) {
 		b.Run(c.name+"/service", func(b *testing.B) {
 			target := trafficURL(c.query)
 			ledgerbench.Measure(b, c.target, func() error {
-				response := httptest.NewRecorder()
-				server.ServeHTTP(response, httptest.NewRequest(http.MethodGet, target, nil))
-				if response.Code != http.StatusOK {
-					return fmt.Errorf("GET %s: %d %s", target, response.Code, response.Body)
-				}
-				return nil
+				return serve(server, http.MethodGet, target, "")
 			})
 		})
 	}
@@ -732,7 +715,7 @@ func BenchmarkOpen(b *testing.B) {
 	// Case 2: the traffic index job was reset, as an upgrade that changes a
 	// job's version resets it. Migrations are already applied.
 	b.Run("02-after-upgrade", func(b *testing.B) {
-		ledgerbench.MeasureCold(b, ledgerbench.Target{Max: ms(500), Pathological: true}, openAndList(unindexedProject(b, p), seed))
+		ledgerbench.MeasureCold(b, ledgerbench.Target{Max: ms(500)}, openAndList(unindexedProject(b, p), seed))
 	})
 	// Case 3, connection-cold: the first query of a session.
 	b.Run("03-unfiltered-cold", func(b *testing.B) {
@@ -782,12 +765,7 @@ func BenchmarkCountContentTypes(b *testing.B) {
 	})
 	b.Run("20-count-content-types/service", func(b *testing.B) {
 		ledgerbench.Measure(b, ledgerbench.Target{Max: ms(150)}, func() error {
-			response := httptest.NewRecorder()
-			server.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/traffic/content-types", nil))
-			if response.Code != http.StatusOK {
-				return fmt.Errorf("GET /traffic/content-types: %d %s", response.Code, response.Body)
-			}
-			return nil
+			return serve(server, http.MethodGet, "/traffic/content-types", "")
 		})
 	})
 }
@@ -803,7 +781,7 @@ func BenchmarkRegexCount(b *testing.B) {
 	repo := openRepo(b, p.path)
 	server := service.NewServer(&marasi.Proxy{TrafficRepo: repo}, nil, nil, func() {}, "bench", "bench", p.path)
 	text := fmt.Sprintf("regex(response_body, %q)", commonBodyPattern(p.manifest))
-	target := ledgerbench.Target{Max: 10 * time.Second, Pathological: true}
+	target := ledgerbench.Target{Max: 10 * time.Second}
 	for _, c := range []struct {
 		name string
 		repo func() error
@@ -825,12 +803,7 @@ func BenchmarkRegexCount(b *testing.B) {
 		b.Run(c.name+"/repo", func(b *testing.B) { ledgerbench.Measure(b, target, c.repo) })
 		b.Run(c.name+"/service", func(b *testing.B) {
 			ledgerbench.Measure(b, target, func() error {
-				response := httptest.NewRecorder()
-				server.ServeHTTP(response, httptest.NewRequest(http.MethodGet, c.url, nil))
-				if response.Code != http.StatusOK {
-					return fmt.Errorf("GET %s: %d %s", c.url, response.Code, response.Body)
-				}
-				return nil
+				return serve(server, http.MethodGet, c.url, "")
 			})
 		})
 	}
@@ -856,7 +829,7 @@ func BenchmarkMatchedInCount(b *testing.B) {
 	p := benchProject(b)
 	repo := openRepo(b, p.path)
 	server := service.NewServer(&marasi.Proxy{TrafficRepo: repo}, nil, nil, func() {}, "bench", "bench", p.path)
-	common := ledgerbench.Target{Max: 3 * time.Second, Pathological: true}
+	common := ledgerbench.Target{Max: 3 * time.Second}
 	rare := ledgerbench.Target{Max: ms(150)}
 	for _, c := range []struct {
 		name   string
@@ -890,12 +863,7 @@ func BenchmarkMatchedInCount(b *testing.B) {
 		})
 		b.Run(c.name+"/service", func(b *testing.B) {
 			ledgerbench.Measure(b, c.target, func() error {
-				response := httptest.NewRecorder()
-				server.ServeHTTP(response, httptest.NewRequest(http.MethodGet, target, nil))
-				if response.Code != http.StatusOK {
-					return fmt.Errorf("GET %s: %d %s", target, response.Code, response.Body)
-				}
-				return nil
+				return serve(server, http.MethodGet, target, "")
 			})
 		})
 	}
@@ -988,10 +956,10 @@ func BenchmarkSitemap(b *testing.B) {
 		text   string
 		target ledgerbench.Target
 	}{
-		{"21-query-sparse-host-root", "", fmt.Sprintf("host = %q", spread), ledgerbench.Target{Max: ms(500), Pathological: true}},
+		{"21-query-sparse-host-root", "", fmt.Sprintf("host = %q", spread), ledgerbench.Target{Max: ms(500)}},
 		{"21-query-sparse-host-origin", domain.SitemapLeaf("https", spread, "/"), fmt.Sprintf("host = %q", spread),
-			ledgerbench.Target{Max: ms(500), Pathological: true}},
-		{"21-query-common-text-root", "", p.manifest.CommonTerm, ledgerbench.Target{Max: 3 * time.Second, Pathological: true}},
+			ledgerbench.Target{Max: ms(500)}},
+		{"21-query-common-text-root", "", p.manifest.CommonTerm, ledgerbench.Target{Max: 3 * time.Second}},
 	}
 	for _, c := range queryCases {
 		b.Run(c.name, func(b *testing.B) {
@@ -1009,7 +977,7 @@ func BenchmarkSitemap(b *testing.B) {
 	// time the read keeps going after the client leaves, plus 50 ms.
 	b.Run("21-query-common-text-cancelled", func(b *testing.B) {
 		query := domain.SelectionQuery{Text: p.manifest.CommonTerm, AsOf: *newest.AsOf}
-		ledgerbench.Measure(b, ledgerbench.Target{Max: ms(100), Pathological: true}, func() error {
+		ledgerbench.Measure(b, ledgerbench.Target{Max: ms(100)}, func() error {
 			ctx, cancel := context.WithTimeout(context.Background(), ms(50))
 			defer cancel()
 			_, err := repo.ListSitemapChildren(ctx, domain.SitemapQuery{Query: &query, Limit: domain.MaxSitemapPage})
@@ -1094,8 +1062,6 @@ type bulkCase struct {
 	target  ledgerbench.Target
 }
 
-func highlightOf(h int) *int { return &h }
-
 // bulkHighlight runs c through the Repository.
 func bulkHighlight(repo *db.Repository, c bulkCase) (int, error) {
 	if c.h == nil {
@@ -1105,7 +1071,7 @@ func bulkHighlight(repo *db.Repository, c bulkCase) (int, error) {
 }
 
 // bulkHighlightRequest is c's POST /traffic/bulk/highlight body.
-func bulkHighlightRequest(b *testing.B, c bulkCase) []byte {
+func bulkHighlightRequest(b *testing.B, c bulkCase) string {
 	b.Helper()
 	selection := map[string]any{"ids": c.sel.IDs}
 	if c.sel.Query != nil {
@@ -1115,12 +1081,15 @@ func bulkHighlightRequest(b *testing.B, c bulkCase) []byte {
 	if err != nil {
 		b.Fatal(err)
 	}
-	return body
+	return string(body)
 }
 
-// spreadIDs returns count ids of pairs with no highlight, spread evenly over
-// the project, oldest first.
-func spreadIDs(b *testing.B, path string, count int) []uuid.UUID {
+// noHighlight narrows spreadIDs to pairs with no highlight.
+const noHighlight = "WHERE id NOT IN (SELECT request_id FROM pair_highlight)"
+
+// spreadIDs returns count ids of the pairs where, a WHERE clause or empty,
+// selects, spread evenly over the project, oldest first.
+func spreadIDs(b *testing.B, path string, count int, where string) []uuid.UUID {
 	b.Helper()
 	conn, err := db.New(path, quiet())
 	if err != nil {
@@ -1128,8 +1097,7 @@ func spreadIDs(b *testing.B, path string, count int) []uuid.UUID {
 	}
 	defer conn.Close()
 	var ids []uuid.UUID
-	if err := conn.Reader().Select(&ids, `SELECT id FROM request
-		WHERE id NOT IN (SELECT request_id FROM pair_highlight) ORDER BY id`); err != nil {
+	if err := conn.Reader().Select(&ids, "SELECT id FROM request "+where+" ORDER BY id"); err != nil {
 		b.Fatal(err)
 	}
 	step := max(1, len(ids)/count)
@@ -1183,21 +1151,21 @@ func BenchmarkBulkHighlight(b *testing.B) {
 	asOf := *page.AsOf
 	denseFrom := requestedAtBack(b, path, min(10_000, n/2))
 
-	ids10k := spreadIDs(b, path, min(10_000, n/2))
-	ids50k := spreadIDs(b, path, min(50_000, n/2))
+	ids10k := spreadIDs(b, path, min(10_000, n/2), noHighlight)
+	ids50k := spreadIDs(b, path, min(50_000, n/2), noHighlight)
 	byIDs := func(ids []uuid.UUID) domain.Selection { return domain.Selection{IDs: ids} }
 	byQuery := func(text string) domain.Selection {
 		return domain.Selection{Query: &domain.SelectionQuery{Text: text, AsOf: asOf}}
 	}
 	cases := []bulkCase{
-		{"23-ids-first-time", byIDs(ids10k), clear, highlightOf(5), ledgerbench.Target{Max: ms(500)}},
-		{"23-ids-rehighlight", byIDs(ids10k), setTo(5), highlightOf(6), ledgerbench.Target{Max: ms(500)}},
+		{"23-ids-first-time", byIDs(ids10k), clear, new(5), ledgerbench.Target{Max: ms(500)}},
+		{"23-ids-rehighlight", byIDs(ids10k), setTo(5), new(6), ledgerbench.Target{Max: ms(500)}},
 		{"23-ids-clear", byIDs(ids10k), setTo(5), nil, ledgerbench.Target{Max: ms(500)}},
-		{"24-query-dense", byQuery(fmt.Sprintf("requested_at >= %q", denseFrom.Format(time.RFC3339Nano))), clear, highlightOf(5),
+		{"24-query-dense", byQuery(fmt.Sprintf("requested_at >= %q", denseFrom.Format(time.RFC3339Nano))), clear, new(5),
 			ledgerbench.Target{Max: ms(500)}},
-		{"24-query-sparse", byQuery(fmt.Sprintf("launchpad = %q", p.manifest.BigLaunchpad)), clear, highlightOf(5),
-			ledgerbench.Target{Max: 3 * time.Second, Pathological: true}},
-		{"24-ids-50k", byIDs(ids50k), clear, highlightOf(5), ledgerbench.Target{Max: ms(500)}},
+		{"24-query-sparse", byQuery(fmt.Sprintf("launchpad = %q", p.manifest.BigLaunchpad)), clear, new(5),
+			ledgerbench.Target{Max: 3 * time.Second}},
+		{"24-ids-50k", byIDs(ids50k), clear, new(5), ledgerbench.Target{Max: ms(500)}},
 	}
 	for _, c := range cases {
 		prepare := func() error { return c.prepare(repo, c.sel) }
@@ -1210,12 +1178,7 @@ func BenchmarkBulkHighlight(b *testing.B) {
 		b.Run(c.name+"/service", func(b *testing.B) {
 			body := bulkHighlightRequest(b, c)
 			ledgerbench.MeasurePrepared(b, c.target, prepare, func() (func(), error) {
-				response := httptest.NewRecorder()
-				server.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/traffic/bulk/highlight", bytes.NewReader(body)))
-				if response.Code != http.StatusOK {
-					return nil, fmt.Errorf("POST /traffic/bulk/highlight: %d %s", response.Code, response.Body)
-				}
-				return nil, nil
+				return nil, serve(server, http.MethodPost, "/traffic/bulk/highlight", body)
 			})
 		})
 	}
@@ -1246,7 +1209,7 @@ func BenchmarkUnderLoad(b *testing.B) {
 	b.Run("26-bulk-highlight", func(b *testing.B) {
 		path := cloneOf(b, p.path)
 		repo := openRepo(b, path)
-		sel := domain.Selection{IDs: spreadIDs(b, path, min(10_000, p.manifest.Pairs/2))}
+		sel := domain.Selection{IDs: spreadIDs(b, path, min(10_000, p.manifest.Pairs/2), noHighlight)}
 		ctx, stop := context.WithCancel(context.Background())
 		var wg sync.WaitGroup
 		var bulkErr error
@@ -1398,7 +1361,7 @@ func BenchmarkMetadataKey(b *testing.B) {
 			asOf = page.Items[0].ID
 			return nil
 		}
-		ledgerbench.MeasurePrepared(b, ledgerbench.Target{Max: 3 * time.Second, Pathological: true}, restore, func() (func(), error) {
+		ledgerbench.MeasurePrepared(b, ledgerbench.Target{Max: 3 * time.Second}, restore, func() (func(), error) {
 			sel := domain.Selection{Query: &domain.SelectionQuery{Text: `metadata.highlight:*`, AsOf: asOf}}
 			count, err := repo.ClearMetadataKey(sel, "highlight")
 			if err == nil && count != len(highlighted) {

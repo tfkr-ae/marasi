@@ -138,7 +138,7 @@ func BenchmarkScopeStatus(b *testing.B) {
 	// some are.
 	b.Run("scope-rule-edit-to-query", func(b *testing.B) {
 		enabled := true
-		ledgerbench.Measure(b, ledgerbench.Target{Max: ms(500), Pathological: true}, func() error {
+		ledgerbench.Measure(b, ledgerbench.Target{Max: ms(500)}, func() error {
 			enabled = !enabled
 			if _, err := store.UpdateRule(scope.ProjectActor, cdn, scope.RuleChange{Enabled: &enabled}); err != nil {
 				return err
