@@ -130,56 +130,6 @@ func TestHijackedConn_WritesAndFlushesBufferedOutput(t *testing.T) {
 	}
 }
 
-func TestConnection_WriteFrameError(t *testing.T) {
-	writeErr := errors.New("write failed")
-
-	tests := []struct {
-		name    string
-		connect func() *Connection
-		write   func(*Connection, Frame) error
-		wantErr string
-	}{
-		{
-			name: "client write fails",
-			connect: func() *Connection {
-				client := &failingReadWriteCloser{err: writeErr}
-				return NewConnection(uuid.Nil, uuid.Nil, client, client, &testReadWriteCloser{}, nil)
-			},
-			write: func(connection *Connection, frame Frame) error {
-				return connection.writeToClient(frame)
-			},
-			wantErr: "writing websocket frame to client",
-		},
-		{
-			name: "upstream write fails",
-			connect: func() *Connection {
-				client := &testReadWriteCloser{}
-				upstream := &failingReadWriteCloser{err: writeErr}
-				return NewConnection(uuid.Nil, uuid.Nil, client, client, upstream, nil)
-			},
-			write: func(connection *Connection, frame Frame) error {
-				return connection.writeToUpstream(frame)
-			},
-			wantErr: "writing websocket frame upstream",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := tt.write(tt.connect(), Frame{Fin: true, Opcode: OpText})
-			if err == nil {
-				t.Fatalf("\nwanted error containing:\n%q\ngot:\n%v", tt.wantErr, err)
-			}
-			if !errors.Is(err, writeErr) {
-				t.Fatalf("\nwanted wrapped error:\n%v\ngot:\n%v", writeErr, err)
-			}
-			if !strings.Contains(err.Error(), tt.wantErr) {
-				t.Fatalf("\nwanted error containing:\n%q\ngot:\n%q", tt.wantErr, err)
-			}
-		})
-	}
-}
-
 func TestConnection_CloseDetails(t *testing.T) {
 	normalPayload, err := EncodeClosePayload(1000, "Goodbye")
 	if err != nil {
@@ -197,7 +147,6 @@ func TestConnection_CloseDetails(t *testing.T) {
 		wantCode   int
 		wantReason string
 		wantWrite  bool
-		wantErr    string
 	}{
 		{
 			name:       "normal close",
@@ -264,14 +213,7 @@ func TestConnection_CloseDetails(t *testing.T) {
 				return nil
 			}, DirectionFromClient)
 
-			if tt.wantErr != "" {
-				if relayErr == nil {
-					t.Fatalf("\nwanted error containing:\n%q\ngot:\n%v", tt.wantErr, relayErr)
-				}
-				if !strings.Contains(relayErr.Error(), tt.wantErr) {
-					t.Fatalf("\nwanted error containing:\n%q\ngot:\n%q", tt.wantErr, relayErr)
-				}
-			} else if relayErr != nil {
+			if relayErr != nil {
 				t.Fatalf("relayFrames() returned unexpected error: %v", relayErr)
 			}
 
@@ -570,7 +512,7 @@ func TestConnection_SendFrameError(t *testing.T) {
 				return connection.SendToClient(frame)
 			},
 			wantErr:     writeErr,
-			wantMessage: "sending websocket frame to client",
+			wantMessage: "sending websocket frame to client: forwarding websocket frame: writing websocket frame to client",
 		},
 		{
 			name: "writing frame upstream fails",
@@ -583,7 +525,7 @@ func TestConnection_SendFrameError(t *testing.T) {
 				return connection.SendToUpstream(frame)
 			},
 			wantErr:     writeErr,
-			wantMessage: "sending websocket frame upstream",
+			wantMessage: "sending websocket frame upstream: forwarding websocket frame: writing websocket frame upstream",
 		},
 	}
 

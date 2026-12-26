@@ -97,13 +97,6 @@ type leg struct {
 	closeSent atomic.Bool
 }
 
-// writeFrames writes frames to the peer. Frames the peer may no longer get
-// are dropped (see forward).
-func (l *leg) writeFrames(frames ...Frame) error {
-	_, err := l.forward(frames...)
-	return err
-}
-
 // forward writes the frames of one message to the peer. Nothing goes out
 // after the proxy's own close, and only a close after any other close; it
 // then reports false.
@@ -246,7 +239,7 @@ func (in *inbound) control(frame Frame, length int64) (stop bool, err error) {
 func (in *inbound) data(frame Frame, length int64) error {
 	if in.discarding || in.c.closing.Load() {
 		// The proxy sent its own close: nothing more goes to either peer.
-		in.dropPending()
+		in.pending = nil
 		return in.discard(length)
 	}
 
@@ -259,7 +252,7 @@ func (in *inbound) data(frame Frame, length int64) error {
 	}
 
 	if in.overLimit(frame, length, in.pending) {
-		in.dropPending()
+		in.pending = nil
 		return in.discard(length)
 	}
 
@@ -381,11 +374,6 @@ func (in *inbound) recordUnfinished() {
 	if in.c.process != nil {
 		_ = in.c.runProcess(message)
 	}
-}
-
-// dropPending abandons the pending message.
-func (in *inbound) dropPending() {
-	in.pending = nil
 }
 
 // readPayload reads a frame payload of length bytes in chunks, unmasking it.
