@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-func TestCheckSurfacesRateLimitErrors(t *testing.T) {
+func TestLatestSurfacesRateLimitErrors(t *testing.T) {
 	cases := []struct {
 		name        string
 		status      int
@@ -87,7 +87,7 @@ func TestCheckSurfacesRateLimitErrors(t *testing.T) {
 			g.failRelease(tc.status, tc.headers)
 			u := newTestUpdater(t, g, key, "18.10.2026")
 
-			_, err := u.Check(context.Background(), Release)
+			_, err := u.Latest(context.Background(), Release)
 			if err == nil {
 				t.Fatalf("\nwanted:\nerror\ngot:\nnil")
 			}
@@ -106,7 +106,7 @@ func TestCheckSurfacesRateLimitErrors(t *testing.T) {
 func TestInstallRateLimitFallbackAndErrorReporting(t *testing.T) {
 	t.Run("should fall back to browser_download_url when API asset download is rate-limited", func(t *testing.T) {
 		archive := makeTarGz(t, tarEntrySpec{name: "marasi", content: []byte("new build via browser")})
-		f := newInstallFixture(t, "linux", "marasi", map[string][]byte{
+		f := newInstallFixture(t, "marasi", map[string][]byte{
 			"marasi-linux-amd64.tar.gz": archive,
 		})
 		u := f.updater(t, Config{GOOS: "linux"})
@@ -131,10 +131,7 @@ func TestInstallRateLimitFallbackAndErrorReporting(t *testing.T) {
 	})
 
 	t.Run("should report actionable rate-limit error when both API and browser routes fail", func(t *testing.T) {
-		archive := makeTarGz(t, tarEntrySpec{name: "marasi", content: []byte("new build")})
-		f := newInstallFixture(t, "linux", "marasi", map[string][]byte{
-			"marasi-linux-amd64.tar.gz": archive,
-		})
+		f := newInstallFixture(t, "marasi", linuxBuild(t))
 		u := f.updater(t, Config{GOOS: "linux"})
 		c := f.candidate(t, u)
 		f.github.failRoutesWithHeaders(
@@ -158,9 +155,7 @@ func TestInstallRateLimitFallbackAndErrorReporting(t *testing.T) {
 	})
 
 	t.Run("should report actionable rate-limit error when only a single asset URL exists", func(t *testing.T) {
-		f := newInstallFixture(t, "linux", "marasi", map[string][]byte{
-			"marasi-linux-amd64": []byte("new build"),
-		})
+		f := newInstallFixture(t, "marasi", linuxBuild(t))
 		u := f.updater(t, Config{GOOS: "linux"})
 		c := f.candidate(t, u)
 		for i := range c.Assets {

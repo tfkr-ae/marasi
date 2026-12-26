@@ -340,6 +340,23 @@ func TestUpdatesReleaseBuildOnNightlyChannelIsNotOfferedAnOlderNightly(t *testin
 	}
 }
 
+func TestUpdatesNeverOfferAnUnsignedBuild(t *testing.T) {
+	t.Parallel()
+
+	github := newUpdateGitHub(t)
+	github.setRelease("18.10.2026")
+	github.release["assets"] = signedAssets()[:1]
+	updates := newTestUpdates(t, t.TempDir(), github, newFakeClock(), updatesBuild{version: "10.10.2026", channel: "release"})
+
+	status, err := updates.Check(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.LastCheck == nil || status.LastCheck.Latest == nil || status.Available != nil {
+		t.Fatalf("\nwanted:\nunsigned 18.10.2026 found and not offered\ngot:\n%+v", status)
+	}
+}
+
 func TestUpdatesLearnsTheInstalledNightlysPublishTimeFromACheck(t *testing.T) {
 	t.Parallel()
 

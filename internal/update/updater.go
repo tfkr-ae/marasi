@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"runtime"
-	"time"
 
 	"aead.dev/minisign"
 )
@@ -20,10 +19,6 @@ type Config struct {
 	// PublicKey is the embedded minisign public key (main.signingPublicKey):
 	// the base64 key line, optionally preceded by its untrusted comment line.
 	PublicKey string
-	// Published is when the installed build was published, if the caller
-	// knows (for example, recorded when it installed the build). Zero means
-	// unknown. Only the nightly ordering reads it (IsUpdate).
-	Published time.Time
 	// BaseURL is the repository's GitHub API base; DefaultBaseURL when empty.
 	BaseURL string
 	// Client makes every request; NewHTTPClient() when nil.
@@ -63,7 +58,6 @@ func New(cfg Config) (*Updater, error) {
 	if err := key.UnmarshalText([]byte(cfg.PublicKey)); err != nil {
 		return nil, fmt.Errorf("embedded signing key: %w", err)
 	}
-	installed.Published = cfg.Published
 	u := &Updater{
 		installed: installed,
 		key:       key,
@@ -94,47 +88,21 @@ func New(cfg Config) (*Updater, error) {
 // Installed is the installed build.
 func (u *Updater) Installed() Build { return u.installed }
 
-// AssetName is the bare executable asset this platform installs, such as
-// "marasi-linux-amd64" or "marasi-windows-amd64.exe".
+// AssetName is the single-file archive asset this platform installs, such as
+// "marasi-linux-amd64.tar.gz", "marasi-darwin-arm64.zip" or
+// "marasi-windows-amd64.zip" (scripts/archive-cli.sh). Releases also publish
+// the bare executables, for builds from before 2026-11-27 to update with.
 func (u *Updater) AssetName() string {
-	name := "marasi-" + u.goos + "-" + u.goarch
-	if u.goos == "windows" {
-		name += ".exe"
+	extension := ".tar.gz"
+	if u.goos == "darwin" || u.goos == "windows" {
+		extension = ".zip"
 	}
-	return name
+	return "marasi-" + u.goos + "-" + u.goarch + extension
 }
 
-// ArchiveAssetName is the single-file archive asset this platform prefers,
-// such as "marasi-linux-amd64.tar.gz", "marasi-darwin-arm64.zip", or
-// "marasi-windows-amd64.zip" (scripts/archive-cli.sh). It is "" for platforms
-// without a published archive format.
-func (u *Updater) ArchiveAssetName() string {
-	base := "marasi-" + u.goos + "-" + u.goarch
-	switch u.goos {
-	case "darwin", "windows":
-		return base + ".zip"
-	case "linux":
-		return base + ".tar.gz"
-	default:
-		return ""
-	}
-}
-
-// BuildAsset returns the preferred release asset for this platform present in
-// c: the single-file archive when published, otherwise the bare executable.
+// BuildAsset returns this platform's release asset in c.
 func (u *Updater) BuildAsset(c Candidate) (Asset, bool) {
-	if a, ok := u.archiveAsset(c); ok {
-		return a, true
-	}
 	return c.Asset(u.AssetName())
-}
-
-func (u *Updater) archiveAsset(c Candidate) (Asset, bool) {
-	name := u.ArchiveAssetName()
-	if name == "" {
-		return Asset{}, false
-	}
-	return c.Asset(name)
 }
 
 func (u *Updater) buildSizeLimit() int64 {
@@ -154,17 +122,4 @@ func (u *Updater) Latest(ctx context.Context, channel Channel) (Candidate, error
 		return u.fetchRelease(ctx, "/releases/tags/nightly", Nightly)
 	}
 	return Candidate{}, fmt.Errorf("channel %q is not release or nightly", channel)
-}
-
-// Check returns the update on channel, or nil when the installed build is
-// the newest. An unsigned build is never offered (docs/adr/2026-10-18-updates-are-signed-with-an-embedded-key.md).
-func (u *Updater) Check(ctx context.Context, channel Channel) (*Candidate, error) {
-	rel, err := u.Latest(ctx, channel)
-	if err != nil {
-		return nil, err
-	}
-	if !rel.Signed() || !IsUpdate(channel, u.installed, rel.Build) {
-		return nil, nil
-	}
-	return &rel, nil
 }

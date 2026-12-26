@@ -121,7 +121,7 @@ func IsUpdate(channel Channel, installed, candidate Build) bool {
 	if channel != Nightly || !candidate.Nightly || !installed.Nightly {
 		return false
 	}
-	if sameCommit(candidate.Commit, installed.Commit) {
+	if SameCommit(candidate.Commit, installed.Commit) {
 		return false
 	}
 	return installed.Published.IsZero() || candidate.Published.After(installed.Published)
@@ -140,15 +140,9 @@ func isCommitHash(s string) bool {
 	return true
 }
 
-// sameCommit reports whether two hashes, either possibly shortened, name the
-// same commit.
-func sameCommit(a, b string) bool {
-	a, b = strings.ToLower(a), strings.ToLower(b)
-	return strings.HasPrefix(a, b) || strings.HasPrefix(b, a)
-}
-
 // SameCommit reports whether two commit hashes, either possibly shortened,
 // name the same commit. An empty hash matches nothing.
 func SameCommit(a, b string) bool {
-	return a != "" && b != "" && sameCommit(a, b)
+	a, b = strings.ToLower(a), strings.ToLower(b)
+	return a != "" && b != "" && (strings.HasPrefix(a, b) || strings.HasPrefix(b, a))
 }

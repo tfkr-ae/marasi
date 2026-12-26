@@ -29,6 +29,7 @@ import (
 // build for this platform. While gated, a build download sends half the
 // build and waits for release, or for its client to leave.
 type installGitHub struct {
+	t      *testing.T
 	server *httptest.Server
 	public string
 
@@ -110,7 +111,7 @@ func newInstallGitHub(t *testing.T) *installGitHub {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := &installGitHub{public: string(text), private: private, started: make(chan struct{}, 16)}
+	g := &installGitHub{t: t, public: string(text), private: private, started: make(chan struct{}, 16)}
 	g.server = httptest.NewServer(http.HandlerFunc(g.serve))
 	t.Cleanup(g.server.Close)
 	return g
@@ -119,7 +120,7 @@ func newInstallGitHub(t *testing.T) *installGitHub {
 // publish makes tag the latest release, with build as its asset for this
 // platform.
 func (g *installGitHub) publish(tag, build string) {
-	g.publishAssets(tag, map[string][]byte{installAssetName(): []byte(build)})
+	g.publishAssets(tag, map[string][]byte{installArchiveName(): makePlatformArchive(g.t, []byte(build))})
 }
 
 func (g *installGitHub) publishAssets(tag string, files map[string][]byte) {

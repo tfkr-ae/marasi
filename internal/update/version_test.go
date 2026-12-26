@@ -74,6 +74,9 @@ func TestIsUpdateSameDateReleaseVsNightly(t *testing.T) {
 	if IsUpdate(Release, nightly, release) {
 		t.Error("on release, a same-date release is not an update for a nightly")
 	}
+	if IsUpdate(Release, release, release) {
+		t.Error("the installed release is not an update for itself")
+	}
 	later := mustBuild(t, "19.10.2026")
 	if !IsUpdate(Release, nightly, later) {
 		t.Error("on release, a release dated after the nightly is an update")
