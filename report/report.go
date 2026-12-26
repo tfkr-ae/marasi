@@ -309,10 +309,8 @@ func (g *Generator) AddTemplate(source string) (err error) {
 			return fmt.Errorf("getting staged report template info %s: %w", destination, err)
 		}
 		if err := os.Link(destinationFile.Name(), destination); errors.Is(err, os.ErrExist) {
-			publishedInfo = nil
 			return ErrTemplateAlreadyExists
 		} else if err != nil {
-			publishedInfo = nil
 			return fmt.Errorf("publishing report template %s: %w", destination, err)
 		}
 		if err = sourceFile.Close(); err != nil {
@@ -323,7 +321,7 @@ func (g *Generator) AddTemplate(source string) (err error) {
 	if err != nil {
 		return fmt.Errorf("getting published report template info %s: %w", destination, err)
 	}
-	if !os.SameFile(publishedInfo, current) || linkErr == nil && !os.SameFile(info, current) {
+	if !os.SameFile(publishedInfo, current) {
 		return ErrInvalidTemplateSource
 	}
 	currentSource, err := os.Lstat(source)
@@ -404,6 +402,22 @@ func (g *Generator) RemoveTemplate(name string) error {
 	return nil
 }
 
+// resolveTemplatePath returns name without surrounding space, and its path in
+// the templates directory.
+func (g *Generator) resolveTemplatePath(name string) (templateName, path string, err error) {
+	templateName = strings.TrimSpace(name)
+	if templateName == "" {
+		return "", "", errors.New("invalid template name: cannot be empty")
+	}
+	if !filepath.IsLocal(templateName) {
+		return "", "", errors.New("invalid template name: absolute paths and parent directory references are not allowed")
+	}
+	if filepath.Base(templateName) != templateName {
+		return "", "", errors.New("invalid template name: subdirectories not allowed")
+	}
+	return templateName, filepath.Join(g.templatesDir, templateName), nil
+}
+
 // LoadTemplate reads a template from the configured templates directory.
 //
 // name must be a local filename. Absolute paths, parent-directory references,
@@ -415,21 +429,10 @@ func (g *Generator) LoadTemplate(name string) ([]byte, error) {
 			return data, err
 		}
 	}
-	templateName := strings.TrimSpace(name)
-
-	if templateName == "" {
-		return nil, errors.New("invalid template name: cannot be empty")
+	templateName, templatePath, err := g.resolveTemplatePath(name)
+	if err != nil {
+		return nil, err
 	}
-
-	if !filepath.IsLocal(templateName) {
-		return nil, errors.New("invalid template name: absolute paths and parent directory references are not allowed")
-	}
-
-	if filepath.Base(templateName) != templateName {
-		return nil, errors.New("invalid template name: subdirectories not allowed")
-	}
-
-	templatePath := filepath.Join(g.templatesDir, templateName)
 
 	data, err := os.ReadFile(templatePath)
 	if err != nil {
@@ -455,21 +458,10 @@ func (g *Generator) SaveTemplate(name string, data []byte) error {
 			return err
 		}
 	}
-	templateName := strings.TrimSpace(name)
-
-	if templateName == "" {
-		return errors.New("invalid template name: cannot be empty")
+	templateName, templatePath, err := g.resolveTemplatePath(name)
+	if err != nil {
+		return err
 	}
-
-	if !filepath.IsLocal(templateName) {
-		return errors.New("invalid template name: absolute paths and parent directory references are not allowed")
-	}
-
-	if filepath.Base(templateName) != templateName {
-		return errors.New("invalid template name: subdirectories not allowed")
-	}
-
-	templatePath := filepath.Join(g.templatesDir, templateName)
 	if err := os.WriteFile(templatePath, data, 0600); err != nil {
 		return fmt.Errorf("writing template %s: %w", templateName, err)
 	}

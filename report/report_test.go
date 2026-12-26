@@ -47,7 +47,7 @@ func testRequest(t *testing.T, repo *db.Repository, metadata map[string]any) uui
 	return id
 }
 
-func insertTestResponseAndGet(t *testing.T, repo *db.Repository, reqID uuid.UUID, metadata map[string]any) *domain.ProxyResponse {
+func insertTestResponse(t *testing.T, repo *db.Repository, reqID uuid.UUID, metadata map[string]any) {
 	t.Helper()
 
 	if metadata == nil {
@@ -71,7 +71,6 @@ func insertTestResponseAndGet(t *testing.T, repo *db.Repository, reqID uuid.UUID
 	if err != nil {
 		t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 	}
-	return resp
 }
 
 func setupTestDB(t *testing.T) (*db.Repository, func()) {
@@ -785,70 +784,6 @@ func TestGeneratorLoadTemplate(t *testing.T) {
 		}
 	})
 
-	t.Run("should raise an error if template name is empty", func(t *testing.T) {
-		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		generator, err := NewGenerator(repo, WithConfigDir(t.TempDir()))
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		_, err = generator.LoadTemplate(" ")
-		if err == nil {
-			t.Fatal("\nwanted:\nerr\ngot:\nnil")
-		}
-	})
-
-	t.Run("should raise an error if template name is absolute path", func(t *testing.T) {
-		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		generator, err := NewGenerator(repo, WithConfigDir(t.TempDir()))
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		_, err = generator.LoadTemplate("/tmp/custom.md")
-		if err == nil {
-			t.Fatal("\nwanted:\nerr\ngot:\nnil")
-		}
-	})
-
-	t.Run("should raise an error if template name contains parent directory reference", func(t *testing.T) {
-		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		generator, err := NewGenerator(repo, WithConfigDir(t.TempDir()))
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		_, err = generator.LoadTemplate("../custom.md")
-		if err == nil {
-			t.Fatal("\nwanted:\nerr\ngot:\nnil")
-		}
-	})
-
-	t.Run("should raise an error if template name contains subdirectory", func(t *testing.T) {
-		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		generator, err := NewGenerator(repo, WithConfigDir(t.TempDir()))
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		_, err = generator.LoadTemplate("nested/custom.md")
-		if err == nil {
-			t.Fatal("\nwanted:\nerr\ngot:\nnil")
-		}
-	})
-
 	t.Run("should raise an error if template does not exist", func(t *testing.T) {
 		t.Parallel()
 		repo, teardown := setupTestDB(t)
@@ -864,21 +799,31 @@ func TestGeneratorLoadTemplate(t *testing.T) {
 			t.Fatal("\nwanted:\nerr\ngot:\nnil")
 		}
 	})
-	t.Run("should reject parent directory reference after trimming", func(t *testing.T) {
-		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+}
 
-		generator, err := NewGenerator(repo, WithConfigDir(t.TempDir()))
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		_, err = generator.LoadTemplate(" ../evil.md ")
-		if err == nil {
-			t.Fatal("\nwanted:\nerr\ngot:\nnil")
-		}
-	})
+func TestGeneratorRejectsInvalidTemplateNames(t *testing.T) {
+	t.Parallel()
+	generator, err := NewGenerator(nil, WithConfigDir(t.TempDir()))
+	if err != nil {
+		t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
+	}
+	for _, tt := range []struct{ name, template, want string }{
+		{"should reject an empty name", " ", "cannot be empty"},
+		{"should reject an absolute path", "/tmp/custom.md", "parent directory references are not allowed"},
+		{"should reject a parent directory reference", "../custom.md", "parent directory references are not allowed"},
+		{"should reject a subdirectory", "nested/custom.md", "subdirectories not allowed"},
+		{"should reject a parent directory reference after trimming", " ../evil.md ", "parent directory references are not allowed"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, loadErr := generator.LoadTemplate(tt.template)
+			saveErr := generator.SaveTemplate(tt.template, []byte("template"))
+			for _, err := range []error{loadErr, saveErr} {
+				if err == nil || !strings.Contains(err.Error(), tt.want) {
+					t.Fatalf("\nwanted:\nerror containing %q\ngot:\n%v", tt.want, err)
+				}
+			}
+		})
+	}
 }
 
 func TestGeneratorSaveTemplate(t *testing.T) {
@@ -943,69 +888,6 @@ func TestGeneratorSaveTemplate(t *testing.T) {
 		}
 	})
 
-	t.Run("should raise an error if template name is empty", func(t *testing.T) {
-		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		generator, err := NewGenerator(repo, WithConfigDir(t.TempDir()))
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		err = generator.SaveTemplate(" ", []byte("template"))
-		if err == nil {
-			t.Fatal("\nwanted:\nerr\ngot:\nnil")
-		}
-	})
-
-	t.Run("should raise an error if template name is absolute path", func(t *testing.T) {
-		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		generator, err := NewGenerator(repo, WithConfigDir(t.TempDir()))
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		err = generator.SaveTemplate("/tmp/custom.md", []byte("template"))
-		if err == nil {
-			t.Fatal("\nwanted:\nerr\ngot:\nnil")
-		}
-	})
-
-	t.Run("should raise an error if template name contains parent directory reference", func(t *testing.T) {
-		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		generator, err := NewGenerator(repo, WithConfigDir(t.TempDir()))
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		err = generator.SaveTemplate("../custom.md", []byte("template"))
-		if err == nil {
-			t.Fatal("\nwanted:\nerr\ngot:\nnil")
-		}
-	})
-
-	t.Run("should raise an error if template name contains subdirectory", func(t *testing.T) {
-		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		generator, err := NewGenerator(repo, WithConfigDir(t.TempDir()))
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		err = generator.SaveTemplate("nested/custom.md", []byte("template"))
-		if err == nil {
-			t.Fatal("\nwanted:\nerr\ngot:\nnil")
-		}
-	})
 	t.Run("should raise an error if templates directory does not exist", func(t *testing.T) {
 		t.Parallel()
 
@@ -1021,21 +903,6 @@ func TestGeneratorSaveTemplate(t *testing.T) {
 			t.Fatal("\nwanted:\nerr\ngot:\nnil")
 		}
 
-	})
-	t.Run("should reject parent directory reference after trimming", func(t *testing.T) {
-		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		generator, err := NewGenerator(repo, WithConfigDir(t.TempDir()))
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		err = generator.SaveTemplate(" ../evil.md ", []byte("test"))
-		if err == nil {
-			t.Fatal("\nwanted:\nerr\ngot:\nnil")
-		}
 	})
 }
 func TestGeneratorFuncMap(t *testing.T) {
@@ -1240,7 +1107,7 @@ func TestGeneratorFuncMap(t *testing.T) {
 		defer teardown()
 
 		id := testRequest(t, repo, nil)
-		insertTestResponseAndGet(t, repo, id, nil)
+		insertTestResponse(t, repo, id, nil)
 
 		generator, err := NewGenerator(repo)
 		if err != nil {
@@ -1268,7 +1135,7 @@ func TestGeneratorFuncMap(t *testing.T) {
 		defer teardown()
 
 		id := testRequest(t, repo, nil)
-		insertTestResponseAndGet(t, repo, id, nil)
+		insertTestResponse(t, repo, id, nil)
 
 		generator, err := NewGenerator(repo)
 		if err != nil {
@@ -1523,7 +1390,9 @@ func TestGeneratorExecute(t *testing.T) {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
 
-		_, err = generator.Execute([]byte("{{.Metadata.MissingField}}"), &domain.ReportPayload{})
+		_, err = generator.Execute([]byte("{{.Metadata.CustomProperties.MissingKey}}"), &domain.ReportPayload{
+			Metadata: domain.ReportMetadata{CustomProperties: map[string]any{}},
+		})
 		if err == nil {
 			t.Fatal("\nwanted:\nerr\ngot:\nnil")
 		}
@@ -1603,7 +1472,7 @@ func TestDefaultTemplateWebSocketTranscript(t *testing.T) {
 		t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 	}
 	failedUpgradeID := testRequest(t, repo, metadata)
-	insertTestResponseAndGet(t, repo, failedUpgradeID, metadata)
+	insertTestResponse(t, repo, failedUpgradeID, metadata)
 
 	for _, message := range []*domain.WebSocketMessage{
 		{
@@ -1770,7 +1639,7 @@ func insertTestStreamedPair(t *testing.T, repo *db.Repository, now time.Time) (u
 	t.Helper()
 
 	pairID := testRequest(t, repo, nil)
-	insertTestResponseAndGet(t, repo, pairID, nil)
+	insertTestResponse(t, repo, pairID, nil)
 	err := repo.RecordStreamedPair(&domain.StreamedPairRecord{
 		PairID: pairID,
 		State: domain.StreamedState{
@@ -1863,7 +1732,7 @@ func TestDefaultTemplateStreamMessages(t *testing.T) {
 	now := time.Date(2026, time.November, 26, 12, 0, 0, 0, time.UTC)
 	pairID, _ := insertTestStreamedPair(t, repo, now)
 	plainID := testRequest(t, repo, nil)
-	insertTestResponseAndGet(t, repo, plainID, nil)
+	insertTestResponse(t, repo, plainID, nil)
 
 	generator, err := NewGenerator(repo)
 	if err != nil {
