@@ -1,8 +1,6 @@
 package extensions
 
 import (
-	"fmt"
-
 	"github.com/Shopify/go-lua"
 	"github.com/Shopify/goluago/util"
 	"github.com/google/uuid"
@@ -79,7 +77,7 @@ func trafficLibrary(proxy ProxyService) []APIFunction {
 
 			row, err := repo.GetRequestResponseRow(id)
 			if err != nil {
-				lua.Errorf(l, fmt.Sprintf("getting row details: %s", err.Error()))
+				lua.Errorf(l, "getting row details: %s", err.Error())
 				return 0
 			}
 			result := map[string]any{
@@ -114,7 +112,7 @@ func trafficLibrary(proxy ProxyService) []APIFunction {
 
 			metadata, err := repo.GetMetadata(id)
 			if err != nil {
-				lua.Errorf(l, fmt.Sprintf("getting metadata for %s : %s", lua.CheckString(l, 2), err.Error()))
+				lua.Errorf(l, "getting metadata for %s : %s", lua.CheckString(l, 2), err.Error())
 				return 0
 			}
 			util.DeepPush(l, metadata)
@@ -123,18 +121,7 @@ func trafficLibrary(proxy ProxyService) []APIFunction {
 		{Name: "set_metadata", Signature: "(id: string, metadata: table)", Summary: "Replaces the metadata for a specific request/response pair.", Function: func(l *lua.State) int {
 			repo, id := pairArgument(l, proxy)
 
-			if l.TypeOf(3) != lua.TypeTable {
-				lua.ArgumentError(l, 3, "metadata must be a key-value table")
-				return 0
-			}
-
-			val := ParseTable(l, 3, GoValue)
-
-			metadata, ok := val.(map[string]any)
-			if !ok {
-				lua.ArgumentError(l, 3, "metadata must be a key-value table, not an array")
-				return 0
-			}
+			metadata := checkMetadata(l, 3)
 
 			err := repo.UpdateMetadata(metadata, id)
 			if err != nil {
@@ -148,7 +135,7 @@ func trafficLibrary(proxy ProxyService) []APIFunction {
 
 			note, err := repo.GetNote(id)
 			if err != nil {
-				lua.Errorf(l, fmt.Sprintf("getting note for %s : %s", lua.CheckString(l, 2), err.Error()))
+				lua.Errorf(l, "getting note for %s : %s", lua.CheckString(l, 2), err.Error())
 				return 0
 			}
 			util.DeepPush(l, note)
