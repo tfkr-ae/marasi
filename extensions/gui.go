@@ -8,8 +8,7 @@ import (
 	"github.com/Shopify/go-lua"
 )
 
-// ServiceGUIType is marasi.gui.type in a service instance. The Marasi App
-// registers its own marasi.gui with type "marasi-app".
+// ServiceGUIType is marasi.gui.type in a service instance.
 const ServiceGUIType = "marasi-service"
 
 // ToastTarget is the marasi.gui:render target that shows a toast. A toast is
