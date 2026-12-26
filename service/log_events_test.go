@@ -335,7 +335,7 @@ func TestExtensionLogEvents(t *testing.T) {
 	t.Parallel()
 
 	t.Run("should announce each print line on /events as it is printed", func(t *testing.T) {
-		_, runtime, reader := openExtensionEventInstance(t)
+		_, _, runtime, reader := openExtensionEventServer(t)
 
 		if err := runtime.ExecuteLua(`print("first", 1)
 print("second")`); err != nil {

@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -28,7 +29,6 @@ import (
 type listenerTestProxy struct {
 	mu                   sync.Mutex
 	served               chan net.Listener
-	cleanupCalls         int
 	cleanupErr           error
 	closeWebSocketCalls  int
 	closeWebSocketCode   int
@@ -92,13 +92,6 @@ func (p *listenerTestProxy) CloseTransportContext(context.Context) error {
 	return listener.Close()
 }
 
-func (p *listenerTestProxy) CloseWebSocketsAndFlush() error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.cleanupCalls++
-	return p.cleanupErr
-}
-
 func (p *listenerTestProxy) CloseWebSockets(code int, reason string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -112,12 +105,6 @@ func (p *listenerTestProxy) webSocketClose() (int, int, string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.closeWebSocketCalls, p.closeWebSocketCode, p.closeWebSocketReason
-}
-
-func (p *listenerTestProxy) cleanupCount() int {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.cleanupCalls
 }
 
 func (p *listenerTestProxy) closeCount() int {
@@ -151,10 +138,137 @@ func statusAddress(t *testing.T, status ListenerStatus) string {
 	return *status.ProxyListener
 }
 
+// startUpgradedWebSocket starts a real proxy listener and holds one WebSocket
+// open through it. The origin sends the first frame it reads to the returned
+// channel and keeps its connection open until the test ends.
+func startUpgradedWebSocket(t *testing.T) (*listenerLifecycle, *eventSubscriber, ListenerStatus, *bufio.ReadWriter, <-chan marasiws.Frame) {
+	t.Helper()
+	originClose := make(chan marasiws.Frame, 1)
+	releaseOrigin := make(chan struct{})
+	origin := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		connection, buffered, err := response.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Errorf("hijacking origin connection: %v", err)
+			return
+		}
+		defer connection.Close()
+		key := request.Header.Get("Sec-WebSocket-Key")
+		accept := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+		_, err = fmt.Fprintf(buffered, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: %s\r\n\r\n", base64.StdEncoding.EncodeToString(accept[:]))
+		if err != nil {
+			t.Errorf("writing origin handshake: %v", err)
+			return
+		}
+		if err := buffered.Flush(); err != nil {
+			t.Errorf("flushing origin handshake: %v", err)
+			return
+		}
+		frame, err := marasiws.ReadFrame(buffered)
+		if err != nil {
+			t.Errorf("reading origin close: %v", err)
+			return
+		}
+		originClose <- frame
+		<-releaseOrigin
+	}))
+	t.Cleanup(origin.Close)
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	repository := newTestRepository(t)
+	extensions, err := repository.GetExtensions()
+	if err != nil {
+		t.Fatalf("getting default extensions: %v", err)
+	}
+	requestIDs := make(chan domain.ProxyRequest, 1)
+	proxy, err := marasi.New(
+		marasi.WithLogger(logger),
+		marasi.WithDefaultRepositories(repository),
+		marasi.WithExtensions(extensions),
+		marasi.WithRequestHandler(func(request domain.ProxyRequest) error {
+			requestIDs <- request
+			return nil
+		}),
+		marasi.WithResponseHandler(func(domain.ProxyResponse) error { return nil }),
+		marasi.WithLogHandler(func(domain.Log) error { return nil }),
+		marasi.WithBasePipeline(),
+		marasi.WithDefaultModifierPipeline(),
+	)
+	if err != nil {
+		t.Fatalf("creating proxy: %v", err)
+	}
+	lifecycle := newListenerLifecycle(proxy, io.Discard)
+	t.Cleanup(func() {
+		close(releaseOrigin)
+		if err := lifecycle.Shutdown(); err != nil {
+			t.Fatalf("shutting down lifecycle: %v", err)
+		}
+	})
+	subscriber := lifecycle.events.subscribe()
+	t.Cleanup(func() { lifecycle.events.unsubscribe(subscriber) })
+	started, err := lifecycle.Start(context.Background(), listenerSettings("127.0.0.1", 0))
+	if err != nil {
+		t.Fatalf("starting listener: %v", err)
+	}
+	<-subscriber.events
+
+	client, err := net.DialTimeout("tcp", statusAddress(t, started), time.Second)
+	if err != nil {
+		t.Fatalf("dialing proxy: %v", err)
+	}
+	t.Cleanup(func() { client.Close() })
+	if err := client.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatalf("setting client deadline: %v", err)
+	}
+	buffered := bufio.NewReadWriter(bufio.NewReader(client), bufio.NewWriter(client))
+	originAddress := origin.Listener.Addr().String()
+	_, err = fmt.Fprintf(buffered, "GET %s/socket HTTP/1.1\r\nHost: %s\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n", origin.URL, originAddress)
+	if err != nil {
+		t.Fatalf("writing upgrade request: %v", err)
+	}
+	if err := buffered.Flush(); err != nil {
+		t.Fatalf("flushing upgrade request: %v", err)
+	}
+	response, err := http.ReadResponse(buffered.Reader, &http.Request{Method: http.MethodGet})
+	if err != nil {
+		t.Fatalf("reading upgrade response: %v", err)
+	}
+	if response.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("\nwanted:\n101 Switching Protocols\ngot:\n%s", response.Status)
+	}
+	request := <-requestIDs
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		if _, exists := proxy.WebSocketRegistry.GetByRequestID(request.ID); exists {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for live WebSocket registration")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	return lifecycle, subscriber, started, buffered, originClose
+}
+
+// assertGoingAway checks that client's next frame and upstreamFrame both close
+// with 1001 and no reason.
+func assertGoingAway(t *testing.T, client *bufio.ReadWriter, upstreamFrame marasiws.Frame) {
+	t.Helper()
+	clientFrame, err := marasiws.ReadFrame(client)
+	if err != nil {
+		t.Fatalf("reading client close: %v", err)
+	}
+	for peer, frame := range map[string]marasiws.Frame{"client": clientFrame, "upstream": upstreamFrame} {
+		code, reason, err := marasiws.ParseClosePayload(frame.Payload)
+		if err != nil || frame.Opcode != marasiws.OpClose || code != marasiws.CloseGoingAway || reason != "" {
+			t.Fatalf("\nwanted:\n%s close 1001 with no reason\ngot:\nopcode %d, code %d, reason %q, error %v", peer, frame.Opcode, code, reason, err)
+		}
+	}
+}
+
 func TestListenerLifecycle(t *testing.T) {
 	t.Parallel()
 
-	t.Run("should close WebSockets without flushing and ignore close errors", func(t *testing.T) {
+	t.Run("should close WebSockets and ignore close errors", func(t *testing.T) {
 		proxy := newListenerTestProxy()
 		closeErr := errors.New("closing WebSockets failed")
 		proxy.cleanupErr = closeErr
@@ -173,9 +287,6 @@ func TestListenerLifecycle(t *testing.T) {
 		if calls != 1 || code != marasiws.CloseGoingAway || reason != "" {
 			t.Fatalf("\nwanted:\n1 WebSocket close with %d and no reason\ngot:\n%d closes with %d and %q", marasiws.CloseGoingAway, calls, code, reason)
 		}
-		if proxy.cleanupCount() != 0 {
-			t.Fatalf("\nwanted:\nno flushing cleanup\ngot:\n%d cleanups", proxy.cleanupCount())
-		}
 		if status.Status != ListenerInactive || status.ProxyListener != nil {
 			t.Fatalf("\nwanted:\ninactive status\ngot:\n%+v", status)
 		}
@@ -184,7 +295,7 @@ func TestListenerLifecycle(t *testing.T) {
 		}
 	})
 
-	t.Run("should close WebSockets without flushing during update", func(t *testing.T) {
+	t.Run("should close WebSockets and ignore close errors during update", func(t *testing.T) {
 		proxy := newListenerTestProxy()
 		closeErr := errors.New("closing WebSockets failed")
 		proxy.cleanupErr = closeErr
@@ -204,9 +315,6 @@ func TestListenerLifecycle(t *testing.T) {
 		calls, code, reason := proxy.webSocketClose()
 		if calls != 1 || code != marasiws.CloseGoingAway || reason != "" {
 			t.Fatalf("\nwanted:\n1 WebSocket close with %d and no reason\ngot:\n%d closes with %d and %q", marasiws.CloseGoingAway, calls, code, reason)
-		}
-		if proxy.cleanupCount() != 0 {
-			t.Fatalf("\nwanted:\nno flushing cleanup\ngot:\n%d cleanups", proxy.cleanupCount())
 		}
 		if updated.Status != ListenerActive || statusAddress(t, updated) == oldAddress {
 			t.Fatalf("\nwanted:\nactive replacement\ngot:\n%+v", updated)
@@ -246,109 +354,7 @@ func TestListenerLifecycle(t *testing.T) {
 	})
 
 	t.Run("should wait for real WebSockets to close before publishing stopped", func(t *testing.T) {
-		originClose := make(chan marasiws.Frame, 1)
-		releaseOrigin := make(chan struct{})
-		origin := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-			connection, buffered, err := response.(http.Hijacker).Hijack()
-			if err != nil {
-				t.Errorf("hijacking origin connection: %v", err)
-				return
-			}
-			defer connection.Close()
-			key := request.Header.Get("Sec-WebSocket-Key")
-			accept := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
-			_, err = fmt.Fprintf(buffered, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: %s\r\n\r\n", base64.StdEncoding.EncodeToString(accept[:]))
-			if err != nil {
-				t.Errorf("writing origin handshake: %v", err)
-				return
-			}
-			if err := buffered.Flush(); err != nil {
-				t.Errorf("flushing origin handshake: %v", err)
-				return
-			}
-			frame, err := marasiws.ReadFrame(buffered)
-			if err != nil {
-				t.Errorf("reading origin close: %v", err)
-				return
-			}
-			originClose <- frame
-			<-releaseOrigin
-		}))
-		defer origin.Close()
-
-		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-		repository := newTestRepository(t)
-		extensions, err := repository.GetExtensions()
-		if err != nil {
-			t.Fatalf("getting default extensions: %v", err)
-		}
-		requestIDs := make(chan domain.ProxyRequest, 1)
-		proxy, err := marasi.New(
-			marasi.WithLogger(logger),
-			marasi.WithDefaultRepositories(repository),
-			marasi.WithExtensions(extensions),
-			marasi.WithRequestHandler(func(request domain.ProxyRequest) error {
-				requestIDs <- request
-				return nil
-			}),
-			marasi.WithResponseHandler(func(domain.ProxyResponse) error { return nil }),
-			marasi.WithLogHandler(func(domain.Log) error { return nil }),
-			marasi.WithBasePipeline(),
-			marasi.WithDefaultModifierPipeline(),
-		)
-		if err != nil {
-			t.Fatalf("creating proxy: %v", err)
-		}
-		lifecycle := newListenerLifecycle(proxy, io.Discard)
-		t.Cleanup(func() {
-			close(releaseOrigin)
-			if err := lifecycle.Shutdown(); err != nil {
-				t.Fatalf("shutting down lifecycle: %v", err)
-			}
-		})
-		subscriber := lifecycle.events.subscribe()
-		defer lifecycle.events.unsubscribe(subscriber)
-		started, err := lifecycle.Start(context.Background(), listenerSettings("127.0.0.1", 0))
-		if err != nil {
-			t.Fatalf("starting listener: %v", err)
-		}
-		<-subscriber.events
-
-		client, err := net.DialTimeout("tcp", statusAddress(t, started), time.Second)
-		if err != nil {
-			t.Fatalf("dialing proxy: %v", err)
-		}
-		defer client.Close()
-		if err := client.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
-			t.Fatalf("setting client deadline: %v", err)
-		}
-		buffered := bufio.NewReadWriter(bufio.NewReader(client), bufio.NewWriter(client))
-		originAddress := origin.Listener.Addr().String()
-		_, err = fmt.Fprintf(buffered, "GET %s/socket HTTP/1.1\r\nHost: %s\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n", origin.URL, originAddress)
-		if err != nil {
-			t.Fatalf("writing upgrade request: %v", err)
-		}
-		if err := buffered.Flush(); err != nil {
-			t.Fatalf("flushing upgrade request: %v", err)
-		}
-		response, err := http.ReadResponse(buffered.Reader, &http.Request{Method: http.MethodGet})
-		if err != nil {
-			t.Fatalf("reading upgrade response: %v", err)
-		}
-		if response.StatusCode != http.StatusSwitchingProtocols {
-			t.Fatalf("\nwanted:\n101 Switching Protocols\ngot:\n%s", response.Status)
-		}
-		request := <-requestIDs
-		deadline := time.Now().Add(30 * time.Second)
-		for {
-			if _, exists := proxy.WebSocketRegistry.GetByRequestID(request.ID); exists {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("timed out waiting for live WebSocket registration")
-			}
-			time.Sleep(time.Millisecond)
-		}
+		lifecycle, subscriber, _, client, originClose := startUpgradedWebSocket(t)
 
 		stopResult := make(chan error, 1)
 		go func() {
@@ -369,16 +375,7 @@ func TestListenerLifecycle(t *testing.T) {
 		case <-time.After(3 * time.Second):
 			t.Fatal("\nwanted:\nStop to finish through the bounded WebSocket close fallback\ngot:\ntimeout")
 		}
-		clientFrame, err := marasiws.ReadFrame(buffered)
-		if err != nil {
-			t.Fatalf("reading client close: %v", err)
-		}
-		for peer, frame := range map[string]marasiws.Frame{"client": clientFrame, "upstream": upstreamFrame} {
-			code, reason, err := marasiws.ParseClosePayload(frame.Payload)
-			if err != nil || frame.Opcode != marasiws.OpClose || code != marasiws.CloseGoingAway || reason != "" {
-				t.Fatalf("\nwanted:\n%s close 1001 with no reason\ngot:\nopcode %d, code %d, reason %q, error %v", peer, frame.Opcode, code, reason, err)
-			}
-		}
+		assertGoingAway(t, client, upstreamFrame)
 		event := <-subscriber.events
 		if event.name != "listener.stopped" || !bytes.Contains(event.data, []byte(`"reason":"requested"`)) {
 			t.Fatalf("\nwanted:\nrequested listener stop event\ngot:\n%s %s", event.name, event.data)
@@ -386,109 +383,7 @@ func TestListenerLifecycle(t *testing.T) {
 	})
 
 	t.Run("should wait for real WebSockets to close before serving a replacement", func(t *testing.T) {
-		originClose := make(chan marasiws.Frame, 1)
-		releaseOrigin := make(chan struct{})
-		origin := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-			connection, buffered, err := response.(http.Hijacker).Hijack()
-			if err != nil {
-				t.Errorf("hijacking origin connection: %v", err)
-				return
-			}
-			defer connection.Close()
-			key := request.Header.Get("Sec-WebSocket-Key")
-			accept := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
-			_, err = fmt.Fprintf(buffered, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: %s\r\n\r\n", base64.StdEncoding.EncodeToString(accept[:]))
-			if err != nil {
-				t.Errorf("writing origin handshake: %v", err)
-				return
-			}
-			if err := buffered.Flush(); err != nil {
-				t.Errorf("flushing origin handshake: %v", err)
-				return
-			}
-			frame, err := marasiws.ReadFrame(buffered)
-			if err != nil {
-				t.Errorf("reading origin close: %v", err)
-				return
-			}
-			originClose <- frame
-			<-releaseOrigin
-		}))
-		defer origin.Close()
-
-		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-		repository := newTestRepository(t)
-		extensions, err := repository.GetExtensions()
-		if err != nil {
-			t.Fatalf("getting default extensions: %v", err)
-		}
-		requestIDs := make(chan domain.ProxyRequest, 1)
-		proxy, err := marasi.New(
-			marasi.WithLogger(logger),
-			marasi.WithDefaultRepositories(repository),
-			marasi.WithExtensions(extensions),
-			marasi.WithRequestHandler(func(request domain.ProxyRequest) error {
-				requestIDs <- request
-				return nil
-			}),
-			marasi.WithResponseHandler(func(domain.ProxyResponse) error { return nil }),
-			marasi.WithLogHandler(func(domain.Log) error { return nil }),
-			marasi.WithBasePipeline(),
-			marasi.WithDefaultModifierPipeline(),
-		)
-		if err != nil {
-			t.Fatalf("creating proxy: %v", err)
-		}
-		lifecycle := newListenerLifecycle(proxy, io.Discard)
-		t.Cleanup(func() {
-			close(releaseOrigin)
-			if err := lifecycle.Shutdown(); err != nil {
-				t.Fatalf("shutting down lifecycle: %v", err)
-			}
-		})
-		subscriber := lifecycle.events.subscribe()
-		defer lifecycle.events.unsubscribe(subscriber)
-		started, err := lifecycle.Start(context.Background(), listenerSettings("127.0.0.1", 0))
-		if err != nil {
-			t.Fatalf("starting listener: %v", err)
-		}
-		<-subscriber.events
-
-		client, err := net.DialTimeout("tcp", statusAddress(t, started), time.Second)
-		if err != nil {
-			t.Fatalf("dialing proxy: %v", err)
-		}
-		defer client.Close()
-		if err := client.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
-			t.Fatalf("setting client deadline: %v", err)
-		}
-		buffered := bufio.NewReadWriter(bufio.NewReader(client), bufio.NewWriter(client))
-		originAddress := origin.Listener.Addr().String()
-		_, err = fmt.Fprintf(buffered, "GET %s/socket HTTP/1.1\r\nHost: %s\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n", origin.URL, originAddress)
-		if err != nil {
-			t.Fatalf("writing upgrade request: %v", err)
-		}
-		if err := buffered.Flush(); err != nil {
-			t.Fatalf("flushing upgrade request: %v", err)
-		}
-		response, err := http.ReadResponse(buffered.Reader, &http.Request{Method: http.MethodGet})
-		if err != nil {
-			t.Fatalf("reading upgrade response: %v", err)
-		}
-		if response.StatusCode != http.StatusSwitchingProtocols {
-			t.Fatalf("\nwanted:\n101 Switching Protocols\ngot:\n%s", response.Status)
-		}
-		request := <-requestIDs
-		deadline := time.Now().Add(30 * time.Second)
-		for {
-			if _, exists := proxy.WebSocketRegistry.GetByRequestID(request.ID); exists {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("timed out waiting for live WebSocket registration")
-			}
-			time.Sleep(time.Millisecond)
-		}
+		lifecycle, subscriber, started, client, originClose := startUpgradedWebSocket(t)
 
 		updateResult := make(chan struct {
 			status ListenerStatus
@@ -518,16 +413,7 @@ func TestListenerLifecycle(t *testing.T) {
 		case <-time.After(3 * time.Second):
 			t.Fatal("\nwanted:\nUpdate to finish through the bounded WebSocket close fallback\ngot:\ntimeout")
 		}
-		clientFrame, err := marasiws.ReadFrame(buffered)
-		if err != nil {
-			t.Fatalf("reading client close: %v", err)
-		}
-		for peer, frame := range map[string]marasiws.Frame{"client": clientFrame, "upstream": upstreamFrame} {
-			code, reason, err := marasiws.ParseClosePayload(frame.Payload)
-			if err != nil || frame.Opcode != marasiws.OpClose || code != marasiws.CloseGoingAway || reason != "" {
-				t.Fatalf("\nwanted:\n%s close 1001 with no reason\ngot:\nopcode %d, code %d, reason %q, error %v", peer, frame.Opcode, code, reason, err)
-			}
-		}
+		assertGoingAway(t, client, upstreamFrame)
 		event := <-subscriber.events
 		if event.name != "listener.updated" {
 			t.Fatalf("\nwanted:\nlistener updated event\ngot:\n%s %s", event.name, event.data)
@@ -703,8 +589,8 @@ func TestListenerLifecycle(t *testing.T) {
 			t.Fatalf("\nwanted:\ninactive status\ngot:\n%+v", stopped)
 		}
 		closeCalls, _, _ := proxy.webSocketClose()
-		if closeCalls != 1 || proxy.cleanupCount() != 0 {
-			t.Fatalf("\nwanted:\n1 WebSocket close without flushing\ngot:\n%d closes and %d cleanups", closeCalls, proxy.cleanupCount())
+		if closeCalls != 1 {
+			t.Fatalf("\nwanted:\n1 WebSocket close\ngot:\n%d closes", closeCalls)
 		}
 		if proxy.closeCount() != 0 {
 			t.Fatalf("\nwanted:\nopen proxy and project\ngot:\n%d proxy closes", proxy.closeCount())
@@ -713,8 +599,8 @@ func TestListenerLifecycle(t *testing.T) {
 			t.Fatalf("stopping inactive listener: %v", err)
 		}
 		closeCalls, _, _ = proxy.webSocketClose()
-		if closeCalls != 1 || proxy.cleanupCount() != 0 {
-			t.Fatalf("\nwanted:\nidempotent stop without cleanup\ngot:\n%d closes and %d cleanups", closeCalls, proxy.cleanupCount())
+		if closeCalls != 1 {
+			t.Fatalf("\nwanted:\nidempotent stop\ngot:\n%d closes", closeCalls)
 		}
 		if connection, err := net.DialTimeout("tcp", address, 50*time.Millisecond); err == nil {
 			connection.Close()
@@ -762,8 +648,8 @@ func TestListenerLifecycle(t *testing.T) {
 		if err != nil {
 			t.Fatalf("updating with the unchanged endpoint: %v", err)
 		}
-		if statusAddress(t, unchanged) != statusAddress(t, before) || proxy.cleanupCount() != 0 {
-			t.Fatalf("\nwanted:\nunchanged listener without cleanup\ngot:\n%+v and %d cleanups", unchanged, proxy.cleanupCount())
+		if statusAddress(t, unchanged) != statusAddress(t, before) {
+			t.Fatalf("\nwanted:\nunchanged listener\ngot:\n%+v", unchanged)
 		}
 
 		port := uint16(0)
@@ -775,8 +661,8 @@ func TestListenerLifecycle(t *testing.T) {
 			t.Fatalf("\nwanted:\nreplacement assigned endpoint\ngot:\n%s", statusAddress(t, updated))
 		}
 		calls, code, reason := proxy.webSocketClose()
-		if calls != 1 || code != marasiws.CloseGoingAway || reason != "" || proxy.cleanupCount() != 0 {
-			t.Fatalf("\nwanted:\n1 WebSocket close with %d and no flush\ngot:\n%d closes with %d, %q, and %d cleanups", marasiws.CloseGoingAway, calls, code, reason, proxy.cleanupCount())
+		if calls != 1 || code != marasiws.CloseGoingAway || reason != "" {
+			t.Fatalf("\nwanted:\n1 WebSocket close with %d\ngot:\n%d closes with %d and %q", marasiws.CloseGoingAway, calls, code, reason)
 		}
 	})
 
@@ -801,8 +687,8 @@ func TestListenerLifecycle(t *testing.T) {
 			t.Fatalf("\nwanted:\n%v\ngot:\n%v", ErrListenerUnavailable, err)
 		}
 		calls, _, _ := proxy.webSocketClose()
-		if statusAddress(t, status) != oldAddress || calls != 0 || proxy.cleanupCount() != 0 {
-			t.Fatalf("\nwanted:\noriginal active listener without cleanup\ngot:\n%+v, %d closes, and %d cleanups", status, calls, proxy.cleanupCount())
+		if statusAddress(t, status) != oldAddress || calls != 0 {
+			t.Fatalf("\nwanted:\noriginal active listener and no WebSocket close\ngot:\n%+v and %d closes", status, calls)
 		}
 		connection, err := net.DialTimeout("tcp", oldAddress, time.Second)
 		if err != nil {
@@ -1033,8 +919,8 @@ func TestListenerLifecycle(t *testing.T) {
 		}
 		waitForListenerStatus(t, lifecycle, ListenerInactive)
 		calls, code, reason := proxy.webSocketClose()
-		if calls != 1 || code != marasiws.CloseGoingAway || reason != "" || proxy.cleanupCount() != 0 {
-			t.Fatalf("\nwanted:\n1 WebSocket close with %d and no flush\ngot:\n%d closes with %d, %q, and %d cleanups", marasiws.CloseGoingAway, calls, code, reason, proxy.cleanupCount())
+		if calls != 1 || code != marasiws.CloseGoingAway || reason != "" {
+			t.Fatalf("\nwanted:\n1 WebSocket close with %d\ngot:\n%d closes with %d and %q", marasiws.CloseGoingAway, calls, code, reason)
 		}
 		if !bytes.Contains(log.Bytes(), []byte("proxy listener stopped unexpectedly")) {
 			t.Fatalf("\nwanted:\nfailure log\ngot:\n%s", log.String())
@@ -1148,13 +1034,8 @@ func TestListenerLifecycle(t *testing.T) {
 		gotOrder := append([]string(nil), boundPorts...)
 		mu.Unlock()
 		wantOrder := []string{"0", strconv.Itoa(int(firstPort)), strconv.Itoa(int(secondPort))}
-		if len(gotOrder) != len(wantOrder) {
+		if !slices.Equal(gotOrder, wantOrder) {
 			t.Fatalf("\nwanted:\n%v\ngot:\n%v", wantOrder, gotOrder)
-		}
-		for index := range wantOrder {
-			if gotOrder[index] != wantOrder[index] {
-				t.Fatalf("\nwanted:\n%v\ngot:\n%v", wantOrder, gotOrder)
-			}
 		}
 		_, finalPort, err := net.SplitHostPort(statusAddress(t, lifecycle.Status()))
 		if err != nil || finalPort != strconv.Itoa(int(secondPort)) {
@@ -1172,8 +1053,8 @@ func TestListenerLifecycle(t *testing.T) {
 		if err := lifecycle.Shutdown(); err != nil && !errors.Is(err, net.ErrClosed) {
 			t.Fatalf("shutting down listener lifecycle: %v", err)
 		}
-		if proxy.closeCount() != 1 || proxy.cleanupCount() != 0 {
-			t.Fatalf("\nwanted:\n1 proxy close and no separate WebSocket cleanup\ngot:\n%d closes and %d cleanups", proxy.closeCount(), proxy.cleanupCount())
+		if proxy.closeCount() != 1 {
+			t.Fatalf("\nwanted:\n1 proxy close\ngot:\n%d closes", proxy.closeCount())
 		}
 		if status := lifecycle.Status(); status.Status != ListenerInactive || status.ProxyListener != nil {
 			t.Fatalf("\nwanted:\ninactive status\ngot:\n%+v", status)
