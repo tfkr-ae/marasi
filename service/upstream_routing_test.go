@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -23,7 +22,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
-	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/internal/upstreamtest"
 )
@@ -608,14 +606,11 @@ func TestUpstreamProxyFailsClosed(t *testing.T) {
 		service.addUpstreamProxy(t, "corp", fake.URL("http", "", ""))
 		broken := canonicalProjectPath(t, filepath.Join(t.TempDir(), "broken.marasi"))
 		seedSelection(t, broken, "corp")
-		database, err := db.New(broken, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		if err != nil {
+		repository := openTestRepository(t, broken)
+		if _, err := repository.SetMarasiSetting(marasi.UpstreamProxySelectionKey, []byte(`{"name":"corp"}`)); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.NewProxyRepo(database).SetMarasiSetting(marasi.UpstreamProxySelectionKey, []byte(`{"name":"corp"}`)); err != nil {
-			t.Fatal(err)
-		}
-		if err := database.Close(); err != nil {
+		if err := repository.Close(); err != nil {
 			t.Fatal(err)
 		}
 		service.mustCall(t, http.MethodPost, "/project/open", projectOpenBody(broken))
@@ -634,11 +629,7 @@ func TestUpstreamProxyFailsClosed(t *testing.T) {
 // upstream proxy selection name, as if another machine had set it.
 func seedSelection(t *testing.T, path, name string) {
 	t.Helper()
-	database, err := db.New(path, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	repository := db.NewProxyRepo(database)
+	repository := openTestRepository(t, path)
 	if err := marasi.StoreUpstreamProxySelection(repository, name); err != nil {
 		t.Fatal(err)
 	}
@@ -647,7 +638,7 @@ func seedSelection(t *testing.T, path, name string) {
 	if err := repository.InsertRequest(&request); err != nil {
 		t.Fatal(err)
 	}
-	if err := database.Close(); err != nil {
+	if err := repository.Close(); err != nil {
 		t.Fatal(err)
 	}
 }

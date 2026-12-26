@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -18,7 +17,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
-	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/extensions"
 )
@@ -1128,12 +1126,7 @@ func assertNoExtensionEvent(t *testing.T, subscriber *eventSubscriber) {
 
 func preparedWorkshop(t *testing.T, lua string) (domain.ExtensionRepository, *extensions.Runtime) {
 	t.Helper()
-	conn, err := db.New(filepath.Join(t.TempDir(), "project.marasi"), slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatalf("opening project db: %v", err)
-	}
-	repo := db.NewProxyRepo(conn)
-	t.Cleanup(func() { repo.Close() })
+	repo := newTestRepository(t)
 
 	id := uuid.MustParse("01937d13-9632-7f84-add5-14ec2c2c7f43")
 	stored, err := repo.GetExtensionByUUID(id)
@@ -1428,12 +1421,9 @@ func assertExtensionLuaOwnsProject(t *testing.T, id uuid.UUID, httpsNested bool,
 		t.Fatalf("\nwanted:\n%s\ngot:\n%s", target, lifecycle.Path())
 	}
 
-	conn, err := db.New(current, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatalf("reopening original project: %v", err)
-	}
-	t.Cleanup(func() { conn.Close() })
-	stored, err := db.NewProxyRepo(conn).GetExtensionSettingsByUUID(id)
+	original := openTestRepository(t, current)
+	defer original.Close()
+	stored, err := original.GetExtensionSettingsByUUID(id)
 	if err != nil {
 		t.Fatalf("reading settings from original project: %v", err)
 	}

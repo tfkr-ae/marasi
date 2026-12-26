@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -39,11 +38,7 @@ func newCapturingService(t *testing.T) *capturingService {
 	}))
 	t.Cleanup(origin.Close)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	database, err := db.New(filepath.Join(t.TempDir(), "project.marasi"), logger)
-	if err != nil {
-		t.Fatalf("opening project: %v", err)
-	}
-	repository := db.NewProxyRepo(database)
+	repository := newTestRepository(t)
 	extensions, err := repository.GetExtensions()
 	if err != nil {
 		t.Fatalf("getting default extensions: %v", err)

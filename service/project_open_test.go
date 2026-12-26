@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,7 +17,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
-	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
@@ -549,11 +546,7 @@ func TestProjectOpenInterruptedArmoryRun(t *testing.T) {
 // stopped mid-run leaves it: in progress or paused, with no finish time.
 func interruptedArmoryRunInProject(t *testing.T, path string, status domain.ArmoryRunStatus) uuid.UUID {
 	t.Helper()
-	connection, err := db.New(path, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatalf("opening %s: %v", path, err)
-	}
-	repository := db.NewProxyRepo(connection)
+	repository := openTestRepository(t, path)
 	defer repository.Close()
 	template := &domain.ArmoryTemplate{ID: uuid.Must(uuid.NewV7()), Name: "Interrupted", RawTemplate: "GET / HTTP/1.1\r\nHost: marasi.app\r\n\r\n"}
 	if err := repository.CreateArmoryTemplate(template); err != nil {
@@ -578,12 +571,8 @@ func interruptedArmoryRunInProject(t *testing.T, path string, status domain.Armo
 
 func launchpadNamesInProject(t *testing.T, path string) []string {
 	t.Helper()
-	connection, err := db.New(path, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatalf("opening %s: %v", path, err)
-	}
-	repository := db.NewProxyRepo(connection)
-	t.Cleanup(func() { _ = repository.Close() })
+	repository := openTestRepository(t, path)
+	t.Cleanup(func() { repository.Close() })
 	launchpads, err := repository.GetLaunchpads()
 	if err != nil {
 		t.Fatalf("listing launchpads in %s: %v", path, err)

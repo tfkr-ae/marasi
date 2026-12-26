@@ -3,12 +3,9 @@ package service
 import (
 	"encoding/json"
 	"fmt"
-	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -31,12 +28,7 @@ type messageQueryProject struct {
 
 func setupMessageQueryProject(t *testing.T) *messageQueryProject {
 	t.Helper()
-	database, err := db.New(filepath.Join(t.TempDir(), "project.marasi"), slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatalf("opening database: %v", err)
-	}
-	t.Cleanup(func() { _ = database.Close() })
-	repo := db.NewProxyRepo(database)
+	repo := newTestRepository(t)
 	proxy := &marasi.Proxy{
 		TrafficRepo:   repo,
 		WebSocketRepo: repo,

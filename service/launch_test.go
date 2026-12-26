@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -19,7 +18,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
-	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
@@ -29,11 +27,7 @@ import (
 // writer reads the repositories while it runs.
 func newListeningProxy(t *testing.T, options ...func(*marasi.Proxy) error) *marasi.Proxy {
 	t.Helper()
-	database, err := db.New(":memory:", slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatalf("opening database: %v", err)
-	}
-	repo := db.NewProxyRepo(database)
+	repo := openTestRepository(t, ":memory:")
 	t.Cleanup(func() { repo.Close() })
 	proxy, err := marasi.New(append([]func(*marasi.Proxy) error{
 		marasi.WithConfigDir(t.TempDir()),
@@ -311,11 +305,7 @@ func TestLaunchControlAPI(t *testing.T) {
 		if err := lifecycle.Shutdown(); err != nil {
 			t.Fatalf("shutting down: %v", err)
 		}
-		connection, err := db.New(current, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		if err != nil {
-			t.Fatalf("opening the original project: %v", err)
-		}
-		original := db.NewProxyRepo(connection)
+		original := openTestRepository(t, current)
 		defer original.Close()
 		metadata, err := original.GetMetadata(id)
 		if err != nil {

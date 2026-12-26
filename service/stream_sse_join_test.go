@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -18,19 +17,13 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
-	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
 func TestJoinedSSEResponseRoute(t *testing.T) {
 	t.Parallel()
 
-	conn, err := db.New(t.TempDir()+"/sse-join.marasi", slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	repo := db.NewProxyRepo(conn)
+	repo := newTestRepository(t)
 	server := newTestServer(&marasi.Proxy{TrafficRepo: repo, StreamRepo: repo}, func() {})
 
 	insertPair := func(reqRaw, resRaw, contentType string, streamed *domain.StreamedState) uuid.UUID {

@@ -8,14 +8,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/tfkr-ae/marasi"
-	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
@@ -65,11 +63,7 @@ func TestProxiedTrafficFollowsPersistedWaypointDuringConcurrentUpdates(t *testin
 	}
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	database, err := db.New(filepath.Join(t.TempDir(), "project.marasi"), logger)
-	if err != nil {
-		t.Fatalf("opening project: %v", err)
-	}
-	repository := db.NewProxyRepo(database)
+	repository := newTestRepository(t)
 	delaying := &delayingWaypointRepository{
 		WaypointRepository: repository,
 		entered:            make(chan struct{}),

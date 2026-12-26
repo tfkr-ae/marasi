@@ -26,7 +26,6 @@ import (
 	"github.com/Shopify/go-lua"
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
-	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/extensions"
 	marasiws "github.com/tfkr-ae/marasi/websocket"
@@ -940,11 +939,7 @@ end`, holdURL)
 		}
 		lifecycle, _, configDir := newTestProjectLifecycle(t, registerEmbedded)
 		target := canonicalProjectPath(t, filepath.Join(configDir, "embedded.marasi"))
-		conn, err := db.New(target, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		if err != nil {
-			t.Fatalf("creating project: %v", err)
-		}
-		repository := db.NewProxyRepo(conn)
+		repository := openTestRepository(t, target)
 		workshop, err := repository.GetExtensionByName("workshop")
 		if err != nil {
 			t.Fatalf("finding workshop: %v", err)
@@ -952,7 +947,7 @@ end`, holdURL)
 		if err := repository.UpdateExtensionLuaCodeByUUID(workshop.ID, `function startup() embedded() end`); err != nil {
 			t.Fatalf("storing workshop startup: %v", err)
 		}
-		if err := conn.Close(); err != nil {
+		if err := repository.Close(); err != nil {
 			t.Fatalf("closing seeded project: %v", err)
 		}
 
@@ -974,11 +969,7 @@ end`, holdURL)
 		var logs bytes.Buffer
 		lifecycle.logger = slog.New(slog.NewTextHandler(&logs, nil))
 		target := canonicalProjectPath(t, filepath.Join(configDir, "broken.marasi"))
-		conn, err := db.New(target, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		if err != nil {
-			t.Fatalf("creating project: %v", err)
-		}
-		repository := db.NewProxyRepo(conn)
+		repository := openTestRepository(t, target)
 		workshop, err := repository.GetExtensionByName("workshop")
 		if err != nil {
 			t.Fatalf("finding workshop: %v", err)
@@ -986,7 +977,7 @@ end`, holdURL)
 		if err := repository.UpdateExtensionLuaCodeByUUID(workshop.ID, `this is not lua`); err != nil {
 			t.Fatalf("storing broken workshop: %v", err)
 		}
-		if err := conn.Close(); err != nil {
+		if err := repository.Close(); err != nil {
 			t.Fatalf("closing seeded project: %v", err)
 		}
 

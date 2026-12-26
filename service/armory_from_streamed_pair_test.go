@@ -3,8 +3,6 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"io"
-	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -14,19 +12,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
 	armorymanager "github.com/tfkr-ae/marasi/armory"
-	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
 func TestArmoryTemplateFromStreamedPair(t *testing.T) {
 	t.Parallel()
 
-	conn, err := db.New(t.TempDir()+"/armory.marasi", slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	repo := db.NewProxyRepo(conn)
+	repo := newTestRepository(t)
 	manager, err := armorymanager.NewManager(repo, unusedWordlists{}, func(context.Context, string, uuid.UUID, bool) error { return nil })
 	if err != nil {
 		t.Fatal(err)

@@ -9,11 +9,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -22,7 +20,6 @@ import (
 	"golang.org/x/net/http2/h2c"
 
 	"github.com/tfkr-ae/marasi"
-	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/scope"
 )
@@ -87,12 +84,7 @@ func newStreamFixture(t *testing.T, contentType string, originOf func(received c
 	origin := httptest.NewServer(h2c.NewHandler(originOf(received), &http2.Server{}))
 	t.Cleanup(origin.Close)
 
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	connection, err := db.New(filepath.Join(t.TempDir(), "project.marasi"), logger)
-	if err != nil {
-		t.Fatal(err)
-	}
-	repository := db.NewProxyRepo(connection)
+	repository := newTestRepository(t)
 	builtIn, err := repository.GetExtensions()
 	if err != nil {
 		t.Fatal(err)

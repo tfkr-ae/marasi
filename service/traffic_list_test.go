@@ -2,12 +2,9 @@ package service
 
 import (
 	"encoding/json"
-	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -29,12 +26,7 @@ type trafficListProject struct {
 
 func setupTrafficListProject(t *testing.T, contentTypes ...string) *trafficListProject {
 	t.Helper()
-	database, err := db.New(filepath.Join(t.TempDir(), "project.marasi"), slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatalf("opening database: %v", err)
-	}
-	t.Cleanup(func() { database.Close() })
-	repo := db.NewProxyRepo(database)
+	repo := newTestRepository(t)
 	p := &trafficListProject{repo: repo, server: newTestServer(&marasi.Proxy{TrafficRepo: repo, LaunchpadRepo: repo}, func() {})}
 	for _, contentType := range contentTypes {
 		p.ids = append(p.ids, p.insert(t, contentType))

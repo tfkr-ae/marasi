@@ -15,14 +15,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"strconv"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/tfkr-ae/marasi"
-	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
 	marasiws "github.com/tfkr-ae/marasi/websocket"
 )
@@ -279,11 +277,7 @@ func TestListenerLifecycle(t *testing.T) {
 		defer origin.Close()
 
 		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-		database, err := db.New(filepath.Join(t.TempDir(), "project.marasi"), logger)
-		if err != nil {
-			t.Fatalf("opening project: %v", err)
-		}
-		repository := db.NewProxyRepo(database)
+		repository := newTestRepository(t)
 		extensions, err := repository.GetExtensions()
 		if err != nil {
 			t.Fatalf("getting default extensions: %v", err)
@@ -423,11 +417,7 @@ func TestListenerLifecycle(t *testing.T) {
 		defer origin.Close()
 
 		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-		database, err := db.New(filepath.Join(t.TempDir(), "project.marasi"), logger)
-		if err != nil {
-			t.Fatalf("opening project: %v", err)
-		}
-		repository := db.NewProxyRepo(database)
+		repository := newTestRepository(t)
 		extensions, err := repository.GetExtensions()
 		if err != nil {
 			t.Fatalf("getting default extensions: %v", err)
@@ -566,11 +556,7 @@ func TestListenerLifecycle(t *testing.T) {
 		defer origin.Close()
 
 		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-		database, err := db.New(filepath.Join(t.TempDir(), "project.marasi"), logger)
-		if err != nil {
-			t.Fatalf("opening project: %v", err)
-		}
-		repository := db.NewProxyRepo(database)
+		repository := newTestRepository(t)
 		extensions, err := repository.GetExtensions()
 		if err != nil {
 			t.Fatalf("getting default extensions: %v", err)
@@ -657,11 +643,7 @@ func TestListenerLifecycle(t *testing.T) {
 		if err != nil {
 			t.Fatalf("creating proxy: %v", err)
 		}
-		database, err := db.New(filepath.Join(t.TempDir(), "project.marasi"), logger)
-		if err != nil {
-			t.Fatalf("opening project: %v", err)
-		}
-		repository := db.NewProxyRepo(database)
+		repository := newTestRepository(t)
 		if err := proxy.WithOptions(marasi.WithDefaultRepositories(repository)); err != nil {
 			t.Fatalf("configuring proxy repositories: %v", err)
 		}

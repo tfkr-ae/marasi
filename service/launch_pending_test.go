@@ -1,17 +1,13 @@
 package service
 
 import (
-	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/tfkr-ae/marasi"
-	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
@@ -25,12 +21,7 @@ func TestControlAPIRefusesPendingLaunch(t *testing.T) {
 		origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-release }))
 		defer origin.Close()
 		defer unblock()
-		database, err := db.New(filepath.Join(t.TempDir(), "project.marasi"), slog.New(slog.NewTextHandler(io.Discard, nil)))
-		if err != nil {
-			t.Fatalf("opening database: %v", err)
-		}
-		defer database.Close()
-		repo := db.NewProxyRepo(database)
+		repo := newTestRepository(t)
 		launchpadID, err := repo.CreateLaunchpad("Login", "")
 		if err != nil {
 			t.Fatalf("creating launchpad: %v", err)

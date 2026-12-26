@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -24,11 +22,7 @@ import (
 // pairs into it. While it stays open its pairs sit in its -wal.
 func openProjectWithPairs(t *testing.T, path string, pairs int) *db.Repository {
 	t.Helper()
-	connection, err := db.New(path, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatalf("opening %s: %v", path, err)
-	}
-	repository := db.NewProxyRepo(connection)
+	repository := openTestRepository(t, path)
 	for range pairs {
 		id := uuid.Must(uuid.NewV7())
 		request := &domain.ProxyRequest{
@@ -84,11 +78,7 @@ func writeCrashedProject(t *testing.T, path string, pairs int) {
 // count, which shows the project is a valid database Marasi can open.
 func pairsInProject(t *testing.T, path string) int {
 	t.Helper()
-	connection, err := db.New(path, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatalf("opening %s: %v", path, err)
-	}
-	repository := db.NewProxyRepo(connection)
+	repository := openTestRepository(t, path)
 	defer repository.Close()
 	counts, err := repository.DashboardCounts()
 	if err != nil {

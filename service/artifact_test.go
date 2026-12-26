@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
-	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,7 +12,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
-	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
@@ -28,12 +25,7 @@ type stubArtifactRepository struct {
 func TestArtifactList(t *testing.T) {
 	t.Parallel()
 
-	conn, err := db.New(t.TempDir()+"/artifacts.marasi", slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	server := newTestServer(&marasi.Proxy{ReportingRepo: db.NewProxyRepo(conn)}, func() {})
+	server := newTestServer(&marasi.Proxy{ReportingRepo: newTestRepository(t)}, func() {})
 	assertControlAPIResponse(t, requestControlAPI(server, http.MethodGet, "/artifact", ""), http.StatusOK, "{\"items\":[]}\n")
 	uploads := make([]artifactResponse, 0, 2)
 	for _, parent := range []string{"test-case", "finding"} {

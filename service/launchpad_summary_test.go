@@ -2,10 +2,7 @@ package service
 
 import (
 	"fmt"
-	"io"
-	"log/slog"
 	"net/http"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -18,12 +15,7 @@ import (
 func TestLaunchpadListEntrySummary(t *testing.T) {
 	t.Parallel()
 
-	conn, err := db.New(filepath.Join(t.TempDir(), "launchpads.marasi"), slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatalf("opening database: %v", err)
-	}
-	repo := db.NewProxyRepo(conn)
-	t.Cleanup(func() { repo.Close() })
+	repo := newTestRepository(t)
 
 	empty := createSummaryLaunchpad(t, repo, "Empty")
 	inFlight := createSummaryLaunchpad(t, repo, "In flight")

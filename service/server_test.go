@@ -9,13 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
@@ -24,7 +22,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
-	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
@@ -1272,12 +1269,7 @@ func TestTrafficList(t *testing.T) {
 	})
 
 	t.Run("should suggest a query clause that finds the traffic the removed parameter named", func(t *testing.T) {
-		connection, err := db.New(filepath.Join(t.TempDir(), "suggest.marasi"), slog.New(slog.NewTextHandler(io.Discard, nil)))
-		if err != nil {
-			t.Fatalf("opening project: %v", err)
-		}
-		repo := db.NewProxyRepo(connection)
-		t.Cleanup(func() { repo.Close() })
+		repo := newTestRepository(t)
 		server := newTestServer(&marasi.Proxy{TrafficRepo: repo}, func() {})
 
 		for _, test := range []struct {

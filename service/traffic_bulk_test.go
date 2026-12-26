@@ -3,10 +3,7 @@ package service
 import (
 	"encoding/json"
 	"fmt"
-	"io"
-	"log/slog"
 	"net/http"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -26,12 +23,7 @@ type bulkProject struct {
 
 func setupBulkProject(t *testing.T) *bulkProject {
 	t.Helper()
-	database, err := db.New(filepath.Join(t.TempDir(), "project.marasi"), slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatalf("opening database: %v", err)
-	}
-	t.Cleanup(func() { database.Close() })
-	repo := db.NewProxyRepo(database)
+	repo := newTestRepository(t)
 	return &bulkProject{
 		repo:   repo,
 		server: newTestServer(&marasi.Proxy{LaunchpadRepo: repo, TrafficRepo: repo, ReportingRepo: repo}, func() {}),
