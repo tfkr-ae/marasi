@@ -221,12 +221,7 @@ func TestRegexType(t *testing.T) {
 		}
 	}
 
-	tests := []struct {
-		name          string
-		luaCode       string
-		options       []func(*Runtime) error
-		validatorFunc func(t *testing.T, ext *Runtime, got any)
-	}{
+	runLuaTypeCases(t, []luaTypeCase{
 		{
 			name:    "regexp:match should return true for match",
 			luaCode: `return re:match("marasi")`,
@@ -480,23 +475,7 @@ func TestRegexType(t *testing.T) {
 				}
 			},
 		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			extension, _ := setupTestExtension(t, "", tt.options...)
-
-			err := extension.ExecuteLua(tt.luaCode)
-			if err != nil {
-				t.Fatalf("executing lua code %s : %v", tt.luaCode, err)
-			}
-
-			got := GoValue(extension.LuaState, -1)
-			if tt.validatorFunc != nil {
-				tt.validatorFunc(t, extension, got)
-			}
-		})
-	}
+	})
 }
 
 func TestCookieType(t *testing.T) {
@@ -509,12 +488,7 @@ func TestCookieType(t *testing.T) {
 		}
 	}
 
-	tests := []struct {
-		name          string
-		luaCode       string
-		options       []func(*Runtime) error
-		validatorFunc func(t *testing.T, ext *Runtime, got any)
-	}{
+	runLuaTypeCases(t, []luaTypeCase{
 		{
 			name:    "cookie:name should return the cookie name",
 			luaCode: `return c:name()`,
@@ -804,23 +778,7 @@ func TestCookieType(t *testing.T) {
 				}
 			},
 		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			extension, _ := setupTestExtension(t, "", tt.options...)
-
-			err := extension.ExecuteLua(tt.luaCode)
-			if err != nil {
-				t.Fatalf("executing lua code %s : %v", tt.luaCode, err)
-			}
-
-			got := GoValue(extension.LuaState, -1)
-			if tt.validatorFunc != nil {
-				tt.validatorFunc(t, extension, got)
-			}
-		})
-	}
+	})
 }
 
 func TestHeaderType(t *testing.T) {
@@ -834,12 +792,7 @@ func TestHeaderType(t *testing.T) {
 		}
 	}
 
-	tests := []struct {
-		name          string
-		luaCode       string
-		options       []func(*Runtime) error
-		validatorFunc func(t *testing.T, ext *Runtime, got any)
-	}{
+	runLuaTypeCases(t, []luaTypeCase{
 		{
 			name:    "header:get should return value",
 			luaCode: `return h:get("Content-Type")`,
@@ -1032,23 +985,7 @@ func TestHeaderType(t *testing.T) {
 				}
 			},
 		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			extension, _ := setupTestExtension(t, "", tt.options...)
-
-			err := extension.ExecuteLua(tt.luaCode)
-			if err != nil {
-				t.Fatalf("executing lua code %s : %v", tt.luaCode, err)
-			}
-
-			got := GoValue(extension.LuaState, -1)
-			if tt.validatorFunc != nil {
-				tt.validatorFunc(t, extension, got)
-			}
-		})
-	}
+	})
 }
 
 func TestURLType(t *testing.T) {
@@ -1065,12 +1002,7 @@ func TestURLType(t *testing.T) {
 		}
 	}
 
-	tests := []struct {
-		name          string
-		luaCode       string
-		options       []func(*Runtime) error
-		validatorFunc func(t *testing.T, ext *Runtime, got any)
-	}{
+	runLuaTypeCases(t, []luaTypeCase{
 		{
 			name:    "url:string should return full url",
 			luaCode: `return u:string()`,
@@ -1239,23 +1171,7 @@ func TestURLType(t *testing.T) {
 				}
 			},
 		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			extension, _ := setupTestExtension(t, "", tt.options...)
-
-			err := extension.ExecuteLua(tt.luaCode)
-			if err != nil {
-				t.Fatalf("executing lua code %s : %v", tt.luaCode, err)
-			}
-
-			got := GoValue(extension.LuaState, -1)
-			if tt.validatorFunc != nil {
-				tt.validatorFunc(t, extension, got)
-			}
-		})
-	}
+	})
 }
 
 func TestRequestType(t *testing.T) {
@@ -1277,12 +1193,7 @@ func TestRequestType(t *testing.T) {
 		return req
 	}
 
-	tests := []struct {
-		name          string
-		luaCode       string
-		options       []func(*Runtime) error
-		validatorFunc func(t *testing.T, ext *Runtime, got any)
-	}{
+	runLuaTypeCases(t, []luaTypeCase{
 		{
 			name:    "req:method should return method",
 			luaCode: `return r:method()`,
@@ -1737,23 +1648,7 @@ func TestRequestType(t *testing.T) {
 				}
 			},
 		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			extension, _ := setupTestExtension(t, "", tt.options...)
-
-			err := extension.ExecuteLua(tt.luaCode)
-			if err != nil {
-				t.Fatalf("executing lua code %s : %v", tt.luaCode, err)
-			}
-
-			got := GoValue(extension.LuaState, -1)
-			if tt.validatorFunc != nil {
-				tt.validatorFunc(t, extension, got)
-			}
-		})
-	}
+	})
 }
 func TestResponseType(t *testing.T) {
 	withResponse := func(res *http.Response) func(*Runtime) error {
@@ -1792,12 +1687,7 @@ func TestResponseType(t *testing.T) {
 		return res
 	}
 
-	tests := []struct {
-		name          string
-		luaCode       string
-		options       []func(*Runtime) error
-		validatorFunc func(t *testing.T, ext *Runtime, got any)
-	}{
+	runLuaTypeCases(t, []luaTypeCase{
 		{
 			name:    "res:id should return request id",
 			luaCode: `return r:id()`,
@@ -2292,23 +2182,7 @@ func TestResponseType(t *testing.T) {
 				}
 			},
 		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			extension, _ := setupTestExtension(t, "", tt.options...)
-
-			err := extension.ExecuteLua(tt.luaCode)
-			if err != nil {
-				t.Fatalf("executing lua code %s : %v", tt.luaCode, err)
-			}
-
-			got := GoValue(extension.LuaState, -1)
-			if tt.validatorFunc != nil {
-				tt.validatorFunc(t, extension, got)
-			}
-		})
-	}
+	})
 }
 
 func TestRequestBuilderType(t *testing.T) {
@@ -2332,12 +2206,7 @@ func TestRequestBuilderType(t *testing.T) {
 	}
 
 	asyncResultCh := make(chan string, 3)
-	tests := []struct {
-		name          string
-		luaCode       string
-		options       []func(*Runtime) error
-		validatorFunc func(t *testing.T, ext *Runtime, got any)
-	}{
+	runLuaTypeCases(t, []luaTypeCase{
 		{
 			name:    "b:method should return empty string by default",
 			luaCode: `return b:method()`,
@@ -2657,22 +2526,27 @@ func TestRequestBuilderType(t *testing.T) {
 				}
 			},
 		},
-	}
+	})
+}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			extension, _ := setupTestExtension(t, "", tt.options...)
-
-			err := extension.ExecuteLua(tt.luaCode)
-			if err != nil {
-				t.Fatalf("executing lua code %s : %v", tt.luaCode, err)
+func TestRequestBuilder_UnencodableMetadata(t *testing.T) {
+	want := "nil encoding metadata: json: unsupported value: NaN"
+	for _, send := range []string{
+		`report(b:send())`,
+		`b:send_async(report)`,
+	} {
+		t.Run("should report metadata that JSON cannot hold from "+send, func(t *testing.T) {
+			ext, _ := setupTestExtension(t, `
+				function report(res, err) print(tostring(res) .. " " .. tostring(err)) end
+				b = marasi:builder():set_method("GET"):set_url("http://127.0.0.1:1"):set_metadata({ratio = 0/0})
+			`)
+			if err := ext.ExecuteLua(send); err != nil {
+				t.Fatal(err)
 			}
-
-			extension.Mu.Lock()
-			got := GoValue(extension.LuaState, -1)
-			extension.Mu.Unlock()
-			if tt.validatorFunc != nil {
-				tt.validatorFunc(t, extension, got)
+			ext.WaitExecution()
+			logs := ext.LogSnapshot()
+			if len(logs) != 1 || logs[0].Text != want {
+				t.Fatalf("\nwanted:\n%s\ngot:\n%v", want, logs)
 			}
 		})
 	}

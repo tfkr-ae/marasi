@@ -75,22 +75,17 @@ func TestSettingsLibrary(t *testing.T) {
 				return &mockExtensionRepo{settingsStore: make(map[uuid.UUID]map[string]any)}
 			},
 			validatorFunc: func(t *testing.T, extensionID uuid.UUID, repo *mockExtensionRepo, got any) {
-				m := asMap(got)
-
-				if m == nil {
-					t.Fatalf("\nwanted:\nmap[string]any\ngot:\n%T", got)
+				want := map[string]any{
+					"enabled": true,
+					"count":   123.0,
+					"list":    []any{1.0, 2.0, 3.0},
+					"sub":     map[string]any{"marasi": true},
 				}
-
-				want := map[uuid.UUID]map[string]any{
-					extensionID: {
-						"enabled": true,
-						"count":   123.0,
-						"list":    []any{1.0, 2.0, 3.0},
-						"sub":     map[string]any{"marasi": true},
-					},
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("\nwanted:\n%#v\ngot:\n%#v", want, got)
 				}
-				if !reflect.DeepEqual(want, repo.settingsStore) {
-					t.Errorf("\nwanted:\n%#v\ngot:\n%#v", want, repo.settingsStore)
+				if stored := map[uuid.UUID]map[string]any{extensionID: want}; !reflect.DeepEqual(repo.settingsStore, stored) {
+					t.Errorf("\nwanted:\n%#v\ngot:\n%#v", stored, repo.settingsStore)
 				}
 			},
 		},

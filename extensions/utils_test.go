@@ -12,11 +12,7 @@ import (
 )
 
 func TestUtilsLibrary(t *testing.T) {
-	tests := []struct {
-		name          string
-		luaCode       string
-		validatorFunc func(t *testing.T, got any)
-	}{
+	runLuaCases(t, []luaCase{
 		{
 			name:    "utils:uuid should return a valid uuid v7",
 			luaCode: `return marasi.utils:uuid()`,
@@ -120,22 +116,5 @@ func TestUtilsLibrary(t *testing.T) {
 				}
 			},
 		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			extension, _ := setupTestExtension(t, "")
-
-			err := extension.ExecuteLua(tt.luaCode)
-			if err != nil {
-				t.Fatalf("executing lua code %s : %v", tt.luaCode, err)
-			}
-
-			got := GoValue(extension.LuaState, -1)
-
-			if tt.validatorFunc != nil {
-				tt.validatorFunc(t, got)
-			}
-		})
-	}
+	})
 }

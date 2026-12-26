@@ -22,11 +22,6 @@ func registerCryptoLibrary(extension *Runtime) {
 	l := extension.LuaState
 	l.Global("marasi")
 
-	if l.IsNil(-1) {
-		l.Pop(1)
-		return
-	}
-
 	extension.newLibrary("marasi.crypto", cryptoLibrary())
 
 	extension.newLibrary("marasi.crypto.aes", aesLibrary())
@@ -114,6 +109,28 @@ func aesLibrary() []APIFunction {
 	}
 }
 
+// decodeHexArgument decodes value, or raises an error for the argument at index
+// that names it as what.
+func decodeHexArgument(l *lua.State, index int, value, what string) []byte {
+	decoded, err := hex.DecodeString(value)
+	if err != nil {
+		lua.ArgumentError(l, index, "expected "+what+" to be hex encoded")
+	}
+	return decoded
+}
+
+func newGCM(l *lua.State, key []byte, keyHex string) cipher.AEAD {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		lua.Errorf(l, "creating new block cipher with key %s : %s", keyHex, err.Error())
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		lua.Errorf(l, "creating new GCM block cipher : %s", err.Error())
+	}
+	return gcm
+}
+
 // aesGCM returns a list of Lua functions for AES-GCM encryption and decryption.
 // These functions are available under the `marasi.crypto.aes.gcm` table in Lua scripts.
 func aesGCM() []APIFunction {
@@ -136,29 +153,9 @@ func aesGCM() []APIFunction {
 			plaintext := lua.CheckString(l, 3)
 			ivHex := lua.CheckString(l, 4)
 
-			key, err := hex.DecodeString(keyHex)
-			if err != nil {
-				lua.ArgumentError(l, 2, "expected key to be hex encoded")
-				return 0
-			}
-
-			iv, err := hex.DecodeString(ivHex)
-			if err != nil {
-				lua.ArgumentError(l, 3, "expected iv to be hex encoded")
-				return 0
-			}
-
-			block, err := aes.NewCipher(key)
-			if err != nil {
-				lua.Errorf(l, fmt.Sprintf("creating new block cipher with key %s : %s", keyHex, err.Error()))
-				return 0
-			}
-
-			gcm, err := cipher.NewGCM(block)
-			if err != nil {
-				lua.Errorf(l, fmt.Sprintf("creating new GCM block cipher : %s", err.Error()))
-				return 0
-			}
+			key := decodeHexArgument(l, 2, keyHex, "key")
+			iv := decodeHexArgument(l, 3, ivHex, "iv")
+			gcm := newGCM(l, key, keyHex)
 
 			if len(iv) != gcm.NonceSize() {
 				lua.ArgumentError(l, 4, fmt.Sprintf("iv length should be %d", gcm.NonceSize()))
@@ -176,35 +173,10 @@ func aesGCM() []APIFunction {
 			cipherHex := lua.CheckString(l, 3)
 			ivHex := lua.CheckString(l, 4)
 
-			key, err := hex.DecodeString(keyHex)
-			if err != nil {
-				lua.ArgumentError(l, 2, "expected key to be hex encoded")
-				return 0
-			}
-
-			cipherText, err := hex.DecodeString(cipherHex)
-			if err != nil {
-				lua.ArgumentError(l, 2, "expected ciphertext to be hex encoded")
-				return 0
-			}
-
-			iv, err := hex.DecodeString(ivHex)
-			if err != nil {
-				lua.ArgumentError(l, 3, "expected iv to be hex encoded")
-				return 0
-			}
-
-			block, err := aes.NewCipher(key)
-			if err != nil {
-				lua.Errorf(l, fmt.Sprintf("creating new block cipher with key %s : %s", keyHex, err.Error()))
-				return 0
-			}
-
-			gcm, err := cipher.NewGCM(block)
-			if err != nil {
-				lua.Errorf(l, fmt.Sprintf("creating new GCM block cipher : %s", err.Error()))
-				return 0
-			}
+			key := decodeHexArgument(l, 2, keyHex, "key")
+			cipherText := decodeHexArgument(l, 2, cipherHex, "ciphertext")
+			iv := decodeHexArgument(l, 3, ivHex, "iv")
+			gcm := newGCM(l, key, keyHex)
 
 			if len(iv) != gcm.NonceSize() {
 				lua.ArgumentError(l, 4, fmt.Sprintf("iv length should be %d for AES-GCM", gcm.NonceSize()))
@@ -241,16 +213,8 @@ func aesCBC() []APIFunction {
 			plaintext := lua.CheckString(l, 3)
 			ivHex := lua.CheckString(l, 4)
 
-			key, err := hex.DecodeString(keyHex)
-			if err != nil {
-				lua.ArgumentError(l, 2, "expected key to be hex encoded")
-				return 0
-			}
-			iv, err := hex.DecodeString(ivHex)
-			if err != nil {
-				lua.ArgumentError(l, 4, "expected iv to be hex encoded")
-				return 0
-			}
+			key := decodeHexArgument(l, 2, keyHex, "key")
+			iv := decodeHexArgument(l, 4, ivHex, "iv")
 
 			if len(iv) != aes.BlockSize {
 				lua.ArgumentError(l, 4, fmt.Sprintf("iv length should be %d for AES-CBC", aes.BlockSize))
@@ -285,23 +249,9 @@ func aesCBC() []APIFunction {
 			cipherHex := lua.CheckString(l, 3)
 			ivHex := lua.CheckString(l, 4)
 
-			key, err := hex.DecodeString(keyHex)
-			if err != nil {
-				lua.ArgumentError(l, 2, "expected key to be hex encoded")
-				return 0
-			}
-
-			data, err := hex.DecodeString(cipherHex)
-			if err != nil {
-				lua.ArgumentError(l, 3, "expected ciphertext to be hex encoded")
-				return 0
-			}
-
-			iv, err := hex.DecodeString(ivHex)
-			if err != nil {
-				lua.ArgumentError(l, 4, "expected iv to be hex encoded")
-				return 0
-			}
+			key := decodeHexArgument(l, 2, keyHex, "key")
+			data := decodeHexArgument(l, 3, cipherHex, "ciphertext")
+			iv := decodeHexArgument(l, 4, ivHex, "iv")
 
 			if len(iv) != aes.BlockSize {
 				lua.ArgumentError(l, 4, fmt.Sprintf("iv length should be %d for AES-CBC", aes.BlockSize))
@@ -383,11 +333,7 @@ func rsaLibrary() []APIFunction {
 			pubHex := lua.CheckString(l, 2)
 			plaintext := lua.CheckString(l, 3)
 
-			pubBytes, err := hex.DecodeString(pubHex)
-			if err != nil {
-				lua.ArgumentError(l, 2, "expected key to be hex encoded")
-				return 0
-			}
+			pubBytes := decodeHexArgument(l, 2, pubHex, "key")
 
 			pub, err := x509.ParsePKIXPublicKey(pubBytes)
 			if err != nil {
@@ -415,17 +361,8 @@ func rsaLibrary() []APIFunction {
 			keyHex := lua.CheckString(l, 2)
 			cipherHex := lua.CheckString(l, 3)
 
-			privBytes, err := hex.DecodeString(keyHex)
-			if err != nil {
-				lua.ArgumentError(l, 2, "expected key to be hex encoded")
-				return 0
-			}
-
-			ciphertext, err := hex.DecodeString(cipherHex)
-			if err != nil {
-				lua.ArgumentError(l, 2, "expected ciphertext to be hex encoded")
-				return 0
-			}
+			privBytes := decodeHexArgument(l, 2, keyHex, "key")
+			ciphertext := decodeHexArgument(l, 2, cipherHex, "ciphertext")
 
 			priv, err := x509.ParsePKCS1PrivateKey(privBytes)
 			if err != nil {
@@ -464,11 +401,7 @@ func ed25519Library() []APIFunction {
 			privHex := lua.CheckString(l, 2)
 			message := lua.CheckString(l, 3)
 
-			privBytes, err := hex.DecodeString(privHex)
-			if err != nil {
-				lua.ArgumentError(l, 2, "expected private key to be hex encoded")
-				return 0
-			}
+			privBytes := decodeHexArgument(l, 2, privHex, "private key")
 
 			if len(privBytes) != ed25519.PrivateKeySize {
 				lua.ArgumentError(l, 2, fmt.Sprintf("private key length should be %d", ed25519.PrivateKeySize))
@@ -485,22 +418,14 @@ func ed25519Library() []APIFunction {
 			message := lua.CheckString(l, 3)
 			sigHex := lua.CheckString(l, 4)
 
-			pubBytes, err := hex.DecodeString(pubHex)
-			if err != nil {
-				lua.ArgumentError(l, 2, "expected public key to be hex encoded")
-				return 0
-			}
+			pubBytes := decodeHexArgument(l, 2, pubHex, "public key")
 
 			if len(pubBytes) != ed25519.PublicKeySize {
 				lua.ArgumentError(l, 2, fmt.Sprintf("public key length should be %d", ed25519.PublicKeySize))
 				return 0
 			}
 
-			sigBytes, err := hex.DecodeString(sigHex)
-			if err != nil {
-				lua.ArgumentError(l, 4, "expected signature to be hex encoded")
-				return 0
-			}
+			sigBytes := decodeHexArgument(l, 4, sigHex, "signature")
 
 			if len(sigBytes) != ed25519.SignatureSize {
 				lua.ArgumentError(l, 4, fmt.Sprintf("signature length should be %d", ed25519.SignatureSize))

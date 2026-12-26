@@ -32,11 +32,7 @@ func hmacHelper(secret, message string) string {
 }
 
 func TestCryptoLibrary(t *testing.T) {
-	tests := []struct {
-		name          string
-		luaCode       string
-		validatorFunc func(t *testing.T, got any)
-	}{
+	runLuaCases(t, []luaCase{
 		{
 			name:    "crypto:md5 should return the correct hash",
 			luaCode: `return marasi.crypto:md5("marasi")`,
@@ -97,32 +93,11 @@ func TestCryptoLibrary(t *testing.T) {
 				}
 			},
 		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			extension, _ := setupTestExtension(t, "")
-
-			err := extension.ExecuteLua(tt.luaCode)
-			if err != nil {
-				t.Fatalf("executing lua code %s : %v", tt.luaCode, err)
-			}
-
-			got := GoValue(extension.LuaState, -1)
-
-			if tt.validatorFunc != nil {
-				tt.validatorFunc(t, got)
-			}
-		})
-	}
+	})
 }
 
 func TestAESLibrary(t *testing.T) {
-	tests := []struct {
-		name          string
-		luaCode       string
-		validatorFunc func(t *testing.T, got any)
-	}{
+	runLuaCases(t, []luaCase{
 		{
 			name: "aes:generate_key should return correct length keys",
 			luaCode: `
@@ -354,28 +329,11 @@ func TestAESLibrary(t *testing.T) {
 				}
 			},
 		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			extension, _ := setupTestExtension(t, "")
-			if err := extension.ExecuteLua(tt.luaCode); err != nil {
-				t.Fatalf("executing lua code %s : %v", tt.luaCode, err)
-			}
-			got := GoValue(extension.LuaState, -1)
-			if tt.validatorFunc != nil {
-				tt.validatorFunc(t, got)
-			}
-		})
-	}
+	})
 }
 
 func TestRSALibrary(t *testing.T) {
-	tests := []struct {
-		name          string
-		luaCode       string
-		validatorFunc func(t *testing.T, got any)
-	}{
+	runLuaCases(t, []luaCase{
 		{
 			name: "rsa:generate_pair should return keys",
 			luaCode: `
@@ -497,28 +455,11 @@ func TestRSALibrary(t *testing.T) {
 				}
 			},
 		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			extension, _ := setupTestExtension(t, "")
-			if err := extension.ExecuteLua(tt.luaCode); err != nil {
-				t.Fatalf("executing lua code %s : %v", tt.luaCode, err)
-			}
-			got := GoValue(extension.LuaState, -1)
-			if tt.validatorFunc != nil {
-				tt.validatorFunc(t, got)
-			}
-		})
-	}
+	})
 }
 
 func TestEd25519Library(t *testing.T) {
-	tests := []struct {
-		name          string
-		luaCode       string
-		validatorFunc func(t *testing.T, got any)
-	}{
+	runLuaCases(t, []luaCase{
 		{
 			name: "ed25519:generate_pair should return correct length keys",
 			luaCode: `
@@ -642,18 +583,5 @@ func TestEd25519Library(t *testing.T) {
 				}
 			},
 		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			extension, _ := setupTestExtension(t, "")
-			if err := extension.ExecuteLua(tt.luaCode); err != nil {
-				t.Fatalf("executing lua code %s : %v", tt.luaCode, err)
-			}
-			got := GoValue(extension.LuaState, -1)
-			if tt.validatorFunc != nil {
-				tt.validatorFunc(t, got)
-			}
-		})
-	}
+	})
 }

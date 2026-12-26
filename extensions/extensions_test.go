@@ -361,3 +361,45 @@ func setupTestExtension(t *testing.T, luaCode string, options ...func(*Runtime) 
 
 	return runtime, mockProxy
 }
+
+type luaCase struct {
+	name          string
+	luaCode       string
+	validatorFunc func(t *testing.T, got any)
+}
+
+func runLuaCases(t *testing.T, cases []luaCase) {
+	t.Helper()
+	typeCases := make([]luaTypeCase, len(cases))
+	for i, tt := range cases {
+		typeCases[i] = luaTypeCase{name: tt.name, luaCode: tt.luaCode, validatorFunc: func(t *testing.T, _ *Runtime, got any) {
+			tt.validatorFunc(t, got)
+		}}
+	}
+	runLuaTypeCases(t, typeCases)
+}
+
+type luaTypeCase struct {
+	name          string
+	luaCode       string
+	options       []func(*Runtime) error
+	validatorFunc func(t *testing.T, ext *Runtime, got any)
+}
+
+func runLuaTypeCases(t *testing.T, cases []luaTypeCase) {
+	t.Helper()
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			extension, _ := setupTestExtension(t, "", tt.options...)
+			if err := extension.ExecuteLua(tt.luaCode); err != nil {
+				t.Fatalf("executing lua code %s : %v", tt.luaCode, err)
+			}
+
+			// A send_async callback can still use the Lua state.
+			extension.Mu.Lock()
+			got := GoValue(extension.LuaState, -1)
+			extension.Mu.Unlock()
+			tt.validatorFunc(t, extension, got)
+		})
+	}
+}

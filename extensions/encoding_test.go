@@ -12,11 +12,7 @@ import (
 )
 
 func TestJSONLibrary(t *testing.T) {
-	tests := []struct {
-		name          string
-		luaCode       string
-		validatorFunc func(t *testing.T, got any)
-	}{
+	runLuaCases(t, []luaCase{
 		{
 			name:    "encoding.json:encode should encode tables to json string",
 			luaCode: `return marasi.encoding.json:encode({key = "Marasi", ver = 123, flags = {1,2,3}})`,
@@ -155,32 +151,11 @@ func TestJSONLibrary(t *testing.T) {
 				}
 			},
 		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			extension, _ := setupTestExtension(t, "")
-
-			err := extension.ExecuteLua(tt.luaCode)
-			if err != nil {
-				t.Fatalf("executing lua code %s : %v", tt.luaCode, err)
-			}
-
-			got := GoValue(extension.LuaState, -1)
-
-			if tt.validatorFunc != nil {
-				tt.validatorFunc(t, got)
-			}
-		})
-	}
+	})
 }
 
 func TestHTMLEscapeLibrary(t *testing.T) {
-	tests := []struct {
-		name          string
-		luaCode       string
-		validatorFunc func(t *testing.T, got any)
-	}{
+	runLuaCases(t, []luaCase{
 		{
 			name:    "encoding.html:escape should escape input correctly",
 			luaCode: "return marasi.encoding.html:escape('<p>Marasi Escaped</p>')",
@@ -209,32 +184,11 @@ func TestHTMLEscapeLibrary(t *testing.T) {
 				}
 			},
 		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			extension, _ := setupTestExtension(t, "")
-
-			err := extension.ExecuteLua(tt.luaCode)
-			if err != nil {
-				t.Fatalf("executing lua code %s : %v", tt.luaCode, err)
-			}
-
-			got := GoValue(extension.LuaState, -1)
-
-			if tt.validatorFunc != nil {
-				tt.validatorFunc(t, got)
-			}
-		})
-	}
+	})
 }
 
 func TestURLEncodeLibrary(t *testing.T) {
-	tests := []struct {
-		name          string
-		luaCode       string
-		validatorFunc func(t *testing.T, got any)
-	}{
+	runLuaCases(t, []luaCase{
 		{
 			name:    "encoding.url:encode should encode input correctly",
 			luaCode: "return marasi.encoding.url:encode('marasi escaped?')",
@@ -282,32 +236,11 @@ func TestURLEncodeLibrary(t *testing.T) {
 				}
 			},
 		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			extension, _ := setupTestExtension(t, "")
-
-			err := extension.ExecuteLua(tt.luaCode)
-			if err != nil {
-				t.Fatalf("executing lua code %s : %v", tt.luaCode, err)
-			}
-
-			got := GoValue(extension.LuaState, -1)
-
-			if tt.validatorFunc != nil {
-				tt.validatorFunc(t, got)
-			}
-		})
-	}
+	})
 }
 
 func TestHexlibrary(t *testing.T) {
-	tests := []struct {
-		name          string
-		luaCode       string
-		validatorFunc func(t *testing.T, got any)
-	}{
+	runLuaCases(t, []luaCase{
 		{
 			name:    "encoding.hex:encode should encode input correctly",
 			luaCode: "return marasi.encoding.hex:encode('marasi')",
@@ -355,31 +288,10 @@ func TestHexlibrary(t *testing.T) {
 				}
 			},
 		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			extension, _ := setupTestExtension(t, "")
-
-			err := extension.ExecuteLua(tt.luaCode)
-			if err != nil {
-				t.Fatalf("executing lua code %s : %v", tt.luaCode, err)
-			}
-
-			got := GoValue(extension.LuaState, -1)
-
-			if tt.validatorFunc != nil {
-				tt.validatorFunc(t, got)
-			}
-		})
-	}
+	})
 }
 func TestBase64Library(t *testing.T) {
-	tests := []struct {
-		name          string
-		luaCode       string
-		validatorFunc func(t *testing.T, got any)
-	}{
+	runLuaCases(t, []luaCase{
 		{
 			name:    "encoding.base64:encode should encode input correctly",
 			luaCode: "return marasi.encoding.base64:encode('marasi')",
@@ -429,22 +341,5 @@ func TestBase64Library(t *testing.T) {
 				}
 			},
 		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			extension, _ := setupTestExtension(t, "")
-
-			err := extension.ExecuteLua(tt.luaCode)
-			if err != nil {
-				t.Fatalf("executing lua code %s : %v", tt.luaCode, err)
-			}
-
-			got := GoValue(extension.LuaState, -1)
-
-			if tt.validatorFunc != nil {
-				tt.validatorFunc(t, got)
-			}
-		})
-	}
+	})
 }

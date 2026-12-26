@@ -3,7 +3,6 @@ package extensions
 import (
 	"context"
 	"fmt"
-	"maps"
 
 	"github.com/Shopify/go-lua"
 	"github.com/Shopify/goluago/util"
@@ -106,20 +105,7 @@ func RegisterStreamMessageType(extension *Runtime) {
 		}},
 		{Name: "set_metadata", Signature: "(metadata: table)", Summary: "Merges a key-value table into this extension's metadata on the message.", Function: func(l *lua.State) int {
 			message := check(l)
-			metadata, ok := ParseTable(l, 2, GoValue).(map[string]any)
-			if !ok {
-				lua.ArgumentError(l, 2, "metadata must be a key-value table, not an array")
-				return 0
-			}
-			if message.Metadata == nil {
-				message.Metadata = make(map[string]any)
-			}
-			own, _ := message.Metadata[extension.Data.Name].(map[string]any)
-			if own == nil {
-				own = make(map[string]any)
-			}
-			maps.Copy(own, metadata)
-			message.Metadata[extension.Data.Name] = own
+			message.Metadata = mergeExtensionMetadata(l, extension.Data.Name, message.Metadata)
 			return 0
 		}},
 		{Name: "drop", Signature: "()", Summary: "Marks the message to be dropped instead of forwarded. On a direction whose head declares a length, the drop is ignored and a proxy log says why.", Function: func(l *lua.State) int {
@@ -142,45 +128,12 @@ func RegisterStreamMessageType(extension *Runtime) {
 // CallStreamMessageHandler calls the `processStreamMessage` function in the
 // Lua script, passing the live stream message to be processed.
 func (extension *Runtime) CallStreamMessageHandler(message *stream.LiveMessage) error {
-	extension.Mu.Lock()
-	defer extension.Mu.Unlock()
-	defer extension.beginExecution(context.Background())()
-
-	extension.LuaState.Global(hookProcessStreamMessage)
-	if !extension.LuaState.IsFunction(-1) {
-		extension.LuaState.Pop(1)
-		return nil
-	}
-
-	extension.LuaState.PushUserData(message)
-	lua.SetMetaTableNamed(extension.LuaState, streamMessageType)
-	if err := extension.LuaState.ProtectedCall(1, 0, 0); err != nil {
-		extension.LuaState.Pop(1)
-		return fmt.Errorf("calling processStreamMessage: %w", err)
-	}
-	return nil
+	_, err := extension.callHook(context.Background(), hookProcessStreamMessage, "processStreamMessage", streamMessageType, message)
+	return err
 }
 
 // ShouldInterceptStreamMessage calls the `interceptStreamMessage` function in
 // the Lua script to decide whether Checkpoint holds the stream message.
 func (extension *Runtime) ShouldInterceptStreamMessage(message *stream.LiveMessage) (bool, error) {
-	extension.Mu.Lock()
-	defer extension.Mu.Unlock()
-	defer extension.beginExecution(context.Background())()
-
-	extension.LuaState.Global(hookInterceptStreamMessage)
-	if !extension.LuaState.IsFunction(-1) {
-		extension.LuaState.Pop(1)
-		return false, nil
-	}
-
-	extension.LuaState.PushUserData(message)
-	lua.SetMetaTableNamed(extension.LuaState, streamMessageType)
-	if err := extension.LuaState.ProtectedCall(1, 1, 0); err != nil {
-		extension.LuaState.Pop(1)
-		return false, fmt.Errorf("calling interceptStreamMessage: %w", err)
-	}
-	intercept := extension.LuaState.ToBoolean(-1)
-	extension.LuaState.Pop(1)
-	return intercept, nil
+	return extension.callHook(context.Background(), hookInterceptStreamMessage, "interceptStreamMessage", streamMessageType, message)
 }

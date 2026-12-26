@@ -51,11 +51,6 @@ func registerEncodingLibrary(extension *Runtime) {
 	l := extension.LuaState
 	l.Global("marasi")
 
-	if l.IsNil(-1) {
-		l.Pop(1)
-		return
-	}
-
 	l.NewTable()
 
 	register := func(name string, funcs []APIFunction) {

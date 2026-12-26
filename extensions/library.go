@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net/url"
-	"strings"
 
 	"github.com/Shopify/go-lua"
 	"github.com/google/uuid"
@@ -76,9 +75,6 @@ func registerMarasiLibrary(extension *Runtime, proxy ProxyService) {
 
 						for name, values := range req.Header {
 							builder.headers[name] = values
-							if strings.ToLower(name) == "content-type" {
-								builder.contentType = values[0]
-							}
 						}
 
 						builder.cookies = append(builder.cookies, req.Cookies()...)
