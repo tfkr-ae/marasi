@@ -19,14 +19,7 @@ var hopByHop = []string{"connection", "keep-alive", "proxy-connection", "te", "t
 // one difference for each field path that differs. Field paths look like
 // client[0].responses[0].status or origin[0].requests[0].fields.name-case.
 func Compare(caseID string, want, got json.RawMessage) ([]conformance.Difference, error) {
-	var w, g Recording
-	if err := json.Unmarshal(want, &w); err != nil {
-		return nil, fmt.Errorf("decoding baseline: %w", err)
-	}
-	if err := json.Unmarshal(got, &g); err != nil {
-		return nil, fmt.Errorf("decoding recording: %w", err)
-	}
-	return CompareRecordings(caseID, w, g), nil
+	return conformance.CompareJSON(caseID, want, got, CompareRecordings)
 }
 
 // CompareRecordings compares a recording with its baseline. On a client
@@ -62,12 +55,12 @@ func (c *comparer) connections(path string, want, got []Connection, requests boo
 		if requests {
 			c.messages(prefix+".requests", w.Requests, g.Requests, true)
 			if string(w.Leftover.ToServer) != string(g.Leftover.ToServer) {
-				c.add(prefix+".leftover", quote(w.Leftover.ToServer), quote(g.Leftover.ToServer))
+				c.add(prefix+".leftover", conformance.Quote(w.Leftover.ToServer), conformance.Quote(g.Leftover.ToServer))
 			}
 		} else {
 			c.messages(prefix+".responses", w.Responses, g.Responses, false)
 			if string(w.Leftover.ToClient) != string(g.Leftover.ToClient) {
-				c.add(prefix+".leftover", quote(w.Leftover.ToClient), quote(g.Leftover.ToClient))
+				c.add(prefix+".leftover", conformance.Quote(w.Leftover.ToClient), conformance.Quote(g.Leftover.ToClient))
 			}
 		}
 		if w.End != g.End {
@@ -100,7 +93,7 @@ func (c *comparer) messages(path string, want, got []Message, requests bool) {
 		}
 		c.fields(prefix+".fields", EndToEnd(w), EndToEnd(g))
 		if string(w.Body) != string(g.Body) {
-			c.add(prefix+".body", quote(w.Body), quote(g.Body))
+			c.add(prefix+".body", conformance.Quote(w.Body), conformance.Quote(g.Body))
 		}
 		c.fields(prefix+".trailers", w.Trailers, g.Trailers)
 		if w.Truncated != g.Truncated {
@@ -110,7 +103,7 @@ func (c *comparer) messages(path string, want, got []Message, requests bool) {
 }
 
 // fields compares two field sections three ways, each its own difference so
-// a known deviation in one does not hide another:
+// an allow-list entry for one does not hide another:
 //   - path: lines present on one side only (name in any case, exact value)
 //   - path.name-case: a name spelled differently on the two sides
 //   - path.order: the order of the lines both sides have
@@ -180,14 +173,7 @@ func subtract(a, b []Field, key func(Field) string) []Field {
 // EndToEnd returns a message's fields without the hop-by-hop fields and
 // framing fields the comparison leaves out.
 func EndToEnd(message Message) []Field {
-	excluded := slices.Clone(hopByHop)
-	for _, value := range message.Values("Connection") {
-		for _, name := range strings.Split(value, ",") {
-			if name = strings.ToLower(strings.TrimSpace(name)); name != "" {
-				excluded = append(excluded, name)
-			}
-		}
-	}
+	excluded := slices.Concat(hopByHop, connectionOptions(message))
 	var fields []Field
 	for _, f := range message.Fields {
 		if !slices.Contains(excluded, strings.ToLower(strings.TrimSpace(f.Name))) {
@@ -203,13 +189,4 @@ func render(fields []Field) string {
 		lines[i] = f.Name + ":" + f.Value
 	}
 	return strings.Join(lines, "\n")
-}
-
-// quote renders a body for a difference, cut at 200 bytes.
-func quote(body []byte) string {
-	const limit = 200
-	if len(body) > limit {
-		return strconv.Quote(string(body[:limit])) + fmt.Sprintf("... (%d bytes)", len(body))
-	}
-	return strconv.Quote(string(body))
 }

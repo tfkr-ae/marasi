@@ -437,7 +437,3 @@ _Avoid_: mock server, stub, test server
 **Allow-list**:
 The documented exceptions to transparency that Marasi keeps on purpose, because it is a proxy. Each entry names what may differ from the direct baseline and gives the reason.
 _Avoid_: ignore list, exemptions, waivers
-
-**Known deviation**:
-A measured difference from the direct baseline that Marasi does not mean to keep, recorded while the move off Martian is under way. Removing one is required once it stops occurring, so the score only improves, and none outlives the last phase.
-_Avoid_: expected failure, xfail, allowed deviation

@@ -40,14 +40,14 @@ func (s Suite) record(ctx context.Context, c Case, approach conformance.Approach
 			return h1.Recording{}, err
 		}
 	}
-	o, err := startOrigin(s.listen(), c.Script, s.timeout(), serverTLS)
+	o, err := startOrigin("127.0.0.1", c.Script, conformance.CaseTimeout, serverTLS)
 	if err != nil {
 		return h1.Recording{}, fmt.Errorf("starting origin: %w", err)
 	}
 	defer o.stop()
-	authority := net.JoinHostPort(s.originHost(), o.port())
+	authority := net.JoinHostPort(OriginHost, o.port())
 	normalise := func(raw h1.Raw) h1.Raw {
-		raw = raw.Replace(authority, net.JoinHostPort(s.originHost(), PortPlaceholder))
+		raw = raw.Replace(authority, net.JoinHostPort(OriginHost, PortPlaceholder))
 		if proxy != "" {
 			raw = raw.Replace(proxy, ProxyPlaceholder)
 		}
@@ -55,7 +55,7 @@ func (s Suite) record(ctx context.Context, c Case, approach conformance.Approach
 	}
 	proxyAuthority := cmp.Or(proxy, ProxyPlaceholder)
 
-	address := net.JoinHostPort(s.listen(), o.port())
+	address := net.JoinHostPort("127.0.0.1", o.port())
 	if proxy != "" {
 		address = proxy
 	}
@@ -66,7 +66,7 @@ func (s Suite) record(ctx context.Context, c Case, approach conformance.Approach
 	}
 	defer conn.Close()
 
-	cl := &clientConn{conn: conn, timeout: s.timeout()}
+	cl := &clientConn{conn: conn, timeout: conformance.CaseTimeout}
 	var tunnel string
 	if proxy != "" && approach != conformance.ApproachAbsolute {
 		if tunnel, err = cl.connect(authority); err != nil {
@@ -94,7 +94,7 @@ func (s Suite) record(ctx context.Context, c Case, approach conformance.Approach
 		})
 	}
 	if cl.end == "" {
-		cl.settle(s.settle())
+		cl.settle(conformance.CaseSettle)
 	}
 	// The origin's view is taken before the client closes, so a connection
 	// the proxy keeps for reuse and one the client is about to close both
@@ -103,7 +103,7 @@ func (s Suite) record(ctx context.Context, c Case, approach conformance.Approach
 	// soon the origin sees that is timing, not behaviour: each one still
 	// open gets the settle time to end first.
 	if cl.end == h1.EndClosed || cl.end == h1.EndReset {
-		o.awaitEnds(s.settle())
+		o.awaitEnds(conformance.CaseSettle)
 	}
 	recording := h1.Recording{Origin: o.snapshot(normalise)}
 	client := h1.NewConnection(normalise(h1.Raw{ToServer: cl.sent, ToClient: cl.received}), cl.end)
@@ -119,16 +119,16 @@ func (s Suite) tlsConfigs(job conformance.Job) (server, client *tls.Config, err 
 	if job.CA == nil {
 		return nil, nil, errors.New("connect-tls needs the harness CA")
 	}
-	if server, err = job.CA.ServerTLS(s.originHost()); err != nil {
+	if server, err = job.CA.ServerTLS(OriginHost); err != nil {
 		return nil, nil, err
 	}
 	if job.Proxy == "" {
-		return server, job.CA.ClientTLS(s.originHost()), nil
+		return server, job.CA.ClientTLS(OriginHost), nil
 	}
 	if len(job.ProxyCA) == 0 {
 		return nil, nil, errors.New("connect-tls through a proxy needs the proxy's CA certificate, and the proxy gave none")
 	}
-	client, err = conformance.ClientTLSFromPEM(job.ProxyCA, s.originHost())
+	client, err = conformance.ClientTLSFromPEM(job.ProxyCA, OriginHost)
 	return server, client, err
 }
 

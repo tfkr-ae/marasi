@@ -26,7 +26,7 @@ func ProtoSchema(ctx context.Context, log io.Writer) ([]conformance.ProtoFile, e
 	if log == nil {
 		log = io.Discard
 	}
-	if err := buildImage(ctx, log); err != nil {
+	if _, err := (Suite{}).BuildImage(ctx, log); err != nil {
 		return nil, err
 	}
 	dir, err := os.MkdirTemp("", "conformance-grpc-proto-")
@@ -35,11 +35,11 @@ func ProtoSchema(ctx context.Context, log io.Writer) ([]conformance.ProtoFile, e
 	}
 	defer os.RemoveAll(dir)
 	container := fmt.Sprintf("marasi-conformance-%d-%s-proto", os.Getpid(), Name)
-	_ = exec.Command("docker", "rm", "--force", container).Run()
+	conformance.RemoveContainer(container)
 	if out, err := exec.CommandContext(ctx, "docker", "create", "--name", container, InteropImage).CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("creating a container of %s: %w: %s", InteropImage, err, strings.TrimSpace(string(out)))
 	}
-	defer func() { _ = exec.Command("docker", "rm", "--force", container).Run() }()
+	defer conformance.RemoveContainer(container)
 	jar := filepath.Join(dir, "interop.jar")
 	source := container + ":/interop/lib/grpc-interop-testing-" + InteropVersion + ".jar"
 	if out, err := exec.CommandContext(ctx, "docker", "cp", source, jar).CombinedOutput(); err != nil {

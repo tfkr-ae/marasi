@@ -39,25 +39,25 @@ func (s Suite) record(ctx context.Context, c Case, job conformance.Job) (h2.Reco
 	if err != nil {
 		return h2.Recording{}, err
 	}
-	o, err := startOrigin(s.listen(), c.Script, s.timeout(), serverTLS)
+	o, err := startOrigin("127.0.0.1", c.Script, conformance.CaseTimeout, serverTLS)
 	if err != nil {
 		return h2.Recording{}, fmt.Errorf("starting origin: %w", err)
 	}
 	defer o.stop()
-	authority := net.JoinHostPort(s.originHost(), o.port())
-	placeholder := net.JoinHostPort(s.originHost(), PortPlaceholder)
+	authority := net.JoinHostPort(OriginHost, o.port())
+	placeholder := net.JoinHostPort(OriginHost, PortPlaceholder)
 	normalise := func(value string) string { return strings.ReplaceAll(value, authority, placeholder) }
 
-	address := net.JoinHostPort(s.listen(), o.port())
+	address := net.JoinHostPort("127.0.0.1", o.port())
 	requests := c.Requests
 	var redirect *http1Origin
 	if c.Redirect != "" {
-		if redirect, err = startHTTP1Origin(s.listen(), c.Redirect, s.timeout(), serverTLS); err != nil {
+		if redirect, err = startHTTP1Origin("127.0.0.1", c.Redirect, conformance.CaseTimeout, serverTLS); err != nil {
 			return h2.Recording{}, fmt.Errorf("starting the HTTP/1.1 origin: %w", err)
 		}
 		defer redirect.stop()
-		address = net.JoinHostPort(s.listen(), redirect.port())
-		requests = redirected(requests, net.JoinHostPort(s.originHost(), redirect.port()))
+		address = net.JoinHostPort("127.0.0.1", redirect.port())
+		requests = redirected(requests, net.JoinHostPort(OriginHost, redirect.port()))
 	}
 	if job.Proxy != "" {
 		address = job.Proxy
@@ -69,11 +69,11 @@ func (s Suite) record(ctx context.Context, c Case, job conformance.Job) (h2.Reco
 	}
 	defer raw.Close()
 	if job.Proxy != "" {
-		if err := connect(raw, authority, s.timeout()); err != nil {
+		if err := connect(raw, authority, conformance.CaseTimeout); err != nil {
 			return h2.Recording{}, err
 		}
 	}
-	handshake, cancel := context.WithTimeout(ctx, s.timeout())
+	handshake, cancel := context.WithTimeout(ctx, conformance.CaseTimeout)
 	defer cancel()
 	conn := tls.Client(raw, clientTLS)
 	if err := conn.HandshakeContext(handshake); err != nil {
@@ -149,7 +149,7 @@ func (s Suite) exchange(conn net.Conn, recorder *h2.Recorder, requests []Request
 		}
 		return recorder.Frame(frame)
 	}
-	deadline := time.Now().Add(s.timeout())
+	deadline := time.Now().Add(conformance.CaseTimeout)
 	readOne := func() error {
 		_ = conn.SetReadDeadline(deadline)
 		frame, err := framer.ReadFrame()
@@ -206,8 +206,8 @@ func (s Suite) exchange(conn net.Conn, recorder *h2.Recorder, requests []Request
 			}
 		}
 	}
-	readUntil(time.Now().Add(s.timeout()), ended)
-	readUntil(time.Now().Add(s.settle()), func() bool { return false })
+	readUntil(time.Now().Add(conformance.CaseTimeout), ended)
+	readUntil(time.Now().Add(conformance.CaseSettle), func() bool { return false })
 	return nil
 }
 
@@ -278,17 +278,17 @@ func (s Suite) tlsConfigs(job conformance.Job) (server, client *tls.Config, err 
 	if job.CA == nil {
 		return nil, nil, errors.New("connect-tls needs the harness CA")
 	}
-	if server, err = job.CA.ServerTLS(s.originHost()); err != nil {
+	if server, err = job.CA.ServerTLS(OriginHost); err != nil {
 		return nil, nil, err
 	}
 	server.NextProtos = []string{"h2"}
 	if job.Proxy == "" {
-		client = job.CA.ClientTLS(s.originHost())
+		client = job.CA.ClientTLS(OriginHost)
 	} else {
 		if len(job.ProxyCA) == 0 {
 			return nil, nil, errors.New("connect-tls through a proxy needs the proxy's CA certificate, and the proxy gave none")
 		}
-		if client, err = conformance.ClientTLSFromPEM(job.ProxyCA, s.originHost()); err != nil {
+		if client, err = conformance.ClientTLSFromPEM(job.ProxyCA, OriginHost); err != nil {
 			return nil, nil, err
 		}
 	}

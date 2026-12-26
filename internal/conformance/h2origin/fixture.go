@@ -39,7 +39,7 @@ type Request struct {
 	Method   string
 	Path     string
 	Fields   []h2.Field
-	Body     string     // sent as one DATA frame when not empty
+	Body     string     // sent in DATA frames within the peer's flow-control windows
 	Trailers []h2.Field // sent as a last header block when not empty
 	// Fragment, when not zero, splits the header block into a HEADERS
 	// frame and CONTINUATION frames of at most this many bytes.
@@ -57,8 +57,6 @@ const (
 	StepReset    StepKind = "reset"    // send RST_STREAM
 	StepGoAway   StepKind = "goaway"   // send GOAWAY
 	StepSettings StepKind = "settings" // send SETTINGS
-	StepDelay    StepKind = "delay"    // pause
-	StepClose    StepKind = "close"    // close the connection
 )
 
 // Step is one step of an origin's frame script. Stream is the position of
@@ -74,7 +72,6 @@ type Step struct {
 	Code      http2.ErrCode   // StepReset, StepGoAway
 	Processed int             // StepGoAway: how many request streams the origin processed
 	Settings  []http2.Setting // StepSettings
-	Delay     time.Duration   // StepDelay
 }
 
 // Await waits for the next request stream, in opening order, to end.
@@ -119,12 +116,6 @@ func GoAway(processed int, code http2.ErrCode) Step {
 func Settings(settings ...http2.Setting) Step {
 	return Step{Kind: StepSettings, Settings: settings}
 }
-
-// Delay pauses the script.
-func Delay(d time.Duration) Step { return Step{Kind: StepDelay, Delay: d} }
-
-// Close closes the connection.
-func Close() Step { return Step{Kind: StepClose} }
 
 // origin is a running h2 origin fixture: one TLS listener offering ALPN h2
 // for one case, recording what every connection it accepts received.
@@ -229,7 +220,7 @@ func (o *origin) read(c *originConn, reader *http2.Framer, w *frameWriter, windo
 		if err != nil {
 			return
 		}
-		if err := acknowledge(frame, w); err != nil {
+		if err := w.do(func(f *http2.Framer) error { return answer(f, frame) }); err != nil {
 			return
 		}
 		windows.received(frame)
@@ -300,11 +291,6 @@ func (o *origin) run(c *originConn, w *frameWriter, windows *windows, changed <-
 			err = w.do(func(f *http2.Framer) error { return f.WriteGoAway(last, step.Code, nil) })
 		case StepSettings:
 			err = w.do(func(f *http2.Framer) error { return f.WriteSettings(step.Settings...) })
-		case StepDelay:
-			time.Sleep(step.Delay)
-		case StepClose:
-			_ = c.conn.Close()
-			return
 		}
 		if err != nil {
 			return
@@ -425,22 +411,6 @@ func writeBlock(framer *http2.Framer, id uint32, block []byte, endStream bool, f
 			return err
 		}
 		rest = rest[n:]
-	}
-	return nil
-}
-
-// acknowledge answers SETTINGS and PING, as every HTTP/2 endpoint must.
-func acknowledge(frame http2.Frame, w *frameWriter) error {
-	switch f := frame.(type) {
-	case *http2.SettingsFrame:
-		if !f.IsAck() {
-			return w.do(func(f *http2.Framer) error { return f.WriteSettingsAck() })
-		}
-	case *http2.PingFrame:
-		if !f.IsAck() {
-			data := f.Data
-			return w.do(func(f *http2.Framer) error { return f.WritePing(true, data) })
-		}
 	}
 	return nil
 }

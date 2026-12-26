@@ -145,9 +145,6 @@ func (r *Recorder) Closed(i int) bool {
 	return s.EndStream != "" || s.Reset != ""
 }
 
-// Streams counts the streams so far.
-func (r *Recorder) Streams() int { return len(r.conn.Streams) }
-
 // GoneAway reports whether a GOAWAY came, and its last stream ID.
 func (r *Recorder) GoneAway() (bool, uint32) {
 	if r.conn.GoAway == nil {

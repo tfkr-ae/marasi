@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"text/template"
 
 	"github.com/tfkr-ae/marasi/internal/conformance"
@@ -43,7 +42,7 @@ var echoJS []byte
 // sends before it closes. By default nginx answers some requests early, such
 // as a 414 for an over-long request line, and closes with the rest of the
 // request unread, so its kernel resets the connection. A client still
-// writing, such as Martian's Go transport, then races the response it read
+// writing, such as a proxy forwarding a large request, then races the response it read
 // against the reset, and gets the response or a 502 by timing. An early
 // response must never be lost to a reset, so a case's result depends on the
 // proxy, not on timing.
@@ -97,7 +96,6 @@ type Listener struct {
 // Config says how to start nginx.
 type Config struct {
 	Name      string // container name
-	Image     string // empty means Image
 	Listeners []Listener
 	// CA issues the certificate for Names, which the TLS listeners serve.
 	CA    *conformance.CA
@@ -114,9 +112,6 @@ type Server struct {
 // address, such as 127.0.0.2, is up when those are: nginx binds every
 // listener before it serves any.
 func Start(ctx context.Context, c Config) (*Server, error) {
-	if c.Image == "" {
-		c.Image = Image
-	}
 	dir, err := os.MkdirTemp("", "conformance-nginx-")
 	if err != nil {
 		return nil, err
@@ -146,17 +141,17 @@ func Start(ctx context.Context, c Config) (*Server, error) {
 		}
 	}
 
-	_ = exec.Command("docker", "rm", "--force", c.Name).Run()
-	if err := docker(ctx, "create", "--name", c.Name, "--network", "host", c.Image,
+	conformance.RemoveContainer(c.Name)
+	if err := conformance.Docker(ctx, "create", "--name", c.Name, "--network", "host", Image,
 		"nginx", "-c", configDir+"/nginx.conf", "-g", "daemon off;"); err != nil {
 		return nil, err
 	}
 	s := &Server{name: c.Name}
-	if err := docker(ctx, "cp", dir, c.Name+":"+configDir); err != nil {
+	if err := conformance.Docker(ctx, "cp", dir, c.Name+":"+configDir); err != nil {
 		s.Stop("")
 		return nil, err
 	}
-	if err := docker(ctx, "start", c.Name); err != nil {
+	if err := conformance.Docker(ctx, "start", c.Name); err != nil {
 		s.Stop("")
 		return nil, err
 	}
@@ -176,12 +171,7 @@ func Start(ctx context.Context, c Config) (*Server, error) {
 // Stop writes nginx's log to logFile, unless it is empty, and removes the
 // container.
 func (s *Server) Stop(logFile string) {
-	if logFile != "" {
-		if logs, err := exec.Command("docker", "logs", s.name).CombinedOutput(); err == nil {
-			_ = os.WriteFile(logFile, logs, 0o644)
-		}
-	}
-	_ = exec.Command("docker", "rm", "--force", s.name).Run()
+	conformance.StopContainer(s.name, logFile)
 }
 
 // FreePort returns a port nothing listens on at 127.0.0.1 right now.
@@ -193,14 +183,4 @@ func FreePort() (string, error) {
 	defer l.Close()
 	_, port, err := net.SplitHostPort(l.Addr().String())
 	return port, err
-}
-
-func docker(ctx context.Context, args ...string) error {
-	var stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, "docker", args...)
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("docker %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
-	}
-	return nil
 }

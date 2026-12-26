@@ -8,9 +8,7 @@
 package h2origin
 
 import (
-	"cmp"
 	"context"
-	"time"
 
 	"github.com/tfkr-ae/marasi/internal/conformance"
 	"github.com/tfkr-ae/marasi/internal/conformance/h2"
@@ -28,13 +26,7 @@ const Target = "fixtures"
 const OriginHost = "origin.test"
 
 // Suite is the h2-origin conformance suite.
-type Suite struct {
-	Cases      []Case        // fixture cases; nil means Catalogue
-	OriginHost string        // name of the origin; empty means OriginHost
-	Listen     string        // address the origins listen on; empty means 127.0.0.1
-	Timeout    time.Duration // how long to wait for a handshake, request or response; zero means 5s
-	Settle     time.Duration // how long to watch a connection after every stream ended; zero means 250ms
-}
+type Suite struct{}
 
 var _ conformance.Suite = Suite{}
 
@@ -64,7 +56,7 @@ func (s Suite) Setup() conformance.Setup {
 	setup := conformance.HTTPSetup()
 	setup.Traffic = conformance.TrafficTLS
 	setup.Container = true
-	setup.Hosts = []string{s.originHost()}
+	setup.Hosts = []string{OriginHost}
 	setup.Lua = redirectLua
 	setup.Extension = extensionLua
 	return setup
@@ -74,7 +66,7 @@ func (s Suite) Setup() conformance.Setup {
 func (s Suite) Execute(ctx context.Context, job conformance.Job) (conformance.Recordings, error) {
 	approaches := s.Approaches()
 	return conformance.RecordCatalogue(ctx, job, s.caseIDs(), func(ctx context.Context, i int) (any, error) {
-		return s.record(ctx, s.cases()[i/len(approaches)], job)
+		return s.record(ctx, Catalogue[i/len(approaches)], job)
 	})
 }
 
@@ -91,35 +83,10 @@ func (s Suite) Compare(_ string, baseline, got conformance.Recordings) (conforma
 // caseIDs lists every case on every approach, in catalogue order.
 func (s Suite) caseIDs() []string {
 	var ids []string
-	for _, c := range s.cases() {
+	for _, c := range Catalogue {
 		for _, approach := range s.Approaches() {
 			ids = append(ids, conformance.CaseID(c.ID, approach))
 		}
 	}
 	return ids
 }
-
-func (s Suite) cases() []Case {
-	if s.Cases == nil {
-		return Catalogue
-	}
-	return s.Cases
-}
-
-func (s Suite) originHost() string {
-	if s.OriginHost == "" {
-		return OriginHost
-	}
-	return s.OriginHost
-}
-
-func (s Suite) listen() string {
-	if s.Listen == "" {
-		return "127.0.0.1"
-	}
-	return s.Listen
-}
-
-func (s Suite) timeout() time.Duration { return cmp.Or(s.Timeout, conformance.CaseTimeout) }
-
-func (s Suite) settle() time.Duration { return cmp.Or(s.Settle, conformance.CaseSettle) }

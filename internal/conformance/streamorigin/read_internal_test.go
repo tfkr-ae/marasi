@@ -37,7 +37,7 @@ func TestH1ConnRead(t *testing.T) {
 		c.read(bufio.NewReader(strings.NewReader(raw)), "POST", nil)
 		// One update for the head and one atomic update for both the last
 		// message and end, so a waiter waking on KindMessage already sees KindEnd.
-		if got := tr.updateCount(); got != 2 {
+		if got := tr.updates; got != 2 {
 			t.Fatalf("\nwanted:\n2 atomic updates (head, then message+end together)\ngot:\n%d updates", got)
 		}
 		if got, _ := tr.count(SideClient, KindMessage); got != 1 {
@@ -100,7 +100,7 @@ func TestH2ConnRead(t *testing.T) {
 		<-done
 		// One update for the head and one atomic update for both the last
 		// message and END_STREAM, so a waiter waking on KindMessage already sees KindEnd.
-		if got := tr.updateCount(); got != 2 {
+		if got := tr.updates; got != 2 {
 			t.Fatalf("\nwanted:\n2 atomic updates (head, then message+end together)\ngot:\n%d updates", got)
 		}
 		if got, _ := tr.count(SideClient, KindMessage); got != 1 {

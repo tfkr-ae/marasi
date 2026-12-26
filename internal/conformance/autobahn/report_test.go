@@ -17,7 +17,7 @@ func TestLoadReport(t *testing.T) {
 		}
 		want := Report{
 			"1.1.1": {Behavior: "OK", BehaviorClose: "UNCLEAN", RemoteCloseCode: nil, WasClean: false},
-			"3.7":   {Behavior: "OK", BehaviorClose: "OK", RemoteCloseCode: code(1002), WasClean: true},
+			"3.7":   {Behavior: "OK", BehaviorClose: "OK", RemoteCloseCode: new(1002), WasClean: true},
 		}
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("\nwanted:\n%+v\ngot:\n%+v", want, got)
@@ -34,8 +34,8 @@ func TestLoadReport(t *testing.T) {
 func TestBaselineRoundTrip(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "baseline", "fuzzingclient-strict.json")
 	want := mustRecordings(t, Report{
-		"3.7":   {Behavior: "OK", BehaviorClose: "OK", RemoteCloseCode: code(1002), WasClean: true},
-		"9.1.1": {Behavior: "OK", BehaviorClose: "OK", RemoteCloseCode: code(1000), WasClean: true, Duration: 42},
+		"3.7":   {Behavior: "OK", BehaviorClose: "OK", RemoteCloseCode: new(1002), WasClean: true},
+		"9.1.1": {Behavior: "OK", BehaviorClose: "OK", RemoteCloseCode: new(1000), WasClean: true, Duration: 42},
 	})
 	if err := conformance.WriteBaseline(file, want); err != nil {
 		t.Fatalf("writing baseline: %v", err)

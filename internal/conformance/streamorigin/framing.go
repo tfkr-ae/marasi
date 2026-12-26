@@ -50,26 +50,26 @@ func framingOf(contentType string) string {
 type splitter struct {
 	framing string
 	held    []byte
-	// coding is the body's content coding (coding.go), "" for none;
-	// coded is the compressed body so far, and taken how much of what it
-	// inflates to was cut already.
-	coding string
-	coded  []byte
-	taken  int
+	// gzip says the body is gzipped (coding.go); coded is the compressed
+	// body so far, and taken how much of what it inflates to was cut
+	// already.
+	gzip  bool
+	coded []byte
+	taken int
 }
 
 // head sets the framing and coding a body's head names.
 func (s *splitter) head(contentType string, fields []h2.Field) {
 	s.framing = framingOf(contentType)
-	s.coding = headCoding(fields)
+	s.gzip = gzipped(fields)
 }
 
 // write takes the next bytes of the body and returns every message they
 // complete. A compressed body is cut as it inflates.
 func (s *splitter) write(data []byte) [][]byte {
-	if s.coding != "" {
+	if s.gzip {
 		s.coded = append(s.coded, data...)
-		out := inflated(s.coding, s.coded)
+		out := inflated(s.coded)
 		if len(out) < s.taken {
 			return nil
 		}

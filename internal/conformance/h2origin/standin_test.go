@@ -30,8 +30,8 @@ const (
 	// first regular field of each response header block and flips the
 	// first DATA byte of each response.
 	broken
-	// http11 answers ALPN with http/1.1 only, as Martian does, and so
-	// never reaches the origin.
+	// http11 answers ALPN with http/1.1 only, and so never reaches the
+	// origin.
 	http11
 )
 

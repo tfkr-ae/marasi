@@ -34,10 +34,7 @@ const OriginHost = "origin.test"
 
 // Suite is the stream-origin conformance suite.
 type Suite struct {
-	Cases      []Case        // fixture cases; nil means Catalogue
-	OriginHost string        // name of the origin; empty means OriginHost
-	Listen     string        // address the origins listen on; empty means 127.0.0.1
-	Timeout    time.Duration // how long an Await or a handshake waits; zero means 5s
+	Timeout time.Duration // how long an Await or a handshake waits; zero means 5s
 	// EndTimeout is how long an Await for the end of a direction waits,
 	// so a proxy that delivers a body late still has it recorded; zero
 	// means four times Timeout.
@@ -73,7 +70,7 @@ func (s Suite) Setup() conformance.Setup {
 	setup := conformance.HTTPSetup()
 	setup.Checkpoint = append(setup.Checkpoint, conformance.CheckpointStream)
 	setup.Container = true
-	setup.Hosts = []string{s.originHost()}
+	setup.Hosts = []string{OriginHost}
 	return setup
 }
 
@@ -85,7 +82,7 @@ type run struct {
 
 func (s Suite) runs() []run {
 	var runs []run
-	for _, c := range s.cases() {
+	for _, c := range Catalogue {
 		for _, approach := range s.Approaches() {
 			if slices.Contains(c.approaches(), approach) {
 				runs = append(runs, run{c, approach})
@@ -121,17 +118,6 @@ func (s Suite) Compare(_ string, baseline, got conformance.Recordings) (conforma
 		Diff: Compare,
 	})
 }
-
-func (s Suite) cases() []Case {
-	if s.Cases == nil {
-		return Catalogue
-	}
-	return s.Cases
-}
-
-func (s Suite) originHost() string { return cmp.Or(s.OriginHost, OriginHost) }
-
-func (s Suite) listen() string { return cmp.Or(s.Listen, "127.0.0.1") }
 
 func (s Suite) timeout() time.Duration { return cmp.Or(s.Timeout, conformance.CaseTimeout) }
 

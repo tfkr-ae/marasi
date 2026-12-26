@@ -32,7 +32,7 @@ type Settings struct {
 	BaselineDir string    // committed baselines: <dir>/<suite>/<target>.json, deviations.json, score.json
 	OutDir      string    // reports: <dir>/<suite>/<run>/
 	Launch      Launcher  // starts the proxy for each proxied run
-	UpdateKnown bool      // rewrite the known entries and score.json in BaselineDir
+	UpdateScore bool      // merge the scores into score.json in BaselineDir
 	Log         io.Writer // progress output
 	Summary     io.Writer // receives every Markdown summary too, such as $GITHUB_STEP_SUMMARY; may be nil
 	// CA is the harness CA every Job gets. Nil means Run generates one; a
@@ -72,27 +72,15 @@ func (r Result) differing() map[string]bool {
 	for _, d := range r.New {
 		add(d)
 	}
-	for _, m := range r.Known {
-		add(m.Difference)
-	}
 	for _, m := range r.OnAllowList {
 		add(m.Difference)
 	}
 	return differing
 }
 
-// WentAway is a known entry that matched nothing in a run that covered its cases.
-type WentAway struct {
-	Suite string
-	Run   RunName
-	Entry Entry
-	index int // the entry's position in the suite's deviations file
-}
-
 // Stale is an entry that matched nothing although a conformance run and
-// target it applies to ran, and is not a known entry that went away: one
-// whose cases did not run when the cases were narrowed (see
-// Settings.AllCases) is not stale.
+// target it applies to ran. One whose cases did not run when the cases were
+// narrowed (see Settings.AllCases) is not stale.
 type Stale struct {
 	Suite string
 	Entry Entry
@@ -100,20 +88,19 @@ type Stale struct {
 
 // Outcome is everything one Run produced.
 type Outcome struct {
-	Results  []Result
-	WentAway []WentAway
-	Stale    []Stale
+	Results []Result
+	Stale   []Stale
 }
 
-// Failed reports whether the gate fails: a harness error, a new deviation,
-// a known deviation that went away, or a stale entry.
+// Failed reports whether the gate fails: a harness error, a new deviation
+// or a stale entry.
 func (o Outcome) Failed() bool {
 	for _, result := range o.Results {
 		if result.Err != nil || len(result.New) > 0 {
 			return true
 		}
 	}
-	return len(o.WentAway) > 0 || len(o.Stale) > 0
+	return len(o.Stale) > 0
 }
 
 // DeviationsFile is a suite's committed deviations file.
@@ -154,7 +141,6 @@ func Run(ctx context.Context, settings Settings) (Outcome, error) {
 		}
 		suiteOutcome, err := settings.runSuite(ctx, suite)
 		outcome.Results = append(outcome.Results, suiteOutcome.Results...)
-		outcome.WentAway = append(outcome.WentAway, suiteOutcome.WentAway...)
 		outcome.Stale = append(outcome.Stale, suiteOutcome.Stale...)
 		if err != nil {
 			return outcome, fmt.Errorf("running the %s suite: %w", suite.Name(), err)
@@ -187,12 +173,10 @@ func (s Settings) runSuite(ctx context.Context, suite Suite) (Outcome, error) {
 				outcome.Results = append(outcome.Results, results...)
 				return outcome, fmt.Errorf("running the %s run: %w", run, err)
 			}
-			wentAway := s.wentAway(suite.Name(), run, deviations, results, matched)
-			outcome.WentAway = append(outcome.WentAway, wentAway...)
 			for i := range matched {
 				matchedAny[i] = matchedAny[i] || matched[i]
 			}
-			if err := s.writeReports(suite.Name(), run, dir, results, wentAway); err != nil {
+			if err := s.writeReports(suite.Name(), run, dir, results); err != nil {
 				return outcome, err
 			}
 		}
@@ -204,12 +188,6 @@ func (s Settings) runSuite(ctx context.Context, suite Suite) (Outcome, error) {
 	outcome.Stale = s.stale(suite.Name(), deviations, matchedAny, outcome)
 	if err := s.writeScores(suite.Name(), outcome); err != nil {
 		return outcome, err
-	}
-	if s.UpdateKnown {
-		updated := updateKnown(deviations, outcome)
-		if err := WriteDeviations(s.DeviationsFile(suite.Name()), updated); err != nil {
-			return outcome, err
-		}
 	}
 	return outcome, nil
 }
@@ -373,28 +351,13 @@ func (s Settings) compareTarget(ctx context.Context, suite Suite, run RunName, t
 	if err != nil {
 		return err
 	}
-	sorted, targetMatched := deviations.sort(run, target, comparison.Differences)
+	sorted, targetMatched := deviations.Sort(run, target, comparison.Differences)
 	for i := range targetMatched {
 		matched[i] = matched[i] || targetMatched[i]
 	}
 	result.Cases, result.Sorted, result.Notes = comparison.Cases, sorted, comparison.Notes
 	result.LegChecks = comparison.LegChecks
 	return writeCaseDiffs(filepath.Join(dir, "diffs", target), result, baseline, got)
-}
-
-// wentAway lists the known entries that matched nothing in run although
-// run scored at least one case they cover.
-func (s Settings) wentAway(suite string, run RunName, deviations Deviations, results []Result, matched []bool) []WentAway {
-	var gone []WentAway
-	for i, entry := range deviations {
-		if entry.Kind != KindKnown || matched[i] {
-			continue
-		}
-		if covered(entry, run, results) {
-			gone = append(gone, WentAway{Suite: suite, Run: run, Entry: entry, index: i})
-		}
-	}
-	return gone
 }
 
 func covered(entry Entry, run RunName, results []Result) bool {
@@ -410,12 +373,11 @@ func covered(entry Entry, run RunName, results []Result) bool {
 
 // stale lists the entries that matched nothing in any run although a
 // proxied run and target they apply to ran: with AllCases, every such
-// entry; otherwise those that cover a case that ran. A known entry that
-// went away is already reported, so it is left out.
+// entry; otherwise those that cover a case that ran.
 func (s Settings) stale(suite string, deviations Deviations, matched []bool, outcome Outcome) []Stale {
 	var stale []Stale
 	for i, entry := range deviations {
-		if matched[i] || slices.ContainsFunc(outcome.WentAway, func(gone WentAway) bool { return gone.index == i }) {
+		if matched[i] {
 			continue
 		}
 		if slices.ContainsFunc(outcome.Results, func(result Result) bool {

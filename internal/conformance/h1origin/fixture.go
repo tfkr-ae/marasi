@@ -35,12 +35,11 @@ type StepKind string
 
 // Step kinds.
 const (
-	StepAwait     StepKind = "await"      // wait for the next whole request
-	StepSend      StepKind = "send"       // write bytes
-	StepDelay     StepKind = "delay"      // pause
-	StepHalfClose StepKind = "half-close" // close the write side
-	StepClose     StepKind = "close"      // close the connection
-	StepReset     StepKind = "reset"      // reset the connection
+	StepAwait StepKind = "await" // wait for the next whole request
+	StepSend  StepKind = "send"  // write bytes
+	StepDelay StepKind = "delay" // pause
+	StepClose StepKind = "close" // close the connection
+	StepReset StepKind = "reset" // reset the connection
 )
 
 // Step is one step of an origin's response script.
@@ -58,9 +57,6 @@ func Send(bytes string) Step { return Step{Kind: StepSend, Bytes: bytes} }
 
 // Delay pauses the script.
 func Delay(d time.Duration) Step { return Step{Kind: StepDelay, Delay: d} }
-
-// HalfClose closes the origin's write side and keeps reading.
-func HalfClose() Step { return Step{Kind: StepHalfClose} }
 
 // Close closes the connection.
 func Close() Step { return Step{Kind: StepClose} }
@@ -169,11 +165,6 @@ func (o *origin) serve(c *originConn) {
 			}
 		case StepDelay:
 			time.Sleep(step.Delay)
-		case StepHalfClose:
-			// Over TLS this sends close_notify first.
-			if conn, ok := c.conn.(interface{ CloseWrite() error }); ok {
-				_ = conn.CloseWrite()
-			}
 		case StepClose:
 			o.finish(c, h1.EndClosedBy)
 			_ = c.conn.Close()

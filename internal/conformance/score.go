@@ -144,7 +144,7 @@ func WriteScore(file string, score Score) error {
 }
 
 // writeScores writes the score of this run to the reports, and with
-// UpdateKnown merges it into the committed score.
+// UpdateScore merges it into the committed score.
 func (s Settings) writeScores(suite string, outcome Outcome) error {
 	rows := scoreRows(outcome.Results)
 	if len(rows) == 0 {
@@ -153,7 +153,7 @@ func (s Settings) writeScores(suite string, outcome Outcome) error {
 	if err := WriteScore(filepath.Join(s.OutDir, suite, "score.json"), Score{Suite: suite, Rows: rows}); err != nil {
 		return err
 	}
-	if !s.UpdateKnown {
+	if !s.UpdateScore {
 		return nil
 	}
 	score, err := ReadScore(s.ScoreFile(suite), suite)

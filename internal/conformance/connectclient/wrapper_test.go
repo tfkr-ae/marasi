@@ -110,6 +110,20 @@ func events(t *testing.T, data []byte) []Event {
 	return out
 }
 
+// eventLog keeps the wrapper's events and closes deadline when a case is
+// answered at its deadline.
+type eventLog struct {
+	bytes.Buffer
+	deadline chan struct{}
+}
+
+func (l *eventLog) Write(line []byte) (int, error) {
+	if bytes.Contains(line, []byte(EventDeadline)) {
+		close(l.deadline)
+	}
+	return l.Buffer.Write(line)
+}
+
 func TestWrap(t *testing.T) {
 	t.Run("should send each case through a shim to its server and copy the response back", func(t *testing.T) {
 		server, err := net.Listen("tcp", "127.0.0.1:0")
@@ -173,23 +187,30 @@ func TestWrap(t *testing.T) {
 	})
 
 	t.Run("should answer a case the client leaves past the deadline and drop its late result", func(t *testing.T) {
-		release := make(chan struct{})
+		release, late := make(chan struct{}), make(chan struct{})
 		client := startFake(t, func(req map[protowire.Number][]byte, write func([]byte)) {
 			name, _ := protowire.ConsumeString(req[1])
 			if name == "slow" {
-				go func() { <-release; write(response(name)) }()
+				go func() { <-release; write(response(name)); close(late) }()
 				return
 			}
 			write(response(name))
 		})
-		in := bytes.NewReader(append(frame(request("slow", "127.0.0.1", 1)), frame(request("fast", "127.0.0.1", 1))...))
-		var out, log bytes.Buffer
+		in, cases := io.Pipe()
+		var out bytes.Buffer
+		log := eventLog{deadline: make(chan struct{})}
 		done := make(chan error, 1)
 		go func() {
 			done <- Wrap(context.Background(), in, &out, client, Options{Deadline: 200 * time.Millisecond, Events: &log})
 		}()
-		time.Sleep(400 * time.Millisecond)
+		cases.Write(append(frame(request("slow", "127.0.0.1", 1)), frame(request("fast", "127.0.0.1", 1))...))
+		<-log.deadline
 		close(release)
+		// The wrapper has read slow's late result once late is closed, so
+		// it handles that before the result of the next case.
+		<-late
+		cases.Write(frame(request("after", "127.0.0.1", 1)))
+		cases.Close()
 		if err := <-done; err != nil {
 			t.Fatalf("Wrap: %v", err)
 		}
@@ -205,12 +226,13 @@ func TestWrap(t *testing.T) {
 		if _, ok := second[3]; !ok {
 			t.Fatalf("\nwanted the wrapper's answer to be an error result (field 3)\ngot fields %v", second)
 		}
-		if out.Len() != 0 {
-			t.Fatalf("\nwanted the late result dropped\ngot %d more bytes", out.Len())
+		if msg := readFrame(t, &out); !bytes.Equal(msg, response("after")) || out.Len() != 0 {
+			t.Fatalf("\nwanted the late result dropped and then only the next case's\ngot %x and %d more bytes", msg, out.Len())
 		}
 		want := []Event{
 			{Case: "slow", Kind: EventSent}, {Case: "fast", Kind: EventSent},
 			{Case: "fast", Kind: EventAnswered}, {Case: "slow", Kind: EventDeadline},
+			{Case: "after", Kind: EventSent}, {Case: "after", Kind: EventAnswered},
 		}
 		if got := events(t, log.Bytes()); !equalEvents(got, want) {
 			t.Fatalf("\nwanted events:\n%+v\ngot:\n%+v", want, got)
@@ -218,15 +240,12 @@ func TestWrap(t *testing.T) {
 	})
 
 	t.Run("should give the client a new case only while fewer than Parallel are unanswered", func(t *testing.T) {
-		var mu sync.Mutex
-		var seen []string
-		writes := map[string]func([]byte){}
+		given := make(chan string, 2)
+		var answer func([]byte)
 		client := startFake(t, func(req map[protowire.Number][]byte, write func([]byte)) {
 			name, _ := protowire.ConsumeString(req[1])
-			mu.Lock()
-			seen = append(seen, name)
-			writes[name] = write
-			mu.Unlock()
+			answer = write
+			given <- name
 		})
 		in := bytes.NewReader(append(frame(request("a", "127.0.0.1", 1)), frame(request("b", "127.0.0.1", 1))...))
 		var out bytes.Buffer
@@ -234,25 +253,19 @@ func TestWrap(t *testing.T) {
 		go func() {
 			done <- Wrap(context.Background(), in, &out, client, Options{Deadline: 5 * time.Second, Parallel: 1})
 		}()
-		snapshot := func() []string {
-			mu.Lock()
-			defer mu.Unlock()
-			return append([]string(nil), seen...)
+		if name := <-given; name != "a" {
+			t.Fatalf("\nwanted a given first\ngot %q", name)
 		}
-		time.Sleep(200 * time.Millisecond)
-		if got := snapshot(); len(got) != 1 || got[0] != "a" {
-			t.Fatalf("\nwanted the client to have only a while a is unanswered\ngot %v", got)
+		select {
+		case name := <-given:
+			t.Fatalf("\nwanted the client to have only a while a is unanswered\ngot %q", name)
+		case <-time.After(200 * time.Millisecond):
 		}
-		mu.Lock()
-		writes["a"](response("a"))
-		mu.Unlock()
-		time.Sleep(200 * time.Millisecond)
-		if got := snapshot(); len(got) != 2 || got[1] != "b" {
-			t.Fatalf("\nwanted b once a was answered\ngot %v", got)
+		answer(response("a"))
+		if name := <-given; name != "b" {
+			t.Fatalf("\nwanted b once a was answered\ngot %q", name)
 		}
-		mu.Lock()
-		writes["b"](response("b"))
-		mu.Unlock()
+		answer(response("b"))
 		if err := <-done; err != nil {
 			t.Fatalf("Wrap: %v", err)
 		}

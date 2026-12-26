@@ -11,15 +11,11 @@ import (
 	"slices"
 )
 
-// EntryKind says whether a deviations entry is on the allow-list or a known deviation.
+// EntryKind says why a deviations entry is listed.
 type EntryKind string
 
-// Entry kinds. Accepted entries are the allow-list and are edited only by
-// hand; known entries are measured and rewritten by update-known.
-const (
-	KindAccepted EntryKind = "accepted"
-	KindKnown    EntryKind = "known"
-)
+// KindAccepted is the only entry kind: an allow-list entry, edited by hand.
+const KindAccepted EntryKind = "accepted"
 
 // Entry is one entry of a suite's deviations.json.
 type Entry struct {
@@ -64,8 +60,8 @@ func (e Entry) validate() error {
 		return errors.New("no field")
 	case e.Reason == "":
 		return errors.New("no reason")
-	case e.Kind != KindAccepted && e.Kind != KindKnown:
-		return fmt.Errorf("kind %q is neither accepted nor known", e.Kind)
+	case e.Kind != KindAccepted:
+		return fmt.Errorf("kind %q is not %q", e.Kind, KindAccepted)
 	}
 	for _, pattern := range append([]string{e.Cases}, e.Targets...) {
 		if _, err := path.Match(pattern, ""); err != nil {
@@ -75,7 +71,7 @@ func (e Entry) validate() error {
 	return nil
 }
 
-// Deviations is a suite's deviations.json: the allow-list and the known deviations.
+// Deviations is a suite's deviations.json: the allow-list.
 type Deviations []Entry
 
 // ReadDeviations reads and checks a deviations file. A missing file has no entries.
@@ -87,9 +83,6 @@ func ReadDeviations(file string) (Deviations, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading deviations: %w", err)
 	}
-	// A field the harness does not know, such as the phase tags known
-	// entries carried until the last phase of the move off Martian, is an
-	// error rather than silently ignored.
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	var deviations Deviations
@@ -104,14 +97,6 @@ func ReadDeviations(file string) (Deviations, error) {
 	return deviations, nil
 }
 
-// WriteDeviations writes deviations as indented JSON, in entry order.
-func WriteDeviations(file string, deviations Deviations) error {
-	if deviations == nil {
-		deviations = Deviations{}
-	}
-	return writeJSON(file, deviations)
-}
-
 // Match is a difference and the entry that lists it.
 type Match struct {
 	Difference
@@ -121,30 +106,20 @@ type Match struct {
 // Sorted is a run's differences sorted against the deviations file.
 type Sorted struct {
 	New         []Difference // listed nowhere: the gate fails
-	Known       []Match
 	OnAllowList []Match
 	Warnings    []Difference // broken SHOULD leg rules listed nowhere: reported, not failed
 }
 
-// Sort sorts the differences of target in run. An accepted entry wins over
-// a known one; a difference neither lists is new, or a warning when it is a
-// broken SHOULD leg rule.
-func (d Deviations) Sort(run RunName, target string, differences []Difference) Sorted {
-	sorted, _ := d.sort(run, target, differences)
-	return sorted
-}
-
-// sort is Sort that also returns which entries matched something.
-func (d Deviations) sort(run RunName, target string, differences []Difference) (Sorted, []bool) {
+// Sort sorts the differences of target in run and returns which entries
+// matched something. A difference no entry lists is new, or a warning when
+// it is a broken SHOULD leg rule.
+func (d Deviations) Sort(run RunName, target string, differences []Difference) (Sorted, []bool) {
 	matched := make([]bool, len(d))
 	var sorted Sorted
 	for _, difference := range differences {
-		if i := d.find(run, target, difference, KindAccepted); i >= 0 {
+		if i := slices.IndexFunc(d, func(entry Entry) bool { return entry.matches(run, target, difference) }); i >= 0 {
 			matched[i] = true
 			sorted.OnAllowList = append(sorted.OnAllowList, Match{difference, d[i]})
-		} else if i := d.find(run, target, difference, KindKnown); i >= 0 {
-			matched[i] = true
-			sorted.Known = append(sorted.Known, Match{difference, d[i]})
 		} else if difference.Level == LevelShould {
 			sorted.Warnings = append(sorted.Warnings, difference)
 		} else {
@@ -152,15 +127,6 @@ func (d Deviations) sort(run RunName, target string, differences []Difference) (
 		}
 	}
 	return sorted, matched
-}
-
-func (d Deviations) find(run RunName, target string, difference Difference, kind EntryKind) int {
-	for i, entry := range d {
-		if entry.Kind == kind && entry.matches(run, target, difference) {
-			return i
-		}
-	}
-	return -1
 }
 
 // writeJSON writes value as indented JSON. HTML is not escaped, so a reason

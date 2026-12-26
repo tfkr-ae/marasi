@@ -12,7 +12,7 @@ const maxFrame = 16384
 // windows tracks the flow-control windows a sender may use (RFC 9113
 // §6.9): the connection's and each stream's, from the peer's
 // SETTINGS_INITIAL_WINDOW_SIZE and WINDOW_UPDATE frames. It is safe for
-// concurrent use; wait blocks until a window opens or the connection ends.
+// concurrent use; take blocks until a window opens or the connection ends.
 type windows struct {
 	mu      sync.Mutex
 	opened  *sync.Cond

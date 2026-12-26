@@ -16,14 +16,7 @@ import (
 // flow control, PING, PRIORITY, DATA splitting, padding, HPACK encoding and
 // stream IDs) never reaches it.
 func Compare(caseID string, want, got json.RawMessage) ([]conformance.Difference, error) {
-	var w, g Recording
-	if err := json.Unmarshal(want, &w); err != nil {
-		return nil, fmt.Errorf("decoding baseline: %w", err)
-	}
-	if err := json.Unmarshal(got, &g); err != nil {
-		return nil, fmt.Errorf("decoding recording: %w", err)
-	}
-	return CompareRecordings(caseID, w, g), nil
+	return conformance.CompareJSON(caseID, want, got, CompareRecordings)
 }
 
 // CompareRecordings compares a recording with its baseline.
@@ -133,14 +126,5 @@ func renderData(s Stream) string {
 	if s.DataSHA256 != "" {
 		return fmt.Sprintf("%d bytes, sha256 %s", s.DataLength, s.DataSHA256)
 	}
-	return quote(s.Data)
-}
-
-// quote renders DATA bytes for a difference, cut at 200 bytes.
-func quote(data []byte) string {
-	const limit = 200
-	if len(data) > limit {
-		return strconv.Quote(string(data[:limit])) + fmt.Sprintf("... (%d bytes)", len(data))
-	}
-	return strconv.Quote(string(data))
+	return conformance.Quote(s.Data)
 }

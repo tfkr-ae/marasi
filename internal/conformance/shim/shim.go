@@ -12,10 +12,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"sync"
 	"syscall"
 	"time"
@@ -344,4 +346,13 @@ func reset(conn net.Conn) {
 		_ = tcp.SetLinger(0)
 	}
 	conn.Close()
+}
+
+// WriteCaptures keeps captures, with timestamps, next to a run's report.
+func WriteCaptures(file string, captures []Capture) error {
+	data, err := json.MarshalIndent(captures, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(file, data, 0o644)
 }

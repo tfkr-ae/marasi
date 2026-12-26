@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -30,11 +29,7 @@ func IsPerformance(id string) bool {
 	return strings.HasPrefix(id, "9.")
 }
 
-// SortCases sorts case ids numerically per dotted part, as Autobahn lists them.
-func SortCases(ids []string) {
-	sort.Slice(ids, func(i, j int) bool { return caseLess(ids[i], ids[j]) })
-}
-
+// caseLess orders case ids numerically per dotted part, as Autobahn lists them.
 func caseLess(a, b string) bool {
 	as, bs := strings.Split(a, "."), strings.Split(b, ".")
 	for i := 0; i < len(as) && i < len(bs); i++ {

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tfkr-ae/marasi/internal/conformance"
 	"github.com/tfkr-ae/marasi/internal/conformance/h2"
 )
 
@@ -177,7 +178,7 @@ func (s Suite) exchangeHTTP1(conn net.Conn, requests []Request, authority string
 			b.WriteString("content-length: " + strconv.Itoa(len(r.Body)) + "\r\n")
 		}
 		b.WriteString("\r\n" + r.Body)
-		_ = conn.SetDeadline(time.Now().Add(s.timeout()))
+		_ = conn.SetDeadline(time.Now().Add(conformance.CaseTimeout))
 		if _, err := io.WriteString(conn, b.String()); err != nil {
 			return nil, fmt.Errorf("sending request %d: %w", i, err)
 		}
@@ -193,7 +194,7 @@ func (s Suite) exchangeHTTP1(conn net.Conn, requests []Request, authority string
 // readHTTP1Request reads one request whose body, if any, has a
 // content-length.
 func readHTTP1Request(br *bufio.Reader) (h2.Stream, error) {
-	line, err := readLine(br)
+	line, err := conformance.ReadLine(br)
 	if err != nil {
 		return h2.Stream{}, err
 	}
@@ -209,7 +210,7 @@ func readHTTP1Request(br *bufio.Reader) (h2.Stream, error) {
 func readHTTP1Response(br *bufio.Reader) (h2.Stream, error) {
 	stream := h2.Stream{Headers: [][]h2.Field{}}
 	for {
-		line, err := readLine(br)
+		line, err := conformance.ReadLine(br)
 		if err != nil {
 			return h2.Stream{}, err
 		}
@@ -234,7 +235,7 @@ func readHTTP1Response(br *bufio.Reader) (h2.Stream, error) {
 func readHTTP1Message(br *bufio.Reader, fields []h2.Field) (h2.Stream, error) {
 	length := 0
 	for {
-		line, err := readLine(br)
+		line, err := conformance.ReadLine(br)
 		if err != nil {
 			return h2.Stream{}, err
 		}
@@ -264,14 +265,6 @@ func readHTTP1Message(br *bufio.Reader, fields []h2.Field) (h2.Stream, error) {
 		stream.EndStream = h2.EndData
 	}
 	return stream, nil
-}
-
-func readLine(br *bufio.Reader) (string, error) {
-	line, err := br.ReadString('\n')
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r"), nil
 }
 
 // normaliseStreams copies streams with every field value passed through

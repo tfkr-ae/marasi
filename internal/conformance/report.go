@@ -6,16 +6,15 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 )
 
 // writeReports writes the Markdown summary of one suite and run to dir,
 // and appends it to Settings.Summary when that is set.
-func (s Settings) writeReports(suite string, run RunName, dir string, results []Result, wentAway []WentAway) error {
+func (s Settings) writeReports(suite string, run RunName, dir string, results []Result) error {
 	var summary strings.Builder
-	WriteSummary(&summary, suite, run, results, wentAway)
+	WriteSummary(&summary, suite, run, results)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("creating report directory: %w", err)
 	}
@@ -31,9 +30,9 @@ func (s Settings) writeReports(suite string, run RunName, dir string, results []
 }
 
 // WriteSummary writes the Markdown summary of one suite and run: the score,
-// then new deviations, known deviations that went away, known deviations,
-// the differences on the allow-list and leg-rule results, most urgent first.
-func WriteSummary(w io.Writer, suite string, run RunName, results []Result, wentAway []WentAway) {
+// then new deviations, the differences on the allow-list and leg-rule
+// results, most urgent first.
+func WriteSummary(w io.Writer, suite string, run RunName, results []Result) {
 	fmt.Fprintf(w, "## %s: %s\n\n", suite, run)
 
 	fmt.Fprintln(w, "### Score")
@@ -67,31 +66,6 @@ func WriteSummary(w io.Writer, suite string, run RunName, results []Result, went
 					wrote = true
 				}
 				writeRow(w, result.Target, d.Case, d.Field, d.Want, d.Got)
-			}
-		}
-		return wrote
-	})
-	section(w, "Known deviations that went away", func() bool {
-		if len(wentAway) == 0 {
-			return false
-		}
-		writeRow(w, "Cases", "Field", "Reason")
-		writeRow(w, "---", "---", "---")
-		for _, gone := range wentAway {
-			writeRow(w, gone.Entry.Cases, gone.Entry.Field, gone.Entry.Reason)
-		}
-		return true
-	})
-	section(w, "Known deviations", func() bool {
-		wrote := false
-		for _, result := range results {
-			for _, m := range result.Known {
-				if !wrote {
-					writeRow(w, "Target", "Case", "Field", "Baseline", "Got", "Reason")
-					writeRow(w, "---", "---", "---", "---", "---", "---")
-					wrote = true
-				}
-				writeRow(w, result.Target, m.Case, m.Field, m.Want, m.Got, m.Entry.Reason)
 			}
 		}
 		return wrote
@@ -224,7 +198,7 @@ func writeCaseDiffs(dir string, result *Result, baseline, got Recordings) error 
 				diff.Differences = append(diff.Differences, d)
 			}
 		}
-		for _, m := range slices.Concat(result.Known, result.OnAllowList) {
+		for _, m := range result.OnAllowList {
 			if m.Case == id {
 				diff.Differences = append(diff.Differences, m.Difference)
 			}

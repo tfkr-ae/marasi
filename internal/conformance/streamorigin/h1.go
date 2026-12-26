@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/net/http2"
 
+	"github.com/tfkr-ae/marasi/internal/conformance"
 	"github.com/tfkr-ae/marasi/internal/conformance/h2"
 )
 
@@ -146,7 +147,7 @@ func (c *h1Conn) read(br *bufio.Reader, method string, onHead func()) {
 	var fields []h2.Field
 	var status int
 	for {
-		line, err := readLine(br)
+		line, err := conformance.ReadLine(br)
 		if err != nil {
 			if c.side == SideClient {
 				closed()
@@ -197,14 +198,13 @@ func (c *h1Conn) read(br *bufio.Reader, method string, onHead func()) {
 			hasLength = true
 		}
 	}
+	// A request with neither framing has no body (RFC 9112 §6.3).
 	noBody := status == 204 || status == 304 || method == "HEAD" || status == 101
 	// A message with no body has ended once its head is read: record both
 	// together before onHead lets the origin's script answer, or the answer
 	// can reach the client and be recorded first.
 	if noBody || (!chunked && hasLength && length == 0) || (c.side == SideOrigin && !chunked && !hasLength) {
-		batch := append([]Arrival{head}, split.end(c.side)...)
-		batch = append(batch, Arrival{Side: c.side, Kind: KindEnd})
-		c.t.add(batch...)
+		c.t.add(head, Arrival{Side: c.side, Kind: KindEnd})
 		if onHead != nil {
 			onHead()
 		}
@@ -217,7 +217,7 @@ func (c *h1Conn) read(br *bufio.Reader, method string, onHead func()) {
 	switch {
 	case chunked:
 		for {
-			line, err := readLine(br)
+			line, err := conformance.ReadLine(br)
 			if err != nil {
 				closed()
 				return
@@ -252,13 +252,12 @@ func (c *h1Conn) read(br *bufio.Reader, method string, onHead func()) {
 				return
 			}
 			c.t.add(messages(data)...)
-			if _, err := readLine(br); err != nil {
+			if _, err := conformance.ReadLine(br); err != nil {
 				closed()
 				return
 			}
 		}
-	case hasLength || c.side == SideOrigin:
-		// A request with neither framing has no body (RFC 9112 §6.3).
+	case hasLength:
 		for length > 0 {
 			buf := make([]byte, min(length, 32<<10))
 			n, err := br.Read(buf)
@@ -301,7 +300,7 @@ func (c *h1Conn) read(br *bufio.Reader, method string, onHead func()) {
 func readFields(br *bufio.Reader) ([]h2.Field, error) {
 	var fields []h2.Field
 	for {
-		line, err := readLine(br)
+		line, err := conformance.ReadLine(br)
 		if err != nil {
 			return nil, err
 		}
@@ -314,12 +313,4 @@ func readFields(br *bufio.Reader) ([]h2.Field, error) {
 		}
 		fields = append(fields, h2.Field{Name: name, Value: strings.Trim(value, " \t")})
 	}
-}
-
-func readLine(br *bufio.Reader) (string, error) {
-	line, err := br.ReadString('\n')
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r"), nil
 }

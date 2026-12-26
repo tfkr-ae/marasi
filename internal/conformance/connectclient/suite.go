@@ -87,10 +87,7 @@ const Parallel = 16
 var config []byte
 
 // Suite is the connect-client conformance suite.
-type Suite struct {
-	// Deadline is the wrapper's deadline per case; zero means DefaultDeadline.
-	Deadline time.Duration
-}
+type Suite struct{}
 
 var _ conformance.Suite = Suite{}
 
@@ -238,7 +235,7 @@ func (s Suite) runner(ctx context.Context, bin, conf, events string, run []strin
 		client = ""
 	}
 	cmd.Env = append(os.Environ(), "MARASI_CC_EVENTS="+events, "MARASI_CC_PROXY="+proxy,
-		"MARASI_CC_CLIENT="+client, "MARASI_CC_DEADLINE="+s.deadline().String(), "MARASI_CC_PARALLEL="+strconv.Itoa(Parallel))
+		"MARASI_CC_CLIENT="+client, "MARASI_CC_DEADLINE="+DefaultDeadline.String(), "MARASI_CC_PARALLEL="+strconv.Itoa(Parallel))
 	var output bytes.Buffer
 	cmd.Stdout = &output
 	cmd.Stderr = io.MultiWriter(&output, log)
@@ -320,11 +317,4 @@ func compareCase(caseID string, wantData, gotData json.RawMessage) ([]conformanc
 		return nil, nil
 	}
 	return []conformance.Difference{{Case: caseID, Field: "verdict", Want: string(want.Verdict), Got: string(got.Verdict)}}, nil
-}
-
-func (s Suite) deadline() time.Duration {
-	if s.Deadline == 0 {
-		return DefaultDeadline
-	}
-	return s.Deadline
 }

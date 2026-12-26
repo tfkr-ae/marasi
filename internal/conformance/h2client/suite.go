@@ -52,15 +52,11 @@ const TargetHost = "nginx.test"
 // loopback address the shim does not listen on.
 const marasiAddress = "127.0.0.2"
 
+// h2specTimeout is h2spec's timeout per case, in seconds: its default.
+const h2specTimeout = 2
+
 // Suite is the h2-client conformance suite.
-type Suite struct {
-	// Timeout is h2spec's timeout per case, in seconds; zero means 2,
-	// h2spec's default.
-	Timeout int
-	// Settle is how long the shim watches nginx after h2spec leaves; zero
-	// means the shim's default.
-	Settle time.Duration
-}
+type Suite struct{}
 
 var _ conformance.Suite = Suite{}
 
@@ -111,7 +107,7 @@ func (s Suite) Execute(ctx context.Context, job conformance.Job) (conformance.Re
 	if err := os.MkdirAll(job.Dir, 0o755); err != nil {
 		return nil, err
 	}
-	h2spec, err := installH2spec(ctx, job.Dir, log)
+	h2spec, err := conformance.GoInstall(ctx, job.Dir, H2spec, "h2spec", log)
 	if err != nil {
 		return nil, err
 	}
@@ -142,7 +138,7 @@ func (s Suite) Execute(ctx context.Context, job conformance.Job) (conformance.Re
 		return nil, err
 	}
 	sh, err := shim.Start(shim.Options{Listener: listener, Target: net.JoinHostPort(TargetHost, port),
-		Dial: net.JoinHostPort("127.0.0.1", direct), Proxy: job.Proxy, Settle: s.Settle})
+		Dial: net.JoinHostPort("127.0.0.1", direct), Proxy: job.Proxy})
 	if err != nil {
 		listener.Close()
 		return nil, err
@@ -198,7 +194,7 @@ func (s Suite) Execute(ctx context.Context, job conformance.Job) (conformance.Re
 	}
 	captures := sh.Close()
 	closed = true
-	if err := writeCaptures(filepath.Join(job.Dir, "shim-connect-tls.json"), captures); err != nil {
+	if err := shim.WriteCaptures(filepath.Join(job.Dir, "shim-connect-tls.json"), captures); err != nil {
 		return nil, err
 	}
 
@@ -234,7 +230,7 @@ func (s Suite) runCase(ctx context.Context, h2spec, port string, test Test, dir 
 	}
 	var output bytes.Buffer
 	cmd := exec.CommandContext(ctx, h2spec, "--tls", "--insecure", "--host", "127.0.0.1", "--port", port,
-		"--timeout", strconv.Itoa(s.timeout()), "--junit-report", report, test.ID())
+		"--timeout", strconv.Itoa(h2specTimeout), "--junit-report", report, test.ID())
 	cmd.Stdout, cmd.Stderr = &output, &output
 	err := cmd.Run()
 	var exit *exec.ExitError
@@ -287,14 +283,8 @@ func compareCase(caseID string, wantData, gotData json.RawMessage) ([]conformanc
 // lessCase orders case IDs as h2spec runs them: by spec, then section and
 // place, number by number.
 func lessCase(a, b string) bool {
-	ka, kb := caseKey(a), caseKey(b)
-	for i := 0; i < len(ka) && i < len(kb); i++ {
-		if ka[i] != kb[i] {
-			return ka[i] < kb[i]
-		}
-	}
-	if len(ka) != len(kb) {
-		return len(ka) < len(kb)
+	if c := slices.Compare(caseKey(a), caseKey(b)); c != 0 {
+		return c < 0
 	}
 	return a < b
 }
@@ -317,21 +307,4 @@ func caseKey(caseID string) []int {
 		}
 	}
 	return key
-}
-
-// writeCaptures keeps the shim's captures, with timestamps, next to the
-// run's report.
-func writeCaptures(file string, captures []shim.Capture) error {
-	data, err := json.MarshalIndent(captures, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(file, data, 0o644)
-}
-
-func (s Suite) timeout() int {
-	if s.Timeout == 0 {
-		return 2
-	}
-	return s.Timeout
 }

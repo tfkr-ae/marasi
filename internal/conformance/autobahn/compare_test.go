@@ -2,12 +2,11 @@ package autobahn
 
 import (
 	"reflect"
+	"sort"
 	"testing"
 
 	"github.com/tfkr-ae/marasi/internal/conformance"
 )
-
-func code(c int) *int { return &c }
 
 func mustRecordings(t *testing.T, report Report) conformance.Recordings {
 	t.Helper()
@@ -29,11 +28,11 @@ func compare(t *testing.T, baseline, run Report) conformance.Comparison {
 
 func TestCompare(t *testing.T) {
 	baseline := Report{
-		"1.1.1":  {Behavior: "OK", BehaviorClose: "OK", RemoteCloseCode: code(1000), WasClean: true},
-		"3.1":    {Behavior: "OK", BehaviorClose: "OK", RemoteCloseCode: code(1002), WasClean: true},
-		"7.9.1":  {Behavior: "OK", BehaviorClose: "OK", RemoteCloseCode: code(1002), WasClean: true},
-		"9.1.1":  {Behavior: "OK", BehaviorClose: "OK", RemoteCloseCode: code(1000), WasClean: true, Duration: 10},
-		"12.1.1": {Behavior: "OK", BehaviorClose: "OK", RemoteCloseCode: code(1000), WasClean: true},
+		"1.1.1":  {Behavior: "OK", BehaviorClose: "OK", RemoteCloseCode: new(1000), WasClean: true},
+		"3.1":    {Behavior: "OK", BehaviorClose: "OK", RemoteCloseCode: new(1002), WasClean: true},
+		"7.9.1":  {Behavior: "OK", BehaviorClose: "OK", RemoteCloseCode: new(1002), WasClean: true},
+		"9.1.1":  {Behavior: "OK", BehaviorClose: "OK", RemoteCloseCode: new(1000), WasClean: true, Duration: 10},
+		"12.1.1": {Behavior: "OK", BehaviorClose: "OK", RemoteCloseCode: new(1000), WasClean: true},
 	}
 
 	t.Run("should find no differences in a run that matches the baseline", func(t *testing.T) {
@@ -50,8 +49,8 @@ func TestCompare(t *testing.T) {
 	t.Run("should report verdict, close code and clean close but not timing or 9.x", func(t *testing.T) {
 		run := Report{
 			"1.1.1":  {Behavior: "OK", BehaviorClose: "UNCLEAN", RemoteCloseCode: nil, WasClean: false, Duration: 99},
-			"3.1":    {Behavior: "FAILED", BehaviorClose: "OK", RemoteCloseCode: code(1002), WasClean: true},
-			"7.9.1":  {Behavior: "OK", BehaviorClose: "OK", RemoteCloseCode: code(1000), WasClean: true},
+			"3.1":    {Behavior: "FAILED", BehaviorClose: "OK", RemoteCloseCode: new(1002), WasClean: true},
+			"7.9.1":  {Behavior: "OK", BehaviorClose: "OK", RemoteCloseCode: new(1000), WasClean: true},
 			"9.1.1":  {Behavior: "FAILED", BehaviorClose: "UNCLEAN", WasClean: false, Duration: 5000},
 			"12.1.1": baseline["12.1.1"],
 		}
@@ -76,7 +75,7 @@ func TestCompare(t *testing.T) {
 			"1.1.1":  baseline["1.1.1"],
 			"3.1":    baseline["3.1"],
 			"7.9.1":  baseline["7.9.1"],
-			"13.1.1": {Behavior: "OK", BehaviorClose: "OK", RemoteCloseCode: code(1000), WasClean: true},
+			"13.1.1": {Behavior: "OK", BehaviorClose: "OK", RemoteCloseCode: new(1000), WasClean: true},
 		}
 		got := compare(t, baseline, run)
 		want := []conformance.Difference{
@@ -97,7 +96,7 @@ func TestReportSelect(t *testing.T) {
 	for id := range selected {
 		got = append(got, id)
 	}
-	SortCases(got)
+	sort.Slice(got, func(i, j int) bool { return caseLess(got[i], got[j]) })
 	want := []string{"1.1.1", "1.2.1", "3.1", "12.1.1"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("\nwanted:\n%v\ngot:\n%v", want, got)
