@@ -21,7 +21,6 @@ import (
 type h2Conn struct {
 	side string
 	t    *transcript
-	conn net.Conn
 
 	mu      sync.Mutex // guards writes, the encoder and stream
 	framer  *http2.Framer
@@ -53,7 +52,7 @@ func newH2Origin(t *transcript, conn net.Conn) (*h2Conn, bool) {
 }
 
 func newH2Conn(side string, t *transcript, conn net.Conn) *h2Conn {
-	c := &h2Conn{side: side, t: t, conn: conn, framer: http2.NewFramer(conn, conn)}
+	c := &h2Conn{side: side, t: t, framer: http2.NewFramer(conn, conn)}
 	c.framer.ReadMetaHeaders = hpack.NewDecoder(4096, nil)
 	c.encoder = hpack.NewEncoder(&c.block)
 	return c

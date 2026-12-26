@@ -4,8 +4,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -49,12 +47,7 @@ func (repo *reportingReadBarrier) GetTestCase(id uuid.UUID) (*domain.TestCase, e
 
 func newReportingSQLiteControl(t *testing.T, resource string) (*Server, *reportingReadBarrier, string) {
 	t.Helper()
-	conn, err := db.New(t.TempDir()+"/reporting.marasi", slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	repo := &reportingReadBarrier{Repository: db.NewProxyRepo(conn), read: make(chan struct{}, 2), release: make(chan struct{})}
+	repo := &reportingReadBarrier{Repository: newTestRepository(t), read: make(chan struct{}, 2), release: make(chan struct{})}
 	t.Cleanup(func() {
 		select {
 		case <-repo.release:
@@ -278,15 +271,6 @@ func (repo *stubFindingRepository) GetFinding(id uuid.UUID) (*domain.Finding, er
 	}
 	copy := *finding
 	return &copy, nil
-}
-
-func (repo *stubFindingRepository) UpdateFinding(id uuid.UUID, mutation domain.FindingMutation) error {
-	finding, err := repo.GetFinding(id)
-	if err != nil {
-		return err
-	}
-	applyFindingMutation(finding, mutation)
-	return repo.SaveFinding(finding)
 }
 
 func (repo *stubFindingRepository) GetFindingRequests(id uuid.UUID) ([]*domain.RequestResponseSummary, error) {

@@ -189,7 +189,8 @@ func TestResponseModifiersFailClosedWhenInterrupted(t *testing.T) {
 			res := testResponse("held")
 			res.Request = httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
 
-			if err := tc.modifier(proxy, newResponsePair(res)); err != nil {
+			pair := newResponsePair(res)
+			if err := holdResult(pair, tc.modifier(proxy, pair)); err != nil {
 				t.Fatalf("wanted: nil\ngot: %v", err)
 			}
 		})

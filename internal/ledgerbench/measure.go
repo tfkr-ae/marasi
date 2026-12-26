@@ -17,9 +17,6 @@ type Target struct {
 	// Max is the highest p95 that passes. Zero means the case has no
 	// absolute target and is compared with its baseline instead.
 	Max time.Duration
-	// Pathological marks a (P) case: a query shape that cannot be
-	// index-driven, with a looser documented Max.
-	Pathological bool
 	// ReportOnly cases are measured and reported but never gated, such as
 	// OS-cold runs.
 	ReportOnly bool

@@ -119,11 +119,13 @@ func (s *upstreamProxyService) storedPaths(t *testing.T) []string {
 	return paths
 }
 
-// assertNothingStored checks, after the writer had time to catch up, that no
+// assertNothingStored ends live traffic, flushes the writer and checks that no
 // pair was stored.
 func (s *upstreamProxyService) assertNothingStored(t *testing.T) {
 	t.Helper()
-	time.Sleep(200 * time.Millisecond)
+	if err := s.proxy.CloseLiveTrafficAndFlush(); err != nil {
+		t.Fatalf("flushing the writer: %v", err)
+	}
 	if paths := s.storedPaths(t); len(paths) != 0 {
 		t.Fatalf("\nwanted:\nno stored pair\ngot:\n%v", paths)
 	}

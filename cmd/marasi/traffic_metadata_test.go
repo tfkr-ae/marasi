@@ -80,22 +80,12 @@ func TestTrafficMetadataCommandContract(t *testing.T) {
 		if err := os.WriteFile(file, []byte(`{"highlight":"red"}`), 0o600); err != nil {
 			t.Fatalf("writing metadata file: %v", err)
 		}
-		for index, args := range [][]string{
+		assertJSONPassthrough(t, binary, [][]string{
 			{"--json", "traffic", "metadata", "get", id},
 			{"traffic", "metadata", "get", id, "--json"},
 			{"--json", "traffic", "metadata", "update", id, "--file", file},
 			{"traffic", "metadata", "update", id, "--file", file, "--json"},
-		} {
-			configDir := serviceConfigDir(t)
-			instanceName := "json-" + string(rune('a'+index))
-			body := " {\n  \"unexpected\": true\n} "
-			startCannedControlAPI(t, configDir, instanceName, http.StatusOK, body)
-			commandArgs := append([]string{"--config-dir", configDir, "--instance", instanceName}, args...)
-			stdout, stderr, err := runMarasi(binary, commandArgs...)
-			if err != nil || stdout != body || stderr != "" {
-				t.Fatalf("\n%v wanted:\nstdout %q, empty stderr, nil error\ngot:\nstdout %q, stderr %q, error %v", args, body, stdout, stderr, err)
-			}
-		}
+		}...)
 	})
 
 	t.Run("should normalize unavailable instances and API errors", func(t *testing.T) {

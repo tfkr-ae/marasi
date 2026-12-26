@@ -74,8 +74,7 @@ func TestTrafficRepo_RegexOnIndexedTextIsSound(t *testing.T) {
 		// job runs it.
 		t.Skip("one goroutine sweeping every read shape; the race detector only slows it")
 	}
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	r := rand.New(rand.NewPCG(3, 1))
 
 	type stored struct {

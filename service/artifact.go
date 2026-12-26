@@ -1,8 +1,6 @@
 package service
 
 import (
-	"database/sql"
-	"errors"
 	"io"
 	"mime"
 	"net/http"
@@ -29,12 +27,12 @@ func addArtifactRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 	mux.HandleFunc("GET /artifact", func(w http.ResponseWriter, r *http.Request) {
 		repo, err := proxy.GetReportingRepo()
 		if err != nil {
-			writeArtifactError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		artifacts, err := repo.ListArtifacts()
 		if err != nil {
-			writeArtifactRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		items := make([]artifactResponse, 0, len(artifacts))
@@ -68,21 +66,21 @@ func addArtifactRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 	})
 
 	mux.HandleFunc("DELETE /artifact/{id}", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseArtifactID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
 		repo, err := proxy.GetReportingRepo()
 		if err != nil {
-			writeArtifactError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		if _, err := repo.GetArtifact(id); err != nil {
-			writeArtifactRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		if err := repo.DeleteArtifact(id); err != nil {
-			writeArtifactRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		response := struct {
@@ -95,19 +93,18 @@ func addArtifactRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 
 func artifactUploadHandler(proxy *marasi.Proxy, events *eventBroadcaster, parent string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		parentID, err := uuid.Parse(r.PathValue("id"))
-		if err != nil {
-			writeArtifactError(w, r, http.StatusBadRequest, "bad_request")
+		parentID, ok := parsePathID(w, r, "id")
+		if !ok {
 			return
 		}
 		filename := r.URL.Query().Get("filename")
 		if filename == "" {
-			writeArtifactError(w, r, http.StatusBadRequest, "bad_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
 			return
 		}
 		repo, err := proxy.GetReportingRepo()
 		if err != nil {
-			writeArtifactError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		if parent == "test-case" {
@@ -116,21 +113,21 @@ func artifactUploadHandler(proxy *marasi.Proxy, events *eventBroadcaster, parent
 			_, err = repo.GetFinding(parentID)
 		}
 		if err != nil {
-			writeArtifactRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		data, err := io.ReadAll(io.LimitReader(r.Body, maxArtifactSize+1))
 		if err != nil {
-			writeArtifactError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		if len(data) > maxArtifactSize {
-			writeArtifactError(w, r, http.StatusBadRequest, "too_large")
+			writeErrorCode(w, r, http.StatusBadRequest, "too_large")
 			return
 		}
 		id, err := uuid.NewV7()
 		if err != nil {
-			writeArtifactError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		mimeType := r.Header.Get("Content-Type")
@@ -147,12 +144,12 @@ func artifactUploadHandler(proxy *marasi.Proxy, events *eventBroadcaster, parent
 			artifact.FindingID = &parentID
 		}
 		if err := repo.SaveArtifact(artifact); err != nil {
-			writeArtifactRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		artifact, err = repo.GetArtifact(id)
 		if err != nil {
-			writeArtifactRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		response := artifactResponseFromDomain(artifact)
@@ -168,65 +165,33 @@ func artifactResponseFromDomain(artifact *domain.Artifact) artifactResponse {
 	}
 }
 
-func artifactResponsesForTestCase(testCase *domain.TestCase) []artifactResponse {
-	items := make([]artifactResponse, 0, len(testCase.Artifacts))
-	for _, artifact := range testCase.Artifacts {
+// artifactResponses lists the artifacts of one record, whose id is testCaseID
+// or findingID.
+func artifactResponses(artifacts []*domain.ArtifactMetadata, testCaseID, findingID *uuid.UUID) []artifactResponse {
+	items := make([]artifactResponse, 0, len(artifacts))
+	for _, artifact := range artifacts {
 		items = append(items, artifactResponse{
 			ID: artifact.ID, Filename: artifact.Filename, MimeType: artifact.MimeType, Size: artifact.Size,
-			TestCaseID: &testCase.ID, CreatedAt: artifact.CreatedAt,
-		})
-	}
-	return items
-}
-
-func artifactResponsesForFinding(finding *domain.Finding) []artifactResponse {
-	items := make([]artifactResponse, 0, len(finding.Artifacts))
-	for _, artifact := range finding.Artifacts {
-		items = append(items, artifactResponse{
-			ID: artifact.ID, Filename: artifact.Filename, MimeType: artifact.MimeType, Size: artifact.Size,
-			FindingID: &finding.ID, CreatedAt: artifact.CreatedAt,
+			TestCaseID: testCaseID, FindingID: findingID, CreatedAt: artifact.CreatedAt,
 		})
 	}
 	return items
 }
 
 func getArtifact(w http.ResponseWriter, r *http.Request, proxy *marasi.Proxy) (*domain.Artifact, bool) {
-	id, ok := parseArtifactID(w, r)
+	id, ok := parsePathID(w, r, "id")
 	if !ok {
 		return nil, false
 	}
 	repo, err := proxy.GetReportingRepo()
 	if err != nil {
-		writeArtifactError(w, r, http.StatusNotFound, "not_found")
+		writeErrorCode(w, r, http.StatusNotFound, "not_found")
 		return nil, false
 	}
 	artifact, err := repo.GetArtifact(id)
 	if err != nil {
-		writeArtifactRepositoryError(w, r, err)
+		writeRepositoryError(w, r, err)
 		return nil, false
 	}
 	return artifact, true
-}
-
-func parseArtifactID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
-	id, err := uuid.Parse(r.PathValue("id"))
-	if err != nil {
-		writeArtifactError(w, r, http.StatusBadRequest, "bad_request")
-		return uuid.Nil, false
-	}
-	return id, true
-}
-
-func writeArtifactRepositoryError(w http.ResponseWriter, r *http.Request, err error) {
-	if errors.Is(err, sql.ErrNoRows) {
-		writeArtifactError(w, r, http.StatusNotFound, "not_found")
-		return
-	}
-	writeArtifactError(w, r, http.StatusInternalServerError, "internal_server_error")
-}
-
-func writeArtifactError(w http.ResponseWriter, r *http.Request, status int, code string) {
-	writeJSON(w, r, status, struct {
-		Error string `json:"error"`
-	}{Error: code})
 }

@@ -110,7 +110,7 @@ func (p *launchpadQueryProject) expand(text string) string {
 
 // get requests path with q as its query and returns the status and body.
 func (p *launchpadQueryProject) get(path, q string) (int, string) {
-	response := requestLaunchpad(p.server, http.MethodGet, path+"?q="+url.QueryEscape(q), "")
+	response := requestControlAPI(p.server, http.MethodGet, path+"?q="+url.QueryEscape(q), "")
 	return response.Code, response.Body.String()
 }
 
@@ -157,7 +157,7 @@ func TestLaunchpadDetailEntryOrder(t *testing.T) {
 
 	// free and hostilefree were captured before hostile and after it; the
 	// single link and the bulk link both put them after hostile.
-	link := requestLaunchpad(p.server, http.MethodPost, "/launchpad/"+p.launchpads["one"].String()+"/link", `{"request_id":"`+p.ids["free"].String()+`"}`)
+	link := requestControlAPI(p.server, http.MethodPost, "/launchpad/"+p.launchpads["one"].String()+"/link", `{"request_id":"`+p.ids["free"].String()+`"}`)
 	if link.Code != http.StatusOK {
 		t.Fatalf("\nwanted:\nlinked\ngot:\n%d %s", link.Code, link.Body.String())
 	}
@@ -219,7 +219,7 @@ func TestLaunchpadDetailQuery(t *testing.T) {
 	})
 
 	t.Run("should report a missing launchpad before an invalid query", func(t *testing.T) {
-		assertLaunchpadError(t, requestLaunchpad(p.server, http.MethodGet, "/launchpad/0193802f-f0e7-73d9-a764-06d21e367809?q=stauts", ""), http.StatusNotFound, "not_found")
+		assertControlAPIError(t, requestControlAPI(p.server, http.MethodGet, "/launchpad/0193802f-f0e7-73d9-a764-06d21e367809?q=stauts", ""), http.StatusNotFound, "not_found")
 	})
 }
 

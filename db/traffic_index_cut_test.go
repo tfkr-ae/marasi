@@ -59,8 +59,7 @@ func TestCapIndexedText(t *testing.T) {
 // regex search, and its pair says which body was cut.
 func TestTrafficRepo_IndexedBodyTextIsCapped(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	ids := captureTextPairs(t, repo, []textPair{
 		{
 			name:     "response",
@@ -128,8 +127,7 @@ func assertIndexCut(t *testing.T, repo *Repository, ids map[string]uuid.UUID, wa
 // and gets its cut flags, once the index_body_cut job reaches it.
 func TestTrafficRepo_IndexCutJobCapsPairsIndexedBeforeTheCap(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	body := overCapBody(t, "early-response", "late-response")
 	ids := captureTextPairs(t, repo, []textPair{
 		{name: "old", request: "GET /old HTTP/1.1\r\n\r\n", response: []byte("HTTP/1.1 200 OK\r\n\r\n" + body)},
@@ -173,8 +171,7 @@ func TestTrafficRepo_LargeBase64ResponseIndexesAtMostTheCap(t *testing.T) {
 	if raceEnabled {
 		t.Skip("one goroutine indexing one large body; the race detector only slows it")
 	}
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	id := captureRequest(t, repo, "example.com", "GET /large HTTP/1.1\r\n\r\n")
 	captureResponse(t, repo, id, []byte("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n"+randomBase64(t, 11<<20)))
 

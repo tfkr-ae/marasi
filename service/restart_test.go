@@ -98,12 +98,12 @@ func TestServiceRestartRefusals(t *testing.T) {
 		defer release()
 		server, _ := newRestartServer(t, newRestartListener())
 		server.SetUpdates(newInstallUpdates(t, t.TempDir(), installedBuildFile(t), github))
-		if response := requestUpdate(server, http.MethodPost, "/update/install", ""); response.Code != http.StatusAccepted {
+		if response := requestControlAPI(server, http.MethodPost, "/update/install", ""); response.Code != http.StatusAccepted {
 			t.Fatalf("\nwanted:\n202\ngot:\n%d %s", response.Code, response.Body.String())
 		}
 		github.waitForDownload(t)
 
-		response := requestUpdate(server, http.MethodPost, "/service/restart", "")
+		response := requestControlAPI(server, http.MethodPost, "/service/restart", "")
 
 		if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"error":"update_in_progress"`) {
 			t.Fatalf("\nwanted:\n409 update_in_progress\ngot:\n%d %s", response.Code, response.Body.String())
@@ -118,11 +118,11 @@ func TestServiceRestartRefusals(t *testing.T) {
 		server, lifecycle := newRestartServer(t, listener)
 		var holdDone <-chan error
 		listener.onStop = func() {
-			_, holdDone = startCheckpointWebSocketHold(t, lifecycle.proxy)
+			_, _, holdDone = startCheckpointWebSocketHold(t, lifecycle.proxy)
 			waitForCheckpointItems(t, lifecycle.proxy, 1)
 		}
 
-		response := requestUpdate(server, http.MethodPost, "/service/restart", "")
+		response := requestControlAPI(server, http.MethodPost, "/service/restart", "")
 
 		if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"error":"checkpoint_items_held"`) {
 			t.Fatalf("\nwanted:\n409 checkpoint_items_held\ngot:\n%d %s", response.Code, response.Body.String())
@@ -151,7 +151,7 @@ func TestServiceRestartHandover(t *testing.T) {
 		})
 		client := harness.sendHung(t, "/hung")
 
-		response := requestUpdate(harness.server, http.MethodPost, "/service/restart", "")
+		response := requestControlAPI(harness.server, http.MethodPost, "/service/restart", "")
 		if response.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", response.Code, response.Body.String())
 		}

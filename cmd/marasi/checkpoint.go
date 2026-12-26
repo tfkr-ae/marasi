@@ -58,8 +58,7 @@ var checkpointListCmd = &cobra.Command{
 			return err
 		}
 		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(body)
-			return err
+			return writeJSONBody(cmd, body)
 		}
 		return writeCheckpointList(body, cmd.OutOrStdout())
 	},
@@ -79,8 +78,7 @@ var checkpointGetCmd = &cobra.Command{
 			return err
 		}
 		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(body)
-			return err
+			return writeJSONBody(cmd, body)
 		}
 		return writeCheckpointGet(body, cmd.OutOrStdout(), writesToTerminal(cmd.OutOrStdout()))
 	},
@@ -113,12 +111,7 @@ var checkpointForwardCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(body)
-			return err
-		}
-		_, err = fmt.Fprintf(cmd.ErrOrStderr(), "checkpoint %s forwarded\n", args[0])
-		return err
+		return writeConfirmation(cmd, body, "checkpoint %s forwarded\n", args[0])
 	},
 }
 
@@ -139,12 +132,7 @@ var checkpointDropCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(body)
-			return err
-		}
-		_, err = fmt.Fprintf(cmd.ErrOrStderr(), "checkpoint %s dropped\n", args[0])
-		return err
+		return writeConfirmation(cmd, body, "checkpoint %s dropped\n", args[0])
 	},
 }
 
@@ -168,8 +156,7 @@ func runCheckpointBulk(cmd *cobra.Command, path string, args []string, operation
 		return err
 	}
 	if jsonOutput {
-		_, err = cmd.OutOrStdout().Write(body)
-		return err
+		return writeJSONBody(cmd, body)
 	}
 	var result struct {
 		Done   int `json:"done"`
@@ -222,16 +209,11 @@ func runCheckpointFlag(cmd *cobra.Command, value, path, field, operation, name s
 	if err != nil {
 		return err
 	}
-	if jsonOutput {
-		_, err = cmd.OutOrStdout().Write(body)
-		return err
-	}
-	_, err = fmt.Fprintf(cmd.ErrOrStderr(), "checkpoint %s %s\n", name, value)
-	return err
+	return writeConfirmation(cmd, body, "checkpoint %s %s\n", name, value)
 }
 
 func encodeCheckpointForward(cmd *cobra.Command, id string) ([]byte, error) {
-	raw, edited, err := readCheckpointForwardBytes(cmd)
+	raw, edited, err := readFileOrStdin(cmd, "file", checkpointForwardFile, "checkpoint")
 	if err != nil {
 		return nil, err
 	}
@@ -279,31 +261,6 @@ func encodeCheckpointForward(cmd *cobra.Command, id string) ([]byte, error) {
 		return nil, fmt.Errorf("encoding checkpoint forward: %w", err)
 	}
 	return payload, nil
-}
-
-func readCheckpointForwardBytes(cmd *cobra.Command) ([]byte, bool, error) {
-	if cmd.Flags().Changed("file") {
-		raw, err := os.ReadFile(checkpointForwardFile)
-		if err != nil {
-			return nil, false, fmt.Errorf("reading checkpoint file: %w", err)
-		}
-		return raw, true, nil
-	}
-	stdin := cmd.InOrStdin()
-	if file, ok := stdin.(*os.File); ok {
-		info, err := file.Stat()
-		if err != nil {
-			return nil, false, fmt.Errorf("checking stdin: %w", err)
-		}
-		if info.Mode()&os.ModeCharDevice != 0 {
-			return nil, false, nil
-		}
-	}
-	raw, err := io.ReadAll(stdin)
-	if err != nil {
-		return nil, false, fmt.Errorf("reading checkpoint from stdin: %w", err)
-	}
-	return raw, true, nil
 }
 
 func writeCheckpointList(body []byte, stdout io.Writer) error {

@@ -72,12 +72,12 @@ func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, proxy *marasi.Proxy, e
 	mux.HandleFunc("GET /launchpad", func(w http.ResponseWriter, r *http.Request) {
 		repo, err := proxy.GetLaunchpadRepo()
 		if err != nil {
-			writeLaunchpadError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		launchpads, err := repo.GetLaunchpads()
 		if err != nil {
-			writeLaunchpadError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		items := make([]launchpadListItem, 0, len(launchpads))
@@ -94,12 +94,12 @@ func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, proxy *marasi.Proxy, e
 	mux.HandleFunc("POST /launchpad", func(w http.ResponseWriter, r *http.Request) {
 		mutation, err := decodeLaunchpadMutation(r, true)
 		if err != nil {
-			writeLaunchpadError(w, r, http.StatusBadRequest, "invalid_launchpad_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_launchpad_request")
 			return
 		}
 		repo, err := proxy.GetLaunchpadRepo()
 		if err != nil {
-			writeLaunchpadError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		description := ""
@@ -108,7 +108,7 @@ func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, proxy *marasi.Proxy, e
 		}
 		id, err := repo.CreateLaunchpad(*mutation.Name, description)
 		if err != nil {
-			writeLaunchpadError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		response := launchpadSummary{ID: id, Name: *mutation.Name, Description: description}
@@ -124,34 +124,30 @@ func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, proxy *marasi.Proxy, e
 	mux.HandleFunc("GET /launchpad/search", func(w http.ResponseWriter, r *http.Request) {
 		launchpadRepo, err := proxy.GetLaunchpadRepo()
 		if err != nil {
-			writeLaunchpadError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		trafficRepo, err := proxy.GetTrafficRepo()
 		if err != nil {
-			writeLaunchpadError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		matches, err := searchLaunchpads(launchpadRepo, trafficRepo, r.URL.Query().Get("q"))
-		var queryErr *domain.QueryError
-		switch {
-		case errors.As(err, &queryErr):
-			writeJSON(w, r, http.StatusBadRequest, invalidQuery{Error: "invalid_query", Message: queryErr.Message, Position: queryErr.Position})
-		case err != nil:
-			writeLaunchpadError(w, r, http.StatusInternalServerError, "internal_server_error")
-		default:
-			writeJSON(w, r, http.StatusOK, matches)
+		if err != nil {
+			writeQueryError(w, r, err)
+			return
 		}
+		writeJSON(w, r, http.StatusOK, matches)
 	})
 
 	mux.HandleFunc("GET /launchpad/{id}", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseLaunchpadID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
 		repo, err := proxy.GetLaunchpadRepo()
 		if err != nil {
-			writeLaunchpadError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		launchpad, err := repo.GetLaunchpad(id)
@@ -182,18 +178,18 @@ func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, proxy *marasi.Proxy, e
 	})
 
 	mux.HandleFunc("POST /launchpad/{id}/link", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseLaunchpadID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
 		requestID, err := decodeLaunchpadLink(r)
 		if err != nil {
-			writeLaunchpadError(w, r, http.StatusBadRequest, "invalid_launchpad_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_launchpad_request")
 			return
 		}
 		repo, err := proxy.GetLaunchpadRepo()
 		if err != nil {
-			writeLaunchpadError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		if _, err := repo.GetLaunchpad(id); err != nil {
@@ -202,11 +198,11 @@ func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, proxy *marasi.Proxy, e
 		}
 		trafficRepo, err := proxy.GetTrafficRepo()
 		if err != nil {
-			writeLaunchpadError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		if _, err := trafficRepo.GetRequestResponseRow(requestID); err != nil {
-			writeLaunchpadError(w, r, http.StatusNotFound, "not_found")
+			writeRepositoryError(w, r, err)
 			return
 		}
 		if err := repo.LinkRequestToLaunchpad(requestID, id); err != nil {
@@ -219,18 +215,17 @@ func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, proxy *marasi.Proxy, e
 	})
 
 	mux.HandleFunc("DELETE /launchpad/{id}/link/{request_id}", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseLaunchpadID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
-		requestID, err := uuid.Parse(r.PathValue("request_id"))
-		if err != nil {
-			writeLaunchpadError(w, r, http.StatusBadRequest, "bad_request")
+		requestID, ok := parsePathID(w, r, "request_id")
+		if !ok {
 			return
 		}
 		repo, err := proxy.GetLaunchpadRepo()
 		if err != nil {
-			writeLaunchpadError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		if _, err := repo.GetLaunchpad(id); err != nil {
@@ -247,13 +242,13 @@ func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, proxy *marasi.Proxy, e
 	})
 
 	mux.HandleFunc("POST /launchpad/{id}/move", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseLaunchpadID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
 		move, err := decodeLaunchpadMove(r, id)
 		if err != nil {
-			writeLaunchpadError(w, r, http.StatusBadRequest, "invalid_launchpad_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_launchpad_request")
 			return
 		}
 		moved, err := proxy.MoveLaunchpadEntries(move)
@@ -269,7 +264,7 @@ func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, proxy *marasi.Proxy, e
 	// Launch sends through the proxy, which admits on its own. Holding this
 	// handler's admission across that call deadlocks a project handoff.
 	raw.HandleFunc("POST /launchpad/{id}/launch", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseLaunchpadID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
@@ -279,7 +274,7 @@ func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, proxy *marasi.Proxy, e
 			return
 		}
 		if err != nil {
-			writeLaunchpadError(w, r, http.StatusBadRequest, "invalid_launchpad_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_launchpad_request")
 			return
 		}
 		if decoded.framing != "" {
@@ -294,7 +289,7 @@ func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, proxy *marasi.Proxy, e
 		}
 		repo, err := proxy.GetLaunchpadRepo()
 		if err != nil {
-			writeLaunchpadError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		if _, err := repo.GetLaunchpad(id); err != nil {
@@ -321,7 +316,7 @@ func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, proxy *marasi.Proxy, e
 			case errors.Is(err, domain.ErrLaunchConnectionProtocolMismatch), errors.Is(err, domain.ErrInvalidLaunchALPN):
 				writeRefusal(w, r, http.StatusBadRequest, "invalid_launchpad_request", err.Error())
 			default:
-				writeLaunchpadError(w, r, http.StatusBadRequest, "invalid_launchpad_request")
+				writeErrorCode(w, r, http.StatusBadRequest, "invalid_launchpad_request")
 			}
 			return
 		}
@@ -329,18 +324,18 @@ func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, proxy *marasi.Proxy, e
 	})
 
 	mux.HandleFunc("POST /launchpad/{id}", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseLaunchpadID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
 		mutation, err := decodeLaunchpadMutation(r, false)
 		if err != nil {
-			writeLaunchpadError(w, r, http.StatusBadRequest, "invalid_launchpad_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_launchpad_request")
 			return
 		}
 		repo, err := proxy.GetLaunchpadRepo()
 		if err != nil {
-			writeLaunchpadError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		if err := repo.UpdateLaunchpad(id, mutation.Name, mutation.Description); err != nil {
@@ -358,13 +353,13 @@ func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, proxy *marasi.Proxy, e
 	})
 
 	mux.HandleFunc("DELETE /launchpad/{id}", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseLaunchpadID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
 		repo, err := proxy.GetLaunchpadRepo()
 		if err != nil {
-			writeLaunchpadError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		// The repository's delete has no not-found sentinel, so the 404 comes
@@ -387,15 +382,6 @@ func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, proxy *marasi.Proxy, e
 
 func launchpadSummaryFromDomain(launchpad *domain.Launchpad) launchpadSummary {
 	return launchpadSummary{ID: launchpad.ID, Name: launchpad.Name, Description: launchpad.Description}
-}
-
-func parseLaunchpadID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
-	id, err := uuid.Parse(r.PathValue("id"))
-	if err != nil {
-		writeLaunchpadError(w, r, http.StatusBadRequest, "bad_request")
-		return uuid.Nil, false
-	}
-	return id, true
 }
 
 func decodeLaunchpadMutation(r *http.Request, requireName bool) (launchpadMutation, error) {
@@ -601,12 +587,6 @@ func decodeLaunchpadLaunch(r *http.Request) (decodedLaunchRequest, error) {
 	return decoded, nil
 }
 
-func writeLaunchpadError(w http.ResponseWriter, r *http.Request, status int, code string) {
-	writeJSON(w, r, status, struct {
-		Error string `json:"error"`
-	}{Error: code})
-}
-
 func writeLaunchpadRepositoryError(w http.ResponseWriter, r *http.Request, err error) {
 	var pending *domain.LaunchPendingError
 	if errors.As(err, &pending) {
@@ -614,20 +594,20 @@ func writeLaunchpadRepositoryError(w http.ResponseWriter, r *http.Request, err e
 		return
 	}
 	if errors.Is(err, domain.ErrLaunchpadNotFound) {
-		writeLaunchpadError(w, r, http.StatusNotFound, "not_found")
+		writeErrorCode(w, r, http.StatusNotFound, "not_found")
 		return
 	}
 	if errors.Is(err, domain.ErrLaunchpadNotLinked) {
-		writeLaunchpadError(w, r, http.StatusNotFound, "not_found")
+		writeErrorCode(w, r, http.StatusNotFound, "not_found")
 		return
 	}
 	if errors.Is(err, domain.ErrLaunchpadAlreadyLinked) {
-		writeLaunchpadError(w, r, http.StatusConflict, "already_linked")
+		writeErrorCode(w, r, http.StatusConflict, "already_linked")
 		return
 	}
 	if errors.Is(err, domain.ErrInvalidPlacement) {
-		writeLaunchpadError(w, r, http.StatusBadRequest, "invalid_placement")
+		writeErrorCode(w, r, http.StatusBadRequest, "invalid_placement")
 		return
 	}
-	writeLaunchpadError(w, r, http.StatusInternalServerError, "internal_server_error")
+	writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 }

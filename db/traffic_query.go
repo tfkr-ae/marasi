@@ -545,20 +545,7 @@ func (t *queryTranslator) isProvenanceIFF(e *expr.Expr) bool {
 			return t.isProvenanceIFF(inner.GetArgs()[0])
 		}
 		return false
-	case filtering.FunctionHas:
-		if len(args) != 2 {
-			return false
-		}
-		name, _, err := t.fieldName(args[0])
-		if err != nil {
-			return false
-		}
-		switch trafficFields[name].kind {
-		case fieldIndexedText, fieldMetadata, fieldFinding, fieldTestCase, fieldMessageText:
-			return true
-		}
-		return false
-	case regexFunction:
+	case filtering.FunctionHas, regexFunction:
 		if len(args) != 2 {
 			return false
 		}

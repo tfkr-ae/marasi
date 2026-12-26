@@ -123,7 +123,7 @@ func h2DeclaresOver(fields h2Fields, threshold int64) bool {
 		return false
 	}
 	n, err := strconv.ParseInt(value, 10, 64)
-	return err == nil && lengthOver(n, threshold)
+	return err == nil && n > threshold
 }
 
 // startPass makes st's request body pass, with what arrived so far; the

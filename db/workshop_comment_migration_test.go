@@ -30,7 +30,7 @@ func TestWorkshopCommentMigration(t *testing.T) {
 		if err := conn.Close(); err != nil {
 			t.Fatal(err)
 		}
-		repo := openProject(t, path)
+		repo := openTestProjectFile(t, path)
 		defer repo.Close()
 		workshop, err := repo.GetExtensionByUUID(workshopID)
 		if err != nil {

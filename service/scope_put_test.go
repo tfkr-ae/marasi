@@ -241,12 +241,10 @@ func TestScopePutURLEvents(t *testing.T) {
 
 	t.Run("should publish scope.updated once for the whole change", func(t *testing.T) {
 		server, _, _, reader := openExtensionEventServer(t)
-		for _, write := range []string{`{"action":"include","host":"target\\.test","path":"/api(/.*)?"}`} {
-			if response := requestControlAPI(server, http.MethodPost, "/scope/rules", write); response.Code != http.StatusOK {
-				t.Fatalf("\nwanted:\n200\ngot:\n%d %s", response.Code, response.Body.String())
-			}
-			nextHTTPServiceEvent(t, reader)
+		if response := requestControlAPI(server, http.MethodPost, "/scope/rules", `{"action":"include","host":"target\\.test","path":"/api(/.*)?"}`); response.Code != http.StatusOK {
+			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", response.Code, response.Body.String())
 		}
+		nextHTTPServiceEvent(t, reader)
 
 		if response := requestControlAPI(server, http.MethodPost, "/scope/url", `{"url":"https://target.test/api","status":"out"}`); response.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", response.Code, response.Body.String())

@@ -11,9 +11,6 @@ import (
 	marasiws "github.com/tfkr-ae/marasi/websocket"
 )
 
-// webSocketRemovedExtensionsKey holds the WebSocket extensions removed from an upgrade offer.
-type webSocketRemovedExtensionsKey struct{}
-
 // webSocketNegotiation is the extension negotiation the upstream completed.
 type webSocketNegotiation struct {
 	// accept is the upstream's Sec-WebSocket-Extensions response, sent to the client unchanged.

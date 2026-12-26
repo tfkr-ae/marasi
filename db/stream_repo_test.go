@@ -29,8 +29,7 @@ func TestStreamRepo(t *testing.T) {
 	t.Parallel()
 
 	t.Run("should store a stream message and read it back by its ID", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		pair := testRequest(t, repo, nil)
 		want := newStreamMessage(t, pair, domain.StreamDirectionResponse, "ping")
 		want.Compressed = true
@@ -48,8 +47,7 @@ func TestStreamRepo(t *testing.T) {
 	})
 
 	t.Run("should store a message whose framing has no flags byte with none", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		message := newStreamMessage(t, testRequest(t, repo, nil), domain.StreamDirectionResponse, "data: 1\n\n")
 		message.Framing, message.Flags = "sse", nil
 		if err := repo.InsertStreamMessage(message); err != nil {
@@ -62,16 +60,14 @@ func TestStreamRepo(t *testing.T) {
 	})
 
 	t.Run("should report a message that is not stored as not found", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		if _, err := repo.GetStreamMessage(uuid.New()); !errors.Is(err, domain.ErrStreamMessageNotFound) {
 			t.Fatalf("\nwanted:\n%v\ngot:\n%v", domain.ErrStreamMessageNotFound, err)
 		}
 	})
 
 	t.Run("should list a pair's messages in the order they arrived, both directions together, a page at a time", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		pair := testRequest(t, repo, nil)
 		other := testRequest(t, repo, nil)
 		var want []uuid.UUID

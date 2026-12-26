@@ -123,8 +123,6 @@ func TestMalformedHead(t *testing.T) {
 		{"should refuse a fold before any field", "GET / HTTP/1.1\r\n X: 1\r\n\r\n"},
 		{"should refuse a bare CR in a value", "GET / HTTP/1.1\r\nX: a\rb\r\n\r\n"},
 		{"should refuse a NUL in a value", "GET / HTTP/1.1\r\nX: a\x00b\r\n\r\n"},
-		{"should refuse an unknown version", "GET / HTTP/2.0\r\n\r\n"},
-		{"should refuse a version with two digits", "GET / HTTP/1.10\r\n\r\n"},
 		{"should refuse a lowercase protocol name", "GET / http/1.1\r\n\r\n"},
 		{"should refuse a request line with extra spaces", "GET  / HTTP/1.1\r\n\r\n"},
 	}

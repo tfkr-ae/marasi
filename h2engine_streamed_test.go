@@ -32,12 +32,17 @@ type grpcCall struct {
 
 func startGRPCCall(t *testing.T, configure ...func(*Proxy)) grpcCall {
 	t.Helper()
+	return startCall(t, "/test.Echo/PingPong", []string{"content-type", "application/grpc", "te", "trailers"}, configure...)
+}
+
+// startCall opens a POST to path with the fields given, its body still to come.
+func startCall(t *testing.T, path string, fields []string, configure ...func(*Proxy)) grpcCall {
+	t.Helper()
 	origin := newH2TestOrigin(t)
 	addr, captured, ca := serveH1EngineMITMProxy(t, configure...)
 	client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 	upstream := origin.accept(t)
-	client.headers(1, false, ":method", "POST", ":scheme", "https", ":authority", origin.addr, ":path", "/test.Echo/PingPong",
-		"content-type", "application/grpc", "te", "trailers")
+	client.headers(1, false, append([]string{":method", "POST", ":scheme", "https", ":authority", origin.addr, ":path", path}, fields...)...)
 	return grpcCall{client: client, upstream: upstream, id: upstream.nthStream(t, 0), proxy: proxyOf(t, addr), captured: captured}
 }
 
@@ -63,27 +68,14 @@ func arrived(p *h2TestPeer, id uint32) h2TestStream {
 // streamedResponse waits for the stored response of a streamed pair.
 func streamedResponse(t *testing.T, captured *capturedPair) (domain.ProxyRequest, domain.ProxyResponse) {
 	t.Helper()
-	var req domain.ProxyRequest
-	select {
-	case req = <-captured.request:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the request was not captured")
-	}
-	select {
-	case res := <-captured.response:
-		return req, res
-	case <-time.After(5 * time.Second):
-		t.Fatal("the response was not captured")
-		return req, domain.ProxyResponse{}
-	}
+	req := awaitValue(t, captured.request, "the request was not captured")
+	return req, awaitValue(t, captured.response, "the response was not captured")
 }
 
 // storedMessages are the pair's stored stream messages, in order.
 func storedMessages(t *testing.T, proxy *Proxy, pair uuid.UUID) []*domain.StreamMessage {
 	t.Helper()
-	if err := proxy.flushDBWrites(); err != nil {
-		t.Fatal(err)
-	}
+	proxy.flushDBWrites()
 	messages, _, err := proxy.StreamRepo.ListStreamMessages(pair, nil, 100)
 	if err != nil {
 		t.Fatal(err)
@@ -477,7 +469,6 @@ func TestH2Engine_StreamedFramings(t *testing.T) {
 	ordinary := []struct{ name, path, contentType string }{
 		{"should store unary Connect with protobuf as an ordinary pair, its bodies read whole", "/test.Echo/Say", "application/proto"},
 		{"should store unary Connect with JSON as an ordinary pair, its bodies read whole", "/test.Echo/Say", "application/json"},
-		{"should store a /pkg.Svc/Method path with JSON as an ordinary pair, its bodies read whole", "/pkg.Svc/Method", "application/json"},
 	}
 	for _, c := range ordinary {
 		t.Run(c.name, func(t *testing.T) {

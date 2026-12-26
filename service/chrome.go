@@ -45,8 +45,7 @@ type chromeStartResponse struct {
 }
 
 const (
-	fileLockPollDelay = 10 * time.Millisecond
-	configLockFile    = "marasi_config.lock"
+	configLockFile = "marasi_config.lock"
 	// chromeCDPWait bounds how long Start waits for a CDP endpoint to answer.
 	chromeCDPWait      = 5 * time.Second
 	chromeCDPPollDelay = 50 * time.Millisecond
@@ -601,7 +600,7 @@ func (c *Chrome) withConfig(ctx context.Context, operation func() error) (result
 	}
 	defer func() { c.operations <- struct{}{} }()
 
-	lock, err := c.acquireConfigLock(ctx)
+	lock, err := acquireConfigLock(ctx, c.proxy.ConfigDir)
 	if err != nil {
 		return err
 	}
@@ -615,37 +614,25 @@ func (c *Chrome) withConfig(ctx context.Context, operation func() error) (result
 	return operation()
 }
 
-func (c *Chrome) acquireConfigLock(ctx context.Context) (*os.File, error) {
-	return acquireConfigLock(ctx, c.proxy.ConfigDir)
+// withMachineConfig rereads marasi_config.yaml under the config lock
+// (docs/adr/2026-10-06-chrome-config-lock-reread.md) and runs operation.
+func withMachineConfig(ctx context.Context, configDir string, operation func(*marasi.Config) error) (resultErr error) {
+	lock, err := acquireConfigLock(ctx, configDir)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		resultErr = errors.Join(resultErr, filelock.Unlock(lock), lock.Close())
+	}()
+	cfg, err := marasi.ReadConfig(configDir)
+	if err != nil {
+		return err
+	}
+	return operation(cfg)
 }
 
 // acquireConfigLock takes the lock every instance holds while it rereads
 // and writes marasi_config.yaml (docs/adr/2026-10-06-chrome-config-lock-reread.md).
 func acquireConfigLock(ctx context.Context, configDir string) (*os.File, error) {
-	return acquireFileLock(ctx, filepath.Join(configDir, configLockFile), "config")
-}
-
-// acquireFileLock polls for an exclusive lock on path until ctx is done.
-func acquireFileLock(ctx context.Context, path, name string) (*os.File, error) {
-	lock, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0600)
-	if err != nil {
-		return nil, fmt.Errorf("opening %s lock %s: %w", name, path, err)
-	}
-	ticker := time.NewTicker(fileLockPollDelay)
-	defer ticker.Stop()
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, errors.Join(err, lock.Close())
-		}
-		if err := filelock.TryLock(lock); err == nil {
-			return lock, nil
-		} else if !filelock.IsUnavailable(err) {
-			return nil, errors.Join(fmt.Errorf("locking %s %s: %w", name, path, err), lock.Close())
-		}
-		select {
-		case <-ctx.Done():
-			return nil, errors.Join(ctx.Err(), lock.Close())
-		case <-ticker.C:
-		}
-	}
+	return filelock.Acquire(ctx, filepath.Join(configDir, configLockFile), "config")
 }

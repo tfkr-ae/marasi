@@ -112,11 +112,7 @@ example '"dark"'.`,
 		if err != nil {
 			return err
 		}
-		if jsonOutput {
-			return writeJSONBody(cmd, body)
-		}
-		_, err = fmt.Fprintf(cmd.ErrOrStderr(), "setting %s %s set\n", args[0], args[1])
-		return err
+		return writeConfirmation(cmd, body, "setting %s %s set\n", args[0], args[1])
 	},
 }
 
@@ -129,11 +125,7 @@ var settingsDeleteCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if jsonOutput {
-			return writeJSONBody(cmd, body)
-		}
-		_, err = fmt.Fprintf(cmd.ErrOrStderr(), "setting %s %s deleted\n", args[0], args[1])
-		return err
+		return writeConfirmation(cmd, body, "setting %s %s deleted\n", args[0], args[1])
 	},
 }
 

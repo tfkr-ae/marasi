@@ -1,13 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 )
 
 // TestRemoteProjects drives a real instance over --remote from a CLI config
@@ -83,7 +83,8 @@ func TestRemoteProjects(t *testing.T) {
 	})
 
 	t.Run("should report on stderr what a remote open of a name waits for", func(t *testing.T) {
-		posted, reported := make(chan struct{}), make(chan struct{})
+		posted := make(chan struct{})
+		stderr := newAwaitedOutput("waiting for extension workshop\n")
 		var body string
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
@@ -97,30 +98,29 @@ func TestRemoteProjects(t *testing.T) {
 				<-posted
 				io.WriteString(w, "event: project.waiting\ndata: {\"project\":\"/instance/projects/beta.marasi\",\"waiting_for\":[{\"kind\":\"extension\",\"name\":\"workshop\"}]}\n\n")
 				w.(http.Flusher).Flush()
-				close(reported)
 				<-r.Context().Done()
 				return
 			}
 			content, _ := io.ReadAll(r.Body)
 			body = string(content)
 			close(posted)
-			<-reported
-			// Let the CLI print the event before the open returns.
-			time.Sleep(100 * time.Millisecond)
+			stderr.wait()
 			io.WriteString(w, `{"project":"/instance/projects/beta.marasi"}`+"\n")
 		})}
 		go server.Serve(listener)
 		t.Cleanup(func() { server.Close() })
 
-		stdout, stderr, err := runMarasiEnv(binary, []string{"MARASI_PASSWORD=secret"}, "--config-dir", instance.cliDir, "--remote", "http://"+listener.Addr().String(), "project", "open", "--name", "beta.marasi")
-		if err != nil {
+		var stdout bytes.Buffer
+		command := marasiEnvCommand(binary, []string{"MARASI_PASSWORD=secret"}, "--config-dir", instance.cliDir, "--remote", "http://"+listener.Addr().String(), "project", "open", "--name", "beta.marasi")
+		command.Stdout, command.Stderr = &stdout, stderr
+		if err := command.Run(); err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v: %s", err, stderr)
 		}
 		if want := `{"name":"beta"}`; body != want {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%s", want, body)
 		}
-		if wantOut, wantErr := "project: /instance/projects/beta.marasi\n", "waiting for extension workshop\n"; stdout != wantOut || stderr != wantErr {
-			t.Fatalf("\nwanted:\nstdout %q stderr %q\ngot:\nstdout %q stderr %q", wantOut, wantErr, stdout, stderr)
+		if wantOut := "project: /instance/projects/beta.marasi\n"; stdout.String() != wantOut || stderr.String() != stderr.want {
+			t.Fatalf("\nwanted:\nstdout %q stderr %q\ngot:\nstdout %q stderr %q", wantOut, stderr.want, stdout.String(), stderr.String())
 		}
 	})
 

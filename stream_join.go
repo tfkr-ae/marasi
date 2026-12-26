@@ -99,9 +99,7 @@ func (proxy *Proxy) JoinedRequest(id uuid.UUID) (JoinedRequest, error) {
 	}
 	// What the carry queued, its messages and its streamed state, is
 	// stored before it is read.
-	if err := proxy.flushDBWrites(); err != nil {
-		return JoinedRequest{}, err
-	}
+	proxy.flushDBWrites()
 	row, err := repo.GetRequestResponseRow(id)
 	if err != nil {
 		return JoinedRequest{}, fmt.Errorf("%w: %w", domain.ErrPairNotFound, err)
@@ -190,9 +188,7 @@ func (proxy *Proxy) OpenJoinedSSEResponse(id uuid.UUID) (*JoinedSSEResponse, err
 	}
 	// What the carry and finish queued, its events, streamed state, and
 	// deferred response head, is stored before it is read.
-	if err := proxy.flushDBWrites(); err != nil {
-		return nil, err
-	}
+	proxy.flushDBWrites()
 	row, err := trafficRepo.GetRequestResponseRow(id)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, domain.ErrPairNotFound) {

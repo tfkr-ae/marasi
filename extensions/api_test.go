@@ -1,7 +1,8 @@
 package extensions
 
 import (
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -164,23 +165,14 @@ func hasMethod(l *lua.State, typ, method string) bool {
 
 func compareNames(t *testing.T, kind string, live, documented map[string]bool) {
 	t.Helper()
-	for _, name := range sortedNames(live) {
+	for _, name := range slices.Sorted(maps.Keys(live)) {
 		if !documented[name] {
 			t.Errorf("\nwanted:\na reference entry for %s %s\ngot:\nnone", kind, name)
 		}
 	}
-	for _, name := range sortedNames(documented) {
+	for _, name := range slices.Sorted(maps.Keys(documented)) {
 		if !live[name] {
 			t.Errorf("\nwanted:\n%s %s in the live state\ngot:\nonly in the reference", kind, name)
 		}
 	}
-}
-
-func sortedNames(names map[string]bool) []string {
-	sorted := make([]string, 0, len(names))
-	for name := range names {
-		sorted = append(sorted, name)
-	}
-	sort.Strings(sorted)
-	return sorted
 }

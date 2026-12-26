@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -45,8 +44,7 @@ var extensionListCmd = &cobra.Command{
 			return err
 		}
 		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(body)
-			return err
+			return writeJSONBody(cmd, body)
 		}
 		return writeExtensionList(body, cmd.OutOrStdout())
 	},
@@ -66,8 +64,7 @@ var extensionGetCmd = &cobra.Command{
 			return err
 		}
 		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(body)
-			return err
+			return writeJSONBody(cmd, body)
 		}
 		return writeExtensionGet(body, cmd.OutOrStdout())
 	},
@@ -88,7 +85,7 @@ Refusals: extension_name_taken (409) when another extension has NAME,
 lua_error (400) with the message Lua raised.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		lua, err := readExtensionInput(cmd, extensionAddFile, "reading lua file", "reading lua from stdin", "extension add requires --file or piped stdin")
+		lua, err := readExtensionInput(cmd, extensionAddFile, "lua", "extension add")
 		if err != nil {
 			return err
 		}
@@ -107,8 +104,7 @@ lua_error (400) with the message Lua raised.`,
 			return err
 		}
 		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(body)
-			return err
+			return writeJSONBody(cmd, body)
 		}
 		var added struct {
 			ID string `json:"id"`
@@ -139,12 +135,7 @@ project has; not_found (404) for an unknown UUID.`,
 		if err != nil {
 			return err
 		}
-		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(body)
-			return err
-		}
-		_, err = fmt.Fprintf(cmd.ErrOrStderr(), "extension %s removed\n", args[0])
-		return err
+		return writeConfirmation(cmd, body, "extension %s removed\n", args[0])
 	},
 }
 
@@ -154,7 +145,7 @@ var extensionUpdateCmd = &cobra.Command{
 	Long:  "Replace an extension's Lua source. Pass --file or piped stdin.",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		lua, err := readExtensionInput(cmd, extensionUpdateFile, "reading lua file", "reading lua from stdin", "extension update requires --file or piped stdin")
+		lua, err := readExtensionInput(cmd, extensionUpdateFile, "lua", "extension update")
 		if err != nil {
 			return err
 		}
@@ -172,12 +163,7 @@ var extensionUpdateCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(body)
-			return err
-		}
-		_, err = fmt.Fprintf(cmd.ErrOrStderr(), "extension %s updated\n", args[0])
-		return err
+		return writeConfirmation(cmd, body, "extension %s updated\n", args[0])
 	},
 }
 
@@ -195,8 +181,7 @@ var extensionLogsCmd = &cobra.Command{
 			return err
 		}
 		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(body)
-			return err
+			return writeJSONBody(cmd, body)
 		}
 		return writeExtensionLogs(body, cmd.OutOrStdout())
 	},
@@ -250,7 +235,7 @@ var extensionSettingsSetCmd = &cobra.Command{
 	Long:  "Replace extension settings from a JSON object. Pass --file or piped stdin.",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		raw, err := readExtensionInput(cmd, extensionSettingsFile, "reading settings file", "reading settings from stdin", "extension settings set requires --file or piped stdin")
+		raw, err := readExtensionInput(cmd, extensionSettingsFile, "settings", "extension settings set")
 		if err != nil {
 			return err
 		}
@@ -272,12 +257,7 @@ var extensionSettingsSetCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(body)
-			return err
-		}
-		_, err = fmt.Fprintf(cmd.ErrOrStderr(), "extension %s settings updated\n", args[0])
-		return err
+		return writeConfirmation(cmd, body, "extension %s settings updated\n", args[0])
 	},
 }
 
@@ -298,12 +278,7 @@ var extensionCallCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(body)
-			return err
-		}
-		_, err = fmt.Fprintf(cmd.ErrOrStderr(), "extension %s called %s\n", args[0], args[1])
-		return err
+		return writeConfirmation(cmd, body, "extension %s called %s\n", args[0], args[1])
 	},
 }
 
@@ -340,12 +315,7 @@ func runExtensionEnableDisable(cmd *cobra.Command, id string, enabled bool, oper
 	if err != nil {
 		return err
 	}
-	if jsonOutput {
-		_, err = cmd.OutOrStdout().Write(body)
-		return err
-	}
-	_, err = fmt.Fprintf(cmd.ErrOrStderr(), "extension %s %s\n", id, state)
-	return err
+	return writeConfirmation(cmd, body, "extension %s %s\n", id, state)
 }
 
 func encodeExtensionCall(cmd *cobra.Command, function string) ([]byte, error) {
@@ -379,27 +349,15 @@ func parseExtensionCallArgs(raw string) ([]any, error) {
 	return args, nil
 }
 
-func readExtensionInput(cmd *cobra.Command, path, fileErr, stdinErr, missing string) (string, error) {
-	if cmd.Flags().Changed("file") {
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			return "", fmt.Errorf("%s: %w", fileErr, err)
-		}
-		return string(raw), nil
-	}
-	stdin := cmd.InOrStdin()
-	if file, ok := stdin.(*os.File); ok {
-		info, err := file.Stat()
-		if err != nil {
-			return "", fmt.Errorf("checking stdin: %w", err)
-		}
-		if info.Mode()&os.ModeCharDevice != 0 {
-			return "", errors.New(missing)
-		}
-	}
-	raw, err := io.ReadAll(stdin)
+// readExtensionInput reads what from --file or piped stdin, and refuses neither
+// in the name of command.
+func readExtensionInput(cmd *cobra.Command, path, what, command string) (string, error) {
+	raw, given, err := readFileOrStdin(cmd, "file", path, what)
 	if err != nil {
-		return "", fmt.Errorf("%s: %w", stdinErr, err)
+		return "", err
+	}
+	if !given {
+		return "", errors.New(command + " requires --file or piped stdin")
 	}
 	return string(raw), nil
 }

@@ -101,15 +101,19 @@ func newHarness(t *testing.T, broken bool, deviations conformance.Deviations, ca
 		},
 		Log: &strings.Builder{},
 	}
-	if err := conformance.WriteDeviations(settings.DeviationsFile(h1origin.Name), deviations); err != nil {
-		t.Fatal(err)
-	}
 	settings.Runs = []conformance.RunName{conformance.RunDirect}
 	outcome := runHarness(t, settings)
 	if outcome.Failed() {
 		t.Fatalf("direct run failed: %+v", outcome.Results)
 	}
 	settings.Runs = []conformance.RunName{conformance.RunProxy}
+	data, err := json.Marshal(deviations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings.DeviationsFile(h1origin.Name), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	return harness{settings: settings, silent: silent}
 }
 
@@ -136,8 +140,8 @@ func TestTransparentRelay(t *testing.T) {
 		outcome := runHarness(t, h.settings)
 
 		result := onlyResult(t, outcome)
-		if len(result.Cases) != 12 || result.Matched() != 12 || len(result.New)+len(result.Known) != 0 {
-			t.Fatalf("\nwanted 12 of 12 matched and nothing new or known\ngot %d of %d:\n%+v", result.Matched(), len(result.Cases), result.Sorted)
+		if len(result.Cases) != 12 || result.Matched() != 12 || len(result.New) != 0 {
+			t.Fatalf("\nwanted 12 of 12 matched and nothing new\ngot %d of %d:\n%+v", result.Matched(), len(result.Cases), result.Sorted)
 		}
 		for _, m := range result.OnAllowList {
 			if m.Field != "leg:via" {
@@ -159,8 +163,7 @@ func TestTransparentRelay(t *testing.T) {
 	})
 }
 
-// brokenRules maps each case to the leg rules broken on it, and fails
-// unless every rule was checked on every case.
+// brokenRules maps each case in result.LegChecks to the leg rules broken on it.
 func brokenRules(result conformance.Result) map[string][]string {
 	broken := map[string][]string{}
 	for _, check := range result.LegChecks {
@@ -184,8 +187,8 @@ func TestEveryProxiedRun(t *testing.T) {
 
 		var runs []conformance.RunName
 		for _, result := range outcome.Results {
-			if result.Err != nil || len(result.Cases) != 12 || result.Matched() != 12 || len(result.New)+len(result.Known) != 0 {
-				t.Fatalf("\nwanted 12 of 12 matched, nothing new or known, and no error in %s\ngot:\n%+v", result.Run, result)
+			if result.Err != nil || len(result.Cases) != 12 || result.Matched() != 12 || len(result.New) != 0 {
+				t.Fatalf("\nwanted 12 of 12 matched, nothing new, and no error in %s\ngot:\n%+v", result.Run, result)
 			}
 			for c, rules := range brokenRules(result) {
 				if !reflect.DeepEqual(rules, []string{"leg:via"}) {
@@ -230,17 +233,17 @@ const (
 )
 
 var (
-	knownResponseCase = conformance.Entry{Cases: "chunked-trailers@*", Runs: []conformance.RunName{conformance.RunProxy},
-		Field: "client[0].responses[0].fields.name-case", Kind: conformance.KindKnown, Reason: "Martian canonicalises"}
+	acceptedResponseCase = conformance.Entry{Cases: "chunked-trailers@*", Runs: []conformance.RunName{conformance.RunProxy},
+		Field: "client[0].responses[0].fields.name-case", Kind: conformance.KindAccepted, Reason: "test allow-list entry"}
 	acceptedRequestCase = conformance.Entry{Cases: absolute, Runs: []conformance.RunName{conformance.RunProxy},
 		Field: "origin[0].requests[0].fields.name-case", Kind: conformance.KindAccepted, Reason: "test allow-list entry"}
-	knownGone = conformance.Entry{Cases: "*", Runs: []conformance.RunName{conformance.RunProxy},
-		Field: "client[0].responses[0].body", Kind: conformance.KindKnown, Reason: "never happens"}
+	neverMatches = conformance.Entry{Cases: "*", Runs: []conformance.RunName{conformance.RunProxy},
+		Field: "client[0].responses[0].body", Kind: conformance.KindAccepted, Reason: "never happens"}
 )
 
 func TestBrokenStandIn(t *testing.T) {
 	t.Run("should report exactly the differences it makes, sorted against deviations.json", func(t *testing.T) {
-		h := newHarness(t, true, conformance.Deviations{knownResponseCase, acceptedRequestCase, knownGone, acceptVia})
+		h := newHarness(t, true, conformance.Deviations{acceptedResponseCase, acceptedRequestCase, neverMatches, acceptVia})
 		outcome := runHarness(t, h.settings)
 
 		result := onlyResult(t, outcome)
@@ -249,16 +252,13 @@ func TestBrokenStandIn(t *testing.T) {
 		if !reflect.DeepEqual(result.New, wantNew) {
 			t.Fatalf("\nwanted new:\n%+v\ngot:\n%+v", wantNew, result.New)
 		}
-		wantKnown := []conformance.Difference{responseCase(absolute), responseCase(connectPlain), responseCase(connectTLS)}
-		if got := differences(result.Known); !reflect.DeepEqual(got, wantKnown) {
-			t.Fatalf("\nwanted known:\n%+v\ngot:\n%+v", wantKnown, got)
-		}
-		wantOnAllowList := []conformance.Difference{requestCase(absolute), via(absolute), via(connectPlain), via(connectTLS)}
+		wantOnAllowList := []conformance.Difference{responseCase(absolute), requestCase(absolute), via(absolute),
+			responseCase(connectPlain), via(connectPlain), responseCase(connectTLS), via(connectTLS)}
 		if got := differences(result.OnAllowList); !reflect.DeepEqual(got, wantOnAllowList) {
 			t.Fatalf("\nwanted on the allow-list:\n%+v\ngot:\n%+v", wantOnAllowList, got)
 		}
-		if len(outcome.WentAway) != 1 || outcome.WentAway[0].Entry.Field != knownGone.Field {
-			t.Fatalf("\nwanted the body entry to have gone away\ngot:\n%+v", outcome.WentAway)
+		if len(outcome.Stale) != 1 || outcome.Stale[0].Entry.Field != neverMatches.Field {
+			t.Fatalf("\nwanted the body entry to be stale\ngot:\n%+v", outcome.Stale)
 		}
 		if !outcome.Failed() {
 			t.Fatal("wanted the gate to fail")
@@ -297,25 +297,6 @@ func TestBrokenStandIn(t *testing.T) {
 			!strings.Contains(string(diff.Baseline.Client[0].Raw.ToClient), "X-Checksum: abc") ||
 			strings.Contains(string(diff.Got.Client[0].Raw.ToClient), "X-Checksum: abc") {
 			t.Fatalf("wanted both raw captures, the trailer only in the baseline\ngot:\n%s", data)
-		}
-	})
-
-	t.Run("should list nothing new after update-known, keeping accepted entries", func(t *testing.T) {
-		h := newHarness(t, true, conformance.Deviations{acceptedRequestCase, acceptVia})
-		h.settings.UpdateKnown = true
-		runHarness(t, h.settings)
-		h.settings.UpdateKnown = false
-
-		result := onlyResult(t, runHarness(t, h.settings))
-		if len(result.New) != 0 || len(result.OnAllowList) != 4 || len(result.Known) != 8 {
-			t.Fatalf("\nwanted 8 known, 4 on the allow-list, none new\ngot:\n%+v", result.Sorted)
-		}
-		deviations, err := conformance.ReadDeviations(h.settings.DeviationsFile(h1origin.Name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(deviations) != 10 || !reflect.DeepEqual(deviations[0], acceptedRequestCase) {
-			t.Fatalf("\nwanted the accepted entry first and unchanged\ngot:\n%+v", deviations[0])
 		}
 	})
 }
@@ -358,6 +339,9 @@ func TestBrokenStandInLegRules(t *testing.T) {
 		score, err := conformance.ReadScore(filepath.Join(h.settings.OutDir, h1origin.Name, "score.json"), h1origin.Name)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if len(score.Rows) != 3 {
+			t.Fatalf("\nwanted:\na row for each of 3 approaches\ngot:\n%+v", score.Rows)
 		}
 		for _, row := range score.Rows {
 			if row.LegRules == nil || *row.LegRules != (conformance.LegScore{Passed: 13, Failed: 2}) {

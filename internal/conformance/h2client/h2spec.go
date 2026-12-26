@@ -3,14 +3,10 @@ package h2client
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"io"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -21,23 +17,6 @@ import (
 // 70ac2294010887f48b18e2d64f5cccd48421fad1. The tag predates the module's
 // major-version path, so Go names it by its pseudo-version.
 const H2spec = "github.com/summerwind/h2spec/cmd/h2spec@v1.5.1-0.20200804131034-70ac22940108"
-
-// installH2spec builds H2spec into dir and returns the binary's path. Go's
-// build cache makes it quick after the first time. Running the binary once
-// per case is cheaper than a go run per case, which links every time.
-func installH2spec(ctx context.Context, dir string, log io.Writer) (string, error) {
-	bin, err := filepath.Abs(filepath.Join(dir, "bin"))
-	if err != nil {
-		return "", err
-	}
-	cmd := exec.CommandContext(ctx, "go", "install", H2spec)
-	cmd.Env = append(os.Environ(), "GOBIN="+bin, "GOFLAGS=")
-	cmd.Stdout, cmd.Stderr = log, log
-	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("installing %s: %w", H2spec, err)
-	}
-	return filepath.Join(bin, "h2spec"), nil
-}
 
 // Test is one h2spec case.
 type Test struct {

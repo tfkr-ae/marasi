@@ -1,18 +1,13 @@
 package db
 
 import (
-	"context"
 	"errors"
-	"io"
-	"io/fs"
-	"log/slog"
 	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jmoiron/sqlx"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
@@ -40,8 +35,7 @@ func assertEntries(t *testing.T, got, want []uuid.UUID) {
 func TestLaunchpadEntryOrder(t *testing.T) {
 	t.Parallel()
 	t.Run("should list a single link after the current last entry", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		launchpadID, err := repo.CreateLaunchpad("Order", "")
 		if err != nil {
@@ -59,8 +53,7 @@ func TestLaunchpadEntryOrder(t *testing.T) {
 	})
 
 	t.Run("should list a bulk link after the current last entry in capture order", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		launchpadID, err := repo.CreateLaunchpad("Order", "")
 		if err != nil {
@@ -88,8 +81,7 @@ func TestLaunchpadEntryOrder(t *testing.T) {
 	})
 
 	t.Run("should sort by an explicit orderBy and narrow by a query", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		launchpadID, err := repo.CreateLaunchpad("Order", "")
 		if err != nil {
@@ -118,8 +110,7 @@ func TestLaunchpadEntryOrder(t *testing.T) {
 	})
 
 	t.Run("should take the last status code from the newest entry by capture", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		launchpadID, err := repo.CreateLaunchpad("Order", "")
 		if err != nil {
@@ -145,8 +136,7 @@ func TestLaunchpadEntryOrder(t *testing.T) {
 	})
 
 	t.Run("should keep the place of a pair that is already an entry", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		launchpadID, err := repo.CreateLaunchpad("Order", "")
 		if err != nil {
@@ -182,21 +172,7 @@ func TestEntryOrderMigration(t *testing.T) {
 	t.Parallel()
 	t.Run("should keep each launchpad's existing links in capture order", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "project.db")
-		conn, err := sqlx.Connect("sqlite", path)
-		if err != nil {
-			t.Fatalf("connecting: %v", err)
-		}
-		migrationsFS, err := fs.Sub(embedMigrations, "migrations")
-		if err != nil {
-			t.Fatalf("migrations fs: %v", err)
-		}
-		provider, err := newMigrationProvider(conn.DB, migrationsFS)
-		if err == nil {
-			_, err = provider.UpTo(context.Background(), entryOrderMigrationVersion-1)
-		}
-		if err != nil {
-			t.Fatalf("migrating to %d: %v", entryOrderMigrationVersion-1, err)
-		}
+		conn := openProjectAtVersion(t, path, entryOrderMigrationVersion-1)
 
 		exec := func(query string, args ...any) {
 			t.Helper()
@@ -224,11 +200,7 @@ func TestEntryOrderMigration(t *testing.T) {
 			t.Fatalf("closing: %v", err)
 		}
 
-		dbConn, err := New(path, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		if err != nil {
-			t.Fatalf("db.New() failed: %v", err)
-		}
-		repo := NewProxyRepo(dbConn)
+		repo := openTestProjectFile(t, path)
 		t.Cleanup(func() { repo.Close() })
 
 		assertEntries(t, entryIDs(t, repo, first, ""), []uuid.UUID{pairs[0], pairs[2], pairs[3]})
@@ -250,8 +222,7 @@ func TestEntryOrderMigration(t *testing.T) {
 	})
 
 	t.Run("should keep keys unique per launchpad through an index led by the launchpad id", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		var columns []string
 		err := repo.reader.Select(&columns, `

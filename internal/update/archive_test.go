@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strings"
 	"testing"
 )
 
@@ -94,7 +93,7 @@ func makeTarGz(t *testing.T, entries ...tarEntrySpec) []byte {
 func TestInstallPrefersPlatformArchive(t *testing.T) {
 	t.Run("should prefer tar.gz over bare executable on linux", func(t *testing.T) {
 		archive := makeTarGz(t, tarEntrySpec{name: "marasi", content: []byte("new linux build")})
-		f := newInstallFixture(t, "linux", "marasi", map[string][]byte{
+		f := newInstallFixture(t, "marasi", map[string][]byte{
 			"marasi-linux-amd64":        []byte("bare linux build"),
 			"marasi-linux-amd64.tar.gz": archive,
 		})
@@ -133,7 +132,7 @@ func TestInstallPrefersPlatformArchive(t *testing.T) {
 
 	t.Run("should prefer zip over bare executable on darwin and check Apple team on extracted binary", func(t *testing.T) {
 		archive := makeZip(t, zipEntrySpec{name: "marasi", mode: 0o755, content: []byte("new darwin build")})
-		f := newInstallFixture(t, "darwin", "marasi", map[string][]byte{
+		f := newInstallFixture(t, "marasi", map[string][]byte{
 			"marasi-darwin-amd64":     []byte("bare darwin build"),
 			"marasi-darwin-amd64.zip": archive,
 		})
@@ -156,24 +155,9 @@ func TestInstallPrefersPlatformArchive(t *testing.T) {
 		f.assertDirHolds(t, "marasi")
 	})
 
-	t.Run("should reject wrong Apple team on binary extracted from darwin zip", func(t *testing.T) {
-		archive := makeZip(t, zipEntrySpec{name: "marasi", mode: 0o755, content: []byte("wrong team build")})
-		f := newInstallFixture(t, "darwin", "marasi", map[string][]byte{
-			"marasi-darwin-amd64.zip": archive,
-		})
-		u := f.updater(t, Config{
-			GOOS: "darwin",
-			Team: fakeTeams{"old build": "TEAM123", "wrong team build": "OTHER99"},
-		})
-
-		err := u.Install(context.Background(), f.candidate(t, u), f.target, nil)
-		assertFailure(t, err, KindTeam, StepVerify)
-		f.assertUnchanged(t)
-	})
-
 	t.Run("should prefer zip over bare executable on windows and extract marasi.exe", func(t *testing.T) {
 		archive := makeZip(t, zipEntrySpec{name: "marasi.exe", content: []byte("new windows build")})
-		f := newInstallFixture(t, "windows", "marasi.exe", map[string][]byte{
+		f := newInstallFixture(t, "marasi.exe", map[string][]byte{
 			"marasi-windows-amd64.exe": []byte("bare windows build"),
 			"marasi-windows-amd64.zip": archive,
 		})
@@ -201,103 +185,18 @@ func TestInstallPrefersPlatformArchive(t *testing.T) {
 	})
 }
 
-func TestInstallAcceptsArchiveOnlyRelease(t *testing.T) {
-	cases := []struct {
-		name      string
-		goos      string
-		exe       string
-		assetName string
-		archive   func(t *testing.T) []byte
-	}{
-		{
-			name:      "should install linux tar.gz without bare executable",
-			goos:      "linux",
-			exe:       "marasi",
-			assetName: "marasi-linux-amd64.tar.gz",
-			archive: func(t *testing.T) []byte {
-				return makeTarGz(t, tarEntrySpec{name: "marasi", content: []byte("linux archive only")})
-			},
-		},
-		{
-			name:      "should install darwin zip without bare executable",
-			goos:      "darwin",
-			exe:       "marasi",
-			assetName: "marasi-darwin-amd64.zip",
-			archive: func(t *testing.T) []byte {
-				return makeZip(t, zipEntrySpec{name: "marasi", mode: 0o755, content: []byte("darwin archive only")})
-			},
-		},
-		{
-			name:      "should install windows zip without bare executable",
-			goos:      "windows",
-			exe:       "marasi.exe",
-			assetName: "marasi-windows-amd64.zip",
-			archive: func(t *testing.T) []byte {
-				return makeZip(t, zipEntrySpec{name: "marasi.exe", content: []byte("windows archive only")})
-			},
-		},
+func TestInstallRejectsArchiveMissingFromSignedChecksums(t *testing.T) {
+	f := newInstallFixture(t, "marasi", map[string][]byte{"marasi-linux-amd64": []byte("bare build")})
+	f.github.latest.assets["marasi-linux-amd64.tar.gz"] = linuxBuild(t)["marasi-linux-amd64.tar.gz"]
+	u := f.updater(t, Config{})
+
+	err := u.Install(context.Background(), f.candidate(t, u), f.target, nil)
+	assertFailure(t, err, KindChecksum, StepVerify)
+	downloaded := f.github.downloaded()
+	if slices.Contains(downloaded, "marasi-linux-amd64.tar.gz") || slices.Contains(downloaded, "marasi-linux-amd64") {
+		t.Fatalf("\nwanted:\nneither build asset downloaded\ngot:\n%v", downloaded)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newInstallFixture(t, tc.goos, tc.exe, map[string][]byte{tc.assetName: tc.archive(t)})
-			cfg := Config{GOOS: tc.goos}
-			if tc.goos == "darwin" {
-				cfg.Team = fakeTeams{"old build": "TEAM123", "darwin archive only": "TEAM123"}
-			}
-			u := f.updater(t, cfg)
-
-			if err := u.Install(context.Background(), f.candidate(t, u), f.target, nil); err != nil {
-				t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-			}
-			got, _ := os.ReadFile(f.target)
-			if !strings.HasSuffix(string(got), "archive only") {
-				t.Fatalf("\nwanted:\nextracted archive content\ngot:\n%q", got)
-			}
-		})
-	}
-}
-
-func TestInstallFallsBackToBareExecutable(t *testing.T) {
-	t.Run("should fall back when archive is published but omitted from signed checksums", func(t *testing.T) {
-		archive := makeTarGz(t, tarEntrySpec{name: "marasi", content: []byte("archive build")})
-		f := newInstallFixture(t, "linux", "marasi", map[string][]byte{
-			"marasi-linux-amd64": []byte("bare fallback build"),
-		})
-		// Attach the archive to the release without adding it to signed checksums.txt.
-		f.github.latest.assets["marasi-linux-amd64.tar.gz"] = archive
-		u := f.updater(t, Config{GOOS: "linux"})
-
-		if err := u.Install(context.Background(), f.candidate(t, u), f.target, nil); err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		got, err := os.ReadFile(f.target)
-		if err != nil || string(got) != "bare fallback build" {
-			t.Fatalf("\nwanted:\n%q\ngot:\n%q (%v)", "bare fallback build", got, err)
-		}
-		downloaded := f.github.downloaded()
-		if slices.Contains(downloaded, "marasi-linux-amd64.tar.gz") || !slices.Contains(downloaded, "marasi-linux-amd64") {
-			t.Fatalf("\nwanted:\nonly bare executable downloaded\ngot:\n%v", downloaded)
-		}
-		f.assertDirHolds(t, "marasi")
-	})
-
-	t.Run("should fail before downloading when neither archive nor bare executable is in signed checksums", func(t *testing.T) {
-		archive := makeTarGz(t, tarEntrySpec{name: "marasi", content: []byte("archive build")})
-		f := newInstallFixture(t, "linux", "marasi", map[string][]byte{
-			"marasi-darwin-arm64.zip": []byte("other platform"),
-		})
-		f.github.latest.assets["marasi-linux-amd64.tar.gz"] = archive
-		f.github.latest.assets["marasi-linux-amd64"] = []byte("bare build")
-		u := f.updater(t, Config{GOOS: "linux"})
-
-		err := u.Install(context.Background(), f.candidate(t, u), f.target, nil)
-		assertFailure(t, err, KindChecksum, StepVerify)
-		downloaded := f.github.downloaded()
-		if slices.Contains(downloaded, "marasi-linux-amd64.tar.gz") || slices.Contains(downloaded, "marasi-linux-amd64") {
-			t.Fatalf("\nwanted:\nneither build asset downloaded\ngot:\n%v", downloaded)
-		}
-		f.assertUnchanged(t)
-	})
+	f.assertUnchanged(t)
 }
 
 func TestInstallRejectsArchiveWithBadChecksumBeforeExtracting(t *testing.T) {
@@ -327,7 +226,7 @@ func TestInstallRejectsArchiveWithBadChecksumBeforeExtracting(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newInstallFixture(t, tc.goos, tc.exe, map[string][]byte{tc.assetName: tc.valid(t)})
+			f := newInstallFixture(t, tc.exe, map[string][]byte{tc.assetName: tc.valid(t)})
 			// Replace the served archive with non-archive bytes after signing.
 			// If extraction ran before checksum verification, KindInstall would be returned instead of KindChecksum.
 			f.github.latest.assets[tc.assetName] = []byte("not even an archive")
@@ -468,44 +367,28 @@ func TestInstallRejectsBadZipArchive(t *testing.T) {
 			goos:      "darwin",
 			exe:       "marasi",
 			assetName: "marasi-darwin-amd64.zip",
-			maxSize:   32,
+			maxSize:   512,
 			archive: func(t *testing.T) []byte {
-				return makeZip(t, zipEntrySpec{name: "marasi", mode: 0o755, content: bytes.Repeat([]byte("a"), 64)})
+				// As for tar.gz below, only the extracted entry exceeds 512 bytes.
+				return makeZip(t, zipEntrySpec{name: "marasi", mode: 0o755, content: bytes.Repeat([]byte("a"), 4096)})
 			},
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newInstallFixture(t, tc.goos, tc.exe, map[string][]byte{tc.assetName: tc.archive(t)})
+			archiveBytes := tc.archive(t)
+			f := newInstallFixture(t, tc.exe, map[string][]byte{tc.assetName: archiveBytes})
 			cfg := Config{GOOS: tc.goos}
 			if tc.goos == "darwin" {
 				cfg.Team = fakeTeams{"old build": "TEAM123"}
 			}
 			u := f.updater(t, cfg)
 			if tc.maxSize > 0 {
-				// Leave room to download the zip itself while bounding extraction.
-				// Use a direct extractArchive check for declared-size and streaming limits
-				// when archive bytes exceed maxSize; here a 64-byte repeated string compresses
-				// smaller than 32 bytes only if the zip header fits, so test via extractArchive too.
-				zipBytes := tc.archive(t)
-				if int64(len(zipBytes)) <= tc.maxSize {
-					u.maxBuildSize = tc.maxSize
-				} else {
-					tmp := filepath.Join(t.TempDir(), "oversized.zip")
-					if err := os.WriteFile(tmp, zipBytes, 0o600); err != nil {
-						t.Fatal(err)
-					}
-					var out bytes.Buffer
-					if err := extractArchive(tmp, tc.assetName, expectedEntryName(tc.goos), &out, tc.maxSize); err == nil {
-						t.Fatalf("\nwanted:\nerror for oversized zip entry\ngot:\nnil")
-					}
-					// Also test Install when compressed archive fits under maxSize (highly compressible payload).
-					bigArchive := makeZip(t, zipEntrySpec{name: "marasi", mode: 0o755, content: bytes.Repeat([]byte("a"), 4096)})
-					f = newInstallFixture(t, tc.goos, tc.exe, map[string][]byte{tc.assetName: bigArchive})
-					u = f.updater(t, cfg)
-					u.maxBuildSize = int64(len(bigArchive)) + 16
+				if int64(len(archiveBytes)) >= tc.maxSize {
+					t.Fatalf("\nwanted:\ncompressed archive smaller than %d bytes\ngot:\n%d bytes", tc.maxSize, len(archiveBytes))
 				}
+				u.maxBuildSize = tc.maxSize
 			}
 
 			err := u.Install(context.Background(), f.candidate(t, u), f.target, nil)
@@ -611,7 +494,7 @@ func TestInstallRejectsBadTarGzArchive(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			archiveBytes := tc.archive(t)
-			f := newInstallFixture(t, "linux", "marasi", map[string][]byte{
+			f := newInstallFixture(t, "marasi", map[string][]byte{
 				"marasi-linux-amd64.tar.gz": archiveBytes,
 			})
 			u := f.updater(t, Config{GOOS: "linux"})

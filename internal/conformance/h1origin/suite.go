@@ -5,9 +5,7 @@
 package h1origin
 
 import (
-	"cmp"
 	"context"
-	"time"
 
 	"github.com/tfkr-ae/marasi/internal/conformance"
 	"github.com/tfkr-ae/marasi/internal/conformance/h1"
@@ -26,11 +24,7 @@ const OriginHost = "origin.test"
 
 // Suite is the h1-origin conformance suite.
 type Suite struct {
-	Cases      []Case        // fixture cases; nil means Catalogue
-	OriginHost string        // name of the origin; empty means OriginHost
-	Listen     string        // address the origins listen on; empty means 127.0.0.1
-	Timeout    time.Duration // how long to wait for a response or request; zero means 5s
-	Settle     time.Duration // how long to watch a connection after the last response; zero means 250ms
+	Cases []Case // fixture cases; nil means Catalogue
 }
 
 var _ conformance.Suite = Suite{}
@@ -59,7 +53,7 @@ func (s Suite) Targets() []string { return []string{Target} }
 func (s Suite) Setup() conformance.Setup {
 	setup := conformance.HTTPSetup()
 	setup.Container = true
-	setup.Hosts = []string{s.originHost()}
+	setup.Hosts = []string{OriginHost}
 	return setup
 }
 
@@ -98,21 +92,3 @@ func (s Suite) cases() []Case {
 	}
 	return s.Cases
 }
-
-func (s Suite) originHost() string {
-	if s.OriginHost == "" {
-		return OriginHost
-	}
-	return s.OriginHost
-}
-
-func (s Suite) listen() string {
-	if s.Listen == "" {
-		return "127.0.0.1"
-	}
-	return s.Listen
-}
-
-func (s Suite) timeout() time.Duration { return cmp.Or(s.Timeout, conformance.CaseTimeout) }
-
-func (s Suite) settle() time.Duration { return cmp.Or(s.Settle, conformance.CaseSettle) }

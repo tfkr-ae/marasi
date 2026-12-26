@@ -1,14 +1,11 @@
 package db
 
 import (
-	"context"
-	"io/fs"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jmoiron/sqlx"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
@@ -19,21 +16,7 @@ func TestPairRouteMigration(t *testing.T) {
 	t.Parallel()
 	t.Run("should leave a pair captured before the migration with no route", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "project.db")
-		conn, err := sqlx.Connect("sqlite", path)
-		if err != nil {
-			t.Fatalf("connecting: %v", err)
-		}
-		migrationsFS, err := fs.Sub(embedMigrations, "migrations")
-		if err != nil {
-			t.Fatalf("migrations fs: %v", err)
-		}
-		provider, err := newMigrationProvider(conn.DB, migrationsFS)
-		if err == nil {
-			_, err = provider.UpTo(context.Background(), pairRouteMigrationVersion-1)
-		}
-		if err != nil {
-			t.Fatalf("migrating to %d: %v", pairRouteMigrationVersion-1, err)
-		}
+		conn := openProjectAtVersion(t, path, pairRouteMigrationVersion-1)
 		id := uuid.Must(uuid.NewV7())
 		if _, err := conn.Exec(`INSERT INTO request(id, scheme, method, host, path, request_raw, requested_at, status, status_code, response_raw, responded_at)
 			VALUES(?, 'https', 'GET', 'example.com', '/', '', ?, '200 OK', 200, '', ?)`, id, time.Now(), time.Now()); err != nil {
@@ -43,7 +26,7 @@ func TestPairRouteMigration(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		repo := openProject(t, path)
+		repo := openTestProjectFile(t, path)
 		row, err := repo.GetRequestResponseRow(id)
 		if err != nil {
 			t.Fatalf("GetRequestResponseRow() error = %v", err)

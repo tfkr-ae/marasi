@@ -14,7 +14,6 @@ import (
 
 var errForced = errors.New("forced error")
 
-// erroringReader will return an error on Reads
 type erroringReader struct{}
 
 func (er *erroringReader) Read(p []byte) (n int, err error) {
@@ -26,79 +25,36 @@ func (er *erroringReader) Close() error {
 }
 
 func TestRecalculateContentLength(t *testing.T) {
-	t.Run("Missing content-length", func(t *testing.T) {
-		want := []byte("GET /get?id=1 HTTP/1.1\r\n" +
-			"Host: httpbin.org\r\n" +
-			"Accept: */*\r\n" +
-			"Accept-Encoding: gzip\r\n" +
-			"User-Agent: curl/8.7.1\r\n" +
-			"Content-Length: 6\r\n" +
-			"\r\n" +
-			"Marasi")
+	head := "GET /get?id=1 HTTP/1.1\n" +
+		"Host: httpbin.org\n" +
+		"Accept: */*\n" +
+		"Accept-Encoding: gzip\n" +
+		"User-Agent: curl/8.7.1\n"
+	for _, tt := range []struct{ name, raw string }{
+		{"should add a missing Content-Length", head + "\nMarasi"},
+		{"should correct a wrong Content-Length", head + "Content-Length: 10\n\nMarasi"},
+		{"should replace a lowercase content-length", head + "content-Length: 10\n\nMarasi"},
+		{"should keep CRLF line endings", strings.ReplaceAll(head+"Content-Length: 10\n\n", "\n", "\r\n") + "Marasi"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			want := []byte("GET /get?id=1 HTTP/1.1\r\n" +
+				"Host: httpbin.org\r\n" +
+				"Accept: */*\r\n" +
+				"Accept-Encoding: gzip\r\n" +
+				"User-Agent: curl/8.7.1\r\n" +
+				"Content-Length: 6\r\n" +
+				"\r\n" +
+				"Marasi")
 
-		got, err := RecalculateContentLength([]byte("GET /get?id=1 HTTP/1.1\n" +
-			"Host: httpbin.org\n" +
-			"Accept: */*\n" +
-			"Accept-Encoding: gzip\n" +
-			"User-Agent: curl/8.7.1\n\n" +
-			"Marasi"))
-		if err != nil {
-			t.Fatalf("recalculating content length: %v", err)
-		}
-		if !bytes.Equal(got, want) {
-			t.Fatalf("wanted:\n%q\n\ngot:\n%q", want, got)
-		}
-	})
-
-	t.Run("Incorrect Content Length", func(t *testing.T) {
-		want := []byte("GET /get?id=1 HTTP/1.1\r\n" +
-			"Host: httpbin.org\r\n" +
-			"Accept: */*\r\n" +
-			"Accept-Encoding: gzip\r\n" +
-			"User-Agent: curl/8.7.1\r\n" +
-			"Content-Length: 6\r\n" +
-			"\r\n" +
-			"Marasi")
-
-		got, err := RecalculateContentLength([]byte("GET /get?id=1 HTTP/1.1\n" +
-			"Host: httpbin.org\n" +
-			"Accept: */*\n" +
-			"Accept-Encoding: gzip\n" +
-			"User-Agent: curl/8.7.1\n" +
-			"Content-Length: 10\n\n" +
-			"Marasi"))
-		if err != nil {
-			t.Fatalf("recalculating content length: %v", err)
-		}
-		if !bytes.Equal(got, want) {
-			t.Fatalf("wanted:\n%q\n\ngot:\n%q", want, got)
-		}
-	})
-
-	t.Run("Lowercase Headers", func(t *testing.T) {
-		want := []byte("GET /get?id=1 HTTP/1.1\r\n" +
-			"Host: httpbin.org\r\n" +
-			"Accept: */*\r\n" +
-			"Accept-Encoding: gzip\r\n" +
-			"User-Agent: curl/8.7.1\r\n" +
-			"Content-Length: 6\r\n" +
-			"\r\n" +
-			"Marasi")
-
-		got, err := RecalculateContentLength([]byte("GET /get?id=1 HTTP/1.1\n" +
-			"Host: httpbin.org\n" +
-			"Accept: */*\n" +
-			"Accept-Encoding: gzip\n" +
-			"User-Agent: curl/8.7.1\n" +
-			"content-Length: 10\n\n" +
-			"Marasi"))
-		if err != nil {
-			t.Fatalf("recalculating content length: %v", err)
-		}
-		if !bytes.Equal(got, want) {
-			t.Fatalf("wanted:\n%q\n\ngot:\n%q", want, got)
-		}
-	})
+			got, err := RecalculateContentLength([]byte(tt.raw))
+			if err != nil {
+				t.Fatalf("recalculating content length: %v", err)
+			}
+			if !bytes.Equal(got, want) {
+				t.Fatalf("wanted:\n%q\n\ngot:\n%q", want, got)
+			}
+		})
+	}
 
 	t.Run("No body in request", func(t *testing.T) {
 		want := []byte("GET /get?id=1 HTTP/1.1\r\n" +
@@ -133,31 +89,6 @@ func TestRecalculateContentLength(t *testing.T) {
 			t.Fatalf("\nwanted:\n%v\ngot:\n%v", ErrMissingHeaderEnd, err)
 		}
 	})
-
-	t.Run("Normalize \r\n", func(t *testing.T) {
-		want := []byte("GET /get?id=1 HTTP/1.1\r\n" +
-			"Host: httpbin.org\r\n" +
-			"Accept: */*\r\n" +
-			"Accept-Encoding: gzip\r\n" +
-			"User-Agent: curl/8.7.1\r\n" +
-			"Content-Length: 6\r\n" +
-			"\r\n" +
-			"Marasi")
-
-		got, err := RecalculateContentLength([]byte("GET /get?id=1 HTTP/1.1\r\n" +
-			"Host: httpbin.org\r\n" +
-			"Accept: */*\r\n" +
-			"Accept-Encoding: gzip\r\n" +
-			"User-Agent: curl/8.7.1\r\n" +
-			"Content-Length: 10\r\n\r\n" +
-			"Marasi"))
-		if err != nil {
-			t.Fatalf("recalculating content length: %v", err)
-		}
-		if !bytes.Equal(got, want) {
-			t.Fatalf("wanted:\n%q\n\ngot:\n%q", want, got)
-		}
-	})
 }
 
 func TestDumpRequest(t *testing.T) {
@@ -174,12 +105,10 @@ func TestDumpRequest(t *testing.T) {
 			t.Fatalf("dumping request: %v", err)
 		}
 
-		// Check that rawDump ends with the compact, original body
 		if !bytes.HasSuffix(rawDump, inputBody) {
 			t.Errorf("expected raw dump to end with\n%s\nbut got\n%q", inputBody, rawDump)
 		}
 
-		// Check that the body is still readable
 		body, err := io.ReadAll(req.Body)
 		if err != nil {
 			t.Errorf("reading body after dump: %v", err)
@@ -204,12 +133,10 @@ func TestDumpRequest(t *testing.T) {
 			t.Fatalf("dumping request (rawhttp): %v", err)
 		}
 
-		// Check that the rawDump is equivalent to the headers
 		if !bytes.Equal(rawDump, headers) {
 			t.Errorf("expected\n%q\nbut got\n%q", headers, rawDump)
 		}
 
-		// Check that the body is still readable
 		body, err := io.ReadAll(req.Body)
 		if err != nil {
 			t.Errorf("reading body : %v", err)
@@ -229,17 +156,14 @@ func TestDumpRequest(t *testing.T) {
 
 		_, err = DumpRequest(req)
 
-		// Check if err is nil
 		if err == nil {
 			t.Fatal("expected an error when reading the body, but got nil")
 		}
 
-		// Check for the forced error
 		if !errors.Is(err, errForced) {
 			t.Errorf("expected error to wrap %q, but got: %v", errForced, err)
 		}
 
-		// Check that DumpRequest added its context
 		if !strings.Contains(err.Error(), wantedContext) {
 			t.Errorf("expected error message to contain %s but got: %v", wantedContext, err)
 		}
@@ -259,12 +183,10 @@ func TestDumpResponse(t *testing.T) {
 			t.Fatalf("dumping response: %v", err)
 		}
 
-		// Check that rawDump ends with the original body
 		if !bytes.HasSuffix(rawDump, responseBody) {
 			t.Errorf("expected raw dump to end with\n%s\nbut got\n%q", responseBody, rawDump)
 		}
 
-		// Check that the body is still readable
 		body, err := io.ReadAll(res.Body)
 		if err != nil {
 			t.Errorf("reading body after dump: %v", err)
@@ -290,12 +212,10 @@ func TestDumpResponse(t *testing.T) {
 			t.Fatalf("dumping response (rawhttp): %v", err)
 		}
 
-		// Check that the rawDump is equivalent to the headers
 		if !bytes.Equal(rawDump, headers) {
 			t.Errorf("expected\n%q\nbut got\n%q", headers, rawDump)
 		}
 
-		// Check that the body is still readable
 		body, err := io.ReadAll(res.Body)
 		if err != nil {
 			t.Errorf("reading body : %v", err)
@@ -314,17 +234,14 @@ func TestDumpResponse(t *testing.T) {
 
 		_, err := DumpResponse(res)
 
-		// Check if err is nil
 		if err == nil {
 			t.Fatal("expected an error when reading the body, but got nil")
 		}
 
-		// Check for the forced error
 		if !errors.Is(err, errForced) {
 			t.Errorf("expected error to wrap %q, but got: %v", errForced, err)
 		}
 
-		// Check that DumpResponse added its context
 		if !strings.Contains(err.Error(), wantedContext) {
 			t.Errorf("expected error message to contain %s but got: %v", wantedContext, err)
 		}
@@ -354,7 +271,6 @@ func TestDumpResponse(t *testing.T) {
 			t.Errorf("expected\n%q\nbut got\n%q", headers, rawDump)
 		}
 	})
-
 }
 func TestRebuildRequest(t *testing.T) {
 	t.Run("RebuildRequest (Success with POST Body)", func(t *testing.T) {
@@ -376,12 +292,10 @@ func TestRebuildRequest(t *testing.T) {
 			t.Fatalf("rebuilding request: %v", err)
 		}
 
-		// Check method
 		if newReq.Method != http.MethodPost {
 			t.Errorf("expected method POST, got %s", newReq.Method)
 		}
 
-		// Check body
 		body, err := io.ReadAll(newReq.Body)
 		if err != nil {
 			t.Fatalf("reading rebuilt body: %v", err)
@@ -390,7 +304,6 @@ func TestRebuildRequest(t *testing.T) {
 			t.Errorf("body mismatch. want:\n%q\ngot:\n%q", rawBody, body)
 		}
 
-		// Check Content-Length was fixed
 		if newReq.Header.Get("Content-Length") != "7" {
 			t.Errorf("expected Content-Length to be recalculated to 7, got %s", newReq.Header.Get("Content-Length"))
 		}
@@ -401,7 +314,6 @@ func TestRebuildRequest(t *testing.T) {
 		var testKey = contextKey("my-key")
 		wantValue := "my-value"
 
-		// Create an original request with a specific context and scheme
 		ctx := context.WithValue(context.Background(), testKey, wantValue)
 		originalRequest, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://example.com", nil)
 		if err != nil {
@@ -415,12 +327,10 @@ func TestRebuildRequest(t *testing.T) {
 			t.Fatalf("rebuilding request: %v", err)
 		}
 
-		// Check Scheme
 		if newReq.URL.Scheme != "https" {
 			t.Errorf("expected scheme 'https', got %q", newReq.URL.Scheme)
 		}
 
-		// Check Context
 		gotValue := newReq.Context().Value(testKey)
 		if gotValue != wantValue {
 			t.Errorf("context value mismatch. want %q, got %q", wantValue, gotValue)
@@ -473,12 +383,10 @@ func TestRebuildResponse(t *testing.T) {
 			t.Fatalf("rebuilding response: %v", err)
 		}
 
-		// Check status code
 		if newRes.StatusCode != http.StatusOK {
 			t.Errorf("expected status 200, got %d", newRes.StatusCode)
 		}
 
-		// Check body
 		body, err := io.ReadAll(newRes.Body)
 		if err != nil {
 			t.Fatalf("reading rebuilt body: %v", err)
@@ -487,7 +395,6 @@ func TestRebuildResponse(t *testing.T) {
 			t.Errorf("body mismatch. want:\n%q\ngot:\n%q", rawBody, body)
 		}
 
-		// Check Content-Length was fixed
 		if newRes.Header.Get("Content-Length") != "11" {
 			t.Errorf("expected Content-Length to be recalculated to 11, got %s", newRes.Header.Get("Content-Length"))
 		}
@@ -505,12 +412,10 @@ func TestRebuildResponse(t *testing.T) {
 			t.Fatalf("rebuilding response: %v", err)
 		}
 
-		// Check status code
 		if newRes.StatusCode != http.StatusNoContent {
 			t.Errorf("expected status 204, got %d", newRes.StatusCode)
 		}
 
-		// Check body is empty
 		body, err := io.ReadAll(newRes.Body)
 		if err != nil {
 			t.Fatalf("reading rebuilt body: %v", err)

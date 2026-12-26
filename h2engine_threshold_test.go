@@ -34,25 +34,6 @@ func (p *h2TestPeer) awaitData(t *testing.T, id uint32, n int, wait time.Duratio
 	}
 }
 
-// expectStoredH2 checks the captured request and response raw texts and
-// returns their metadata.
-func expectStored(t *testing.T, captured *capturedPair) (request, response map[string]any, requestRaw, responseRaw string) {
-	t.Helper()
-	select {
-	case req := <-captured.request:
-		request, requestRaw = req.Metadata, string(req.Raw)
-	case <-time.After(5 * time.Second):
-		t.Fatal("the request was not captured")
-	}
-	select {
-	case res := <-captured.response:
-		response, responseRaw = res.Metadata, string(res.Raw)
-	case <-time.After(5 * time.Second):
-		t.Fatal("the response was not captured")
-	}
-	return request, response, requestRaw, responseRaw
-}
-
 func TestH2Engine_BodyThreshold(t *testing.T) {
 	t.Parallel()
 
@@ -70,9 +51,9 @@ func TestH2Engine_BodyThreshold(t *testing.T) {
 		if status, _ := response.headers[0].get(":status"); status != "413" {
 			t.Fatalf("wanted the origin's 413\ngot:\n%v", response.headers)
 		}
-		request, _, raw, _ := expectStored(t, captured)
+		req, _ := streamedResponse(t, captured)
 		want := "POST / HTTP/2\r\n:scheme: https\r\n:authority: " + origin.addr + "\r\ncontent-length: 999999999\r\n\r\n"
-		expectPassedThrough(t, "request", want, []byte(raw), request)
+		expectPassedThrough(t, "request", want, req.Raw, req.Metadata)
 	})
 
 	t.Run("should relay the origin's 100 to a request whose body goes as it arrives", func(t *testing.T) {
@@ -112,8 +93,8 @@ func TestH2Engine_BodyThreshold(t *testing.T) {
 		upstream.headers(id, true, ":status", "204")
 		client.stream(t, 1)
 
-		metadata, _, raw, _ := expectStored(t, captured)
-		expectPassedThrough(t, "request", "POST / HTTP/2\r\n:scheme: https\r\n:authority: "+origin.addr+"\r\n\r\n01234567", []byte(raw), metadata)
+		req, _ := streamedResponse(t, captured)
+		expectPassedThrough(t, "request", "POST / HTTP/2\r\n:scheme: https\r\n:authority: "+origin.addr+"\r\n\r\n01234567", req.Raw, req.Metadata)
 	})
 
 	t.Run("should stop a passed request body's sender once the origin stops reading, then forward all of it once it reads again", func(t *testing.T) {
@@ -240,8 +221,8 @@ func TestH2Engine_BodyThreshold(t *testing.T) {
 			t.Fatalf("wanted the client to receive the whole body and the trailers\ngot:\n%q %v", response.data, response.trailers)
 		}
 
-		_, metadata, _, raw := expectStored(t, captured)
-		expectPassedThrough(t, "response", "HTTP/2 200\r\ncontent-type: text/plain\r\n\r\n01234567", []byte(raw), metadata)
+		_, res := streamedResponse(t, captured)
+		expectPassedThrough(t, "response", "HTTP/2 200\r\ncontent-type: text/plain\r\n\r\n01234567", res.Raw, res.Metadata)
 	})
 
 	t.Run("should forward a response body that stalls after some arrived, and pass on the origin's reset", func(t *testing.T) {

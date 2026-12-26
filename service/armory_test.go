@@ -364,7 +364,7 @@ func TestArmoryTemplateEventFrames(t *testing.T) {
 	stream, reader := connectEventStream(t, httpServer.URL)
 	defer stream.Body.Close()
 
-	response := sendArmoryRequest(t, http.MethodPost, httpServer.URL+"/armory/template", `{"name":"Login"}`)
+	response := sendControlRequest(t, http.MethodPost, httpServer.URL+"/armory/template", `{"name":"Login"}`)
 	body, err := io.ReadAll(response.Body)
 	response.Body.Close()
 	if err != nil {
@@ -379,14 +379,14 @@ func TestArmoryTemplateEventFrames(t *testing.T) {
 		t.Fatalf("unexpected created event:\n%s", got)
 	}
 
-	response = sendArmoryRequest(t, http.MethodPost, httpServer.URL+"/armory/template/"+created.ID.String(), `{"name":"Login v2"}`)
+	response = sendControlRequest(t, http.MethodPost, httpServer.URL+"/armory/template/"+created.ID.String(), `{"name":"Login v2"}`)
 	response.Body.Close()
 	updatedJSON := fmt.Sprintf(`{"id":%q,"name":"Login v2","description":"","raw_template":""}`, created.ID)
 	if got := readEventFrame(t, reader); got != "event: armory.template.updated\ndata: "+updatedJSON+"\n\n" {
 		t.Fatalf("unexpected updated event:\n%s", got)
 	}
 
-	response = sendArmoryRequest(t, http.MethodDelete, httpServer.URL+"/armory/template/"+created.ID.String(), "")
+	response = sendControlRequest(t, http.MethodDelete, httpServer.URL+"/armory/template/"+created.ID.String(), "")
 	response.Body.Close()
 	deletedJSON := fmt.Sprintf(`{"id":%q}`, created.ID)
 	if got := readEventFrame(t, reader); got != "event: armory.template.deleted\ndata: "+deletedJSON+"\n\n" {
@@ -412,7 +412,7 @@ func TestArmoryRunEventFrames(t *testing.T) {
 	defer stream.Body.Close()
 
 	createBody := fmt.Sprintf(`{"template_id":%q,"attack_type":"harpoon","wordlists":["passwords.txt"]}`, templateID)
-	response := sendArmoryRequest(t, http.MethodPost, httpServer.URL+"/armory/run", createBody)
+	response := sendControlRequest(t, http.MethodPost, httpServer.URL+"/armory/run", createBody)
 	body, err := io.ReadAll(response.Body)
 	response.Body.Close()
 	if err != nil {
@@ -430,7 +430,7 @@ func TestArmoryRunEventFrames(t *testing.T) {
 		t.Fatalf("unexpected created run event:\n%s", got)
 	}
 
-	response = sendArmoryRequest(t, http.MethodDelete, httpServer.URL+"/armory/run/"+created.ID.String(), "")
+	response = sendControlRequest(t, http.MethodDelete, httpServer.URL+"/armory/run/"+created.ID.String(), "")
 	response.Body.Close()
 	deletedJSON := fmt.Sprintf(`{"id":%q}`, created.ID)
 	if got := readEventFrame(t, reader); got != "event: armory.run.deleted\ndata: "+deletedJSON+"\n\n" {
@@ -859,15 +859,26 @@ func requestControlAPI(server *Server, method, path, body string) *httptest.Resp
 	return response
 }
 
-func sendArmoryRequest(t *testing.T, method, url, body string) *http.Response {
+// requestJSON serves one control API request and decodes a 200 body into a T.
+func requestJSON[T any](t *testing.T, server *Server, method, path, body string) (*httptest.ResponseRecorder, T) {
+	t.Helper()
+	response := requestControlAPI(server, method, path, body)
+	var decoded T
+	if response.Code == http.StatusOK {
+		decodeResponse(t, response, &decoded)
+	}
+	return response, decoded
+}
+
+func sendControlRequest(t *testing.T, method, url, body string) *http.Response {
 	t.Helper()
 	request, err := http.NewRequest(method, url, strings.NewReader(body))
 	if err != nil {
-		t.Fatalf("creating Armory request: %v", err)
+		t.Fatalf("creating control request: %v", err)
 	}
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
-		t.Fatalf("sending Armory request: %v", err)
+		t.Fatalf("sending control request: %v", err)
 	}
 	return response
 }
@@ -884,4 +895,10 @@ func assertControlAPIResponse(t *testing.T, response *httptest.ResponseRecorder,
 	if response.Code != status || response.Header().Get("Content-Type") != "application/json" || response.Body.String() != body {
 		t.Fatalf("\nwanted:\n%d application/json %s\ngot:\n%d %s %s", status, body, response.Code, response.Header().Get("Content-Type"), response.Body.String())
 	}
+}
+
+// assertControlAPIError checks a refusal that carries only its code.
+func assertControlAPIError(t *testing.T, response *httptest.ResponseRecorder, status int, code string) {
+	t.Helper()
+	assertControlAPIResponse(t, response, status, `{"error":"`+code+`"}`+"\n")
 }

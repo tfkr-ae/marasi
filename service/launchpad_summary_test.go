@@ -2,10 +2,7 @@ package service
 
 import (
 	"fmt"
-	"io"
-	"log/slog"
 	"net/http"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -18,12 +15,7 @@ import (
 func TestLaunchpadListEntrySummary(t *testing.T) {
 	t.Parallel()
 
-	conn, err := db.New(filepath.Join(t.TempDir(), "launchpads.marasi"), slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatalf("opening database: %v", err)
-	}
-	repo := db.NewProxyRepo(conn)
-	t.Cleanup(func() { repo.Close() })
+	repo := newTestRepository(t)
 
 	empty := createSummaryLaunchpad(t, repo, "Empty")
 	inFlight := createSummaryLaunchpad(t, repo, "In flight")
@@ -39,7 +31,7 @@ func TestLaunchpadListEntrySummary(t *testing.T) {
 	linkSummaryPairs(t, repo, big, insertSummaryPair(t, repo, 404))
 
 	server := newTestServer(&marasi.Proxy{LaunchpadRepo: repo}, func() {})
-	response := requestLaunchpad(server, http.MethodGet, "/launchpad", "")
+	response := requestControlAPI(server, http.MethodGet, "/launchpad", "")
 	want := `{"items":[` +
 		`{"id":"` + empty.String() + `","name":"Empty","description":"","entry_count":0,"last_status_code":null},` +
 		`{"id":"` + inFlight.String() + `","name":"In flight","description":"","entry_count":2,"last_status_code":null},` +

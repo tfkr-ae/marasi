@@ -1,15 +1,16 @@
 package main
 
 import (
-	"bytes"
+	"cmp"
 	"net/http"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 )
 
 // cannedCommandCase is one CLI command run against a canned control API: the
-// response it gets, the request it must send, and the human output it must
+// response it gets (status 0 is a 200), the request it must send, and the human output it must
 // print. In --json mode it must print the response as it is.
 type cannedCommandCase struct {
 	name     string
@@ -30,7 +31,7 @@ func runCannedCommandCases(t *testing.T, binary string, cases []cannedCommandCas
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
 			configDir := serviceConfigDir(t)
-			sent := startCannedControlAPI(t, configDir, "work", test.status, test.response)
+			sent := startCannedControlAPI(t, configDir, "work", cmp.Or(test.status, http.StatusOK), test.response)
 			args := append([]string{"--config-dir", configDir, "--instance", "work"}, test.args...)
 			stdout, stderr, err := runMarasiWithStdin(binary, test.stdin, args...)
 			got := sent.snapshot()
@@ -45,6 +46,24 @@ func runCannedCommandCases(t *testing.T, binary string, cases []cannedCommandCas
 				t.Fatalf("\nwanted:\nstdout %q\ngot:\nstdout %q, stderr %q, error %v", test.response, stdout, stderr, err)
 			}
 		})
+	}
+}
+
+// assertJSONPassthrough runs each command with --json against a canned control
+// API and requires the response on stdout byte for byte.
+func assertJSONPassthrough(t *testing.T, binary string, argLists ...[]string) {
+	t.Helper()
+	const body = " {\n  \"unexpected\": true\n} "
+	for _, args := range argLists {
+		configDir := serviceConfigDir(t)
+		startCannedControlAPI(t, configDir, "json", http.StatusOK, body)
+		if !slices.Contains(args, "--json") {
+			args = append([]string{"--json"}, args...)
+		}
+		stdout, stderr, err := runMarasi(binary, append([]string{"--config-dir", configDir, "--instance", "json"}, args...)...)
+		if err != nil || stdout != body || stderr != "" {
+			t.Fatalf("\n%v wanted:\nstdout %q, empty stderr, nil error\ngot:\nstdout %q, stderr %q, error %v", args, body, stdout, stderr, err)
+		}
 	}
 }
 
@@ -87,13 +106,9 @@ func usageArgs(argLists ...[]string) []usageCase {
 // runMarasiWithStdin runs the binary with stdin piped from text, or from
 // /dev/null when text is empty.
 func runMarasiWithStdin(binary, stdin string, args ...string) (stdout, stderr string, err error) {
-	var outBuf, errBuf bytes.Buffer
 	command := exec.Command(binary, args...)
 	if stdin != "" {
 		command.Stdin = strings.NewReader(stdin)
 	}
-	command.Stdout = &outBuf
-	command.Stderr = &errBuf
-	err = command.Run()
-	return outBuf.String(), errBuf.String(), err
+	return runCommand(command)
 }

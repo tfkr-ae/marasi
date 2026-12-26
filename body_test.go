@@ -90,7 +90,7 @@ func TestReadResponseBody(t *testing.T) {
 		cut := errors.New("origin went away")
 		res := &http.Response{
 			Header: make(http.Header),
-			Body:   io.NopCloser(io.MultiReader(strings.NewReader("partial"), failingReader{cut})),
+			Body:   io.NopCloser(io.MultiReader(strings.NewReader("partial"), errorReader{cut})),
 		}
 		pair := &Pair{Response: res}
 
@@ -139,7 +139,7 @@ func TestReadRequestBody(t *testing.T) {
 	t.Run("should record a body the client cut short and keep what arrived before the failure", func(t *testing.T) {
 		cut := errors.New("client went away")
 		req := httptest.NewRequest(http.MethodPost, "http://marasi.app/", nil)
-		req.Body = io.NopCloser(io.MultiReader(strings.NewReader("partial"), failingReader{cut}))
+		req.Body = io.NopCloser(io.MultiReader(strings.NewReader("partial"), errorReader{cut}))
 		req.ContentLength = 100
 
 		ending := readRequestBody(req)
@@ -165,8 +165,3 @@ func TestReadRequestBody(t *testing.T) {
 		}
 	})
 }
-
-// failingReader fails every read with err.
-type failingReader struct{ err error }
-
-func (reader failingReader) Read([]byte) (int, error) { return 0, reader.err }

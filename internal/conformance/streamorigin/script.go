@@ -20,8 +20,9 @@ type sender interface {
 // runScript runs one side's steps. awaited counts, per kind, the arrivals
 // the side has already waited for. A timed-out Await is recorded and
 // counted as awaited, so the next Await waits for the arrival after it.
-// An Await for KindEnd waits endTimeout.
-func runScript(t *transcript, side string, steps []Step, s sender, awaited map[string]int, timeout, endTimeout time.Duration) error {
+// An Await for KindEnd waits endTimeout. A send that fails ends the script:
+// what arrived shows it.
+func runScript(t *transcript, side string, steps []Step, s sender, awaited map[string]int, timeout, endTimeout time.Duration) {
 	s = &codingSender{sender: s}
 	for i, step := range steps {
 		var err error
@@ -46,11 +47,10 @@ func runScript(t *transcript, side string, steps []Step, s sender, awaited map[s
 				t.add(Arrival{Side: side, Kind: KindTimeout, Awaited: step.Await})
 			}
 		default:
-			err = fmt.Errorf("unknown step kind %q", step.Kind)
+			panic(fmt.Sprintf("%s step %d: unknown step kind %q", side, i, step.Kind))
 		}
 		if err != nil {
-			return fmt.Errorf("%s step %d (%s): %w", side, i, step.Kind, err)
+			return
 		}
 	}
-	return nil
 }

@@ -135,7 +135,7 @@ func TestServiceRestartKeepsListenerSockets(t *testing.T) {
 			return Successor{}, &RestartError{Log: "successor.log", Err: errors.New("successor failed to start")}
 		})
 
-		response := requestUpdate(restart.server, http.MethodPost, "/service/restart", "")
+		response := requestControlAPI(restart.server, http.MethodPost, "/service/restart", "")
 
 		if response.Code != http.StatusInternalServerError {
 			t.Fatalf("\nwanted:\n500 restart_failed\ngot:\n%d %s", response.Code, response.Body.String())
@@ -165,9 +165,8 @@ func TestServiceRestartKeepsListenerSockets(t *testing.T) {
 	})
 
 	t.Run("should keep the proxy and control sockets bound while the successor starts", func(t *testing.T) {
-		var restart *socketRestart
 		started := false
-		restart = newSocketRestart(t, func(_ context.Context, handover Handover) (Successor, error) {
+		restart := newSocketRestart(t, func(_ context.Context, handover Handover) (Successor, error) {
 			started = true
 			assertAddressHeld(t, "proxy listener", *handover.ProxyListener)
 			assertAddressHeld(t, "control listener network address", *handover.ControlListener)
@@ -176,7 +175,7 @@ func TestServiceRestartKeepsListenerSockets(t *testing.T) {
 			return Successor{Version: "21.10.2026", ProxyListener: handover.ProxyListener}, nil
 		})
 
-		response := requestUpdate(restart.server, http.MethodPost, "/service/restart", "")
+		response := requestControlAPI(restart.server, http.MethodPost, "/service/restart", "")
 
 		if response.Code != http.StatusOK || !started {
 			t.Fatalf("\nwanted:\n200 after the successor started\ngot:\n%d %s", response.Code, response.Body.String())
@@ -184,9 +183,8 @@ func TestServiceRestartKeepsListenerSockets(t *testing.T) {
 	})
 
 	t.Run("should release handed-over sockets and retry by address when the successor rejects socket handover", func(t *testing.T) {
-		var restart *socketRestart
 		attempts := 0
-		restart = newSocketRestart(t, func(_ context.Context, handover Handover) (Successor, error) {
+		restart := newSocketRestart(t, func(_ context.Context, handover Handover) (Successor, error) {
 			attempts++
 			if attempts == 1 {
 				if handover.ProxyListenerSocket == nil || handover.ControlListenerSocket == nil {
@@ -207,7 +205,7 @@ func TestServiceRestartKeepsListenerSockets(t *testing.T) {
 			return Successor{Version: "30.10.2026", ProxyListener: handover.ProxyListener}, nil
 		})
 
-		response := requestUpdate(restart.server, http.MethodPost, "/service/restart", "")
+		response := requestControlAPI(restart.server, http.MethodPost, "/service/restart", "")
 
 		if response.Code != http.StatusOK || attempts != 2 {
 			t.Fatalf("\nwanted:\n200 after 2 attempts\ngot:\n%d after %d attempts: %s", response.Code, attempts, response.Body.String())
@@ -215,9 +213,8 @@ func TestServiceRestartKeepsListenerSockets(t *testing.T) {
 	})
 
 	t.Run("should rebind both addresses on rollback when the retry after rejected socket handover fails", func(t *testing.T) {
-		var restart *socketRestart
 		attempts := 0
-		restart = newSocketRestart(t, func(_ context.Context, handover Handover) (Successor, error) {
+		restart := newSocketRestart(t, func(_ context.Context, handover Handover) (Successor, error) {
 			attempts++
 			if attempts == 1 {
 				return Successor{}, &RestartError{Log: "successor.log", Err: ErrSocketHandoverRejected}
@@ -225,7 +222,7 @@ func TestServiceRestartKeepsListenerSockets(t *testing.T) {
 			return Successor{}, &RestartError{Log: "successor.log", Err: errors.New("successor failed to start: exit status 1: broken build")}
 		})
 
-		response := requestUpdate(restart.server, http.MethodPost, "/service/restart", "")
+		response := requestControlAPI(restart.server, http.MethodPost, "/service/restart", "")
 
 		if response.Code != http.StatusInternalServerError || attempts != 2 {
 			t.Fatalf("\nwanted:\n500 after 2 attempts\ngot:\n%d after %d attempts: %s", response.Code, attempts, response.Body.String())

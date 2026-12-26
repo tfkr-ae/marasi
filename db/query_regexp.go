@@ -71,19 +71,10 @@ func (c *cachedQueryRegexp) matchString(text string) bool {
 
 var queryRegexps = &queryRegexpCache{patterns: make(map[string]*cachedQueryRegexp)}
 
-// compiledQueryRegexp returns pattern compiled as Go RE2 syntax, compiling it
+// cachedQueryPattern returns pattern compiled as Go RE2 syntax, compiling it
 // only when the cache does not hold it. The translator calls it to validate
 // a pattern, which fills the cache before the query runs; SQL functions call
 // it for each row. An invalid pattern returns Go's error and is not kept.
-func compiledQueryRegexp(pattern string) (*regexp.Regexp, error) {
-	entry, err := cachedQueryPattern(pattern)
-	if err != nil {
-		return nil, err
-	}
-	return entry.re, nil
-}
-
-// cachedQueryPattern is compiledQueryRegexp's cache entry for pattern.
 func cachedQueryPattern(pattern string) (*cachedQueryRegexp, error) {
 	c := queryRegexps
 	// A hit takes only the read lock: the use tick is atomic.

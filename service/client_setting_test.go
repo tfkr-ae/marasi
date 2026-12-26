@@ -2,24 +2,16 @@ package service
 
 import (
 	"encoding/json"
-	"io"
-	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/tfkr-ae/marasi"
-	"github.com/tfkr-ae/marasi/db"
 )
 
 func newClientSettingServer(t *testing.T) *Server {
 	t.Helper()
-	conn, err := db.New(t.TempDir()+"/settings.marasi", slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	repo := db.NewProxyRepo(conn)
-	t.Cleanup(func() { repo.Close() })
+	repo := newTestRepository(t)
 	return newTestServer(&marasi.Proxy{ConfigRepo: repo}, func() {})
 }
 

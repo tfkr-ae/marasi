@@ -470,7 +470,7 @@ func writeServiceStatusHuman(body []byte, stdout io.Writer) error {
 	if status.Project == nil || *status.Project == "" {
 		return errors.New("invalid service status: project must be a non-empty string")
 	}
-	canonicalProject, err := resolveProjectPath(*status.Project)
+	canonicalProject, err := service.ResolveProjectPath(*status.Project)
 	if err != nil || canonicalProject != *status.Project {
 		return errors.New("invalid service status: project must be canonical")
 	}
@@ -535,22 +535,6 @@ func writeServiceStatusHuman(body []byte, stdout io.Writer) error {
 		return fmt.Errorf("writing service status: %w", err)
 	}
 	return nil
-}
-
-// startService starts a proxy instance and writes the listener address to stderr when ready.
-func startService(ctx context.Context, configDir, projectPath, instancePath, address string, port uint16, stderr io.Writer) (resultErr error) {
-	return startServiceReady(ctx, configDir, projectPath, instancePath, address, port, func(proxyListener string) error {
-		_, err := fmt.Fprintf(stderr, "proxy listener started on %s\n", proxyListener)
-		return err
-	})
-}
-
-// startServiceReady starts a proxy instance and calls ready with the proxy listener address.
-func startServiceReady(ctx context.Context, configDir, projectPath, instancePath, address string, port uint16, ready func(string) error) (resultErr error) {
-	options := serviceOptions{configDir: configDir, projectPath: projectPath, instancePath: instancePath, proxyAddress: address, proxyPort: port, proxyListener: true}
-	return startServiceInstance(ctx, options, func(started serviceStarted) error {
-		return ready(started.proxyListener)
-	})
 }
 
 // serviceStarted is what a started instance is listening on.
@@ -966,12 +950,9 @@ func cleanupService(closeProxy, unlockProject, releaseInstance func() error) err
 	)
 }
 
-// serveControlAPI serves server on listener until ctx is cancelled, then shuts down within timeout.
-func serveControlAPI(ctx context.Context, server *http.Server, listener net.Listener, timeout time.Duration) error {
-	return serveControlAPIReady(ctx, server, listener, timeout, nil)
-}
-
-// serveControlAPIReady is serveControlAPI plus a ready hook after the listener starts accepting.
+// serveControlAPIReady serves server on listener until ctx is cancelled, then
+// shuts down within timeout. It calls ready, unless nil, once the listener
+// starts accepting.
 func serveControlAPIReady(ctx context.Context, server *http.Server, listener net.Listener, timeout time.Duration, ready func() error) error {
 	readyListener := &startupListener{Listener: listener, started: make(chan struct{})}
 	serveResult := make(chan error, 1)
@@ -1047,27 +1028,19 @@ func prepareProjectPath(cmd *cobra.Command, _ []string) error {
 	var path string
 	var err error
 	if pathSelected {
-		path, err = resolveProjectPath(requestedProjectPath)
+		path, err = service.ResolveProjectPath(requestedProjectPath)
 	} else {
 		name := projectName
 		if !nameSelected {
 			name = "scratchpad"
 		}
-		path, err = resolveNamedProjectPath(configDir, name)
+		path, err = service.ResolveNamedProjectPath(configDir, name)
 	}
 	if err != nil {
 		return err
 	}
 	projectPath = path
 	return nil
-}
-
-// resolveProjectPath returns the canonical absolute path for a project file.
-func resolveProjectPath(path string) (string, error) { return service.ResolveProjectPath(path) }
-
-// resolveNamedProjectPath returns a named project under configDir/projects.
-func resolveNamedProjectPath(configDir, name string) (string, error) {
-	return service.ResolveNamedProjectPath(configDir, name)
 }
 
 // claimInstance locks lockPath and listens on socketPath.
@@ -1171,27 +1144,6 @@ func releaseInstance(listener net.Listener, socketPath string, lock *os.File) er
 		wrapError("unlocking instance", filelock.Unlock(lock)),
 		wrapError("closing instance lock", lock.Close()),
 	)
-}
-
-// lockProject is retained for ownership probes in service integration tests.
-func lockProject(path string) (func() error, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return nil, err
-	}
-	lock, err := os.OpenFile(path+".lock", os.O_RDWR|os.O_CREATE, 0600)
-	if err != nil {
-		return nil, err
-	}
-	if err := filelock.TryLock(lock); err != nil {
-		lock.Close()
-		return nil, fmt.Errorf("project already open: %w", err)
-	}
-	return func() error {
-		return errors.Join(
-			wrapError("unlocking project", filelock.Unlock(lock)),
-			wrapError("closing project lock", lock.Close()),
-		)
-	}, nil
 }
 
 // yesNo writes a boolean the way human output does.

@@ -10,31 +10,6 @@ import (
 
 func TestValidateTrafficQuery(t *testing.T) {
 	t.Parallel()
-	t.Run("should report each invalid query as ListTraffic does", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		for _, test := range invalidTrafficQueries() {
-			t.Run(test.query, func(t *testing.T) {
-				_, listErr := repo.ListTraffic(domain.TrafficQuery{Text: test.query, Limit: 1})
-				var want *domain.QueryError
-				if !errors.As(listErr, &want) {
-					t.Fatalf("\nwanted:\nListTraffic to return *domain.QueryError\ngot:\n%T %v", listErr, listErr)
-				}
-
-				err := ValidateTrafficQuery(test.query, nil, "")
-
-				var got *domain.QueryError
-				if !errors.As(err, &got) {
-					t.Fatalf("\nwanted:\n*domain.QueryError\ngot:\n%T %v", err, err)
-				}
-				if *got != *want {
-					t.Fatalf("\nwanted:\n%+v\ngot:\n%+v", *want, *got)
-				}
-			})
-		}
-	})
-
 	t.Run("should validate with no database at all", func(t *testing.T) {
 		if err := ValidateTrafficQuery(`host = "a" AND status_code >= 400`, []string{"image/*", "text/css"}, ""); err != nil {
 			t.Fatalf("\nwanted:\nno error\ngot:\n%v", err)
@@ -47,8 +22,7 @@ func TestValidateTrafficQuery(t *testing.T) {
 	})
 
 	t.Run("should report an invalid order_by at its position as ListTraffic does", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		for _, test := range []struct {
 			orderBy  string

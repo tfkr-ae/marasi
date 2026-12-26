@@ -8,11 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
-	"sort"
+	"slices"
 	"strconv"
 	"syscall"
 	"time"
@@ -127,7 +128,7 @@ var launchpadListCmd = &cobra.Command{
 	Long:  "List launchpads oldest-first. Each row shows the launchpad id, name, description, entry count, and the status code of the newest entry. The status shows - when the launchpad has no entries or its newest entry has no response, because it is still in flight or ended without one.\n\nWith --json the command writes the control API body: {\"items\":[...]}, where each item has entry_count and last_status_code (null when there is no status).",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
-		return runLaunchpadCommand(cmd, http.MethodGet, "/launchpad", "listing launchpads", "list", launchpadRequest{})
+		return runLaunchpadCommand(cmd, http.MethodGet, "/launchpad", "listing launchpads", "list", nil)
 	},
 }
 
@@ -163,7 +164,7 @@ entry has no name.`,
 		if len(query) > 0 {
 			path += "?" + query.Encode()
 		}
-		return runLaunchpadCommand(cmd, http.MethodGet, path, "getting launchpad", "get", launchpadRequest{})
+		return runLaunchpadCommand(cmd, http.MethodGet, path, "getting launchpad", "get", nil)
 	},
 }
 
@@ -189,7 +190,7 @@ matching launchpad id to its request ids, or {} when nothing matches.`,
 		if launchpadSearchQuery != "" {
 			path += "?" + url.Values{"q": {launchpadSearchQuery}}.Encode()
 		}
-		return runLaunchpadCommand(cmd, http.MethodGet, path, "searching launchpads", "search", launchpadRequest{})
+		return runLaunchpadCommand(cmd, http.MethodGet, path, "searching launchpads", "search", nil)
 	},
 }
 
@@ -229,7 +230,7 @@ var launchpadDeleteCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		return runLaunchpadCommand(cmd, http.MethodDelete, path, "deleting launchpad", "delete", launchpadRequest{})
+		return runLaunchpadCommand(cmd, http.MethodDelete, path, "deleting launchpad", "delete", nil)
 	},
 }
 
@@ -260,7 +261,7 @@ var launchpadUnlinkCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		return runLaunchpadCommand(cmd, http.MethodDelete, path+requestID, "unlinking launchpad request", "unlink", launchpadRequest{})
+		return runLaunchpadCommand(cmd, http.MethodDelete, path+requestID, "unlinking launchpad request", "unlink", nil)
 	},
 }
 
@@ -401,35 +402,12 @@ var launchpadLaunchCmd = &cobra.Command{
 			}
 		}
 
-		var raw []byte
-		var err error
-		if cmd.Flags().Changed("raw-file") {
-			raw, err = os.ReadFile(launchpadLaunchRawFile)
-			if err != nil {
-				return fmt.Errorf("reading raw request file: %w", err)
-			}
-		} else {
-			stdin := cmd.InOrStdin()
-			skipRead := false
-			if file, ok := stdin.(*os.File); ok {
-				info, statErr := file.Stat()
-				if statErr != nil {
-					return fmt.Errorf("checking stdin: %w", statErr)
-				}
-				if info.Mode()&os.ModeCharDevice != 0 {
-					if launchpadLaunchRaw && hasConnection {
-						skipRead = true
-					} else {
-						return errors.New("launchpad launch requires --raw-file or piped stdin")
-					}
-				}
-			}
-			if !skipRead {
-				raw, err = io.ReadAll(stdin)
-				if err != nil {
-					return fmt.Errorf("reading raw request from stdin: %w", err)
-				}
-			}
+		raw, given, err := readFileOrStdin(cmd, "raw-file", launchpadLaunchRawFile, "raw request")
+		if err != nil {
+			return err
+		}
+		if !given && !(launchpadLaunchRaw && hasConnection) {
+			return errors.New("launchpad launch requires --raw-file or piped stdin")
 		}
 		encoded := base64.StdEncoding.EncodeToString(raw)
 		path, err := serviceIDPath("/launchpad/", args[0], "/launch")
@@ -457,7 +435,7 @@ var launchpadPendingCmd = &cobra.Command{
 	Long:  "List the launches that are still pending, including launches started by other clients. Each row shows the launch id, the launchpad id, and the status. A launch leaves the list when it is completed, cancelled, or failed. Use launchpad status to read a finished launch, and launchpad cancel to cancel a pending one.\n\nWith --json the command writes the control API body: {\"items\":[...]}.",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
-		return runLaunchpadCommand(cmd, http.MethodGet, "/launch", "listing pending launches", "pending", launchpadRequest{})
+		return runLaunchpadCommand(cmd, http.MethodGet, "/launch", "listing pending launches", "pending", nil)
 	},
 }
 
@@ -471,29 +449,15 @@ var launchpadStatusCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
-		return readLaunch(ctx, cmd, path)
+		body, err := runControlRequest(cmd, http.MethodGet, path, "reading launch", nil)
+		if err != nil {
+			return err
+		}
+		if jsonOutput {
+			return writeJSONBody(cmd, body)
+		}
+		return writeLaunchStatusHuman(body, cmd.OutOrStdout())
 	},
-}
-
-// readLaunch prints the launch at launchPath. Like cancelLaunch, a refused read
-// reports the control API error in human mode too, so an unknown launch reads
-// as not_found.
-func readLaunch(ctx context.Context, cmd *cobra.Command, launchPath string) error {
-	const operation = "reading launch"
-	called, err := callInstance(ctx, http.MethodGet, launchPath, "", nil)
-	if err != nil {
-		return err
-	}
-	if called.StatusCode != http.StatusOK {
-		return controlAPIError(operation, called.Status, called.Body)
-	}
-	if jsonOutput {
-		_, err = cmd.OutOrStdout().Write(called.Body)
-		return err
-	}
-	return writeLaunchStatusHuman(called.Body, cmd.OutOrStdout())
 }
 
 var launchpadCancelCmd = &cobra.Command{
@@ -652,29 +616,13 @@ func writeLaunchRecord(cmd *cobra.Command, operation string, response instanceRe
 	return err
 }
 
-func runLaunchpadCommand(cmd *cobra.Command, method, path, operation, action string, body launchpadRequest) error {
-	ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
-
-	var requestBody io.Reader
-	if method == http.MethodPost {
-		encoded, err := json.Marshal(body)
-		if err != nil {
-			return fmt.Errorf("encoding launchpad request: %w", err)
-		}
-		requestBody = bytes.NewReader(encoded)
-	}
-	called, err := callInstance(ctx, method, path, "application/json", requestBody)
+func runLaunchpadCommand(cmd *cobra.Command, method, path, operation, action string, body any) error {
+	response, err := runEntityRequest(cmd, method, path, operation, "launchpad request", body, rejectLaunchpadStatus)
 	if err != nil {
 		return err
 	}
-	if err := rejectLaunchpadStatus(operation, called, jsonOutput); err != nil {
-		return err
-	}
-	response := called.Body
 	if jsonOutput {
-		_, err = cmd.OutOrStdout().Write(response)
-		return err
+		return writeJSONBody(cmd, response)
 	}
 	switch action {
 	case "list":
@@ -778,13 +726,8 @@ func writeLaunchpadSearchHuman(body []byte, stdout io.Writer) error {
 	if err := json.Unmarshal(body, &matches); err != nil {
 		return fmt.Errorf("decoding launchpad search: %w", err)
 	}
-	launchpadIDs := make([]string, 0, len(matches))
-	for id := range matches {
-		launchpadIDs = append(launchpadIDs, id)
-	}
-	sort.Strings(launchpadIDs)
 	table := newListTable(stdout, "LAUNCHPAD ID", "REQUEST ID")
-	for _, launchpadID := range launchpadIDs {
+	for _, launchpadID := range slices.Sorted(maps.Keys(matches)) {
 		for _, requestID := range matches[launchpadID] {
 			table.row(launchpadID, requestID)
 		}

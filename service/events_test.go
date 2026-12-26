@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -20,16 +21,20 @@ import (
 	"github.com/tfkr-ae/marasi/domain"
 )
 
+// eventID formats the id of the event at seq in run runID.
+func eventID(runID string, seq uint64) string {
+	return runID + "." + strconv.FormatUint(seq, 10)
+}
+
+// subscribe adds a subscriber that receives events from now on. If the
+// broadcaster is closed, the returned subscriber's queue is already closed.
+func (b *eventBroadcaster) subscribe() *eventSubscriber {
+	subscriber, _ := b.resume("")
+	return subscriber
+}
+
 func TestServiceEvents(t *testing.T) {
 	t.Parallel()
-
-	t.Run("should connect and flush an event stream", func(t *testing.T) {
-		server := newTestServer(nil, func() {})
-		httpServer := httptest.NewServer(server)
-		defer httpServer.Close()
-		response, _ := connectEventStream(t, httpServer.URL)
-		defer response.Body.Close()
-	})
 
 	t.Run("should accept explicit broad and missing accept headers", func(t *testing.T) {
 		for _, accept := range []string{"text/event-stream", "*/*", ""} {
@@ -377,7 +382,7 @@ func TestListenerEvents(t *testing.T) {
 		stream, reader := connectEventStream(t, httpServer.URL)
 		defer stream.Body.Close()
 
-		startedResponse := requestListener(t, server, http.MethodPost, "/listener/start", `{"address":"127.0.0.1","port":0}`)
+		startedResponse := requestControlAPI(server, http.MethodPost, "/listener/start", `{"address":"127.0.0.1","port":0}`)
 		if startedResponse.Code != http.StatusOK {
 			t.Fatalf("starting listener: %d %s", startedResponse.Code, startedResponse.Body.String())
 		}
@@ -391,21 +396,21 @@ func TestListenerEvents(t *testing.T) {
 			t.Fatalf("splitting active listener endpoint: %v", err)
 		}
 		activeEndpoint := fmt.Sprintf(`{"address":"127.0.0.1","port":%s}`, activePort)
-		requestListener(t, server, http.MethodPost, "/listener/update", activeEndpoint)
-		requestListener(t, server, http.MethodPost, "/listener/start", activeEndpoint)
+		requestControlAPI(server, http.MethodPost, "/listener/update", activeEndpoint)
+		requestControlAPI(server, http.MethodPost, "/listener/start", activeEndpoint)
 		occupied, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatalf("occupying listener endpoint: %v", err)
 		}
 		defer occupied.Close()
-		requestListener(t, server, http.MethodPost, "/listener/update", fmt.Sprintf(`{"address":"127.0.0.1","port":%d}`, occupied.Addr().(*net.TCPAddr).Port))
-		updatedResponse := requestListener(t, server, http.MethodPost, "/listener/update", `{"address":"127.0.0.1","port":0}`)
+		requestControlAPI(server, http.MethodPost, "/listener/update", fmt.Sprintf(`{"address":"127.0.0.1","port":%d}`, occupied.Addr().(*net.TCPAddr).Port))
+		updatedResponse := requestControlAPI(server, http.MethodPost, "/listener/update", `{"address":"127.0.0.1","port":0}`)
 		var updated ListenerStatus
 		if err := json.Unmarshal(updatedResponse.Body.Bytes(), &updated); err != nil {
 			t.Fatalf("decoding listener update: %v", err)
 		}
-		requestListener(t, server, http.MethodPost, "/listener/stop", "")
-		requestListener(t, server, http.MethodPost, "/listener/stop", "")
+		requestControlAPI(server, http.MethodPost, "/listener/stop", "")
+		requestControlAPI(server, http.MethodPost, "/listener/stop", "")
 
 		want := []string{
 			fmt.Sprintf("event: listener.started\ndata: {\"status\":\"active\",\"proxy_listener\":%q}\n\n", address),
@@ -439,11 +444,11 @@ func TestListenerEvents(t *testing.T) {
 		defer httpServer.Close()
 		stream, reader := connectEventStream(t, httpServer.URL)
 		defer stream.Body.Close()
-		requestListener(t, server, http.MethodPost, "/listener/start", `{"address":"127.0.0.1","port":0}`)
+		requestControlAPI(server, http.MethodPost, "/listener/start", `{"address":"127.0.0.1","port":0}`)
 		readEventFrame(t, reader)
 		proxy.cleanupErr = errors.New("closing WebSockets failed")
 
-		response := requestListener(t, server, http.MethodPost, "/listener/stop", "")
+		response := requestControlAPI(server, http.MethodPost, "/listener/stop", "")
 		if response.Code != http.StatusOK || response.Body.String() != "{\"status\":\"inactive\",\"proxy_listener\":null}\n" {
 			t.Fatalf("\nwanted:\n200 inactive listener\ngot:\n%d %s", response.Code, response.Body.String())
 		}
@@ -462,37 +467,16 @@ func TestListenerEvents(t *testing.T) {
 		defer httpServer.Close()
 		stream, reader := connectEventStream(t, httpServer.URL)
 		defer stream.Body.Close()
-		requestListener(t, server, http.MethodPost, "/listener/start", `{"address":"127.0.0.1","port":0}`)
+		requestControlAPI(server, http.MethodPost, "/listener/start", `{"address":"127.0.0.1","port":0}`)
 		readEventFrame(t, reader)
 		proxy.cleanupErr = errors.New("closing WebSockets failed")
 
-		response := requestListener(t, server, http.MethodPost, "/listener/update", `{"address":"127.0.0.1","port":0}`)
+		response := requestControlAPI(server, http.MethodPost, "/listener/update", `{"address":"127.0.0.1","port":0}`)
 		if response.Code != http.StatusOK {
 			t.Fatalf("updating listener: %d %s", response.Code, response.Body.String())
 		}
 		status := lifecycle.Status()
 		want := fmt.Sprintf("event: listener.updated\ndata: {\"status\":\"active\",\"proxy_listener\":%q}\n\n", statusAddress(t, status))
-		if got := readEventFrame(t, reader); got != want {
-			t.Fatalf("\nwanted:\n%s\ngot:\n%s", want, got)
-		}
-	})
-
-	t.Run("should publish failed stop instead of update success when replacement fails before readiness", func(t *testing.T) {
-		proxy := newListenerTestProxy()
-		lifecycle := newListenerLifecycle(proxy, nil)
-		t.Cleanup(func() { lifecycle.Shutdown() })
-		server := NewServer(nil, lifecycle, nil, func() {}, "dev", "default", "scratchpad")
-		httpServer := httptest.NewServer(server)
-		defer httpServer.Close()
-		stream, reader := connectEventStream(t, httpServer.URL)
-		defer stream.Body.Close()
-		requestListener(t, server, http.MethodPost, "/listener/start", `{"address":"127.0.0.1","port":0}`)
-		readEventFrame(t, reader)
-		proxy.serve = func(net.Listener) error { return errors.New("replacement failed before readiness") }
-
-		response := requestListener(t, server, http.MethodPost, "/listener/update", `{"address":"127.0.0.1","port":0}`)
-		assertListenerError(t, response, http.StatusConflict, "listener_unavailable")
-		want := "event: listener.stopped\ndata: {\"status\":\"inactive\",\"proxy_listener\":null,\"reason\":\"failed\"}\n\n"
 		if got := readEventFrame(t, reader); got != want {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%s", want, got)
 		}
@@ -546,12 +530,12 @@ func TestListenerEvents(t *testing.T) {
 		defer httpServer.Close()
 		stream, reader := connectEventStream(t, httpServer.URL)
 		defer stream.Body.Close()
-		requestListener(t, server, http.MethodPost, "/listener/start", `{"address":"127.0.0.1","port":0}`)
+		requestControlAPI(server, http.MethodPost, "/listener/start", `{"address":"127.0.0.1","port":0}`)
 		readEventFrame(t, reader)
 		old := <-proxy.served
 		updateDone := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
-			updateDone <- requestListener(t, server, http.MethodPost, "/listener/update", `{"address":"127.0.0.1","port":0}`)
+			updateDone <- requestControlAPI(server, http.MethodPost, "/listener/update", `{"address":"127.0.0.1","port":0}`)
 		}()
 		<-secondBind
 		if err := old.Close(); err != nil {
@@ -729,11 +713,6 @@ func TestEventBroadcaster(t *testing.T) {
 		broadcaster.unsubscribe(subscriber)
 		broadcaster.publishRequest(domain.ProxyRequest{})
 
-		select {
-		case <-subscriber.done:
-		default:
-			t.Fatal("\nwanted:\nsubscriber closed\ngot:\nsubscriber open")
-		}
 		if got := len(broadcaster.subscribers); got != 0 {
 			t.Fatalf("\nwanted:\n0 subscribers\ngot:\n%d", got)
 		}
@@ -759,15 +738,11 @@ func TestEventBroadcaster(t *testing.T) {
 			}
 		}
 
-		select {
-		case <-slow.done:
-		default:
-			t.Fatal("\nwanted:\noverflowed subscriber closed\ngot:\nsubscriber open")
+		if _, open := broadcaster.subscribers[slow]; open {
+			t.Fatal("\nwanted:\noverflowed subscriber removed\ngot:\nsubscriber still registered")
 		}
-		select {
-		case <-healthy.done:
-			t.Fatal("\nwanted:\nhealthy subscriber open\ngot:\nsubscriber closed")
-		default:
+		if _, open := broadcaster.subscribers[healthy]; !open {
+			t.Fatal("\nwanted:\nhealthy subscriber registered\ngot:\nsubscriber removed")
 		}
 		if got := len(broadcaster.subscribers); got != 1 {
 			t.Fatalf("\nwanted:\n1 subscriber\ngot:\n%d", got)

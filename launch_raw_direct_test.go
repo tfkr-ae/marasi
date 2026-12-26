@@ -3,7 +3,6 @@ package marasi
 import (
 	"bufio"
 	"bytes"
-	"compress/gzip"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -29,62 +28,24 @@ type scriptedRawOrigin struct {
 
 func newScriptedRawOrigin(t *testing.T, handler func(conn net.Conn, got chan<- []byte)) *scriptedRawOrigin {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listening scripted raw origin: %v", err)
-	}
-	t.Cleanup(func() { ln.Close() })
-	host, portStr, err := net.SplitHostPort(ln.Addr().String())
-	if err != nil {
-		t.Fatalf("splitting origin addr: %v", err)
-	}
-	port, err := strconv.Atoi(portStr)
-	if err != nil {
-		t.Fatalf("parsing origin port: %v", err)
-	}
+	l := listenLoopback(t)
+	host, port := splitHostPortInt(t, l.Addr().String())
 	origin := &scriptedRawOrigin{
-		addr:     ln.Addr().String(),
+		addr:     l.Addr().String(),
 		host:     host,
 		port:     port,
 		received: make(chan []byte, 8),
 	}
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go func(c net.Conn) {
-				defer c.Close()
-				handler(c, origin.received)
-			}(conn)
-		}
-	}()
+	serveConns(l, func(conn net.Conn) {
+		defer conn.Close()
+		handler(conn, origin.received)
+	})
 	return origin
 }
 
 func (o *scriptedRawOrigin) nextReceived(t *testing.T) []byte {
 	t.Helper()
-	select {
-	case b := <-o.received:
-		return b
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for raw bytes at origin")
-		return nil
-	}
-}
-
-func gzipBytes(t *testing.T, plain []byte) []byte {
-	t.Helper()
-	var buf bytes.Buffer
-	zw := gzip.NewWriter(&buf)
-	if _, err := zw.Write(plain); err != nil {
-		t.Fatalf("gzipping: %v", err)
-	}
-	if err := zw.Close(); err != nil {
-		t.Fatalf("closing gzip: %v", err)
-	}
-	return buf.Bytes()
+	return awaitValue(t, o.received, "timed out waiting for raw bytes at origin")
 }
 
 func TestProxy_RawLaunch_ExactBytesAndMetadata(t *testing.T) {
@@ -219,7 +180,7 @@ func TestProxy_RawLaunch_HTTPResponses(t *testing.T) {
 	t.Run("should decode gzip response for storage and record compression metadata", func(t *testing.T) {
 		t.Parallel()
 		plain := []byte("hello decoded raw launch world")
-		coded := gzipBytes(t, plain)
+		coded := []byte(gzipped(t, string(plain)))
 		origin := newScriptedRawOrigin(t, func(conn net.Conn, got chan<- []byte) {
 			br := bufio.NewReader(conn)
 			_, _ = br.ReadString('\n')
@@ -829,7 +790,7 @@ func TestProxy_RawLaunch_ProxyBehaviorAndSkippedHooks(t *testing.T) {
 		h := startLaunchHarness(t)
 		// Enable global Checkpoint intercept and a Lua workshop that drops everything.
 		h.proxy.SetIntercept(true)
-		h.workshop(t, `
+		updateExtension(t, h.proxy, "workshop", `
 			function processRequest(request)
 				request:set_header("X-Lua-Req", "ran")
 				request:drop()

@@ -113,18 +113,7 @@ func TestWordlistCommandContract(t *testing.T) {
 	binary := buildMarasi(t)
 
 	t.Run("should pass successful responses through byte for byte in JSON mode", func(t *testing.T) {
-		for index, args := range [][]string{{"wordlist", "list"}, {"wordlist", "preview", "passwords.txt"}, {"wordlist", "add", "passwords.txt"}, {"wordlist", "remove", "passwords.txt"}} {
-			configDir := serviceConfigDir(t)
-			instanceName := "json-" + string(rune('a'+index))
-			body := " {\n  \"unexpected\": true\n} "
-			startCannedControlAPI(t, configDir, instanceName, http.StatusOK, body)
-			commandArgs := append([]string{"--config-dir", configDir, "--instance", instanceName, "--json"}, args...)
-
-			stdout, stderr, err := runMarasi(binary, commandArgs...)
-			if err != nil || stdout != body || stderr != "" {
-				t.Fatalf("\n%v wanted:\nstdout %q, empty stderr, nil error\ngot:\nstdout %q, stderr %q, error %v", args, body, stdout, stderr, err)
-			}
-		}
+		assertJSONPassthrough(t, binary, [][]string{{"wordlist", "list"}, {"wordlist", "preview", "passwords.txt"}, {"wordlist", "add", "passwords.txt"}, {"wordlist", "remove", "passwords.txt"}}...)
 	})
 
 	t.Run("should print help when wordlist has no subcommand", func(t *testing.T) {

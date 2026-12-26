@@ -1,9 +1,7 @@
 package service
 
 import (
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -19,23 +17,17 @@ func addReportRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 	mux.HandleFunc("GET /report/template", func(w http.ResponseWriter, r *http.Request) {
 		query, err := url.ParseQuery(r.URL.RawQuery)
 		if err != nil || len(query) != 0 {
-			writeJSON(w, r, http.StatusBadRequest, struct {
-				Error string `json:"error"`
-			}{Error: "invalid_report_template_request"})
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_report_template_request")
 			return
 		}
 		generator, ok := reportGenerator(proxy)
 		if !ok {
-			writeJSON(w, r, http.StatusNotFound, struct {
-				Error string `json:"error"`
-			}{Error: "not_found"})
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		items, err := generator.ListTemplateDetails()
 		if err != nil {
-			writeJSON(w, r, http.StatusInternalServerError, struct {
-				Error string `json:"error"`
-			}{Error: "internal_server_error"})
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		writeJSON(w, r, http.StatusOK, struct {
@@ -73,16 +65,7 @@ func addReportRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 			}
 			return
 		}
-		items, err := generator.ListTemplateDetails()
-		if err != nil {
-			writeJSON(w, r, http.StatusInternalServerError, map[string]string{"error": "internal_server_error"})
-			return
-		}
-		response := struct {
-			Items []report.TemplateInfo `json:"items"`
-		}{Items: items}
-		events.publish("report.template.added", response)
-		writeJSON(w, r, http.StatusOK, response)
+		writeReportTemplates(w, r, generator, events, "report.template.added")
 	})
 
 	mux.HandleFunc("DELETE /report/template/{name}", func(w http.ResponseWriter, r *http.Request) {
@@ -92,8 +75,7 @@ func addReportRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 			writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "invalid_report_template_request"})
 			return
 		}
-		body, err := io.ReadAll(r.Body)
-		if err != nil || len(body) != 0 {
+		if !emptyRequestBody(r) {
 			writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "invalid_report_template_request"})
 			return
 		}
@@ -110,16 +92,7 @@ func addReportRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 			}
 			return
 		}
-		items, err := generator.ListTemplateDetails()
-		if err != nil {
-			writeJSON(w, r, http.StatusInternalServerError, map[string]string{"error": "internal_server_error"})
-			return
-		}
-		response := struct {
-			Items []report.TemplateInfo `json:"items"`
-		}{Items: items}
-		events.publish("report.template.removed", response)
-		writeJSON(w, r, http.StatusOK, response)
+		writeReportTemplates(w, r, generator, events, "report.template.removed")
 	})
 
 	mux.HandleFunc("POST /report/template/restore", func(w http.ResponseWriter, r *http.Request) {
@@ -128,8 +101,7 @@ func addReportRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 			writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "invalid_report_template_request"})
 			return
 		}
-		body, err := io.ReadAll(r.Body)
-		if err != nil || len(body) != 0 {
+		if !emptyRequestBody(r) {
 			writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "invalid_report_template_request"})
 			return
 		}
@@ -142,68 +114,53 @@ func addReportRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 			writeJSON(w, r, http.StatusInternalServerError, map[string]string{"error": "internal_server_error"})
 			return
 		}
-		items, err := generator.ListTemplateDetails()
-		if err != nil {
-			writeJSON(w, r, http.StatusInternalServerError, map[string]string{"error": "internal_server_error"})
-			return
-		}
-		response := struct {
-			Items []report.TemplateInfo `json:"items"`
-		}{Items: items}
-		events.publish("report.template.restored", response)
-		writeJSON(w, r, http.StatusOK, response)
+		writeReportTemplates(w, r, generator, events, "report.template.restored")
 	})
 
 	mux.HandleFunc("POST /report", func(w http.ResponseWriter, r *http.Request) {
 		query, err := url.ParseQuery(r.URL.RawQuery)
 		if err != nil || len(query) != 0 {
-			writeReportError(w, r, http.StatusBadRequest, "invalid_report_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_report_request")
 			return
 		}
 		var request reportExportRequest
-		decoder := json.NewDecoder(r.Body)
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&request); err != nil {
-			writeReportError(w, r, http.StatusBadRequest, "invalid_report_request")
-			return
-		}
-		if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-			writeReportError(w, r, http.StatusBadRequest, "invalid_report_request")
+		if !decodeStrictJSON(r.Body, &request) {
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_report_request")
 			return
 		}
 		export, err := request.parsed()
 		if err != nil {
-			writeReportError(w, r, http.StatusBadRequest, "invalid_report_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_report_request")
 			return
 		}
 		if proxy == nil || proxy.ReportGenerator == nil {
-			writeReportError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		repo, err := proxy.GetReportingRepo()
 		if err != nil {
-			writeReportError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		raw, err := proxy.ReportGenerator.LoadTemplate(export.template)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
-				writeReportError(w, r, http.StatusNotFound, "not_found")
+				writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			} else {
-				writeReportError(w, r, http.StatusInternalServerError, "internal_server_error")
+				writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			}
 			return
 		}
 		findings, err := repo.ListFindings()
 		if err != nil {
-			writeReportError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		testCases := []*domain.TestCase{}
 		if export.includeTestCases {
 			testCases, err = repo.ListTestCases()
 			if err != nil {
-				writeReportError(w, r, http.StatusInternalServerError, "internal_server_error")
+				writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 				return
 			}
 		}
@@ -282,11 +239,11 @@ func (request reportExportRequest) parsed() (parsedReportExport, error) {
 	if !report.ValidTemplateName(request.Template) {
 		return parsedReportExport{}, report.ErrInvalidTemplateName
 	}
-	start, err := reportDate(request.Start)
+	start, err := time.Parse(time.DateOnly, request.Start)
 	if err != nil {
 		return parsedReportExport{}, err
 	}
-	end, err := reportDate(request.End)
+	end, err := time.Parse(time.DateOnly, request.End)
 	if err != nil {
 		return parsedReportExport{}, err
 	}
@@ -341,12 +298,19 @@ func (request reportExportRequest) parsed() (parsedReportExport, error) {
 // test cases agree.
 const includeTestCasesProperty = "include_test_cases"
 
-func reportDate(value string) (time.Time, error) {
-	parsed, err := time.Parse("2006-01-02", value)
+// writeReportTemplates answers a change to the report templates with the list
+// it leaves, and publishes that list as event.
+func writeReportTemplates(w http.ResponseWriter, r *http.Request, generator *report.Generator, events *eventBroadcaster, event string) {
+	items, err := generator.ListTemplateDetails()
 	if err != nil {
-		return time.Time{}, err
+		writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+		return
 	}
-	return time.Date(parsed.Year(), parsed.Month(), parsed.Day(), 0, 0, 0, 0, time.UTC), nil
+	response := struct {
+		Items []report.TemplateInfo `json:"items"`
+	}{Items: items}
+	events.publish(event, response)
+	writeJSON(w, r, http.StatusOK, response)
 }
 
 func reportGenerator(proxy *marasi.Proxy) (*report.Generator, bool) {
@@ -355,10 +319,6 @@ func reportGenerator(proxy *marasi.Proxy) (*report.Generator, bool) {
 	}
 	generator, ok := proxy.ReportGenerator.(*report.Generator)
 	return generator, ok
-}
-
-func writeReportError(w http.ResponseWriter, r *http.Request, status int, code string) {
-	writeJSON(w, r, status, map[string]string{"error": code})
 }
 
 func invalidReportTemplatePath(path string) bool {

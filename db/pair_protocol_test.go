@@ -1,9 +1,6 @@
 package db
 
 import (
-	"context"
-	"github.com/jmoiron/sqlx"
-	"io/fs"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -32,8 +29,7 @@ func TestPairProtocols(t *testing.T) {
 	t.Parallel()
 
 	t.Run("should read back the protocols a pair was stored with", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		h2 := insertProtocolPair(t, repo, domain.ProtocolHTTP2, domain.ProtocolHTTP2)
 		h1 := insertProtocolPair(t, repo, domain.ProtocolHTTP1, domain.ProtocolHTTP1)
 
@@ -60,8 +56,7 @@ func TestPairProtocols(t *testing.T) {
 	})
 
 	t.Run("should store http/1.1 for a request that names no protocol", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		id := testRequest(t, repo, nil)
 		row, err := repo.GetRequestResponseRow(id)
 		if err != nil {
@@ -73,8 +68,7 @@ func TestPairProtocols(t *testing.T) {
 	})
 
 	t.Run("should take the origin protocol from the response when it names one", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		translated := insertProtocolPair(t, repo, domain.ProtocolHTTP2, domain.ProtocolHTTP2)
 		unnamed := insertProtocolPair(t, repo, domain.ProtocolHTTP2, domain.ProtocolHTTP2)
 		for id, origin := range map[uuid.UUID]string{translated: domain.ProtocolHTTP1, unnamed: ""} {
@@ -97,8 +91,7 @@ func TestPairProtocols(t *testing.T) {
 	})
 
 	t.Run("should select pairs by protocol in a query", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		h2 := insertProtocolPair(t, repo, domain.ProtocolHTTP2, domain.ProtocolHTTP1)
 		h1 := insertProtocolPair(t, repo, domain.ProtocolHTTP1, domain.ProtocolHTTP1)
 
@@ -126,8 +119,7 @@ func TestPairProtocols(t *testing.T) {
 	})
 
 	t.Run("should sort traffic by protocol", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		a := insertProtocolPair(t, repo, domain.ProtocolHTTP1, domain.ProtocolHTTP2)
 		b := insertProtocolPair(t, repo, domain.ProtocolHTTP2, domain.ProtocolHTTP1)
 		c := insertProtocolPair(t, repo, domain.ProtocolHTTP1, domain.ProtocolHTTP1)
@@ -155,21 +147,7 @@ func TestPairProtocolsMigration(t *testing.T) {
 	t.Parallel()
 	t.Run("should give a pair captured before the migration HTTP/1.1 on both legs", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "project.db")
-		conn, err := sqlx.Connect("sqlite", path)
-		if err != nil {
-			t.Fatalf("connecting: %v", err)
-		}
-		migrationsFS, err := fs.Sub(embedMigrations, "migrations")
-		if err != nil {
-			t.Fatalf("migrations fs: %v", err)
-		}
-		provider, err := newMigrationProvider(conn.DB, migrationsFS)
-		if err == nil {
-			_, err = provider.UpTo(context.Background(), pairProtocolsMigrationVersion-1)
-		}
-		if err != nil {
-			t.Fatalf("migrating to %d: %v", pairProtocolsMigrationVersion-1, err)
-		}
+		conn := openProjectAtVersion(t, path, pairProtocolsMigrationVersion-1)
 		id := uuid.Must(uuid.NewV7())
 		if _, err := conn.Exec(`INSERT INTO request(id, scheme, method, host, path, request_raw, requested_at)
 			VALUES(?, 'https', 'GET', 'example.com', '/', '', ?)`, id, time.Now()); err != nil {
@@ -179,7 +157,7 @@ func TestPairProtocolsMigration(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		repo := openProject(t, path)
+		repo := openTestProjectFile(t, path)
 		row, err := repo.GetRequestResponseRow(id)
 		if err != nil {
 			t.Fatalf("GetRequestResponseRow() error = %v", err)

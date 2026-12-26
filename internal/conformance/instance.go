@@ -73,7 +73,7 @@ func (i *Instance) Stop() {
 				_ = os.WriteFile(i.LogCopy, data, 0o644)
 			}
 		}
-		removeContainer(i.Container)
+		RemoveContainer(i.Container)
 		return
 	}
 	if i.LogCopy != "" {
@@ -92,13 +92,6 @@ func (i *Instance) cli(ctx context.Context, stdin []byte, args ...string) ([]byt
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
-	} else {
-		devNull, err := os.Open(os.DevNull)
-		if err != nil {
-			return nil, err
-		}
-		defer devNull.Close()
-		cmd.Stdin = devNull
 	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

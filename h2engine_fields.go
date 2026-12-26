@@ -2,6 +2,7 @@ package marasi
 
 import (
 	"bytes"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -86,14 +87,9 @@ func (fields h2Fields) merge(v http.Header) h2Fields {
 			original[k] = append(original[k], f.Value)
 		}
 	}
-	keys := make([]string, 0, len(v))
-	for k := range v {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
 	edited := make(map[string][]string, len(v))
 	var order []string
-	for _, k := range keys {
+	for _, k := range slices.Sorted(maps.Keys(v)) {
 		c := http.CanonicalHeaderKey(k)
 		if _, ok := edited[c]; !ok {
 			order = append(order, c)
@@ -347,12 +343,7 @@ func writeH2Fields(b *bytes.Buffer, fields h2Fields, skip ...string) {
 // not carry (RFC 9113 §8.2.2), with a content-length for its body.
 func h2FieldsFromHeader(status int, header http.Header, bodyLength int) h2Fields {
 	fields := h2Fields{{Name: ":status", Value: strconv.Itoa(status)}}
-	keys := make([]string, 0, len(header))
-	for k := range header {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	for _, k := range keys {
+	for _, k := range slices.Sorted(maps.Keys(header)) {
 		name := strings.ToLower(k)
 		switch name {
 		case "connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade", "content-length":

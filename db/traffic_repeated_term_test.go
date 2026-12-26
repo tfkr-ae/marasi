@@ -1,25 +1,9 @@
 package db
 
 import (
-	"bytes"
-	"compress/gzip"
 	"strings"
 	"testing"
 )
-
-// gzipText compresses text for a Content-Encoding: gzip body.
-func gzipText(t *testing.T, text string) []byte {
-	t.Helper()
-	var buf bytes.Buffer
-	w := gzip.NewWriter(&buf)
-	if _, err := w.Write([]byte(text)); err != nil {
-		t.Fatalf("compressing body: %v", err)
-	}
-	if err := w.Close(); err != nil {
-		t.Fatalf("compressing body: %v", err)
-	}
-	return buf.Bytes()
-}
 
 // repeatedTermPairs hold runs of one character, where a term that repeats a
 // trigram is searched by its text rather than its trigram positions.
@@ -43,7 +27,7 @@ func repeatedTermPairs(t *testing.T) []textPair {
 		{
 			name:     "gzip",
 			request:  "GET /d HTTP/1.1\r\nHost: example.com\r\n\r\n",
-			response: append([]byte("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Type: text/plain\r\n\r\n"), gzipText(t, "é"+strings.Repeat("xxX", 5))...),
+			response: append([]byte("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Type: text/plain\r\n\r\n"), encode(t, "é"+strings.Repeat("xxX", 5), "gzip")...),
 		},
 		{
 			name:     "head",
@@ -60,8 +44,7 @@ func repeatedTermPairs(t *testing.T) []textPair {
 
 func TestTrafficRepo_ListTrafficRepeatedTrigramSearch(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	ids := captureTextPairs(t, repo, repeatedTermPairs(t))
 
 	x20 := strings.Repeat("x", 20)

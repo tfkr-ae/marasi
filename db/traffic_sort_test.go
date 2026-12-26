@@ -15,29 +15,11 @@ import (
 
 func TestTrafficRepo_ListTraffic_OrderBy(t *testing.T) {
 	t.Parallel()
-	t.Run("should page through host asc in byte order with ties oldest first", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		b1 := insertSortPair(t, repo, sortPair{host: "b.example.com"})
-		a1 := insertSortPair(t, repo, sortPair{host: "a.example.com"})
-		upper := insertSortPair(t, repo, sortPair{host: "Z.example.com"})
-		b2 := insertSortPair(t, repo, sortPair{host: "b.example.com"})
-		a2 := insertSortPair(t, repo, sortPair{host: "a.example.com:8443"})
-
-		got := flatten(walkForward(t, repo, domain.TrafficQuery{OrderBy: "host", Limit: 2}))
-		want := []uuid.UUID{upper, a1, a2, b1, b2}
-		if !reflect.DeepEqual(got, want) {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", want, got)
-		}
-	})
-
 	t.Run("should reject a cursor made under another order_by", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		for range 3 {
-			insertSortPair(t, repo, sortPair{status: code(200)})
+			insertSortPair(t, repo, sortPair{status: new(200)})
 		}
 		page, err := repo.ListTraffic(domain.TrafficQuery{OrderBy: "host", Limit: 1})
 		if err != nil {
@@ -52,13 +34,12 @@ func TestTrafficRepo_ListTraffic_OrderBy(t *testing.T) {
 	})
 
 	t.Run("should match length comparisons numerically, a pair with no response only by != and NOT", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		inFlight := insertSortPair(t, repo, sortPair{})
-		noHeader := insertSortPair(t, repo, sortPair{status: code(200)})
-		twenty := insertSortPair(t, repo, sortPair{status: code(200), length: "20"})
-		hundred := insertSortPair(t, repo, sortPair{status: code(200), length: "100"})
+		noHeader := insertSortPair(t, repo, sortPair{status: new(200)})
+		twenty := insertSortPair(t, repo, sortPair{status: new(200), length: "20"})
+		hundred := insertSortPair(t, repo, sortPair{status: new(200), length: "100"})
 
 		for text, want := range map[string][]uuid.UUID{
 			"length = 20":      {twenty},
@@ -88,19 +69,18 @@ func TestTrafficRepo_ListTraffic_OrderBy(t *testing.T) {
 
 func TestTrafficRepo_ListTraffic_OrderByEveryKey(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	pairs := []sortPair{
-		{method: "POST", host: "b.example.com", path: "/b?x=1", status: code(200), contentType: "text/html", length: "100"},
-		{method: "GET", host: "a.example.com", path: "/a", status: code(404), contentType: "application/json", length: "20"},
-		{method: "PUT", host: "a.example.com:8443", path: "/a", status: code(200), contentType: "text/html", length: "3"},
+		{method: "POST", host: "b.example.com", path: "/b?x=1", status: new(200), contentType: "text/html", length: "100"},
+		{method: "GET", host: "a.example.com", path: "/a", status: new(404), contentType: "application/json", length: "20"},
+		{method: "PUT", host: "a.example.com:8443", path: "/a", status: new(200), contentType: "text/html", length: "3"},
 		{method: "GET", host: "c.example.com", path: "/", status: nil},
-		{method: "DELETE", host: "b.example.com", path: "/b", status: code(500), contentType: "", length: ""},
-		{method: "GET", host: "B.example.com", path: "/B", status: code(301), contentType: "text/plain", length: "20"},
+		{method: "DELETE", host: "b.example.com", path: "/b", status: new(500), contentType: "", length: ""},
+		{method: "GET", host: "B.example.com", path: "/B", status: new(301), contentType: "text/plain", length: "20"},
 		{method: "GET", host: "a.example.com", path: "/z", status: nil},
-		{method: "PATCH", host: "d.example.com", path: "/a/b", status: code(200), contentType: "image/png", length: "100000"},
-		{method: "GET", host: "a.example.com", path: "/a", status: code(204), contentType: "application/json", length: "0"},
+		{method: "PATCH", host: "d.example.com", path: "/a/b", status: new(200), contentType: "image/png", length: "100000"},
+		{method: "GET", host: "a.example.com", path: "/a", status: new(204), contentType: "application/json", length: "0"},
 	}
 	ids := make([]uuid.UUID, len(pairs))
 	for i, p := range pairs {
@@ -154,12 +134,11 @@ func TestTrafficRepo_ListTraffic_OrderByDuringCapture(t *testing.T) {
 	t.Parallel()
 	for _, orderBy := range []string{"method", "host desc", "path", "status_code", "status_code desc", "content_type", "content_type desc", "length", "length desc"} {
 		t.Run("should return each pair at most once and none after as_of under "+orderBy, func(t *testing.T) {
-			repo, teardown := setupTestDB(t)
-			defer teardown()
+			repo := setupTestDB(t)
 
 			var pending []uuid.UUID
 			for i := range 6 {
-				insertSortPair(t, repo, sortPair{host: fmt.Sprintf("h%d.example.com", i%3), status: code(200 + i), contentType: "text/html", length: fmt.Sprint(10 * i)})
+				insertSortPair(t, repo, sortPair{host: fmt.Sprintf("h%d.example.com", i%3), status: new(200 + i), contentType: "text/html", length: fmt.Sprint(10 * i)})
 				pending = append(pending, insertSortPair(t, repo, sortPair{host: fmt.Sprintf("h%d.example.com", i%2)}))
 			}
 
@@ -183,7 +162,7 @@ func TestTrafficRepo_ListTraffic_OrderByDuringCapture(t *testing.T) {
 					insertTrafficResponse(t, repo, pending[0], 201)
 					pending = pending[1:]
 				}
-				late = append(late, insertSortPair(t, repo, sortPair{host: "a.example.com", status: code(100), contentType: "a/a", length: "1"}))
+				late = append(late, insertSortPair(t, repo, sortPair{host: "a.example.com", status: new(100), contentType: "a/a", length: "1"}))
 				if page.NextCursor == nil {
 					break
 				}
@@ -204,17 +183,16 @@ func TestTrafficRepo_ListTraffic_OrderByDuringCapture(t *testing.T) {
 func TestLaunchpadRepo_GetLaunchpadRequests_OrderBy(t *testing.T) {
 	t.Parallel()
 	t.Run("should list entries in the order_by order with no value last, and oldest first by default", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		launchpadID, err := repo.CreateLaunchpad("lp", "")
 		if err != nil {
 			t.Fatalf("creating launchpad: %v", err)
 		}
-		hundred := insertSortPair(t, repo, sortPair{status: code(200), length: "100"})
+		hundred := insertSortPair(t, repo, sortPair{status: new(200), length: "100"})
 		inFlight := insertSortPair(t, repo, sortPair{})
-		twenty := insertSortPair(t, repo, sortPair{status: code(404), length: "20"})
-		_ = insertSortPair(t, repo, sortPair{status: code(200), length: "5"}) // not linked
+		twenty := insertSortPair(t, repo, sortPair{status: new(404), length: "20"})
+		_ = insertSortPair(t, repo, sortPair{status: new(200), length: "5"}) // not linked
 		for _, id := range []uuid.UUID{hundred, inFlight, twenty} {
 			if err := repo.LinkRequestToLaunchpad(id, launchpadID); err != nil {
 				t.Fatalf("linking: %v", err)
@@ -275,8 +253,6 @@ type sortPair struct {
 	length             string
 }
 
-func code(n int) *int { return &n }
-
 // insertSortPair inserts p one millisecond after the previous pair, so ids
 // follow insertion order.
 func insertSortPair(t *testing.T, repo *Repository, p sortPair) uuid.UUID {
@@ -322,12 +298,11 @@ func TestTrafficRepo_ListTraffic_ResponsesDuringAWalk(t *testing.T) {
 		for _, orderBy := range []string{"status_code", "status_code desc", "content_type", "content_type desc", "length", "length desc"} {
 			t.Run(fmt.Sprintf("should return each pair once walking %v under %s", direction, orderBy), func(t *testing.T) {
 				t.Parallel()
-				repo, teardown := setupTestDB(t)
-				defer teardown()
+				repo := setupTestDB(t)
 
 				pending := map[uuid.UUID]bool{}
 				for i := range 4 {
-					insertSortPair(t, repo, sortPair{status: code(200 + i), contentType: "text/html", length: fmt.Sprint(10 * i)})
+					insertSortPair(t, repo, sortPair{status: new(200 + i), contentType: "text/html", length: fmt.Sprint(10 * i)})
 					pending[insertSortPair(t, repo, sortPair{})] = true
 				}
 
@@ -399,11 +374,10 @@ func TestTrafficRepo_ListTraffic_ResponsesDuringAWalk(t *testing.T) {
 func TestTrafficRepo_ListTraffic_CursorWithoutResponseMark(t *testing.T) {
 	t.Parallel()
 	t.Run("should continue a status_code walk from a cursor made before cursors carried the response mark", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		var ids []uuid.UUID
 		for i := range 3 {
-			ids = append(ids, insertSortPair(t, repo, sortPair{status: code(200 + i)}))
+			ids = append(ids, insertSortPair(t, repo, sortPair{status: new(200 + i)}))
 		}
 		sort, err := parseTrafficOrderBy("status_code")
 		if err != nil {

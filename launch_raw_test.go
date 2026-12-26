@@ -2,13 +2,10 @@ package marasi
 
 import (
 	"bufio"
-	"bytes"
 	"io"
 	"net"
+	"strings"
 	"testing"
-	"time"
-
-	"github.com/tfkr-ae/marasi/internal/h1"
 )
 
 // wireOrigin is an origin that records each request exactly as it arrived,
@@ -20,21 +17,9 @@ type wireOrigin struct {
 
 func newWireOrigin(t *testing.T) *wireOrigin {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listening for the origin: %v", err)
-	}
-	t.Cleanup(func() { l.Close() })
+	l := listenLoopback(t)
 	origin := &wireOrigin{addr: l.Addr().String(), requests: make(chan string, 8)}
-	go func() {
-		for {
-			conn, err := l.Accept()
-			if err != nil {
-				return
-			}
-			go origin.serve(conn)
-		}
-	}()
+	serveConns(l, origin.serve)
 	return origin
 }
 
@@ -42,22 +27,11 @@ func (origin *wireOrigin) serve(conn net.Conn) {
 	defer conn.Close()
 	br := bufio.NewReader(conn)
 	for {
-		head, err := h1.ReadRequestHead(br)
+		got, err := readWireRequest(br)
 		if err != nil {
 			return
 		}
-		framing, err := h1.RequestFraming(head)
-		if err != nil {
-			return
-		}
-		body, err := h1.ReadBody(br, framing)
-		if err != nil {
-			return
-		}
-		var got bytes.Buffer
-		head.WriteTo(&got)
-		body.WriteTo(&got)
-		origin.requests <- got.String()
+		origin.requests <- got
 		if _, err := io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"); err != nil {
 			return
 		}
@@ -67,13 +41,7 @@ func (origin *wireOrigin) serve(conn net.Conn) {
 // received waits for the next request the origin read.
 func (origin *wireOrigin) received(t *testing.T) string {
 	t.Helper()
-	select {
-	case got := <-origin.requests:
-		return got
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for the origin")
-		return ""
-	}
+	return awaitValue(t, origin.requests, "timed out waiting for the origin")
 }
 
 // launchOnH1Engine launches raw through a proxy on the engine and returns
@@ -133,15 +101,10 @@ func TestH1Engine_LaunchIsSentRaw(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			origin := newWireOrigin(t)
-			got := launchOnH1Engine(t, origin, sprintfHost(tt.raw, origin.addr))
-			if want := sprintfHost(tt.want, origin.addr); got != want {
+			got := launchOnH1Engine(t, origin, strings.Replace(tt.raw, "%s", origin.addr, 1))
+			if want := strings.Replace(tt.want, "%s", origin.addr, 1); got != want {
 				t.Fatalf("the origin received\nwanted:\n%q\ngot:\n%q", want, got)
 			}
 		})
 	}
-}
-
-// sprintfHost puts host in place of the one %s in format.
-func sprintfHost(format, host string) string {
-	return string(bytes.Replace([]byte(format), []byte("%s"), []byte(host), 1))
 }

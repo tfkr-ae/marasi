@@ -122,17 +122,7 @@ func (repo *Repository) UpdateLaunchpad(launchpadID uuid.UUID, name, description
 		return fmt.Errorf("updating launchpad: %w", err)
 	}
 
-	rowsAffected, err := result.RowsAffected()
-
-	if err != nil {
-		return fmt.Errorf("fetching rows affected: %w", err)
-	}
-
-	if rowsAffected == 0 {
-		return domain.ErrLaunchpadNotFound
-	}
-
-	return nil
+	return changedRow(result, domain.ErrLaunchpadNotFound)
 }
 
 // DeleteLaunchpad removes a launchpad from the database.
@@ -146,17 +136,7 @@ func (repo *Repository) DeleteLaunchpad(launchpadID uuid.UUID) error {
 		return fmt.Errorf("deleting launchpad %s: %w", launchpadID, err)
 	}
 
-	rowsAffected, err := result.RowsAffected()
-
-	if err != nil {
-		return fmt.Errorf("fetching rows affected: %w", err)
-	}
-
-	if rowsAffected == 0 {
-		return fmt.Errorf("no launchpad with id %s", launchpadID)
-	}
-
-	return nil
+	return changedRow(result, fmt.Errorf("no launchpad with id %s", launchpadID))
 }
 
 // GetLaunchpadRequests retrieves the requests linked to a launchpad that
@@ -319,14 +299,7 @@ func (repo *Repository) UnlinkRequestFromLaunchpad(requestID uuid.UUID, launchpa
 	if err != nil {
 		return fmt.Errorf("unlinking request %s from launchpad %s: %w", requestID, launchpadID, err)
 	}
-	rowsAffected, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("fetching unlinked rows affected: %w", err)
-	}
-	if rowsAffected == 0 {
-		return domain.ErrLaunchpadNotLinked
-	}
-	return nil
+	return changedRow(result, domain.ErrLaunchpadNotLinked)
 }
 
 // MoveLaunchpadEntries moves entries in one transaction, as

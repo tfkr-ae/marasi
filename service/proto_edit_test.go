@@ -22,17 +22,17 @@ func (f *streamCheckpointFixture) addEchoSchema(t *testing.T) {
 }
 
 // holdRequest starts a held call through the fixture carrying payload and
-// returns the held request message.
-func (f *streamCheckpointFixture) holdRequest(t *testing.T, payload []byte) streamItem {
+// returns the held request message and the call's response.
+func (f *streamCheckpointFixture) holdRequest(t *testing.T, payload []byte) (streamItem, <-chan *http.Response) {
 	t.Helper()
 	if status, body := f.post(t, "/checkpoint/stream-intercept", `{"stream_intercept":true}`); status != http.StatusOK {
 		t.Fatalf("turning the switch on\nwanted:\n200\ngot:\n%d %s", status, body)
 	}
 	body, sender := io.Pipe()
 	t.Cleanup(func() { sender.Close() })
-	f.call(t, body, -1)
+	responses := f.call(t, body, -1)
 	go func() { _, _ = sender.Write(grpcFrame(payload)) }()
-	return f.held(t, 1)[0]
+	return f.held(t, 1)[0], responses
 }
 
 // storedRequestMessages waits until the fixture's one pair has n request
@@ -71,7 +71,7 @@ func TestProtoNamedEdits(t *testing.T) {
 		// name given twice, which reads as its last value: re-encoding
 		// the named form would send only that one.
 		original := []byte{0x0a, 0x01, 'a', 0x0a, 0x02, 'h', 'i'}
-		item := f.holdRequest(t, original)
+		item, _ := f.holdRequest(t, original)
 		read := f.readText(t, "/checkpoint/"+item.ID.String())
 		assertTextRead(t, read, "name: \"hi\"\n", "named")
 
@@ -86,7 +86,7 @@ func TestProtoNamedEdits(t *testing.T) {
 	t.Run("should forward an edited named form re-encoded from the schema, and a protoscope one when the form says so", func(t *testing.T) {
 		f := newStreamCheckpointFixture(t)
 		f.addEchoSchema(t)
-		item := f.holdRequest(t, []byte{0x0a, 0x02, 'h', 'i'})
+		item, responses := f.holdRequest(t, []byte{0x0a, 0x02, 'h', 'i'})
 		path := "/checkpoint/" + item.ID.String() + "/forward"
 
 		if status, body := f.post(t, path, `{"text":"name: \"mallory\""}`); status != http.StatusOK {
@@ -103,12 +103,21 @@ func TestProtoNamedEdits(t *testing.T) {
 		if status, body := f.post(t, "/checkpoint/"+reply.ID.String()+"/forward", `{"text":"1:LEN {\"ok\"}","form":"protoscope"}`); status != http.StatusOK {
 			t.Fatalf("forwarding a protoscope edit\nwanted:\n200\ngot:\n%d %s", status, body)
 		}
+		response := <-responses
+		if response == nil {
+			t.Fatal("the call failed")
+		}
+		want := grpcFrame([]byte("\x0a\x02ok"))
+		got := make([]byte, len(want))
+		if _, err := io.ReadFull(response.Body, got); err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("the client's message\nwanted:\n%x\ngot:\n%x, %v", want, got, err)
+		}
 	})
 
 	t.Run("should refuse a named form that names a field the type does not have, with its position, and keep the message held", func(t *testing.T) {
 		f := newStreamCheckpointFixture(t)
 		f.addEchoSchema(t)
-		item := f.holdRequest(t, []byte{0x0a, 0x02, 'h', 'i'})
+		item, _ := f.holdRequest(t, []byte{0x0a, 0x02, 'h', 'i'})
 		path := "/checkpoint/" + item.ID.String() + "/forward"
 
 		status, answer := f.post(t, path, `{"text":"name: \"hi\"\n  admin: true"}`)
@@ -122,7 +131,7 @@ func TestProtoNamedEdits(t *testing.T) {
 
 	t.Run("should refuse the named form for a message no schema matches", func(t *testing.T) {
 		f := newStreamCheckpointFixture(t)
-		item := f.holdRequest(t, []byte{0x0a, 0x02, 'h', 'i'})
+		item, _ := f.holdRequest(t, []byte{0x0a, 0x02, 'h', 'i'})
 		status, answer := f.post(t, "/checkpoint/"+item.ID.String()+"/forward", `{"text":"name: \"x\"","form":"named"}`)
 		assertRefusal(t, status, answer, "no_protobuf_schema", "")
 	})

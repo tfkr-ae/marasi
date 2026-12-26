@@ -64,13 +64,7 @@ func newOriginWithCertificate(t *testing.T, certificate tls.Certificate, h2 bool
 // nextResponse waits for the next stored response.
 func nextResponse(t *testing.T, captured *capturedPair) domain.ProxyResponse {
 	t.Helper()
-	select {
-	case res := <-captured.response:
-		return res
-	case <-time.After(5 * time.Second):
-		t.Fatal("the response was not captured")
-		return domain.ProxyResponse{}
-	}
+	return awaitValue(t, captured.response, "the response was not captured")
 }
 
 func TestOriginCertificateError(t *testing.T) {

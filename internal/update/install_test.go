@@ -21,7 +21,7 @@ type installFixture struct {
 	target string
 }
 
-func newInstallFixture(t *testing.T, goos, executable string, builds map[string][]byte) *installFixture {
+func newInstallFixture(t *testing.T, executable string, builds map[string][]byte) *installFixture {
 	t.Helper()
 	f := &installFixture{github: newFakeGitHub(t), key: newSigningKey(t), dir: t.TempDir()}
 	f.target = filepath.Join(f.dir, executable)
@@ -35,6 +35,15 @@ func newInstallFixture(t *testing.T, goos, executable string, builds map[string]
 		assets:    signedAssets(f.key, builds),
 	})
 	return f
+}
+
+// linuxBuild and darwinBuild are the assets of a release holding "new build".
+func linuxBuild(t *testing.T) map[string][]byte {
+	return map[string][]byte{"marasi-linux-amd64.tar.gz": makeTarGz(t, tarEntrySpec{name: "marasi", content: []byte("new build")})}
+}
+
+func darwinBuild(t *testing.T) map[string][]byte {
+	return map[string][]byte{"marasi-darwin-amd64.zip": makeZip(t, zipEntrySpec{name: "marasi", mode: 0o755, content: []byte("new build")})}
 }
 
 func (f *installFixture) updater(t *testing.T, cfg Config) *Updater {
@@ -105,7 +114,7 @@ func assertFailure(t *testing.T, err error, kind Kind, step Step) *Error {
 }
 
 func TestInstallSwapsInVerifiedBuild(t *testing.T) {
-	f := newInstallFixture(t, "linux", "marasi", map[string][]byte{"marasi-linux-amd64": []byte("new build")})
+	f := newInstallFixture(t, "marasi", linuxBuild(t))
 	u := f.updater(t, Config{})
 
 	var steps []Step
@@ -130,15 +139,15 @@ func TestInstallSwapsInVerifiedBuild(t *testing.T) {
 	if !slices.Equal(steps, []Step{StepDownload, StepVerify, StepInstall}) {
 		t.Errorf("steps = %v", steps)
 	}
-	if last.Received != int64(len("new build")) || last.Total != int64(len("new build")) {
+	if size := int64(len(f.github.latest.assets["marasi-linux-amd64.tar.gz"])); last.Received != size || last.Total != size {
 		t.Errorf("final progress = %+v", last)
 	}
 	f.assertDirHolds(t, "marasi")
 }
 
 func TestInstallRejectsTamperedChecksum(t *testing.T) {
-	f := newInstallFixture(t, "linux", "marasi", map[string][]byte{"marasi-linux-amd64": []byte("new build")})
-	f.github.latest.assets["marasi-linux-amd64"] = []byte("evil build")
+	f := newInstallFixture(t, "marasi", linuxBuild(t))
+	f.github.latest.assets["marasi-linux-amd64.tar.gz"] = []byte("evil build")
 	u := f.updater(t, Config{})
 
 	err := u.Install(context.Background(), f.candidate(t, u), f.target, nil)
@@ -147,14 +156,14 @@ func TestInstallRejectsTamperedChecksum(t *testing.T) {
 }
 
 func TestInstallRejectsWrongKeyBeforeFetchingBuild(t *testing.T) {
-	f := newInstallFixture(t, "linux", "marasi", map[string][]byte{"marasi-linux-amd64": []byte("new build")})
+	f := newInstallFixture(t, "marasi", linuxBuild(t))
 	other := newSigningKey(t)
 	u := f.updater(t, Config{PublicKey: other.public})
 
 	err := u.Install(context.Background(), f.candidate(t, u), f.target, nil)
 	assertFailure(t, err, KindSignature, StepVerify)
 	f.assertUnchanged(t)
-	if slices.Contains(f.github.downloaded(), "marasi-linux-amd64") {
+	if slices.Contains(f.github.downloaded(), "marasi-linux-amd64.tar.gz") {
 		t.Error("the build was downloaded although its checksums' signature failed")
 	}
 }
@@ -171,7 +180,7 @@ func (teams fakeTeams) TeamID(_ context.Context, path string) (string, error) {
 }
 
 func TestInstallRejectsWrongTeamOnMacOS(t *testing.T) {
-	f := newInstallFixture(t, "darwin", "marasi", map[string][]byte{"marasi-darwin-amd64": []byte("new build")})
+	f := newInstallFixture(t, "marasi", darwinBuild(t))
 	u := f.updater(t, Config{GOOS: "darwin", Team: fakeTeams{"old build": "TEAM123", "new build": "OTHER99"}})
 
 	err := u.Install(context.Background(), f.candidate(t, u), f.target, nil)
@@ -180,7 +189,7 @@ func TestInstallRejectsWrongTeamOnMacOS(t *testing.T) {
 }
 
 func TestInstallRejectsUnsignedBuildOnMacOS(t *testing.T) {
-	f := newInstallFixture(t, "darwin", "marasi", map[string][]byte{"marasi-darwin-amd64": []byte("new build")})
+	f := newInstallFixture(t, "marasi", darwinBuild(t))
 	u := f.updater(t, Config{GOOS: "darwin", Team: fakeTeams{"old build": "TEAM123"}})
 
 	err := u.Install(context.Background(), f.candidate(t, u), f.target, nil)
@@ -189,7 +198,7 @@ func TestInstallRejectsUnsignedBuildOnMacOS(t *testing.T) {
 }
 
 func TestInstallAcceptsSameTeamOnMacOS(t *testing.T) {
-	f := newInstallFixture(t, "darwin", "marasi", map[string][]byte{"marasi-darwin-amd64": []byte("new build")})
+	f := newInstallFixture(t, "marasi", darwinBuild(t))
 	u := f.updater(t, Config{GOOS: "darwin", Team: fakeTeams{"old build": "TEAM123", "new build": "TEAM123"}})
 
 	if err := u.Install(context.Background(), f.candidate(t, u), f.target, nil); err != nil {
@@ -207,7 +216,7 @@ func TestInstallRefusesUnwritableDirBeforeDownloading(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root can write to any directory")
 	}
-	f := newInstallFixture(t, "linux", "marasi", map[string][]byte{"marasi-linux-amd64": []byte("new build")})
+	f := newInstallFixture(t, "marasi", linuxBuild(t))
 	if err := os.Chmod(f.dir, 0o555); err != nil {
 		t.Fatal(err)
 	}
@@ -229,12 +238,15 @@ func TestInstallRefusesUnwritableDirBeforeDownloading(t *testing.T) {
 }
 
 func TestInstallNoBuildForPlatform(t *testing.T) {
-	f := newInstallFixture(t, "linux", "marasi", map[string][]byte{"marasi-darwin-arm64": []byte("new build")})
+	f := newInstallFixture(t, "marasi", map[string][]byte{
+		"marasi-linux-amd64":      []byte("bare build"),
+		"marasi-darwin-arm64.zip": []byte("other platform"),
+	})
 	u := f.updater(t, Config{})
 
 	err := u.Install(context.Background(), f.candidate(t, u), f.target, nil)
 	failure := assertFailure(t, err, KindNoBuild, StepDownload)
-	if failure.Error() != "no build for this platform (marasi-linux-amd64)" {
+	if failure.Error() != "no build for this platform (marasi-linux-amd64.tar.gz)" {
 		t.Errorf("message = %q", failure.Error())
 	}
 	if got := f.github.downloaded(); len(got) != 0 {
@@ -246,7 +258,7 @@ func TestInstallNoBuildForPlatform(t *testing.T) {
 func TestInstallCancelBeforeSwap(t *testing.T) {
 	for _, step := range []Step{StepDownload, StepVerify} {
 		t.Run(string(step), func(t *testing.T) {
-			f := newInstallFixture(t, "linux", "marasi", map[string][]byte{"marasi-linux-amd64": []byte("new build")})
+			f := newInstallFixture(t, "marasi", linuxBuild(t))
 			u := f.updater(t, Config{})
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -266,7 +278,7 @@ func TestInstallCancelBeforeSwap(t *testing.T) {
 }
 
 func TestInstallCancelOnceSwapStartedIsIgnored(t *testing.T) {
-	f := newInstallFixture(t, "linux", "marasi", map[string][]byte{"marasi-linux-amd64": []byte("new build")})
+	f := newInstallFixture(t, "marasi", linuxBuild(t))
 	u := f.updater(t, Config{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -285,7 +297,9 @@ func TestInstallCancelOnceSwapStartedIsIgnored(t *testing.T) {
 }
 
 func TestInstallWindowsRenamesRunningExecutableAside(t *testing.T) {
-	f := newInstallFixture(t, "windows", "marasi.exe", map[string][]byte{"marasi-windows-amd64.exe": []byte("new build")})
+	f := newInstallFixture(t, "marasi.exe", map[string][]byte{
+		"marasi-windows-amd64.zip": makeZip(t, zipEntrySpec{name: "marasi.exe", content: []byte("new build")}),
+	})
 	u := f.updater(t, Config{GOOS: "windows"})
 
 	if err := u.Install(context.Background(), f.candidate(t, u), f.target, nil); err != nil {
@@ -312,7 +326,7 @@ func TestInstallFollowsSymlinkToInstalledBuild(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("symlinks need privileges on Windows")
 	}
-	f := newInstallFixture(t, "linux", "marasi", map[string][]byte{"marasi-linux-amd64": []byte("new build")})
+	f := newInstallFixture(t, "marasi", linuxBuild(t))
 	link := filepath.Join(t.TempDir(), "marasi")
 	if err := os.Symlink(f.target, link); err != nil {
 		t.Fatal(err)
@@ -331,7 +345,7 @@ func TestInstallFollowsSymlinkToInstalledBuild(t *testing.T) {
 }
 
 func TestInstallDownloadsThroughTheAPI(t *testing.T) {
-	f := newInstallFixture(t, "linux", "marasi", map[string][]byte{"marasi-linux-amd64": []byte("new build")})
+	f := newInstallFixture(t, "marasi", linuxBuild(t))
 	u := f.updater(t, Config{})
 
 	if err := u.Install(context.Background(), f.candidate(t, u), f.target, nil); err != nil {
@@ -348,7 +362,7 @@ func TestInstallFallsBackToBrowserURLWhenAPIFails(t *testing.T) {
 	// the other.
 	for _, status := range []int{http.StatusForbidden, http.StatusGatewayTimeout} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
-			f := newInstallFixture(t, "linux", "marasi", map[string][]byte{"marasi-linux-amd64": []byte("new build")})
+			f := newInstallFixture(t, "marasi", linuxBuild(t))
 			u := f.updater(t, Config{})
 			c := f.candidate(t, u)
 			f.github.failRoutes(status, 0)
@@ -368,7 +382,7 @@ func TestInstallFallsBackToBrowserURLWhenAPIFails(t *testing.T) {
 }
 
 func TestInstallReportsBothRoutesWhenBothFail(t *testing.T) {
-	f := newInstallFixture(t, "linux", "marasi", map[string][]byte{"marasi-linux-amd64": []byte("new build")})
+	f := newInstallFixture(t, "marasi", linuxBuild(t))
 	u := f.updater(t, Config{})
 	c := f.candidate(t, u)
 	f.github.failRoutes(http.StatusForbidden, http.StatusGatewayTimeout)

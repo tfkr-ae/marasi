@@ -57,8 +57,7 @@ func storedIndexMatches(t *testing.T, path, match string) []uuid.UUID {
 // request and again at its response, even when nothing reads the traffic.
 func TestTrafficRepo_CapturedPairIsIndexedWithinASecond(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	path := projectFile(t, repo)
 
 	inFlight := captureRequest(t, repo, "example.com", "GET /never-answered HTTP/1.1\r\n\r\n")
@@ -88,8 +87,7 @@ func TestTrafficRepo_CapturedPairIsIndexedWithinASecond(t *testing.T) {
 // response text once the project is opened again.
 func TestTrafficRepo_PairsCapturedBeforeACrashAreSearchableAfterReopening(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	path := projectFile(t, repo)
 	// The repository dies before its first flush, so every pair is still
 	// queued when the next run opens the project.
@@ -124,11 +122,26 @@ func TestTrafficRepo_PairsCapturedBeforeACrashAreSearchableAfterReopening(t *tes
 // the file has a single writer when the test opens it again.
 func crash(repo *Repository) {
 	stopIndexQueue(repo)
-	_ = repo.db.Close()
+	_ = (&DB{writer: repo.writer, reader: repo.reader}).Close()
 }
 
 // stopIndexQueue stops repo's scheduled index flushes, without a final one,
 // and waits for a flush already in progress.
 func stopIndexQueue(repo *Repository) {
 	repo.indexQueue.stop()
+}
+
+// stop cancels scheduled flushes without running a final flush and waits for
+// any in-flight flush to finish.
+func (q *indexQueue) stop() {
+	q.mu.Lock()
+	q.closed = true
+	if q.timer != nil {
+		q.timer.Stop()
+		q.timer = nil
+	}
+	q.mu.Unlock()
+	q.flushMu.Lock()
+	//lint:ignore SA2001 the empty critical section is a barrier: it waits for a flush in progress.
+	q.flushMu.Unlock()
 }

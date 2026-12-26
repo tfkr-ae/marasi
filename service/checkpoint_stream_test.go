@@ -9,11 +9,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -22,7 +20,6 @@ import (
 	"golang.org/x/net/http2/h2c"
 
 	"github.com/tfkr-ae/marasi"
-	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/scope"
 )
@@ -87,12 +84,7 @@ func newStreamFixture(t *testing.T, contentType string, originOf func(received c
 	origin := httptest.NewServer(h2c.NewHandler(originOf(received), &http2.Server{}))
 	t.Cleanup(origin.Close)
 
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	connection, err := db.New(filepath.Join(t.TempDir(), "project.marasi"), logger)
-	if err != nil {
-		t.Fatal(err)
-	}
-	repository := db.NewProxyRepo(connection)
+	repository := newTestRepository(t)
 	builtIn, err := repository.GetExtensions()
 	if err != nil {
 		t.Fatal(err)
@@ -211,14 +203,20 @@ type streamItem struct {
 // held waits until n stream items are held, and returns them.
 func (f *streamCheckpointFixture) held(t *testing.T, n int) []streamItem {
 	t.Helper()
+	return waitForHeldItems[streamItem](t, f.control.URL, "stream", n)
+}
+
+// waitForHeldItems waits until n items of kind are held, and returns them.
+func waitForHeldItems[T any](t *testing.T, controlURL, kind string, n int) []T {
+	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		response, err := http.Get(f.control.URL + "/checkpoint?kind=stream")
+		response, err := http.Get(controlURL + "/checkpoint?kind=" + kind)
 		if err != nil {
 			t.Fatal(err)
 		}
 		var list struct {
-			Items []streamItem `json:"items"`
+			Items []T `json:"items"`
 		}
 		err = json.NewDecoder(response.Body).Decode(&list)
 		response.Body.Close()
@@ -229,7 +227,7 @@ func (f *streamCheckpointFixture) held(t *testing.T, n int) []streamItem {
 			return list.Items
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("held stream items\nwanted:\n%d\ngot:\n%+v", n, list.Items)
+			t.Fatalf("held %s items\nwanted:\n%d\ngot:\n%+v", kind, n, list.Items)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -250,28 +248,7 @@ type trailerItem struct {
 // heldTrailers waits until n trailer items are held, and returns them.
 func (f *streamCheckpointFixture) heldTrailers(t *testing.T, n int) []trailerItem {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		response, err := http.Get(f.control.URL + "/checkpoint?kind=trailer")
-		if err != nil {
-			t.Fatal(err)
-		}
-		var list struct {
-			Items []trailerItem `json:"items"`
-		}
-		err = json.NewDecoder(response.Body).Decode(&list)
-		response.Body.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(list.Items) == n {
-			return list.Items
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("held trailer items\nwanted:\n%d\ngot:\n%+v", n, list.Items)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	return waitForHeldItems[trailerItem](t, f.control.URL, "trailer", n)
 }
 
 // receive waits for the origin to receive a message.

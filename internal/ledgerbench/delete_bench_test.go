@@ -3,12 +3,10 @@
 package ledgerbench_test
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"testing"
 	"time"
@@ -20,27 +18,6 @@ import (
 	"github.com/tfkr-ae/marasi/internal/ledgerbench"
 	"github.com/tfkr-ae/marasi/service"
 )
-
-// evenlySpread returns count pair ids spread evenly over the project at
-// path, oldest first.
-func evenlySpread(b *testing.B, path string, count int) []uuid.UUID {
-	b.Helper()
-	conn, err := db.New(path, quiet())
-	if err != nil {
-		b.Fatal(err)
-	}
-	defer conn.Close()
-	var ids []uuid.UUID
-	if err := conn.Reader().Select(&ids, `SELECT id FROM request ORDER BY id`); err != nil {
-		b.Fatal(err)
-	}
-	step := max(1, len(ids)/count)
-	out := make([]uuid.UUID, 0, count)
-	for i := 0; i < len(ids) && len(out) < count; i += step {
-		out = append(out, ids[i])
-	}
-	return out
-}
 
 // contiguous returns the count oldest pair ids in the project at path, a
 // run of adjacent rows.
@@ -83,16 +60,17 @@ func BenchmarkDelete(b *testing.B) {
 		ids    []uuid.UUID
 		target ledgerbench.Target
 	}{
-		{"25-ids-200", evenlySpread(b, p.path, 200), ledgerbench.Target{Max: ms(1000)}},
-		{"25-ids-10k-contiguous", contiguous(b, p.path, min(10_000, p.manifest.Pairs/2)), ledgerbench.Target{Max: 3 * time.Second, Pathological: true}},
-		{"25-ids-10k-spread", evenlySpread(b, p.path, min(10_000, p.manifest.Pairs/2)), ledgerbench.Target{Max: 6 * time.Second, Pathological: true}},
+		{"25-ids-200", spreadIDs(b, p.path, 200, ""), ledgerbench.Target{Max: ms(1000)}},
+		{"25-ids-10k-contiguous", contiguous(b, p.path, min(10_000, p.manifest.Pairs/2)), ledgerbench.Target{Max: 3 * time.Second}},
+		{"25-ids-10k-spread", spreadIDs(b, p.path, min(10_000, p.manifest.Pairs/2), ""), ledgerbench.Target{Max: 6 * time.Second}},
 	}
 	for _, c := range cases {
 		sel := domain.Selection{IDs: c.ids}
-		body, err := json.Marshal(map[string]any{"selection": map[string]any{"ids": c.ids}})
+		data, err := json.Marshal(map[string]any{"selection": map[string]any{"ids": c.ids}})
 		if err != nil {
 			b.Fatal(err)
 		}
+		body := string(data)
 		run := map[string]func(repo *db.Repository, server http.Handler) error{
 			"repo": func(repo *db.Repository, _ http.Handler) error {
 				count, err := repo.DeleteTraffic(sel)
@@ -102,12 +80,7 @@ func BenchmarkDelete(b *testing.B) {
 				return err
 			},
 			"service": func(_ *db.Repository, server http.Handler) error {
-				response := httptest.NewRecorder()
-				server.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/traffic/bulk/delete", bytes.NewReader(body)))
-				if response.Code != http.StatusOK {
-					return fmt.Errorf("POST /traffic/bulk/delete: %d %s", response.Code, response.Body)
-				}
-				return nil
+				return serve(server, http.MethodPost, "/traffic/bulk/delete", body)
 			},
 		}
 		for _, via := range []string{"repo", "service"} {

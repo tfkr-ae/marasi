@@ -4,10 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -24,11 +21,7 @@ import (
 // pairs into it. While it stays open its pairs sit in its -wal.
 func openProjectWithPairs(t *testing.T, path string, pairs int) *db.Repository {
 	t.Helper()
-	connection, err := db.New(path, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatalf("opening %s: %v", path, err)
-	}
-	repository := db.NewProxyRepo(connection)
+	repository := openTestRepository(t, path)
 	for range pairs {
 		id := uuid.Must(uuid.NewV7())
 		request := &domain.ProxyRequest{
@@ -84,11 +77,7 @@ func writeCrashedProject(t *testing.T, path string, pairs int) {
 // count, which shows the project is a valid database Marasi can open.
 func pairsInProject(t *testing.T, path string) int {
 	t.Helper()
-	connection, err := db.New(path, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatalf("opening %s: %v", path, err)
-	}
-	repository := db.NewProxyRepo(connection)
+	repository := openTestRepository(t, path)
 	defer repository.Close()
 	counts, err := repository.DashboardCounts()
 	if err != nil {
@@ -127,16 +116,6 @@ func dirNames(t *testing.T, dir string) []string {
 	return names
 }
 
-// assertProjectActionError checks a project action's refusal code; its
-// message names the cause, which the code already identifies.
-func assertProjectActionError(t *testing.T, response *httptest.ResponseRecorder, status int, code string) {
-	t.Helper()
-	var body controlRefusalBody
-	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil || response.Code != status || body.Error != code || body.Message == "" {
-		t.Fatalf("\nwanted:\n%d %s with a message\ngot:\n%d %s", status, code, response.Code, response.Body.String())
-	}
-}
-
 // nextProjectEvent returns the next event subscriber receives, failing after a
 // second.
 func nextProjectEvent(t *testing.T, subscriber *eventSubscriber) serviceEvent {
@@ -159,7 +138,7 @@ func TestProjectRename(t *testing.T) {
 		subscriber := server.events.subscribe()
 		defer server.events.unsubscribe(subscriber)
 
-		response := requestListener(t, server, http.MethodPost, "/project/rename", `{"name":"alpha","new_name":" beta.marasi "}`)
+		response := requestControlAPI(server, http.MethodPost, "/project/rename", `{"name":"alpha","new_name":" beta.marasi "}`)
 		beta := filepath.Join(projectsDir, "beta.marasi")
 		if want := fmt.Sprintf("{\"name\":\"beta\",\"project\":%q}\n", beta); response.Code != http.StatusOK || response.Body.String() != want {
 			t.Fatalf("\nwanted:\n200 %s\ngot:\n%d %s", want, response.Code, response.Body.String())
@@ -186,7 +165,7 @@ func TestProjectRename(t *testing.T) {
 		}
 		writeProjectWithPairs(t, filepath.Join(dir, "old.marasi"), 2)
 
-		response := requestListener(t, server, http.MethodPost, "/project/rename", fmt.Sprintf(`{"path":%q,"new_name":"new"}`, filepath.Join(dir, "old.marasi")))
+		response := requestControlAPI(server, http.MethodPost, "/project/rename", fmt.Sprintf(`{"path":%q,"new_name":"new"}`, filepath.Join(dir, "old.marasi")))
 		if want := fmt.Sprintf("{\"name\":\"new\",\"project\":%q}\n", filepath.Join(dir, "new.marasi")); response.Code != http.StatusOK || response.Body.String() != want {
 			t.Fatalf("\nwanted:\n200 %s\ngot:\n%d %s", want, response.Code, response.Body.String())
 		}
@@ -207,7 +186,7 @@ func TestProjectRename(t *testing.T) {
 			t.Skipf("creating symlink: %v", err)
 		}
 
-		response := requestListener(t, server, http.MethodPost, "/project/rename", `{"name":"alias","new_name":"renamed"}`)
+		response := requestControlAPI(server, http.MethodPost, "/project/rename", `{"name":"alias","new_name":"renamed"}`)
 		if want := fmt.Sprintf("{\"name\":\"renamed\",\"project\":%q}\n", target); response.Code != http.StatusOK || response.Body.String() != want {
 			t.Fatalf("\nwanted:\n200 %s\ngot:\n%d %s", want, response.Code, response.Body.String())
 		}
@@ -235,7 +214,7 @@ func TestProjectDuplicate(t *testing.T) {
 		subscriber := server.events.subscribe()
 		defer server.events.unsubscribe(subscriber)
 
-		response := requestListener(t, server, http.MethodPost, "/project/duplicate", `{"name":"source","new_name":"copy"}`)
+		response := requestControlAPI(server, http.MethodPost, "/project/duplicate", `{"name":"source","new_name":"copy"}`)
 		duplicate := filepath.Join(projectsDir, "copy.marasi")
 		if want := fmt.Sprintf("{\"name\":\"copy\",\"project\":%q}\n", duplicate); response.Code != http.StatusOK || response.Body.String() != want {
 			t.Fatalf("\nwanted:\n200 %s\ngot:\n%d %s", want, response.Code, response.Body.String())
@@ -261,7 +240,7 @@ func TestProjectDuplicate(t *testing.T) {
 			t.Skipf("creating symlink: %v", err)
 		}
 
-		response := requestListener(t, server, http.MethodPost, "/project/duplicate", `{"name":"alias","new_name":"copy"}`)
+		response := requestControlAPI(server, http.MethodPost, "/project/duplicate", `{"name":"alias","new_name":"copy"}`)
 		duplicate := filepath.Join(projectsDir, "copy.marasi")
 		if response.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", response.Code, response.Body.String())
@@ -289,7 +268,7 @@ func TestProjectDelete(t *testing.T) {
 		subscriber := server.events.subscribe()
 		defer server.events.unsubscribe(subscriber)
 
-		response := requestListener(t, server, http.MethodPost, "/project/delete", `{"name":"doomed"}`)
+		response := requestControlAPI(server, http.MethodPost, "/project/delete", `{"name":"doomed"}`)
 		want := fmt.Sprintf("{\"name\":\"doomed\",\"project\":%q}\n", doomed)
 		if response.Code != http.StatusOK || response.Body.String() != want {
 			t.Fatalf("\nwanted:\n200 %s\ngot:\n%d %s", want, response.Code, response.Body.String())
@@ -309,7 +288,7 @@ func TestProjectDelete(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		response := requestListener(t, server, http.MethodPost, "/project/delete", `{"name":"damaged"}`)
+		response := requestControlAPI(server, http.MethodPost, "/project/delete", `{"name":"damaged"}`)
 		if response.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", response.Code, response.Body.String())
 		}
@@ -326,7 +305,7 @@ func TestProjectDelete(t *testing.T) {
 			t.Skipf("creating symlink: %v", err)
 		}
 
-		response := requestListener(t, server, http.MethodPost, "/project/delete", `{"name":"alias"}`)
+		response := requestControlAPI(server, http.MethodPost, "/project/delete", `{"name":"alias"}`)
 		if response.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", response.Code, response.Body.String())
 		}
@@ -361,8 +340,8 @@ func TestProjectActionRefusals(t *testing.T) {
 			t.Run("should refuse the open project", func(t *testing.T) {
 				t.Parallel()
 				server, lifecycle, _, current := newProjectManageServer(t)
-				response := requestListener(t, server, http.MethodPost, action.route, body(fmt.Sprintf(`"path":%q`, current), action.newName))
-				assertProjectActionError(t, response, http.StatusConflict, "project_is_open")
+				response := requestControlAPI(server, http.MethodPost, action.route, body(fmt.Sprintf(`"path":%q`, current), action.newName))
+				assertControlRefusal(t, response, http.StatusConflict, "project_is_open")
 				if lifecycle.Path() != current {
 					t.Fatalf("\nwanted:\n%s still open\ngot:\n%s", current, lifecycle.Path())
 				}
@@ -381,8 +360,8 @@ func TestProjectActionRefusals(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer unlock()
-				response := requestListener(t, server, http.MethodPost, action.route, body(`"name":"held"`, action.newName))
-				assertProjectActionError(t, response, http.StatusConflict, "project_already_open")
+				response := requestControlAPI(server, http.MethodPost, action.route, body(`"name":"held"`, action.newName))
+				assertControlRefusal(t, response, http.StatusConflict, "project_already_open")
 				if names := dirNames(t, projectsDir); !slices.Equal(names, []string{"held.marasi", "held.marasi.lock"}) {
 					t.Fatalf("\nwanted:\nthe held project untouched\ngot:\n%v", names)
 				}
@@ -407,8 +386,8 @@ func TestProjectActionRefusals(t *testing.T) {
 					if err := os.WriteFile(path+"-wal", []byte("keep"), 0600); err != nil {
 						t.Fatal(err)
 					}
-					response := requestListener(t, server, http.MethodPost, action.route, body(fmt.Sprintf(`"path":%q`, path), action.newName))
-					assertProjectActionError(t, response, http.StatusConflict, "not_a_project")
+					response := requestControlAPI(server, http.MethodPost, action.route, body(fmt.Sprintf(`"path":%q`, path), action.newName))
+					assertControlRefusal(t, response, http.StatusConflict, "not_a_project")
 				}
 				if names := dirNames(t, dir); !slices.Equal(names, []string{"empty.marasi", "empty.marasi-wal", "text.marasi", "text.marasi-wal"}) {
 					t.Fatalf("\nwanted:\nthe files untouched\ngot:\n%v", names)
@@ -418,15 +397,15 @@ func TestProjectActionRefusals(t *testing.T) {
 			t.Run("should refuse a missing project", func(t *testing.T) {
 				t.Parallel()
 				server, _, projectsDir, _ := newProjectManageServer(t)
-				response := requestListener(t, server, http.MethodPost, action.route, body(`"name":"missing"`, action.newName))
-				assertProjectActionError(t, response, http.StatusNotFound, "project_not_found")
-				response = requestListener(t, server, http.MethodPost, action.route, body(fmt.Sprintf(`"path":%q`, filepath.Join(t.TempDir(), "missing.marasi")), action.newName))
-				assertProjectActionError(t, response, http.StatusNotFound, "project_not_found")
+				response := requestControlAPI(server, http.MethodPost, action.route, body(`"name":"missing"`, action.newName))
+				assertControlRefusal(t, response, http.StatusNotFound, "project_not_found")
+				response = requestControlAPI(server, http.MethodPost, action.route, body(fmt.Sprintf(`"path":%q`, filepath.Join(t.TempDir(), "missing.marasi")), action.newName))
+				assertControlRefusal(t, response, http.StatusNotFound, "project_not_found")
 				if err := os.Mkdir(filepath.Join(projectsDir, "dir.marasi"), 0700); err != nil {
 					t.Fatal(err)
 				}
-				response = requestListener(t, server, http.MethodPost, action.route, body(`"name":"dir"`, action.newName))
-				assertProjectActionError(t, response, http.StatusNotFound, "project_not_found")
+				response = requestControlAPI(server, http.MethodPost, action.route, body(`"name":"dir"`, action.newName))
+				assertControlRefusal(t, response, http.StatusNotFound, "project_not_found")
 			})
 
 			invalid := []struct{ name, body string }{
@@ -453,8 +432,8 @@ func TestProjectActionRefusals(t *testing.T) {
 					t.Parallel()
 					server, _, projectsDir, _ := newProjectManageServer(t)
 					writeProjectWithPairs(t, filepath.Join(projectsDir, "alpha.marasi"), 0)
-					response := requestListener(t, server, http.MethodPost, action.route, test.body)
-					assertProjectActionError(t, response, http.StatusBadRequest, "invalid_project_request")
+					response := requestControlAPI(server, http.MethodPost, action.route, test.body)
+					assertControlRefusal(t, response, http.StatusBadRequest, "invalid_project_request")
 					if names := dirNames(t, projectsDir); !slices.Equal(names, []string{"alpha.marasi"}) {
 						t.Fatalf("\nwanted:\nalpha untouched\ngot:\n%v", names)
 					}
@@ -464,7 +443,7 @@ func TestProjectActionRefusals(t *testing.T) {
 			t.Run("should allow only POST", func(t *testing.T) {
 				t.Parallel()
 				server, _, _, _ := newProjectManageServer(t)
-				response := requestListener(t, server, http.MethodGet, action.route, "")
+				response := requestControlAPI(server, http.MethodGet, action.route, "")
 				if response.Code != http.StatusMethodNotAllowed || response.Header().Get("Allow") != http.MethodPost {
 					t.Fatalf("\nwanted:\n405 Allow: POST\ngot:\n%d %q", response.Code, response.Header().Get("Allow"))
 				}
@@ -494,8 +473,8 @@ func TestProjectActionRefusals(t *testing.T) {
 						newName = "ALPHA"
 					}
 
-					response := requestListener(t, server, http.MethodPost, route, fmt.Sprintf(`{"name":"alpha","new_name":%q}`, newName))
-					assertProjectActionError(t, response, http.StatusConflict, "project_name_taken")
+					response := requestControlAPI(server, http.MethodPost, route, fmt.Sprintf(`{"name":"alpha","new_name":%q}`, newName))
+					assertControlRefusal(t, response, http.StatusConflict, "project_name_taken")
 					if after := dirNames(t, projectsDir); !slices.Equal(before, after) {
 						t.Fatalf("\nwanted:\n%v\ngot:\n%v", before, after)
 					}
@@ -517,8 +496,8 @@ func TestProjectActionRefusals(t *testing.T) {
 				}
 				defer unlock()
 
-				response := requestListener(t, server, http.MethodPost, route, `{"name":"alpha","new_name":"opening"}`)
-				assertProjectActionError(t, response, http.StatusConflict, "project_name_taken")
+				response := requestControlAPI(server, http.MethodPost, route, `{"name":"alpha","new_name":"opening"}`)
+				assertControlRefusal(t, response, http.StatusConflict, "project_name_taken")
 				if names := dirNames(t, projectsDir); !slices.Equal(names, []string{"alpha.marasi", "opening.marasi.lock"}) {
 					t.Fatalf("\nwanted:\nalpha untouched\ngot:\n%v", names)
 				}
@@ -610,7 +589,7 @@ func TestListProjectsPairs(t *testing.T) {
 		server, _, projectsDir, _ := newProjectManageServer(t)
 		writeProjectWithPairs(t, filepath.Join(projectsDir, "listed.marasi"), 2)
 
-		response := requestListener(t, server, http.MethodGet, "/project/list", "")
+		response := requestControlAPI(server, http.MethodGet, "/project/list", "")
 		var list ProjectList
 		if err := json.Unmarshal(response.Body.Bytes(), &list); err != nil || response.Code != http.StatusOK || len(list.Items) != 1 || list.Items[0].Pairs == nil || *list.Items[0].Pairs != 2 {
 			t.Fatalf("\nwanted:\n200 with listed at 2 pairs\ngot:\n%d %s", response.Code, response.Body.String())

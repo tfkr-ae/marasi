@@ -3,8 +3,6 @@ package service
 import (
 	"encoding/json"
 	"fmt"
-	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -73,12 +71,7 @@ func createLogbookRecord(t *testing.T, server *Server, resource, body string) st
 func TestLogbookFullLists(t *testing.T) {
 	t.Parallel()
 
-	conn, err := db.New(t.TempDir()+"/logbook.marasi", slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	repo := &countingReportingRepo{Repository: db.NewProxyRepo(conn)}
+	repo := &countingReportingRepo{Repository: newTestRepository(t)}
 	server := newTestServer(&marasi.Proxy{ReportingRepo: repo, TrafficRepo: repo.Repository}, func() {})
 
 	// Three requests, inserted out of time order, so a list that does not

@@ -107,7 +107,6 @@ type storedStreamMessage struct {
 	ID                  uuid.UUID      `db:"id"`
 	RequestID           uuid.UUID      `db:"request_id"`
 	Direction           string         `db:"direction"`
-	Framing             string         `db:"framing"`
 	Payload             []byte         `db:"payload"`
 	Compressed          bool           `db:"compressed"`
 	Metadata            sql.NullString `db:"metadata"`
@@ -126,18 +125,6 @@ type streamMessageTextInput struct {
 	RequestRaw          []byte
 	ResponseRaw         []byte
 	ResponseContentType string
-}
-
-func (m storedStreamMessage) textInput() streamMessageTextInput {
-	return streamMessageTextInput{
-		Payload:             m.Payload,
-		Compressed:          m.Compressed,
-		Direction:           m.Direction,
-		Metadata:            m.Metadata,
-		RequestRaw:          m.RequestRaw,
-		ResponseRaw:         m.ResponseRaw,
-		ResponseContentType: m.ResponseContentType.String,
-	}
 }
 
 // webSocketMessageIndexPayload returns the indexed payload text of a WebSocket
@@ -323,24 +310,20 @@ func prepareWebSocketMessageIndex(q sqlx.Ext, id uuid.UUID) (preparedMessageInde
 	if err != nil {
 		return preparedMessageIndex{}, fmt.Errorf("reading metadata of websocket message %s: %w", id, err)
 	}
-	payload, err := messagePayloadColumn.webSocketText(msg.Payload, msg.Metadata)
-	if err != nil {
-		return preparedMessageIndex{}, fmt.Errorf("reading payload of websocket message %s: %w", id, err)
-	}
 	connID := msg.ConnectionID
 	return preparedMessageIndex{
 		kind:         messageKindWebSocket,
 		messageID:    msg.ID,
 		requestID:    msg.RequestID,
 		connectionID: &connID,
-		payload:      payload,
+		payload:      webSocketMessageIndexPayload(msg.Payload),
 		metadata:     metadata,
 	}, nil
 }
 
 func prepareStreamMessageIndex(q sqlx.Ext, id uuid.UUID) (preparedMessageIndex, error) {
 	var msg storedStreamMessage
-	err := sqlx.Get(q, &msg, `SELECT m.id, m.request_id, m.direction, m.framing, m.payload, m.compressed, m.metadata,
+	err := sqlx.Get(q, &msg, `SELECT m.id, m.request_id, m.direction, m.payload, m.compressed, m.metadata,
 			r.request_raw, r.response_raw, r.content_type
 		FROM stream_messages m
 		JOIN request r ON r.id = m.request_id
@@ -348,21 +331,18 @@ func prepareStreamMessageIndex(q sqlx.Ext, id uuid.UUID) (preparedMessageIndex, 
 	if err != nil {
 		return preparedMessageIndex{}, fmt.Errorf("reading stream message %s to index: %w", id, err)
 	}
-	in := msg.textInput()
-	metadata, err := messageMetadataColumn.streamText(in)
+	metadata, meta, err := parseMessageMetadata(msg.Metadata)
 	if err != nil {
 		return preparedMessageIndex{}, fmt.Errorf("reading metadata of stream message %s: %w", id, err)
 	}
-	payload, err := messagePayloadColumn.streamText(in)
-	if err != nil {
-		return preparedMessageIndex{}, fmt.Errorf("reading payload of stream message %s: %w", id, err)
-	}
-	needsResponseCheck := msg.Direction == domain.StreamDirectionResponse && len(msg.ResponseRaw) == 0 && msg.ResponseContentType.String == ""
+	isResponse := msg.Direction == domain.StreamDirectionResponse
+	contentType := stream.HeadContentType(msg.RequestRaw, msg.ResponseRaw, msg.ResponseContentType.String, isResponse)
+	needsResponseCheck := isResponse && len(msg.ResponseRaw) == 0 && msg.ResponseContentType.String == ""
 	return preparedMessageIndex{
 		kind:               messageKindStream,
 		messageID:          msg.ID,
 		requestID:          msg.RequestID,
-		payload:            payload,
+		payload:            streamMessageIndexPayload(contentType, msg.Payload, msg.Compressed, meta),
 		metadata:           metadata,
 		needsResponseCheck: needsResponseCheck,
 	}, nil

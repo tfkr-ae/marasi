@@ -369,14 +369,6 @@ func reportExportField(t *testing.T, rendered, name string) string {
 func TestReportExportRendersOpenProject(t *testing.T) {
 	t.Parallel()
 
-	configDir := t.TempDir()
-	generator, err := report.NewGenerator(nil, report.WithConfigDir(configDir))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(configDir, "templates", "fixture.md"), []byte(reportExportFixture), 0600); err != nil {
-		t.Fatal(err)
-	}
 	caseID := uuid.MustParse("01938032-1b17-7243-b035-e6a9f4645904")
 	repo := &stubExportReporting{
 		findings: []*domain.Finding{
@@ -385,11 +377,7 @@ func TestReportExportRendersOpenProject(t *testing.T) {
 		},
 		testCases: []*domain.TestCase{{Title: "Auth"}},
 	}
-	server := newTestServer(&marasi.Proxy{
-		ReportGenerator: generator,
-		ReportingRepo:   repo,
-		Scope:           scope.NewMemory(),
-	}, func() {})
+	server, _, _ := newReportExportServer(t, repo)
 	subscriber := server.events.subscribe()
 	defer server.events.unsubscribe(subscriber)
 

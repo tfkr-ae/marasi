@@ -10,22 +10,11 @@ import (
 	"github.com/google/uuid"
 )
 
-func registryTestUUID(t *testing.T) uuid.UUID {
-	t.Helper()
-
-	id, err := uuid.NewV7()
-	if err != nil {
-		t.Fatalf("creating UUID: %v", err)
-	}
-
-	return id
-}
-
 func TestRegistry_GetByRequestID(t *testing.T) {
 	registry := NewRegistry()
 	connection := &Connection{
-		ID:        registryTestUUID(t),
-		RequestID: registryTestUUID(t),
+		ID:        uuid.Must(uuid.NewV7()),
+		RequestID: uuid.Must(uuid.NewV7()),
 	}
 
 	if err := registry.Add(connection); err != nil {
@@ -67,7 +56,7 @@ func TestRegistry_AddNilConnection(t *testing.T) {
 
 func TestRegistry_AddDuplicateConnection(t *testing.T) {
 	registry := NewRegistry()
-	id := registryTestUUID(t)
+	id := uuid.Must(uuid.NewV7())
 	first := &Connection{ID: id}
 	second := &Connection{ID: id}
 
@@ -93,9 +82,9 @@ func TestRegistry_AddDuplicateConnection(t *testing.T) {
 
 func TestRegistry_AddDuplicateRequest(t *testing.T) {
 	registry := NewRegistry()
-	requestID := registryTestUUID(t)
-	first := &Connection{ID: registryTestUUID(t), RequestID: requestID}
-	second := &Connection{ID: registryTestUUID(t), RequestID: requestID}
+	requestID := uuid.Must(uuid.NewV7())
+	first := &Connection{ID: uuid.Must(uuid.NewV7()), RequestID: requestID}
+	second := &Connection{ID: uuid.Must(uuid.NewV7()), RequestID: requestID}
 
 	if err := registry.Add(first); err != nil {
 		t.Fatalf("Add() returned unexpected error: %v", err)
@@ -119,12 +108,12 @@ func TestRegistry_AddDuplicateRequest(t *testing.T) {
 
 func TestRegistry_Remove(t *testing.T) {
 	registry := NewRegistry()
-	connection := &Connection{ID: registryTestUUID(t)}
+	connection := &Connection{ID: uuid.Must(uuid.NewV7())}
 	if err := registry.Add(connection); err != nil {
 		t.Fatalf("Add() returned unexpected error: %v", err)
 	}
 
-	registry.Remove(registryTestUUID(t))
+	registry.Remove(uuid.Must(uuid.NewV7()))
 	got, exists := registry.Get(connection.ID)
 	if !exists {
 		t.Fatalf("\nwanted connection exists after removing missing ID:\n%v\ngot:\n%v", true, exists)
@@ -149,19 +138,17 @@ func TestRegistry_ConcurrentAccess(t *testing.T) {
 	registry := NewRegistry()
 	connections := make([]*Connection, connectionCount)
 	for i := range connections {
-		connections[i] = &Connection{ID: registryTestUUID(t)}
+		connections[i] = &Connection{ID: uuid.Must(uuid.NewV7())}
 	}
 
 	errorsChannel := make(chan error, connectionCount)
 	var waitGroup sync.WaitGroup
 	for _, connection := range connections {
-		waitGroup.Add(1)
-		go func() {
-			defer waitGroup.Done()
+		waitGroup.Go(func() {
 			if err := registry.Add(connection); err != nil {
 				errorsChannel <- err
 			}
-		}()
+		})
 	}
 	waitGroup.Wait()
 	close(errorsChannel)
@@ -170,9 +157,7 @@ func TestRegistry_ConcurrentAccess(t *testing.T) {
 	}
 
 	for _, connection := range connections {
-		waitGroup.Add(1)
-		go func() {
-			defer waitGroup.Done()
+		waitGroup.Go(func() {
 			got, exists := registry.Get(connection.ID)
 			if !exists {
 				t.Errorf("\nwanted connection exists:\n%v\ngot:\n%v", true, exists)
@@ -181,16 +166,14 @@ func TestRegistry_ConcurrentAccess(t *testing.T) {
 			if got != connection {
 				t.Errorf("\nwanted connection:\n%p\ngot:\n%p", connection, got)
 			}
-		}()
+		})
 	}
 	waitGroup.Wait()
 
 	for _, connection := range connections {
-		waitGroup.Add(1)
-		go func() {
-			defer waitGroup.Done()
+		waitGroup.Go(func() {
 			registry.Remove(connection.ID)
-		}()
+		})
 	}
 	waitGroup.Wait()
 
@@ -204,8 +187,8 @@ func TestRegistry_CloseAll(t *testing.T) {
 	client := &testReadWriteCloser{}
 	upstream := &testReadWriteCloser{}
 	connection := NewConnection(
-		registryTestUUID(t),
-		registryTestUUID(t),
+		uuid.Must(uuid.NewV7()),
+		uuid.Must(uuid.NewV7()),
 		client,
 		client,
 		upstream,
@@ -277,7 +260,7 @@ func TestRegistry_CloseAllAfterTeardown(t *testing.T) {
 		}
 		registry := NewRegistry()
 		client, upstream := closedSocket(), closedSocket()
-		connection := NewConnection(registryTestUUID(t), registryTestUUID(t), client, client, upstream, nil)
+		connection := NewConnection(uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), client, client, upstream, nil)
 		if err := registry.Add(connection); err != nil {
 			t.Fatalf("Add() returned unexpected error: %v", err)
 		}

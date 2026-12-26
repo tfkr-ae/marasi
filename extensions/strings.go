@@ -12,11 +12,6 @@ func registerStringsLibrary(extension *Runtime) {
 	l := extension.LuaState
 	l.Global("marasi")
 
-	if l.IsNil(-1) {
-		l.Pop(1)
-		return
-	}
-
 	extension.newLibrary("marasi.strings", stringsLibrary())
 
 	l.SetField(-2, "strings")

@@ -15,8 +15,7 @@ import (
 // the search index is complete or still building.
 func TestTrafficRepo_BareTextReportingWalkAndIndexPlansAgree(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	ids := planPairs(t, repo, 40)
 	indexCapturedTraffic(t, repo)
@@ -111,8 +110,7 @@ func TestTrafficRepo_BareTextReportingWalkAndIndexPlansAgree(t *testing.T) {
 // non-FTS5 independence for explicit finding and test case queries.
 func TestTrafficRepo_ReportingEdgeCases(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	insertPair := func(path string) uuid.UUID {
 		t.Helper()

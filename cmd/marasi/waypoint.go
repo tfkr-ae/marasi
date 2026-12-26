@@ -52,8 +52,7 @@ var waypointListCmd = &cobra.Command{
 			return err
 		}
 		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(body)
-			return err
+			return writeJSONBody(cmd, body)
 		}
 		return writeWaypointList(body, cmd.OutOrStdout())
 	},
@@ -72,12 +71,7 @@ var waypointAddCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(response)
-		} else {
-			_, err = fmt.Fprintf(cmd.ErrOrStderr(), "waypoint %s added\n", strings.TrimSpace(waypointHostname))
-		}
-		return err
+		return writeConfirmation(cmd, response, "waypoint %s added\n", strings.TrimSpace(waypointHostname))
 	},
 }
 
@@ -94,7 +88,7 @@ var waypointUpdateCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		return writeWaypointMutationResult(cmd, response, "waypoint "+strings.TrimSpace(waypointHostname)+" updated")
+		return writeConfirmation(cmd, response, "waypoint %s updated\n", strings.TrimSpace(waypointHostname))
 	},
 }
 
@@ -111,21 +105,12 @@ var waypointRemoveCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		return writeWaypointMutationResult(cmd, response, "waypoint "+strings.TrimSpace(waypointHostname)+" removed")
+		return writeConfirmation(cmd, response, "waypoint %s removed\n", strings.TrimSpace(waypointHostname))
 	},
 }
 
 func runWaypointRequest(cmd *cobra.Command, method string, body []byte, operation string) ([]byte, error) {
 	return runControlRequest(cmd, method, "/waypoint", operation, body)
-}
-
-func writeWaypointMutationResult(cmd *cobra.Command, response []byte, confirmation string) error {
-	if jsonOutput {
-		_, err := cmd.OutOrStdout().Write(response)
-		return err
-	}
-	_, err := fmt.Fprintln(cmd.ErrOrStderr(), confirmation)
-	return err
 }
 
 func writeWaypointList(body []byte, stdout io.Writer) error {

@@ -2,7 +2,7 @@
 
 package db
 
-// Ticket 24: query-mode sitemap levels, the way marasi-app reads them. It
+// Query-mode sitemap levels, the way marasi-app reads them. It
 // opens the project named by MARASI_BENCH_PROJECT in place, so point it at
 // a clone (cp -c), never at a shared fixture. Run it by hand:
 //
@@ -24,10 +24,13 @@ import (
 	"github.com/tfkr-ae/marasi/domain"
 )
 
-// sitemapBenchLevels are the open levels the ticket measures.
+// sitemapBenchLevels are the open levels the sitemap benchmarks measure.
 var sitemapBenchLevels = []string{"", "https://app.example.com", "https://app.example.com/api", "https://app.example.com/api/v2"}
 
-func BenchmarkSitemapQuery(b *testing.B) {
+// openSitemapBenchProject opens the project MARASI_BENCH_PROJECT names, and
+// returns it with its newest pair.
+func openSitemapBenchProject(b *testing.B) (*Repository, uuid.UUID) {
+	b.Helper()
 	source := os.Getenv("MARASI_BENCH_PROJECT")
 	if source == "" {
 		b.Skip("MARASI_BENCH_PROJECT is not set")
@@ -37,22 +40,19 @@ func BenchmarkSitemapQuery(b *testing.B) {
 		b.Fatalf("opening: %v", err)
 	}
 	repo := NewProxyRepo(conn)
-	defer repo.Close()
+	b.Cleanup(func() { repo.Close() })
 	var asOf uuid.UUID
 	if err := repo.reader.Get(&asOf, `SELECT id FROM request ORDER BY id DESC LIMIT 1`); err != nil {
 		b.Fatal(err)
 	}
-	var sparse string
-	if err := repo.reader.Get(&sparse, `SELECT host FROM request WHERE host LIKE '%.internal.corp' GROUP BY host ORDER BY count(*) LIMIT 1`); err != nil {
-		b.Fatal(err)
-	}
-	queries := []string{`status_code >= 500`, `host = "` + sparse + `"`, `host = "app.example.com"`, `son`}
-	if only := os.Getenv("MARASI_BENCH_QUERY"); only != "" {
-		queries = []string{only}
-	}
+	return repo, asOf
+}
+
+// sitemapBenchReporter returns a func that times 20 calls and prints their
+// p50 and p95.
+func sitemapBenchReporter(b *testing.B) func(string, func() error) {
 	const rounds = 20
-	ctx := context.Background()
-	report := func(name string, call func() error) {
+	return func(name string, call func() error) {
 		var times []time.Duration
 		for range rounds {
 			started := time.Now()
@@ -64,6 +64,20 @@ func BenchmarkSitemapQuery(b *testing.B) {
 		slices.Sort(times)
 		fmt.Fprintf(os.Stderr, "%-75s p50 %8.2fms p95 %8.2fms\n", name, ms(times[len(times)/2]), ms(times[len(times)*95/100]))
 	}
+}
+
+func BenchmarkSitemapQuery(b *testing.B) {
+	repo, asOf := openSitemapBenchProject(b)
+	var sparse string
+	if err := repo.reader.Get(&sparse, `SELECT host FROM request WHERE host LIKE '%.internal.corp' GROUP BY host ORDER BY count(*) LIMIT 1`); err != nil {
+		b.Fatal(err)
+	}
+	queries := []string{`status_code >= 500`, `host = "` + sparse + `"`, `host = "app.example.com"`, `son`}
+	if only := os.Getenv("MARASI_BENCH_QUERY"); only != "" {
+		queries = []string{only}
+	}
+	ctx := context.Background()
+	report := sitemapBenchReporter(b)
 	for _, text := range queries {
 		selection := &domain.SelectionQuery{Text: text, AsOf: asOf}
 		for _, node := range sitemapBenchLevels {

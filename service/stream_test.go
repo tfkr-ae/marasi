@@ -2,15 +2,12 @@ package service
 
 import (
 	"encoding/json"
-	"io"
-	"log/slog"
 	"net/http"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
-	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
@@ -37,12 +34,7 @@ type streamMessagePage struct {
 func TestStreamMessageRoutes(t *testing.T) {
 	t.Parallel()
 
-	conn, err := db.New(t.TempDir()+"/stream.marasi", slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	repo := db.NewProxyRepo(conn)
+	repo := newTestRepository(t)
 	server := newTestServer(&marasi.Proxy{TrafficRepo: repo, StreamRepo: repo}, func() {})
 
 	pair, err := uuid.NewV7()
@@ -144,8 +136,9 @@ func TestStreamMessageRoutes(t *testing.T) {
 		}{{decoded, "1:VARINT 1\n"}, {raw, nil}, {failed, nil}} {
 			var item map[string]any
 			response := requestControlAPI(server, http.MethodGet, path+"/"+test.id.String(), "")
-			if json.Unmarshal(response.Body.Bytes(), &item) != nil || item["text"] != test.text {
-				t.Errorf("the text form of %s\nwanted:\n%v\ngot:\n%s", test.id, test.text, response.Body)
+			err := json.Unmarshal(response.Body.Bytes(), &item)
+			if text, ok := item["text"]; response.Code != http.StatusOK || err != nil || !ok || text != test.text {
+				t.Errorf("the text form of %s\nwanted:\n200 %v\ngot:\n%d %s", test.id, test.text, response.Code, response.Body)
 			}
 		}
 	})

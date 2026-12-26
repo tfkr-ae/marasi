@@ -19,6 +19,17 @@ func watchedPipe(t *testing.T) (*WatchedStream, net.Conn) {
 	return NewWatchedStream(local), peer
 }
 
+// readSignaller signals reads each time a Read starts.
+type readSignaller struct {
+	io.ReadWriteCloser
+	reads chan<- struct{}
+}
+
+func (r readSignaller) Read(p []byte) (int, error) {
+	r.reads <- struct{}{}
+	return r.ReadWriteCloser.Read(p)
+}
+
 func encodeFrame(t *testing.T, frame Frame) []byte {
 	t.Helper()
 	var buffer bytes.Buffer
@@ -79,15 +90,18 @@ func TestWatchedStream(t *testing.T) {
 
 	t.Run("should not report a peer that closes after a Read took its close frame", func(t *testing.T) {
 		stream, peer := watchedPipe(t)
+		reads := make(chan struct{}, 2)
+		stream.ReadWriteCloser = readSignaller{stream.ReadWriteCloser, reads}
 		reported := make(chan struct{}, 1)
 		stream.Watch(func() { reported <- struct{}{} })
+		<-reads
 
 		closeFrame := encodeFrame(t, Frame{Fin: true, Opcode: OpClose, Payload: []byte{0x03, 0xea}})
 		if _, err := peer.Write(closeFrame); err != nil {
 			t.Fatalf("writing: %v", err)
 		}
-		// Let the watch store the close frame and start its next read.
-		time.Sleep(20 * time.Millisecond)
+		// The watch starts its next read once it has stored the close frame.
+		<-reads
 		got := make([]byte, len(closeFrame))
 		if _, err := io.ReadFull(stream, got); err != nil {
 			t.Fatalf("reading the close frame: %v", err)

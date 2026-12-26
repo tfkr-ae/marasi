@@ -8,7 +8,6 @@ import (
 
 	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/domain"
-	"github.com/tfkr-ae/marasi/protoschema"
 )
 
 // protoSchemaFetchRequest fetches a schema from an origin's reflection
@@ -67,25 +66,8 @@ func addProtoSchemaFetchRoute(mux routeMux, proxy *marasi.Proxy, events *eventBr
 		}
 
 		originName := origin.Scheme + "://" + origin.Host
-		schema, change, err := proxy.AddProtoSchema(domain.ProtoSchema{
+		addProtoSchema(w, r, proxy, events, domain.ProtoSchema{
 			Name: name, Kind: domain.ProtoSchemaFromReflection, Origin: originName, DescriptorSet: set,
-		})
-		var clash *protoschema.ClashError
-		switch {
-		case errors.As(err, &clash):
-			writeRefusal(w, r, http.StatusConflict, "proto_schema_clash", clash.Error())
-			return
-		case errors.Is(err, protoschema.ErrInvalidDescriptorSet):
-			writeRefusal(w, r, http.StatusBadGateway, "proto_fetch_failed", err.Error())
-			return
-		case errors.Is(err, marasi.ErrProtoSchemaRepoNotFound):
-			writeRefusal(w, r, http.StatusNotFound, "not_found", "no project is open")
-			return
-		case err != nil:
-			writeRefusal(w, r, http.StatusInternalServerError, "internal_server_error", err.Error())
-			return
-		}
-		events.publish("proto.schema.changed", protoSchemaChangedEvent{Name: name, Change: change})
-		writeJSON(w, r, http.StatusOK, protoSchemaAdded{protoSchemaDetail: protoSchemaDetailOf(schema), Change: change})
+		}, http.StatusBadGateway, "proto_fetch_failed")
 	})
 }

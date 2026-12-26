@@ -22,7 +22,7 @@ STATICCHECK := honnef.co/go/tools/cmd/staticcheck@v0.8.2
 
 .DEFAULT_GOAL := build
 
-.PHONY: build all test lint check clean install uninstall help conformance conformance-baseline conformance-update-known autobahn autobahn-baseline $(TARGETS)
+.PHONY: build all test lint check clean install uninstall help conformance conformance-baseline conformance-update-score autobahn autobahn-baseline $(TARGETS)
 
 # Conformance harness (Docker). See `make help`.
 # The suites that are required checks; autobahn runs on its own.
@@ -49,9 +49,7 @@ help:
 		'make conformance     conformance harness: run the suites (Docker) directly and' \
 		'                     through Marasi, and score each case against its direct baseline' \
 		'                     and deviations.json in internal/conformance/baselines/<suite>/.' \
-		'                     Exits non-zero on a new deviation (listed in no entry), a known' \
-		'                     deviation that went away (its cases ran and Marasi now matches' \
-		'                     the baseline: remove the entry or run conformance-update-known)' \
+		'                     Exits non-zero on a new deviation (listed in no entry)' \
 		'                     or a stale entry: one that matched nothing although a run' \
 		'                     and target it lists ran (with CASES, EXCLUDE or APPROACHES set,' \
 		'                     only one that covers a case that ran). SUITES defaults to the' \
@@ -74,9 +72,7 @@ help:
 		'                     conformance workflow (the h1, h2 and streams jobs are required checks).' \
 		'make conformance-baseline  rerun the selected cases with no proxy and merge them' \
 		'                     into the direct baselines' \
-		'make conformance-update-known  run, then rewrite the known entries of' \
-		'                     deviations.json (adds new deviations, narrows or removes' \
-		'                     went-away ones) and score.json; accepted entries are never touched.' \
+		'make conformance-update-score  run, then merge the scores into score.json.' \
 		'                     Review the diff before you commit it' \
 		'make autobahn        make conformance SUITES=autobahn' \
 		'make autobahn-baseline  make conformance-baseline SUITES=autobahn' \
@@ -117,8 +113,8 @@ conformance: build linux-$(LINUX_ARCH)
 conformance-baseline:
 	$(CONFORMANCE) $(CONFORMANCE_FLAGS) -suites '$(SUITES)' -runs direct
 
-conformance-update-known: build linux-$(LINUX_ARCH)
-	$(CONFORMANCE) $(CONFORMANCE_FLAGS) -suites '$(SUITES)' -runs '$(RUNS)' -update-known
+conformance-update-score: build linux-$(LINUX_ARCH)
+	$(CONFORMANCE) $(CONFORMANCE_FLAGS) -suites '$(SUITES)' -runs '$(RUNS)' -update-score
 
 # The autobahn aliases are the conformance targets with SUITES=autobahn.
 autobahn: SUITES = autobahn

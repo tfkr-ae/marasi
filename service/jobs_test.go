@@ -24,7 +24,7 @@ type listedJob struct {
 
 func listJobs(t *testing.T, server *Server) []listedJob {
 	t.Helper()
-	response := requestListener(t, server, http.MethodGet, "/jobs", "")
+	response := requestControlAPI(server, http.MethodGet, "/jobs", "")
 	if response.Code != http.StatusOK {
 		t.Fatalf("listing jobs: %d %s", response.Code, response.Body.String())
 	}
@@ -216,7 +216,7 @@ func TestJobs(t *testing.T) {
 		}
 		pacer := paceIndexBuild(lifecycle, path)
 
-		response := requestListener(t, server, http.MethodPost, "/jobs/annotation_index/rebuild", "")
+		response := requestControlAPI(server, http.MethodPost, "/jobs/annotation_index/rebuild", "")
 		if response.Code != http.StatusAccepted {
 			t.Fatalf("\nwanted:\n202\ngot:\n%d %s", response.Code, response.Body.String())
 		}
@@ -249,7 +249,7 @@ func TestJobs(t *testing.T) {
 		}
 		pacer := paceIndexBuild(lifecycle, path)
 
-		response := requestListener(t, server, http.MethodPost, "/jobs/traffic_index/rebuild", "")
+		response := requestControlAPI(server, http.MethodPost, "/jobs/traffic_index/rebuild", "")
 		if response.Code != http.StatusAccepted {
 			t.Fatalf("\nwanted:\n202\ngot:\n%d %s", response.Code, response.Body.String())
 		}
@@ -274,7 +274,7 @@ func TestJobs(t *testing.T) {
 		server, lifecycle, _ := newIndexServer(t)
 		openProjectPath(t, lifecycle, path)
 
-		response := requestListener(t, server, http.MethodPost, "/jobs/no_such_job/rebuild", "")
+		response := requestControlAPI(server, http.MethodPost, "/jobs/no_such_job/rebuild", "")
 		if response.Code != http.StatusNotFound {
 			t.Fatalf("\nwanted:\n404\ngot:\n%d %s", response.Code, response.Body.String())
 		}
@@ -293,7 +293,7 @@ func TestJobs(t *testing.T) {
 		}
 		openProjectPath(t, lifecycle, path)
 
-		response := requestListener(t, server, http.MethodPost, "/jobs/traffic_index/rebuild", "")
+		response := requestControlAPI(server, http.MethodPost, "/jobs/traffic_index/rebuild", "")
 		if response.Code != http.StatusBadRequest {
 			t.Fatalf("\nwanted:\n400\ngot:\n%d %s", response.Code, response.Body.String())
 		}

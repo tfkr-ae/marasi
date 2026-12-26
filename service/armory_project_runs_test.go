@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -69,7 +70,7 @@ func TestArmoryProjectRunList(t *testing.T) {
 	}
 	sorted := func(values []uuid.UUID) []uuid.UUID {
 		copy := slices.Clone(values)
-		slices.SortFunc(copy, func(a, b uuid.UUID) int { return compareUUID(a, b) })
+		slices.SortFunc(copy, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
 		return copy
 	}
 
@@ -163,14 +164,4 @@ func TestArmoryProjectRunList(t *testing.T) {
 		server := newTestServer(&marasi.Proxy{}, func() {})
 		assertControlAPIResponse(t, requestControlAPI(server, http.MethodGet, "/armory/run", ""), http.StatusNotFound, "{\"error\":\"not_found\"}\n")
 	})
-}
-
-func compareUUID(a, b uuid.UUID) int {
-	switch {
-	case a.String() < b.String():
-		return -1
-	case a.String() > b.String():
-		return 1
-	}
-	return 0
 }

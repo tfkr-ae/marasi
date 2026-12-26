@@ -26,27 +26,13 @@ type sitemapBody struct {
 // capture writes one responded pair to the project.
 func (p *trafficListProject) capture(t *testing.T, host, path, contentType string, status int) {
 	t.Helper()
-	id := uuid.Must(uuid.NewV7())
-	now := time.Now()
-	if err := p.repo.InsertRequest(&domain.ProxyRequest{ID: id, Scheme: "https", Method: "GET", Host: host, Path: path, Raw: []byte("GET / HTTP/1.1\r\n\r\n"), Metadata: map[string]any{}, RequestedAt: now}); err != nil {
-		t.Fatalf("inserting request: %v", err)
-	}
-	if err := p.repo.InsertResponse(&domain.ProxyResponse{ID: id, Status: "x", StatusCode: status, ContentType: contentType, Raw: []byte{}, Metadata: map[string]any{}, RespondedAt: now}); err != nil {
-		t.Fatalf("inserting response: %v", err)
-	}
+	p.insertPair(t, domain.ProxyRequest{Host: host, Path: path, Raw: []byte("GET / HTTP/1.1\r\n\r\n")},
+		domain.ProxyResponse{Status: "x", StatusCode: status, ContentType: contentType})
 }
 
 func (p *trafficListProject) sitemap(t *testing.T, query string) (*httptest.ResponseRecorder, sitemapBody) {
 	t.Helper()
-	response := httptest.NewRecorder()
-	p.server.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/traffic/sitemap"+query, nil))
-	var body sitemapBody
-	if response.Code == http.StatusOK {
-		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
-			t.Fatalf("decoding body: %v", err)
-		}
-	}
-	return response, body
+	return requestJSON[sitemapBody](t, p.server, http.MethodGet, "/traffic/sitemap"+query, "")
 }
 
 func formatSitemapItems(items []domain.SitemapChild) string {
@@ -185,7 +171,7 @@ func TestSitemapEvents(t *testing.T) {
 		server, lifecycle, subscriber := newIndexServer(t)
 		openProjectPath(t, lifecycle, path)
 
-		response := requestListener(t, server, http.MethodPost, "/jobs/sitemap/rebuild", "")
+		response := requestControlAPI(server, http.MethodPost, "/jobs/sitemap/rebuild", "")
 		if response.Code != http.StatusAccepted {
 			t.Fatalf("\nwanted:\n202\ngot:\n%d %s", response.Code, response.Body.String())
 		}
@@ -196,12 +182,21 @@ func TestSitemapEvents(t *testing.T) {
 
 	t.Run("should not announce sitemap.changed when another job is rebuilt", func(t *testing.T) {
 		path := canonicalProjectPath(t, filepath.Join(t.TempDir(), "rebuild.marasi"))
+		seedUnindexedProject(t, path, 5)
 		server, lifecycle, subscriber := newIndexServer(t)
 		openProjectPath(t, lifecycle, path)
+		// The index_body_cut job runs last, so its completion ends the first open's jobs.
+		if !jobCompleted(subscriber, domain.JobIndexCut, 30*time.Second) {
+			t.Fatal("the first build did not complete")
+		}
 
-		requestListener(t, server, http.MethodPost, "/jobs/traffic_index/rebuild", "")
-		if got := eventNamed(subscriber, "sitemap.changed", 300*time.Millisecond); got != "" {
-			t.Fatalf("\nwanted:\nno sitemap.changed\ngot:\n%q", got)
+		response := requestControlAPI(server, http.MethodPost, "/jobs/traffic_index/rebuild", "")
+		if response.Code != http.StatusAccepted {
+			t.Fatalf("\nwanted:\n202\ngot:\n%d %s", response.Code, response.Body.String())
+		}
+		events := strings.Join(eventsUntil(subscriber, "traffic.index_complete", 30*time.Second), "\n")
+		if !strings.Contains(events, "traffic.index_complete ") || strings.Contains(events, "sitemap.changed ") {
+			t.Fatalf("\nwanted:\nthe rebuild to complete with no sitemap.changed\ngot:\n%s", events)
 		}
 	})
 }

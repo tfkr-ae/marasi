@@ -14,8 +14,7 @@ import (
 func TestClientSettings(t *testing.T) {
 	t.Parallel()
 	t.Run("should get a value that was set", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		if _, err := repo.SetClientSetting("marasi-app", "ledger.exclusion", []byte(`{"types":["image/png"]}`)); err != nil {
 			t.Fatalf("wanted: nil\ngot: %v", err)
@@ -33,8 +32,7 @@ func TestClientSettings(t *testing.T) {
 	})
 
 	t.Run("should keep both keys when two writers interleave", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		const rounds = 50
 		var wg sync.WaitGroup
@@ -68,8 +66,7 @@ func TestClientSettings(t *testing.T) {
 	})
 
 	t.Run("should replace the value of an existing key", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		mustSetClientSetting(t, repo, "marasi-app", "theme", `"dark"`)
 		mustSetClientSetting(t, repo, "marasi-app", "theme", `"light"`)
@@ -84,8 +81,7 @@ func TestClientSettings(t *testing.T) {
 	})
 
 	t.Run("should report a missing key as not found", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		_, err := repo.GetClientSetting("marasi-app", "missing")
 		if !errors.Is(err, domain.ErrClientSettingNotFound) {
@@ -94,8 +90,7 @@ func TestClientSettings(t *testing.T) {
 	})
 
 	t.Run("should list one client's keys with a prefix sorted by key", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		mustSetClientSetting(t, repo, "marasi-app", "ledger.b", `2`)
 		mustSetClientSetting(t, repo, "marasi-app", "theme", `"dark"`)
@@ -126,8 +121,7 @@ func TestClientSettings(t *testing.T) {
 	})
 
 	t.Run("should list nothing as an empty slice", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		got, err := repo.ListClientSettings("marasi-app", "")
 		if err != nil {
@@ -139,8 +133,7 @@ func TestClientSettings(t *testing.T) {
 	})
 
 	t.Run("should delete a key and accept deleting a missing key", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		mustSetClientSetting(t, repo, "marasi-app", "theme", `"dark"`)
 		if err := repo.DeleteClientSetting("marasi-app", "theme"); err != nil {
@@ -157,8 +150,7 @@ func TestClientSettings(t *testing.T) {
 
 func TestClientSettingValidation(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	t.Run("should accept the edges of every rule", func(t *testing.T) {
 		for _, tc := range []struct{ name, client, key, value string }{

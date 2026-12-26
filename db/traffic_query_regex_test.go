@@ -33,8 +33,7 @@ func assertListed(t *testing.T, repo *Repository, ids map[string]uuid.UUID, quer
 // Patterns are AIP-160 strings, so a regex backslash is written \\.
 func TestTrafficRepo_ListTrafficQueryRegex(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	ids := seedQueryPairs(t, repo, queryTestPairs())
 
 	for _, test := range []struct {
@@ -97,8 +96,7 @@ func TestTrafficRepo_ListTrafficQueryRegex(t *testing.T) {
 // limits bound it.
 func TestTrafficRepo_ListTrafficQueryRegexLimits(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	ids := seedQueryPairs(t, repo, queryTestPairs())
 
 	keywords := make([]string, 60)
@@ -128,8 +126,7 @@ func TestTrafficRepo_ListTrafficQueryRegexLimits(t *testing.T) {
 // A regex counts, counts by field and selects the pairs it lists.
 func TestTrafficRepo_RegexCountAndSelection(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	ids := seedQueryPairs(t, repo, queryTestPairs())
 	all := []uuid.UUID{ids["a"], ids["b"], ids["c"], ids["d"], ids["e"]}
 
@@ -186,8 +183,7 @@ func TestTrafficRepo_RegexCountAndSelection(t *testing.T) {
 // A regex query compiles its pattern once, not once per row. Not parallel,
 // so no other test compiles a pattern while it counts.
 func TestTrafficRepo_RegexCompilesItsPatternOnce(t *testing.T) {
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	at := time.Date(2024, 1, 1, 10, 0, 0, 0, time.UTC)
 	var pairs []queryPair
 	for i := range 40 {
@@ -218,8 +214,7 @@ func TestTrafficRepo_RegexCompilesItsPatternOnce(t *testing.T) {
 // still compiles each one once: its patterns never evict each other. Not
 // parallel, so no other test compiles a pattern while it counts.
 func TestTrafficRepo_RegexCompilesManyPatternsOnce(t *testing.T) {
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	at := time.Date(2024, 1, 1, 10, 0, 0, 0, time.UTC)
 	var pairs []queryPair
 	for i := range 5 {
@@ -259,8 +254,7 @@ func TestTrafficRepo_RegexCompilesManyPatternsOnce(t *testing.T) {
 // matches and NOT includes it.
 func TestTrafficRepo_ListTrafficQueryRegexRouteProtocolAndFraming(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	ids := map[string]uuid.UUID{}
 	respond := func(id uuid.UUID, route *domain.RouteSnapshot) {
 		t.Helper()
@@ -308,8 +302,7 @@ func TestTrafficRepo_ListTrafficQueryRegexRouteProtocolAndFraming(t *testing.T) 
 // pattern ignores case.
 func TestTrafficRepo_ListTrafficQueryRegexMethodStoredInAnyCase(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	at := time.Date(2024, 1, 1, 10, 0, 0, 0, time.UTC)
 	ids := seedQueryPairs(t, repo, []queryPair{
 		{name: "l", scheme: "https", method: "post", host: "a.example.com", path: "/", requestedAt: at, statusCode: 200},
@@ -332,8 +325,7 @@ func TestTrafficRepo_ListTrafficQueryRegexMethodStoredInAnyCase(t *testing.T) {
 // string. A missing key and any other JSON value do not match.
 func TestTrafficRepo_ListTrafficQueryRegexMetadata(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	at := time.Date(2024, 1, 1, 10, 0, 0, 0, time.UTC)
 	ids := seedQueryPairs(t, repo, []queryPair{
 		{name: "d", scheme: "https", method: "GET", host: "a.example.com", path: "/", requestedAt: at, statusCode: 200,

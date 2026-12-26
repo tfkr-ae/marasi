@@ -44,45 +44,39 @@ type extensionUI struct {
 // extension marasi.gui and announces its print lines and marasi.gui calls on
 // /events, which is how a client of a service instance draws extension UI.
 func (l *listenerLifecycle) ExtensionEvents(runtime *extensions.Runtime) error {
-	return extensionEvents(l.events)(runtime)
-}
-
-func extensionEvents(events *eventBroadcaster) func(*extensions.Runtime) error {
-	return func(runtime *extensions.Runtime) error {
-		// A disabled extension still runs when called, but announces nothing
-		// (docs/adr/2026-10-06-extension-enabled-honored.md).
-		publish := func(name string, payload any) {
-			if runtime.MetadataSnapshot().Enabled {
-				events.publish(name, payload)
-			}
+	// A disabled extension still runs when called, but announces nothing
+	// (docs/adr/2026-10-06-extension-enabled-honored.md).
+	publish := func(name string, payload any) {
+		if runtime.MetadataSnapshot().Enabled {
+			l.events.publish(name, payload)
 		}
-		// ID and Name never change after the runtime is published.
-		id, name := runtime.Data.ID, runtime.Data.Name
-		err := extensions.ExtensionWithLogHandler(func(entry extensions.ExtensionLog) error {
-			publish("extension.log", extensionLogEvent{ID: id, Name: name, Time: entry.Time, Text: entry.Text})
-			return nil
-		})(runtime)
-		if err != nil {
-			return err
-		}
-		// What an enabled extension draws is kept for GET /extension/{id}/ui,
-		// so a client that joins later can draw it.
-		return extensions.WithGUI(extensions.GUI{
-			Type: extensions.ServiceGUIType,
-			Render: func(target string, schema any) {
-				if !runtime.MetadataSnapshot().Enabled {
-					return
-				}
-				runtime.KeepRender(target, schema)
-				events.publish("extension.gui.rendered", extensionGUIRenderedEvent{ID: id, Name: name, Target: target, Schema: schema})
-			},
-			Update: func(key string, value any) {
-				if !runtime.MetadataSnapshot().Enabled {
-					return
-				}
-				runtime.KeepUpdate(key, value)
-				events.publish("extension.gui.updated", extensionGUIUpdatedEvent{ID: id, Name: name, Key: key, Value: value})
-			},
-		})(runtime)
 	}
+	// ID and Name never change after the runtime is published.
+	id, name := runtime.Data.ID, runtime.Data.Name
+	err := extensions.ExtensionWithLogHandler(func(entry extensions.ExtensionLog) error {
+		publish("extension.log", extensionLogEvent{ID: id, Name: name, Time: entry.Time, Text: entry.Text})
+		return nil
+	})(runtime)
+	if err != nil {
+		return err
+	}
+	// What an enabled extension draws is kept for GET /extension/{id}/ui,
+	// so a client that joins later can draw it.
+	return extensions.WithGUI(extensions.GUI{
+		Type: extensions.ServiceGUIType,
+		Render: func(target string, schema any) {
+			if !runtime.MetadataSnapshot().Enabled {
+				return
+			}
+			runtime.KeepRender(target, schema)
+			l.events.publish("extension.gui.rendered", extensionGUIRenderedEvent{ID: id, Name: name, Target: target, Schema: schema})
+		},
+		Update: func(key string, value any) {
+			if !runtime.MetadataSnapshot().Enabled {
+				return
+			}
+			runtime.KeepUpdate(key, value)
+			l.events.publish("extension.gui.updated", extensionGUIUpdatedEvent{ID: id, Name: name, Key: key, Value: value})
+		},
+	})(runtime)
 }

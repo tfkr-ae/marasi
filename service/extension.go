@@ -2,10 +2,8 @@ package service
 
 import (
 	"cmp"
-	"database/sql"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"slices"
 	"time"
@@ -105,97 +103,61 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 	})
 
 	mux.HandleFunc("GET /extension/{id}", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseExtensionID(w, r)
+		runtime, ok := extensionFromPath(w, r, proxy)
 		if !ok {
 			return
 		}
-		runtime := findExtensionRuntime(proxy, id)
-		if runtime == nil {
-			writeExtensionError(w, r, http.StatusNotFound, "not_found")
-			return
-		}
-		settings, err := extensionSettingsFromRepository(proxy, id)
+		settings, err := extensionSettingsFromRepository(proxy, runtime.Data.ID)
 		if err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				writeExtensionError(w, r, http.StatusNotFound, "not_found")
-				return
-			}
-			writeExtensionError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeRepositoryError(w, r, err)
 			return
 		}
 		writeJSON(w, r, http.StatusOK, extensionDetailFromRuntime(runtime, settings.Settings))
 	})
 
 	mux.HandleFunc("GET /extension/{id}/logs", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseExtensionID(w, r)
+		runtime, ok := extensionFromPath(w, r, proxy)
 		if !ok {
-			return
-		}
-		runtime := findExtensionRuntime(proxy, id)
-		if runtime == nil {
-			writeExtensionError(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		writeJSON(w, r, http.StatusOK, extensionLogsFromRuntime(runtime))
 	})
 
 	mux.HandleFunc("GET /extension/{id}/settings", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseExtensionID(w, r)
+		runtime, ok := extensionFromPath(w, r, proxy)
 		if !ok {
 			return
 		}
-		runtime := findExtensionRuntime(proxy, id)
-		if runtime == nil {
-			writeExtensionError(w, r, http.StatusNotFound, "not_found")
-			return
-		}
-		settings, err := extensionSettingsFromRepository(proxy, id)
+		settings, err := extensionSettingsFromRepository(proxy, runtime.Data.ID)
 		if err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				writeExtensionError(w, r, http.StatusNotFound, "not_found")
-				return
-			}
-			writeExtensionError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeRepositoryError(w, r, err)
 			return
 		}
 		writeJSON(w, r, http.StatusOK, settings)
 	})
 
 	mux.HandleFunc("POST /extension/{id}/settings", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseExtensionID(w, r)
+		runtime, ok := extensionFromPath(w, r, proxy)
 		if !ok {
-			return
-		}
-		runtime := findExtensionRuntime(proxy, id)
-		if runtime == nil {
-			writeExtensionError(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		settings, err := decodeExtensionSettings(r)
 		if err != nil {
-			writeExtensionError(w, r, http.StatusBadRequest, "invalid_extension_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_extension_request")
 			return
 		}
 		repo, err := proxy.GetExtensionRepo()
 		if err != nil {
-			writeExtensionError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
-		if err := repo.SetExtensionSettingsByUUID(id, settings); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				writeExtensionError(w, r, http.StatusNotFound, "not_found")
-				return
-			}
-			writeExtensionError(w, r, http.StatusInternalServerError, "internal_server_error")
+		if err := repo.SetExtensionSettingsByUUID(runtime.Data.ID, settings); err != nil {
+			writeRepositoryError(w, r, err)
 			return
 		}
-		envelope, err := extensionSettingsFromRepository(proxy, id)
+		envelope, err := extensionSettingsFromRepository(proxy, runtime.Data.ID)
 		if err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				writeExtensionError(w, r, http.StatusNotFound, "not_found")
-				return
-			}
-			writeExtensionError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeRepositoryError(w, r, err)
 			return
 		}
 		data := runtime.MetadataSnapshot()
@@ -211,22 +173,17 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 			return
 		}
 		defer release()
-		id, ok := parseExtensionID(w, r)
+		runtime, ok := extensionFromPath(w, r, proxy)
 		if !ok {
-			return
-		}
-		runtime := findExtensionRuntime(proxy, id)
-		if runtime == nil {
-			writeExtensionError(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		name, args, err := decodeExtensionCall(r)
 		if err != nil {
-			writeExtensionError(w, r, http.StatusBadRequest, "invalid_extension_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_extension_request")
 			return
 		}
 		if !runtime.CheckGlobalFunction(name) {
-			writeExtensionError(w, r, http.StatusNotFound, "function_not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "function_not_found")
 			return
 		}
 		if err := runtime.CallFunctionContext(r.Context(), name, args...); err != nil {
@@ -237,13 +194,8 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 	})
 
 	mux.HandleFunc("GET /extension/{id}/ui", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseExtensionID(w, r)
+		runtime, ok := extensionFromPath(w, r, proxy)
 		if !ok {
-			return
-		}
-		runtime := findExtensionRuntime(proxy, id)
-		if runtime == nil {
-			writeExtensionError(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		renders, state := runtime.GUISnapshot()
@@ -251,31 +203,22 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 	})
 
 	mux.HandleFunc("POST /extension/{id}/enable", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseExtensionID(w, r)
+		runtime, ok := extensionFromPath(w, r, proxy)
 		if !ok {
-			return
-		}
-		runtime := findExtensionRuntime(proxy, id)
-		if runtime == nil {
-			writeExtensionError(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		enabled, err := decodeExtensionEnable(r)
 		if err != nil {
-			writeExtensionError(w, r, http.StatusBadRequest, "invalid_extension_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_extension_request")
 			return
 		}
 		repo, err := proxy.GetExtensionRepo()
 		if err != nil {
-			writeExtensionError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		if err := runtime.SetEnabled(repo, enabled); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				writeExtensionError(w, r, http.StatusNotFound, "not_found")
-				return
-			}
-			writeExtensionError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeRepositoryError(w, r, err)
 			return
 		}
 		// A disabled extension's drawing is gone from every client, so a
@@ -292,7 +235,7 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 	// it is project work like an update.
 	raw.HandleFunc("POST /extension", func(w http.ResponseWriter, r *http.Request) {
 		if projects == nil {
-			writeExtensionError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		release, admitted := admitProjectWork(projects, w, r)
@@ -302,12 +245,12 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 		defer release()
 		var request extensionAddRequest
 		if r.Body == nil || !decodeStrictJSON(r.Body, &request) || request.Name == nil || *request.Name == "" || request.LuaContent == nil || request.SourceURL == builtInExtensionSource {
-			writeExtensionError(w, r, http.StatusBadRequest, "invalid_extension_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_extension_request")
 			return
 		}
 		id, err := uuid.NewV7()
 		if err != nil {
-			writeExtensionError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		stored := &domain.Extension{
@@ -319,11 +262,11 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 		if err != nil {
 			switch {
 			case errors.Is(err, domain.ErrExtensionNameTaken):
-				writeExtensionError(w, r, http.StatusConflict, "extension_name_taken")
+				writeErrorCode(w, r, http.StatusConflict, "extension_name_taken")
 			case errors.As(err, new(*extensions.LuaError)):
 				writeLuaRefusal(w, r, err)
 			default:
-				writeExtensionError(w, r, http.StatusInternalServerError, "internal_server_error")
+				writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			}
 			return
 		}
@@ -335,7 +278,7 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 	// project work too.
 	raw.HandleFunc("DELETE /extension/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if projects == nil {
-			writeExtensionError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		release, admitted := admitProjectWork(projects, w, r)
@@ -343,22 +286,17 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 			return
 		}
 		defer release()
-		id, ok := parseExtensionID(w, r)
+		runtime, ok := extensionFromPath(w, r, proxy)
 		if !ok {
-			return
-		}
-		runtime := findExtensionRuntime(proxy, id)
-		if runtime == nil {
-			writeExtensionError(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		summary := extensionSummaryFromData(runtime.MetadataSnapshot())
 		if summary.SourceURL == builtInExtensionSource {
-			writeExtensionError(w, r, http.StatusConflict, "extension_built_in")
+			writeErrorCode(w, r, http.StatusConflict, "extension_built_in")
 			return
 		}
 		if err := projects.removeExtension(runtime); err != nil {
-			writeExtensionError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		events.publish("extension.removed", summary)
@@ -373,23 +311,18 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 			return
 		}
 		defer release()
-		id, ok := parseExtensionID(w, r)
+		runtime, ok := extensionFromPath(w, r, proxy)
 		if !ok {
-			return
-		}
-		runtime := findExtensionRuntime(proxy, id)
-		if runtime == nil {
-			writeExtensionError(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		lua, err := decodeExtensionUpdate(r)
 		if err != nil {
-			writeExtensionError(w, r, http.StatusBadRequest, "invalid_extension_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_extension_request")
 			return
 		}
 		repo, err := proxy.GetExtensionRepo()
 		if err != nil {
-			writeExtensionError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		// Build a fresh state before storing, as the project does when it
@@ -400,21 +333,13 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 			return
 		}
 		if err := runtime.UpdateLuaContent(repo, lua); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				writeExtensionError(w, r, http.StatusNotFound, "not_found")
-				return
-			}
-			writeExtensionError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeRepositoryError(w, r, err)
 			return
 		}
 		events.publish("extension.updated", extensionSummaryFromData(runtime.MetadataSnapshot()))
-		settings, err := extensionSettingsFromRepository(proxy, id)
+		settings, err := extensionSettingsFromRepository(proxy, runtime.Data.ID)
 		if err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				writeExtensionError(w, r, http.StatusNotFound, "not_found")
-				return
-			}
-			writeExtensionError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeRepositoryError(w, r, err)
 			return
 		}
 		writeJSON(w, r, http.StatusOK, extensionDetailFromRuntime(runtime, settings.Settings))
@@ -489,37 +414,32 @@ func findExtensionRuntime(proxy *marasi.Proxy, id uuid.UUID) *extensions.Runtime
 	return nil
 }
 
+// extensionFromPath returns the running extension the {id} path value names,
+// answering 400 for a malformed id and 404 for one that is not loaded.
+func extensionFromPath(w http.ResponseWriter, r *http.Request, proxy *marasi.Proxy) (*extensions.Runtime, bool) {
+	id, ok := parsePathID(w, r, "id")
+	if !ok {
+		return nil, false
+	}
+	runtime := findExtensionRuntime(proxy, id)
+	if runtime == nil {
+		writeErrorCode(w, r, http.StatusNotFound, "not_found")
+		return nil, false
+	}
+	return runtime, true
+}
+
 func decodeExtensionSettings(r *http.Request) (map[string]any, error) {
-	if r.Body == nil {
-		return nil, errInvalidExtensionRequest
-	}
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
 	var request extensionSettingsRequest
-	if err := decoder.Decode(&request); err != nil || request.Settings == nil {
+	if r.Body == nil || !decodeStrictJSON(r.Body, &request) || request.Settings == nil || *request.Settings == nil {
 		return nil, errInvalidExtensionRequest
 	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return nil, errInvalidExtensionRequest
-	}
-	settings := *request.Settings
-	if settings == nil {
-		return nil, errInvalidExtensionRequest
-	}
-	return settings, nil
+	return *request.Settings, nil
 }
 
 func decodeExtensionCall(r *http.Request) (string, []any, error) {
-	if r.Body == nil {
-		return "", nil, errInvalidExtensionRequest
-	}
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
 	var request extensionCallRequest
-	if err := decoder.Decode(&request); err != nil || request.Function == nil || *request.Function == "" {
-		return "", nil, errInvalidExtensionRequest
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+	if r.Body == nil || !decodeStrictJSON(r.Body, &request) || request.Function == nil || *request.Function == "" {
 		return "", nil, errInvalidExtensionRequest
 	}
 	if len(request.Args) == 0 {
@@ -537,44 +457,19 @@ func decodeExtensionCall(r *http.Request) (string, []any, error) {
 }
 
 func decodeExtensionEnable(r *http.Request) (bool, error) {
-	if r.Body == nil {
-		return false, errInvalidExtensionRequest
-	}
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
 	var request extensionEnableRequest
-	if err := decoder.Decode(&request); err != nil || request.Enabled == nil {
-		return false, errInvalidExtensionRequest
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+	if r.Body == nil || !decodeStrictJSON(r.Body, &request) || request.Enabled == nil {
 		return false, errInvalidExtensionRequest
 	}
 	return *request.Enabled, nil
 }
 
 func decodeExtensionUpdate(r *http.Request) (string, error) {
-	if r.Body == nil {
-		return "", errInvalidExtensionRequest
-	}
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
 	var request extensionUpdateRequest
-	if err := decoder.Decode(&request); err != nil || request.LuaContent == nil {
-		return "", errInvalidExtensionRequest
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+	if r.Body == nil || !decodeStrictJSON(r.Body, &request) || request.LuaContent == nil {
 		return "", errInvalidExtensionRequest
 	}
 	return *request.LuaContent, nil
-}
-
-func parseExtensionID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
-	id, err := uuid.Parse(r.PathValue("id"))
-	if err != nil {
-		writeExtensionError(w, r, http.StatusBadRequest, "bad_request")
-		return uuid.Nil, false
-	}
-	return id, true
 }
 
 // writeLuaRefusal refuses a failed Lua run with the message Lua raised.
@@ -584,10 +479,4 @@ func writeLuaRefusal(w http.ResponseWriter, r *http.Request, err error) {
 		message = luaErr.Message
 	}
 	writeRefusal(w, r, http.StatusBadRequest, "lua_error", message)
-}
-
-func writeExtensionError(w http.ResponseWriter, r *http.Request, status int, code string) {
-	writeJSON(w, r, status, struct {
-		Error string `json:"error"`
-	}{Error: code})
 }

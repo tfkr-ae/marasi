@@ -21,6 +21,16 @@ import (
 
 var _ ArmoryService = (*armory.Manager)(nil)
 
+// loadConfigDir returns a proxy whose marasi_config.yaml holds yaml.
+func loadConfigDir(t *testing.T, yaml string) (*Proxy, error) {
+	t.Helper()
+	configDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(configDir, "marasi_config.yaml"), []byte(yaml), 0o600); err != nil {
+		t.Fatalf("writing config: %v", err)
+	}
+	return New(WithConfigDir(configDir))
+}
+
 func TestWithLogger(t *testing.T) {
 	t.Parallel()
 
@@ -60,24 +70,15 @@ func TestWithWordlistManager(t *testing.T) {
 func TestWithConfigDir_WebSocketMaxMessageSize(t *testing.T) {
 	t.Parallel()
 
-	load := func(t *testing.T, yaml string) (*Proxy, error) {
-		t.Helper()
-		configDir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(configDir, "marasi_config.yaml"), []byte(yaml), 0o600); err != nil {
-			t.Fatalf("writing config: %v", err)
-		}
-		return New(WithConfigDir(configDir))
-	}
-
 	t.Run("should reject a negative limit", func(t *testing.T) {
-		if _, err := load(t, "websocket_max_message_size: -1\n"); err == nil || !strings.Contains(err.Error(), "websocket_max_message_size") {
+		if _, err := loadConfigDir(t, "websocket_max_message_size: -1\n"); err == nil || !strings.Contains(err.Error(), "websocket_max_message_size") {
 			t.Fatalf("\nwanted:\nan error naming websocket_max_message_size\ngot:\n%v", err)
 		}
 	})
 
 	for _, yaml := range []string{"websocket_max_message_size: 0\n", "websocket_max_message_size: 1024\n"} {
 		t.Run("should accept "+strings.TrimSpace(yaml), func(t *testing.T) {
-			if _, err := load(t, yaml); err != nil {
+			if _, err := loadConfigDir(t, yaml); err != nil {
 				t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 			}
 		})
@@ -87,23 +88,14 @@ func TestWithConfigDir_WebSocketMaxMessageSize(t *testing.T) {
 func TestWithConfigDir_StreamMaxMessageSize(t *testing.T) {
 	t.Parallel()
 
-	load := func(t *testing.T, yaml string) (*Proxy, error) {
-		t.Helper()
-		configDir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(configDir, "marasi_config.yaml"), []byte(yaml), 0o600); err != nil {
-			t.Fatalf("writing config: %v", err)
-		}
-		return New(WithConfigDir(configDir))
-	}
-
 	t.Run("should reject a negative limit", func(t *testing.T) {
-		if _, err := load(t, "stream_max_message_size: -1\n"); err == nil || !strings.Contains(err.Error(), "stream_max_message_size") {
+		if _, err := loadConfigDir(t, "stream_max_message_size: -1\n"); err == nil || !strings.Contains(err.Error(), "stream_max_message_size") {
 			t.Fatalf("\nwanted:\nan error naming stream_max_message_size\ngot:\n%v", err)
 		}
 	})
 
 	t.Run("should read the limit in bytes", func(t *testing.T) {
-		proxy, err := load(t, "stream_max_message_size: 1024\n")
+		proxy, err := loadConfigDir(t, "stream_max_message_size: 1024\n")
 		if err != nil || proxy.Config.StreamMaxMessageSize != 1024 {
 			t.Fatalf("\nwanted:\n1024\ngot:\n%v, %v", proxy, err)
 		}
@@ -113,17 +105,8 @@ func TestWithConfigDir_StreamMaxMessageSize(t *testing.T) {
 func TestWithConfigDir_BodyThreshold(t *testing.T) {
 	t.Parallel()
 
-	load := func(t *testing.T, yaml string) (*Proxy, error) {
-		t.Helper()
-		configDir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(configDir, "marasi_config.yaml"), []byte(yaml), 0o600); err != nil {
-			t.Fatalf("writing config: %v", err)
-		}
-		return New(WithConfigDir(configDir))
-	}
-
 	t.Run("should reject a negative threshold", func(t *testing.T) {
-		if _, err := load(t, "body_threshold: -1\n"); err == nil || !strings.Contains(err.Error(), "body_threshold") {
+		if _, err := loadConfigDir(t, "body_threshold: -1\n"); err == nil || !strings.Contains(err.Error(), "body_threshold") {
 			t.Fatalf("\nwanted:\nan error naming body_threshold\ngot:\n%v", err)
 		}
 	})
@@ -138,7 +121,7 @@ func TestWithConfigDir_BodyThreshold(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(fmt.Sprintf("should use %d bytes for %q", tt.want, tt.yaml), func(t *testing.T) {
-			proxy, err := load(t, tt.yaml)
+			proxy, err := loadConfigDir(t, tt.yaml)
 			if err != nil {
 				t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 			}
@@ -152,17 +135,8 @@ func TestWithConfigDir_BodyThreshold(t *testing.T) {
 func TestWithConfigDir_Updates(t *testing.T) {
 	t.Parallel()
 
-	load := func(t *testing.T, yaml string) (*Proxy, error) {
-		t.Helper()
-		configDir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(configDir, "marasi_config.yaml"), []byte(yaml), 0o600); err != nil {
-			t.Fatalf("writing config: %v", err)
-		}
-		return New(WithConfigDir(configDir))
-	}
-
 	t.Run("should reject an unknown channel", func(t *testing.T) {
-		if _, err := load(t, "updates:\n  channel: beta\n"); err == nil || !strings.Contains(err.Error(), "updates.channel") {
+		if _, err := loadConfigDir(t, "updates:\n  channel: beta\n"); err == nil || !strings.Contains(err.Error(), "updates.channel") {
 			t.Fatalf("\nwanted:\nan error naming updates.channel\ngot:\n%v", err)
 		}
 	})
@@ -174,7 +148,7 @@ func TestWithConfigDir_Updates(t *testing.T) {
 		"updates:\n  channel: release\n":  {Channel: "release"},
 	} {
 		t.Run("should load "+strings.ReplaceAll(strings.TrimSpace(yaml), "\n", " "), func(t *testing.T) {
-			proxy, err := load(t, yaml)
+			proxy, err := loadConfigDir(t, yaml)
 			if err != nil {
 				t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 			}

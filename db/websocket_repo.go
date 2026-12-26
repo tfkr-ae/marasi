@@ -198,25 +198,18 @@ func (repo *Repository) UpdateConnection(conn *domain.WebSocketConnection) error
 		return fmt.Errorf("updating websocket connection %s: %w", conn.ID, err)
 	}
 
-	rowsAffected, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("checking rows affected for websocket connection %s: %w", conn.ID, err)
-	}
-
-	if rowsAffected == 0 {
-		return fmt.Errorf("no websocket connection found with id %s to update", conn.ID)
-	}
-
-	return nil
+	return changedRow(result, fmt.Errorf("no websocket connection found with id %s to update", conn.ID))
 }
+
+// webSocketConnectionSelect reads connections into a dbWebSocketConnection.
+const webSocketConnectionSelect = `SELECT id, request_id, state, transport, host, path,
+					 started_at, closed_at, close_code, close_reason,
+					 deflate, removed_extensions
+			  FROM websocket_connections`
 
 func (repo *Repository) GetConnection(id uuid.UUID) (*domain.WebSocketConnection, error) {
 	var row dbWebSocketConnection
-	query := `SELECT id, request_id, state, transport, host, path,
-					 started_at, closed_at, close_code, close_reason,
-					 deflate, removed_extensions
-			  FROM websocket_connections
-			  WHERE id = ?`
+	query := webSocketConnectionSelect + ` WHERE id = ?`
 
 	err := repo.reader.Get(&row, query, id)
 	if err != nil {
@@ -228,11 +221,7 @@ func (repo *Repository) GetConnection(id uuid.UUID) (*domain.WebSocketConnection
 
 func (repo *Repository) GetConnectionByRequestID(requestID uuid.UUID) (*domain.WebSocketConnection, error) {
 	var row dbWebSocketConnection
-	query := `SELECT id, request_id, state, transport, host, path,
-					 started_at, closed_at, close_code, close_reason,
-					 deflate, removed_extensions
-			  FROM websocket_connections
-			  WHERE request_id = ?`
+	query := webSocketConnectionSelect + ` WHERE request_id = ?`
 
 	err := repo.reader.Get(&row, query, requestID)
 	if err != nil {
@@ -244,10 +233,7 @@ func (repo *Repository) GetConnectionByRequestID(requestID uuid.UUID) (*domain.W
 
 // ListConnections returns a newest-first page of connections older than cursor.
 func (repo *Repository) ListConnections(cursor *uuid.UUID, limit int) ([]*domain.WebSocketConnection, *uuid.UUID, error) {
-	query := `SELECT id, request_id, state, transport, host, path,
-					 started_at, closed_at, close_code, close_reason,
-					 deflate, removed_extensions
-			  FROM websocket_connections`
+	query := webSocketConnectionSelect
 	var args []any
 	if cursor != nil {
 		query += ` WHERE id < ?`
@@ -260,10 +246,7 @@ func (repo *Repository) ListConnections(cursor *uuid.UUID, limit int) ([]*domain
 	if err := repo.reader.Select(&rows, query, args...); err != nil {
 		return nil, nil, fmt.Errorf("listing websocket connections: %w", err)
 	}
-	hasMore := len(rows) > limit
-	if hasMore {
-		rows = rows[:limit]
-	}
+	rows, nextCursor := trimPage(rows, limit, func(row dbWebSocketConnection) uuid.UUID { return row.ID })
 	items := make([]*domain.WebSocketConnection, len(rows))
 	for i := range rows {
 		item, err := toDomainWebSocketConnection(&rows[i])
@@ -271,11 +254,6 @@ func (repo *Repository) ListConnections(cursor *uuid.UUID, limit int) ([]*domain
 			return nil, nil, fmt.Errorf("listing websocket connections: %w", err)
 		}
 		items[i] = item
-	}
-	var nextCursor *uuid.UUID
-	if hasMore {
-		id := items[len(items)-1].ID
-		nextCursor = &id
 	}
 	return items, nextCursor, nil
 }
@@ -351,18 +329,10 @@ func (repo *Repository) QueryMessagesContext(ctx context.Context, connectionID u
 	if err != nil {
 		return domain.WebSocketMessagePage{}, fmt.Errorf("listing websocket messages for connection %s: %w", connectionID, err)
 	}
-	hasMore := len(rows) > q.Limit
-	if hasMore {
-		rows = rows[:q.Limit]
-	}
+	rows, nextCursor := trimPage(rows, q.Limit, func(row dbWebSocketMessage) uuid.UUID { return row.ID })
 	items := make([]*domain.WebSocketMessage, len(rows))
 	for i := range rows {
 		items[i] = toDomainWebSocketMessage(&rows[i])
-	}
-	var nextCursor *uuid.UUID
-	if hasMore {
-		id := items[len(items)-1].ID
-		nextCursor = &id
 	}
 	return domain.WebSocketMessagePage{
 		Items:      items,

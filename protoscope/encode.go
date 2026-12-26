@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -132,9 +133,6 @@ func (e *encoder) sequence(nested bool) ([]byte, error) {
 			out, err = e.appendHex(out)
 		default:
 			word := e.word()
-			if word == "" {
-				return nil, e.errorf("unexpected %q", c)
-			}
 			if n, ok := strings.CutPrefix(word, "long-form:"); ok {
 				if longForm >= 0 {
 					return nil, e.errorf("long-form twice")
@@ -176,12 +174,7 @@ func (e *encoder) word() string {
 func (e *encoder) appendWord(out []byte, word string, longForm int) ([]byte, error) {
 	extra := max(longForm, 0)
 	if number, wire, ok := strings.Cut(word, ":"); ok {
-		w := -1
-		for i, name := range wireNames {
-			if wire == name {
-				w = i
-			}
-		}
+		w := slices.Index(wireNames[:], wire)
 		n, err := strconv.ParseUint(number, 10, 64)
 		if w < 0 || err != nil || n == 0 || n > math.MaxUint64>>3 {
 			return nil, e.errorf("bad tag %q", word)

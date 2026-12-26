@@ -4,14 +4,12 @@ import (
 	"bufio"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/internal/upstreamtest"
 )
@@ -29,74 +27,26 @@ type routedH1Engine struct {
 // setup, filter and write modifiers, with entries listed as upstream proxies.
 func serveRoutedH1Engine(t *testing.T, entries ...UpstreamProxyConfig) *routedH1Engine {
 	t.Helper()
-	configDir := t.TempDir()
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	database, err := db.New(":memory:", logger)
-	if err != nil {
-		t.Fatalf("creating in-memory database: %v", err)
-	}
-	repository := db.NewProxyRepo(database)
-	h := &routedH1Engine{
-		captured: &capturedPair{request: make(chan domain.ProxyRequest, 16), response: make(chan domain.ProxyResponse, 16)},
-		logs:     make(chan domain.Log, 16),
-	}
-	h.proxy, err = New(
-		WithLogger(logger),
-		WithConfigDir(configDir),
-		WithDefaultRepositories(repository),
-		WithLogHandler(func(log domain.Log) error { h.logs <- log; return nil }),
-		WithRequestHandler(func(req domain.ProxyRequest) error { h.captured.request <- req; return nil }),
-		WithResponseHandler(func(res domain.ProxyResponse) error { h.captured.response <- res; return nil }),
-		WithBasePipeline(),
-	)
-	if err != nil {
-		repository.Close()
-		t.Fatalf("creating proxy: %v", err)
-	}
-	cfg, err := ReadConfig(configDir)
-	if err != nil {
-		h.proxy.Close()
-		t.Fatalf("reading the config: %v", err)
-	}
-	for _, entry := range entries {
-		if err := cfg.AddUpstreamProxy(entry); err != nil {
-			h.proxy.Close()
-			t.Fatalf("adding upstream proxy %s: %v", entry.Name, err)
+	h := &routedH1Engine{logs: make(chan domain.Log, 16)}
+	h.proxy, h.addr, h.captured = serveFramingProxy(t, func(proxy *Proxy) {
+		proxy.OnLog = func(log domain.Log) error { h.logs <- log; return nil }
+		cfg, err := ReadConfig(proxy.ConfigDir)
+		if err != nil {
+			t.Fatalf("reading the config: %v", err)
 		}
-	}
-	h.proxy.AddRequestPairModifier(SetupRequestModifier)
-	h.proxy.AddRequestPairModifier(WriteRequestModifier)
-	h.proxy.AddResponsePairModifier(ResponseFilterModifier)
-	h.proxy.AddResponsePairModifier(WriteResponseModifier)
-	listener, err := h.proxy.GetListener("127.0.0.1", "0")
-	if err != nil {
-		h.proxy.Close()
-		t.Fatalf("creating proxy listener: %v", err)
-	}
-	serveResult := make(chan error, 1)
-	go func() { serveResult <- h.proxy.Serve(listener) }()
-	t.Cleanup(func() {
-		h.proxy.Close()
-		select {
-		case <-serveResult:
-		case <-time.After(5 * time.Second):
-			t.Error("proxy serve did not stop")
+		for _, entry := range entries {
+			if err := cfg.AddUpstreamProxy(entry); err != nil {
+				t.Fatalf("adding upstream proxy %s: %v", entry.Name, err)
+			}
 		}
 	})
-	h.addr = net.JoinHostPort(h.proxy.Addr, h.proxy.Port)
 	return h
 }
 
 // storedRoute waits for the next stored response and returns its route.
 func (h *routedH1Engine) storedRoute(t *testing.T) *domain.RouteSnapshot {
 	t.Helper()
-	select {
-	case stored := <-h.captured.response:
-		return stored.Route
-	case <-time.After(5 * time.Second):
-		t.Fatal("no response was stored")
-		return nil
-	}
+	return awaitValue(t, h.captured.response, "no response was stored").Route
 }
 
 // closingOrigin answers every request head with a 200 and reports each
@@ -108,34 +58,22 @@ type closingOrigin struct {
 
 func newClosingOrigin(t *testing.T) *closingOrigin {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listening for the origin: %v", err)
-	}
-	t.Cleanup(func() { l.Close() })
+	l := listenLoopback(t)
 	origin := &closingOrigin{addr: l.Addr().String(), closed: make(chan struct{}, 16)}
-	go func() {
+	serveConns(l, func(conn net.Conn) {
+		defer conn.Close()
+		br := bufio.NewReader(conn)
 		for {
-			conn, err := l.Accept()
+			line, err := br.ReadString('\n')
 			if err != nil {
+				origin.closed <- struct{}{}
 				return
 			}
-			go func() {
-				defer conn.Close()
-				br := bufio.NewReader(conn)
-				for {
-					line, err := br.ReadString('\n')
-					if err != nil {
-						origin.closed <- struct{}{}
-						return
-					}
-					if line == "\r\n" {
-						io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
-					}
-				}
-			}()
+			if line == "\r\n" {
+				io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+			}
 		}
-	}()
+	})
 	return origin
 }
 

@@ -269,7 +269,7 @@ func (u *Updates) SetChannel(ctx context.Context, channel update.Channel) (Updat
 	if u.updater == nil {
 		return UpdateStatus{}, update.ErrDevBuild
 	}
-	err := u.withConfig(ctx, func(cfg *marasi.Config) error {
+	err := withMachineConfig(ctx, u.configDir, func(cfg *marasi.Config) error {
 		return cfg.SetUpdateChannel(channel)
 	})
 	if err != nil {
@@ -305,7 +305,7 @@ func (u *Updates) check(ctx context.Context, force bool) (status UpdateStatus, r
 	}
 	channel := u.channel(settings)
 
-	lock, err := acquireFileLock(ctx, filepath.Join(u.configDir, updateCheckLockFile), "update check")
+	lock, err := filelock.Acquire(ctx, filepath.Join(u.configDir, updateCheckLockFile), "update check")
 	if err != nil {
 		return UpdateStatus{}, err
 	}
@@ -380,27 +380,11 @@ func (u *Updates) channel(settings marasi.UpdatesConfig) update.Channel {
 // settings rereads the updates section of marasi_config.yaml.
 func (u *Updates) settings(ctx context.Context) (marasi.UpdatesConfig, error) {
 	var settings marasi.UpdatesConfig
-	err := u.withConfig(ctx, func(cfg *marasi.Config) error {
+	err := withMachineConfig(ctx, u.configDir, func(cfg *marasi.Config) error {
 		settings = cfg.Updates
 		return nil
 	})
 	return settings, err
-}
-
-// withConfig rereads marasi_config.yaml under the config lock (docs/adr/2026-10-06-chrome-config-lock-reread.md).
-func (u *Updates) withConfig(ctx context.Context, operation func(*marasi.Config) error) (resultErr error) {
-	lock, err := acquireConfigLock(ctx, u.configDir)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		resultErr = errors.Join(resultErr, filelock.Unlock(lock), lock.Close())
-	}()
-	cfg, err := marasi.ReadConfig(u.configDir)
-	if err != nil {
-		return err
-	}
-	return operation(cfg)
 }
 
 // updateCache is update_check.json.

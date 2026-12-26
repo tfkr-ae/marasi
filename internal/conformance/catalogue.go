@@ -1,9 +1,11 @@
 package conformance
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -64,4 +66,13 @@ func CatalogueOrder(ids []string) func(a, b string) bool {
 		}
 		return a < b
 	}
+}
+
+// ReadLine reads a line without its LF or CRLF.
+func ReadLine(br *bufio.Reader) (string, error) {
+	line, err := br.ReadString('\n')
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r"), nil
 }

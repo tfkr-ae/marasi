@@ -289,10 +289,10 @@ func (m *matchedInTranslator) contribution(e *expr.Expr, negated bool) (provCond
 		if negated {
 			return m.anyContribution(args, true)
 		}
-		// A positive OR gates its AND and NOT arms, as translateORArm does.
-		arms := orArms(e)
-		conds := make([]provCond, len(arms))
-		for i, arm := range arms {
+		// A positive OR gates its AND and NOT arms, as translateORArm does,
+		// and reads a nested OR as its own OR.
+		conds := make([]provCond, len(args))
+		for i, arm := range args {
 			cond, err := m.arm(arm)
 			if err != nil {
 				return provCond{}, err
@@ -334,12 +334,6 @@ func (m *matchedInTranslator) arm(arm *expr.Expr) (provCond, error) {
 		return condAnd(whole, cond), nil
 	}
 	return m.contribution(arm, false)
-}
-
-// orArms returns the arms of a positive OR the way the query translator
-// visits them: each argument, with a nested OR read as its own OR.
-func orArms(e *expr.Expr) []*expr.Expr {
-	return e.GetCallExpr().GetArgs()
 }
 
 // groupCondition is the condition a pair that matches the query must also

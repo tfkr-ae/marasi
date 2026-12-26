@@ -37,8 +37,7 @@ var wordlistPreviewCmd = &cobra.Command{
 			return err
 		}
 		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(body)
-			return err
+			return writeJSONBody(cmd, body)
 		}
 		return writeWordlistPreview(body, cmd.OutOrStdout())
 	},
@@ -61,8 +60,7 @@ var wordlistListCmd = &cobra.Command{
 			return err
 		}
 		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(body)
-			return err
+			return writeJSONBody(cmd, body)
 		}
 		return writeSizedList(body, cmd.OutOrStdout())
 	},
@@ -82,12 +80,7 @@ var wordlistAddCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(response)
-		} else {
-			_, err = fmt.Fprintf(cmd.ErrOrStderr(), "wordlist %s added\n", filepath.Base(path))
-		}
-		return err
+		return writeConfirmation(cmd, response, "wordlist %s added\n", filepath.Base(path))
 	},
 }
 
@@ -104,12 +97,7 @@ var wordlistRemoveCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(body)
-			return err
-		}
-		_, err = fmt.Fprintf(cmd.ErrOrStderr(), "wordlist %s removed\n", args[0])
-		return err
+		return writeConfirmation(cmd, body, "wordlist %s removed\n", args[0])
 	},
 }
 

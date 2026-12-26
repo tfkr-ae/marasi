@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"reflect"
-	"slices"
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi/core"
@@ -26,8 +25,7 @@ type pairValues struct {
 	route       *core.RouteRecord
 	launchpadID uuid.UUID
 
-	outOfScope    bool
-	removedOffers []string
+	outOfScope bool
 }
 
 // values returns the context-backed fields of pair.
@@ -38,8 +36,7 @@ func (pair *Pair) values() pairValues {
 		route:       pair.Route,
 		launchpadID: pair.LaunchpadID,
 
-		outOfScope:    pair.OutOfScope,
-		removedOffers: pair.removedWebSocketExtensions,
+		outOfScope: pair.OutOfScope,
 	}
 }
 
@@ -51,7 +48,6 @@ func contextPairValues(ctx context.Context) pairValues {
 	values.route, _ = core.RouteRecordFromContext(ctx)
 	values.launchpadID, _ = core.LaunchpadIDFromContext(ctx)
 	values.outOfScope, _ = core.SkipFlagFromContext(ctx)
-	values.removedOffers, _ = ctx.Value(webSocketRemovedExtensionsKey{}).([]string)
 	return values
 }
 
@@ -70,7 +66,6 @@ func loadPair(pair *Pair, req *http.Request, res *http.Response) pairValues {
 	pair.Route = values.route
 	pair.LaunchpadID = values.launchpadID
 	pair.OutOfScope = values.outOfScope
-	pair.removedWebSocketExtensions = values.removedOffers
 	pair.ctx = req.Context()
 	return values
 }
@@ -104,9 +99,6 @@ func storePair(pair *Pair, loaded pairValues, req *http.Request) {
 	// A flag is written back when it changed either way.
 	if now.outOfScope != loaded.outOfScope {
 		out = core.ContextWithSkipFlag(out, now.outOfScope)
-	}
-	if now.removedOffers != nil && !slices.Equal(now.removedOffers, loaded.removedOffers) {
-		out = out.WithContext(context.WithValue(out.Context(), webSocketRemovedExtensionsKey{}, now.removedOffers))
 	}
 	if out != req {
 		*req = *out

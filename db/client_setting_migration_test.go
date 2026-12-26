@@ -3,14 +3,11 @@ package db
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"io/fs"
-	"log/slog"
 	"path/filepath"
 	"slices"
 	"testing"
 
-	"github.com/jmoiron/sqlx"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
@@ -22,8 +19,7 @@ const legacyExclusionKey = "legacy.content_type_exclusion"
 func TestFiltersMigration(t *testing.T) {
 	t.Parallel()
 	t.Run("should leave no marasi key for a project with the seeded filters", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		assertNoMarasiSettings(t, repo)
 		assertNoFiltersColumn(t, repo)
@@ -110,21 +106,7 @@ func migrateWithFilters(t *testing.T, edit func(seeded []string) string) *Reposi
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "project.db")
 
-	conn, err := sqlx.Connect("sqlite", path)
-	if err != nil {
-		t.Fatalf("connecting: %v", err)
-	}
-	migrationsFS, err := fs.Sub(embedMigrations, "migrations")
-	if err != nil {
-		t.Fatalf("migrations fs: %v", err)
-	}
-	provider, err := newMigrationProvider(conn.DB, migrationsFS)
-	if err == nil {
-		_, err = provider.UpTo(context.Background(), clientSettingsMigrationVersion-1)
-	}
-	if err != nil {
-		t.Fatalf("migrating to %d: %v", clientSettingsMigrationVersion-1, err)
-	}
+	conn := openProjectAtVersion(t, path, clientSettingsMigrationVersion-1)
 
 	var seededText string
 	if err := conn.Get(&seededText, `SELECT filters FROM app`); err != nil {
@@ -141,11 +123,7 @@ func migrateWithFilters(t *testing.T, edit func(seeded []string) string) *Reposi
 		t.Fatalf("closing: %v", err)
 	}
 
-	dbConn, err := New(path, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatalf("db.New() failed: %v", err)
-	}
-	repo := NewProxyRepo(dbConn)
+	repo := openTestProjectFile(t, path)
 	t.Cleanup(func() { repo.Close() })
 	return repo
 }

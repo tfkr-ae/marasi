@@ -124,11 +124,8 @@ func TestServiceRestart(t *testing.T) {
 		assertJSONCommandError(t, stdout, stderr, err, "broken build")
 		assertJSONCommandError(t, stdout, stderr, err, "successor log: "+logPath)
 
-		name, data := readEventNamed(t, events, "service.restarting")
-		if name != "service.restarting" {
-			t.Fatalf("wanted service.restarting, got %s %s", name, data)
-		}
-		name, data = readEventNamed(t, events, "service.restart_failed")
+		readEventNamed(t, events, "service.restarting")
+		name, data := readEventNamed(t, events, "service.restart_failed")
 		var failed struct {
 			Instance string `json:"instance"`
 			Error    string `json:"error"`

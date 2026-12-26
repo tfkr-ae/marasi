@@ -38,11 +38,11 @@ func (t *queryTranslator) regex(e *expr.Expr, args []*expr.Expr) (string, error)
 	switch field.kind {
 	case fieldMetadata:
 	case fieldFinding:
-		if err := t.validateFindingPath(lhs, path); err != nil {
+		if err := t.validateMemberPath(lhs, "finding", path, "severity", "cvss_score"); err != nil {
 			return "", err
 		}
 	case fieldTestCase:
-		if err := t.validateTestCasePath(lhs, path); err != nil {
+		if err := t.validateMemberPath(lhs, "test_case", path, "category", "tags"); err != nil {
 			return "", err
 		}
 	default:
@@ -104,7 +104,7 @@ func (t *queryTranslator) regex(e *expr.Expr, args []*expr.Expr) (string, error)
 		t.bind(pattern)
 		return regexMatchFunction + "(CAST(" + field.column + " AS TEXT), ?)", nil
 	case fieldIndexedText:
-		return t.indexedTextRegex(lhs, rhs, name, field.column, pattern)
+		return t.indexedTextRegex(rhs, name, field.column, pattern)
 	case fieldMessageText:
 		return t.messageTextRegex(rhs, name, field.messageKind, pattern)
 	case fieldFinding:

@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -39,11 +38,7 @@ func newCapturingService(t *testing.T) *capturingService {
 	}))
 	t.Cleanup(origin.Close)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	database, err := db.New(filepath.Join(t.TempDir(), "project.marasi"), logger)
-	if err != nil {
-		t.Fatalf("opening project: %v", err)
-	}
-	repository := db.NewProxyRepo(database)
+	repository := newTestRepository(t)
 	extensions, err := repository.GetExtensions()
 	if err != nil {
 		t.Fatalf("getting default extensions: %v", err)
@@ -162,7 +157,7 @@ func TestPairNumbers(t *testing.T) {
 		}
 		service.waitForPairs(t, 2)
 
-		response := requestListener(t, service.server, http.MethodGet, "/traffic?limit=10", "")
+		response := requestControlAPI(service.server, http.MethodGet, "/traffic?limit=10", "")
 		var page struct {
 			Items []struct {
 				ID     uuid.UUID `json:"id"`
@@ -180,7 +175,7 @@ func TestPairNumbers(t *testing.T) {
 			if got := service.eventNumber(t, item.ID); item.Number != nil && got != *item.Number {
 				t.Errorf("traffic.request number of %s = %d, want %d", item.Path, got, *item.Number)
 			}
-			detail := requestListener(t, service.server, http.MethodGet, "/traffic/"+item.ID.String(), "")
+			detail := requestControlAPI(service.server, http.MethodGet, "/traffic/"+item.ID.String(), "")
 			var body struct {
 				Number *int64 `json:"number"`
 			}

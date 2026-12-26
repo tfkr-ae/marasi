@@ -37,7 +37,7 @@ func TestNewRefusesDevBuilds(t *testing.T) {
 	}
 }
 
-func TestCheckFindsNewerRelease(t *testing.T) {
+func TestLatestReadsRelease(t *testing.T) {
 	key := newSigningKey(t)
 	g := newFakeGitHub(t)
 	g.setLatest(&fakeRelease{
@@ -49,12 +49,12 @@ func TestCheckFindsNewerRelease(t *testing.T) {
 	})
 	u := newTestUpdater(t, g, key, "18.10.2026")
 
-	rel, err := u.Check(context.Background(), Release)
+	rel, err := u.Latest(context.Background(), Release)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rel == nil {
-		t.Fatal("Check found no update, want 19.10.2026")
+	if !rel.Signed() {
+		t.Error("a release with signed checksums reads as unsigned")
 	}
 	if rel.Build.Version != "19.10.2026" || rel.Channel != Release {
 		t.Errorf("update = %s on %s", rel.Build.Version, rel.Channel)
@@ -67,19 +67,7 @@ func TestCheckFindsNewerRelease(t *testing.T) {
 	}
 }
 
-func TestCheckUpToDate(t *testing.T) {
-	key := newSigningKey(t)
-	g := newFakeGitHub(t)
-	g.setLatest(&fakeRelease{tag: "18.10.2026", name: "18.10.2026", assets: signedAssets(key, nil)})
-	u := newTestUpdater(t, g, key, "18.10.2026")
-
-	rel, err := u.Check(context.Background(), Release)
-	if err != nil || rel != nil {
-		t.Fatalf("Check = %v, %v; want no update", rel, err)
-	}
-}
-
-func TestCheckNeverOffersUnsignedRelease(t *testing.T) {
+func TestLatestReportsUnsignedRelease(t *testing.T) {
 	key := newSigningKey(t)
 	g := newFakeGitHub(t)
 	assets := signedAssets(key, map[string][]byte{"marasi-linux-amd64": []byte("new")})
@@ -87,34 +75,13 @@ func TestCheckNeverOffersUnsignedRelease(t *testing.T) {
 	g.setLatest(&fakeRelease{tag: "19.10.2026", name: "19.10.2026", assets: assets})
 	u := newTestUpdater(t, g, key, "18.10.2026")
 
-	rel, err := u.Check(context.Background(), Release)
-	if err != nil || rel != nil {
-		t.Fatalf("Check = %v, %v; want no update for an unsigned release", rel, err)
+	rel, err := u.Latest(context.Background(), Release)
+	if err != nil || rel.Signed() {
+		t.Fatalf("Latest = %v, %v; want an unsigned release", rel, err)
 	}
 }
 
-func TestCheckSameDateReleaseVsNightly(t *testing.T) {
-	key := newSigningKey(t)
-	g := newFakeGitHub(t)
-	g.setLatest(&fakeRelease{tag: "18.10.2026", name: "18.10.2026", assets: signedAssets(key, nil)})
-	g.setNightly(&fakeRelease{
-		tag:       "nightly",
-		name:      "18.10.2026 (nightly bbbbbbb)",
-		published: time.Date(2026, 10, 18, 2, 0, 0, 0, time.UTC),
-		assets:    signedAssets(key, nil),
-	})
-
-	fromNightly := newTestUpdater(t, g, key, "18.10.2026 (nightly aaaaaaa)")
-	if rel, err := fromNightly.Check(context.Background(), Release); err != nil || rel != nil {
-		t.Errorf("nightly switched to release: Check = %v, %v; want no update", rel, err)
-	}
-	fromRelease := newTestUpdater(t, g, key, "18.10.2026")
-	if rel, err := fromRelease.Check(context.Background(), Nightly); err != nil || rel != nil {
-		t.Errorf("release switched to nightly: Check = %v, %v; want no update", rel, err)
-	}
-}
-
-func TestCheckNightlyReadsVersionPublishTimeAndNotes(t *testing.T) {
+func TestLatestReadsNightlyVersionPublishTimeAndNotes(t *testing.T) {
 	key := newSigningKey(t)
 	g := newFakeGitHub(t)
 	published := time.Date(2026, 10, 19, 2, 5, 0, 0, time.UTC)
@@ -127,9 +94,9 @@ func TestCheckNightlyReadsVersionPublishTimeAndNotes(t *testing.T) {
 	})
 	u := newTestUpdater(t, g, key, "18.10.2026 (nightly aaaaaaa)")
 
-	rel, err := u.Check(context.Background(), Nightly)
-	if err != nil || rel == nil {
-		t.Fatalf("Check = %v, %v; want the 19.10 nightly", rel, err)
+	rel, err := u.Latest(context.Background(), Nightly)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if !rel.Build.Nightly || rel.Build.Commit != "bbbbbbb" || !rel.Build.Published.Equal(published) {
 		t.Errorf("build = %+v", rel.Build)
@@ -139,11 +106,11 @@ func TestCheckNightlyReadsVersionPublishTimeAndNotes(t *testing.T) {
 	}
 }
 
-func TestCheckNoNightlyPublished(t *testing.T) {
+func TestLatestNoNightlyPublished(t *testing.T) {
 	key := newSigningKey(t)
 	g := newFakeGitHub(t)
 	u := newTestUpdater(t, g, key, "18.10.2026 (nightly aaaaaaa)")
-	if _, err := u.Check(context.Background(), Nightly); !errors.Is(err, ErrNotPublished) {
+	if _, err := u.Latest(context.Background(), Nightly); !errors.Is(err, ErrNotPublished) {
 		t.Fatalf("err = %v, want ErrNotPublished", err)
 	}
 }

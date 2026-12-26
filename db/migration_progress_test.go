@@ -1,7 +1,6 @@
 package db
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"io/fs"
@@ -57,23 +56,9 @@ func TestNewMigrationProgress(t *testing.T) {
 	t.Run("should count only the pending migrations of an older project", func(t *testing.T) {
 		t.Parallel()
 		path := filepath.Join(t.TempDir(), "old.marasi")
-		conn, err := sqlx.Connect("sqlite", path)
-		if err != nil {
-			t.Fatalf("connecting: %v", err)
-		}
-		migrationsFS, err := fs.Sub(embedMigrations, "migrations")
-		if err != nil {
-			t.Fatalf("migrations fs: %v", err)
-		}
 		names := migrationNames(t)
 		applied := len(names) - 2
-		provider, err := newMigrationProvider(conn.DB, migrationsFS)
-		if err == nil {
-			_, err = provider.UpTo(context.Background(), int64(applied))
-		}
-		if err != nil {
-			t.Fatalf("migrating to %d: %v", applied, err)
-		}
+		conn := openProjectAtVersion(t, path, int64(applied))
 		if err := conn.Close(); err != nil {
 			t.Fatalf("closing: %v", err)
 		}

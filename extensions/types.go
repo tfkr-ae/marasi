@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -64,21 +63,13 @@ func FunctionIndex(functions map[string]lua.Function) func(l *lua.State) int {
 // from within a Lua environment. It allows for method, URL, body, headers, and cookies
 // to be set before sending the request.
 type RequestBuilder struct {
-	// client is the HTTP client used to send the request.
-	client *http.Client
-	// method is the HTTP method (e.g., "GET", "POST").
-	method string
-	// url is the request URL.
-	url *url.URL
-	// body is the request body.
-	body string
-	// headers are the HTTP headers for the request.
-	headers http.Header
-	// cookies are the cookies to be sent with the request.
-	cookies []*http.Cookie
-	// contentType is the value of the "Content-Type" header.
-	contentType string
-	metadata    map[string]any
+	client   *http.Client
+	method   string
+	url      *url.URL
+	body     string
+	headers  http.Header
+	cookies  []*http.Cookie
+	metadata map[string]any
 }
 
 // NewRequestBuilder creates and returns a new RequestBuilder instance.
@@ -91,6 +82,81 @@ func NewRequestBuilder(client *http.Client) *RequestBuilder {
 		metadata: make(map[string]any),
 		url:      &url.URL{},
 	}
+}
+
+// prepareBuilderRequest sets on req what a builder holds, with the metadata and
+// extension ID in the headers that the proxy reads them from. It writes to
+// headers and metadata.
+func prepareBuilderRequest(req *http.Request, headers http.Header, metadata map[string]any, cookies []*http.Cookie, extensionID string) error {
+	metadata["request_builder"] = true
+	metadata["marasi_extension_id"] = extensionID
+	encoded, err := json.Marshal(metadata)
+	if err != nil {
+		return fmt.Errorf("encoding metadata: %w", err)
+	}
+	req.Header = headers
+	req.Header.Set("x-marasi-metadata", string(encoded))
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	req.Header.Set("x-extension-id", extensionID)
+	return nil
+}
+
+func pushCookies(l *lua.State, cookies []*http.Cookie) int {
+	l.CreateTable(len(cookies), 0)
+	for i, c := range cookies {
+		l.PushInteger(i + 1)
+		l.PushUserData(c)
+		lua.SetMetaTableNamed(l, "cookie")
+		l.SetTable(-3)
+	}
+	return 1
+}
+
+func replaceCookie(cookies []*http.Cookie, cookie *http.Cookie) []*http.Cookie {
+	for i, existing := range cookies {
+		if existing.Name == cookie.Name {
+			cookies[i] = cookie
+			return cookies
+		}
+	}
+	return append(cookies, cookie)
+}
+
+// cookiesArgument returns the cookies in the table at argument 2.
+func cookiesArgument(l *lua.State) []*http.Cookie {
+	if l.TypeOf(2) != lua.TypeTable {
+		lua.ArgumentError(l, 2, "expected table")
+	}
+	var cookies []*http.Cookie
+	l.PushNil()
+	for l.Next(2) {
+		if c, ok := l.ToUserData(-1).(*http.Cookie); ok {
+			cookies = append(cookies, c)
+		}
+		l.Pop(1)
+	}
+	return cookies
+}
+
+// mergeExtensionMetadata merges the table at argument 2 into the metadata that
+// the extension called name has in metadata, and returns metadata.
+func mergeExtensionMetadata(l *lua.State, name string, metadata map[string]any) map[string]any {
+	added, ok := ParseTable(l, 2, GoValue).(map[string]any)
+	if !ok {
+		lua.ArgumentError(l, 2, "metadata must be a key-value table, not an array")
+	}
+	if metadata == nil {
+		metadata = make(map[string]any)
+	}
+	own, _ := metadata[name].(map[string]any)
+	if own == nil {
+		own = make(map[string]any)
+	}
+	maps.Copy(own, added)
+	metadata[name] = own
+	return metadata
 }
 
 // RegisterScopeType registers the scope type, from marasi:scope(). It reads
@@ -962,17 +1028,7 @@ func RegisterRequestType(extension *Runtime) {
 		req := lua.CheckUserData(l, 1, "req").(*Request).Request
 		newCookie := lua.CheckUserData(l, 2, "cookie").(*http.Cookie)
 
-		cookies := req.Cookies()
-
-		idx := slices.IndexFunc(cookies, func(c *http.Cookie) bool {
-			return c.Name == newCookie.Name
-		})
-
-		if idx != -1 {
-			cookies[idx] = newCookie
-		} else {
-			cookies = append(cookies, newCookie)
-		}
+		cookies := replaceCookie(req.Cookies(), newCookie)
 
 		req.Header.Del("Cookie")
 		for _, c := range cookies {
@@ -984,38 +1040,16 @@ func RegisterRequestType(extension *Runtime) {
 
 	funcs = append(funcs, APIFunction{Name: "cookies", Signature: "() -> table", Summary: "Returns all cookies from the request.", Function: func(l *lua.State) int {
 		req := lua.CheckUserData(l, 1, "req").(*Request).Request
-		cookies := req.Cookies()
-
-		l.CreateTable(len(cookies), 0)
-
-		for i, c := range cookies {
-			l.PushInteger(i + 1)
-			l.PushUserData(c)
-			lua.SetMetaTableNamed(l, "cookie")
-			l.SetTable(-3)
-		}
-
-		return 1
+		return pushCookies(l, req.Cookies())
 	}})
 
 	funcs = append(funcs, APIFunction{Name: "set_cookies", Signature: "(cookies: table)", Summary: "Replaces all cookies in the request.", Function: func(l *lua.State) int {
 		req := lua.CheckUserData(l, 1, "req").(*Request).Request
-
-		if l.TypeOf(2) != lua.TypeTable {
-			lua.ArgumentError(l, 2, "expected table")
-			return 0
-		}
+		cookies := cookiesArgument(l)
 
 		req.Header.Del("Cookie")
-
-		l.PushNil()
-		for l.Next(2) {
-			if l.IsUserData(-1) {
-				if c, ok := l.ToUserData(-1).(*http.Cookie); ok {
-					req.AddCookie(c)
-				}
-			}
-			l.Pop(1)
+		for _, c := range cookies {
+			req.AddCookie(c)
 		}
 		return 0
 	}})
@@ -1169,21 +1203,7 @@ func RegisterWebSocketMessageType(extension *Runtime) {
 
 	funcs = append(funcs, APIFunction{Name: "set_metadata", Signature: "(metadata: table)", Summary: "Merges a key-value table into this extension's metadata on the message.", Function: func(l *lua.State) int {
 		message := lua.CheckUserData(l, 1, "wsmsg").(*marasiws.Message)
-		value := ParseTable(l, 2, GoValue)
-		metadata, ok := value.(map[string]any)
-		if !ok {
-			lua.ArgumentError(l, 2, "metadata must be a key-value table, not an array")
-			return 0
-		}
-		if message.Metadata == nil {
-			message.Metadata = make(map[string]any)
-		}
-		extensionMetadata, _ := message.Metadata[extension.Data.Name].(map[string]any)
-		if extensionMetadata == nil {
-			extensionMetadata = make(map[string]any)
-		}
-		maps.Copy(extensionMetadata, metadata)
-		message.Metadata[extension.Data.Name] = extensionMetadata
+		message.Metadata = mergeExtensionMetadata(l, extension.Data.Name, message.Metadata)
 		return 0
 	}})
 
@@ -1344,17 +1364,7 @@ func RegisterResponseType(extension *Runtime) {
 		res := lua.CheckUserData(l, 1, "res").(*http.Response)
 		newCookie := lua.CheckUserData(l, 2, "cookie").(*http.Cookie)
 
-		cookies := res.Cookies()
-
-		idx := slices.IndexFunc(cookies, func(c *http.Cookie) bool {
-			return c.Name == newCookie.Name
-		})
-
-		if idx != -1 {
-			cookies[idx] = newCookie
-		} else {
-			cookies = append(cookies, newCookie)
-		}
+		cookies := replaceCookie(res.Cookies(), newCookie)
 
 		res.Header.Del("Set-Cookie")
 		for _, c := range cookies {
@@ -1365,36 +1375,16 @@ func RegisterResponseType(extension *Runtime) {
 
 	funcs = append(funcs, APIFunction{Name: "cookies", Signature: "() -> table", Summary: "Returns all cookies from the response.", Function: func(l *lua.State) int {
 		res := lua.CheckUserData(l, 1, "res").(*http.Response)
-		cookies := res.Cookies()
-
-		l.CreateTable(len(cookies), 0)
-		for i, c := range cookies {
-			l.PushInteger(i + 1)
-			l.PushUserData(c)
-			lua.SetMetaTableNamed(l, "cookie")
-			l.SetTable(-3)
-		}
-		return 1
+		return pushCookies(l, res.Cookies())
 	}})
 
 	funcs = append(funcs, APIFunction{Name: "set_cookies", Signature: "(cookies: table)", Summary: "Replaces all cookies in the response.", Function: func(l *lua.State) int {
 		res := lua.CheckUserData(l, 1, "res").(*http.Response)
-
-		if l.TypeOf(2) != lua.TypeTable {
-			lua.ArgumentError(l, 2, "expected table")
-			return 0
-		}
+		cookies := cookiesArgument(l)
 
 		res.Header.Del("Set-Cookie")
-
-		l.PushNil()
-		for l.Next(2) {
-			if l.IsUserData(-1) {
-				if c, ok := l.ToUserData(-1).(*http.Cookie); ok {
-					res.Header.Add("Set-Cookie", c.String())
-				}
-			}
-			l.Pop(1)
+		for _, c := range cookies {
+			res.Header.Add("Set-Cookie", c.String())
 		}
 
 		return 0
@@ -1573,26 +1563,13 @@ func RegisterRequestBuilderType(extension *Runtime) {
 		}
 
 		builder.headers.Add(name, value)
-		if strings.ToLower(name) == "content-type" {
-			builder.contentType = value
-		}
 		l.PushValue(1)
 		return 1
 	}})
 
 	funcs = append(funcs, APIFunction{Name: "cookies", Signature: "() -> table", Summary: "Returns the request builder's cookies.", Function: func(l *lua.State) int {
 		builder := lua.CheckUserData(l, 1, "RequestBuilder").(*RequestBuilder)
-
-		l.CreateTable(len(builder.cookies), 0)
-
-		for i, c := range builder.cookies {
-			l.PushInteger(i + 1)
-			l.PushUserData(c)
-			lua.SetMetaTableNamed(l, "cookie")
-			l.SetTable(-3)
-		}
-
-		return 1
+		return pushCookies(l, builder.cookies)
 	}})
 
 	funcs = append(funcs, APIFunction{Name: "set_cookie", Signature: "(cookie: cookie) -> RequestBuilder", Summary: "Adds or replaces a cookie in the request builder.", Function: func(l *lua.State) int {
@@ -1600,39 +1577,17 @@ func RegisterRequestBuilderType(extension *Runtime) {
 		c := lua.CheckUserData(l, 2, "cookie").(*http.Cookie)
 
 		cookieCopy := *c
-
-		idx := slices.IndexFunc(builder.cookies, func(existing *http.Cookie) bool {
-			return existing.Name == cookieCopy.Name
-		})
-
-		if idx != -1 {
-			builder.cookies[idx] = &cookieCopy
-		} else {
-			builder.cookies = append(builder.cookies, &cookieCopy)
-		}
+		builder.cookies = replaceCookie(builder.cookies, &cookieCopy)
 
 		l.PushValue(1)
 		return 1
 	}})
 	funcs = append(funcs, APIFunction{Name: "set_cookies", Signature: "(cookies: table) -> RequestBuilder", Summary: "Replaces all cookies in the request builder.", Function: func(l *lua.State) int {
 		builder := lua.CheckUserData(l, 1, "RequestBuilder").(*RequestBuilder)
-
-		if l.TypeOf(2) != lua.TypeTable {
-			lua.ArgumentError(l, 2, "expected table")
-			return 0
-		}
-
-		builder.cookies = make([]*http.Cookie, 0)
-
-		l.PushNil()
-		for l.Next(2) {
-			if l.IsUserData(-1) {
-				if c, ok := l.ToUserData(-1).(*http.Cookie); ok {
-					cookieCopy := *c
-					builder.cookies = append(builder.cookies, &cookieCopy)
-				}
-			}
-			l.Pop(1)
+		builder.cookies = cookiesArgument(l)
+		for i, c := range builder.cookies {
+			cookieCopy := *c
+			builder.cookies[i] = &cookieCopy
 		}
 
 		l.PushValue(1)
@@ -1664,39 +1619,21 @@ func RegisterRequestBuilderType(extension *Runtime) {
 	funcs = append(funcs, APIFunction{Name: "send", Signature: "() -> res|nil, string|nil", Summary: "Sends the request and waits for the response. On failure, returns nil and an error message.", Function: func(l *lua.State) int {
 		builder := lua.CheckUserData(l, 1, "RequestBuilder").(*RequestBuilder)
 
-		if builder.method == "" || builder.url.String() == "" || builder.url == nil {
+		if builder.method == "" || builder.url.String() == "" {
 			lua.Errorf(l, "method and url must be set before sending the request")
 			return 0
 		}
 
-		// Request Body
-		reqBody := bytes.NewBuffer([]byte(builder.body))
-
-		req, err := http.NewRequestWithContext(extension.executionContext, builder.method, builder.url.String(), reqBody)
+		req, err := http.NewRequestWithContext(extension.executionContext, builder.method, builder.url.String(), strings.NewReader(builder.body))
 		if err != nil {
 			lua.Errorf(l, "creating new request : %s", err.Error())
 			return 0
 		}
-
-		// Headers
-		req.Header = builder.headers
-
-		// Metadata
-		builder.metadata["request_builder"] = true
-		builder.metadata["marasi_extension_id"] = extension.Data.ID.String()
-		if len(builder.metadata) > 0 {
-			if jsonBytes, err := json.Marshal(builder.metadata); err == nil {
-				req.Header.Set("x-marasi-metadata", string(jsonBytes))
-			}
+		if err := prepareBuilderRequest(req, builder.headers, builder.metadata, builder.cookies, extension.Data.ID.String()); err != nil {
+			l.PushNil()
+			l.PushString(err.Error())
+			return 2
 		}
-
-		// Cookies
-		for _, c := range builder.cookies {
-			req.AddCookie(c)
-		}
-
-		// x-extension-id
-		req.Header.Set("x-extension-id", extension.Data.ID.String())
 
 		resp, err := builder.client.Do(req)
 		if err != nil {
@@ -1723,7 +1660,7 @@ func RegisterRequestBuilderType(extension *Runtime) {
 	funcs = append(funcs, APIFunction{Name: "send_async", Signature: "(callback?: function)", Summary: "Sends the request without waiting. The callback receives the response and nil, or nil and an error message.", Function: func(l *lua.State) int {
 		builder := lua.CheckUserData(l, 1, "RequestBuilder").(*RequestBuilder)
 
-		if builder.method == "" || builder.url.String() == "" || builder.url == nil {
+		if builder.method == "" || builder.url.String() == "" {
 			lua.Errorf(l, "method and url must be set before sending the request")
 			return 0
 		}
@@ -1760,29 +1697,13 @@ func RegisterRequestBuilderType(extension *Runtime) {
 		go func() {
 			defer extension.asyncExecutions.Done()
 			defer release()
-			reqBodyBuffer := bytes.NewBuffer([]byte(reqBody))
 			var resp *http.Response
-			req, err := http.NewRequestWithContext(ctx, reqMethod, reqURLStr, reqBodyBuffer)
+			req, err := http.NewRequestWithContext(ctx, reqMethod, reqURLStr, strings.NewReader(reqBody))
 			if err == nil {
-				req.Header = reqHeaders
-
-				reqMetadata["request_builder"] = true
-				reqMetadata["marasi_extension_id"] = extID
-
-				if len(reqMetadata) > 0 {
-					if jsonBytes, err := json.Marshal(reqMetadata); err == nil {
-						req.Header.Set("x-marasi-metadata", string(jsonBytes))
-					}
-				}
-
-				for _, c := range reqCookies {
-					req.AddCookie(c)
-				}
-
-				req.Header.Set("x-extension-id", extID)
-
+				err = prepareBuilderRequest(req, reqHeaders, reqMetadata, reqCookies, extID)
+			}
+			if err == nil {
 				resp, err = builder.client.Do(req)
-
 			}
 			if resp != nil {
 				defer resp.Body.Close()
@@ -1834,7 +1755,6 @@ func RegisterRequestBuilderType(extension *Runtime) {
 		return 0
 	}})
 
-	// Register the RequestBuilder type and its methods in Lua
 	RegisterType(extension, "RequestBuilder", "Builds and sends a new HTTP request, from marasi:builder().", funcs, func(l *lua.State) int {
 		rb := lua.CheckUserData(l, 1, "RequestBuilder").(*RequestBuilder)
 

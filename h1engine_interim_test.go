@@ -2,18 +2,12 @@ package marasi
 
 import (
 	"bufio"
-	"bytes"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/tfkr-ae/marasi/db"
-	"github.com/tfkr-ae/marasi/domain"
-	"github.com/tfkr-ae/marasi/internal/h1"
 )
 
 // scriptedOrigin accepts one connection, reads one whole request with the
@@ -26,10 +20,7 @@ type scriptedOrigin struct {
 
 func newScriptedOrigin(t *testing.T, script func(conn net.Conn)) *scriptedOrigin {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listening for the origin: %v", err)
-	}
+	l := listenLoopback(t)
 	return serveScriptedOrigin(t, l, script)
 }
 
@@ -45,22 +36,11 @@ func serveScriptedOrigin(t *testing.T, l net.Listener, script func(conn net.Conn
 		}
 		defer conn.Close()
 		br := bufio.NewReader(conn)
-		head, err := h1.ReadRequestHead(br)
+		raw, err := readWireRequest(br)
 		if err != nil {
 			return
 		}
-		framing, err := h1.RequestFraming(head)
-		if err != nil {
-			return
-		}
-		body, err := h1.ReadBody(br, framing)
-		if err != nil {
-			return
-		}
-		var raw bytes.Buffer
-		head.WriteTo(&raw)
-		body.WriteTo(&raw)
-		origin.requests <- raw.String()
+		origin.requests <- raw
 		script(conn)
 	}()
 	return origin
@@ -69,66 +49,23 @@ func serveScriptedOrigin(t *testing.T, l net.Listener, script func(conn net.Conn
 // received waits for the request the origin read.
 func (origin *scriptedOrigin) received(t *testing.T) string {
 	t.Helper()
-	select {
-	case request := <-origin.requests:
-		return request
-	case <-time.After(5 * time.Second):
-		t.Fatal("the origin received no request")
-		return ""
-	}
+	return awaitValue(t, origin.requests, "the origin received no request")
 }
 
 // serveHoldingH1EngineProxy serves a proxy on the engine like
 // serveH1EngineProxy, with Checkpoint holding every request.
 func serveHoldingH1EngineProxy(t *testing.T) (string, *Proxy) {
 	t.Helper()
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	database, err := db.New(":memory:", logger)
-	if err != nil {
-		t.Fatalf("creating in-memory database: %v", err)
-	}
-	repository := db.NewProxyRepo(database)
-	proxy, err := New(
-		WithLogger(logger),
-		WithConfigDir(t.TempDir()),
-		WithDefaultRepositories(repository),
-		WithLogHandler(func(domain.Log) error { return nil }),
-		WithRequestHandler(func(domain.ProxyRequest) error { return nil }),
-		WithResponseHandler(func(domain.ProxyResponse) error { return nil }),
-		WithBasePipeline(),
-	)
-	if err != nil {
-		repository.Close()
-		t.Fatalf("creating proxy: %v", err)
-	}
-	checkpoint := testExtensions["checkpoint"]
-	if err := proxy.WithOptions(WithExtension(&domain.Extension{
-		ID: checkpoint.ID, Name: checkpoint.Name, LuaContent: checkpoint.LuaContent, Enabled: true,
-	})); err != nil {
-		t.Fatalf("loading Checkpoint: %v", err)
-	}
-	proxy.SetIntercept(true)
-	proxy.AddRequestPairModifier(SetupRequestModifier)
-	proxy.AddRequestPairModifier(CheckpointRequestModifier)
-	proxy.AddRequestPairModifier(WriteRequestModifier)
-	proxy.AddResponsePairModifier(ResponseFilterModifier)
-	proxy.AddResponsePairModifier(WriteResponseModifier)
-	listener, err := proxy.GetListener("127.0.0.1", "0")
-	if err != nil {
-		proxy.Close()
-		t.Fatalf("creating proxy listener: %v", err)
-	}
-	serveResult := make(chan error, 1)
-	go func() { serveResult <- proxy.Serve(listener) }()
-	t.Cleanup(func() {
-		proxy.Close()
-		select {
-		case <-serveResult:
-		case <-time.After(5 * time.Second):
-			t.Error("proxy serve did not stop")
+	proxy, addr, _ := serveFramingProxy(t, func(proxy *Proxy) {
+		ext := *testExtensions["checkpoint"]
+		ext.Enabled = true
+		if err := proxy.WithOptions(WithExtension(&ext)); err != nil {
+			t.Fatalf("loading Checkpoint: %v", err)
 		}
+		proxy.SetIntercept(true)
+		proxy.AddRequestPairModifier(CheckpointRequestModifier)
 	})
-	return net.JoinHostPort(proxy.Addr, proxy.Port), proxy
+	return addr, proxy
 }
 
 // expectCapturedResponse waits for the stored response and compares it.

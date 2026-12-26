@@ -56,7 +56,7 @@ func main() {
 	flag.StringVar(&cases, "cases", "*", "comma-separated case ID patterns, for example 3.*,7.9.*")
 	flag.StringVar(&exclude, "exclude", "", "comma-separated case ID patterns to skip")
 	flag.StringVar(&approaches, "approaches", "", "comma-separated client approaches (absolute, connect-plain, connect-tls); empty means all")
-	flag.BoolVar(&settings.UpdateKnown, "update-known", false, "rewrite the known entries of deviations.json and score.json from this run")
+	flag.BoolVar(&settings.UpdateScore, "update-score", false, "merge this run's scores into score.json")
 	flag.BoolVar(&verbose, "verbose", false, "stream tester output")
 	flag.BoolVar(&buildImages, "build-images", false, "build the selected suites' tester Docker images, print their tags, and exit")
 	flag.StringVar(&autobahnSuite.Image, "image", autobahn.Image, "autobahn: testsuite image")
@@ -172,19 +172,6 @@ func main() {
 	fmt.Printf("\nfinished in %s\n", time.Since(started).Round(time.Second))
 	if err != nil {
 		fail(err)
-	}
-	if settings.UpdateKnown {
-		// New and went-away entries were just written; only what the
-		// update cannot fix still fails.
-		for _, result := range outcome.Results {
-			if result.Err != nil {
-				os.Exit(1)
-			}
-		}
-		if len(outcome.Stale) > 0 {
-			os.Exit(1)
-		}
-		return
 	}
 	if outcome.Failed() {
 		os.Exit(1)

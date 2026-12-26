@@ -2,7 +2,6 @@ package marasi
 
 import (
 	"context"
-	"crypto/tls"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -351,7 +350,7 @@ func TestProxy_LaunchOverH2(t *testing.T) {
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
-				origin := newALPNOrigin(t, tt.alpn)
+				origin := newRawTLSOrigin(t, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", tt.alpn...)
 				responses := make(chan domain.ProxyResponse, 4)
 				h := startViewHarness(t, viewHarnessConfig{secureOrigin: true, onResponse: func(res domain.ProxyResponse) { responses <- res }})
 				raw := "GET / HTTP/2\r\n:authority: " + origin.addr + "\r\n\r\n"
@@ -379,38 +378,7 @@ func TestProxy_LaunchOverH2(t *testing.T) {
 // capturedRequest waits for the next request h captured.
 func capturedRequest(t *testing.T, h *viewHarness) domain.ProxyRequest {
 	t.Helper()
-	select {
-	case req := <-h.captured:
-		return req
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for the captured request")
-		return domain.ProxyRequest{}
-	}
-}
-
-// newALPNOrigin is an HTTP/1.1 origin over TLS that answers ALPN with alpn,
-// recording what it reads.
-func newALPNOrigin(t *testing.T, alpn []string) *rawOrigin {
-	t.Helper()
-	issuer, _ := newTestLeafIssuer(t, 24*time.Hour)
-	config := issuer.config("127.0.0.1:443")
-	config.NextProtos = alpn
-	l, err := tls.Listen("tcp", "127.0.0.1:0", config)
-	if err != nil {
-		t.Fatalf("listening for the origin: %v", err)
-	}
-	origin := &rawOrigin{addr: l.Addr().String(), response: "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"}
-	t.Cleanup(func() { l.Close() })
-	go func() {
-		for {
-			conn, err := l.Accept()
-			if err != nil {
-				return
-			}
-			go origin.serve(conn)
-		}
-	}()
-	return origin
+	return awaitValue(t, h.captured, "timed out waiting for the captured request")
 }
 
 func TestReadRawRequest_H2(t *testing.T) {

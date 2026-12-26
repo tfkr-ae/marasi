@@ -110,8 +110,7 @@ func queryTestPairs() []queryPair {
 
 func TestTrafficRepo_ListTrafficQuery(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	ids := seedQueryPairs(t, repo, queryTestPairs())
 
 	tests := []struct {
@@ -218,8 +217,7 @@ func TestTrafficRepo_ListTrafficQuery(t *testing.T) {
 // A method stored in any case matches the method in any other case.
 func TestTrafficRepo_ListTrafficQueryMethodStoredInAnyCase(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	at := time.Date(2024, 1, 1, 10, 0, 0, 0, time.UTC)
 	ids := seedQueryPairs(t, repo, []queryPair{
 		{name: "l", scheme: "https", method: "post", host: "a.example.com", path: "/", requestedAt: at, statusCode: 200},
@@ -250,8 +248,7 @@ func TestTrafficRepo_ListTrafficQueryMethodStoredInAnyCase(t *testing.T) {
 
 func TestTrafficRepo_ListTrafficQueryPaging(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	ids := seedQueryPairs(t, repo, queryTestPairs())
 
 	items, nextCursor, _, err := listPage(repo, nil, 2, `method = "GET"`)
@@ -283,8 +280,7 @@ var parserTokenName = regexp.MustCompile(`\b(WS|TEXT|STRING|NUM|HEX)\b|trailing 
 
 func TestTrafficRepo_ListTrafficQueryLimits(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	captureTextPairs(t, repo, textSearchPairs())
 
 	// The most deeply nested queries allowed must still run in SQLite.
@@ -440,8 +436,7 @@ func invalidTrafficQueries() []invalidTrafficQuery {
 
 func TestTrafficRepo_ListTrafficQueryErrors(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	seedQueryPairs(t, repo, queryTestPairs()[:1])
 
 	for _, test := range invalidTrafficQueries() {
@@ -463,14 +458,17 @@ func TestTrafficRepo_ListTrafficQueryErrors(t *testing.T) {
 			if items != nil || nextCursor != nil {
 				t.Fatalf("\nwanted:\nno page\ngot:\n%v %v", items, nextCursor)
 			}
+			var validateErr *domain.QueryError
+			if err := ValidateTrafficQuery(test.query, nil, ""); !errors.As(err, &validateErr) || *validateErr != *queryErr {
+				t.Fatalf("\nwanted ValidateTrafficQuery to return:\n%+v\ngot:\n%v", *queryErr, err)
+			}
 		})
 	}
 }
 
 func TestTrafficRepo_ListTrafficQueryID(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	ids := seedQueryPairs(t, repo, queryTestPairs())
 
 	tests := []struct {
@@ -522,8 +520,7 @@ func namesOf(ids map[string]uuid.UUID, got []uuid.UUID) string {
 
 func TestTrafficRepo_ListTrafficQueryMetadataHasKey(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	at := time.Date(2024, 1, 1, 10, 0, 0, 0, time.UTC)
 	ids := seedQueryPairs(t, repo, []queryPair{
 		{name: "s", scheme: "https", method: "GET", host: "a.example.com", path: "/", requestedAt: at, statusCode: 200,
@@ -568,8 +565,7 @@ func TestTrafficRepo_ListTrafficQueryMetadataHasKey(t *testing.T) {
 
 func TestTrafficRepo_StatusCodePresenceCountAndSelection(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	ids := seedQueryPairs(t, repo, queryTestPairs())
 	all := []uuid.UUID{ids["a"], ids["b"], ids["c"], ids["d"], ids["e"]}
 

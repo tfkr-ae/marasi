@@ -141,7 +141,7 @@ type wrapper struct {
 	idle      *sync.Cond // broadcast when pending shrinks or the run is cancelled
 	pending   map[string]*time.Timer
 	cancelled bool
-	err       error // the first error writing to out
+	err       error // the first error writing to out or events
 
 	shimsMu sync.Mutex
 	shims   map[string]*shim.Shim // by the server's host:port
@@ -198,7 +198,9 @@ func (w *wrapper) event(name string, kind EventKind) {
 		return
 	}
 	line, _ := json.Marshal(Event{Case: name, Kind: kind, At: time.Now()})
-	w.events.Write(append(line, '\n'))
+	if _, err := w.events.Write(append(line, '\n')); err != nil && w.err == nil {
+		w.err = fmt.Errorf("writing to the events file: %w", err)
+	}
 }
 
 // rewrite returns the request's test name and the request with its host

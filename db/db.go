@@ -84,10 +84,6 @@ var emptyDBTemplate = sync.OnceValues(func() ([]byte, error) {
 	writer.SetMaxOpenConns(1)
 	writer.SetMaxIdleConns(1)
 
-	if _, err := writer.Exec("PRAGMA foreign_keys = ON;"); err != nil {
-		writer.Close()
-		return nil, fmt.Errorf("enabling foreign keys on template: %w", err)
-	}
 	migrationsFS, err := fs.Sub(embedMigrations, "migrations")
 	if err != nil {
 		writer.Close()
@@ -102,7 +98,7 @@ var emptyDBTemplate = sync.OnceValues(func() ([]byte, error) {
 		writer.Close()
 		return nil, fmt.Errorf("reconciling template jobs: %w", err)
 	}
-	if err := optimize(writer, `PRAGMA optimize = 0x10002`); err != nil {
+	if err := optimize(writer); err != nil {
 		writer.Close()
 		return nil, fmt.Errorf("optimizing template db: %w", err)
 	}
@@ -279,7 +275,6 @@ func closePoolAndWait(pool *sqlx.DB) error {
 // the writer and reader connection pools.
 // It acts as a receiver for methods that implement the various repository interfaces defined in the domain package.
 type Repository struct {
-	db     *DB      // db owns both connection pools.
 	writer *sqlx.DB // writer is the single-connection write pool.
 	reader *sqlx.DB // reader is the multi-connection query-only read pool.
 	index  indexBuildState
@@ -328,7 +323,7 @@ const optimizeEveryPairs = 1000
 
 // NewProxyRepo initializes a new Repository with the given DB connection pools.
 func NewProxyRepo(d *DB) *Repository {
-	repo := &Repository{db: d, writer: d.writer, reader: d.reader}
+	repo := &Repository{writer: d.writer, reader: d.reader}
 	highest, err := highestPairNumber(repo.reader)
 	if err != nil {
 		// Numbers then start at 1, and a capture whose number is taken
@@ -361,10 +356,8 @@ func (repo *Repository) Close() error {
 	// does not count them. Both of the fold's updates commit together, so
 	// a failure leaves them to the next open to count once.
 	_ = repo.inTx(func(tx *sqlx.Tx) error { return foldPairCount(tx) })
-	// Refresh the statistics the planner uses to choose an index
-	// (docs/adr/2026-10-14-traffic-lists-sort-by-any-ledger-column.md). A failure here must not keep the project open.
-	// 0x10000 checks every table, since reads run on the reader pool rather than the writer.
-	_ = optimize(repo.writer, `PRAGMA optimize = 0x10002`)
+	// A failure to refresh the statistics must not keep the project open.
+	_ = optimize(repo.writer)
 	writerErr := repo.writer.Close()
 	if err := errors.Join(readerErr, writerErr); err != nil {
 		return fmt.Errorf("closing repo: %w", err)
@@ -450,8 +443,8 @@ func New(name string, logger *slog.Logger, options ...Option) (*DB, error) {
 		}
 	}
 
-	_, err = writer.Exec("PRAGMA foreign_keys = ON;")
-	if err != nil {
+	// An empty name's DSN is not parsed, so its foreign_keys pragma is lost.
+	if _, err := writer.Exec("PRAGMA foreign_keys = ON;"); err != nil {
 		writer.Close()
 		dbLogger.Error("Failed to enable foreign keys", "error", err)
 		return nil, fmt.Errorf("enabling foreign keys: %w", err)
@@ -493,8 +486,7 @@ func New(name string, logger *slog.Logger, options ...Option) (*DB, error) {
 			dbLogger.Error("Failed to reconcile background jobs", "error", err)
 			return nil, fmt.Errorf("reconciling background jobs: %w", err)
 		}
-		// 0x10000 checks every table, not only those this connection has used.
-		if err := optimize(writer, `PRAGMA optimize = 0x10002`); err != nil {
+		if err := optimize(writer); err != nil {
 			writer.Close()
 			dbLogger.Error("Failed to optimize the database", "error", err)
 			return nil, fmt.Errorf("optimizing the database: %w", err)
@@ -609,14 +601,15 @@ func (reporter *migrationReporter) finish() {
 }
 
 // optimize refreshes the statistics the planner uses to choose between a
-// sort index and a filter's index (docs/adr/2026-10-14-traffic-lists-sort-by-any-ledger-column.md) with the PRAGMA optimize
-// statement pragma, which analyses only the tables whose size has changed
-// a lot since their last analysis. analysis_limit keeps each analysis of a
-// large project to a sample; it is set every time because the pool may have
-// replaced the connection. The FTS5 shadow tables are then pinned again,
-// since optimize may have measured them.
-func optimize(db *sqlx.DB, pragma string) error {
-	if _, err := db.Exec(`PRAGMA analysis_limit = 400; ` + pragma); err != nil {
+// sort index and a filter's index (docs/adr/2026-10-14-traffic-lists-sort-by-any-ledger-column.md) with
+// PRAGMA optimize, which analyses only the tables whose size has changed
+// a lot since their last analysis. 0x10000 checks every table, not only
+// those this connection has used, since reads run on the reader pool.
+// analysis_limit keeps each analysis of a large project to a sample; it is
+// set every time because the pool may have replaced the connection. The FTS5
+// shadow tables are then pinned again, since optimize may have measured them.
+func optimize(db *sqlx.DB) error {
+	if _, err := db.Exec(`PRAGMA analysis_limit = 400; PRAGMA optimize = 0x10002`); err != nil {
 		return err
 	}
 	if err := pinSearchIndexStatistics(db); err != nil {
@@ -644,9 +637,7 @@ func (repo *Repository) pairCaptured() {
 // closes.
 func (repo *Repository) RefreshStatisticsIfDue() {
 	if repo.statisticsDue.CompareAndSwap(true, false) {
-		// 0x10000 checks every table, since reads run on the reader pool
-		// rather than the writer.
-		if err := optimize(repo.writer, `PRAGMA optimize = 0x10002`); err == nil {
+		if err := optimize(repo.writer); err == nil {
 			repo.reloadReaderStatistics()
 		}
 	}

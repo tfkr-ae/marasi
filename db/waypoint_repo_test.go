@@ -11,8 +11,7 @@ import (
 func TestWaypointRepo_GetWaypoints(t *testing.T) {
 	t.Parallel()
 	t.Run("should return an empty waypoint slice if there are none configured", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		waypoints, err := repo.GetWaypoints()
 		if err != nil {
@@ -25,8 +24,7 @@ func TestWaypointRepo_GetWaypoints(t *testing.T) {
 	})
 
 	t.Run("should return all the waypoints that are configured", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		want := []*domain.Waypoint{
 			{Hostname: "api.marasi.app:80", Override: "127.0.0.1:9000"},
@@ -59,8 +57,7 @@ func TestWaypointRepo_GetWaypoints(t *testing.T) {
 func TestWaypointRepo_CreateWaypoint(t *testing.T) {
 	t.Parallel()
 	t.Run("should insert without replacing an existing hostname", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		if err := repo.CreateWaypoint("marasi.app:443", "127.0.0.1:8080"); err != nil {
 			t.Fatalf("creating waypoint: %v", err)
@@ -83,8 +80,7 @@ func TestWaypointRepo_CreateWaypoint(t *testing.T) {
 func TestWaypointRepo_UpdateWaypoint(t *testing.T) {
 	t.Parallel()
 	t.Run("should update only an existing waypoint and report whether it changed", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		if err := repo.CreateWaypoint("marasi.app:443", "127.0.0.1:8080"); err != nil {
 			t.Fatalf("creating waypoint: %v", err)
@@ -100,8 +96,7 @@ func TestWaypointRepo_UpdateWaypoint(t *testing.T) {
 	})
 
 	t.Run("should not insert a missing waypoint", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		changed, err := repo.UpdateWaypoint("missing.example:443", "127.0.0.1:9000")
 		if !errors.Is(err, domain.ErrNoWaypointForHostname) || changed {
@@ -114,8 +109,7 @@ func TestWaypointRepo_UpdateWaypoint(t *testing.T) {
 	})
 
 	t.Run("should report not found when the row disappears before update", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		if err := repo.CreateWaypoint("marasi.app:443", "127.0.0.1:8080"); err != nil {
 			t.Fatalf("creating waypoint: %v", err)
@@ -140,8 +134,7 @@ func TestWaypointRepo_UpdateWaypoint(t *testing.T) {
 func TestWaypointRepo_DeleteWaypoint(t *testing.T) {
 	t.Parallel()
 	t.Run("should delete an existing waypoint", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		hostname := "marasi.app:443"
 		override := "127.0.0.1:8080"
@@ -168,8 +161,7 @@ func TestWaypointRepo_DeleteWaypoint(t *testing.T) {
 	})
 
 	t.Run("should return ErrNoWaypointForHostname when deleting a waypoint that doesn't exist", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		err := repo.DeleteWaypoint("marasi.app:443")
 

@@ -173,6 +173,9 @@ func TestHTTPSUpstreamProxy(t *testing.T) {
 		if response.StatusCode != http.StatusOK || body != "signed origin /nested" {
 			t.Fatalf("\nwanted:\n200 signed origin /nested\ngot:\n%d %s", response.StatusCode, body)
 		}
+		if got := service.certificateError(t, "/nested"); got != "" {
+			t.Fatalf("\nwanted:\nno certificate error\ngot:\n%s", got)
+		}
 		if got := fake.Targets(); len(got) != 1 || got[0] != hostOf(origin.URL) {
 			t.Fatalf("\nwanted:\n[%s]\ngot:\n%v", hostOf(origin.URL), got)
 		}

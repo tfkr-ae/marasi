@@ -1,6 +1,7 @@
 package websocket
 
 import (
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -46,13 +47,8 @@ func (r *recordedMessages) droppedAfterClose(source string, opcode int) []bool {
 
 func assertRecorded(t *testing.T, what string, want, got []bool) {
 	t.Helper()
-	if len(want) != len(got) {
+	if !slices.Equal(want, got) {
 		t.Fatalf("\nwanted %s dropped_after_close:\n%v\ngot:\n%v", what, want, got)
-	}
-	for i := range want {
-		if want[i] != got[i] {
-			t.Fatalf("\nwanted %s dropped_after_close:\n%v\ngot:\n%v", what, want, got)
-		}
 	}
 }
 

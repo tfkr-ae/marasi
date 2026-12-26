@@ -196,23 +196,11 @@ func TestNewProjectCopy(t *testing.T) {
 	}
 }
 
-func setupTestDB(t *testing.T) (*Repository, func()) {
+func setupTestDB(t *testing.T) *Repository {
 	t.Helper()
-
-	path := filepath.Join(t.TempDir(), "test.db")
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	dbConn, err := New(path, logger)
-	if err != nil {
-		t.Fatalf("db.New() failed: %v", err)
-	}
-
-	repo := NewProxyRepo(dbConn)
-
-	teardown := func() {
-		repo.Close()
-	}
-
-	return repo, teardown
+	repo := openTestProjectFile(t, filepath.Join(t.TempDir(), "test.db"))
+	t.Cleanup(func() { repo.Close() })
+	return repo
 }
 
 func testRequest(t *testing.T, repo *Repository, metadata map[string]any) uuid.UUID {

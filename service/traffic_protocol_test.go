@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi/domain"
@@ -22,17 +21,7 @@ type protocolsBody struct {
 // insertProtocols captures one responded pair with the given protocols.
 func (p *trafficListProject) insertProtocols(t *testing.T, client, origin string) uuid.UUID {
 	t.Helper()
-	time.Sleep(time.Millisecond)
-	id := uuid.Must(uuid.NewV7())
-	now := time.Now().UTC().Truncate(time.Millisecond)
-	if err := p.repo.InsertRequest(&domain.ProxyRequest{ID: id, Scheme: "https", Method: "GET", Host: "example.com", Path: "/",
-		Raw: []byte("GET / HTTP/2\r\n\r\n"), Metadata: map[string]any{}, RequestedAt: now, ClientProtocol: client, OriginProtocol: origin}); err != nil {
-		t.Fatalf("inserting request: %v", err)
-	}
-	if err := p.repo.InsertResponse(&domain.ProxyResponse{ID: id, Status: "200 OK", StatusCode: 200, Raw: []byte{}, Metadata: map[string]any{}, RespondedAt: now}); err != nil {
-		t.Fatalf("inserting response: %v", err)
-	}
-	return id
+	return p.insertPair(t, domain.ProxyRequest{Raw: []byte("GET / HTTP/2\r\n\r\n"), ClientProtocol: client, OriginProtocol: origin}, domain.ProxyResponse{})
 }
 
 func (p *trafficListProject) getJSON(t *testing.T, path string, into any) {

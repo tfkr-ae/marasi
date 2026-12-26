@@ -111,17 +111,17 @@ func (w *h2Writer) do(write func(*http2.Framer) error) error {
 // CONTINUATION frames of at most maxFrame bytes. Fields go out as they are,
 // whatever RFC 9113 says of them. id runs under the writer's lock, so a new
 // stream's ID is picked in the order header blocks go out.
-func (w *h2Writer) headers(id func() (uint32, error), fields h2Fields, endStream bool, maxFrame uint32) (uint32, error) {
+func (w *h2Writer) headers(id func() (uint32, error), fields h2Fields, endStream bool, maxFrame uint32) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	streamID, err := id()
 	if err != nil {
-		return 0, err
+		return err
 	}
 	w.block.Reset()
 	for _, f := range fields {
 		if err := w.encoder.WriteField(hpack.HeaderField{Name: f.Name, Value: f.Value, Sensitive: f.Sensitive}); err != nil {
-			return streamID, err
+			return err
 		}
 	}
 	block := w.block.Bytes()
@@ -130,16 +130,16 @@ func (w *h2Writer) headers(id func() (uint32, error), fields h2Fields, endStream
 	if err := w.framer.WriteHeaders(http2.HeadersFrameParam{
 		StreamID: streamID, BlockFragment: first, EndStream: endStream, EndHeaders: len(rest) == 0,
 	}); err != nil {
-		return streamID, err
+		return err
 	}
 	for len(rest) > 0 {
 		chunk := rest[:min(len(rest), int(maxFrame))]
 		rest = rest[len(chunk):]
 		if err := w.framer.WriteContinuation(streamID, len(rest) == 0, chunk); err != nil {
-			return streamID, err
+			return err
 		}
 	}
-	return streamID, w.bw.Flush()
+	return w.bw.Flush()
 }
 
 // fixedID is an ID picker for a stream whose ID is known.

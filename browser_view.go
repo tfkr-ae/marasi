@@ -281,10 +281,7 @@ func readStoredResponse(raw []byte) (*http.Response, *wireResponse, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	payload, err := io.ReadAll(br)
-	if err != nil {
-		return nil, nil, err
-	}
+	payload, _ := io.ReadAll(br)
 	res := head.Response()
 	if len(payload) > 0 {
 		res.Body = io.NopCloser(bytes.NewReader(payload))

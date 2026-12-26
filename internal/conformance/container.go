@@ -3,12 +3,14 @@ package conformance
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -32,7 +34,6 @@ const (
 type ContainerSettings struct {
 	Binary string // the marasi binary built by make linux-<Arch>
 	Arch   string // its architecture, such as arm64; the container's platform is linux/<Arch>
-	Image  string // base image; empty means ContainerImage
 	// CA is the harness CA. When set, SSL_CERT_FILE in the container
 	// names the image's system roots plus it, so Marasi verifies the
 	// targets' certificates with no Marasi setting changed.
@@ -49,11 +50,7 @@ type ContainerSettings struct {
 // Go's TLS in the container trusts it as well as the system roots.
 // SSL_CERT_FILE works only on Linux, which is why Marasi runs there.
 func StartContainer(ctx context.Context, settings ContainerSettings, name, project string, hosts []string) (*Instance, error) {
-	image := settings.Image
-	if image == "" {
-		image = ContainerImage
-	}
-	removeContainer(name)
+	RemoveContainer(name)
 	args := []string{"run", "--detach", "--name", name, "--platform", "linux/" + settings.Arch, "--network", "host"}
 	for _, host := range hosts {
 		if !strings.Contains(host, ":") {
@@ -64,8 +61,8 @@ func StartContainer(ctx context.Context, settings ContainerSettings, name, proje
 	if settings.CA != nil {
 		args = append(args, "--env", "SSL_CERT_FILE="+containerBundle)
 	}
-	args = append(args, image, "sleep", "infinity")
-	if err := docker(ctx, args...); err != nil {
+	args = append(args, ContainerImage, "sleep", "infinity")
+	if err := Docker(ctx, args...); err != nil {
 		return nil, err
 	}
 	if settings.CA != nil {
@@ -73,12 +70,12 @@ func StartContainer(ctx context.Context, settings ContainerSettings, name, proje
 		// on first use.
 		script := "cat " + containerRoots + " - > " + containerBundle
 		if err := dockerInput(ctx, settings.CA.PEM(), "exec", "-i", name, "sh", "-c", script); err != nil {
-			removeContainer(name)
+			RemoveContainer(name)
 			return nil, fmt.Errorf("writing the roots bundle: %w", err)
 		}
 	}
-	if err := docker(ctx, "cp", settings.Binary, name+":"+containerBinary); err != nil {
-		removeContainer(name)
+	if err := Docker(ctx, "cp", settings.Binary, name+":"+containerBinary); err != nil {
+		RemoveContainer(name)
 		return nil, err
 	}
 	instance := &Instance{Binary: containerBinary, ConfigDir: containerConfigDir, Name: "cf", Container: name}
@@ -88,7 +85,7 @@ func StartContainer(ctx context.Context, settings ContainerSettings, name, proje
 	out, err := instance.cli(ctx, nil, "service", "start", "--project-name", project, "--address", "127.0.0.1", "--port", "0",
 		"--control-address", "127.0.0.1:0", "--no-password", "--json")
 	if err != nil {
-		removeContainer(name)
+		RemoveContainer(name)
 		return nil, err
 	}
 	var started struct {
@@ -163,7 +160,7 @@ func Launchers(host, container Launcher) Launcher {
 	}
 }
 
-func docker(ctx context.Context, args ...string) error {
+func Docker(ctx context.Context, args ...string) error {
 	return dockerInput(ctx, nil, args...)
 }
 
@@ -181,6 +178,59 @@ func dockerInput(ctx context.Context, stdin []byte, args ...string) error {
 	return nil
 }
 
-func removeContainer(name string) {
+// RemoveContainer removes the container name, running or not, if there is one.
+func RemoveContainer(name string) {
 	_ = exec.Command("docker", "rm", "--force", name).Run()
+}
+
+// StopContainer writes the container's log to logFile, unless it is empty,
+// and removes the container.
+func StopContainer(name, logFile string) {
+	if logFile != "" {
+		if logs, err := exec.Command("docker", "logs", name).CombinedOutput(); err == nil {
+			_ = os.WriteFile(logFile, logs, 0o644)
+		}
+	}
+	RemoveContainer(name)
+}
+
+// ImageTag is the tag of repository's image built from dockerfile at
+// version. It names the Dockerfile's content too, so an image Docker
+// already has is rebuilt when the Dockerfile changes.
+func ImageTag(repository, version string, dockerfile []byte) string {
+	return fmt.Sprintf("%s:%s-%.6x", repository, version, sha256.Sum256(dockerfile))
+}
+
+// BuildImage builds tag from dockerfile with buildArg, a NAME=value pair,
+// unless Docker has it already.
+func BuildImage(ctx context.Context, tag, buildArg string, dockerfile []byte, log io.Writer) error {
+	if exec.CommandContext(ctx, "docker", "image", "inspect", tag).Run() == nil {
+		return nil
+	}
+	fmt.Fprintf(log, "building %s\n", tag)
+	cmd := exec.CommandContext(ctx, "docker", "build", "--build-arg", buildArg, "--tag", tag, "-")
+	cmd.Stdin = bytes.NewReader(dockerfile)
+	cmd.Stdout, cmd.Stderr = log, log
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("building %s: %w", tag, err)
+	}
+	return nil
+}
+
+// GoInstall installs the command pkg, a package path at a version, under
+// dir and returns the path of its binary. Go's build cache makes it quick
+// after the first time; running the binary once per case is cheaper than a
+// go run per case, which links every time.
+func GoInstall(ctx context.Context, dir, pkg, binary string, log io.Writer) (string, error) {
+	bin, err := filepath.Abs(filepath.Join(dir, "bin"))
+	if err != nil {
+		return "", err
+	}
+	cmd := exec.CommandContext(ctx, "go", "install", pkg)
+	cmd.Env = append(os.Environ(), "GOBIN="+bin, "GOFLAGS=")
+	cmd.Stdout, cmd.Stderr = log, log
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("installing %s: %w", pkg, err)
+	}
+	return filepath.Join(bin, binary), nil
 }

@@ -1,7 +1,6 @@
 package db
 
 import (
-	"regexp/syntax"
 	"strings"
 	"unicode/utf8"
 
@@ -44,22 +43,10 @@ type messageField struct {
 // messageScope describes one scoped message query domain (websocket_message
 // or stream_message) so both scopes share one AIP-160 translator.
 type messageScope struct {
-	name           string
-	kind           messageKind
-	table          string
-	scopeColumn    string
-	regexHint      string
-	fields         map[string]messageField
-	textCheckFunc  string
-	regexCheckFunc string
-	// checkJoin optionally returns an extra SQL JOIN clause needed to supply
-	// parent pair columns to checkArgs (e.g. joining request r2 for stream
-	// messages inside repeated-trigram subqueries).
-	checkJoin func(tableAlias, pairAlias string) string
-	// checkArgs returns the SQL column expressions passed before (column, term)
-	// to textCheckFunc or regexCheckFunc, using tableAlias as the message table
-	// alias (e.g. "m" or "m2") and pairAlias as the parent pair alias ("r" or "r2").
-	checkArgs func(tableAlias, pairAlias string) string
+	kind        messageKind
+	scopeColumn string
+	regexHint   string
+	fields      map[string]messageField
 }
 
 // webSocketOpcodeNames maps lowercase RFC 6455 opcode names to their wire
@@ -76,9 +63,7 @@ var webSocketOpcodeNames = map[string]int64{
 // GET /websocket/{connection_id}/message?q=... and
 // GET /traffic/query?scope=websocket_message.
 var webSocketMessageScope = messageScope{
-	name:        "websocket_message",
 	kind:        messageKindWebSocket,
-	table:       "websocket_messages",
 	scopeColumn: "connection_id",
 	regexHint:   "payload, direction, or a metadata key",
 	fields: map[string]messageField{
@@ -92,20 +77,13 @@ var webSocketMessageScope = messageScope{
 		"is_binary":   {kind: msgFieldBoolean, column: "m.is_binary"},
 		"created_at":  {kind: msgFieldTimestamp, column: sqlEpochSeconds("m.created_at")},
 	},
-	textCheckFunc:  wsMessageTextCheckFunction,
-	regexCheckFunc: wsMessageRegexCheckFunction,
-	checkArgs: func(alias, _ string) string {
-		return alias + ".payload, " + alias + ".metadata"
-	},
 }
 
 // streamMessageScope declares the AIP-160 fields for
 // GET /stream/{pair_id}/message?q=... and
 // GET /traffic/query?scope=stream_message.
 var streamMessageScope = messageScope{
-	name:        "stream_message",
 	kind:        messageKindStream,
-	table:       "stream_messages",
 	scopeColumn: "request_id",
 	regexHint:   "payload, direction, framing, or a metadata key",
 	fields: map[string]messageField{
@@ -117,15 +95,6 @@ var streamMessageScope = messageScope{
 		"length":     {kind: msgFieldInteger, column: "coalesce(octet_length(m.payload), 0)"},
 		"compressed": {kind: msgFieldBoolean, column: "m.compressed"},
 		"created_at": {kind: msgFieldTimestamp, column: sqlEpochSeconds("m.created_at")},
-	},
-	textCheckFunc:  streamMessageTextCheckFunction,
-	regexCheckFunc: streamMessageRegexCheckFunction,
-	checkJoin: func(tableAlias, pairAlias string) string {
-		return "JOIN request " + pairAlias + " ON " + pairAlias + ".id = " + tableAlias + ".request_id"
-	},
-	checkArgs: func(tableAlias, pairAlias string) string {
-		return tableAlias + ".payload, " + tableAlias + ".compressed, " + tableAlias + ".direction, " + tableAlias + ".metadata, " +
-			pairAlias + ".request_raw, " + pairAlias + ".response_raw, " + pairAlias + ".content_type"
 	},
 }
 
@@ -306,14 +275,10 @@ func (t *messageQueryTranslator) textMatch(e *expr.Expr, column string) (string,
 	}
 	candidates := bodyCandidates(filter, term, phrase)
 	t.bind(t.scopeID, t.scope.kind, candidates, column, term, filter+" : "+phrase)
-	join := ""
-	if t.scope.checkJoin != nil {
-		join = " " + t.scope.checkJoin("m2", "r2")
-	}
-	return "m.id IN (SELECT k.message_id FROM message_index JOIN message_index_key k ON k.id = message_index.rowid" +
-		" JOIN " + t.scope.table + " m2 ON m2.id = k.message_id" + join +
+	desc, _ := t.scope.kind.descriptor()
+	return "m.id IN (SELECT k.message_id FROM message_index JOIN message_index_key k ON k.id = message_index.rowid" + desc.joinClause +
 		" WHERE k." + t.scope.scopeColumn + " = ? AND k.kind = ? AND message_index MATCH ?" +
-		" AND CASE " + t.scope.textCheckFunc + "(" + t.scope.checkArgs("m2", "r2") + ", ?, ?) WHEN 1 THEN 1 WHEN 0 THEN 0" +
+		" AND CASE " + desc.textCheckFunc + "(" + desc.checkArgs + ", ?, ?) WHEN 1 THEN 1 WHEN 0 THEN 0" +
 		" ELSE EXISTS (SELECT 1 FROM message_index WHERE message_index MATCH ? AND message_index.rowid = k.id) END)", nil
 }
 
@@ -370,25 +335,21 @@ func (t *messageQueryTranslator) regex(e *expr.Expr, args []*expr.Expr) (string,
 }
 
 func (t *messageQueryTranslator) indexedTextRegex(rhs *expr.Expr, name, column, pattern string) (string, error) {
-	parsed, err := syntax.Parse(pattern, syntax.Perl)
+	trigrams, err := t.regexTrigrams(rhs, name, pattern)
 	if err != nil {
-		return "", t.errorAt(rhs, "%s", err)
+		return "", err
 	}
-	trigrams := regexpTrigramQuery(parsed)
-	switch trigrams.op {
-	case trigramRequiresNothing:
-		return "", t.errorAt(rhs, `a regex on %s needs a literal of at least %d characters, as in regex(%s, "card=\\d{16}")`,
-			name, minTextTermLength, name)
-	case trigramNone:
+	if trigrams.op == trigramNone {
 		t.text = true
 		return "0", nil
 	}
 	t.text = true
 	candidates := column + " : (" + trigrams.String() + ")"
 	t.bind(t.scopeID, t.scope.kind, candidates, column, pattern)
+	desc, _ := t.scope.kind.descriptor()
 	return "m.id IN (SELECT k.message_id FROM message_index JOIN message_index_key k ON k.id = message_index.rowid" +
 		" WHERE k." + t.scope.scopeColumn + " = ? AND k.kind = ? AND message_index MATCH ?)" +
-		" AND " + t.scope.regexCheckFunc + "(" + t.scope.checkArgs("m", "r") + ", ?, ?)", nil
+		" AND " + desc.regexCheckFunc + "(" + desc.checkArgs + ", ?, ?)", nil
 }
 
 func (t *messageQueryTranslator) comparison(e *expr.Expr, op string, lhs, rhs *expr.Expr) (string, error) {

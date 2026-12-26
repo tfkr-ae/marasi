@@ -9,9 +9,11 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -117,7 +119,7 @@ func TestRepoRules(t *testing.T) {
 		}
 		live = append(live, v)
 	}
-	for _, exemption := range sortedKeys(transportExemptions) {
+	for _, exemption := range slices.Sorted(maps.Keys(transportExemptions)) {
 		if !usedExemptions[exemption] {
 			file, function, _ := strings.Cut(exemption, "\t")
 			t.Errorf("%s: [%s] exemption for an http.Transport literal in %s matches no literal\n\tfix: delete its entry from transportExemptions in internal/repolint/repolint_test.go", file, ruleTransportCompression, function)
@@ -153,7 +155,7 @@ func TestRepoRules(t *testing.T) {
 		}
 		t.Error(v)
 	}
-	for _, entry := range sortedKeys(baseline) {
+	for _, entry := range slices.Sorted(maps.Keys(baseline)) {
 		if baseline[entry] == 0 {
 			continue
 		}
@@ -548,15 +550,6 @@ func stringValue(expr ast.Expr) (string, bool) {
 func upperFirst(s string) string {
 	r, size := utf8.DecodeRuneInString(s)
 	return string(unicode.ToUpper(r)) + s[size:]
-}
-
-func sortedKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	for key := range m {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	return keys
 }
 
 // readBaseline returns how many times each entry occurs in name.

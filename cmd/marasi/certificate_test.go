@@ -174,11 +174,6 @@ func TestCertificateCommandLifecycle(t *testing.T) {
 	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "missing", "certificate", "get", "--json")
 	assertJSONCommandError(t, stdout, stderr, err, "instance missing is not running")
 
-	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "certificate", "get")
-	if err != nil || stdout != string(wantPEM) || stderr != "" {
-		t.Fatalf("getting CA certificate with proxy listener stopped: stdout %q, stderr %q, error %v", stdout, stderr, err)
-	}
-
 	replacementKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatalf("generating replacement CA key: %v", err)

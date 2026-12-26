@@ -2,6 +2,7 @@ package db
 
 import (
 	"bytes"
+	"database/sql"
 	"strings"
 	"testing"
 	"time"
@@ -79,8 +80,7 @@ func TestMessageIndex_TextExtraction(t *testing.T) {
 	t.Parallel()
 
 	t.Run("should index WebSocket text and UTF-8 binary frames, skip opaque binary, and skip empty metadata", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		pairID := insertPairWithHeaders(t, repo, []byte("GET /ws HTTP/1.1\r\nHost: api.example.com\r\n\r\n"), nil, "")
 		connID := insertWSConn(t, repo, pairID)
 
@@ -122,7 +122,10 @@ func TestMessageIndex_TextExtraction(t *testing.T) {
 		if got := messageIndexMatches(t, repo, `payload : "badutf8"`); len(got) != 0 {
 			t.Fatalf("\nwanted:\nno hit for invalid UTF-8 payload\ngot:\n%v", got)
 		}
-		// Empty {} metadata not indexed (so querying "{}" never matches empty metadata rows).
+		// The index keeps no column text, so check what it is given for {}.
+		if text, err := messageMetadataColumn.webSocketText(nil, sql.NullString{String: "{}", Valid: true}); err != nil || text != nil {
+			t.Fatalf("\nwanted:\nno indexed text for {} metadata\ngot:\n%v, %v", text, err)
+		}
 		// Verify all 4 messages are keyed and have docsize rows so backfill won't rescan them.
 		var docsizeCount int
 		if err := repo.reader.Get(&docsizeCount, `SELECT count(*) FROM message_index_docsize`); err != nil || docsizeCount != 4 {
@@ -166,8 +169,7 @@ func TestMessageIndex_TextExtraction(t *testing.T) {
 		}
 
 		// Verify through SQLite message_index as well.
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		pairID := insertPairWithHeaders(t, repo, []byte("GET /ws HTTP/1.1\r\nHost: api.example.com\r\n\r\n"), nil, "")
 		connID := insertWSConn(t, repo, pairID)
 		msgID, _ := uuid.NewV7()
@@ -189,8 +191,7 @@ func TestMessageIndex_TextExtraction(t *testing.T) {
 	})
 
 	t.Run("should decode protobuf stream messages via stream.TextForm without mutating stored payload bytes", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		reqRaw := []byte(":method: POST\r\n:path: /pkg.Users/GetUser\r\ncontent-type: application/grpc\r\n\r\n")
 		pairID := insertPairWithHeaders(t, repo, reqRaw, nil, "")
 
@@ -252,8 +253,7 @@ func TestMessageIndex_TextExtraction(t *testing.T) {
 	})
 
 	t.Run("should index SSE, NDJSON, and Connect+JSON UTF-8 payloads and cap protobuf and text at 256 KB", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		ssePair := insertPairWithHeaders(t, repo,
 			[]byte("GET /events HTTP/1.1\r\nHost: api.example.com\r\n\r\n"),

@@ -313,162 +313,73 @@ func (extension *Runtime) executeLocked(ctx context.Context, code string) error 
 	return nil
 }
 
-// ShouldInterceptRequest calls the `interceptRequest` function in the Lua script
-// to determine if the given HTTP request should be intercepted.
-func (extension *Runtime) ShouldInterceptRequest(req *Request) (bool, error) {
+// callHook calls the global Lua function hook with value and reports whether
+// its result is truthy. It returns false if the script does not define hook.
+// label names the hook in an error.
+func (extension *Runtime) callHook(ctx context.Context, hook, label, metatable string, value any) (bool, error) {
 	extension.Mu.Lock()
 	defer extension.Mu.Unlock()
-	defer extension.beginExecution(req.Request.Context())()
+	defer extension.beginExecution(ctx)()
 
-	extension.LuaState.Global(hookInterceptRequest)
-
-	if !extension.LuaState.IsFunction(-1) {
-		extension.LuaState.Pop(1)
+	l := extension.LuaState
+	l.Global(hook)
+	defer l.Pop(1)
+	if !l.IsFunction(-1) {
 		return false, nil
 	}
 
-	extension.LuaState.PushUserData(req)
-	lua.SetMetaTableNamed(extension.LuaState, "req")
-
-	err := extension.LuaState.ProtectedCall(1, 1, 0)
-	if err != nil {
-		extension.LuaState.Pop(1)
-		return false, fmt.Errorf("calling shouldInterceptRequest: %w", err)
+	l.PushUserData(value)
+	lua.SetMetaTableNamed(l, metatable)
+	if err := l.ProtectedCall(1, 1, 0); err != nil {
+		return false, fmt.Errorf("calling %s: %w", label, err)
 	}
+	return l.ToBoolean(-1), nil
+}
 
-	should := extension.LuaState.ToBoolean(-1)
-	extension.LuaState.Pop(1)
-	return should, nil
+func responseContext(res *http.Response) context.Context {
+	if res.Request == nil {
+		return context.Background()
+	}
+	return res.Request.Context()
+}
+
+// ShouldInterceptRequest calls the `interceptRequest` function in the Lua script
+// to determine if the given HTTP request should be intercepted.
+func (extension *Runtime) ShouldInterceptRequest(req *Request) (bool, error) {
+	return extension.callHook(req.Request.Context(), hookInterceptRequest, "shouldInterceptRequest", "req", req)
 }
 
 // ShouldInterceptResponse calls the `interceptResponse` function in the Lua script
 // to determine if the given HTTP response should be intercepted.
 func (extension *Runtime) ShouldInterceptResponse(res *http.Response) (bool, error) {
-	extension.Mu.Lock()
-	defer extension.Mu.Unlock()
-	ctx := context.Background()
-	if res.Request != nil {
-		ctx = res.Request.Context()
-	}
-	defer extension.beginExecution(ctx)()
-	extension.LuaState.Global(hookInterceptResponse)
-
-	if !extension.LuaState.IsFunction(-1) {
-		extension.LuaState.Pop(1)
-		return false, nil
-	}
-
-	extension.LuaState.PushUserData(res)
-	lua.SetMetaTableNamed(extension.LuaState, "res")
-	err := extension.LuaState.ProtectedCall(1, 1, 0)
-	if err != nil {
-		extension.LuaState.Pop(1)
-		return false, fmt.Errorf("calling shouldInterceptResponse: %w", err)
-	}
-	should := extension.LuaState.ToBoolean(-1)
-	extension.LuaState.Pop(1)
-	return should, nil
+	return extension.callHook(responseContext(res), hookInterceptResponse, "shouldInterceptResponse", "res", res)
 }
 
 // ShouldInterceptWebSocketMessage calls the `interceptWebSocketMessage` function in the Lua script
 // to determine if the given WebSocket message should be intercepted.
 func (extension *Runtime) ShouldInterceptWebSocketMessage(message *marasiws.Message) (bool, error) {
-	extension.Mu.Lock()
-	defer extension.Mu.Unlock()
-	defer extension.beginExecution(context.Background())()
-
-	extension.LuaState.Global(hookInterceptWebSocketMessage)
-	if !extension.LuaState.IsFunction(-1) {
-		extension.LuaState.Pop(1)
-		return false, nil
-	}
-
-	extension.LuaState.PushUserData(message)
-	lua.SetMetaTableNamed(extension.LuaState, "wsmsg")
-	if err := extension.LuaState.ProtectedCall(1, 1, 0); err != nil {
-		extension.LuaState.Pop(1)
-		return false, fmt.Errorf("calling shouldInterceptWebSocketMessage: %w", err)
-	}
-
-	should := extension.LuaState.ToBoolean(-1)
-	extension.LuaState.Pop(1)
-	return should, nil
+	return extension.callHook(context.Background(), hookInterceptWebSocketMessage, "shouldInterceptWebSocketMessage", "wsmsg", message)
 }
 
 // CallWebSocketMessageHandler calls the `processWebSocketMessage` function in the Lua script,
 // passing the live WebSocket message to be processed by the extension.
 func (extension *Runtime) CallWebSocketMessageHandler(message *marasiws.Message) error {
-	extension.Mu.Lock()
-	defer extension.Mu.Unlock()
-	defer extension.beginExecution(context.Background())()
-
-	extension.LuaState.Global(hookProcessWebSocketMessage)
-	if !extension.LuaState.IsFunction(-1) {
-		extension.LuaState.Pop(1)
-		return nil
-	}
-
-	extension.LuaState.PushUserData(message)
-	lua.SetMetaTableNamed(extension.LuaState, "wsmsg")
-	if err := extension.LuaState.ProtectedCall(1, 0, 0); err != nil {
-		extension.LuaState.Pop(1)
-		return fmt.Errorf("calling processWebSocketMessage: %w", err)
-	}
-
-	return nil
+	_, err := extension.callHook(context.Background(), hookProcessWebSocketMessage, "processWebSocketMessage", "wsmsg", message)
+	return err
 }
 
 // CallResponseHandler calls the `processResponse` function in the Lua script,
 // passing the HTTP response to be processed by the extension.
 func (extension *Runtime) CallResponseHandler(res *http.Response) error {
-	extension.Mu.Lock()
-	defer extension.Mu.Unlock()
-	ctx := context.Background()
-	if res.Request != nil {
-		ctx = res.Request.Context()
-	}
-	defer extension.beginExecution(ctx)()
-
-	extension.LuaState.Global(hookProcessResponse)
-
-	if !extension.LuaState.IsFunction(-1) {
-		extension.LuaState.Pop(1)
-		return nil
-	}
-
-	extension.LuaState.PushUserData(res)
-	lua.SetMetaTableNamed(extension.LuaState, "res")
-	err := extension.LuaState.ProtectedCall(1, 0, 0)
-	if err != nil {
-		extension.LuaState.Pop(1)
-		return fmt.Errorf("calling processResponse: %w", err)
-	}
-	return nil
+	_, err := extension.callHook(responseContext(res), hookProcessResponse, "processResponse", "res", res)
+	return err
 }
 
 // CallRequestHandler calls the `processRequest` function in the Lua script,
 // passing the HTTP request to be processed by the extension.
 func (extension *Runtime) CallRequestHandler(req *Request) error {
-	extension.Mu.Lock()
-	defer extension.Mu.Unlock()
-	defer extension.beginExecution(req.Request.Context())()
-
-	extension.LuaState.Global(hookProcessRequest)
-
-	if !extension.LuaState.IsFunction(-1) {
-		extension.LuaState.Pop(1)
-		return nil
-	}
-
-	extension.LuaState.PushUserData(req)
-	lua.SetMetaTableNamed(extension.LuaState, "req")
-
-	err := extension.LuaState.ProtectedCall(1, 0, 0)
-	if err != nil {
-		extension.LuaState.Pop(1)
-		return fmt.Errorf("calling processRequest: %w", err)
-	}
-	return nil
+	_, err := extension.callHook(req.Request.Context(), hookProcessRequest, "processRequest", "req", req)
+	return err
 }
 
 // CallFunction executes a global Lua function by name with optional arguments.
@@ -747,9 +658,6 @@ func ParseTable(l *lua.State, index int, converter func(*lua.State, int) any) an
 		slice := make([]any, maxIndex)
 		for k, v := range intMap {
 			slice[k-1] = v
-		}
-		if len(slice) == 0 {
-			return []any{}
 		}
 		return slice
 	}

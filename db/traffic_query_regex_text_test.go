@@ -41,8 +41,7 @@ func regexTextPairs() []textPair {
 
 func TestTrafficRepo_ListTrafficQueryRegexOnIndexedText(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	ids := captureTextPairs(t, repo, regexTextPairs())
 	if err := repo.UpdateNote(ids["card"], "TODO: report the card leak"); err != nil {
 		t.Fatalf("noting\nwanted:\nnil\ngot:\n%v", err)
@@ -90,8 +89,7 @@ func TestTrafficRepo_ListTrafficQueryRegexOnIndexedText(t *testing.T) {
 // pairs response_body:"..." finds.
 func TestTrafficRepo_RegexOnBodiesAgreesWithTextSearch(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	response := func(codings, body string) []byte {
 		return []byte("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Encoding: " + codings + "\r\n\r\n" + body)
 	}
@@ -130,8 +128,7 @@ func TestTrafficRepo_RegexOnIndexedTextIsATextCondition(t *testing.T) {
 
 	t.Run("should list, count and select pairs recorded but not yet indexed", func(t *testing.T) {
 		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		// No timer flush: only the read itself can index the pairs.
 		stopIndexQueue(repo)
 		ids := captureTextPairs(t, repo, regexTextPairs())
@@ -170,8 +167,7 @@ func TestTrafficRepo_RegexOnIndexedTextIsATextCondition(t *testing.T) {
 
 	t.Run("should report the search index jobs", func(t *testing.T) {
 		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		ids := captureTextPairs(t, repo, regexTextPairs())
 		if _, err := repo.writer.Exec(`UPDATE background_job SET complete = 0 WHERE name = ?`, domain.JobAnnotationIndex); err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
@@ -195,7 +191,7 @@ func TestTrafficRepo_RegexOnIndexedTextIsATextCondition(t *testing.T) {
 			domain.JobTrafficIndex:    `NOT regex(response_body, "card=\\d{16}")`,
 			domain.JobAnnotationIndex: `NOT regex(note, "TODO|FIXME")`,
 		} {
-			repo, teardown := setupTestDB(t)
+			repo := setupTestDB(t)
 			ids := captureTextPairs(t, repo, regexTextPairs())
 			if err := repo.RebuildJob(job); err != nil {
 				t.Fatalf("RebuildJob(%s)\nwanted:\nnil\ngot:\n%v", job, err)
@@ -209,7 +205,6 @@ func TestTrafficRepo_RegexOnIndexedTextIsATextCondition(t *testing.T) {
 			if err := repo.reader.Get(&pairs, `SELECT count(*) FROM request`); err != nil || pairs != 3 {
 				t.Fatalf("pairs after the refused delete\nwanted:\n3\ngot:\n%d, %v", pairs, err)
 			}
-			teardown()
 		}
 	})
 }

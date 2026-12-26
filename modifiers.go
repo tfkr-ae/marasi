@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -27,7 +28,7 @@ import (
 )
 
 var (
-	// ErrMetadata is returned when metadata is invalid or missing
+	// ErrMetadataNotFound is returned when metadata is invalid or missing
 	ErrMetadataNotFound = errors.New("invalid or missing metadata")
 
 	// ErrExtensionNotFound is returned when extension is invalid or missing
@@ -51,7 +52,7 @@ var (
 	// ErrProxyRequest is returned when ProxyRequest cannot be created
 	ErrProxyRequest = errors.New("failed to create proxyrequest")
 
-	// ErrProxyResponse is returned when ErrProxyResponse cannot be created
+	// ErrProxyResponse is returned when ProxyResponse cannot be created
 	ErrProxyResponse = errors.New("failed to create proxyresponse")
 
 	// ErrReadBody is returned when there is an error with reading the response body
@@ -543,6 +544,7 @@ func WebSocketUpgradeHandler(proxy *Proxy, pair *Pair, client, upstream io.ReadW
 	watchedClient := marasiws.NewWatchedStream(client)
 	watchedUpstream := marasiws.NewWatchedStream(upstream)
 	var connection *marasiws.Connection
+	var ended atomic.Bool
 	process := func(message *marasiws.Message) error {
 		generated, _ := message.Metadata["generated"].(bool)
 		// A passthrough message is only recorded: the relay cannot forward
@@ -556,6 +558,13 @@ func WebSocketUpgradeHandler(proxy *Proxy, pair *Pair, client, upstream io.ReadW
 				}
 				err := proxy.WebSocketInterceptor.Intercept(message, func(snapshot domain.WebSocketMessage) {
 					proxy.noteWebSocketHold(message)
+					// The connection cancels its held messages once, as it ends: a message
+					// held after that has to be abandoned here, or its relay never returns.
+					defer func() {
+						if ended.Load() {
+							proxy.abandonWebSocketCheckpoint(connectionID)
+						}
+					}()
 					// Nothing reads the sender while its message is held, so watch it: a
 					// client or origin that leaves abandons the hold (docs/adr/2026-10-13-checkpoint-hold-ends-when-its-client-leaves.md). The other
 					// side is still read, so its close ends the connection. A sender that
@@ -614,7 +623,10 @@ func WebSocketUpgradeHandler(proxy *Proxy, pair *Pair, client, upstream io.ReadW
 	)
 	connection.SetDeflate(deflate)
 	if proxy.WebSocketInterceptor != nil {
-		connection.SetShutdownHandler(proxy.abandonWebSocketCheckpoint)
+		connection.SetShutdownHandler(func(id uuid.UUID) {
+			ended.Store(true)
+			proxy.abandonWebSocketCheckpoint(id)
+		})
 	}
 	if proxy.Config != nil {
 		connection.SetMaxMessageSize(proxy.Config.WebSocketMaxMessageSize)

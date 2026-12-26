@@ -249,6 +249,7 @@ func TestUpstreamProxySwitchingInFlight(t *testing.T) {
 
 		var switched atomic.Bool
 		var after sync.Map
+		var sentBefore, sentAfter atomic.Int64
 		stop := make(chan struct{})
 		var load sync.WaitGroup
 		for worker := range 8 {
@@ -262,20 +263,23 @@ func TestUpstreamProxySwitchingInFlight(t *testing.T) {
 					default:
 					}
 					path := fmt.Sprintf("/load-%d-%d", worker, i)
+					sent := &sentBefore
 					if switched.Load() {
 						after.Store(path, true)
+						sent = &sentAfter
 					}
 					if response, err := service.client.Get(origin.URL + path); err == nil {
 						_, _ = io.Copy(io.Discard, response.Body)
 						response.Body.Close()
 					}
+					sent.Add(1)
 				}
 			}()
 		}
-		time.Sleep(50 * time.Millisecond)
+		waitForCount(t, &sentBefore, 50)
 		service.use(t, "corp")
 		switched.Store(true)
-		time.Sleep(200 * time.Millisecond)
+		waitForCount(t, &sentAfter, 50)
 		close(stop)
 		load.Wait()
 
@@ -287,6 +291,18 @@ func TestUpstreamProxySwitchingInFlight(t *testing.T) {
 			return true
 		})
 	})
+}
+
+// waitForCount waits until count reaches want.
+func waitForCount(t *testing.T, count *atomic.Int64, want int64) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for count.Load() < want {
+		if time.Now().After(deadline) {
+			t.Fatalf("\nwanted:\n%d requests\ngot:\n%d", want, count.Load())
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 // awaitEntered waits for a dial to reach the relay.

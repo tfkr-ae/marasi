@@ -56,8 +56,8 @@ func TestBodyPayload(t *testing.T) {
 		if got := body.Trailer.Get("x-sum"); got != "9" {
 			t.Fatalf("\nwanted:\n%q\ngot:\n%q", "9", got)
 		}
-		if got := body.Chunks[0].Ext(); got != ";a=b" {
-			t.Fatalf("\nwanted:\n%q\ngot:\n%q", ";a=b", got)
+		if got := string(body.Chunks[0].Line); got != "5;a=b\r\n" {
+			t.Fatalf("\nwanted:\n%q\ngot:\n%q", "5;a=b\r\n", got)
 		}
 	})
 	t.Run("should leave the next request unread", func(t *testing.T) {

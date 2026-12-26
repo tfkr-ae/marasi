@@ -166,8 +166,7 @@ func runProjectAction(cmd *cobra.Command, route, operation string, withNewName b
 		return err
 	}
 	if jsonOutput {
-		_, err := cmd.OutOrStdout().Write(body)
-		return err
+		return writeJSONBody(cmd, body)
 	}
 	var result struct {
 		Name    string `json:"name"`
@@ -216,7 +215,7 @@ func resolveProjectOpenRequest(cmd *cobra.Command) (projectOpenRequest, error) {
 		if endpoint.remote() {
 			return projectOpenRequest{Path: projectOpenPath}, nil
 		}
-		path, err := resolveProjectPath(projectOpenPath)
+		path, err := service.ResolveProjectPath(projectOpenPath)
 		if err != nil {
 			return projectOpenRequest{}, fmt.Errorf("%s: %w", projectOpenPath, err)
 		}
@@ -231,7 +230,7 @@ func resolveProjectOpenRequest(cmd *cobra.Command) (projectOpenRequest, error) {
 		}
 		return projectOpenRequest{Name: name}, nil
 	}
-	path, err := resolveNamedProjectPath(configDir, projectOpenName)
+	path, err := service.ResolveNamedProjectPath(configDir, projectOpenName)
 	if err != nil {
 		return projectOpenRequest{}, fmt.Errorf("%s: %w", projectOpenName, err)
 	}

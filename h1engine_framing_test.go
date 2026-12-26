@@ -2,7 +2,6 @@ package marasi
 
 import (
 	"bufio"
-	"bytes"
 	"fmt"
 	"io"
 	"log/slog"
@@ -11,11 +10,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
-	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
-	"github.com/tfkr-ae/marasi/internal/h1"
 )
 
 // bodyOrigin is an origin that reads whole requests, bodies included, with
@@ -31,21 +27,9 @@ type bodyOrigin struct {
 
 func newBodyOrigin(t *testing.T, response string) *bodyOrigin {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listening for the origin: %v", err)
-	}
+	l := listenLoopback(t)
 	origin := &bodyOrigin{addr: l.Addr().String(), response: response}
-	t.Cleanup(func() { l.Close() })
-	go func() {
-		for {
-			conn, err := l.Accept()
-			if err != nil {
-				return
-			}
-			go origin.serve(conn)
-		}
-	}()
+	serveConns(l, origin.serve)
 	return origin
 }
 
@@ -53,23 +37,12 @@ func (origin *bodyOrigin) serve(conn net.Conn) {
 	defer conn.Close()
 	br := bufio.NewReader(conn)
 	for {
-		head, err := h1.ReadRequestHead(br)
+		raw, err := readWireRequest(br)
 		if err != nil {
 			return
 		}
-		framing, err := h1.RequestFraming(head)
-		if err != nil {
-			return
-		}
-		body, err := h1.ReadBody(br, framing)
-		if err != nil {
-			return
-		}
-		var raw bytes.Buffer
-		head.WriteTo(&raw)
-		body.WriteTo(&raw)
 		origin.mu.Lock()
-		origin.requests = append(origin.requests, raw.String())
+		origin.requests = append(origin.requests, raw)
 		origin.mu.Unlock()
 		if _, err := io.WriteString(conn, origin.response); err != nil {
 			return
@@ -93,11 +66,7 @@ func (origin *bodyOrigin) request(t *testing.T) string {
 func serveFramingProxy(t *testing.T, configure func(proxy *Proxy)) (*Proxy, string, *capturedPair) {
 	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	database, err := db.New(":memory:", logger)
-	if err != nil {
-		t.Fatalf("creating in-memory database: %v", err)
-	}
-	repository := db.NewProxyRepo(database)
+	repository := newTestRepository(t)
 	captured := &capturedPair{request: make(chan domain.ProxyRequest, 16), response: make(chan domain.ProxyResponse, 16)}
 	proxy, err := New(
 		WithLogger(logger),
@@ -119,41 +88,14 @@ func serveFramingProxy(t *testing.T, configure func(proxy *Proxy)) (*Proxy, stri
 	}
 	proxy.AddRequestPairModifier(WriteRequestModifier)
 	proxy.AddResponsePairModifier(WriteResponseModifier)
-	listener, err := proxy.GetListener("127.0.0.1", "0")
-	if err != nil {
-		proxy.Close()
-		t.Fatalf("creating proxy listener: %v", err)
-	}
-	serveResult := make(chan error, 1)
-	go func() { serveResult <- proxy.Serve(listener) }()
-	t.Cleanup(func() {
-		proxy.Close()
-		select {
-		case <-serveResult:
-		case <-time.After(5 * time.Second):
-			t.Error("proxy serve did not stop")
-		}
-	})
-	return proxy, net.JoinHostPort(proxy.Addr, proxy.Port), captured
+	return proxy, serveTestProxy(t, proxy), captured
 }
 
 // storedPair waits for the stored raw request and response.
 func storedPair(t *testing.T, captured *capturedPair) (string, string) {
 	t.Helper()
-	var request, response string
-	select {
-	case req := <-captured.request:
-		request = string(req.Raw)
-	case <-time.After(5 * time.Second):
-		t.Fatal("the request was not captured")
-	}
-	select {
-	case res := <-captured.response:
-		response = string(res.Raw)
-	case <-time.After(5 * time.Second):
-		t.Fatal("the response was not captured")
-	}
-	return request, response
+	req, res := streamedResponse(t, captured)
+	return string(req.Raw), string(res.Raw)
 }
 
 // setRequestBody is a request modifier that replaces the body.
@@ -373,14 +315,7 @@ func serveCheckpointProxy(t *testing.T, extra ...func(proxy *Proxy)) (*Proxy, st
 		for _, configure := range extra {
 			configure(proxy)
 		}
-		ext := *testExtensions["checkpoint"]
-		ext.Enabled = true
-		if err := proxy.WithOptions(WithExtension(&ext)); err != nil {
-			t.Fatalf("adding Checkpoint: %v", err)
-		}
-		proxy.SetIntercept(true)
-		proxy.AddRequestPairModifier(CheckpointRequestModifier)
-		proxy.AddResponsePairModifier(CheckpointResponseModifier)
+		holdEverything(t)(proxy)
 	})
 }
 

@@ -271,13 +271,25 @@ func TestProtocolMuxListenerSilentClient(t *testing.T) {
 
 	t.Run("should accept a connection that sends while an earlier one stays silent", func(t *testing.T) {
 		mux, address := newMux(t)
+		reached := make(chan struct{}, 2)
+		mux.WrapConn = func(conn net.Conn) net.Conn {
+			reached <- struct{}{}
+			return conn
+		}
+		accepted := make(chan error, 1)
+		go func() {
+			conn, err := mux.Accept()
+			if err == nil {
+				conn.Close()
+			}
+			accepted <- err
+		}()
 		silent, err := net.Dial("tcp", address)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer silent.Close()
-		// Let the silent connection reach the listener first.
-		time.Sleep(100 * time.Millisecond)
+		<-reached
 		talking, err := net.Dial("tcp", address)
 		if err != nil {
 			t.Fatal(err)
@@ -287,14 +299,6 @@ func TestProtocolMuxListenerSilentClient(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		accepted := make(chan error, 1)
-		go func() {
-			conn, err := mux.Accept()
-			if err == nil {
-				conn.Close()
-			}
-			accepted <- err
-		}()
 		select {
 		case err := <-accepted:
 			if err != nil {

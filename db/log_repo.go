@@ -1,7 +1,6 @@
 package db
 
 import (
-	"database/sql"
 	"fmt"
 	"time"
 
@@ -13,13 +12,13 @@ var _ domain.LogRepository = (*Repository)(nil)
 
 // dbLog represents a log entry as stored in the database.
 type dbLog struct {
-	ID          uuid.UUID      `db:"id"`           // Unique identifier for the log entry.
-	Timestamp   time.Time      `db:"timestamp"`    // The time at which the log entry was created.
-	Level       string         `db:"level"`        // The severity level of the log.
-	Message     string         `db:"message"`      // The main content of the log message.
-	Context     Metadata       `db:"context"`      // A map of additional key-value data for structured logging.
-	RequestID   sql.NullString `db:"request_id"`   // An optional ID of an associated HTTP request.
-	ExtensionID sql.NullString `db:"extension_id"` // An optional ID of an associated extension.
+	ID          uuid.UUID     `db:"id"`           // Unique identifier for the log entry.
+	Timestamp   time.Time     `db:"timestamp"`    // The time at which the log entry was created.
+	Level       string        `db:"level"`        // The severity level of the log.
+	Message     string        `db:"message"`      // The main content of the log message.
+	Context     Metadata      `db:"context"`      // A map of additional key-value data for structured logging.
+	RequestID   uuid.NullUUID `db:"request_id"`   // An optional ID of an associated HTTP request.
+	ExtensionID uuid.NullUUID `db:"extension_id"` // An optional ID of an associated extension.
 }
 
 // toDomainLog converts a dbLog to a domain.Log.
@@ -33,15 +32,11 @@ func toDomainLog(dbLog *dbLog) *domain.Log {
 	}
 
 	if dbLog.RequestID.Valid {
-		if id, err := uuid.Parse(dbLog.RequestID.String); err == nil {
-			log.RequestID = &id
-		}
+		log.RequestID = &dbLog.RequestID.UUID
 	}
 
 	if dbLog.ExtensionID.Valid {
-		if id, err := uuid.Parse(dbLog.ExtensionID.String); err == nil {
-			log.ExtensionID = &id
-		}
+		log.ExtensionID = &dbLog.ExtensionID.UUID
 	}
 
 	return log
@@ -58,11 +53,11 @@ func fromDomainLog(log *domain.Log) *dbLog {
 	}
 
 	if log.RequestID != nil {
-		dbLog.RequestID = sql.NullString{String: log.RequestID.String(), Valid: true}
+		dbLog.RequestID = uuid.NullUUID{UUID: *log.RequestID, Valid: true}
 	}
 
 	if log.ExtensionID != nil {
-		dbLog.ExtensionID = sql.NullString{String: log.ExtensionID.String(), Valid: true}
+		dbLog.ExtensionID = uuid.NullUUID{UUID: *log.ExtensionID, Valid: true}
 	}
 
 	return dbLog
@@ -115,18 +110,10 @@ func (repo *Repository) ListLogs(cursor *uuid.UUID, limit int) ([]*domain.Log, *
 	if err := repo.reader.Select(&rows, query, args...); err != nil {
 		return nil, nil, fmt.Errorf("listing logs: %w", err)
 	}
-	hasMore := len(rows) > limit
-	if hasMore {
-		rows = rows[:limit]
-	}
+	rows, nextCursor := trimPage(rows, limit, func(row *dbLog) uuid.UUID { return row.ID })
 	items := make([]*domain.Log, len(rows))
 	for i, row := range rows {
 		items[i] = toDomainLog(row)
-	}
-	var nextCursor *uuid.UUID
-	if hasMore {
-		id := items[len(items)-1].ID
-		nextCursor = &id
 	}
 	return items, nextCursor, nil
 }

@@ -115,8 +115,7 @@ func TestTrafficRepo_BulkOpsCountARepeatedIDOnce(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			repo, teardown := setupTestDB(t)
-			defer teardown()
+			repo := setupTestDB(t)
 
 			id := insertTraffic(t, repo, "GET", "a.example.com", "/repeat")
 			if tt.prepare != nil {

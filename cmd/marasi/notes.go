@@ -49,8 +49,7 @@ var notesListCmd = &cobra.Command{
 			return err
 		}
 		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(body)
-			return err
+			return writeJSONBody(cmd, body)
 		}
 		return writeNotesListHuman(body, cmd.OutOrStdout(), cmd.ErrOrStderr())
 	},
@@ -80,12 +79,7 @@ var notesSetCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(body)
-			return err
-		}
-		_, err = fmt.Fprintf(cmd.ErrOrStderr(), "note %s set\n", args[0])
-		return err
+		return writeConfirmation(cmd, body, "note %s set\n", args[0])
 	},
 }
 
@@ -103,8 +97,7 @@ var notesGetCmd = &cobra.Command{
 			return err
 		}
 		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(body)
-			return err
+			return writeJSONBody(cmd, body)
 		}
 		var note struct {
 			Note string `json:"note"`
@@ -130,12 +123,7 @@ var notesClearCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(body)
-			return err
-		}
-		_, err = fmt.Fprintf(cmd.ErrOrStderr(), "note %s cleared\n", args[0])
-		return err
+		return writeConfirmation(cmd, body, "note %s cleared\n", args[0])
 	},
 }
 
@@ -161,7 +149,8 @@ func writeNotesListHuman(body []byte, stdout, stderr io.Writer) error {
 		return err
 	}
 	if page.NextCursor != nil {
-		fmt.Fprintf(stderr, "next_cursor=%s\n", *page.NextCursor)
+		_, err := fmt.Fprintf(stderr, "next_cursor=%s\n", *page.NextCursor)
+		return err
 	}
 	return nil
 }
@@ -175,6 +164,11 @@ func truncateDisplay(value string, limit int) string {
 			return r
 		}
 	}, value)
+	return truncateText(value, limit)
+}
+
+// truncateText cuts value to limit runes and leaves control characters as they are.
+func truncateText(value string, limit int) string {
 	runes := []rune(value)
 	if len(runes) > limit {
 		return string(runes[:limit-3]) + "..."

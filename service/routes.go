@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
+	"github.com/tfkr-ae/marasi/domain"
 )
 
 // routeMux registers control handlers. Project-bound registrars receive an
@@ -33,25 +34,16 @@ func admitProjectWork(projects *ProjectLifecycle, w http.ResponseWriter, r *http
 	}
 	release, err := projects.Admit(r.Context())
 	if err != nil {
-		writeJSON(w, r, http.StatusInternalServerError, struct {
-			Error string `json:"error"`
-		}{Error: "internal_server_error"})
+		writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 		return nil, false
 	}
 	return release, true
 }
 
 func (m admittingMux) HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request)) {
-	if m.projects == nil {
-		m.ServeMux.HandleFunc(pattern, handler)
-		return
-	}
 	m.ServeMux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-		release, err := m.projects.Admit(r.Context())
-		if err != nil {
-			writeJSON(w, r, http.StatusInternalServerError, struct {
-				Error string `json:"error"`
-			}{Error: "internal_server_error"})
+		release, admitted := admitProjectWork(m.projects, w, r)
+		if !admitted {
 			return
 		}
 		defer release()
@@ -109,14 +101,12 @@ func addServiceRoutes(mux *http.ServeMux, status, restart http.HandlerFunc, stop
 	mux.HandleFunc("POST /restart", restart)
 	mux.HandleFunc("POST /stop", func(w http.ResponseWriter, r *http.Request) {
 		stopOnce.Do(stop)
-		if err := encode(w, r, http.StatusAccepted, map[string]string{"status": "shutdown_in_progress"}); err != nil {
-			fmt.Fprintf(os.Stderr, "encoding response: %v\n", err)
-		}
+		writeJSON(w, r, http.StatusAccepted, map[string]string{"status": "shutdown_in_progress"})
 	})
 }
 
-// encode writes value as JSON with the given status.
-func encode[T any](w http.ResponseWriter, r *http.Request, status int, value T) error {
+// writeJSON writes value as JSON and logs encoding failures to stderr.
+func writeJSON(w http.ResponseWriter, _ *http.Request, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	encoder := json.NewEncoder(w)
@@ -124,24 +114,87 @@ func encode[T any](w http.ResponseWriter, r *http.Request, status int, value T) 
 	// escaping. Escaped, each costs six bytes, which tripled the size of a
 	// stored HTML or JavaScript body in a pair read.
 	encoder.SetEscapeHTML(false)
-	return encoder.Encode(value)
-}
-
-// writeJSON writes value as JSON and logs encoding failures to stderr.
-func writeJSON[T any](w http.ResponseWriter, r *http.Request, status int, value T) {
-	if err := encode(w, r, status, value); err != nil {
+	if err := encoder.Encode(value); err != nil {
 		fmt.Fprintf(os.Stderr, "encoding response: %v\n", err)
 	}
 }
 
-// writeLookupError answers a failed read of one stored row: not found when
-// there is no row, and an internal error otherwise.
-func writeLookupError(w http.ResponseWriter, r *http.Request, err error) {
-	if errors.Is(err, sql.ErrNoRows) {
-		writeJSON(w, r, http.StatusNotFound, map[string]string{"error": "not_found"})
-		return
+// writeErrorCode writes a refusal that carries only its machine-readable code.
+func writeErrorCode(w http.ResponseWriter, r *http.Request, status int, code string) {
+	writeJSON(w, r, status, struct {
+		Error string `json:"error"`
+	}{Error: code})
+}
+
+// writeRepositoryError writes the refusal for a failed repository call: 404
+// not_found for a missing row or link, 409 already_linked for a repeated
+// link, and 500 for anything else.
+func writeRepositoryError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, domain.ErrReportingAlreadyLinked):
+		writeErrorCode(w, r, http.StatusConflict, "already_linked")
+	case errors.Is(err, domain.ErrReportingNotLinked), errors.Is(err, sql.ErrNoRows):
+		writeErrorCode(w, r, http.StatusNotFound, "not_found")
+	default:
+		writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 	}
-	writeJSON(w, r, http.StatusInternalServerError, map[string]string{"error": "internal_server_error"})
+}
+
+// writeQueryError writes the refusal for a failed query route: 400 for a
+// query or cursor the caller must fix, and 500 for anything else.
+func writeQueryError(w http.ResponseWriter, r *http.Request, err error) {
+	var queryErr *domain.QueryError
+	switch {
+	case errors.As(err, &queryErr):
+		writeJSON(w, r, http.StatusBadRequest, invalidQuery{Error: "invalid_query", Message: queryErr.Message, Position: queryErr.Position})
+	case errors.Is(err, domain.ErrInvalidCursor):
+		writeJSON(w, r, http.StatusBadRequest, invalidQuery{Error: "invalid_cursor", Message: err.Error()})
+	default:
+		writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+	}
+}
+
+// allowMethod answers 405 with an Allow header unless r uses method.
+func allowMethod(w http.ResponseWriter, r *http.Request, method string) bool {
+	if r.Method == method {
+		return true
+	}
+	w.Header().Set("Allow", method)
+	w.WriteHeader(http.StatusMethodNotAllowed)
+	return false
+}
+
+// parsePathID reads the UUID path value name, answering 400 bad_request when
+// it is not one.
+func parsePathID(w http.ResponseWriter, r *http.Request, name string) (uuid.UUID, bool) {
+	id, err := uuid.Parse(r.PathValue(name))
+	if err != nil {
+		writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
+		return uuid.Nil, false
+	}
+	return id, true
+}
+
+// parsePageQuery reads limit and cursor. Unlike parseNewestFirstPage it takes
+// an empty limit or cursor as absent.
+func parsePageQuery(r *http.Request) (int, *uuid.UUID, bool) {
+	limit := 200
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 1 || parsed > 500 {
+			return 0, nil, false
+		}
+		limit = parsed
+	}
+	var cursor *uuid.UUID
+	if raw := r.URL.Query().Get("cursor"); raw != "" {
+		parsed, err := uuid.Parse(raw)
+		if err != nil {
+			return 0, nil, false
+		}
+		cursor = &parsed
+	}
+	return limit, cursor, true
 }
 
 func parseNewestFirstPage(r *http.Request) (int, *uuid.UUID, error) {

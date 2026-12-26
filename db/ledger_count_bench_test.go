@@ -2,17 +2,13 @@
 
 package db
 
-// Ledger benchmark cases 19 and 33 (ticket 17): the capped traffic count and
-// the count of new matches since a snapshot. Like cases 4 to 6, they read the
-// reference project named by MARASI_BENCH_PROJECT and are skipped without it.
+// Ledger benchmark cases 19 and 33: the capped traffic count and the count of
+// new matches since a snapshot. They read the reference project named by MARASI_BENCH_PROJECT and are skipped without it.
 // They also read the fixture's manifest (path + ".manifest.json"). Run them
 // by hand:
 //
 //	MARASI_BENCH_PROJECT=/path/fixture-1m-seed1.marasi \
 //	  go test -tags bench1m -run '^$' -bench LedgerCount -benchtime 20x ./db/
-//
-// When ticket 01's harness lands on the integration branch, these cases move
-// into it unchanged in shape.
 
 import (
 	"encoding/json"
@@ -77,8 +73,7 @@ func BenchmarkLedgerCount(b *testing.B) {
 		target time.Duration
 	}{
 		// 19. The capped count. The unfiltered count walks the primary key,
-		// and text uses the traffic index. Field conditions scan the table
-		// until their indexes land (tickets 03 and 07), so they are (P).
+		// and text uses the traffic index. (P) cases have the higher target.
 		{"19_unfiltered", domain.TrafficCountQuery{}, indexDriven},
 		{"19_unfiltered_seed_exclusion_P", domain.TrafficCountQuery{Exclusion: seed}, pathological},
 		{"19_dense_10pct_host_P", domain.TrafficCountQuery{Text: fmt.Sprintf("host = %q", denseHost)}, pathological},

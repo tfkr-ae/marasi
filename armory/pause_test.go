@@ -85,7 +85,7 @@ func (iterator *steppedIterator) Text() string { return iterator.words.entries[i
 func (iterator *steppedIterator) Err() error   { return nil }
 func (iterator *steppedIterator) Close() error { return nil }
 
-func startPausableRun(t *testing.T, entries []string, sender SendRequestFunc) (*Manager, *domain.ArmoryRun, chan domain.ArmoryRun, *testExecutionRepository) {
+func startPausableRun(t *testing.T, entries []string, sender SendRequestFunc) (*Manager, *domain.ArmoryRun, chan domain.ArmoryRun) {
 	t.Helper()
 	run := newTestArmoryRun(t)
 	updates := make(chan domain.ArmoryRun, 10)
@@ -102,13 +102,13 @@ func startPausableRun(t *testing.T, entries []string, sender SendRequestFunc) (*
 	if got := waitForRunUpdate(t, updates).Status; got != domain.ArmoryRunInProgress {
 		t.Fatalf("\nwanted:\n%s\ngot:\n%s", domain.ArmoryRunInProgress, got)
 	}
-	return manager, run, updates, repository
+	return manager, run, updates
 }
 
 func TestManager_PauseRun(t *testing.T) {
 	t.Run("should stop new sends while paused and send the rest exactly once on resume", func(t *testing.T) {
 		sender := newGatedSender()
-		manager, run, updates, _ := startPausableRun(t, []string{"one", "two", "three", "four", "five"}, sender.send)
+		manager, run, updates := startPausableRun(t, []string{"one", "two", "three", "four", "five"}, sender.send)
 
 		inFlight := sender.waitEntered(t)
 		if err := manager.PauseRun(run.ID); err != nil {
@@ -217,7 +217,7 @@ func TestManager_PauseRun(t *testing.T) {
 
 	t.Run("should refuse to pause a run that is not in progress", func(t *testing.T) {
 		sender := newGatedSender()
-		manager, run, updates, _ := startPausableRun(t, []string{"one", "two"}, sender.send)
+		manager, run, updates := startPausableRun(t, []string{"one", "two"}, sender.send)
 		sender.waitEntered(t)
 		if err := manager.PauseRun(run.ID); err != nil {
 			t.Fatalf("pausing: %v", err)
@@ -238,7 +238,7 @@ func TestManager_PauseRun(t *testing.T) {
 func TestManager_ResumeRun(t *testing.T) {
 	t.Run("should refuse to resume a run that is not paused", func(t *testing.T) {
 		sender := newGatedSender()
-		manager, run, _, _ := startPausableRun(t, []string{"one", "two"}, sender.send)
+		manager, run, _ := startPausableRun(t, []string{"one", "two"}, sender.send)
 		sender.waitEntered(t)
 
 		if err := manager.ResumeRun(run.ID); !errors.Is(err, ErrRunNotPaused) {
@@ -261,7 +261,7 @@ func TestManager_PausedRunEnds(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sender := newGatedSender()
-			manager, run, updates, _ := startPausableRun(t, []string{"one", "two", "three"}, sender.send)
+			manager, run, updates := startPausableRun(t, []string{"one", "two", "three"}, sender.send)
 			sender.waitEntered(t)
 			if err := manager.PauseRun(run.ID); err != nil {
 				t.Fatalf("pausing: %v", err)
@@ -311,7 +311,7 @@ func (repository *failingStartRepository) UpdateArmoryRun(run *domain.ArmoryRun)
 func TestManager_PauseRunAnnounces(t *testing.T) {
 	t.Run("should announce paused and in_progress before PauseRun and ResumeRun return", func(t *testing.T) {
 		sender := newGatedSender()
-		manager, run, _, _ := startPausableRun(t, []string{"one", "two"}, sender.send)
+		manager, run, _ := startPausableRun(t, []string{"one", "two"}, sender.send)
 		var mu sync.Mutex
 		var announced []domain.ArmoryRunStatus
 		manager.SetRunUpdated(func(run *domain.ArmoryRun) {

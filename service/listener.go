@@ -213,25 +213,30 @@ func (l *listenerLifecycle) BindProject(projects *ProjectLifecycle) {
 		return
 	}
 	l.cancelProjectExecution = projects.cancelExecution
+	bindProjectEvents(projects, l.events)
+}
+
+// bindProjectEvents makes projects publish its changes to events.
+func bindProjectEvents(projects *ProjectLifecycle, events *eventBroadcaster) {
 	projects.opened = func(path string) {
-		l.events.publish("project.opened", struct {
+		events.publish("project.opened", struct {
 			Project string `json:"project"`
 		}{Project: path})
 	}
 	projects.logAdded = func(entry *domain.Log) {
-		l.events.publish("log.added", proxyLogFromDomain(entry))
+		events.publish("log.added", proxyLogFromDomain(entry))
 	}
 	projects.scopeChanged = func(state scope.State) {
-		l.events.publish("scope.updated", scopeBodyFromState(state))
+		events.publish("scope.updated", scopeBodyFromState(state))
 	}
 	projects.globalScope.changed = func(rules []marasi.GlobalScopeRuleConfig) {
-		l.events.publish("scope.globals.updated", globalScopeListFromConfig(rules))
+		events.publish("scope.globals.updated", globalScopeListFromConfig(rules))
 	}
 	projects.armoryRunUpdated = func(run *domain.ArmoryRun) {
-		publishArmoryRunUpdated(l.events, run)
+		publishArmoryRunUpdated(events, run)
 	}
 	projects.armoryFailedAttemptRecorded = func(attempt *domain.ArmoryFailedAttempt) {
-		publishArmoryFailedAttempt(l.events, attempt)
+		publishArmoryFailedAttempt(events, attempt)
 	}
 }
 

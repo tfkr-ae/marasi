@@ -141,7 +141,7 @@ type ReportGenerator interface {
 	SaveTemplate(name string, data []byte) error
 	// Execute renders a report from raw template bytes and a report payload.
 	Execute(rawTemplate []byte, payload *ReportPayload) ([]byte, error)
-	// Validate executes a report template with the provided payload and validates the syntax
+	// Validate parses rawTemplate and executes it with an empty payload.
 	Validate(rawTemplate []byte) error
 }
 

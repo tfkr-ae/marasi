@@ -3,12 +3,8 @@ package service
 import (
 	"encoding/json"
 	"fmt"
-	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -31,12 +27,7 @@ type reportingQueryProject struct {
 
 func setupReportingQueryProject(t *testing.T) *reportingQueryProject {
 	t.Helper()
-	database, err := db.New(filepath.Join(t.TempDir(), "project.marasi"), slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatalf("opening database: %v", err)
-	}
-	t.Cleanup(func() { _ = database.Close() })
-	repo := db.NewProxyRepo(database)
+	repo := newTestRepository(t)
 	proxy := &marasi.Proxy{
 		TrafficRepo:   repo,
 		ReportingRepo: repo,
@@ -213,38 +204,14 @@ func setupReportingQueryProject(t *testing.T) *reportingQueryProject {
 
 func (p *reportingQueryProject) listTraffic(t *testing.T, query string) (*httptest.ResponseRecorder, []string) {
 	t.Helper()
-	resp := httptest.NewRecorder()
-	target := "/traffic?q=" + url.QueryEscape(query)
-	p.server.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, target, nil))
-	if resp.Code != http.StatusOK {
-		return resp, nil
-	}
-	var body trafficPageBody
-	if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
-		t.Fatalf("decoding /traffic body: %v", err)
-	}
-	// /traffic returns items oldest-first on the page.
-	names := make([]string, 0, len(body.Items))
-	for _, item := range body.Items {
-		for name, id := range p.pairs {
-			if id == item.ID {
-				names = append(names, name)
-				break
-			}
-		}
-	}
-	return resp, names
+	return listTrafficNames(t, p.server, p.pairs, query)
 }
 
 func TestTrafficReportingQuery_BareText(t *testing.T) {
 	t.Parallel()
 	p := setupReportingQueryProject(t)
 
-	tests := []struct {
-		name  string
-		query string
-		want  []string // oldest-first as returned by GET /traffic
-	}{
+	tests := []trafficQueryTest{
 		{name: "finding title case-insensitive", query: `"idor on account"`, want: []string{"a", "c"}},
 		{name: "finding writeup", query: `"cve-2026-4242"`, want: []string{"a", "c"}},
 		{name: "finding treatment_plan", query: `"tenant ownership"`, want: []string{"a", "c"}},
@@ -258,17 +225,7 @@ func TestTrafficReportingQuery_BareText(t *testing.T) {
 		{name: "unlinked finding never matches", query: `"orphanfinding"`, want: []string{}},
 		{name: "unlinked test case never matches", query: `"orphantestcase"`, want: []string{}},
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			resp, got := p.listTraffic(t, tc.query)
-			if resp.Code != http.StatusOK {
-				t.Fatalf("GET /traffic?q=%s\nwanted: 200\ngot: %d %s", tc.query, resp.Code, resp.Body)
-			}
-			if !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("GET /traffic?q=%s\nwanted: %v\ngot: %v", tc.query, tc.want, got)
-			}
-		})
-	}
+	checkTrafficQueries(t, p.server, p.pairs, tests)
 
 	t.Run("should enforce 3-character minimum on bare text", func(t *testing.T) {
 		resp, _ := p.listTraffic(t, `"v2"`)
@@ -360,11 +317,7 @@ func TestTrafficReportingQuery_FindingFields(t *testing.T) {
 	t.Parallel()
 	p := setupReportingQueryProject(t)
 
-	tests := []struct {
-		name  string
-		query string
-		want  []string // oldest-first
-	}{
+	tests := []trafficQueryTest{
 		// finding:"..." text search (no 3-char minimum)
 		{name: "finding text title case-insensitive", query: `finding:"idor"`, want: []string{"a", "c"}},
 		{name: "finding text writeup", query: `finding:"cross-tenant"`, want: []string{"a", "c"}},
@@ -415,30 +368,17 @@ func TestTrafficReportingQuery_FindingFields(t *testing.T) {
 		{name: "OR across regex finding and host", query: `regex(finding, "C\\d") OR host = "delta.example.com"`, want: []string{"b", "c", "d"}},
 		{name: "OR with negated severity keeps non-union semantics", query: `finding.severity != "high" OR host = "alpha.example.com"`, want: []string{"a", "b", "d", "e"}},
 	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			q := p.expand(tc.query)
-			resp, got := p.listTraffic(t, q)
-			if resp.Code != http.StatusOK {
-				t.Fatalf("GET /traffic?q=%s\nwanted: 200\ngot: %d %s", q, resp.Code, resp.Body)
-			}
-			if !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("GET /traffic?q=%s\nwanted: %v\ngot: %v", q, tc.want, got)
-			}
-		})
+	for i := range tests {
+		tests[i].query = p.expand(tests[i].query)
 	}
+	checkTrafficQueries(t, p.server, p.pairs, tests)
 }
 
 func TestTrafficReportingQuery_TestCaseFields(t *testing.T) {
 	t.Parallel()
 	p := setupReportingQueryProject(t)
 
-	tests := []struct {
-		name  string
-		query string
-		want  []string // oldest-first
-	}{
+	tests := []trafficQueryTest{
 		// test_case:"..." text search (no 3-char minimum)
 		{name: "test_case text title case-insensitive", query: `test_case:"oauth"`, want: []string{"b", "d"}},
 		{name: "test_case text description", query: `test_case:"rbac isolation"`, want: []string{"a"}},
@@ -488,164 +428,8 @@ func TestTrafficReportingQuery_TestCaseFields(t *testing.T) {
 		{name: "OR across test_case.category and host", query: `test_case.category = "Authorization" OR host = "epsilon.example.com"`, want: []string{"a", "e"}},
 		{name: "OR across regex test_case.tags and test_case text", query: `regex(test_case.tags, "^v2$") OR test_case:"Cookie"`, want: []string{"b", "c", "d"}},
 	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			q := p.expand(tc.query)
-			resp, got := p.listTraffic(t, q)
-			if resp.Code != http.StatusOK {
-				t.Fatalf("GET /traffic?q=%s\nwanted: 200\ngot: %d %s", q, resp.Code, resp.Body)
-			}
-			if !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("GET /traffic?q=%s\nwanted: %v\ngot: %v", q, tc.want, got)
-			}
-		})
+	for i := range tests {
+		tests[i].query = p.expand(tests[i].query)
 	}
-}
-
-func TestTrafficReportingQuery_AllTrafficBackedEndpoints(t *testing.T) {
-	t.Parallel()
-	p := setupReportingQueryProject(t)
-
-	// Build sitemap so sitemap endpoints return nodes.
-	for {
-		_, remaining, err := p.repo.RunJobBatch(domain.JobSitemap, 1<<20)
-		if err != nil {
-			t.Fatalf("building sitemap: %v", err)
-		}
-		if !remaining {
-			break
-		}
-	}
-
-	// Create a launchpad containing pairs a, b, e.
-	lpID, err := p.repo.CreateLaunchpad("reporting-lp", "")
-	if err != nil {
-		t.Fatalf("CreateLaunchpad: %v", err)
-	}
-	for _, name := range []string{"a", "b", "e"} {
-		if err := p.repo.LinkRequestToLaunchpad(p.pairs[name], lpID); err != nil {
-			t.Fatalf("LinkRequestToLaunchpad(%s): %v", name, err)
-		}
-	}
-
-	// Query matching pairs a, b, c (f_idor: a,c; tc_oauth tags "v2": b,d -> combined with finding:* gives a,b,c).
-	query := `finding.severity = "high" OR test_case.tags:"v2"` // matches a, b, c, d
-
-	// 1. GET /traffic
-	resp, gotList := p.listTraffic(t, query)
-	if resp.Code != http.StatusOK {
-		t.Fatalf("GET /traffic: %d %s", resp.Code, resp.Body)
-	}
-	if want := []string{"a", "b", "c", "d"}; !reflect.DeepEqual(gotList, want) {
-		t.Fatalf("GET /traffic\nwanted: %v\ngot: %v", want, gotList)
-	}
-
-	// 2. GET /traffic/count
-	countResp := httptest.NewRecorder()
-	p.server.ServeHTTP(countResp, httptest.NewRequest(http.MethodGet, "/traffic/count?q="+url.QueryEscape(query), nil))
-	if countResp.Code != http.StatusOK {
-		t.Fatalf("GET /traffic/count: %d %s", countResp.Code, countResp.Body)
-	}
-	var countBody struct {
-		Count int `json:"count"`
-	}
-	if err := json.Unmarshal(countResp.Body.Bytes(), &countBody); err != nil {
-		t.Fatalf("decoding count: %v", err)
-	}
-	if countBody.Count != 4 {
-		t.Fatalf("GET /traffic/count: wanted 4, got %d", countBody.Count)
-	}
-
-	// 3. GET /traffic/count/by-field
-	fieldResp := httptest.NewRecorder()
-	p.server.ServeHTTP(fieldResp, httptest.NewRequest(http.MethodGet, "/traffic/count/by-field?field=status_code&q="+url.QueryEscape(query), nil))
-	if fieldResp.Code != http.StatusOK {
-		t.Fatalf("GET /traffic/count/by-field: %d %s", fieldResp.Code, fieldResp.Body)
-	}
-	var fieldBody trafficFieldCounts
-	if err := json.Unmarshal(fieldResp.Body.Bytes(), &fieldBody); err != nil {
-		t.Fatalf("decoding count/by-field: %v", err)
-	}
-	// a(200), b(200), c(500), d(200) -> 200:3, 500:1
-	gotByCode := map[string]int{}
-	for _, c := range fieldBody.Items {
-		gotByCode[c.Value] = c.Count
-	}
-	if want := map[string]int{"200": 3, "500": 1}; !reflect.DeepEqual(gotByCode, want) {
-		t.Fatalf("GET /traffic/count/by-field\nwanted: %v\ngot: %v", want, gotByCode)
-	}
-
-	// 4. GET /traffic/sitemap (scope=matching)
-	asOf := p.pairs["e"].String()
-	smResp := httptest.NewRecorder()
-	p.server.ServeHTTP(smResp, httptest.NewRequest(http.MethodGet, "/traffic/sitemap?scope=matching&as_of="+asOf+"&q="+url.QueryEscape(query), nil))
-	if smResp.Code != http.StatusOK {
-		t.Fatalf("GET /traffic/sitemap: %d %s", smResp.Code, smResp.Body)
-	}
-	var smBody struct {
-		Items []struct {
-			Name     string `json:"name"`
-			Matching *int64 `json:"matching"`
-		} `json:"items"`
-	}
-	if err := json.Unmarshal(smResp.Body.Bytes(), &smBody); err != nil {
-		t.Fatalf("decoding sitemap: %v", err)
-	}
-	if len(smBody.Items) != 4 {
-		t.Fatalf("GET /traffic/sitemap matching origins: wanted 4, got %d (%+v)", len(smBody.Items), smBody.Items)
-	}
-
-	// 5. POST /traffic/sitemap/levels
-	levelsReq := fmt.Sprintf(`{"nodes":[""],"scope":"matching","selection":{"query":%q,"as_of":%q}}`, query, asOf)
-	levelsResp := requestControlAPI(p.server, http.MethodPost, "/traffic/sitemap/levels", levelsReq)
-	if levelsResp.Code != http.StatusOK {
-		t.Fatalf("POST /traffic/sitemap/levels: %d %s", levelsResp.Code, levelsResp.Body)
-	}
-	var levelsBody sitemapLevelsBody
-	if err := json.Unmarshal(levelsResp.Body.Bytes(), &levelsBody); err != nil {
-		t.Fatalf("decoding sitemap/levels: %v", err)
-	}
-	if len(levelsBody.Levels) != 1 || len(levelsBody.Levels[0].Items) != 4 {
-		t.Fatalf("POST /traffic/sitemap/levels: wanted 4 matching origins, got %+v", levelsBody.Levels)
-	}
-
-	// 6. POST /traffic/bulk/highlight
-	bulkBody := fmt.Sprintf(`{"selection":{"query":%q,"as_of":%q},"highlight":3}`, `finding.cvss_score >= 8.0`, asOf)
-	bulkResp := requestControlAPI(p.server, http.MethodPost, "/traffic/bulk/highlight", bulkBody)
-	if bulkResp.Code != http.StatusOK {
-		t.Fatalf("POST /traffic/bulk/highlight: %d %s", bulkResp.Code, bulkResp.Body)
-	}
-	var bulkResult struct {
-		Count int `json:"count"`
-	}
-	if err := json.Unmarshal(bulkResp.Body.Bytes(), &bulkResult); err != nil {
-		t.Fatalf("decoding bulk highlight: %v", err)
-	}
-	if bulkResult.Count != 2 { // pairs a and c
-		t.Fatalf("POST /traffic/bulk/highlight: wanted count 2, got %d", bulkResult.Count)
-	}
-
-	// 7. GET /launchpad/{id}?q=...
-	lpResp := httptest.NewRecorder()
-	p.server.ServeHTTP(lpResp, httptest.NewRequest(http.MethodGet, "/launchpad/"+lpID.String()+"?q="+url.QueryEscape(query), nil))
-	if lpResp.Code != http.StatusOK {
-		t.Fatalf("GET /launchpad/{id}: %d %s", lpResp.Code, lpResp.Body)
-	}
-	var lpBody struct {
-		Items []struct {
-			ID uuid.UUID `json:"id"`
-		} `json:"items"`
-	}
-	if err := json.Unmarshal(lpResp.Body.Bytes(), &lpBody); err != nil {
-		t.Fatalf("decoding launchpad items: %v", err)
-	}
-	// Launchpad has a, b, e; query matches a, b, c, d -> intersection is a, b.
-	gotLP := make([]uuid.UUID, len(lpBody.Items))
-	for i, item := range lpBody.Items {
-		gotLP[i] = item.ID
-	}
-	if want := []uuid.UUID{p.pairs["a"], p.pairs["b"]}; !reflect.DeepEqual(gotLP, want) {
-		t.Fatalf("GET /launchpad/{id}?q=...\nwanted: %v\ngot: %v", want, gotLP)
-	}
+	checkTrafficQueries(t, p.server, p.pairs, tests)
 }

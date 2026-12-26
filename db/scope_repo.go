@@ -69,7 +69,7 @@ func (repo *Repository) UpdateScopeRule(rule domain.ScopeRule) error {
 	if err != nil {
 		return fmt.Errorf("updating scope rule %d: %w", rule.ID, err)
 	}
-	return affectedOne(result, rule.ID)
+	return changedRow(result, domain.ErrScopeRuleNotFound)
 }
 
 // DeleteScopeRule removes the rule of id.
@@ -78,16 +78,17 @@ func (repo *Repository) DeleteScopeRule(id int64) error {
 	if err != nil {
 		return fmt.Errorf("deleting scope rule %d: %w", id, err)
 	}
-	return affectedOne(result, id)
+	return changedRow(result, domain.ErrScopeRuleNotFound)
 }
 
-func affectedOne(result sql.Result, id int64) error {
-	n, err := result.RowsAffected()
+// changedRow returns missing when result changed no row.
+func changedRow(result sql.Result, missing error) error {
+	rows, err := result.RowsAffected()
 	if err != nil {
-		return fmt.Errorf("checking scope rule %d: %w", id, err)
+		return fmt.Errorf("counting changed rows: %w", err)
 	}
-	if n == 0 {
-		return domain.ErrScopeRuleNotFound
+	if rows == 0 {
+		return missing
 	}
 	return nil
 }

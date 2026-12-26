@@ -3,7 +3,6 @@ package marasi
 import (
 	"bytes"
 	"context"
-	"io"
 	"log"
 	"log/slog"
 	"strings"
@@ -11,17 +10,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
 func TestProxy_WriteToDBResponseForDeletedPair(t *testing.T) {
 	t.Run("should drop the response of a deleted in-flight pair with only a debug log", func(t *testing.T) {
-		conn, err := db.New(":memory:", slog.New(slog.NewTextHandler(io.Discard, nil)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		repo := db.NewProxyRepo(conn)
+		repo := newTestRepository(t)
 		defer repo.Close()
 		id, err := uuid.NewV7()
 		if err != nil {

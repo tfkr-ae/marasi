@@ -12,7 +12,8 @@ import (
 	"time"
 )
 
-// connWrapper wraps a net.Conn and uses io.MultiReader to prepend the first byte
+// connWrapper reads a net.Conn through Reader, such as the bufio.Reader that
+// peeked at its first bytes, and calls onClose once when it is closed.
 type connWrapper struct {
 	net.Conn
 	io.Reader
@@ -154,10 +155,8 @@ func (l *ProtocolMuxListener) inspect(rawConnection net.Conn) (net.Conn, error) 
 		return nil, fmt.Errorf("clearing read deadline after peek: %w", err)
 	}
 	if err != nil {
-		if err != bufio.ErrBufferFull {
-			rawConnection.Close()
-			return nil, fmt.Errorf("peaking initial bytes: %w", err)
-		}
+		rawConnection.Close()
+		return nil, fmt.Errorf("peaking initial bytes: %w", err)
 	}
 
 	isTLS := len(peekedBytes) >= 2 && peekedBytes[0] == 0x16 && peekedBytes[1] == 0x03
@@ -210,12 +209,10 @@ func (l *MarasiListener) Accept() (net.Conn, error) {
 	for {
 		conn, err := l.Listener.Accept()
 		if err != nil {
-			// If the listener was closed, this is a fatal error. Propagate it.
 			if errors.Is(err, net.ErrClosed) {
 				return nil, err
 			}
 
-			// For any other error, log it and continue to the next connection attempt.
 			// TODO this will need a clean mechanism to log to the DB for applications to consume
 			log.Printf("Recoverable listener error, connection rejected: %v", err)
 			continue

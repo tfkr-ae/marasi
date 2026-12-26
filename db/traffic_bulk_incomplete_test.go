@@ -36,8 +36,7 @@ func TestBulk_RefusesQuerySelectionsWhileTheirJobsBuild(t *testing.T) {
 
 	t.Run("should not delete a pair a negated note query would wrongly select during an annotation index rebuild", func(t *testing.T) {
 		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		keep := notedPair(t, repo, "/keep", "retain")
 		sel := domain.Selection{Query: &domain.SelectionQuery{Text: `NOT note:"retain"`, AsOf: keep}}
 		if count, err := repo.CountTraffic(domain.TrafficCountQuery{Text: sel.Query.Text, AsOf: &keep}); err != nil || count.Count != 0 {
@@ -62,8 +61,7 @@ func TestBulk_RefusesQuerySelectionsWhileTheirJobsBuild(t *testing.T) {
 
 	t.Run("should refuse every bulk operation on a sitemap query while the sitemap builds, and change nothing", func(t *testing.T) {
 		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		id := notedPair(t, repo, "/one", "first")
 		launchpadID, err := repo.CreateLaunchpad("bulk", "")
 		if err != nil {
@@ -99,8 +97,7 @@ func TestBulk_RefusesQuerySelectionsWhileTheirJobsBuild(t *testing.T) {
 
 	t.Run("should run id selections and queries without text or sitemap terms while jobs build", func(t *testing.T) {
 		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		one := notedPair(t, repo, "/one", "first")
 		two := notedPair(t, repo, "/two", "second")
 		for _, job := range []domain.JobName{domain.JobAnnotationIndex, domain.JobTrafficIndex, domain.JobSitemap} {
@@ -119,8 +116,7 @@ func TestBulk_RefusesQuerySelectionsWhileTheirJobsBuild(t *testing.T) {
 
 	t.Run("should match a response written between the index flush and the bulk transaction", func(t *testing.T) {
 		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		// No timer flush: the only flushes are the bulk operation's own.
 		stopIndexQueue(repo)
 		id := insertTraffic(t, repo, "GET", "a.example.com", "/late-response")
@@ -148,8 +144,7 @@ func TestBulk_RefusesQuerySelectionsWhileTheirJobsBuild(t *testing.T) {
 
 	t.Run("should run a text query selection once its jobs complete", func(t *testing.T) {
 		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		keep := notedPair(t, repo, "/keep", "retain")
 		drop := notedPair(t, repo, "/drop", "other")
 		sel := domain.Selection{Query: &domain.SelectionQuery{Text: `NOT note:"retain"`, AsOf: drop}}

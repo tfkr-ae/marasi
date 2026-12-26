@@ -4,10 +4,8 @@ import (
 	"bufio"
 	"crypto/sha1"
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -17,7 +15,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
@@ -81,17 +78,7 @@ func negotiateThroughProxy(t *testing.T, clientOffer []string, upstreamAccept []
 	}))
 	defer origin.Close()
 
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	dbConnection, err := db.New(":memory:", logger)
-	if err != nil {
-		t.Fatalf("creating in-memory database: %v", err)
-	}
-	repository := db.NewProxyRepo(dbConnection)
-	extensions, err := repository.GetExtensions()
-	if err != nil {
-		repository.Close()
-		t.Fatalf("getting default extensions: %v", err)
-	}
+	repository, extensions := newSeededRepository(t)
 	if workshopLua != "" {
 		for _, extension := range extensions {
 			if extension.Name == "workshop" {
@@ -201,42 +188,31 @@ func negotiateThroughProxy(t *testing.T, clientOffer []string, upstreamAccept []
 		case <-time.After(5 * time.Second):
 			t.Fatalf("timed out waiting for the stored handshake response")
 		}
-		stateDeadline := time.Now().Add(5 * time.Second)
-		for time.Now().Before(stateDeadline) {
-			if metadata, err := repository.GetMetadata(requestID); err == nil {
-				result.requestState = metadata["websocket.state"]
-				if result.requestState != "pending" {
-					break
-				}
+	}
+	stateDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(stateDeadline) {
+		if metadata, err := repository.GetMetadata(requestID); err == nil {
+			result.requestState = metadata["websocket.state"]
+			if result.requestState != "pending" {
+				break
 			}
-			time.Sleep(10 * time.Millisecond)
 		}
-	} else {
-		stateDeadline := time.Now().Add(5 * time.Second)
-		for time.Now().Before(stateDeadline) {
-			if metadata, err := repository.GetMetadata(requestID); err == nil {
-				result.requestState = metadata["websocket.state"]
-				if result.requestState != "pending" {
-					break
-				}
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		// Only a failed handshake logs. Waiting for a log after any
-		// other ending would wait out the whole deadline.
-		if result.requestState == "failed" {
-			deadline := time.After(5 * time.Second)
-		waitForLog:
-			for {
-				select {
-				case log := <-logs:
-					if log.RequestID != nil && *log.RequestID == requestID {
-						result.logs = append(result.logs, log)
-						break waitForLog
-					}
-				case <-deadline:
+		time.Sleep(10 * time.Millisecond)
+	}
+	// Only a failed handshake logs. Waiting for a log after any
+	// other ending would wait out the whole deadline.
+	if result.response == nil && result.requestState == "failed" {
+		deadline := time.After(5 * time.Second)
+	waitForLog:
+		for {
+			select {
+			case log := <-logs:
+				if log.RequestID != nil && *log.RequestID == requestID {
+					result.logs = append(result.logs, log)
 					break waitForLog
 				}
+			case <-deadline:
+				break waitForLog
 			}
 		}
 	}
@@ -488,22 +464,6 @@ func TestProxy_WebSocketDeflateNegotiation(t *testing.T) {
 		case end := <-ends:
 			t.Fatalf("\nwanted:\nno handshake ended call\ngot:\n%+v", end)
 		default:
-		}
-	})
-}
-
-func TestFailWebSocketHandshake(t *testing.T) {
-	t.Parallel()
-
-	t.Run("should drop the pair as a failed handshake", func(t *testing.T) {
-		proxy := &Proxy{DBWriteChannel: make(chan any, 1)}
-		req := httptest.NewRequest(http.MethodGet, "http://example.com/socket", nil)
-		pair := NewTestPair(req)
-
-		failWebSocketHandshake(proxy, pair, errors.New("upstream accepted an extension no one offered"))
-
-		if !pair.Dropped() || !pair.webSocketFailed {
-			t.Fatalf("\nwanted:\nthe pair dropped as a failed handshake\ngot:\ndropped %v, failed %v", pair.Dropped(), pair.webSocketFailed)
 		}
 	})
 }

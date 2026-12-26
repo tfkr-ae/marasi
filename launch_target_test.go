@@ -2,7 +2,6 @@ package marasi
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -15,7 +14,6 @@ import (
 	"time"
 
 	"github.com/tfkr-ae/marasi/domain"
-	"github.com/tfkr-ae/marasi/internal/h1"
 )
 
 type tlsWireOrigin struct {
@@ -39,14 +37,7 @@ func newTLSWireOrigin(t *testing.T, cert tls.Certificate) *tlsWireOrigin {
 		t.Fatalf("listening TLS wire origin: %v", err)
 	}
 	t.Cleanup(func() { ln.Close() })
-	host, portStr, err := net.SplitHostPort(ln.Addr().String())
-	if err != nil {
-		t.Fatalf("splitting origin addr: %v", err)
-	}
-	port, err := strconv.Atoi(portStr)
-	if err != nil {
-		t.Fatalf("parsing origin port: %v", err)
-	}
+	host, port := splitHostPortInt(t, ln.Addr().String())
 	origin := &tlsWireOrigin{
 		addr:     ln.Addr().String(),
 		host:     host,
@@ -54,15 +45,7 @@ func newTLSWireOrigin(t *testing.T, cert tls.Certificate) *tlsWireOrigin {
 		requests: make(chan string, 8),
 		snis:     snis,
 	}
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go origin.serve(conn)
-		}
-	}()
+	serveConns(ln, origin.serve)
 	return origin
 }
 
@@ -70,22 +53,11 @@ func (o *tlsWireOrigin) serve(conn net.Conn) {
 	defer conn.Close()
 	br := bufio.NewReader(conn)
 	for {
-		head, err := h1.ReadRequestHead(br)
+		got, err := readWireRequest(br)
 		if err != nil {
 			return
 		}
-		framing, err := h1.RequestFraming(head)
-		if err != nil {
-			return
-		}
-		body, err := h1.ReadBody(br, framing)
-		if err != nil {
-			return
-		}
-		var got bytes.Buffer
-		head.WriteTo(&got)
-		body.WriteTo(&got)
-		o.requests <- got.String()
+		o.requests <- got
 		if _, err := io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"); err != nil {
 			return
 		}

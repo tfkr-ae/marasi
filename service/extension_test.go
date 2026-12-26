@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -18,7 +17,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
-	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/extensions"
 )
@@ -33,7 +31,7 @@ func TestExtensionControlRoutes(t *testing.T) {
 
 		response := requestControlAPI(server, http.MethodGet, "/extension", "")
 		assertControlAPIResponse(t, response, http.StatusOK, `{"items":[]}`+"\n")
-		assertNoExtensionEvent(t, subscriber)
+		assertNoEvent(t, subscriber)
 	})
 
 	t.Run("should list loaded runtimes by id without lua settings logs or core", func(t *testing.T) {
@@ -95,7 +93,7 @@ func TestExtensionControlRoutes(t *testing.T) {
 		response := requestControlAPI(server, http.MethodGet, "/extension/"+id.String(), "")
 		want := `{"id":"01937d13-9632-7f84-add5-14ec2c2c7f43","name":"workshop","enabled":true,"author":"TenSoon","description":"Workshop","source_url":"marasi-internal","updated_at":"2026-09-19T10:00:00Z","lua_content":"print(\"hi\")","settings":{"theme":"dark"},"ui_code":"","version":""}` + "\n"
 		assertControlAPIResponse(t, response, http.StatusOK, want)
-		assertNoExtensionEvent(t, subscriber)
+		assertNoEvent(t, subscriber)
 	})
 
 	t.Run("should get the web component ui_code and version from the running lua globals", func(t *testing.T) {
@@ -160,17 +158,19 @@ version = "2"`})
 		}
 	})
 
-	t.Run("should reject a missing id and a malformed uuid", func(t *testing.T) {
+	t.Run("should reject a missing id and a malformed uuid on every read", func(t *testing.T) {
 		id := uuid.MustParse("01937d13-9632-72aa-83b9-c10ea1abbdd6")
 		server := newTestServer(&marasi.Proxy{Extensions: []*extensions.Runtime{
 			{Data: &domain.Extension{ID: id, Name: "compass", Settings: map[string]any{}}},
 		}}, func() {})
 
-		missing := requestControlAPI(server, http.MethodGet, "/extension/01937d13-9632-75b1-9e73-c5129b06fa8c", "")
-		assertControlAPIResponse(t, missing, http.StatusNotFound, `{"error":"not_found"}`+"\n")
+		for _, suffix := range []string{"", "/logs", "/settings"} {
+			missing := requestControlAPI(server, http.MethodGet, "/extension/01937d13-9632-75b1-9e73-c5129b06fa8c"+suffix, "")
+			assertControlAPIError(t, missing, http.StatusNotFound, "not_found")
 
-		malformed := requestControlAPI(server, http.MethodGet, "/extension/not-a-uuid", "")
-		assertControlAPIResponse(t, malformed, http.StatusBadRequest, `{"error":"bad_request"}`+"\n")
+			malformed := requestControlAPI(server, http.MethodGet, "/extension/not-a-uuid"+suffix, "")
+			assertControlAPIError(t, malformed, http.StatusBadRequest, "bad_request")
+		}
 	})
 
 	t.Run("should return print logs oldest first from the in-memory buffer", func(t *testing.T) {
@@ -192,7 +192,7 @@ version = "2"`})
 		response := requestControlAPI(server, http.MethodGet, "/extension/"+id.String()+"/logs", "")
 		want := `{"items":[{"time":"2026-09-19T10:00:00Z","text":"first"},{"time":"2026-09-19T10:00:01Z","text":"second"}]}` + "\n"
 		assertControlAPIResponse(t, response, http.StatusOK, want)
-		assertNoExtensionEvent(t, subscriber)
+		assertNoEvent(t, subscriber)
 	})
 
 	t.Run("should return empty print logs as an empty items array", func(t *testing.T) {
@@ -203,19 +203,6 @@ version = "2"`})
 
 		response := requestControlAPI(server, http.MethodGet, "/extension/"+id.String()+"/logs", "")
 		assertControlAPIResponse(t, response, http.StatusOK, `{"items":[]}`+"\n")
-	})
-
-	t.Run("should reject missing and malformed ids when reading logs", func(t *testing.T) {
-		id := uuid.MustParse("01937d13-9632-72aa-83b9-c10ea1abbdd6")
-		server := newTestServer(&marasi.Proxy{Extensions: []*extensions.Runtime{
-			{Data: &domain.Extension{ID: id, Name: "compass", Settings: map[string]any{}}},
-		}}, func() {})
-
-		missing := requestControlAPI(server, http.MethodGet, "/extension/01937d13-9632-75b1-9e73-c5129b06fa8c/logs", "")
-		assertControlAPIResponse(t, missing, http.StatusNotFound, `{"error":"not_found"}`+"\n")
-
-		malformed := requestControlAPI(server, http.MethodGet, "/extension/not-a-uuid/logs", "")
-		assertControlAPIResponse(t, malformed, http.StatusBadRequest, `{"error":"bad_request"}`+"\n")
 	})
 
 	t.Run("should encode missing settings as an empty object", func(t *testing.T) {
@@ -326,7 +313,7 @@ end`)
 				if len(runtime.Logs) != len(oldLogs) {
 					t.Fatalf("\nwanted:\nprint logs to survive failed eval\ngot:\n%d logs", len(runtime.Logs))
 				}
-				assertNoExtensionEvent(t, subscriber)
+				assertNoEvent(t, subscriber)
 			})
 		}
 	})
@@ -374,7 +361,7 @@ end`)
 
 		response := requestControlAPI(server, http.MethodGet, "/extension/"+id.String()+"/settings", "")
 		assertControlAPIResponse(t, response, http.StatusOK, `{"settings":{"theme":"dark"}}`+"\n")
-		assertNoExtensionEvent(t, subscriber)
+		assertNoEvent(t, subscriber)
 	})
 
 	t.Run("should encode missing settings as an empty object envelope", func(t *testing.T) {
@@ -531,7 +518,7 @@ end`
 					response := requestControlAPI(server, request.method, request.path, request.body)
 					assertControlAPIResponse(t, response, status, `{"error":"`+code+`"}`+"\n")
 				}
-				assertNoExtensionEvent(t, subscriber)
+				assertNoEvent(t, subscriber)
 			})
 		}
 	})
@@ -554,7 +541,7 @@ end`
 		}
 	})
 
-	t.Run("should reject a missing id and invalid settings bodies without publishing", func(t *testing.T) {
+	t.Run("should reject a missing id and invalid settings, update and enable bodies without publishing", func(t *testing.T) {
 		repo, runtime := preparedWorkshop(t, `print("ready")`)
 		server := newTestServer(&marasi.Proxy{
 			Extensions:    []*extensions.Runtime{runtime},
@@ -563,69 +550,52 @@ end`
 		subscriber := server.events.subscribe()
 		defer server.events.unsubscribe(subscriber)
 
-		missing := requestControlAPI(server, http.MethodPost, "/extension/01937d13-9632-75b1-9e73-c5129b06fa8c/settings", `{"settings":{"theme":"dark"}}`)
-		assertControlAPIResponse(t, missing, http.StatusNotFound, `{"error":"not_found"}`+"\n")
-
-		malformed := requestControlAPI(server, http.MethodPost, "/extension/not-a-uuid/settings", `{"settings":{"theme":"dark"}}`)
-		assertControlAPIResponse(t, malformed, http.StatusBadRequest, `{"error":"bad_request"}`+"\n")
-
-		for _, body := range []string{
-			`{}`,
-			`{"settings":null}`,
-			`{"settings":[]}`,
-			`{"settings":"dark"}`,
-			`{"settings":1}`,
-			`{"settings":{"theme":"dark"},"extra":true}`,
-			`{"settings":{"theme":"dark"}}{"extra":true}`,
-			`[]`,
-			``,
+		for _, route := range []struct {
+			suffix, valid string
+			invalid       []string
+		}{
+			{"/settings", `{"settings":{"theme":"dark"}}`, []string{
+				`{}`,
+				`{"settings":null}`,
+				`{"settings":[]}`,
+				`{"settings":"dark"}`,
+				`{"settings":1}`,
+				`{"settings":{"theme":"dark"},"extra":true}`,
+				`{"settings":{"theme":"dark"}}{"extra":true}`,
+				`[]`,
+				``,
+			}},
+			{"", `{"lua_content":"print(1)"}`, []string{
+				`{}`,
+				`{"lua_content":null}`,
+				`{"lua_content":"print(1)","extra":true}`,
+				`{"lua_content":"print(1)"}{"extra":true}`,
+				`[]`,
+				``,
+			}},
+			{"/enable", `{"enabled":false}`, []string{
+				`{}`,
+				`{"enabled":null}`,
+				`{"enabled":"true"}`,
+				`{"enabled":1}`,
+				`{"enabled":true,"extra":true}`,
+				`{"enabled":false}{"extra":true}`,
+				`[]`,
+				``,
+			}},
 		} {
-			response := requestControlAPI(server, http.MethodPost, "/extension/"+runtime.Data.ID.String()+"/settings", body)
-			assertControlAPIResponse(t, response, http.StatusBadRequest, `{"error":"invalid_extension_request"}`+"\n")
+			missing := requestControlAPI(server, http.MethodPost, "/extension/01937d13-9632-75b1-9e73-c5129b06fa8c"+route.suffix, route.valid)
+			assertControlAPIError(t, missing, http.StatusNotFound, "not_found")
+
+			malformed := requestControlAPI(server, http.MethodPost, "/extension/not-a-uuid"+route.suffix, route.valid)
+			assertControlAPIError(t, malformed, http.StatusBadRequest, "bad_request")
+
+			for _, body := range route.invalid {
+				response := requestControlAPI(server, http.MethodPost, "/extension/"+runtime.Data.ID.String()+route.suffix, body)
+				assertControlAPIError(t, response, http.StatusBadRequest, "invalid_extension_request")
+			}
 		}
-		assertNoExtensionEvent(t, subscriber)
-	})
-
-	t.Run("should reject missing and malformed ids when reading settings", func(t *testing.T) {
-		id := uuid.MustParse("01937d13-9632-72aa-83b9-c10ea1abbdd6")
-		server := newTestServer(&marasi.Proxy{Extensions: []*extensions.Runtime{
-			{Data: &domain.Extension{ID: id, Name: "compass", Settings: map[string]any{}}},
-		}}, func() {})
-
-		missing := requestControlAPI(server, http.MethodGet, "/extension/01937d13-9632-75b1-9e73-c5129b06fa8c/settings", "")
-		assertControlAPIResponse(t, missing, http.StatusNotFound, `{"error":"not_found"}`+"\n")
-
-		malformed := requestControlAPI(server, http.MethodGet, "/extension/not-a-uuid/settings", "")
-		assertControlAPIResponse(t, malformed, http.StatusBadRequest, `{"error":"bad_request"}`+"\n")
-	})
-
-	t.Run("should reject a missing id and invalid update bodies without publishing", func(t *testing.T) {
-		repo, runtime := preparedWorkshop(t, `print("ready")`)
-		server := newTestServer(&marasi.Proxy{
-			Extensions:    []*extensions.Runtime{runtime},
-			ExtensionRepo: repo,
-		}, func() {})
-		subscriber := server.events.subscribe()
-		defer server.events.unsubscribe(subscriber)
-
-		missing := requestControlAPI(server, http.MethodPost, "/extension/01937d13-9632-75b1-9e73-c5129b06fa8c", `{"lua_content":"print(1)"}`)
-		assertControlAPIResponse(t, missing, http.StatusNotFound, `{"error":"not_found"}`+"\n")
-
-		malformed := requestControlAPI(server, http.MethodPost, "/extension/not-a-uuid", `{"lua_content":"print(1)"}`)
-		assertControlAPIResponse(t, malformed, http.StatusBadRequest, `{"error":"bad_request"}`+"\n")
-
-		for _, body := range []string{
-			`{}`,
-			`{"lua_content":null}`,
-			`{"lua_content":"print(1)","extra":true}`,
-			`{"lua_content":"print(1)"}{"extra":true}`,
-			`[]`,
-			``,
-		} {
-			response := requestControlAPI(server, http.MethodPost, "/extension/"+runtime.Data.ID.String(), body)
-			assertControlAPIResponse(t, response, http.StatusBadRequest, `{"error":"invalid_extension_request"}`+"\n")
-		}
-		assertNoExtensionEvent(t, subscriber)
+		assertNoEvent(t, subscriber)
 	})
 
 	t.Run("should call a global function and return called without publishing", func(t *testing.T) {
@@ -651,7 +621,7 @@ end`)
 		if got := runtime.GetGlobal("processed"); got != float64(0) {
 			t.Fatalf("\nwanted:\nprocessRequest left uncalled\ngot:\n%v", got)
 		}
-		assertNoExtensionEvent(t, subscriber)
+		assertNoEvent(t, subscriber)
 	})
 
 	t.Run("should push json args in order and treat omitted args as none", func(t *testing.T) {
@@ -728,7 +698,7 @@ end`)
 			response := requestControlAPI(server, http.MethodPost, "/extension/"+runtime.Data.ID.String()+"/call", body)
 			assertControlAPIResponse(t, response, http.StatusBadRequest, `{"error":"invalid_extension_request"}`+"\n")
 		}
-		assertNoExtensionEvent(t, subscriber)
+		assertNoEvent(t, subscriber)
 	})
 
 	t.Run("should persist enabled, update the runtime, return the list item, and publish", func(t *testing.T) {
@@ -830,37 +800,6 @@ end`)
 		if update.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\nupdate while disabled\ngot:\n%d %s", update.Code, update.Body.String())
 		}
-	})
-
-	t.Run("should reject a missing id and invalid enable bodies without publishing", func(t *testing.T) {
-		repo, runtime := preparedWorkshop(t, `print("ready")`)
-		server := newTestServer(&marasi.Proxy{
-			Extensions:    []*extensions.Runtime{runtime},
-			ExtensionRepo: repo,
-		}, func() {})
-		subscriber := server.events.subscribe()
-		defer server.events.unsubscribe(subscriber)
-
-		missing := requestControlAPI(server, http.MethodPost, "/extension/01937d13-9632-75b1-9e73-c5129b06fa8c/enable", `{"enabled":false}`)
-		assertControlAPIResponse(t, missing, http.StatusNotFound, `{"error":"not_found"}`+"\n")
-
-		malformed := requestControlAPI(server, http.MethodPost, "/extension/not-a-uuid/enable", `{"enabled":false}`)
-		assertControlAPIResponse(t, malformed, http.StatusBadRequest, `{"error":"bad_request"}`+"\n")
-
-		for _, body := range []string{
-			`{}`,
-			`{"enabled":null}`,
-			`{"enabled":"true"}`,
-			`{"enabled":1}`,
-			`{"enabled":true,"extra":true}`,
-			`{"enabled":false}{"extra":true}`,
-			`[]`,
-			``,
-		} {
-			response := requestControlAPI(server, http.MethodPost, "/extension/"+runtime.Data.ID.String()+"/enable", body)
-			assertControlAPIResponse(t, response, http.StatusBadRequest, `{"error":"invalid_extension_request"}`+"\n")
-		}
-		assertNoExtensionEvent(t, subscriber)
 	})
 }
 
@@ -1117,23 +1056,9 @@ func getExtensionDetail(t *testing.T, server *Server, id uuid.UUID) extensionDet
 	return detail
 }
 
-func assertNoExtensionEvent(t *testing.T, subscriber *eventSubscriber) {
-	t.Helper()
-	select {
-	case event := <-subscriber.events:
-		t.Fatalf("\nwanted:\nno event\ngot:\n%s %s", event.name, event.data)
-	default:
-	}
-}
-
 func preparedWorkshop(t *testing.T, lua string) (domain.ExtensionRepository, *extensions.Runtime) {
 	t.Helper()
-	conn, err := db.New(filepath.Join(t.TempDir(), "project.marasi"), slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatalf("opening project db: %v", err)
-	}
-	repo := db.NewProxyRepo(conn)
-	t.Cleanup(func() { repo.Close() })
+	repo := newTestRepository(t)
 
 	id := uuid.MustParse("01937d13-9632-7f84-add5-14ec2c2c7f43")
 	stored, err := repo.GetExtensionByUUID(id)
@@ -1428,12 +1353,9 @@ func assertExtensionLuaOwnsProject(t *testing.T, id uuid.UUID, httpsNested bool,
 		t.Fatalf("\nwanted:\n%s\ngot:\n%s", target, lifecycle.Path())
 	}
 
-	conn, err := db.New(current, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatalf("reopening original project: %v", err)
-	}
-	t.Cleanup(func() { conn.Close() })
-	stored, err := db.NewProxyRepo(conn).GetExtensionSettingsByUUID(id)
+	original := openTestRepository(t, current)
+	defer original.Close()
+	stored, err := original.GetExtensionSettingsByUUID(id)
 	if err != nil {
 		t.Fatalf("reading settings from original project: %v", err)
 	}
@@ -1452,7 +1374,7 @@ func TestExtensionGUIEvents(t *testing.T) {
 	t.Parallel()
 
 	t.Run("should announce render and update on /events", func(t *testing.T) {
-		_, runtime, reader := openExtensionEventInstance(t)
+		_, _, runtime, reader := openExtensionEventServer(t)
 
 		err := runtime.ExecuteLua(`assert(marasi.gui.type == "marasi-service")
 marasi.gui:render("main", {title = "Scan", items = {"a", "b"}})
@@ -1474,7 +1396,7 @@ marasi.gui:update("progress", 42)`)
 	})
 
 	t.Run("should announce nothing while the extension is disabled", func(t *testing.T) {
-		proxy, runtime, reader := openExtensionEventInstance(t)
+		_, proxy, runtime, reader := openExtensionEventServer(t)
 		repo, err := proxy.GetExtensionRepo()
 		if err != nil {
 			t.Fatalf("getting extension repo: %v", err)
@@ -1506,17 +1428,9 @@ print("hidden")`)
 	})
 }
 
-// openExtensionEventInstance opens a project wired the way cmd/marasi wires a
+// openExtensionEventServer opens a project wired the way cmd/marasi wires a
 // service instance: extensions get the listener lifecycle's ExtensionEvents.
-// It returns the proxy, the project's workshop runtime and a reader on /events.
-func openExtensionEventInstance(t *testing.T) (*marasi.Proxy, *extensions.Runtime, *bufio.Reader) {
-	t.Helper()
-	_, proxy, runtime, reader := openExtensionEventServer(t)
-	return proxy, runtime, reader
-}
-
-// openExtensionEventServer is openExtensionEventInstance that also returns
-// the server, for tests that call the control API.
+// It returns the server, the proxy, the project's workshop runtime and a reader on /events.
 func openExtensionEventServer(t *testing.T) (*Server, *marasi.Proxy, *extensions.Runtime, *bufio.Reader) {
 	t.Helper()
 	var listener *listenerLifecycle

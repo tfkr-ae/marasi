@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -18,7 +17,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi/core"
-	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
@@ -107,11 +105,7 @@ func TestNewTestPair(t *testing.T) {
 func servePairProxy(t *testing.T, configure func(*Proxy)) *http.Client {
 	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	database, err := db.New(":memory:", logger)
-	if err != nil {
-		t.Fatalf("creating in-memory database: %v", err)
-	}
-	repository := db.NewProxyRepo(database)
+	repository := newTestRepository(t)
 	proxy, err := New(
 		WithLogger(logger),
 		WithConfigDir(t.TempDir()),
@@ -124,22 +118,8 @@ func servePairProxy(t *testing.T, configure func(*Proxy)) *http.Client {
 		t.Fatalf("creating proxy: %v", err)
 	}
 	configure(proxy)
-	listener, err := proxy.GetListener("127.0.0.1", "0")
-	if err != nil {
-		proxy.Close()
-		t.Fatalf("creating proxy listener: %v", err)
-	}
-	serveResult := make(chan error, 1)
-	go func() { serveResult <- proxy.Serve(listener) }()
-	t.Cleanup(func() {
-		proxy.Close()
-		select {
-		case <-serveResult:
-		case <-time.After(5 * time.Second):
-			t.Error("proxy serve did not stop")
-		}
-	})
-	proxyURL := &url.URL{Scheme: "http", Host: net.JoinHostPort(proxy.Addr, proxy.Port)}
+	addr := serveTestProxy(t, proxy)
+	proxyURL := &url.URL{Scheme: "http", Host: addr}
 	return &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}, Timeout: 10 * time.Second}
 }
 

@@ -4,17 +4,15 @@
 // the proxied runs. A case's recording is Http11Probe's verdict and the
 // shim's parsed capture of the case's connection.
 //
-// Martian routes a request inside CONNECT by its Host field rather than by
-// the CONNECT target. Http11Probe's requests name the shim's port in Host,
-// so nginx listens on that same port at 127.0.0.2, where Marasi in its
-// container resolves nginx's name, while the shim has it at 127.0.0.1. The
-// direct run reaches nginx on a second port at 127.0.0.1.
+// The CONNECT target and Http11Probe's Host fields both name the shim's
+// port, so nginx listens on that same port at 127.0.0.2, where Marasi in
+// its container resolves nginx's name, while the shim has it at 127.0.0.1.
+// The direct run reaches nginx on a second port at 127.0.0.1.
 package h1client
 
 import (
 	"context"
 	"crypto/tls"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -23,7 +21,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/tfkr-ae/marasi/internal/conformance"
 	"github.com/tfkr-ae/marasi/internal/conformance/h1"
@@ -44,20 +41,18 @@ const TargetHost = "nginx.test"
 // loopback address the shim does not listen on.
 const marasiAddress = "127.0.0.2"
 
-// elsewhere are hosts some tests name in Host. Martian routes by Host, so
-// Marasi's container resolves them to a loopback address nothing listens
-// on, and no test reaches the internet.
+// elsewhere are hosts some tests name in Host or an absolute-form target,
+// which Marasi follows even inside CONNECT. Marasi's container resolves
+// them to a loopback address nothing listens on, so no test reaches the
+// internet.
 var elsewhere = []string{"example.com", "other.example.com", "evil.example.com"}
 
+// probeTimeout is Http11Probe's connect and read timeout per test, in
+// seconds: its default.
+const probeTimeout = 5
+
 // Suite is the h1-client conformance suite.
-type Suite struct {
-	// Timeout is Http11Probe's connect and read timeout per test, in
-	// seconds; zero means 5, Http11Probe's default.
-	Timeout int
-	// Settle is how long the shim watches nginx after a test leaves;
-	// zero means the shim's default.
-	Settle time.Duration
-}
+type Suite struct{}
 
 var (
 	_ conformance.Suite        = Suite{}
@@ -110,7 +105,7 @@ func (s Suite) Execute(ctx context.Context, job conformance.Job) (conformance.Re
 	if err := os.MkdirAll(job.Dir, 0o755); err != nil {
 		return nil, err
 	}
-	if err := buildProbe(ctx, log); err != nil {
+	if _, err := s.BuildImage(ctx, log); err != nil {
 		return nil, err
 	}
 
@@ -140,7 +135,7 @@ func (s Suite) Execute(ctx context.Context, job conformance.Job) (conformance.Re
 			return nil, err
 		}
 		options := shim.Options{Listener: listener, Target: net.JoinHostPort(TargetHost, port),
-			Dial: net.JoinHostPort("127.0.0.1", direct), Proxy: job.Proxy, Settle: s.Settle}
+			Dial: net.JoinHostPort("127.0.0.1", direct), Proxy: job.Proxy}
 		if secure {
 			if options.TLS, err = clientTLS(job); err != nil {
 				listener.Close()
@@ -172,11 +167,11 @@ func (s Suite) Execute(ctx context.Context, job conformance.Job) (conformance.Re
 	recordingsOut := conformance.Recordings{}
 	for _, l := range legs {
 		p := probe{name: prefix + "-http11probe", host: TargetHost, port: l.shim.Port(), tests: tests,
-			timeout: s.timeout(), dir: job.Dir, prefix: "http11probe-" + string(l.approach)}
+			timeout: probeTimeout, dir: job.Dir, prefix: "http11probe-" + string(l.approach)}
 		fmt.Fprintf(log, "%s: Http11Probe through the shim at %s\n", l.approach, l.shim.Address())
 		report, err := p.run(ctx)
 		captures := l.shim.Close()
-		if werr := writeCaptures(filepath.Join(job.Dir, "shim-"+string(l.approach)+".json"), captures); werr != nil && err == nil {
+		if werr := shim.WriteCaptures(filepath.Join(job.Dir, "shim-"+string(l.approach)+".json"), captures); werr != nil && err == nil {
 			err = werr
 		}
 		if err != nil {
@@ -232,21 +227,4 @@ func exactTests(patterns []string) []string {
 		}
 	}
 	return tests
-}
-
-// writeCaptures keeps the shim's captures, with timestamps, next to the
-// run's report.
-func writeCaptures(file string, captures []shim.Capture) error {
-	data, err := json.MarshalIndent(captures, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(file, data, 0o644)
-}
-
-func (s Suite) timeout() int {
-	if s.Timeout == 0 {
-		return 5
-	}
-	return s.Timeout
 }

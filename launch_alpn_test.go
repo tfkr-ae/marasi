@@ -67,15 +67,7 @@ func newFrameOrigin(t *testing.T, config *tls.Config) *frameOrigin {
 	}
 	t.Cleanup(func() { ln.Close() })
 	origin.host, origin.port = splitHostPortInt(t, ln.Addr().String())
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go serveFrameOrigin(conn)
-		}
-	}()
+	serveConns(ln, serveFrameOrigin)
 	return origin
 }
 
@@ -108,13 +100,7 @@ func serveFrameOrigin(conn net.Conn) {
 
 func (o *frameOrigin) nextHello(t *testing.T) alpnHello {
 	t.Helper()
-	select {
-	case hello := <-o.hellos:
-		return hello
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for a ClientHello")
-		return alpnHello{}
-	}
+	return awaitValue(t, o.hellos, "timed out waiting for a ClientHello")
 }
 
 func (o *frameOrigin) target(alpn []string) domain.LaunchTarget {

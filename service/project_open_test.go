@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,7 +17,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
-	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
@@ -34,13 +31,28 @@ func newProjectOpenServer(t *testing.T) (*Server, *ProjectLifecycle, string, str
 	return server, lifecycle, dir, current
 }
 
-func projectOpenBody(path string) string {
-	return fmt.Sprintf(`{"path":%q}`, path)
+// waitForProjectPause waits until an Open has paused project work.
+func waitForProjectPause(t *testing.T, lifecycle *ProjectLifecycle) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
+		release, err := lifecycle.Admit(ctx)
+		cancel()
+		if errors.Is(err, context.DeadlineExceeded) {
+			return
+		}
+		if release != nil {
+			release()
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("open did not pause project work")
+		}
+	}
 }
 
-func assertProjectError(t *testing.T, response *httptest.ResponseRecorder, status int, code string) {
-	t.Helper()
-	assertListenerError(t, response, status, code)
+func projectOpenBody(path string) string {
+	return fmt.Sprintf(`{"path":%q}`, path)
 }
 
 func TestProjectOpenLiteralPaths(t *testing.T) {
@@ -58,7 +70,7 @@ func TestProjectOpenLiteralPaths(t *testing.T) {
 				server, lifecycle, _, _ := newProjectOpenServer(t)
 				servers = append(servers, server)
 				path := canonicalProjectPath(t, filepath.Join(dir, prefix+name+".marasi"))
-				response := requestListener(t, server, http.MethodPost, "/project/open", projectOpenBody(path))
+				response := requestControlAPI(server, http.MethodPost, "/project/open", projectOpenBody(path))
 				want := fmt.Sprintf("{\"project\":%q}\n", path)
 				if response.Code != http.StatusOK || response.Body.String() != want || lifecycle.Path() != path {
 					t.Fatalf("opening literal project: want %s; got %d %s, path %q", want, response.Code, response.Body.String(), lifecycle.Path())
@@ -66,13 +78,13 @@ func TestProjectOpenLiteralPaths(t *testing.T) {
 				if _, err := os.Stat(path); err != nil {
 					t.Errorf("requested literal project %q: %v", path, err)
 				}
-				created := requestLaunchpad(server, http.MethodPost, "/launchpad", fmt.Sprintf(`{"name":%q}`, name))
+				created := requestControlAPI(server, http.MethodPost, "/launchpad", fmt.Sprintf(`{"name":%q}`, name))
 				if created.Code != http.StatusOK {
 					t.Fatalf("creating launchpad: %d %s", created.Code, created.Body.String())
 				}
 			}
 			for i, name := range []string{"one", "two"} {
-				response := requestLaunchpad(servers[i], http.MethodGet, "/launchpad", "")
+				response := requestControlAPI(servers[i], http.MethodGet, "/launchpad", "")
 				var launchpads struct{ Items []domain.Launchpad }
 				if err := json.Unmarshal(response.Body.Bytes(), &launchpads); err != nil {
 					t.Fatalf("decoding launchpads: %v; %s", err, response.Body.String())
@@ -83,8 +95,8 @@ func TestProjectOpenLiteralPaths(t *testing.T) {
 			}
 			competitor, _, _, _ := newProjectOpenServer(t)
 			alias := dir + string(os.PathSeparator) + "." + string(os.PathSeparator) + prefix + "one.marasi"
-			response := requestListener(t, competitor, http.MethodPost, "/project/open", projectOpenBody(alias))
-			assertProjectError(t, response, http.StatusConflict, "project_already_open")
+			response := requestControlAPI(competitor, http.MethodPost, "/project/open", projectOpenBody(alias))
+			assertControlAPIError(t, response, http.StatusConflict, "project_already_open")
 		})
 	}
 }
@@ -96,24 +108,24 @@ func TestProjectOpen(t *testing.T) {
 		server, _, dir, current := newProjectOpenServer(t)
 		target := canonicalProjectPath(t, filepath.Join(dir, "target.marasi"))
 
-		response := requestListener(t, server, http.MethodPost, "/project/open", projectOpenBody(target))
+		response := requestControlAPI(server, http.MethodPost, "/project/open", projectOpenBody(target))
 		want := fmt.Sprintf("{\"project\":%q}\n", target)
 		if response.Code != http.StatusOK || response.Header().Get("Content-Type") != "application/json" || response.Body.String() != want {
 			t.Fatalf("\nwanted:\n200 application/json %s\ngot:\n%d %s %s", want, response.Code, response.Header().Get("Content-Type"), response.Body.String())
 		}
 
-		status := requestListener(t, server, http.MethodGet, "/service/status", "")
+		status := requestControlAPI(server, http.MethodGet, "/service/status", "")
 		wantStatus := fmt.Sprintf("{\"status\":\"running\",\"version\":\"dev\",\"api\":1,\"channel\":null,\"instance\":\"default\",\"project\":%q,\"proxy_listener\":null,\"restart_required\":false,\"upstream_proxy\":\"\",\"upstream_proxy_configured\":true,\"control_listener\":null,\"os\":\""+runtime.GOOS+"\",\"run_id\":\""+server.RunID()+"\"}\n", target)
 		if status.Code != http.StatusOK || status.Body.String() != wantStatus {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%d %s", wantStatus, status.Code, status.Body.String())
 		}
 
-		same := requestListener(t, server, http.MethodPost, "/project/open", projectOpenBody(current))
+		same := requestControlAPI(server, http.MethodPost, "/project/open", projectOpenBody(current))
 		wantCurrent := fmt.Sprintf("{\"project\":%q}\n", current)
 		if same.Code != http.StatusOK || same.Body.String() != wantCurrent {
 			t.Fatalf("\nwanted:\n200 %s\ngot:\n%d %s", wantCurrent, same.Code, same.Body.String())
 		}
-		noop := requestListener(t, server, http.MethodPost, "/project/open", projectOpenBody(current))
+		noop := requestControlAPI(server, http.MethodPost, "/project/open", projectOpenBody(current))
 		if noop.Code != http.StatusOK || noop.Body.String() != wantCurrent {
 			t.Fatalf("\nwanted:\n200 %s\ngot:\n%d %s", wantCurrent, noop.Code, noop.Body.String())
 		}
@@ -147,8 +159,8 @@ func TestProjectOpen(t *testing.T) {
 			{name: "extra field", body: fmt.Sprintf(`{"path":%q,"name":"foo"}`, existingParent)},
 		} {
 			t.Run(test.name, func(t *testing.T) {
-				response := requestListener(t, server, http.MethodPost, "/project/open", test.body)
-				assertProjectError(t, response, http.StatusBadRequest, "invalid_project_request")
+				response := requestControlAPI(server, http.MethodPost, "/project/open", test.body)
+				assertControlAPIError(t, response, http.StatusBadRequest, "invalid_project_request")
 			})
 		}
 	})
@@ -165,7 +177,7 @@ func TestProjectOpen(t *testing.T) {
 			{method: http.MethodHead, path: "/project/open", status: http.StatusMethodNotAllowed, allow: http.MethodPost},
 			{method: http.MethodPut, path: "/project/open", status: http.StatusMethodNotAllowed, allow: http.MethodPost},
 		} {
-			response := requestListener(t, server, test.method, test.path, "{}")
+			response := requestControlAPI(server, test.method, test.path, "{}")
 			if response.Code != test.status {
 				t.Fatalf("\n%s %s wanted:\n%d\ngot:\n%d", test.method, test.path, test.status, response.Code)
 			}
@@ -183,18 +195,18 @@ func TestProjectOpen(t *testing.T) {
 			t.Fatalf("holding target ownership: %v", err)
 		}
 		defer held()
-		response := requestListener(t, server, http.MethodPost, "/project/open", projectOpenBody(owned))
-		assertProjectError(t, response, http.StatusConflict, "project_already_open")
+		response := requestControlAPI(server, http.MethodPost, "/project/open", projectOpenBody(owned))
+		assertControlAPIError(t, response, http.StatusConflict, "project_already_open")
 		wantCurrent := fmt.Sprintf("{\"status\":\"running\",\"version\":\"dev\",\"api\":1,\"channel\":null,\"instance\":\"default\",\"project\":%q,\"proxy_listener\":null,\"restart_required\":false,\"upstream_proxy\":\"\",\"upstream_proxy_configured\":true,\"control_listener\":null,\"os\":\""+runtime.GOOS+"\",\"run_id\":\""+server.RunID()+"\"}\n", current)
-		status := requestListener(t, server, http.MethodGet, "/service/status", "")
+		status := requestControlAPI(server, http.MethodGet, "/service/status", "")
 		if status.Code != http.StatusOK || status.Body.String() != wantCurrent {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%d %s", wantCurrent, status.Code, status.Body.String())
 		}
 
 		busy := canonicalProjectPath(t, filepath.Join(dir, "busy.marasi"))
 		lifecycle.open.resources.Armory = busyArmory{}
-		response = requestListener(t, server, http.MethodPost, "/project/open", projectOpenBody(busy))
-		assertProjectError(t, response, http.StatusConflict, "project_busy")
+		response = requestControlAPI(server, http.MethodPost, "/project/open", projectOpenBody(busy))
+		assertControlAPIError(t, response, http.StatusConflict, "project_busy")
 		lifecycle.open.resources.Armory = nil
 
 		target := canonicalProjectPath(t, filepath.Join(dir, "cleanup.marasi"))
@@ -202,10 +214,10 @@ func TestProjectOpen(t *testing.T) {
 		lifecycle.open.unlock = func() error {
 			return errors.Join(realUnlock(), errors.New("release failed"))
 		}
-		response = requestListener(t, server, http.MethodPost, "/project/open", projectOpenBody(target))
-		assertProjectError(t, response, http.StatusInternalServerError, "project_cleanup_failed")
+		response = requestControlAPI(server, http.MethodPost, "/project/open", projectOpenBody(target))
+		assertControlAPIError(t, response, http.StatusInternalServerError, "project_cleanup_failed")
 		wantStatus := fmt.Sprintf("{\"status\":\"running\",\"version\":\"dev\",\"api\":1,\"channel\":null,\"instance\":\"default\",\"project\":%q,\"proxy_listener\":null,\"restart_required\":false,\"upstream_proxy\":\"\",\"upstream_proxy_configured\":true,\"control_listener\":null,\"os\":\""+runtime.GOOS+"\",\"run_id\":\""+server.RunID()+"\"}\n", target)
-		status = requestListener(t, server, http.MethodGet, "/service/status", "")
+		status = requestControlAPI(server, http.MethodGet, "/service/status", "")
 		if status.Code != http.StatusOK || status.Body.String() != wantStatus {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%d %s", wantStatus, status.Code, status.Body.String())
 		}
@@ -234,6 +246,7 @@ func TestProjectOpen(t *testing.T) {
 		if err != nil {
 			t.Fatalf("admitting in-flight work: %v", err)
 		}
+		defer release()
 
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -246,21 +259,7 @@ func TestProjectOpen(t *testing.T) {
 			openResult <- response
 		}()
 		waitPrepared()
-		deadline := time.Now().Add(30 * time.Second)
-		for {
-			admitCtx, admitCancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
-			extra, admitErr := lifecycle.Admit(admitCtx)
-			admitCancel()
-			if errors.Is(admitErr, context.DeadlineExceeded) {
-				break
-			}
-			if extra != nil {
-				extra()
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("open did not pause project work")
-			}
-		}
+		waitForProjectPause(t, lifecycle)
 
 		responseID, holdDone := startCheckpointHTTPResponseHold(t, lifecycle.proxy)
 		waitForCheckpointItems(t, lifecycle.proxy, 1)
@@ -304,7 +303,7 @@ func TestProjectOpen(t *testing.T) {
 		target := canonicalProjectPath(t, filepath.Join(dir, "queued.marasi"))
 		openResult := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
-			openResult <- requestListener(t, server, http.MethodPost, "/project/open", projectOpenBody(target))
+			openResult <- requestControlAPI(server, http.MethodPost, "/project/open", projectOpenBody(target))
 		}()
 		select {
 		case reported := <-waits:
@@ -338,26 +337,17 @@ func TestProjectOpen(t *testing.T) {
 		if err != nil {
 			t.Fatalf("admitting work: %v", err)
 		}
+		defer release()
 		ctx, cancel := context.WithCancel(context.Background())
 		request := httptest.NewRequest(http.MethodPost, "/project/open", strings.NewReader(projectOpenBody(target))).WithContext(ctx)
 		response := httptest.NewRecorder()
+		waitPrepared := awaitTargetPrepared(t, lifecycle)
 		done := make(chan struct{})
 		go func() {
 			server.ServeHTTP(response, request)
 			close(done)
 		}()
-		deadline := time.Now().Add(30 * time.Second)
-		for {
-			if _, err := os.Stat(target); err == nil {
-				break
-			}
-			if time.Now().After(deadline) {
-				cancel()
-				release()
-				t.Fatal("target was not prepared")
-			}
-			time.Sleep(time.Millisecond)
-		}
+		waitPrepared()
 		cancel()
 		select {
 		case <-done:
@@ -366,12 +356,12 @@ func TestProjectOpen(t *testing.T) {
 			t.Fatal("open did not return after cancel")
 		}
 		release()
-		assertProjectError(t, response, http.StatusInternalServerError, "internal_server_error")
+		assertControlAPIError(t, response, http.StatusInternalServerError, "internal_server_error")
 		if lifecycle.Path() != current {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%s", current, lifecycle.Path())
 		}
 		wantCurrent := fmt.Sprintf("{\"status\":\"running\",\"version\":\"dev\",\"api\":1,\"channel\":null,\"instance\":\"default\",\"project\":%q,\"proxy_listener\":null,\"restart_required\":false,\"upstream_proxy\":\"\",\"upstream_proxy_configured\":true,\"control_listener\":null,\"os\":\""+runtime.GOOS+"\",\"run_id\":\""+server.RunID()+"\"}\n", current)
-		status := requestListener(t, server, http.MethodGet, "/service/status", "")
+		status := requestControlAPI(server, http.MethodGet, "/service/status", "")
 		if status.Code != http.StatusOK || status.Body.String() != wantCurrent {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%d %s", wantCurrent, status.Code, status.Body.String())
 		}
@@ -420,31 +410,17 @@ func TestProjectOpen(t *testing.T) {
 		if err != nil {
 			t.Fatalf("admitting work: %v", err)
 		}
+		defer release()
 		waitPrepared := awaitTargetPrepared(t, lifecycle)
 		openResult := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
-			openResult <- requestListener(t, server, http.MethodPost, "/project/open", projectOpenBody(target))
+			openResult <- requestControlAPI(server, http.MethodPost, "/project/open", projectOpenBody(target))
 		}()
 		waitPrepared()
-		deadline := time.Now().Add(30 * time.Second)
-		for {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
-			extra, err := lifecycle.Admit(ctx)
-			cancel()
-			if errors.Is(err, context.DeadlineExceeded) {
-				break
-			}
-			if extra != nil {
-				extra()
-			}
-			if time.Now().After(deadline) {
-				release()
-				t.Fatal("open did not pause project work")
-			}
-		}
+		waitForProjectPause(t, lifecycle)
 		createResult := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
-			createResult <- requestLaunchpad(server, http.MethodPost, "/launchpad", `{"name":"During"}`)
+			createResult <- requestControlAPI(server, http.MethodPost, "/launchpad", `{"name":"During"}`)
 		}()
 		select {
 		case got := <-createResult:
@@ -458,7 +434,7 @@ func TestProjectOpen(t *testing.T) {
 		}
 		launchResult := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
-			launchResult <- requestLaunchpad(server, http.MethodPost, "/launchpad/01938032-1b17-7243-b035-e6a9f4645904/launch", `{}`)
+			launchResult <- requestControlAPI(server, http.MethodPost, "/launchpad/01938032-1b17-7243-b035-e6a9f4645904/launch", `{}`)
 		}()
 		select {
 		case got := <-launchResult:
@@ -472,7 +448,7 @@ func TestProjectOpen(t *testing.T) {
 		}
 		listResult := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
-			listResult <- requestLaunchpad(server, http.MethodGet, "/launchpad", "")
+			listResult <- requestControlAPI(server, http.MethodGet, "/launchpad", "")
 		}()
 		select {
 		case got := <-listResult:
@@ -480,7 +456,7 @@ func TestProjectOpen(t *testing.T) {
 			t.Fatalf("\nwanted:\nlist waiting through handoff\ngot:\n%d %s", got.Code, got.Body.String())
 		case <-time.After(50 * time.Millisecond):
 		}
-		status := requestListener(t, server, http.MethodGet, "/service/status", "")
+		status := requestControlAPI(server, http.MethodGet, "/service/status", "")
 		wantCurrent := fmt.Sprintf("{\"status\":\"running\",\"version\":\"dev\",\"api\":1,\"channel\":null,\"instance\":\"default\",\"project\":%q,\"proxy_listener\":null,\"restart_required\":false,\"upstream_proxy\":\"\",\"upstream_proxy_configured\":true,\"control_listener\":null,\"os\":\""+runtime.GOOS+"\",\"run_id\":\""+server.RunID()+"\"}\n", current)
 		if status.Code != http.StatusOK || status.Body.String() != wantCurrent {
 			release()
@@ -521,7 +497,7 @@ func TestProjectOpenInterruptedArmoryRun(t *testing.T) {
 			runID := interruptedArmoryRunInProject(t, target, status)
 
 			before := time.Now()
-			response := requestListener(t, server, http.MethodPost, "/project/open", projectOpenBody(target))
+			response := requestControlAPI(server, http.MethodPost, "/project/open", projectOpenBody(target))
 			if response.Code != http.StatusOK {
 				t.Fatalf("opening project: %d %s", response.Code, response.Body.String())
 			}
@@ -549,11 +525,7 @@ func TestProjectOpenInterruptedArmoryRun(t *testing.T) {
 // stopped mid-run leaves it: in progress or paused, with no finish time.
 func interruptedArmoryRunInProject(t *testing.T, path string, status domain.ArmoryRunStatus) uuid.UUID {
 	t.Helper()
-	connection, err := db.New(path, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatalf("opening %s: %v", path, err)
-	}
-	repository := db.NewProxyRepo(connection)
+	repository := openTestRepository(t, path)
 	defer repository.Close()
 	template := &domain.ArmoryTemplate{ID: uuid.Must(uuid.NewV7()), Name: "Interrupted", RawTemplate: "GET / HTTP/1.1\r\nHost: marasi.app\r\n\r\n"}
 	if err := repository.CreateArmoryTemplate(template); err != nil {
@@ -578,12 +550,8 @@ func interruptedArmoryRunInProject(t *testing.T, path string, status domain.Armo
 
 func launchpadNamesInProject(t *testing.T, path string) []string {
 	t.Helper()
-	connection, err := db.New(path, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatalf("opening %s: %v", path, err)
-	}
-	repository := db.NewProxyRepo(connection)
-	t.Cleanup(func() { _ = repository.Close() })
+	repository := openTestRepository(t, path)
+	t.Cleanup(func() { repository.Close() })
 	launchpads, err := repository.GetLaunchpads()
 	if err != nil {
 		t.Fatalf("listing launchpads in %s: %v", path, err)
@@ -606,7 +574,7 @@ func TestProjectEvents(t *testing.T) {
 		stream, reader := connectEventStream(t, httpServer.URL)
 		defer stream.Body.Close()
 
-		response := requestListener(t, server, http.MethodPost, "/project/open", projectOpenBody(current))
+		response := requestControlAPI(server, http.MethodPost, "/project/open", projectOpenBody(current))
 		if response.Code != http.StatusOK {
 			t.Fatalf("reopening current project: %d %s", response.Code, response.Body.String())
 		}
@@ -635,6 +603,7 @@ func TestProjectEvents(t *testing.T) {
 		if err != nil {
 			t.Fatalf("admitting work: %v", err)
 		}
+		defer release()
 		events := make(chan string, 1)
 		go func() {
 			var frame string
@@ -659,22 +628,13 @@ func TestProjectEvents(t *testing.T) {
 				return
 			}
 		}()
+		waitPrepared := awaitTargetPrepared(t, lifecycle)
 		result := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
-			result <- requestListener(t, server, http.MethodPost, "/project/open", projectOpenBody(target))
+			result <- requestControlAPI(server, http.MethodPost, "/project/open", projectOpenBody(target))
 		}()
-		deadline := time.Now().Add(30 * time.Second)
-		for {
-			if _, err := os.Stat(target); err == nil {
-				break
-			}
-			if time.Now().After(deadline) {
-				release()
-				t.Fatal("target was not prepared")
-			}
-			time.Sleep(time.Millisecond)
-		}
-		status := requestListener(t, server, http.MethodGet, "/service/status", "")
+		waitPrepared()
+		status := requestControlAPI(server, http.MethodGet, "/service/status", "")
 		wantCurrent := fmt.Sprintf("{\"status\":\"running\",\"version\":\"dev\",\"api\":1,\"channel\":null,\"instance\":\"default\",\"project\":%q,\"proxy_listener\":null,\"restart_required\":false,\"upstream_proxy\":\"\",\"upstream_proxy_configured\":true,\"control_listener\":null,\"os\":\""+runtime.GOOS+"\",\"run_id\":\""+server.RunID()+"\"}\n", current)
 		if status.Body.String() != wantCurrent {
 			release()
@@ -723,7 +683,7 @@ func TestProjectEvents(t *testing.T) {
 		}
 		result := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
-			result <- requestListener(t, server, http.MethodPost, "/project/open", projectOpenBody(target))
+			result <- requestControlAPI(server, http.MethodPost, "/project/open", projectOpenBody(target))
 		}()
 
 		wantOpening := fmt.Sprintf("event: project.opening\ndata: {\"project\":%q}\n\n", target)
@@ -754,7 +714,7 @@ func TestProjectEvents(t *testing.T) {
 		}
 
 		// The previous project is up to date, so switching back upgrades nothing.
-		response := requestListener(t, server, http.MethodPost, "/project/open", projectOpenBody(filepath.Join(dir, "current.marasi")))
+		response := requestControlAPI(server, http.MethodPost, "/project/open", projectOpenBody(filepath.Join(dir, "current.marasi")))
 		if response.Code != http.StatusOK {
 			t.Fatalf("switching back: %d %s", response.Code, response.Body.String())
 		}
@@ -782,8 +742,8 @@ func TestProjectEvents(t *testing.T) {
 		stream, reader := connectEventStream(t, httpServer.URL)
 		defer stream.Body.Close()
 
-		response := requestListener(t, server, http.MethodPost, "/project/open", projectOpenBody(owned))
-		assertProjectError(t, response, http.StatusConflict, "project_already_open")
+		response := requestControlAPI(server, http.MethodPost, "/project/open", projectOpenBody(owned))
+		assertControlAPIError(t, response, http.StatusConflict, "project_already_open")
 		for _, want := range []string{
 			fmt.Sprintf("event: project.opening\ndata: {\"project\":%q}\n\n", owned),
 			fmt.Sprintf("event: project.opening_failed\ndata: {\"project\":%q,\"error\":%q}\n\n", owned, "project already open: "+owned),
@@ -806,8 +766,8 @@ func TestProjectEvents(t *testing.T) {
 		lifecycle.open.unlock = func() error {
 			return errors.Join(realUnlock(), errors.New("release failed"))
 		}
-		response := requestListener(t, server, http.MethodPost, "/project/open", projectOpenBody(target))
-		assertProjectError(t, response, http.StatusInternalServerError, "project_cleanup_failed")
+		response := requestControlAPI(server, http.MethodPost, "/project/open", projectOpenBody(target))
+		assertControlAPIError(t, response, http.StatusInternalServerError, "project_cleanup_failed")
 		// Every event of the open is queued before it returns, so the
 		// marker comes after any project.opening_failed.
 		server.events.publish("test.marker", struct{}{})

@@ -10,12 +10,12 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi/domain"
+	"google.golang.org/protobuf/encoding/protowire"
 )
 
 func TestWebSocketMessageQueryRegexSoundnessAndRepeatedTrigrams(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	base := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
 	reqID := uuid.Must(uuid.NewV7())
@@ -191,21 +191,13 @@ func TestValidateWebSocketMessageQueryGuards(t *testing.T) {
 	}
 }
 
-func protoLenField(fieldNum byte, s string) []byte {
-	out := []byte{(fieldNum << 3) | 2}
-	n := len(s)
-	for n >= 0x80 {
-		out = append(out, byte(n)|0x80)
-		n >>= 7
-	}
-	out = append(out, byte(n))
-	return append(out, s...)
+func protoLenField(fieldNum protowire.Number, s string) []byte {
+	return protowire.AppendString(protowire.AppendTag(nil, fieldNum, protowire.BytesType), s)
 }
 
 func TestStreamMessageQueryRegexSoundnessAndRepeatedTrigrams(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	base := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
 	pairID := uuid.Must(uuid.NewV7())

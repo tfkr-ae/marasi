@@ -27,8 +27,7 @@ func insertManyPairs(t *testing.T, repo *Repository, pairs int) {
 func TestTrafficRepo_ReadsStopWhenContextEnds(t *testing.T) {
 	// Not parallel: it sets its deadline from how long a read takes, which
 	// other tests would change.
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	// Under the race detector, SQLite runs about 25 times slower, so a tenth
 	// of the pairs still makes a read long enough to cancel part way.
 	pairs := 100_000

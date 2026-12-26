@@ -250,9 +250,7 @@ func TestProxy_LaunchStreamedPair(t *testing.T) {
 			t.Fatalf("SendArmoryRequest() returned unexpected error: %v", err)
 		}
 		stored := capturedRequest(t, h)
-		if err := h.proxy.flushDBWrites(); err != nil {
-			t.Fatal(err)
-		}
+		h.proxy.flushDBWrites()
 		metadata, err := h.proxy.TrafficRepo.GetMetadata(stored.ID)
 		if err != nil {
 			t.Fatal(err)
@@ -382,9 +380,7 @@ func (proxy *Proxy) awaitStreamMessages(t *testing.T, pair uuid.UUID, n int) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		if err := proxy.flushDBWrites(); err != nil {
-			t.Fatal(err)
-		}
+		proxy.flushDBWrites()
 		messages, _, err := proxy.StreamRepo.ListStreamMessages(pair, nil, 100)
 		if err != nil {
 			t.Fatal(err)
@@ -420,9 +416,7 @@ func awaitStoredMetadata(t *testing.T, proxy *Proxy, pair uuid.UUID, keys ...str
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		if err := proxy.flushDBWrites(); err != nil {
-			t.Fatal(err)
-		}
+		proxy.flushDBWrites()
 		metadata, err := proxy.TrafficRepo.GetMetadata(pair)
 		missing := err != nil
 		for _, key := range keys {

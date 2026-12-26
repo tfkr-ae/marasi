@@ -1,16 +1,13 @@
 package main
 
 import (
-	"bytes"
 	"errors"
 	"net/http"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestChromePathCommand(t *testing.T) {
@@ -209,7 +206,7 @@ func TestChromeCommandContract(t *testing.T) {
 	binary := buildMarasi(t)
 
 	t.Run("should pass every successful response through byte for byte in JSON mode", func(t *testing.T) {
-		commands := [][]string{
+		assertJSONPassthrough(t, binary, [][]string{
 			{"chrome", "path", "add", "--path", "/chrome"},
 			{"chrome", "path", "remove", "--path", "/chrome"},
 			{"chrome", "path", "list"},
@@ -217,19 +214,7 @@ func TestChromeCommandContract(t *testing.T) {
 			{"chrome", "profile", "remove", "pentest"},
 			{"chrome", "profile", "list"},
 			{"chrome", "start"},
-		}
-		for index, args := range commands {
-			configDir := serviceConfigDir(t)
-			instanceName := "json-" + string(rune('a'+index))
-			body := " {\n  \"unexpected\": true\n} "
-			startCannedControlAPI(t, configDir, instanceName, http.StatusOK, body)
-			commandArgs := append([]string{"--config-dir", configDir, "--instance", instanceName, "--json"}, args...)
-
-			stdout, stderr, err := runMarasi(binary, commandArgs...)
-			if err != nil || stdout != body || stderr != "" {
-				t.Fatalf("\n%v wanted:\nstdout %q, empty stderr, nil error\ngot:\nstdout %q, stderr %q, error %v", args, body, stdout, stderr, err)
-			}
-		}
+		}...)
 	})
 
 	t.Run("should normalize unavailable instances and API errors", func(t *testing.T) {
@@ -320,28 +305,7 @@ func TestChromeCommandContract(t *testing.T) {
 	})
 
 	t.Run("should normalize cancellation", func(t *testing.T) {
-		configDir := serviceConfigDir(t)
-		started, release := startBlockingControlAPI(t, configDir, "work")
-		var stdout, stderr bytes.Buffer
-		command := exec.Command(binary, "--config-dir", configDir, "--instance", "work", "chrome", "path", "list", "--json")
-		command.Stdout = &stdout
-		command.Stderr = &stderr
-		if err := command.Start(); err != nil {
-			t.Fatalf("starting chrome path list command: %v", err)
-		}
-		select {
-		case <-started:
-		case <-time.After(5 * time.Second):
-			command.Process.Kill()
-			t.Fatal("chrome request did not reach the control API")
-		}
-		if err := command.Process.Signal(os.Interrupt); err != nil {
-			command.Process.Kill()
-			t.Fatalf("interrupting chrome command: %v", err)
-		}
-		err := command.Wait()
-		close(release)
-		assertJSONCommandError(t, stdout.String(), stderr.String(), err, "context canceled")
+		assertInterruptedCommand(t, binary, "chrome", "path", "list")
 	})
 
 	t.Run("should leave empty lists empty", func(t *testing.T) {

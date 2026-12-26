@@ -3,8 +3,6 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"io"
-	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
@@ -13,7 +11,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
 	armorymanager "github.com/tfkr-ae/marasi/armory"
-	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/wordlist"
 )
@@ -24,12 +21,7 @@ type unusedWordlists struct{ wordlist.Provider }
 func TestArmoryTemplateFromPair(t *testing.T) {
 	t.Parallel()
 
-	conn, err := db.New(t.TempDir()+"/armory.marasi", slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	repo := db.NewProxyRepo(conn)
+	repo := newTestRepository(t)
 	manager, err := armorymanager.NewManager(repo, unusedWordlists{}, func(context.Context, string, uuid.UUID, bool) error { return nil })
 	if err != nil {
 		t.Fatal(err)
@@ -94,7 +86,7 @@ func TestArmoryTemplateFromPair(t *testing.T) {
 
 	t.Run("should refuse a run on the template until it has a payload position", func(t *testing.T) {
 		template := create(t, pairID.String())
-		body := `{"raw_template":` + jsonString(template.RawTemplate) + `,"attack_type":"harpoon","wordlists":["w"]}`
+		body := `{"raw_template":` + mustJSON(t, template.RawTemplate) + `,"attack_type":"harpoon","wordlists":["w"]}`
 		response := requestControlAPI(server, http.MethodPost, "/armory/run/validate", body)
 		if !strings.Contains(response.Body.String(), "requires at least one payload position") {
 			t.Fatalf("\nwanted:\nrequires at least one payload position\ngot:\n%d %s", response.Code, response.Body)
@@ -115,9 +107,4 @@ func TestArmoryTemplateFromPair(t *testing.T) {
 			t.Fatalf("\nwanted:\n400\ngot:\n%d %s", response.Code, response.Body)
 		}
 	})
-}
-
-func jsonString(value string) string {
-	encoded, _ := json.Marshal(value)
-	return string(encoded)
 }

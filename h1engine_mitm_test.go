@@ -15,36 +15,24 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
 // newRawTLSOrigin is a rawOrigin served over TLS with a certificate no
 // client trusts, which the proxy accepts and records.
-// It speaks only HTTP/1.1, and says so by ALPN.
-func newRawTLSOrigin(t *testing.T, response string) *rawOrigin {
+// It speaks only HTTP/1.1, and answers ALPN with alpn, or not at all.
+func newRawTLSOrigin(t *testing.T, response string, alpn ...string) *rawOrigin {
 	t.Helper()
 	issuer, _ := newTestLeafIssuer(t, 24*time.Hour)
 	config := issuer.config("127.0.0.1:443")
-	config.NextProtos = []string{"http/1.1"}
+	config.NextProtos = alpn
 	l, err := tls.Listen("tcp", "127.0.0.1:0", config)
 	if err != nil {
 		t.Fatalf("listening for the origin: %v", err)
 	}
 	origin := &rawOrigin{addr: l.Addr().String(), response: response, ended: make(chan struct{}, 16)}
 	t.Cleanup(func() { l.Close() })
-	go func() {
-		for {
-			conn, err := l.Accept()
-			if err != nil {
-				return
-			}
-			origin.mu.Lock()
-			origin.connections++
-			origin.mu.Unlock()
-			go origin.serve(conn)
-		}
-	}()
+	serveConns(l, origin.serve)
 	return origin
 }
 
@@ -61,11 +49,7 @@ func serveH1EngineMITMProxy(t *testing.T, configure ...func(proxy *Proxy)) (stri
 func serveH1EngineMITMProxyOn(t *testing.T, wrap func(net.Listener) net.Listener, configure ...func(proxy *Proxy)) (string, *capturedPair, *x509.Certificate) {
 	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	database, err := db.New(":memory:", logger)
-	if err != nil {
-		t.Fatalf("creating in-memory database: %v", err)
-	}
-	repository := db.NewProxyRepo(database)
+	repository := newTestRepository(t)
 	captured := &capturedPair{request: make(chan domain.ProxyRequest, 16), response: make(chan domain.ProxyResponse, 16)}
 	proxy, err := New(
 		WithLogger(logger),
@@ -179,7 +163,7 @@ func TestH1Engine_MITM(t *testing.T) {
 	t.Parallel()
 
 	t.Run("should intercept HTTPS inside CONNECT with a leaf the client verifies against the CA, answer an h2 offer with the HTTP/1.1 origin's http/1.1, and capture it", func(t *testing.T) {
-		origin := newRawTLSOrigin(t, originResponse)
+		origin := newRawTLSOrigin(t, originResponse, "http/1.1")
 		addr, captured, ca := serveH1EngineMITMProxy(t)
 		_, port, _ := net.SplitHostPort(origin.addr)
 		authority := net.JoinHostPort("localhost", port)
@@ -215,7 +199,7 @@ func TestH1Engine_MITM(t *testing.T) {
 	})
 
 	t.Run("should name an IP CONNECT host in an IP SAN when the client sends no SNI", func(t *testing.T) {
-		origin := newRawTLSOrigin(t, originResponse)
+		origin := newRawTLSOrigin(t, originResponse, "http/1.1")
 		addr, captured, ca := serveH1EngineMITMProxy(t)
 		conn, br := dialProxy(t, addr)
 		openTunnel(t, conn, br, origin.addr)
@@ -233,7 +217,7 @@ func TestH1Engine_MITM(t *testing.T) {
 	})
 
 	t.Run("should send a request inside a tunnel to the tunnel's origin, whatever its Host says", func(t *testing.T) {
-		origin := newRawTLSOrigin(t, originResponse)
+		origin := newRawTLSOrigin(t, originResponse, "http/1.1")
 		addr, captured, ca := serveH1EngineMITMProxy(t)
 		conn, br := dialProxy(t, addr)
 		openTunnel(t, conn, br, origin.addr)
@@ -250,7 +234,7 @@ func TestH1Engine_MITM(t *testing.T) {
 	})
 
 	t.Run("should intercept TLS sent straight to the proxy listener", func(t *testing.T) {
-		origin := newRawTLSOrigin(t, originResponse)
+		origin := newRawTLSOrigin(t, originResponse, "http/1.1")
 		addr, captured, ca := serveH1EngineMITMProxy(t)
 		conn, br := dialProxy(t, addr)
 
@@ -305,7 +289,7 @@ func TestH1Engine_MITMLoopBack(t *testing.T) {
 	t.Parallel()
 
 	t.Run("should close the origin connection the handshake dialled before answering a request that loops back", func(t *testing.T) {
-		origin := newRawTLSOrigin(t, originResponse)
+		origin := newRawTLSOrigin(t, originResponse, "http/1.1")
 		probe := &answerProbe{origin: origin, ended: make(chan bool, 1)}
 		// A request inside a tunnel goes to the tunnel's origin whatever its
 		// Host field says, so the loop is made by a modifier that sends it

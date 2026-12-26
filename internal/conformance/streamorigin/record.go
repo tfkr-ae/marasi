@@ -40,12 +40,12 @@ func (s Suite) record(ctx context.Context, c Case, approach conformance.Approach
 		return Recording{}, fmt.Errorf("starting origin: %w", err)
 	}
 	defer o.stop()
-	authority := net.JoinHostPort(s.originHost(), o.port())
+	authority := net.JoinHostPort(OriginHost, o.port())
 	normalise := func(value string) string {
-		return strings.ReplaceAll(value, authority, net.JoinHostPort(s.originHost(), PortPlaceholder))
+		return strings.ReplaceAll(value, authority, net.JoinHostPort(OriginHost, PortPlaceholder))
 	}
 
-	address := net.JoinHostPort(s.listen(), o.port())
+	address := net.JoinHostPort("127.0.0.1", o.port())
 	if job.Proxy != "" {
 		address = job.Proxy
 	}
@@ -96,8 +96,7 @@ func (s Suite) record(ctx context.Context, c Case, approach conformance.Approach
 		client = h
 	}
 	if client != nil {
-		// A send that fails is the proxy's doing, and what arrived shows it.
-		_ = runScript(t, SideClient, steps, client, map[string]int{}, s.timeout(), s.endTimeout())
+		runScript(t, SideClient, steps, client, map[string]int{}, s.timeout(), s.endTimeout())
 	}
 	// Wait for the origin's script when it started (for instance, a case where
 	// the response ends before the client sends the rest of the request), so
@@ -149,7 +148,7 @@ type origin struct {
 }
 
 func (s Suite) startOrigin(c Case, t *transcript, config *tls.Config) (*origin, error) {
-	listener, err := net.Listen("tcp", net.JoinHostPort(s.listen(), "0"))
+	listener, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", "0"))
 	if err != nil {
 		return nil, err
 	}
@@ -214,7 +213,7 @@ func (o *origin) script(s sender) {
 		o.mu.Unlock()
 		o.wg.Go(func() {
 			defer close(done)
-			_ = runScript(o.t, SideOrigin, o.c.Origin, s, map[string]int{KindHead: 1}, o.suite.endTimeout(), o.suite.endTimeout())
+			runScript(o.t, SideOrigin, o.c.Origin, s, map[string]int{KindHead: 1}, o.suite.endTimeout(), o.suite.endTimeout())
 		})
 	})
 }
@@ -280,16 +279,16 @@ func (s Suite) tlsConfigs(job conformance.Job, protocol string) (server, client 
 	if job.CA == nil {
 		return nil, nil, errors.New("connect-tls needs the harness CA")
 	}
-	if server, err = job.CA.ServerTLS(s.originHost()); err != nil {
+	if server, err = job.CA.ServerTLS(OriginHost); err != nil {
 		return nil, nil, err
 	}
 	if job.Proxy == "" {
-		client = job.CA.ClientTLS(s.originHost())
+		client = job.CA.ClientTLS(OriginHost)
 	} else {
 		if len(job.ProxyCA) == 0 {
 			return nil, nil, errors.New("connect-tls through a proxy needs the proxy's CA certificate, and the proxy gave none")
 		}
-		if client, err = conformance.ClientTLSFromPEM(job.ProxyCA, s.originHost()); err != nil {
+		if client, err = conformance.ClientTLSFromPEM(job.ProxyCA, OriginHost); err != nil {
 			return nil, nil, err
 		}
 	}

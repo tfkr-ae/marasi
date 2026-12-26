@@ -55,7 +55,7 @@ func (repo *Repository) messageIndexQueued() {
 // the project next opens.
 func (repo *Repository) closeMessageIndexQueue() {
 	repo.messageIndexQueue.close(func() error {
-		return repo.flushMessageIndexQueueWithBudget(messageIndexQueueCloseBudget, 0)
+		return repo.flushMessageIndexQueueWithBudget(messageIndexQueueCloseBudget)
 	})
 }
 
@@ -68,7 +68,7 @@ func (repo *Repository) flushMessageIndexQueue() error {
 		repo.reader,
 		`SELECT EXISTS (SELECT 1 FROM message_index_pending)`,
 		"the message index queue",
-		repo.flushMessageIndexQueueLocked,
+		func() error { return repo.flushMessageIndexQueueWithBudget(0) },
 	)
 }
 
@@ -99,19 +99,15 @@ func (repo *Repository) flushMessageIndexQueueBackground() error {
 	return nil
 }
 
-func (repo *Repository) flushMessageIndexQueueLocked() error {
-	return repo.flushMessageIndexQueueWithBudget(0, 0)
-}
-
 // flushMessageIndexQueueWithBudget drains message_index_pending until empty or
 // until totalBudget (when > 0) elapses.
-func (repo *Repository) flushMessageIndexQueueWithBudget(totalBudget, txBudget time.Duration) error {
+func (repo *Repository) flushMessageIndexQueueWithBudget(totalBudget time.Duration) error {
 	var deadline time.Time
 	if totalBudget > 0 {
 		deadline = time.Now().Add(totalBudget)
 	}
 	for {
-		remaining, err := repo.flushMessageIndexStep(txBudget)
+		remaining, err := repo.flushMessageIndexStep(0)
 		if err != nil {
 			return err
 		}

@@ -34,7 +34,7 @@ func addTestCaseChecklistRoute(mux routeMux, proxy *marasi.Proxy) {
 	mux.HandleFunc("GET /test-case/checklist", func(w http.ResponseWriter, r *http.Request) {
 		checklist, err := loadTestCaseChecklist(proxy.ConfigDir)
 		if err != nil {
-			writeTestCaseError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		writeJSON(w, r, http.StatusOK, checklist)

@@ -35,17 +35,7 @@ func init() {
 		if !ok {
 			return nil, fmt.Errorf("%s: term is %T, not text", pairTextCheckFunction, args[3])
 		}
-		match, known, err := pairTextCheck(requestRaw, responseRaw, column, term)
-		switch {
-		case err != nil:
-			return nil, err
-		case !known:
-			return nil, nil
-		case match:
-			return int64(1), nil
-		default:
-			return int64(0), nil
-		}
+		return textCheckDriverResult(pairTextCheck(requestRaw, responseRaw, column, term))
 	})
 }
 

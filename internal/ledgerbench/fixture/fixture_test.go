@@ -450,7 +450,10 @@ func TestNewPairs(t *testing.T) {
 				}
 			}
 		}
-		count, _ := repo.CountRows()
+		count, err := repo.CountRows()
+		if err != nil {
+			t.Fatalf("counting pairs: %v", err)
+		}
 		if count != 130 {
 			t.Fatalf("\nwanted:\n130\ngot:\n%d", count)
 		}

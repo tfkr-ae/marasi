@@ -74,15 +74,7 @@ func startScriptedTCPOrigin(t *testing.T, handler func(net.Conn)) (string, int) 
 			}(conn)
 		}
 	}()
-	host, portStr, err := net.SplitHostPort(ln.Addr().String())
-	if err != nil {
-		t.Fatalf("splitting origin addr: %v", err)
-	}
-	port, err := strconv.Atoi(portStr)
-	if err != nil {
-		t.Fatalf("parsing origin port: %v", err)
-	}
-	return host, port
+	return splitOriginAddr(t, ln.Addr().String())
 }
 
 func TestLaunchConnectionControlAPI(t *testing.T) {
@@ -100,12 +92,12 @@ func TestLaunchConnectionControlAPI(t *testing.T) {
 		defer server.events.unsubscribe(subscriber)
 
 		// Empty list initially.
-		if resp := requestLaunchpad(server, http.MethodGet, "/launch/connection", ""); resp.Code != http.StatusOK || resp.Body.String() != "{\"items\":[]}\n" {
+		if resp := requestControlAPI(server, http.MethodGet, "/launch/connection", ""); resp.Code != http.StatusOK || resp.Body.String() != "{\"items\":[]}\n" {
 			t.Fatalf("\nwanted:\n200 {\"items\":[]}\ngot:\n%d %s", resp.Code, resp.Body.String())
 		}
 
 		// Open first connection without name (defaults to UUID).
-		open1 := requestLaunchpad(server, http.MethodPost, "/launch/connection",
+		open1 := requestControlAPI(server, http.MethodPost, "/launch/connection",
 			`{"host":"`+host+`","port":`+strconv.Itoa(port)+`,"tls":false}`)
 		if open1.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", open1.Code, open1.Body.String())
@@ -134,7 +126,7 @@ func TestLaunchConnectionControlAPI(t *testing.T) {
 		}
 
 		// Open second connection with explicit name.
-		open2 := requestLaunchpad(server, http.MethodPost, "/launch/connection",
+		open2 := requestControlAPI(server, http.MethodPost, "/launch/connection",
 			`{"host":"`+host+`","port":`+strconv.Itoa(port)+`,"tls":false,"name":"second-conn"}`)
 		if open2.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", open2.Code, open2.Body.String())
@@ -149,7 +141,7 @@ func TestLaunchConnectionControlAPI(t *testing.T) {
 		nextEvent(subscriber, 5*time.Second)
 
 		// List returns oldest-first.
-		listResp := requestLaunchpad(server, http.MethodGet, "/launch/connection", "")
+		listResp := requestControlAPI(server, http.MethodGet, "/launch/connection", "")
 		if listResp.Code != http.StatusOK {
 			t.Fatalf("GET /launch/connection: %d %s", listResp.Code, listResp.Body.String())
 		}
@@ -163,13 +155,13 @@ func TestLaunchConnectionControlAPI(t *testing.T) {
 		}
 
 		// Get open connection.
-		get1 := requestLaunchpad(server, http.MethodGet, "/launch/connection/"+rec1.ID.String(), "")
+		get1 := requestControlAPI(server, http.MethodGet, "/launch/connection/"+rec1.ID.String(), "")
 		if get1.Code != http.StatusOK || !strings.Contains(get1.Body.String(), `"state":"open"`) {
 			t.Fatalf("GET /launch/connection/{id}: %d %s", get1.Code, get1.Body.String())
 		}
 
 		// Close first connection -> 200 closed with reason "user" + SSE event.
-		close1 := requestLaunchpad(server, http.MethodPost, "/launch/connection/"+rec1.ID.String()+"/close", "")
+		close1 := requestControlAPI(server, http.MethodPost, "/launch/connection/"+rec1.ID.String()+"/close", "")
 		if close1.Code != http.StatusOK || !strings.Contains(close1.Body.String(), `"state":"closed"`) || !strings.Contains(close1.Body.String(), `"reason":"user"`) || !strings.Contains(close1.Body.String(), `"closed_at":"`) {
 			t.Fatalf("POST /launch/connection/{id}/close: %d %s", close1.Code, close1.Body.String())
 		}
@@ -178,23 +170,23 @@ func TestLaunchConnectionControlAPI(t *testing.T) {
 		}
 
 		// Get recently closed connection still returns 200 with closed_at and reason.
-		getClosed := requestLaunchpad(server, http.MethodGet, "/launch/connection/"+rec1.ID.String(), "")
+		getClosed := requestControlAPI(server, http.MethodGet, "/launch/connection/"+rec1.ID.String(), "")
 		if getClosed.Code != http.StatusOK || !strings.Contains(getClosed.Body.String(), `"state":"closed"`) || !strings.Contains(getClosed.Body.String(), `"reason":"user"`) {
 			t.Fatalf("GET closed connection: %d %s", getClosed.Code, getClosed.Body.String())
 		}
 
 		// Closing again returns 409 connection_closed.
-		closeAgain := requestLaunchpad(server, http.MethodPost, "/launch/connection/"+rec1.ID.String()+"/close", "")
+		closeAgain := requestControlAPI(server, http.MethodPost, "/launch/connection/"+rec1.ID.String()+"/close", "")
 		if closeAgain.Code != http.StatusConflict || !strings.Contains(closeAgain.Body.String(), `"error":"connection_closed"`) {
 			t.Fatalf("\nwanted:\n409 connection_closed\ngot:\n%d %s", closeAgain.Code, closeAgain.Body.String())
 		}
 
 		// Unknown and bad UUIDs.
 		unknownID := uuid.New().String()
-		assertControlRefusal(t, requestLaunchpad(server, http.MethodGet, "/launch/connection/"+unknownID, ""), http.StatusNotFound, "not_found")
-		assertControlRefusal(t, requestLaunchpad(server, http.MethodGet, "/launch/connection/not-a-uuid", ""), http.StatusBadRequest, "bad_request")
-		assertControlRefusal(t, requestLaunchpad(server, http.MethodPost, "/launch/connection/"+unknownID+"/close", ""), http.StatusNotFound, "not_found")
-		assertControlRefusal(t, requestLaunchpad(server, http.MethodPost, "/launch/connection/not-a-uuid/close", ""), http.StatusBadRequest, "bad_request")
+		assertControlRefusal(t, requestControlAPI(server, http.MethodGet, "/launch/connection/"+unknownID, ""), http.StatusNotFound, "not_found")
+		assertControlRefusal(t, requestControlAPI(server, http.MethodGet, "/launch/connection/not-a-uuid", ""), http.StatusBadRequest, "bad_request")
+		assertControlRefusal(t, requestControlAPI(server, http.MethodPost, "/launch/connection/"+unknownID+"/close", ""), http.StatusNotFound, "not_found")
+		assertControlRefusal(t, requestControlAPI(server, http.MethodPost, "/launch/connection/not-a-uuid/close", ""), http.StatusBadRequest, "bad_request")
 	})
 
 	t.Run("should validate POST /launch/connection requests and return 502 on dial failure", func(t *testing.T) {
@@ -211,7 +203,7 @@ func TestLaunchConnectionControlAPI(t *testing.T) {
 			`{"host":"127.0.0.1","tls":false,"unknown":1}`,
 		}
 		for _, body := range badBodies {
-			resp := requestLaunchpad(server, http.MethodPost, "/launch/connection", body)
+			resp := requestControlAPI(server, http.MethodPost, "/launch/connection", body)
 			if resp.Code != http.StatusBadRequest || !strings.Contains(resp.Body.String(), `"error":"invalid_launch_connection_request"`) {
 				t.Fatalf("body %s:\nwanted:\n400 invalid_launch_connection_request\ngot:\n%d %s", body, resp.Code, resp.Body.String())
 			}
@@ -224,7 +216,7 @@ func TestLaunchConnectionControlAPI(t *testing.T) {
 		}
 		_, closedPort, _ := net.SplitHostPort(ln.Addr().String())
 		ln.Close()
-		resp := requestLaunchpad(server, http.MethodPost, "/launch/connection",
+		resp := requestControlAPI(server, http.MethodPost, "/launch/connection",
 			`{"host":"127.0.0.1","port":`+closedPort+`,"tls":false}`)
 		if resp.Code != http.StatusBadGateway || !strings.Contains(resp.Body.String(), `"error":"upstream_error"`) {
 			t.Fatalf("\nwanted:\n502 upstream_error\ngot:\n%d %s", resp.Code, resp.Body.String())
@@ -254,7 +246,7 @@ func TestLaunchConnectionControlAPI(t *testing.T) {
 		defer close(release)
 
 		server, _ := newLaunchConnectionServer(t, launchpadID)
-		openResp := requestLaunchpad(server, http.MethodPost, "/launch/connection",
+		openResp := requestControlAPI(server, http.MethodPost, "/launch/connection",
 			`{"host":"`+host+`","port":`+strconv.Itoa(port)+`,"tls":false}`)
 		if openResp.Code != http.StatusOK {
 			t.Fatalf("open: %d %s", openResp.Code, openResp.Body.String())
@@ -267,15 +259,15 @@ func TestLaunchConnectionControlAPI(t *testing.T) {
 		rawEnc := base64.StdEncoding.EncodeToString([]byte("GET /a HTTP/1.1\r\nHost: x\r\n\r\n"))
 
 		// Conflicting target or scheme with connection_id -> 400 invalid_launchpad_request.
-		assertLaunchpadError(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
+		assertControlAPIError(t, requestControlAPI(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
 			`{"raw":"`+rawEnc+`","mode":"raw","connection_id":"`+opened.ID.String()+`","target":{"host":"`+host+`","port":`+strconv.Itoa(port)+`,"tls":false}}`),
 			http.StatusBadRequest, "invalid_launchpad_request")
-		assertLaunchpadError(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
+		assertControlAPIError(t, requestControlAPI(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
 			`{"raw":"`+rawEnc+`","mode":"raw","connection_id":"`+opened.ID.String()+`","scheme":"http"}`),
 			http.StatusBadRequest, "invalid_launchpad_request")
 
 		// Unknown connection_id -> 404 not_found.
-		assertControlRefusal(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
+		assertControlRefusal(t, requestControlAPI(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
 			`{"raw":"`+rawEnc+`","mode":"raw","connection_id":"`+uuid.New().String()+`"}`),
 			http.StatusNotFound, "not_found")
 
@@ -285,7 +277,7 @@ func TestLaunchConnectionControlAPI(t *testing.T) {
 		<-started
 
 		// Second concurrent launch on same connection -> 409 connection_busy.
-		assertControlRefusal(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
+		assertControlRefusal(t, requestControlAPI(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
 			`{"raw":"`+rawEnc+`","mode":"raw","connection_id":"`+opened.ID.String()+`"}`),
 			http.StatusConflict, "connection_busy")
 
@@ -302,10 +294,10 @@ func TestLaunchConnectionControlAPI(t *testing.T) {
 		}
 
 		// Close connection, then launch -> 409 connection_closed.
-		if resp := requestLaunchpad(server, http.MethodPost, "/launch/connection/"+opened.ID.String()+"/close", ""); resp.Code != http.StatusOK {
+		if resp := requestControlAPI(server, http.MethodPost, "/launch/connection/"+opened.ID.String()+"/close", ""); resp.Code != http.StatusOK {
 			t.Fatalf("close: %d %s", resp.Code, resp.Body.String())
 		}
-		assertControlRefusal(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
+		assertControlRefusal(t, requestControlAPI(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
 			`{"raw":"`+rawEnc+`","mode":"raw","connection_id":"`+opened.ID.String()+`"}`),
 			http.StatusConflict, "connection_closed")
 	})
@@ -324,21 +316,12 @@ func TestLaunchConnectionControlAPI(t *testing.T) {
 		); err != nil {
 			t.Fatalf("WithOptions: %v", err)
 		}
-		listener, err := proxy.GetListener("127.0.0.1", "0")
-		if err != nil {
-			t.Fatalf("GetListener: %v", err)
-		}
-		serveDone := make(chan error, 1)
-		go func() { serveDone <- proxy.Serve(listener) }()
-		t.Cleanup(func() {
-			_ = proxy.CloseTransport()
-			<-serveDone
-		})
+		serveProjectProxy(t, proxy)
 
 		subscriber := server.events.subscribe()
 		defer server.events.unsubscribe(subscriber)
 
-		openResp := requestLaunchpad(server, http.MethodPost, "/launch/connection",
+		openResp := requestControlAPI(server, http.MethodPost, "/launch/connection",
 			`{"host":"`+host+`","port":`+strconv.Itoa(port)+`,"tls":false}`)
 		if openResp.Code != http.StatusOK {
 			t.Fatalf("open: %d %s", openResp.Code, openResp.Body.String())
@@ -376,7 +359,7 @@ func waitForLaunchCompleted(t *testing.T, server *Server, launchID uuid.UUID) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		resp := requestLaunchpad(server, http.MethodGet, "/launch/"+launchID.String(), "")
+		resp := requestControlAPI(server, http.MethodGet, "/launch/"+launchID.String(), "")
 		if resp.Code == http.StatusOK && strings.Contains(resp.Body.String(), `"status":"completed"`) {
 			return
 		}

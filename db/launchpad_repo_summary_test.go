@@ -19,8 +19,7 @@ import (
 func TestLaunchpadRepo_GetLaunchpadsEntrySummary(t *testing.T) {
 	t.Parallel()
 	t.Run("should report no entries and no status for an empty launchpad", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		id, err := repo.CreateLaunchpad("Empty", "")
 		if err != nil {
@@ -38,8 +37,7 @@ func TestLaunchpadRepo_GetLaunchpadsEntrySummary(t *testing.T) {
 	})
 
 	t.Run("should report no status when the newest entry is in flight", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		id := createTestLaunchpad(t, repo)
 		older := testRequest(t, repo, nil)
@@ -51,8 +49,7 @@ func TestLaunchpadRepo_GetLaunchpadsEntrySummary(t *testing.T) {
 	})
 
 	t.Run("should report the newest entry's status, not an older one's", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		id := createTestLaunchpad(t, repo)
 		older := testRequest(t, repo, nil)
@@ -62,12 +59,11 @@ func TestLaunchpadRepo_GetLaunchpadsEntrySummary(t *testing.T) {
 		insertTestResponseWithStatusCode(t, repo, older, 200)
 		linkTestRequests(t, repo, id, newest, older)
 
-		assertLaunchpadSummary(t, launchpadByID(t, repo, id), 2, intPtr(404))
+		assertLaunchpadSummary(t, launchpadByID(t, repo, id), 2, new(404))
 	})
 
 	t.Run("should count 500 entries and report the newest entry's status", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		big := createTestLaunchpad(t, repo)
 		other := createTestLaunchpad(t, repo)
@@ -83,13 +79,12 @@ func TestLaunchpadRepo_GetLaunchpadsEntrySummary(t *testing.T) {
 		linkTestRequests(t, repo, big, newest)
 		linkTestRequests(t, repo, other, ids[0])
 
-		assertLaunchpadSummary(t, launchpadByID(t, repo, big), 500, intPtr(503))
-		assertLaunchpadSummary(t, launchpadByID(t, repo, other), 1, intPtr(200))
+		assertLaunchpadSummary(t, launchpadByID(t, repo, big), 500, new(503))
+		assertLaunchpadSummary(t, launchpadByID(t, repo, other), 1, new(200))
 	})
 
 	t.Run("should list every launchpad's summary with one SQL statement", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		for i := range 3 {
 			id := createTestLaunchpad(t, repo)
@@ -120,8 +115,7 @@ func TestLaunchpadRepo_GetLaunchpadsEntrySummary(t *testing.T) {
 
 func TestLaunchpadRepo_GetLaunchpadEntrySummary(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	id := createTestLaunchpad(t, repo)
 	request := testRequest(t, repo, nil)
@@ -132,7 +126,7 @@ func TestLaunchpadRepo_GetLaunchpadEntrySummary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 	}
-	assertLaunchpadSummary(t, got, 1, intPtr(302))
+	assertLaunchpadSummary(t, got, 1, new(302))
 }
 
 func createTestLaunchpad(t *testing.T, repo *Repository) uuid.UUID {
@@ -189,8 +183,6 @@ func assertLaunchpadSummary(t *testing.T, got *domain.Launchpad, wantCount int, 
 		t.Fatalf("\nwanted:\n%d entries, %s status\ngot:\n%d entries, %s status", wantCount, statusText(wantStatus), got.EntryCount, statusText(got.LastStatusCode))
 	}
 }
-
-func intPtr(value int) *int { return &value }
 
 func statusText(code *int) string {
 	if code == nil {

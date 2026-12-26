@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"fmt"
-	"regexp/syntax"
 
 	expr "google.golang.org/genproto/googleapis/api/expr/v1alpha1"
 	"modernc.org/sqlite"
@@ -20,18 +19,12 @@ import (
 // A pattern whose trigram query requires nothing would read and decode
 // every pair in the project, about 18 s per 100k pairs, so it is refused
 // however the rest of the query narrows.
-func (t *queryTranslator) indexedTextRegex(lhs, rhs *expr.Expr, name, column, pattern string) (string, error) {
-	parsed, err := syntax.Parse(pattern, syntax.Perl)
+func (t *queryTranslator) indexedTextRegex(rhs *expr.Expr, name, column, pattern string) (string, error) {
+	trigrams, err := t.regexTrigrams(rhs, name, pattern)
 	if err != nil {
-		// compiledQueryRegexp already accepted the pattern.
-		return "", t.errorAt(rhs, "%s", err)
+		return "", err
 	}
-	trigrams := regexpTrigramQuery(parsed)
-	switch trigrams.op {
-	case trigramRequiresNothing:
-		return "", t.errorAt(rhs, `a regex on %s needs a literal of at least %d characters, as in regex(%s, "card=\\d{16}")`,
-			name, minTextTermLength, name)
-	case trigramNone:
+	if trigrams.op == trigramNone {
 		// The pattern matches nothing. It still reads the index.
 		t.text = true
 		return "0", nil

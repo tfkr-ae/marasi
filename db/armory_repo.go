@@ -173,14 +173,7 @@ func (repo *Repository) UpdateArmoryTemplate(template *domain.ArmoryTemplate) er
 	if err != nil {
 		return fmt.Errorf("updating armory template %s: %w", template.ID, err)
 	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("getting updated armory template rows: %w", err)
-	}
-	if rows == 0 {
-		return fmt.Errorf("%w: %s", domain.ErrArmoryTemplateNotFound, template.ID)
-	}
-	return nil
+	return changedRow(result, fmt.Errorf("%w: %s", domain.ErrArmoryTemplateNotFound, template.ID))
 }
 
 // DeleteArmoryTemplate deletes an Armory template by ID.
@@ -189,14 +182,7 @@ func (repo *Repository) DeleteArmoryTemplate(id uuid.UUID) error {
 	if err != nil {
 		return fmt.Errorf("deleting armory template %s: %w", id, err)
 	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("getting deleted armory template rows: %w", err)
-	}
-	if rows == 0 {
-		return fmt.Errorf("%w: %s", domain.ErrArmoryTemplateNotFound, id)
-	}
-	return nil
+	return changedRow(result, fmt.Errorf("%w: %s", domain.ErrArmoryTemplateNotFound, id))
 }
 
 // GetArmoryRun returns an Armory run by ID.
@@ -267,14 +253,7 @@ func (repo *Repository) UpdateArmoryRun(run *domain.ArmoryRun) error {
 	if err != nil {
 		return fmt.Errorf("updating armory run %s: %w", run.ID, err)
 	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("getting updated armory run rows: %w", err)
-	}
-	if rows == 0 {
-		return fmt.Errorf("%w: %s", domain.ErrArmoryRunNotFound, run.ID)
-	}
-	return nil
+	return changedRow(result, fmt.Errorf("%w: %s", domain.ErrArmoryRunNotFound, run.ID))
 }
 
 // DeleteArmoryRun deletes an Armory run by ID.
@@ -283,14 +262,7 @@ func (repo *Repository) DeleteArmoryRun(id uuid.UUID) error {
 	if err != nil {
 		return fmt.Errorf("deleting armory run %s: %w", id, err)
 	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("getting deleted armory run rows: %w", err)
-	}
-	if rows == 0 {
-		return fmt.Errorf("%w: %s", domain.ErrArmoryRunNotFound, id)
-	}
-	return nil
+	return changedRow(result, fmt.Errorf("%w: %s", domain.ErrArmoryRunNotFound, id))
 }
 
 // CancelInterruptedArmoryRuns marks every in-progress or paused Armory run
@@ -312,14 +284,7 @@ func (repo *Repository) CancelInterruptedArmoryRuns() error {
 // ListArmoryRunTraffic returns an oldest-first page of traffic linked to a run,
 // and whether every pair is in the traffic index.
 func (repo *Repository) ListArmoryRunTraffic(runID uuid.UUID, cursor *uuid.UUID, limit int) ([]*domain.RequestResponseSummary, *uuid.UUID, bool, error) {
-	query := `SELECT
-		request.id, request.scheme, request.method, request.host, request.path, request.requested_at,
-		request.status, request.status_code, request.content_type, request.length, request.responded_at,
-		request.upstream_proxy_name, request.upstream_proxy_address,
-			  request.client_protocol, request.origin_protocol,
-		request.request_framing, request.response_framing, request.request_stream_ending, request.response_stream_ending, request.grpc_status,
-		request.metadata,
-		pair_highlight.highlight, pair_number.number, ` + indexCutColumns + `
+	query := `SELECT ` + trafficSummaryColumns + `
 		FROM armory_entry
 		JOIN request ON request.id = armory_entry.request_id` + highlightJoin + numberJoin + indexCutJoin + `
 		WHERE armory_entry.run_id = ?`
@@ -343,19 +308,12 @@ func (repo *Repository) ListArmoryRunTraffic(runID uuid.UUID, cursor *uuid.UUID,
 	if err != nil {
 		return nil, nil, false, fmt.Errorf("listing traffic for armory run %s: %w", runID, err)
 	}
-	hasMore := len(rows) > limit
-	if hasMore {
-		rows = rows[:limit]
-	}
+	rows, nextCursor := trimPage(rows, limit, func(row *dbRequestResponseSummary) uuid.UUID { return row.ID })
 	items := make([]*domain.RequestResponseSummary, len(rows))
 	for i, row := range rows {
 		items[i] = toDomainRequestResponseSummary(row)
 	}
-	if !hasMore {
-		return items, nil, indexComplete, nil
-	}
-	nextCursor := items[len(items)-1].ID
-	return items, &nextCursor, indexComplete, nil
+	return items, nextCursor, indexComplete, nil
 }
 
 // CreateArmoryEntry links a generated proxy request to an Armory run.

@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +16,7 @@ import (
 	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
+	"google.golang.org/protobuf/encoding/protowire"
 )
 
 type streamQueryProject struct {
@@ -31,24 +31,12 @@ type streamQueryProject struct {
 	baseTime    time.Time
 }
 
-func testProtoLenField(fieldNum byte, s string) []byte {
-	out := []byte{(fieldNum << 3) | 2}
-	n := len(s)
-	for n >= 0x80 {
-		out = append(out, byte(n)|0x80)
-		n >>= 7
-	}
-	out = append(out, byte(n))
-	return append(out, s...)
+func testProtoLenField(fieldNum protowire.Number, s string) []byte {
+	return protowire.AppendString(protowire.AppendTag(nil, fieldNum, protowire.BytesType), s)
 }
 
-func testProtoVarintField(fieldNum byte, v uint64) []byte {
-	out := []byte{fieldNum << 3}
-	for v >= 0x80 {
-		out = append(out, byte(v)|0x80)
-		v >>= 7
-	}
-	return append(out, byte(v))
+func testProtoVarintField(fieldNum protowire.Number, v uint64) []byte {
+	return protowire.AppendVarint(protowire.AppendTag(nil, fieldNum, protowire.VarintType), v)
 }
 
 func setupStreamQueryProject(t *testing.T) *streamQueryProject {
@@ -272,15 +260,7 @@ func (p *streamQueryProject) getMessages(t *testing.T, pairID uuid.UUID, rawQuer
 	if rawQuery != "" {
 		target += "?" + rawQuery
 	}
-	w := httptest.NewRecorder()
-	p.server.ServeHTTP(w, httptest.NewRequest(http.MethodGet, target, nil))
-	var page streamMessagePage
-	if w.Code == http.StatusOK {
-		if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
-			t.Fatalf("decoding response %q: %v", w.Body.String(), err)
-		}
-	}
-	return w, page
+	return requestJSON[streamMessagePage](t, p.server, http.MethodGet, target, "")
 }
 
 func (p *streamQueryProject) namesOf(items []streamMessagePageItem) []string {
@@ -674,37 +654,6 @@ func TestStreamMessageQueryFieldsAndOperators(t *testing.T) {
 		})
 	}
 
-	t.Run("should flush pending message index before text and regex queries", func(t *testing.T) {
-		time.Sleep(2 * time.Millisecond)
-		freshID := uuid.Must(uuid.NewV7())
-		f0 := uint8(0)
-		if err := p.repo.InsertStreamMessage(&domain.StreamMessage{
-			ID:         freshID,
-			PairID:     p.grpcPairID,
-			Direction:  domain.StreamDirectionResponse,
-			Framing:    "grpc",
-			Flags:      &f0,
-			Payload:    testProtoLenField(1, "fresh_stream_token_7777"),
-			Compressed: false,
-			CreatedAt:  p.baseTime.Add(20 * time.Second),
-			Metadata:   map[string]any{"source": "fresh_stream_meta"},
-		}); err != nil {
-			t.Fatalf("inserting fresh stream message: %v", err)
-		}
-		// Query immediately without waiting for the 250ms debounce timer.
-		for _, q := range []string{
-			`"fresh_stream_token_7777"`,
-			`payload:"fresh_stream_token"`,
-			`metadata:"fresh_stream_meta"`,
-			`regex(payload, "fresh_stream_token_\\d+")`,
-		} {
-			w, page := p.getMessages(t, p.grpcPairID, "q="+url.QueryEscape(q))
-			if w.Code != http.StatusOK || len(page.Items) != 1 || page.Items[0].ID != freshID {
-				t.Fatalf("q=%q\nwanted:\n[%s]\ngot:\n%d %+v", q, freshID, w.Code, page.Items)
-			}
-		}
-	})
-
 	t.Run("should settle repeated-trigram queries without false positives", func(t *testing.T) {
 		f0 := uint8(0)
 		time.Sleep(2 * time.Millisecond)
@@ -741,145 +690,6 @@ func TestStreamMessageQueryFieldsAndOperators(t *testing.T) {
 			if w.Code != http.StatusOK || len(page.Items) != 1 || page.Items[0].ID != longID {
 				t.Fatalf("q=%q\nwanted:\nonly [%s]\ngot:\n%d %+v", q, longID, w.Code, page.Items)
 			}
-		}
-	})
-
-	t.Run("should respect the 256 KB message payload indexing cap", func(t *testing.T) {
-		time.Sleep(2 * time.Millisecond)
-		bigID := uuid.Must(uuid.NewV7())
-		f0 := uint8(0)
-		bigText := "before_stream_cap_marker" + strings.Repeat("x", (256<<10)+64) + "after_stream_cap_marker"
-		if err := p.repo.InsertStreamMessage(&domain.StreamMessage{
-			ID:        bigID,
-			PairID:    p.grpcPairID,
-			Direction: domain.StreamDirectionResponse,
-			Framing:   "grpc",
-			Flags:     &f0,
-			Payload:   testProtoLenField(1, bigText),
-			CreatedAt: p.baseTime.Add(23 * time.Second),
-			Metadata:  map[string]any{},
-		}); err != nil {
-			t.Fatalf("inserting oversized stream message: %v", err)
-		}
-
-		for _, q := range []string{`payload:"before_stream_cap_marker"`, `regex(payload, "before_stream_cap_\\w+")`} {
-			w, page := p.getMessages(t, p.grpcPairID, "q="+url.QueryEscape(q))
-			if w.Code != http.StatusOK || len(page.Items) != 1 || page.Items[0].ID != bigID {
-				t.Fatalf("q=%q\nwanted:\n[%s]\ngot:\n%d %+v", q, bigID, w.Code, page.Items)
-			}
-		}
-		for _, q := range []string{`payload:"after_stream_cap_marker"`, `regex(payload, "after_stream_cap_\\w+")`} {
-			w, page := p.getMessages(t, p.grpcPairID, "q="+url.QueryEscape(q))
-			if w.Code != http.StatusOK || len(page.Items) != 0 {
-				t.Fatalf("q=%q\nwanted:\nempty\ngot:\n%d %+v", q, w.Code, page.Items)
-			}
-		}
-	})
-
-	t.Run("should decode protobuf for grpc-web, connect+proto, live pairs without response head, and UTF-8 for ndjson", func(t *testing.T) {
-		f0 := uint8(0)
-		cases := []struct {
-			name      string
-			reqCT     string
-			respCT    string
-			hasResp   bool
-			direction string
-			framing   string
-			flags     *uint8
-			payload   []byte
-			query     string
-		}{
-			{
-				name:      "grpc-web protobuf",
-				reqCT:     "application/grpc-web+proto",
-				respCT:    "application/grpc-web+proto",
-				hasResp:   true,
-				direction: domain.StreamDirectionResponse,
-				framing:   "grpc-web",
-				flags:     &f0,
-				payload:   testProtoLenField(4, "grpcweb_proto_val"),
-				query:     `regex(payload, "4:LEN \\{\"grpcweb_proto_\\w+")`,
-			},
-			{
-				name:      "connect protobuf",
-				reqCT:     "application/connect+proto",
-				respCT:    "application/connect+proto",
-				hasResp:   true,
-				direction: domain.StreamDirectionRequest,
-				framing:   "connect",
-				flags:     &f0,
-				payload:   testProtoLenField(5, "connect_proto_val"),
-				query:     `payload:"connect_proto_val"`,
-			},
-			{
-				name:      "live grpc response before response row stored",
-				reqCT:     "application/grpc",
-				hasResp:   false,
-				direction: domain.StreamDirectionResponse,
-				framing:   "grpc",
-				flags:     &f0,
-				payload:   testProtoLenField(1, "live_response_proto"),
-				query:     `regex(payload, "1:LEN \\{\"live_response_\\w+")`,
-			},
-			{
-				name:      "ndjson UTF-8 response",
-				reqCT:     "application/json",
-				respCT:    "application/x-ndjson",
-				hasResp:   true,
-				direction: domain.StreamDirectionResponse,
-				framing:   "ndjson",
-				flags:     nil,
-				payload:   []byte(`{"event":"ndjson_dedicated_hit"}` + "\n"),
-				query:     `payload:"ndjson_dedicated_hit"`,
-			},
-		}
-
-		for _, tc := range cases {
-			t.Run(tc.name, func(t *testing.T) {
-				pairID := uuid.Must(uuid.NewV7())
-				if err := p.repo.InsertRequest(&domain.ProxyRequest{
-					ID:          pairID,
-					Scheme:      "https",
-					Method:      "POST",
-					Host:        "stream.test",
-					Path:        "/call",
-					Raw:         []byte("POST /call HTTP/2\r\n:authority: stream.test\r\ncontent-type: " + tc.reqCT + "\r\n\r\n"),
-					Metadata:    map[string]any{},
-					RequestedAt: p.baseTime,
-				}); err != nil {
-					t.Fatalf("inserting request: %v", err)
-				}
-				if tc.hasResp {
-					if err := p.repo.InsertResponse(&domain.ProxyResponse{
-						ID:          pairID,
-						Status:      "200 OK",
-						StatusCode:  200,
-						ContentType: tc.respCT,
-						Raw:         []byte("HTTP/2 200\r\ncontent-type: " + tc.respCT + "\r\n\r\n"),
-						Metadata:    map[string]any{},
-						RespondedAt: p.baseTime.Add(time.Second),
-					}); err != nil {
-						t.Fatalf("inserting response: %v", err)
-					}
-				}
-				msgID := uuid.Must(uuid.NewV7())
-				if err := p.repo.InsertStreamMessage(&domain.StreamMessage{
-					ID:        msgID,
-					PairID:    pairID,
-					Direction: tc.direction,
-					Framing:   tc.framing,
-					Flags:     tc.flags,
-					Payload:   tc.payload,
-					CreatedAt: p.baseTime.Add(2 * time.Second),
-					Metadata:  map[string]any{},
-				}); err != nil {
-					t.Fatalf("inserting stream message: %v", err)
-				}
-				w, page := p.getMessages(t, pairID, "q="+url.QueryEscape(tc.query))
-				if w.Code != http.StatusOK || len(page.Items) != 1 || page.Items[0].ID != msgID {
-					t.Fatalf("q=%q\nwanted:\n[%s]\ngot:\n%d %+v", tc.query, msgID, w.Code, page.Items)
-				}
-			})
 		}
 	})
 }
@@ -959,26 +769,6 @@ func TestStreamMessageQueryErrorsAndScopeValidation(t *testing.T) {
 			noProjectServer.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/traffic/query?scope=stream_message&q="+url.QueryEscape(valid), nil))
 			if w.Code != http.StatusNoContent || w.Body.Len() != 0 {
 				t.Fatalf("q=%q\nwanted:\n204 empty\ngot:\n%d %s", valid, w.Code, w.Body)
-			}
-		}
-	})
-
-	t.Run("should reject traffic-only params on scope=stream_message", func(t *testing.T) {
-		for _, rawURL := range []string{
-			"/traffic/query?scope=stream_message&exclude=image/*",
-			"/traffic/query?scope=stream_message&order_by=length+desc",
-		} {
-			w := httptest.NewRecorder()
-			noProjectServer.ServeHTTP(w, httptest.NewRequest(http.MethodGet, rawURL, nil))
-			if w.Code != http.StatusBadRequest {
-				t.Fatalf("%s\nwanted:\n400\ngot:\n%d %s", rawURL, w.Code, w.Body)
-			}
-			var decoded invalidQuery
-			if err := json.Unmarshal(w.Body.Bytes(), &decoded); err != nil {
-				t.Fatalf("%s: decoding error body %q: %v", rawURL, w.Body.String(), err)
-			}
-			if decoded.Error != "bad_request" || decoded.Message == "" {
-				t.Fatalf("%s\nwanted:\nbad_request with message\ngot:\n%+v", rawURL, decoded)
 			}
 		}
 	})

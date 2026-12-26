@@ -85,18 +85,16 @@ func TestLaunchpadSearch(t *testing.T) {
 	})
 
 	t.Run("should return 400 invalid_query positioned in the researcher's text", func(t *testing.T) {
-		for _, test := range []struct{ q, want string }{
-			{q: `status_code = 200 AND stauts = 5`, want: "{\"error\":\"invalid_query\",\"message\":\"unknown field \\\"stauts\\\"\",\"position\":23}\n"},
-		} {
-			code, body := p.get("/launchpad/search", test.q)
-			if code != http.StatusBadRequest || body != test.want {
-				t.Fatalf("\nwanted:\n400 %s\ngot:\n%d %s", test.want, code, body)
-			}
-			// The same text gets the same answer from GET /traffic/query.
-			check := requestControlAPI(p.server, http.MethodGet, "/traffic/query?q="+strings.ReplaceAll(test.q, " ", "+"), "")
-			if check.Code != http.StatusBadRequest || check.Body.String() != test.want {
-				t.Fatalf("\nwanted:\n/traffic/query to agree\ngot:\n%d %s", check.Code, check.Body.String())
-			}
+		q := `status_code = 200 AND stauts = 5`
+		want := "{\"error\":\"invalid_query\",\"message\":\"unknown field \\\"stauts\\\"\",\"position\":23}\n"
+		code, body := p.get("/launchpad/search", q)
+		if code != http.StatusBadRequest || body != want {
+			t.Fatalf("\nwanted:\n400 %s\ngot:\n%d %s", want, code, body)
+		}
+		// The same text gets the same answer from GET /traffic/query.
+		check := requestControlAPI(p.server, http.MethodGet, "/traffic/query?q="+strings.ReplaceAll(q, " ", "+"), "")
+		if check.Code != http.StatusBadRequest || check.Body.String() != want {
+			t.Fatalf("\nwanted:\n/traffic/query to agree\ngot:\n%d %s", check.Code, check.Body.String())
 		}
 	})
 
@@ -109,6 +107,6 @@ func TestLaunchpadSearch(t *testing.T) {
 
 	t.Run("should return 404 without an open project", func(t *testing.T) {
 		server := newTestServer(&marasi.Proxy{}, func() {})
-		assertLaunchpadError(t, requestLaunchpad(server, http.MethodGet, "/launchpad/search?q=x", ""), http.StatusNotFound, "not_found")
+		assertControlAPIError(t, requestControlAPI(server, http.MethodGet, "/launchpad/search?q=x", ""), http.StatusNotFound, "not_found")
 	})
 }

@@ -59,8 +59,7 @@ var artifactListCmd = &cobra.Command{
 			return err
 		}
 		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(body)
-			return err
+			return writeJSONBody(cmd, body)
 		}
 		var list struct {
 			Items []artifactMetadata `json:"items"`
@@ -151,8 +150,7 @@ func runArtifactUpload(cmd *cobra.Command, parent, parentID, path, mimeType stri
 		return err
 	}
 	if jsonOutput {
-		_, err = cmd.OutOrStdout().Write(response)
-		return err
+		return writeJSONBody(cmd, response)
 	}
 	metadata, err := decodeArtifactMetadata(response)
 	if err != nil {
@@ -174,8 +172,7 @@ func runArtifactGet(cmd *cobra.Command, id string) error {
 		return err
 	}
 	if jsonOutput {
-		_, err = cmd.OutOrStdout().Write(response)
-		return err
+		return writeJSONBody(cmd, response)
 	}
 	metadata, err := decodeArtifactMetadata(response)
 	if err != nil {
@@ -226,8 +223,7 @@ func runArtifactDelete(cmd *cobra.Command, id string) error {
 		return err
 	}
 	if jsonOutput {
-		_, err = cmd.OutOrStdout().Write(response)
-		return err
+		return writeJSONBody(cmd, response)
 	}
 	metadata, err := decodeArtifactMetadata(response)
 	if err != nil {

@@ -5,6 +5,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,8 +16,7 @@ import (
 type bodyKind uint8
 
 const (
-	bodyNone bodyKind = iota
-	bodyJSON
+	bodyJSON bodyKind = iota
 	bodyHTML
 	bodyXML
 	bodyJS
@@ -684,15 +684,15 @@ func (p *planner) path(ctype int, host int32) string {
 		case r < 0.30 && host == 6:
 			path = "/api/graphql/" + w()
 		case r < 0.45:
-			path = "/api/v2/users/" + itoa(1+rng.IntN(50_000))
+			path = "/api/v2/users/" + strconv.Itoa(1+rng.IntN(50_000))
 		case r < 0.55:
 			path = "/api/v2/orders/" + uuidString(rng)
 		case r < 0.75:
-			path = "/api/v1/" + w() + "/" + itoa(rng.IntN(5000))
+			path = "/api/v1/" + w() + "/" + strconv.Itoa(rng.IntN(5000))
 		case r < 0.9:
-			path = "/api/v1/" + w() + "/" + itoa(rng.IntN(500)) + "/" + w()
+			path = "/api/v1/" + w() + "/" + strconv.Itoa(rng.IntN(500)) + "/" + w()
 		default:
-			path = "/api/v3/" + w() + "/" + w() + "/" + w() + "/" + itoa(rng.IntN(100)) + "/" + w()
+			path = "/api/v3/" + w() + "/" + w() + "/" + w() + "/" + strconv.Itoa(rng.IntN(100)) + "/" + w()
 		}
 	case "html":
 		switch r := rng.Float64(); {
@@ -714,7 +714,7 @@ func (p *planner) path(ctype int, host int32) string {
 	case "font":
 		path = "/fonts/" + w() + ".font"
 	default:
-		path = "/" + w() + "/download/" + itoa(rng.IntN(100_000))
+		path = "/" + w() + "/download/" + strconv.Itoa(rng.IntN(100_000))
 	}
 	// A tenth of paths sit under a deeper prefix.
 	if depth := strings.Count(path, "/"); rng.Float64() < 0.1 && depth < 12 {
@@ -725,7 +725,7 @@ func (p *planner) path(ctype int, host int32) string {
 		path = prefix + path
 	}
 	if rng.Float64() < 0.2 {
-		path += "?" + w() + "=" + w() + "&page=" + itoa(rng.IntN(20))
+		path += "?" + w() + "=" + w() + "&page=" + strconv.Itoa(rng.IntN(20))
 	}
 	return path
 }

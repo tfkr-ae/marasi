@@ -109,14 +109,14 @@ func addCheckpointRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadca
 	mux.HandleFunc("GET /checkpoint", func(w http.ResponseWriter, r *http.Request) {
 		kind, err := parseCheckpointKind(r)
 		if err != nil {
-			writeCheckpointError(w, r, http.StatusBadRequest, "invalid_checkpoint_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_checkpoint_request")
 			return
 		}
 		writeJSON(w, r, http.StatusOK, getCheckpointList(proxy, kind))
 	})
 
 	mux.HandleFunc("GET /checkpoint/{id}", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseCheckpointID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
@@ -127,14 +127,14 @@ func addCheckpointRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadca
 		}
 		item, found := proxy.GetCheckpoint(id)
 		if !found {
-			writeCheckpointError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		if item.Type == domain.CheckpointTypeStream && want != "" {
 			text, form, ok, err := proxy.CheckpointStreamText(id, want)
 			switch {
 			case errors.Is(err, marasi.ErrCheckpointNotFound):
-				writeCheckpointError(w, r, http.StatusNotFound, "not_found")
+				writeErrorCode(w, r, http.StatusNotFound, "not_found")
 				return
 			case err != nil:
 				writeTextFormError(w, r, "invalid_checkpoint_request", err)
@@ -146,18 +146,18 @@ func addCheckpointRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadca
 	})
 
 	mux.HandleFunc("POST /checkpoint/{id}/forward", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseCheckpointID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
 		item, found := proxy.GetCheckpoint(id)
 		if !found {
-			writeCheckpointError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		fwd, err := decodeCheckpointForward(r, item.Type)
 		if err != nil {
-			writeCheckpointError(w, r, http.StatusBadRequest, "invalid_checkpoint_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_checkpoint_request")
 			return
 		}
 		if err := proxy.ForwardCheckpoint(id, fwd); err != nil {
@@ -169,29 +169,29 @@ func addCheckpointRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadca
 	})
 
 	mux.HandleFunc("POST /checkpoint/{id}/drop", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseCheckpointID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
 		item, found := proxy.GetCheckpoint(id)
 		if !found {
-			writeCheckpointError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		if err := decodeCheckpointDrop(r); err != nil {
-			writeCheckpointError(w, r, http.StatusBadRequest, "invalid_checkpoint_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_checkpoint_request")
 			return
 		}
 		if err := proxy.DropCheckpoint(id); err != nil {
 			if errors.Is(err, marasi.ErrCheckpointNotFound) {
-				writeCheckpointError(w, r, http.StatusNotFound, "not_found")
+				writeErrorCode(w, r, http.StatusNotFound, "not_found")
 				return
 			}
 			if errors.Is(err, marasi.ErrStreamLengthDeclared) {
 				writeRefusal(w, r, http.StatusBadRequest, "invalid_checkpoint_request", err.Error())
 				return
 			}
-			writeCheckpointError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		events.publish("checkpoint.dropped", checkpointResolvedEventFromDomain(item, checkpointDropped))
@@ -269,7 +269,7 @@ func serveCheckpointBulk(w http.ResponseWriter, r *http.Request, proxy *marasi.P
 func serveCheckpointFlag(w http.ResponseWriter, r *http.Request, proxy *marasi.Proxy, events *eventBroadcaster, field string, get func() bool, set func(bool)) {
 	value, err := decodeCheckpointFlag(r, field)
 	if err != nil {
-		writeCheckpointError(w, r, http.StatusBadRequest, "invalid_checkpoint_request")
+		writeErrorCode(w, r, http.StatusBadRequest, "invalid_checkpoint_request")
 		return
 	}
 	changed := get() != value
@@ -293,15 +293,6 @@ func parseCheckpointKind(r *http.Request) (string, error) {
 	default:
 		return "", errInvalidCheckpointRequest
 	}
-}
-
-func parseCheckpointID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
-	id, err := uuid.Parse(r.PathValue("id"))
-	if err != nil {
-		writeCheckpointError(w, r, http.StatusBadRequest, "bad_request")
-		return uuid.Nil, false
-	}
-	return id, true
 }
 
 func getCheckpointList(proxy *marasi.Proxy, kind string) checkpointList {
@@ -407,15 +398,8 @@ func checkpointResolvedEventFromDomain(item domain.CheckpointItem, reason checkp
 }
 
 func decodeCheckpointForward(r *http.Request, itemType string) (marasi.CheckpointForward, error) {
-	if r.Body == nil {
-		return marasi.CheckpointForward{}, errInvalidCheckpointRequest
-	}
-	decoder := json.NewDecoder(r.Body)
 	var fields map[string]json.RawMessage
-	if err := decoder.Decode(&fields); err != nil || fields == nil {
-		return marasi.CheckpointForward{}, errInvalidCheckpointRequest
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+	if r.Body == nil || !decodeStrictJSON(r.Body, &fields) || fields == nil {
 		return marasi.CheckpointForward{}, errInvalidCheckpointRequest
 	}
 	var fwd marasi.CheckpointForward
@@ -542,18 +526,8 @@ func decodeCheckpointDrop(r *http.Request) error {
 }
 
 func decodeCheckpointFlag(r *http.Request, field string) (bool, error) {
-	if r.Body == nil {
-		return false, errInvalidCheckpointRequest
-	}
-	decoder := json.NewDecoder(r.Body)
 	var fields map[string]json.RawMessage
-	if err := decoder.Decode(&fields); err != nil || fields == nil {
-		return false, errInvalidCheckpointRequest
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return false, errInvalidCheckpointRequest
-	}
-	if len(fields) != 1 {
+	if r.Body == nil || !decodeStrictJSON(r.Body, &fields) || len(fields) != 1 {
 		return false, errInvalidCheckpointRequest
 	}
 	raw, ok := fields[field]
@@ -570,7 +544,7 @@ func decodeCheckpointFlag(r *http.Request, field string) (bool, error) {
 func writeCheckpointForwardError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, marasi.ErrCheckpointNotFound):
-		writeCheckpointError(w, r, http.StatusNotFound, "not_found")
+		writeErrorCode(w, r, http.StatusNotFound, "not_found")
 	case errors.Is(err, stream.ErrNoSchema):
 		writeTextFormError(w, r, "invalid_checkpoint_request", err)
 	case errors.Is(err, marasi.ErrInterceptResponseNotAllowed),
@@ -582,12 +556,6 @@ func writeCheckpointForwardError(w http.ResponseWriter, r *http.Request, err err
 		errors.Is(err, marasi.ErrTrailerEdit):
 		writeRefusal(w, r, http.StatusBadRequest, "invalid_checkpoint_request", err.Error())
 	default:
-		writeCheckpointError(w, r, http.StatusInternalServerError, "internal_server_error")
+		writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 	}
-}
-
-func writeCheckpointError(w http.ResponseWriter, r *http.Request, status int, code string) {
-	writeJSON(w, r, status, struct {
-		Error string `json:"error"`
-	}{Error: code})
 }

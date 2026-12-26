@@ -159,18 +159,10 @@ func (repo *Repository) QueryStreamMessagesContext(ctx context.Context, pairID u
 	if err != nil {
 		return domain.StreamMessagePage{}, fmt.Errorf("listing stream messages of pair %s: %w", pairID, err)
 	}
-	more := len(rows) > q.Limit
-	if more {
-		rows = rows[:q.Limit]
-	}
+	rows, next := trimPage(rows, q.Limit, func(row dbStreamMessage) uuid.UUID { return row.ID })
 	items := make([]*domain.StreamMessage, len(rows))
 	for i := range rows {
 		items[i] = toDomainStreamMessage(&rows[i])
-	}
-	var next *uuid.UUID
-	if more {
-		id := items[len(items)-1].ID
-		next = &id
 	}
 	return domain.StreamMessagePage{
 		Items:      items,

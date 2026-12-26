@@ -6,11 +6,7 @@ import (
 )
 
 func TestRandomLibrary(t *testing.T) {
-	tests := []struct {
-		name          string
-		luaCode       string
-		validatorFunc func(t *testing.T, got any)
-	}{
+	runLuaCases(t, []luaCase{
 		{
 			name:    "random:int should return a number within the range",
 			luaCode: `return marasi.random:int(10, 20)`,
@@ -112,22 +108,5 @@ func TestRandomLibrary(t *testing.T) {
 				}
 			},
 		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			extension, _ := setupTestExtension(t, "")
-
-			err := extension.ExecuteLua(tt.luaCode)
-			if err != nil {
-				t.Fatalf("executing lua code %s : %v", tt.luaCode, err)
-			}
-
-			got := GoValue(extension.LuaState, -1)
-
-			if tt.validatorFunc != nil {
-				tt.validatorFunc(t, got)
-			}
-		})
-	}
+	})
 }

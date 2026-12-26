@@ -230,5 +230,5 @@ func (p *h1Passing) linger(origin *originConn) {
 // h1DeclaresOver reports whether a head declares a body longer than
 // threshold, which goes as it arrives from the start.
 func h1DeclaresOver(framing h1.Framing, threshold int64) bool {
-	return framing.Kind == h1.LengthFramed && lengthOver(framing.Length, threshold)
+	return framing.Kind == h1.LengthFramed && framing.Length > threshold
 }

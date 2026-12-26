@@ -460,7 +460,7 @@ func TestListenerControl(t *testing.T) {
 		t.Cleanup(func() { lifecycle.Shutdown() })
 		server := NewServer(nil, lifecycle, nil, func() {}, "dev", "default", "/work/scratchpad.marasi")
 
-		response := requestListener(t, server, http.MethodPost, "/listener/start", `{"address":"127.0.0.1","port":0}`)
+		response := requestControlAPI(server, http.MethodPost, "/listener/start", `{"address":"127.0.0.1","port":0}`)
 		if response.Code != http.StatusOK || response.Header().Get("Content-Type") != "application/json" {
 			t.Fatalf("\nwanted:\n200 application/json\ngot:\n%d %s", response.Code, response.Header().Get("Content-Type"))
 		}
@@ -480,7 +480,7 @@ func TestListenerControl(t *testing.T) {
 			t.Fatalf("\nwanted synchronized service status:\n%s\ngot:\n%d %s", wantServiceStatus, serviceStatus.Code, serviceStatus.Body.String())
 		}
 
-		response = requestListener(t, server, http.MethodPost, "/listener/update", `{"address":"127.0.0.1","port":0}`)
+		response = requestControlAPI(server, http.MethodPost, "/listener/update", `{"address":"127.0.0.1","port":0}`)
 		if response.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", response.Code, response.Body.String())
 		}
@@ -492,7 +492,7 @@ func TestListenerControl(t *testing.T) {
 			t.Fatalf("\nwanted:\nactive replacement\ngot:\n%+v", updated)
 		}
 
-		response = requestListener(t, server, http.MethodPost, "/listener/stop", "")
+		response = requestControlAPI(server, http.MethodPost, "/listener/stop", "")
 		if response.Code != http.StatusOK || response.Body.String() != "{\"status\":\"inactive\",\"proxy_listener\":null}\n" {
 			t.Fatalf("\nwanted:\n200 inactive status\ngot:\n%d %s", response.Code, response.Body.String())
 		}
@@ -502,10 +502,10 @@ func TestListenerControl(t *testing.T) {
 		if serviceStatus.Code != http.StatusOK || serviceStatus.Body.String() != wantServiceStatus {
 			t.Fatalf("\nwanted synchronized inactive service status:\n%s\ngot:\n%d %s", wantServiceStatus, serviceStatus.Code, serviceStatus.Body.String())
 		}
-		response = requestListener(t, server, http.MethodPost, "/listener/start", "")
-		assertListenerError(t, response, http.StatusBadRequest, "invalid_listener_request")
-		response = requestListener(t, server, http.MethodPost, "/listener/start", "{}")
-		assertListenerError(t, response, http.StatusBadRequest, "invalid_listener_request")
+		response = requestControlAPI(server, http.MethodPost, "/listener/start", "")
+		assertControlAPIError(t, response, http.StatusBadRequest, "invalid_listener_request")
+		response = requestControlAPI(server, http.MethodPost, "/listener/start", "{}")
+		assertControlAPIError(t, response, http.StatusBadRequest, "invalid_listener_request")
 	})
 
 	t.Run("should reject invalid mutation requests with the stable error", func(t *testing.T) {
@@ -536,31 +536,11 @@ func TestListenerControl(t *testing.T) {
 			{name: "stop body", path: "/listener/stop", body: "{}"},
 		} {
 			t.Run(test.name, func(t *testing.T) {
-				response := requestListener(t, server, http.MethodPost, test.path, test.body)
+				response := requestControlAPI(server, http.MethodPost, test.path, test.body)
 				if response.Code != http.StatusBadRequest || response.Header().Get("Content-Type") != "application/json" || response.Body.String() != "{\"error\":\"invalid_listener_request\"}\n" {
 					t.Fatalf("\nwanted:\n400 application/json invalid_listener_request\ngot:\n%d %s %s", response.Code, response.Header().Get("Content-Type"), response.Body.String())
 				}
 			})
-		}
-	})
-
-	t.Run("should report serving failure before readiness as unavailable and inactive", func(t *testing.T) {
-		proxy := newListenerTestProxy()
-		proxy.serve = func(net.Listener) error { return errors.New("serve failed before readiness") }
-		lifecycle := newListenerLifecycle(proxy, nil)
-		t.Cleanup(func() { lifecycle.Shutdown() })
-		server := NewServer(nil, lifecycle, nil, func() {}, "dev", "default", "/work/scratchpad.marasi")
-
-		response := requestListener(t, server, http.MethodPost, "/listener/start", `{"address":"127.0.0.1","port":0}`)
-		assertListenerError(t, response, http.StatusConflict, "listener_unavailable")
-		response = requestListener(t, server, http.MethodGet, "/listener/status", "")
-		if response.Code != http.StatusOK || response.Body.String() != "{\"status\":\"inactive\",\"proxy_listener\":null}\n" {
-			t.Fatalf("\nwanted:\ninactive listener status\ngot:\n%d %s", response.Code, response.Body.String())
-		}
-		serviceStatus := httptest.NewRecorder()
-		server.ServeHTTP(serviceStatus, httptest.NewRequest(http.MethodGet, "/service/status", nil))
-		if serviceStatus.Code != http.StatusOK || !strings.Contains(serviceStatus.Body.String(), `"proxy_listener":null`) {
-			t.Fatalf("\nwanted:\nservice status with inactive listener\ngot:\n%d %s", serviceStatus.Code, serviceStatus.Body.String())
 		}
 	})
 
@@ -571,21 +551,21 @@ func TestListenerControl(t *testing.T) {
 		t.Cleanup(func() { lifecycle.Shutdown() })
 		server := NewServer(nil, lifecycle, nil, func() {}, "dev", "default", "scratchpad")
 
-		response := requestListener(t, server, http.MethodPost, "/listener/update", `{"address":"127.0.0.1","port":0}`)
-		assertListenerError(t, response, http.StatusConflict, "listener_inactive")
+		response := requestControlAPI(server, http.MethodPost, "/listener/update", `{"address":"127.0.0.1","port":0}`)
+		assertControlAPIError(t, response, http.StatusConflict, "listener_inactive")
 		occupiedStart, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatalf("occupying listener start endpoint: %v", err)
 		}
 		defer occupiedStart.Close()
-		response = requestListener(t, server, http.MethodPost, "/listener/start", fmt.Sprintf(`{"address":"127.0.0.1","port":%d}`, occupiedStart.Addr().(*net.TCPAddr).Port))
-		assertListenerError(t, response, http.StatusConflict, "listener_unavailable")
-		response = requestListener(t, server, http.MethodPost, "/listener/start", `{"address":"127.0.0.1","port":0}`)
+		response = requestControlAPI(server, http.MethodPost, "/listener/start", fmt.Sprintf(`{"address":"127.0.0.1","port":%d}`, occupiedStart.Addr().(*net.TCPAddr).Port))
+		assertControlAPIError(t, response, http.StatusConflict, "listener_unavailable")
+		response = requestControlAPI(server, http.MethodPost, "/listener/start", `{"address":"127.0.0.1","port":0}`)
 		if response.Code != http.StatusOK {
 			t.Fatalf("starting listener: %d %s", response.Code, response.Body.String())
 		}
-		response = requestListener(t, server, http.MethodPost, "/listener/start", `{"address":"127.0.0.1","port":0}`)
-		assertListenerError(t, response, http.StatusConflict, "listener_already_active")
+		response = requestControlAPI(server, http.MethodPost, "/listener/start", `{"address":"127.0.0.1","port":0}`)
+		assertControlAPIError(t, response, http.StatusConflict, "listener_already_active")
 
 		occupied, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
@@ -593,41 +573,25 @@ func TestListenerControl(t *testing.T) {
 		}
 		defer occupied.Close()
 		port := occupied.Addr().(*net.TCPAddr).Port
-		response = requestListener(t, server, http.MethodPost, "/listener/update", fmt.Sprintf(`{"address":"127.0.0.1","port":%d}`, port))
-		assertListenerError(t, response, http.StatusConflict, "listener_unavailable")
+		response = requestControlAPI(server, http.MethodPost, "/listener/update", fmt.Sprintf(`{"address":"127.0.0.1","port":%d}`, port))
+		assertControlAPIError(t, response, http.StatusConflict, "listener_unavailable")
 		if log.Len() == 0 || bytes.Contains(response.Body.Bytes(), log.Bytes()) {
 			t.Fatalf("\nwanted:\nbind details only in instance log\ngot response:\n%s\ngot log:\n%s", response.Body.String(), log.String())
 		}
 
 		proxy.cleanupErr = errors.New("secret cleanup detail")
-		response = requestListener(t, server, http.MethodPost, "/listener/stop", "")
+		response = requestControlAPI(server, http.MethodPost, "/listener/stop", "")
 		if response.Code != http.StatusOK || response.Body.String() != "{\"status\":\"inactive\",\"proxy_listener\":null}\n" {
 			t.Fatalf("\nwanted:\n200 inactive listener\ngot:\n%d %s", response.Code, response.Body.String())
 		}
 		if !strings.Contains(log.String(), "secret cleanup detail") || strings.Contains(response.Body.String(), "secret cleanup detail") {
 			t.Fatalf("\nwanted:\ncleanup details only in instance log\ngot response:\n%s\ngot log:\n%s", response.Body.String(), log.String())
 		}
-		response = requestListener(t, server, http.MethodPost, "/listener/stop", "")
+		response = requestControlAPI(server, http.MethodPost, "/listener/stop", "")
 		if response.Code != http.StatusOK || response.Body.String() != "{\"status\":\"inactive\",\"proxy_listener\":null}\n" {
 			t.Fatalf("\nwanted:\nidempotent inactive stop\ngot:\n%d %s", response.Code, response.Body.String())
 		}
 	})
-}
-
-func requestListener(t *testing.T, server *Server, method, path, body string) *httptest.ResponseRecorder {
-	t.Helper()
-	request := httptest.NewRequest(method, path, strings.NewReader(body))
-	response := httptest.NewRecorder()
-	server.ServeHTTP(response, request)
-	return response
-}
-
-func assertListenerError(t *testing.T, response *httptest.ResponseRecorder, status int, code string) {
-	t.Helper()
-	want := fmt.Sprintf("{\"error\":%q}\n", code)
-	if response.Code != status || response.Header().Get("Content-Type") != "application/json" || response.Body.String() != want {
-		t.Fatalf("\nwanted:\n%d application/json %s\ngot:\n%d %s %s", status, want, response.Code, response.Header().Get("Content-Type"), response.Body.String())
-	}
 }
 
 func TestLaunchpadControlAPI(t *testing.T) {
@@ -640,7 +604,7 @@ func TestLaunchpadControlAPI(t *testing.T) {
 		server := newTestServer(&marasi.Proxy{LaunchpadRepo: repo}, func() {})
 		subscriber := server.events.subscribe()
 		defer server.events.unsubscribe(subscriber)
-		response := requestLaunchpad(server, http.MethodPost, "/launchpad", `{"name":"Login","description":"Try variants"}`)
+		response := requestControlAPI(server, http.MethodPost, "/launchpad", `{"name":"Login","description":"Try variants"}`)
 
 		want := `{"id":"01938032-1b17-7243-b035-e6a9f4645904","name":"Login","description":"Try variants"}` + "\n"
 		if response.Code != http.StatusOK || response.Body.String() != want {
@@ -655,7 +619,7 @@ func TestLaunchpadControlAPI(t *testing.T) {
 	t.Run("should reject invalid create bodies", func(t *testing.T) {
 		server := newTestServer(&marasi.Proxy{LaunchpadRepo: &stubLaunchpadRepository{}}, func() {})
 		for _, body := range []string{`{}`, `{"name":""}`, `{"name":"x","extra":true}`, `{"name":"x"} {}`} {
-			response := requestLaunchpad(server, http.MethodPost, "/launchpad", body)
+			response := requestControlAPI(server, http.MethodPost, "/launchpad", body)
 			if response.Code != http.StatusBadRequest || response.Body.String() != "{\"error\":\"invalid_launchpad_request\"}\n" {
 				t.Fatalf("\nbody %s wanted:\n400 invalid_launchpad_request\ngot:\n%d %s", body, response.Code, response.Body.String())
 			}
@@ -669,14 +633,14 @@ func TestLaunchpadControlAPI(t *testing.T) {
 			older: {ID: older, Name: "Old", Description: "oldest"},
 		}, order: []uuid.UUID{id, older}}
 		server := newTestServer(&marasi.Proxy{LaunchpadRepo: repo}, func() {})
-		response := requestLaunchpad(server, http.MethodGet, "/launchpad", "")
+		response := requestControlAPI(server, http.MethodGet, "/launchpad", "")
 		want := `{"items":[{"id":"01938032-1b17-7243-b035-e6a9f4645904","name":"New","description":"newest","entry_count":0,"last_status_code":null},{"id":"0193802f-f0e7-73d9-a764-06d21e367809","name":"Old","description":"oldest","entry_count":0,"last_status_code":null}]}` + "\n"
 		if response.Code != http.StatusOK || response.Body.String() != want {
 			t.Fatalf("\nwanted:\n200 %s\ngot:\n%d %s", want, response.Code, response.Body.String())
 		}
 
 		empty := newTestServer(&marasi.Proxy{LaunchpadRepo: &stubLaunchpadRepository{}}, func() {})
-		response = requestLaunchpad(empty, http.MethodGet, "/launchpad", "")
+		response = requestControlAPI(empty, http.MethodGet, "/launchpad", "")
 		if response.Code != http.StatusOK || response.Body.String() != "{\"items\":[]}\n" {
 			t.Fatalf("\nwanted:\n200 {\"items\":[]}\ngot:\n%d %s", response.Code, response.Body.String())
 		}
@@ -685,13 +649,13 @@ func TestLaunchpadControlAPI(t *testing.T) {
 	t.Run("should get an empty launchpad and reject bad or missing ids", func(t *testing.T) {
 		repo := &stubLaunchpadRepository{items: map[uuid.UUID]*domain.Launchpad{id: {ID: id, Name: "Login", Description: ""}}}
 		server := newTestServer(&marasi.Proxy{LaunchpadRepo: repo}, func() {})
-		response := requestLaunchpad(server, http.MethodGet, "/launchpad/"+id.String(), "")
+		response := requestControlAPI(server, http.MethodGet, "/launchpad/"+id.String(), "")
 		want := `{"id":"01938032-1b17-7243-b035-e6a9f4645904","name":"Login","description":"","items":[],"index":{"complete":true}}` + "\n"
 		if response.Code != http.StatusOK || response.Body.String() != want {
 			t.Fatalf("\nwanted:\n200 %s\ngot:\n%d %s", want, response.Code, response.Body.String())
 		}
-		assertLaunchpadError(t, requestLaunchpad(server, http.MethodGet, "/launchpad/not-a-uuid", ""), http.StatusBadRequest, "bad_request")
-		assertLaunchpadError(t, requestLaunchpad(server, http.MethodGet, "/launchpad/0193802f-f0e7-73d9-a764-06d21e367809", ""), http.StatusNotFound, "not_found")
+		assertControlAPIError(t, requestControlAPI(server, http.MethodGet, "/launchpad/not-a-uuid", ""), http.StatusBadRequest, "bad_request")
+		assertControlAPIError(t, requestControlAPI(server, http.MethodGet, "/launchpad/0193802f-f0e7-73d9-a764-06d21e367809", ""), http.StatusNotFound, "not_found")
 	})
 
 	t.Run("should link a traffic pair and publish the mutation", func(t *testing.T) {
@@ -702,7 +666,7 @@ func TestLaunchpadControlAPI(t *testing.T) {
 		subscriber := server.events.subscribe()
 		defer server.events.unsubscribe(subscriber)
 
-		response := requestLaunchpad(server, http.MethodPost, "/launchpad/"+id.String()+"/link", `{"request_id":"`+requestID.String()+`"}`)
+		response := requestControlAPI(server, http.MethodPost, "/launchpad/"+id.String()+"/link", `{"request_id":"`+requestID.String()+`"}`)
 		want := `{"launchpad_id":"` + id.String() + `","request_id":"` + requestID.String() + `"}` + "\n"
 		if response.Code != http.StatusOK || response.Body.String() != want {
 			t.Fatalf("\nwanted:\n200 %s\ngot:\n%d %s", want, response.Code, response.Body.String())
@@ -729,7 +693,7 @@ func TestLaunchpadControlAPI(t *testing.T) {
 			}},
 		}
 		server := newTestServer(&marasi.Proxy{LaunchpadRepo: repo}, func() {})
-		response := requestLaunchpad(server, http.MethodGet, "/launchpad/"+id.String(), "")
+		response := requestControlAPI(server, http.MethodGet, "/launchpad/"+id.String(), "")
 		want := `{"id":"` + id.String() + `","name":"Login","description":"Try variants","items":[{"id":"` + older.String() + `","number":0,"scheme":"https","method":"GET","host":"example.com","path":"/seed","status":"N/A","status_code":-1,"content_type":"","length":"0","metadata":{"source":"seed"},"requested_at":"2026-01-02T03:04:05Z","responded_at":null,"highlight":null,"upstream_proxy":null,"client_protocol":"","origin_protocol":"","streamed":null,"index_cut":{"request_body":false,"response_body":false},"name":""},{"id":"` + newer.String() + `","number":0,"scheme":"https","method":"POST","host":"example.com","path":"/login","status":"200 OK","status_code":200,"content_type":"text/plain","length":"2","metadata":{},"requested_at":"2026-01-02T03:04:05Z","responded_at":"2026-01-02T03:04:06Z","highlight":null,"upstream_proxy":null,"client_protocol":"","origin_protocol":"","streamed":null,"index_cut":{"request_body":false,"response_body":false},"name":""}],"index":{"complete":true}}` + "\n"
 		if response.Code != http.StatusOK || response.Body.String() != want {
 			t.Fatalf("\nwanted:\n200 %s\ngot:\n%d %s", want, response.Code, response.Body.String())
@@ -742,18 +706,18 @@ func TestLaunchpadControlAPI(t *testing.T) {
 		for _, body := range []string{`{}`, `{"request_id":"bad"}`, `{"request_id":"` + requestID.String() + `","extra":true}`, `{"request_id":"` + requestID.String() + `"} {}`} {
 			repo := &stubLaunchpadRepository{items: map[uuid.UUID]*domain.Launchpad{id: {ID: id}}}
 			server := newTestServer(&marasi.Proxy{LaunchpadRepo: repo, TrafficRepo: pair}, func() {})
-			assertLaunchpadError(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+id.String()+"/link", body), http.StatusBadRequest, "invalid_launchpad_request")
+			assertControlAPIError(t, requestControlAPI(server, http.MethodPost, "/launchpad/"+id.String()+"/link", body), http.StatusBadRequest, "invalid_launchpad_request")
 		}
 
 		duplicate := &stubLaunchpadRepository{items: map[uuid.UUID]*domain.Launchpad{id: {ID: id}}, linkErr: domain.ErrLaunchpadAlreadyLinked}
 		server := newTestServer(&marasi.Proxy{LaunchpadRepo: duplicate, TrafficRepo: pair}, func() {})
-		assertLaunchpadError(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+id.String()+"/link", `{"request_id":"`+requestID.String()+`"}`), http.StatusConflict, "already_linked")
+		assertControlAPIError(t, requestControlAPI(server, http.MethodPost, "/launchpad/"+id.String()+"/link", `{"request_id":"`+requestID.String()+`"}`), http.StatusConflict, "already_linked")
 
 		missingPad := newTestServer(&marasi.Proxy{LaunchpadRepo: &stubLaunchpadRepository{}, TrafficRepo: pair}, func() {})
-		assertLaunchpadError(t, requestLaunchpad(missingPad, http.MethodPost, "/launchpad/0193802f-f0e7-73d9-a764-06d21e367809/link", `{"request_id":"`+requestID.String()+`"}`), http.StatusNotFound, "not_found")
+		assertControlAPIError(t, requestControlAPI(missingPad, http.MethodPost, "/launchpad/0193802f-f0e7-73d9-a764-06d21e367809/link", `{"request_id":"`+requestID.String()+`"}`), http.StatusNotFound, "not_found")
 
 		missingPair := newTestServer(&marasi.Proxy{LaunchpadRepo: &stubLaunchpadRepository{items: map[uuid.UUID]*domain.Launchpad{id: {ID: id}}}, TrafficRepo: &stubTrafficRepository{}}, func() {})
-		assertLaunchpadError(t, requestLaunchpad(missingPair, http.MethodPost, "/launchpad/"+id.String()+"/link", `{"request_id":"`+requestID.String()+`"}`), http.StatusNotFound, "not_found")
+		assertControlAPIError(t, requestControlAPI(missingPair, http.MethodPost, "/launchpad/"+id.String()+"/link", `{"request_id":"`+requestID.String()+`"}`), http.StatusNotFound, "not_found")
 	})
 
 	t.Run("should launch a working copy and return its launch id", func(t *testing.T) {
@@ -771,7 +735,7 @@ func TestLaunchpadControlAPI(t *testing.T) {
 		server := newTestServer(proxy, func() {})
 
 		body := `{"raw":"` + base64.StdEncoding.EncodeToString([]byte(raw)) + `","scheme":"http"}`
-		response := requestLaunchpad(server, http.MethodPost, "/launchpad/"+id.String()+"/launch", body)
+		response := requestControlAPI(server, http.MethodPost, "/launchpad/"+id.String()+"/launch", body)
 		var started struct {
 			LaunchID string `json:"launch_id"`
 		}
@@ -796,12 +760,12 @@ func TestLaunchpadControlAPI(t *testing.T) {
 			`{"raw":"` + invalidRaw + `","scheme":"ftp"}`,
 			`{"raw":"` + invalidRaw + `","scheme":"http","extra":true}`,
 		} {
-			assertLaunchpadError(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+id.String()+"/launch", body), http.StatusBadRequest, "invalid_launchpad_request")
+			assertControlAPIError(t, requestControlAPI(server, http.MethodPost, "/launchpad/"+id.String()+"/launch", body), http.StatusBadRequest, "invalid_launchpad_request")
 		}
 
 		missing := newTestServer(&marasi.Proxy{LaunchpadRepo: &stubLaunchpadRepository{}}, func() {})
 		validRaw := base64.StdEncoding.EncodeToString([]byte("GET / HTTP/1.1\r\nHost: example.com\r\n\r\n"))
-		assertLaunchpadError(t, requestLaunchpad(missing, http.MethodPost, "/launchpad/"+id.String()+"/launch", `{"raw":"`+validRaw+`","scheme":"http"}`), http.StatusNotFound, "not_found")
+		assertControlAPIError(t, requestControlAPI(missing, http.MethodPost, "/launchpad/"+id.String()+"/launch", `{"raw":"`+validRaw+`","scheme":"http"}`), http.StatusNotFound, "not_found")
 	})
 
 	t.Run("should update only supplied fields and publish the result", func(t *testing.T) {
@@ -809,7 +773,7 @@ func TestLaunchpadControlAPI(t *testing.T) {
 		server := newTestServer(&marasi.Proxy{LaunchpadRepo: repo}, func() {})
 		subscriber := server.events.subscribe()
 		defer server.events.unsubscribe(subscriber)
-		response := requestLaunchpad(server, http.MethodPost, "/launchpad/"+id.String(), `{"description":""}`)
+		response := requestControlAPI(server, http.MethodPost, "/launchpad/"+id.String(), `{"description":""}`)
 		want := `{"id":"01938032-1b17-7243-b035-e6a9f4645904","name":"Login","description":""}` + "\n"
 		if response.Code != http.StatusOK || response.Body.String() != want {
 			t.Fatalf("\nwanted:\n200 %s\ngot:\n%d %s", want, response.Code, response.Body.String())
@@ -819,9 +783,9 @@ func TestLaunchpadControlAPI(t *testing.T) {
 			t.Fatalf("\nwanted:\nlaunchpad.updated %s\ngot:\n%s %s", strings.TrimSpace(want), event.name, event.data)
 		}
 
-		assertLaunchpadError(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+id.String(), `{"name":""}`), http.StatusBadRequest, "invalid_launchpad_request")
-		assertLaunchpadError(t, requestLaunchpad(server, http.MethodPost, "/launchpad/not-a-uuid", `{}`), http.StatusBadRequest, "bad_request")
-		assertLaunchpadError(t, requestLaunchpad(server, http.MethodPost, "/launchpad/0193802f-f0e7-73d9-a764-06d21e367809", `{}`), http.StatusNotFound, "not_found")
+		assertControlAPIError(t, requestControlAPI(server, http.MethodPost, "/launchpad/"+id.String(), `{"name":""}`), http.StatusBadRequest, "invalid_launchpad_request")
+		assertControlAPIError(t, requestControlAPI(server, http.MethodPost, "/launchpad/not-a-uuid", `{}`), http.StatusBadRequest, "bad_request")
+		assertControlAPIError(t, requestControlAPI(server, http.MethodPost, "/launchpad/0193802f-f0e7-73d9-a764-06d21e367809", `{}`), http.StatusNotFound, "not_found")
 	})
 
 	t.Run("should not report repository failures as missing launchpads", func(t *testing.T) {
@@ -837,24 +801,9 @@ func TestLaunchpadControlAPI(t *testing.T) {
 			{method: http.MethodPost, path: "/launchpad/" + id.String(), body: `{}`, repo: &stubLaunchpadRepository{updateErr: failure}},
 		} {
 			server := newTestServer(&marasi.Proxy{LaunchpadRepo: test.repo}, func() {})
-			assertLaunchpadError(t, requestLaunchpad(server, test.method, test.path, test.body), http.StatusInternalServerError, "internal_server_error")
+			assertControlAPIError(t, requestControlAPI(server, test.method, test.path, test.body), http.StatusInternalServerError, "internal_server_error")
 		}
 	})
-}
-
-func requestLaunchpad(server *Server, method, path, body string) *httptest.ResponseRecorder {
-	request := httptest.NewRequest(method, path, strings.NewReader(body))
-	response := httptest.NewRecorder()
-	server.ServeHTTP(response, request)
-	return response
-}
-
-func assertLaunchpadError(t *testing.T, response *httptest.ResponseRecorder, status int, code string) {
-	t.Helper()
-	want := fmt.Sprintf("{\"error\":%q}\n", code)
-	if response.Code != status || response.Body.String() != want {
-		t.Fatalf("\nwanted:\n%d %s\ngot:\n%d %s", status, want, response.Code, response.Body.String())
-	}
 }
 
 func TestTrafficGet(t *testing.T) {

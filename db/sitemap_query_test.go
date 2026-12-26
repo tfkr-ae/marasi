@@ -34,8 +34,7 @@ func newestID(t *testing.T, repo *Repository) uuid.UUID {
 
 func TestSitemap_QueryMode(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	for _, pair := range sitemapPairs {
 		capturePair(t, repo, pair.url, pair.contentType, pair.status)
 	}
@@ -76,8 +75,7 @@ func matchCount(t *testing.T, repo *Repository, text string, exclusion []string,
 
 func TestSitemap_QueryModeAgreesWithTheTable(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	for _, pair := range sitemapPairs {
 		capturePair(t, repo, pair.url, pair.contentType, pair.status)
 	}
@@ -141,8 +139,7 @@ func TestSitemap_QueryModeAgreesWithTheTable(t *testing.T) {
 
 func TestSitemap_QueryModeCancel(t *testing.T) {
 	// Not parallel: it times reads, which other tests would slow.
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	// Many pairs under one leaf, written directly so the setup is quick.
 	// Under the race detector, SQLite runs about 25 times slower, so a tenth
 	// of the pairs still makes a read long enough to cancel part way.

@@ -1,17 +1,12 @@
 package db
 
 import (
-	"context"
-	"io"
-	"io/fs"
-	"log/slog"
 	"maps"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jmoiron/sqlx"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
@@ -55,8 +50,7 @@ func TestLaunchpadEntryName(t *testing.T) {
 	}
 
 	t.Run("should start as the path with its query however the pair is linked", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		pad, _ := movePad(t, repo, 0)
 		linked := request(t, repo, "/login?next=/home")
 		bulk := request(t, repo, "/api/users?page=2")
@@ -71,8 +65,7 @@ func TestLaunchpadEntryName(t *testing.T) {
 	})
 
 	t.Run("should belong to the entry in one launchpad", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		first, _ := movePad(t, repo, 0)
 		second, _ := movePad(t, repo, 0)
 		pair := request(t, repo, "/shared")
@@ -88,8 +81,7 @@ func TestLaunchpadEntryName(t *testing.T) {
 	})
 
 	t.Run("should stay with an entry that moves, empty or not", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		source, e := movePad(t, repo, 2)
 		target, _ := movePad(t, repo, 0)
 		setEntryName(t, repo, source, e[0], "Named")
@@ -112,21 +104,7 @@ func TestLaunchpadEntryNameMigration(t *testing.T) {
 	t.Parallel()
 	t.Run("should name existing entries after their path", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "project.db")
-		conn, err := sqlx.Connect("sqlite", path)
-		if err != nil {
-			t.Fatalf("connecting: %v", err)
-		}
-		migrationsFS, err := fs.Sub(embedMigrations, "migrations")
-		if err != nil {
-			t.Fatalf("migrations fs: %v", err)
-		}
-		provider, err := newMigrationProvider(conn.DB, migrationsFS)
-		if err == nil {
-			_, err = provider.UpTo(context.Background(), entryNameMigrationVersion-1)
-		}
-		if err != nil {
-			t.Fatalf("migrating to %d: %v", entryNameMigrationVersion-1, err)
-		}
+		conn := openProjectAtVersion(t, path, entryNameMigrationVersion-1)
 		pad, pair := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 		for _, insert := range []struct {
 			query string
@@ -144,11 +122,7 @@ func TestLaunchpadEntryNameMigration(t *testing.T) {
 			t.Fatalf("closing: %v", err)
 		}
 
-		dbConn, err := New(path, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		if err != nil {
-			t.Fatalf("db.New() failed: %v", err)
-		}
-		repo := NewProxyRepo(dbConn)
+		repo := openTestProjectFile(t, path)
 		t.Cleanup(func() { repo.Close() })
 
 		assertEntryNames(t, entryNames(t, repo, pad), map[uuid.UUID]string{pair: "/old?a=1"})

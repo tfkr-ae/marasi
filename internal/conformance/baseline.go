@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"slices"
+	"strconv"
 )
 
 // Select returns the recordings whose case ID matches any include pattern
@@ -155,4 +156,25 @@ func CompareCases(baseline, got Recordings, compare CaseComparison) (Comparison,
 		}
 	}
 	return comparison, nil
+}
+
+// CompareJSON decodes a baseline and a recording and compares them.
+func CompareJSON[R any](caseID string, want, got json.RawMessage, compare func(caseID string, want, got R) []Difference) ([]Difference, error) {
+	var w, g R
+	if err := json.Unmarshal(want, &w); err != nil {
+		return nil, fmt.Errorf("decoding baseline: %w", err)
+	}
+	if err := json.Unmarshal(got, &g); err != nil {
+		return nil, fmt.Errorf("decoding recording: %w", err)
+	}
+	return compare(caseID, w, g), nil
+}
+
+// Quote renders bytes for a difference, cut at 200 bytes.
+func Quote(data []byte) string {
+	const limit = 200
+	if len(data) > limit {
+		return strconv.Quote(string(data[:limit])) + fmt.Sprintf("... (%d bytes)", len(data))
+	}
+	return strconv.Quote(string(data))
 }

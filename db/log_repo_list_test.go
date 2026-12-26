@@ -10,8 +10,7 @@ import (
 
 func TestLogRepo_ListLogs(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	older := uuid.MustParse("0193802f-f0e7-73d9-a764-06d21e367809")
 	middle := uuid.MustParse("01938030-0000-7000-8000-000000000001")
@@ -48,8 +47,7 @@ func TestLogRepo_ListLogs(t *testing.T) {
 
 func TestLogRepo_ListLogsEmpty(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	items, nextCursor, err := repo.ListLogs(nil, 200)
 	if err != nil {

@@ -103,7 +103,6 @@ func RecalculateContentLength(raw []byte) (updated []byte, err error) {
 		}
 
 		updatedHeaders := bytes.Join(newHeaders, []byte("\r\n"))
-		// Reconstruct request with correct Content-Length
 		updated := append(updatedHeaders, []byte("\r\n\r\n")...)
 		updated = append(updated, body...)
 		return updated, nil

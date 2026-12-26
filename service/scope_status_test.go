@@ -129,7 +129,6 @@ func TestScopeStatus(t *testing.T) {
 
 		// Excluding the host takes the origin and every node below it out.
 		service.addRule(t, ruleJSON(map[string]any{"action": "exclude", "host": host}))
-		levels.Levels = nil
 		levels = decodeJSON[struct {
 			Levels []struct {
 				Items []struct {

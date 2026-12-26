@@ -7,17 +7,17 @@ import (
 	"github.com/tfkr-ae/marasi/internal/conformance"
 )
 
-// TestAllowList checks the committed deviations file accepts exactly the
-// 6.4.1–6.4.4 allowance the Go allow-list used to hold.
+// TestAllowList checks the committed deviations file allows only a
+// NON-STRICT behavior on 6.4.1–6.4.4, in proxied runs.
 func TestAllowList(t *testing.T) {
 	deviations, err := conformance.ReadDeviations("../baselines/autobahn/deviations.json")
 	if err != nil {
 		t.Fatalf("reading deviations: %v", err)
 	}
-	want := Result{Behavior: "OK", BehaviorClose: "OK", RemoteCloseCode: code(1007), WasClean: true}
-	nonStrict := Result{Behavior: "NON-STRICT", BehaviorClose: "OK", RemoteCloseCode: code(1007), WasClean: true}
+	want := Result{Behavior: "OK", BehaviorClose: "OK", RemoteCloseCode: new(1007), WasClean: true}
+	nonStrict := Result{Behavior: "NON-STRICT", BehaviorClose: "OK", RemoteCloseCode: new(1007), WasClean: true}
 	unclean := Result{Behavior: "NON-STRICT", BehaviorClose: "OK", WasClean: false}
-	failed := Result{Behavior: "FAILED", BehaviorClose: "OK", RemoteCloseCode: code(1007), WasClean: true}
+	failed := Result{Behavior: "FAILED", BehaviorClose: "OK", RemoteCloseCode: new(1007), WasClean: true}
 
 	tests := []struct {
 		name            string
@@ -40,7 +40,7 @@ func TestAllowList(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			comparison := compare(t, Report{tt.id: want}, Report{tt.id: tt.got})
-			sorted := deviations.Sort(tt.run, "fuzzingclient-strict", comparison.Differences)
+			sorted, _ := deviations.Sort(tt.run, "fuzzingclient-strict", comparison.Differences)
 			var gotNew, gotOnAllowList []string
 			for _, d := range sorted.New {
 				gotNew = append(gotNew, d.Field)

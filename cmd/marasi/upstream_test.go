@@ -144,24 +144,14 @@ func TestUpstreamCommandContract(t *testing.T) {
 	}
 
 	t.Run("should pass every successful response through byte for byte in JSON mode", func(t *testing.T) {
-		for index, args := range [][]string{
+		assertJSONPassthrough(t, binary, [][]string{
 			{"upstream", "list"},
 			{"upstream", "add", "burp", "http://127.0.0.1:8080"},
 			{"upstream", "update", "burp", "--url", "http://127.0.0.1:8081"},
 			{"upstream", "remove", "burp"},
 			{"upstream", "use", "burp"},
 			{"upstream", "check", "burp", "http://target.test"},
-		} {
-			configDir := serviceConfigDir(t)
-			instanceName := "json-" + string(rune('a'+index))
-			body := " {\n  \"unexpected\": true\n} "
-			startCannedControlAPI(t, configDir, instanceName, http.StatusOK, body)
-			commandArgs := append([]string{"--config-dir", configDir, "--instance", instanceName, "--json"}, args...)
-			stdout, stderr, err := runMarasi(binary, commandArgs...)
-			if err != nil || stdout != body || stderr != "" {
-				t.Fatalf("\n%v wanted:\nstdout %q, empty stderr, nil error\ngot:\nstdout %q, stderr %q, error %v", args, body, stdout, stderr, err)
-			}
-		}
+		}...)
 	})
 
 	t.Run("should map API refusals to errors", func(t *testing.T) {

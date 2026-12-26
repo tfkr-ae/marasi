@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -121,12 +122,7 @@ func (env Environment) String() string {
 	fmt.Fprintf(&b, "modernc.org/sqlite: %s\n", env.ModerncSQLite)
 	fmt.Fprintf(&b, "page_size: %d\ncache_size: %d\nmmap_size: %d\n", env.PageSize, env.CacheSize, env.MmapSize)
 	fmt.Fprintf(&b, "wal_bytes: %d\n", env.WALBytes)
-	jobs := make([]domain.JobName, 0, len(env.Jobs))
-	for job := range env.Jobs {
-		jobs = append(jobs, job)
-	}
-	slices.Sort(jobs)
-	for _, job := range jobs {
+	for _, job := range slices.Sorted(maps.Keys(env.Jobs)) {
 		fmt.Fprintf(&b, "job %s: %s\n", job, env.Jobs[job])
 	}
 	return b.String()

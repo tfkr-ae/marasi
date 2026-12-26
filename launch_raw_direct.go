@@ -58,9 +58,6 @@ type rawExchangeResult struct {
 // connection, registers the launch in the registry, and runs the direct origin
 // exchange in a background goroutine.
 func (proxy *Proxy) startRawLaunch(options domain.LaunchOptions) (*launchEntry, error) {
-	if options.ConnectionID != nil && options.Target != nil {
-		return nil, fmt.Errorf("%w: connection_id cannot be combined with target", domain.ErrInvalidLaunchTarget)
-	}
 	var readTimeout *time.Duration
 	if options.ReadTimeout != nil {
 		if *options.ReadTimeout < 0 {

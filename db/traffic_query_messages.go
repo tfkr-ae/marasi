@@ -1,7 +1,6 @@
 package db
 
 import (
-	"regexp/syntax"
 	"strings"
 	"unicode/utf8"
 
@@ -22,16 +21,11 @@ const (
 // candidate messages from message_index, and a scalar check settles each
 // candidate with RE2 over the shared message-text helper.
 func (t *queryTranslator) messageTextRegex(rhs *expr.Expr, name string, kind messageKind, pattern string) (string, error) {
-	parsed, err := syntax.Parse(pattern, syntax.Perl)
+	trigrams, err := t.regexTrigrams(rhs, name, pattern)
 	if err != nil {
-		return "", t.errorAt(rhs, "%s", err)
+		return "", err
 	}
-	trigrams := regexpTrigramQuery(parsed)
-	switch trigrams.op {
-	case trigramRequiresNothing:
-		return "", t.errorAt(rhs, `a regex on %s needs a literal of at least %d characters, as in regex(%s, "card=\\d{16}")`,
-			name, minTextTermLength, name)
-	case trigramNone:
+	if trigrams.op == trigramNone {
 		t.text = true
 		return "0", nil
 	}

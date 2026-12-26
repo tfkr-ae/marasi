@@ -333,8 +333,7 @@ length. A request with no message form prints its joined bytes.`,
 			return err
 		}
 		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(body)
-			return err
+			return writeJSONBody(cmd, body)
 		}
 		var joined struct {
 			Raw      []byte `json:"raw"`
@@ -402,12 +401,7 @@ var trafficMetadataUpdateCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(body)
-			return err
-		}
-		_, err = fmt.Fprintf(cmd.ErrOrStderr(), "metadata %s updated\n", args[0])
-		return err
+		return writeConfirmation(cmd, body, "metadata %s updated\n", args[0])
 	},
 }
 
@@ -451,11 +445,8 @@ func listTraffic(ctx context.Context, target instanceEndpoint, asJSON bool, quer
 		return err
 	}
 	body := response.Body
-	if response.StatusCode != http.StatusOK {
-		if asJSON || explainsRefusal(response) {
-			return controlAPIError("listing traffic", response.Status, body)
-		}
-		return fmt.Errorf("listing traffic: %s", response.Status)
+	if err := rejectInstanceStatus("listing traffic", response, asJSON); err != nil {
+		return err
 	}
 	if asJSON {
 		if _, err := stdout.Write(body); err != nil {
@@ -502,12 +493,7 @@ func writeTrafficListHuman(body []byte, stdout, stderr io.Writer) error {
 
 	table := newListTable(stdout, "#", "ID", "METHOD", "HOST", "PATH", "STATUS", "LENGTH", "PROTOCOL")
 	for _, item := range page.Items {
-		path := item.Path
-		pathRunes := []rune(path)
-		if len(pathRunes) > trafficPathDisplayLimit {
-			path = string(pathRunes[:trafficPathDisplayLimit-3]) + "..."
-		}
-		table.row(item.Number, item.ID, item.Method, item.Host, path, statusCell(item.StatusCode, item.GRPCStatus), item.Length,
+		table.row(item.Number, item.ID, item.Method, item.Host, truncateText(item.Path, trafficPathDisplayLimit), statusCell(item.StatusCode, item.GRPCStatus), item.Length,
 			protocolCell(item.ClientProtocol, item.OriginProtocol))
 	}
 	if err := table.flush(); err != nil {
@@ -626,7 +612,6 @@ func explainsRefusal(response instanceResponse) bool {
 	return false
 }
 
-// writeTrafficGetHuman writes one traffic pair as labeled fields and raw HTTP messages.
 // streamedDirectionLine is one direction of a pair's streamed state.
 type streamedDirectionLine struct {
 	Framing string  `json:"framing"`
@@ -643,6 +628,7 @@ func (d streamedDirectionLine) String() string {
 	return d.Framing + " (" + ending + ")"
 }
 
+// writeTrafficGetHuman writes one traffic pair as labeled fields and raw HTTP messages.
 func writeTrafficGetHuman(body []byte, stdout io.Writer) error {
 	var detail struct {
 		ID       string          `json:"id"`
@@ -771,7 +757,7 @@ func writeTrafficRaw(stdout io.Writer, side string, raw []byte) error {
 
 func readTrafficMetadataUpdate(cmd *cobra.Command) ([]byte, error) {
 	fileSet := cmd.Flags().Changed("file")
-	stdinPresent, err := trafficMetadataStdinPresent(cmd)
+	stdinPresent, err := stdinIsPiped(cmd)
 	if err != nil {
 		return nil, err
 	}
@@ -799,17 +785,4 @@ func readTrafficMetadataUpdate(cmd *cobra.Command) ([]byte, error) {
 		return nil, errors.New("traffic metadata update requires a non-empty body")
 	}
 	return raw, nil
-}
-
-func trafficMetadataStdinPresent(cmd *cobra.Command) (bool, error) {
-	stdin := cmd.InOrStdin()
-	file, ok := stdin.(*os.File)
-	if !ok {
-		return true, nil
-	}
-	info, err := file.Stat()
-	if err != nil {
-		return false, fmt.Errorf("checking stdin: %w", err)
-	}
-	return info.Mode()&os.ModeCharDevice == 0, nil
 }

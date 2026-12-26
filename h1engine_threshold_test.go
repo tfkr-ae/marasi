@@ -17,24 +17,12 @@ import (
 // accepts, so a test decides when each byte goes out.
 func newScriptedH1Origin(t *testing.T, script func(conn net.Conn, br *bufio.Reader)) string {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listening for the origin: %v", err)
-	}
-	t.Cleanup(func() { l.Close() })
-	go func() {
-		for {
-			conn, err := l.Accept()
-			if err != nil {
-				return
-			}
-			go func() {
-				defer conn.Close()
-				conn.SetDeadline(time.Now().Add(15 * time.Second))
-				script(conn, bufio.NewReader(conn))
-			}()
-		}
-	}()
+	l := listenLoopback(t)
+	serveConns(l, func(conn net.Conn) {
+		defer conn.Close()
+		conn.SetDeadline(time.Now().Add(15 * time.Second))
+		script(conn, bufio.NewReader(conn))
+	})
 	return l.Addr().String()
 }
 

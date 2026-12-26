@@ -112,34 +112,33 @@ func planTranscript(t *testing.T, repo *Repository, asOf uuid.UUID, after uuid.U
 	for _, text := range planQueries {
 		for _, orderBy := range []string{"", "host", "status_code", "content_type desc", "length desc", "number desc"} {
 			for _, exclusion := range [][]string{nil, {"image/png"}} {
-				for _, limit := range []int{5} {
-					q := domain.TrafficQuery{Text: text, OrderBy: orderBy, Exclusion: exclusion, Limit: limit}
-					fmt.Fprintf(&out, "%s | %q | %v | %d:", text, orderBy, exclusion, limit)
-					var last *string
-					for page := 0; ; page++ {
-						got, err := repo.ListTraffic(q)
-						if err != nil {
-							t.Fatalf("%+v\nwanted:\nnil\ngot:\n%v", q, err)
-						}
-						fmt.Fprintf(&out, " [%s] %v", ids(got.Items), got.Complete)
-						if got.NextCursor == nil {
-							break
-						}
-						last = got.NextCursor
-						q.Cursor, q.AsOf = *got.NextCursor, got.AsOf
+				const limit = 5
+				q := domain.TrafficQuery{Text: text, OrderBy: orderBy, Exclusion: exclusion, Limit: limit}
+				fmt.Fprintf(&out, "%s | %q | %v | %d:", text, orderBy, exclusion, limit)
+				var last *string
+				for page := 0; ; page++ {
+					got, err := repo.ListTraffic(q)
+					if err != nil {
+						t.Fatalf("%+v\nwanted:\nnil\ngot:\n%v", q, err)
 					}
-					// Backward from the last page's cursor.
-					if last != nil {
-						back := q
-						back.Cursor, back.Direction = *last, domain.Backward
-						got, err := repo.ListTraffic(back)
-						if err != nil {
-							t.Fatal(err)
-						}
-						fmt.Fprintf(&out, " back [%s]", ids(got.Items))
+					fmt.Fprintf(&out, " [%s] %v", ids(got.Items), got.Complete)
+					if got.NextCursor == nil {
+						break
 					}
-					out.WriteString("\n")
+					last = got.NextCursor
+					q.Cursor, q.AsOf = *got.NextCursor, got.AsOf
 				}
+				// Backward from the last page's cursor.
+				if last != nil {
+					back := q
+					back.Cursor, back.Direction = *last, domain.Backward
+					got, err := repo.ListTraffic(back)
+					if err != nil {
+						t.Fatal(err)
+					}
+					fmt.Fprintf(&out, " back [%s]", ids(got.Items))
+				}
+				out.WriteString("\n")
 			}
 		}
 		older := domain.TrafficQuery{Text: text, Limit: 5, AsOf: &asOf}
@@ -198,8 +197,7 @@ func TestTrafficRepo_TextPlansAgree(t *testing.T) {
 		// job runs it.
 		t.Skip("one goroutine sweeping every read shape; the race detector only slows it")
 	}
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	ids := planPairs(t, repo, 90)
 	indexCapturedTraffic(t, repo)
 	asOf, after := ids[60], ids[30]
@@ -241,8 +239,7 @@ func TestTrafficRepo_TextPlansAgree(t *testing.T) {
 // one.
 func TestTrafficRepo_TextPlanChoosesByDensity(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	planPairs(t, repo, 90)
 	indexCapturedTraffic(t, repo)
 
@@ -319,8 +316,7 @@ func TestRequiredLiterals(t *testing.T) {
 // index reads it: as bytes.
 func TestTrafficRepo_ChecksAMessageStoredAsText(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	ids := legacyPairs(t, repo, "first", "second")
 	if err := repo.RebuildJob(domain.JobTrafficIndex); err != nil {
 		t.Fatal(err)

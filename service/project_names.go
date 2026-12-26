@@ -132,9 +132,6 @@ func CleanProjectName(name string) (string, error) {
 	if name == "." || strings.ContainsAny(name, `/\`) {
 		return "", errors.New("invalid project name: path separators are not allowed")
 	}
-	if filepath.Base(name) != name {
-		return "", errors.New("invalid project name: subdirectories not allowed")
-	}
 	return name, nil
 }
 

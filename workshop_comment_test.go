@@ -69,7 +69,7 @@ func TestWorkshopComment(t *testing.T) {
 			t.Fatalf("\nwanted:\nan example in the comment\ngot:\n%s", comment)
 		}
 		// The user pastes the example below the comment.
-		h.workshop(t, comment+comment[start:end+len("\nend\n")])
+		updateExtension(t, h.proxy, "workshop", comment+comment[start:end+len("\nend\n")])
 
 		seen := make(chan string, 1)
 		origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

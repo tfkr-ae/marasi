@@ -48,13 +48,7 @@ func (p pairProtocols) modifier(_ *Proxy, pair *Pair) error {
 
 func (p pairProtocols) next(t *testing.T) string {
 	t.Helper()
-	select {
-	case got := <-p:
-		return got
-	case <-time.After(5 * time.Second):
-		t.Fatal("no response reached the response chain")
-		return ""
-	}
+	return awaitValue(t, p, "no response reached the response chain")
 }
 
 func TestH2Engine_RedirectedRequest(t *testing.T) {

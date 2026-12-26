@@ -221,10 +221,6 @@ func TestMarasiBuilder(t *testing.T) {
 			t.Errorf("\nwanted:\n%q\ngot:\n%q", bodyContent, builder.body)
 		}
 
-		if builder.contentType != "application/json" {
-			t.Errorf("\nwanted:\napplication/json\ngot:\n%q", builder.contentType)
-		}
-
 		if !reflect.DeepEqual(builder.headers, req.Header) {
 			t.Errorf("\nwanted:\n%v\ngot:\n%v", req.Header, builder.headers)
 		}

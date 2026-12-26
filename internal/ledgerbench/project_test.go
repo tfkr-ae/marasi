@@ -103,6 +103,15 @@ func TestProbeEnvironment(t *testing.T) {
 	})
 }
 
+func countRows(t *testing.T, repo *db.Repository) int {
+	t.Helper()
+	count, err := repo.CountRows()
+	if err != nil {
+		t.Fatalf("counting pairs: %v", err)
+	}
+	return count
+}
+
 func TestCloneProject(t *testing.T) {
 	t.Parallel()
 	t.Run("should give a copy whose writes leave the original alone", func(t *testing.T) {
@@ -113,15 +122,14 @@ func TestCloneProject(t *testing.T) {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
 		cloned := open(t, clone)
-		before, _ := cloned.CountRows()
+		before := countRows(t, cloned)
 		if err := cloned.InsertRequest(&domain.ProxyRequest{
 			ID: uuid.Must(uuid.NewV7()), Scheme: "https", Method: "GET", Host: "clone.test", Path: "/", Raw: []byte("GET / HTTP/1.1\r\n\r\n"),
 		}); err != nil {
 			t.Fatalf("writing to the clone: %v", err)
 		}
 
-		original, _ := open(t, path).CountRows()
-		after, _ := cloned.CountRows()
+		original, after := countRows(t, open(t, path)), countRows(t, cloned)
 		if before != smallFixturePairs || after != smallFixturePairs+1 || original != smallFixturePairs {
 			t.Fatalf("\nwanted:\n%d then %d in the clone, %d in the original\ngot:\n%d then %d, %d", smallFixturePairs, smallFixturePairs+1, smallFixturePairs, before, after, original)
 		}

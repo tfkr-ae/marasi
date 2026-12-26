@@ -27,7 +27,7 @@ func TestEventsCommand(t *testing.T) {
 					field = "raw"
 				}
 				payload := fmt.Sprintf(`{ "id":"large", "%s":"%s" }`, field, base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("x"), 50_000)))
-				startCannedEventAPI(t, configDir, "work", func(w http.ResponseWriter, _ *http.Request) {
+				startCannedControlAPIHandler(t, configDir, "work", func(w http.ResponseWriter, _ *http.Request) {
 					w.Header().Set("Content-Type", "text/event-stream")
 					body := ": connected\r\n\r\nevent: " + eventName + "\r\ndata: " + payload + "\r\n\r\nevent: checkpoint.updated\r\ndata: {\"intercept\":false}\r\n\r\nevent: incomplete\ndata: {}"
 					for len(body) > 0 {
@@ -63,7 +63,7 @@ func TestEventsCommand(t *testing.T) {
 
 	t.Run("should print the connected comment and one named event", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
-		sent := startCannedEventAPI(t, configDir, "work", func(w http.ResponseWriter, _ *http.Request) {
+		sent := startCannedControlAPIHandler(t, configDir, "work", func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "text/event-stream")
 			fmt.Fprint(w, ": connected\n\nevent: traffic.request\ndata: {\"path\":\"/a\"}\n\n")
 		})
@@ -86,7 +86,7 @@ func TestEventsCommand(t *testing.T) {
 
 	t.Run("should preserve payloads and omit comments", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
-		startCannedEventAPI(t, configDir, "work", func(w http.ResponseWriter, _ *http.Request) {
+		startCannedControlAPIHandler(t, configDir, "work", func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "text/event-stream")
 			fmt.Fprint(w, ": connected\n\n: heartbeat\n\n: ignored\n\nevent: traffic.request\ndata: { \"id\" : 1 }  \n\nevent: log.added\ndata: [ 1, 2 ]\n\n")
 		})
@@ -109,7 +109,7 @@ func TestEventsCommand(t *testing.T) {
 	} {
 		t.Run("should write NDJSON with the global option in either position", func(t *testing.T) {
 			configDir := serviceConfigDir(t)
-			startCannedEventAPI(t, configDir, "work", func(w http.ResponseWriter, _ *http.Request) {
+			startCannedControlAPIHandler(t, configDir, "work", func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "text/event-stream")
 				fmt.Fprint(w, ": connected\n\n: heartbeat\n\nevent: traffic.response\ndata: { \"id\" : 1 }\n\nevent: future.\"event\ndata: [ 2 ]\n\n")
 			})
@@ -137,7 +137,7 @@ func TestEventsCommand(t *testing.T) {
 	for _, asJSON := range []bool{false, true} {
 		t.Run(fmt.Sprintf("should print each event's id with json %t", asJSON), func(t *testing.T) {
 			configDir := serviceConfigDir(t)
-			startCannedEventAPI(t, configDir, "work", func(w http.ResponseWriter, _ *http.Request) {
+			startCannedControlAPIHandler(t, configDir, "work", func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "text/event-stream")
 				fmt.Fprint(w, ": connected\n\nid: run-1.7\nevent: traffic.request\ndata: {\"path\":\"/a\"}\n\nid:run-1.8\nevent: stream.reset\ndata: {\"reason\":\"expired\"}\n\nevent: stream.dropped\ndata: {\"reason\":\"overflow\"}\n\n")
 			})
@@ -169,7 +169,7 @@ func TestEventsCommand(t *testing.T) {
 			configDir := serviceConfigDir(t)
 			var mu sync.Mutex
 			var header []string
-			sent := startCannedEventAPI(t, configDir, "work", func(w http.ResponseWriter, r *http.Request) {
+			sent := startCannedControlAPIHandler(t, configDir, "work", func(w http.ResponseWriter, r *http.Request) {
 				mu.Lock()
 				header = r.Header.Values("Last-Event-ID")
 				mu.Unlock()
@@ -196,7 +196,7 @@ func TestEventsCommand(t *testing.T) {
 
 	t.Run("should reject extra arguments before dialing", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
-		sent := startCannedEventAPI(t, configDir, "work", func(http.ResponseWriter, *http.Request) {})
+		sent := startCannedControlAPIHandler(t, configDir, "work", func(http.ResponseWriter, *http.Request) {})
 
 		stdout, stderr, err := executeRoot(t, "--config-dir", configDir, "--instance", "work", "events", "extra")
 		if err == nil {
@@ -243,7 +243,7 @@ func TestEventsCommand(t *testing.T) {
 
 	t.Run("should treat close before connected as failure", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
-		startCannedEventAPI(t, configDir, "work", func(w http.ResponseWriter, _ *http.Request) {
+		startCannedControlAPIHandler(t, configDir, "work", func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "text/event-stream")
 		})
 
@@ -256,7 +256,7 @@ func TestEventsCommand(t *testing.T) {
 
 	t.Run("should not append a JSON error after a read failure", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
-		startCannedEventAPI(t, configDir, "work", func(w http.ResponseWriter, _ *http.Request) {
+		startCannedControlAPIHandler(t, configDir, "work", func(w http.ResponseWriter, _ *http.Request) {
 			connection, buffer, err := w.(http.Hijacker).Hijack()
 			if err != nil {
 				return
@@ -287,7 +287,7 @@ func TestEventsCommand(t *testing.T) {
 			t.Skip("os.Interrupt cannot be sent to a Windows process")
 		}
 		configDir := serviceConfigDir(t)
-		startCannedEventAPI(t, configDir, "work", func(w http.ResponseWriter, r *http.Request) {
+		startCannedControlAPIHandler(t, configDir, "work", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/event-stream")
 			fmt.Fprint(w, ": connected\n\nevent: traffic.request\ndata: {\"id\":1}\n\n")
 			w.(http.Flusher).Flush()
@@ -344,7 +344,7 @@ func TestEventsCommand(t *testing.T) {
 			t.Skip("os.Interrupt cannot be sent to a Windows process")
 		}
 		configDir := serviceConfigDir(t)
-		startCannedEventAPI(t, configDir, "work", func(w http.ResponseWriter, r *http.Request) {
+		startCannedControlAPIHandler(t, configDir, "work", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/event-stream")
 			fmt.Fprint(w, ": connected\n\n")
 			w.(http.Flusher).Flush()
@@ -397,33 +397,4 @@ func TestEventsCommand(t *testing.T) {
 			t.Fatalf("\nwanted:\n: connected\ngot:\n%s", stderr)
 		}
 	})
-}
-
-func startCannedEventAPI(t *testing.T, configDir, name string, write func(http.ResponseWriter, *http.Request)) *cannedControlRequest {
-	t.Helper()
-	socketPath, lockPath, err := instanceResourcePaths(configDir, name)
-	if err != nil {
-		t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-	}
-	listener, lock, err := claimInstance(socketPath, lockPath)
-	if err != nil {
-		t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-	}
-	got := &cannedControlRequest{}
-	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requestBody, _ := io.ReadAll(r.Body)
-		got.mu.Lock()
-		got.Method = r.Method
-		got.Path = r.URL.Path
-		got.RawQuery = r.URL.RawQuery
-		got.Body = string(requestBody)
-		got.mu.Unlock()
-		write(w, r)
-	})}
-	go server.Serve(listener)
-	t.Cleanup(func() {
-		server.Close()
-		releaseInstance(listener, socketPath, lock)
-	})
-	return got
 }

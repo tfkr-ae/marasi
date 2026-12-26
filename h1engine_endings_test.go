@@ -4,14 +4,10 @@ import (
 	"bufio"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/tfkr-ae/marasi/db"
-	"github.com/tfkr-ae/marasi/domain"
 )
 
 // shortTimeouts gives the proxy's engine short header and idle timeouts, so a
@@ -56,48 +52,8 @@ func isTimeout(err error) bool {
 // pipeline and the default extensions, as the app runs it.
 func serveDefaultH1EngineProxy(t *testing.T) string {
 	t.Helper()
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	database, err := db.New(":memory:", logger)
-	if err != nil {
-		t.Fatalf("creating in-memory database: %v", err)
-	}
-	repository := db.NewProxyRepo(database)
-	defaults, err := repository.GetExtensions()
-	if err != nil {
-		repository.Close()
-		t.Fatalf("getting default extensions: %v", err)
-	}
-	proxy, err := New(
-		WithLogger(logger),
-		WithConfigDir(t.TempDir()),
-		WithDefaultRepositories(repository),
-		WithExtensions(defaults),
-		WithRequestHandler(func(domain.ProxyRequest) error { return nil }),
-		WithResponseHandler(func(domain.ProxyResponse) error { return nil }),
-		WithLogHandler(func(domain.Log) error { return nil }),
-		WithBasePipeline(),
-		WithDefaultModifierPipeline(),
-	)
-	if err != nil {
-		repository.Close()
-		t.Fatalf("creating proxy: %v", err)
-	}
-	listener, err := proxy.GetListener("127.0.0.1", "0")
-	if err != nil {
-		proxy.Close()
-		t.Fatalf("creating proxy listener: %v", err)
-	}
-	served := make(chan error, 1)
-	go func() { served <- proxy.Serve(listener) }()
-	t.Cleanup(func() {
-		proxy.Close()
-		select {
-		case <-served:
-		case <-time.After(5 * time.Second):
-			t.Error("proxy serve did not stop")
-		}
-	})
-	return net.JoinHostPort(proxy.Addr, proxy.Port)
+	_, addr, _ := serveEncodingProxy(t)
+	return addr
 }
 
 func TestH1Engine_OriginEndsTheConnection(t *testing.T) {

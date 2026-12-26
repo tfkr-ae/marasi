@@ -129,119 +129,6 @@ func TestManager_ProduceHarpoon(t *testing.T) {
 			}
 		}
 	})
-
-	t.Run("should return an error if the wordlist cannot be opened", func(t *testing.T) {
-		provider := &testAttackWordlistProvider{openErr: errors.New("open failed")}
-		manager := &Manager{wordlists: provider}
-		tmpl, err := parseFramedTemplate("value=@@fallback@@", stream.FramingNone)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		execution := &execution{
-			requests: make(chan string, 1),
-			ctx:      context.Background(),
-		}
-
-		err = manager.produceHarpoon(execution, tmpl, "words.txt")
-		if err == nil {
-			t.Fatal("\nwanted:\nerror\ngot:\nnil")
-		}
-		if !strings.Contains(err.Error(), "opening wordlist words.txt") {
-			t.Fatalf("\nwanted:\nerror containing 'opening wordlist words.txt'\ngot:\n%v", err)
-		}
-	})
-
-	t.Run("should return an error if the wordlist cannot be read", func(t *testing.T) {
-		provider := &testAttackWordlistProvider{readErr: errors.New("read failed")}
-		manager := &Manager{wordlists: provider}
-		tmpl, err := parseFramedTemplate("value=@@fallback@@", stream.FramingNone)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		execution := &execution{
-			requests: make(chan string, 1),
-			ctx:      context.Background(),
-		}
-
-		err = manager.produceHarpoon(execution, tmpl, "words.txt")
-		if err == nil {
-			t.Fatal("\nwanted:\nerror\ngot:\nnil")
-		}
-		if !strings.Contains(err.Error(), "reading wordlist words.txt") {
-			t.Fatalf("\nwanted:\nerror containing 'reading wordlist words.txt'\ngot:\n%v", err)
-		}
-		if !provider.created[0].closed {
-			t.Fatal("\nwanted:\nclosed iterator\ngot:\nopen iterator")
-		}
-	})
-
-	t.Run("should return an error if the wordlist cannot be closed", func(t *testing.T) {
-		provider := &testAttackWordlistProvider{closeErr: errors.New("close failed")}
-		manager := &Manager{wordlists: provider}
-		tmpl, err := parseFramedTemplate("value=@@fallback@@", stream.FramingNone)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		execution := &execution{
-			requests: make(chan string, 1),
-			ctx:      context.Background(),
-		}
-
-		err = manager.produceHarpoon(execution, tmpl, "words.txt")
-		if err == nil {
-			t.Fatal("\nwanted:\nerror\ngot:\nnil")
-		}
-		if !strings.Contains(err.Error(), "closing wordlist words.txt") {
-			t.Fatalf("\nwanted:\nerror containing 'closing wordlist words.txt'\ngot:\n%v", err)
-		}
-	})
-
-	t.Run("should return an error if the template cannot be rendered", func(t *testing.T) {
-		provider := &testAttackWordlistProvider{entries: []string{"one"}}
-		manager := &Manager{wordlists: provider}
-		tmpl, err := parseFramedTemplate(`{{index "x" 2}}@@value@@`, stream.FramingNone)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		execution := &execution{
-			requests: make(chan string, 1),
-			ctx:      context.Background(),
-		}
-
-		err = manager.produceHarpoon(execution, tmpl, "words.txt")
-		if err == nil {
-			t.Fatal("\nwanted:\nerror\ngot:\nnil")
-		}
-		if !strings.Contains(err.Error(), "rendering armory template") {
-			t.Fatalf("\nwanted:\nerror containing 'rendering armory template'\ngot:\n%v", err)
-		}
-		if !provider.created[0].closed {
-			t.Fatal("\nwanted:\nclosed iterator\ngot:\nopen iterator")
-		}
-	})
-
-	t.Run("should stop when the execution is cancelled", func(t *testing.T) {
-		provider := &testAttackWordlistProvider{entries: []string{"one"}}
-		manager := &Manager{wordlists: provider}
-		tmpl, err := parseFramedTemplate("value=@@fallback@@", stream.FramingNone)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		ctx, cancel := context.WithCancel(context.Background())
-		cancel()
-		execution := &execution{
-			requests: make(chan string),
-			ctx:      ctx,
-		}
-
-		err = manager.produceHarpoon(execution, tmpl, "words.txt")
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", context.Canceled, err)
-		}
-		if !provider.created[0].closed {
-			t.Fatal("\nwanted:\nclosed iterator\ngot:\nopen iterator")
-		}
-	})
 }
 
 func TestManager_ProduceBroadside(t *testing.T) {
@@ -280,119 +167,6 @@ func TestManager_ProduceBroadside(t *testing.T) {
 		wantOpened := []string{"words.txt"}
 		if !reflect.DeepEqual(provider.opened, wantOpened) {
 			t.Fatalf("\nwanted:\n%v\ngot:\n%v", wantOpened, provider.opened)
-		}
-		if !provider.created[0].closed {
-			t.Fatal("\nwanted:\nclosed iterator\ngot:\nopen iterator")
-		}
-	})
-
-	t.Run("should return an error if the wordlist cannot be opened", func(t *testing.T) {
-		provider := &testAttackWordlistProvider{openErr: errors.New("open failed")}
-		manager := &Manager{wordlists: provider}
-		tmpl, err := parseFramedTemplate("value=@@fallback@@", stream.FramingNone)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		execution := &execution{
-			requests: make(chan string, 1),
-			ctx:      context.Background(),
-		}
-
-		err = manager.produceBroadside(execution, tmpl, "words.txt")
-		if err == nil {
-			t.Fatal("\nwanted:\nerror\ngot:\nnil")
-		}
-		if !strings.Contains(err.Error(), "opening wordlist words.txt") {
-			t.Fatalf("\nwanted:\nerror containing 'opening wordlist words.txt'\ngot:\n%v", err)
-		}
-	})
-
-	t.Run("should return an error if the wordlist cannot be read", func(t *testing.T) {
-		provider := &testAttackWordlistProvider{readErr: errors.New("read failed")}
-		manager := &Manager{wordlists: provider}
-		tmpl, err := parseFramedTemplate("value=@@fallback@@", stream.FramingNone)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		execution := &execution{
-			requests: make(chan string, 1),
-			ctx:      context.Background(),
-		}
-
-		err = manager.produceBroadside(execution, tmpl, "words.txt")
-		if err == nil {
-			t.Fatal("\nwanted:\nerror\ngot:\nnil")
-		}
-		if !strings.Contains(err.Error(), "reading wordlist words.txt") {
-			t.Fatalf("\nwanted:\nerror containing 'reading wordlist words.txt'\ngot:\n%v", err)
-		}
-		if !provider.created[0].closed {
-			t.Fatal("\nwanted:\nclosed iterator\ngot:\nopen iterator")
-		}
-	})
-
-	t.Run("should return an error if the wordlist cannot be closed", func(t *testing.T) {
-		provider := &testAttackWordlistProvider{closeErr: errors.New("close failed")}
-		manager := &Manager{wordlists: provider}
-		tmpl, err := parseFramedTemplate("value=@@fallback@@", stream.FramingNone)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		execution := &execution{
-			requests: make(chan string, 1),
-			ctx:      context.Background(),
-		}
-
-		err = manager.produceBroadside(execution, tmpl, "words.txt")
-		if err == nil {
-			t.Fatal("\nwanted:\nerror\ngot:\nnil")
-		}
-		if !strings.Contains(err.Error(), "closing wordlist words.txt") {
-			t.Fatalf("\nwanted:\nerror containing 'closing wordlist words.txt'\ngot:\n%v", err)
-		}
-	})
-
-	t.Run("should return an error if the template cannot be rendered", func(t *testing.T) {
-		provider := &testAttackWordlistProvider{entries: []string{"one"}}
-		manager := &Manager{wordlists: provider}
-		tmpl, err := parseFramedTemplate(`{{index "x" 2}}@@value@@`, stream.FramingNone)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		execution := &execution{
-			requests: make(chan string, 1),
-			ctx:      context.Background(),
-		}
-
-		err = manager.produceBroadside(execution, tmpl, "words.txt")
-		if err == nil {
-			t.Fatal("\nwanted:\nerror\ngot:\nnil")
-		}
-		if !strings.Contains(err.Error(), "rendering armory template") {
-			t.Fatalf("\nwanted:\nerror containing 'rendering armory template'\ngot:\n%v", err)
-		}
-		if !provider.created[0].closed {
-			t.Fatal("\nwanted:\nclosed iterator\ngot:\nopen iterator")
-		}
-	})
-
-	t.Run("should stop when the execution is cancelled", func(t *testing.T) {
-		provider := &testAttackWordlistProvider{entries: []string{"one"}}
-		manager := &Manager{wordlists: provider}
-		tmpl, err := parseFramedTemplate("value=@@fallback@@", stream.FramingNone)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		ctx, cancel := context.WithCancel(context.Background())
-		cancel()
-		execution := &execution{
-			requests: make(chan string),
-			ctx:      ctx,
-		}
-
-		err = manager.produceBroadside(execution, tmpl, "words.txt")
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", context.Canceled, err)
 		}
 		if !provider.created[0].closed {
 			t.Fatal("\nwanted:\nclosed iterator\ngot:\nopen iterator")
@@ -581,53 +355,6 @@ func TestManager_ProduceTandem(t *testing.T) {
 			}
 		}
 	})
-
-	t.Run("should return an error if the template cannot be rendered", func(t *testing.T) {
-		provider := &testAttackWordlistProvider{entries: []string{"one"}}
-		manager := &Manager{wordlists: provider}
-		tmpl, err := parseFramedTemplate(`{{index "x" 2}}@@value@@`, stream.FramingNone)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		execution := &execution{
-			requests: make(chan string, 1),
-			ctx:      context.Background(),
-		}
-
-		err = manager.produceTandem(execution, tmpl, []string{"words.txt"})
-		if err == nil {
-			t.Fatal("\nwanted:\nerror\ngot:\nnil")
-		}
-		if !strings.Contains(err.Error(), "rendering armory template") {
-			t.Fatalf("\nwanted:\nerror containing 'rendering armory template'\ngot:\n%v", err)
-		}
-		if !provider.created[0].closed {
-			t.Fatal("\nwanted:\nclosed iterator\ngot:\nopen iterator")
-		}
-	})
-
-	t.Run("should stop when the execution is cancelled", func(t *testing.T) {
-		provider := &testAttackWordlistProvider{entries: []string{"one"}}
-		manager := &Manager{wordlists: provider}
-		tmpl, err := parseFramedTemplate("value=@@fallback@@", stream.FramingNone)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		ctx, cancel := context.WithCancel(context.Background())
-		cancel()
-		execution := &execution{
-			requests: make(chan string),
-			ctx:      ctx,
-		}
-
-		err = manager.produceTandem(execution, tmpl, []string{"words.txt"})
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", context.Canceled, err)
-		}
-		if !provider.created[0].closed {
-			t.Fatal("\nwanted:\nclosed iterator\ngot:\nopen iterator")
-		}
-	})
 }
 
 func TestManager_ProduceMaelstrom(t *testing.T) {
@@ -799,30 +526,6 @@ func TestManager_ProduceMaelstrom(t *testing.T) {
 		}
 	})
 
-	t.Run("should return an error if the template cannot be rendered", func(t *testing.T) {
-		provider := &testAttackWordlistProvider{entries: []string{"one"}}
-		manager := &Manager{wordlists: provider}
-		tmpl, err := parseFramedTemplate(`{{index "x" 2}}@@value@@`, stream.FramingNone)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		execution := &execution{
-			requests: make(chan string, 1),
-			ctx:      context.Background(),
-		}
-
-		err = manager.produceMaelstrom(execution, tmpl, []string{"words.txt"})
-		if err == nil {
-			t.Fatal("\nwanted:\nerror\ngot:\nnil")
-		}
-		if !strings.Contains(err.Error(), "rendering armory template") {
-			t.Fatalf("\nwanted:\nerror containing 'rendering armory template'\ngot:\n%v", err)
-		}
-		if !provider.created[0].closed {
-			t.Fatal("\nwanted:\nclosed iterator\ngot:\nopen iterator")
-		}
-	})
-
 	t.Run("should stop when the execution is cancelled", func(t *testing.T) {
 		provider := &testAttackWordlistProvider{entries: []string{"one"}}
 		manager := &Manager{wordlists: provider}
@@ -845,4 +548,75 @@ func TestManager_ProduceMaelstrom(t *testing.T) {
 			t.Fatalf("\nwanted:\n0 opened iterators\ngot:\n%d", len(provider.created))
 		}
 	})
+}
+
+func TestManager_ProduceErrors(t *testing.T) {
+	producers := []struct {
+		name    string
+		produce func(*Manager, *execution, *armoryTemplate) error
+	}{
+		{"harpoon", func(m *Manager, e *execution, tmpl *armoryTemplate) error {
+			return m.produceHarpoon(e, tmpl, "words.txt")
+		}},
+		{"broadside", func(m *Manager, e *execution, tmpl *armoryTemplate) error {
+			return m.produceBroadside(e, tmpl, "words.txt")
+		}},
+		{"tandem", func(m *Manager, e *execution, tmpl *armoryTemplate) error {
+			return m.produceTandem(e, tmpl, []string{"words.txt"})
+		}},
+		{"maelstrom", func(m *Manager, e *execution, tmpl *armoryTemplate) error {
+			return m.produceMaelstrom(e, tmpl, []string{"words.txt"})
+		}},
+	}
+	tests := []struct {
+		name       string
+		provider   testAttackWordlistProvider
+		template   string
+		wantOpened int
+		want       string
+	}{
+		{"should return an error if the wordlist cannot be opened", testAttackWordlistProvider{openErr: errors.New("open failed")}, "value=@@fallback@@", 0, "opening wordlist words.txt"},
+		{"should return an error if the wordlist cannot be read", testAttackWordlistProvider{readErr: errors.New("read failed")}, "value=@@fallback@@", 1, "reading wordlist words.txt"},
+		{"should return an error if the wordlist cannot be closed", testAttackWordlistProvider{closeErr: errors.New("close failed")}, "value=@@fallback@@", 1, "closing wordlist words.txt"},
+		{"should return an error if the template cannot be rendered", testAttackWordlistProvider{entries: []string{"one"}}, `{{index "x" 2}}@@value@@`, 1, "rendering armory template"},
+	}
+	run := func(t *testing.T, ctx context.Context, provider *testAttackWordlistProvider, template string, wantOpened int, produce func(*Manager, *execution, *armoryTemplate) error) error {
+		t.Helper()
+		tmpl, err := parseFramedTemplate(template, stream.FramingNone)
+		if err != nil {
+			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
+		}
+		err = produce(&Manager{wordlists: provider}, &execution{requests: make(chan string), ctx: ctx}, tmpl)
+		if len(provider.created) != wantOpened {
+			t.Fatalf("\nwanted:\n%d opened iterators\ngot:\n%d", wantOpened, len(provider.created))
+		}
+		for _, iterator := range provider.created {
+			if !iterator.closed {
+				t.Fatal("\nwanted:\nclosed iterator\ngot:\nopen iterator")
+			}
+		}
+		return err
+	}
+	for _, producer := range producers {
+		for _, tt := range tests {
+			t.Run(tt.name+" by "+producer.name, func(t *testing.T) {
+				err := run(t, context.Background(), &tt.provider, tt.template, tt.wantOpened, producer.produce)
+				if err == nil || !strings.Contains(err.Error(), tt.want) {
+					t.Fatalf("\nwanted:\nerror containing %q\ngot:\n%v", tt.want, err)
+				}
+			})
+		}
+		// Maelstrom checks for cancellation before it opens a wordlist.
+		if producer.name == "maelstrom" {
+			continue
+		}
+		t.Run("should stop when the execution is cancelled in "+producer.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			err := run(t, ctx, &testAttackWordlistProvider{entries: []string{"one"}}, "value=@@fallback@@", 1, producer.produce)
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("\nwanted:\n%v\ngot:\n%v", context.Canceled, err)
+			}
+		})
+	}
 }

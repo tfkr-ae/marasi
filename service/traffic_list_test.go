@@ -1,13 +1,10 @@
 package service
 
 import (
-	"encoding/json"
-	"io"
-	"log/slog"
+	"cmp"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -29,12 +26,7 @@ type trafficListProject struct {
 
 func setupTrafficListProject(t *testing.T, contentTypes ...string) *trafficListProject {
 	t.Helper()
-	database, err := db.New(filepath.Join(t.TempDir(), "project.marasi"), slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatalf("opening database: %v", err)
-	}
-	t.Cleanup(func() { database.Close() })
-	repo := db.NewProxyRepo(database)
+	repo := newTestRepository(t)
 	p := &trafficListProject{repo: repo, server: newTestServer(&marasi.Proxy{TrafficRepo: repo, LaunchpadRepo: repo}, func() {})}
 	for _, contentType := range contentTypes {
 		p.ids = append(p.ids, p.insert(t, contentType))
@@ -42,17 +34,38 @@ func setupTrafficListProject(t *testing.T, contentTypes ...string) *trafficListP
 	return p
 }
 
-// insert captures one responded pair with contentType, a millisecond after
-// the previous one so ids follow insertion order.
+// insert captures one responded pair with contentType.
 func (p *trafficListProject) insert(t *testing.T, contentType string) uuid.UUID {
+	t.Helper()
+	return p.insertPair(t, domain.ProxyRequest{Raw: []byte("GET / HTTP/1.1\r\n\r\n")}, domain.ProxyResponse{ContentType: contentType, Length: "0"})
+}
+
+// insertPair captures request and response as one pair, a millisecond after
+// the previous one so ids follow insertion order. It sets the id, times
+// and scheme, and defaults a method, host, path, status or metadata left empty.
+func (p *trafficListProject) insertPair(t *testing.T, request domain.ProxyRequest, response domain.ProxyResponse) uuid.UUID {
 	t.Helper()
 	time.Sleep(time.Millisecond)
 	id := uuid.Must(uuid.NewV7())
 	now := time.Now().UTC().Truncate(time.Millisecond)
-	if err := p.repo.InsertRequest(&domain.ProxyRequest{ID: id, Scheme: "https", Method: "GET", Host: "example.com", Path: "/", Raw: []byte("GET / HTTP/1.1\r\n\r\n"), Metadata: map[string]any{}, RequestedAt: now}); err != nil {
+	request.ID, request.RequestedAt, response.ID, response.RespondedAt = id, now, id, now
+	request.Scheme = "https"
+	request.Method = cmp.Or(request.Method, http.MethodGet)
+	request.Host = cmp.Or(request.Host, "example.com")
+	request.Path = cmp.Or(request.Path, "/")
+	response.Status = cmp.Or(response.Status, "200 OK")
+	response.StatusCode = cmp.Or(response.StatusCode, http.StatusOK)
+	if request.Metadata == nil {
+		request.Metadata = map[string]any{}
+	}
+	response.Metadata = map[string]any{}
+	if response.Raw == nil {
+		response.Raw = []byte{}
+	}
+	if err := p.repo.InsertRequest(&request); err != nil {
 		t.Fatalf("inserting request: %v", err)
 	}
-	if err := p.repo.InsertResponse(&domain.ProxyResponse{ID: id, Status: "200 OK", StatusCode: 200, ContentType: contentType, Length: "0", Raw: []byte{}, Metadata: map[string]any{}, RespondedAt: now}); err != nil {
+	if err := p.repo.InsertResponse(&response); err != nil {
 		t.Fatalf("inserting response: %v", err)
 	}
 	return id
@@ -78,15 +91,7 @@ func (b trafficPageBody) ids() []uuid.UUID {
 
 func (p *trafficListProject) get(t *testing.T, path string) (*httptest.ResponseRecorder, trafficPageBody) {
 	t.Helper()
-	response := httptest.NewRecorder()
-	p.server.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
-	var body trafficPageBody
-	if response.Code == http.StatusOK {
-		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
-			t.Fatalf("decoding body: %v", err)
-		}
-	}
-	return response, body
+	return requestJSON[trafficPageBody](t, p.server, http.MethodGet, path, "")
 }
 
 func TestTrafficListQuery(t *testing.T) {

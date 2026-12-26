@@ -39,10 +39,6 @@ func (proxy *Proxy) bodyThreshold() int64 {
 	return DefaultBodyThreshold
 }
 
-// lengthOver reports whether a declared body length is over threshold: such
-// a body goes as it arrives from the start.
-func lengthOver(length, threshold int64) bool { return length > threshold }
-
 // cutAtThreshold cuts the bytes of a body that passed threshold: what is
 // kept for the view and storage, and the rest, which goes on as it arrived.
 func cutAtThreshold(arrived []byte, threshold int64) (kept, rest []byte) {

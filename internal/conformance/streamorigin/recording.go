@@ -73,14 +73,7 @@ var compared = []string{KindHead, KindMessage, KindBody, KindPartial, KindCoded,
 // of a kind on a side, such as client.message[1]: an arrival that came in
 // another order still compares its content with its counterpart.
 func Compare(caseID string, want, got json.RawMessage) ([]conformance.Difference, error) {
-	var w, g Recording
-	if err := json.Unmarshal(want, &w); err != nil {
-		return nil, fmt.Errorf("decoding baseline: %w", err)
-	}
-	if err := json.Unmarshal(got, &g); err != nil {
-		return nil, fmt.Errorf("decoding recording: %w", err)
-	}
-	return CompareRecordings(caseID, w, g), nil
+	return conformance.CompareJSON(caseID, want, got, CompareRecordings)
 }
 
 // CompareRecordings compares a recording with its baseline.
@@ -140,16 +133,7 @@ func render(arrivals []Arrival, i int) string {
 		}
 		return strings.Join(lines, "\n")
 	}
-	return quote(a.Data)
-}
-
-// quote renders bytes for a difference, cut at 200 bytes.
-func quote(data []byte) string {
-	const limit = 200
-	if len(data) > limit {
-		return strconv.Quote(string(data[:limit])) + fmt.Sprintf("... (%d bytes)", len(data))
-	}
-	return strconv.Quote(string(data))
+	return conformance.Quote(a.Data)
 }
 
 // transcript collects a case's arrivals from every goroutine, in order,
@@ -175,12 +159,6 @@ func (t *transcript) add(arrivals ...Arrival) {
 	t.updates++
 	close(t.changed)
 	t.changed = make(chan struct{})
-}
-
-func (t *transcript) updateCount() int {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.updates
 }
 
 // count counts the arrivals of kind on side.

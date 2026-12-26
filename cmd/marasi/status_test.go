@@ -222,15 +222,10 @@ func TestServiceStatusCommand(t *testing.T) {
 	}
 
 	t.Run("should reject positional arguments and command-specific flags", func(t *testing.T) {
-		configDir := serviceConfigDir(t)
-		for _, args := range [][]string{
-			{"--config-dir", configDir, "service", "status", "extra"},
-			{"--config-dir", configDir, "service", "status", "--project", "scratchpad"},
-		} {
-			if _, _, err := runMarasi(binary, args...); err == nil {
-				t.Fatalf("\nwanted:\ninvalid invocation\ngot:\naccepted %v", args)
-			}
-		}
+		assertUsageErrorsBeforeRequest(t, binary, usageArgs(
+			[]string{"service", "status", "extra"},
+			[]string{"service", "status", "--project", "scratchpad"},
+		))
 	})
 
 	t.Run("should query a running built service", func(t *testing.T) {

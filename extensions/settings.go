@@ -12,11 +12,6 @@ func registerSettingsLibrary(extension *Runtime, proxy ProxyService) {
 	l := extension.LuaState
 	l.Global("marasi")
 
-	if l.IsNil(-1) {
-		l.Pop(1)
-		return
-	}
-
 	extension.newLibrary("marasi.settings", settingsLibrary(proxy))
 
 	l.SetField(-2, "settings")

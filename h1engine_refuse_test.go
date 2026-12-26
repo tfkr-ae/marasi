@@ -21,11 +21,10 @@ func TestH1Engine_AmbiguousFramingIsRefused(t *testing.T) {
 	// the proxy read the first one's length differently from the origin.
 	const smuggled = "GET /smuggled HTTP/1.1\r\nHost: x\r\n\r\n"
 	tests := []struct {
-		name   string
-		head   string
-		body   string
-		cause  h1.FramingCause
-		stored string
+		name  string
+		head  string
+		body  string
+		cause h1.FramingCause
 	}{
 		{
 			name:  "both Content-Length and Transfer-Encoding",

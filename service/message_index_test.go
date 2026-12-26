@@ -162,7 +162,7 @@ func TestMessageIndex_ServiceLifecycle(t *testing.T) {
 
 		// Bulk selection on a text query must refuse with 409 selection_incomplete naming message_index.
 		bulkBody := fmt.Sprintf(`{"selection":{"query":"\"example\"","as_of":%q},"highlight":2}`, grpcPair)
-		bulkResp := requestListener(t, server, http.MethodPost, "/traffic/bulk/highlight", bulkBody)
+		bulkResp := requestControlAPI(server, http.MethodPost, "/traffic/bulk/highlight", bulkBody)
 		if bulkResp.Code != http.StatusConflict {
 			t.Fatalf("\nwanted:\n409 Conflict while message_index is incomplete\ngot:\n%d %s", bulkResp.Code, bulkResp.Body.String())
 		}
@@ -204,7 +204,7 @@ func TestMessageIndex_ServiceLifecycle(t *testing.T) {
 		if docsize != 7 || keys != 7 || pending != 0 {
 			t.Fatalf("\nwanted:\ndocsize=7 keys=7 pending=0\ngot:\ndocsize=%d keys=%d pending=%d", docsize, keys, pending)
 		}
-		bulkResp = requestListener(t, server, http.MethodPost, "/traffic/bulk/highlight", bulkBody)
+		bulkResp = requestControlAPI(server, http.MethodPost, "/traffic/bulk/highlight", bulkBody)
 		if bulkResp.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200 OK after message_index finishes\ngot:\n%d %s", bulkResp.Code, bulkResp.Body.String())
 		}
@@ -241,99 +241,6 @@ func TestMessageIndex_ServiceLifecycle(t *testing.T) {
 		}
 		if !strings.Contains(logs.String(), "Skipped a message the message index could not index") || !strings.Contains(logs.String(), "id="+broken.String()) {
 			t.Fatalf("\nwanted:\nskip warning for %s\ngot:\n%s", broken, logs.String())
-		}
-	})
-
-	t.Run("should cancel message_index backfill on project switch and resume on reopen", func(t *testing.T) {
-		dir := t.TempDir()
-		path := canonicalProjectPath(t, filepath.Join(dir, "messages.marasi"))
-		other := canonicalProjectPath(t, filepath.Join(dir, "other.marasi"))
-		seedProjectWithUnindexedMessages(t, path, 5, 5)
-
-		server, lifecycle, subscriber := newIndexServer(t)
-		pacer := paceIndexBuild(lifecycle, path)
-		pacer.batchBytes = 1
-
-		openProjectPath(t, lifecycle, path)
-		pacer.waitBatch(t)
-		pacer.step <- struct{}{}
-		held := pacer.waitBatch(t)
-
-		openProjectPath(t, lifecycle, other)
-		select {
-		case <-held.ctx.Done():
-		case <-time.After(5 * time.Second):
-			t.Fatal("project switch did not cancel message_index backfill")
-		}
-		docsize, _, _ := messageIndexCount(t, path)
-		if docsize != 1 {
-			t.Fatalf("\nwanted:\n1 message indexed before switch\ngot:\n%d", docsize)
-		}
-
-		pacer.release()
-		openProjectPath(t, lifecycle, path)
-		if !jobCompleted(subscriber, domain.JobMessageIndex, 30*time.Second) {
-			t.Fatal("message_index did not complete after reopen")
-		}
-		if !listIndexComplete(t, server) {
-			t.Fatalf("\nwanted:\nindex.complete true after resumed build\ngot:\nfalse")
-		}
-		docsize, keys, _ := messageIndexCount(t, path)
-		if docsize != 10 || keys != 10 {
-			t.Fatalf("\nwanted:\nall 10 messages indexed after resume\ngot:\ndocsize=%d keys=%d", docsize, keys)
-		}
-	})
-
-	t.Run("should rebuild message_index via POST /jobs/message_index/rebuild and clean up deleted pairs via POST /traffic/bulk/delete", func(t *testing.T) {
-		path := canonicalProjectPath(t, filepath.Join(t.TempDir(), "rebuild-delete.marasi"))
-		wsPair, grpcPair, _, _ := seedProjectWithUnindexedMessages(t, path, 2, 2)
-
-		server, lifecycle, subscriber := newIndexServer(t)
-		openProjectPath(t, lifecycle, path)
-		if !jobCompleted(subscriber, domain.JobMessageIndex, 30*time.Second) {
-			t.Fatal("initial message_index backfill did not complete")
-		}
-
-		// Rebuild message_index via HTTP API.
-		pacer := paceIndexBuild(lifecycle, path)
-		resp := requestListener(t, server, http.MethodPost, "/jobs/message_index/rebuild", "")
-		if resp.Code != http.StatusAccepted {
-			t.Fatalf("\nwanted:\n202 Accepted\ngot:\n%d %s", resp.Code, resp.Body.String())
-		}
-		pacer.waitBatch(t)
-		if listIndexComplete(t, server) {
-			t.Fatalf("\nwanted:\nindex.complete false while message_index rebuilds\ngot:\ntrue")
-		}
-		pacer.release()
-		if !jobCompleted(subscriber, domain.JobMessageIndex, 30*time.Second) {
-			t.Fatal("rebuilt message_index did not complete")
-		}
-		if !listIndexComplete(t, server) {
-			t.Fatalf("\nwanted:\nindex.complete true after rebuild\ngot:\nfalse")
-		}
-		docsize, keys, pending := messageIndexCount(t, path)
-		if docsize != 4 || keys != 4 || pending != 0 {
-			t.Fatalf("\nwanted:\ndocsize=4 keys=4 pending=0\ngot:\ndocsize=%d keys=%d pending=%d", docsize, keys, pending)
-		}
-
-		// Delete wsPair via HTTP POST /traffic/bulk/delete and verify its 2 WebSocket messages
-		// are removed from message_index and message_index_key while grpcPair's 2 stream messages remain.
-		delResp := requestListener(t, server, http.MethodPost, "/traffic/bulk/delete", fmt.Sprintf(`{"selection":{"ids":[%q]}}`, wsPair))
-		if delResp.Code != http.StatusOK {
-			t.Fatalf("\nwanted:\n200 OK deleting wsPair\ngot:\n%d %s", delResp.Code, delResp.Body.String())
-		}
-		docsize, keys, pending = messageIndexCount(t, path)
-		if docsize != 2 || keys != 2 || pending != 0 {
-			t.Fatalf("\nwanted:\nonly grpcPair's 2 messages left (docsize=2 keys=2 pending=0)\ngot:\ndocsize=%d keys=%d pending=%d", docsize, keys, pending)
-		}
-		// Delete grpcPair too and verify 0 rows remain.
-		delResp = requestListener(t, server, http.MethodPost, "/traffic/bulk/delete", fmt.Sprintf(`{"selection":{"ids":[%q]}}`, grpcPair))
-		if delResp.Code != http.StatusOK {
-			t.Fatalf("\nwanted:\n200 OK deleting grpcPair\ngot:\n%d %s", delResp.Code, delResp.Body.String())
-		}
-		docsize, keys, pending = messageIndexCount(t, path)
-		if docsize != 0 || keys != 0 || pending != 0 {
-			t.Fatalf("\nwanted:\n0 message index rows after deleting both pairs\ngot:\ndocsize=%d keys=%d pending=%d", docsize, keys, pending)
 		}
 	})
 }

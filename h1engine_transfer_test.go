@@ -14,26 +14,14 @@ import (
 // response and closes the connection, so a body framed until close ends.
 func newUntilCloseOrigin(t *testing.T, response string) string {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listening for the origin: %v", err)
-	}
-	t.Cleanup(func() { l.Close() })
-	go func() {
-		for {
-			conn, err := l.Accept()
-			if err != nil {
-				return
-			}
-			go func() {
-				defer conn.Close()
-				if _, err := h1.ReadRequestHead(bufio.NewReader(conn)); err != nil {
-					return
-				}
-				io.WriteString(conn, response)
-			}()
+	l := listenLoopback(t)
+	serveConns(l, func(conn net.Conn) {
+		defer conn.Close()
+		if _, err := h1.ReadRequestHead(bufio.NewReader(conn)); err != nil {
+			return
 		}
-	}()
+		io.WriteString(conn, response)
+	})
 	return l.Addr().String()
 }
 

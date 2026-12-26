@@ -141,9 +141,8 @@ func (in *install) run(ctx context.Context, target string) error {
 	if err := CheckWritable(target); err != nil {
 		return &Error{Kind: KindPermissions, Step: StepInstall, Err: err}
 	}
-	archiveAsset, hasArchive := in.u.archiveAsset(in.c)
-	bareAsset, hasBare := in.c.Asset(in.u.AssetName())
-	if !hasArchive && !hasBare {
+	build, ok := in.u.BuildAsset(in.c)
+	if !ok {
 		return fail(KindNoBuild, StepDownload, "no build for this platform (%s)", in.u.AssetName())
 	}
 	checksumsURL, okSums := in.c.Asset(checksumsAsset)
@@ -152,11 +151,7 @@ func (in *install) run(ctx context.Context, target string) error {
 		return fail(KindSignature, StepVerify, "the release is not signed: it has no %s and %s", checksumsAsset, signatureAsset)
 	}
 
-	if hasArchive {
-		in.total = archiveAsset.Size
-	} else {
-		in.total = bareAsset.Size
-	}
+	in.total = build.Size
 	in.enter(StepDownload)
 	checksums, err := in.u.downloadSmall(ctx, checksumsURL)
 	if err != nil {
@@ -171,11 +166,10 @@ func (in *install) run(ctx context.Context, target string) error {
 	if !minisign.Verify(in.u.key, checksums, signature) {
 		return fail(KindSignature, StepVerify, "the release's checksums are not signed by the Marasi signing key")
 	}
-	build, want, isArchive, err := pickBuildAsset(parseChecksums(checksums), archiveAsset, hasArchive, bareAsset, hasBare)
-	if err != nil {
-		return err
+	want, ok := parseChecksums(checksums)[build.Name]
+	if !ok {
+		return fail(KindChecksum, StepVerify, "the signed checksums do not list %s", build.Name)
 	}
-	in.total = build.Size
 
 	dir := filepath.Dir(target)
 	temp, err := os.CreateTemp(dir, ".marasi-update-*")
@@ -183,12 +177,7 @@ func (in *install) run(ctx context.Context, target string) error {
 		return fail(KindInstall, StepDownload, "making room for the download beside %s: %w", target, err)
 	}
 	downloadPath := temp.Name()
-	keepDownload := false
-	defer func() {
-		if !keepDownload {
-			os.Remove(downloadPath)
-		}
-	}()
+	defer os.Remove(downloadPath)
 	got, err := in.downloadBuild(ctx, build, temp)
 	if closeErr := temp.Close(); err == nil && closeErr != nil {
 		err = fail(KindInstall, StepDownload, "writing the download: %w", closeErr)
@@ -202,37 +191,31 @@ func (in *install) run(ctx context.Context, target string) error {
 		return fail(KindChecksum, StepVerify, "the downloaded %s does not match its signed checksum", build.Name)
 	}
 
-	stagedPath := downloadPath
-	keepStaged := &keepDownload
-	extractedSwapped := false
-	if isArchive {
-		extracted, err := os.CreateTemp(dir, ".marasi-update-*")
-		if err != nil {
-			return fail(KindInstall, StepVerify, "making room to extract %s beside %s: %w", build.Name, target, err)
-		}
-		extractedPath := extracted.Name()
-		defer func() {
-			if !extractedSwapped {
-				os.Remove(extractedPath)
-			}
-		}()
-		extractErr := extractArchive(downloadPath, build.Name, expectedEntryName(in.u.goos), extracted, in.u.buildSizeLimit())
-		closeErr := extracted.Close()
-		if extractErr != nil {
-			return fail(KindInstall, StepVerify, "extracting %s: %w", build.Name, extractErr)
-		}
-		if closeErr != nil {
-			return fail(KindInstall, StepVerify, "writing the extracted build from %s: %w", build.Name, closeErr)
-		}
-		// Remove the downloaded archive before the swap so it never lingers
-		// beside target once the install succeeds.
-		_ = os.Remove(downloadPath)
-		stagedPath = extractedPath
-		keepStaged = &extractedSwapped
+	extracted, err := os.CreateTemp(dir, ".marasi-update-*")
+	if err != nil {
+		return fail(KindInstall, StepVerify, "making room to extract %s beside %s: %w", build.Name, target, err)
 	}
+	extractedPath := extracted.Name()
+	swapped := false
+	defer func() {
+		if !swapped {
+			os.Remove(extractedPath)
+		}
+	}()
+	extractErr := extractArchive(downloadPath, build.Name, expectedEntryName(in.u.goos), extracted, in.u.buildSizeLimit())
+	closeErr := extracted.Close()
+	if extractErr != nil {
+		return fail(KindInstall, StepVerify, "extracting %s: %w", build.Name, extractErr)
+	}
+	if closeErr != nil {
+		return fail(KindInstall, StepVerify, "writing the extracted build from %s: %w", build.Name, closeErr)
+	}
+	// Remove the downloaded archive before the swap so it never lingers
+	// beside target once the install succeeds.
+	_ = os.Remove(downloadPath)
 
 	if in.u.goos == "darwin" {
-		if err := in.u.checkTeam(ctx, target, stagedPath); err != nil {
+		if err := in.u.checkTeam(ctx, target, extractedPath); err != nil {
 			return err
 		}
 	}
@@ -245,38 +228,14 @@ func (in *install) run(ctx context.Context, target string) error {
 	if info, err := os.Stat(target); err == nil {
 		mode = info.Mode().Perm() | 0o111
 	}
-	if err := os.Chmod(stagedPath, mode); err != nil {
+	if err := os.Chmod(extractedPath, mode); err != nil {
 		return fail(KindInstall, StepInstall, "marking the new build executable: %w", err)
 	}
-	if err := replace(in.u.goos, stagedPath, target); err != nil {
+	if err := replace(in.u.goos, extractedPath, target); err != nil {
 		return fail(KindInstall, StepInstall, "replacing %s: %w", target, err)
 	}
-	*keepStaged = true
+	swapped = true
 	return nil
-}
-
-// pickBuildAsset prefers the platform archive when the release publishes it
-// and the verified signed checksums list it, falling back to the bare
-// executable for older releases without an archive.
-func pickBuildAsset(sums map[string]string, archive Asset, hasArchive bool, bare Asset, hasBare bool) (asset Asset, want string, isArchive bool, err error) {
-	if hasArchive {
-		if sum, ok := sums[archive.Name]; ok {
-			return archive, sum, true, nil
-		}
-	}
-	if hasBare {
-		if sum, ok := sums[bare.Name]; ok {
-			return bare, sum, false, nil
-		}
-	}
-	switch {
-	case hasArchive && hasBare:
-		return Asset{}, "", false, fail(KindChecksum, StepVerify, "the signed checksums do not list %s or %s", archive.Name, bare.Name)
-	case hasArchive:
-		return Asset{}, "", false, fail(KindChecksum, StepVerify, "the signed checksums do not list %s", archive.Name)
-	default:
-		return Asset{}, "", false, fail(KindChecksum, StepVerify, "the signed checksums do not list %s", bare.Name)
-	}
 }
 
 // downloadSmall fetches a small release asset such as checksums.txt.

@@ -159,11 +159,7 @@ var protoRemoveCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if jsonOutput {
-			return writeJSONBody(cmd, body)
-		}
-		_, err = fmt.Fprintf(cmd.ErrOrStderr(), "protobuf schema %s removed\n", args[0])
-		return err
+		return writeConfirmation(cmd, body, "protobuf schema %s removed\n", args[0])
 	},
 }
 

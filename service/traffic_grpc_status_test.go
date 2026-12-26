@@ -4,8 +4,8 @@ import (
 	"maps"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
@@ -22,18 +22,8 @@ type grpcStatusBody struct {
 // status as its grpc-status, or none when status is nil, with metadata.
 func (p *trafficListProject) insertGRPCStatus(t *testing.T, status *int, metadata map[string]any) uuid.UUID {
 	t.Helper()
-	time.Sleep(time.Millisecond)
-	id := uuid.Must(uuid.NewV7())
-	now := time.Now().UTC().Truncate(time.Millisecond)
-	if err := p.repo.InsertRequest(&domain.ProxyRequest{ID: id, Scheme: "https", Method: "POST", Host: "example.com", Path: "/svc/Method",
-		Raw: []byte("POST /svc/Method HTTP/2\r\n\r\n"), Metadata: metadata, RequestedAt: now, ClientProtocol: domain.ProtocolHTTP2}); err != nil {
-		t.Fatalf("inserting request: %v", err)
-	}
-	if err := p.repo.InsertResponse(&domain.ProxyResponse{ID: id, Status: "200 OK", StatusCode: 200, ContentType: "application/grpc",
-		Raw: []byte{}, Metadata: map[string]any{}, RespondedAt: now, GRPCStatus: status}); err != nil {
-		t.Fatalf("inserting response: %v", err)
-	}
-	return id
+	return p.insertPair(t, domain.ProxyRequest{Method: "POST", Path: "/svc/Method", Raw: []byte("POST /svc/Method HTTP/2\r\n\r\n"), Metadata: metadata, ClientProtocol: domain.ProtocolHTTP2},
+		domain.ProxyResponse{ContentType: "application/grpc", GRPCStatus: status})
 }
 
 func grpcStatusOf(items []grpcStatusBody) map[uuid.UUID]int {
@@ -90,7 +80,7 @@ func TestTrafficGRPCStatus(t *testing.T) {
 		} {
 			_, body := p.get(t, "/traffic?q="+url.QueryEscape(query))
 			got := body.ids()
-			slices.SortFunc(got, func(a, b uuid.UUID) int { return compareUUID(a, b) })
+			slices.SortFunc(got, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
 			if !slices.Equal(got, want) {
 				t.Fatalf("%s\nwanted:\n%v\ngot:\n%v", query, want, got)
 			}

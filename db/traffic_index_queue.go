@@ -54,7 +54,7 @@ func (q *indexQueue) schedule(flush func() error) {
 	})
 }
 
-// isClosed reports whether close or stop has been called on the queue.
+// isClosed reports whether close has been called on the queue.
 func (q *indexQueue) isClosed() bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -73,21 +73,6 @@ func (q *indexQueue) close(flushLocked func() error) {
 	q.flushMu.Lock()
 	defer q.flushMu.Unlock()
 	_ = flushLocked()
-}
-
-// stop cancels scheduled flushes without running a final flush and waits for
-// any in-flight flush to finish.
-func (q *indexQueue) stop() {
-	q.mu.Lock()
-	q.closed = true
-	if q.timer != nil {
-		q.timer.Stop()
-		q.timer = nil
-	}
-	q.mu.Unlock()
-	q.flushMu.Lock()
-	//lint:ignore SA2001 the empty critical section is a barrier: it waits for a flush in progress.
-	q.flushMu.Unlock()
 }
 
 // flushIfPending checks existsQuery on reader first so an empty queue avoids

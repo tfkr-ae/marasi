@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 )
 
 // headerOrigin records the headers of every request it receives.
@@ -25,24 +24,12 @@ func headerOrigin(t *testing.T) (*httptest.Server, chan *http.Request) {
 
 func originRequest(t *testing.T, seen chan *http.Request) *http.Request {
 	t.Helper()
-	select {
-	case r := <-seen:
-		return r
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for the origin")
-		return nil
-	}
+	return awaitValue(t, seen, "timed out waiting for the origin")
 }
 
 func storedRaw(t *testing.T, h *launchHarness) string {
 	t.Helper()
-	select {
-	case req := <-h.requests:
-		return string(req.Raw)
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for the stored request")
-		return ""
-	}
+	return string(awaitValue(t, h.requests, "timed out waiting for the stored request").Raw)
 }
 
 // headerLines returns the values of every line of the raw head named name.

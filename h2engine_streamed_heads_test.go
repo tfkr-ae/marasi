@@ -14,13 +14,7 @@ import (
 // startGRPCWebCall is startGRPCCall for a gRPC-Web call.
 func startGRPCWebCall(t *testing.T, configure ...func(*Proxy)) grpcCall {
 	t.Helper()
-	origin := newH2TestOrigin(t)
-	addr, captured, ca := serveH1EngineMITMProxy(t, configure...)
-	client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
-	upstream := origin.accept(t)
-	client.headers(1, false, ":method", "POST", ":scheme", "https", ":authority", origin.addr, ":path", "/test.Echo/Say",
-		"content-type", "application/grpc-web+proto")
-	return grpcCall{client: client, upstream: upstream, id: upstream.nthStream(t, 0), proxy: proxyOf(t, addr), captured: captured}
+	return startCall(t, "/test.Echo/Say", []string{"content-type", "application/grpc-web+proto"}, configure...)
 }
 
 // awaitItems waits until n items of kind are held, and returns them oldest

@@ -104,8 +104,7 @@ func sitemapTree(t *testing.T, repo *Repository, exclusion ...string) string {
 func TestSitemap_Capture(t *testing.T) {
 	t.Parallel()
 	t.Run("should count captured pairs at each node of their path", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		capturePair(t, repo, "https://api.x.com/users/42", "application/json", 200)
 		capturePair(t, repo, "https://api.x.com/users/7/orders", "application/json", 500)
 		capturePair(t, repo, "https://api.x.com/health", "text/plain", 200)
@@ -123,8 +122,7 @@ func TestSitemap_Capture(t *testing.T) {
 	})
 
 	t.Run("should count an in-flight pair, then move it to its response's content type", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		id := capturePair(t, repo, "https://x.com/a", "", 0)
 		capturePair(t, repo, "https://x.com/a", "image/png", 200)
 
@@ -141,8 +139,7 @@ func TestSitemap_Capture(t *testing.T) {
 	})
 
 	t.Run("should move a pair between buckets when its response is written again", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		id := capturePair(t, repo, "https://x.com/a", "text/html", 500)
 		respond(t, repo, id, "application/json", 200)
 
@@ -160,8 +157,7 @@ func TestSitemap_Capture(t *testing.T) {
 
 func TestSitemap_Exclusion(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	types := []string{"text/html", "application/json", "image/png", "image/gif", ""}
 	for i := range 40 {
 		contentType := types[i%len(types)]
@@ -217,8 +213,7 @@ func TestSitemap_Exclusion(t *testing.T) {
 func TestSitemap_ListChildren(t *testing.T) {
 	t.Parallel()
 	t.Run("should page children by pair count, highest first", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		for i, segment := range []string{"a", "b", "c", "d", "e"} {
 			for range i + 1 {
 				capturePair(t, repo, "https://x.com/"+segment, "text/html", 200)
@@ -244,8 +239,7 @@ func TestSitemap_ListChildren(t *testing.T) {
 	})
 
 	t.Run("should report a node it does not know", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		_, err := repo.ListSitemapChildren(context.Background(), domain.SitemapQuery{Node: "https://nowhere.com", Limit: 10})
 		if !errors.Is(err, domain.ErrSitemapNodeNotFound) {
 			t.Fatalf("\nwanted:\n%v\ngot:\n%v", domain.ErrSitemapNodeNotFound, err)
@@ -253,8 +247,7 @@ func TestSitemap_ListChildren(t *testing.T) {
 	})
 
 	t.Run("should reject a bad cursor, limit or exclusion", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		if _, err := repo.ListSitemapChildren(context.Background(), domain.SitemapQuery{Cursor: "not-a-cursor", Limit: 10}); !errors.Is(err, domain.ErrInvalidCursor) {
 			t.Fatalf("\nwanted:\n%v\ngot:\n%v", domain.ErrInvalidCursor, err)
 		}
@@ -268,18 +261,24 @@ func TestSitemap_ListChildren(t *testing.T) {
 	})
 
 	t.Run("should cap a page at the most children a read returns", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-		capturePair(t, repo, "https://x.com/a", "text/html", 200)
+		repo := setupTestDB(t)
+		for _, statement := range []string{
+			`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i <= ` + fmt.Sprint(domain.MaxSitemapPage) + `)
+				INSERT INTO sitemap_node (id, parent_id, name, depth) SELECT i, NULL, printf('https://%06d.com', i), 0 FROM n`,
+			`INSERT INTO sitemap_count (parent_id, node_id, content_type, pairs, errors) SELECT 0, id, 'text/html', 1, 0 FROM sitemap_node`,
+		} {
+			if _, err := repo.writer.Exec(statement); err != nil {
+				t.Fatal(err)
+			}
+		}
 		page, err := repo.ListSitemapChildren(context.Background(), domain.SitemapQuery{Limit: domain.MaxSitemapPage + 1})
-		if err != nil || len(page.Children) != 1 {
-			t.Fatalf("\nwanted:\none child\ngot:\n%+v, %v", page, err)
+		if err != nil || len(page.Children) != domain.MaxSitemapPage || page.NextCursor == nil {
+			t.Fatalf("\nwanted:\n%d children and a next cursor\ngot:\n%d, %v, %v", domain.MaxSitemapPage, len(page.Children), page.NextCursor, err)
 		}
 	})
 
 	t.Run("should report the sitemap as complete on a new project", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		page, err := repo.ListSitemapChildren(context.Background(), domain.SitemapQuery{Limit: 10})
 		if err != nil {
 			t.Fatal(err)
@@ -330,21 +329,6 @@ func insertUnlinkedPair(t *testing.T, repo *Repository, url, contentType string,
 	}
 }
 
-func sitemapJobState(t *testing.T, repo *Repository) JobState {
-	t.Helper()
-	jobs, err := repo.ListJobs()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, job := range jobs {
-		if job.Name == domain.JobSitemap {
-			return job
-		}
-	}
-	t.Fatalf("\nwanted:\na %s job\ngot:\n%+v", domain.JobSitemap, jobs)
-	return JobState{}
-}
-
 // runSitemapJob runs the sitemap job until it has nothing left, maxPairs at a
 // time.
 func runSitemapJob(t *testing.T, repo *Repository, maxPairs int) {
@@ -363,8 +347,7 @@ func runSitemapJob(t *testing.T, repo *Repository, maxPairs int) {
 
 func TestSitemap_Job(t *testing.T) {
 	t.Parallel()
-	captured, teardown := setupTestDB(t)
-	defer teardown()
+	captured := setupTestDB(t)
 	for _, pair := range sitemapPairs {
 		capturePair(t, captured, pair.url, pair.contentType, pair.status)
 	}
@@ -377,7 +360,7 @@ func TestSitemap_Job(t *testing.T) {
 			insertUnlinkedPair(t, repo, pair.url, pair.contentType, pair.status)
 		}
 		repo = reopenProject(t, repo)
-		if got := sitemapJobState(t, repo); got.Complete {
+		if got := jobState(t, repo, domain.JobSitemap); got.Complete {
 			t.Fatalf("\nwanted:\nan incomplete sitemap job after an older binary wrote pairs\ngot:\n%+v", got)
 		}
 		page, err := repo.ListSitemapChildren(context.Background(), domain.SitemapQuery{Limit: 10})
@@ -390,7 +373,7 @@ func TestSitemap_Job(t *testing.T) {
 		if got := sitemapTree(t, repo); got != want {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%s", want, got)
 		}
-		if got := sitemapJobState(t, repo); got != (JobState{Name: domain.JobSitemap, Complete: true, Done: 8, Total: 8}) {
+		if got := jobState(t, repo, domain.JobSitemap); got != (JobState{Name: domain.JobSitemap, Complete: true, Done: 8, Total: 8}) {
 			t.Fatalf("\nwanted:\na complete job that added 8 pairs\ngot:\n%+v", got)
 		}
 		if got, want := sitemapTree(t, repo, "application/json"), sitemapTree(t, captured, "application/json"); got != want {
@@ -399,8 +382,7 @@ func TestSitemap_Job(t *testing.T) {
 	})
 
 	t.Run("should rebuild the tree on request", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		for _, pair := range sitemapPairs {
 			capturePair(t, repo, pair.url, pair.contentType, pair.status)
 		}
@@ -436,8 +418,7 @@ func TestSitemap_Job(t *testing.T) {
 
 func TestSitemap_QueryField(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	ids := map[string]uuid.UUID{
 		"user42":  capturePair(t, repo, "https://api.x.com/users/42", "application/json", 200),
 		"orders":  capturePair(t, repo, "https://api.x.com/users/7/orders", "application/json", 200),
@@ -489,8 +470,7 @@ func TestSitemap_QueryField(t *testing.T) {
 
 func TestSitemap_CapturedTree(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	for _, pair := range sitemapPairs {
 		capturePair(t, repo, pair.url, pair.contentType, pair.status)
 	}

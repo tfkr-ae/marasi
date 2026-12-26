@@ -128,36 +128,24 @@ func (i *Interceptor) Pending() []domain.WebSocketMessage {
 // CancelConnection drops and unblocks all pending messages for a connection.
 // It returns the messages it actually removed; one resolved first is not among them.
 func (i *Interceptor) CancelConnection(connectionID uuid.UUID) []domain.WebSocketMessage {
-	i.mu.Lock()
-
-	var cancelled []*pendingInterception
-	for messageID, pending := range i.pending {
-		if pending.message.ConnectionID != connectionID {
-			continue
-		}
-
-		pending.message.Dropped = true
-		cancelled = append(cancelled, pending)
-		delete(i.pending, messageID)
-	}
-
-	i.mu.Unlock()
-
-	messages := make([]domain.WebSocketMessage, 0, len(cancelled))
-	for _, pending := range cancelled {
-		messages = append(messages, pending.message.ToDomain())
-		close(pending.done)
-	}
-	return messages
+	return i.cancel(func(message *Message) bool { return message.ConnectionID == connectionID })
 }
 
 // CancelAll drops and unblocks every pending interception.
 // It returns the messages it actually removed.
 func (i *Interceptor) CancelAll() []domain.WebSocketMessage {
+	return i.cancel(func(*Message) bool { return true })
+}
+
+func (i *Interceptor) cancel(matches func(*Message) bool) []domain.WebSocketMessage {
 	i.mu.Lock()
 
-	cancelled := make([]*pendingInterception, 0, len(i.pending))
+	var cancelled []*pendingInterception
 	for messageID, pending := range i.pending {
+		if !matches(pending.message) {
+			continue
+		}
+
 		pending.message.Dropped = true
 		cancelled = append(cancelled, pending)
 		delete(i.pending, messageID)

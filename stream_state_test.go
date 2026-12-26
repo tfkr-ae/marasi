@@ -2,8 +2,10 @@ package marasi
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"io"
+	"net/textproto"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,9 +20,7 @@ import (
 // storedStreamed is the pair's stored streamed state.
 func storedStreamed(t *testing.T, proxy *Proxy, id uuid.UUID) *domain.StreamedState {
 	t.Helper()
-	if err := proxy.flushDBWrites(); err != nil {
-		t.Fatal(err)
-	}
+	proxy.flushDBWrites()
 	row, err := proxy.TrafficRepo.GetRequestResponseRow(id)
 	if err != nil {
 		t.Fatal(err)
@@ -223,7 +223,11 @@ func TestProxy_JoinedRequestReplays(t *testing.T) {
 		if err != nil {
 			t.Fatalf("JoinedRequest() returned unexpected error: %v", err)
 		}
-		head, err := readHead(joined.Raw)
+		reader := textproto.NewReader(bufio.NewReader(bytes.NewReader(joined.Raw)))
+		if _, err := reader.ReadLine(); err != nil {
+			t.Fatal(err)
+		}
+		head, err := reader.ReadMIMEHeader()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -253,29 +257,3 @@ func TestProxy_JoinedRequestReplays(t *testing.T) {
 		}
 	})
 }
-
-// readHead reads the HTTP/1.1 head of raw.
-func readHead(raw []byte) (textprotoHeader, error) {
-	br := bufio.NewReader(strings.NewReader(string(raw)))
-	if _, err := br.ReadString('\n'); err != nil {
-		return nil, err
-	}
-	header := textprotoHeader{}
-	for {
-		line, err := br.ReadString('\n')
-		if err != nil {
-			return nil, err
-		}
-		line = strings.TrimRight(line, "\r\n")
-		if line == "" {
-			return header, nil
-		}
-		name, value, _ := strings.Cut(line, ":")
-		header[strings.ToLower(strings.TrimSpace(name))] = strings.TrimSpace(value)
-	}
-}
-
-// textprotoHeader is a head's fields by lowercased name.
-type textprotoHeader map[string]string
-
-func (h textprotoHeader) Get(name string) string { return h[strings.ToLower(name)] }

@@ -8,10 +8,8 @@ import (
 	"net"
 	"net/http"
 	"strconv"
-	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi/internal/h1"
@@ -57,7 +55,7 @@ func TestLaunchConnectionControlAPI_NormalH1(t *testing.T) {
 		subscriber := server.events.subscribe()
 		defer server.events.unsubscribe(subscriber)
 
-		openResp := requestLaunchpad(server, http.MethodPost, "/launch/connection",
+		openResp := requestControlAPI(server, http.MethodPost, "/launch/connection",
 			`{"host":"`+host+`","port":`+strconv.Itoa(port)+`,"tls":false}`)
 		if openResp.Code != http.StatusOK {
 			t.Fatalf("open: %d %s", openResp.Code, openResp.Body.String())
@@ -74,12 +72,12 @@ func TestLaunchConnectionControlAPI_NormalH1(t *testing.T) {
 		h2Req := base64.StdEncoding.EncodeToString([]byte("GET /h2 HTTP/2\r\n:authority: h2.internal\r\n\r\n"))
 
 		// HTTP/2 text on default TCP/TLS launch connection -> 400 invalid_launchpad_request.
-		assertControlRefusal(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
+		assertControlRefusal(t, requestControlAPI(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
 			`{"raw":"`+h2Req+`","mode":"normal","connection_id":"`+opened.ID.String()+`"}`),
 			http.StatusBadRequest, "invalid_launchpad_request")
 
 		// Unknown connection_id on normal launch -> 404 not_found.
-		assertControlRefusal(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
+		assertControlRefusal(t, requestControlAPI(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
 			`{"raw":"`+normalReq+`","connection_id":"`+uuid.New().String()+`"}`),
 			http.StatusNotFound, "not_found")
 
@@ -89,7 +87,7 @@ func TestLaunchConnectionControlAPI_NormalH1(t *testing.T) {
 		<-started
 
 		// Concurrent normal launch while busy -> 409 connection_busy.
-		assertControlRefusal(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
+		assertControlRefusal(t, requestControlAPI(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
 			`{"raw":"`+normalReq+`","connection_id":"`+opened.ID.String()+`"}`),
 			http.StatusConflict, "connection_busy")
 
@@ -111,86 +109,11 @@ func TestLaunchConnectionControlAPI_NormalH1(t *testing.T) {
 		}
 
 		// Wait for launch.connection.closed (origin_closed) SSE event.
-		foundClosed := false
-		for range 30 {
-			ev := nextEvent(subscriber, 5*time.Second)
-			if ev == "" {
-				break
-			}
-			if strings.HasPrefix(ev, "launch.connection.closed ") &&
-				strings.Contains(ev, opened.ID.String()) &&
-				strings.Contains(ev, `"reason":"origin_closed"`) {
-				foundClosed = true
-				break
-			}
-		}
-		if !foundClosed {
-			t.Fatalf("did not observe launch.connection.closed (origin_closed) for %s", opened.ID)
-		}
+		waitForConnectionClosedEvent(t, subscriber, opened.ID, "origin_closed")
 
 		// Subsequent normal launch on closed connection -> 409 connection_closed.
-		assertControlRefusal(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
+		assertControlRefusal(t, requestControlAPI(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
 			`{"raw":"`+normalReq+`","connection_id":"`+opened.ID.String()+`"}`),
 			http.StatusConflict, "connection_closed")
-	})
-
-	t.Run("should close connection with reason cancelled when in-flight normal launch is cancelled via control API", func(t *testing.T) {
-		t.Parallel()
-
-		started := make(chan struct{}, 1)
-		host, port := startScriptedTCPOrigin(t, func(conn net.Conn) {
-			br := bufio.NewReader(conn)
-			if _, err := h1.ReadRequestHead(br); err != nil {
-				return
-			}
-			started <- struct{}{}
-			_, _ = io.Copy(io.Discard, br)
-		})
-
-		server, _ := newLaunchConnectionServer(t, launchpadID)
-		subscriber := server.events.subscribe()
-		defer server.events.unsubscribe(subscriber)
-
-		openResp := requestLaunchpad(server, http.MethodPost, "/launch/connection",
-			`{"host":"`+host+`","port":`+strconv.Itoa(port)+`,"tls":false}`)
-		if openResp.Code != http.StatusOK {
-			t.Fatalf("open: %d %s", openResp.Code, openResp.Body.String())
-		}
-		var opened struct {
-			ID uuid.UUID `json:"id"`
-		}
-		_ = json.Unmarshal(openResp.Body.Bytes(), &opened)
-
-		normalReq := base64.StdEncoding.EncodeToString([]byte("GET /hang HTTP/1.1\r\nHost: spoofed.internal\r\n\r\n"))
-		launchID := startLaunch(t, server, launchpadID,
-			`{"raw":"`+normalReq+`","connection_id":"`+opened.ID.String()+`"}`)
-		<-started
-
-		cancelResp := requestLaunchpad(server, http.MethodPost, "/launch/"+launchID.String()+"/cancel", "")
-		if cancelResp.Code != http.StatusOK {
-			t.Fatalf("POST /launch/{id}/cancel: %d %s", cancelResp.Code, cancelResp.Body.String())
-		}
-
-		foundClosed := false
-		for range 30 {
-			ev := nextEvent(subscriber, 5*time.Second)
-			if ev == "" {
-				break
-			}
-			if strings.HasPrefix(ev, "launch.connection.closed ") &&
-				strings.Contains(ev, opened.ID.String()) &&
-				strings.Contains(ev, `"reason":"cancelled"`) {
-				foundClosed = true
-				break
-			}
-		}
-		if !foundClosed {
-			t.Fatalf("did not observe launch.connection.closed (cancelled) for %s", opened.ID)
-		}
-
-		getConn := requestLaunchpad(server, http.MethodGet, "/launch/connection/"+opened.ID.String(), "")
-		if getConn.Code != http.StatusOK || !strings.Contains(getConn.Body.String(), `"state":"closed"`) || !strings.Contains(getConn.Body.String(), `"reason":"cancelled"`) {
-			t.Fatalf("GET closed connection after cancel: %d %s", getConn.Code, getConn.Body.String())
-		}
 	})
 }

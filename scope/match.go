@@ -5,6 +5,7 @@
 package scope
 
 import (
+	"cmp"
 	"net"
 	"net/http"
 	"net/url"
@@ -127,7 +128,7 @@ type snapshot struct {
 
 func compile(rules []domain.ScopeRule, settings domain.ScopeSettings) (*snapshot, error) {
 	sorted := slices.Clone(rules)
-	slices.SortFunc(sorted, func(a, b domain.ScopeRule) int { return compareID(a.ID, b.ID) })
+	slices.SortFunc(sorted, func(a, b domain.ScopeRule) int { return cmp.Compare(a.ID, b.ID) })
 	snap := &snapshot{rules: sorted, settings: settings}
 	for _, rule := range sorted {
 		if !rule.Enabled {
@@ -144,16 +145,6 @@ func compile(rules []domain.ScopeRule, settings domain.ScopeSettings) (*snapshot
 		}
 	}
 	return snap, nil
-}
-
-func compareID(a, b int64) int {
-	switch {
-	case a < b:
-		return -1
-	case a > b:
-		return 1
-	}
-	return 0
 }
 
 func (snap *snapshot) decide(parts Parts) Decision {

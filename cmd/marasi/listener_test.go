@@ -220,13 +220,7 @@ func TestListenerCommand(t *testing.T) {
 		configDir := serviceConfigDir(t)
 		for _, args := range [][]string{
 			{"listener", "start", "extra"},
-			{"listener", "start"},
-			{"listener", "start", "--address", "127.0.0.1"},
-			{"listener", "start", "--port", "0"},
 			{"listener", "stop", "extra"},
-			{"listener", "update"},
-			{"listener", "update", "--address", "127.0.0.1"},
-			{"listener", "update", "--port", "0"},
 			{"listener", "status", "extra"},
 			{"listener", "address", "extra"},
 			{"listener", "start", "--port", "-1"},
@@ -265,59 +259,57 @@ func TestListenerCommand(t *testing.T) {
 	})
 
 	t.Run("should normalize cancellation", func(t *testing.T) {
-		configDir := serviceConfigDir(t)
-		started, release := startBlockingControlAPI(t, configDir, "work")
-		var stdout, stderr bytes.Buffer
-		command := exec.Command(binary, "--config-dir", configDir, "--instance", "work", "listener", "status", "--json")
-		command.Stdout = &stdout
-		command.Stderr = &stderr
-		if err := command.Start(); err != nil {
-			t.Fatalf("starting listener status command: %v", err)
-		}
-		select {
-		case <-started:
-		case <-time.After(5 * time.Second):
-			command.Process.Kill()
-			t.Fatal("listener status request did not reach the control API")
-		}
-		if err := command.Process.Signal(os.Interrupt); err != nil {
-			command.Process.Kill()
-			t.Fatalf("interrupting listener status command: %v", err)
-		}
-		err := command.Wait()
-		close(release)
-		assertJSONCommandError(t, stdout.String(), stderr.String(), err, "context canceled")
+		assertInterruptedCommand(t, binary, "listener", "status")
 	})
 }
 
+// startBlockingControlAPI starts a control API that closes started when a
+// request arrives, and answers it only once its client left and release closed.
 func startBlockingControlAPI(t *testing.T, configDir, name string) (<-chan struct{}, chan<- struct{}) {
 	t.Helper()
-	socketPath, lockPath, err := instanceResourcePaths(configDir, name)
-	if err != nil {
-		t.Fatalf("resolving instance resources: %v", err)
-	}
-	listener, lock, err := claimInstance(socketPath, lockPath)
-	if err != nil {
-		t.Fatalf("claiming instance: %v", err)
-	}
 	started := make(chan struct{})
 	release := make(chan struct{})
-	server := &http.Server{Handler: http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
+	startCannedControlAPIHandler(t, configDir, name, func(_ http.ResponseWriter, request *http.Request) {
 		close(started)
 		<-request.Context().Done()
 		<-release
-	})}
-	go server.Serve(listener)
+	})
 	t.Cleanup(func() {
 		select {
 		case <-release:
 		default:
 			close(release)
 		}
-		server.Close()
-		releaseInstance(listener, socketPath, lock)
 	})
 	return started, release
+}
+
+// assertInterruptedCommand interrupts a --json command while it waits for the
+// control API and requires a cancellation error.
+func assertInterruptedCommand(t *testing.T, binary string, args ...string) {
+	t.Helper()
+	configDir := serviceConfigDir(t)
+	started, release := startBlockingControlAPI(t, configDir, "work")
+	var stdout, stderr bytes.Buffer
+	command := exec.Command(binary, append([]string{"--config-dir", configDir, "--instance", "work", "--json"}, args...)...)
+	command.Stdout = &stdout
+	command.Stderr = &stderr
+	if err := command.Start(); err != nil {
+		t.Fatalf("starting %v: %v", args, err)
+	}
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		command.Process.Kill()
+		t.Fatalf("%v did not reach the control API", args)
+	}
+	if err := command.Process.Signal(os.Interrupt); err != nil {
+		command.Process.Kill()
+		t.Fatalf("interrupting %v: %v", args, err)
+	}
+	err := command.Wait()
+	close(release)
+	assertJSONCommandError(t, stdout.String(), stderr.String(), err, "context canceled")
 }
 
 func TestListenerCommandLifecycle(t *testing.T) {

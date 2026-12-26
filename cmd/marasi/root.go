@@ -102,10 +102,7 @@ func recognizedJSONMode(args []string) bool {
 		}
 
 		flagArg := strings.TrimPrefix(arg, "--")
-		name, value, hasValue := flagArg, "", false
-		if separator := strings.IndexByte(flagArg, '='); separator >= 0 {
-			name, value, hasValue = flagArg[:separator], flagArg[separator+1:], true
-		}
+		name, value, hasValue := strings.Cut(flagArg, "=")
 		flag := command.Flags().Lookup(name)
 		if flag == nil {
 			return requested

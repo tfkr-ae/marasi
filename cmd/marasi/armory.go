@@ -1,8 +1,6 @@
 package main
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,9 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/signal"
 	"strings"
-	"syscall"
 
 	"github.com/spf13/cobra"
 	"github.com/tfkr-ae/marasi/domain"
@@ -399,22 +395,12 @@ func armoryRunFlagsRequest(cmd *cobra.Command) (armoryRunRequest, error) {
 }
 
 func readArmoryRaw(cmd *cobra.Command) (string, error) {
-	if cmd.Flags().Changed("raw-file") {
-		return readArmoryRawFile(armoryRunRawFile)
-	}
-	stdin := cmd.InOrStdin()
-	if file, ok := stdin.(*os.File); ok {
-		info, err := file.Stat()
-		if err != nil {
-			return "", fmt.Errorf("checking stdin: %w", err)
-		}
-		if info.Mode()&os.ModeCharDevice != 0 {
-			return "", errors.New("armory run validate requires --raw-file or piped stdin")
-		}
-	}
-	raw, err := io.ReadAll(stdin)
+	raw, given, err := readFileOrStdin(cmd, "raw-file", armoryRunRawFile, "raw template")
 	if err != nil {
-		return "", fmt.Errorf("reading raw template from stdin: %w", err)
+		return "", err
+	}
+	if !given {
+		return "", errors.New("armory run validate requires --raw-file or piped stdin")
 	}
 	return string(raw), nil
 }
@@ -428,15 +414,12 @@ func readArmoryRawFile(path string) (string, error) {
 }
 
 func runArmoryCommand(cmd *cobra.Command, method, path string, payload any, operation string, human func([]byte, io.Writer) error, successFormat string) error {
-	ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
-	body, err := controlArmoryRequest(ctx, jsonOutput, method, path, payload, operation)
+	body, err := runEntityRequest(cmd, method, path, operation, "Armory request", payload, rejectInstanceStatus)
 	if err != nil {
 		return err
 	}
 	if jsonOutput {
-		_, err = cmd.OutOrStdout().Write(body)
-		return err
+		return writeJSONBody(cmd, body)
 	}
 	if human != nil {
 		return human(body, cmd.OutOrStdout())
@@ -453,25 +436,6 @@ func runArmoryCommand(cmd *cobra.Command, method, path string, payload any, oper
 	return err
 }
 
-func controlArmoryRequest(ctx context.Context, asJSON bool, method, path string, payload any, operation string) ([]byte, error) {
-	var requestBody io.Reader
-	if payload != nil {
-		encoded, err := json.Marshal(payload)
-		if err != nil {
-			return nil, fmt.Errorf("encoding Armory request: %w", err)
-		}
-		requestBody = bytes.NewReader(encoded)
-	}
-	response, err := callInstance(ctx, method, path, "application/json", requestBody)
-	if err != nil {
-		return nil, err
-	}
-	if err := rejectInstanceStatus(operation, response, asJSON); err != nil {
-		return nil, err
-	}
-	return response.Body, nil
-}
-
 func writeArmoryTemplateListHuman(body []byte, stdout io.Writer) error {
 	var response struct {
 		Items []struct {
@@ -485,11 +449,17 @@ func writeArmoryTemplateListHuman(body []byte, stdout io.Writer) error {
 	}
 	for index, item := range response.Items {
 		if index > 0 {
-			fmt.Fprintln(stdout)
+			if _, err := fmt.Fprintln(stdout); err != nil {
+				return err
+			}
 		}
-		fmt.Fprintf(stdout, "id: %s\nname: %s\n", item.ID, item.Name)
+		if _, err := fmt.Fprintf(stdout, "id: %s\nname: %s\n", item.ID, item.Name); err != nil {
+			return err
+		}
 		if item.Framing != "" {
-			fmt.Fprintf(stdout, "framing: %s\n", item.Framing)
+			if _, err := fmt.Fprintf(stdout, "framing: %s\n", item.Framing); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -527,7 +497,9 @@ func writeArmoryRunListHuman(body []byte, stdout io.Writer) error {
 	}
 	for index, run := range response.Items {
 		if index > 0 {
-			fmt.Fprintln(stdout)
+			if _, err := fmt.Fprintln(stdout); err != nil {
+				return err
+			}
 		}
 		if err := writeArmoryRunFields(stdout, run); err != nil {
 			return err
@@ -558,7 +530,9 @@ func writeArmoryFailedAttemptsHuman(body []byte, stdout io.Writer) error {
 	}
 	for index, attempt := range response.Items {
 		if index > 0 {
-			fmt.Fprintln(stdout)
+			if _, err := fmt.Fprintln(stdout); err != nil {
+				return err
+			}
 		}
 		payloads := make([]string, len(attempt.Payloads))
 		for i, payload := range attempt.Payloads {

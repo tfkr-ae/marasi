@@ -3,14 +3,13 @@ package streamorigin
 import (
 	"bytes"
 	"compress/gzip"
-	"compress/zlib"
 	"io"
 	"strings"
 
 	"github.com/tfkr-ae/marasi/internal/conformance/h2"
 )
 
-// A body whose head names a gzip or deflate Content-Encoding is compressed
+// A body whose head names a gzip Content-Encoding is compressed
 // as a whole by its sender, which flushes its compressor after each stream
 // message so the receiver can read each as it arrives. The recording cuts
 // the inflated body into stream messages, so a proxy that compresses the
@@ -18,52 +17,31 @@ import (
 // the compressed bytes are recorded whole at the end, as a KindCoded
 // arrival, where a proxy that terminates the coding on each leg differs.
 
-// contentCoding is the coding a Content-Encoding value names, when the
-// suite compresses with it: "gzip", "deflate" or "".
-func contentCoding(value string) string {
-	switch coding := strings.ToLower(strings.TrimSpace(value)); coding {
-	case "gzip", "deflate":
-		return coding
-	}
-	return ""
-}
-
-// headCoding is the coding a header section's Content-Encoding names.
-func headCoding(fields []h2.Field) string {
+// gzipped reports whether a header section's Content-Encoding is gzip.
+func gzipped(fields []h2.Field) bool {
 	for _, f := range fields {
 		if strings.EqualFold(f.Name, "content-encoding") {
-			return contentCoding(f.Value)
+			return strings.EqualFold(strings.TrimSpace(f.Value), "gzip")
 		}
 	}
-	return ""
+	return false
 }
 
-// compressor is the writer side of gzip and zlib.
-type compressor interface {
-	io.Writer
-	Flush() error
-	Close() error
-}
-
-// codingSender compresses the messages a side sends when its head names a
-// coding, flushing after each and ending the compressed stream with the
+// codingSender compresses the messages a side sends when its head names
+// gzip, flushing after each and ending the compressed stream with the
 // body.
 type codingSender struct {
 	sender
 	buf bytes.Buffer
-	w   compressor
+	w   *gzip.Writer
 }
 
 func (c *codingSender) head(fields []h2.Field, end bool) error {
-	switch headCoding(fields) {
-	case "gzip":
-		w := gzip.NewWriter(&c.buf)
+	if gzipped(fields) {
+		c.w = gzip.NewWriter(&c.buf)
 		// A name in the header makes the sender's bytes its own: a proxy
 		// that compresses again writes none.
-		w.Name = "origin"
-		c.w = w
-	case "deflate":
-		c.w = zlib.NewWriter(&c.buf)
+		c.w.Name = "origin"
 	}
 	return c.sender.head(fields, end)
 }
@@ -83,16 +61,10 @@ func (c *codingSender) message(data []byte, end bool) error {
 	return c.sender.message(out, end)
 }
 
-// inflated is what coded inflates to so far with coding: a stream not yet
-// ended inflates as far as its bytes go.
-func inflated(coding string, coded []byte) []byte {
-	var r io.Reader
-	var err error
-	if coding == "gzip" {
-		r, err = gzip.NewReader(bytes.NewReader(coded))
-	} else {
-		r, err = zlib.NewReader(bytes.NewReader(coded))
-	}
+// inflated is what coded inflates to so far: a stream not yet ended
+// inflates as far as its bytes go.
+func inflated(coded []byte) []byte {
+	r, err := gzip.NewReader(bytes.NewReader(coded))
 	if err != nil {
 		return nil
 	}

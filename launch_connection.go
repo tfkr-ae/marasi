@@ -682,40 +682,11 @@ func (lc *launchConnection) launchHeaderMetadata() map[string]any {
 	return meta
 }
 
-func launchedRequestWithMetadata(request *rawRequest, launch domain.Launch, extra map[string]any) (*domain.ProxyRequest, error) {
-	metadata := make(map[string]any, len(extra)+3)
-	setLaunchMetadata(metadata, launch)
-	if request.target != nil {
-		metadata["target"] = request.target.Metadata()
-	}
-	maps.Copy(metadata, extra)
-	launched, err := NewProxyRequest(&Pair{
-		Request:      request.view,
-		requestWire:  request.wire(),
-		ID:           launch.ID,
-		Metadata:     metadata,
-		Timing:       PairTiming{Requested: time.Now()},
-		requestState: requestState{pinnedConnection: true},
-	})
-	if err != nil {
-		return nil, fmt.Errorf("recording launched request: %w", err)
-	}
-	return launched, nil
-}
-
 // recordMetadata copies connection, target, waypoint, and origin TLS/route
 // metadata from lc onto pair.
 func (lc *launchConnection) recordMetadata(pair *Pair) {
 	if pair.Metadata != nil {
-		pair.Metadata["connection_id"] = lc.meta.ID.String()
-		pair.Metadata["target"] = lc.meta.Target.Metadata()
-		if lc.meta.NegotiatedALPN != nil {
-			pair.Metadata[negotiatedALPNMetadataKey] = *lc.meta.NegotiatedALPN
-		}
-		if lc.waypointOverride != "" {
-			pair.Metadata["original_host"] = lc.waypointOriginal
-			pair.Metadata["override_host"] = lc.waypointOverride
-		}
+		maps.Copy(pair.Metadata, lc.launchHeaderMetadata())
 	}
 	if lc.conn != nil {
 		recordOriginConn(pair, lc.conn)

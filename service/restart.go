@@ -204,7 +204,6 @@ func (s *Server) serveRestart(w http.ResponseWriter, r *http.Request) {
 					fmt.Fprintln(s.control.logWriter, err)
 				}
 			}
-			controlSocket = nil
 			handover.ProxyListenerSocket = nil
 			handover.ControlListenerSocket = nil
 			successor, stepErr = start(ctx, handover)

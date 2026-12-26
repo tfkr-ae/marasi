@@ -78,7 +78,7 @@ func TestMessageIndexMigration(t *testing.T) {
 			t.Fatalf("\nwanted:\nmessage_index deletemerge 0\ngot:\n%q, %v", deletemerge, err)
 		}
 
-		// Seed rows in all three tables plus a background_job row, then migrate down to 37.
+		// Seed rows in all three tables, then migrate down to 38.
 		reqID, err := uuid.NewV7()
 		if err != nil {
 			t.Fatal(err)
@@ -112,7 +112,7 @@ func TestMessageIndexMigration(t *testing.T) {
 			t.Fatalf("closing db: %v", err)
 		}
 
-		// Migrate down one version (to 37) and verify cleanup.
+		// Migrate down one version (to 38) and verify cleanup.
 		raw, err := sqlx.Connect("sqlite", path+"?_pragma=foreign_keys(1)")
 		if err != nil {
 			t.Fatalf("connecting raw: %v", err)
@@ -156,7 +156,7 @@ func TestMessageIndexMigration(t *testing.T) {
 			t.Fatalf("closing raw: %v", err)
 		}
 
-		// Re-open with db.New to verify migrating back up to 38 succeeds cleanly.
+		// Re-open with db.New to verify migrating back up to 39 succeeds cleanly.
 		reopened, err := New(path, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		if err != nil {
 			t.Fatalf("reopening after down migration: %v", err)

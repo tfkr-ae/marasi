@@ -2,11 +2,9 @@ package service
 
 import (
 	"bytes"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"strings"
@@ -56,23 +54,23 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 	mux.HandleFunc("GET /finding", func(w http.ResponseWriter, r *http.Request) {
 		repo, err := proxy.GetReportingRepo()
 		if err != nil {
-			writeFindingError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		full, ok := parseFullListQuery(r)
 		if !ok {
-			writeFindingError(w, r, http.StatusBadRequest, "bad_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
 			return
 		}
 		findings, err := repo.ListFindings()
 		if err != nil {
-			writeFindingError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		if full {
 			members, err := repo.ListFindingRequests()
 			if err != nil {
-				writeFindingError(w, r, http.StatusInternalServerError, "internal_server_error")
+				writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 				return
 			}
 			items := make([]findingDetail, 0, len(findings))
@@ -99,12 +97,12 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 	mux.HandleFunc("POST /finding", func(w http.ResponseWriter, r *http.Request) {
 		mutation, requests, err := decodeFindingMutation(r)
 		if err != nil || mutation.Title == nil || *mutation.Title == "" {
-			writeFindingError(w, r, http.StatusBadRequest, "invalid_finding_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_finding_request")
 			return
 		}
 		repo, err := proxy.GetReportingRepo()
 		if err != nil {
-			writeFindingError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		if mutation.TestCaseIDSet && mutation.TestCaseID != nil && !findingTestCaseExists(w, r, repo, *mutation.TestCaseID) {
@@ -115,25 +113,25 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 		}
 		id, err := uuid.NewV7()
 		if err != nil {
-			writeFindingError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		if requests == nil {
 			requests = []uuid.UUID{}
 		}
 		finding := &domain.Finding{ID: id, Title: *mutation.Title, Requests: requests, Artifacts: []*domain.ArtifactMetadata{}}
-		if err := scoreFindingCVSS(&mutation, finding); err != nil {
-			writeFindingCVSSRefusal(w, r, err)
+		if refusal := scoreFindingCVSS(&mutation, finding); refusal != nil {
+			writeRefusal(w, r, http.StatusBadRequest, refusal.code, refusal.message)
 			return
 		}
 		applyFindingMutation(finding, mutation)
 		if err := repo.SaveFinding(finding); err != nil {
-			writeFindingError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		finding, err = repo.GetFinding(id)
 		if err != nil {
-			writeFindingError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		response := findingResponseFromDomain(finding)
@@ -145,58 +143,58 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 	})
 
 	mux.HandleFunc("GET /finding/{id}", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseFindingID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
 		repo, err := proxy.GetReportingRepo()
 		if err != nil {
-			writeFindingError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		finding, err := repo.GetFinding(id)
 		if err != nil {
-			writeFindingRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		members, err := repo.GetFindingRequests(id)
 		if err != nil {
-			writeFindingError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		writeJSON(w, r, http.StatusOK, findingDetailFromDomain(finding, members))
 	})
 
 	mux.HandleFunc("POST /finding/{id}/traffic", func(w http.ResponseWriter, r *http.Request) {
-		findingID, ok := parseFindingID(w, r)
+		findingID, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
 		requestID, err := decodeTrafficLink(r)
 		if err != nil {
-			writeFindingError(w, r, http.StatusBadRequest, "invalid_finding_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_finding_request")
 			return
 		}
 		repo, err := proxy.GetReportingRepo()
 		if err != nil {
-			writeFindingError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		if _, err := repo.GetFinding(findingID); err != nil {
-			writeFindingRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		trafficRepo, err := proxy.GetTrafficRepo()
 		if err != nil {
-			writeFindingError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		if _, err := trafficRepo.GetRequestResponseRow(requestID); err != nil {
-			writeFindingError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		if err := repo.LinkRequestToFinding(findingID, requestID); err != nil {
-			writeFindingRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		response := findingTrafficResponse{FindingID: findingID, ID: requestID}
@@ -205,26 +203,25 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 	})
 
 	mux.HandleFunc("DELETE /finding/{id}/traffic/{request_id}", func(w http.ResponseWriter, r *http.Request) {
-		findingID, ok := parseFindingID(w, r)
+		findingID, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
-		requestID, err := uuid.Parse(r.PathValue("request_id"))
-		if err != nil {
-			writeFindingError(w, r, http.StatusBadRequest, "bad_request")
+		requestID, ok := parsePathID(w, r, "request_id")
+		if !ok {
 			return
 		}
 		repo, err := proxy.GetReportingRepo()
 		if err != nil {
-			writeFindingError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		if _, err := repo.GetFinding(findingID); err != nil {
-			writeFindingRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		if err := repo.UnlinkRequestFromFinding(findingID, requestID); err != nil {
-			writeFindingRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		response := findingTrafficResponse{FindingID: findingID, ID: requestID}
@@ -233,39 +230,39 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 	})
 
 	mux.HandleFunc("POST /finding/{id}", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseFindingID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
 		mutation, requests, err := decodeFindingMutation(r)
 		if err != nil || requests != nil || mutation.Title != nil && *mutation.Title == "" {
-			writeFindingError(w, r, http.StatusBadRequest, "invalid_finding_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_finding_request")
 			return
 		}
 		repo, err := proxy.GetReportingRepo()
 		if err != nil {
-			writeFindingError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		finding, err := repo.GetFinding(id)
 		if err != nil {
-			writeFindingRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		if mutation.TestCaseIDSet && mutation.TestCaseID != nil && !findingTestCaseExists(w, r, repo, *mutation.TestCaseID) {
 			return
 		}
-		if err := scoreFindingCVSS(&mutation, finding); err != nil {
-			writeFindingCVSSRefusal(w, r, err)
+		if refusal := scoreFindingCVSS(&mutation, finding); refusal != nil {
+			writeRefusal(w, r, http.StatusBadRequest, refusal.code, refusal.message)
 			return
 		}
 		if err := repo.UpdateFinding(id, mutation); err != nil {
-			writeFindingRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		finding, err = repo.GetFinding(id)
 		if err != nil {
-			writeFindingRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		response := findingResponseFromDomain(finding)
@@ -274,21 +271,21 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 	})
 
 	mux.HandleFunc("DELETE /finding/{id}", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseFindingID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
 		repo, err := proxy.GetReportingRepo()
 		if err != nil {
-			writeFindingError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		if _, err := repo.GetFinding(id); err != nil {
-			writeFindingRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		if err := repo.DeleteFinding(id); err != nil {
-			writeFindingRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		response := struct {
@@ -302,15 +299,8 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 // decodeFindingMutation reads a finding create or update body. requests is
 // nil unless the body sends "requests", which only a create takes.
 func decodeFindingMutation(r *http.Request) (findingMutation, []uuid.UUID, error) {
-	if r.Body == nil {
-		return findingMutation{}, nil, errors.New("invalid finding request")
-	}
-	decoder := json.NewDecoder(r.Body)
 	var fields map[string]json.RawMessage
-	if err := decoder.Decode(&fields); err != nil || fields == nil {
-		return findingMutation{}, nil, errors.New("invalid finding request")
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+	if r.Body == nil || !decodeStrictJSON(r.Body, &fields) || fields == nil {
 		return findingMutation{}, nil, errors.New("invalid finding request")
 	}
 	var mutation findingMutation
@@ -403,15 +393,13 @@ type findingCVSSRefusal struct {
 	code, message string
 }
 
-func (e *findingCVSSRefusal) Error() string { return e.message }
-
 // scoreFindingCVSS normalizes the vector a create or update leaves the
 // finding with and works out its score, so every client stores a vector the
 // app can read and a score that agrees with it. It sets both fields on
 // mutation whenever either is sent, so the pair is written together. A sent
 // score must match the vector's; an empty vector means unscored, score 0.
 // current is the finding as stored, or the new finding on create.
-func scoreFindingCVSS(mutation *findingMutation, current *domain.Finding) error {
+func scoreFindingCVSS(mutation *findingMutation, current *domain.Finding) *findingCVSSRefusal {
 	if mutation.CVSSVector == nil && mutation.CVSSScore == nil {
 		return nil
 	}
@@ -441,14 +429,6 @@ func scoreFindingCVSS(mutation *findingMutation, current *domain.Finding) error 
 	}
 	mutation.CVSSVector, mutation.CVSSScore = &normalized, &score
 	return nil
-}
-
-func writeFindingCVSSRefusal(w http.ResponseWriter, r *http.Request, err error) {
-	if refusal, ok := errors.AsType[*findingCVSSRefusal](err); ok {
-		writeRefusal(w, r, http.StatusBadRequest, refusal.code, refusal.message)
-		return
-	}
-	writeFindingError(w, r, http.StatusInternalServerError, "internal_server_error")
 }
 
 func applyFindingMutation(finding *domain.Finding, mutation findingMutation) {
@@ -490,45 +470,14 @@ func findingDetailFromDomain(finding *domain.Finding, members []*domain.RequestR
 	return findingDetail{
 		findingResponse: findingResponseFromDomain(finding),
 		Items:           trafficSummariesFromDomain(members),
-		Artifacts:       artifactResponsesForFinding(finding),
+		Artifacts:       artifactResponses(finding.Artifacts, nil, &finding.ID),
 	}
 }
 
 func findingTestCaseExists(w http.ResponseWriter, r *http.Request, repo domain.ReportingRepository, id uuid.UUID) bool {
 	if _, err := repo.GetTestCase(id); err != nil {
-		writeFindingRepositoryError(w, r, err)
+		writeRepositoryError(w, r, err)
 		return false
 	}
 	return true
-}
-
-func parseFindingID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
-	id, err := uuid.Parse(r.PathValue("id"))
-	if err != nil {
-		writeFindingError(w, r, http.StatusBadRequest, "bad_request")
-		return uuid.Nil, false
-	}
-	return id, true
-}
-
-func writeFindingError(w http.ResponseWriter, r *http.Request, status int, code string) {
-	writeJSON(w, r, status, struct {
-		Error string `json:"error"`
-	}{Error: code})
-}
-
-func writeFindingRepositoryError(w http.ResponseWriter, r *http.Request, err error) {
-	if errors.Is(err, domain.ErrReportingAlreadyLinked) {
-		writeFindingError(w, r, http.StatusConflict, "already_linked")
-		return
-	}
-	if errors.Is(err, domain.ErrReportingNotLinked) {
-		writeFindingError(w, r, http.StatusNotFound, "not_found")
-		return
-	}
-	if errors.Is(err, sql.ErrNoRows) {
-		writeFindingError(w, r, http.StatusNotFound, "not_found")
-		return
-	}
-	writeFindingError(w, r, http.StatusInternalServerError, "internal_server_error")
 }

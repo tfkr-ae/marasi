@@ -12,13 +12,9 @@ import (
 // compressed with encoding (grpc-encoding).
 func startCompressedCall(t *testing.T, encoding string, configure ...func(*Proxy)) grpcCall {
 	t.Helper()
-	origin := newH2TestOrigin(t)
-	addr, captured, ca := serveH1EngineMITMProxy(t, configure...)
-	client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
-	upstream := origin.accept(t)
-	client.headers(1, false, ":method", "POST", ":scheme", "https", ":authority", origin.addr, ":path", "/test.Echo/PingPong",
-		"content-type", "application/grpc", "te", "trailers", "grpc-encoding", encoding, "grpc-accept-encoding", "gzip")
-	return grpcCall{client: client, upstream: upstream, id: upstream.nthStream(t, 0), proxy: proxyOf(t, addr), captured: captured}
+	return startCall(t, "/test.Echo/PingPong", []string{
+		"content-type", "application/grpc", "te", "trailers", "grpc-encoding", encoding, "grpc-accept-encoding", "gzip",
+	}, configure...)
 }
 
 func TestH2Engine_CompressedStreamMessages(t *testing.T) {

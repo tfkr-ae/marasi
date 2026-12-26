@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"slices"
 	"time"
@@ -159,51 +160,29 @@ func (proxy *Proxy) startLaunch(options domain.LaunchOptions) (*launchEntry, err
 		return nil, fmt.Errorf("unsupported launch mode %q", mode)
 	}
 
-	var target *domain.LaunchTarget
-	useHTTPS := options.UseHTTPS
-	if options.Target != nil {
-		normalized, err := options.Target.Normalize()
-		if err != nil {
-			return nil, err
-		}
-		target = &normalized
-		useHTTPS = normalized.TLS
-	}
-
-	request, err := readRawRequestWithTarget(string(options.Raw), useHTTPS, target)
+	request, err := readRawRequestWithTarget(string(options.Raw), options.UseHTTPS, options.Target)
 	if err != nil {
 		return nil, err
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	entry, err := proxy.registerLaunch(options.LaunchpadID, cancel)
+	ctx, entry, err := proxy.registerLaunchedRequest(options.LaunchpadID, request, nil)
 	if err != nil {
-		cancel()
 		return nil, err
 	}
-	launched, err := launchedRequest(request, entry.launch)
-	if err != nil {
-		proxy.removeLaunch(entry.launch.ID)
-		cancel()
-		return nil, err
-	}
-	proxy.launchMu.Lock()
-	entry.launched = launched
-	proxy.launchMu.Unlock()
 
 	var internal [][2]string
 	headerMetadata := make(map[string]any)
 	if marasiws.IsUpgradeRequest(request.view) {
 		headerMetadata["websocket.held_by"] = "launchpad"
 	}
-	if target != nil {
-		headerMetadata["target"] = target.Metadata()
+	if request.target != nil {
+		headerMetadata["target"] = request.target.Metadata()
 	}
 	if len(headerMetadata) > 0 {
 		encoded, err := json.Marshal(headerMetadata)
 		if err != nil {
 			proxy.removeLaunch(entry.launch.ID)
-			cancel()
+			entry.cancel()
 			return nil, fmt.Errorf("encoding launch metadata: %w", err)
 		}
 		internal = append(internal, [2]string{metadataHeader, string(encoded)})
@@ -217,21 +196,46 @@ func (proxy *Proxy) startLaunch(options domain.LaunchOptions) (*launchEntry, err
 	return entry, nil
 }
 
+// registerLaunchedRequest registers a launch of request and records the
+// request on its entry, with extra added to its metadata. It returns the
+// context the entry's cancel ends.
+func (proxy *Proxy) registerLaunchedRequest(launchpadID uuid.UUID, request *rawRequest, extra map[string]any) (context.Context, *launchEntry, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	entry, err := proxy.registerLaunch(launchpadID, cancel)
+	if err != nil {
+		cancel()
+		return nil, nil, err
+	}
+	launched, err := launchedRequest(request, entry.launch, extra)
+	if err != nil {
+		proxy.removeLaunch(entry.launch.ID)
+		cancel()
+		return nil, nil, err
+	}
+	proxy.launchMu.Lock()
+	entry.launched = launched
+	proxy.launchMu.Unlock()
+	return ctx, entry, nil
+}
+
 // launchedRequest records a launch's request as it was typed, with its
 // Content-Length recalculated and before any internal field is added, under
-// the launch id.
-func launchedRequest(request *rawRequest, launch domain.Launch) (*domain.ProxyRequest, error) {
+// the launch id. The request keeps the host it was typed with, whatever
+// waypoint extra records.
+func launchedRequest(request *rawRequest, launch domain.Launch, extra map[string]any) (*domain.ProxyRequest, error) {
 	metadata := make(map[string]any)
 	setLaunchMetadata(metadata, launch)
 	if request.target != nil {
 		metadata["target"] = request.target.Metadata()
 	}
+	maps.Copy(metadata, extra)
 	launched, err := NewProxyRequest(&Pair{
-		Request:     request.view,
-		requestWire: request.wire(),
-		ID:          launch.ID,
-		Metadata:    metadata,
-		Timing:      PairTiming{Requested: time.Now()},
+		Request:      request.view,
+		requestWire:  request.wire(),
+		ID:           launch.ID,
+		Metadata:     metadata,
+		Timing:       PairTiming{Requested: time.Now()},
+		requestState: requestState{pinnedConnection: true},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("recording launched request: %w", err)
@@ -517,9 +521,6 @@ func (proxy *Proxy) recordLaunchFailure(id uuid.UUID, reason domain.LaunchReason
 // loop check, is claimed here. A second claim of a launch was refused by Setup, so it cannot
 // claim the launch again here and cannot fail the launch it named.
 func (proxy *Proxy) recordLaunchDropped(pair *Pair) {
-	if pair == nil {
-		return
-	}
 	id := pair.ID
 	if id == uuid.Nil {
 		launchID := pair.requestedLaunch

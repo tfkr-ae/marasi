@@ -5,7 +5,6 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -19,7 +18,6 @@ import (
 	"golang.org/x/net/http2/h2c"
 
 	"github.com/tfkr-ae/marasi"
-	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
@@ -62,16 +60,7 @@ func TestProjectLifecycle_StreamedPairs(t *testing.T) {
 		); err != nil {
 			t.Fatalf("installing the pipeline: %v", err)
 		}
-		listener, err := proxy.GetListener("127.0.0.1", "0")
-		if err != nil {
-			t.Fatalf("creating the proxy listener: %v", err)
-		}
-		served := make(chan error, 1)
-		go func() { served <- proxy.Serve(listener) }()
-		t.Cleanup(func() {
-			_ = proxy.CloseTransport()
-			<-served
-		})
+		listener := serveProjectProxy(t, proxy)
 		proxyAddr := listener.Addr().String()
 		client := &http.Client{Transport: &http2.Transport{
 			AllowHTTP: true,
@@ -132,11 +121,7 @@ func TestProjectLifecycle_StreamedPairs(t *testing.T) {
 		if messages, _, err := proxy.StreamRepo.ListStreamMessages(pairID, nil, 100); err != nil || len(messages) != 0 {
 			t.Fatalf("the second project's stream messages for the pair\nwanted:\nnone\ngot:\n%d (%v)", len(messages), err)
 		}
-		connection, err := db.New(first, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		if err != nil {
-			t.Fatalf("reopening the first project: %v", err)
-		}
-		repository := db.NewProxyRepo(connection)
+		repository := openTestRepository(t, first)
 		defer repository.Close()
 		messages, _, err := repository.ListStreamMessages(pairID, nil, 100)
 		if err != nil || len(messages) != 2 {

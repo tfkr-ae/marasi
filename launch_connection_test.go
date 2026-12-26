@@ -30,25 +30,14 @@ func TestProxy_LaunchConnection_OpenListGetCloseAndEvents(t *testing.T) {
 		_, _ = io.Copy(io.Discard, conn)
 	})
 
-	var (
-		mu     sync.Mutex
-		opened []domain.LaunchConnection
-		closed []domain.LaunchConnection
-	)
 	openedCh := make(chan domain.LaunchConnection, 4)
 	closedCh := make(chan domain.LaunchConnection, 4)
 
 	h := startLaunchHarness(t,
 		WithLaunchConnectionOpenedHandler(func(lc domain.LaunchConnection) {
-			mu.Lock()
-			opened = append(opened, lc)
-			mu.Unlock()
 			openedCh <- lc
 		}),
 		WithLaunchConnectionClosedHandler(func(lc domain.LaunchConnection) {
-			mu.Lock()
-			closed = append(closed, lc)
-			mu.Unlock()
 			closedCh <- lc
 		}),
 	)
@@ -1140,67 +1129,69 @@ func TestProxy_LaunchConnection_ConcurrencyAndRouteEnforcement(t *testing.T) {
 		}
 	})
 
-	t.Run("should fail closed with route_swapped on raw launch after upstream proxy config edit", func(t *testing.T) {
-		t.Parallel()
-		var originHits atomic.Int32
-		origin := newScriptedRawOrigin(t, func(conn net.Conn, _ chan<- []byte) {
-			br := bufio.NewReader(conn)
-			for {
-				if _, err := h1.ReadRequestHead(br); err != nil {
-					return
+	for _, mode := range []domain.LaunchMode{domain.LaunchModeNormal, domain.LaunchModeRaw} {
+		t.Run("should fail closed with route_swapped on "+string(mode)+" launch after upstream proxy config edit", func(t *testing.T) {
+			t.Parallel()
+			var originHits atomic.Int32
+			origin := newScriptedRawOrigin(t, func(conn net.Conn, _ chan<- []byte) {
+				br := bufio.NewReader(conn)
+				for {
+					if _, err := h1.ReadRequestHead(br); err != nil {
+						return
+					}
+					originHits.Add(1)
+					if _, err := io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"); err != nil {
+						return
+					}
 				}
-				originHits.Add(1)
-				if _, err := io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"); err != nil {
-					return
-				}
+			})
+			upstream := upstreamtest.NewHTTP(t)
+			h := startLaunchHarness(t)
+			cfg, err := ReadConfig(h.proxy.ConfigDir)
+			if err != nil {
+				t.Fatalf("ReadConfig: %v", err)
+			}
+			if err := cfg.AddUpstreamProxy(UpstreamProxyConfig{Name: "corp", URL: upstream.URL("http", "", "")}); err != nil {
+				t.Fatalf("AddUpstreamProxy: %v", err)
+			}
+			h.proxy.SelectUpstreamProxy("corp")
+
+			lc, err := h.proxy.OpenLaunchConnection(context.Background(), domain.LaunchConnectionOptions{
+				Target: domain.LaunchTarget{Host: origin.host, Port: origin.port, TLS: false},
+			})
+			if err != nil {
+				t.Fatalf("OpenLaunchConnection: %v", err)
+			}
+			connID := lc.ID
+
+			// Edit marasi_config.yaml by removing "corp" without calling SelectUpstreamProxy.
+			// Ensure file mtime/size changes so routeResolver detects the edit.
+			cfg, err = ReadConfig(h.proxy.ConfigDir)
+			if err != nil {
+				t.Fatalf("ReadConfig before remove: %v", err)
+			}
+			if err := cfg.RemoveUpstreamProxy("corp"); err != nil {
+				t.Fatalf("RemoveUpstreamProxy: %v", err)
+			}
+
+			_, err = h.proxy.LaunchSyncWithOptions(context.Background(), domain.LaunchOptions{
+				Raw:          []byte("GET /retired HTTP/1.1\r\nHost: x\r\n\r\n"),
+				LaunchpadID:  h.launchpadID,
+				Mode:         mode,
+				ConnectionID: &connID,
+			})
+			if !errors.Is(err, domain.ErrLaunchConnectionClosed) {
+				t.Fatalf("\nwanted:\n%v\ngot:\n%v", domain.ErrLaunchConnectionClosed, err)
+			}
+			got, getErr := h.proxy.GetLaunchConnection(connID)
+			if getErr != nil || got.State != domain.LaunchConnectionClosed || got.Reason != domain.LaunchConnectionReasonRouteSwapped {
+				t.Fatalf("\nwanted:\nclosed (route_swapped)\ngot:\n%+v err=%v", got, getErr)
+			}
+			if hits := originHits.Load(); hits != 0 {
+				t.Fatalf("retired route must not receive any request, got %d hits", hits)
 			}
 		})
-		upstream := upstreamtest.NewHTTP(t)
-		h := startLaunchHarness(t)
-		cfg, err := ReadConfig(h.proxy.ConfigDir)
-		if err != nil {
-			t.Fatalf("ReadConfig: %v", err)
-		}
-		if err := cfg.AddUpstreamProxy(UpstreamProxyConfig{Name: "corp", URL: upstream.URL("http", "", "")}); err != nil {
-			t.Fatalf("AddUpstreamProxy: %v", err)
-		}
-		h.proxy.SelectUpstreamProxy("corp")
-
-		lc, err := h.proxy.OpenLaunchConnection(context.Background(), domain.LaunchConnectionOptions{
-			Target: domain.LaunchTarget{Host: origin.host, Port: origin.port, TLS: false},
-		})
-		if err != nil {
-			t.Fatalf("OpenLaunchConnection: %v", err)
-		}
-		connID := lc.ID
-
-		// Edit marasi_config.yaml by removing "corp" without calling SelectUpstreamProxy.
-		// Ensure file mtime/size changes so routeResolver detects the edit.
-		cfg, err = ReadConfig(h.proxy.ConfigDir)
-		if err != nil {
-			t.Fatalf("ReadConfig before remove: %v", err)
-		}
-		if err := cfg.RemoveUpstreamProxy("corp"); err != nil {
-			t.Fatalf("RemoveUpstreamProxy: %v", err)
-		}
-
-		_, err = h.proxy.LaunchSyncWithOptions(context.Background(), domain.LaunchOptions{
-			Raw:          []byte("GET /retired HTTP/1.1\r\nHost: x\r\n\r\n"),
-			LaunchpadID:  h.launchpadID,
-			Mode:         domain.LaunchModeRaw,
-			ConnectionID: &connID,
-		})
-		if !errors.Is(err, domain.ErrLaunchConnectionClosed) {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", domain.ErrLaunchConnectionClosed, err)
-		}
-		got, getErr := h.proxy.GetLaunchConnection(connID)
-		if getErr != nil || got.State != domain.LaunchConnectionClosed || got.Reason != domain.LaunchConnectionReasonRouteSwapped {
-			t.Fatalf("\nwanted:\nclosed (route_swapped)\ngot:\n%+v err=%v", got, getErr)
-		}
-		if hits := originHits.Load(); hits != 0 {
-			t.Fatalf("retired route must not receive any request, got %d hits", hits)
-		}
-	})
+	}
 
 	t.Run("should not register a launch connection when CloseLaunchConnections interrupts an in-flight dial", func(t *testing.T) {
 		t.Parallel()

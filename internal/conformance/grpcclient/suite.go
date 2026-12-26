@@ -50,15 +50,12 @@ const Target = "grpc-java"
 // TargetHost is the interop server's name in CONNECT and its certificate.
 const TargetHost = "grpc.test"
 
+// caseLimit is how long a case's client may run before it is stopped and
+// the case recorded as TimedOut.
+const caseLimit = 30 * time.Second
+
 // Suite is the grpc-client conformance suite.
-type Suite struct {
-	// Limit is how long a case's client may run before it is stopped and
-	// the case recorded as TimedOut; zero means 30 seconds.
-	Limit time.Duration
-	// Settle is how long the shim watches the server after the client
-	// leaves; zero means the shim's default.
-	Settle time.Duration
-}
+type Suite struct{}
 
 var (
 	_ conformance.Suite        = Suite{}
@@ -118,11 +115,11 @@ func (s Suite) Execute(ctx context.Context, job conformance.Job) (conformance.Re
 	if err := os.MkdirAll(job.Dir, 0o755); err != nil {
 		return nil, err
 	}
-	goClient, err := installGoClient(ctx, job.Dir, log)
+	goClient, err := conformance.GoInstall(ctx, job.Dir, GoInterop, "client", log)
 	if err != nil {
 		return nil, err
 	}
-	if err := buildImage(ctx, log); err != nil {
+	if _, err := s.BuildImage(ctx, log); err != nil {
 		return nil, err
 	}
 	config, err := shimTLS(job)
@@ -149,7 +146,7 @@ func (s Suite) Execute(ctx context.Context, job conformance.Job) (conformance.Re
 	}
 
 	sh, err := shim.Start(shim.Options{Target: net.JoinHostPort(TargetHost, port),
-		Dial: net.JoinHostPort("127.0.0.1", port), Proxy: job.Proxy, TLS: config, Settle: s.Settle})
+		Dial: net.JoinHostPort("127.0.0.1", port), Proxy: job.Proxy, TLS: config})
 	if err != nil {
 		return nil, err
 	}
@@ -184,7 +181,7 @@ func (s Suite) Execute(ctx context.Context, job conformance.Job) (conformance.Re
 	}
 	captures := sh.Close()
 	closed = true
-	if err := writeCaptures(filepath.Join(job.Dir, "shim-connect-tls.json"), captures); err != nil {
+	if err := shim.WriteCaptures(filepath.Join(job.Dir, "shim-connect-tls.json"), captures); err != nil {
 		return nil, err
 	}
 
@@ -214,15 +211,15 @@ func (s Suite) Execute(ctx context.Context, job conformance.Job) (conformance.Re
 // plaintext. A client still running at the limit is stopped and the case
 // is TimedOut.
 func (s Suite) runCase(ctx context.Context, c Case, goClient, port, container string) (Outcome, string, error) {
-	limited, cancel := context.WithTimeout(ctx, s.limit())
+	limited, cancel := context.WithTimeout(ctx, caseLimit)
 	defer cancel()
 	var cmd *exec.Cmd
 	switch c.Client {
 	case GoClient:
 		cmd = exec.CommandContext(limited, goClient, "-server_host=127.0.0.1", "-server_port="+port, "-use_tls=false", "-test_case="+c.Name)
 	case JavaClient:
-		_ = exec.Command("docker", "rm", "--force", container).Run()
-		defer func() { _ = exec.Command("docker", "rm", "--force", container).Run() }()
+		conformance.RemoveContainer(container)
+		defer conformance.RemoveContainer(container)
 		// Docker Desktop carries a host-network container's IPv4
 		// connections to the host's loopback, where the shim listens, but
 		// not the JVM's dual-stack ones.
@@ -237,7 +234,7 @@ func (s Suite) runCase(ctx context.Context, c Case, goClient, port, container st
 		return Outcome{}, string(output), ctx.Err()
 	}
 	if limited.Err() != nil {
-		return Outcome{Verdict: TimedOut, Error: fmt.Sprintf("no verdict in %s", s.limit())}, string(output), nil
+		return Outcome{Verdict: TimedOut, Error: fmt.Sprintf("no verdict in %s", caseLimit)}, string(output), nil
 	}
 	var exit *exec.ExitError
 	switch {
@@ -294,21 +291,4 @@ func awaitTLS(ctx context.Context, address string, ca *conformance.CA) error {
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
-}
-
-// writeCaptures keeps the shim's captures, with timestamps, next to the
-// run's report.
-func writeCaptures(file string, captures []shim.Capture) error {
-	data, err := json.MarshalIndent(captures, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(file, data, 0o644)
-}
-
-func (s Suite) limit() time.Duration {
-	if s.Limit == 0 {
-		return 30 * time.Second
-	}
-	return s.Limit
 }

@@ -194,29 +194,22 @@ func (pacer *indexPacer) indexedPairs(path string) int {
 	return pacer.indexed[path]
 }
 
-// countIndexComplete returns index.complete from GET /traffic/count.
 func countIndexComplete(t *testing.T, server *Server) bool {
 	t.Helper()
-	response := requestListener(t, server, http.MethodGet, "/traffic/count", "")
-	if response.Code != http.StatusOK {
-		t.Fatalf("counting traffic: %d %s", response.Code, response.Body.String())
-	}
-	var body struct {
-		Index *struct {
-			Complete bool `json:"complete"`
-		} `json:"index"`
-	}
-	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil || body.Index == nil {
-		t.Fatalf("decoding traffic count %s: %v", response.Body.String(), err)
-	}
-	return body.Index.Complete
+	return indexComplete(t, server, "/traffic/count")
 }
 
 func listIndexComplete(t *testing.T, server *Server) bool {
 	t.Helper()
-	response := requestListener(t, server, http.MethodGet, "/traffic?limit=1", "")
+	return indexComplete(t, server, "/traffic?limit=1")
+}
+
+// indexComplete returns index.complete from GET path.
+func indexComplete(t *testing.T, server *Server, path string) bool {
+	t.Helper()
+	response := requestControlAPI(server, http.MethodGet, path, "")
 	if response.Code != http.StatusOK {
-		t.Fatalf("listing traffic: %d %s", response.Code, response.Body.String())
+		t.Fatalf("GET %s: %d %s", path, response.Code, response.Body.String())
 	}
 	var body struct {
 		Index *struct {
@@ -224,7 +217,7 @@ func listIndexComplete(t *testing.T, server *Server) bool {
 		} `json:"index"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil || body.Index == nil {
-		t.Fatalf("decoding traffic list %s: %v", response.Body.String(), err)
+		t.Fatalf("decoding GET %s %s: %v", path, response.Body.String(), err)
 	}
 	return body.Index.Complete
 }
@@ -309,7 +302,7 @@ func TestTrafficIndexBuild(t *testing.T) {
 		if got := nextIndexEvent(subscriber, 200*time.Millisecond); got != "" {
 			t.Fatalf("\nwanted:\nno second event\ngot:\n%s", got)
 		}
-		response := requestListener(t, server, http.MethodGet, "/traffic?q=%22legacy+body+7.%22", "")
+		response := requestControlAPI(server, http.MethodGet, "/traffic?q=%22legacy+body+7.%22", "")
 		if got := listedPaths(t, response.Body.Bytes()); got != "/item/7" {
 			t.Fatalf("\nwanted:\nthe legacy pair found by its text\ngot:\n%d %s", response.Code, response.Body.String())
 		}

@@ -493,9 +493,6 @@ func (proxy *Proxy) forwardHTTP(id uuid.UUID, fwd CheckpointForward) error {
 			proxy.checkpoint.mu.Unlock()
 			return fmt.Errorf("%w: %w", ErrRebuildResponse, err)
 		}
-	default:
-		proxy.checkpoint.mu.Unlock()
-		return fmt.Errorf("%w: %s", ErrCheckpointNotFound, id)
 	}
 
 	pending.dropped = false

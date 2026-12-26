@@ -23,6 +23,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -32,11 +33,8 @@ import (
 	"github.com/tfkr-ae/marasi/domain"
 )
 
-// Reference sizes.
-const (
-	ReferencePairs = 1_000_000 // the reference project of the spec
-	IterationPairs = 100_000   // a smaller project for iterating
-)
+// ReferencePairs is the size of the reference project of the spec.
+const ReferencePairs = 1_000_000
 
 // End is when the newest pair of every fixture was requested.
 var End = time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
@@ -533,7 +531,7 @@ func (b *builder) capturedPair(i int) *captured {
 	if plan.chunked {
 		head.WriteString("Transfer-Encoding: chunked\r\n")
 	} else if plan.status != 101 && plan.streamKind == streamNone {
-		length = itoa(len(stored))
+		length = strconv.Itoa(len(stored))
 		fmt.Fprintf(&head, "Content-Length: %s\r\n", length)
 	}
 	if len(plan.codings) > 0 {
@@ -655,7 +653,7 @@ func (b *builder) websocket(i int) error {
 				case 12, 24, 36, 48, 60:
 					extra += " " + multiSourceTerm
 				}
-				if m < messages && m%max(1, messages/10) == 3 {
+				if m%max(1, messages/10) == 3 {
 					extra += " " + wsRegexPrefix + hexString(rng, 12)
 				}
 			} else if m == 7 && i%7 == 0 {

@@ -1,10 +1,8 @@
 package service
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"time"
 
@@ -77,9 +75,8 @@ func addStreamRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycl
 			return
 		}
 		defer release()
-		pairID, err := uuid.Parse(r.PathValue("pair_id"))
-		if err != nil {
-			writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "bad_request"})
+		pairID, ok := parsePathID(w, r, "pair_id")
+		if !ok {
 			return
 		}
 		inject, err := decodeStreamInject(r)
@@ -111,9 +108,8 @@ func addStreamRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycl
 	})
 
 	mux.HandleFunc("POST /stream/{pair_id}/cancel", func(w http.ResponseWriter, r *http.Request) {
-		pairID, err := uuid.Parse(r.PathValue("pair_id"))
-		if err != nil {
-			writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "bad_request"})
+		pairID, ok := parsePathID(w, r, "pair_id")
+		if !ok {
 			return
 		}
 		if err := proxy.CancelStreamedPair(pairID); err != nil {
@@ -126,9 +122,8 @@ func addStreamRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycl
 	// The pair's messages, oldest first: cursor is the last ID of the
 	// page before.
 	mux.HandleFunc("GET /stream/{pair_id}/message", func(w http.ResponseWriter, r *http.Request) {
-		pairID, err := uuid.Parse(r.PathValue("pair_id"))
-		if err != nil {
-			writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "bad_request"})
+		pairID, ok := parsePathID(w, r, "pair_id")
+		if !ok {
 			return
 		}
 		limit, cursor, err := parseNewestFirstPage(r)
@@ -141,7 +136,7 @@ func addStreamRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycl
 			return
 		}
 		if _, err := proxy.TrafficRepo.GetMetadata(pairID); err != nil {
-			writeLookupError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		page, err := proxy.StreamRepo.QueryStreamMessagesContext(r.Context(), pairID, domain.StreamMessageQuery{
@@ -149,15 +144,11 @@ func addStreamRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycl
 			Cursor: cursor,
 			Limit:  limit,
 		})
-		var queryErr *domain.QueryError
 		switch {
 		case r.Context().Err() != nil:
 			return // the client went away; nobody reads the answer
-		case errors.As(err, &queryErr):
-			writeJSON(w, r, http.StatusBadRequest, invalidQuery{Error: "invalid_query", Message: queryErr.Message, Position: queryErr.Position})
-			return
 		case err != nil:
-			writeJSON(w, r, http.StatusInternalServerError, map[string]string{"error": "internal_server_error"})
+			writeQueryError(w, r, err)
 			return
 		}
 		items := make([]streamMessageResponse, len(page.Items))
@@ -172,14 +163,12 @@ func addStreamRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycl
 	})
 
 	mux.HandleFunc("GET /stream/{pair_id}/message/{id}", func(w http.ResponseWriter, r *http.Request) {
-		pairID, err := uuid.Parse(r.PathValue("pair_id"))
-		if err != nil {
-			writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "bad_request"})
+		pairID, ok := parsePathID(w, r, "pair_id")
+		if !ok {
 			return
 		}
-		id, err := uuid.Parse(r.PathValue("id"))
-		if err != nil {
-			writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "bad_request"})
+		id, ok := parsePathID(w, r, "id")
+		if !ok {
 			return
 		}
 		want, err := parseTextForm(r)
@@ -204,7 +193,7 @@ func addStreamRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycl
 		if proxy.TrafficRepo != nil && stream.PayloadDecoded(message.Compressed, message.Metadata) {
 			row, err := proxy.TrafficRepo.GetRequestResponseRow(pairID)
 			if err != nil {
-				writeLookupError(w, r, err)
+				writeRepositoryError(w, r, err)
 				return
 			}
 			text, form, ok, err := streamTextSubject(proxy, row, message).TextIn(message.Payload, want)
@@ -245,8 +234,6 @@ type streamInjectRequest struct {
 // "never".
 func decodeStreamInject(r *http.Request) (streamInjectRequest, error) {
 	invalid := errors.New("invalid stream request")
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
 	var body struct {
 		Direction *string `json:"direction"`
 		Payload   *[]byte `json:"payload"`
@@ -254,10 +241,7 @@ func decodeStreamInject(r *http.Request) (streamInjectRequest, error) {
 		Form      *string `json:"form"`
 		Compress  *string `json:"compress"`
 	}
-	if err := decoder.Decode(&body); err != nil {
-		return streamInjectRequest{}, invalid
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+	if r.Body == nil || !decodeStrictJSON(r.Body, &body) {
 		return streamInjectRequest{}, invalid
 	}
 	if body.Direction == nil || *body.Direction != domain.StreamDirectionRequest && *body.Direction != domain.StreamDirectionResponse || (body.Payload == nil) == (body.Text == nil) {
@@ -295,7 +279,7 @@ func writeStreamControlError(w http.ResponseWriter, r *http.Request, proxy *mara
 	case errors.Is(err, marasi.ErrStreamedPairNotFound):
 		if proxy.TrafficRepo != nil {
 			if _, err := proxy.TrafficRepo.GetMetadata(pairID); err != nil {
-				writeLookupError(w, r, err)
+				writeRepositoryError(w, r, err)
 				return
 			}
 			writeRefusal(w, r, http.StatusConflict, "stream_not_open", "the pair is not a streamed pair being carried")

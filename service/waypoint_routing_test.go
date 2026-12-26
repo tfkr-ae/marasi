@@ -8,14 +8,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/tfkr-ae/marasi"
-	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
@@ -65,11 +63,7 @@ func TestProxiedTrafficFollowsPersistedWaypointDuringConcurrentUpdates(t *testin
 	}
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	database, err := db.New(filepath.Join(t.TempDir(), "project.marasi"), logger)
-	if err != nil {
-		t.Fatalf("opening project: %v", err)
-	}
-	repository := db.NewProxyRepo(database)
+	repository := newTestRepository(t)
 	delaying := &delayingWaypointRepository{
 		WaypointRepository: repository,
 		entered:            make(chan struct{}),
@@ -105,8 +99,8 @@ func TestProxiedTrafficFollowsPersistedWaypointDuringConcurrentUpdates(t *testin
 	})
 
 	control := newTestServer(proxy, func() {})
-	create := requestWaypoint(control, http.MethodPost, fmt.Sprintf(`{"hostname":%q,"override":%q}`, hostname, address("origin-a")))
-	assertWaypointResponse(t, create, http.StatusOK, fmt.Sprintf("{\"items\":[{\"hostname\":%q,\"override\":%q}]}\n", hostname, address("origin-a")))
+	create := requestControlAPI(control, http.MethodPost, "/waypoint", fmt.Sprintf(`{"hostname":%q,"override":%q}`, hostname, address("origin-a")))
+	assertControlAPIResponse(t, create, http.StatusOK, fmt.Sprintf("{\"items\":[{\"hostname\":%q,\"override\":%q}]}\n", hostname, address("origin-a")))
 	if got := proxyWaypointBody(t, proxy, hostname); got != "origin-a" {
 		t.Fatalf("\nwanted:\ninitial route origin-a\ngot:\n%s", got)
 	}
@@ -114,7 +108,7 @@ func TestProxiedTrafficFollowsPersistedWaypointDuringConcurrentUpdates(t *testin
 	delaying.delayNext.Store(true)
 	firstDone := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		firstDone <- requestWaypointPath(control, http.MethodPost, "/waypoint/update", fmt.Sprintf(`{"hostname":%q,"override":%q}`, hostname, address("origin-b")))
+		firstDone <- requestControlAPI(control, http.MethodPost, "/waypoint/update", fmt.Sprintf(`{"hostname":%q,"override":%q}`, hostname, address("origin-b")))
 	}()
 	select {
 	case <-delaying.entered:
@@ -124,7 +118,7 @@ func TestProxiedTrafficFollowsPersistedWaypointDuringConcurrentUpdates(t *testin
 
 	secondDone := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		secondDone <- requestWaypointPath(control, http.MethodPost, "/waypoint/update", fmt.Sprintf(`{"hostname":%q,"override":%q}`, hostname, address("origin-c")))
+		secondDone <- requestControlAPI(control, http.MethodPost, "/waypoint/update", fmt.Sprintf(`{"hostname":%q,"override":%q}`, hostname, address("origin-c")))
 	}()
 	stopRouting := make(chan struct{})
 	routingDone := make(chan struct{})

@@ -1,17 +1,12 @@
 package db
 
 import (
-	"context"
-	"io"
-	"io/fs"
-	"log/slog"
 	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jmoiron/sqlx"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
@@ -23,21 +18,7 @@ func TestSortMigration(t *testing.T) {
 	t.Parallel()
 	t.Run("should sort pairs stored before it by length, with no response last", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "project.db")
-		conn, err := sqlx.Connect("sqlite", path)
-		if err != nil {
-			t.Fatalf("connecting: %v", err)
-		}
-		migrationsFS, err := fs.Sub(embedMigrations, "migrations")
-		if err != nil {
-			t.Fatalf("migrations fs: %v", err)
-		}
-		provider, err := newMigrationProvider(conn.DB, migrationsFS)
-		if err == nil {
-			_, err = provider.UpTo(context.Background(), sortMigrationVersion-1)
-		}
-		if err != nil {
-			t.Fatalf("migrating to %d: %v", sortMigrationVersion-1, err)
-		}
+		conn := openProjectAtVersion(t, path, sortMigrationVersion-1)
 
 		// As older binaries stored them: an in-flight pair takes the '0'
 		// default, and a response with no Content-Length stores NULL.
@@ -65,11 +46,7 @@ func TestSortMigration(t *testing.T) {
 			t.Fatalf("closing: %v", err)
 		}
 
-		dbConn, err := New(path, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		if err != nil {
-			t.Fatalf("db.New() failed: %v", err)
-		}
-		repo := NewProxyRepo(dbConn)
+		repo := openTestProjectFile(t, path)
 		t.Cleanup(func() { repo.Close() })
 
 		for orderBy, want := range map[string][]uuid.UUID{

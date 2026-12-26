@@ -75,8 +75,7 @@ func TestTrafficRepo_AnnotationWritesSkipBodyIndex(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			repo, teardown := setupTestDB(t)
-			defer teardown()
+			repo := setupTestDB(t)
 			ids := captureTextPairs(t, repo, []textPair{{
 				name:     "large",
 				request:  "GET /large HTTP/1.1\r\n\r\n",
@@ -115,8 +114,7 @@ func writeOldBodyIndexRow(t *testing.T, repo *Repository, id uuid.UUID, note, me
 
 func TestTrafficRepo_ListTrafficSearchesBothIndexes(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	ids := captureTextPairs(t, repo, []textPair{
 		{name: "noted", request: "GET /noted HTTP/1.1\r\n\r\n", response: []byte("HTTP/1.1 200 OK\r\n\r\nplain")},
 		{name: "body", request: "GET /body HTTP/1.1\r\n\r\n", response: []byte("HTTP/1.1 200 OK\r\n\r\nneedle-in-body")},
@@ -144,22 +142,6 @@ func TestTrafficRepo_ListTrafficSearchesBothIndexes(t *testing.T) {
 			}
 		})
 	}
-}
-
-// annotationIndexJob returns the saved state of the annotation index backfill.
-func annotationIndexJob(t *testing.T, repo *Repository) JobState {
-	t.Helper()
-	jobs, err := repo.ListJobs()
-	if err != nil {
-		t.Fatalf("ListJobs: %v", err)
-	}
-	for _, job := range jobs {
-		if job.Name == domain.JobAnnotationIndex {
-			return job
-		}
-	}
-	t.Fatalf("\nwanted:\na %s job\ngot:\n%+v", domain.JobAnnotationIndex, jobs)
-	return JobState{}
 }
 
 // forgetAnnotationIndex returns a project to its state just after the
@@ -211,10 +193,9 @@ func finishJob(t *testing.T, repo *Repository, name domain.JobName) {
 func TestAnnotationIndexJob(t *testing.T) {
 	t.Parallel()
 	t.Run("should list the annotation index as complete on a new project", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
-		if got, want := annotationIndexJob(t, repo), (JobState{Name: domain.JobAnnotationIndex, Complete: true}); got != want {
+		if got, want := jobState(t, repo, domain.JobAnnotationIndex), (JobState{Name: domain.JobAnnotationIndex, Complete: true}); got != want {
 			t.Fatalf("\nwanted:\n%+v\ngot:\n%+v", want, got)
 		}
 	})
@@ -235,7 +216,7 @@ func TestAnnotationIndexJob(t *testing.T) {
 		indexCapturedTraffic(t, repo)
 		repo = forgetAnnotationIndex(t, repo)
 
-		if got := annotationIndexJob(t, repo); got.Complete {
+		if got := jobState(t, repo, domain.JobAnnotationIndex); got.Complete {
 			t.Fatalf("\nwanted:\nan incomplete job after the migration\ngot:\n%+v", got)
 		}
 		page, err := repo.ListTraffic(domain.TrafficQuery{Limit: 1})
@@ -256,7 +237,7 @@ func TestAnnotationIndexJob(t *testing.T) {
 			}
 		}
 
-		if got, want := annotationIndexJob(t, repo), (JobState{Name: domain.JobAnnotationIndex, Complete: true, Done: 3, Total: 3}); got != want {
+		if got, want := jobState(t, repo, domain.JobAnnotationIndex), (JobState{Name: domain.JobAnnotationIndex, Complete: true, Done: 3, Total: 3}); got != want {
 			t.Fatalf("\nwanted:\n%+v\ngot:\n%+v", want, got)
 		}
 		if !indexComplete(t, repo) {
@@ -270,8 +251,7 @@ func TestAnnotationIndexJob(t *testing.T) {
 
 func TestTrafficRepo_CountTrafficAfterSearchesBothIndexes(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	ids := captureTextPairs(t, repo, []textPair{
 		{name: "old-note", request: "GET /a HTTP/1.1\r\n\r\n", response: []byte("HTTP/1.1 200 OK\r\n\r\nplain")},
 		{name: "old-body", request: "GET /b HTTP/1.1\r\n\r\n", response: []byte("HTTP/1.1 200 OK\r\n\r\nneedle-in-body")},

@@ -123,24 +123,7 @@ func addProtoSchemaRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadc
 		if !ok {
 			return
 		}
-		schema, change, err := proxy.AddProtoSchema(domain.ProtoSchema{Name: name, Kind: kind, DescriptorSet: set})
-		var clash *protoschema.ClashError
-		switch {
-		case errors.As(err, &clash):
-			writeRefusal(w, r, http.StatusConflict, "proto_schema_clash", clash.Error())
-			return
-		case errors.Is(err, protoschema.ErrInvalidDescriptorSet):
-			writeRefusal(w, r, http.StatusBadRequest, "invalid_proto_schema", err.Error())
-			return
-		case errors.Is(err, marasi.ErrProtoSchemaRepoNotFound):
-			writeRefusal(w, r, http.StatusNotFound, "not_found", "no project is open")
-			return
-		case err != nil:
-			writeRefusal(w, r, http.StatusInternalServerError, "internal_server_error", err.Error())
-			return
-		}
-		events.publish("proto.schema.changed", protoSchemaChangedEvent{Name: name, Change: change})
-		writeJSON(w, r, http.StatusOK, protoSchemaAdded{protoSchemaDetail: protoSchemaDetailOf(schema), Change: change})
+		addProtoSchema(w, r, proxy, events, domain.ProtoSchema{Name: name, Kind: kind, DescriptorSet: set}, http.StatusBadRequest, "invalid_proto_schema")
 	})
 
 	mux.HandleFunc("DELETE /proto/schema/{name}", func(w http.ResponseWriter, r *http.Request) {
@@ -161,6 +144,29 @@ func addProtoSchemaRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadc
 		events.publish("proto.schema.changed", event)
 		writeJSON(w, r, http.StatusOK, event)
 	})
+}
+
+// addProtoSchema stores added, announces it and answers with it.
+// invalidStatus and invalidCode refuse a descriptor set that does not decode.
+func addProtoSchema(w http.ResponseWriter, r *http.Request, proxy *marasi.Proxy, events *eventBroadcaster, added domain.ProtoSchema, invalidStatus int, invalidCode string) {
+	schema, change, err := proxy.AddProtoSchema(added)
+	var clash *protoschema.ClashError
+	switch {
+	case errors.As(err, &clash):
+		writeRefusal(w, r, http.StatusConflict, "proto_schema_clash", clash.Error())
+		return
+	case errors.Is(err, protoschema.ErrInvalidDescriptorSet):
+		writeRefusal(w, r, invalidStatus, invalidCode, err.Error())
+		return
+	case errors.Is(err, marasi.ErrProtoSchemaRepoNotFound):
+		writeRefusal(w, r, http.StatusNotFound, "not_found", "no project is open")
+		return
+	case err != nil:
+		writeRefusal(w, r, http.StatusInternalServerError, "internal_server_error", err.Error())
+		return
+	}
+	events.publish("proto.schema.changed", protoSchemaChangedEvent{Name: added.Name, Change: change})
+	writeJSON(w, r, http.StatusOK, protoSchemaAdded{protoSchemaDetail: protoSchemaDetailOf(schema), Change: change})
 }
 
 // protoSchemaDefinitions is the source kind and descriptor set of an add

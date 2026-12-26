@@ -87,23 +87,12 @@ func TestWaypointCommandContract(t *testing.T) {
 	binary := buildMarasi(t)
 
 	t.Run("should pass successful responses through byte for byte in JSON mode", func(t *testing.T) {
-		for index, args := range [][]string{
+		assertJSONPassthrough(t, binary, [][]string{
 			{"waypoint", "list"},
 			{"waypoint", "add", "--hostname", "example.com:443", "--override", "127.0.0.1:8080"},
 			{"waypoint", "update", "--hostname", "example.com:443", "--override", "127.0.0.1:9000"},
 			{"waypoint", "remove", "--hostname", "example.com:443"},
-		} {
-			configDir := serviceConfigDir(t)
-			instanceName := "json-" + string(rune('a'+index))
-			body := " {\n  \"unexpected\": true\n} "
-			startCannedControlAPI(t, configDir, instanceName, http.StatusOK, body)
-			commandArgs := append([]string{"--config-dir", configDir, "--instance", instanceName, "--json"}, args...)
-
-			stdout, stderr, err := runMarasi(binary, commandArgs...)
-			if err != nil || stdout != body || stderr != "" {
-				t.Fatalf("\n%v wanted:\nstdout %q, empty stderr, nil error\ngot:\nstdout %q, stderr %q, error %v", args, body, stdout, stderr, err)
-			}
-		}
+		}...)
 	})
 
 	t.Run("should normalize unavailable instances and API errors", func(t *testing.T) {

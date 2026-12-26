@@ -7,54 +7,16 @@ import (
 	"github.com/tfkr-ae/marasi/wordlist"
 )
 
-// produceHarpoon generates requests by targeting each template position in turn.
-func (manager *Manager) produceHarpoon(execution *execution, tmpl *armoryTemplate, wordlistName string) error {
-	for position := 0; position < tmpl.positionCount; position++ {
-		iterator, err := manager.wordlists.Open(wordlistName)
-		if err != nil {
-			return fmt.Errorf("opening wordlist %s: %w", wordlistName, err)
-		}
-
-		payloads := make(map[int]string, 1)
-
-		for iterator.Scan() {
-			payloads[position] = iterator.Text()
-
-			if err := manager.queue(execution, tmpl, payloads); err != nil {
-				iterator.Close()
-				return err
-			}
-		}
-
-		if err := iterator.Err(); err != nil {
-			iterator.Close()
-			return fmt.Errorf("reading wordlist %s: %w", wordlistName, err)
-		}
-
-		if err := iterator.Close(); err != nil {
-			return fmt.Errorf("closing wordlist %s: %w", wordlistName, err)
-		}
-	}
-
-	return nil
-}
-
-// produceBroadside generates requests by applying each payload to every template position.
-func (manager *Manager) produceBroadside(execution *execution, tmpl *armoryTemplate, wordlistName string) error {
-	iterator, err := manager.wordlists.Open(wordlistName)
+// forEachPayload calls use with each payload of the wordlist called name, and
+// stops at the first error.
+func (manager *Manager) forEachPayload(name string, use func(payload string) error) error {
+	iterator, err := manager.wordlists.Open(name)
 	if err != nil {
-		return fmt.Errorf("opening wordlist %s: %w", wordlistName, err)
+		return fmt.Errorf("opening wordlist %s: %w", name, err)
 	}
-
-	payloads := make(map[int]string, tmpl.positionCount)
 
 	for iterator.Scan() {
-		payload := iterator.Text()
-		for position := 0; position < tmpl.positionCount; position++ {
-			payloads[position] = payload
-		}
-
-		if err := manager.queue(execution, tmpl, payloads); err != nil {
+		if err := use(iterator.Text()); err != nil {
 			iterator.Close()
 			return err
 		}
@@ -62,14 +24,36 @@ func (manager *Manager) produceBroadside(execution *execution, tmpl *armoryTempl
 
 	if err := iterator.Err(); err != nil {
 		iterator.Close()
-		return fmt.Errorf("reading wordlist %s: %w", wordlistName, err)
+		return fmt.Errorf("reading wordlist %s: %w", name, err)
 	}
 
 	if err := iterator.Close(); err != nil {
-		return fmt.Errorf("closing wordlist %s: %w", wordlistName, err)
+		return fmt.Errorf("closing wordlist %s: %w", name, err)
 	}
-
 	return nil
+}
+
+// produceHarpoon generates requests by targeting each template position in turn.
+func (manager *Manager) produceHarpoon(execution *execution, tmpl *armoryTemplate, wordlistName string) error {
+	for position := range tmpl.positionCount {
+		if err := manager.forEachPayload(wordlistName, func(payload string) error {
+			return manager.queue(execution, tmpl, map[int]string{position: payload})
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// produceBroadside generates requests by applying each payload to every template position.
+func (manager *Manager) produceBroadside(execution *execution, tmpl *armoryTemplate, wordlistName string) error {
+	payloads := make(map[int]string, tmpl.positionCount)
+	return manager.forEachPayload(wordlistName, func(payload string) error {
+		for position := range tmpl.positionCount {
+			payloads[position] = payload
+		}
+		return manager.queue(execution, tmpl, payloads)
+	})
 }
 
 // produceTandem generates requests by advancing one wordlist per template position together.
@@ -133,39 +117,13 @@ func (manager *Manager) produceMaelstrom(execution *execution, tmpl *armoryTempl
 		default:
 		}
 
-		wordlistName := wordlistNames[position]
-		iterator, err := manager.wordlists.Open(wordlistName)
-		if err != nil {
-			return fmt.Errorf("opening wordlist %s: %w", wordlistName, err)
-		}
-
-		for iterator.Scan() {
-			payloads[position] = iterator.Text()
-
+		return manager.forEachPayload(wordlistNames[position], func(payload string) error {
+			payloads[position] = payload
 			if position < len(wordlistNames)-1 {
-				if err := generate(position + 1); err != nil {
-					iterator.Close()
-					return err
-				}
-				continue
+				return generate(position + 1)
 			}
-
-			if err := manager.queue(execution, tmpl, payloads); err != nil {
-				iterator.Close()
-				return err
-			}
-		}
-
-		if err := iterator.Err(); err != nil {
-			iterator.Close()
-			return fmt.Errorf("reading wordlist %s: %w", wordlistName, err)
-		}
-
-		if err := iterator.Close(); err != nil {
-			return fmt.Errorf("closing wordlist %s: %w", wordlistName, err)
-		}
-
-		return nil
+			return manager.queue(execution, tmpl, payloads)
+		})
 	}
 
 	return generate(0)

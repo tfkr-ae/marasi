@@ -1,14 +1,12 @@
 package main
 
 import (
-	"bytes"
 	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 )
 
@@ -76,7 +74,15 @@ func TestArtifactCommands(t *testing.T) {
 
 	t.Run("downloads to the metadata basename and overwrites", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
-		requests := startArtifactDownloadAPI(t, configDir, "work", metadata, []byte("new bytes"))
+		requests := startCannedControlAPIHandler(t, configDir, "work", func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/content") {
+				w.Header().Set("Content-Type", "image/png")
+				io.WriteString(w, "new bytes")
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, metadata)
+		})
 		dir := t.TempDir()
 		output := filepath.Join(dir, "proof shot.png")
 		if err := os.WriteFile(output, []byte("old bytes"), 0600); err != nil {
@@ -93,62 +99,16 @@ func TestArtifactCommands(t *testing.T) {
 		if stdout != "proof shot.png\n" || stderr != "" {
 			t.Fatalf("unexpected download output stdout %q stderr %q", stdout, stderr)
 		}
-		if got := requests.snapshot(); got != "/artifact/"+id+"\n/artifact/"+id+"/content\n" {
-			t.Fatalf("unexpected download requests %q", got)
+		if got := requests.requests(); len(got) != 2 || got[0].Path != "/artifact/"+id || got[1].Path != "/artifact/"+id+"/content" {
+			t.Fatalf("unexpected download requests %+v", got)
 		}
 	})
-}
-
-type artifactDownloadRequests struct {
-	sync.Mutex
-	paths strings.Builder
-}
-
-func (requests *artifactDownloadRequests) snapshot() string {
-	requests.Lock()
-	defer requests.Unlock()
-	return requests.paths.String()
-}
-
-func startArtifactDownloadAPI(t *testing.T, configDir, name, metadata string, contents []byte) *artifactDownloadRequests {
-	t.Helper()
-	socketPath, lockPath, err := instanceResourcePaths(configDir, name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	listener, lock, err := claimInstance(socketPath, lockPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	requests := &artifactDownloadRequests{}
-	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Lock()
-		requests.paths.WriteString(r.URL.Path + "\n")
-		requests.Unlock()
-		if strings.HasSuffix(r.URL.Path, "/content") {
-			w.Header().Set("Content-Type", "image/png")
-			w.Write(contents)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, metadata)
-	})}
-	go server.Serve(listener)
-	t.Cleanup(func() {
-		server.Close()
-		releaseInstance(listener, socketPath, lock)
-	})
-	return requests
 }
 
 func runMarasiInDir(binary, dir string, args ...string) (stdout, stderr string, err error) {
-	var outBuf, errBuf bytes.Buffer
 	command := exec.Command(binary, args...)
 	command.Dir = dir
-	command.Stdout = &outBuf
-	command.Stderr = &errBuf
-	err = command.Run()
-	return outBuf.String(), errBuf.String(), err
+	return runCommand(command)
 }
 func TestArtifactListCommand(t *testing.T) {
 	t.Parallel()

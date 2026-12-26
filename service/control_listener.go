@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"time"
@@ -222,12 +221,9 @@ func decodeControlListenerRequest(r *http.Request, addressRequired bool) (*Liste
 }
 
 func (s *Server) serveControlListenerStop(w http.ResponseWriter, r *http.Request) {
-	if r.Body != nil {
-		body, err := io.ReadAll(io.LimitReader(r.Body, 1))
-		if err != nil || len(body) != 0 {
-			writeControlListenerError(w, r, errInvalidListenerRequest)
-			return
-		}
+	if !emptyRequestBody(r) {
+		writeControlListenerError(w, r, errInvalidListenerRequest)
+		return
 	}
 	status, err := s.control.Stop(r.Context())
 	s.writeControlListenerResult(w, r, status, err)

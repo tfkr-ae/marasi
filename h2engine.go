@@ -385,7 +385,7 @@ func (h *h2Conn) openOrigin() {
 		}
 		return
 	}
-	origin, err := startH2Origin(dialled.conn, h.originAddr, h.originGoAway, h.originGone, h.engine.proxy.bodyThreshold())
+	origin, err := startH2Origin(dialled.conn, h.originGoAway, h.originGone, h.engine.proxy.bodyThreshold())
 	if err != nil {
 		dialled.conn.Close()
 		h.originErr = err

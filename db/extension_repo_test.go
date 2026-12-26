@@ -17,8 +17,7 @@ var (
 func TestExtensionRepo_GetExtensionByUUID(t *testing.T) {
 	t.Parallel()
 	t.Run("should return a seeded extension by uuid", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		ext, err := repo.GetExtensionByUUID(workshopID)
 		if err != nil {
@@ -33,8 +32,7 @@ func TestExtensionRepo_GetExtensionByUUID(t *testing.T) {
 	})
 
 	t.Run("should return an error for a missing uuid", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		_, err := repo.GetExtensionByUUID(uuid.MustParse("00000000-0000-0000-0000-000000000001"))
 		if err == nil {
@@ -49,8 +47,7 @@ func TestExtensionRepo_GetExtensionByUUID(t *testing.T) {
 func TestExtensionRepo_UpdateExtensionLuaCodeByUUID(t *testing.T) {
 	t.Parallel()
 	t.Run("should persist lua and bump update_at", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		before, err := repo.GetExtensionByUUID(workshopID)
 		if err != nil {
@@ -75,8 +72,7 @@ func TestExtensionRepo_UpdateExtensionLuaCodeByUUID(t *testing.T) {
 	})
 
 	t.Run("should allow empty lua content", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		if err := repo.UpdateExtensionLuaCodeByUUID(workshopID, ""); err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
@@ -91,8 +87,7 @@ func TestExtensionRepo_UpdateExtensionLuaCodeByUUID(t *testing.T) {
 	})
 
 	t.Run("should return an error when no row matches", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		err := repo.UpdateExtensionLuaCodeByUUID(uuid.MustParse("00000000-0000-0000-0000-000000000001"), "code")
 		if err == nil {
@@ -107,8 +102,7 @@ func TestExtensionRepo_UpdateExtensionLuaCodeByUUID(t *testing.T) {
 func TestExtensionRepo_GetExtensionSettingsByUUID(t *testing.T) {
 	t.Parallel()
 	t.Run("should get default settings for an extension", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		wantSettings := make(map[string]any)
 
@@ -123,8 +117,7 @@ func TestExtensionRepo_GetExtensionSettingsByUUID(t *testing.T) {
 	})
 
 	t.Run("should return an error for a non-existent uuid", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		nonExistentID := uuid.MustParse("00000000-0000-0000-0000-000000000001")
 
@@ -142,8 +135,7 @@ func TestExtensionRepo_GetExtensionSettingsByUUID(t *testing.T) {
 func TestExtensionRepo_SetExtensionEnabledByUUID(t *testing.T) {
 	t.Parallel()
 	t.Run("should persist enabled false and true", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		before, err := repo.GetExtensionByUUID(workshopID)
 		if err != nil {
@@ -177,8 +169,7 @@ func TestExtensionRepo_SetExtensionEnabledByUUID(t *testing.T) {
 	})
 
 	t.Run("should succeed when the flag is already the stored value", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		if err := repo.SetExtensionEnabledByUUID(workshopID, true); err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
@@ -190,8 +181,7 @@ func TestExtensionRepo_SetExtensionEnabledByUUID(t *testing.T) {
 	})
 
 	t.Run("should return an error when no row matches", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		err := repo.SetExtensionEnabledByUUID(uuid.MustParse("00000000-0000-0000-0000-000000000001"), false)
 		if err == nil {
@@ -206,8 +196,7 @@ func TestExtensionRepo_SetExtensionEnabledByUUID(t *testing.T) {
 func TestExtensionRepo_SetExtensionSettingsByUUID(t *testing.T) {
 	t.Parallel()
 	t.Run("should set settings for an existing extension", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		wantSettings := map[string]any{
 			"key":     "value",
@@ -231,8 +220,7 @@ func TestExtensionRepo_SetExtensionSettingsByUUID(t *testing.T) {
 	})
 
 	t.Run("should return an error when no row matches", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		err := repo.SetExtensionSettingsByUUID(uuid.MustParse("00000000-0000-0000-0000-000000000001"), map[string]any{"key": "value"})
 		if err == nil {
@@ -247,8 +235,7 @@ func TestExtensionRepo_SetExtensionSettingsByUUID(t *testing.T) {
 func TestExtensionRepo_GetExtensionsOrdering(t *testing.T) {
 	t.Parallel()
 	t.Run("should return extensions ordered by ID ascending", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		extensions, err := repo.GetExtensions()
 		if err != nil {
@@ -268,8 +255,7 @@ func TestExtensionRepo_GetExtensionsOrdering(t *testing.T) {
 	})
 
 	t.Run("should handle inserted extensions and maintain order", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		newExt := dbExtension{
 			ID:          uuid.MustParse("00000000-0000-0000-0000-000000000001"),

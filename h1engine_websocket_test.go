@@ -4,12 +4,10 @@ import (
 	"bufio"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"testing"
 	"time"
 
-	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
 	marasiws "github.com/tfkr-ae/marasi/websocket"
 )
@@ -26,21 +24,9 @@ type webSocketOrigin struct {
 
 func newWebSocketOrigin(t *testing.T) *webSocketOrigin {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listening for the origin: %v", err)
-	}
-	t.Cleanup(func() { l.Close() })
+	l := listenLoopback(t)
 	origin := &webSocketOrigin{addr: l.Addr().String(), ended: make(chan struct{}, 4)}
-	go func() {
-		for {
-			conn, err := l.Accept()
-			if err != nil {
-				return
-			}
-			go origin.serve(conn)
-		}
-	}()
+	serveConns(l, origin.serve)
 	return origin
 }
 
@@ -86,51 +72,16 @@ func serveH1EngineWebSocketProxy(t *testing.T, after ...PairModifier) (*Proxy, s
 // applied after the defaults, such as a repository in place of the database's.
 func serveH1EngineWebSocketProxyWith(t *testing.T, options []func(*Proxy) error, after ...PairModifier) (*Proxy, string, *capturedPair) {
 	t.Helper()
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	database, err := db.New(":memory:", logger)
-	if err != nil {
-		t.Fatalf("creating in-memory database: %v", err)
-	}
-	repository := db.NewProxyRepo(database)
-	captured := &capturedPair{request: make(chan domain.ProxyRequest, 16), response: make(chan domain.ProxyResponse, 16)}
-	proxy, err := New(append([]func(*Proxy) error{
-		WithLogger(logger),
-		WithConfigDir(t.TempDir()),
-		WithDefaultRepositories(repository),
-		WithLogHandler(func(domain.Log) error { return nil }),
-		WithRequestHandler(func(req domain.ProxyRequest) error { captured.request <- req; return nil }),
-		WithResponseHandler(func(res domain.ProxyResponse) error { captured.response <- res; return nil }),
-		WithBasePipeline(),
-	}, options...)...)
-	if err != nil {
-		repository.Close()
-		t.Fatalf("creating proxy: %v", err)
-	}
-	proxy.AddRequestPairModifier(SetupRequestModifier)
-	proxy.AddRequestPairModifier(WriteRequestModifier)
-	proxy.AddResponsePairModifier(ResponseFilterModifier)
-	proxy.AddResponsePairModifier(WebSocketPrepareModifier)
-	for _, modifier := range after {
-		proxy.AddResponsePairModifier(modifier)
-	}
-	proxy.AddResponsePairModifier(WriteResponseModifier)
-	proxy.SetUpgradeHandler(WebSocketUpgradeHandler)
-	listener, err := proxy.GetListener("127.0.0.1", "0")
-	if err != nil {
-		proxy.Close()
-		t.Fatalf("creating proxy listener: %v", err)
-	}
-	serveResult := make(chan error, 1)
-	go func() { serveResult <- proxy.Serve(listener) }()
-	t.Cleanup(func() {
-		proxy.Close()
-		select {
-		case <-serveResult:
-		case <-time.After(5 * time.Second):
-			t.Error("proxy serve did not stop")
+	return serveFramingProxy(t, func(proxy *Proxy) {
+		if err := proxy.WithOptions(options...); err != nil {
+			t.Fatalf("applying options: %v", err)
 		}
+		proxy.AddResponsePairModifier(WebSocketPrepareModifier)
+		for _, modifier := range after {
+			proxy.AddResponsePairModifier(modifier)
+		}
+		proxy.SetUpgradeHandler(WebSocketUpgradeHandler)
 	})
-	return proxy, net.JoinHostPort(proxy.Addr, proxy.Port), captured
 }
 
 // upgradeRequest is a WebSocket upgrade for origin, in absolute form.
@@ -198,12 +149,8 @@ func TestH1Engine_WebSocket(t *testing.T) {
 		closed := make(chan error, 1)
 		go func() { closed <- proxy.Close() }()
 		for {
-			frame, err := marasiws.ReadFrame(br)
-			if err != nil {
+			if _, err := marasiws.ReadFrame(br); err != nil {
 				break
-			}
-			if frame.Opcode == marasiws.OpClose {
-				continue
 			}
 		}
 		select {

@@ -83,12 +83,11 @@ func recordings(values map[string]int) Recordings {
 
 var (
 	allowB   = Entry{Cases: "b", Runs: []RunName{RunProxy}, Field: "value", Kind: KindAccepted, Reason: "b may differ", RFC: "RFC 9110 §7.6.3"}
-	knownC   = Entry{Cases: "c", Runs: []RunName{RunProxy}, Field: "value", Kind: KindKnown, Reason: "c differs today"}
-	knownE   = Entry{Cases: "e", Runs: []RunName{RunProxy, RunExtension}, Field: "value", Kind: KindKnown, Reason: "e differed"}
-	knownZ   = Entry{Cases: "z*", Runs: []RunName{RunProxy}, Field: "value", Kind: KindKnown, Reason: "no such case"}
+	allowC   = Entry{Cases: "c", Runs: []RunName{RunProxy}, Field: "value", Kind: KindAccepted, Reason: "c may differ"}
+	allowZ   = Entry{Cases: "z*", Runs: []RunName{RunProxy}, Field: "value", Kind: KindAccepted, Reason: "no such case"}
 	allowY   = Entry{Cases: "y", Runs: []RunName{RunProxy}, Field: "value", Kind: KindAccepted, Reason: "no such case"}
 	baseline = map[string]int{"a": 1, "b": 1, "c": 1, "d": 1, "e": 1}
-	// a and e match; b is on the allow-list, c is known, d is new; e's known entry went away.
+	// a and e match; b and c are on the allow-list, d is new.
 	proxied = map[string]int{"a": 1, "b": 2, "c": 3, "d": 4, "e": 1}
 )
 
@@ -116,7 +115,7 @@ func newFixture(t *testing.T, deviations Deviations) fixture {
 	if err := WriteBaseline(settings.BaselineFile("fake", "t"), recordings(baseline)); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteDeviations(settings.DeviationsFile("fake"), deviations); err != nil {
+	if err := writeJSON(settings.DeviationsFile("fake"), deviations); err != nil {
 		t.Fatal(err)
 	}
 	return fixture{settings: settings, suite: suite}
@@ -144,8 +143,8 @@ func matchCases(matches []Match) []string {
 }
 
 func TestRunSortsDifferences(t *testing.T) {
-	t.Run("should sort each difference into on the allow-list, known or new", func(t *testing.T) {
-		f := newFixture(t, Deviations{allowB, knownC, knownE})
+	t.Run("should sort each difference into on the allow-list or new", func(t *testing.T) {
+		f := newFixture(t, Deviations{allowB, allowC})
 		outcome := run(t, f.settings)
 
 		if len(outcome.Results) != 1 || outcome.Results[0].Err != nil {
@@ -156,11 +155,8 @@ func TestRunSortsDifferences(t *testing.T) {
 		if !reflect.DeepEqual(result.New, wantNew) {
 			t.Fatalf("\nwanted new:\n%+v\ngot:\n%+v", wantNew, result.New)
 		}
-		if got := matchCases(result.Known); !reflect.DeepEqual(got, []string{"c"}) {
-			t.Fatalf("\nwanted known:\n[c]\ngot:\n%v", got)
-		}
-		if got := matchCases(result.OnAllowList); !reflect.DeepEqual(got, []string{"b"}) {
-			t.Fatalf("\nwanted on the allow-list:\n[b]\ngot:\n%v", got)
+		if got := matchCases(result.OnAllowList); !reflect.DeepEqual(got, []string{"b", "c"}) {
+			t.Fatalf("\nwanted on the allow-list:\n[b c]\ngot:\n%v", got)
 		}
 		if result.Matched() != 2 || len(result.Cases) != 5 {
 			t.Fatalf("\nwanted:\n2 of 5 cases matching\ngot:\n%d of %d", result.Matched(), len(result.Cases))
@@ -170,32 +166,22 @@ func TestRunSortsDifferences(t *testing.T) {
 		}
 	})
 
-	t.Run("should fail a known entry that went away in a run that covered its cases", func(t *testing.T) {
-		f := newFixture(t, Deviations{allowB, knownC, knownE})
-		outcome := run(t, f.settings)
-
-		want := []WentAway{{Suite: "fake", Run: RunProxy, Entry: knownE, index: 2}}
-		if !reflect.DeepEqual(outcome.WentAway, want) {
-			t.Fatalf("\nwanted:\n%+v\ngot:\n%+v", want, outcome.WentAway)
-		}
-	})
-
-	t.Run("should pass when every difference is listed and no known entry went away", func(t *testing.T) {
-		f := newFixture(t, Deviations{allowB, knownC, knownE})
+	t.Run("should pass when every difference is listed", func(t *testing.T) {
+		f := newFixture(t, Deviations{allowB, allowC})
 		f.settings.Exclude = []string{"d", "e"}
 		outcome := run(t, f.settings)
 
-		if outcome.Failed() || len(outcome.WentAway) != 0 {
+		if outcome.Failed() {
 			t.Fatalf("\nwanted:\na pass\ngot:\n%+v", outcome)
 		}
 	})
 
 	t.Run("should report an entry that covers no baseline case as stale in a run narrowed to one conformance run", func(t *testing.T) {
-		f := newFixture(t, Deviations{allowB, knownC, knownZ, allowY})
+		f := newFixture(t, Deviations{allowB, allowC, allowZ, allowY})
 		f.settings.AllCases = true
 		outcome := run(t, f.settings)
 
-		want := []Stale{{Suite: "fake", Entry: knownZ}, {Suite: "fake", Entry: allowY}}
+		want := []Stale{{Suite: "fake", Entry: allowZ}, {Suite: "fake", Entry: allowY}}
 		if !reflect.DeepEqual(outcome.Stale, want) {
 			t.Fatalf("\nwanted:\n%+v\ngot:\n%+v", want, outcome.Stale)
 		}
@@ -205,7 +191,7 @@ func TestRunSortsDifferences(t *testing.T) {
 	})
 
 	t.Run("should not report an entry that covers no baseline case when the cases are narrowed", func(t *testing.T) {
-		f := newFixture(t, Deviations{allowB, knownC, allowY})
+		f := newFixture(t, Deviations{allowB, allowC, allowY})
 		f.settings.Exclude = []string{"d", "e"}
 		if outcome := run(t, f.settings); len(outcome.Stale) != 0 || outcome.Failed() {
 			t.Fatalf("\nwanted:\nno stale entries\ngot:\n%+v", outcome.Stale)
@@ -214,7 +200,7 @@ func TestRunSortsDifferences(t *testing.T) {
 
 	t.Run("should report an entry that covered a case that ran and matched nothing as stale when the cases are narrowed", func(t *testing.T) {
 		unused := Entry{Cases: "a", Runs: []RunName{RunProxy}, Field: "value", Kind: KindAccepted, Reason: "a may differ"}
-		f := newFixture(t, Deviations{allowB, knownC, unused})
+		f := newFixture(t, Deviations{allowB, allowC, unused})
 		f.settings.Exclude = []string{"d", "e"}
 		outcome := run(t, f.settings)
 
@@ -227,7 +213,7 @@ func TestRunSortsDifferences(t *testing.T) {
 	t.Run("should not report an entry for a conformance run that did not run as stale", func(t *testing.T) {
 		extension := Entry{Cases: "a", Runs: []RunName{RunExtension}, Field: "value", Kind: KindAccepted, Reason: "a may differ"}
 		orphan := Entry{Cases: "z", Runs: []RunName{RunCheckpointEdit}, Field: "value", Kind: KindAccepted, Reason: "no such case"}
-		f := newFixture(t, Deviations{allowB, knownC, extension, orphan})
+		f := newFixture(t, Deviations{allowB, allowC, extension, orphan})
 		f.settings.AllCases = true
 		if outcome := run(t, f.settings); len(outcome.Stale) != 0 {
 			t.Fatalf("\nwanted:\nno stale entries\ngot:\n%+v", outcome.Stale)
@@ -235,7 +221,7 @@ func TestRunSortsDifferences(t *testing.T) {
 	})
 
 	t.Run("should not report an entry for a client approach that did not run as stale", func(t *testing.T) {
-		plain := Entry{Cases: "a@connect-plain", Runs: []RunName{RunProxy}, Field: "value", Kind: KindKnown, Reason: "a differs"}
+		plain := Entry{Cases: "a@connect-plain", Runs: []RunName{RunProxy}, Field: "value", Kind: KindAccepted, Reason: "a differs"}
 		f := newFixture(t, Deviations{plain})
 		f.settings.Approaches = []Approach{ApproachAbsolute}
 		f.suite.approaches = []Approach{ApproachAbsolute, ApproachConnectPlain}
@@ -251,7 +237,7 @@ func TestRunSortsDifferences(t *testing.T) {
 
 	t.Run("should not report an entry for a target that did not run as stale", func(t *testing.T) {
 		other := Entry{Cases: "a", Targets: []string{"other-*"}, Runs: []RunName{RunProxy}, Field: "value", Kind: KindAccepted, Reason: "a may differ"}
-		f := newFixture(t, Deviations{allowB, knownC, other})
+		f := newFixture(t, Deviations{allowB, allowC, other})
 		f.settings.AllCases = true
 		if outcome := run(t, f.settings); len(outcome.Stale) != 0 {
 			t.Fatalf("\nwanted:\nno stale entries\ngot:\n%+v", outcome.Stale)
@@ -275,17 +261,21 @@ func TestRunSortsDifferences(t *testing.T) {
 		}
 	})
 
-	t.Run("should refuse an entry with a field it does not know, such as phase", func(t *testing.T) {
-		f := newFixture(t, nil)
-		file := f.settings.DeviationsFile("fake")
-		tagged := `[{"cases": "c", "runs": ["proxy"], "field": "value", "kind": "known", "reason": "c differs today", "phase": 2}]`
-		if err := os.WriteFile(file, []byte(tagged), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := Run(context.Background(), f.settings); err == nil || !strings.Contains(err.Error(), "phase") {
-			t.Fatalf("\nwanted:\nan error naming the phase field\ngot:\n%v", err)
-		}
-	})
+	for name, tt := range map[string]struct{ rest, wantErr string }{
+		"should refuse an entry with a field it does not know":          {`"kind": "accepted", "phase": 2`, "phase"},
+		"should refuse an entry of a kind other than on the allow-list": {`"kind": "known"`, `"known"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, nil)
+			entry := `[{"cases": "c", "runs": ["proxy"], "field": "value", "reason": "c differs", ` + tt.rest + `}]`
+			if err := os.WriteFile(f.settings.DeviationsFile("fake"), []byte(entry), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Run(context.Background(), f.settings); err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("\nwanted:\nan error naming %s\ngot:\n%v", tt.wantErr, err)
+			}
+		})
+	}
 
 	t.Run("should match an entry with a got value only on that value", func(t *testing.T) {
 		onlyTwo := allowB
@@ -480,58 +470,15 @@ func TestRunDirectRecordsADeterministicSuiteTwice(t *testing.T) {
 	})
 }
 
-func TestRunUpdateKnown(t *testing.T) {
-	t.Run("should add new differences as known, drop runs that went away and keep accepted entries", func(t *testing.T) {
-		f := newFixture(t, Deviations{allowB, knownC, knownE, allowY})
-		f.settings.UpdateKnown = true
-		run(t, f.settings)
-
-		got, err := ReadDeviations(f.settings.DeviationsFile("fake"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		stillE := knownE
-		stillE.Runs = []RunName{RunExtension}
-		want := Deviations{allowB, knownC, stillE, allowY, {
-			Cases: "d", Runs: []RunName{RunProxy}, Field: "value", Kind: KindKnown,
-			Reason: `measured by conformance-update-known: baseline "1", got "4"`,
-		}}
-		if !reflect.DeepEqual(got, want) {
-			t.Fatalf("\nwanted:\n%+v\ngot:\n%+v", want, got)
-		}
-
-		// The rewritten file passes the same run.
-		f.settings.UpdateKnown = false
-		if outcome := run(t, f.settings); outcome.Failed() {
-			t.Fatalf("\nwanted:\na pass after update-known\ngot:\n%+v", outcome)
-		}
-	})
-
-	t.Run("should remove a known entry left with no runs", func(t *testing.T) {
-		f := newFixture(t, Deviations{knownE})
-		f.settings.Runs = []RunName{RunProxy, RunExtension}
-		f.suite.got[RunExtension] = recordings(proxied)
-		f.settings.Exclude = []string{"b", "c", "d"}
-		f.settings.UpdateKnown = true
-		run(t, f.settings)
-
-		got, err := ReadDeviations(f.settings.DeviationsFile("fake"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(got) != 0 {
-			t.Fatalf("\nwanted:\nno entries\ngot:\n%+v", got)
-		}
-	})
-
+func TestRunUpdateScore(t *testing.T) {
 	t.Run("should merge the score into the committed score.json", func(t *testing.T) {
-		f := newFixture(t, Deviations{allowB, knownC})
+		f := newFixture(t, Deviations{allowB, allowC})
 		kept := ScoreRow{Run: RunExtension, Target: "t", Matched: 7, Cases: 9}
 		replaced := ScoreRow{Run: RunProxy, Target: "t", Matched: 0, Cases: 1}
 		if err := WriteScore(f.settings.ScoreFile("fake"), Score{Suite: "fake", Rows: []ScoreRow{kept, replaced}}); err != nil {
 			t.Fatal(err)
 		}
-		f.settings.UpdateKnown = true
+		f.settings.UpdateScore = true
 		run(t, f.settings)
 
 		got, err := ReadScore(f.settings.ScoreFile("fake"), "fake")
@@ -581,7 +528,7 @@ func TestRunScoresEachApproach(t *testing.T) {
 
 func TestRunWritesReports(t *testing.T) {
 	t.Run("should write the summary most urgent first and a diff for each failing case", func(t *testing.T) {
-		f := newFixture(t, Deviations{allowB, knownC, knownE})
+		f := newFixture(t, Deviations{allowB, allowC})
 		var step strings.Builder
 		f.settings.Summary = &step
 		run(t, f.settings)
@@ -593,14 +540,14 @@ func TestRunWritesReports(t *testing.T) {
 		}
 		summary := string(data)
 		last := -1
-		for _, heading := range []string{"### Score", "### New deviations", "### Known deviations that went away", "### Known deviations\n", "### On the allow-list"} {
+		for _, heading := range []string{"### Score", "### New deviations", "### On the allow-list"} {
 			at := strings.Index(summary, heading)
 			if at <= last {
 				t.Fatalf("\nwanted %q after the previous section\ngot:\n%s", heading, summary)
 			}
 			last = at
 		}
-		for _, row := range []string{"| t | - | 2 | 5 |", "| t | d | value | 1 | 4 |", "| e | value | e differed |", "| t | b | value | 1 | 2 | b may differ | RFC 9110 §7.6.3 |"} {
+		for _, row := range []string{"| t | - | 2 | 5 |", "| t | d | value | 1 | 4 |", "| t | b | value | 1 | 2 | b may differ | RFC 9110 §7.6.3 |"} {
 			if !strings.Contains(summary, row) {
 				t.Fatalf("\nwanted row:\n%s\ngot:\n%s", row, summary)
 			}
@@ -626,7 +573,7 @@ func TestRunWritesReports(t *testing.T) {
 			t.Fatalf("\nwanted:\ncase d, baseline 1, got 4, one difference\ngot:\n%s", data)
 		}
 		if _, err := os.Stat(filepath.Join(dir, "diffs", "t", "c.json")); !os.IsNotExist(err) {
-			t.Fatalf("\nwanted:\nno diff for a known case\ngot:\n%v", err)
+			t.Fatalf("\nwanted:\nno diff for a case on the allow-list\ngot:\n%v", err)
 		}
 	})
 }
@@ -672,8 +619,8 @@ func TestRunLegRules(t *testing.T) {
 	})
 
 	t.Run("should pass when the only broken rules are a listed MUST and a SHOULD", func(t *testing.T) {
-		knownMust := Entry{Cases: "b", Runs: []RunName{RunProxy}, Field: "leg:must", Kind: KindKnown, Reason: "forwards Connection today"}
-		f := newFixture(t, Deviations{allowB, acceptVia, knownMust})
+		allowMust := Entry{Cases: "b", Runs: []RunName{RunProxy}, Field: "leg:must", Kind: KindAccepted, Reason: "forwards Connection"}
+		f := newFixture(t, Deviations{allowB, acceptVia, allowMust})
 		f.suite.legChecks = legChecks()
 		f.settings.Cases = []string{"a", "b"}
 		outcome := run(t, f.settings)
@@ -725,23 +672,6 @@ func TestRunLegRules(t *testing.T) {
 			if !strings.Contains(summary[legRules:], row) {
 				t.Fatalf("\nwanted row in the leg-rule section:\n%s\ngot:\n%s", row, summary[legRules:])
 			}
-		}
-	})
-
-	t.Run("should not write a known entry for a warning", func(t *testing.T) {
-		f := newFixture(t, Deviations{allowB, acceptVia})
-		f.suite.legChecks = legChecks()
-		f.settings.Cases = []string{"a", "b"}
-		f.settings.UpdateKnown = true
-		run(t, f.settings)
-
-		got, err := ReadDeviations(f.settings.DeviationsFile("fake"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		fields := cases(got, func(e Entry) string { return e.Field })
-		if want := []string{"value", "leg:via", "leg:must"}; !reflect.DeepEqual(fields, want) {
-			t.Fatalf("\nwanted entries for:\n%v\ngot:\n%v", want, fields)
 		}
 	})
 }
