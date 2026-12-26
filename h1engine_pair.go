@@ -140,7 +140,7 @@ func (c *h1Conn) carryPair(head *h1.RequestHead) (keep bool) {
 	if err != nil && pair.ResponseBodyEnding == BodyCutShort {
 		// No response modifier ran: what arrived goes on as it arrived,
 		// less the hop-by-hop fields, and the connection ends as the
-		// origin's did (ticket 19).
+		// origin's did.
 		head := wire.head.Clone()
 		head.Header.RemoveConnectionOptions(false)
 		head.WriteTo(c.bw)
@@ -349,7 +349,7 @@ func (c *h1Conn) sendUpstream(pair *Pair) (*http.Response, *wireResponse, error)
 	wire := &wireResponse{head: head, body: &h1.Body{Framing: framing}}
 	if head.StatusCode == http.StatusSwitchingProtocols {
 		// The connection is the upgrade's body now. The upgrade handler
-		// owns it once WebSocketPrepareModifier detaches it (ticket 16).
+		// owns it once WebSocketPrepareModifier detaches it.
 		res.Body = &originStream{Reader: origin.br, Conn: origin.conn}
 		c.origin = nil
 		return res, wire, nil
@@ -429,8 +429,8 @@ type originConn struct {
 	// While the client connection is idle (h1engine_endings.go): watch is
 	// closed when the watch's read returns, stopping is set while the
 	// client connection ends it, ended once the origin closed or sent
-	// unasked bytes, and retired once a route swap closed conn. All but
-	// ended are guarded by engine.mu.
+	// unasked bytes, and retired once a route swap closed conn. The last
+	// three are guarded by engine.mu; watch is the connection goroutine's.
 	watch    chan struct{}
 	stopping bool
 	ended    bool

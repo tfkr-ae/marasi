@@ -275,16 +275,11 @@ func parseTrailerBlock(raw []byte) (h2Fields, error) {
 	return fields, nil
 }
 
-// takeStream removes the held stream message id and reports it, or nil
-// when it is not held. The caller holds the state's lock.
-func (state *checkpointState) takeStream(id uuid.UUID) *pendingStream {
-	pending, ok := state.stream[id]
-	if !ok {
-		return nil
-	}
+// takeStream removes the held stream message id. The caller holds the
+// state's lock.
+func (state *checkpointState) takeStream(id uuid.UUID) {
 	delete(state.stream, id)
 	state.order = removeCheckpointID(state.order, id)
-	return pending
 }
 
 // forwardStream forwards a held stream message, with fwd.Payload or what

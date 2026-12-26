@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -82,11 +81,10 @@ func sendH2Raw(stream net.Conn, r *rawRequest, internal [][2]string, onCancel fu
 	if err := client.send(fields, r.h2.body); err != nil {
 		return nil, fmt.Errorf("writing the request: %w", err)
 	}
-	status, err := client.response()
-	if err != nil {
+	if err := client.response(); err != nil {
 		return nil, fmt.Errorf("reading the response: %w", err)
 	}
-	return &rawResponse{statusCode: status}, nil
+	return &rawResponse{}, nil
 }
 
 // h2LaunchStream is the stream a launch sends on.
@@ -101,10 +99,9 @@ type h2LaunchClient struct {
 	flow   *h2Flow
 	window h2SendWindow
 
-	mu     sync.Mutex
-	status int
-	done   chan struct{}
-	err    error
+	mu   sync.Mutex
+	done chan struct{}
+	err  error
 }
 
 func newH2LaunchClient(conn net.Conn) *h2LaunchClient {
@@ -138,7 +135,7 @@ func (c *h2LaunchClient) start() error {
 // send writes the header block and the body. A request with no body ends on
 // its HEADERS frame.
 func (c *h2LaunchClient) send(fields h2Fields, body []byte) error {
-	if _, err := c.w.headers(fixedID(h2LaunchStream), fields, len(body) == 0, c.flow.frameSize()); err != nil {
+	if err := c.w.headers(fixedID(h2LaunchStream), fields, len(body) == 0, c.flow.frameSize()); err != nil {
 		return err
 	}
 	if len(body) == 0 {
@@ -147,12 +144,13 @@ func (c *h2LaunchClient) send(fields h2Fields, body []byte) error {
 	return sendData(c.w, c.flow, &c.window, h2LaunchStream, body, true)
 }
 
-// response waits for the stream to end and returns the final status.
-func (c *h2LaunchClient) response() (int, error) {
+// response waits for the stream to end and returns what ended it early, if
+// anything did.
+func (c *h2LaunchClient) response() error {
 	<-c.done
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.status, c.err
+	return c.err
 }
 
 // h2CancelWait bounds how long a cancelled launch waits to write its
@@ -229,13 +227,6 @@ func (c *h2LaunchClient) frame(frame http2.Frame) (bool, error) {
 	case *http2.MetaHeadersFrame:
 		if f.StreamID != h2LaunchStream {
 			return false, nil
-		}
-		if status, err := strconv.Atoi(f.PseudoValue("status")); err == nil && (status >= 200 || status == http.StatusSwitchingProtocols) {
-			c.mu.Lock()
-			if c.status == 0 {
-				c.status = status
-			}
-			c.mu.Unlock()
 		}
 		return f.StreamEnded(), nil
 	case *http2.DataFrame:

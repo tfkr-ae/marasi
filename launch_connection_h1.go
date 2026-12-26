@@ -37,25 +37,12 @@ func (proxy *Proxy) startNormalConnectionLaunch(options domain.LaunchOptions) (*
 		return nil, err
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	entry, err := proxy.registerLaunch(options.LaunchpadID, cancel)
-	if err != nil {
-		cancel()
-		lc.release("")
-		return nil, err
-	}
-
 	extraMetadata := lc.launchHeaderMetadata()
-	launched, err := launchedRequestWithMetadata(request, entry.launch, extraMetadata)
+	ctx, entry, err := proxy.registerLaunchedRequest(options.LaunchpadID, request, extraMetadata)
 	if err != nil {
-		proxy.removeLaunch(entry.launch.ID)
-		cancel()
 		lc.release("")
 		return nil, err
 	}
-	proxy.launchMu.Lock()
-	entry.launched = launched
-	proxy.launchMu.Unlock()
 
 	headerMetadata := maps.Clone(extraMetadata)
 	if marasiws.IsUpgradeRequest(request.view) {
@@ -238,7 +225,7 @@ func sendPinnedH1Request(pipe net.Conn, r *rawRequest) (*rawResponse, error) {
 		}
 		if head.StatusCode == http.StatusSwitchingProtocols {
 			<-writeDone
-			return &rawResponse{statusCode: head.StatusCode, upgrade: &upgradeStream{Reader: br, Closer: pipe}}, nil
+			return &rawResponse{upgrade: &upgradeStream{Reader: br, Closer: pipe}}, nil
 		}
 		framing, err := h1.ResponseFraming(head, r.head.Method)
 		var framingErr *h1.FramingError
@@ -254,6 +241,6 @@ func sendPinnedH1Request(pipe net.Conn, r *rawRequest) (*rawResponse, error) {
 		}
 		_ = pipe.Close()
 		<-writeDone
-		return &rawResponse{statusCode: head.StatusCode}, nil
+		return &rawResponse{}, nil
 	}
 }

@@ -26,7 +26,6 @@ const h2OriginSettingsTimeout = 10 * time.Second
 // h2Origin is the origin leg.
 type h2Origin struct {
 	conn *routedConn
-	addr string
 
 	w    *h2Writer
 	flow *h2Flow
@@ -49,11 +48,10 @@ type h2Origin struct {
 	mu      sync.Mutex
 	streams map[uint32]*h2OriginStream
 	nextID  uint32
-	// gone is set once the origin sent GOAWAY, with the last stream it
-	// processes; err once the connection ended.
-	gone     bool
-	goneLast uint32
-	err      error
+	// gone is set once the origin sent GOAWAY, err once the connection
+	// ended.
+	gone bool
+	err  error
 	// relayed is closed once the first GOAWAY has been handled: onGoAway
 	// returned and the streams it left unprocessed were finished.
 	relayed chan struct{}
@@ -134,13 +132,13 @@ var errOriginGoneAway = errors.New("the origin went away (GOAWAY) before it proc
 // startH2Origin opens the HTTP/2 origin leg on conn, which negotiated h2:
 // it sends the connection preface and SETTINGS with ENABLE_PUSH=0, waits for
 // the origin's SETTINGS, and reads the origin's frames from then on.
-func startH2Origin(conn *routedConn, addr string, onGoAway func(uint32, http2.ErrCode, []byte), onEnd func(), threshold int64) (*h2Origin, error) {
+func startH2Origin(conn *routedConn, onGoAway func(uint32, http2.ErrCode, []byte), onEnd func(), threshold int64) (*h2Origin, error) {
 	bw := bufio.NewWriter(conn)
 	br := bufio.NewReader(conn)
 	framer := http2.NewFramer(bw, br)
 	framer.AllowIllegalWrites = true
 	o := &h2Origin{
-		conn: conn, addr: addr, w: newH2Writer(bw, framer), flow: newH2Flow(),
+		conn: conn, w: newH2Writer(bw, framer), flow: newH2Flow(),
 		onGoAway: onGoAway, onEnd: onEnd, threshold: threshold,
 		streams: make(map[uint32]*h2OriginStream), nextID: 1,
 		relayed: make(chan struct{}),
@@ -304,7 +302,7 @@ func (o *h2Origin) frame(frame http2.Frame, decoder *hpack.Decoder) error {
 	case *http2.GoAwayFrame:
 		o.mu.Lock()
 		first := !o.gone
-		o.gone, o.goneLast = true, f.LastStreamID
+		o.gone = true
 		var unprocessed []*h2OriginStream
 		for id, s := range o.streams {
 			if id > f.LastStreamID {
@@ -592,7 +590,7 @@ func (o *h2Origin) send(request *h2Request, opened func(id uint32)) (*h2OriginSt
 	go func() {
 		err := sendData(o.w, o.flow, &s.window, s.id, request.body, hasBody && !hasTrailers)
 		if err == nil && hasTrailers {
-			_, err = o.w.headers(fixedID(s.id), request.trailers, true, o.flow.frameSize())
+			err = o.w.headers(fixedID(s.id), request.trailers, true, o.flow.frameSize())
 		}
 		if err != nil && !errors.Is(err, errStreamGone) {
 			o.end(err)
@@ -638,7 +636,7 @@ func (o *h2Origin) openStream(fields h2Fields, endStream, sending bool, opened f
 		}
 		return s.id, nil
 	}
-	if _, err := o.w.headers(pick, fields, endStream, o.flow.frameSize()); err != nil {
+	if err := o.w.headers(pick, fields, endStream, o.flow.frameSize()); err != nil {
 		if s.id != 0 {
 			o.finish(s, err)
 		}

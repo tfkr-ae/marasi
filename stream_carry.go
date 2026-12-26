@@ -235,9 +235,6 @@ func (sp *streamedPair) direction(name string, framing stream.Framing) *streamed
 	sp.mu.Lock()
 	d := &streamedDirection{name: name, framing: framing, turn: make(chan struct{}, 1)}
 	sp.directions[name] = d
-	if !sp.started && sp.live && sp.announced() {
-		sp.started = true
-	}
 	sp.mu.Unlock()
 	if name == domain.StreamDirectionRequest {
 		sp.goLive()
@@ -645,19 +642,12 @@ func (sp *streamedPair) tooLarge(name string, d *streamedDirection, err *stream.
 	sp.mu.Lock()
 	d.messages++
 	sp.mu.Unlock()
-	sp.store(name, d, nil, nil, map[string]any{"too_large": true, "size_seen": err.Size})
+	if id, idErr := uuid.NewV7(); idErr == nil {
+		sp.queue(sp.message(id, name, d, nil, nil, map[string]any{"too_large": true, "size_seen": err.Size}))
+	}
 	sp.end(d, streamReset, http2.ErrCodeEnhanceYourCalm)
 	entry := fmt.Sprintf("Stream message too large (%s): a %s message of %d bytes is over the %d-byte limit (stream_max_message_size); the stream was reset", sp.requestName, name, err.Size, err.Limit)
 	_ = sp.proxy.WriteLog("WARN", entry, sp.logOptions()...)
-}
-
-// store queues one stream message for storage and announces it.
-func (sp *streamedPair) store(name string, d *streamedDirection, flags *uint8, payload []byte, metadata map[string]any) {
-	id, err := uuid.NewV7()
-	if err != nil {
-		return
-	}
-	sp.queue(sp.message(id, name, d, flags, payload, metadata))
 }
 
 // message is a stream message row of the pair's direction d.

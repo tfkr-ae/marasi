@@ -288,9 +288,6 @@ func (h *h2Conn) awaitResponse(st *h2Stream, req *http.Request, s *h2OriginStrea
 	if s.passing() != nil {
 		// The response goes with what arrived; the rest follows
 		// (writeResponse).
-		for _, fields := range s.takeInterim() {
-			h.relayInterim(st, fields)
-		}
 		wire := s.response
 		res := wire.response()
 		res.Request = req
@@ -408,7 +405,7 @@ func (h *h2Conn) writeMessage(st *h2Stream, fields h2Fields, body []byte, traile
 	}
 	hasBody := len(body) > 0 || (end && endsOnData)
 	hasTrailers := end && len(trailers) > 0
-	if _, err := h.w.headers(fixedID(st.id), fields, end && !hasBody && !hasTrailers, h.flow.frameSize()); err != nil {
+	if err := h.w.headers(fixedID(st.id), fields, end && !hasBody && !hasTrailers, h.flow.frameSize()); err != nil {
 		return
 	}
 	if hasBody {

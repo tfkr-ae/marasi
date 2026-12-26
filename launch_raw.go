@@ -181,8 +181,7 @@ func lineEnd(header *h1.Header) string {
 // rawResponse is what came back for a raw request. An upgrade's stream is
 // the connection itself, which the caller then owns.
 type rawResponse struct {
-	statusCode int
-	upgrade    io.ReadCloser
+	upgrade io.ReadCloser
 }
 
 // ErrProxyListenerNotRunning means there is no proxy listener for Marasi's
@@ -297,7 +296,7 @@ func (proxy *Proxy) sendRaw(ctx context.Context, r *rawRequest, internal [][2]st
 			continue
 		}
 		if head.StatusCode == http.StatusSwitchingProtocols {
-			return &rawResponse{statusCode: head.StatusCode, upgrade: &upgradeStream{Reader: br, Closer: stream}}, nil
+			return &rawResponse{upgrade: &upgradeStream{Reader: br, Closer: stream}}, nil
 		}
 		framing, err := h1.ResponseFraming(head, r.head.Method)
 		var framingErr *h1.FramingError
@@ -308,7 +307,7 @@ func (proxy *Proxy) sendRaw(ctx context.Context, r *rawRequest, internal [][2]st
 		if _, err := h1.ReadBody(br, framing); err != nil {
 			return nil, fmt.Errorf("reading the response body: %w", err)
 		}
-		return &rawResponse{statusCode: head.StatusCode}, nil
+		return &rawResponse{}, nil
 	}
 }
 

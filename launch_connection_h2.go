@@ -65,7 +65,7 @@ func (proxy *Proxy) openH2LaunchConnection(
 		h2Opening:        true,
 	}
 
-	origin, err := startH2Origin(conn, dialAddr, lc.onH2OriginGoAway, lc.onH2OriginEnd, proxy.bodyThreshold())
+	origin, err := startH2Origin(conn, lc.onH2OriginGoAway, lc.onH2OriginEnd, proxy.bodyThreshold())
 	if err != nil {
 		_ = conn.Close()
 		return domain.LaunchConnection{}, err
@@ -170,30 +170,13 @@ func (proxy *Proxy) startH2LaunchOnConnection(options domain.LaunchOptions) (*la
 		lc.release("")
 		return nil, err
 	}
-	if request.h2 == nil {
-		lc.release("")
-		return nil, domain.ErrLaunchConnectionProtocolMismatch
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	entry, err := proxy.registerLaunch(options.LaunchpadID, cancel)
-	if err != nil {
-		cancel()
-		lc.release("")
-		return nil, err
-	}
 
 	extraMetadata := lc.launchHeaderMetadata()
-	launched, err := launchedRequestWithMetadata(request, entry.launch, extraMetadata)
+	ctx, entry, err := proxy.registerLaunchedRequest(options.LaunchpadID, request, extraMetadata)
 	if err != nil {
-		proxy.removeLaunch(entry.launch.ID)
-		cancel()
 		lc.release("")
 		return nil, err
 	}
-	proxy.launchMu.Lock()
-	entry.launched = launched
-	proxy.launchMu.Unlock()
 
 	pinned := &pinnedLaunchMeta{
 		launchID: entry.launch.ID,
@@ -286,15 +269,11 @@ func (proxy *Proxy) runH2LaunchOnConnection(
 
 	lc.mu.Lock()
 	lc.activeH2 = nil
-	originFailed := lc.h2GoAwayReceived || lc.h2OriginEnded
 	lc.mu.Unlock()
 
 	var closeReason domain.LaunchConnectionCloseReason
-	switch {
-	case ctx.Err() != nil:
+	if ctx.Err() != nil {
 		closeReason = proxy.launchCancelConnReason(id)
-	case originFailed:
-		closeReason = domain.LaunchConnectionReasonOriginClosed
 	}
 	lc.release(closeReason)
 
@@ -359,8 +338,6 @@ func (b *memPipeBuf) read(p []byte) (int, error) {
 			b.buf = b.buf[n:]
 			if len(b.buf) == 0 {
 				b.buf = nil
-			} else if cap(b.buf) > 2*b.max {
-				b.buf = append([]byte(nil), b.buf...)
 			}
 			b.broadcastLocked()
 			b.mu.Unlock()

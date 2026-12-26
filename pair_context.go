@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"reflect"
-	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -32,7 +31,6 @@ type pairValues struct {
 	extensionID       uuid.UUID
 	outOfScope        bool
 	interceptResponse bool
-	removedOffers     []string
 }
 
 // values returns the context-backed fields of pair.
@@ -48,7 +46,6 @@ func (pair *Pair) values() pairValues {
 		extensionID:       pair.ExtensionID,
 		outOfScope:        pair.OutOfScope,
 		interceptResponse: pair.InterceptResponse,
-		removedOffers:     pair.removedWebSocketExtensions,
 	}
 }
 
@@ -68,7 +65,6 @@ func contextPairValues(ctx context.Context) pairValues {
 	}
 	values.outOfScope, _ = core.SkipFlagFromContext(ctx)
 	values.interceptResponse, _ = core.InterceptFlagFromContext(ctx)
-	values.removedOffers, _ = ctx.Value(webSocketRemovedExtensionsKey{}).([]string)
 	return values
 }
 
@@ -92,7 +88,6 @@ func loadPair(pair *Pair, req *http.Request, res *http.Response) pairValues {
 	pair.ExtensionID = values.extensionID
 	pair.OutOfScope = values.outOfScope
 	pair.InterceptResponse = values.interceptResponse
-	pair.removedWebSocketExtensions = values.removedOffers
 	pair.ctx = req.Context()
 	return values
 }
@@ -141,9 +136,6 @@ func storePair(pair *Pair, loaded pairValues, req *http.Request) {
 	}
 	if now.interceptResponse != loaded.interceptResponse {
 		out = core.ContextWithInterceptFlag(out, now.interceptResponse)
-	}
-	if now.removedOffers != nil && !slices.Equal(now.removedOffers, loaded.removedOffers) {
-		out = out.WithContext(context.WithValue(out.Context(), webSocketRemovedExtensionsKey{}, now.removedOffers))
 	}
 	if out != req {
 		*req = *out

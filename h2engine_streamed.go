@@ -231,7 +231,7 @@ func (s h2ClientSink) end(trailers h2Fields) error {
 		return errStreamGone
 	}
 	if len(trailers) > 0 {
-		_, err := s.h.w.headers(fixedID(s.st.id), trailers, true, s.h.flow.frameSize())
+		err := s.h.w.headers(fixedID(s.st.id), trailers, true, s.h.flow.frameSize())
 		return err
 	}
 	return sendData(s.h.w, s.h.flow, &s.st.window, s.st.id, nil, true)
@@ -270,7 +270,7 @@ func (k h2OriginSink) end(trailers h2Fields) error {
 		if !k.o.open(k.s) {
 			return k.o.endedBy(k.s, errStreamGone)
 		}
-		_, err := k.o.w.headers(fixedID(k.s.id), trailers, true, k.o.flow.frameSize())
+		err := k.o.w.headers(fixedID(k.s.id), trailers, true, k.o.flow.frameSize())
 		return err
 	}
 	if err := sendData(k.o.w, k.o.flow, &k.s.window, k.s.id, nil, true); err != nil {
@@ -324,7 +324,7 @@ func (h *h2Conn) sendOn(origin *h2Origin, st *h2Stream, pair *Pair, out *h2Reque
 func (h *h2Conn) carryStreamedResponse(st *h2Stream, pair *Pair, res *http.Response, wire *wireResponse, body *h2StreamedBody, d *streamedDirection) {
 	out, err := h2OutboundResponse(wire.h2, res)
 	if err == nil && !h.gone(st) {
-		_, err = h.w.headers(fixedID(st.id), out.fields, false, h.flow.frameSize())
+		err = h.w.headers(fixedID(st.id), out.fields, false, h.flow.frameSize())
 	}
 	if err != nil || h.gone(st) {
 		body.reset(http2.ErrCodeCancel)
