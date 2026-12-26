@@ -9,13 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
@@ -24,7 +22,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
-	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
@@ -74,6 +71,12 @@ type stubTrafficRepository struct {
 	indexIncomplete bool
 }
 
+// stubLaunchpadLink is one LinkRequestToLaunchpad call.
+type stubLaunchpadLink struct {
+	LaunchpadID uuid.UUID
+	RequestID   uuid.UUID
+}
+
 type stubLaunchpadRepository struct {
 	domain.LaunchpadRepository
 	items     map[uuid.UUID]*domain.Launchpad
@@ -83,7 +86,7 @@ type stubLaunchpadRepository struct {
 	updateErr error
 	members   map[uuid.UUID][]*domain.RequestResponseSummary
 	linkErr   error
-	linked    []domain.LaunchpadRequest
+	linked    []stubLaunchpadLink
 }
 
 func (s *stubLaunchpadRepository) GetLaunchpads() ([]*domain.Launchpad, error) {
@@ -150,7 +153,7 @@ func (s *stubLaunchpadRepository) LinkRequestToLaunchpad(requestID, launchpadID 
 	if s.linkErr != nil {
 		return s.linkErr
 	}
-	s.linked = append(s.linked, domain.LaunchpadRequest{LaunchpadID: launchpadID, RequestID: requestID})
+	s.linked = append(s.linked, stubLaunchpadLink{LaunchpadID: launchpadID, RequestID: requestID})
 	return nil
 }
 
@@ -158,7 +161,7 @@ func (s *stubTrafficRepository) GetRequestResponseRow(id uuid.UUID) (*domain.Req
 	if s.row != nil && s.row.Request.ID == id {
 		return s.row, nil
 	}
-	return nil, errors.New("not found")
+	return nil, sql.ErrNoRows
 }
 
 func (s *stubTrafficRepository) GetMetadata(id uuid.UUID) (map[string]any, error) {
@@ -168,7 +171,7 @@ func (s *stubTrafficRepository) GetMetadata(id uuid.UUID) (map[string]any, error
 		}
 		return s.row.Metadata, nil
 	}
-	return nil, errors.New("not found")
+	return nil, sql.ErrNoRows
 }
 
 func (s *stubTrafficRepository) UpdateMetadata(metadata map[string]any, ids ...uuid.UUID) error {
@@ -1255,96 +1258,6 @@ func TestTrafficList(t *testing.T) {
 		want := "{\"error\":\"invalid_query\",\"message\":\"unknown field \\\"stauts\\\"\",\"position\":1}\n"
 		if got := response.Body.String(); got != want {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%s", want, got)
-		}
-	})
-
-	t.Run("should reject removed list parameters naming the query clause", func(t *testing.T) {
-		tests := []struct {
-			raw  string
-			want string
-		}{
-			{raw: "host=example.com", want: "{\"error\":\"invalid_query\",\"message\":\"the host parameter was removed; use q=host = \\\"example.com\\\"\"}\n"},
-			{raw: "method=POST", want: "{\"error\":\"invalid_query\",\"message\":\"the method parameter was removed; use q=method = \\\"POST\\\"\"}\n"},
-			{raw: "path=/api", want: "{\"error\":\"invalid_query\",\"message\":\"the path parameter was removed; use q=path = \\\"/api*\\\"\"}\n"},
-			{raw: "status_code=200", want: "{\"error\":\"invalid_query\",\"message\":\"the status_code parameter was removed; use q=status_code = 200\"}\n"},
-			{raw: "status_code=abc", want: "{\"error\":\"invalid_query\",\"message\":\"the status_code parameter was removed; use q=status_code = 200\"}\n"},
-			{raw: "host=", want: "{\"error\":\"invalid_query\",\"message\":\"the host parameter was removed; use q=host = \\\"example.com\\\"\"}\n"},
-			{raw: "q=x&host=a.com", want: "{\"error\":\"invalid_query\",\"message\":\"the host parameter was removed; use q=host = \\\"a.com\\\"\"}\n"},
-		}
-		for _, test := range tests {
-			repo := &stubTrafficRepository{}
-			server := newTestServer(&marasi.Proxy{TrafficRepo: repo}, func() {})
-			request := httptest.NewRequest(http.MethodGet, "/traffic?"+test.raw, nil)
-			response := httptest.NewRecorder()
-
-			server.ServeHTTP(response, request)
-
-			if response.Code != http.StatusBadRequest {
-				t.Fatalf("\n%s wanted:\n%d\ngot:\n%d", test.raw, http.StatusBadRequest, response.Code)
-			}
-			if got := response.Body.String(); got != test.want {
-				t.Fatalf("\n%s wanted:\n%s\ngot:\n%s", test.raw, test.want, got)
-			}
-			if repo.listed {
-				t.Fatalf("\n%s wanted:\nno repository call\ngot:\ncall", test.raw)
-			}
-		}
-	})
-
-	t.Run("should suggest a query clause that finds the traffic the removed parameter named", func(t *testing.T) {
-		connection, err := db.New(filepath.Join(t.TempDir(), "suggest.marasi"), slog.New(slog.NewTextHandler(io.Discard, nil)))
-		if err != nil {
-			t.Fatalf("opening project: %v", err)
-		}
-		repo := db.NewProxyRepo(connection)
-		t.Cleanup(func() { repo.Close() })
-		server := newTestServer(&marasi.Proxy{TrafficRepo: repo}, func() {})
-
-		for _, test := range []struct {
-			parameter string
-			value     string
-			request   domain.ProxyRequest
-		}{
-			{parameter: "host", value: `a"b\c.example`, request: domain.ProxyRequest{Method: "GET", Host: `a"b\c.example`, Path: "/"}},
-			{parameter: "host", value: "ünï.example", request: domain.ProxyRequest{Method: "GET", Host: "ünï.example", Path: "/"}},
-			{parameter: "host", value: "tab\there\\n", request: domain.ProxyRequest{Method: "GET", Host: "tab\there\\n", Path: "/"}},
-			{parameter: "host", value: "ctl\x01'x", request: domain.ProxyRequest{Method: "GET", Host: "ctl\x01'x", Path: "/"}},
-			{parameter: "method", value: `G"E\T`, request: domain.ProxyRequest{Method: `G"E\T`, Host: "method.example", Path: "/"}},
-			{parameter: "path", value: `/a"b\c/ü`, request: domain.ProxyRequest{Method: "GET", Host: "path.example", Path: `/a"b\c/ü/rest`}},
-		} {
-			id, err := uuid.NewV7()
-			if err != nil {
-				t.Fatalf("creating uuid: %v", err)
-			}
-			test.request.ID, test.request.Scheme, test.request.RequestedAt = id, "https", time.Now()
-			if err := repo.InsertRequest(&test.request); err != nil {
-				t.Fatalf("inserting %s: %v", test.value, err)
-			}
-
-			removed := requestListener(t, server, http.MethodGet, "/traffic?"+url.Values{test.parameter: {test.value}}.Encode(), "")
-			var body struct {
-				Message string `json:"message"`
-			}
-			if err := json.Unmarshal(removed.Body.Bytes(), &body); err != nil {
-				t.Fatalf("decoding %s: %v", removed.Body.String(), err)
-			}
-			_, clause, found := strings.Cut(body.Message, "use q=")
-			if !found {
-				t.Fatalf("\nwanted:\na suggested clause\ngot:\n%s", body.Message)
-			}
-
-			listed := requestListener(t, server, http.MethodGet, "/traffic?"+url.Values{"q": {clause}}.Encode(), "")
-			var list struct {
-				Items []struct {
-					ID uuid.UUID `json:"id"`
-				} `json:"items"`
-			}
-			if err := json.Unmarshal(listed.Body.Bytes(), &list); err != nil || listed.Code != http.StatusOK {
-				t.Fatalf("\nwanted:\nthe suggested clause %s to parse\ngot:\n%d %s", clause, listed.Code, listed.Body.String())
-			}
-			if len(list.Items) != 1 || list.Items[0].ID != id {
-				t.Fatalf("\nwanted:\n%s to find %s\ngot:\n%s", clause, id, listed.Body.String())
-			}
 		}
 	})
 

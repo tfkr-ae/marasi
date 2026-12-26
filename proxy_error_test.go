@@ -134,11 +134,11 @@ func (h *proxyErrorHarness) stored(t *testing.T) *domain.ProxyResponse {
 	if err := h.proxy.flushDBWrites(); err != nil {
 		t.Fatalf("flushing database writes: %v", err)
 	}
-	res, err := h.repository.GetResponse(captured.ID)
+	row, err := h.repository.GetRequestResponseRow(captured.ID)
 	if err != nil {
 		t.Fatalf("getting stored response: %v", err)
 	}
-	return res
+	return &row.Response
 }
 
 // errorLogs returns the ERROR proxy logs whose message contains text.

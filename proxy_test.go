@@ -1540,9 +1540,6 @@ func (r *websocketRepositoryStub) GetConnectionByRequestID(uuid.UUID) (*domain.W
 func (r *websocketRepositoryStub) ListConnections(*uuid.UUID, int) ([]*domain.WebSocketConnection, *uuid.UUID, error) {
 	return nil, nil, nil
 }
-func (r *websocketRepositoryStub) ListMessages(uuid.UUID, *uuid.UUID, int) ([]*domain.WebSocketMessage, *uuid.UUID, error) {
-	return nil, nil, nil
-}
 func (r *websocketRepositoryStub) QueryMessages(uuid.UUID, domain.WebSocketMessageQuery) (domain.WebSocketMessagePage, error) {
 	return domain.WebSocketMessagePage{}, nil
 }
@@ -1550,18 +1547,6 @@ func (r *websocketRepositoryStub) QueryMessagesContext(context.Context, uuid.UUI
 	return domain.WebSocketMessagePage{}, nil
 }
 func (r *websocketRepositoryStub) InsertMessage(*domain.WebSocketMessage) error { return nil }
-func (r *websocketRepositoryStub) GetMessage(uuid.UUID) (*domain.WebSocketMessage, error) {
-	if len(r.messages) == 0 {
-		return nil, nil
-	}
-	return r.messages[0], nil
-}
-func (r *websocketRepositoryStub) GetMessages(uuid.UUID) ([]*domain.WebSocketMessage, error) {
-	return r.messages, nil
-}
-func (r *websocketRepositoryStub) CountMessages(uuid.UUID) (int, error) {
-	return len(r.messages), nil
-}
 func (r *websocketRepositoryStub) GetMessagesByRequestID(uuid.UUID) ([]*domain.WebSocketMessage, error) {
 	return r.messages, nil
 }

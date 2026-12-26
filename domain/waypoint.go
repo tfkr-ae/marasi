@@ -17,10 +17,6 @@ type WaypointRepository interface {
 	// CreateWaypoint inserts a waypoint without replacing an existing hostname.
 	CreateWaypoint(hostname string, override string) error
 
-	// CreateOrUpdateWaypoint creates a new waypoint or updates an existing one.
-	// If a waypoint for the given hostname already exists, its override value will be updated.
-	CreateOrUpdateWaypoint(hostname string, override string) error
-
 	// UpdateWaypoint changes an existing waypoint and reports whether the override changed.
 	UpdateWaypoint(hostname string, override string) (bool, error)
 

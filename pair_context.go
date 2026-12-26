@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi/core"
@@ -24,15 +23,11 @@ type pairKey struct{}
 type pairValues struct {
 	id          uuid.UUID
 	metadata    map[string]any
-	timing      PairTiming
 	route       *core.RouteRecord
 	launchpadID uuid.UUID
-	armoryRunID uuid.UUID
 
-	extensionID       uuid.UUID
-	outOfScope        bool
-	interceptResponse bool
-	removedOffers     []string
+	outOfScope    bool
+	removedOffers []string
 }
 
 // values returns the context-backed fields of pair.
@@ -40,15 +35,11 @@ func (pair *Pair) values() pairValues {
 	return pairValues{
 		id:          pair.ID,
 		metadata:    pair.Metadata,
-		timing:      pair.Timing,
 		route:       pair.Route,
 		launchpadID: pair.LaunchpadID,
-		armoryRunID: pair.ArmoryRunID,
 
-		extensionID:       pair.ExtensionID,
-		outOfScope:        pair.OutOfScope,
-		interceptResponse: pair.InterceptResponse,
-		removedOffers:     pair.removedWebSocketExtensions,
+		outOfScope:    pair.OutOfScope,
+		removedOffers: pair.removedWebSocketExtensions,
 	}
 }
 
@@ -57,17 +48,9 @@ func contextPairValues(ctx context.Context) pairValues {
 	var values pairValues
 	values.id, _ = core.RequestIDFromContext(ctx)
 	values.metadata, _ = core.MetadataFromContext(ctx)
-	values.timing.Requested, _ = core.RequestTimeFromContext(ctx)
-	values.timing.Responded, _ = core.ResponseTimeFromContext(ctx)
 	values.route, _ = core.RouteRecordFromContext(ctx)
 	values.launchpadID, _ = core.LaunchpadIDFromContext(ctx)
-	values.armoryRunID, _ = core.ArmoryRunIDFromContext(ctx)
-
-	if id, ok := core.ExtensionIDFromContext(ctx); ok {
-		values.extensionID, _ = uuid.Parse(id)
-	}
 	values.outOfScope, _ = core.SkipFlagFromContext(ctx)
-	values.interceptResponse, _ = core.InterceptFlagFromContext(ctx)
 	values.removedOffers, _ = ctx.Value(webSocketRemovedExtensionsKey{}).([]string)
 	return values
 }
@@ -84,14 +67,9 @@ func loadPair(pair *Pair, req *http.Request, res *http.Response) pairValues {
 	pair.Response = res
 	pair.ID = values.id
 	pair.Metadata = values.metadata
-	pair.Timing = values.timing
 	pair.Route = values.route
 	pair.LaunchpadID = values.launchpadID
-	pair.ArmoryRunID = values.armoryRunID
-
-	pair.ExtensionID = values.extensionID
 	pair.OutOfScope = values.outOfScope
-	pair.InterceptResponse = values.interceptResponse
 	pair.removedWebSocketExtensions = values.removedOffers
 	pair.ctx = req.Context()
 	return values
@@ -117,30 +95,15 @@ func storePair(pair *Pair, loaded pairValues, req *http.Request) {
 	if now.metadata != nil && !sameMap(now.metadata, loaded.metadata) {
 		out = core.ContextWithMetadata(out, now.metadata)
 	}
-	if setTime(now.timing.Requested, loaded.timing.Requested) {
-		out = core.ContextWithRequestTime(out, now.timing.Requested)
-	}
-	if setTime(now.timing.Responded, loaded.timing.Responded) {
-		out = core.ContextWithResponseTime(out, now.timing.Responded)
-	}
 	if now.route != nil && now.route != loaded.route {
 		out = core.ContextWithRouteRecord(out, now.route)
 	}
 	if now.launchpadID != loaded.launchpadID && now.launchpadID != uuid.Nil {
 		out = core.ContextWithLaunchpadID(out, now.launchpadID)
 	}
-	if now.armoryRunID != loaded.armoryRunID && now.armoryRunID != uuid.Nil {
-		out = core.ContextWithArmoryRunID(out, now.armoryRunID)
-	}
-	if now.extensionID != loaded.extensionID && now.extensionID != uuid.Nil {
-		out = core.ContextWithExtensionID(out, now.extensionID.String())
-	}
 	// A flag is written back when it changed either way.
 	if now.outOfScope != loaded.outOfScope {
 		out = core.ContextWithSkipFlag(out, now.outOfScope)
-	}
-	if now.interceptResponse != loaded.interceptResponse {
-		out = core.ContextWithInterceptFlag(out, now.interceptResponse)
 	}
 	if now.removedOffers != nil && !slices.Equal(now.removedOffers, loaded.removedOffers) {
 		out = out.WithContext(context.WithValue(out.Context(), webSocketRemovedExtensionsKey{}, now.removedOffers))
@@ -165,11 +128,6 @@ func requestPair(req *http.Request) *Pair {
 // sameMap reports whether a and b are the same map.
 func sameMap(a, b map[string]any) bool {
 	return reflect.ValueOf(a).UnsafePointer() == reflect.ValueOf(b).UnsafePointer()
-}
-
-// setTime reports whether a modifier set a new time.
-func setTime(now, loaded time.Time) bool {
-	return !now.IsZero() && !now.Equal(loaded)
 }
 
 // AddRequestPairModifier adds modifier to the end of the request chain.

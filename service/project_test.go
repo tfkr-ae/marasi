@@ -945,11 +945,7 @@ end`, holdURL)
 			t.Fatalf("creating project: %v", err)
 		}
 		repository := db.NewProxyRepo(conn)
-		workshop, err := repository.GetExtensionByName("workshop")
-		if err != nil {
-			t.Fatalf("finding workshop: %v", err)
-		}
-		if err := repository.UpdateExtensionLuaCodeByUUID(workshop.ID, `function startup() embedded() end`); err != nil {
+		if err := repository.UpdateExtensionLuaCodeByUUID(uuid.MustParse("01937d13-9632-7f84-add5-14ec2c2c7f43"), `function startup() embedded() end`); err != nil {
 			t.Fatalf("storing workshop startup: %v", err)
 		}
 		if err := conn.Close(); err != nil {
@@ -979,11 +975,7 @@ end`, holdURL)
 			t.Fatalf("creating project: %v", err)
 		}
 		repository := db.NewProxyRepo(conn)
-		workshop, err := repository.GetExtensionByName("workshop")
-		if err != nil {
-			t.Fatalf("finding workshop: %v", err)
-		}
-		if err := repository.UpdateExtensionLuaCodeByUUID(workshop.ID, `this is not lua`); err != nil {
+		if err := repository.UpdateExtensionLuaCodeByUUID(uuid.MustParse("01937d13-9632-7f84-add5-14ec2c2c7f43"), `this is not lua`); err != nil {
 			t.Fatalf("storing broken workshop: %v", err)
 		}
 		if err := conn.Close(); err != nil {

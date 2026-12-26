@@ -192,8 +192,6 @@ type ArmoryRepository interface {
 	// finished now. Call it only while no run executes in this project.
 	CancelInterruptedArmoryRuns() error
 
-	// GetArmoryEntries returns all request links for a run.
-	GetArmoryEntries(runID uuid.UUID) ([]*ArmoryEntry, error)
 	// ListArmoryRunTraffic returns an oldest-first page of traffic linked to a
 	// run, and whether every pair is in the traffic index.
 	ListArmoryRunTraffic(runID uuid.UUID, cursor *uuid.UUID, limit int) (items []*RequestResponseSummary, nextCursor *uuid.UUID, indexComplete bool, err error)

@@ -14,21 +14,9 @@ type ExtensionRepository interface {
 	// It returns a slice of Extension pointers.
 	GetExtensions() ([]*Extension, error)
 
-	// GetExtensionByName retrieves a single extension by its unique name.
-	// It returns an error if no extension with the specified name is found.
-	GetExtensionByName(name string) (*Extension, error)
-
 	// GetExtensionByUUID retrieves a single extension by its UUID.
 	// It returns an error if no extension with the specified UUID is found.
 	GetExtensionByUUID(id uuid.UUID) (*Extension, error)
-
-	// GetExtensionLuaCodeByName retrieves the Lua source code for a specific extension by its name.
-	// It returns an error if the extension is not found.
-	GetExtensionLuaCodeByName(name string) (string, error)
-
-	// UpdateExtensionLuaCodeByName updates the Lua source code for a specific extension identified by its name.
-	// It returns an error if the extension is not found.
-	UpdateExtensionLuaCodeByName(name string, code string) error
 
 	// UpdateExtensionLuaCodeByUUID updates the Lua source code for a specific extension identified by its UUID.
 	// It returns an error if the extension is not found.

@@ -1658,10 +1658,10 @@ leftover = "old"`)
 		if response.Code != http.StatusOK {
 			t.Fatalf("updating the source: %d %s", response.Code, response.Body.String())
 		}
-		if runtime.HasFunction("processRequest") {
+		if runtime.CheckGlobalFunction("processRequest") {
 			t.Fatal("wanted the old source's processRequest gone after the update")
 		}
-		if !runtime.HasFunction("processResponse") {
+		if !runtime.CheckGlobalFunction("processResponse") {
 			t.Fatal("wanted the new source's processResponse defined")
 		}
 		if got := runtime.GetGlobal("leftover"); got != nil {
@@ -1697,10 +1697,10 @@ error("boom")`)
 		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "lua_error") {
 			t.Fatalf("wanted the failing source refused with lua_error, got %d %s", response.Code, response.Body.String())
 		}
-		if !runtime.HasFunction("processRequest") {
+		if !runtime.CheckGlobalFunction("processRequest") {
 			t.Fatal("wanted the previous source's processRequest kept")
 		}
-		if runtime.HasFunction("processResponse") {
+		if runtime.CheckGlobalFunction("processResponse") {
 			t.Fatal("wanted nothing from the failed source left in effect")
 		}
 		stored, err := repo.GetExtensionByUUID(runtime.Data.ID)

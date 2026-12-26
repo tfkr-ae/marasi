@@ -100,7 +100,7 @@ func addWebSocketRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 				return
 			}
 			if _, err := proxy.WebSocketRepo.GetConnection(id); err != nil {
-				writeJSON(w, r, http.StatusNotFound, map[string]string{"error": "not_found"})
+				writeLookupError(w, r, err)
 				return
 			}
 			writeJSON(w, r, http.StatusConflict, map[string]string{"error": "websocket_not_open"})
@@ -145,7 +145,7 @@ func addWebSocketRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 		}
 		connection, err := proxy.WebSocketRepo.GetConnection(id)
 		if err != nil {
-			writeJSON(w, r, http.StatusNotFound, map[string]string{"error": "not_found"})
+			writeLookupError(w, r, err)
 			return
 		}
 		if proxy.WebSocketRegistry == nil {
@@ -208,7 +208,7 @@ func addWebSocketRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 		}
 		connection, err := proxy.WebSocketRepo.GetConnection(id)
 		if err != nil {
-			writeJSON(w, r, http.StatusNotFound, map[string]string{"error": "not_found"})
+			writeLookupError(w, r, err)
 			return
 		}
 		page, err := proxy.WebSocketRepo.QueryMessagesContext(r.Context(), id, domain.WebSocketMessageQuery{
@@ -250,7 +250,7 @@ func addWebSocketRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 		}
 		connection, err := proxy.WebSocketRepo.GetConnection(id)
 		if err != nil {
-			writeJSON(w, r, http.StatusNotFound, map[string]string{"error": "not_found"})
+			writeLookupError(w, r, err)
 			return
 		}
 		writeJSON(w, r, http.StatusOK, webSocketConnectionFromDomain(*connection))
@@ -268,7 +268,7 @@ func addWebSocketRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 		}
 		connection, err := proxy.WebSocketRepo.GetConnectionByRequestID(id)
 		if err != nil {
-			writeJSON(w, r, http.StatusNotFound, map[string]string{"error": "not_found"})
+			writeLookupError(w, r, err)
 			return
 		}
 		writeJSON(w, r, http.StatusOK, webSocketConnectionFromDomain(*connection))

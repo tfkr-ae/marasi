@@ -154,7 +154,7 @@ func TestPairContextSync(t *testing.T) {
 		}))
 		defer origin.Close()
 
-		runID := uuid.Must(uuid.NewV7())
+		launchpadID, otherLaunchpadID := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 		var mu sync.Mutex
 		var ran []string
 		record := func(name string) {
@@ -186,7 +186,7 @@ func TestPairContextSync(t *testing.T) {
 					fail("pair not loaded from the request: %+v", pair)
 				}
 				pair.Metadata["new"] = "request"
-				pair.ArmoryRunID = runID
+				pair.LaunchpadID = launchpadID
 				pair.Request.Header.Set("X-New-Request", "true")
 				return nil
 			})
@@ -199,8 +199,8 @@ func TestPairContextSync(t *testing.T) {
 				if metadata, _ := core.MetadataFromContext(req.Context()); metadata["new"] != "request" {
 					fail("old modifier metadata: %v", metadata)
 				}
-				if got, _ := core.ArmoryRunIDFromContext(req.Context()); got != runID {
-					fail("old modifier Armory run: %v", got)
+				if got, _ := core.LaunchpadIDFromContext(req.Context()); got != launchpadID {
+					fail("context launchpad: %v", got)
 				}
 				return nil
 			})
@@ -208,13 +208,13 @@ func TestPairContextSync(t *testing.T) {
 				record("context response")
 				// A value written straight into the context is loaded
 				// into the pair for the next modifier.
-				*pair.Request = *core.ContextWithResponseTime(pair.Request, time.Now())
+				*pair.Request = *core.ContextWithLaunchpadID(pair.Request, otherLaunchpadID)
 				return nil
 			})
 			proxy.AddResponsePairModifier(func(proxy *Proxy, pair *Pair) error {
 				record("new response")
 				responsePairID = pair.ID
-				if pair.Response == nil || pair.Timing.Responded.IsZero() || pair.ArmoryRunID != runID {
+				if pair.Response == nil || pair.Timing.Requested.IsZero() || pair.LaunchpadID != otherLaunchpadID {
 					fail("pair not loaded from the response: %+v", pair)
 				}
 				pair.Response.Header.Set("X-New-Response", "true")

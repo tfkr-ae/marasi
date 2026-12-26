@@ -304,52 +304,6 @@ func (repo *Repository) InsertMessage(msg *domain.WebSocketMessage) error {
 	return nil
 }
 
-func (repo *Repository) GetMessage(id uuid.UUID) (*domain.WebSocketMessage, error) {
-	var row dbWebSocketMessage
-	query := `SELECT id, connection_id, direction, opcode, frame_count, compressed, payload, is_binary, created_at, metadata
-			  FROM websocket_messages
-			  WHERE id = ?`
-
-	err := repo.reader.Get(&row, query, id)
-	if err != nil {
-		return nil, fmt.Errorf("getting websocket message %s: %w", id, err)
-	}
-
-	return toDomainWebSocketMessage(&row), nil
-}
-
-func (repo *Repository) GetMessages(connectionID uuid.UUID) ([]*domain.WebSocketMessage, error) {
-	var rows []dbWebSocketMessage
-	query := `SELECT id, connection_id, direction, opcode, frame_count, compressed, payload, is_binary, created_at, metadata
-			  FROM websocket_messages
-			  WHERE connection_id = ?
-			  ORDER BY id ASC`
-
-	err := repo.reader.Select(&rows, query, connectionID)
-	if err != nil {
-		return nil, fmt.Errorf("getting websocket messages for connection %s: %w", connectionID, err)
-	}
-
-	messages := make([]*domain.WebSocketMessage, len(rows))
-	for i := range rows {
-		messages[i] = toDomainWebSocketMessage(&rows[i])
-	}
-
-	return messages, nil
-}
-
-// ListMessages returns a newest-first page of stored WebSocket messages older than cursor.
-func (repo *Repository) ListMessages(connectionID uuid.UUID, cursor *uuid.UUID, limit int) ([]*domain.WebSocketMessage, *uuid.UUID, error) {
-	page, err := repo.QueryMessages(connectionID, domain.WebSocketMessageQuery{
-		Cursor: cursor,
-		Limit:  limit,
-	})
-	if err != nil {
-		return nil, nil, err
-	}
-	return page.Items, page.NextCursor, nil
-}
-
 // QueryMessages returns a newest-first page of stored WebSocket messages for
 // connectionID matching q.Text, along with message_index job completeness from
 // the same read snapshot. Text and regex queries flush message_index_pending
@@ -415,18 +369,6 @@ func (repo *Repository) QueryMessagesContext(ctx context.Context, connectionID u
 		NextCursor: nextCursor,
 		Complete:   complete,
 	}, nil
-}
-
-func (repo *Repository) CountMessages(connectionID uuid.UUID) (int, error) {
-	var count int
-	query := `SELECT COUNT(*) FROM websocket_messages WHERE connection_id = ?`
-
-	err := repo.reader.Get(&count, query, connectionID)
-	if err != nil {
-		return 0, fmt.Errorf("counting websocket messages for connection %s: %w", connectionID, err)
-	}
-
-	return count, nil
 }
 
 func (repo *Repository) GetMessagesByRequestID(requestID uuid.UUID) ([]*domain.WebSocketMessage, error) {

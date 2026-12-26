@@ -375,10 +375,11 @@ func TestProxy_LaunchFailure(t *testing.T) {
 		if err := h.proxy.flushDBWrites(); err != nil {
 			t.Fatalf("flushing database writes: %v", err)
 		}
-		res, err := h.repository.GetResponse(id)
+		row, err := h.repository.GetRequestResponseRow(id)
 		if err != nil {
 			t.Fatalf("getting stored response: %v", err)
 		}
+		res := row.Response
 		if res.StatusCode != http.StatusBadGateway {
 			t.Fatalf("\nwanted:\nstored status %d\ngot:\n%d", http.StatusBadGateway, res.StatusCode)
 		}

@@ -79,14 +79,9 @@ type mockExtensionRepo struct {
 }
 
 func (m *mockExtensionRepo) GetExtensions() ([]*domain.Extension, error) { return nil, nil }
-func (m *mockExtensionRepo) GetExtensionByName(name string) (*domain.Extension, error) {
-	return nil, nil
-}
 func (m *mockExtensionRepo) GetExtensionByUUID(id uuid.UUID) (*domain.Extension, error) {
 	return nil, nil
 }
-func (m *mockExtensionRepo) GetExtensionLuaCodeByName(name string) (string, error)       { return "", nil }
-func (m *mockExtensionRepo) UpdateExtensionLuaCodeByName(name string, code string) error { return nil }
 func (m *mockExtensionRepo) UpdateExtensionLuaCodeByUUID(id uuid.UUID, code string) error {
 	return nil
 }
@@ -129,10 +124,6 @@ func (m *mockTrafficRepo) InsertRequest(req *domain.ProxyRequest) error { return
 func (m *mockTrafficRepo) InsertResponse(res *domain.ProxyResponse) error {
 	return nil
 }
-func (m *mockTrafficRepo) GetResponse(id uuid.UUID) (*domain.ProxyResponse, error) {
-	return nil, nil
-}
-
 func (m *mockTrafficRepo) GetRequestResponseSummary() ([]*domain.RequestResponseSummary, error) {
 	if m.forceError {
 		return nil, errors.New("forced repo error")

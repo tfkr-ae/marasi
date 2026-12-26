@@ -146,7 +146,7 @@ func TestConnection_WriteFrameError(t *testing.T) {
 				return NewConnection(uuid.Nil, uuid.Nil, client, client, &testReadWriteCloser{}, nil)
 			},
 			write: func(connection *Connection, frame Frame) error {
-				return connection.writeToClient(frame)
+				return connection.clientLeg.writeFrames(frame)
 			},
 			wantErr: "writing websocket frame to client",
 		},
@@ -158,7 +158,7 @@ func TestConnection_WriteFrameError(t *testing.T) {
 				return NewConnection(uuid.Nil, uuid.Nil, client, client, upstream, nil)
 			},
 			write: func(connection *Connection, frame Frame) error {
-				return connection.writeToUpstream(frame)
+				return connection.upstreamLeg.writeFrames(frame)
 			},
 			wantErr: "writing websocket frame upstream",
 		},
