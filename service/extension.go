@@ -328,12 +328,17 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 		// Build a fresh state before storing, as the project does when it
 		// opens: source that fails here would stop the project opening, and
 		// hooks the old source defined must not outlive it.
-		if err := runtime.Reload(r.Context(), lua); err != nil {
-			writeLuaRefusal(w, r, err)
-			return
-		}
-		if err := runtime.UpdateLuaContent(repo, lua); err != nil {
-			writeRepositoryError(w, r, err)
+		// Reload keeps the previous state when storing fails.
+		var storeErr error
+		if err := runtime.ReloadAndStore(r.Context(), lua, func() error {
+			storeErr = runtime.UpdateLuaContent(repo, lua)
+			return storeErr
+		}); err != nil {
+			if storeErr == nil {
+				writeLuaRefusal(w, r, err)
+				return
+			}
+			writeRepositoryError(w, r, storeErr)
 			return
 		}
 		events.publish("extension.updated", extensionSummaryFromData(runtime.MetadataSnapshot()))

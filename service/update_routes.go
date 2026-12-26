@@ -319,6 +319,11 @@ func (s *Server) serveUpdateInstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if status.Available == nil {
+		// An install that ended during the check leaves nothing available.
+		if s.updates.RestartRequired() {
+			writeAlreadyInstalled(w, r)
+			return
+		}
 		if status.LastCheck != nil && status.LastCheck.Error != "" {
 			writeUpdateError(w, r, http.StatusBadGateway, "check_failed", status.LastCheck.Error)
 			return

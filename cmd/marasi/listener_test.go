@@ -218,6 +218,9 @@ func TestListenerCommand(t *testing.T) {
 
 	t.Run("should reject arguments, missing update flags, and invalid ports", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
+		// A running instance accepts any request, so only the command
+		// itself can refuse.
+		sent := startCannedControlAPI(t, configDir, "work", http.StatusOK, `{}`)
 		for _, args := range [][]string{
 			{"listener", "start", "extra"},
 			{"listener", "stop", "extra"},
@@ -229,9 +232,9 @@ func TestListenerCommand(t *testing.T) {
 			{"listener", "status", "--address", "127.0.0.1"},
 			{"listener", "address", "--address", "127.0.0.1"},
 		} {
-			commandArgs := append([]string{"--config-dir", configDir}, args...)
-			if _, _, err := runMarasi(binary, commandArgs...); err == nil {
-				t.Fatalf("\nwanted:\ninvalid invocation\ngot:\naccepted %v", args)
+			commandArgs := append([]string{"--config-dir", configDir, "--instance", "work"}, args...)
+			if _, stderr, err := runMarasi(binary, commandArgs...); err == nil || sent.snapshot().Method != "" {
+				t.Fatalf("\nwanted:\n%v refused before an API request\ngot:\nerror %v, stderr %q, request %+v", args, err, stderr, sent.snapshot())
 			}
 		}
 	})

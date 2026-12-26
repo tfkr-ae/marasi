@@ -29,7 +29,7 @@ func addProtoSchemaFetchRoute(mux routeMux, proxy *marasi.Proxy, events *eventBr
 			return
 		}
 		origin, err := url.Parse(strings.TrimSpace(request.Origin))
-		if err != nil || (origin.Scheme != "http" && origin.Scheme != "https") || origin.Host == "" {
+		if err != nil || (origin.Scheme != "http" && origin.Scheme != "https") || origin.Hostname() == "" {
 			writeRefusal(w, r, http.StatusBadRequest, "invalid_proto_fetch", "origin must be an http or https URL")
 			return
 		}

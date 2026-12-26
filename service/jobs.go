@@ -206,13 +206,16 @@ func (lifecycle *ProjectLifecycle) runJob(ctx context.Context, path string, runn
 			continue
 		}
 		if !remaining {
-			lifecycle.jobEvents.complete(ctx, path, name, completesSearchIndex(runner, name))
+			lifecycle.jobEvents.complete(ctx, path, name, lifecycle.completesSearchIndex(ctx, path, runner, name))
 			return
 		}
 		if processed > 0 && time.Since(reported) >= lifecycle.jobProgressInterval {
-			if job, ok := findJobState(runner, name); ok {
-				lifecycle.jobEvents.progress(ctx, path, job)
-				reported = time.Now()
+			// A failed read skips this report; the next batch reports again.
+			if jobs, err := runner.ListJobs(); err == nil {
+				if job, ok := findJobState(jobs, name); ok {
+					lifecycle.jobEvents.progress(ctx, path, job)
+					reported = time.Now()
+				}
 			}
 		}
 	}
@@ -220,24 +223,32 @@ func (lifecycle *ProjectLifecycle) runJob(ctx context.Context, path string, runn
 
 // completesSearchIndex reports whether the named job, which just finished, is
 // one of domain.SearchIndexJobs and all of them are now complete, so that traffic
-// reads report index.complete true.
-func completesSearchIndex(runner jobRunner, name domain.JobName) bool {
+// reads report index.complete true. A failed read is retried until ctx ends:
+// the job never finishes again, so its completion is announced now or never.
+func (lifecycle *ProjectLifecycle) completesSearchIndex(ctx context.Context, path string, runner jobRunner, name domain.JobName) bool {
 	if !slices.Contains(domain.SearchIndexJobs, name) {
 		return false
 	}
+	jobs, err := runner.ListJobs()
+	for err != nil {
+		if ctx.Err() != nil {
+			return false
+		}
+		lifecycle.logError("Failed to read background jobs; retrying", path, err)
+		if !sleepContext(ctx, jobRetryDelay) {
+			return false
+		}
+		jobs, err = runner.ListJobs()
+	}
 	for _, other := range domain.SearchIndexJobs {
-		if job, ok := findJobState(runner, other); !ok || !job.Complete {
+		if job, ok := findJobState(jobs, other); !ok || !job.Complete {
 			return false
 		}
 	}
 	return true
 }
 
-func findJobState(runner jobRunner, name domain.JobName) (db.JobState, bool) {
-	jobs, err := runner.ListJobs()
-	if err != nil {
-		return db.JobState{}, false
-	}
+func findJobState(jobs []db.JobState, name domain.JobName) (db.JobState, bool) {
 	for _, job := range jobs {
 		if job.Name == name {
 			return job, true
@@ -289,6 +300,13 @@ func (lifecycle *ProjectLifecycle) ListJobs() ([]db.JobState, error) {
 // it again. It returns db.ErrUnknownJob for a name no job has, and
 // db.ErrJobNotRebuildable for a job that cannot be rebuilt.
 func (lifecycle *ProjectLifecycle) RebuildJob(name domain.JobName) error {
+	return lifecycle.rebuildJob(name, func(jobRunner) {})
+}
+
+// rebuildJob is RebuildJob, and calls rebuilt after the reset, before the job
+// starts again. The lifecycle lock is held, so the project cannot be switched
+// or closed under rebuilt.
+func (lifecycle *ProjectLifecycle) rebuildJob(name domain.JobName, rebuilt func(jobRunner)) error {
 	lifecycle.mu.Lock()
 	defer lifecycle.mu.Unlock()
 	project := lifecycle.openProject()
@@ -303,7 +321,11 @@ func (lifecycle *ProjectLifecycle) RebuildJob(name domain.JobName) error {
 	// all finished.
 	stopJobs(project)
 	defer lifecycle.startJobs(project)
-	return runner.RebuildJob(name)
+	if err := runner.RebuildJob(name); err != nil {
+		return err
+	}
+	rebuilt(runner)
+	return nil
 }
 
 // job is a background job in the service API.
@@ -345,7 +367,9 @@ func addJobRoutes(projectRoutes routeMux, mux *http.ServeMux, projects *ProjectL
 	})
 	mux.HandleFunc("POST /jobs/{name}/rebuild", func(w http.ResponseWriter, r *http.Request) {
 		name := domain.JobName(r.PathValue("name"))
-		err := projects.RebuildJob(name)
+		var states []db.JobState
+		var listErr error
+		err := projects.rebuildJob(name, func(runner jobRunner) { states, listErr = runner.ListJobs() })
 		switch {
 		case errors.Is(err, ErrNoOpenProject), errors.Is(err, db.ErrUnknownJob):
 			writeJSON(w, r, http.StatusNotFound, map[string]string{"error": "not_found"})
@@ -362,8 +386,7 @@ func addJobRoutes(projectRoutes routeMux, mux *http.ServeMux, projects *ProjectL
 			// re-read the nodes they have expanded.
 			events.publishSitemapChanged("rebuild")
 		}
-		states, err := projects.ListJobs()
-		if err != nil {
+		if listErr != nil {
 			writeJSON(w, r, http.StatusInternalServerError, map[string]string{"error": "internal_server_error"})
 			return
 		}

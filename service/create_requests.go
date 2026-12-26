@@ -1,6 +1,7 @@
 package service
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,8 +36,9 @@ func decodeCreateRequests(raw json.RawMessage) ([]uuid.UUID, error) {
 
 // writeMissingCreateRequest refuses a test case or finding create that names a
 // pair the open project does not hold, naming that pair, and reports whether
-// it refused. It checks every pair before the create writes anything, so the
-// create links all of them or none.
+// it refused. A pair it cannot read is refused as a storage failure. It checks
+// every pair before the create writes anything, so the create links all of them
+// or none.
 func writeMissingCreateRequest(w http.ResponseWriter, r *http.Request, proxy *marasi.Proxy, ids []uuid.UUID) bool {
 	if len(ids) == 0 {
 		return false
@@ -48,6 +50,10 @@ func writeMissingCreateRequest(w http.ResponseWriter, r *http.Request, proxy *ma
 	}
 	for _, id := range ids {
 		if _, err := trafficRepo.GetRequestResponseRow(id); err != nil {
+			if !errors.Is(err, sql.ErrNoRows) {
+				writeRefusal(w, r, http.StatusInternalServerError, "internal_server_error", fmt.Sprintf("reading pair %s failed; nothing was created", id))
+				return true
+			}
 			writeRefusal(w, r, http.StatusNotFound, "not_found", fmt.Sprintf("pair %s is not in the open project; nothing was created", id))
 			return true
 		}

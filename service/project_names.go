@@ -65,8 +65,9 @@ type ProjectList struct {
 // sorted by name. It follows symlinks, so two symlinks to one file are two
 // items (docs/adr/2026-10-06-project-list-follows-symlinks.md), each with
 // its target's modification time, size and pair count, and skips
-// directories. Sizes come from a stat of each file. Pair counts are read
-// without opening or taking ownership of a project, and kept until the
+// directories. A link to a missing file is an error that names it. Sizes come
+// from a stat of each file. Pair counts are read without opening
+// or taking ownership of a project, and kept until the
 // project's files change. A missing projects directory is an empty list.
 func ListProjects(configDir string) ([]ProjectListItem, error) {
 	projectsDir := ProjectsDir(configDir)
@@ -85,6 +86,13 @@ func ListProjects(configDir string) ([]ProjectListItem, error) {
 		}
 		path := filepath.Join(projectsDir, entry.Name())
 		info, err := os.Stat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			// Deleted since ReadDir. A link to a missing file is still
+			// there, and fails the list by name.
+			if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+		}
 		if err != nil {
 			return nil, fmt.Errorf("checking project %s: %w", path, err)
 		}
