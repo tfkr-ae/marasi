@@ -413,6 +413,11 @@ func New(name string, logger *slog.Logger, options ...Option) (*DB, error) {
 	dbLogger.Info("Connecting to SQLite...", "path", name)
 
 	dsn := name
+	if name == "" {
+		// SQLite's private temporary database. The driver reads the
+		// parameters only after a non-empty name.
+		dsn = "file:"
+	}
 	isFile := name != ":memory:" && name != ""
 	var seeded bool
 	if isFile {
@@ -441,13 +446,6 @@ func New(name string, logger *slog.Logger, options ...Option) (*DB, error) {
 				seeded = true
 			}
 		}
-	}
-
-	// An empty name's DSN is not parsed, so its foreign_keys pragma is lost.
-	if _, err := writer.Exec("PRAGMA foreign_keys = ON;"); err != nil {
-		writer.Close()
-		dbLogger.Error("Failed to enable foreign keys", "error", err)
-		return nil, fmt.Errorf("enabling foreign keys: %w", err)
 	}
 
 	reporter := &migrationReporter{progress: settings.migrationProgress}

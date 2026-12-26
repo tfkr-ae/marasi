@@ -115,6 +115,7 @@ func condAnd(conds ...provCond) provCond {
 //
 //   - a leaf under an even number of NOTs contributes its sources when it
 //     holds; one under an odd number contributes nothing;
+//   - an arg of a negated AND contributes only when the arg does not hold;
 //   - an AND or NOT arm of a positive OR contributes only when the whole
 //     arm holds;
 //   - bare text contributes each source it is found in.
@@ -300,9 +301,35 @@ func (m *matchedInTranslator) contribution(e *expr.Expr, negated bool) (provCond
 			conds[i] = cond
 		}
 		return condOr(conds...), nil
-	default: // AND outside an OR arm: each conjunct contributes alone.
-		return m.anyContribution(args, negated)
+	default:
+		if negated {
+			return m.negatedAND(args)
+		}
+		// AND outside an OR arm: each conjunct contributes alone.
+		return m.anyContribution(args, false)
 	}
+}
+
+// negatedAND is the contribution of an AND under an odd number of NOTs, gated
+// as queryTranslator.negatedAND gates it.
+func (m *matchedInTranslator) negatedAND(args []*expr.Expr) (provCond, error) {
+	conds := make([]provCond, len(args))
+	for i, arg := range args {
+		cond, err := m.contribution(arg, true)
+		if err != nil {
+			return provCond{}, err
+		}
+		if needsNegatedGate(arg) && !cond.never {
+			whole, _, err := m.full(arg, true)
+			if err != nil {
+				return provCond{}, err
+			}
+			whole.sql = "NOT coalesce((" + whole.sql + "), 0)"
+			cond = condAnd(whole, cond)
+		}
+		conds[i] = cond
+	}
+	return condOr(conds...), nil
 }
 
 // anyContribution ORs the contributions of es.

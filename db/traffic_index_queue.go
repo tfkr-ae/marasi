@@ -27,6 +27,9 @@ type indexQueue struct {
 	mu     sync.Mutex
 	timer  *time.Timer
 	closed bool
+	// firing counts the timer callbacks that passed the closed check, so
+	// close waits for one that has not reached flushMu yet.
+	firing sync.WaitGroup
 	// flushMu serialises flushes, so two never index the same rows.
 	flushMu sync.Mutex
 }
@@ -42,11 +45,13 @@ func (q *indexQueue) schedule(flush func() error) {
 	q.timer = time.AfterFunc(indexQueueDelay, func() {
 		q.mu.Lock()
 		q.timer = nil
-		closed := q.closed
-		q.mu.Unlock()
-		if closed {
+		if q.closed {
+			q.mu.Unlock()
 			return
 		}
+		q.firing.Add(1)
+		q.mu.Unlock()
+		defer q.firing.Done()
 		// A failure of the database leaves the items queued; try again.
 		if err := flush(); err != nil {
 			q.schedule(flush)
@@ -70,6 +75,7 @@ func (q *indexQueue) close(flushLocked func() error) {
 		q.timer = nil
 	}
 	q.mu.Unlock()
+	q.firing.Wait()
 	q.flushMu.Lock()
 	defer q.flushMu.Unlock()
 	_ = flushLocked()

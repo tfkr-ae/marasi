@@ -339,6 +339,9 @@ func (t *queryTranslator) condition(e *expr.Expr) (string, error) {
 	args := call.GetArgs()
 	switch call.GetFunction() {
 	case filtering.FunctionAnd, filtering.FunctionFuzzyAnd:
+		if t.negated {
+			return t.negatedAND(args)
+		}
 		return t.junction("AND", args, topLevel)
 	case filtering.FunctionOr:
 		if branches := orBranches(e); topLevel && t.allIndexDriven(branches) {
@@ -382,6 +385,56 @@ func (t *queryTranslator) junction(op string, args []*expr.Expr, topLevel bool) 
 		parts[i] = "(" + part + ")"
 	}
 	return strings.Join(parts, " "+op+" "), nil
+}
+
+// negatedAND translates an AND under an odd number of NOTs. NOT (a AND b) is
+// (NOT a) OR (NOT b), so each arg's probes are gated on the arg not holding,
+// as the arms of a positive OR are.
+func (t *queryTranslator) negatedAND(args []*expr.Expr) (string, error) {
+	parts := make([]string, len(args))
+	for i, arg := range args {
+		if !needsNegatedGate(arg) {
+			part, err := t.condition(arg)
+			if err != nil {
+				return "", err
+			}
+			parts[i] = "(" + part + ")"
+			continue
+		}
+		prevProv, prevText := t.prov, t.text
+		argStart := len(t.args)
+		var childProv matchProvenance
+		t.prov, t.text = &childProv, false
+		part, err := t.condition(arg)
+		childText := t.text
+		t.prov, t.text = prevProv, prevText || childText
+		if err != nil {
+			return "", err
+		}
+		parts[i] = "(" + part + ")"
+		if childProv.hasAny() {
+			t.prov.branches = append(t.prov.branches, provenanceBranch{
+				conjuncts: []provenanceConjunct{{
+					sql:        "NOT coalesce((" + part + "), 0)",
+					args:       slices.Clone(t.args[argStart:]),
+					hasText:    childText,
+					provenance: childProv,
+				}},
+			})
+		}
+	}
+	return strings.Join(parts, " AND "), nil
+}
+
+// needsNegatedGate reports whether the probes of arg, an arg of a negated
+// AND, can hold while arg does too, so they must be gated on arg not holding.
+// A leaf records none there, and NOT leaf records only the leaf's own.
+func needsNegatedGate(arg *expr.Expr) bool {
+	if !isJunction(arg) {
+		return false
+	}
+	call := arg.GetCallExpr()
+	return call.GetFunction() != filtering.FunctionNot || isJunction(call.GetArgs()[0])
 }
 
 // orJunction translates a positive OR, gating any AND or NOT arm that carries
