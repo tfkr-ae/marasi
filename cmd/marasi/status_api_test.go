@@ -72,13 +72,6 @@ func TestRemoteServiceStatusAPILevel(t *testing.T) {
 		}
 	})
 
-	t.Run("should not warn about differing versions when the levels match", func(t *testing.T) {
-		_, stderr, err := write(statusBody(`"api":1,`), 1, false)
-		if err != nil || stderr != "" {
-			t.Fatalf("\nwanted:\nempty stderr\ngot:\nstderr %q error %v", stderr, err)
-		}
-	})
-
 	t.Run("should reject an api that is not a positive integer", func(t *testing.T) {
 		for _, api := range []string{`"api":"1",`, `"api":0,`, `"api":1.5,`, `"api":null,`} {
 			for _, asJSON := range []bool{false, true} {

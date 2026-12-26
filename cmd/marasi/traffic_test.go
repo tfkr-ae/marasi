@@ -650,24 +650,15 @@ func TestLaunchpadCommands(t *testing.T) {
 	id := "01938032-1b17-7243-b035-e6a9f4645904"
 	requestID := "01938033-298e-73dc-b640-eb321b621154"
 
-	for _, test := range []struct {
-		name       string
-		args       []string
-		response   string
-		method     string
-		path       string
-		body       string
-		wantStdout string
-		wantStderr string
-	}{
+	runCannedCommandCases(t, binary, []cannedCommandCase{
 		{
-			name:       "create",
-			args:       []string{"launchpad", "create", "--name", "Login", "--description", "Try variants"},
-			response:   `{"id":"` + id + `","name":"Login","description":"Try variants"}` + "\n",
-			method:     http.MethodPost,
-			path:       "/launchpad",
-			body:       `{"name":"Login","description":"Try variants"}`,
-			wantStderr: "launchpad " + id + " created successfully\n",
+			name:     "create",
+			args:     []string{"launchpad", "create", "--name", "Login", "--description", "Try variants"},
+			response: `{"id":"` + id + `","name":"Login","description":"Try variants"}` + "\n",
+			method:   http.MethodPost,
+			path:     "/launchpad",
+			body:     `{"name":"Login","description":"Try variants"}`,
+			stderr:   "launchpad " + id + " created successfully\n",
 		},
 		{
 			name:     "list",
@@ -675,7 +666,7 @@ func TestLaunchpadCommands(t *testing.T) {
 			response: `{"items":[{"id":"` + id + `","name":"Login","description":"Try variants","entry_count":500,"last_status_code":404}]}` + "\n",
 			method:   http.MethodGet,
 			path:     "/launchpad",
-			wantStdout: "ID                                    NAME   DESCRIPTION   ENTRIES  LAST STATUS\n" +
+			stdout: "ID                                    NAME   DESCRIPTION   ENTRIES  LAST STATUS\n" +
 				id + "  Login  Try variants  500      404\n" +
 				"ID                                    NAME   DESCRIPTION   ENTRIES  LAST STATUS\n",
 		},
@@ -685,55 +676,38 @@ func TestLaunchpadCommands(t *testing.T) {
 			response: `{"items":[{"id":"` + id + `","name":"Empty","description":"","entry_count":0,"last_status_code":null},{"id":"` + requestID + `","name":"Sending","description":"","entry_count":2,"last_status_code":null}]}` + "\n",
 			method:   http.MethodGet,
 			path:     "/launchpad",
-			wantStdout: "ID                                    NAME     DESCRIPTION  ENTRIES  LAST STATUS\n" +
+			stdout: "ID                                    NAME     DESCRIPTION  ENTRIES  LAST STATUS\n" +
 				id + "  Empty                 0        -\n" +
 				requestID + "  Sending               2        -\n" +
 				"ID                                    NAME     DESCRIPTION  ENTRIES  LAST STATUS\n",
 		},
 		{
-			name:       "get",
-			args:       []string{"launchpad", "get", id},
-			response:   `{"id":"` + id + `","name":"Login","description":"Try variants","items":[]}` + "\n",
-			method:     http.MethodGet,
-			path:       "/launchpad/" + id,
-			wantStdout: "id: " + id + "\nname: Login\ndescription: Try variants\n",
+			name:     "get",
+			args:     []string{"launchpad", "get", id},
+			response: `{"id":"` + id + `","name":"Login","description":"Try variants","items":[]}` + "\n",
+			method:   http.MethodGet,
+			path:     "/launchpad/" + id,
+			stdout:   "id: " + id + "\nname: Login\ndescription: Try variants\n",
 		},
 		{
-			name:       "update",
-			args:       []string{"launchpad", "update", id, "--description", ""},
-			response:   `{"id":"` + id + `","name":"Login","description":""}` + "\n",
-			method:     http.MethodPost,
-			path:       "/launchpad/" + id,
-			body:       `{"description":""}`,
-			wantStderr: "launchpad " + id + " updated successfully\n",
+			name:     "update",
+			args:     []string{"launchpad", "update", id, "--description", ""},
+			response: `{"id":"` + id + `","name":"Login","description":""}` + "\n",
+			method:   http.MethodPost,
+			path:     "/launchpad/" + id,
+			body:     `{"description":""}`,
+			stderr:   "launchpad " + id + " updated successfully\n",
 		},
 		{
-			name:       "link",
-			args:       []string{"launchpad", "link", id, "--request", requestID},
-			response:   `{"launchpad_id":"` + id + `","request_id":"` + requestID + `"}` + "\n",
-			method:     http.MethodPost,
-			path:       "/launchpad/" + id + "/link",
-			body:       `{"request_id":"` + requestID + `"}`,
-			wantStderr: "request " + requestID + " linked to launchpad " + id + " successfully\n",
+			name:     "link",
+			args:     []string{"launchpad", "link", id, "--request", requestID},
+			response: `{"launchpad_id":"` + id + `","request_id":"` + requestID + `"}` + "\n",
+			method:   http.MethodPost,
+			path:     "/launchpad/" + id + "/link",
+			body:     `{"request_id":"` + requestID + `"}`,
+			stderr:   "request " + requestID + " linked to launchpad " + id + " successfully\n",
 		},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			configDir := serviceConfigDir(t)
-			sent := startCannedControlAPI(t, configDir, "work", http.StatusOK, test.response)
-			args := append([]string{"--config-dir", configDir, "--instance", "work"}, test.args...)
-			stdout, stderr, err := runMarasi(binary, args...)
-			if err != nil {
-				t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-			}
-			got := sent.snapshot()
-			if got.Method != test.method || got.Path != test.path || got.Body != test.body {
-				t.Fatalf("\nwanted:\n%s %s body %q\ngot:\n%s %s body %q", test.method, test.path, test.body, got.Method, got.Path, got.Body)
-			}
-			if stdout != test.wantStdout || stderr != test.wantStderr {
-				t.Fatalf("\nwanted:\nstdout %q, stderr %q\ngot:\nstdout %q, stderr %q", test.wantStdout, test.wantStderr, stdout, stderr)
-			}
-		})
-	}
+	})
 
 	t.Run("should pass control API success through in JSON mode before or after the subcommand", func(t *testing.T) {
 		for _, args := range [][]string{{"--json", "launchpad", "list"}, {"launchpad", "list", "--json"}} {

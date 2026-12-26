@@ -33,86 +33,60 @@ func TestFindingCommands(t *testing.T) {
 		}
 	})
 
-	for _, test := range []struct {
-		name       string
-		args       []string
-		response   string
-		method     string
-		path       string
-		body       string
-		wantStdout string
-		wantStderr string
-	}{
+	runCannedCommandCases(t, binary, []cannedCommandCase{
 		{
 			name:     "list",
 			args:     []string{"finding", "list"},
 			response: `{"items":[{"id":"` + id + `","title":"Access control","severity":"High","test_case_id":"` + testCaseID + `","cvss_score":8.1,"created_at":"2026-09-16T10:00:00Z"}]}` + "\n",
 			method:   http.MethodGet,
 			path:     "/finding",
-			wantStdout: "ID                                    TITLE           SEVERITY  TEST CASE                             CVSS  CREATED AT\n" +
+			stdout: "ID                                    TITLE           SEVERITY  TEST CASE                             CVSS  CREATED AT\n" +
 				id + "  Access control  High      " + testCaseID + "  8.1   2026-09-16T10:00:00Z\n" +
 				"ID                                    TITLE           SEVERITY  TEST CASE                             CVSS  CREATED AT\n",
 		},
 		{
-			name:       "get",
-			args:       []string{"finding", "get", id},
-			response:   `{"id":"` + id + `","test_case_id":null,"title":"Access control","severity":"High","cvss_vector":"CVSS:3.1/example","cvss_score":8.1,"writeup":"Details","treatment_plan":"Fix it","created_at":"2026-09-16T10:00:00Z","items":[],"artifacts":[]}` + "\n",
-			method:     http.MethodGet,
-			path:       "/finding/" + id,
-			wantStdout: "id: " + id + "\ntest_case_id: \ntitle: Access control\nseverity: High\ncvss_vector: CVSS:3.1/example\ncvss_score: 8.1\nwriteup: Details\ntreatment_plan: Fix it\ncreated_at: 2026-09-16T10:00:00Z\n",
+			name:     "get",
+			args:     []string{"finding", "get", id},
+			response: `{"id":"` + id + `","test_case_id":null,"title":"Access control","severity":"High","cvss_vector":"CVSS:3.1/example","cvss_score":8.1,"writeup":"Details","treatment_plan":"Fix it","created_at":"2026-09-16T10:00:00Z","items":[],"artifacts":[]}` + "\n",
+			method:   http.MethodGet,
+			path:     "/finding/" + id,
+			stdout:   "id: " + id + "\ntest_case_id: \ntitle: Access control\nseverity: High\ncvss_vector: CVSS:3.1/example\ncvss_score: 8.1\nwriteup: Details\ntreatment_plan: Fix it\ncreated_at: 2026-09-16T10:00:00Z\n",
 		},
 		{
-			name:       "update clears test case",
-			args:       []string{"finding", "update", id, "--clear-test-case"},
-			response:   `{"id":"` + id + `","test_case_id":null,"title":"Access control","severity":"High","cvss_vector":"","cvss_score":0,"writeup":"","treatment_plan":"","created_at":"2026-09-16T10:00:00Z"}` + "\n",
-			method:     http.MethodPost,
-			path:       "/finding/" + id,
-			body:       `{"test_case_id":null}`,
-			wantStderr: "finding " + id + " updated successfully\n",
+			name:     "update clears test case",
+			args:     []string{"finding", "update", id, "--clear-test-case"},
+			response: `{"id":"` + id + `","test_case_id":null,"title":"Access control","severity":"High","cvss_vector":"","cvss_score":0,"writeup":"","treatment_plan":"","created_at":"2026-09-16T10:00:00Z"}` + "\n",
+			method:   http.MethodPost,
+			path:     "/finding/" + id,
+			body:     `{"test_case_id":null}`,
+			stderr:   "finding " + id + " updated successfully\n",
 		},
 		{
-			name:       "delete",
-			args:       []string{"finding", "delete", id},
-			response:   `{"id":"` + id + `"}` + "\n",
-			method:     http.MethodDelete,
-			path:       "/finding/" + id,
-			wantStderr: "finding " + id + " deleted successfully\n",
+			name:     "delete",
+			args:     []string{"finding", "delete", id},
+			response: `{"id":"` + id + `"}` + "\n",
+			method:   http.MethodDelete,
+			path:     "/finding/" + id,
+			stderr:   "finding " + id + " deleted successfully\n",
 		},
 		{
-			name:       "link",
-			args:       []string{"finding", "link", id, "--request", testCaseID},
-			response:   `{"finding_id":"` + id + `","id":"` + testCaseID + `"}` + "\n",
-			method:     http.MethodPost,
-			path:       "/finding/" + id + "/traffic",
-			body:       `{"id":"` + testCaseID + `"}`,
-			wantStderr: "request " + testCaseID + " linked to finding " + id + " successfully\n",
+			name:     "link",
+			args:     []string{"finding", "link", id, "--request", testCaseID},
+			response: `{"finding_id":"` + id + `","id":"` + testCaseID + `"}` + "\n",
+			method:   http.MethodPost,
+			path:     "/finding/" + id + "/traffic",
+			body:     `{"id":"` + testCaseID + `"}`,
+			stderr:   "request " + testCaseID + " linked to finding " + id + " successfully\n",
 		},
 		{
-			name:       "unlink",
-			args:       []string{"finding", "unlink", id, "--request", testCaseID},
-			response:   `{"finding_id":"` + id + `","id":"` + testCaseID + `"}` + "\n",
-			method:     http.MethodDelete,
-			path:       "/finding/" + id + "/traffic/" + testCaseID,
-			wantStderr: "request " + testCaseID + " unlinked from finding " + id + " successfully\n",
+			name:     "unlink",
+			args:     []string{"finding", "unlink", id, "--request", testCaseID},
+			response: `{"finding_id":"` + id + `","id":"` + testCaseID + `"}` + "\n",
+			method:   http.MethodDelete,
+			path:     "/finding/" + id + "/traffic/" + testCaseID,
+			stderr:   "request " + testCaseID + " unlinked from finding " + id + " successfully\n",
 		},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			configDir := serviceConfigDir(t)
-			sent := startCannedControlAPI(t, configDir, "work", http.StatusOK, test.response)
-			args := append([]string{"--config-dir", configDir, "--instance", "work"}, test.args...)
-			stdout, stderr, err := runMarasi(binary, args...)
-			if err != nil {
-				t.Fatalf("wanted nil error, got %v", err)
-			}
-			got := sent.snapshot()
-			if got.Method != test.method || got.Path != test.path || got.Body != test.body {
-				t.Fatalf("wanted %s %s body %q, got %s %s body %q", test.method, test.path, test.body, got.Method, got.Path, got.Body)
-			}
-			if stdout != test.wantStdout || stderr != test.wantStderr {
-				t.Fatalf("wanted stdout %q stderr %q, got stdout %q stderr %q", test.wantStdout, test.wantStderr, stdout, stderr)
-			}
-		})
-	}
+	})
 
 	t.Run("list sends full only with --full and counts linked records", func(t *testing.T) {
 		configDir := serviceConfigDir(t)

@@ -62,7 +62,6 @@ func TestSettingsUsage(t *testing.T) {
 	assertUsageErrorsBeforeRequest(t, buildMarasi(t), usageArgs(
 		[]string{"settings", "list"},
 		[]string{"settings", "get", "marasi-app"},
-		[]string{"settings", "set", "marasi-app", "k"},
 		[]string{"settings", "set", "marasi-app", "k", "not json"},
 		[]string{"settings", "set", "marasi-app", "k", "1", "--file", "/dev/null"},
 		[]string{"settings", "delete", "marasi-app"},

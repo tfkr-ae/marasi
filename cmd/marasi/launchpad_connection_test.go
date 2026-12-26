@@ -171,7 +171,7 @@ func TestLaunchpadConnectionCommands(t *testing.T) {
 			t.Fatalf("\nwanted:\nbody %q\ngot:\nbody %q stdout %q stderr %q err %v", wantBody, got.Body, stdout, stderr, err)
 		}
 
-		// 0-byte piped stdin with --raw --connection --read-timeout 0s.
+		// No --raw-file, and stdin is /dev/null, a character device: nothing is read.
 		stdout, stderr, err = runMarasiWithStdin(binary, "", "--config-dir", configDir, "--instance", "work",
 			"launchpad", "launch", launchpadID, "--raw", "--connection", connID, "--read-timeout", "0s", "--detach", "--json")
 		wantEmptyBody := `{"raw":"","mode":"raw","connection_id":"` + connID + `","read_timeout_ms":0}`

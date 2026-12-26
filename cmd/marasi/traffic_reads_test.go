@@ -144,10 +144,9 @@ func TestTrafficSitemapLevels(t *testing.T) {
 		`{"node":"https://gone.test","items":[],"next_cursor":null,"missing":true}` +
 		`],"sitemap":{"complete":false}}` + "\n"
 	for _, test := range []struct {
-		name   string
-		args   []string
-		sent   string
-		stdout string
+		name string
+		args []string
+		sent string
 	}{
 		{
 			name: "matching levels",

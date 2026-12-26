@@ -61,12 +61,6 @@ func startServiceProcess(ctx context.Context, options serviceOptions, stdout, st
 	command := exec.Command(executable, args...)
 	command.Env = childEnvironment(options.password)
 	configureDetachedProcess(command)
-	discard, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
-	if err != nil {
-		return fmt.Errorf("opening discarded child output: %w", err)
-	}
-	defer discard.Close()
-	command.Stderr = discard
 	childInput, startupResult, processResult, err := launchServiceChild(command)
 	if err != nil {
 		return err
@@ -127,11 +121,7 @@ func launchServiceChild(command *exec.Cmd) (io.WriteCloser, <-chan childStartup,
 	startupResult := make(chan childStartup, 1)
 	go func() {
 		startup := readChildStartup(bufio.NewReader(childOutput))
-		// A ready child keeps running after the parent detaches, and keeps
-		// its stdout open until the parent exits, as before.
-		if startup.err != nil {
-			_ = childOutput.Close()
-		}
+		_ = childOutput.Close()
 		startupResult <- startup
 	}()
 	return childInput, startupResult, processResult, nil

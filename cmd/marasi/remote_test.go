@@ -21,10 +21,13 @@ import (
 	"time"
 )
 
-// runMarasiEnv runs the binary with env added to an environment that has no
-// MARASI_ variables of its own, so the test decides every one.
 func runMarasiEnv(binary string, env []string, args ...string) (stdout, stderr string, err error) {
-	var outBuf, errBuf bytes.Buffer
+	return runCommand(marasiEnvCommand(binary, env, args...))
+}
+
+// marasiEnvCommand is the binary with env added to an environment that has no
+// MARASI_ variables of its own, so the test decides every one.
+func marasiEnvCommand(binary string, env []string, args ...string) *exec.Cmd {
 	command := exec.Command(binary, args...)
 	for _, variable := range os.Environ() {
 		if !strings.HasPrefix(variable, "MARASI_") {
@@ -32,10 +35,7 @@ func runMarasiEnv(binary string, env []string, args ...string) (stdout, stderr s
 		}
 	}
 	command.Env = append(command.Env, env...)
-	command.Stdout = &outBuf
-	command.Stderr = &errBuf
-	err = command.Run()
-	return outBuf.String(), errBuf.String(), err
+	return command
 }
 
 // exitCode is the exit status of a finished command: 0 for no error, -1 for
@@ -94,8 +94,8 @@ func TestRemote(t *testing.T) {
 	binary := buildMarasi(t)
 	instance := startRemoteInstance(t, binary)
 
-	// service status adds the CLI's version over --remote; see
-	// TestRemoteVersionWarning.
+	// service status adds the CLI's version and API level over --remote; see
+	// TestRemoteAPILevelWarning.
 	t.Run("should give the same output over --remote as over the socket", func(t *testing.T) {
 		for _, args := range [][]string{
 			{"traffic", "list"},

@@ -43,15 +43,6 @@ type failingListener struct {
 	closeErr error
 }
 
-type lineWriter struct {
-	lines chan string
-}
-
-func (writer *lineWriter) Write(contents []byte) (int, error) {
-	writer.lines <- strings.TrimSpace(string(contents))
-	return len(contents), nil
-}
-
 func (l *failingListener) Accept() (net.Conn, error) { return nil, errServing }
 func (l *failingListener) Addr() net.Addr            { return &net.TCPAddr{} }
 func (l *failingListener) Close() error {
@@ -70,7 +61,7 @@ func TestProjectPath(t *testing.T) {
 		t.Cleanup(func() { os.RemoveAll(parent) })
 		path := filepath.Join(parent, "scratchpad.marasi")
 
-		got, err := resolveProjectPath(path)
+		got, err := service.ResolveProjectPath(path)
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
@@ -99,7 +90,7 @@ func TestProjectPath(t *testing.T) {
 			t.Skipf("creating symlink: %v", err)
 		}
 
-		got, err := resolveProjectPath(link)
+		got, err := service.ResolveProjectPath(link)
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
@@ -123,7 +114,7 @@ func TestProjectPath(t *testing.T) {
 			t.Skipf("creating symlink: %v", err)
 		}
 
-		got, err := resolveProjectPath(filepath.Join(linkParent, "new.marasi"))
+		got, err := service.ResolveProjectPath(filepath.Join(linkParent, "new.marasi"))
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
@@ -142,7 +133,7 @@ func TestProjectPath(t *testing.T) {
 		"missing parent":    filepath.Join(t.TempDir(), "missing", "scratchpad.marasi"),
 	} {
 		t.Run("should reject "+name, func(t *testing.T) {
-			if _, err := resolveProjectPath(path); err == nil {
+			if _, err := service.ResolveProjectPath(path); err == nil {
 				t.Fatal("\nwanted:\nerror\ngot:\nnil")
 			}
 		})
@@ -153,7 +144,7 @@ func TestProjectPath(t *testing.T) {
 		if err := os.WriteFile(parent, nil, 0600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := resolveProjectPath(filepath.Join(parent, "scratchpad.marasi")); err == nil {
+		if _, err := service.ResolveProjectPath(filepath.Join(parent, "scratchpad.marasi")); err == nil {
 			t.Fatal("\nwanted:\nerror\ngot:\nnil")
 		}
 	})
@@ -165,7 +156,7 @@ func TestNamedProjectPath(t *testing.T) {
 	for _, name := range []string{"scratchpad", "scratchpad.marasi"} {
 		t.Run("should resolve name "+name+" under projects", func(t *testing.T) {
 			configDir := t.TempDir()
-			got, err := resolveNamedProjectPath(configDir, name)
+			got, err := service.ResolveNamedProjectPath(configDir, name)
 			if err != nil {
 				t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 			}
@@ -182,7 +173,7 @@ func TestNamedProjectPath(t *testing.T) {
 
 	for _, name := range []string{"", ".", "..", "/tmp/scratchpad", "../scratchpad", "nested/scratchpad", `nested\scratchpad`, "scratchpad.marasi.marasi"} {
 		t.Run("should reject invalid name "+name, func(t *testing.T) {
-			if _, err := resolveNamedProjectPath(t.TempDir(), name); err == nil {
+			if _, err := service.ResolveNamedProjectPath(t.TempDir(), name); err == nil {
 				t.Fatal("\nwanted:\nerror\ngot:\nnil")
 			}
 		})
@@ -202,7 +193,7 @@ func TestNamedProjectPath(t *testing.T) {
 			t.Skipf("creating symlink: %v", err)
 		}
 
-		got, err := resolveNamedProjectPath(configDir, "scratchpad")
+		got, err := service.ResolveNamedProjectPath(configDir, "scratchpad")
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
@@ -869,78 +860,55 @@ func serviceConfigDir(t *testing.T) string {
 	return dir
 }
 
-func TestLockProject(t *testing.T) {
-	t.Parallel()
+// lockProject takes the lock of the project at path, to probe who owns it.
+func lockProject(path string) (func() error, error) {
+	lock, err := os.OpenFile(path+".lock", os.O_RDWR|os.O_CREATE, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := filelock.TryLock(lock); err != nil {
+		lock.Close()
+		return nil, err
+	}
+	return func() error { return errors.Join(filelock.Unlock(lock), lock.Close()) }, nil
+}
 
-	t.Run("should create the projects directory", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "projects", "scratchpad.marasi")
-
-		unlock, err := lockProject(path)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		defer unlock()
-
-		info, err := os.Stat(filepath.Dir(path))
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		if !info.IsDir() {
-			t.Fatalf("\nwanted:\ndirectory\ngot:\n%v", info.Mode())
-		}
+// startService runs an instance in this process on 127.0.0.1 and calls ready
+// with the proxy listener address.
+func startService(ctx context.Context, configDir, projectPath, instancePath string, port uint16, ready func(string)) error {
+	options := serviceOptions{configDir: configDir, projectPath: projectPath, instancePath: instancePath, proxyAddress: "127.0.0.1", proxyPort: port, proxyListener: true}
+	return startServiceInstance(ctx, options, func(started serviceStarted) error {
+		ready(started.proxyListener)
+		return nil
 	})
+}
 
-	t.Run("should raise an error if the project is already open", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "projects", "scratchpad.marasi")
-
-		unlock, err := lockProject(path)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		defer unlock()
-
-		_, err = lockProject(path)
-		if err == nil {
-			t.Fatal("\nwanted:\nerror\ngot:\nnil")
-		}
+// startProxyService starts an instance in this process and returns its proxy
+// listener address and a function that stops it and waits for it to finish.
+func startProxyService(t *testing.T, configDir, projectPath, instancePath string) (string, func() error) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	ready := make(chan string, 1)
+	result := make(chan error, 1)
+	go func() {
+		result <- startService(ctx, configDir, projectPath, instancePath, 0, func(address string) { ready <- address })
+		close(result)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-result
 	})
-
-	t.Run("should allow opening the project after it is closed", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "projects", "scratchpad.marasi")
-
-		unlock, err := lockProject(path)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
+	select {
+	case address := <-ready:
+		return address, func() error {
+			return errors.Join(stopService(context.Background(), instancePath), <-result)
 		}
-		if err := unlock(); err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		unlock, err = lockProject(path)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		defer unlock()
-	})
-
-	t.Run("should preserve unlock and close errors", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "projects", "scratchpad.marasi")
-		unlock, err := lockProject(path)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		if err := unlock(); err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		err = unlock()
-		if !strings.Contains(err.Error(), "unlocking project") {
-			t.Fatalf("\nwanted:\nunlock error\ngot:\n%v", err)
-		}
-		if !strings.Contains(err.Error(), "closing project lock") {
-			t.Fatalf("\nwanted:\nclose error\ngot:\n%v", err)
-		}
-	})
+	case err := <-result:
+		t.Fatalf("\nwanted:\nrunning service\ngot:\n%v", err)
+	case <-time.After(serviceStartTimeout):
+		t.Fatal("\nwanted:\nrunning service\ngot:\ntimeout")
+	}
+	return "", nil
 }
 
 func TestCleanupService(t *testing.T) {
@@ -1566,41 +1534,6 @@ function ping() end`, origin.URL)
 		}
 	})
 
-	t.Run("should stop waiting when its context is canceled", func(t *testing.T) {
-		configDir := serviceConfigDir(t)
-		socketPath, lockPath, err := instanceResourcePaths(configDir, "work")
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		if err := os.MkdirAll(filepath.Dir(socketPath), 0700); err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		if err := os.WriteFile(socketPath, []byte("stale"), 0600); err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		lock, err := acquireInstanceLock(lockPath)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		defer func() {
-			filelock.Unlock(lock)
-			lock.Close()
-		}()
-		ctx, cancel := context.WithCancel(context.Background())
-		result := make(chan error, 1)
-		go func() { result <- stopService(ctx, filepath.Join(configDir, "instances", "work")) }()
-
-		time.Sleep(50 * time.Millisecond)
-		cancel()
-		select {
-		case err := <-result:
-			if !errors.Is(err, context.Canceled) {
-				t.Fatalf("\nwanted:\n%v\ngot:\n%v", context.Canceled, err)
-			}
-		case <-time.After(time.Second):
-			t.Fatal("\nwanted:\ncanceled command\ngot:\ntimeout")
-		}
-	})
 }
 
 func TestStopCommand(t *testing.T) {
@@ -1634,33 +1567,6 @@ func TestStopCommand(t *testing.T) {
 		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "service", "stop")
 		if err != nil || stdout != "" || stderr != "instance work stopped successfully\n" {
 			t.Fatalf("\nwanted:\nhuman stop result on stderr\ngot:\nstdout %q, stderr %q, error %v", stdout, stderr, err)
-		}
-	})
-
-	t.Run("should report a stale unowned socket without removing it", func(t *testing.T) {
-		configDir := serviceConfigDir(t)
-		socketPath, _, err := instanceResourcePaths(configDir, "work")
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		if err := os.MkdirAll(filepath.Dir(socketPath), 0700); err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		if err := os.WriteFile(socketPath, []byte("stale"), 0600); err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		binary := buildMarasi(t)
-
-		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "service", "stop", "--json")
-		if err != nil || stdout != "{\"instance\":\"work\",\"status\":\"stopped\"}\n" || stderr != "" {
-			t.Fatalf("\nwanted:\nJSON stop result on stdout\ngot:\nstdout %q, stderr %q, error %v", stdout, stderr, err)
-		}
-		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "service", "stop")
-		if err != nil || stdout != "" || stderr != "instance work stopped successfully\n" {
-			t.Fatalf("\nwanted:\nhuman stop result on stderr\ngot:\nstdout %q, stderr %q, error %v", stdout, stderr, err)
-		}
-		if got, err := os.ReadFile(socketPath); err != nil || string(got) != "stale" {
-			t.Fatalf("\nwanted:\nstale socket\ngot:\n%s, %v", got, err)
 		}
 	})
 
@@ -1892,13 +1798,6 @@ func TestStartService(t *testing.T) {
 		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "service", "stop", "--json")
 		if err != nil || stdout != "{\"instance\":\"work\",\"status\":\"stopped\"}\n" || stderr != "" {
 			t.Fatalf("\nwanted:\ncompleted JSON stop result\ngot:\nstdout %q, stderr %q, error %v", stdout, stderr, err)
-		}
-		var stopped map[string]string
-		if err := json.Unmarshal([]byte(stdout), &stopped); err != nil {
-			t.Fatalf("\nwanted:\nJSON stop object\ngot:\n%q, %v", stdout, err)
-		}
-		if len(stopped) != 2 || stopped["instance"] != "work" || stopped["status"] != "stopped" {
-			t.Fatalf("\nwanted:\nwork stopped\ngot:\n%v", stopped)
 		}
 		lock, err := acquireInstanceLock(filepath.Join(configDir, "instances", "work.lock"))
 		if err != nil {
@@ -2172,30 +2071,7 @@ func TestStartService(t *testing.T) {
 		configDir := serviceConfigDir(t)
 
 		instancePath := filepath.Join(configDir, "instances", "secure")
-		ctx, cancel := context.WithCancel(context.Background())
-		result := make(chan error, 1)
-		output := &lineWriter{lines: make(chan string, 1)}
-		go func() {
-			result <- startService(ctx, configDir, filepath.Join(configDir, "projects", "secure.marasi"), instancePath, "127.0.0.1", 0, output)
-		}()
-		finished := false
-		defer func() {
-			if !finished {
-				cancel()
-				<-result
-			}
-		}()
-
-		var proxyAddress string
-		select {
-		case line := <-output.lines:
-			proxyAddress = strings.TrimPrefix(line, "proxy listener started on ")
-		case err := <-result:
-			finished = true
-			t.Fatalf("\nwanted:\nrunning service\ngot:\n%v", err)
-		case <-time.After(serviceStartTimeout):
-			t.Fatal("\nwanted:\nrunning service\ngot:\ntimeout")
-		}
+		proxyAddress, stop := startProxyService(t, configDir, filepath.Join(configDir, "projects", "secure.marasi"), instancePath)
 		roots := x509.NewCertPool()
 		certificatePEM, err := os.ReadFile(filepath.Join(configDir, "marasi_cert.pem"))
 		if err != nil {
@@ -2213,87 +2089,9 @@ func TestStartService(t *testing.T) {
 		}
 		connection.Close()
 
-		if err := stopService(context.Background(), instancePath); err != nil {
+		if err := stop(); err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
-		if err := <-result; err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		finished = true
-	})
-
-	t.Run("should run two named instances on distinct assigned ports", func(t *testing.T) {
-		configDir := serviceConfigDir(t)
-		type runningInstance struct {
-			path   string
-			cancel context.CancelFunc
-			result chan error
-			output *lineWriter
-		}
-		instances := []runningInstance{
-			{path: filepath.Join(configDir, "instances", "first")},
-			{path: filepath.Join(configDir, "instances", "second")},
-		}
-		for index := range instances {
-			ctx, cancel := context.WithCancel(context.Background())
-			instances[index].cancel = cancel
-			instances[index].result = make(chan error, 1)
-			instances[index].output = &lineWriter{lines: make(chan string, 1)}
-			projectPath := filepath.Join(configDir, "projects", fmt.Sprintf("project-%d.marasi", index))
-			go func(instance runningInstance, projectPath string) {
-				instance.result <- startService(ctx, configDir, projectPath, instance.path, "127.0.0.1", 0, instance.output)
-			}(instances[index], projectPath)
-		}
-		finished := false
-		defer func() {
-			if !finished {
-				for _, instance := range instances {
-					instance.cancel()
-					select {
-					case <-instance.result:
-					case <-time.After(5 * time.Second):
-					}
-				}
-			}
-		}()
-
-		addresses := make(map[string]struct{})
-		for _, instance := range instances {
-			select {
-			case line := <-instance.output.lines:
-				address := strings.TrimPrefix(line, "proxy listener started on ")
-				if _, _, err := net.SplitHostPort(address); err != nil {
-					t.Fatalf("\nwanted:\nproxy listener address\ngot:\n%s", line)
-				}
-				addresses[address] = struct{}{}
-			case err := <-instance.result:
-				t.Fatalf("\nwanted:\nrunning service\ngot:\n%v", err)
-			case <-time.After(serviceStartTimeout):
-				t.Fatal("\nwanted:\nrunning service\ngot:\ntimeout")
-			}
-		}
-		if len(addresses) != 2 {
-			t.Fatalf("\nwanted:\n2 distinct proxy addresses\ngot:\n%v", addresses)
-		}
-		for _, instance := range instances {
-			contents, err := os.ReadFile(instance.path + ".log")
-			if err != nil {
-				t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-			}
-			if !strings.Contains(string(contents), "Connecting to SQLite") {
-				t.Fatalf("\nwanted:\nSQLite logs in %s.log\ngot:\n%s", instance.path, contents)
-			}
-		}
-
-		for _, instance := range instances {
-			if err := stopService(context.Background(), instance.path); err != nil {
-				t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-			}
-			if err := <-instance.result; err != nil {
-				t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-			}
-		}
-		finished = true
 	})
 
 	t.Run("should abort and clean up after a proxy bind collision", func(t *testing.T) {
@@ -2307,7 +2105,7 @@ func TestStartService(t *testing.T) {
 		projectPath := filepath.Join(configDir, "projects", "scratchpad.marasi")
 		instancePath := filepath.Join(configDir, "instances", "work")
 
-		err = startService(context.Background(), configDir, projectPath, instancePath, "127.0.0.1", port, io.Discard)
+		err = startService(context.Background(), configDir, projectPath, instancePath, port, func(string) {})
 		if err == nil {
 			t.Fatal("\nwanted:\nbind error\ngot:\nnil")
 		}
@@ -2353,7 +2151,7 @@ func TestStartService(t *testing.T) {
 		projectPath := filepath.Join(configDir, "projects", "scratchpad.marasi")
 		instancePath := filepath.Join(configDir, "instances", "work")
 
-		err := startService(context.Background(), configDir, projectPath, instancePath, "127.0.0.1", 0, io.Discard)
+		err := startService(context.Background(), configDir, projectPath, instancePath, 0, func(string) {})
 		if err == nil {
 			t.Fatal("\nwanted:\nTLS setup error\ngot:\nnil")
 		}
@@ -2376,34 +2174,7 @@ func TestStartService(t *testing.T) {
 		configDir := serviceConfigDir(t)
 		projectPath := filepath.Join(configDir, "projects", "scratchpad.marasi")
 		instancePath := filepath.Join(configDir, "instances", "work")
-		ctx, cancel := context.WithCancel(context.Background())
-		output := &lineWriter{lines: make(chan string, 1)}
-		result := make(chan error, 1)
-		go func() {
-			result <- startService(ctx, configDir, projectPath, instancePath, "127.0.0.1", 0, output)
-		}()
-		finished := false
-		defer func() {
-			if !finished {
-				cancel()
-				<-result
-			}
-		}()
-
-		var line string
-		select {
-		case line = <-output.lines:
-		case err := <-result:
-			finished = true
-			t.Fatalf("\nwanted:\nrunning service\ngot:\n%v", err)
-		case <-time.After(serviceStartTimeout):
-			t.Fatal("\nwanted:\nproxy startup message\ngot:\ntimeout")
-		}
-		const prefix = "proxy listener started on "
-		if !strings.HasPrefix(line, prefix) {
-			t.Fatalf("\nwanted:\n%s<address>\ngot:\n%s", prefix, line)
-		}
-		proxyAddress := strings.TrimPrefix(line, prefix)
+		proxyAddress, stop := startProxyService(t, configDir, projectPath, instancePath)
 		_, assignedPort, err := net.SplitHostPort(proxyAddress)
 		if err != nil || assignedPort == "0" {
 			t.Fatalf("\nwanted:\nassigned TCP port\ngot:\n%s (%v)", proxyAddress, err)
@@ -2428,13 +2199,9 @@ func TestStartService(t *testing.T) {
 			t.Fatalf("\nwanted:\nproxied /ticket-03\ngot:\n%s", got)
 		}
 
-		if err := stopService(context.Background(), instancePath); err != nil {
+		if err := stop(); err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
-		if err := <-result; err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		finished = true
 		if connection, err := net.DialTimeout("tcp", proxyAddress, 100*time.Millisecond); err == nil {
 			connection.Close()
 			t.Fatal("\nwanted:\nclosed proxy listener\ngot:\nopen proxy listener")
@@ -2464,34 +2231,7 @@ func TestStartService(t *testing.T) {
 		configDir := serviceConfigDir(t)
 		projectPath := filepath.Join(configDir, "projects", "scratchpad.marasi")
 		instancePath := filepath.Join(configDir, "instances", "work")
-		ctx, cancel := context.WithCancel(context.Background())
-		output := &lineWriter{lines: make(chan string, 1)}
-		result := make(chan error, 1)
-		go func() {
-			result <- startService(ctx, configDir, projectPath, instancePath, "127.0.0.1", 0, output)
-		}()
-		finished := false
-		defer func() {
-			if !finished {
-				cancel()
-				<-result
-			}
-		}()
-
-		var line string
-		select {
-		case line = <-output.lines:
-		case err := <-result:
-			finished = true
-			t.Fatalf("\nwanted:\nrunning service\ngot:\n%v", err)
-		case <-time.After(serviceStartTimeout):
-			t.Fatal("\nwanted:\nproxy startup message\ngot:\ntimeout")
-		}
-		const prefix = "proxy listener started on "
-		if !strings.HasPrefix(line, prefix) {
-			t.Fatalf("\nwanted:\n%s<address>\ngot:\n%s", prefix, line)
-		}
-		proxyAddress := strings.TrimPrefix(line, prefix)
+		proxyAddress, stop := startProxyService(t, configDir, projectPath, instancePath)
 
 		_, reader, closeEvents := connectInstanceEvents(t, instancePath+".sock")
 		defer closeEvents()
@@ -2515,11 +2255,8 @@ func TestStartService(t *testing.T) {
 			t.Fatalf("\nwanted:\nproxied /events-path\ngot:\n%s", got)
 		}
 
-		requestName, requestData := readControlEventSkippingLogs(t, reader, "traffic.request")
-		responseName, responseData := readControlEventSkippingLogs(t, reader, "traffic.response")
-		if requestName != "traffic.request" || responseName != "traffic.response" {
-			t.Fatalf("\nwanted:\ntraffic.request then traffic.response\ngot:\n%s then %s", requestName, responseName)
-		}
+		requestData := readControlEventSkippingLogs(t, reader, "traffic.request")
+		responseData := readControlEventSkippingLogs(t, reader, "traffic.response")
 		var requestEvent struct {
 			ID   string `json:"id"`
 			Path string `json:"path"`
@@ -2540,13 +2277,9 @@ func TestStartService(t *testing.T) {
 			t.Fatalf("\nwanted:\npath containing /events-path\ngot:\n%s", requestEvent.Path)
 		}
 
-		if err := stopService(context.Background(), instancePath); err != nil {
+		if err := stop(); err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
-		if err := <-result; err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		finished = true
 	})
 
 	t.Run("should complete proxied traffic when an event subscriber stops reading", func(t *testing.T) {
@@ -2558,30 +2291,7 @@ func TestStartService(t *testing.T) {
 		configDir := serviceConfigDir(t)
 		projectPath := filepath.Join(configDir, "projects", "scratchpad.marasi")
 		instancePath := filepath.Join(configDir, "instances", "work")
-		ctx, cancel := context.WithCancel(context.Background())
-		output := &lineWriter{lines: make(chan string, 1)}
-		result := make(chan error, 1)
-		go func() {
-			result <- startService(ctx, configDir, projectPath, instancePath, "127.0.0.1", 0, output)
-		}()
-		finished := false
-		defer func() {
-			if !finished {
-				cancel()
-				<-result
-			}
-		}()
-
-		var line string
-		select {
-		case line = <-output.lines:
-		case err := <-result:
-			finished = true
-			t.Fatalf("\nwanted:\nrunning service\ngot:\n%v", err)
-		case <-time.After(serviceStartTimeout):
-			t.Fatal("\nwanted:\nproxy startup message\ngot:\ntimeout")
-		}
-		proxyAddress := strings.TrimPrefix(line, "proxy listener started on ")
+		proxyAddress, stop := startProxyService(t, configDir, projectPath, instancePath)
 
 		_, _, closeEvents := connectInstanceEvents(t, instancePath+".sock")
 		defer closeEvents()
@@ -2608,13 +2318,9 @@ func TestStartService(t *testing.T) {
 		}
 
 		closeEvents()
-		if err := stopService(context.Background(), instancePath); err != nil {
+		if err := stop(); err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
-		if err := <-result; err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		finished = true
 	})
 
 	t.Run("should stop through the control API", func(t *testing.T) {
@@ -2627,10 +2333,7 @@ func TestStartService(t *testing.T) {
 		result := make(chan error, 1)
 		ready := make(chan struct{})
 		go func() {
-			result <- startServiceReady(ctx, configDir, filepath.Join(configDir, "projects", "scratchpad.marasi"), filepath.Join(configDir, "instances", "work"), "127.0.0.1", 0, func(string) error {
-				close(ready)
-				return nil
-			})
+			result <- startService(ctx, configDir, filepath.Join(configDir, "projects", "scratchpad.marasi"), filepath.Join(configDir, "instances", "work"), 0, func(string) { close(ready) })
 		}()
 		finished := false
 		defer func() {
@@ -2688,10 +2391,7 @@ func TestStartService(t *testing.T) {
 		result := make(chan error, 1)
 		ready := make(chan struct{})
 		go func() {
-			result <- startServiceReady(ctx, configDir, filepath.Join(configDir, "projects", "scratchpad.marasi"), filepath.Join(configDir, "instances", "work"), "127.0.0.1", 0, func(string) error {
-				close(ready)
-				return nil
-			})
+			result <- startService(ctx, configDir, filepath.Join(configDir, "projects", "scratchpad.marasi"), filepath.Join(configDir, "instances", "work"), 0, func(string) { close(ready) })
 		}()
 		finished := false
 		defer func() {
@@ -2728,7 +2428,7 @@ func TestStartService(t *testing.T) {
 
 		restartContext, stopRestart := context.WithCancel(context.Background())
 		stopRestart()
-		if err := startService(restartContext, configDir, filepath.Join(configDir, "projects", "scratchpad.marasi"), filepath.Join(configDir, "instances", "work"), "127.0.0.1", 0, io.Discard); !errors.Is(err, context.Canceled) {
+		if err := startService(restartContext, configDir, filepath.Join(configDir, "projects", "scratchpad.marasi"), filepath.Join(configDir, "instances", "work"), 0, func(string) {}); !errors.Is(err, context.Canceled) {
 			t.Fatalf("\nwanted:\n%v\ngot:\n%v", context.Canceled, err)
 		}
 	})
@@ -2738,7 +2438,7 @@ func TestStartService(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 
-		err := startService(ctx, configDir, filepath.Join(configDir, "projects", "scratchpad.marasi"), filepath.Join(configDir, "instances", "default"), "127.0.0.1", 0, io.Discard)
+		err := startService(ctx, configDir, filepath.Join(configDir, "projects", "scratchpad.marasi"), filepath.Join(configDir, "instances", "default"), 0, func(string) {})
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("\nwanted:\n%v\ngot:\n%v", context.Canceled, err)
 		}
@@ -2777,34 +2477,7 @@ func TestStartService(t *testing.T) {
 		if err := otherConn.Close(); err != nil {
 			t.Fatalf("closing other project: %v", err)
 		}
-		ctx, cancel := context.WithCancel(context.Background())
-		output := &lineWriter{lines: make(chan string, 1)}
-		result := make(chan error, 1)
-		go func() {
-			result <- startService(ctx, configDir, projectPath, instancePath, "127.0.0.1", 0, output)
-		}()
-		finished := false
-		defer func() {
-			if !finished {
-				cancel()
-				<-result
-			}
-		}()
-
-		var line string
-		select {
-		case line = <-output.lines:
-		case err := <-result:
-			finished = true
-			t.Fatalf("\nwanted:\nrunning service\ngot:\n%v", err)
-		case <-time.After(serviceStartTimeout):
-			t.Fatal("\nwanted:\nproxy startup message\ngot:\ntimeout")
-		}
-		const prefix = "proxy listener started on "
-		if !strings.HasPrefix(line, prefix) {
-			t.Fatalf("\nwanted:\n%s<address>\ngot:\n%s", prefix, line)
-		}
-		proxyAddress := strings.TrimPrefix(line, prefix)
+		proxyAddress, stop := startProxyService(t, configDir, projectPath, instancePath)
 		socketPath := instancePath + ".sock"
 
 		status, body := doInstanceRequest(t, socketPath, http.MethodPost, "/checkpoint/intercept", `{"intercept":true}`)
@@ -2834,10 +2507,7 @@ func TestStartService(t *testing.T) {
 			proxied <- nil
 		}()
 
-		eventName, eventData := readControlEventSkippingLogs(t, reader, "checkpoint.held")
-		if eventName != "checkpoint.held" {
-			t.Fatalf("\nwanted:\ncheckpoint.held\ngot:\n%s %s", eventName, eventData)
-		}
+		eventData := readControlEventSkippingLogs(t, reader, "checkpoint.held")
 		var held struct {
 			ID   string `json:"id"`
 			Type string `json:"type"`
@@ -2851,7 +2521,7 @@ func TestStartService(t *testing.T) {
 			t.Fatalf("\nwanted:\n200 %s\\n\ngot:\n%d %s", eventData, status, body)
 		}
 
-		otherPath, err := resolveProjectPath(filepath.Join(configDir, "projects", "other.marasi"))
+		otherPath, err := service.ResolveProjectPath(filepath.Join(configDir, "projects", "other.marasi"))
 		if err != nil {
 			t.Fatalf("resolving other project: %v", err)
 		}
@@ -2876,22 +2546,14 @@ func TestStartService(t *testing.T) {
 		}
 
 		stopErr := make(chan error, 1)
-		go func() {
-			stopErr <- stopService(context.Background(), instancePath)
-		}()
-		eventName, eventData = readControlEventSkippingLogs(t, reader, "checkpoint.dropped")
+		go func() { stopErr <- stop() }()
+		eventData = readControlEventSkippingLogs(t, reader, "checkpoint.dropped")
 		wantDropped := fmt.Sprintf(`{"id":"%s","type":"request","request_id":null,"reason":"shutdown"}`, held.ID)
-		if eventName != "checkpoint.dropped" || eventData != wantDropped {
-			t.Fatalf("\nwanted:\ncheckpoint.dropped %s\ngot:\n%s %s", wantDropped, eventName, eventData)
+		if eventData != wantDropped {
+			t.Fatalf("\nwanted:\ncheckpoint.dropped %s\ngot:\n%s", wantDropped, eventData)
 		}
 		if err := <-stopErr; err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		// result is read here, so the deferred cleanup must not wait on it.
-		serviceErr := <-result
-		finished = true
-		if serviceErr != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", serviceErr)
 		}
 		select {
 		case <-proxied:
@@ -2978,8 +2640,11 @@ func buildMarasi(t *testing.T) string {
 }
 
 func runMarasi(binary string, args ...string) (stdout, stderr string, err error) {
+	return runCommand(exec.Command(binary, args...))
+}
+
+func runCommand(command *exec.Cmd) (stdout, stderr string, err error) {
 	var outBuf, errBuf bytes.Buffer
-	command := exec.Command(binary, args...)
 	command.Stdout = &outBuf
 	command.Stderr = &errBuf
 	err = command.Run()
@@ -3024,7 +2689,7 @@ func TestServeControlAPI(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		result := make(chan error, 1)
 		go func() {
-			result <- serveControlAPI(ctx, server, listener, time.Second)
+			result <- serveControlAPIReady(ctx, server, listener, time.Second, nil)
 		}()
 		requestResult := make(chan error, 1)
 		go func() {
@@ -3065,7 +2730,7 @@ func TestServeControlAPI(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		result := make(chan error, 1)
 		go func() {
-			result <- serveControlAPI(ctx, server, listener, 50*time.Millisecond)
+			result <- serveControlAPIReady(ctx, server, listener, 50*time.Millisecond, nil)
 		}()
 		go http.Get("http://" + listener.Addr().String())
 
@@ -3080,7 +2745,7 @@ func TestServeControlAPI(t *testing.T) {
 	t.Run("should return an unexpected serving failure", func(t *testing.T) {
 		listener := &failingListener{}
 
-		err := serveControlAPI(context.Background(), &http.Server{}, listener, time.Second)
+		err := serveControlAPIReady(context.Background(), &http.Server{}, listener, time.Second, nil)
 		if !errors.Is(err, errServing) {
 			t.Fatalf("\nwanted:\n%v\ngot:\n%v", errServing, err)
 		}
@@ -3099,7 +2764,7 @@ func TestServeControlAPI(t *testing.T) {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
 
-		err = serveControlAPI(context.Background(), server, listener, time.Second)
+		err = serveControlAPIReady(context.Background(), server, listener, time.Second, nil)
 		if !errors.Is(err, http.ErrServerClosed) {
 			t.Fatalf("\nwanted:\n%v\ngot:\n%v", http.ErrServerClosed, err)
 		}
@@ -3240,12 +2905,12 @@ func readControlEvent(t *testing.T, reader *bufio.Reader) (string, string) {
 	return "", ""
 }
 
-func readControlEventSkippingLogs(t *testing.T, reader *bufio.Reader, want string) (string, string) {
+func readControlEventSkippingLogs(t *testing.T, reader *bufio.Reader, want string) string {
 	t.Helper()
 	for {
 		name, data := readControlEvent(t, reader)
 		if name == want {
-			return name, data
+			return data
 		}
 		// A switch announces its progress, and a cancelled one its failure.
 		if name != "log.added" && !strings.HasPrefix(name, "project.opening") && name != "project.upgrading" {

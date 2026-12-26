@@ -200,8 +200,8 @@ func TestServiceControlListener(t *testing.T) {
 		}
 	})
 
-	// The tests run without a terminal, so stderr carries no warning; the
-	// warning goes to stderr only when it is a terminal.
+	// The tests run without a terminal, so stderr carries no plain-HTTP warning.
+	// The no-password warning is printed either way.
 	t.Run("should warn in the instance log, and not on a stderr that is no terminal, when start or update binds beyond loopback", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
 		startNamedInstance(t, binary, configDir, "work", "--project-name", "work")
@@ -214,7 +214,7 @@ func TestServiceControlListener(t *testing.T) {
 		stdout, stderr := runServiceControl(t, binary, configDir, "work", "update", "--address", "0.0.0.0", "--port", "0", "--no-password", "--json")
 		address := *controlAddressOf(t, binary, configDir, "work")
 		if stderr != noPasswordWarning(address, false) || !strings.Contains(stdout, `"control_listener":"`+address+`"`) {
-			t.Fatalf("\nwanted:\nno stderr\ngot:\n%s%s", stderr, stdout)
+			t.Fatalf("\nwanted:\n%s\ngot:\n%s%s", noPasswordWarning(address, false), stderr, stdout)
 		}
 		runServiceControl(t, binary, configDir, "work", "stop")
 		_, stderr = runServiceControl(t, binary, configDir, "work", "start", "--address", "0.0.0.0", "--port", "0", "--no-password")

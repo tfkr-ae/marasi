@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +18,7 @@ import (
 
 	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
+	"github.com/tfkr-ae/marasi/service"
 )
 
 func TestProjectCommand(t *testing.T) {
@@ -60,9 +60,13 @@ func TestProjectCommand(t *testing.T) {
 		configDir := serviceConfigDir(t)
 		path := canonicalProjectPath(t, filepath.Join(t.TempDir(), "waiting.marasi"))
 		other := canonicalProjectPath(t, filepath.Join(t.TempDir(), "other.marasi"))
-		posted, reported := make(chan struct{}), make(chan struct{})
+		posted := make(chan struct{})
 		waiting := fmt.Sprintf(`{"project":%q,"waiting_for":[{"kind":"checkpoint","id":"0193802f-f0e7-73d9-a764-06d21e36780a","type":"request","summary":"GET http://example.com/ HTTP/1.1"},{"kind":"extension","name":"workshop"},{"kind":"work","count":1}]}`, path)
 		elsewhere := fmt.Sprintf(`{"project":%q,"waiting_for":[{"kind":"work","count":3}]}`, other)
+		wantStderr := "waiting for Checkpoint request 0193802f-f0e7-73d9-a764-06d21e36780a: GET http://example.com/ HTTP/1.1\n" +
+			"waiting for extension workshop\n" +
+			"waiting for 1 request or control call in project work\n"
+		stderr := newAwaitedOutput(wantStderr)
 		startCannedControlAPIHandler(t, configDir, "work", func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/events" {
 				w.Header().Set("Content-Type", "text/event-stream")
@@ -71,26 +75,22 @@ func TestProjectCommand(t *testing.T) {
 				<-posted
 				fmt.Fprintf(w, "event: project.waiting\ndata: %s\n\nevent: project.waiting\ndata: %s\n\n", elsewhere, waiting)
 				w.(http.Flusher).Flush()
-				close(reported)
 				<-r.Context().Done()
 				return
 			}
 			close(posted)
-			<-reported
-			// Let the CLI print the event before the open returns.
-			time.Sleep(100 * time.Millisecond)
+			stderr.wait()
 			fmt.Fprintf(w, `{"project":%q}`+"\n", path)
 		})
 
-		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "project", "open", "--path", path)
-		if err != nil {
+		var stdout bytes.Buffer
+		command := exec.Command(binary, "--config-dir", configDir, "--instance", "work", "project", "open", "--path", path)
+		command.Stdout, command.Stderr = &stdout, stderr
+		if err := command.Run(); err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
-		wantStderr := "waiting for Checkpoint request 0193802f-f0e7-73d9-a764-06d21e36780a: GET http://example.com/ HTTP/1.1\n" +
-			"waiting for extension workshop\n" +
-			"waiting for 1 request or control call in project work\n"
-		if stdout != "project: "+path+"\n" || stderr != wantStderr {
-			t.Fatalf("\nwanted:\nstdout %q, stderr %q\ngot:\nstdout %q, stderr %q", "project: "+path+"\n", wantStderr, stdout, stderr)
+		if stdout.String() != "project: "+path+"\n" || stderr.String() != wantStderr {
+			t.Fatalf("\nwanted:\nstdout %q, stderr %q\ngot:\nstdout %q, stderr %q", "project: "+path+"\n", wantStderr, stdout.String(), stderr.String())
 		}
 	})
 
@@ -121,7 +121,7 @@ func TestProjectCommand(t *testing.T) {
 
 	t.Run("should resolve a name under the selected config directory", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
-		path, err := resolveNamedProjectPath(configDir, "named")
+		path, err := service.ResolveNamedProjectPath(configDir, "named")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -268,29 +268,8 @@ func TestProjectCommand(t *testing.T) {
 	})
 
 	t.Run("should normalize cancellation", func(t *testing.T) {
-		configDir := serviceConfigDir(t)
 		path := canonicalProjectPath(t, filepath.Join(t.TempDir(), "cancel.marasi"))
-		started, release := startBlockingControlAPI(t, configDir, "work")
-		var stdout, stderr bytes.Buffer
-		command := exec.Command(binary, "--config-dir", configDir, "--instance", "work", "project", "open", "--path", path, "--json")
-		command.Stdout = &stdout
-		command.Stderr = &stderr
-		if err := command.Start(); err != nil {
-			t.Fatalf("starting project open command: %v", err)
-		}
-		select {
-		case <-started:
-		case <-time.After(5 * time.Second):
-			command.Process.Kill()
-			t.Fatal("project open request did not reach the control API")
-		}
-		if err := command.Process.Signal(os.Interrupt); err != nil {
-			command.Process.Kill()
-			t.Fatalf("interrupting project open command: %v", err)
-		}
-		err := command.Wait()
-		close(release)
-		assertJSONCommandError(t, stdout.String(), stderr.String(), err, "context canceled")
+		assertInterruptedCommand(t, binary, "project", "open", "--path", path)
 	})
 
 	t.Run("should cross-compile for Windows", func(t *testing.T) {
@@ -585,11 +564,11 @@ func TestProjectCommandLifecycle(t *testing.T) {
 
 	workListener := startNamedInstance(t, binary, configDir, "work", "--project-name", "one")
 	otherListener := startNamedInstance(t, binary, configDir, "other", "--project-name", "two")
-	onePath, err := resolveNamedProjectPath(configDir, "one")
+	onePath, err := service.ResolveNamedProjectPath(configDir, "one")
 	if err != nil {
 		t.Fatal(err)
 	}
-	twoPath, err := resolveNamedProjectPath(configDir, "two")
+	twoPath, err := service.ResolveNamedProjectPath(configDir, "two")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -636,7 +615,7 @@ func TestProjectCommandLifecycle(t *testing.T) {
 		t.Fatalf("\nwanted:\nproxied /other\ngot:\n%s", got)
 	}
 
-	fourPath, err := resolveNamedProjectPath(configDir, "four")
+	fourPath, err := service.ResolveNamedProjectPath(configDir, "four")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -655,7 +634,7 @@ func TestProjectCommandLifecycle(t *testing.T) {
 	if _, _, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "service", "start", "--port", "0"); err != nil {
 		t.Fatalf("restarting work: %v", err)
 	}
-	scratchpad, err := resolveNamedProjectPath(configDir, "scratchpad")
+	scratchpad, err := service.ResolveNamedProjectPath(configDir, "scratchpad")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -674,7 +653,7 @@ func TestProjectCommandLifecycle(t *testing.T) {
 
 func canonicalProjectPath(t *testing.T, path string) string {
 	t.Helper()
-	canonical, err := resolveProjectPath(path)
+	canonical, err := service.ResolveProjectPath(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -697,22 +676,11 @@ func startNamedInstance(t *testing.T, binary, configDir, name, projectFlag, proj
 
 func getViaProxy(t *testing.T, proxyAddress, target string) string {
 	t.Helper()
-	proxyURL, err := url.Parse("http://" + proxyAddress)
-	if err != nil {
-		t.Fatal(err)
-	}
-	transport := &http.Transport{Proxy: http.ProxyURL(proxyURL)}
-	defer transport.CloseIdleConnections()
-	response, err := (&http.Client{Transport: transport}).Get(target)
+	body, err := proxyGet(t, proxyAddress, target)
 	if err != nil {
 		t.Fatalf("proxy request: %v", err)
 	}
-	body, readErr := io.ReadAll(response.Body)
-	response.Body.Close()
-	if readErr != nil {
-		t.Fatal(readErr)
-	}
-	return string(body)
+	return body
 }
 
 func projectTraffic(t *testing.T, path string) []*domain.RequestResponseSummary {
@@ -768,7 +736,7 @@ func TestProjectManageCommands(t *testing.T) {
 	if _, _, err := marasiWork("open", "--name", "spare"); err != nil {
 		t.Fatalf("opening spare: %v", err)
 	}
-	copyPath, err := resolveNamedProjectPath(configDir, "copy")
+	copyPath, err := service.ResolveNamedProjectPath(configDir, "copy")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -779,7 +747,7 @@ func TestProjectManageCommands(t *testing.T) {
 	stdout, stderr, err = marasiWork("duplicate", "--name", "one", "--new-name", "COPY", "--json")
 	assertJSONCommandError(t, stdout, stderr, err, "duplicating project: project_name_taken")
 
-	renamedPath, err := resolveNamedProjectPath(configDir, "renamed")
+	renamedPath, err := service.ResolveNamedProjectPath(configDir, "renamed")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -818,5 +786,35 @@ func TestProjectManageCommands(t *testing.T) {
 	}
 	if _, err := os.Stat(renamedPath); !os.IsNotExist(err) {
 		t.Fatalf("\nwanted:\nrenamed deleted\ngot:\n%v", err)
+	}
+}
+
+// awaitedOutput collects a command's output so a fake control API can wait
+// until the command has printed want.
+type awaitedOutput struct {
+	bytes.Buffer
+	want    string
+	printed chan struct{}
+}
+
+func newAwaitedOutput(want string) *awaitedOutput {
+	return &awaitedOutput{want: want, printed: make(chan struct{})}
+}
+
+func (o *awaitedOutput) Write(p []byte) (int, error) {
+	before := strings.Contains(o.String(), o.want)
+	n, err := o.Buffer.Write(p)
+	if !before && strings.Contains(o.String(), o.want) {
+		close(o.printed)
+	}
+	return n, err
+}
+
+// wait gives up after 5 seconds, so a command that prints something else ends
+// and its test compares the output.
+func (o *awaitedOutput) wait() {
+	select {
+	case <-o.printed:
+	case <-time.After(5 * time.Second):
 	}
 }
