@@ -14,43 +14,6 @@ var (
 	workshopID   = uuid.MustParse("01937d13-9632-7f84-add5-14ec2c2c7f43")
 )
 
-func TestExtensionRepo_GetExtensionByName(t *testing.T) {
-	t.Parallel()
-	t.Run("should return a specific extension by name", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		wantName := "workshop"
-		wantID := workshopID
-
-		ext, err := repo.GetExtensionByName(wantName)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		if ext.Name != wantName {
-			t.Fatalf("\nwanted:\n%s\ngot:\n%s", wantName, ext.Name)
-		}
-		if ext.ID != wantID {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", wantID, ext.ID)
-		}
-	})
-
-	t.Run("should return an error for a non-existent name", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		_, err := repo.GetExtensionByName("non-existent-ext")
-		if err == nil {
-			t.Fatalf("\nwanted:\nerror\ngot:\nnil")
-		}
-
-		if !strings.Contains(err.Error(), "no rows") {
-			t.Fatalf("\nwanted:\nerror containing 'no rows'\ngot:\n%v", err)
-		}
-	})
-}
-
 func TestExtensionRepo_GetExtensionByUUID(t *testing.T) {
 	t.Parallel()
 	t.Run("should return a seeded extension by uuid", func(t *testing.T) {
@@ -77,37 +40,6 @@ func TestExtensionRepo_GetExtensionByUUID(t *testing.T) {
 		if err == nil {
 			t.Fatalf("\nwanted:\nerror\ngot:\nnil")
 		}
-		if !strings.Contains(err.Error(), "no rows") {
-			t.Fatalf("\nwanted:\nerror containing 'no rows'\ngot:\n%v", err)
-		}
-	})
-}
-
-func TestExtensionRepo_GetExtensionLuaCodeByName(t *testing.T) {
-	t.Parallel()
-	t.Run("should return lua code for a specific extension", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		code, err := repo.GetExtensionLuaCodeByName("workshop")
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		if !strings.Contains(code, "Welcome to the Marasi Workshop") {
-			t.Fatalf("\nwanted:\nthe Workshop's Lua\ngot:\n%s", code)
-		}
-	})
-
-	t.Run("should return an error for a non-existent name", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		_, err := repo.GetExtensionLuaCodeByName("non-existent-ext")
-		if err == nil {
-			t.Fatalf("\nwanted:\nerror\ngot:\nnil")
-		}
-
 		if !strings.Contains(err.Error(), "no rows") {
 			t.Fatalf("\nwanted:\nerror containing 'no rows'\ngot:\n%v", err)
 		}
@@ -168,41 +100,6 @@ func TestExtensionRepo_UpdateExtensionLuaCodeByUUID(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), "no rows") {
 			t.Fatalf("\nwanted:\nerror containing 'no rows'\ngot:\n%v", err)
-		}
-	})
-}
-
-func TestExtensionRepo_UpdateExtensionLuaCodeByName(t *testing.T) {
-	t.Parallel()
-	t.Run("should update lua code for an existing extension", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		wantCode := "function processRequest(req) end"
-		extName := "workshop"
-
-		err := repo.UpdateExtensionLuaCodeByName(extName, wantCode)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		gotCode, err := repo.GetExtensionLuaCodeByName(extName)
-		if err != nil {
-			t.Fatalf("getting updated code: %v", err)
-		}
-
-		if gotCode != wantCode {
-			t.Fatalf("\nwanted:\n%s\ngot:\n%s", wantCode, gotCode)
-		}
-	})
-
-	t.Run("should not fail for a non-existent name", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		err := repo.UpdateExtensionLuaCodeByName("non-existent-ext", "code")
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
 	})
 }

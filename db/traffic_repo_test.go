@@ -184,66 +184,6 @@ func TestTrafficRepo_InsertResponse(t *testing.T) {
 	})
 }
 
-func TestTrafficRepo_GetResponse(t *testing.T) {
-	t.Parallel()
-	t.Run("should get an existing response", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		reqID := testRequest(t, repo, nil)
-		want := insertTestResponseAndGet(t, repo, reqID, nil)
-
-		got, err := repo.GetResponse(reqID)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		if !reflect.DeepEqual(want, got) {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", want, got)
-		}
-	})
-
-	t.Run("should return empty fields for a request with no response", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		reqID := testRequest(t, repo, nil)
-		want := &domain.ProxyResponse{
-			ID:         reqID,
-			Status:     "N/A",
-			StatusCode: -1,
-			Length:     "0",
-			Metadata:   make(map[string]any),
-			Raw:        nil,
-		}
-
-		got, err := repo.GetResponse(reqID)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		if !reflect.DeepEqual(want, got) {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", want, got)
-		}
-	})
-
-	t.Run("should return an error for a non-existent ID", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		nonExistentID := uuid.MustParse("01938032-1b17-7243-b035-e6a9f4645904")
-
-		_, err := repo.GetResponse(nonExistentID)
-		if err == nil {
-			t.Fatalf("\nwanted:\nerror\ngot:\nnil")
-		}
-
-		if !errors.Is(err, sql.ErrNoRows) && !strings.Contains(err.Error(), "no rows") {
-			t.Fatalf("\nwanted:\nsql.ErrNoRows\ngot:\n%v", err)
-		}
-	})
-}
-
 func TestTrafficRepo_GetRequestResponseRow(t *testing.T) {
 	t.Parallel()
 	t.Run("should get a full row with request, response, and note", func(t *testing.T) {

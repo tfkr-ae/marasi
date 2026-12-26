@@ -1,19 +1,17 @@
 package service
 
 import (
-	"cmp"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
@@ -415,10 +413,6 @@ type trafficResponse struct {
 // addTrafficRoutes registers traffic and metadata control routes.
 func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster) {
 	mux.HandleFunc("GET /traffic", func(w http.ResponseWriter, r *http.Request) {
-		if message, removed := removedTrafficListParameter(r.URL.Query()); removed {
-			writeJSON(w, r, http.StatusBadRequest, invalidQuery{Error: "invalid_query", Message: message})
-			return
-		}
 		query, ok := parseTrafficQuery(r)
 		if !ok {
 			writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "bad_request"})
@@ -845,6 +839,10 @@ func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 			return
 		}
 		_, noteErr := repo.GetNote(id)
+		if noteErr != nil && !errors.Is(noteErr, sql.ErrNoRows) {
+			writeJSON(w, r, http.StatusInternalServerError, map[string]string{"error": "internal_server_error"})
+			return
+		}
 		stored := overlayMetadata(body, noteErr == nil)
 		if err := repo.UpdateMetadata(stored, id); err != nil {
 			writeJSON(w, r, http.StatusInternalServerError, map[string]string{"error": "internal_server_error"})
@@ -890,62 +888,6 @@ type invalidQuery struct {
 	Error    string `json:"error"`
 	Message  string `json:"message"`
 	Position int    `json:"position,omitempty"`
-}
-
-// removedTrafficListParameter reports the first removed list parameter in
-// query, with a message naming the query clause that replaces it. Callers
-// that still send one get an error instead of unfiltered traffic.
-func removedTrafficListParameter(query url.Values) (string, bool) {
-	for _, name := range []string{"host", "method", "path", "status_code"} {
-		if !query.Has(name) {
-			continue
-		}
-		value := query.Get(name)
-		var clause string
-		switch name {
-		case "host":
-			clause = "host = " + quoteQueryString(cmp.Or(value, "example.com"))
-		case "method":
-			clause = "method = " + quoteQueryString(cmp.Or(value, "GET"))
-		case "path":
-			// The removed parameter matched a path prefix.
-			clause = "path = " + quoteQueryString(cmp.Or(value, "/")+"*")
-		case "status_code":
-			if _, err := strconv.Atoi(value); err != nil {
-				value = "200"
-			}
-			clause = "status_code = " + value
-		}
-		return fmt.Sprintf("the %s parameter was removed; use q=%s", name, clause), true
-	}
-	return "", false
-}
-
-// quoteQueryString quotes value as an AIP-160 string literal. Only quotes,
-// backslashes, and control characters are escaped, with escapes AIP-160
-// defines; other characters, including non-ASCII, are written as they are.
-func quoteQueryString(value string) string {
-	var b strings.Builder
-	b.WriteByte('"')
-	for _, r := range strings.ToValidUTF8(value, "\uFFFD") {
-		switch {
-		case r == '"' || r == '\\':
-			b.WriteByte('\\')
-			b.WriteRune(r)
-		case r == '\n':
-			b.WriteString(`\n`)
-		case r == '\r':
-			b.WriteString(`\r`)
-		case r == '\t':
-			b.WriteString(`\t`)
-		case unicode.IsControl(r):
-			fmt.Fprintf(&b, `\u%04x`, r)
-		default:
-			b.WriteRune(r)
-		}
-	}
-	b.WriteByte('"')
-	return b.String()
 }
 
 // parseTrafficQuery reads a GET /traffic request's q, exclude, limit,

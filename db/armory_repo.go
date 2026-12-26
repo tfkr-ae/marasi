@@ -82,14 +82,6 @@ type dbArmoryPayload struct {
 	Value    string `json:"value"`
 }
 
-// dbArmoryEntry represents a stored association between a run and a request.
-type dbArmoryEntry struct {
-	// RunID references the Armory run.
-	RunID uuid.UUID `db:"run_id"`
-	// RequestID references the generated proxy request.
-	RequestID uuid.UUID `db:"request_id"`
-}
-
 // toDomainArmoryTemplate converts a database template to its domain representation.
 func toDomainArmoryTemplate(template *dbArmoryTemplate) *domain.ArmoryTemplate {
 	return &domain.ArmoryTemplate{
@@ -315,21 +307,6 @@ func (repo *Repository) CancelInterruptedArmoryRuns() error {
 		return fmt.Errorf("cancelling interrupted armory runs: %w", err)
 	}
 	return nil
-}
-
-// GetArmoryEntries returns all request links for an Armory run.
-func (repo *Repository) GetArmoryEntries(runID uuid.UUID) ([]*domain.ArmoryEntry, error) {
-	entries := make([]dbArmoryEntry, 0)
-	query := `SELECT run_id, request_id FROM armory_entry WHERE run_id = ? ORDER BY request_id ASC`
-	if err := repo.reader.Select(&entries, query, runID); err != nil {
-		return nil, fmt.Errorf("getting entries for armory run %s: %w", runID, err)
-	}
-
-	result := make([]*domain.ArmoryEntry, len(entries))
-	for i, entry := range entries {
-		result[i] = &domain.ArmoryEntry{RunID: entry.RunID, RequestID: entry.RequestID}
-	}
-	return result, nil
 }
 
 // ListArmoryRunTraffic returns an oldest-first page of traffic linked to a run,

@@ -18,7 +18,7 @@ import (
 // framing the messages were sent in. One whose messages have no text form
 // is built from the joined request as raw text, with no framing. A Connect
 // unary request is built as a message-form body of its one message, with
-// the framing connect (armory.ConnectUnaryTemplate).
+// the framing connect (armory.ConnectUnaryBody).
 // A protobuf message is written in its protobuf named form when one of the
 // open project's schemas defines the pair's method, unless form is
 // protoscope, and in the protobuf text form otherwise

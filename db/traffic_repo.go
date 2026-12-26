@@ -447,22 +447,6 @@ func (repo *Repository) InsertResponse(resp *domain.ProxyResponse) error {
 	return nil
 }
 
-// GetResponse retrieves the response details for a given request ID.
-// It returns a domain.ProxyResponse or an error if the ID is not found.
-func (repo *Repository) GetResponse(id uuid.UUID) (*domain.ProxyResponse, error) {
-	var dbRow dbRequestResponse
-	query := `SELECT r.id, r.status, r.status_code, r.response_raw, r.content_type, r.length, r.responded_at, r.metadata
-			  FROM request r
-			  WHERE r.id = ?`
-
-	err := repo.reader.Get(&dbRow, query, id)
-	if err != nil {
-		return nil, fmt.Errorf("getting response with id %s: %w", id, err)
-	}
-
-	return toDomainProxyResponse(&dbRow), nil
-}
-
 // GetRequestResponseRow retrieves a complete request-response pair, including any associated note,
 // for a given request ID. It returns a domain.RequestResponseRow.
 func (repo *Repository) GetRequestResponseRow(id uuid.UUID) (*domain.RequestResponseRow, error) {

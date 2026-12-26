@@ -1,6 +1,7 @@
 package service
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -131,6 +132,16 @@ func writeJSON[T any](w http.ResponseWriter, r *http.Request, status int, value 
 	if err := encode(w, r, status, value); err != nil {
 		fmt.Fprintf(os.Stderr, "encoding response: %v\n", err)
 	}
+}
+
+// writeLookupError answers a failed read of one stored row: not found when
+// there is no row, and an internal error otherwise.
+func writeLookupError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, sql.ErrNoRows) {
+		writeJSON(w, r, http.StatusNotFound, map[string]string{"error": "not_found"})
+		return
+	}
+	writeJSON(w, r, http.StatusInternalServerError, map[string]string{"error": "internal_server_error"})
 }
 
 func parseNewestFirstPage(r *http.Request) (int, *uuid.UUID, error) {

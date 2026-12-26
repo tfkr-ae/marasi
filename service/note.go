@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"strconv"
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
@@ -43,18 +42,14 @@ func addNoteRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster) 
 		}
 		note, err := repo.GetNote(id)
 		if err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				writeNoteError(w, r, http.StatusNotFound, "not_found")
-			} else {
-				writeNoteError(w, r, http.StatusInternalServerError, "internal_server_error")
-			}
+			writeNoteRepositoryError(w, r, err)
 			return
 		}
 		writeJSON(w, r, http.StatusOK, noteBody{ID: id, Note: note})
 	})
 	mux.HandleFunc("GET /notes", func(w http.ResponseWriter, r *http.Request) {
-		limit, cursor, ok := parseNotesListQuery(r)
-		if !ok {
+		limit, cursor, err := parseNewestFirstPage(r)
+		if err != nil {
 			writeNoteError(w, r, http.StatusBadRequest, "bad_request")
 			return
 		}
@@ -65,7 +60,7 @@ func addNoteRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster) 
 		}
 		items, nextCursor, err := repo.ListNotes(cursor, limit)
 		if err != nil {
-			writeNoteError(w, r, http.StatusNotFound, "not_found")
+			writeNoteError(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		writeJSON(w, r, http.StatusOK, noteListFromSummaries(items, nextCursor))
@@ -86,7 +81,7 @@ func addNoteRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster) 
 			return
 		}
 		if _, err := repo.GetRequestResponseRow(id); err != nil {
-			writeNoteError(w, r, http.StatusNotFound, "not_found")
+			writeNoteRepositoryError(w, r, err)
 			return
 		}
 		if err := repo.UpdateNote(id, note); err != nil {
@@ -109,11 +104,11 @@ func addNoteRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster) 
 			return
 		}
 		if _, err := repo.GetRequestResponseRow(id); err != nil {
-			writeNoteError(w, r, http.StatusNotFound, "not_found")
+			writeNoteRepositoryError(w, r, err)
 			return
 		}
 		if _, err := repo.GetNote(id); err != nil {
-			writeNoteError(w, r, http.StatusNotFound, "not_found")
+			writeNoteRepositoryError(w, r, err)
 			return
 		}
 		if err := repo.DeleteNote(id); err != nil {
@@ -126,26 +121,6 @@ func addNoteRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster) 
 		events.publish("note.deleted", response)
 		writeJSON(w, r, http.StatusOK, response)
 	})
-}
-
-func parseNotesListQuery(r *http.Request) (int, *uuid.UUID, bool) {
-	limit := 200
-	if raw := r.URL.Query().Get("limit"); raw != "" {
-		parsed, err := strconv.Atoi(raw)
-		if err != nil || parsed < 1 || parsed > 500 {
-			return 0, nil, false
-		}
-		limit = parsed
-	}
-	var cursor *uuid.UUID
-	if raw := r.URL.Query().Get("cursor"); raw != "" {
-		parsed, err := uuid.Parse(raw)
-		if err != nil {
-			return 0, nil, false
-		}
-		cursor = &parsed
-	}
-	return limit, cursor, true
 }
 
 func noteListFromSummaries(items []*domain.RequestResponseSummary, nextCursor *uuid.UUID) noteList {
@@ -187,6 +162,16 @@ func decodeNoteBody(r *http.Request) (string, error) {
 		return "", errInvalidNoteRequest
 	}
 	return *body.Note, nil
+}
+
+// writeNoteRepositoryError answers a failed read of one pair or its note: not
+// found when there is no row, and an internal error otherwise.
+func writeNoteRepositoryError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, sql.ErrNoRows) {
+		writeNoteError(w, r, http.StatusNotFound, "not_found")
+		return
+	}
+	writeNoteError(w, r, http.StatusInternalServerError, "internal_server_error")
 }
 
 func writeNoteError(w http.ResponseWriter, r *http.Request, status int, code string) {

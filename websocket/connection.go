@@ -218,14 +218,6 @@ func (c *Connection) PublishClosedRecord(record domain.WebSocketConnection) {
 	c.closedRecord <- record
 }
 
-func (c *Connection) writeToClient(frame Frame) error {
-	return c.clientLeg.writeFrames(frame)
-}
-
-func (c *Connection) writeToUpstream(frame Frame) error {
-	return c.upstreamLeg.writeFrames(frame)
-}
-
 func (c *Connection) handleFrame(
 	frame Frame,
 	source string,

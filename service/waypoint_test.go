@@ -52,14 +52,6 @@ func (repo *stubWaypointRepository) CreateWaypoint(hostname, override string) er
 	return nil
 }
 
-func (repo *stubWaypointRepository) CreateOrUpdateWaypoint(hostname, override string) error {
-	if repo.items == nil {
-		repo.items = make(map[string]string)
-	}
-	repo.items[hostname] = override
-	return nil
-}
-
 func (repo *stubWaypointRepository) UpdateWaypoint(hostname, override string) (bool, error) {
 	if repo.updateErr != nil {
 		return false, repo.updateErr

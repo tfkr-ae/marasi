@@ -132,7 +132,7 @@ func addStreamRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycl
 			return
 		}
 		if _, err := proxy.TrafficRepo.GetMetadata(pairID); err != nil {
-			writeJSON(w, r, http.StatusNotFound, map[string]string{"error": "not_found"})
+			writeLookupError(w, r, err)
 			return
 		}
 		page, err := proxy.StreamRepo.QueryStreamMessagesContext(r.Context(), pairID, domain.StreamMessageQuery{
@@ -193,15 +193,18 @@ func addStreamRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycl
 		}
 		item := streamMessageWithText{streamMessageResponse: streamMessageFromDomain(*message)}
 		if proxy.TrafficRepo != nil && stream.PayloadDecoded(message.Compressed, message.Metadata) {
-			if row, err := proxy.TrafficRepo.GetRequestResponseRow(pairID); err == nil {
-				text, form, ok, err := streamTextSubject(proxy, row, message).TextIn(message.Payload, want)
-				if err != nil {
-					writeTextFormError(w, r, "invalid_stream_request", err)
-					return
-				}
-				if ok {
-					item.Text, item.Form = &text, textFormOf(form)
-				}
+			row, err := proxy.TrafficRepo.GetRequestResponseRow(pairID)
+			if err != nil {
+				writeLookupError(w, r, err)
+				return
+			}
+			text, form, ok, err := streamTextSubject(proxy, row, message).TextIn(message.Payload, want)
+			if err != nil {
+				writeTextFormError(w, r, "invalid_stream_request", err)
+				return
+			}
+			if ok {
+				item.Text, item.Form = &text, textFormOf(form)
 			}
 		}
 		writeJSON(w, r, http.StatusOK, item)
@@ -281,10 +284,12 @@ func writeStreamControlError(w http.ResponseWriter, r *http.Request, proxy *mara
 	switch {
 	case errors.Is(err, marasi.ErrStreamedPairNotFound):
 		if proxy.TrafficRepo != nil {
-			if _, stored := proxy.TrafficRepo.GetMetadata(pairID); stored == nil {
-				writeRefusal(w, r, http.StatusConflict, "stream_not_open", "the pair is not a streamed pair being carried")
+			if _, err := proxy.TrafficRepo.GetMetadata(pairID); err != nil {
+				writeLookupError(w, r, err)
 				return
 			}
+			writeRefusal(w, r, http.StatusConflict, "stream_not_open", "the pair is not a streamed pair being carried")
+			return
 		}
 		writeJSON(w, r, http.StatusNotFound, map[string]string{"error": "not_found"})
 	case errors.Is(err, marasi.ErrStreamDirectionNotStreamed),

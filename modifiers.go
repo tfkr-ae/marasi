@@ -383,7 +383,6 @@ func CheckpointRequestModifier(proxy *Proxy, pair *Pair) error {
 
 // WriteRequestModifier is the final modifier in the default request pipeline.
 // It will create a `ProxyRequest` struct and queue it for database insertion.
-// If the request came from launchpad, it will create a `LaunchpadRequest` struct and queue it for database insertion as well.
 // If the `proxy.OnRequest` handler is defined, it is called with the `ProxyRequest`. A proxy with no handler still captures the request.
 func WriteRequestModifier(proxy *Proxy, pair *Pair) error {
 	if pair.ID == uuid.Nil {

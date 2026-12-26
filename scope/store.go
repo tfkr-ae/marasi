@@ -138,16 +138,6 @@ func (s *Store) State() State {
 	return s.state(s.current.Load())
 }
 
-// Rule is the rule of id.
-func (s *Store) Rule(id int64) (domain.ScopeRule, bool) {
-	snap := s.current.Load()
-	i, ok := slices.BinarySearchFunc(snap.rules, id, func(rule domain.ScopeRule, id int64) int { return compareID(rule.ID, id) })
-	if !ok {
-		return domain.ScopeRule{}, false
-	}
-	return snap.rules[i], true
-}
-
 // CreateRule stores rule, with its owner as given, under a new id.
 func (s *Store) CreateRule(rule domain.ScopeRule) (domain.ScopeRule, error) {
 	s.mu.Lock()

@@ -86,11 +86,6 @@ type ClientSetting struct {
 
 // ConfigRepository defines the interface for managing project-level configuration settings.
 type ConfigRepository interface {
-	// UpdateSPKI saves the Subject Public Key Information (SPKI) hash to a persistent configuration file.
-	// This hash is used to verify the integrity and origin of application files,
-	// ensuring they are opened by a trusted Marasi instance.
-	UpdateSPKI(spki string) error
-
 	// ListClientSettings returns client's settings whose key starts with
 	// prefix, sorted by key. An empty prefix lists every key.
 	ListClientSettings(client, prefix string) ([]ClientSetting, error)

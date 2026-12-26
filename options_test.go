@@ -21,14 +21,6 @@ import (
 
 var _ ArmoryService = (*armory.Manager)(nil)
 
-type testTLSConfigRepository struct {
-	domain.ConfigRepository
-}
-
-func (testTLSConfigRepository) UpdateSPKI(string) error {
-	return nil
-}
-
 func TestWithLogger(t *testing.T) {
 	t.Parallel()
 
@@ -270,7 +262,6 @@ func TestWithTLS(t *testing.T) {
 		t.Helper()
 		proxy, err := New(
 			WithConfigDir(configDir),
-			WithConfigRepository(testTLSConfigRepository{}),
 			option,
 		)
 		if err != nil {
@@ -332,7 +323,6 @@ func TestWithTLS(t *testing.T) {
 		go func() {
 			_, err := New(
 				WithConfigDir(configDir),
-				WithConfigRepository(testTLSConfigRepository{}),
 				WithTLSContext(ctx),
 			)
 			result <- err
@@ -382,7 +372,6 @@ func TestWithTLS(t *testing.T) {
 
 		_, err := New(
 			WithConfigDir(configDir),
-			WithConfigRepository(testTLSConfigRepository{}),
 			WithTLS(),
 		)
 		if err == nil {
@@ -428,7 +417,6 @@ func TestWithTLS(t *testing.T) {
 
 		_, err = New(
 			WithConfigDir(configDir),
-			WithConfigRepository(testTLSConfigRepository{}),
 			WithTLS(),
 		)
 		if err == nil {
@@ -469,7 +457,6 @@ func TestWithTLS(t *testing.T) {
 
 		_, err := New(
 			WithConfigDir(configDir),
-			WithConfigRepository(testTLSConfigRepository{}),
 			WithTLS(),
 		)
 		if err == nil {
@@ -493,7 +480,6 @@ func TestWithTLSHelperProcess(t *testing.T) {
 	}
 	proxy, err := New(
 		WithConfigDir(os.Getenv("MARASI_TLS_CONFIG_DIR")),
-		WithConfigRepository(testTLSConfigRepository{}),
 		WithTLSContext(context.Background()),
 	)
 	if err != nil {
@@ -639,4 +625,43 @@ func TestWithWebSocketInterceptHandler(t *testing.T) {
 	if err := WithWebSocketInterceptHandler(handler)(proxy); err == nil {
 		t.Fatalf("wanted duplicate websocket intercept handler error")
 	}
+}
+
+type failingWaypointRepository struct {
+	domain.WaypointRepository
+}
+
+func (failingWaypointRepository) GetWaypoints() ([]*domain.Waypoint, error) {
+	return nil, errors.New("disk I/O error")
+}
+
+func TestWithWaypointRepository(t *testing.T) {
+	t.Parallel()
+
+	t.Run("should return the error of waypoints it cannot read", func(t *testing.T) {
+		_, err := New(WithWaypointRepository(failingWaypointRepository{}))
+		if err == nil || !strings.Contains(err.Error(), "syncing waypoints: disk I/O error") {
+			t.Fatalf("\nwanted:\nsyncing waypoints: disk I/O error\ngot:\n%v", err)
+		}
+	})
+
+	t.Run("should accept no repository", func(t *testing.T) {
+		if _, err := New(WithWaypointRepository(nil)); err != nil {
+			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
+		}
+	})
+}
+
+func TestWithExtensions(t *testing.T) {
+	t.Parallel()
+
+	t.Run("should return the error of an extension it cannot prepare", func(t *testing.T) {
+		_, err := New(
+			WithConfigDir(t.TempDir()),
+			WithExtensions([]*domain.Extension{{Name: "broken", Enabled: true, LuaContent: "this is not lua"}}),
+		)
+		if err == nil || !strings.Contains(err.Error(), "preparing extension broken") {
+			t.Fatalf("\nwanted:\npreparing extension broken\ngot:\n%v", err)
+		}
+	})
 }
