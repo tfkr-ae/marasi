@@ -349,9 +349,7 @@ func writeListenerError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, ErrListenerUnavailable):
 		status, code = http.StatusConflict, "listener_unavailable"
 	}
-	writeJSON(w, r, status, struct {
-		Error string `json:"error"`
-	}{Error: code})
+	writeErrorCode(w, r, status, code)
 }
 
 func (s *Server) serveProjectOpen(w http.ResponseWriter, r *http.Request) {
@@ -473,9 +471,7 @@ func writeProjectError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, ErrProjectCleanup):
 		status, code = http.StatusInternalServerError, "project_cleanup_failed"
 	}
-	writeJSON(w, r, status, struct {
-		Error string `json:"error"`
-	}{Error: code})
+	writeErrorCode(w, r, status, code)
 }
 
 func (s *Server) serveStatus(w http.ResponseWriter, r *http.Request) {
@@ -489,9 +485,7 @@ func (s *Server) serveStatus(w http.ResponseWriter, r *http.Request) {
 		project = s.projects.Path()
 	}
 	if project == "" {
-		writeJSON(w, r, http.StatusInternalServerError, struct {
-			Error string `json:"error"`
-		}{Error: "internal_server_error"})
+		writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 		return
 	}
 
@@ -557,7 +551,7 @@ func (s *Server) SetUpdates(updates *Updates) {
 // ServeHTTP serves the instance control API.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if (r.Method == http.MethodGet || r.Method == http.MethodDelete) && invalidWordlistPath(r.URL.Path) {
-		writeWordlistError(w, r, http.StatusBadRequest, "invalid_wordlist_request")
+		writeErrorCode(w, r, http.StatusBadRequest, "invalid_wordlist_request")
 		return
 	}
 	if r.Method == http.MethodDelete && invalidReportTemplatePath(r.URL.Path) {

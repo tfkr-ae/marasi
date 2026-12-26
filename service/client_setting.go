@@ -117,7 +117,5 @@ func writeClientSettingError(w http.ResponseWriter, r *http.Request, err error) 
 	case errors.Is(err, domain.ErrClientSettingNotFound):
 		status, code = http.StatusNotFound, "not_found"
 	}
-	writeJSON(w, r, status, struct {
-		Error string `json:"error"`
-	}{Error: code})
+	writeErrorCode(w, r, status, code)
 }

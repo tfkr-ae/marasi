@@ -52,23 +52,23 @@ func addTestCaseRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 	mux.HandleFunc("GET /test-case", func(w http.ResponseWriter, r *http.Request) {
 		repo, err := proxy.GetReportingRepo()
 		if err != nil {
-			writeTestCaseError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		full, ok := parseFullListQuery(r)
 		if !ok {
-			writeTestCaseError(w, r, http.StatusBadRequest, "bad_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
 			return
 		}
 		testCases, err := repo.ListTestCases()
 		if err != nil {
-			writeTestCaseError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		if full {
 			members, err := repo.ListTestCaseRequests()
 			if err != nil {
-				writeTestCaseError(w, r, http.StatusInternalServerError, "internal_server_error")
+				writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 				return
 			}
 			items := make([]testCaseDetail, 0, len(testCases))
@@ -96,12 +96,12 @@ func addTestCaseRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 	mux.HandleFunc("POST /test-case", func(w http.ResponseWriter, r *http.Request) {
 		mutation, requests, err := decodeTestCaseMutation(r)
 		if err != nil || mutation.Title == nil || *mutation.Title == "" {
-			writeTestCaseError(w, r, http.StatusBadRequest, "invalid_test_case_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_test_case_request")
 			return
 		}
 		repo, err := proxy.GetReportingRepo()
 		if err != nil {
-			writeTestCaseError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		if writeMissingCreateRequest(w, r, proxy, requests) {
@@ -109,7 +109,7 @@ func addTestCaseRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 		}
 		id, err := uuid.NewV7()
 		if err != nil {
-			writeTestCaseError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		if requests == nil {
@@ -118,12 +118,12 @@ func addTestCaseRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 		testCase := &domain.TestCase{ID: id, Title: *mutation.Title, Tags: []string{}, Requests: requests, Artifacts: []*domain.ArtifactMetadata{}}
 		applyTestCaseMutation(testCase, mutation)
 		if err := repo.SaveTestCase(testCase); err != nil {
-			writeTestCaseError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		testCase, err = repo.GetTestCase(id)
 		if err != nil {
-			writeTestCaseError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		response := testCaseResponseFromDomain(testCase)
@@ -137,26 +137,26 @@ func addTestCaseRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 	mux.HandleFunc("GET /test-case/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id, err := uuid.Parse(r.PathValue("id"))
 		if err != nil {
-			writeTestCaseError(w, r, http.StatusBadRequest, "bad_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
 			return
 		}
 		repo, err := proxy.GetReportingRepo()
 		if err != nil {
-			writeTestCaseError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		testCase, err := repo.GetTestCase(id)
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
-				writeTestCaseError(w, r, http.StatusNotFound, "not_found")
+				writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			} else {
-				writeTestCaseError(w, r, http.StatusInternalServerError, "internal_server_error")
+				writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			}
 			return
 		}
 		members, err := repo.GetTestCaseRequests(id)
 		if err != nil {
-			writeTestCaseError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		writeJSON(w, r, http.StatusOK, testCaseDetailFromDomain(testCase, members))
@@ -165,17 +165,17 @@ func addTestCaseRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 	mux.HandleFunc("POST /test-case/{id}/traffic", func(w http.ResponseWriter, r *http.Request) {
 		testCaseID, err := uuid.Parse(r.PathValue("id"))
 		if err != nil {
-			writeTestCaseError(w, r, http.StatusBadRequest, "bad_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
 			return
 		}
 		requestID, err := decodeTrafficLink(r)
 		if err != nil {
-			writeTestCaseError(w, r, http.StatusBadRequest, "invalid_test_case_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_test_case_request")
 			return
 		}
 		repo, err := proxy.GetReportingRepo()
 		if err != nil {
-			writeTestCaseError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		if _, err := repo.GetTestCase(testCaseID); err != nil {
@@ -184,11 +184,11 @@ func addTestCaseRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 		}
 		trafficRepo, err := proxy.GetTrafficRepo()
 		if err != nil {
-			writeTestCaseError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		if _, err := trafficRepo.GetRequestResponseRow(requestID); err != nil {
-			writeTestCaseError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		if err := repo.LinkRequestToTestCase(testCaseID, requestID); err != nil {
@@ -203,17 +203,17 @@ func addTestCaseRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 	mux.HandleFunc("DELETE /test-case/{id}/traffic/{request_id}", func(w http.ResponseWriter, r *http.Request) {
 		testCaseID, err := uuid.Parse(r.PathValue("id"))
 		if err != nil {
-			writeTestCaseError(w, r, http.StatusBadRequest, "bad_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
 			return
 		}
 		requestID, err := uuid.Parse(r.PathValue("request_id"))
 		if err != nil {
-			writeTestCaseError(w, r, http.StatusBadRequest, "bad_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
 			return
 		}
 		repo, err := proxy.GetReportingRepo()
 		if err != nil {
-			writeTestCaseError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		if _, err := repo.GetTestCase(testCaseID); err != nil {
@@ -232,17 +232,17 @@ func addTestCaseRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 	mux.HandleFunc("POST /test-case/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id, err := uuid.Parse(r.PathValue("id"))
 		if err != nil {
-			writeTestCaseError(w, r, http.StatusBadRequest, "bad_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
 			return
 		}
 		mutation, requests, err := decodeTestCaseMutation(r)
 		if err != nil || requests != nil || mutation.Title != nil && *mutation.Title == "" {
-			writeTestCaseError(w, r, http.StatusBadRequest, "invalid_test_case_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_test_case_request")
 			return
 		}
 		repo, err := proxy.GetReportingRepo()
 		if err != nil {
-			writeTestCaseError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		if _, err := repo.GetTestCase(id); err != nil {
@@ -266,12 +266,12 @@ func addTestCaseRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 	mux.HandleFunc("DELETE /test-case/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id, err := uuid.Parse(r.PathValue("id"))
 		if err != nil {
-			writeTestCaseError(w, r, http.StatusBadRequest, "bad_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
 			return
 		}
 		repo, err := proxy.GetReportingRepo()
 		if err != nil {
-			writeTestCaseError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		if _, err := repo.GetTestCase(id); err != nil {
@@ -432,24 +432,18 @@ func parseFullListQuery(r *http.Request) (full, ok bool) {
 	return full, err == nil
 }
 
-func writeTestCaseError(w http.ResponseWriter, r *http.Request, status int, code string) {
-	writeJSON(w, r, status, struct {
-		Error string `json:"error"`
-	}{Error: code})
-}
-
 func writeTestCaseRepositoryError(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, domain.ErrReportingAlreadyLinked) {
-		writeTestCaseError(w, r, http.StatusConflict, "already_linked")
+		writeErrorCode(w, r, http.StatusConflict, "already_linked")
 		return
 	}
 	if errors.Is(err, domain.ErrReportingNotLinked) {
-		writeTestCaseError(w, r, http.StatusNotFound, "not_found")
+		writeErrorCode(w, r, http.StatusNotFound, "not_found")
 		return
 	}
 	if errors.Is(err, sql.ErrNoRows) {
-		writeTestCaseError(w, r, http.StatusNotFound, "not_found")
+		writeErrorCode(w, r, http.StatusNotFound, "not_found")
 		return
 	}
-	writeTestCaseError(w, r, http.StatusInternalServerError, "internal_server_error")
+	writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 }

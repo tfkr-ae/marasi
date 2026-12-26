@@ -34,17 +34,17 @@ func addWordlistRoutes(mux *http.ServeMux, proxy *marasi.Proxy, events *eventBro
 	mux.HandleFunc("GET /wordlist", func(w http.ResponseWriter, r *http.Request) {
 		query, ok := parseWordlistQuery(r)
 		if !ok || len(query) != 0 {
-			writeWordlistError(w, r, http.StatusBadRequest, "invalid_wordlist_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_wordlist_request")
 			return
 		}
 		provider, ok := wordlistProvider(proxy)
 		if !ok {
-			writeWordlistError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		response, err := listWordlists(provider)
 		if err != nil {
-			writeWordlistError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		writeJSON(w, r, http.StatusOK, response)
@@ -53,12 +53,12 @@ func addWordlistRoutes(mux *http.ServeMux, proxy *marasi.Proxy, events *eventBro
 	mux.HandleFunc("POST /wordlist", func(w http.ResponseWriter, r *http.Request) {
 		path, name, ok := parseAddRequest(r)
 		if !ok {
-			writeWordlistError(w, r, http.StatusBadRequest, "invalid_wordlist_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_wordlist_request")
 			return
 		}
 		provider, ok := wordlistProvider(proxy)
 		if !ok {
-			writeWordlistError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		var err error
@@ -70,19 +70,19 @@ func addWordlistRoutes(mux *http.ServeMux, proxy *marasi.Proxy, events *eventBro
 		if err != nil {
 			switch {
 			case errors.Is(err, wordlist.ErrAlreadyExists):
-				writeWordlistError(w, r, http.StatusConflict, "wordlist_already_exists")
+				writeErrorCode(w, r, http.StatusConflict, "wordlist_already_exists")
 			case errors.Is(err, wordlist.ErrInvalidSource):
-				writeWordlistError(w, r, http.StatusBadRequest, "invalid_wordlist_request")
+				writeErrorCode(w, r, http.StatusBadRequest, "invalid_wordlist_request")
 			case errors.Is(err, os.ErrNotExist):
-				writeWordlistError(w, r, http.StatusNotFound, "not_found")
+				writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			default:
-				writeWordlistError(w, r, http.StatusInternalServerError, "internal_server_error")
+				writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			}
 			return
 		}
 		response, err := listWordlists(provider)
 		if err != nil {
-			writeWordlistError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		events.publish("wordlist.added", response)
@@ -93,30 +93,30 @@ func addWordlistRoutes(mux *http.ServeMux, proxy *marasi.Proxy, events *eventBro
 		name := r.PathValue("name")
 		query, ok := parseWordlistQuery(r)
 		if !ok || len(query) != 0 || !wordlist.ValidName(name) {
-			writeWordlistError(w, r, http.StatusBadRequest, "invalid_wordlist_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_wordlist_request")
 			return
 		}
 		body, err := io.ReadAll(r.Body)
 		if err != nil || len(body) != 0 {
-			writeWordlistError(w, r, http.StatusBadRequest, "invalid_wordlist_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_wordlist_request")
 			return
 		}
 		provider, ok := wordlistProvider(proxy)
 		if !ok {
-			writeWordlistError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		if err = provider.Remove(name); err != nil {
 			if errors.Is(err, os.ErrNotExist) {
-				writeWordlistError(w, r, http.StatusNotFound, "not_found")
+				writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			} else {
-				writeWordlistError(w, r, http.StatusInternalServerError, "internal_server_error")
+				writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			}
 			return
 		}
 		response, err := listWordlists(provider)
 		if err != nil {
-			writeWordlistError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		events.publish("wordlist.removed", response)
@@ -124,28 +124,28 @@ func addWordlistRoutes(mux *http.ServeMux, proxy *marasi.Proxy, events *eventBro
 	})
 
 	mux.HandleFunc("GET /wordlist/", func(w http.ResponseWriter, r *http.Request) {
-		writeWordlistError(w, r, http.StatusBadRequest, "invalid_wordlist_request")
+		writeErrorCode(w, r, http.StatusBadRequest, "invalid_wordlist_request")
 	})
 
 	mux.HandleFunc("GET /wordlist/{name}", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("name")
 		limit, ok := parseWordlistPreviewRequest(r, name)
 		if !ok {
-			writeWordlistError(w, r, http.StatusBadRequest, "invalid_wordlist_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_wordlist_request")
 			return
 		}
 		provider, ok := wordlistProvider(proxy)
 		if !ok {
-			writeWordlistError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		iterator, err := provider.Open(name)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
-				writeWordlistError(w, r, http.StatusNotFound, "not_found")
+				writeErrorCode(w, r, http.StatusNotFound, "not_found")
 				return
 			}
-			writeWordlistError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		items := make([]string, 0, limit)
@@ -155,7 +155,7 @@ func addWordlistRoutes(mux *http.ServeMux, proxy *marasi.Proxy, events *eventBro
 		scanErr := iterator.Err()
 		closeErr := iterator.Close()
 		if scanErr != nil || closeErr != nil {
-			writeWordlistError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		writeJSON(w, r, http.StatusOK, wordlistPreview{Name: name, Items: items})
@@ -246,10 +246,4 @@ func invalidWordlistPath(path string) bool {
 		return false
 	}
 	return !wordlist.ValidName(strings.TrimPrefix(path, "/wordlist/"))
-}
-
-func writeWordlistError(w http.ResponseWriter, r *http.Request, status int, code string) {
-	writeJSON(w, r, status, struct {
-		Error string `json:"error"`
-	}{Error: code})
 }

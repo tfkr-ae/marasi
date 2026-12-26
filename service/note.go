@@ -38,15 +38,15 @@ func addNoteRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster) 
 		}
 		repo, err := proxy.GetTrafficRepo()
 		if err != nil {
-			writeNoteError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		note, err := repo.GetNote(id)
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
-				writeNoteError(w, r, http.StatusNotFound, "not_found")
+				writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			} else {
-				writeNoteError(w, r, http.StatusInternalServerError, "internal_server_error")
+				writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			}
 			return
 		}
@@ -55,17 +55,17 @@ func addNoteRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster) 
 	mux.HandleFunc("GET /notes", func(w http.ResponseWriter, r *http.Request) {
 		limit, cursor, ok := parseNotesListQuery(r)
 		if !ok {
-			writeNoteError(w, r, http.StatusBadRequest, "bad_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
 			return
 		}
 		repo, err := proxy.GetTrafficRepo()
 		if err != nil {
-			writeNoteError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		items, nextCursor, err := repo.ListNotes(cursor, limit)
 		if err != nil {
-			writeNoteError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		writeJSON(w, r, http.StatusOK, noteListFromSummaries(items, nextCursor))
@@ -77,20 +77,20 @@ func addNoteRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster) 
 		}
 		note, err := decodeNoteBody(r)
 		if err != nil {
-			writeNoteError(w, r, http.StatusBadRequest, "invalid_note_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_note_request")
 			return
 		}
 		repo, err := proxy.GetTrafficRepo()
 		if err != nil {
-			writeNoteError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		if _, err := repo.GetRequestResponseRow(id); err != nil {
-			writeNoteError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		if err := repo.UpdateNote(id, note); err != nil {
-			writeNoteError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		response := noteBody{ID: id, Note: note}
@@ -105,19 +105,19 @@ func addNoteRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster) 
 		}
 		repo, err := proxy.GetTrafficRepo()
 		if err != nil {
-			writeNoteError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		if _, err := repo.GetRequestResponseRow(id); err != nil {
-			writeNoteError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		if _, err := repo.GetNote(id); err != nil {
-			writeNoteError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		if err := repo.DeleteNote(id); err != nil {
-			writeNoteError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		response := struct {
@@ -162,7 +162,7 @@ func noteListFromSummaries(items []*domain.RequestResponseSummary, nextCursor *u
 func parseNoteID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
 	id, err := uuid.Parse(r.PathValue("id"))
 	if err != nil {
-		writeNoteError(w, r, http.StatusBadRequest, "bad_request")
+		writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
 		return uuid.Nil, false
 	}
 	return id, true
@@ -187,10 +187,4 @@ func decodeNoteBody(r *http.Request) (string, error) {
 		return "", errInvalidNoteRequest
 	}
 	return *body.Note, nil
-}
-
-func writeNoteError(w http.ResponseWriter, r *http.Request, status int, code string) {
-	writeJSON(w, r, status, struct {
-		Error string `json:"error"`
-	}{Error: code})
 }

@@ -36,12 +36,12 @@ func addWaypointRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 	mux.HandleFunc("GET /waypoint", func(w http.ResponseWriter, r *http.Request) {
 		repo, err := proxy.GetWaypointRepo()
 		if err != nil {
-			writeWaypointError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		response, err := getWaypointList(repo)
 		if err != nil {
-			writeWaypointError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		writeJSON(w, r, http.StatusOK, response)
@@ -50,27 +50,27 @@ func addWaypointRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 	mux.HandleFunc("POST /waypoint", func(w http.ResponseWriter, r *http.Request) {
 		waypoint, err := decodeWaypointRequest(r)
 		if err != nil {
-			writeWaypointError(w, r, http.StatusBadRequest, "invalid_waypoint_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_waypoint_request")
 			return
 		}
 		repo, err := proxy.GetWaypointRepo()
 		if err != nil {
-			writeWaypointError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		if _, err := proxy.ApplyWaypointChange(func(repo domain.WaypointRepository) (bool, error) {
 			return true, repo.CreateWaypoint(waypoint.Hostname, waypoint.Override)
 		}); err != nil {
 			if errors.Is(err, domain.ErrWaypointAlreadyExists) {
-				writeWaypointError(w, r, http.StatusConflict, "waypoint_already_exists")
+				writeErrorCode(w, r, http.StatusConflict, "waypoint_already_exists")
 			} else {
-				writeWaypointError(w, r, http.StatusInternalServerError, "internal_server_error")
+				writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			}
 			return
 		}
 		response, err := getWaypointList(repo)
 		if err != nil {
-			writeWaypointError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		events.publish("waypoint.added", response)
@@ -80,12 +80,12 @@ func addWaypointRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 	mux.HandleFunc("POST /waypoint/update", func(w http.ResponseWriter, r *http.Request) {
 		waypoint, err := decodeWaypointRequest(r)
 		if err != nil {
-			writeWaypointError(w, r, http.StatusBadRequest, "invalid_waypoint_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_waypoint_request")
 			return
 		}
 		repo, err := proxy.GetWaypointRepo()
 		if err != nil {
-			writeWaypointError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		changed, err := proxy.ApplyWaypointChange(func(repo domain.WaypointRepository) (bool, error) {
@@ -97,7 +97,7 @@ func addWaypointRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 		}
 		response, err := getWaypointList(repo)
 		if err != nil {
-			writeWaypointError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		if changed {
@@ -109,12 +109,12 @@ func addWaypointRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 	mux.HandleFunc("DELETE /waypoint", func(w http.ResponseWriter, r *http.Request) {
 		hostname, err := decodeWaypointRemoveRequest(r)
 		if err != nil {
-			writeWaypointError(w, r, http.StatusBadRequest, "invalid_waypoint_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_waypoint_request")
 			return
 		}
 		repo, err := proxy.GetWaypointRepo()
 		if err != nil {
-			writeWaypointError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		if _, err := proxy.ApplyWaypointChange(func(repo domain.WaypointRepository) (bool, error) {
@@ -125,7 +125,7 @@ func addWaypointRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 		}
 		response, err := getWaypointList(repo)
 		if err != nil {
-			writeWaypointError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		events.publish("waypoint.removed", response)
@@ -195,16 +195,10 @@ func getWaypointList(repo domain.WaypointRepository) (waypointList, error) {
 	return waypointList{Items: items}, nil
 }
 
-func writeWaypointError(w http.ResponseWriter, r *http.Request, status int, code string) {
-	writeJSON(w, r, status, struct {
-		Error string `json:"error"`
-	}{Error: code})
-}
-
 func writeWaypointRepositoryError(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, domain.ErrNoWaypointForHostname) {
-		writeWaypointError(w, r, http.StatusNotFound, "not_found")
+		writeErrorCode(w, r, http.StatusNotFound, "not_found")
 		return
 	}
-	writeWaypointError(w, r, http.StatusInternalServerError, "internal_server_error")
+	writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 }

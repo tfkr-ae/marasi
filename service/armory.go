@@ -112,12 +112,12 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 	mux.HandleFunc("GET /armory/template", func(w http.ResponseWriter, r *http.Request) {
 		repo, ok := armoryRepository(proxy)
 		if !ok {
-			writeArmoryError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		templates, err := repo.GetArmoryTemplates()
 		if err != nil {
-			writeArmoryError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		items := make([]armoryTemplateSummary, 0, len(templates))
@@ -132,17 +132,17 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 	mux.HandleFunc("POST /armory/template", func(w http.ResponseWriter, r *http.Request) {
 		mutation, err := decodeArmoryTemplateMutation(r, true)
 		if err != nil {
-			writeArmoryError(w, r, http.StatusBadRequest, "invalid_armory_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_armory_request")
 			return
 		}
 		repo, ok := armoryRepository(proxy)
 		if !ok {
-			writeArmoryError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		id, err := uuid.NewV7()
 		if err != nil {
-			writeArmoryError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		template := &domain.ArmoryTemplate{ID: id, Name: *mutation.Name}
@@ -159,7 +159,7 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 			return
 		}
 		if err := repo.CreateArmoryTemplate(template); err != nil {
-			writeArmoryError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		response := armoryTemplateFromDomain(template)
@@ -174,20 +174,20 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 		}
 		form, err := decodeFromPairForm(r)
 		if err != nil {
-			writeArmoryError(w, r, http.StatusBadRequest, "invalid_armory_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_armory_request")
 			return
 		}
 		template, err := proxy.CreateArmoryTemplateFromPair(id, form)
 		switch {
 		// GetTrafficRepo reports no open project as ErrExtensionRepoNotFound.
 		case errors.Is(err, domain.ErrPairNotFound), errors.Is(err, marasi.ErrArmoryNotFound), errors.Is(err, marasi.ErrArmoryRepoNotFound), errors.Is(err, marasi.ErrExtensionRepoNotFound):
-			writeArmoryError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		case errors.Is(err, marasi.ErrStreamedRequestOpen):
 			writeRefusal(w, r, http.StatusConflict, "stream_request_open", "the streamed pair's request direction is still being carried; build the template once the request ends")
 			return
 		case err != nil:
-			writeArmoryError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		response := armoryTemplateFromDomain(template)
@@ -202,7 +202,7 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 		}
 		repo, ok := armoryRepository(proxy)
 		if !ok {
-			writeArmoryError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		template, err := repo.GetArmoryTemplate(id)
@@ -211,7 +211,7 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 			return
 		}
 		if template == nil {
-			writeArmoryError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		writeJSON(w, r, http.StatusOK, armoryTemplateFromDomain(template))
@@ -224,12 +224,12 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 		}
 		mutation, err := decodeArmoryTemplateMutation(r, false)
 		if err != nil {
-			writeArmoryError(w, r, http.StatusBadRequest, "invalid_armory_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_armory_request")
 			return
 		}
 		repo, ok := armoryRepository(proxy)
 		if !ok {
-			writeArmoryError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		template, err := repo.GetArmoryTemplate(id)
@@ -238,7 +238,7 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 			return
 		}
 		if template == nil {
-			writeArmoryError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		if mutation.Name != nil {
@@ -274,7 +274,7 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 		defer runMutationMu.Unlock()
 		repo, ok := armoryRepository(proxy)
 		if !ok {
-			writeArmoryError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		template, err := repo.GetArmoryTemplate(id)
@@ -283,17 +283,17 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 			return
 		}
 		if template == nil {
-			writeArmoryError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		for _, runID := range proxy.Armory.ActiveRunIDs() {
 			run, err := repo.GetArmoryRun(runID)
 			if err != nil {
-				writeArmoryError(w, r, http.StatusInternalServerError, "internal_server_error")
+				writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 				return
 			}
 			if run != nil && run.TemplateID == id {
-				writeArmoryError(w, r, http.StatusConflict, "template_has_active_run")
+				writeErrorCode(w, r, http.StatusConflict, "template_has_active_run")
 				return
 			}
 		}
@@ -313,7 +313,7 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 		}
 		repo, ok := armoryRepository(proxy)
 		if !ok {
-			writeArmoryError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		if _, err := repo.GetArmoryTemplate(id); err != nil {
@@ -340,7 +340,7 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 		}
 		armoryService, ok := armoryService(proxy)
 		if !ok || armoryService.Repo() == nil {
-			writeArmoryError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		runs, err := listProjectArmoryRuns(armoryService)
@@ -365,12 +365,12 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 		}
 		armoryService, ok := armoryService(proxy)
 		if !ok {
-			writeArmoryError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		repo := armoryService.Repo()
 		if repo == nil {
-			writeArmoryError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		template, err := repo.GetArmoryTemplate(*mutation.TemplateID)
@@ -380,7 +380,7 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 		}
 		id, err := uuid.NewV7()
 		if err != nil {
-			writeArmoryError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		run := mutation.armoryRun(id, template.RawTemplate, template.Framing)
@@ -405,7 +405,7 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 		}
 		armoryService, ok := armoryService(proxy)
 		if !ok || armoryService.Repo() == nil {
-			writeArmoryError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		run := mutation.armoryRun(uuid.Nil, *mutation.RawTemplate, mutation.Framing)
@@ -437,7 +437,7 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 		}
 		limit, cursor, ok := parseArmoryRunTrafficQuery(r)
 		if !ok {
-			writeArmoryError(w, r, http.StatusBadRequest, "bad_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
 			return
 		}
 		if _, ok := getArmoryRun(w, r, proxy, id); !ok {
@@ -446,7 +446,7 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 		repo, _ := armoryRepository(proxy)
 		items, nextCursor, indexComplete, err := repo.ListArmoryRunTraffic(id, cursor, limit)
 		if err != nil {
-			writeArmoryError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		list := trafficListFromSummaries(items, nextCursor)
@@ -465,7 +465,7 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 		repo, _ := armoryRepository(proxy)
 		attempts, err := repo.GetArmoryFailedAttempts(id)
 		if err != nil {
-			writeArmoryError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		list := armoryFailedAttemptList{Items: make([]armoryFailedAttempt, len(attempts))}
@@ -484,7 +484,7 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 		defer runMutationMu.Unlock()
 		armoryService, ok := armoryService(proxy)
 		if !ok || armoryService.Repo() == nil {
-			writeArmoryError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		run, ok := getArmoryRun(w, r, proxy, id)
@@ -492,19 +492,19 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 			return
 		}
 		if armoryRunIsActive(armoryService, id) {
-			writeArmoryError(w, r, http.StatusConflict, "run_active")
+			writeErrorCode(w, r, http.StatusConflict, "run_active")
 			return
 		}
 		if run.Status != domain.ArmoryRunDraft {
-			writeArmoryError(w, r, http.StatusConflict, "not_a_draft")
+			writeErrorCode(w, r, http.StatusConflict, "not_a_draft")
 			return
 		}
 		if err := armoryService.StartRun(id); err != nil {
 			if armoryRunIsActive(armoryService, id) {
-				writeArmoryError(w, r, http.StatusConflict, "run_active")
+				writeErrorCode(w, r, http.StatusConflict, "run_active")
 				return
 			}
-			writeArmoryError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		run, ok = getArmoryRun(w, r, proxy, id)
@@ -537,22 +537,22 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 			defer runMutationMu.Unlock()
 			armoryService, ok := armoryService(proxy)
 			if !ok || armoryService.Repo() == nil {
-				writeArmoryError(w, r, http.StatusNotFound, "not_found")
+				writeErrorCode(w, r, http.StatusNotFound, "not_found")
 				return
 			}
 			if _, ok := getArmoryRun(w, r, proxy, id); !ok {
 				return
 			}
 			if code := command.refused(armoryService, id, nil); code != "" {
-				writeArmoryError(w, r, http.StatusConflict, code)
+				writeErrorCode(w, r, http.StatusConflict, code)
 				return
 			}
 			if err := command.apply(armoryService, id); err != nil {
 				if code := command.refused(armoryService, id, err); code != "" {
-					writeArmoryError(w, r, http.StatusConflict, code)
+					writeErrorCode(w, r, http.StatusConflict, code)
 					return
 				}
-				writeArmoryError(w, r, http.StatusInternalServerError, "internal_server_error")
+				writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 				return
 			}
 			run, ok := getArmoryRun(w, r, proxy, id)
@@ -572,14 +572,14 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 		defer runMutationMu.Unlock()
 		armoryService, ok := armoryService(proxy)
 		if !ok || armoryService.Repo() == nil {
-			writeArmoryError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		if _, ok := getArmoryRun(w, r, proxy, id); !ok {
 			return
 		}
 		if armoryRunIsActive(armoryService, id) {
-			writeArmoryError(w, r, http.StatusConflict, "run_active")
+			writeErrorCode(w, r, http.StatusConflict, "run_active")
 			return
 		}
 		if err := armoryService.Repo().DeleteArmoryRun(id); err != nil {
@@ -820,7 +820,7 @@ func valueOrZero(value *uuid.UUID) uuid.UUID {
 func getArmoryRun(w http.ResponseWriter, r *http.Request, proxy *marasi.Proxy, id uuid.UUID) (*domain.ArmoryRun, bool) {
 	repo, ok := armoryRepository(proxy)
 	if !ok {
-		writeArmoryError(w, r, http.StatusNotFound, "not_found")
+		writeErrorCode(w, r, http.StatusNotFound, "not_found")
 		return nil, false
 	}
 	run, err := repo.GetArmoryRun(id)
@@ -829,7 +829,7 @@ func getArmoryRun(w http.ResponseWriter, r *http.Request, proxy *marasi.Proxy, i
 		return nil, false
 	}
 	if run == nil {
-		writeArmoryError(w, r, http.StatusNotFound, "not_found")
+		writeErrorCode(w, r, http.StatusNotFound, "not_found")
 		return nil, false
 	}
 	return run, true
@@ -959,7 +959,7 @@ func armoryTemplateFromDomain(template *domain.ArmoryTemplate) armoryTemplate {
 func validArmoryTemplate(w http.ResponseWriter, r *http.Request, proxy *marasi.Proxy, template *domain.ArmoryTemplate) bool {
 	service, ok := armoryService(proxy)
 	if !ok {
-		writeArmoryError(w, r, http.StatusNotFound, "not_found")
+		writeErrorCode(w, r, http.StatusNotFound, "not_found")
 		return false
 	}
 	if err := service.ValidateTemplate(template); err != nil {
@@ -1022,7 +1022,7 @@ func publishArmoryFailedAttempt(events *eventBroadcaster, attempt *domain.Armory
 func parseArmoryID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
 	id, err := uuid.Parse(r.PathValue("id"))
 	if err != nil {
-		writeArmoryError(w, r, http.StatusBadRequest, "bad_request")
+		writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
 		return uuid.Nil, false
 	}
 	return id, true
@@ -1048,16 +1048,10 @@ func parseArmoryRunTrafficQuery(r *http.Request) (int, *uuid.UUID, bool) {
 	return limit, cursor, true
 }
 
-func writeArmoryError(w http.ResponseWriter, r *http.Request, status int, code string) {
-	writeJSON(w, r, status, struct {
-		Error string `json:"error"`
-	}{Error: code})
-}
-
 func writeArmoryRepositoryError(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, domain.ErrArmoryTemplateNotFound) || errors.Is(err, domain.ErrArmoryRunNotFound) {
-		writeArmoryError(w, r, http.StatusNotFound, "not_found")
+		writeErrorCode(w, r, http.StatusNotFound, "not_found")
 		return
 	}
-	writeArmoryError(w, r, http.StatusInternalServerError, "internal_server_error")
+	writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 }

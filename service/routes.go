@@ -32,9 +32,7 @@ func admitProjectWork(projects *ProjectLifecycle, w http.ResponseWriter, r *http
 	}
 	release, err := projects.Admit(r.Context())
 	if err != nil {
-		writeJSON(w, r, http.StatusInternalServerError, struct {
-			Error string `json:"error"`
-		}{Error: "internal_server_error"})
+		writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 		return nil, false
 	}
 	return release, true
@@ -48,9 +46,7 @@ func (m admittingMux) HandleFunc(pattern string, handler func(http.ResponseWrite
 	m.ServeMux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 		release, err := m.projects.Admit(r.Context())
 		if err != nil {
-			writeJSON(w, r, http.StatusInternalServerError, struct {
-				Error string `json:"error"`
-			}{Error: "internal_server_error"})
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		defer release()
@@ -131,6 +127,13 @@ func writeJSON[T any](w http.ResponseWriter, r *http.Request, status int, value 
 	if err := encode(w, r, status, value); err != nil {
 		fmt.Fprintf(os.Stderr, "encoding response: %v\n", err)
 	}
+}
+
+// writeErrorCode writes a refusal that carries only its machine-readable code.
+func writeErrorCode(w http.ResponseWriter, r *http.Request, status int, code string) {
+	writeJSON(w, r, status, struct {
+		Error string `json:"error"`
+	}{Error: code})
 }
 
 func parseNewestFirstPage(r *http.Request) (int, *uuid.UUID, error) {

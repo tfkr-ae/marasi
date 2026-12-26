@@ -56,23 +56,23 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 	mux.HandleFunc("GET /finding", func(w http.ResponseWriter, r *http.Request) {
 		repo, err := proxy.GetReportingRepo()
 		if err != nil {
-			writeFindingError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		full, ok := parseFullListQuery(r)
 		if !ok {
-			writeFindingError(w, r, http.StatusBadRequest, "bad_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
 			return
 		}
 		findings, err := repo.ListFindings()
 		if err != nil {
-			writeFindingError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		if full {
 			members, err := repo.ListFindingRequests()
 			if err != nil {
-				writeFindingError(w, r, http.StatusInternalServerError, "internal_server_error")
+				writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 				return
 			}
 			items := make([]findingDetail, 0, len(findings))
@@ -99,12 +99,12 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 	mux.HandleFunc("POST /finding", func(w http.ResponseWriter, r *http.Request) {
 		mutation, requests, err := decodeFindingMutation(r)
 		if err != nil || mutation.Title == nil || *mutation.Title == "" {
-			writeFindingError(w, r, http.StatusBadRequest, "invalid_finding_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_finding_request")
 			return
 		}
 		repo, err := proxy.GetReportingRepo()
 		if err != nil {
-			writeFindingError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		if mutation.TestCaseIDSet && mutation.TestCaseID != nil && !findingTestCaseExists(w, r, repo, *mutation.TestCaseID) {
@@ -115,7 +115,7 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 		}
 		id, err := uuid.NewV7()
 		if err != nil {
-			writeFindingError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		if requests == nil {
@@ -128,12 +128,12 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 		}
 		applyFindingMutation(finding, mutation)
 		if err := repo.SaveFinding(finding); err != nil {
-			writeFindingError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		finding, err = repo.GetFinding(id)
 		if err != nil {
-			writeFindingError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		response := findingResponseFromDomain(finding)
@@ -151,7 +151,7 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 		}
 		repo, err := proxy.GetReportingRepo()
 		if err != nil {
-			writeFindingError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		finding, err := repo.GetFinding(id)
@@ -161,7 +161,7 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 		}
 		members, err := repo.GetFindingRequests(id)
 		if err != nil {
-			writeFindingError(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		writeJSON(w, r, http.StatusOK, findingDetailFromDomain(finding, members))
@@ -174,12 +174,12 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 		}
 		requestID, err := decodeTrafficLink(r)
 		if err != nil {
-			writeFindingError(w, r, http.StatusBadRequest, "invalid_finding_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_finding_request")
 			return
 		}
 		repo, err := proxy.GetReportingRepo()
 		if err != nil {
-			writeFindingError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		if _, err := repo.GetFinding(findingID); err != nil {
@@ -188,11 +188,11 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 		}
 		trafficRepo, err := proxy.GetTrafficRepo()
 		if err != nil {
-			writeFindingError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		if _, err := trafficRepo.GetRequestResponseRow(requestID); err != nil {
-			writeFindingError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		if err := repo.LinkRequestToFinding(findingID, requestID); err != nil {
@@ -211,12 +211,12 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 		}
 		requestID, err := uuid.Parse(r.PathValue("request_id"))
 		if err != nil {
-			writeFindingError(w, r, http.StatusBadRequest, "bad_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
 			return
 		}
 		repo, err := proxy.GetReportingRepo()
 		if err != nil {
-			writeFindingError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		if _, err := repo.GetFinding(findingID); err != nil {
@@ -239,12 +239,12 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 		}
 		mutation, requests, err := decodeFindingMutation(r)
 		if err != nil || requests != nil || mutation.Title != nil && *mutation.Title == "" {
-			writeFindingError(w, r, http.StatusBadRequest, "invalid_finding_request")
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_finding_request")
 			return
 		}
 		repo, err := proxy.GetReportingRepo()
 		if err != nil {
-			writeFindingError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		finding, err := repo.GetFinding(id)
@@ -280,7 +280,7 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 		}
 		repo, err := proxy.GetReportingRepo()
 		if err != nil {
-			writeFindingError(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
 		if _, err := repo.GetFinding(id); err != nil {
@@ -448,7 +448,7 @@ func writeFindingCVSSRefusal(w http.ResponseWriter, r *http.Request, err error) 
 		writeRefusal(w, r, http.StatusBadRequest, refusal.code, refusal.message)
 		return
 	}
-	writeFindingError(w, r, http.StatusInternalServerError, "internal_server_error")
+	writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 }
 
 func applyFindingMutation(finding *domain.Finding, mutation findingMutation) {
@@ -505,30 +505,24 @@ func findingTestCaseExists(w http.ResponseWriter, r *http.Request, repo domain.R
 func parseFindingID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
 	id, err := uuid.Parse(r.PathValue("id"))
 	if err != nil {
-		writeFindingError(w, r, http.StatusBadRequest, "bad_request")
+		writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
 		return uuid.Nil, false
 	}
 	return id, true
 }
 
-func writeFindingError(w http.ResponseWriter, r *http.Request, status int, code string) {
-	writeJSON(w, r, status, struct {
-		Error string `json:"error"`
-	}{Error: code})
-}
-
 func writeFindingRepositoryError(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, domain.ErrReportingAlreadyLinked) {
-		writeFindingError(w, r, http.StatusConflict, "already_linked")
+		writeErrorCode(w, r, http.StatusConflict, "already_linked")
 		return
 	}
 	if errors.Is(err, domain.ErrReportingNotLinked) {
-		writeFindingError(w, r, http.StatusNotFound, "not_found")
+		writeErrorCode(w, r, http.StatusNotFound, "not_found")
 		return
 	}
 	if errors.Is(err, sql.ErrNoRows) {
-		writeFindingError(w, r, http.StatusNotFound, "not_found")
+		writeErrorCode(w, r, http.StatusNotFound, "not_found")
 		return
 	}
-	writeFindingError(w, r, http.StatusInternalServerError, "internal_server_error")
+	writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 }
