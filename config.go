@@ -266,16 +266,15 @@ func (cfg *Config) ReloadChrome() error {
 // touching any loaded one. Callers that share the file with other instances
 // hold the config lock while they read and write (docs/adr/2026-10-06-chrome-config-lock-reread.md).
 func ReadConfig(configDir string) (*Config, error) {
-	cfg := &Config{ConfigDir: configDir, DesktopOS: runtime.GOOS}
 	config := viper.New()
-	config.SetConfigFile(filepath.Join(cfg.ConfigDir, "marasi_config.yaml"))
+	config.SetConfigFile(filepath.Join(configDir, "marasi_config.yaml"))
 	config.SetConfigType("yaml")
 	config.SetDefault("chrome_dirs", []chrome.PathConfig{})
 	config.SetDefault("chrome_profiles", []string{})
 	if err := config.ReadInConfig(); err != nil {
 		return nil, fmt.Errorf("reading configuration: %w", err)
 	}
-	loaded := Config{viper: config, ConfigDir: cfg.ConfigDir, DesktopOS: cfg.DesktopOS}
+	loaded := Config{viper: config, ConfigDir: configDir, DesktopOS: runtime.GOOS}
 	if err := config.Unmarshal(&loaded); err != nil {
 		return nil, fmt.Errorf("unmarshalling config to struct: %w", err)
 	}
@@ -302,23 +301,10 @@ func ReadConfig(configDir string) (*Config, error) {
 
 // getSPKIHash computes the SHA-256 hash of the certificate's Subject Public Key Info
 // and returns it as a base64-encoded string.
-//
-// Parameters:
-//   - cert: The X.509 certificate to hash
-//
-// Returns:
-//   - string: Base64-encoded SPKI hash
 func getSPKIHash(cert *x509.Certificate) string {
-	// Compute SPKI hash (SHA-256)
 	spkiHash := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
-
-	// Encode hash to base64 for display
-	spkiHashBase64 := base64.StdEncoding.EncodeToString(spkiHash[:])
-
-	return spkiHashBase64
+	return base64.StdEncoding.EncodeToString(spkiHash[:])
 }
-
-const certificateLockPollDelay = 10 * time.Millisecond
 
 func initializeCertificateAuthority(ctx context.Context, configDir string, logger *slog.Logger) (certificate *x509.Certificate, privateKey any, resultErr error) {
 	lock, err := acquireCertificateLock(ctx, configDir)
@@ -424,36 +410,7 @@ func fileExists(path string) (bool, error) {
 }
 
 func acquireCertificateLock(ctx context.Context, configDir string) (*os.File, error) {
-	lockPath := filepath.Join(configDir, "certificate.lock")
-	lock, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE, 0600)
-	if err != nil {
-		return nil, fmt.Errorf("opening certificate lock %s: %w", lockPath, err)
-	}
-
-	ticker := time.NewTicker(certificateLockPollDelay)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return nil, errors.Join(ctx.Err(), wrapCertificateError("closing certificate lock", lock.Close()))
-		default:
-		}
-
-		if err := filelock.TryLock(lock); err == nil {
-			return lock, nil
-		} else if !filelock.IsUnavailable(err) {
-			return nil, errors.Join(
-				fmt.Errorf("locking certificate lock %s: %w", lockPath, err),
-				wrapCertificateError("closing certificate lock", lock.Close()),
-			)
-		}
-
-		select {
-		case <-ctx.Done():
-			return nil, errors.Join(ctx.Err(), wrapCertificateError("closing certificate lock", lock.Close()))
-		case <-ticker.C:
-		}
-	}
+	return filelock.Acquire(ctx, filepath.Join(configDir, "certificate.lock"), "certificate")
 }
 
 func releaseCertificateLock(lock *os.File) error {

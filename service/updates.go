@@ -317,7 +317,7 @@ func (u *Updates) check(ctx context.Context, force bool) (status UpdateStatus, r
 	}
 	channel := u.channel(settings)
 
-	lock, err := acquireFileLock(ctx, filepath.Join(u.configDir, updateCheckLockFile), "update check")
+	lock, err := filelock.Acquire(ctx, filepath.Join(u.configDir, updateCheckLockFile), "update check")
 	if err != nil {
 		return UpdateStatus{}, err
 	}
