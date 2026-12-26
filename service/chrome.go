@@ -601,7 +601,7 @@ func (c *Chrome) withConfig(ctx context.Context, operation func() error) (result
 	}
 	defer func() { c.operations <- struct{}{} }()
 
-	lock, err := c.acquireConfigLock(ctx)
+	lock, err := acquireConfigLock(ctx, c.proxy.ConfigDir)
 	if err != nil {
 		return err
 	}
@@ -615,8 +615,21 @@ func (c *Chrome) withConfig(ctx context.Context, operation func() error) (result
 	return operation()
 }
 
-func (c *Chrome) acquireConfigLock(ctx context.Context) (*os.File, error) {
-	return acquireConfigLock(ctx, c.proxy.ConfigDir)
+// withMachineConfig rereads marasi_config.yaml under the config lock
+// (docs/adr/2026-10-06-chrome-config-lock-reread.md) and runs operation.
+func withMachineConfig(ctx context.Context, configDir string, operation func(*marasi.Config) error) (resultErr error) {
+	lock, err := acquireConfigLock(ctx, configDir)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		resultErr = errors.Join(resultErr, filelock.Unlock(lock), lock.Close())
+	}()
+	cfg, err := marasi.ReadConfig(configDir)
+	if err != nil {
+		return err
+	}
+	return operation(cfg)
 }
 
 // acquireConfigLock takes the lock every instance holds while it rereads

@@ -11,7 +11,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/domain"
-	"github.com/tfkr-ae/marasi/internal/filelock"
 	"github.com/tfkr-ae/marasi/scope"
 )
 
@@ -52,20 +51,11 @@ func (g *globalScope) has(id string) bool {
 // withConfig rereads marasi_config.yaml under the config lock
 // (docs/adr/2026-10-06-chrome-config-lock-reread.md), remembers its
 // globals, and runs operation.
-func (g *globalScope) withConfig(ctx context.Context, operation func(*marasi.Config) error) (resultErr error) {
-	lock, err := acquireConfigLock(ctx, g.configDir)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		resultErr = errors.Join(resultErr, filelock.Unlock(lock), lock.Close())
-	}()
-	cfg, err := marasi.ReadConfig(g.configDir)
-	if err != nil {
-		return err
-	}
-	g.remember(cfg.GlobalScopeRules)
-	return operation(cfg)
+func (g *globalScope) withConfig(ctx context.Context, operation func(*marasi.Config) error) error {
+	return withMachineConfig(ctx, g.configDir, func(cfg *marasi.Config) error {
+		g.remember(cfg.GlobalScopeRules)
+		return operation(cfg)
+	})
 }
 
 // save writes rules to cfg and remembers them, so the scope.updated that

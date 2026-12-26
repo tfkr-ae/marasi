@@ -9,7 +9,6 @@ import (
 	"net/http"
 
 	"github.com/tfkr-ae/marasi"
-	"github.com/tfkr-ae/marasi/internal/filelock"
 )
 
 // Upstream proxy events. Each carries the whole redacted list, and only the
@@ -224,7 +223,7 @@ func writeUpstreamProxyError(w http.ResponseWriter, r *http.Request, err error) 
 // List returns the redacted upstream proxy list in YAML order.
 func (u *UpstreamProxies) List(ctx context.Context) ([]UpstreamProxy, error) {
 	var items []UpstreamProxy
-	err := u.withConfig(ctx, func(cfg *marasi.Config) error {
+	err := withMachineConfig(ctx, u.configDir, func(cfg *marasi.Config) error {
 		items = redactUpstreamProxies(cfg.UpstreamProxies)
 		return nil
 	})
@@ -261,7 +260,7 @@ func (u *UpstreamProxies) Use(ctx context.Context, name string) error {
 		return err
 	}
 	// The lock keeps a remove from landing between the check and the write.
-	err = u.withConfig(ctx, func(cfg *marasi.Config) error {
+	err = withMachineConfig(ctx, u.configDir, func(cfg *marasi.Config) error {
 		if name != "" && marasi.UpstreamProxyIndex(cfg.UpstreamProxies, name) < 0 {
 			return fmt.Errorf("%w: %s", marasi.ErrUpstreamProxyNotFound, name)
 		}
@@ -315,7 +314,7 @@ func (u *UpstreamProxies) Selection() UpstreamProxySelection {
 // were written.
 func (u *UpstreamProxies) edit(ctx context.Context, event string, change func(*marasi.Config) error) ([]UpstreamProxy, error) {
 	var items []UpstreamProxy
-	err := u.withConfig(ctx, func(cfg *marasi.Config) error {
+	err := withMachineConfig(ctx, u.configDir, func(cfg *marasi.Config) error {
 		if err := change(cfg); err != nil {
 			return err
 		}
@@ -326,22 +325,6 @@ func (u *UpstreamProxies) edit(ctx context.Context, event string, change func(*m
 		return nil
 	})
 	return items, err
-}
-
-// withConfig rereads marasi_config.yaml under the config lock (docs/adr/2026-10-06-chrome-config-lock-reread.md).
-func (u *UpstreamProxies) withConfig(ctx context.Context, operation func(*marasi.Config) error) (resultErr error) {
-	lock, err := acquireConfigLock(ctx, u.configDir)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		resultErr = errors.Join(resultErr, filelock.Unlock(lock), lock.Close())
-	}()
-	cfg, err := marasi.ReadConfig(u.configDir)
-	if err != nil {
-		return err
-	}
-	return operation(cfg)
 }
 
 // redactUpstreamProxies drops credentials and PEMs. An entry whose URL a
