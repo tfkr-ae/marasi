@@ -1,10 +1,8 @@
 package service
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"time"
 
@@ -77,9 +75,8 @@ func addStreamRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycl
 			return
 		}
 		defer release()
-		pairID, err := uuid.Parse(r.PathValue("pair_id"))
-		if err != nil {
-			writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "bad_request"})
+		pairID, ok := parsePathID(w, r, "pair_id")
+		if !ok {
 			return
 		}
 		inject, err := decodeStreamInject(r)
@@ -102,9 +99,8 @@ func addStreamRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycl
 	})
 
 	mux.HandleFunc("POST /stream/{pair_id}/cancel", func(w http.ResponseWriter, r *http.Request) {
-		pairID, err := uuid.Parse(r.PathValue("pair_id"))
-		if err != nil {
-			writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "bad_request"})
+		pairID, ok := parsePathID(w, r, "pair_id")
+		if !ok {
 			return
 		}
 		if err := proxy.CancelStreamedPair(pairID); err != nil {
@@ -117,9 +113,8 @@ func addStreamRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycl
 	// The pair's messages, oldest first: cursor is the last ID of the
 	// page before.
 	mux.HandleFunc("GET /stream/{pair_id}/message", func(w http.ResponseWriter, r *http.Request) {
-		pairID, err := uuid.Parse(r.PathValue("pair_id"))
-		if err != nil {
-			writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "bad_request"})
+		pairID, ok := parsePathID(w, r, "pair_id")
+		if !ok {
 			return
 		}
 		limit, cursor, err := parseNewestFirstPage(r)
@@ -163,14 +158,12 @@ func addStreamRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycl
 	})
 
 	mux.HandleFunc("GET /stream/{pair_id}/message/{id}", func(w http.ResponseWriter, r *http.Request) {
-		pairID, err := uuid.Parse(r.PathValue("pair_id"))
-		if err != nil {
-			writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "bad_request"})
+		pairID, ok := parsePathID(w, r, "pair_id")
+		if !ok {
 			return
 		}
-		id, err := uuid.Parse(r.PathValue("id"))
-		if err != nil {
-			writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "bad_request"})
+		id, ok := parsePathID(w, r, "id")
+		if !ok {
 			return
 		}
 		want, err := parseTextForm(r)
@@ -233,8 +226,6 @@ type streamInjectRequest struct {
 // "never".
 func decodeStreamInject(r *http.Request) (streamInjectRequest, error) {
 	invalid := errors.New("invalid stream request")
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
 	var body struct {
 		Direction *string `json:"direction"`
 		Payload   *[]byte `json:"payload"`
@@ -242,10 +233,7 @@ func decodeStreamInject(r *http.Request) (streamInjectRequest, error) {
 		Form      *string `json:"form"`
 		Compress  *string `json:"compress"`
 	}
-	if err := decoder.Decode(&body); err != nil {
-		return streamInjectRequest{}, invalid
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+	if r.Body == nil || !decodeStrictJSON(r.Body, &body) {
 		return streamInjectRequest{}, invalid
 	}
 	if body.Direction == nil || *body.Direction != domain.StreamDirectionRequest && *body.Direction != domain.StreamDirectionResponse || (body.Payload == nil) == (body.Text == nil) {

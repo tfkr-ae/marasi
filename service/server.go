@@ -237,12 +237,9 @@ func (s *Server) serveListenerStop(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	if r.Body != nil {
-		body, err := io.ReadAll(io.LimitReader(r.Body, 1))
-		if err != nil || len(body) != 0 {
-			writeListenerError(w, r, errInvalidListenerRequest)
-			return
-		}
+	if !emptyRequestBody(r) {
+		writeListenerError(w, r, errInvalidListenerRequest)
+		return
 	}
 	status, err := s.listener.Stop(r.Context())
 	if err != nil {
@@ -284,18 +281,8 @@ func decodeListenerSettings(r *http.Request) (ListenerSettings, error) {
 // decodeListenerFields decodes a listener request body, a single JSON
 // object, into its fields.
 func decodeListenerFields(r *http.Request) (map[string]json.RawMessage, error) {
-	if r.Body == nil {
-		return nil, errInvalidListenerRequest
-	}
-	decoder := json.NewDecoder(r.Body)
 	var fields map[string]json.RawMessage
-	if err := decoder.Decode(&fields); err != nil {
-		return nil, errInvalidListenerRequest
-	}
-	if fields == nil {
-		return nil, errInvalidListenerRequest
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+	if r.Body == nil || !decodeStrictJSON(r.Body, &fields) || fields == nil {
 		return nil, errInvalidListenerRequest
 	}
 	return fields, nil
@@ -410,21 +397,8 @@ var errInvalidProjectRequest = errors.New("invalid project request")
 // of an absolute "path", returned canonical, or a project "name", returned
 // cleaned for the caller to resolve in the instance's config dir.
 func decodeProjectOpen(r *http.Request) (path, name string, err error) {
-	if r.Body == nil {
-		return "", "", errInvalidProjectRequest
-	}
-	decoder := json.NewDecoder(r.Body)
 	var fields map[string]json.RawMessage
-	if err := decoder.Decode(&fields); err != nil {
-		return "", "", errInvalidProjectRequest
-	}
-	if fields == nil {
-		return "", "", errInvalidProjectRequest
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return "", "", errInvalidProjectRequest
-	}
-	if len(fields) != 1 {
+	if r.Body == nil || !decodeStrictJSON(r.Body, &fields) || len(fields) != 1 {
 		return "", "", errInvalidProjectRequest
 	}
 	if raw, ok := fields["name"]; ok {

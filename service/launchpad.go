@@ -145,7 +145,7 @@ func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, proxy *marasi.Proxy, e
 	})
 
 	mux.HandleFunc("GET /launchpad/{id}", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseLaunchpadID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
@@ -182,7 +182,7 @@ func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, proxy *marasi.Proxy, e
 	})
 
 	mux.HandleFunc("POST /launchpad/{id}/link", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseLaunchpadID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
@@ -219,13 +219,12 @@ func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, proxy *marasi.Proxy, e
 	})
 
 	mux.HandleFunc("DELETE /launchpad/{id}/link/{request_id}", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseLaunchpadID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
-		requestID, err := uuid.Parse(r.PathValue("request_id"))
-		if err != nil {
-			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
+		requestID, ok := parsePathID(w, r, "request_id")
+		if !ok {
 			return
 		}
 		repo, err := proxy.GetLaunchpadRepo()
@@ -247,7 +246,7 @@ func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, proxy *marasi.Proxy, e
 	})
 
 	mux.HandleFunc("POST /launchpad/{id}/move", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseLaunchpadID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
@@ -269,7 +268,7 @@ func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, proxy *marasi.Proxy, e
 	// Launch sends through the proxy, which admits on its own. Holding this
 	// handler's admission across that call deadlocks a project handoff.
 	raw.HandleFunc("POST /launchpad/{id}/launch", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseLaunchpadID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
@@ -329,7 +328,7 @@ func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, proxy *marasi.Proxy, e
 	})
 
 	mux.HandleFunc("POST /launchpad/{id}", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseLaunchpadID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
@@ -358,7 +357,7 @@ func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, proxy *marasi.Proxy, e
 	})
 
 	mux.HandleFunc("DELETE /launchpad/{id}", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseLaunchpadID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
@@ -387,15 +386,6 @@ func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, proxy *marasi.Proxy, e
 
 func launchpadSummaryFromDomain(launchpad *domain.Launchpad) launchpadSummary {
 	return launchpadSummary{ID: launchpad.ID, Name: launchpad.Name, Description: launchpad.Description}
-}
-
-func parseLaunchpadID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
-	id, err := uuid.Parse(r.PathValue("id"))
-	if err != nil {
-		writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
-		return uuid.Nil, false
-	}
-	return id, true
 }
 
 func decodeLaunchpadMutation(r *http.Request, requireName bool) (launchpadMutation, error) {

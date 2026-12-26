@@ -40,9 +40,8 @@ func addLaunchRoutes(raw *http.ServeMux, proxy *marasi.Proxy) {
 	})
 
 	raw.HandleFunc("GET /launch/{id}", func(w http.ResponseWriter, r *http.Request) {
-		id, err := uuid.Parse(r.PathValue("id"))
-		if err != nil {
-			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
+		id, ok := parsePathID(w, r, "id")
+		if !ok {
 			return
 		}
 		launch, err := proxy.GetLaunch(id)
@@ -60,9 +59,8 @@ func addLaunchRoutes(raw *http.ServeMux, proxy *marasi.Proxy) {
 	// Cancel stays off the project gate: a project switch may be waiting for
 	// the very launch this request would free.
 	raw.HandleFunc("POST /launch/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
-		id, err := uuid.Parse(r.PathValue("id"))
-		if err != nil {
-			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
+		id, ok := parsePathID(w, r, "id")
+		if !ok {
 			return
 		}
 		launch, err := proxy.CancelLaunch(id)

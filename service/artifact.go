@@ -68,7 +68,7 @@ func addArtifactRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 	})
 
 	mux.HandleFunc("DELETE /artifact/{id}", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseArtifactID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
@@ -95,9 +95,8 @@ func addArtifactRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 
 func artifactUploadHandler(proxy *marasi.Proxy, events *eventBroadcaster, parent string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		parentID, err := uuid.Parse(r.PathValue("id"))
-		if err != nil {
-			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
+		parentID, ok := parsePathID(w, r, "id")
+		if !ok {
 			return
 		}
 		filename := r.URL.Query().Get("filename")
@@ -191,7 +190,7 @@ func artifactResponsesForFinding(finding *domain.Finding) []artifactResponse {
 }
 
 func getArtifact(w http.ResponseWriter, r *http.Request, proxy *marasi.Proxy) (*domain.Artifact, bool) {
-	id, ok := parseArtifactID(w, r)
+	id, ok := parsePathID(w, r, "id")
 	if !ok {
 		return nil, false
 	}
@@ -206,15 +205,6 @@ func getArtifact(w http.ResponseWriter, r *http.Request, proxy *marasi.Proxy) (*
 		return nil, false
 	}
 	return artifact, true
-}
-
-func parseArtifactID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
-	id, err := uuid.Parse(r.PathValue("id"))
-	if err != nil {
-		writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
-		return uuid.Nil, false
-	}
-	return id, true
 }
 
 func writeArtifactRepositoryError(w http.ResponseWriter, r *http.Request, err error) {

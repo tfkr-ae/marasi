@@ -1,9 +1,7 @@
 package service
 
 import (
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -86,8 +84,7 @@ func addReportRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 			writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "invalid_report_template_request"})
 			return
 		}
-		body, err := io.ReadAll(r.Body)
-		if err != nil || len(body) != 0 {
+		if !emptyRequestBody(r) {
 			writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "invalid_report_template_request"})
 			return
 		}
@@ -122,8 +119,7 @@ func addReportRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 			writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "invalid_report_template_request"})
 			return
 		}
-		body, err := io.ReadAll(r.Body)
-		if err != nil || len(body) != 0 {
+		if !emptyRequestBody(r) {
 			writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "invalid_report_template_request"})
 			return
 		}
@@ -155,13 +151,7 @@ func addReportRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 			return
 		}
 		var request reportExportRequest
-		decoder := json.NewDecoder(r.Body)
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&request); err != nil {
-			writeErrorCode(w, r, http.StatusBadRequest, "invalid_report_request")
-			return
-		}
-		if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		if !decodeStrictJSON(r.Body, &request) {
 			writeErrorCode(w, r, http.StatusBadRequest, "invalid_report_request")
 			return
 		}

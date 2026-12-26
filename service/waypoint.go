@@ -1,9 +1,7 @@
 package service
 
 import (
-	"encoding/json"
 	"errors"
-	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -134,23 +132,12 @@ func addWaypointRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 }
 
 func decodeWaypointRequest(r *http.Request) (waypointSummary, error) {
-	if r.Body == nil {
-		return waypointSummary{}, errInvalidWaypointRequest
-	}
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
 	var request waypointRequest
-	if err := decoder.Decode(&request); err != nil || request.Hostname == nil || request.Override == nil {
-		return waypointSummary{}, errInvalidWaypointRequest
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+	if r.Body == nil || !decodeStrictJSON(r.Body, &request) || request.Hostname == nil || request.Override == nil {
 		return waypointSummary{}, errInvalidWaypointRequest
 	}
 	hostname := strings.TrimSpace(*request.Hostname)
 	override := strings.TrimSpace(*request.Override)
-	if hostname == "" || override == "" {
-		return waypointSummary{}, errInvalidWaypointRequest
-	}
 	if _, _, err := net.SplitHostPort(hostname); err != nil {
 		return waypointSummary{}, errInvalidWaypointRequest
 	}
@@ -161,22 +148,11 @@ func decodeWaypointRequest(r *http.Request) (waypointSummary, error) {
 }
 
 func decodeWaypointRemoveRequest(r *http.Request) (string, error) {
-	if r.Body == nil {
-		return "", errInvalidWaypointRequest
-	}
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
 	var request waypointRemoveRequest
-	if err := decoder.Decode(&request); err != nil || request.Hostname == nil {
-		return "", errInvalidWaypointRequest
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+	if r.Body == nil || !decodeStrictJSON(r.Body, &request) || request.Hostname == nil {
 		return "", errInvalidWaypointRequest
 	}
 	hostname := strings.TrimSpace(*request.Hostname)
-	if hostname == "" {
-		return "", errInvalidWaypointRequest
-	}
 	if _, _, err := net.SplitHostPort(hostname); err != nil {
 		return "", errInvalidWaypointRequest
 	}

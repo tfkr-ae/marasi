@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"slices"
 	"time"
@@ -105,7 +104,7 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 	})
 
 	mux.HandleFunc("GET /extension/{id}", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseExtensionID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
@@ -127,7 +126,7 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 	})
 
 	mux.HandleFunc("GET /extension/{id}/logs", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseExtensionID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
@@ -140,7 +139,7 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 	})
 
 	mux.HandleFunc("GET /extension/{id}/settings", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseExtensionID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
@@ -162,7 +161,7 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 	})
 
 	mux.HandleFunc("POST /extension/{id}/settings", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseExtensionID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
@@ -211,7 +210,7 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 			return
 		}
 		defer release()
-		id, ok := parseExtensionID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
@@ -237,7 +236,7 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 	})
 
 	mux.HandleFunc("GET /extension/{id}/ui", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseExtensionID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
@@ -251,7 +250,7 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 	})
 
 	mux.HandleFunc("POST /extension/{id}/enable", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseExtensionID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
@@ -343,7 +342,7 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 			return
 		}
 		defer release()
-		id, ok := parseExtensionID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
@@ -373,7 +372,7 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 			return
 		}
 		defer release()
-		id, ok := parseExtensionID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
@@ -490,36 +489,16 @@ func findExtensionRuntime(proxy *marasi.Proxy, id uuid.UUID) *extensions.Runtime
 }
 
 func decodeExtensionSettings(r *http.Request) (map[string]any, error) {
-	if r.Body == nil {
-		return nil, errInvalidExtensionRequest
-	}
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
 	var request extensionSettingsRequest
-	if err := decoder.Decode(&request); err != nil || request.Settings == nil {
+	if r.Body == nil || !decodeStrictJSON(r.Body, &request) || request.Settings == nil || *request.Settings == nil {
 		return nil, errInvalidExtensionRequest
 	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return nil, errInvalidExtensionRequest
-	}
-	settings := *request.Settings
-	if settings == nil {
-		return nil, errInvalidExtensionRequest
-	}
-	return settings, nil
+	return *request.Settings, nil
 }
 
 func decodeExtensionCall(r *http.Request) (string, []any, error) {
-	if r.Body == nil {
-		return "", nil, errInvalidExtensionRequest
-	}
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
 	var request extensionCallRequest
-	if err := decoder.Decode(&request); err != nil || request.Function == nil || *request.Function == "" {
-		return "", nil, errInvalidExtensionRequest
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+	if r.Body == nil || !decodeStrictJSON(r.Body, &request) || request.Function == nil || *request.Function == "" {
 		return "", nil, errInvalidExtensionRequest
 	}
 	if len(request.Args) == 0 {
@@ -537,44 +516,19 @@ func decodeExtensionCall(r *http.Request) (string, []any, error) {
 }
 
 func decodeExtensionEnable(r *http.Request) (bool, error) {
-	if r.Body == nil {
-		return false, errInvalidExtensionRequest
-	}
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
 	var request extensionEnableRequest
-	if err := decoder.Decode(&request); err != nil || request.Enabled == nil {
-		return false, errInvalidExtensionRequest
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+	if r.Body == nil || !decodeStrictJSON(r.Body, &request) || request.Enabled == nil {
 		return false, errInvalidExtensionRequest
 	}
 	return *request.Enabled, nil
 }
 
 func decodeExtensionUpdate(r *http.Request) (string, error) {
-	if r.Body == nil {
-		return "", errInvalidExtensionRequest
-	}
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
 	var request extensionUpdateRequest
-	if err := decoder.Decode(&request); err != nil || request.LuaContent == nil {
-		return "", errInvalidExtensionRequest
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+	if r.Body == nil || !decodeStrictJSON(r.Body, &request) || request.LuaContent == nil {
 		return "", errInvalidExtensionRequest
 	}
 	return *request.LuaContent, nil
-}
-
-func parseExtensionID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
-	id, err := uuid.Parse(r.PathValue("id"))
-	if err != nil {
-		writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
-		return uuid.Nil, false
-	}
-	return id, true
 }
 
 // writeLuaRefusal refuses a failed Lua run with the message Lua raised.

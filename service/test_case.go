@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"strconv"
 	"time"
@@ -135,9 +134,8 @@ func addTestCaseRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 	})
 
 	mux.HandleFunc("GET /test-case/{id}", func(w http.ResponseWriter, r *http.Request) {
-		id, err := uuid.Parse(r.PathValue("id"))
-		if err != nil {
-			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
+		id, ok := parsePathID(w, r, "id")
+		if !ok {
 			return
 		}
 		repo, err := proxy.GetReportingRepo()
@@ -163,9 +161,8 @@ func addTestCaseRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 	})
 
 	mux.HandleFunc("POST /test-case/{id}/traffic", func(w http.ResponseWriter, r *http.Request) {
-		testCaseID, err := uuid.Parse(r.PathValue("id"))
-		if err != nil {
-			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
+		testCaseID, ok := parsePathID(w, r, "id")
+		if !ok {
 			return
 		}
 		requestID, err := decodeTrafficLink(r)
@@ -201,14 +198,12 @@ func addTestCaseRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 	})
 
 	mux.HandleFunc("DELETE /test-case/{id}/traffic/{request_id}", func(w http.ResponseWriter, r *http.Request) {
-		testCaseID, err := uuid.Parse(r.PathValue("id"))
-		if err != nil {
-			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
+		testCaseID, ok := parsePathID(w, r, "id")
+		if !ok {
 			return
 		}
-		requestID, err := uuid.Parse(r.PathValue("request_id"))
-		if err != nil {
-			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
+		requestID, ok := parsePathID(w, r, "request_id")
+		if !ok {
 			return
 		}
 		repo, err := proxy.GetReportingRepo()
@@ -230,9 +225,8 @@ func addTestCaseRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 	})
 
 	mux.HandleFunc("POST /test-case/{id}", func(w http.ResponseWriter, r *http.Request) {
-		id, err := uuid.Parse(r.PathValue("id"))
-		if err != nil {
-			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
+		id, ok := parsePathID(w, r, "id")
+		if !ok {
 			return
 		}
 		mutation, requests, err := decodeTestCaseMutation(r)
@@ -264,9 +258,8 @@ func addTestCaseRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 	})
 
 	mux.HandleFunc("DELETE /test-case/{id}", func(w http.ResponseWriter, r *http.Request) {
-		id, err := uuid.Parse(r.PathValue("id"))
-		if err != nil {
-			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
+		id, ok := parsePathID(w, r, "id")
+		if !ok {
 			return
 		}
 		repo, err := proxy.GetReportingRepo()
@@ -293,18 +286,8 @@ func addTestCaseRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 // decodeTestCaseMutation reads a test case create or update body. requests is
 // nil unless the body sends "requests", which only a create takes.
 func decodeTestCaseMutation(r *http.Request) (testCaseMutation, []uuid.UUID, error) {
-	if r.Body == nil {
-		return testCaseMutation{}, nil, errors.New("invalid test case request")
-	}
-	decoder := json.NewDecoder(r.Body)
 	var fields map[string]json.RawMessage
-	if err := decoder.Decode(&fields); err != nil {
-		return testCaseMutation{}, nil, err
-	}
-	if fields == nil {
-		return testCaseMutation{}, nil, errors.New("invalid test case request")
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+	if r.Body == nil || !decodeStrictJSON(r.Body, &fields) || fields == nil {
 		return testCaseMutation{}, nil, errors.New("invalid test case request")
 	}
 	var mutation testCaseMutation
@@ -348,18 +331,10 @@ func decodeTestCaseMutation(r *http.Request) (testCaseMutation, []uuid.UUID, err
 }
 
 func decodeTrafficLink(r *http.Request) (uuid.UUID, error) {
-	if r.Body == nil {
-		return uuid.Nil, errors.New("invalid traffic link")
-	}
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
 	var body struct {
 		ID string `json:"id"`
 	}
-	if err := decoder.Decode(&body); err != nil {
-		return uuid.Nil, err
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+	if r.Body == nil || !decodeStrictJSON(r.Body, &body) {
 		return uuid.Nil, errors.New("invalid traffic link")
 	}
 	return uuid.Parse(body.ID)

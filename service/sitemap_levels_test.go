@@ -134,6 +134,7 @@ func TestTrafficSitemapLevels(t *testing.T) {
 	}{
 		{"a malformed body", `{"nodes": [""]`, http.StatusBadRequest, "bad_request"},
 		{"an unknown field", `{"nodes": [""], "node": ""}`, http.StatusBadRequest, "bad_request"},
+		{"a second JSON value", `{"nodes": [""]} {}`, http.StatusBadRequest, "bad_request"},
 		{"no nodes", `{"nodes": []}`, http.StatusBadRequest, "bad_request"},
 		{"a selection without as_of", `{"nodes": [""], "selection": {"query": "a"}}`, http.StatusBadRequest, "bad_request"},
 		{"a limit over 500", `{"nodes": [""], "limit": 501}`, http.StatusBadRequest, "bad_request"},

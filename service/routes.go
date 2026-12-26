@@ -136,6 +136,39 @@ func writeErrorCode(w http.ResponseWriter, r *http.Request, status int, code str
 	}{Error: code})
 }
 
+// parsePathID reads the UUID path value name, answering 400 bad_request when
+// it is not one.
+func parsePathID(w http.ResponseWriter, r *http.Request, name string) (uuid.UUID, bool) {
+	id, err := uuid.Parse(r.PathValue(name))
+	if err != nil {
+		writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
+		return uuid.Nil, false
+	}
+	return id, true
+}
+
+// parsePageQuery reads limit and cursor. Unlike parseNewestFirstPage it takes
+// an empty limit or cursor as absent.
+func parsePageQuery(r *http.Request) (int, *uuid.UUID, bool) {
+	limit := 200
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 1 || parsed > 500 {
+			return 0, nil, false
+		}
+		limit = parsed
+	}
+	var cursor *uuid.UUID
+	if raw := r.URL.Query().Get("cursor"); raw != "" {
+		parsed, err := uuid.Parse(raw)
+		if err != nil {
+			return 0, nil, false
+		}
+		cursor = &parsed
+	}
+	return limit, cursor, true
+}
+
 func parseNewestFirstPage(r *http.Request) (int, *uuid.UUID, error) {
 	var pageFields []string
 	for _, field := range strings.Split(r.URL.RawQuery, "&") {

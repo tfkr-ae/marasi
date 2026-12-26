@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"strings"
@@ -145,7 +144,7 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 	})
 
 	mux.HandleFunc("GET /finding/{id}", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseFindingID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
@@ -168,7 +167,7 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 	})
 
 	mux.HandleFunc("POST /finding/{id}/traffic", func(w http.ResponseWriter, r *http.Request) {
-		findingID, ok := parseFindingID(w, r)
+		findingID, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
@@ -205,13 +204,12 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 	})
 
 	mux.HandleFunc("DELETE /finding/{id}/traffic/{request_id}", func(w http.ResponseWriter, r *http.Request) {
-		findingID, ok := parseFindingID(w, r)
+		findingID, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
-		requestID, err := uuid.Parse(r.PathValue("request_id"))
-		if err != nil {
-			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
+		requestID, ok := parsePathID(w, r, "request_id")
+		if !ok {
 			return
 		}
 		repo, err := proxy.GetReportingRepo()
@@ -233,7 +231,7 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 	})
 
 	mux.HandleFunc("POST /finding/{id}", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseFindingID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
@@ -274,7 +272,7 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 	})
 
 	mux.HandleFunc("DELETE /finding/{id}", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseFindingID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
@@ -302,15 +300,8 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 // decodeFindingMutation reads a finding create or update body. requests is
 // nil unless the body sends "requests", which only a create takes.
 func decodeFindingMutation(r *http.Request) (findingMutation, []uuid.UUID, error) {
-	if r.Body == nil {
-		return findingMutation{}, nil, errors.New("invalid finding request")
-	}
-	decoder := json.NewDecoder(r.Body)
 	var fields map[string]json.RawMessage
-	if err := decoder.Decode(&fields); err != nil || fields == nil {
-		return findingMutation{}, nil, errors.New("invalid finding request")
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+	if r.Body == nil || !decodeStrictJSON(r.Body, &fields) || fields == nil {
 		return findingMutation{}, nil, errors.New("invalid finding request")
 	}
 	var mutation findingMutation
@@ -500,15 +491,6 @@ func findingTestCaseExists(w http.ResponseWriter, r *http.Request, repo domain.R
 		return false
 	}
 	return true
-}
-
-func parseFindingID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
-	id, err := uuid.Parse(r.PathValue("id"))
-	if err != nil {
-		writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
-		return uuid.Nil, false
-	}
-	return id, true
 }
 
 func writeFindingRepositoryError(w http.ResponseWriter, r *http.Request, err error) {

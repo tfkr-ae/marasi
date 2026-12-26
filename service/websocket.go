@@ -79,9 +79,8 @@ type webSocketMessageList struct {
 
 func addWebSocketRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycle, proxy *marasi.Proxy) {
 	mux.HandleFunc("POST /websocket/{connection_id}/close", func(w http.ResponseWriter, r *http.Request) {
-		id, err := uuid.Parse(r.PathValue("connection_id"))
-		if err != nil {
-			writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "bad_request"})
+		id, valid := parsePathID(w, r, "connection_id")
+		if !valid {
 			return
 		}
 		code, reason, err := decodeWebSocketClose(r)
@@ -129,9 +128,8 @@ func addWebSocketRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 			return
 		}
 		defer release()
-		id, err := uuid.Parse(r.PathValue("connection_id"))
-		if err != nil {
-			writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "bad_request"})
+		id, ok := parsePathID(w, r, "connection_id")
+		if !ok {
 			return
 		}
 		inject, err := decodeWebSocketInject(r)
@@ -192,9 +190,8 @@ func addWebSocketRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 	})
 
 	mux.HandleFunc("GET /websocket/{connection_id}/message", func(w http.ResponseWriter, r *http.Request) {
-		id, err := uuid.Parse(r.PathValue("connection_id"))
-		if err != nil {
-			writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "bad_request"})
+		id, ok := parsePathID(w, r, "connection_id")
+		if !ok {
 			return
 		}
 		limit, cursor, err := parseNewestFirstPage(r)
@@ -239,9 +236,8 @@ func addWebSocketRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 	})
 
 	mux.HandleFunc("GET /websocket/{connection_id}", func(w http.ResponseWriter, r *http.Request) {
-		id, err := uuid.Parse(r.PathValue("connection_id"))
-		if err != nil {
-			writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "bad_request"})
+		id, ok := parsePathID(w, r, "connection_id")
+		if !ok {
 			return
 		}
 		if proxy.WebSocketRepo == nil {
@@ -257,9 +253,8 @@ func addWebSocketRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 	})
 
 	mux.HandleFunc("GET /traffic/{request_id}/websocket", func(w http.ResponseWriter, r *http.Request) {
-		id, err := uuid.Parse(r.PathValue("request_id"))
-		if err != nil {
-			writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "bad_request"})
+		id, ok := parsePathID(w, r, "request_id")
+		if !ok {
 			return
 		}
 		if proxy.WebSocketRepo == nil {
@@ -332,18 +327,11 @@ type injectRequest struct {
 // compress by the leg's rules) or "never".
 func decodeWebSocketInject(r *http.Request) (injectRequest, error) {
 	invalid := errors.New("invalid websocket request")
-	decoder := json.NewDecoder(r.Body)
 	var fields map[string]json.RawMessage
-	if err := decoder.Decode(&fields); err != nil || fields == nil {
-		return injectRequest{}, invalid
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+	if r.Body == nil || !decodeStrictJSON(r.Body, &fields) || len(fields) < 2 || len(fields) > 4 {
 		return injectRequest{}, invalid
 	}
 	var request injectRequest
-	if len(fields) < 2 || len(fields) > 4 {
-		return injectRequest{}, invalid
-	}
 	for name, raw := range fields {
 		if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 			return injectRequest{}, invalid

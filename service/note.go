@@ -2,11 +2,8 @@ package service
 
 import (
 	"database/sql"
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
-	"strconv"
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
@@ -32,7 +29,7 @@ var errInvalidNoteRequest = errors.New("invalid note request")
 
 func addNoteRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster) {
 	mux.HandleFunc("GET /notes/{id}", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseNoteID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
@@ -53,7 +50,7 @@ func addNoteRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster) 
 		writeJSON(w, r, http.StatusOK, noteBody{ID: id, Note: note})
 	})
 	mux.HandleFunc("GET /notes", func(w http.ResponseWriter, r *http.Request) {
-		limit, cursor, ok := parseNotesListQuery(r)
+		limit, cursor, ok := parsePageQuery(r)
 		if !ok {
 			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
 			return
@@ -71,7 +68,7 @@ func addNoteRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster) 
 		writeJSON(w, r, http.StatusOK, noteListFromSummaries(items, nextCursor))
 	})
 	mux.HandleFunc("PUT /notes/{id}", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseNoteID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
@@ -99,7 +96,7 @@ func addNoteRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster) 
 	})
 
 	mux.HandleFunc("DELETE /notes/{id}", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseNoteID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
@@ -128,26 +125,6 @@ func addNoteRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster) 
 	})
 }
 
-func parseNotesListQuery(r *http.Request) (int, *uuid.UUID, bool) {
-	limit := 200
-	if raw := r.URL.Query().Get("limit"); raw != "" {
-		parsed, err := strconv.Atoi(raw)
-		if err != nil || parsed < 1 || parsed > 500 {
-			return 0, nil, false
-		}
-		limit = parsed
-	}
-	var cursor *uuid.UUID
-	if raw := r.URL.Query().Get("cursor"); raw != "" {
-		parsed, err := uuid.Parse(raw)
-		if err != nil {
-			return 0, nil, false
-		}
-		cursor = &parsed
-	}
-	return limit, cursor, true
-}
-
 func noteListFromSummaries(items []*domain.RequestResponseSummary, nextCursor *uuid.UUID) noteList {
 	list := make([]noteListItem, 0, len(items))
 	for _, item := range items {
@@ -159,31 +136,11 @@ func noteListFromSummaries(items []*domain.RequestResponseSummary, nextCursor *u
 	return noteList{Items: list, NextCursor: nextCursor}
 }
 
-func parseNoteID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
-	id, err := uuid.Parse(r.PathValue("id"))
-	if err != nil {
-		writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
-		return uuid.Nil, false
-	}
-	return id, true
-}
-
 func decodeNoteBody(r *http.Request) (string, error) {
-	if r.Body == nil {
-		return "", errInvalidNoteRequest
-	}
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
 	var body struct {
 		Note *string `json:"note"`
 	}
-	if err := decoder.Decode(&body); err != nil {
-		return "", errInvalidNoteRequest
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return "", errInvalidNoteRequest
-	}
-	if body.Note == nil || *body.Note == "" {
+	if r.Body == nil || !decodeStrictJSON(r.Body, &body) || body.Note == nil || *body.Note == "" {
 		return "", errInvalidNoteRequest
 	}
 	return *body.Note, nil

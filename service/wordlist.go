@@ -1,9 +1,7 @@
 package service
 
 import (
-	"encoding/json"
 	"errors"
-	"io"
 	"io/fs"
 	"net/http"
 	"net/url"
@@ -96,8 +94,7 @@ func addWordlistRoutes(mux *http.ServeMux, proxy *marasi.Proxy, events *eventBro
 			writeErrorCode(w, r, http.StatusBadRequest, "invalid_wordlist_request")
 			return
 		}
-		body, err := io.ReadAll(r.Body)
-		if err != nil || len(body) != 0 {
+		if !emptyRequestBody(r) {
 			writeErrorCode(w, r, http.StatusBadRequest, "invalid_wordlist_request")
 			return
 		}
@@ -106,7 +103,7 @@ func addWordlistRoutes(mux *http.ServeMux, proxy *marasi.Proxy, events *eventBro
 			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
-		if err = provider.Remove(name); err != nil {
+		if err := provider.Remove(name); err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			} else {
@@ -195,12 +192,7 @@ func parseAddRequest(r *http.Request) (path, name string, ok bool) {
 	var request struct {
 		Path string `json:"path"`
 	}
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&request); err != nil || request.Path == "" {
-		return "", "", false
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+	if r.Body == nil || !decodeStrictJSON(r.Body, &request) || request.Path == "" {
 		return "", "", false
 	}
 	return request.Path, "", true

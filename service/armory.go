@@ -9,7 +9,6 @@ import (
 	"maps"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -168,7 +167,7 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 	})
 
 	mux.HandleFunc("POST /armory/template/from-pair/{id}", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseArmoryID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
@@ -196,7 +195,7 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 	})
 
 	mux.HandleFunc("GET /armory/template/{id}", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseArmoryID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
@@ -218,7 +217,7 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 	})
 
 	mux.HandleFunc("POST /armory/template/{id}", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseArmoryID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
@@ -266,7 +265,7 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 	})
 
 	mux.HandleFunc("DELETE /armory/template/{id}", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseArmoryID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
@@ -307,7 +306,7 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 	})
 
 	mux.HandleFunc("GET /armory/template/{id}/run", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseArmoryID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
@@ -419,7 +418,7 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 	})
 
 	mux.HandleFunc("GET /armory/run/{id}", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseArmoryID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
@@ -431,11 +430,11 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 	})
 
 	mux.HandleFunc("GET /armory/run/{id}/traffic", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseArmoryID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
-		limit, cursor, ok := parseArmoryRunTrafficQuery(r)
+		limit, cursor, ok := parsePageQuery(r)
 		if !ok {
 			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
 			return
@@ -455,7 +454,7 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 	})
 
 	mux.HandleFunc("GET /armory/run/{id}/failed-attempts", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseArmoryID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
@@ -476,7 +475,7 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 	})
 
 	mux.HandleFunc("POST /armory/run/{id}/start", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseArmoryID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
@@ -529,7 +528,7 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 		{action: "resume", apply: marasi.ArmoryService.ResumeRun, refused: refusedWith(armorymanager.ErrRunNotPaused, "run_not_paused")},
 	} {
 		mux.HandleFunc("POST /armory/run/{id}/"+command.action, func(w http.ResponseWriter, r *http.Request) {
-			id, ok := parseArmoryID(w, r)
+			id, ok := parsePathID(w, r, "id")
 			if !ok {
 				return
 			}
@@ -564,7 +563,7 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 	}
 
 	mux.HandleFunc("DELETE /armory/run/{id}", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := parseArmoryID(w, r)
+		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
@@ -710,15 +709,8 @@ func armoryRepository(proxy *marasi.Proxy) (domain.ArmoryRepository, bool) {
 // not depend on map order.
 func decodeArmoryRunMutation(r *http.Request, create bool) (armoryRunMutation, error) {
 	errNotObject := errors.New("the body must be one JSON object")
-	if r.Body == nil {
-		return armoryRunMutation{}, errNotObject
-	}
-	decoder := json.NewDecoder(r.Body)
 	var fields map[string]json.RawMessage
-	if err := decoder.Decode(&fields); err != nil || fields == nil {
-		return armoryRunMutation{}, errNotObject
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+	if r.Body == nil || !decodeStrictJSON(r.Body, &fields) || fields == nil {
 		return armoryRunMutation{}, errNotObject
 	}
 	mutation := armoryRunMutation{UseHTTPS: true, MaxConcurrent: 10}
@@ -882,15 +874,10 @@ func decodeFromPairForm(r *http.Request) (stream.Form, error) {
 	if len(bytes.TrimSpace(data)) == 0 {
 		return "", nil
 	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
 	var body struct {
 		Form *string `json:"form"`
 	}
-	if err := decoder.Decode(&body); err != nil {
-		return "", errInvalidArmoryRequest
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+	if !decodeStrictJSON(bytes.NewReader(data), &body) {
 		return "", errInvalidArmoryRequest
 	}
 	if body.Form == nil {
@@ -904,15 +891,8 @@ func decodeFromPairForm(r *http.Request) (stream.Form, error) {
 }
 
 func decodeArmoryTemplateMutation(r *http.Request, requireName bool) (armoryTemplateMutation, error) {
-	if r.Body == nil {
-		return armoryTemplateMutation{}, errInvalidArmoryRequest
-	}
-	decoder := json.NewDecoder(r.Body)
 	var fields map[string]json.RawMessage
-	if err := decoder.Decode(&fields); err != nil || fields == nil {
-		return armoryTemplateMutation{}, errInvalidArmoryRequest
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+	if r.Body == nil || !decodeStrictJSON(r.Body, &fields) || fields == nil {
 		return armoryTemplateMutation{}, errInvalidArmoryRequest
 	}
 	var mutation armoryTemplateMutation
@@ -1017,35 +997,6 @@ func publishArmoryRunUpdated(events *eventBroadcaster, run *domain.ArmoryRun) {
 // the traffic events announce the run's entries.
 func publishArmoryFailedAttempt(events *eventBroadcaster, attempt *domain.ArmoryFailedAttempt) {
 	events.publish("armory.failed_attempt.created", armoryFailedAttemptFromDomain(attempt))
-}
-
-func parseArmoryID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
-	id, err := uuid.Parse(r.PathValue("id"))
-	if err != nil {
-		writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
-		return uuid.Nil, false
-	}
-	return id, true
-}
-
-func parseArmoryRunTrafficQuery(r *http.Request) (int, *uuid.UUID, bool) {
-	limit := 200
-	if raw := r.URL.Query().Get("limit"); raw != "" {
-		parsed, err := strconv.Atoi(raw)
-		if err != nil || parsed < 1 || parsed > 500 {
-			return 0, nil, false
-		}
-		limit = parsed
-	}
-	var cursor *uuid.UUID
-	if raw := r.URL.Query().Get("cursor"); raw != "" {
-		parsed, err := uuid.Parse(raw)
-		if err != nil {
-			return 0, nil, false
-		}
-		cursor = &parsed
-	}
-	return limit, cursor, true
 }
 
 func writeArmoryRepositoryError(w http.ResponseWriter, r *http.Request, err error) {
