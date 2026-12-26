@@ -219,7 +219,9 @@ func (l *Launcher) Start() error {
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("starting chrome: %w", err)
 	}
+	// Reap Chrome when it exits, so it does not stay a zombie until this
+	// process ends. How the browser exited is of no interest.
+	go func() { _ = cmd.Wait() }()
 
 	return nil
-
 }

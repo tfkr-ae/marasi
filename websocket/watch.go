@@ -32,7 +32,7 @@ type WatchedStream struct {
 	changed *sync.Cond
 	// watching is true while a watch reads the stream.
 	watching bool
-	// reading is true while a Read reads the stream itself. A watch does not start
+	// reading is true while a Read runs. A watch does not start
 	// then: the reader meets the peer's close, and the stream allows one read at once.
 	reading bool
 	// stop asks the running watch to return after its read in flight.
@@ -129,6 +129,13 @@ func (s *WatchedStream) watch() {
 // read. It waits for the watch's read in flight only when the watch has nothing to return.
 func (s *WatchedStream) Read(b []byte) (int, error) {
 	s.mu.Lock()
+	// Set while it waits for the watch too, so Watch cannot take back stop.
+	s.reading = true
+	defer func() {
+		s.mu.Lock()
+		s.reading = false
+		s.mu.Unlock()
+	}()
 	if s.watching {
 		s.stop = true
 		for s.watching && len(s.pending) == 0 {
@@ -145,13 +152,8 @@ func (s *WatchedStream) Read(b []byte) (int, error) {
 		s.mu.Unlock()
 		return 0, err
 	}
-	s.reading = true
 	s.mu.Unlock()
-	n, err := s.ReadWriteCloser.Read(b)
-	s.mu.Lock()
-	s.reading = false
-	s.mu.Unlock()
-	return n, err
+	return s.ReadWriteCloser.Read(b)
 }
 
 // Close closes the stream and waits for a running watch to return, so nothing reads

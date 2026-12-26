@@ -100,6 +100,7 @@ func validateH2Head(head string) error {
 	if fields := strings.Fields(line); len(fields) != 3 {
 		return fmt.Errorf("invalid HTTP request: the request line %q is not METHOD target HTTP/2", strings.TrimSpace(line))
 	}
+	hasHost := false
 	for _, field := range strings.Split(rest, "\n") {
 		field = strings.TrimSuffix(field, "\r")
 		if field == "" {
@@ -109,9 +110,17 @@ func validateH2Head(head string) error {
 		if !ok {
 			return fmt.Errorf("invalid HTTP request: the field line %q has no colon", field)
 		}
-		if (strings.EqualFold(name, "authority") && strings.HasPrefix(field, ":") || strings.EqualFold(name, "host")) && strings.TrimSpace(value) != "" {
-			return nil
+		// :authority is a pseudo-header and Host a field; :host is neither.
+		origin := "host"
+		if strings.HasPrefix(field, ":") {
+			origin = "authority"
 		}
+		if strings.EqualFold(name, origin) && strings.TrimSpace(value) != "" {
+			hasHost = true
+		}
+	}
+	if hasHost {
+		return nil
 	}
 	if target := strings.Fields(line)[1]; strings.Contains(target, "://") {
 		return nil

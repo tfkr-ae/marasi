@@ -60,6 +60,11 @@ type ProtocolMuxListener struct {
 	// stopped is closed when the accept loop ends; stopErr is why.
 	stopped chan struct{}
 	stopErr error
+
+	// pendingMu guards pending, the connections being inspected, which is
+	// nil once Close took them.
+	pendingMu sync.Mutex
+	pending   map[net.Conn]struct{}
 }
 
 type acceptResult struct {
@@ -74,6 +79,7 @@ func NewProtocolMuxListener(listener net.Listener, tlsConfig *tls.Config) *Proto
 		inspected: make(chan acceptResult),
 		closed:    make(chan struct{}),
 		stopped:   make(chan struct{}),
+		pending:   make(map[net.Conn]struct{}),
 	}
 }
 
@@ -92,7 +98,33 @@ func (l *ProtocolMuxListener) Accept() (net.Conn, error) {
 // Close stops accepting, and closes connections still being inspected.
 func (l *ProtocolMuxListener) Close() error {
 	l.closeOnce.Do(func() { close(l.closed) })
-	return l.Listener.Close()
+	err := l.Listener.Close()
+	l.pendingMu.Lock()
+	pending := l.pending
+	l.pending = nil
+	l.pendingMu.Unlock()
+	for conn := range pending {
+		conn.Close()
+	}
+	return err
+}
+
+// startInspection notes conn so that Close closes it, and reports false when
+// the listener closed already.
+func (l *ProtocolMuxListener) startInspection(conn net.Conn) bool {
+	l.pendingMu.Lock()
+	defer l.pendingMu.Unlock()
+	if l.pending == nil {
+		return false
+	}
+	l.pending[conn] = struct{}{}
+	return true
+}
+
+func (l *ProtocolMuxListener) endInspection(conn net.Conn) {
+	l.pendingMu.Lock()
+	defer l.pendingMu.Unlock()
+	delete(l.pending, conn)
 }
 
 func (l *ProtocolMuxListener) acceptLoop() {
@@ -115,8 +147,13 @@ func (l *ProtocolMuxListener) acceptLoop() {
 		if l.WrapConn != nil {
 			rawConnection = l.WrapConn(rawConnection)
 		}
+		if !l.startInspection(rawConnection) {
+			rawConnection.Close()
+			continue
+		}
 		go func() {
 			conn, err := l.inspect(rawConnection)
+			l.endInspection(rawConnection)
 			if !l.deliver(acceptResult{conn: conn, err: err}) && conn != nil {
 				conn.Close()
 			}
