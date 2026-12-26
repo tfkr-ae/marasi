@@ -1,12 +1,18 @@
 // Package service is the HTTP control API for a running Marasi instance.
 //
-// Server serves the API. Client dials the instance Unix socket.
-// addRoutes registers the control handlers. Server also registers
+// Server serves the API. Client dials an instance's Unix socket, or its
+// network address when made by NewEndpointClient with a remote endpoint.
+// addRoutes registers most control handlers. Server also registers
 // /listener/, the /project/ routes (open, list, rename, duplicate and
-// delete), and GET /events.
+// delete), the /update and /upstream-proxy routes, GET /events and, once
+// EnableControlAddress has run, /service/control-listener/.
 // Project-bound handlers run only after admittingMux admits the request.
 //
-// GET /events is live and has no replay. Subscribe first, then read the row.
+// GET /events is live. A client that lost it resumes from a shared replay
+// buffer by sending the last id it saw, as Last-Event-ID or last_event_id,
+// and gets stream.reset when that id cannot be resumed from
+// (docs/adr/2026-11-07-the-event-stream-resumes-from-a-shared-replay-buffer.md).
+// Subscribe first, then read the row.
 // Traffic events can arrive before the matching row is persisted.
 // log.added follows a successful database insert.
 // Checkpoint events describe in-flight items, not stored rows.

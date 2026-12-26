@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +20,18 @@ import (
 	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
 )
+
+// eventID formats the id of the event at seq in run runID.
+func eventID(runID string, seq uint64) string {
+	return runID + "." + strconv.FormatUint(seq, 10)
+}
+
+// subscribe adds a subscriber that receives events from now on. If the
+// broadcaster is closed, the returned subscriber's queue is already closed.
+func (b *eventBroadcaster) subscribe() *eventSubscriber {
+	subscriber, _ := b.resume("")
+	return subscriber
+}
 
 func TestServiceEvents(t *testing.T) {
 	t.Parallel()
@@ -729,11 +742,6 @@ func TestEventBroadcaster(t *testing.T) {
 		broadcaster.unsubscribe(subscriber)
 		broadcaster.publishRequest(domain.ProxyRequest{})
 
-		select {
-		case <-subscriber.done:
-		default:
-			t.Fatal("\nwanted:\nsubscriber closed\ngot:\nsubscriber open")
-		}
 		if got := len(broadcaster.subscribers); got != 0 {
 			t.Fatalf("\nwanted:\n0 subscribers\ngot:\n%d", got)
 		}
@@ -759,15 +767,11 @@ func TestEventBroadcaster(t *testing.T) {
 			}
 		}
 
-		select {
-		case <-slow.done:
-		default:
-			t.Fatal("\nwanted:\noverflowed subscriber closed\ngot:\nsubscriber open")
+		if _, open := broadcaster.subscribers[slow]; open {
+			t.Fatal("\nwanted:\noverflowed subscriber removed\ngot:\nsubscriber still registered")
 		}
-		select {
-		case <-healthy.done:
-			t.Fatal("\nwanted:\nhealthy subscriber open\ngot:\nsubscriber closed")
-		default:
+		if _, open := broadcaster.subscribers[healthy]; !open {
+			t.Fatal("\nwanted:\nhealthy subscriber registered\ngot:\nsubscriber removed")
 		}
 		if got := len(broadcaster.subscribers); got != 1 {
 			t.Fatalf("\nwanted:\n1 subscriber\ngot:\n%d", got)

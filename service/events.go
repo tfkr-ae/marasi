@@ -3,6 +3,8 @@ package service
 import (
 	"cmp"
 	"encoding/json"
+	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -42,8 +44,7 @@ var droppedEvent = serviceEvent{name: "stream.dropped", data: []byte(`{"reason":
 
 // eventSubscriber is one live /events connection.
 type eventSubscriber struct {
-	events chan serviceEvent // buffered events for this subscriber
-	done   chan struct{}     // closed when the subscriber is removed
+	events chan serviceEvent // buffered events, closed when the subscriber is removed
 }
 
 // eventBroadcaster sends service events to live /events subscribers.
@@ -100,11 +101,6 @@ func (r *eventReplay) after(n int) []serviceEvent {
 	return events
 }
 
-// eventID formats the id of the event at seq in run runID.
-func eventID(runID string, seq uint64) string {
-	return runID + "." + strconv.FormatUint(seq, 10)
-}
-
 // eventResume is where a new subscriber starts.
 type eventResume struct {
 	replay   []serviceEvent // missed events to write before live ones
@@ -156,27 +152,16 @@ func newEventBroadcaster() *eventBroadcaster {
 	return &eventBroadcaster{subscribers: make(map[*eventSubscriber]struct{}), runID: processRunID}
 }
 
-// subscribe adds a subscriber that receives events from now on. If the
-// broadcaster is closed, the returned subscriber's channels are already closed.
-func (b *eventBroadcaster) subscribe() *eventSubscriber {
-	subscriber, _ := b.resume("")
-	return subscriber
-}
-
 // resume adds a subscriber positioned after lastEventID, which is empty for a
 // fresh subscribe. It reads the replay buffer and registers the subscriber
 // under one lock, so no event is missed or repeated between the replay and
 // the live queue. An id it cannot resume from gives a reset and no replay.
 func (b *eventBroadcaster) resume(lastEventID string) (*eventSubscriber, eventResume) {
-	subscriber := &eventSubscriber{
-		events: make(chan serviceEvent, eventQueueSize),
-		done:   make(chan struct{}),
-	}
+	subscriber := &eventSubscriber{events: make(chan serviceEvent, eventQueueSize)}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed {
 		close(subscriber.events)
-		close(subscriber.done)
 		return subscriber, eventResume{}
 	}
 	b.subscribers[subscriber] = struct{}{}
@@ -289,6 +274,7 @@ func (b *eventBroadcaster) publishResponse(response domain.ProxyResponse) {
 func (b *eventBroadcaster) publish(name string, payload any) {
 	data, err := json.Marshal(payload)
 	if err != nil {
+		fmt.Fprintf(os.Stderr, "encoding %s event: %v\n", name, err)
 		return
 	}
 
@@ -318,5 +304,4 @@ func (b *eventBroadcaster) removeLocked(subscriber *eventSubscriber) {
 	}
 	delete(b.subscribers, subscriber)
 	close(subscriber.events)
-	close(subscriber.done)
 }
