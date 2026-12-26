@@ -215,7 +215,7 @@ A request/response pair linked to a launchpad. The same pair can be an entry in 
 _Avoid_: item, member row, copy
 
 **Entry name**:
-What a launchpad entry is called in its launchpad. It starts as the pair's path with its query, belongs to the entry rather than the pair, and stays with the entry when it moves. An entry with no name is shown by its path.
+What a launchpad entry is called in its launchpad. It starts as the pair's path with its query, belongs to the entry rather than the pair, and stays with the entry when it moves. A researcher can rename an entry or clear its name. An entry with no name is shown by its path.
 _Avoid_: title, label, URL
 
 **Entry order**:

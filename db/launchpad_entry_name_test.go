@@ -1,6 +1,7 @@
 package db
 
 import (
+	"errors"
 	"maps"
 	"path/filepath"
 	"testing"
@@ -33,7 +34,7 @@ func assertEntryNames(t *testing.T, got, want map[uuid.UUID]string) {
 
 func setEntryName(t *testing.T, repo *Repository, launchpadID, requestID uuid.UUID, name string) {
 	t.Helper()
-	if _, err := repo.writer.Exec(`UPDATE launchpad_request SET name = ? WHERE launchpad_id = ? AND request_id = ?`, name, launchpadID, requestID); err != nil {
+	if err := repo.RenameLaunchpadEntry(launchpadID, requestID, name); err != nil {
 		t.Fatalf("naming entry %s: %v", requestID, err)
 	}
 }
@@ -95,6 +96,30 @@ func TestLaunchpadEntryName(t *testing.T) {
 			assertEntryNames(t, entryNames(t, repo, to), want)
 		}
 	})
+}
+
+func TestRenameLaunchpadEntryRefusals(t *testing.T) {
+	t.Parallel()
+	repo := setupTestDB(t)
+	pad, e := movePad(t, repo, 1)
+	other, outside := movePad(t, repo, 1)
+	want := entryNames(t, repo, pad)
+	wantOther := entryNames(t, repo, other)
+
+	for _, test := range []struct {
+		name         string
+		pad, request uuid.UUID
+	}{
+		{"a missing launchpad", uuid.New(), e[0]},
+		{"a missing pair", pad, uuid.New()},
+		{"an entry of another launchpad", pad, outside[0]},
+	} {
+		if err := repo.RenameLaunchpadEntry(test.pad, test.request, "Named"); !errors.Is(err, domain.ErrLaunchpadNotLinked) {
+			t.Errorf("%s: RenameLaunchpadEntry() error = %v, want ErrLaunchpadNotLinked", test.name, err)
+		}
+	}
+	assertEntryNames(t, entryNames(t, repo, pad), want)
+	assertEntryNames(t, entryNames(t, repo, other), wantOther)
 }
 
 // entryNameMigrationVersion is the migration that names launchpad entries.

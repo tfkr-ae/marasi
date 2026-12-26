@@ -42,6 +42,7 @@ var launchpadLaunchReadTimeout time.Duration
 var launchpadGetQuery string
 var launchpadGetExclude []string
 var launchpadGetOrderBy string
+var launchpadRenameName string
 var launchpadMoveBefore string
 var launchpadMoveTarget string
 var launchpadSearchQuery string
@@ -95,9 +96,11 @@ func init() {
 	launchpadLaunchCmd.Flags().BoolVar(&launchpadLaunchRaw, "raw", false, "Send exact unparsed bytes directly to --host or --connection without HTTP parsing, framing validation, Content-Length recalculation, extensions, or Checkpoint")
 	launchpadLaunchCmd.Flags().StringVar(&launchpadLaunchConnection, "connection", "", "UUID of an open global launch connection to reuse (from marasi launchpad connection open). Cannot be combined with --host, --port, --tls, --sni, --alpn, or --scheme")
 	launchpadLaunchCmd.Flags().DurationVar(&launchpadLaunchReadTimeout, "read-timeout", 0, "Bound response reading for --raw launches (Go duration, e.g. 500ms, 2s, or 0s for write-only). Requires --raw")
+	launchpadRenameCmd.Flags().StringVar(&launchpadRenameName, "name", "", "Entry name; an empty value clears it")
+	launchpadRenameCmd.MarkFlagRequired("name")
 	launchpadMoveCmd.Flags().StringVar(&launchpadMoveBefore, "before", "", "UUID of the entry to place the moved entries before. If omitted, they go after the last entry")
 	launchpadMoveCmd.Flags().StringVar(&launchpadMoveTarget, "target", "", "UUID of the launchpad to move the entries to. If omitted, the entries stay in their launchpad")
-	launchpadCmd.AddCommand(launchpadCreateCmd, launchpadListCmd, launchpadGetCmd, launchpadSearchCmd, launchpadUpdateCmd, launchpadDeleteCmd, launchpadLinkCmd, launchpadUnlinkCmd, launchpadMoveCmd, launchpadLaunchCmd, launchpadPendingCmd, launchpadStatusCmd, launchpadCancelCmd, launchpadConnectionCmd)
+	launchpadCmd.AddCommand(launchpadCreateCmd, launchpadListCmd, launchpadGetCmd, launchpadSearchCmd, launchpadUpdateCmd, launchpadDeleteCmd, launchpadLinkCmd, launchpadUnlinkCmd, launchpadRenameCmd, launchpadMoveCmd, launchpadLaunchCmd, launchpadPendingCmd, launchpadStatusCmd, launchpadCancelCmd, launchpadConnectionCmd)
 	rootCmd.AddCommand(launchpadCmd)
 }
 
@@ -142,8 +145,8 @@ launchpad gains goes last.
 only the entries that match it. See marasi traffic list --help for the fields.
 
 With --json each entry also has a name, which belongs to the entry in this
-launchpad and starts as the pair's path with its query. It is empty when the
-entry has no name.`,
+launchpad and starts as the pair's path with its query. Set it with marasi
+launchpad rename. It is empty when the entry has no name.`,
 	Example: `  marasi launchpad get UUID -q 'response_body:"token" AND status_code >= 500'`,
 	Args:    cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -262,6 +265,31 @@ var launchpadUnlinkCmd = &cobra.Command{
 			return err
 		}
 		return runLaunchpadCommand(cmd, http.MethodDelete, path+requestID, "unlinking launchpad request", "unlink", nil)
+	},
+}
+
+var launchpadRenameCmd = &cobra.Command{
+	Use:   "rename UUID REQUEST_UUID",
+	Short: "Rename a launchpad entry",
+	Long: `Set the name of one entry of a launchpad. The name belongs to the entry in
+this launchpad, so the same pair keeps its name in any other launchpad. It is
+stored exactly as given. --name "" clears it, and clients then show the pair's
+path. To rename the launchpad itself, use marasi launchpad update.
+
+With --json the command writes the control API body:
+{"launchpad_id","request_id","name"}.`,
+	Example: `  marasi launchpad rename UUID REQUEST_UUID --name "Login as admin"`,
+	Args:    cobra.ExactArgs(2),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		path, err := serviceIDPath("/launchpad/", args[0], "/link/")
+		if err != nil {
+			return err
+		}
+		requestID, err := parseServiceID(args[1])
+		if err != nil {
+			return err
+		}
+		return runLaunchpadCommand(cmd, http.MethodPost, path+requestID, "renaming launchpad entry", "rename", launchpadRequest{Name: &launchpadRenameName})
 	},
 }
 
@@ -643,6 +671,8 @@ func runLaunchpadCommand(cmd *cobra.Command, method, path, operation, action str
 		return writeLaunchpadLinkChanged(cmd, response, "linked to")
 	case "unlink":
 		return writeLaunchpadLinkChanged(cmd, response, "unlinked from")
+	case "rename":
+		return writeLaunchpadLinkChanged(cmd, response, "renamed in")
 	case "move":
 		return writeLaunchpadEntriesMoved(cmd, response)
 	default:
@@ -663,7 +693,7 @@ func writeLaunchpadChanged(cmd *cobra.Command, response []byte, done string) err
 	return err
 }
 
-// writeLaunchpadLinkChanged reports a linked or unlinked request on stderr.
+// writeLaunchpadLinkChanged reports a linked, unlinked or renamed request on stderr.
 // done is the past tense with its preposition, such as "linked to".
 func writeLaunchpadLinkChanged(cmd *cobra.Command, response []byte, done string) error {
 	var result struct {
