@@ -11,12 +11,9 @@ import (
 )
 
 type stubWaypointRepository struct {
-	items     map[string]string
-	getCalls  int
-	createErr error
-	updateErr error
-	deleteErr error
-	getErrAt  int
+	items    map[string]string
+	getCalls int
+	getErrAt int
 }
 
 func (repo *stubWaypointRepository) GetWaypoints() ([]*domain.Waypoint, error) {
@@ -37,9 +34,6 @@ func (repo *stubWaypointRepository) GetWaypoints() ([]*domain.Waypoint, error) {
 }
 
 func (repo *stubWaypointRepository) CreateWaypoint(hostname, override string) error {
-	if repo.createErr != nil {
-		return repo.createErr
-	}
 	if _, exists := repo.items[hostname]; exists {
 		return domain.ErrWaypointAlreadyExists
 	}
@@ -59,9 +53,6 @@ func (repo *stubWaypointRepository) CreateOrUpdateWaypoint(hostname, override st
 }
 
 func (repo *stubWaypointRepository) UpdateWaypoint(hostname, override string) (bool, error) {
-	if repo.updateErr != nil {
-		return false, repo.updateErr
-	}
 	current, exists := repo.items[hostname]
 	if !exists {
 		return false, domain.ErrNoWaypointForHostname
@@ -74,9 +65,6 @@ func (repo *stubWaypointRepository) UpdateWaypoint(hostname, override string) (b
 }
 
 func (repo *stubWaypointRepository) DeleteWaypoint(hostname string) error {
-	if repo.deleteErr != nil {
-		return repo.deleteErr
-	}
 	if _, exists := repo.items[hostname]; !exists {
 		return domain.ErrNoWaypointForHostname
 	}

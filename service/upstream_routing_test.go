@@ -1,7 +1,6 @@
 package service
 
 import (
-	"bufio"
 	"context"
 	"crypto/sha1"
 	"crypto/tls"
@@ -9,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -256,7 +254,7 @@ end`, service.origin.URL+"/lua")
 		service.mustCall(t, http.MethodPost, "/extension/"+workshop+"/call", `{"function":"fetch"}`)
 
 		// WebSocket.
-		if status := service.upgrade(t, "/ws"); status != http.StatusSwitchingProtocols {
+		if status := service.upgradeAt(t, service.originHost(), "/ws"); status != http.StatusSwitchingProtocols {
 			t.Fatalf("\nwanted:\n101\ngot:\n%d", status)
 		}
 
@@ -302,24 +300,6 @@ func countCarried(fake *upstreamtest.Proxy, text string) int {
 		count += strings.Count(string(tunnel.Sent()), text)
 	}
 	return count
-}
-
-// upgrade sends a WebSocket upgrade for path on the origin through the
-// listener and returns the response status.
-func (s *upstreamProxyService) upgrade(t *testing.T, path string) int {
-	t.Helper()
-	conn, err := net.Dial("tcp", s.address)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
-	fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n", s.origin.URL+path, s.originHost())
-	response, err := http.ReadResponse(bufio.NewReader(conn), nil)
-	if err != nil {
-		t.Fatalf("reading the upgrade response: %v", err)
-	}
-	return response.StatusCode
 }
 
 // serviceStatus is the upstream proxy part of GET /service/status.

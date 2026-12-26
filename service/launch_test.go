@@ -257,16 +257,7 @@ func TestLaunchControlAPI(t *testing.T) {
 		); err != nil {
 			t.Fatalf("installing pipeline: %v", err)
 		}
-		listener, err := proxy.GetListener("127.0.0.1", "0")
-		if err != nil {
-			t.Fatalf("creating proxy listener: %v", err)
-		}
-		serveResult := make(chan error, 1)
-		go func() { serveResult <- proxy.Serve(listener) }()
-		t.Cleanup(func() {
-			_ = proxy.CloseTransport()
-			<-serveResult
-		})
+		serveProjectProxy(t, proxy)
 		launchpad, err := proxy.LaunchpadRepo.CreateLaunchpad("Login", "")
 		if err != nil {
 			t.Fatalf("creating launchpad: %v", err)

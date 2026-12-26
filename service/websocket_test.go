@@ -602,23 +602,7 @@ func TestWebSocketMessageList(t *testing.T) {
 		if message.ID != item.ID || message.Payload != "ZHJvcCBtZQ==" || message.Metadata["dropped"] != true {
 			t.Fatalf("\nwanted:\nstored dropped frame with held ID and original payload\ngot:\n%s", dropped)
 		}
-		deadline := time.Now().Add(30 * time.Second)
-		for time.Now().Before(deadline) {
-			res, err := http.Get(path + "?limit=1")
-			if err != nil {
-				t.Fatalf("reading dropped message: %v", err)
-			}
-			body, err := io.ReadAll(res.Body)
-			res.Body.Close()
-			if err != nil {
-				t.Fatalf("reading dropped page: %v", err)
-			}
-			if string(body) == fmt.Sprintf(`{"items":[%s],"next_cursor":"%s","index":{"complete":true}}`+"\n", dropped, item.ID) {
-				return
-			}
-			time.Sleep(time.Millisecond)
-		}
-		t.Fatalf("dropped websocket.message was not saved: %s", dropped)
+		waitForPage(t, "?limit=1", fmt.Sprintf(`{"items":[%s],"next_cursor":"%s","index":{"complete":true}}`+"\n", dropped, item.ID))
 	})
 }
 
@@ -704,15 +688,7 @@ func TestWebSocketInject(t *testing.T) {
 
 	t.Run("should reject malformed input and distinguish missing from non-live connections", func(t *testing.T) {
 		for _, body := range []string{`{}`, `null`, `{"direction":"client"}`, `{"direction":"sideways","opcode":1}`, `{"direction":"client","opcode":-1}`, `{"direction":"client","opcode":16}`, `{"direction":"client","opcode":1.5}`, `{"direction":"client","opcode":null}`, `{"direction":null,"opcode":1}`, `{"direction":"client","opcode":1,"payload":null}`, `{"direction":"client","opcode":1,"payload":"bad!"}`, `{"direction":"client","opcode":1,"payload":[1,2]}`, `{"direction":"client","opcode":1,"extra":true}`, `{"direction":"client","opcode":1} {}`} {
-			response, err := http.Post(control.URL+path, "application/json", strings.NewReader(body))
-			if err != nil {
-				t.Fatalf("posting %s: %v", body, err)
-			}
-			got, err := io.ReadAll(response.Body)
-			response.Body.Close()
-			if err != nil || response.StatusCode != http.StatusBadRequest || string(got) != "{\"error\":\"invalid_websocket_request\"}\n" {
-				t.Fatalf("\nwanted:\n400 invalid_websocket_request for %s\ngot:\n%d %s, %v", body, response.StatusCode, got, err)
-			}
+			assertWebSocketInjectError(t, control.URL+path, body, http.StatusBadRequest, "invalid_websocket_request")
 		}
 		assertWebSocketInjectError(t, control.URL+"/websocket/not-a-uuid/inject", `{}`, http.StatusBadRequest, "bad_request")
 		assertWebSocketInjectError(t, control.URL+"/websocket/"+uuid.New().String()+"/inject", `{"direction":"client","opcode":1}`, http.StatusNotFound, "not_found")
@@ -1054,7 +1030,7 @@ func assertWebSocketInjectError(t *testing.T, endpoint, request string, status i
 	defer response.Body.Close()
 	body, err := io.ReadAll(response.Body)
 	if err != nil || response.StatusCode != status || string(body) != fmt.Sprintf(`{"error":%q}`+"\n", code) {
-		t.Fatalf("\nwanted:\n%d %s\ngot:\n%d %s, %v", status, code, response.StatusCode, body, err)
+		t.Fatalf("\nwanted:\n%d %s for %s\ngot:\n%d %s, %v", status, code, request, response.StatusCode, body, err)
 	}
 }
 

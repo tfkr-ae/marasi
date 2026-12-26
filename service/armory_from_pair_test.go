@@ -86,7 +86,7 @@ func TestArmoryTemplateFromPair(t *testing.T) {
 
 	t.Run("should refuse a run on the template until it has a payload position", func(t *testing.T) {
 		template := create(t, pairID.String())
-		body := `{"raw_template":` + jsonString(template.RawTemplate) + `,"attack_type":"harpoon","wordlists":["w"]}`
+		body := `{"raw_template":` + mustJSON(t, template.RawTemplate) + `,"attack_type":"harpoon","wordlists":["w"]}`
 		response := requestControlAPI(server, http.MethodPost, "/armory/run/validate", body)
 		if !strings.Contains(response.Body.String(), "requires at least one payload position") {
 			t.Fatalf("\nwanted:\nrequires at least one payload position\ngot:\n%d %s", response.Code, response.Body)
@@ -107,9 +107,4 @@ func TestArmoryTemplateFromPair(t *testing.T) {
 			t.Fatalf("\nwanted:\n400\ngot:\n%d %s", response.Code, response.Body)
 		}
 	})
-}
-
-func jsonString(value string) string {
-	encoded, _ := json.Marshal(value)
-	return string(encoded)
 }

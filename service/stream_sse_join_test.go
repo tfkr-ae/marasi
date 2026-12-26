@@ -263,16 +263,7 @@ func TestJoinedSSEResponseRoute_LiveAndProjectSwitch(t *testing.T) {
 		); err != nil {
 			t.Fatalf("installing pipeline: %v", err)
 		}
-		listener, err := proxy.GetListener("127.0.0.1", "0")
-		if err != nil {
-			t.Fatalf("listening: %v", err)
-		}
-		served := make(chan error, 1)
-		go func() { served <- proxy.Serve(listener) }()
-		t.Cleanup(func() {
-			_ = proxy.CloseTransport()
-			<-served
-		})
+		listener := serveProjectProxy(t, proxy)
 
 		proxyURL, err := url.Parse("http://" + listener.Addr().String())
 		if err != nil {

@@ -148,7 +148,7 @@ func TestArmoryTemplateFromStreamedPair(t *testing.T) {
 	t.Run("should be accepted as a run template once a position is added", func(t *testing.T) {
 		template := create(t, clientStreaming)
 		withPosition := strings.Replace(template.RawTemplate, `{"x"}`, `{"@@x@@"}`, 1)
-		body := `{"raw_template":` + jsonString(withPosition) + `,"framing":"grpc","attack_type":"harpoon","wordlists":["w"]}`
+		body := `{"raw_template":` + mustJSON(t, withPosition) + `,"framing":"grpc","attack_type":"harpoon","wordlists":["w"]}`
 		response := requestControlAPI(server, http.MethodPost, "/armory/run/validate", body)
 		if response.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", response.Code, response.Body)

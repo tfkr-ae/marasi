@@ -4,6 +4,7 @@ import (
 	"maps"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -79,7 +80,7 @@ func TestTrafficGRPCStatus(t *testing.T) {
 		} {
 			_, body := p.get(t, "/traffic?q="+url.QueryEscape(query))
 			got := body.ids()
-			slices.SortFunc(got, func(a, b uuid.UUID) int { return compareUUID(a, b) })
+			slices.SortFunc(got, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
 			if !slices.Equal(got, want) {
 				t.Fatalf("%s\nwanted:\n%v\ngot:\n%v", query, want, got)
 			}

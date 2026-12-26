@@ -74,15 +74,7 @@ func startScriptedTCPOrigin(t *testing.T, handler func(net.Conn)) (string, int) 
 			}(conn)
 		}
 	}()
-	host, portStr, err := net.SplitHostPort(ln.Addr().String())
-	if err != nil {
-		t.Fatalf("splitting origin addr: %v", err)
-	}
-	port, err := strconv.Atoi(portStr)
-	if err != nil {
-		t.Fatalf("parsing origin port: %v", err)
-	}
-	return host, port
+	return splitOriginAddr(t, ln.Addr().String())
 }
 
 func TestLaunchConnectionControlAPI(t *testing.T) {
@@ -324,16 +316,7 @@ func TestLaunchConnectionControlAPI(t *testing.T) {
 		); err != nil {
 			t.Fatalf("WithOptions: %v", err)
 		}
-		listener, err := proxy.GetListener("127.0.0.1", "0")
-		if err != nil {
-			t.Fatalf("GetListener: %v", err)
-		}
-		serveDone := make(chan error, 1)
-		go func() { serveDone <- proxy.Serve(listener) }()
-		t.Cleanup(func() {
-			_ = proxy.CloseTransport()
-			<-serveDone
-		})
+		serveProjectProxy(t, proxy)
 
 		subscriber := server.events.subscribe()
 		defer server.events.unsubscribe(subscriber)

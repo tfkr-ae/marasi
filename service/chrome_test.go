@@ -421,14 +421,6 @@ func TestChromeLockCancellation(t *testing.T) {
 func assertQuietChromeArgs(t *testing.T, recorded string) {
 	t.Helper()
 	args := strings.Split(strings.TrimSpace(recorded), "\n")
-	has := func(arg string) bool {
-		for _, a := range args {
-			if a == arg {
-				return true
-			}
-		}
-		return false
-	}
 
 	var disableFeatures []string
 	for _, a := range args {
@@ -468,7 +460,7 @@ func assertQuietChromeArgs(t *testing.T, recorded string) {
 		"--disable-search-engine-choice-screen",
 		"--proxy-bypass-list=<-loopback>",
 	} {
-		if !has(want) {
+		if !slices.Contains(args, want) {
 			t.Errorf("\nwanted argument:\n%s\ngot:\n%s", want, recorded)
 		}
 	}
@@ -487,7 +479,7 @@ func assertQuietChromeArgs(t *testing.T, recorded string) {
 		"--disable-popup-blocking",
 		"--use-mock-keychain",
 	} {
-		if has(unwanted) {
+		if slices.Contains(args, unwanted) {
 			t.Errorf("\nwanted no argument:\n%s\ngot:\n%s", unwanted, recorded)
 		}
 	}

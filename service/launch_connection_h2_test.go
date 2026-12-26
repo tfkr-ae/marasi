@@ -49,14 +49,7 @@ func startScriptedH2Origin(t *testing.T, useTLS bool, alpn []string) *scriptedH2
 	}
 	t.Cleanup(func() { ln.Close() })
 
-	host, portStr, err := net.SplitHostPort(ln.Addr().String())
-	if err != nil {
-		t.Fatalf("splitting origin addr: %v", err)
-	}
-	port, err := strconv.Atoi(portStr)
-	if err != nil {
-		t.Fatalf("parsing origin port: %v", err)
-	}
+	host, port := splitOriginAddr(t, ln.Addr().String())
 	origin := &scriptedH2Origin{
 		host:       host,
 		port:       port,

@@ -92,6 +92,23 @@ func awaitTargetPrepared(t *testing.T, lifecycle *ProjectLifecycle) func() {
 	}
 }
 
+// serveProjectProxy serves proxy on a new loopback listener. When the test ends
+// it closes the transport and leaves the project to its lifecycle.
+func serveProjectProxy(t *testing.T, proxy *marasi.Proxy) net.Listener {
+	t.Helper()
+	listener, err := proxy.GetListener("127.0.0.1", "0")
+	if err != nil {
+		t.Fatalf("creating proxy listener: %v", err)
+	}
+	served := make(chan error, 1)
+	go func() { served <- proxy.Serve(listener) }()
+	t.Cleanup(func() {
+		_ = proxy.CloseTransport()
+		<-served
+	})
+	return listener
+}
+
 func holdPendingWebSocket(t *testing.T, proxy *marasi.Proxy) func() {
 	t.Helper()
 	id, err := uuid.NewV7()

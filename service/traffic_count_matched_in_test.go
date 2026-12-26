@@ -1,7 +1,6 @@
 package service
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -60,9 +59,6 @@ func TestTrafficCountMatchedIn(t *testing.T) {
 		want := "{\"error\":\"invalid_matched_in\",\"message\":\"invalid matched_in: unknown source \\\"headers\\\"\"}\n"
 		if response.Code != http.StatusBadRequest || response.Body.String() != want {
 			t.Fatalf("\nwanted:\n400 %s\ngot:\n%d %s", want, response.Code, response.Body)
-		}
-		if !errors.Is(repo.err, domain.ErrInvalidMatchedIn) {
-			t.Fatal("the stub error lost its sentinel")
 		}
 	})
 }

@@ -72,13 +72,10 @@ func TestTrafficBulkMetadataAPI(t *testing.T) {
 		id := p.insertPair(t, "GET")
 		subscriber := p.server.events.subscribe()
 		defer p.server.events.unsubscribe(subscriber)
-		for _, key := range []string{"has_note"} {
-			for _, op := range []string{`"value":1`, `"clear":true`} {
-				body := fmt.Sprintf(`{"selection":{"ids":[%q]},"key":%q,%s}`, id, key, op)
-				response := requestControlAPI(p.server, http.MethodPost, "/traffic/bulk/metadata", body)
-				want := fmt.Sprintf(`{"error":"invalid_metadata_key","message":"invalid metadata key: %s is written only by Marasi"}`, `\"`+key+`\"`)
-				assertControlAPIResponse(t, response, http.StatusBadRequest, want+"\n")
-			}
+		for _, op := range []string{`"value":1`, `"clear":true`} {
+			body := fmt.Sprintf(`{"selection":{"ids":[%q]},"key":"has_note",%s}`, id, op)
+			response := requestControlAPI(p.server, http.MethodPost, "/traffic/bulk/metadata", body)
+			assertControlAPIResponse(t, response, http.StatusBadRequest, `{"error":"invalid_metadata_key","message":"invalid metadata key: \"has_note\" is written only by Marasi"}`+"\n")
 		}
 		if events := drainEvents(subscriber); len(events) != 0 {
 			t.Fatalf("\nwanted:\nno events\ngot:\n%v", eventSummary(events))

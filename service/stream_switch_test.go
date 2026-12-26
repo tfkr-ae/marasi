@@ -59,16 +59,7 @@ func TestProjectLifecycle_StreamedPairs(t *testing.T) {
 		); err != nil {
 			t.Fatalf("installing the pipeline: %v", err)
 		}
-		listener, err := proxy.GetListener("127.0.0.1", "0")
-		if err != nil {
-			t.Fatalf("creating the proxy listener: %v", err)
-		}
-		served := make(chan error, 1)
-		go func() { served <- proxy.Serve(listener) }()
-		t.Cleanup(func() {
-			_ = proxy.CloseTransport()
-			<-served
-		})
+		listener := serveProjectProxy(t, proxy)
 		proxyAddr := listener.Addr().String()
 		client := &http.Client{Transport: &http2.Transport{
 			AllowHTTP: true,

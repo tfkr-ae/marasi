@@ -31,6 +31,26 @@ func newProjectOpenServer(t *testing.T) (*Server, *ProjectLifecycle, string, str
 	return server, lifecycle, dir, current
 }
 
+// waitForProjectPause waits until an Open has paused project work.
+func waitForProjectPause(t *testing.T, lifecycle *ProjectLifecycle) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
+		release, err := lifecycle.Admit(ctx)
+		cancel()
+		if errors.Is(err, context.DeadlineExceeded) {
+			return
+		}
+		if release != nil {
+			release()
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("open did not pause project work")
+		}
+	}
+}
+
 func projectOpenBody(path string) string {
 	return fmt.Sprintf(`{"path":%q}`, path)
 }
@@ -226,6 +246,7 @@ func TestProjectOpen(t *testing.T) {
 		if err != nil {
 			t.Fatalf("admitting in-flight work: %v", err)
 		}
+		defer release()
 
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -238,21 +259,7 @@ func TestProjectOpen(t *testing.T) {
 			openResult <- response
 		}()
 		waitPrepared()
-		deadline := time.Now().Add(30 * time.Second)
-		for {
-			admitCtx, admitCancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
-			extra, admitErr := lifecycle.Admit(admitCtx)
-			admitCancel()
-			if errors.Is(admitErr, context.DeadlineExceeded) {
-				break
-			}
-			if extra != nil {
-				extra()
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("open did not pause project work")
-			}
-		}
+		waitForProjectPause(t, lifecycle)
 
 		responseID, holdDone := startCheckpointHTTPResponseHold(t, lifecycle.proxy)
 		waitForCheckpointItems(t, lifecycle.proxy, 1)
@@ -330,26 +337,17 @@ func TestProjectOpen(t *testing.T) {
 		if err != nil {
 			t.Fatalf("admitting work: %v", err)
 		}
+		defer release()
 		ctx, cancel := context.WithCancel(context.Background())
 		request := httptest.NewRequest(http.MethodPost, "/project/open", strings.NewReader(projectOpenBody(target))).WithContext(ctx)
 		response := httptest.NewRecorder()
+		waitPrepared := awaitTargetPrepared(t, lifecycle)
 		done := make(chan struct{})
 		go func() {
 			server.ServeHTTP(response, request)
 			close(done)
 		}()
-		deadline := time.Now().Add(30 * time.Second)
-		for {
-			if _, err := os.Stat(target); err == nil {
-				break
-			}
-			if time.Now().After(deadline) {
-				cancel()
-				release()
-				t.Fatal("target was not prepared")
-			}
-			time.Sleep(time.Millisecond)
-		}
+		waitPrepared()
 		cancel()
 		select {
 		case <-done:
@@ -412,28 +410,14 @@ func TestProjectOpen(t *testing.T) {
 		if err != nil {
 			t.Fatalf("admitting work: %v", err)
 		}
+		defer release()
 		waitPrepared := awaitTargetPrepared(t, lifecycle)
 		openResult := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
 			openResult <- requestControlAPI(server, http.MethodPost, "/project/open", projectOpenBody(target))
 		}()
 		waitPrepared()
-		deadline := time.Now().Add(30 * time.Second)
-		for {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
-			extra, err := lifecycle.Admit(ctx)
-			cancel()
-			if errors.Is(err, context.DeadlineExceeded) {
-				break
-			}
-			if extra != nil {
-				extra()
-			}
-			if time.Now().After(deadline) {
-				release()
-				t.Fatal("open did not pause project work")
-			}
-		}
+		waitForProjectPause(t, lifecycle)
 		createResult := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
 			createResult <- requestControlAPI(server, http.MethodPost, "/launchpad", `{"name":"During"}`)
@@ -619,6 +603,7 @@ func TestProjectEvents(t *testing.T) {
 		if err != nil {
 			t.Fatalf("admitting work: %v", err)
 		}
+		defer release()
 		events := make(chan string, 1)
 		go func() {
 			var frame string
@@ -643,21 +628,12 @@ func TestProjectEvents(t *testing.T) {
 				return
 			}
 		}()
+		waitPrepared := awaitTargetPrepared(t, lifecycle)
 		result := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
 			result <- requestControlAPI(server, http.MethodPost, "/project/open", projectOpenBody(target))
 		}()
-		deadline := time.Now().Add(30 * time.Second)
-		for {
-			if _, err := os.Stat(target); err == nil {
-				break
-			}
-			if time.Now().After(deadline) {
-				release()
-				t.Fatal("target was not prepared")
-			}
-			time.Sleep(time.Millisecond)
-		}
+		waitPrepared()
 		status := requestControlAPI(server, http.MethodGet, "/service/status", "")
 		wantCurrent := fmt.Sprintf("{\"status\":\"running\",\"version\":\"dev\",\"api\":1,\"channel\":null,\"instance\":\"default\",\"project\":%q,\"proxy_listener\":null,\"restart_required\":false,\"upstream_proxy\":\"\",\"upstream_proxy_configured\":true,\"control_listener\":null,\"os\":\""+runtime.GOOS+"\",\"run_id\":\""+server.RunID()+"\"}\n", current)
 		if status.Body.String() != wantCurrent {

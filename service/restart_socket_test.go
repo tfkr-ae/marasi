@@ -165,9 +165,8 @@ func TestServiceRestartKeepsListenerSockets(t *testing.T) {
 	})
 
 	t.Run("should keep the proxy and control sockets bound while the successor starts", func(t *testing.T) {
-		var restart *socketRestart
 		started := false
-		restart = newSocketRestart(t, func(_ context.Context, handover Handover) (Successor, error) {
+		restart := newSocketRestart(t, func(_ context.Context, handover Handover) (Successor, error) {
 			started = true
 			assertAddressHeld(t, "proxy listener", *handover.ProxyListener)
 			assertAddressHeld(t, "control listener network address", *handover.ControlListener)
@@ -184,9 +183,8 @@ func TestServiceRestartKeepsListenerSockets(t *testing.T) {
 	})
 
 	t.Run("should release handed-over sockets and retry by address when the successor rejects socket handover", func(t *testing.T) {
-		var restart *socketRestart
 		attempts := 0
-		restart = newSocketRestart(t, func(_ context.Context, handover Handover) (Successor, error) {
+		restart := newSocketRestart(t, func(_ context.Context, handover Handover) (Successor, error) {
 			attempts++
 			if attempts == 1 {
 				if handover.ProxyListenerSocket == nil || handover.ControlListenerSocket == nil {
@@ -215,9 +213,8 @@ func TestServiceRestartKeepsListenerSockets(t *testing.T) {
 	})
 
 	t.Run("should rebind both addresses on rollback when the retry after rejected socket handover fails", func(t *testing.T) {
-		var restart *socketRestart
 		attempts := 0
-		restart = newSocketRestart(t, func(_ context.Context, handover Handover) (Successor, error) {
+		restart := newSocketRestart(t, func(_ context.Context, handover Handover) (Successor, error) {
 			attempts++
 			if attempts == 1 {
 				return Successor{}, &RestartError{Log: "successor.log", Err: ErrSocketHandoverRejected}
