@@ -11,19 +11,10 @@ import (
 	"github.com/tfkr-ae/marasi/domain"
 )
 
-func armoryTestUUID(t *testing.T) uuid.UUID {
-	t.Helper()
-	id, err := uuid.NewV7()
-	if err != nil {
-		t.Fatalf("creating uuid: %v", err)
-	}
-	return id
-}
-
 func armoryTestTemplate(t *testing.T, repo *Repository, name string) *domain.ArmoryTemplate {
 	t.Helper()
 	template := &domain.ArmoryTemplate{
-		ID:          armoryTestUUID(t),
+		ID:          uuid.Must(uuid.NewV7()),
 		Name:        name,
 		Description: "Test description",
 		RawTemplate: "GET /?value={{.value}} HTTP/1.1\r\nHost: marasi.app\r\n\r\n",
@@ -37,7 +28,7 @@ func armoryTestTemplate(t *testing.T, repo *Repository, name string) *domain.Arm
 func armoryTestRun(t *testing.T, repo *Repository, template *domain.ArmoryTemplate) *domain.ArmoryRun {
 	t.Helper()
 	run := &domain.ArmoryRun{
-		ID:               armoryTestUUID(t),
+		ID:               uuid.Must(uuid.NewV7()),
 		TemplateID:       template.ID,
 		TemplateSnapshot: template.RawTemplate,
 		UseHTTPS:         true,
@@ -123,7 +114,7 @@ func TestArmoryRepo_TemplateNotFound(t *testing.T) {
 	repo, teardown := setupTestDB(t)
 	defer teardown()
 
-	template := &domain.ArmoryTemplate{ID: armoryTestUUID(t), Name: "Missing"}
+	template := &domain.ArmoryTemplate{ID: uuid.Must(uuid.NewV7()), Name: "Missing"}
 	if _, err := repo.GetArmoryTemplate(template.ID); !errors.Is(err, domain.ErrArmoryTemplateNotFound) {
 		t.Fatalf("expected ErrArmoryTemplateNotFound, got %v", err)
 	}
@@ -248,8 +239,8 @@ func TestArmoryRepo_RunForeignKey(t *testing.T) {
 	defer teardown()
 
 	run := &domain.ArmoryRun{
-		ID:               armoryTestUUID(t),
-		TemplateID:       armoryTestUUID(t),
+		ID:               uuid.Must(uuid.NewV7()),
+		TemplateID:       uuid.Must(uuid.NewV7()),
 		TemplateSnapshot: "GET / HTTP/1.1\r\nHost: marasi.app\r\n\r\n",
 		Wordlists:        []string{},
 		Status:           domain.ArmoryRunDraft,
@@ -267,7 +258,7 @@ func TestArmoryRepo_RunNotFound(t *testing.T) {
 	repo, teardown := setupTestDB(t)
 	defer teardown()
 
-	run := &domain.ArmoryRun{ID: armoryTestUUID(t), Status: domain.ArmoryRunFailed}
+	run := &domain.ArmoryRun{ID: uuid.Must(uuid.NewV7()), Status: domain.ArmoryRunFailed}
 	if err := repo.UpdateArmoryRun(run); err == nil || !strings.Contains(err.Error(), "not found") {
 		t.Fatalf("expected not found update error, got %v", err)
 	}
@@ -377,12 +368,12 @@ func TestArmoryRepo_EntryForeignKeys(t *testing.T) {
 	template := armoryTestTemplate(t, repo, "Template")
 	run := armoryTestRun(t, repo, template)
 
-	err := repo.CreateArmoryEntry(&domain.ArmoryEntry{RunID: run.ID, RequestID: armoryTestUUID(t)})
+	err := repo.CreateArmoryEntry(&domain.ArmoryEntry{RunID: run.ID, RequestID: uuid.Must(uuid.NewV7())})
 	if err == nil || !strings.Contains(err.Error(), "FOREIGN KEY constraint failed") {
 		t.Fatalf("expected request foreign key error, got %v", err)
 	}
 
-	err = repo.CreateArmoryEntry(&domain.ArmoryEntry{RunID: armoryTestUUID(t), RequestID: testRequest(t, repo, nil)})
+	err = repo.CreateArmoryEntry(&domain.ArmoryEntry{RunID: uuid.Must(uuid.NewV7()), RequestID: testRequest(t, repo, nil)})
 	if err == nil || !strings.Contains(err.Error(), "FOREIGN KEY constraint failed") {
 		t.Fatalf("expected run foreign key error, got %v", err)
 	}

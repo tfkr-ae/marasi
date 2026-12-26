@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 	"github.com/tfkr-ae/marasi/domain"
 )
@@ -24,7 +25,7 @@ func TestArmoryRepo_Framing(t *testing.T) {
 		defer teardown()
 
 		template := &domain.ArmoryTemplate{
-			ID:          armoryTestUUID(t),
+			ID:          uuid.Must(uuid.NewV7()),
 			Name:        "gRPC",
 			RawTemplate: "POST /test.Echo/Say HTTP/2\r\n:authority: marasi.app\r\ncontent-type: application/grpc\r\n\r\n--- message ---\n1:LEN {\"a\"}\n",
 			Framing:     "grpc",
@@ -51,7 +52,7 @@ func TestArmoryRepo_Framing(t *testing.T) {
 
 		run := armoryTestRun(t, repo, template)
 		run.TemplateFraming = "grpc"
-		run.ID = armoryTestUUID(t)
+		run.ID = uuid.Must(uuid.NewV7())
 		if err := repo.CreateArmoryRun(run); err != nil {
 			t.Fatalf("creating armory run: %v", err)
 		}
@@ -77,7 +78,7 @@ func TestArmoryRepo_Framing(t *testing.T) {
 		if err != nil {
 			t.Fatalf("migrating to %d: %v", armoryFramingMigrationVersion-1, err)
 		}
-		id := armoryTestUUID(t)
+		id := uuid.Must(uuid.NewV7())
 		if _, err := conn.Exec(`INSERT INTO armory_template (id, name, description, raw_template) VALUES (?, 'Old', '', 'GET / HTTP/1.1')`, id); err != nil {
 			t.Fatalf("inserting an old template: %v", err)
 		}

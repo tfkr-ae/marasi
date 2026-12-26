@@ -17,6 +17,7 @@ import (
 	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
+	"google.golang.org/protobuf/encoding/protowire"
 )
 
 type streamQueryProject struct {
@@ -31,24 +32,12 @@ type streamQueryProject struct {
 	baseTime    time.Time
 }
 
-func testProtoLenField(fieldNum byte, s string) []byte {
-	out := []byte{(fieldNum << 3) | 2}
-	n := len(s)
-	for n >= 0x80 {
-		out = append(out, byte(n)|0x80)
-		n >>= 7
-	}
-	out = append(out, byte(n))
-	return append(out, s...)
+func testProtoLenField(fieldNum protowire.Number, s string) []byte {
+	return protowire.AppendString(protowire.AppendTag(nil, fieldNum, protowire.BytesType), s)
 }
 
-func testProtoVarintField(fieldNum byte, v uint64) []byte {
-	out := []byte{fieldNum << 3}
-	for v >= 0x80 {
-		out = append(out, byte(v)|0x80)
-		v >>= 7
-	}
-	return append(out, byte(v))
+func testProtoVarintField(fieldNum protowire.Number, v uint64) []byte {
+	return protowire.AppendVarint(protowire.AppendTag(nil, fieldNum, protowire.VarintType), v)
 }
 
 func setupStreamQueryProject(t *testing.T) *streamQueryProject {

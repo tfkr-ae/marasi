@@ -53,20 +53,10 @@ func receiveInterceptionResult(t *testing.T, result <-chan error) error {
 	}
 }
 
-func newInterceptionTestMessageID(t *testing.T) uuid.UUID {
-	t.Helper()
-
-	id, err := uuid.NewV7()
-	if err != nil {
-		t.Fatalf("creating message UUID: %v", err)
-	}
-	return id
-}
-
 func TestInterceptor_ResolveModifiesMessage(t *testing.T) {
 	interceptor := NewInterceptor()
 	message := &Message{
-		ID:           newInterceptionTestMessageID(t),
+		ID:           uuid.Must(uuid.NewV7()),
 		ConnectionID: uuid.New(),
 		Opcode:       OpText,
 		Payload:      []byte("original"),
@@ -129,7 +119,7 @@ func TestInterceptor_ResolveModifiesMessage(t *testing.T) {
 func TestInterceptor_ResolveDropsMessage(t *testing.T) {
 	interceptor := NewInterceptor()
 	message := &Message{
-		ID:           newInterceptionTestMessageID(t),
+		ID:           uuid.Must(uuid.NewV7()),
 		ConnectionID: uuid.New(),
 		Opcode:       OpText,
 		Payload:      []byte("drop me"),
@@ -157,8 +147,8 @@ func TestInterceptor_ResolveDropsMessage(t *testing.T) {
 
 func TestInterceptor_ResolvesConnectionsIndependently(t *testing.T) {
 	interceptor := NewInterceptor()
-	first := &Message{ID: newInterceptionTestMessageID(t), ConnectionID: uuid.New()}
-	second := &Message{ID: newInterceptionTestMessageID(t), ConnectionID: uuid.New()}
+	first := &Message{ID: uuid.Must(uuid.NewV7()), ConnectionID: uuid.New()}
+	second := &Message{ID: uuid.Must(uuid.NewV7()), ConnectionID: uuid.New()}
 
 	firstNotified, firstResult := startTestInterception(interceptor, first)
 	secondNotified, secondResult := startTestInterception(interceptor, second)
@@ -188,9 +178,9 @@ func TestInterceptor_ResolvesConnectionsIndependently(t *testing.T) {
 
 func TestInterceptor_PendingReturnsUUIDV7Order(t *testing.T) {
 	interceptor := NewInterceptor()
-	first := &Message{ID: newInterceptionTestMessageID(t), ConnectionID: uuid.New()}
-	second := &Message{ID: newInterceptionTestMessageID(t), ConnectionID: uuid.New()}
-	third := &Message{ID: newInterceptionTestMessageID(t), ConnectionID: uuid.New()}
+	first := &Message{ID: uuid.Must(uuid.NewV7()), ConnectionID: uuid.New()}
+	second := &Message{ID: uuid.Must(uuid.NewV7()), ConnectionID: uuid.New()}
+	third := &Message{ID: uuid.Must(uuid.NewV7()), ConnectionID: uuid.New()}
 
 	thirdNotified, thirdResult := startTestInterception(interceptor, third)
 	receiveInterceptedMessage(t, thirdNotified)
@@ -235,7 +225,7 @@ func TestInterceptor_PendingReturnsUUIDV7Order(t *testing.T) {
 
 func TestInterceptor_RejectsDuplicateAndUnknownMessages(t *testing.T) {
 	interceptor := NewInterceptor()
-	message := &Message{ID: newInterceptionTestMessageID(t), ConnectionID: uuid.New()}
+	message := &Message{ID: uuid.Must(uuid.NewV7()), ConnectionID: uuid.New()}
 
 	notified, result := startTestInterception(interceptor, message)
 	receiveInterceptedMessage(t, notified)
@@ -261,9 +251,9 @@ func TestInterceptor_RejectsDuplicateAndUnknownMessages(t *testing.T) {
 func TestInterceptor_CancelConnection(t *testing.T) {
 	interceptor := NewInterceptor()
 	connectionID := uuid.New()
-	first := &Message{ID: newInterceptionTestMessageID(t), ConnectionID: connectionID}
-	second := &Message{ID: newInterceptionTestMessageID(t), ConnectionID: connectionID}
-	other := &Message{ID: newInterceptionTestMessageID(t), ConnectionID: uuid.New()}
+	first := &Message{ID: uuid.Must(uuid.NewV7()), ConnectionID: connectionID}
+	second := &Message{ID: uuid.Must(uuid.NewV7()), ConnectionID: connectionID}
+	other := &Message{ID: uuid.Must(uuid.NewV7()), ConnectionID: uuid.New()}
 
 	firstNotified, firstResult := startTestInterception(interceptor, first)
 	secondNotified, secondResult := startTestInterception(interceptor, second)
@@ -317,8 +307,8 @@ func TestInterceptor_CancelConnection(t *testing.T) {
 
 func TestInterceptor_CancelAll(t *testing.T) {
 	interceptor := NewInterceptor()
-	first := &Message{ID: newInterceptionTestMessageID(t), ConnectionID: uuid.New()}
-	second := &Message{ID: newInterceptionTestMessageID(t), ConnectionID: uuid.New()}
+	first := &Message{ID: uuid.Must(uuid.NewV7()), ConnectionID: uuid.New()}
+	second := &Message{ID: uuid.Must(uuid.NewV7()), ConnectionID: uuid.New()}
 
 	firstNotified, firstResult := startTestInterception(interceptor, first)
 	secondNotified, secondResult := startTestInterception(interceptor, second)
