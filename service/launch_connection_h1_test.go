@@ -55,7 +55,7 @@ func TestLaunchConnectionControlAPI_NormalH1(t *testing.T) {
 		subscriber := server.events.subscribe()
 		defer server.events.unsubscribe(subscriber)
 
-		openResp := requestLaunchpad(server, http.MethodPost, "/launch/connection",
+		openResp := requestControlAPI(server, http.MethodPost, "/launch/connection",
 			`{"host":"`+host+`","port":`+strconv.Itoa(port)+`,"tls":false}`)
 		if openResp.Code != http.StatusOK {
 			t.Fatalf("open: %d %s", openResp.Code, openResp.Body.String())
@@ -72,12 +72,12 @@ func TestLaunchConnectionControlAPI_NormalH1(t *testing.T) {
 		h2Req := base64.StdEncoding.EncodeToString([]byte("GET /h2 HTTP/2\r\n:authority: h2.internal\r\n\r\n"))
 
 		// HTTP/2 text on default TCP/TLS launch connection -> 400 invalid_launchpad_request.
-		assertControlRefusal(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
+		assertControlRefusal(t, requestControlAPI(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
 			`{"raw":"`+h2Req+`","mode":"normal","connection_id":"`+opened.ID.String()+`"}`),
 			http.StatusBadRequest, "invalid_launchpad_request")
 
 		// Unknown connection_id on normal launch -> 404 not_found.
-		assertControlRefusal(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
+		assertControlRefusal(t, requestControlAPI(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
 			`{"raw":"`+normalReq+`","connection_id":"`+uuid.New().String()+`"}`),
 			http.StatusNotFound, "not_found")
 
@@ -87,7 +87,7 @@ func TestLaunchConnectionControlAPI_NormalH1(t *testing.T) {
 		<-started
 
 		// Concurrent normal launch while busy -> 409 connection_busy.
-		assertControlRefusal(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
+		assertControlRefusal(t, requestControlAPI(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
 			`{"raw":"`+normalReq+`","connection_id":"`+opened.ID.String()+`"}`),
 			http.StatusConflict, "connection_busy")
 
@@ -112,7 +112,7 @@ func TestLaunchConnectionControlAPI_NormalH1(t *testing.T) {
 		waitForConnectionClosedEvent(t, subscriber, opened.ID, "origin_closed")
 
 		// Subsequent normal launch on closed connection -> 409 connection_closed.
-		assertControlRefusal(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
+		assertControlRefusal(t, requestControlAPI(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
 			`{"raw":"`+normalReq+`","connection_id":"`+opened.ID.String()+`"}`),
 			http.StatusConflict, "connection_closed")
 	})

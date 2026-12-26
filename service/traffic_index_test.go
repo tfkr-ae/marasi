@@ -197,7 +197,7 @@ func (pacer *indexPacer) indexedPairs(path string) int {
 // countIndexComplete returns index.complete from GET /traffic/count.
 func countIndexComplete(t *testing.T, server *Server) bool {
 	t.Helper()
-	response := requestListener(t, server, http.MethodGet, "/traffic/count", "")
+	response := requestControlAPI(server, http.MethodGet, "/traffic/count", "")
 	if response.Code != http.StatusOK {
 		t.Fatalf("counting traffic: %d %s", response.Code, response.Body.String())
 	}
@@ -214,7 +214,7 @@ func countIndexComplete(t *testing.T, server *Server) bool {
 
 func listIndexComplete(t *testing.T, server *Server) bool {
 	t.Helper()
-	response := requestListener(t, server, http.MethodGet, "/traffic?limit=1", "")
+	response := requestControlAPI(server, http.MethodGet, "/traffic?limit=1", "")
 	if response.Code != http.StatusOK {
 		t.Fatalf("listing traffic: %d %s", response.Code, response.Body.String())
 	}
@@ -309,7 +309,7 @@ func TestTrafficIndexBuild(t *testing.T) {
 		if got := nextIndexEvent(subscriber, 200*time.Millisecond); got != "" {
 			t.Fatalf("\nwanted:\nno second event\ngot:\n%s", got)
 		}
-		response := requestListener(t, server, http.MethodGet, "/traffic?q=%22legacy+body+7.%22", "")
+		response := requestControlAPI(server, http.MethodGet, "/traffic?q=%22legacy+body+7.%22", "")
 		if got := listedPaths(t, response.Body.Bytes()); got != "/item/7" {
 			t.Fatalf("\nwanted:\nthe legacy pair found by its text\ngot:\n%d %s", response.Code, response.Body.String())
 		}

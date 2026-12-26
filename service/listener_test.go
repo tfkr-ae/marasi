@@ -1253,7 +1253,7 @@ func TestListenerInterfaces(t *testing.T) {
 			}, nil
 		})
 
-		response := requestListener(t, server, http.MethodGet, "/listener/interfaces", "")
+		response := requestControlAPI(server, http.MethodGet, "/listener/interfaces", "")
 
 		want := `{"items":[` +
 			`{"address":"10.0.0.5","family":"ipv4","interface":"eth0"},` +
@@ -1286,7 +1286,7 @@ func TestListenerInterfaces(t *testing.T) {
 	t.Run("should leave out link-local, multicast and unspecified addresses and interfaces that are down", func(t *testing.T) {
 		server := newServer(macHost)
 
-		response := requestListener(t, server, http.MethodGet, "/listener/interfaces", "")
+		response := requestControlAPI(server, http.MethodGet, "/listener/interfaces", "")
 
 		want := `{"items":[` +
 			`{"address":"10.1.26.31","family":"ipv4","interface":"en0"},` +
@@ -1303,7 +1303,7 @@ func TestListenerInterfaces(t *testing.T) {
 		server := newServer(macHost)
 
 		for _, query := range []string{"all=true", "all=1"} {
-			response := requestListener(t, server, http.MethodGet, "/listener/interfaces?"+query, "")
+			response := requestControlAPI(server, http.MethodGet, "/listener/interfaces?"+query, "")
 
 			want := `{"items":[` +
 				`{"address":"10.1.26.31","family":"ipv4","interface":"en0"},` +
@@ -1328,8 +1328,8 @@ func TestListenerInterfaces(t *testing.T) {
 	t.Run("should filter with all=false", func(t *testing.T) {
 		server := newServer(macHost)
 
-		filtered := requestListener(t, server, http.MethodGet, "/listener/interfaces", "").Body.String()
-		response := requestListener(t, server, http.MethodGet, "/listener/interfaces?all=false", "")
+		filtered := requestControlAPI(server, http.MethodGet, "/listener/interfaces", "").Body.String()
+		response := requestControlAPI(server, http.MethodGet, "/listener/interfaces?all=false", "")
 
 		if response.Code != http.StatusOK || response.Body.String() != filtered {
 			t.Fatalf("\nwanted:\n200 %s\ngot:\n%d %s", filtered, response.Code, response.Body.String())
@@ -1339,9 +1339,9 @@ func TestListenerInterfaces(t *testing.T) {
 	t.Run("should fail with invalid_listener_request when all is not a bool", func(t *testing.T) {
 		server := newServer(macHost)
 
-		response := requestListener(t, server, http.MethodGet, "/listener/interfaces?all=yes", "")
+		response := requestControlAPI(server, http.MethodGet, "/listener/interfaces?all=yes", "")
 
-		assertListenerError(t, response, http.StatusBadRequest, "invalid_listener_request")
+		assertControlAPIError(t, response, http.StatusBadRequest, "invalid_listener_request")
 	})
 
 	t.Run("should list an IPv4-mapped address as IPv4", func(t *testing.T) {
@@ -1349,7 +1349,7 @@ func TestListenerInterfaces(t *testing.T) {
 			return []hostInterface{{name: "eth0", flags: up, addrs: []net.Addr{&net.IPNet{IP: net.ParseIP("10.0.0.5"), Mask: net.CIDRMask(8, 32)}}}}, nil
 		})
 
-		response := requestListener(t, server, http.MethodGet, "/listener/interfaces", "")
+		response := requestControlAPI(server, http.MethodGet, "/listener/interfaces", "")
 
 		want := `{"items":[{"address":"10.0.0.5","family":"ipv4","interface":"eth0"}]}` + "\n"
 		if response.Code != http.StatusOK || response.Body.String() != want {
@@ -1360,7 +1360,7 @@ func TestListenerInterfaces(t *testing.T) {
 	t.Run("should return an empty list when the machine has no addresses", func(t *testing.T) {
 		server := newServer(func() ([]hostInterface, error) { return nil, nil })
 
-		response := requestListener(t, server, http.MethodGet, "/listener/interfaces", "")
+		response := requestControlAPI(server, http.MethodGet, "/listener/interfaces", "")
 
 		if want := "{\"items\":[]}\n"; response.Code != http.StatusOK || response.Body.String() != want {
 			t.Fatalf("\nwanted:\n200 %s\ngot:\n%d %s", want, response.Code, response.Body.String())
@@ -1370,15 +1370,15 @@ func TestListenerInterfaces(t *testing.T) {
 	t.Run("should fail with internal_server_error when the interfaces cannot be read", func(t *testing.T) {
 		server := newServer(func() ([]hostInterface, error) { return nil, errors.New("route socket closed") })
 
-		response := requestListener(t, server, http.MethodGet, "/listener/interfaces", "")
+		response := requestControlAPI(server, http.MethodGet, "/listener/interfaces", "")
 
-		assertListenerError(t, response, http.StatusInternalServerError, "internal_server_error")
+		assertControlAPIError(t, response, http.StatusInternalServerError, "internal_server_error")
 	})
 
 	t.Run("should allow only GET", func(t *testing.T) {
 		server := newServer(func() ([]hostInterface, error) { return nil, nil })
 
-		response := requestListener(t, server, http.MethodPost, "/listener/interfaces", "")
+		response := requestControlAPI(server, http.MethodPost, "/listener/interfaces", "")
 
 		if response.Code != http.StatusMethodNotAllowed || response.Header().Get("Allow") != http.MethodGet {
 			t.Fatalf("\nwanted:\n405 Allow GET\ngot:\n%d Allow %s", response.Code, response.Header().Get("Allow"))
@@ -1388,7 +1388,7 @@ func TestListenerInterfaces(t *testing.T) {
 	t.Run("should read this machine's interfaces by default, loopback included", func(t *testing.T) {
 		server := NewServer(nil, &statusListener{status: ListenerStatus{Status: ListenerInactive}}, nil, func() {}, "dev", "default", "scratchpad")
 
-		response := requestListener(t, server, http.MethodGet, "/listener/interfaces", "")
+		response := requestControlAPI(server, http.MethodGet, "/listener/interfaces", "")
 
 		var body struct {
 			Items []ListenerInterface `json:"items"`

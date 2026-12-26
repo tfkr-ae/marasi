@@ -31,7 +31,7 @@ func TestExtensionControlRoutes(t *testing.T) {
 
 		response := requestControlAPI(server, http.MethodGet, "/extension", "")
 		assertControlAPIResponse(t, response, http.StatusOK, `{"items":[]}`+"\n")
-		assertNoExtensionEvent(t, subscriber)
+		assertNoEvent(t, subscriber)
 	})
 
 	t.Run("should list loaded runtimes by id without lua settings logs or core", func(t *testing.T) {
@@ -93,7 +93,7 @@ func TestExtensionControlRoutes(t *testing.T) {
 		response := requestControlAPI(server, http.MethodGet, "/extension/"+id.String(), "")
 		want := `{"id":"01937d13-9632-7f84-add5-14ec2c2c7f43","name":"workshop","enabled":true,"author":"TenSoon","description":"Workshop","source_url":"marasi-internal","updated_at":"2026-09-19T10:00:00Z","lua_content":"print(\"hi\")","settings":{"theme":"dark"},"ui_code":"","version":""}` + "\n"
 		assertControlAPIResponse(t, response, http.StatusOK, want)
-		assertNoExtensionEvent(t, subscriber)
+		assertNoEvent(t, subscriber)
 	})
 
 	t.Run("should get the web component ui_code and version from the running lua globals", func(t *testing.T) {
@@ -190,7 +190,7 @@ version = "2"`})
 		response := requestControlAPI(server, http.MethodGet, "/extension/"+id.String()+"/logs", "")
 		want := `{"items":[{"time":"2026-09-19T10:00:00Z","text":"first"},{"time":"2026-09-19T10:00:01Z","text":"second"}]}` + "\n"
 		assertControlAPIResponse(t, response, http.StatusOK, want)
-		assertNoExtensionEvent(t, subscriber)
+		assertNoEvent(t, subscriber)
 	})
 
 	t.Run("should return empty print logs as an empty items array", func(t *testing.T) {
@@ -324,7 +324,7 @@ end`)
 				if len(runtime.Logs) != len(oldLogs) {
 					t.Fatalf("\nwanted:\nprint logs to survive failed eval\ngot:\n%d logs", len(runtime.Logs))
 				}
-				assertNoExtensionEvent(t, subscriber)
+				assertNoEvent(t, subscriber)
 			})
 		}
 	})
@@ -372,7 +372,7 @@ end`)
 
 		response := requestControlAPI(server, http.MethodGet, "/extension/"+id.String()+"/settings", "")
 		assertControlAPIResponse(t, response, http.StatusOK, `{"settings":{"theme":"dark"}}`+"\n")
-		assertNoExtensionEvent(t, subscriber)
+		assertNoEvent(t, subscriber)
 	})
 
 	t.Run("should encode missing settings as an empty object envelope", func(t *testing.T) {
@@ -529,7 +529,7 @@ end`
 					response := requestControlAPI(server, request.method, request.path, request.body)
 					assertControlAPIResponse(t, response, status, `{"error":"`+code+`"}`+"\n")
 				}
-				assertNoExtensionEvent(t, subscriber)
+				assertNoEvent(t, subscriber)
 			})
 		}
 	})
@@ -581,7 +581,7 @@ end`
 			response := requestControlAPI(server, http.MethodPost, "/extension/"+runtime.Data.ID.String()+"/settings", body)
 			assertControlAPIResponse(t, response, http.StatusBadRequest, `{"error":"invalid_extension_request"}`+"\n")
 		}
-		assertNoExtensionEvent(t, subscriber)
+		assertNoEvent(t, subscriber)
 	})
 
 	t.Run("should reject missing and malformed ids when reading settings", func(t *testing.T) {
@@ -623,7 +623,7 @@ end`
 			response := requestControlAPI(server, http.MethodPost, "/extension/"+runtime.Data.ID.String(), body)
 			assertControlAPIResponse(t, response, http.StatusBadRequest, `{"error":"invalid_extension_request"}`+"\n")
 		}
-		assertNoExtensionEvent(t, subscriber)
+		assertNoEvent(t, subscriber)
 	})
 
 	t.Run("should call a global function and return called without publishing", func(t *testing.T) {
@@ -649,7 +649,7 @@ end`)
 		if got := runtime.GetGlobal("processed"); got != float64(0) {
 			t.Fatalf("\nwanted:\nprocessRequest left uncalled\ngot:\n%v", got)
 		}
-		assertNoExtensionEvent(t, subscriber)
+		assertNoEvent(t, subscriber)
 	})
 
 	t.Run("should push json args in order and treat omitted args as none", func(t *testing.T) {
@@ -726,7 +726,7 @@ end`)
 			response := requestControlAPI(server, http.MethodPost, "/extension/"+runtime.Data.ID.String()+"/call", body)
 			assertControlAPIResponse(t, response, http.StatusBadRequest, `{"error":"invalid_extension_request"}`+"\n")
 		}
-		assertNoExtensionEvent(t, subscriber)
+		assertNoEvent(t, subscriber)
 	})
 
 	t.Run("should persist enabled, update the runtime, return the list item, and publish", func(t *testing.T) {
@@ -858,7 +858,7 @@ end`)
 			response := requestControlAPI(server, http.MethodPost, "/extension/"+runtime.Data.ID.String()+"/enable", body)
 			assertControlAPIResponse(t, response, http.StatusBadRequest, `{"error":"invalid_extension_request"}`+"\n")
 		}
-		assertNoExtensionEvent(t, subscriber)
+		assertNoEvent(t, subscriber)
 	})
 }
 
@@ -1113,15 +1113,6 @@ func getExtensionDetail(t *testing.T, server *Server, id uuid.UUID) extensionDet
 		t.Fatalf("decoding extension: %v", err)
 	}
 	return detail
-}
-
-func assertNoExtensionEvent(t *testing.T, subscriber *eventSubscriber) {
-	t.Helper()
-	select {
-	case event := <-subscriber.events:
-		t.Fatalf("\nwanted:\nno event\ngot:\n%s %s", event.name, event.data)
-	default:
-	}
 }
 
 func preparedWorkshop(t *testing.T, lua string) (domain.ExtensionRepository, *extensions.Runtime) {

@@ -382,7 +382,7 @@ func TestListenerEvents(t *testing.T) {
 		stream, reader := connectEventStream(t, httpServer.URL)
 		defer stream.Body.Close()
 
-		startedResponse := requestListener(t, server, http.MethodPost, "/listener/start", `{"address":"127.0.0.1","port":0}`)
+		startedResponse := requestControlAPI(server, http.MethodPost, "/listener/start", `{"address":"127.0.0.1","port":0}`)
 		if startedResponse.Code != http.StatusOK {
 			t.Fatalf("starting listener: %d %s", startedResponse.Code, startedResponse.Body.String())
 		}
@@ -396,21 +396,21 @@ func TestListenerEvents(t *testing.T) {
 			t.Fatalf("splitting active listener endpoint: %v", err)
 		}
 		activeEndpoint := fmt.Sprintf(`{"address":"127.0.0.1","port":%s}`, activePort)
-		requestListener(t, server, http.MethodPost, "/listener/update", activeEndpoint)
-		requestListener(t, server, http.MethodPost, "/listener/start", activeEndpoint)
+		requestControlAPI(server, http.MethodPost, "/listener/update", activeEndpoint)
+		requestControlAPI(server, http.MethodPost, "/listener/start", activeEndpoint)
 		occupied, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatalf("occupying listener endpoint: %v", err)
 		}
 		defer occupied.Close()
-		requestListener(t, server, http.MethodPost, "/listener/update", fmt.Sprintf(`{"address":"127.0.0.1","port":%d}`, occupied.Addr().(*net.TCPAddr).Port))
-		updatedResponse := requestListener(t, server, http.MethodPost, "/listener/update", `{"address":"127.0.0.1","port":0}`)
+		requestControlAPI(server, http.MethodPost, "/listener/update", fmt.Sprintf(`{"address":"127.0.0.1","port":%d}`, occupied.Addr().(*net.TCPAddr).Port))
+		updatedResponse := requestControlAPI(server, http.MethodPost, "/listener/update", `{"address":"127.0.0.1","port":0}`)
 		var updated ListenerStatus
 		if err := json.Unmarshal(updatedResponse.Body.Bytes(), &updated); err != nil {
 			t.Fatalf("decoding listener update: %v", err)
 		}
-		requestListener(t, server, http.MethodPost, "/listener/stop", "")
-		requestListener(t, server, http.MethodPost, "/listener/stop", "")
+		requestControlAPI(server, http.MethodPost, "/listener/stop", "")
+		requestControlAPI(server, http.MethodPost, "/listener/stop", "")
 
 		want := []string{
 			fmt.Sprintf("event: listener.started\ndata: {\"status\":\"active\",\"proxy_listener\":%q}\n\n", address),
@@ -444,11 +444,11 @@ func TestListenerEvents(t *testing.T) {
 		defer httpServer.Close()
 		stream, reader := connectEventStream(t, httpServer.URL)
 		defer stream.Body.Close()
-		requestListener(t, server, http.MethodPost, "/listener/start", `{"address":"127.0.0.1","port":0}`)
+		requestControlAPI(server, http.MethodPost, "/listener/start", `{"address":"127.0.0.1","port":0}`)
 		readEventFrame(t, reader)
 		proxy.cleanupErr = errors.New("closing WebSockets failed")
 
-		response := requestListener(t, server, http.MethodPost, "/listener/stop", "")
+		response := requestControlAPI(server, http.MethodPost, "/listener/stop", "")
 		if response.Code != http.StatusOK || response.Body.String() != "{\"status\":\"inactive\",\"proxy_listener\":null}\n" {
 			t.Fatalf("\nwanted:\n200 inactive listener\ngot:\n%d %s", response.Code, response.Body.String())
 		}
@@ -467,11 +467,11 @@ func TestListenerEvents(t *testing.T) {
 		defer httpServer.Close()
 		stream, reader := connectEventStream(t, httpServer.URL)
 		defer stream.Body.Close()
-		requestListener(t, server, http.MethodPost, "/listener/start", `{"address":"127.0.0.1","port":0}`)
+		requestControlAPI(server, http.MethodPost, "/listener/start", `{"address":"127.0.0.1","port":0}`)
 		readEventFrame(t, reader)
 		proxy.cleanupErr = errors.New("closing WebSockets failed")
 
-		response := requestListener(t, server, http.MethodPost, "/listener/update", `{"address":"127.0.0.1","port":0}`)
+		response := requestControlAPI(server, http.MethodPost, "/listener/update", `{"address":"127.0.0.1","port":0}`)
 		if response.Code != http.StatusOK {
 			t.Fatalf("updating listener: %d %s", response.Code, response.Body.String())
 		}
@@ -530,12 +530,12 @@ func TestListenerEvents(t *testing.T) {
 		defer httpServer.Close()
 		stream, reader := connectEventStream(t, httpServer.URL)
 		defer stream.Body.Close()
-		requestListener(t, server, http.MethodPost, "/listener/start", `{"address":"127.0.0.1","port":0}`)
+		requestControlAPI(server, http.MethodPost, "/listener/start", `{"address":"127.0.0.1","port":0}`)
 		readEventFrame(t, reader)
 		old := <-proxy.served
 		updateDone := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
-			updateDone <- requestListener(t, server, http.MethodPost, "/listener/update", `{"address":"127.0.0.1","port":0}`)
+			updateDone <- requestControlAPI(server, http.MethodPost, "/listener/update", `{"address":"127.0.0.1","port":0}`)
 		}()
 		<-secondBind
 		if err := old.Close(); err != nil {

@@ -29,15 +29,15 @@ func TestUpstreamProxyControlRoutes(t *testing.T) {
 		subscriber := server.events.subscribe()
 		defer server.events.unsubscribe(subscriber)
 
-		assertChromeResponse(t, requestChrome(server, http.MethodGet, "/upstream-proxy", ""), http.StatusOK, `{"items":[],"selected":"","configured":true}`+"\n")
-		assertNoChromeEvent(t, subscriber)
+		assertControlAPIResponse(t, requestControlAPI(server, http.MethodGet, "/upstream-proxy", ""), http.StatusOK, `{"items":[],"selected":"","configured":true}`+"\n")
+		assertNoEvent(t, subscriber)
 
 		body := upstreamProxyBody(t, map[string]any{"name": "burp", "url": "http://alice:s3cret@127.0.0.1:8080", "ca": testUpstreamProxyCAPEM(t)})
 		want := `{"items":[{"name":"burp","scheme":"http","host":"127.0.0.1","port":8080,"has_credentials":true,"has_ca":true}]}`
-		assertChromeResponse(t, requestChrome(server, http.MethodPost, "/upstream-proxy", body), http.StatusOK, want+"\n")
-		assertChromeEvent(t, subscriber, "upstream_proxy.added", want)
-		assertChromeResponse(t, requestChrome(server, http.MethodGet, "/upstream-proxy", ""), http.StatusOK, listing(want))
-		assertNoChromeEvent(t, subscriber)
+		assertControlAPIResponse(t, requestControlAPI(server, http.MethodPost, "/upstream-proxy", body), http.StatusOK, want+"\n")
+		assertEvent(t, subscriber, "upstream_proxy.added", want)
+		assertControlAPIResponse(t, requestControlAPI(server, http.MethodGet, "/upstream-proxy", ""), http.StatusOK, listing(want))
+		assertNoEvent(t, subscriber)
 	})
 
 	t.Run("should accept http https and socks5 with and without credentials", func(t *testing.T) {
@@ -47,7 +47,7 @@ func TestUpstreamProxyControlRoutes(t *testing.T) {
 			{"tls", "https://bob@proxy.example:443"},
 			{"jump", "socks5://user:pass@[::1]:1080"},
 		} {
-			response := requestChrome(server, http.MethodPost, "/upstream-proxy", upstreamProxyBody(t, map[string]any{"name": entry.name, "url": entry.url}))
+			response := requestControlAPI(server, http.MethodPost, "/upstream-proxy", upstreamProxyBody(t, map[string]any{"name": entry.name, "url": entry.url}))
 			if response.Code != http.StatusOK {
 				t.Fatalf("\nwanted:\n200 for %s\ngot:\n%d %s", entry.url, response.Code, response.Body.String())
 			}
@@ -56,7 +56,7 @@ func TestUpstreamProxyControlRoutes(t *testing.T) {
 			`{"name":"plain","scheme":"http","host":"proxy.internal","port":3128,"has_credentials":false,"has_ca":false},` +
 			`{"name":"tls","scheme":"https","host":"proxy.example","port":443,"has_credentials":true,"has_ca":false},` +
 			`{"name":"jump","scheme":"socks5","host":"::1","port":1080,"has_credentials":true,"has_ca":false}]}` + "\n"
-		assertChromeResponse(t, requestChrome(server, http.MethodGet, "/upstream-proxy", ""), http.StatusOK, listing(strings.TrimSuffix(want, "\n")))
+		assertControlAPIResponse(t, requestControlAPI(server, http.MethodGet, "/upstream-proxy", ""), http.StatusOK, listing(strings.TrimSuffix(want, "\n")))
 	})
 
 	t.Run("should refuse invalid names urls and CAs without an event", func(t *testing.T) {
@@ -81,65 +81,65 @@ func TestUpstreamProxyControlRoutes(t *testing.T) {
 			{"name": "burp", "url": "http://127.0.0.1:8080", "ca": "not a pem"},
 			{"name": "burp", "url": "http://127.0.0.1:8080", "ca": "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"},
 		} {
-			response := requestChrome(server, http.MethodPost, "/upstream-proxy", upstreamProxyBody(t, body))
+			response := requestControlAPI(server, http.MethodPost, "/upstream-proxy", upstreamProxyBody(t, body))
 			assertUpstreamProxyRefusal(t, response, http.StatusBadRequest, "invalid_upstream_proxy")
 		}
 		for _, body := range []string{``, `null`, `{}`, `{"name":"burp"}`, `{"url":"http://127.0.0.1:8080"}`, `{"name":"burp","url":"http://127.0.0.1:8080","extra":1}`, `{"name":"burp","url":"http://127.0.0.1:8080"} {}`} {
-			assertUpstreamProxyRefusal(t, requestChrome(server, http.MethodPost, "/upstream-proxy", body), http.StatusBadRequest, "invalid_upstream_proxy")
+			assertUpstreamProxyRefusal(t, requestControlAPI(server, http.MethodPost, "/upstream-proxy", body), http.StatusBadRequest, "invalid_upstream_proxy")
 		}
-		assertNoChromeEvent(t, subscriber)
-		assertChromeResponse(t, requestChrome(server, http.MethodGet, "/upstream-proxy", ""), http.StatusOK, `{"items":[],"selected":"","configured":true}`+"\n")
+		assertNoEvent(t, subscriber)
+		assertControlAPIResponse(t, requestControlAPI(server, http.MethodGet, "/upstream-proxy", ""), http.StatusOK, `{"items":[],"selected":"","configured":true}`+"\n")
 	})
 
 	t.Run("should refuse a duplicate name", func(t *testing.T) {
 		server := newChromeHTTPServer(t, ListenerStatus{Status: ListenerInactive})
 		body := upstreamProxyBody(t, map[string]any{"name": "burp", "url": "http://127.0.0.1:8080"})
-		if response := requestChrome(server, http.MethodPost, "/upstream-proxy", body); response.Code != http.StatusOK {
+		if response := requestControlAPI(server, http.MethodPost, "/upstream-proxy", body); response.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", response.Code, response.Body.String())
 		}
 		subscriber := server.events.subscribe()
 		defer server.events.unsubscribe(subscriber)
 		other := upstreamProxyBody(t, map[string]any{"name": "burp", "url": "socks5://127.0.0.1:1080"})
-		assertUpstreamProxyRefusal(t, requestChrome(server, http.MethodPost, "/upstream-proxy", other), http.StatusConflict, "upstream_proxy_already_exists")
-		assertNoChromeEvent(t, subscriber)
+		assertUpstreamProxyRefusal(t, requestControlAPI(server, http.MethodPost, "/upstream-proxy", other), http.StatusConflict, "upstream_proxy_already_exists")
+		assertNoEvent(t, subscriber)
 	})
 
 	t.Run("should update the url and the CA and remove the CA", func(t *testing.T) {
 		server := newChromeHTTPServer(t, ListenerStatus{Status: ListenerInactive})
 		subscriber := server.events.subscribe()
 		defer server.events.unsubscribe(subscriber)
-		requestChrome(server, http.MethodPost, "/upstream-proxy", upstreamProxyBody(t, map[string]any{"name": "burp", "url": "http://127.0.0.1:8080"}))
+		requestControlAPI(server, http.MethodPost, "/upstream-proxy", upstreamProxyBody(t, map[string]any{"name": "burp", "url": "http://127.0.0.1:8080"}))
 		<-subscriber.events
 
 		want := `{"items":[{"name":"burp","scheme":"socks5","host":"jump.example","port":1080,"has_credentials":true,"has_ca":false}]}`
-		assertChromeResponse(t, requestChrome(server, http.MethodPost, "/upstream-proxy/burp", `{"url":"socks5://u:p@jump.example:1080"}`), http.StatusOK, want+"\n")
-		assertChromeEvent(t, subscriber, "upstream_proxy.updated", want)
+		assertControlAPIResponse(t, requestControlAPI(server, http.MethodPost, "/upstream-proxy/burp", `{"url":"socks5://u:p@jump.example:1080"}`), http.StatusOK, want+"\n")
+		assertEvent(t, subscriber, "upstream_proxy.updated", want)
 
 		want = `{"items":[{"name":"burp","scheme":"socks5","host":"jump.example","port":1080,"has_credentials":true,"has_ca":true}]}`
-		assertChromeResponse(t, requestChrome(server, http.MethodPost, "/upstream-proxy/burp", upstreamProxyBody(t, map[string]any{"ca": testUpstreamProxyCAPEM(t)})), http.StatusOK, want+"\n")
-		assertChromeEvent(t, subscriber, "upstream_proxy.updated", want)
+		assertControlAPIResponse(t, requestControlAPI(server, http.MethodPost, "/upstream-proxy/burp", upstreamProxyBody(t, map[string]any{"ca": testUpstreamProxyCAPEM(t)})), http.StatusOK, want+"\n")
+		assertEvent(t, subscriber, "upstream_proxy.updated", want)
 
 		want = `{"items":[{"name":"burp","scheme":"socks5","host":"jump.example","port":1080,"has_credentials":true,"has_ca":false}]}`
-		assertChromeResponse(t, requestChrome(server, http.MethodPost, "/upstream-proxy/burp", `{"ca":null}`), http.StatusOK, want+"\n")
-		assertChromeEvent(t, subscriber, "upstream_proxy.updated", want)
+		assertControlAPIResponse(t, requestControlAPI(server, http.MethodPost, "/upstream-proxy/burp", `{"ca":null}`), http.StatusOK, want+"\n")
+		assertEvent(t, subscriber, "upstream_proxy.updated", want)
 
 		for _, body := range []string{``, `{}`, `{"url":null}`, `{"url":"ftp://x:1"}`, `{"ca":"junk"}`, `{"ca":""}`, `{"other":1}`} {
-			assertUpstreamProxyRefusal(t, requestChrome(server, http.MethodPost, "/upstream-proxy/burp", body), http.StatusBadRequest, "invalid_upstream_proxy")
+			assertUpstreamProxyRefusal(t, requestControlAPI(server, http.MethodPost, "/upstream-proxy/burp", body), http.StatusBadRequest, "invalid_upstream_proxy")
 		}
-		assertNoChromeEvent(t, subscriber)
+		assertNoEvent(t, subscriber)
 	})
 
 	t.Run("should remove an entry and report missing names as not found", func(t *testing.T) {
 		server := newChromeHTTPServer(t, ListenerStatus{Status: ListenerInactive})
-		requestChrome(server, http.MethodPost, "/upstream-proxy", upstreamProxyBody(t, map[string]any{"name": "burp", "url": "http://127.0.0.1:8080"}))
+		requestControlAPI(server, http.MethodPost, "/upstream-proxy", upstreamProxyBody(t, map[string]any{"name": "burp", "url": "http://127.0.0.1:8080"}))
 		subscriber := server.events.subscribe()
 		defer server.events.unsubscribe(subscriber)
 
-		assertChromeResponse(t, requestChrome(server, http.MethodDelete, "/upstream-proxy/burp", ""), http.StatusOK, `{"items":[]}`+"\n")
-		assertChromeEvent(t, subscriber, "upstream_proxy.removed", `{"items":[]}`)
-		assertUpstreamProxyRefusal(t, requestChrome(server, http.MethodDelete, "/upstream-proxy/burp", ""), http.StatusNotFound, "not_found")
-		assertUpstreamProxyRefusal(t, requestChrome(server, http.MethodPost, "/upstream-proxy/burp", `{"url":"http://127.0.0.1:8080"}`), http.StatusNotFound, "not_found")
-		assertNoChromeEvent(t, subscriber)
+		assertControlAPIResponse(t, requestControlAPI(server, http.MethodDelete, "/upstream-proxy/burp", ""), http.StatusOK, `{"items":[]}`+"\n")
+		assertEvent(t, subscriber, "upstream_proxy.removed", `{"items":[]}`)
+		assertUpstreamProxyRefusal(t, requestControlAPI(server, http.MethodDelete, "/upstream-proxy/burp", ""), http.StatusNotFound, "not_found")
+		assertUpstreamProxyRefusal(t, requestControlAPI(server, http.MethodPost, "/upstream-proxy/burp", `{"url":"http://127.0.0.1:8080"}`), http.StatusNotFound, "not_found")
+		assertNoEvent(t, subscriber)
 	})
 
 	t.Run("should never return a credential or a PEM", func(t *testing.T) {
@@ -158,7 +158,7 @@ func TestUpstreamProxyControlRoutes(t *testing.T) {
 			{http.MethodGet, "/upstream-proxy", ""},
 			{http.MethodDelete, "/upstream-proxy/burp", ""},
 		} {
-			seen.WriteString(requestChrome(server, request.method, request.path, request.body).Body.String())
+			seen.WriteString(requestControlAPI(server, request.method, request.path, request.body).Body.String())
 		}
 		for {
 			select {
@@ -183,7 +183,7 @@ func TestUpstreamProxyControlRoutes(t *testing.T) {
 			t.Fatalf("loosening config permissions: %v", err)
 		}
 		ca := testUpstreamProxyCAPEM(t)
-		requestChrome(server, http.MethodPost, "/upstream-proxy", upstreamProxyBody(t, map[string]any{"name": "burp", "url": "http://alice:hunter2@127.0.0.1:8080", "ca": ca}))
+		requestControlAPI(server, http.MethodPost, "/upstream-proxy", upstreamProxyBody(t, map[string]any{"name": "burp", "url": "http://alice:hunter2@127.0.0.1:8080", "ca": ca}))
 		info, err := os.Stat(path)
 		if err != nil {
 			t.Fatalf("reading config permissions: %v", err)
@@ -209,7 +209,7 @@ func TestUpstreamProxyControlRoutes(t *testing.T) {
 			t.Fatalf("writing config: %v", err)
 		}
 		want := `{"items":[{"name":"corp","scheme":"http","host":"proxy.corp","port":3128,"has_credentials":false,"has_ca":false}]}` + "\n"
-		assertChromeResponse(t, requestChrome(server, http.MethodGet, "/upstream-proxy", ""), http.StatusOK, listing(strings.TrimSuffix(want, "\n")))
+		assertControlAPIResponse(t, requestControlAPI(server, http.MethodGet, "/upstream-proxy", ""), http.StatusOK, listing(strings.TrimSuffix(want, "\n")))
 	})
 }
 

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"testing"
@@ -16,13 +15,6 @@ import (
 // countServer serves the control API over repo.
 func countServer(repo *countingTrafficRepository) *Server {
 	return newTestServer(&marasi.Proxy{TrafficRepo: repo}, func() {})
-}
-
-// countGet serves one GET of target.
-func countGet(server *Server, target string) *httptest.ResponseRecorder {
-	response := httptest.NewRecorder()
-	server.ServeHTTP(response, httptest.NewRequest(http.MethodGet, target, nil))
-	return response
 }
 
 func TestTrafficCountMatchedIn(t *testing.T) {
@@ -37,7 +29,7 @@ func TestTrafficCountMatchedIn(t *testing.T) {
 			},
 		}}
 		server := countServer(repo)
-		response := countGet(server, "/traffic/count?q=zephyr&matched_in="+url.QueryEscape("request_head,request_body")+"&matched_in=finding")
+		response := requestControlAPI(server, http.MethodGet, "/traffic/count?q=zephyr&matched_in="+url.QueryEscape("request_head,request_body")+"&matched_in=finding", "")
 
 		if response.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", response.Code, response.Body)
@@ -56,7 +48,7 @@ func TestTrafficCountMatchedIn(t *testing.T) {
 
 	t.Run("should send an empty matched_in value as an empty group", func(t *testing.T) {
 		repo := &countingTrafficRepository{}
-		countGet(countServer(repo), "/traffic/count?q=zephyr&matched_in=")
+		requestControlAPI(countServer(repo), http.MethodGet, "/traffic/count?q=zephyr&matched_in=", "")
 		if repo.query == nil || len(repo.query.MatchedIn) != 1 || repo.query.MatchedIn[0] != nil {
 			t.Fatalf("\nwanted:\none empty group\ngot:\n%+v", repo.query)
 		}
@@ -64,7 +56,7 @@ func TestTrafficCountMatchedIn(t *testing.T) {
 
 	t.Run("should return 400 invalid_matched_in for a group the repository refuses", func(t *testing.T) {
 		repo := &countingTrafficRepository{err: fmt.Errorf("%w: unknown source \"headers\"", domain.ErrInvalidMatchedIn)}
-		response := countGet(countServer(repo), "/traffic/count?q=zephyr&matched_in=headers")
+		response := requestControlAPI(countServer(repo), http.MethodGet, "/traffic/count?q=zephyr&matched_in=headers", "")
 		want := "{\"error\":\"invalid_matched_in\",\"message\":\"invalid matched_in: unknown source \\\"headers\\\"\"}\n"
 		if response.Code != http.StatusBadRequest || response.Body.String() != want {
 			t.Fatalf("\nwanted:\n400 %s\ngot:\n%d %s", want, response.Code, response.Body)

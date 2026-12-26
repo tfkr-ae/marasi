@@ -185,7 +185,7 @@ func TestSitemapEvents(t *testing.T) {
 		server, lifecycle, subscriber := newIndexServer(t)
 		openProjectPath(t, lifecycle, path)
 
-		response := requestListener(t, server, http.MethodPost, "/jobs/sitemap/rebuild", "")
+		response := requestControlAPI(server, http.MethodPost, "/jobs/sitemap/rebuild", "")
 		if response.Code != http.StatusAccepted {
 			t.Fatalf("\nwanted:\n202\ngot:\n%d %s", response.Code, response.Body.String())
 		}
@@ -199,7 +199,7 @@ func TestSitemapEvents(t *testing.T) {
 		server, lifecycle, subscriber := newIndexServer(t)
 		openProjectPath(t, lifecycle, path)
 
-		requestListener(t, server, http.MethodPost, "/jobs/traffic_index/rebuild", "")
+		requestControlAPI(server, http.MethodPost, "/jobs/traffic_index/rebuild", "")
 		if got := eventNamed(subscriber, "sitemap.changed", 300*time.Millisecond); got != "" {
 			t.Fatalf("\nwanted:\nno sitemap.changed\ngot:\n%q", got)
 		}

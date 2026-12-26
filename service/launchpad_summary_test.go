@@ -31,7 +31,7 @@ func TestLaunchpadListEntrySummary(t *testing.T) {
 	linkSummaryPairs(t, repo, big, insertSummaryPair(t, repo, 404))
 
 	server := newTestServer(&marasi.Proxy{LaunchpadRepo: repo}, func() {})
-	response := requestLaunchpad(server, http.MethodGet, "/launchpad", "")
+	response := requestControlAPI(server, http.MethodGet, "/launchpad", "")
 	want := `{"items":[` +
 		`{"id":"` + empty.String() + `","name":"Empty","description":"","entry_count":0,"last_status_code":null},` +
 		`{"id":"` + inFlight.String() + `","name":"In flight","description":"","entry_count":2,"last_status_code":null},` +

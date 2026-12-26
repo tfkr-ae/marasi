@@ -99,7 +99,7 @@ func TestUpstreamProxyCheck(t *testing.T) {
 			if hits := service.originHits.Load(); hits != 0 {
 				t.Fatalf("\nwanted:\nthe origin never reached\ngot:\n%d hits", hits)
 			}
-			assertNoChromeEvent(t, subscriber)
+			assertNoEvent(t, subscriber)
 			service.upstreamProxyLogs(t, 0)
 			pairs := decodeJSON[struct {
 				Items []trafficSummary `json:"items"`

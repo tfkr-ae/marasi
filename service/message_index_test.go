@@ -162,7 +162,7 @@ func TestMessageIndex_ServiceLifecycle(t *testing.T) {
 
 		// Bulk selection on a text query must refuse with 409 selection_incomplete naming message_index.
 		bulkBody := fmt.Sprintf(`{"selection":{"query":"\"example\"","as_of":%q},"highlight":2}`, grpcPair)
-		bulkResp := requestListener(t, server, http.MethodPost, "/traffic/bulk/highlight", bulkBody)
+		bulkResp := requestControlAPI(server, http.MethodPost, "/traffic/bulk/highlight", bulkBody)
 		if bulkResp.Code != http.StatusConflict {
 			t.Fatalf("\nwanted:\n409 Conflict while message_index is incomplete\ngot:\n%d %s", bulkResp.Code, bulkResp.Body.String())
 		}
@@ -204,7 +204,7 @@ func TestMessageIndex_ServiceLifecycle(t *testing.T) {
 		if docsize != 7 || keys != 7 || pending != 0 {
 			t.Fatalf("\nwanted:\ndocsize=7 keys=7 pending=0\ngot:\ndocsize=%d keys=%d pending=%d", docsize, keys, pending)
 		}
-		bulkResp = requestListener(t, server, http.MethodPost, "/traffic/bulk/highlight", bulkBody)
+		bulkResp = requestControlAPI(server, http.MethodPost, "/traffic/bulk/highlight", bulkBody)
 		if bulkResp.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200 OK after message_index finishes\ngot:\n%d %s", bulkResp.Code, bulkResp.Body.String())
 		}

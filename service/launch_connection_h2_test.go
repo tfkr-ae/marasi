@@ -185,21 +185,21 @@ func TestLaunchConnectionH2ControlAPI(t *testing.T) {
 		defer server.events.unsubscribe(subscriber)
 
 		// Unsupported protocol -> 400 invalid_launch_connection_request.
-		badProto := requestLaunchpad(server, http.MethodPost, "/launch/connection",
+		badProto := requestControlAPI(server, http.MethodPost, "/launch/connection",
 			`{"host":"`+h2cOrigin.host+`","port":`+strconv.Itoa(h2cOrigin.port)+`,"tls":false,"protocol":"h3"}`)
 		if badProto.Code != http.StatusBadRequest || !strings.Contains(badProto.Body.String(), `"error":"invalid_launch_connection_request"`) {
 			t.Fatalf("\nwanted:\n400 invalid_launch_connection_request\ngot:\n%d %s", badProto.Code, badProto.Body.String())
 		}
 
 		// Non-h2 TLS origin -> 502 upstream_error (no fallback).
-		nonH2Resp := requestLaunchpad(server, http.MethodPost, "/launch/connection",
+		nonH2Resp := requestControlAPI(server, http.MethodPost, "/launch/connection",
 			`{"host":"`+nonH2Origin.host+`","port":`+strconv.Itoa(nonH2Origin.port)+`,"tls":true,"protocol":"h2"}`)
 		if nonH2Resp.Code != http.StatusBadGateway || !strings.Contains(nonH2Resp.Body.String(), `"error":"upstream_error"`) {
 			t.Fatalf("\nwanted:\n502 upstream_error\ngot:\n%d %s", nonH2Resp.Code, nonH2Resp.Body.String())
 		}
 
 		// Open TLS h2 connection.
-		openTLS := requestLaunchpad(server, http.MethodPost, "/launch/connection",
+		openTLS := requestControlAPI(server, http.MethodPost, "/launch/connection",
 			`{"host":"`+tlsOrigin.host+`","port":`+strconv.Itoa(tlsOrigin.port)+`,"tls":true,"sni":"front.example","protocol":"h2","name":"tls-h2"}`)
 		if openTLS.Code != http.StatusOK || !strings.Contains(openTLS.Body.String(), `"protocol":"h2"`) {
 			t.Fatalf("open TLS h2: %d %s", openTLS.Code, openTLS.Body.String())
@@ -216,7 +216,7 @@ func TestLaunchConnectionH2ControlAPI(t *testing.T) {
 		}
 
 		// Open default connection to verify HTTP/2 on default connection is refused with 400.
-		openDef := requestLaunchpad(server, http.MethodPost, "/launch/connection",
+		openDef := requestControlAPI(server, http.MethodPost, "/launch/connection",
 			`{"host":"`+rawHost+`","port":`+strconv.Itoa(rawPort)+`,"tls":false}`)
 		if openDef.Code != http.StatusOK {
 			t.Fatalf("open default: %d %s", openDef.Code, openDef.Body.String())
@@ -231,13 +231,13 @@ func TestLaunchConnectionH2ControlAPI(t *testing.T) {
 		h1Raw := base64.StdEncoding.EncodeToString([]byte("GET /step HTTP/1.1\r\nHost: tenant.internal\r\n\r\n"))
 
 		// Protocol mismatches -> 400 invalid_launchpad_request.
-		assertControlRefusal(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
+		assertControlRefusal(t, requestControlAPI(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
 			`{"raw":"`+h1Raw+`","mode":"raw","connection_id":"`+tlsRec.ID.String()+`"}`),
 			http.StatusBadRequest, "invalid_launchpad_request")
-		assertControlRefusal(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
+		assertControlRefusal(t, requestControlAPI(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
 			`{"raw":"`+h1Raw+`","mode":"normal","connection_id":"`+tlsRec.ID.String()+`"}`),
 			http.StatusBadRequest, "invalid_launchpad_request")
-		assertControlRefusal(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
+		assertControlRefusal(t, requestControlAPI(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
 			`{"raw":"`+h2Raw+`","mode":"normal","connection_id":"`+defRec.ID.String()+`"}`),
 			http.StatusBadRequest, "invalid_launchpad_request")
 
@@ -249,7 +249,7 @@ func TestLaunchConnectionH2ControlAPI(t *testing.T) {
 		}
 
 		// Concurrent launch on busy h2 connection -> 409 connection_busy.
-		assertControlRefusal(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
+		assertControlRefusal(t, requestControlAPI(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
 			`{"raw":"`+h2Raw+`","connection_id":"`+tlsRec.ID.String()+`"}`),
 			http.StatusConflict, "connection_busy")
 
@@ -269,7 +269,7 @@ func TestLaunchConnectionH2ControlAPI(t *testing.T) {
 
 		// Plain h2c open and sequential reuse across streams 1 and 3.
 		close(h2cOrigin.holdStream)
-		openH2C := requestLaunchpad(server, http.MethodPost, "/launch/connection",
+		openH2C := requestControlAPI(server, http.MethodPost, "/launch/connection",
 			`{"host":"`+h2cOrigin.host+`","port":`+strconv.Itoa(h2cOrigin.port)+`,"tls":false,"protocol":"h2"}`)
 		if openH2C.Code != http.StatusOK || !strings.Contains(openH2C.Body.String(), `"protocol":"h2"`) {
 			t.Fatalf("open h2c: %d %s", openH2C.Code, openH2C.Body.String())
@@ -307,7 +307,7 @@ func TestLaunchConnectionH2ControlAPI(t *testing.T) {
 		defer server.events.unsubscribe(subscriber)
 
 		// 1. Idle GOAWAY -> origin_closed SSE.
-		openGA := requestLaunchpad(server, http.MethodPost, "/launch/connection",
+		openGA := requestControlAPI(server, http.MethodPost, "/launch/connection",
 			`{"host":"`+goawayOrigin.host+`","port":`+strconv.Itoa(goawayOrigin.port)+`,"tls":false,"protocol":"h2"}`)
 		if openGA.Code != http.StatusOK {
 			t.Fatalf("open goaway conn: %d %s", openGA.Code, openGA.Body.String())
@@ -320,7 +320,7 @@ func TestLaunchConnectionH2ControlAPI(t *testing.T) {
 		waitForConnectionClosedEvent(t, subscriber, gaRec.ID, "origin_closed")
 
 		// 2. Cancel in-flight launch -> cancelled SSE.
-		openCancel := requestLaunchpad(server, http.MethodPost, "/launch/connection",
+		openCancel := requestControlAPI(server, http.MethodPost, "/launch/connection",
 			`{"host":"`+cancelOrigin.host+`","port":`+strconv.Itoa(cancelOrigin.port)+`,"tls":false,"protocol":"h2"}`)
 		if openCancel.Code != http.StatusOK {
 			t.Fatalf("open cancel conn: %d %s", openCancel.Code, openCancel.Body.String())
@@ -334,13 +334,13 @@ func TestLaunchConnectionH2ControlAPI(t *testing.T) {
 			`{"raw":"`+h2Raw+`","connection_id":"`+cancelRec.ID.String()+`"}`)
 		<-cancelOrigin.streams
 
-		if resp := requestLaunchpad(server, http.MethodPost, "/launch/"+launchID.String()+"/cancel", ""); resp.Code != http.StatusOK {
+		if resp := requestControlAPI(server, http.MethodPost, "/launch/"+launchID.String()+"/cancel", ""); resp.Code != http.StatusOK {
 			t.Fatalf("cancel launch: %d %s", resp.Code, resp.Body.String())
 		}
 		waitForConnectionClosedEvent(t, subscriber, cancelRec.ID, "cancelled")
 
 		// Launching again on cancelled connection -> 409 connection_closed.
-		assertControlRefusal(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
+		assertControlRefusal(t, requestControlAPI(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
 			`{"raw":"`+h2Raw+`","connection_id":"`+cancelRec.ID.String()+`"}`),
 			http.StatusConflict, "connection_closed")
 	})

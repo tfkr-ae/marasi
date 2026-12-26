@@ -50,7 +50,7 @@ func TestLaunchALPNControlAPI(t *testing.T) {
 		subscriber := server.events.subscribe()
 		defer server.events.unsubscribe(subscriber)
 
-		opened := requestLaunchpad(server, http.MethodPost, "/launch/connection", fmt.Sprintf(`{"host":%q,"port":%d,"tls":true,"alpn":["h2"]}`, host, port))
+		opened := requestControlAPI(server, http.MethodPost, "/launch/connection", fmt.Sprintf(`{"host":%q,"port":%d,"tls":true,"alpn":["h2"]}`, host, port))
 		const want = `"alpn":["h2"],"negotiated_alpn":"h2"`
 		if opened.Code != http.StatusOK || !strings.Contains(opened.Body.String(), want) {
 			t.Fatalf("\nwanted:\n200 with %s\ngot:\n%d %s", want, opened.Code, opened.Body.String())
@@ -63,13 +63,13 @@ func TestLaunchALPNControlAPI(t *testing.T) {
 		}
 
 		id := decodeRecordID(t, opened)
-		refused := requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch", fmt.Sprintf(`{"raw":%q,"connection_id":%q}`, raw, id))
+		refused := requestControlAPI(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch", fmt.Sprintf(`{"raw":%q,"connection_id":%q}`, raw, id))
 		assertControlRefusal(t, refused, http.StatusBadRequest, "invalid_launchpad_request")
 		if !strings.Contains(refused.Body.String(), "launch connection protocol mismatch") {
 			t.Fatalf("\nwanted:\na protocol mismatch\ngot:\n%s", refused.Body.String())
 		}
 
-		requestLaunchpad(server, http.MethodPost, "/launch/connection/"+id+"/close", "")
+		requestControlAPI(server, http.MethodPost, "/launch/connection/"+id+"/close", "")
 		if event := nextEvent(subscriber, 5*time.Second); !strings.HasPrefix(event, "launch.connection.closed ") || !strings.Contains(event, want) {
 			t.Fatalf("\nwanted:\nlaunch.connection.closed with %s\ngot:\n%s", want, event)
 		}
@@ -84,7 +84,7 @@ func TestLaunchALPNControlAPI(t *testing.T) {
 		} {
 			host, port, offered := newOrigin(t, "http/1.1")
 			server, _ := newLaunchConnectionServer(t, launchpadID)
-			opened := requestLaunchpad(server, http.MethodPost, "/launch/connection", fmt.Sprintf(`{"host":%q,"port":%d,"tls":true%s}`, host, port, field))
+			opened := requestControlAPI(server, http.MethodPost, "/launch/connection", fmt.Sprintf(`{"host":%q,"port":%d,"tls":true%s}`, host, port, field))
 			body := opened.Body.String()
 			if opened.Code != http.StatusOK || !strings.Contains(body, want) || want == "" && strings.Contains(body, "alpn") {
 				t.Fatalf("%q\nwanted:\n200 with %q\ngot:\n%d %s", field, want, opened.Code, body)
@@ -108,7 +108,7 @@ func TestLaunchALPNControlAPI(t *testing.T) {
 			{"/launch/connection", `{"host":"127.0.0.1","tls":true,"protocol":"h2","alpn":["h2"]}`, "invalid_launch_connection_request", "protocol"},
 			{"/launch/connection", `{"host":"127.0.0.1","tls":true,"alpn":["h 2"]}`, "invalid_launch_connection_request", "printable ASCII"},
 		} {
-			response := requestLaunchpad(server, http.MethodPost, tc.path, tc.body)
+			response := requestControlAPI(server, http.MethodPost, tc.path, tc.body)
 			assertControlRefusal(t, response, http.StatusBadRequest, tc.code)
 			if !strings.Contains(response.Body.String(), tc.message) {
 				t.Fatalf("%s\nwanted:\n%q\ngot:\n%s", tc.body, tc.message, response.Body.String())

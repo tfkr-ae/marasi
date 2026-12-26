@@ -319,10 +319,6 @@ func newUpdateServer(t *testing.T, configDir, target, instance string, github *i
 	return server
 }
 
-func requestUpdate(server *Server, method, path, body string) *httptest.ResponseRecorder {
-	return requestChrome(server, method, path, body)
-}
-
 // nextUpdateEvent waits for the next event named name, skipping other events,
 // but failing on another install outcome.
 func nextUpdateEvent(t *testing.T, subscriber *eventSubscriber, name string) string {
@@ -388,7 +384,7 @@ func TestUpdateInstallContinuesAfterItsClientDisconnects(t *testing.T) {
 	if got := readFile(t, target); got != "new build 18.10.2026" {
 		t.Fatalf("\nwanted:\nnew build installed\ngot:\n%q", got)
 	}
-	status := requestUpdate(server, http.MethodGet, "/service/status", "")
+	status := requestControlAPI(server, http.MethodGet, "/service/status", "")
 	if !strings.Contains(status.Body.String(), `"restart_required":true`) {
 		t.Fatalf("\nwanted:\nrestart_required true\ngot:\n%s", status.Body.String())
 	}
@@ -404,9 +400,9 @@ func TestUpdateInstallSecondRequestOnTheSameInstanceJoins(t *testing.T) {
 	server := newUpdateServer(t, t.TempDir(), target, "work", github)
 	events := server.events.subscribe()
 
-	first := requestUpdate(server, http.MethodPost, "/update/install", "")
+	first := requestControlAPI(server, http.MethodPost, "/update/install", "")
 	github.waitForDownload(t)
-	second := requestUpdate(server, http.MethodPost, "/update/install", "")
+	second := requestControlAPI(server, http.MethodPost, "/update/install", "")
 	release()
 
 	if first.Code != http.StatusAccepted || !strings.Contains(first.Body.String(), `"joined":false`) {
@@ -419,7 +415,7 @@ func TestUpdateInstallSecondRequestOnTheSameInstanceJoins(t *testing.T) {
 	if got := github.downloadCount(); got != 1 {
 		t.Fatalf("\nwanted:\n1 build download\ngot:\n%d", got)
 	}
-	again := requestUpdate(server, http.MethodPost, "/update/install", "")
+	again := requestControlAPI(server, http.MethodPost, "/update/install", "")
 	if again.Code != http.StatusConflict || !strings.Contains(again.Body.String(), `"error":"already_installed"`) {
 		t.Fatalf("\nwanted:\n409 already_installed\ngot:\n%d %s", again.Code, again.Body.String())
 	}
@@ -437,13 +433,13 @@ func TestUpdateInstallOnAnotherInstanceIsRefusedNamingTheHolder(t *testing.T) {
 	holder := newUpdateServer(t, configDir, target, "work", github)
 	other := newUpdateServer(t, configDir, target, "scratch", github)
 
-	if response := requestUpdate(holder, http.MethodPost, "/update/install", ""); response.Code != http.StatusAccepted {
+	if response := requestControlAPI(holder, http.MethodPost, "/update/install", ""); response.Code != http.StatusAccepted {
 		t.Fatalf("\nwanted:\n202\ngot:\n%d %s", response.Code, response.Body.String())
 	}
 	github.waitForDownload(t)
-	response := requestUpdate(other, http.MethodPost, "/update/install", "")
+	response := requestControlAPI(other, http.MethodPost, "/update/install", "")
 
-	assertChromeResponse(t, response, http.StatusConflict, `{"error":"update_in_progress","message":"instance \"work\" is already installing an update for this build","instance":"work"}`+"\n")
+	assertControlAPIResponse(t, response, http.StatusConflict, `{"error":"update_in_progress","message":"instance \"work\" is already installing an update for this build","instance":"work"}`+"\n")
 }
 
 func TestUpdateInstallCancelledBeforeTheSwapLeavesTheInstalledBuild(t *testing.T) {
@@ -457,9 +453,9 @@ func TestUpdateInstallCancelledBeforeTheSwapLeavesTheInstalledBuild(t *testing.T
 	server := newUpdateServer(t, t.TempDir(), target, "work", github)
 	events := server.events.subscribe()
 
-	requestUpdate(server, http.MethodPost, "/update/install", "")
+	requestControlAPI(server, http.MethodPost, "/update/install", "")
 	github.waitForDownload(t)
-	response := requestUpdate(server, http.MethodDelete, "/update/install", "")
+	response := requestControlAPI(server, http.MethodDelete, "/update/install", "")
 
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"state":"failed"`) || !strings.Contains(response.Body.String(), `"kind":"cancelled","step":"download"`) {
 		t.Fatalf("\nwanted:\n200 failed cancelled at download\ngot:\n%d %s", response.Code, response.Body.String())
@@ -474,10 +470,10 @@ func TestUpdateInstallCancelledBeforeTheSwapLeavesTheInstalledBuild(t *testing.T
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("\nwanted:\nonly the installed build in its directory\ngot:\n%v %v", entries, err)
 	}
-	if again := requestUpdate(server, http.MethodDelete, "/update/install", ""); again.Code != http.StatusConflict || !strings.Contains(again.Body.String(), `"error":"no_install"`) {
+	if again := requestControlAPI(server, http.MethodDelete, "/update/install", ""); again.Code != http.StatusConflict || !strings.Contains(again.Body.String(), `"error":"no_install"`) {
 		t.Fatalf("\nwanted:\n409 no_install\ngot:\n%d %s", again.Code, again.Body.String())
 	}
-	if status := requestUpdate(server, http.MethodGet, "/service/status", ""); !strings.Contains(status.Body.String(), `"restart_required":false`) {
+	if status := requestControlAPI(server, http.MethodGet, "/service/status", ""); !strings.Contains(status.Body.String(), `"restart_required":false`) {
 		t.Fatalf("\nwanted:\nrestart_required false\ngot:\n%s", status.Body.String())
 	}
 }
@@ -491,7 +487,7 @@ func TestUpdateReinstallWithoutConfirmIsRefused(t *testing.T) {
 	server := newUpdateServer(t, t.TempDir(), target, "work", github)
 
 	for _, body := range []string{"", "{}", `{"confirm":false}`} {
-		response := requestUpdate(server, http.MethodPost, "/update/reinstall", body)
+		response := requestControlAPI(server, http.MethodPost, "/update/reinstall", body)
 		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"error":"confirmation_required"`) {
 			t.Fatalf("\nwanted:\n400 confirmation_required for %q\ngot:\n%d %s", body, response.Code, response.Body.String())
 		}
@@ -513,10 +509,10 @@ func TestUpdateReinstallInstallsAnOlderBuild(t *testing.T) {
 	server := newUpdateServer(t, t.TempDir(), target, "work", github)
 	events := server.events.subscribe()
 
-	if install := requestUpdate(server, http.MethodPost, "/update/install", ""); install.Code != http.StatusConflict || !strings.Contains(install.Body.String(), `"error":"no_update"`) {
+	if install := requestControlAPI(server, http.MethodPost, "/update/install", ""); install.Code != http.StatusConflict || !strings.Contains(install.Body.String(), `"error":"no_update"`) {
 		t.Fatalf("\nwanted:\n409 no_update\ngot:\n%d %s", install.Code, install.Body.String())
 	}
-	response := requestUpdate(server, http.MethodPost, "/update/reinstall", `{"confirm":true}`)
+	response := requestControlAPI(server, http.MethodPost, "/update/reinstall", `{"confirm":true}`)
 
 	if response.Code != http.StatusAccepted {
 		t.Fatalf("\nwanted:\n202\ngot:\n%d %s", response.Code, response.Body.String())
@@ -535,14 +531,14 @@ func TestUpdateAvailableIsAnnouncedOncePerBuild(t *testing.T) {
 	server := newUpdateServer(t, t.TempDir(), installedBuildFile(t), "work", github)
 	events := server.events.subscribe()
 
-	requestUpdate(server, http.MethodPost, "/update/check", "")
-	requestUpdate(server, http.MethodPost, "/update/check", "")
+	requestControlAPI(server, http.MethodPost, "/update/check", "")
+	requestControlAPI(server, http.MethodPost, "/update/check", "")
 	github.publish("19.10.2026", "new build 19.10.2026")
-	requestUpdate(server, http.MethodPost, "/update/check", "")
+	requestControlAPI(server, http.MethodPost, "/update/check", "")
 
-	assertChromeEvent(t, events, "update.available", `{"instance":"work","version":"18.10.2026","channel":"release","published":"2026-10-18T06:00:00Z","notes":"notes for 18.10.2026","page":"https://github.com/tfkr-ae/marasi/releases/tag/18.10.2026"}`)
-	assertChromeEvent(t, events, "update.available", `{"instance":"work","version":"19.10.2026","channel":"release","published":"2026-10-18T06:00:00Z","notes":"notes for 19.10.2026","page":"https://github.com/tfkr-ae/marasi/releases/tag/19.10.2026"}`)
-	assertNoChromeEvent(t, events)
+	assertEvent(t, events, "update.available", `{"instance":"work","version":"18.10.2026","channel":"release","published":"2026-10-18T06:00:00Z","notes":"notes for 18.10.2026","page":"https://github.com/tfkr-ae/marasi/releases/tag/18.10.2026"}`)
+	assertEvent(t, events, "update.available", `{"instance":"work","version":"19.10.2026","channel":"release","published":"2026-10-18T06:00:00Z","notes":"notes for 19.10.2026","page":"https://github.com/tfkr-ae/marasi/releases/tag/19.10.2026"}`)
+	assertNoEvent(t, events)
 }
 
 func TestUpdateStatusReportsTheInstalledBuildAndTheAvailableUpdate(t *testing.T) {
@@ -553,11 +549,11 @@ func TestUpdateStatusReportsTheInstalledBuildAndTheAvailableUpdate(t *testing.T)
 	target := installedBuildFile(t)
 	server := newUpdateServer(t, t.TempDir(), target, "work", github)
 
-	before := requestUpdate(server, http.MethodGet, "/update", "")
-	check := requestUpdate(server, http.MethodPost, "/update/check", "")
-	after := requestUpdate(server, http.MethodGet, "/update", "")
+	before := requestControlAPI(server, http.MethodGet, "/update", "")
+	check := requestControlAPI(server, http.MethodPost, "/update/check", "")
+	after := requestControlAPI(server, http.MethodGet, "/update", "")
 
-	assertChromeResponse(t, before, http.StatusOK, fmt.Sprintf(`{"installed":{"version":"01.10.2026","channel":"release"},"development":false,"channel":"release","auto_check":true,"last_check":null,"available":null,"install":{"state":"idle"},"restart_required":false,"install_path":%q}`+"\n", target))
+	assertControlAPIResponse(t, before, http.StatusOK, fmt.Sprintf(`{"installed":{"version":"01.10.2026","channel":"release"},"development":false,"channel":"release","auto_check":true,"last_check":null,"available":null,"install":{"state":"idle"},"restart_required":false,"install_path":%q}`+"\n", target))
 	var body struct {
 		LastCheck struct {
 			At     time.Time       `json:"at"`
@@ -595,8 +591,8 @@ func TestUpdateRoutesRefuseADevelopmentBuild(t *testing.T) {
 		if route[0] == http.MethodPut {
 			body = `{"channel":"nightly"}`
 		}
-		response := requestUpdate(server, route[0], route[1], body)
-		assertChromeResponse(t, response, http.StatusConflict, `{"error":"development_build","message":"a development build does not check for or install updates"}`+"\n")
+		response := requestControlAPI(server, route[0], route[1], body)
+		assertControlAPIResponse(t, response, http.StatusConflict, `{"error":"development_build","message":"a development build does not check for or install updates"}`+"\n")
 	}
 }
 
@@ -611,25 +607,25 @@ func TestUpdateInstalledByAnotherInstanceIsNotOfferedAgain(t *testing.T) {
 	other := newUpdateServer(t, configDir, target, "scratch", github)
 	otherEvents := other.events.subscribe()
 	holderEvents := holder.events.subscribe()
-	if response := requestUpdate(holder, http.MethodPost, "/update/install", ""); response.Code != http.StatusAccepted {
+	if response := requestControlAPI(holder, http.MethodPost, "/update/install", ""); response.Code != http.StatusAccepted {
 		t.Fatalf("\nwanted:\n202\ngot:\n%d %s", response.Code, response.Body.String())
 	}
 	nextUpdateEvent(t, holderEvents, "update.installed")
 
-	check := requestUpdate(other, http.MethodPost, "/update/check", "")
-	install := requestUpdate(other, http.MethodPost, "/update/install", "")
+	check := requestControlAPI(other, http.MethodPost, "/update/check", "")
+	install := requestControlAPI(other, http.MethodPost, "/update/install", "")
 
 	if !strings.Contains(check.Body.String(), `"available":null`) || !strings.Contains(check.Body.String(), `"restart_required":true`) {
 		t.Fatalf("\nwanted:\nno update offered, restart required\ngot:\n%s", check.Body.String())
 	}
-	assertNoChromeEvent(t, otherEvents)
+	assertNoEvent(t, otherEvents)
 	if install.Code != http.StatusConflict || !strings.Contains(install.Body.String(), `"error":"already_installed"`) {
 		t.Fatalf("\nwanted:\n409 already_installed\ngot:\n%d %s", install.Code, install.Body.String())
 	}
 	if got := github.downloadCount(); got != 1 {
 		t.Fatalf("\nwanted:\n1 build download\ngot:\n%d", got)
 	}
-	if reinstall := requestUpdate(other, http.MethodPost, "/update/reinstall", `{"confirm":true}`); reinstall.Code != http.StatusAccepted {
+	if reinstall := requestControlAPI(other, http.MethodPost, "/update/reinstall", `{"confirm":true}`); reinstall.Code != http.StatusAccepted {
 		t.Fatalf("\nwanted:\n202 reinstall\ngot:\n%d %s", reinstall.Code, reinstall.Body.String())
 	}
 }
@@ -642,7 +638,7 @@ func TestUpdateReinstallCheckAnnouncesTheAvailableUpdate(t *testing.T) {
 	server := newUpdateServer(t, t.TempDir(), installedBuildFile(t), "work", github)
 	events := server.events.subscribe()
 
-	response := requestUpdate(server, http.MethodPost, "/update/reinstall", `{"confirm":true}`)
+	response := requestControlAPI(server, http.MethodPost, "/update/reinstall", `{"confirm":true}`)
 
 	if response.Code != http.StatusAccepted {
 		t.Fatalf("\nwanted:\n202\ngot:\n%d %s", response.Code, response.Body.String())
@@ -662,7 +658,7 @@ func TestUpdateInstallIsRefusedOnceTheInstanceStops(t *testing.T) {
 	server := newUpdateServer(t, t.TempDir(), target, "work", github)
 	server.Close()
 
-	response := requestUpdate(server, http.MethodPost, "/update/install", "")
+	response := requestControlAPI(server, http.MethodPost, "/update/install", "")
 
 	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"error":"service_stopping"`) {
 		t.Fatalf("\nwanted:\n503 service_stopping\ngot:\n%d %s", response.Code, response.Body.String())
@@ -684,7 +680,7 @@ func TestUpdateInstallAcceptsArchiveOnlyRelease(t *testing.T) {
 	server := newUpdateServer(t, t.TempDir(), target, "work", github)
 	events := server.events.subscribe()
 
-	response := requestUpdate(server, http.MethodPost, "/update/install", "")
+	response := requestControlAPI(server, http.MethodPost, "/update/install", "")
 	if response.Code != http.StatusAccepted {
 		t.Fatalf("\nwanted:\n202\ngot:\n%d %s", response.Code, response.Body.String())
 	}
@@ -710,7 +706,7 @@ func TestUpdateInstallPrefersArchiveWhenBothAssetsArePublished(t *testing.T) {
 	server := newUpdateServer(t, t.TempDir(), target, "work", github)
 	events := server.events.subscribe()
 
-	response := requestUpdate(server, http.MethodPost, "/update/install", "")
+	response := requestControlAPI(server, http.MethodPost, "/update/install", "")
 	if response.Code != http.StatusAccepted {
 		t.Fatalf("\nwanted:\n202\ngot:\n%d %s", response.Code, response.Body.String())
 	}
@@ -733,7 +729,7 @@ func TestUpdateInstallRefusesReleaseWithNoPlatformBuild(t *testing.T) {
 	target := installedBuildFile(t)
 	server := newUpdateServer(t, t.TempDir(), target, "work", github)
 
-	response := requestUpdate(server, http.MethodPost, "/update/install", "")
+	response := requestControlAPI(server, http.MethodPost, "/update/install", "")
 	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"error":"no_build"`) {
 		t.Fatalf("\nwanted:\n409 no_build\ngot:\n%d %s", response.Code, response.Body.String())
 	}
@@ -753,11 +749,11 @@ func TestUpdateRoutesSurfaceGitHubRateLimit(t *testing.T) {
 	target := installedBuildFile(t)
 	server := newUpdateServer(t, t.TempDir(), target, "work", github)
 
-	check := requestUpdate(server, http.MethodPost, "/update/check", "")
+	check := requestControlAPI(server, http.MethodPost, "/update/check", "")
 	if check.Code != http.StatusOK || !strings.Contains(check.Body.String(), "GitHub rate limit exceeded") || !strings.Contains(check.Body.String(), "2026-11-26T04:00:00Z") {
 		t.Fatalf("\nwanted:\n200 with rate-limit error in last_check\ngot:\n%d %s", check.Code, check.Body.String())
 	}
-	install := requestUpdate(server, http.MethodPost, "/update/install", "")
+	install := requestControlAPI(server, http.MethodPost, "/update/install", "")
 	if install.Code != http.StatusBadGateway || !strings.Contains(install.Body.String(), `"error":"check_failed"`) || !strings.Contains(install.Body.String(), "GitHub rate limit exceeded") {
 		t.Fatalf("\nwanted:\n502 check_failed with rate-limit message\ngot:\n%d %s", install.Code, install.Body.String())
 	}

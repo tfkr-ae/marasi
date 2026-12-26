@@ -90,7 +90,7 @@ func TestProxyLogEventsFollowOpenProject(t *testing.T) {
 		t.Fatalf("wanted project.opened after switch, got %q", event.name)
 	}
 
-	if response := requestLogs(server, http.MethodGet, "/logs"); response.Body.String() != "{\"items\":[],\"next_cursor\":null}\n" {
+	if response := requestControlAPI(server, http.MethodGet, "/logs", ""); response.Body.String() != "{\"items\":[],\"next_cursor\":null}\n" {
 		t.Fatalf("wanted empty logs for new project, got %s", response.Body.String())
 	}
 
@@ -306,7 +306,7 @@ func workshopExtensionID(t *testing.T, proxy *marasi.Proxy) uuid.UUID {
 
 func oneProxyLogPage(t *testing.T, server *Server) proxyLogList {
 	t.Helper()
-	response := requestLogs(server, http.MethodGet, "/logs")
+	response := requestControlAPI(server, http.MethodGet, "/logs", "")
 	if response.Code != http.StatusOK {
 		t.Fatalf("listing proxy logs: %d %s", response.Code, response.Body.String())
 	}

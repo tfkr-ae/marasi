@@ -157,7 +157,7 @@ func TestPairNumbers(t *testing.T) {
 		}
 		service.waitForPairs(t, 2)
 
-		response := requestListener(t, service.server, http.MethodGet, "/traffic?limit=10", "")
+		response := requestControlAPI(service.server, http.MethodGet, "/traffic?limit=10", "")
 		var page struct {
 			Items []struct {
 				ID     uuid.UUID `json:"id"`
@@ -175,7 +175,7 @@ func TestPairNumbers(t *testing.T) {
 			if got := service.eventNumber(t, item.ID); item.Number != nil && got != *item.Number {
 				t.Errorf("traffic.request number of %s = %d, want %d", item.Path, got, *item.Number)
 			}
-			detail := requestListener(t, service.server, http.MethodGet, "/traffic/"+item.ID.String(), "")
+			detail := requestControlAPI(service.server, http.MethodGet, "/traffic/"+item.ID.String(), "")
 			var body struct {
 				Number *int64 `json:"number"`
 			}

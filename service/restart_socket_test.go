@@ -135,7 +135,7 @@ func TestServiceRestartKeepsListenerSockets(t *testing.T) {
 			return Successor{}, &RestartError{Log: "successor.log", Err: errors.New("successor failed to start")}
 		})
 
-		response := requestUpdate(restart.server, http.MethodPost, "/service/restart", "")
+		response := requestControlAPI(restart.server, http.MethodPost, "/service/restart", "")
 
 		if response.Code != http.StatusInternalServerError {
 			t.Fatalf("\nwanted:\n500 restart_failed\ngot:\n%d %s", response.Code, response.Body.String())
@@ -176,7 +176,7 @@ func TestServiceRestartKeepsListenerSockets(t *testing.T) {
 			return Successor{Version: "21.10.2026", ProxyListener: handover.ProxyListener}, nil
 		})
 
-		response := requestUpdate(restart.server, http.MethodPost, "/service/restart", "")
+		response := requestControlAPI(restart.server, http.MethodPost, "/service/restart", "")
 
 		if response.Code != http.StatusOK || !started {
 			t.Fatalf("\nwanted:\n200 after the successor started\ngot:\n%d %s", response.Code, response.Body.String())
@@ -207,7 +207,7 @@ func TestServiceRestartKeepsListenerSockets(t *testing.T) {
 			return Successor{Version: "30.10.2026", ProxyListener: handover.ProxyListener}, nil
 		})
 
-		response := requestUpdate(restart.server, http.MethodPost, "/service/restart", "")
+		response := requestControlAPI(restart.server, http.MethodPost, "/service/restart", "")
 
 		if response.Code != http.StatusOK || attempts != 2 {
 			t.Fatalf("\nwanted:\n200 after 2 attempts\ngot:\n%d after %d attempts: %s", response.Code, attempts, response.Body.String())
@@ -225,7 +225,7 @@ func TestServiceRestartKeepsListenerSockets(t *testing.T) {
 			return Successor{}, &RestartError{Log: "successor.log", Err: errors.New("successor failed to start: exit status 1: broken build")}
 		})
 
-		response := requestUpdate(restart.server, http.MethodPost, "/service/restart", "")
+		response := requestControlAPI(restart.server, http.MethodPost, "/service/restart", "")
 
 		if response.Code != http.StatusInternalServerError || attempts != 2 {
 			t.Fatalf("\nwanted:\n500 after 2 attempts\ngot:\n%d after %d attempts: %s", response.Code, attempts, response.Body.String())

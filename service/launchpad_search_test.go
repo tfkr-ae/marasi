@@ -109,6 +109,6 @@ func TestLaunchpadSearch(t *testing.T) {
 
 	t.Run("should return 404 without an open project", func(t *testing.T) {
 		server := newTestServer(&marasi.Proxy{}, func() {})
-		assertLaunchpadError(t, requestLaunchpad(server, http.MethodGet, "/launchpad/search?q=x", ""), http.StatusNotFound, "not_found")
+		assertControlAPIError(t, requestControlAPI(server, http.MethodGet, "/launchpad/search?q=x", ""), http.StatusNotFound, "not_found")
 	})
 }
