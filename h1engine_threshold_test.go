@@ -2,6 +2,7 @@ package marasi
 
 import (
 	"bufio"
+	"fmt"
 	"io"
 	"net"
 	"strings"
@@ -95,6 +96,26 @@ func TestH1Engine_BodyThreshold(t *testing.T) {
 		// direct.
 		expectOpen(t, conn, br, 500*time.Millisecond)
 		expectClosed(t, conn, br, 5*time.Second)
+	})
+
+	t.Run("should answer 100 Continue itself to a streamed request declaring a length over the threshold", func(t *testing.T) {
+		body := grpcEnvelope(0, "0123456789abcdef")
+		origin := newScriptedH1Origin(t, func(conn net.Conn, br *bufio.Reader) {
+			if _, err := h1.ReadRequestHead(br); err != nil {
+				return
+			}
+			io.WriteString(conn, "HTTP/1.1 100 Continue\r\n\r\n")
+			if readSome(t, conn, br, len(body), 5*time.Second) == body {
+				io.WriteString(conn, "HTTP/1.1 204 No Content\r\n\r\n")
+			}
+		})
+		_, addr, _ := serveFramingProxy(t, withBodyThreshold(10))
+
+		conn, br := dialProxy(t, addr)
+		fmt.Fprintf(conn, "POST http://%s/ HTTP/1.1\r\nHost: %s\r\nContent-Type: application/grpc-web\r\nExpect: 100-continue\r\nContent-Length: %d\r\n\r\n", origin, origin, len(body))
+		readExactly(t, br, "HTTP/1.1 100 Continue\r\n\r\n")
+		io.WriteString(conn, body)
+		readExactly(t, br, "HTTP/1.1 204 No Content\r\n\r\n")
 	})
 
 	t.Run("should relay the origin's 100 Continue to a request declaring a length over the threshold", func(t *testing.T) {

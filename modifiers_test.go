@@ -402,7 +402,7 @@ func TestSetupRequestModifier(t *testing.T) {
 			"id":      123.0,
 		}
 
-		pair := &Pair{Request: req}
+		pair := &Pair{Request: req, requestState: requestState{admission: &projectAdmission{internal: true}}}
 
 		err := SetupRequestModifier(proxy, pair)
 		if err != nil {
@@ -420,6 +420,23 @@ func TestSetupRequestModifier(t *testing.T) {
 
 		if req.Header.Get("x-marasi-metadata") != "" {
 			t.Errorf("expected x-marasi-metadata header to be removed")
+		}
+	})
+
+	t.Run("should ignore and remove the internal fields when another client sends them", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
+		req.Header.Set("x-marasi-metadata", `{"original_host":"trusted.example:443","launch":{"status":"completed"}}`)
+		req.Header.Set("x-extension-id", testExtensions["workshop"].ID.String())
+		pair := &Pair{Request: req, requestState: requestState{admission: &projectAdmission{}}}
+
+		if err := SetupRequestModifier(&Proxy{}, pair); err != nil {
+			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
+		}
+		if len(pair.Metadata) != 0 || pair.ExtensionID != uuid.Nil {
+			t.Errorf("\nwanted:\nno metadata and no extension\ngot:\n%v %s", pair.Metadata, pair.ExtensionID)
+		}
+		if len(req.Header) != 0 {
+			t.Errorf("\nwanted:\nboth fields removed\ngot:\n%v", req.Header)
 		}
 	})
 
@@ -618,6 +635,7 @@ func TestExtensionsRequestModifier(t *testing.T) {
 
 		req.Header.Set("x-extension-id", testExtensions["workshop"].ID.String())
 		pair := NewTestPair(req)
+		pair.admission = &projectAdmission{internal: true}
 		// Setup reads the sender and removes the field.
 		if err := SetupRequestModifier(proxy, pair); err != nil {
 			t.Fatalf("wanted: nil\ngot: %v", err)

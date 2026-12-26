@@ -185,7 +185,7 @@ func (proxy *Proxy) startLaunch(options domain.LaunchOptions) (*launchEntry, err
 			entry.cancel()
 			return nil, fmt.Errorf("encoding launch metadata: %w", err)
 		}
-		internal = append(internal, [2]string{"x-marasi-metadata", string(encoded)})
+		internal = append(internal, [2]string{metadataHeader, string(encoded)})
 	}
 	internal = append(internal, [2]string{launchIDHeader, entry.launch.ID.String()})
 

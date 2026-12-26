@@ -24,18 +24,20 @@ func (c *h1Conn) carryPair(head *h1.RequestHead) (keep bool) {
 	c.streams = nil
 	framing, refused := h1.RequestFraming(head)
 	threshold := c.engine.proxy.bodyThreshold()
-	if refused == nil && expectsContinue(head, framing) && !h1DeclaresOver(framing, threshold) {
+	streamedRequest := refused == nil && c.streamedRequest(head, framing)
+	if refused == nil && expectsContinue(head, framing) && (streamedRequest || !h1DeclaresOver(framing, threshold)) {
 		// Marasi answers 100 itself, so the chains see the whole request
 		// (docs/adr/2026-11-17-marasi-answers-100-continue-itself.md).
 		// A body declared over the threshold goes as it arrives, so
-		// the origin answers Expect.
+		// the origin answers Expect, unless it is streamed: the
+		// threshold does not apply to it.
 		io.WriteString(c.bw, "HTTP/1.1 100 Continue\r\n\r\n")
 		c.bw.Flush()
 	}
 	var body *h1.Body
 	var passing *h1Passing
 	var bodyErr error
-	if refused == nil && c.streamedRequest(head, framing) {
+	if streamedRequest {
 		// The request chain sees the head with an empty body; its
 		// stream messages follow once it goes upstream.
 		body = &h1.Body{Framing: framing}
@@ -150,11 +152,17 @@ func (c *h1Conn) carryPair(head *h1.RequestHead) (keep bool) {
 	}
 	keep = keepAlive(head.Proto, &head.Header)
 	if wire != nil && !pair.FromMarasi() {
+		// A Checkpoint edit replaced the wire head: the client gets it as
+		// edited. The head read still says how the connections go on.
+		written := wire
+		if pair.responseWire != nil {
+			written = pair.responseWire
+		}
 		client, err := encodedForClient(pair, res)
 		if err != nil {
 			return c.failClientLeg(pair, err)
 		}
-		out, err := outboundResponse(wire, client)
+		out, err := outboundResponse(written, client)
 		if err != nil {
 			return c.failClientLeg(pair, err)
 		}
@@ -401,8 +409,8 @@ func expectsContinue(head *h1.RequestHead, framing h1.Framing) bool {
 // relayInterim writes an origin's interim response to the client as read,
 // less its hop-by-hop fields, as for every message on each leg. A 100 is not
 // relayed: Marasi answers Expect itself, except for a request that declared
-// a length over the body threshold. Nor is any 1xx sent to an HTTP/1.0
-// client, which did not ask for one (RFC 9110 §15.2).
+// a length over the body threshold and is not streamed. Nor is any 1xx sent
+// to an HTTP/1.0 client, which did not ask for one (RFC 9110 §15.2).
 func (c *h1Conn) relayInterim(req *http.Request, head *h1.ResponseHead, passing *h1Passing) {
 	answered := passing == nil || !passing.declared
 	if (head.StatusCode == http.StatusContinue && answered) || !req.ProtoAtLeast(1, 1) {

@@ -285,23 +285,23 @@ func encodeMessageForm(raw string, framing stream.Framing, schemas stream.ProtoS
 	if stream.IsGRPCWebText(contentType) {
 		encoded = []byte(base64.StdEncoding.EncodeToString(encoded))
 	}
-	return withContentLength(head, len(encoded)) + blank + string(encoded), nil
+	return withContentLength(head, blank, len(encoded)) + blank + string(encoded), nil
 }
 
 // withContentLength is an HTTP/1.1 head with every Content-Length value set
-// to n, and one added when it has none and n is not 0. A head that uses
+// to n, and one added when it has none and n is not 0, with the line ends of
+// blank, the blank line after the head. A head that uses
 // Transfer-Encoding is returned unchanged. An HTTP/2 head carries no length,
 // so it loses any content-length field it was captured with: the h2 engine
 // sends fields as written, and a captured length would not fit a payload of
 // another length.
-func withContentLength(head string, n int) string {
+func withContentLength(head, blank string, n int) string {
 	if rawhttp.IsHTTP2Text(head) {
 		return withoutContentLength(head)
 	}
 	if _, chunked := headField(head, "transfer-encoding"); chunked {
 		return head
 	}
-	requestLine, _, _ := strings.Cut(head, "\n")
 	lines := strings.Split(head, "\n")
 	found := false
 	for i, line := range lines[1:] {
@@ -317,11 +317,12 @@ func withContentLength(head string, n int) string {
 		lines[i+1] = name + ": " + strconv.Itoa(n) + eol
 	}
 	if !found && n > 0 {
-		eol := ""
-		if strings.HasSuffix(requestLine, "\r") {
-			eol = "\r"
+		// The head's last line has no line end: the blank line after the
+		// head carries it.
+		if strings.HasPrefix(blank, "\r") {
+			lines[len(lines)-1] += "\r"
 		}
-		lines = append(lines, "Content-Length: "+strconv.Itoa(n)+eol)
+		lines = append(lines, "Content-Length: "+strconv.Itoa(n))
 	}
 	return strings.Join(lines, "\n")
 }

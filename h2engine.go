@@ -172,8 +172,8 @@ type h2Stream struct {
 	turn     chan struct{}
 	turnOnce sync.Once
 	// heldSince is when Checkpoint started to hold the stream's request,
-	// zero when it is not held; holding is closed as a hold starts, and
-	// replaced as it ends.
+	// zero when it is not held; holding is closed and replaced as a hold
+	// starts or ends.
 	heldSince time.Time
 	holding   chan struct{}
 	// clientReset is the code the client reset the stream with, nil
@@ -243,7 +243,7 @@ func (h *h2Conn) waitFor(st, other *h2Stream, deadline time.Time) bool {
 			timeout.Stop()
 			return true
 		case <-holding:
-			// A hold started: wait again, until it is h2OrderWait old.
+			// A hold started or ended: wait again, until the new time.
 			timeout.Stop()
 		case <-timeout.C:
 			return false
@@ -263,11 +263,13 @@ func (h *h2Conn) held(st *h2Stream, onHold bool) {
 	}
 	if onHold {
 		st.heldSince = time.Now()
-		close(st.holding)
 	} else {
 		st.heldSince = time.Time{}
-		st.holding = make(chan struct{})
 	}
+	// Each change closes the channel its waiters have and leaves an open one,
+	// so a wait during the hold sleeps.
+	close(st.holding)
+	st.holding = make(chan struct{})
 }
 
 // passTurn lets the streams opened after st go to the origin.

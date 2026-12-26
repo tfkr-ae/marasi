@@ -109,4 +109,49 @@ func TestWatchedStream(t *testing.T) {
 		peer.Close()
 		assertNotReported(t, reported)
 	})
+
+	// abandoned starts a watch on a stream whose watch buffered sent, lets the
+	// relay take n bytes, ends the peer, lets it take the rest of the first
+	// frame, and reports whether a new watch says the peer left.
+	abandoned := func(t *testing.T, sent []byte, n, frame int) bool {
+		t.Helper()
+		stream, peer := watchedPipe(t)
+		stream.Watch(func() { t.Error("the first watch reported the peer") })
+		if _, err := peer.Write(sent); err != nil {
+			t.Fatalf("writing: %v", err)
+		}
+		// The write returns once the watch took it; let it start its next read.
+		time.Sleep(20 * time.Millisecond)
+		if _, err := io.ReadFull(stream, make([]byte, n)); err != nil {
+			t.Fatalf("reading the header: %v", err)
+		}
+		peer.Close()
+		stream.mu.Lock()
+		for stream.watching {
+			stream.changed.Wait()
+		}
+		stream.mu.Unlock()
+		if _, err := io.ReadFull(stream, make([]byte, frame-n)); err != nil {
+			t.Fatalf("reading the payload: %v", err)
+		}
+		left := make(chan struct{}, 1)
+		stream.Watch(func() { left <- struct{}{} })
+		return len(left) == 1
+	}
+
+	t.Run("should not report a peer whose close frame waits behind a frame half read when it closed", func(t *testing.T) {
+		data := encodeFrame(t, Frame{Fin: true, Opcode: OpText, Payload: []byte("aaaaa")})
+		closeFrame := encodeFrame(t, Frame{Fin: true, Opcode: OpClose, Payload: []byte{0x03, 0xe8}})
+		if abandoned(t, append(data[:len(data):len(data)], closeFrame...), 2, len(data)) {
+			t.Fatal("\nwanted:\nthe peer closing\ngot:\nthe peer reported as gone")
+		}
+	})
+
+	t.Run("should report a peer that left while a frame that reads as a close frame was half read", func(t *testing.T) {
+		// 0x88 0x00 inside the payload is a close frame's header.
+		data := encodeFrame(t, Frame{Fin: true, Opcode: OpBinary, Payload: []byte{0x88, 0x00, 0x88, 0x00}})
+		if !abandoned(t, data, 2, len(data)) {
+			t.Fatal("\nwanted:\nthe peer reported as gone\ngot:\nnothing")
+		}
+	})
 }

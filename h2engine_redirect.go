@@ -161,7 +161,12 @@ func (h *h2Conn) sendTranslated(st *h2Stream, pair *Pair, req *http.Request, con
 		wire.body, _ = cutAtThreshold(wire.body, threshold)
 		payload := h1.NewBodyReader(bufio.NewReader(io.MultiReader(bytes.NewReader(passing.arrived), passing.rest)), framing)
 		wire.rest = newH2Passing(h2OriginStreamWindow, func(uint32) {}, nil)
-		go feedPassing(wire.rest, payload, len(wire.body))
+		go func() {
+			// A response that ends early leaves the pump with bytes
+			// nothing takes, which closing the connection does not end.
+			defer passing.rest.close()
+			feedPassing(wire.rest, payload, len(wire.body))
+		}()
 		res := wire.response()
 		res.Request = req
 		res.Body = newPassedBody(wire.body)

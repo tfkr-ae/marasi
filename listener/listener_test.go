@@ -413,3 +413,43 @@ func TestMarasiListener_FatalError(t *testing.T) {
 		t.Errorf("expected 1 but got %d", acceptedCount)
 	}
 }
+
+// failingListener fails Accept with an error of its own once closed.
+type failingListener struct {
+	net.Listener
+	closed chan struct{}
+}
+
+func (l *failingListener) Accept() (net.Conn, error) {
+	<-l.closed
+	return nil, errors.New("custom listener closed")
+}
+
+func (l *failingListener) Close() error {
+	close(l.closed)
+	return nil
+}
+
+func TestProtocolMuxListener_CloseWithAnotherError(t *testing.T) {
+	t.Run("should end Accept as closed when the listener fails with an error of its own after Close", func(t *testing.T) {
+		l := NewProtocolMuxListener(&failingListener{closed: make(chan struct{})}, nil)
+		// The loop runs with no Accept to take its error, so Close is what ends it.
+		l.startOnce.Do(func() { go l.acceptLoop() })
+		if err := l.Close(); err != nil {
+			t.Fatalf("closing: %v", err)
+		}
+		accepted := make(chan error, 1)
+		go func() {
+			_, err := NewMarasiListener(l).Accept()
+			accepted <- err
+		}()
+		select {
+		case err := <-accepted:
+			if !errors.Is(err, net.ErrClosed) {
+				t.Fatalf("\nwanted:\n%v\ngot:\n%v", net.ErrClosed, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("\nwanted:\nAccept to return\ngot:\nstill waiting after 5s")
+		}
+	})
+}

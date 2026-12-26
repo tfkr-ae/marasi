@@ -38,7 +38,7 @@ func (c *ControlAddress) Update(ctx context.Context, settings *ListenerSettings,
 	if c.run.suspended {
 		return ControlListenerStatus{}, errControlAddressHandedOver
 	}
-	moved := false
+	var moved net.Listener
 	if settings != nil {
 		endpoint, err := listenerEndpoint(*settings)
 		if err != nil {
@@ -48,21 +48,22 @@ func (c *ControlAddress) Update(ctx context.Context, settings *ListenerSettings,
 			if err := c.requirePassword(endpoint, access); err != nil {
 				return ControlListenerStatus{}, err
 			}
-			run, err := c.bind(ctx, endpoint)
-			if err != nil {
+			if moved, err = c.listen(ctx, endpoint); err != nil {
 				return ControlListenerStatus{}, err
 			}
 			c.retire(ctx, c.run)
-			c.run = run
-			moved = true
 		}
 	}
+	// As in startRun, access applies before the new address accepts.
 	changed := c.applyAccess(ctx, access)
-	if moved || access.Password.removes() {
+	if moved != nil {
+		c.run = c.serve(moved)
+	}
+	if moved != nil || access.Password.removes() {
 		c.warnNoPassword(c.run)
 	}
 	status := c.activeStatus(c.run)
-	if !moved && !changed {
+	if moved == nil && !changed {
 		return status, nil
 	}
 	c.setStatus(status)

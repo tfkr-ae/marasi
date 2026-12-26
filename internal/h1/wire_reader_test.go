@@ -58,3 +58,25 @@ func TestWireReader(t *testing.T) {
 		}
 	})
 }
+
+func TestWireReader_Ended(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  bool
+	}{
+		{"should have ended after whole trailers", "0\r\nX-Sum: 1\r\n\r\nNEXT", true},
+		{"should not have ended after a malformed trailer", "0\r\nBadTrailer\r\n\r\nNEXT", false},
+		{"should not have ended after trailers over the limit", "0\r\nX-Sum: " + strings.Repeat("a", MaxHeadBytes) + "\r\n\r\nNEXT", false},
+		{"should not have ended after trailers cut short", "0\r\nX-Sum: 1\r\n", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := NewWireReader(bufio.NewReader(strings.NewReader(tt.input)), Framing{Kind: Chunked})
+			_, err := io.ReadAll(r)
+			if r.Ended() != tt.want || (err == nil) != tt.want {
+				t.Fatalf("\nwanted:\nended %t\ngot:\nended %t, %v", tt.want, r.Ended(), err)
+			}
+		})
+	}
+}

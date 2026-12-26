@@ -92,6 +92,15 @@ func addStreamRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycl
 			message, err = proxy.InjectStreamMessage(r.Context(), pairID, inject.direction, inject.payload, inject.options)
 		}
 		if err != nil {
+			if errors.Is(err, marasi.ErrStreamedPairNotFound) {
+				// The answer looks the pair up in the open project,
+				// which a switch may be replacing.
+				release, admitted := admitProjectWork(projects, w, r)
+				if !admitted {
+					return
+				}
+				defer release()
+			}
 			writeStreamControlError(w, r, proxy, pairID, err)
 			return
 		}
@@ -264,6 +273,7 @@ func decodeStreamInject(r *http.Request) (streamInjectRequest, error) {
 // writeStreamControlError answers an inject or cancel that failed: not
 // found for a pair that was never stored, conflict with the reason for one
 // that is not being carried, or a direction that cannot take an injection.
+// The caller holds the project's admission for ErrStreamedPairNotFound.
 func writeStreamControlError(w http.ResponseWriter, r *http.Request, proxy *marasi.Proxy, pairID uuid.UUID, err error) {
 	switch {
 	case errors.Is(err, marasi.ErrStreamedPairNotFound):

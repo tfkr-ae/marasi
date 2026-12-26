@@ -791,3 +791,18 @@ func TestProxy_PendingBrowserView(t *testing.T) {
 		}
 	})
 }
+
+func TestReadStoredResponse_HTTP2WithoutFields(t *testing.T) {
+	for _, body := range []string{"hello", "X-Injected: yes\r\n\r\nbody", "\r\n\r\nbody"} {
+		t.Run(fmt.Sprintf("should read %q as the body", body), func(t *testing.T) {
+			res, _, err := readStoredResponse([]byte("HTTP/2 200\r\n\r\n" + body))
+			if err != nil {
+				t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
+			}
+			got, _ := io.ReadAll(res.Body)
+			if string(got) != body || len(res.Header) != 0 {
+				t.Fatalf("\nwanted:\n%q and no fields\ngot:\n%q %v", body, got, res.Header)
+			}
+		})
+	}
+}

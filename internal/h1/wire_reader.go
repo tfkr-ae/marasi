@@ -56,9 +56,10 @@ func NewWireReader(br *bufio.Reader, f Framing) *WireReader {
 }
 
 // Ended reports whether every byte of the body was read, so the next Read
-// gives what is left of it and then io.EOF.
+// gives what is left of it and then io.EOF. A body that failed never ended:
+// the connection is not at the start of another message.
 func (r *WireReader) Ended() bool {
-	return r.state == wireDone && r.err != ErrBodyCutShort
+	return r.state == wireDone
 }
 
 func (r *WireReader) Read(p []byte) (int, error) {
@@ -135,7 +136,9 @@ func (r *WireReader) step() {
 		r.state = wireChunkLine
 	case wireTrailers:
 		r.pending, _, err = readFields(r.br, nil, MaxHeadBytes)
-		r.state = wireDone
+		if err == nil {
+			r.state = wireDone
+		}
 	case wireDone:
 		r.err = io.EOF
 		return

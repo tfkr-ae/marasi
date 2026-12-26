@@ -123,7 +123,7 @@ func transferFraming(values []string, request bool) (Framing, error) {
 	var codings []string
 	for _, v := range values {
 		for _, c := range strings.Split(v, ",") {
-			if c = strings.TrimSpace(c); c != "" {
+			if c = TrimOWS(c); c != "" {
 				codings = append(codings, c)
 			}
 		}
@@ -152,7 +152,7 @@ func contentLength(values []string) (int64, error) {
 	n := int64(-1)
 	for _, v := range values {
 		for _, part := range strings.Split(v, ",") {
-			m, ok := parseLength(strings.TrimSpace(part))
+			m, ok := parseLength(TrimOWS(part))
 			if !ok {
 				return 0, &FramingError{Cause: CauseBadLength, Detail: fmt.Sprintf("%q", v)}
 			}

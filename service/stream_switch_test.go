@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -125,6 +126,49 @@ func TestProjectLifecycle_StreamedPairs(t *testing.T) {
 		messages, _, err := repository.ListStreamMessages(pairID, nil, 100)
 		if err != nil || len(messages) != 2 {
 			t.Fatalf("the first project's stream messages for the pair\nwanted:\nping and reply\ngot:\n%d (%v)", len(messages), err)
+		}
+	})
+}
+
+// admittedRepository counts the metadata reads made while no project work is
+// admitted, which a project switch may race.
+type admittedRepository struct {
+	domain.TrafficRepository
+	gate    *projectGate
+	reads   int
+	exposed int
+}
+
+func (r *admittedRepository) GetMetadata(id uuid.UUID) (map[string]any, error) {
+	r.gate.mu.Lock()
+	r.reads++
+	if r.gate.active == 0 {
+		r.exposed++
+	}
+	r.gate.mu.Unlock()
+	return r.TrafficRepository.GetMetadata(id)
+}
+
+func TestStreamInjectLooksThePairUpAsProjectWork(t *testing.T) {
+	t.Parallel()
+
+	t.Run("should hold the project's admission while it looks up a pair that is not live", func(t *testing.T) {
+		lifecycle, proxy, dir := newTestProjectLifecycle(t)
+		if err := lifecycle.Open(context.Background(), canonicalProjectPath(t, filepath.Join(dir, "first.marasi"))); err != nil {
+			t.Fatalf("opening the project: %v", err)
+		}
+		repository := &admittedRepository{TrafficRepository: proxy.TrafficRepo, gate: lifecycle.gate}
+		proxy.TrafficRepo = repository
+		mux := http.NewServeMux()
+		addStreamRoutes(admittingMux{ServeMux: mux, projects: lifecycle}, mux, lifecycle, proxy)
+
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/stream/"+uuid.NewString()+"/inject", strings.NewReader(`{"direction":"request","payload":""}`)))
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("\nwanted:\n%d\ngot:\n%d %s", http.StatusNotFound, w.Code, w.Body)
+		}
+		if repository.reads != 1 || repository.exposed != 0 {
+			t.Fatalf("\nwanted:\n1 read, admitted\ngot:\n%d reads, %d not admitted", repository.reads, repository.exposed)
 		}
 	})
 }

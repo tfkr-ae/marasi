@@ -100,15 +100,17 @@ func (l *ProtocolMuxListener) acceptLoop() {
 		rawConnection, err := l.Listener.Accept()
 		if err != nil {
 			err = fmt.Errorf("accepting connection: %w", err)
-			if errors.Is(err, net.ErrClosed) {
-				l.stopErr = err
-				close(l.stopped)
-				return
+			if !errors.Is(err, net.ErrClosed) {
+				if l.deliver(acceptResult{err: err}) {
+					continue
+				}
+				// Close came first, whatever error the listener
+				// gave: Accept reports it as closed.
+				err = errors.Join(net.ErrClosed, err)
 			}
-			if !l.deliver(acceptResult{err: err}) {
-				return
-			}
-			continue
+			l.stopErr = err
+			close(l.stopped)
+			return
 		}
 		if l.WrapConn != nil {
 			rawConnection = l.WrapConn(rawConnection)
