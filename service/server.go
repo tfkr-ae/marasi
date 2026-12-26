@@ -476,13 +476,7 @@ func (s *Server) serveStatus(w http.ResponseWriter, r *http.Request) {
 // serving and before updates.Run.
 func (s *Server) SetUpdates(updates *Updates) {
 	s.updates = updates
-	onCheck := updates.onCheck
-	updates.onCheck = func(status UpdateStatus) {
-		if onCheck != nil {
-			onCheck(status)
-		}
-		s.announceAvailable(status)
-	}
+	updates.onCheck = s.announceAvailable
 }
 
 // ServeHTTP serves the instance control API.

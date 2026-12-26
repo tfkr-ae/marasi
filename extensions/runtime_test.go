@@ -497,47 +497,6 @@ func TestRuntime_GlobalFunctions(t *testing.T) {
 	`
 	ext, _ := setupTestExtension(t, luaCode)
 
-	t.Run("CheckGlobalFlag should only return true for boolean values", func(t *testing.T) {
-		tests := []struct {
-			globalName string
-			want       bool
-		}{
-			{"my_bool_true", true},
-			{"my_bool_false", false},
-			{"my_string", false},
-			{"non_existent", false},
-			{"my_func", false},
-		}
-
-		for _, tt := range tests {
-			got := ext.CheckGlobalFlag(tt.globalName)
-			if got != tt.want {
-				t.Errorf("\nwanted:\n%v = %t\ngot:\n%v", tt.globalName, tt.want, got)
-			}
-		}
-	})
-
-	t.Run("GetGlobalString should only string globals and error for non-strings", func(t *testing.T) {
-		tests := []struct {
-			globalName string
-			want       string
-		}{
-			{"my_bool_true", ""},
-			{"my_bool_false", ""},
-			{"my_string", "hello world"},
-			{"non_existent", ""},
-			{"my_func", "test"},
-		}
-
-		for _, tt := range tests {
-			got, err := ext.GetGlobalString(tt.globalName)
-			if err == nil && got != tt.want {
-				t.Errorf("\nwanted:\nerr: %v\ngot:\nnil", err)
-				t.Errorf("\nwanted:\n%v = %q\ngot:\n%v", tt.globalName, tt.want, got)
-			}
-		}
-	})
-
 	t.Run("CheckGlobalFunction should only true for functions", func(t *testing.T) {
 		tests := []struct {
 			globalName string

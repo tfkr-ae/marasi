@@ -57,20 +57,6 @@ func (repo *Repository) CreateWaypoint(hostname string, override string) error {
 	return changedRow(result, domain.ErrWaypointAlreadyExists)
 }
 
-// CreateOrUpdateWaypoint creates a new waypoint or updates an existing one.
-func (repo *Repository) CreateOrUpdateWaypoint(hostname string, override string) error {
-	query := `INSERT INTO waypoint(hostname, override)
-		      VALUES (?, ?)
-		      ON CONFLICT(hostname) DO UPDATE SET override=excluded.override`
-
-	_, err := repo.writer.Exec(query, hostname, override)
-	if err != nil {
-		return fmt.Errorf("creating or updating waypoint for %s: %w", hostname, err)
-	}
-
-	return nil
-}
-
 // UpdateWaypoint changes an existing waypoint and reports whether the override changed.
 func (repo *Repository) UpdateWaypoint(hostname string, override string) (bool, error) {
 	var changed bool

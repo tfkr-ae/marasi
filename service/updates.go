@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"time"
@@ -53,16 +52,10 @@ type UpdatesConfig struct {
 	Version      string
 	BuildChannel string
 	PublicKey    string
-	// BaseURL and Client reach GitHub; update.Config defaults when empty.
+	// BaseURL reaches GitHub; update.Config defaults when empty.
 	BaseURL string
-	Client  *http.Client
 	// Clock is the system clock when nil.
 	Clock Clock
-	// Interval is DefaultUpdateCheckInterval when zero.
-	Interval time.Duration
-	// OnCheck, when set, runs after every check this instance makes or
-	// reads from the cache, with the status that followed it.
-	OnCheck func(UpdateStatus)
 	// Executable is the installed build this instance runs and an install
 	// replaces; update.Executable() when empty.
 	Executable string
@@ -110,9 +103,10 @@ type Updates struct {
 	buildChannel update.Channel
 	updater      *update.Updater // nil for a development build
 	clock        Clock
-	interval     time.Duration
-	onCheck      func(UpdateStatus)
-	wake         chan struct{}
+	// onCheck, when set, runs after every check this instance makes or reads
+	// from the cache, with the status that followed it.
+	onCheck func(UpdateStatus)
+	wake    chan struct{}
 	// executable is the installed build, symlinks resolved, and started the
 	// file it was when this instance started; nil when it could not be read.
 	executable string
@@ -128,15 +122,10 @@ func NewUpdates(cfg UpdatesConfig) (*Updates, error) {
 		configDir: cfg.ConfigDir,
 		version:   cfg.Version,
 		clock:     cfg.Clock,
-		interval:  cfg.Interval,
-		onCheck:   cfg.OnCheck,
 		wake:      make(chan struct{}, 1),
 	}
 	if u.clock == nil {
 		u.clock = systemClock{}
-	}
-	if u.interval <= 0 {
-		u.interval = DefaultUpdateCheckInterval
 	}
 	u.executable = cfg.Executable
 	if u.executable == "" {
@@ -159,7 +148,6 @@ func NewUpdates(cfg UpdatesConfig) (*Updates, error) {
 		Version:   cfg.Version,
 		PublicKey: cfg.PublicKey,
 		BaseURL:   cfg.BaseURL,
-		Client:    cfg.Client,
 		Team:      cfg.Team,
 	})
 	if errors.Is(err, update.ErrDevBuild) {
@@ -207,13 +195,13 @@ func (u *Updates) Run(ctx context.Context) {
 		return
 	}
 	for {
-		wait := u.interval
+		wait := DefaultUpdateCheckInterval
 		status, on, err := u.autoCheck(ctx)
 		switch {
 		case err == nil && !on:
 			wait = autoCheckOffPoll
 		case err == nil && status.LastCheck != nil:
-			if next := status.LastCheck.At.Add(u.interval).Sub(u.clock.Now()); next > 0 && next < wait {
+			if next := status.LastCheck.At.Add(DefaultUpdateCheckInterval).Sub(u.clock.Now()); next > 0 && next < wait {
 				wait = next
 			}
 		}
@@ -329,7 +317,7 @@ func (u *Updates) check(ctx context.Context, force bool) (status UpdateStatus, r
 		return UpdateStatus{}, err
 	}
 	now := u.clock.Now()
-	if last, ok := cache.Checks[channel]; ok && !force && !now.Before(last.At) && now.Sub(last.At) < u.interval {
+	if last, ok := cache.Checks[channel]; ok && !force && !now.Before(last.At) && now.Sub(last.At) < DefaultUpdateCheckInterval {
 		return u.status(settings, cache), nil
 	}
 

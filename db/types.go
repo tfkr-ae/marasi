@@ -19,11 +19,9 @@ func (m *Metadata) Scan(value interface{}) error {
 
 	switch v := value.(type) {
 	case []byte:
-		json.Unmarshal(v, &m)
-		return nil
+		return json.Unmarshal(v, m)
 	case string:
-		json.Unmarshal([]byte(v), &m)
-		return nil
+		return json.Unmarshal([]byte(v), m)
 	default:
 		return fmt.Errorf("unsupported type %T", v)
 	}

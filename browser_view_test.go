@@ -246,11 +246,11 @@ func openView(t *testing.T, client *http.Client, id uuid.UUID) string {
 // storedResponse returns the raw response stored for id.
 func (h *viewHarness) storedResponse(t *testing.T, id uuid.UUID) []byte {
 	t.Helper()
-	stored, err := h.repository.GetResponse(id)
+	stored, err := h.repository.GetRequestResponseRow(id)
 	if err != nil {
 		t.Fatalf("getting the stored response of %s: %v", id, err)
 	}
-	return stored.Raw
+	return stored.Response.Raw
 }
 
 // assertServedStored checks that res, as net/http read it, is the stored raw

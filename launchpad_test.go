@@ -356,10 +356,11 @@ func TestProxy_LaunchFailure(t *testing.T) {
 		// and that response is stored, so the launchpad's newest status is
 		// 502, not nil.
 		h.proxy.flushDBWrites()
-		res, err := h.repository.GetResponse(id)
+		row, err := h.repository.GetRequestResponseRow(id)
 		if err != nil {
 			t.Fatalf("getting stored response: %v", err)
 		}
+		res := row.Response
 		if res.StatusCode != http.StatusBadGateway {
 			t.Fatalf("\nwanted:\nstored status %d\ngot:\n%d", http.StatusBadGateway, res.StatusCode)
 		}

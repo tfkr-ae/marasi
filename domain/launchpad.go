@@ -110,9 +110,3 @@ type Launchpad struct {
 	// origin gets the proxy's own 502, so its status is 502.
 	LastStatusCode *int
 }
-
-// LaunchpadRequest represents the association between a Launchpad and a ProxyRequest.
-type LaunchpadRequest struct {
-	LaunchpadID uuid.UUID // The ID of the launchpad.
-	RequestID   uuid.UUID // The ID of the request linked to the launchpad.
-}

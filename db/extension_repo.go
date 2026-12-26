@@ -59,20 +59,6 @@ func (repo *Repository) GetExtensions() ([]*domain.Extension, error) {
 	return domainExts, nil
 }
 
-// GetExtensionByName implements the domain.ExtensionRepository interface.
-// It retrieves a single extension by its name and converts it to a domain.Extension object.
-func (repo *Repository) GetExtensionByName(name string) (*domain.Extension, error) {
-	var dbExt dbExtension
-	query := `SELECT * FROM extensions WHERE name = ?`
-
-	err := repo.reader.Get(&dbExt, query, name)
-	if err != nil {
-		return nil, fmt.Errorf("fetching extensions %s: %w", name, err)
-	}
-
-	return toDomainExtension(&dbExt), nil
-}
-
 // GetExtensionByUUID implements the domain.ExtensionRepository interface.
 func (repo *Repository) GetExtensionByUUID(id uuid.UUID) (*domain.Extension, error) {
 	var dbExt dbExtension
@@ -84,34 +70,6 @@ func (repo *Repository) GetExtensionByUUID(id uuid.UUID) (*domain.Extension, err
 	}
 
 	return toDomainExtension(&dbExt), nil
-}
-
-// GetExtensionLuaCodeByName implements the domain.ExtensionRepository interface.
-// It retrieves the Lua source code of an extension by its name.
-func (repo *Repository) GetExtensionLuaCodeByName(name string) (string, error) {
-	var code string
-	query := `SELECT lua_content FROM extensions WHERE name = ?`
-
-	err := repo.reader.Get(&code, query, name)
-	if err != nil {
-		return "", fmt.Errorf("getting extension %s code: %v", name, err)
-	}
-
-	return code, nil
-}
-
-// UpdateExtensionLuaCodeByName implements the domain.ExtensionRepository interface.
-// It updates the Lua source code of an existing extension identified by its name.
-func (repo *Repository) UpdateExtensionLuaCodeByName(name string, code string) error {
-	query := `UPDATE extensions SET lua_content = ? WHERE name = ?`
-
-	_, err := repo.writer.Exec(query, code, name)
-
-	if err != nil {
-		return fmt.Errorf("updating extension %s code: %v", name, err)
-	}
-
-	return nil
 }
 
 // UpdateExtensionLuaCodeByUUID implements the domain.ExtensionRepository interface.

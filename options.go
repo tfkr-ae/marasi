@@ -164,7 +164,9 @@ func WithExtensions(exts []*domain.Extension, options ...func(*extensions.Runtim
 		for _, extension := range exts {
 			if _, ok := proxy.GetExtension(extension.Name); !ok {
 				ext := &extensions.Runtime{Data: extension}
-				ext.PrepareState(proxy, options)
+				if err := ext.PrepareState(proxy, options); err != nil {
+					return fmt.Errorf("preparing extension %s: %w", extension.Name, err)
+				}
 				proxy.Extensions = append(proxy.Extensions, ext)
 			}
 		}
@@ -419,10 +421,6 @@ func WithTLSContext(ctx context.Context) func(*Proxy) error {
 
 		proxy.SPKIHash = getSPKIHash(certificate)
 		proxy.Cert = certificate
-		err = proxy.ConfigRepo.UpdateSPKI(proxy.SPKIHash)
-		if err != nil {
-			return fmt.Errorf("setting spki hash %s: %w", proxy.SPKIHash, err)
-		}
 		if err := proxy.engine.setMITM(certificate, privateKey); err != nil {
 			return err
 		}
@@ -505,9 +503,11 @@ func WithArmoryRepository(repo domain.ArmoryRepository) func(*Proxy) error {
 func WithWaypointRepository(repo domain.WaypointRepository) func(*Proxy) error {
 	return func(proxy *Proxy) error {
 		proxy.WaypointRepo = repo
-		err := proxy.SyncWaypoints()
-		if err != nil {
-			proxy.WriteLog("INFO", err.Error())
+		if repo == nil {
+			return nil
+		}
+		if err := proxy.SyncWaypoints(); err != nil {
+			return fmt.Errorf("syncing waypoints: %w", err)
 		}
 		return nil
 	}

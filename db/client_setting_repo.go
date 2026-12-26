@@ -10,6 +10,8 @@ import (
 	"github.com/tfkr-ae/marasi/domain"
 )
 
+var _ domain.ConfigRepository = (*Repository)(nil)
+
 type clientSettingRow struct {
 	Client    string    `db:"client"`
 	Key       string    `db:"key"`

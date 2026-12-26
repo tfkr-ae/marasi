@@ -32,11 +32,11 @@ func TestWorkshopCommentMigration(t *testing.T) {
 		}
 		repo := openTestProjectFile(t, path)
 		defer repo.Close()
-		after, err := repo.GetExtensionLuaCodeByName("workshop")
+		workshop, err := repo.GetExtensionByUUID(workshopID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return before, after
+		return before, workshop.LuaContent
 	}
 
 	t.Run("should replace the old default", func(t *testing.T) {

@@ -957,11 +957,7 @@ end`, holdURL)
 		lifecycle, _, configDir := newTestProjectLifecycle(t, registerEmbedded)
 		target := canonicalProjectPath(t, filepath.Join(configDir, "embedded.marasi"))
 		repository := openTestRepository(t, target)
-		workshop, err := repository.GetExtensionByName("workshop")
-		if err != nil {
-			t.Fatalf("finding workshop: %v", err)
-		}
-		if err := repository.UpdateExtensionLuaCodeByUUID(workshop.ID, `function startup() embedded() end`); err != nil {
+		if err := repository.UpdateExtensionLuaCodeByUUID(uuid.MustParse("01937d13-9632-7f84-add5-14ec2c2c7f43"), `function startup() embedded() end`); err != nil {
 			t.Fatalf("storing workshop startup: %v", err)
 		}
 		if err := repository.Close(); err != nil {
@@ -987,11 +983,7 @@ end`, holdURL)
 		lifecycle.logger = slog.New(slog.NewTextHandler(&logs, nil))
 		target := canonicalProjectPath(t, filepath.Join(configDir, "broken.marasi"))
 		repository := openTestRepository(t, target)
-		workshop, err := repository.GetExtensionByName("workshop")
-		if err != nil {
-			t.Fatalf("finding workshop: %v", err)
-		}
-		if err := repository.UpdateExtensionLuaCodeByUUID(workshop.ID, `this is not lua`); err != nil {
+		if err := repository.UpdateExtensionLuaCodeByUUID(uuid.MustParse("01937d13-9632-7f84-add5-14ec2c2c7f43"), `this is not lua`); err != nil {
 			t.Fatalf("storing broken workshop: %v", err)
 		}
 		if err := repository.Close(); err != nil {

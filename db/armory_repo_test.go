@@ -99,11 +99,7 @@ func TestArmoryRepo_Templates(t *testing.T) {
 	if _, err := repo.GetArmoryRun(secondRun.ID); err == nil {
 		t.Fatal("expected template delete to cascade to its run")
 	}
-	entries, err := repo.GetArmoryEntries(secondRun.ID)
-	if err != nil {
-		t.Fatalf("getting entries after template delete: %v", err)
-	}
-	if len(entries) != 0 {
+	if entries := armoryRunRequestIDs(t, repo, secondRun.ID); len(entries) != 0 {
 		t.Fatalf("expected template delete to cascade to entries, got %+v", entries)
 	}
 }
@@ -279,11 +275,8 @@ func TestArmoryRepo_Entries(t *testing.T) {
 		t.Fatalf("creating second armory entry: %v", err)
 	}
 
-	got, err := repo.GetArmoryEntries(run.ID)
-	if err != nil {
-		t.Fatalf("getting armory entries: %v", err)
-	}
-	want := []*domain.ArmoryEntry{first, second}
+	got := armoryRunRequestIDs(t, repo, run.ID)
+	want := []uuid.UUID{firstRequestID, secondRequestID}
 	if !reflect.DeepEqual(want, got) {
 		t.Fatalf("\nwanted:\n%+v\ngot:\n%+v", want, got)
 	}
@@ -384,11 +377,7 @@ func TestArmoryRepo_DeleteRunCascadesEntries(t *testing.T) {
 	if err := repo.DeleteArmoryRun(run.ID); err != nil {
 		t.Fatalf("deleting armory run: %v", err)
 	}
-	entries, err := repo.GetArmoryEntries(run.ID)
-	if err != nil {
-		t.Fatalf("getting deleted run entries: %v", err)
-	}
-	if len(entries) != 0 {
+	if entries := armoryRunRequestIDs(t, repo, run.ID); len(entries) != 0 {
 		t.Fatalf("expected entries to be deleted, got %d", len(entries))
 	}
 	if _, err := repo.GetArmoryTemplate(template.ID); err != nil {
@@ -397,4 +386,15 @@ func TestArmoryRepo_DeleteRunCascadesEntries(t *testing.T) {
 	if _, err := repo.GetRequestResponseRow(requestID); err != nil {
 		t.Fatalf("expected captured request to remain: %v", err)
 	}
+}
+
+// armoryRunRequestIDs reads the request links of a run from their own table,
+// because a deleted run's leftovers would not show in ListArmoryRunTraffic.
+func armoryRunRequestIDs(t *testing.T, repo *Repository, runID uuid.UUID) []uuid.UUID {
+	t.Helper()
+	var ids []uuid.UUID
+	if err := repo.reader.Select(&ids, `SELECT request_id FROM armory_entry WHERE run_id = ? ORDER BY request_id`, runID); err != nil {
+		t.Fatalf("getting entries of armory run %s: %v", runID, err)
+	}
+	return ids
 }

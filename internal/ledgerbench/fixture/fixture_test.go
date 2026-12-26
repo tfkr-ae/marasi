@@ -271,10 +271,11 @@ func TestManifest(t *testing.T) {
 	})
 
 	t.Run("should plant high-volume and long-lived WebSocket connections with indexed messages", func(t *testing.T) {
-		wsCount, err := repo.CountMessages(manifest.HighVolumeWSConnection)
+		page, err := repo.QueryMessages(manifest.HighVolumeWSConnection, domain.WebSocketMessageQuery{Limit: manifest.HighVolumeWSMessages + 1})
 		if err != nil {
-			t.Fatalf("counting high-volume ws messages: %v", err)
+			t.Fatalf("listing high-volume ws messages: %v", err)
 		}
+		wsCount := len(page.Items)
 		if wsCount != manifest.HighVolumeWSMessages || wsCount < 100 {
 			t.Fatalf("high-volume ws message count\nwanted:\n%d (>=100)\ngot:\n%d", manifest.HighVolumeWSMessages, wsCount)
 		}

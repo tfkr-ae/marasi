@@ -109,18 +109,6 @@ type StreamedDirectionState struct {
 	Ending string
 }
 
-// Direction returns the state of direction name, nil when it is not
-// streamed.
-func (s StreamedState) Direction(name string) *StreamedDirectionState {
-	switch name {
-	case StreamDirectionRequest:
-		return s.Request
-	case StreamDirectionResponse:
-		return s.Response
-	}
-	return nil
-}
-
 // StreamedPairRecord is a DB write of a pair's StreamedState.
 type StreamedPairRecord struct {
 	PairID uuid.UUID

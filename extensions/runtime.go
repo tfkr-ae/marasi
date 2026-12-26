@@ -274,23 +274,6 @@ func (extension *Runtime) GetGlobal(name string) any {
 	return GoValue(extension.LuaState, -1)
 }
 
-// CheckGlobalFlag checks for the existence and value of a boolean global variable in the Lua state.
-// It returns true if the global exists and is set to true, otherwise false.
-func (extension *Runtime) CheckGlobalFlag(name string) bool {
-	if val, ok := extension.GetGlobal(name).(bool); ok {
-		return val
-	}
-	return false
-}
-
-// GetGlobalString returns the string value of a global variable from the Lua state.
-func (extension *Runtime) GetGlobalString(name string) (string, error) {
-	if val, ok := extension.GetGlobal(name).(string); ok {
-		return val, nil
-	}
-	return "", fmt.Errorf("global %s is not a string", name)
-}
-
 // CheckGlobalFunction checks if a global variable of a given name exists and is a function.
 func (extension *Runtime) CheckGlobalFunction(functionName string) bool {
 	extension.Mu.Lock()
@@ -370,17 +353,6 @@ func (extension *Runtime) ShouldInterceptRequest(req *Request) (bool, error) {
 // to determine if the given HTTP response should be intercepted.
 func (extension *Runtime) ShouldInterceptResponse(res *http.Response) (bool, error) {
 	return extension.callHook(responseContext(res), hookInterceptResponse, "shouldInterceptResponse", "res", res)
-}
-
-// HasFunction reports whether the Lua script defines a global function name.
-func (extension *Runtime) HasFunction(name string) bool {
-	extension.Mu.Lock()
-	defer extension.Mu.Unlock()
-
-	extension.LuaState.Global(name)
-	defined := extension.LuaState.IsFunction(-1)
-	extension.LuaState.Pop(1)
-	return defined
 }
 
 // ShouldInterceptWebSocketMessage calls the `interceptWebSocketMessage` function in the Lua script

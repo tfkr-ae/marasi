@@ -136,11 +136,6 @@ type WebSocketRepository interface {
 	// The returned cursor identifies the next page and is nil when no more rows remain.
 	// limit must be positive.
 	ListConnections(cursor *uuid.UUID, limit int) ([]*WebSocketConnection, *uuid.UUID, error)
-	// ListMessages returns at most limit messages for connectionID in descending UUID order.
-	// A nil cursor starts the first page. Otherwise, only UUIDs less than cursor are included.
-	// The returned cursor identifies the next page and is nil when no more rows remain.
-	// limit must be positive.
-	ListMessages(connectionID uuid.UUID, cursor *uuid.UUID, limit int) ([]*WebSocketMessage, *uuid.UUID, error)
 	// QueryMessages returns at most q.Limit messages for connectionID matching
 	// q.Text in descending UUID order, along with message_index completeness.
 	// Invalid q.Text returns a *QueryError.
@@ -148,8 +143,5 @@ type WebSocketRepository interface {
 	// QueryMessagesContext is QueryMessages for a read that stops when ctx ends.
 	QueryMessagesContext(ctx context.Context, connectionID uuid.UUID, q WebSocketMessageQuery) (WebSocketMessagePage, error)
 	InsertMessage(msg *WebSocketMessage) error
-	GetMessage(id uuid.UUID) (*WebSocketMessage, error)
-	GetMessages(connectionID uuid.UUID) ([]*WebSocketMessage, error)
-	CountMessages(connectionID uuid.UUID) (int, error)
 	GetMessagesByRequestID(requestID uuid.UUID) ([]*WebSocketMessage, error)
 }

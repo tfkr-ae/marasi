@@ -526,13 +526,6 @@ func (proxy *Proxy) GetExtension(name string) (*extensions.Runtime, bool) {
 	return nil, false
 }
 
-// Waypoint represents a hostname override mapping, allowing requests to specific hosts
-// to be redirected to different destinations.
-type Waypoint struct {
-	Hostname string // The hostname to match
-	Override string // The destination to redirect to
-}
-
 // NewProxyRequest creates a new domain.ProxyRequest from the request of pair,
 // with the pair's UUID, metadata and request time, and dumps the raw request.
 func NewProxyRequest(pair *Pair) (*domain.ProxyRequest, error) {

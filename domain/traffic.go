@@ -47,9 +47,10 @@ type TrafficRepository interface {
 	// error wrapping ErrPairNotFound.
 	InsertResponse(res *ProxyResponse) error
 
-	// GetResponse will return the response data from a row from the request ID
-	// It will return an error if the request ID doesn't exist
-	// If the request does not have response data it will return the default fields from the DB:
+	// GetRequestResponseRow will return the entire request - response data for a row given from the ID
+	// If the row doesn't exist it will return an error
+	// If there is a note on that request ID it will fetch the note contents as well.
+	// If the request does not have response data its Response has the default fields from the DB:
 	/*
 		ID:         reqID,
 		Status:     "N/A",
@@ -58,12 +59,6 @@ type TrafficRepository interface {
 		Metadata:   make(map[string]any),
 		Raw:        nil,
 	*/
-	GetResponse(id uuid.UUID) (*ProxyResponse, error)
-
-	// GetRequestResponseRow will return the entire request - response data for a row given from the ID
-	// If the row doesn't exist it will return an error
-	// If there is a note on that request ID it will fetch the note contents as well.
-	// When there is no response data for the row, it will return the same empty ProxyResponse as GetResponse
 	GetRequestResponseRow(id uuid.UUID) (*RequestResponseRow, error)
 	// GetRequestResponseRows will return the entire request - response data for a slice of IDs.
 	GetRequestResponseRows(ids []uuid.UUID) ([]*RequestResponseRow, error)

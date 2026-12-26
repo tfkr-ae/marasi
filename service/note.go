@@ -45,8 +45,8 @@ func addNoteRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster) 
 		writeJSON(w, r, http.StatusOK, noteBody{ID: id, Note: note})
 	})
 	mux.HandleFunc("GET /notes", func(w http.ResponseWriter, r *http.Request) {
-		limit, cursor, ok := parsePageQuery(r)
-		if !ok {
+		limit, cursor, err := parseNewestFirstPage(r)
+		if err != nil {
 			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
 			return
 		}
@@ -57,7 +57,7 @@ func addNoteRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster) 
 		}
 		items, nextCursor, err := repo.ListNotes(cursor, limit)
 		if err != nil {
-			writeErrorCode(w, r, http.StatusNotFound, "not_found")
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		writeJSON(w, r, http.StatusOK, noteListFromSummaries(items, nextCursor))
