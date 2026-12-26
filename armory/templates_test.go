@@ -27,15 +27,12 @@ func TestPreprocessTemplate(t *testing.T) {
 		raw := "username=@@admin@@&password=@@secret@@"
 		want := `username={{.Payload 0 "admin"}}&password={{.Payload 1 "secret"}}`
 
-		got, positionCount, err := preprocessFramedTemplate(raw, stream.FramingNone)
+		got, err := preprocessFramedTemplate(raw, stream.FramingNone)
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
 		if got != want {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%s", want, got)
-		}
-		if positionCount != 2 {
-			t.Fatalf("\nwanted:\n2\ngot:\n%d", positionCount)
 		}
 	})
 
@@ -43,20 +40,17 @@ func TestPreprocessTemplate(t *testing.T) {
 		raw := "value=@@username@@.upper().reverse()"
 		want := `value={{.Payload 0 "username" | upper | reverse}}`
 
-		got, positionCount, err := preprocessFramedTemplate(raw, stream.FramingNone)
+		got, err := preprocessFramedTemplate(raw, stream.FramingNone)
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
 		if got != want {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%s", want, got)
 		}
-		if positionCount != 1 {
-			t.Fatalf("\nwanted:\n1\ngot:\n%d", positionCount)
-		}
 	})
 
 	t.Run("should preserve a non-function suffix", func(t *testing.T) {
-		got, _, err := preprocessFramedTemplate("value=@@username@@.example", stream.FramingNone)
+		got, err := preprocessFramedTemplate("value=@@username@@.example", stream.FramingNone)
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
@@ -66,14 +60,14 @@ func TestPreprocessTemplate(t *testing.T) {
 	})
 
 	t.Run("should reject an undefined chained function", func(t *testing.T) {
-		_, _, err := preprocessFramedTemplate("@@username@@.missing()", stream.FramingNone)
+		_, err := preprocessFramedTemplate("@@username@@.missing()", stream.FramingNone)
 		if err == nil || !strings.Contains(err.Error(), "armory function missing is not defined") {
 			t.Fatalf("\nwanted:\nundefined function error\ngot:\n%v", err)
 		}
 	})
 
 	t.Run("should reject a function with an incompatible chain signature", func(t *testing.T) {
-		_, _, err := preprocessFramedTemplate("@@username@@.uuid()", stream.FramingNone)
+		_, err := preprocessFramedTemplate("@@username@@.uuid()", stream.FramingNone)
 		if err == nil || !strings.Contains(err.Error(), "armory function uuid cannot be chained") {
 			t.Fatalf("\nwanted:\nincompatible function error\ngot:\n%v", err)
 		}
@@ -83,15 +77,12 @@ func TestPreprocessTemplate(t *testing.T) {
 		raw := `value=\@\@`
 		want := "value=@@"
 
-		got, positionCount, err := preprocessFramedTemplate(raw, stream.FramingNone)
+		got, err := preprocessFramedTemplate(raw, stream.FramingNone)
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
 		if got != want {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%s", want, got)
-		}
-		if positionCount != 0 {
-			t.Fatalf("\nwanted:\n0\ngot:\n%d", positionCount)
 		}
 	})
 
@@ -99,15 +90,12 @@ func TestPreprocessTemplate(t *testing.T) {
 		raw := `email=user\@example.com`
 		want := "email=user@example.com"
 
-		got, positionCount, err := preprocessFramedTemplate(raw, stream.FramingNone)
+		got, err := preprocessFramedTemplate(raw, stream.FramingNone)
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
 		if got != want {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%s", want, got)
-		}
-		if positionCount != 0 {
-			t.Fatalf("\nwanted:\n0\ngot:\n%d", positionCount)
 		}
 	})
 
@@ -115,15 +103,12 @@ func TestPreprocessTemplate(t *testing.T) {
 		raw := `value=\\`
 		want := `value=\`
 
-		got, positionCount, err := preprocessFramedTemplate(raw, stream.FramingNone)
+		got, err := preprocessFramedTemplate(raw, stream.FramingNone)
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
 		if got != want {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%s", want, got)
-		}
-		if positionCount != 0 {
-			t.Fatalf("\nwanted:\n0\ngot:\n%d", positionCount)
 		}
 	})
 
@@ -131,15 +116,12 @@ func TestPreprocessTemplate(t *testing.T) {
 		raw := `value=\\\@\\\@`
 		want := `value=\@\@`
 
-		got, positionCount, err := preprocessFramedTemplate(raw, stream.FramingNone)
+		got, err := preprocessFramedTemplate(raw, stream.FramingNone)
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
 		if got != want {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%s", want, got)
-		}
-		if positionCount != 0 {
-			t.Fatalf("\nwanted:\n0\ngot:\n%d", positionCount)
 		}
 	})
 
@@ -147,15 +129,12 @@ func TestPreprocessTemplate(t *testing.T) {
 		raw := `value=\\@@fallback@@`
 		want := `value=\{{.Payload 0 "fallback"}}`
 
-		got, positionCount, err := preprocessFramedTemplate(raw, stream.FramingNone)
+		got, err := preprocessFramedTemplate(raw, stream.FramingNone)
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
 		if got != want {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%s", want, got)
-		}
-		if positionCount != 1 {
-			t.Fatalf("\nwanted:\n1\ngot:\n%d", positionCount)
 		}
 	})
 
@@ -163,50 +142,41 @@ func TestPreprocessTemplate(t *testing.T) {
 		raw := `value=@@prefix-\@\@-\\-suffix@@`
 		want := `value={{.Payload 0 "prefix-@@-\\-suffix"}}`
 
-		got, positionCount, err := preprocessFramedTemplate(raw, stream.FramingNone)
+		got, err := preprocessFramedTemplate(raw, stream.FramingNone)
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
 		if got != want {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%s", want, got)
 		}
-		if positionCount != 1 {
-			t.Fatalf("\nwanted:\n1\ngot:\n%d", positionCount)
-		}
 	})
 
 	t.Run("should preserve unknown escapes", func(t *testing.T) {
 		raw := `value=\n\t\x`
 
-		got, positionCount, err := preprocessFramedTemplate(raw, stream.FramingNone)
+		got, err := preprocessFramedTemplate(raw, stream.FramingNone)
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
 		if got != raw {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%s", raw, got)
-		}
-		if positionCount != 0 {
-			t.Fatalf("\nwanted:\n0\ngot:\n%d", positionCount)
 		}
 	})
 
 	t.Run("should preserve a trailing backslash", func(t *testing.T) {
 		raw := `value=\`
 
-		got, positionCount, err := preprocessFramedTemplate(raw, stream.FramingNone)
+		got, err := preprocessFramedTemplate(raw, stream.FramingNone)
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
 		if got != raw {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%s", raw, got)
 		}
-		if positionCount != 0 {
-			t.Fatalf("\nwanted:\n0\ngot:\n%d", positionCount)
-		}
 	})
 
 	t.Run("should return an error for an unclosed position", func(t *testing.T) {
-		_, _, err := preprocessFramedTemplate("value=@@fallback", stream.FramingNone)
+		_, err := preprocessFramedTemplate("value=@@fallback", stream.FramingNone)
 		if err == nil {
 			t.Fatal("\nwanted:\nerror\ngot:\nnil")
 		}

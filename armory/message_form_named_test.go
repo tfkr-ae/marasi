@@ -49,7 +49,7 @@ func TestManager_NamedMessages(t *testing.T) {
 	t.Run("should encode each request's named message against the schema for its rendered path, and record one with no schema or a field the type lacks", func(t *testing.T) {
 		raw := namedHead("/test.Echo/@@Say@@") + "--- message named ---\nname: \"x\"\n"
 
-		sent, failed := runWithSchemas(t, raw, "grpc", domain.ArmoryAttackHarpoon, map[string][]string{"methods": {"Say", "Tag", "Nope"}}, schemas)
+		sent, failed := runWithSchemas(t, raw, "grpc", map[string][]string{"methods": {"Say", "Tag", "Nope"}}, schemas)
 
 		if len(sent) != 1 {
 			t.Fatalf("sent requests\nwanted:\n1\ngot:\n%d %q", len(sent), sent)
@@ -75,7 +75,7 @@ func TestManager_NamedMessages(t *testing.T) {
 	t.Run("should insert a payload in a bare numeric field as is", func(t *testing.T) {
 		raw := grpcHead + "--- message named ---\ncount: @@1@@\n"
 
-		sent, failed := runWithSchemas(t, raw, "grpc", domain.ArmoryAttackHarpoon, map[string][]string{"numbers": {"5", "-1", "five"}}, schemas)
+		sent, failed := runWithSchemas(t, raw, "grpc", map[string][]string{"numbers": {"5", "-1", "five"}}, schemas)
 
 		if len(sent) != 2 || len(failed) != 1 {
 			t.Fatalf("sent and failed\nwanted:\n2 1\ngot:\n%d %d", len(sent), len(failed))
@@ -102,7 +102,7 @@ func TestManager_NamedMessages(t *testing.T) {
 			want := tt.want
 			raw := grpcHead + "--- message named ---\n" + tt.message + "\n"
 
-			sent, failed := runWithSchemas(t, raw, "grpc", domain.ArmoryAttackHarpoon, map[string][]string{"words": {tt.value}}, schemas)
+			sent, failed := runWithSchemas(t, raw, "grpc", map[string][]string{"words": {tt.value}}, schemas)
 
 			if len(sent) != 1 || len(failed) != 0 {
 				t.Fatalf("sent and failed\nwanted:\n1 0\ngot:\n%d %+v", len(sent), failed)
@@ -133,7 +133,7 @@ func TestManager_NamedMessages(t *testing.T) {
 		raw := grpcHead + "--- message ---\n1:LEN {\"@@x@@\"}\n--- message named compressed ---\ncount: 3\n"
 		raw = strings.Replace(raw, "te: trailers", "grpc-encoding: gzip\r\nte: trailers", 1)
 
-		sent, failed := runWithSchemas(t, raw, "grpc", domain.ArmoryAttackHarpoon, map[string][]string{"words": {"q"}}, schemas)
+		sent, failed := runWithSchemas(t, raw, "grpc", map[string][]string{"words": {"q"}}, schemas)
 
 		if len(sent) != 1 || len(failed) != 0 {
 			t.Fatalf("sent and failed\nwanted:\n1 0\ngot:\n%d %+v", len(sent), failed)

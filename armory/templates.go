@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"text/template"
@@ -110,9 +111,7 @@ func templateFunctions() template.FuncMap {
 
 func reverseString(value string) string {
 	runes := []rune(value)
-	for left, right := 0, len(runes)-1; left < right; left, right = left+1, right-1 {
-		runes[left], runes[right] = runes[right], runes[left]
-	}
+	slices.Reverse(runes)
 	return string(runes)
 }
 
@@ -163,7 +162,7 @@ type markedPosition struct {
 // position inside a quoted string has its value escaped after its function
 // chain, unless the chain ends in raw: as a protoscope string in a
 // protoscope message, and as a text-format string in a named one.
-func preprocessFramedTemplate(raw string, framing stream.Framing) (string, int, error) {
+func preprocessFramedTemplate(raw string, framing stream.Framing) (string, error) {
 	// literal is the template's text with escapes read and every position
 	// at its fallback, the text the quoting is read from.
 	var literal strings.Builder
@@ -191,7 +190,7 @@ func preprocessFramedTemplate(raw string, framing stream.Framing) (string, int, 
 			index += len(payloadMarker)
 			chain, nextIndex, err := functionChain(raw, index, functions)
 			if err != nil {
-				return "", 0, err
+				return "", err
 			}
 			position := &positions[len(positions)-1]
 			position.end = literal.Len()
@@ -207,7 +206,7 @@ func preprocessFramedTemplate(raw string, framing stream.Framing) (string, int, 
 	}
 
 	if inPosition {
-		return "", 0, fmt.Errorf(
+		return "", fmt.Errorf(
 			"payload position %d is not closed",
 			len(positions)-1,
 		)
@@ -216,7 +215,7 @@ func preprocessFramedTemplate(raw string, framing stream.Framing) (string, int, 
 	text := literal.String()
 	quoted, err := quotedPositions(raw, text, framing, positions)
 	if err != nil {
-		return "", 0, err
+		return "", err
 	}
 
 	var expanded strings.Builder
@@ -241,7 +240,7 @@ func preprocessFramedTemplate(raw string, framing stream.Framing) (string, int, 
 				value, err = protoscope.Encode(`"` + fallback + `"`)
 			}
 			if err != nil {
-				return "", 0, fmt.Errorf("payload position %d: %w", number, err)
+				return "", fmt.Errorf("payload position %d: %w", number, err)
 			}
 			fallback = string(value)
 		}
@@ -262,7 +261,7 @@ func preprocessFramedTemplate(raw string, framing stream.Framing) (string, int, 
 	}
 	expanded.WriteString(text[previous:])
 
-	return expanded.String(), len(positions), nil
+	return expanded.String(), nil
 }
 
 // parseFramedTemplate parses an Armory request template whose body is in
@@ -271,7 +270,7 @@ func parseFramedTemplate(raw string, framing stream.Framing) (*armoryTemplate, e
 	if err := validateFraming(framing); err != nil {
 		return nil, err
 	}
-	expanded, _, err := preprocessFramedTemplate(raw, framing)
+	expanded, err := preprocessFramedTemplate(raw, framing)
 	if err != nil {
 		return nil, err
 	}

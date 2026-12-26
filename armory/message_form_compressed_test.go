@@ -46,7 +46,7 @@ func TestManager_CompressedMessages(t *testing.T) {
 		t.Run("should send a compressed message gzip-compressed with its flag set and a plain one as it is, for "+tt.name, func(t *testing.T) {
 			raw := tt.head + "--- message compressed ---\n1:LEN {\"@@fallback@@\"}\n--- message ---\n2:VARINT 150\n"
 
-			sent := runMessageForm(t, raw, tt.framing, domain.ArmoryAttackHarpoon, map[string][]string{"words": {"x", strings.Repeat("A", 300)}})
+			sent := runMessageForm(t, raw, tt.framing, map[string][]string{"words": {"x", strings.Repeat("A", 300)}})
 
 			if len(sent) != 2 {
 				t.Fatalf("sent requests\nwanted:\n2\ngot:\n%d", len(sent))

@@ -22,27 +22,21 @@ const grpcHead = "POST /test.Echo/Say HTTP/2\r\n:authority: example.com\r\nconte
 
 // runMessageForm runs a harpoon attack with one wordlist on raw and returns
 // every request the run sent, in order.
-func runMessageForm(t *testing.T, raw string, framing stream.Framing, attack domain.ArmoryAttackType, wordlists map[string][]string) []string {
+func runMessageForm(t *testing.T, raw string, framing stream.Framing, wordlists map[string][]string) []string {
 	t.Helper()
-	sent, _ := runMessageFormAttempts(t, raw, framing, attack, wordlists)
+	sent, _ := runWithSchemas(t, raw, framing, wordlists, nil)
 	return sent
 }
 
-// runMessageFormAttempts runs raw as runMessageForm does and also returns
-// every failed attempt the run recorded, and every one it announced.
-func runMessageFormAttempts(t *testing.T, raw string, framing stream.Framing, attack domain.ArmoryAttackType, wordlists map[string][]string) ([]string, []*domain.ArmoryFailedAttempt) {
-	t.Helper()
-	return runWithSchemas(t, raw, framing, attack, wordlists, nil)
-}
-
-// runWithSchemas runs raw as runMessageFormAttempts does, with the
-// manager reading named messages against schemas.
-func runWithSchemas(t *testing.T, raw string, framing stream.Framing, attack domain.ArmoryAttackType, wordlists map[string][]string, schemas stream.ProtoSchemas) ([]string, []*domain.ArmoryFailedAttempt) {
+// runWithSchemas runs raw as runMessageForm does, with the manager reading
+// named messages against schemas. It also returns every failed attempt the
+// run recorded.
+func runWithSchemas(t *testing.T, raw string, framing stream.Framing, wordlists map[string][]string, schemas stream.ProtoSchemas) ([]string, []*domain.ArmoryFailedAttempt) {
 	t.Helper()
 	run := newTestArmoryRun(t)
 	run.TemplateSnapshot = raw
 	run.TemplateFraming = framing
-	run.AttackType = attack
+	run.AttackType = domain.ArmoryAttackHarpoon
 	run.Wordlists = nil
 	for name := range wordlists {
 		run.Wordlists = append(run.Wordlists, name)
@@ -144,7 +138,7 @@ func TestManager_MessageFormTemplate(t *testing.T) {
 	t.Run("should record a payload that does not encode as a failed attempt, not send it, and go on", func(t *testing.T) {
 		raw := grpcHead + "--- message ---\n1:VARINT @@1@@\n"
 
-		sent, failed := runMessageFormAttempts(t, raw, "grpc", domain.ArmoryAttackHarpoon, map[string][]string{"words": {"1", "abc", "3"}})
+		sent, failed := runWithSchemas(t, raw, "grpc", map[string][]string{"words": {"1", "abc", "3"}}, nil)
 
 		if len(sent) != 2 {
 			t.Fatalf("sent requests\nwanted:\n2\ngot:\n%d", len(sent))
@@ -173,7 +167,7 @@ func TestManager_MessageFormTemplate(t *testing.T) {
 		long := strings.Repeat("A", 300)
 		raw := grpcHead + "--- message ---\n1:LEN {\"@@fallback@@\"}\n"
 
-		sent := runMessageForm(t, raw, "grpc", domain.ArmoryAttackHarpoon, map[string][]string{"words": {"x", long}})
+		sent := runMessageForm(t, raw, "grpc", map[string][]string{"words": {"x", long}})
 
 		if len(sent) != 2 {
 			t.Fatalf("sent requests\nwanted:\n2\ngot:\n%d", len(sent))
@@ -195,7 +189,7 @@ func TestManager_MessageFormTemplate(t *testing.T) {
 	t.Run("should send a message with no position exactly as the template encodes it", func(t *testing.T) {
 		raw := grpcHead + "--- message ---\n2:VARINT 150 # unedited\n--- message ---\n1:LEN {\"@@fallback@@\"}\n"
 
-		sent := runMessageForm(t, raw, "grpc", domain.ArmoryAttackHarpoon, map[string][]string{"words": {"payload"}})
+		sent := runMessageForm(t, raw, "grpc", map[string][]string{"words": {"payload"}})
 
 		if len(sent) != 1 {
 			t.Fatalf("sent requests\nwanted:\n1\ngot:\n%d", len(sent))
@@ -215,7 +209,7 @@ func TestManager_MessageFormTemplate(t *testing.T) {
 	t.Run("should render a template with no framing byte for byte, a separator line being ordinary text", func(t *testing.T) {
 		raw := "POST /submit HTTP/1.1\r\nHost: example.com\r\nContent-Type: application/grpc\r\n\r\n--- message ---\n1:LEN {\"@@fallback@@\"}\n"
 
-		sent := runMessageForm(t, raw, "", domain.ArmoryAttackHarpoon, map[string][]string{"words": {"x\\y"}})
+		sent := runMessageForm(t, raw, "", map[string][]string{"words": {"x\\y"}})
 
 		want := "POST /submit HTTP/1.1\r\nHost: example.com\r\nContent-Type: application/grpc\r\n\r\n--- message ---\n1:LEN {\"x\\y\"}\n"
 		if len(sent) != 1 || sent[0] != want {
@@ -322,7 +316,7 @@ func TestManager_MessageFormEscaping(t *testing.T) {
 		raw := grpcHead + "--- message ---\n1:LEN {\"@@fallback@@\"}\n"
 		payloads := []string{`a"b`, `a\b`, "\n", "\x00"}
 
-		sent := runMessageForm(t, raw, "grpc", domain.ArmoryAttackHarpoon, map[string][]string{"words": payloads})
+		sent := runMessageForm(t, raw, "grpc", map[string][]string{"words": payloads})
 
 		if len(sent) != len(payloads) {
 			t.Fatalf("sent requests\nwanted:\n%d\ngot:\n%d", len(payloads), len(sent))
@@ -337,7 +331,7 @@ func TestManager_MessageFormEscaping(t *testing.T) {
 	t.Run("should run a position's function chain before escaping its value", func(t *testing.T) {
 		raw := grpcHead + "--- message ---\n1:LEN {\"@@fallback@@.upper()\"}\n"
 
-		sent := runMessageForm(t, raw, "grpc", domain.ArmoryAttackHarpoon, map[string][]string{"words": {`a"b`}})
+		sent := runMessageForm(t, raw, "grpc", map[string][]string{"words": {`a"b`}})
 
 		if got := stringField(t, envelopes(t, bodyOf(t, sent[0]))[0]); got != `A"B` {
 			t.Fatalf("field 1\nwanted:\n%q\ngot:\n%q", `A"B`, got)
@@ -347,7 +341,7 @@ func TestManager_MessageFormEscaping(t *testing.T) {
 	t.Run("should put a payload in as written when its chain ends in raw, so it can add a field", func(t *testing.T) {
 		raw := grpcHead + "--- message ---\n1:LEN {\"@@x@@.raw()\"}\n"
 
-		sent := runMessageForm(t, raw, "grpc", domain.ArmoryAttackHarpoon, map[string][]string{"words": {`"} 2:LEN {"y`}})
+		sent := runMessageForm(t, raw, "grpc", map[string][]string{"words": {`"} 2:LEN {"y`}})
 
 		messages := envelopes(t, bodyOf(t, sent[0]))
 		if want := "\x0a\x00\x12\x01y"; string(messages[0]) != want {
@@ -358,7 +352,7 @@ func TestManager_MessageFormEscaping(t *testing.T) {
 	t.Run("should put a payload on a varint field in as written", func(t *testing.T) {
 		raw := grpcHead + "--- message ---\n2:VARINT @@1@@\n"
 
-		sent := runMessageForm(t, raw, "grpc", domain.ArmoryAttackHarpoon, map[string][]string{"words": {"150"}})
+		sent := runMessageForm(t, raw, "grpc", map[string][]string{"words": {"150"}})
 
 		if want := "\x10\x96\x01"; string(envelopes(t, bodyOf(t, sent[0]))[0]) != want {
 			t.Fatalf("the message\nwanted:\n% x\ngot:\n% x", want, envelopes(t, bodyOf(t, sent[0]))[0])
@@ -368,7 +362,7 @@ func TestManager_MessageFormEscaping(t *testing.T) {
 	t.Run("should send a fallback written with protoscope escapes as the bytes it names", func(t *testing.T) {
 		raw := grpcHead + "--- message ---\n1:LEN {\"@@c@@\"}\n--- message ---\n1:LEN {\"" + `@@a\\x00\\"b@@` + "\"}\n"
 
-		sent := runMessageForm(t, raw, "grpc", domain.ArmoryAttackHarpoon, map[string][]string{"words": {"d"}})
+		sent := runMessageForm(t, raw, "grpc", map[string][]string{"words": {"d"}})
 
 		if len(sent) != 2 {
 			t.Fatalf("sent requests\nwanted:\n2\ngot:\n%d", len(sent))
@@ -385,7 +379,7 @@ func TestManager_MessageFormEscaping(t *testing.T) {
 		}
 		raw := strings.Replace(built, "b\"}", "@@b@@\"}", 1)
 
-		sent := runMessageForm(t, raw, "grpc", domain.ArmoryAttackHarpoon, map[string][]string{"words": {`"\`}})
+		sent := runMessageForm(t, raw, "grpc", map[string][]string{"words": {`"\`}})
 
 		if got, want := stringField(t, envelopes(t, bodyOf(t, sent[0]))[0]), `a{{""\`; got != want {
 			t.Fatalf("field 1\nwanted:\n%q\ngot:\n%q", want, got)
@@ -406,7 +400,7 @@ func TestManager_MessageFormEscaping(t *testing.T) {
 	t.Run("should put a payload in a JSON message in as written", func(t *testing.T) {
 		raw := strings.Replace(grpcHead, "application/grpc", "application/grpc+json", 1) + "--- message ---\n{\"a\":\"@@x@@\"}\n"
 
-		sent := runMessageForm(t, raw, "grpc", domain.ArmoryAttackHarpoon, map[string][]string{"words": {`q\"`}})
+		sent := runMessageForm(t, raw, "grpc", map[string][]string{"words": {`q\"`}})
 
 		if got, want := string(envelopes(t, bodyOf(t, sent[0]))[0]), "{\"a\":\"q\\\"\"}"; got != want {
 			t.Fatalf("the message\nwanted:\n%q\ngot:\n%q", want, got)
@@ -509,7 +503,7 @@ func TestManager_WebAndConnectFramings(t *testing.T) {
 			head := webHead(tt.contentType)
 			raw := head + "--- message ---\n" + tt.message
 
-			sent := runMessageForm(t, raw, tt.framing, domain.ArmoryAttackHarpoon, map[string][]string{"words": {"x", long}})
+			sent := runMessageForm(t, raw, tt.framing, map[string][]string{"words": {"x", long}})
 
 			if len(sent) != 2 {
 				t.Fatalf("sent requests\nwanted:\n2\ngot:\n%d", len(sent))
@@ -547,7 +541,7 @@ func TestManager_WebAndConnectEscaping(t *testing.T) {
 	t.Run("should put a payload in a Connect unary JSON message in as written, with no protoscope escaping", func(t *testing.T) {
 		raw := webHead("application/json") + "--- message ---\n{\"a\":\"@@x@@\"}\n"
 
-		sent := runMessageForm(t, raw, "connect", domain.ArmoryAttackHarpoon, map[string][]string{"words": {`q\"`}})
+		sent := runMessageForm(t, raw, "connect", map[string][]string{"words": {`q\"`}})
 
 		if got, want := bodyOf(t, sent[0]), "{\"a\":\"q\\\"\"}"; got != want {
 			t.Fatalf("the body\nwanted:\n%q\ngot:\n%q", want, got)
@@ -558,7 +552,7 @@ func TestManager_WebAndConnectEscaping(t *testing.T) {
 		raw := webHead("application/proto") + "--- message ---\n1:LEN {\"@@x@@\"}\n"
 		payload := "q\"\\\n\x00"
 
-		sent := runMessageForm(t, raw, "connect", domain.ArmoryAttackHarpoon, map[string][]string{"words": {payload}})
+		sent := runMessageForm(t, raw, "connect", map[string][]string{"words": {payload}})
 
 		if got := stringField(t, []byte(bodyOf(t, sent[0]))); got != payload {
 			t.Fatalf("field 1\nwanted:\n%q\ngot:\n%q", payload, got)
