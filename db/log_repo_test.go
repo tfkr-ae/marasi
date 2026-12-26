@@ -157,3 +157,23 @@ func TestLogRepo_GetLogs(t *testing.T) {
 	})
 
 }
+
+func TestLogRepo_MalformedLinkID(t *testing.T) {
+	t.Parallel()
+	t.Run("should return an error for a stored request id that is not a UUID", func(t *testing.T) {
+		repo := setupTestDB(t)
+		if _, err := repo.writer.Exec(`PRAGMA foreign_keys = OFF`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repo.writer.Exec(`INSERT INTO logs (id, level, timestamp, message, context, request_id)
+			VALUES (?, 'INFO', ?, 'm', '{}', 'not-a-uuid')`, uuid.Must(uuid.NewV7()), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repo.GetLogs(); err == nil {
+			t.Error("\nwanted:\nan error from GetLogs\ngot:\nnil")
+		}
+		if _, _, err := repo.ListLogs(nil, 10); err == nil {
+			t.Error("\nwanted:\nan error from ListLogs\ngot:\nnil")
+		}
+	})
+}
