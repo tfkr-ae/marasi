@@ -65,16 +65,7 @@ func addReportRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 			}
 			return
 		}
-		items, err := generator.ListTemplateDetails()
-		if err != nil {
-			writeJSON(w, r, http.StatusInternalServerError, map[string]string{"error": "internal_server_error"})
-			return
-		}
-		response := struct {
-			Items []report.TemplateInfo `json:"items"`
-		}{Items: items}
-		events.publish("report.template.added", response)
-		writeJSON(w, r, http.StatusOK, response)
+		writeReportTemplates(w, r, generator, events, "report.template.added")
 	})
 
 	mux.HandleFunc("DELETE /report/template/{name}", func(w http.ResponseWriter, r *http.Request) {
@@ -101,16 +92,7 @@ func addReportRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 			}
 			return
 		}
-		items, err := generator.ListTemplateDetails()
-		if err != nil {
-			writeJSON(w, r, http.StatusInternalServerError, map[string]string{"error": "internal_server_error"})
-			return
-		}
-		response := struct {
-			Items []report.TemplateInfo `json:"items"`
-		}{Items: items}
-		events.publish("report.template.removed", response)
-		writeJSON(w, r, http.StatusOK, response)
+		writeReportTemplates(w, r, generator, events, "report.template.removed")
 	})
 
 	mux.HandleFunc("POST /report/template/restore", func(w http.ResponseWriter, r *http.Request) {
@@ -132,16 +114,7 @@ func addReportRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 			writeJSON(w, r, http.StatusInternalServerError, map[string]string{"error": "internal_server_error"})
 			return
 		}
-		items, err := generator.ListTemplateDetails()
-		if err != nil {
-			writeJSON(w, r, http.StatusInternalServerError, map[string]string{"error": "internal_server_error"})
-			return
-		}
-		response := struct {
-			Items []report.TemplateInfo `json:"items"`
-		}{Items: items}
-		events.publish("report.template.restored", response)
-		writeJSON(w, r, http.StatusOK, response)
+		writeReportTemplates(w, r, generator, events, "report.template.restored")
 	})
 
 	mux.HandleFunc("POST /report", func(w http.ResponseWriter, r *http.Request) {
@@ -266,11 +239,11 @@ func (request reportExportRequest) parsed() (parsedReportExport, error) {
 	if !report.ValidTemplateName(request.Template) {
 		return parsedReportExport{}, report.ErrInvalidTemplateName
 	}
-	start, err := reportDate(request.Start)
+	start, err := time.Parse(time.DateOnly, request.Start)
 	if err != nil {
 		return parsedReportExport{}, err
 	}
-	end, err := reportDate(request.End)
+	end, err := time.Parse(time.DateOnly, request.End)
 	if err != nil {
 		return parsedReportExport{}, err
 	}
@@ -325,12 +298,19 @@ func (request reportExportRequest) parsed() (parsedReportExport, error) {
 // test cases agree.
 const includeTestCasesProperty = "include_test_cases"
 
-func reportDate(value string) (time.Time, error) {
-	parsed, err := time.Parse("2006-01-02", value)
+// writeReportTemplates answers a change to the report templates with the list
+// it leaves, and publishes that list as event.
+func writeReportTemplates(w http.ResponseWriter, r *http.Request, generator *report.Generator, events *eventBroadcaster, event string) {
+	items, err := generator.ListTemplateDetails()
 	if err != nil {
-		return time.Time{}, err
+		writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+		return
 	}
-	return time.Date(parsed.Year(), parsed.Month(), parsed.Day(), 0, 0, 0, 0, time.UTC), nil
+	response := struct {
+		Items []report.TemplateInfo `json:"items"`
+	}{Items: items}
+	events.publish(event, response)
+	writeJSON(w, r, http.StatusOK, response)
 }
 
 func reportGenerator(proxy *marasi.Proxy) (*report.Generator, bool) {

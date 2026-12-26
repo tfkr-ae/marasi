@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,7 +20,6 @@ import (
 	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/internal/update"
-	"github.com/tfkr-ae/marasi/scope"
 )
 
 const eventHeartbeatInterval = 15 * time.Second
@@ -126,31 +126,15 @@ func NewServer(proxy *marasi.Proxy, listener ListenerLifecycle, projects *Projec
 				Error   string `json:"error"`
 			}{Project: path, Error: err.Error()})
 		}
-		projects.opened = func(path string) {
-			events.publish("project.opened", struct {
-				Project string `json:"project"`
-			}{Project: path})
+		// A listener that bound the project did this before its first open.
+		if projects.opened == nil {
+			bindProjectEvents(projects, events)
 		}
 		projects.waiting = func(target string, waits []ProjectWait) {
 			events.publish("project.waiting", struct {
 				Project    string        `json:"project"`
 				WaitingFor []ProjectWait `json:"waiting_for"`
 			}{Project: target, WaitingFor: waits})
-		}
-		projects.logAdded = func(entry *domain.Log) {
-			events.publish("log.added", proxyLogFromDomain(entry))
-		}
-		projects.scopeChanged = func(state scope.State) {
-			events.publish("scope.updated", scopeBodyFromState(state))
-		}
-		projects.globalScope.changed = func(rules []marasi.GlobalScopeRuleConfig) {
-			events.publish("scope.globals.updated", globalScopeListFromConfig(rules))
-		}
-		projects.armoryRunUpdated = func(run *domain.ArmoryRun) {
-			publishArmoryRunUpdated(events, run)
-		}
-		projects.armoryFailedAttemptRecorded = func(attempt *domain.ArmoryFailedAttempt) {
-			publishArmoryFailedAttempt(events, attempt)
 		}
 		projects.jobEvents.install(jobPublisher{
 			progress: func(path string, job db.JobState) {
@@ -204,18 +188,20 @@ func NewServer(proxy *marasi.Proxy, listener ListenerLifecycle, projects *Projec
 }
 
 func (s *Server) serveListenerStatus(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		w.Header().Set("Allow", http.MethodGet)
-		w.WriteHeader(http.StatusMethodNotAllowed)
+	if !allowMethod(w, r, http.MethodGet) {
 		return
 	}
 	writeJSON(w, r, http.StatusOK, s.listener.Status())
 }
 
 func (s *Server) serveListenerStart(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", http.MethodPost)
-		w.WriteHeader(http.StatusMethodNotAllowed)
+	serveListenerChange(w, r, s.listener.Start)
+}
+
+// serveListenerChange decodes listener settings and answers with the status
+// change leaves the proxy listener in.
+func serveListenerChange(w http.ResponseWriter, r *http.Request, change func(context.Context, ListenerSettings) (ListenerStatus, error)) {
+	if !allowMethod(w, r, http.MethodPost) {
 		return
 	}
 	settings, err := decodeListenerSettings(r)
@@ -223,7 +209,7 @@ func (s *Server) serveListenerStart(w http.ResponseWriter, r *http.Request) {
 		writeListenerError(w, r, err)
 		return
 	}
-	status, err := s.listener.Start(r.Context(), settings)
+	status, err := change(r.Context(), settings)
 	if err != nil {
 		writeListenerError(w, r, err)
 		return
@@ -232,9 +218,7 @@ func (s *Server) serveListenerStart(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) serveListenerStop(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", http.MethodPost)
-		w.WriteHeader(http.StatusMethodNotAllowed)
+	if !allowMethod(w, r, http.MethodPost) {
 		return
 	}
 	if !emptyRequestBody(r) {
@@ -250,22 +234,7 @@ func (s *Server) serveListenerStop(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) serveListenerUpdate(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", http.MethodPost)
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
-	settings, err := decodeListenerSettings(r)
-	if err != nil {
-		writeListenerError(w, r, err)
-		return
-	}
-	status, err := s.listener.Update(r.Context(), settings)
-	if err != nil {
-		writeListenerError(w, r, err)
-		return
-	}
-	writeJSON(w, r, http.StatusOK, status)
+	serveListenerChange(w, r, s.listener.Update)
 }
 
 var errInvalidListenerRequest = errors.New("invalid listener request")
@@ -340,9 +309,7 @@ func writeListenerError(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 func (s *Server) serveProjectOpen(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", http.MethodPost)
-		w.WriteHeader(http.StatusMethodNotAllowed)
+	if !allowMethod(w, r, http.MethodPost) {
 		return
 	}
 	path, name, err := decodeProjectOpen(r)
@@ -374,9 +341,7 @@ func (s *Server) serveProjectOpen(w http.ResponseWriter, r *http.Request) {
 // serveProjectList lists the named projects in the instance's config dir,
 // with the same rows as the CLI's local project list.
 func (s *Server) serveProjectList(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		w.Header().Set("Allow", http.MethodGet)
-		w.WriteHeader(http.StatusMethodNotAllowed)
+	if !allowMethod(w, r, http.MethodGet) {
 		return
 	}
 	if s.projects == nil {
@@ -449,9 +414,7 @@ func writeProjectError(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 func (s *Server) serveStatus(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		w.Header().Set("Allow", http.MethodGet)
-		w.WriteHeader(http.StatusMethodNotAllowed)
+	if !allowMethod(w, r, http.MethodGet) {
 		return
 	}
 	project := s.project
@@ -593,9 +556,7 @@ func (s *Server) Close() {
 // stream after that event: missed events are replayed before live ones, or a
 // stream.reset comes first when the id cannot be resumed from.
 func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		w.Header().Set("Allow", http.MethodGet)
-		w.WriteHeader(http.StatusMethodNotAllowed)
+	if !allowMethod(w, r, http.MethodGet) {
 		return
 	}
 	subscriber, resume := s.events.resume(lastEventID(r))

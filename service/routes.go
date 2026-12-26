@@ -41,14 +41,9 @@ func admitProjectWork(projects *ProjectLifecycle, w http.ResponseWriter, r *http
 }
 
 func (m admittingMux) HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request)) {
-	if m.projects == nil {
-		m.ServeMux.HandleFunc(pattern, handler)
-		return
-	}
 	m.ServeMux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-		release, err := m.projects.Admit(r.Context())
-		if err != nil {
-			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+		release, admitted := admitProjectWork(m.projects, w, r)
+		if !admitted {
 			return
 		}
 		defer release()
@@ -106,14 +101,12 @@ func addServiceRoutes(mux *http.ServeMux, status, restart http.HandlerFunc, stop
 	mux.HandleFunc("POST /restart", restart)
 	mux.HandleFunc("POST /stop", func(w http.ResponseWriter, r *http.Request) {
 		stopOnce.Do(stop)
-		if err := encode(w, r, http.StatusAccepted, map[string]string{"status": "shutdown_in_progress"}); err != nil {
-			fmt.Fprintf(os.Stderr, "encoding response: %v\n", err)
-		}
+		writeJSON(w, r, http.StatusAccepted, map[string]string{"status": "shutdown_in_progress"})
 	})
 }
 
-// encode writes value as JSON with the given status.
-func encode[T any](w http.ResponseWriter, r *http.Request, status int, value T) error {
+// writeJSON writes value as JSON and logs encoding failures to stderr.
+func writeJSON(w http.ResponseWriter, _ *http.Request, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	encoder := json.NewEncoder(w)
@@ -121,12 +114,7 @@ func encode[T any](w http.ResponseWriter, r *http.Request, status int, value T) 
 	// escaping. Escaped, each costs six bytes, which tripled the size of a
 	// stored HTML or JavaScript body in a pair read.
 	encoder.SetEscapeHTML(false)
-	return encoder.Encode(value)
-}
-
-// writeJSON writes value as JSON and logs encoding failures to stderr.
-func writeJSON[T any](w http.ResponseWriter, r *http.Request, status int, value T) {
-	if err := encode(w, r, status, value); err != nil {
+	if err := encoder.Encode(value); err != nil {
 		fmt.Fprintf(os.Stderr, "encoding response: %v\n", err)
 	}
 }
@@ -164,6 +152,16 @@ func writeQueryError(w http.ResponseWriter, r *http.Request, err error) {
 	default:
 		writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 	}
+}
+
+// allowMethod answers 405 with an Allow header unless r uses method.
+func allowMethod(w http.ResponseWriter, r *http.Request, method string) bool {
+	if r.Method == method {
+		return true
+	}
+	w.Header().Set("Allow", method)
+	w.WriteHeader(http.StatusMethodNotAllowed)
+	return false
 }
 
 // parsePathID reads the UUID path value name, answering 400 bad_request when

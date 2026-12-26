@@ -120,8 +120,8 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 			requests = []uuid.UUID{}
 		}
 		finding := &domain.Finding{ID: id, Title: *mutation.Title, Requests: requests, Artifacts: []*domain.ArtifactMetadata{}}
-		if err := scoreFindingCVSS(&mutation, finding); err != nil {
-			writeFindingCVSSRefusal(w, r, err)
+		if refusal := scoreFindingCVSS(&mutation, finding); refusal != nil {
+			writeRefusal(w, r, http.StatusBadRequest, refusal.code, refusal.message)
 			return
 		}
 		applyFindingMutation(finding, mutation)
@@ -252,8 +252,8 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 		if mutation.TestCaseIDSet && mutation.TestCaseID != nil && !findingTestCaseExists(w, r, repo, *mutation.TestCaseID) {
 			return
 		}
-		if err := scoreFindingCVSS(&mutation, finding); err != nil {
-			writeFindingCVSSRefusal(w, r, err)
+		if refusal := scoreFindingCVSS(&mutation, finding); refusal != nil {
+			writeRefusal(w, r, http.StatusBadRequest, refusal.code, refusal.message)
 			return
 		}
 		if err := repo.UpdateFinding(id, mutation); err != nil {
@@ -393,15 +393,13 @@ type findingCVSSRefusal struct {
 	code, message string
 }
 
-func (e *findingCVSSRefusal) Error() string { return e.message }
-
 // scoreFindingCVSS normalizes the vector a create or update leaves the
 // finding with and works out its score, so every client stores a vector the
 // app can read and a score that agrees with it. It sets both fields on
 // mutation whenever either is sent, so the pair is written together. A sent
 // score must match the vector's; an empty vector means unscored, score 0.
 // current is the finding as stored, or the new finding on create.
-func scoreFindingCVSS(mutation *findingMutation, current *domain.Finding) error {
+func scoreFindingCVSS(mutation *findingMutation, current *domain.Finding) *findingCVSSRefusal {
 	if mutation.CVSSVector == nil && mutation.CVSSScore == nil {
 		return nil
 	}
@@ -431,14 +429,6 @@ func scoreFindingCVSS(mutation *findingMutation, current *domain.Finding) error 
 	}
 	mutation.CVSSVector, mutation.CVSSScore = &normalized, &score
 	return nil
-}
-
-func writeFindingCVSSRefusal(w http.ResponseWriter, r *http.Request, err error) {
-	if refusal, ok := errors.AsType[*findingCVSSRefusal](err); ok {
-		writeRefusal(w, r, http.StatusBadRequest, refusal.code, refusal.message)
-		return
-	}
-	writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 }
 
 func applyFindingMutation(finding *domain.Finding, mutation findingMutation) {
@@ -480,7 +470,7 @@ func findingDetailFromDomain(finding *domain.Finding, members []*domain.RequestR
 	return findingDetail{
 		findingResponse: findingResponseFromDomain(finding),
 		Items:           trafficSummariesFromDomain(members),
-		Artifacts:       artifactResponsesForFinding(finding),
+		Artifacts:       artifactResponses(finding.Artifacts, nil, &finding.ID),
 	}
 }
 

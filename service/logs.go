@@ -26,9 +26,7 @@ type proxyLogResponse struct {
 
 func addLogRoutes(mux routeMux, proxy *marasi.Proxy) {
 	mux.HandleFunc("/logs", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			w.Header().Set("Allow", http.MethodGet)
-			w.WriteHeader(http.StatusMethodNotAllowed)
+		if !allowMethod(w, r, http.MethodGet) {
 			return
 		}
 		limit, cursor, err := parseNewestFirstPage(r)

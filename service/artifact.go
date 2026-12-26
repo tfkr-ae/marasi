@@ -165,23 +165,14 @@ func artifactResponseFromDomain(artifact *domain.Artifact) artifactResponse {
 	}
 }
 
-func artifactResponsesForTestCase(testCase *domain.TestCase) []artifactResponse {
-	items := make([]artifactResponse, 0, len(testCase.Artifacts))
-	for _, artifact := range testCase.Artifacts {
+// artifactResponses lists the artifacts of one record, whose id is testCaseID
+// or findingID.
+func artifactResponses(artifacts []*domain.ArtifactMetadata, testCaseID, findingID *uuid.UUID) []artifactResponse {
+	items := make([]artifactResponse, 0, len(artifacts))
+	for _, artifact := range artifacts {
 		items = append(items, artifactResponse{
 			ID: artifact.ID, Filename: artifact.Filename, MimeType: artifact.MimeType, Size: artifact.Size,
-			TestCaseID: &testCase.ID, CreatedAt: artifact.CreatedAt,
-		})
-	}
-	return items
-}
-
-func artifactResponsesForFinding(finding *domain.Finding) []artifactResponse {
-	items := make([]artifactResponse, 0, len(finding.Artifacts))
-	for _, artifact := range finding.Artifacts {
-		items = append(items, artifactResponse{
-			ID: artifact.ID, Filename: artifact.Filename, MimeType: artifact.MimeType, Size: artifact.Size,
-			FindingID: &finding.ID, CreatedAt: artifact.CreatedAt,
+			TestCaseID: testCaseID, FindingID: findingID, CreatedAt: artifact.CreatedAt,
 		})
 	}
 	return items

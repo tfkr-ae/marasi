@@ -448,9 +448,11 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
-		list := trafficListFromSummaries(items, nextCursor)
-		list.Index = &trafficIndex{Complete: indexComplete}
-		writeJSON(w, r, http.StatusOK, list)
+		writeJSON(w, r, http.StatusOK, trafficList{
+			Items:      trafficSummariesFromDomain(items),
+			NextCursor: nextCursor,
+			Index:      &trafficIndex{Complete: indexComplete},
+		})
 	})
 
 	mux.HandleFunc("GET /armory/run/{id}/failed-attempts", func(w http.ResponseWriter, r *http.Request) {
@@ -490,7 +492,7 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 		if !ok {
 			return
 		}
-		if armoryRunIsActive(armoryService, id) {
+		if slices.Contains(armoryService.ActiveRunIDs(), id) {
 			writeErrorCode(w, r, http.StatusConflict, "run_active")
 			return
 		}
@@ -499,7 +501,7 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 			return
 		}
 		if err := armoryService.StartRun(id); err != nil {
-			if armoryRunIsActive(armoryService, id) {
+			if slices.Contains(armoryService.ActiveRunIDs(), id) {
 				writeErrorCode(w, r, http.StatusConflict, "run_active")
 				return
 			}
@@ -518,7 +520,7 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 			action: "cancel",
 			apply:  marasi.ArmoryService.CancelRun,
 			refused: func(service marasi.ArmoryService, id uuid.UUID, _ error) string {
-				if !armoryRunIsActive(service, id) {
+				if !slices.Contains(service.ActiveRunIDs(), id) {
 					return "run_not_active"
 				}
 				return ""
@@ -577,7 +579,7 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 		if _, ok := getArmoryRun(w, r, proxy, id); !ok {
 			return
 		}
-		if armoryRunIsActive(armoryService, id) {
+		if slices.Contains(armoryService.ActiveRunIDs(), id) {
 			writeErrorCode(w, r, http.StatusConflict, "run_active")
 			return
 		}
@@ -851,15 +853,6 @@ func refusedWith(refusal error, code string) func(marasi.ArmoryService, uuid.UUI
 	}
 }
 
-func armoryRunIsActive(service marasi.ArmoryService, id uuid.UUID) bool {
-	for _, activeID := range service.ActiveRunIDs() {
-		if activeID == id {
-			return true
-		}
-	}
-	return false
-}
-
 // decodeFromPairForm reads the optional body of a template-from-pair
 // request, {"form": "named" | "protoscope"}. An empty body, or no form,
 // is "": named where a schema matches.
@@ -935,14 +928,10 @@ func armoryTemplateFromDomain(template *domain.ArmoryTemplate) armoryTemplate {
 }
 
 // validArmoryTemplate reports whether template may be saved, refusing the
-// request with the reason when it may not.
+// request with the reason when it may not. The caller has checked that the
+// proxy has an Armory.
 func validArmoryTemplate(w http.ResponseWriter, r *http.Request, proxy *marasi.Proxy, template *domain.ArmoryTemplate) bool {
-	service, ok := armoryService(proxy)
-	if !ok {
-		writeErrorCode(w, r, http.StatusNotFound, "not_found")
-		return false
-	}
-	if err := service.ValidateTemplate(template); err != nil {
+	if err := proxy.Armory.ValidateTemplate(template); err != nil {
 		writeRefusal(w, r, http.StatusBadRequest, "invalid_armory_request", err.Error())
 		return false
 	}

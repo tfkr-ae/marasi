@@ -435,7 +435,7 @@ func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 		}
 		slices.Reverse(page.Items)
 		body := trafficPage{
-			Items:      trafficListFromSummaries(page.Items, nil).Items,
+			Items:      trafficSummariesFromDomain(page.Items),
 			NextCursor: page.NextCursor,
 			PrevCursor: page.PrevCursor,
 			AsOf:       page.AsOf,
@@ -821,9 +821,6 @@ func decodeMetadataBody(r *http.Request) (map[string]any, error) {
 	return body, nil
 }
 
-// invalidQuery is the 400 body for an invalid traffic query. Position is the
-// 1-based character offset of the problem in q, omitted when the problem is
-// not in q.
 // queryScope names the AIP-160 query grammar GET /traffic/query validates.
 type queryScope string
 
@@ -833,6 +830,9 @@ const (
 	queryScopeStreamMessage    queryScope = "stream_message"
 )
 
+// invalidQuery is the 400 body for an invalid traffic query. Position is the
+// 1-based character offset of the problem in q, omitted when the problem is
+// not in q.
 type invalidQuery struct {
 	Error    string `json:"error"`
 	Message  string `json:"message"`
@@ -999,15 +999,6 @@ func parseTrafficFieldCountQuery(r *http.Request) (domain.TrafficFieldCountQuery
 		q.AsOf = &asOf
 	}
 	return q, true
-}
-
-// trafficListFromSummaries maps repository summaries to a list response.
-func trafficListFromSummaries(items []*domain.RequestResponseSummary, nextCursor *uuid.UUID) trafficList {
-	summaries := make([]trafficSummary, 0, len(items))
-	for _, item := range items {
-		summaries = append(summaries, trafficSummaryFromDomain(item))
-	}
-	return trafficList{Items: summaries, NextCursor: nextCursor}
 }
 
 // trafficSummaryFromDomain maps a repository summary to a list item.

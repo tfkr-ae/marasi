@@ -569,9 +569,7 @@ type projectChangedEvent struct {
 }
 
 func (s *Server) serveProjectCopyOrMove(w http.ResponseWriter, r *http.Request, event string, act func(*ProjectLifecycle, projectEntry, string, bool) (projectEntry, error)) {
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", http.MethodPost)
-		w.WriteHeader(http.StatusMethodNotAllowed)
+	if !allowMethod(w, r, http.MethodPost) {
 		return
 	}
 	if s.projects == nil {
@@ -602,9 +600,7 @@ func (s *Server) serveProjectCopyOrMove(w http.ResponseWriter, r *http.Request, 
 
 // serveProjectDelete serves POST /project/delete.
 func (s *Server) serveProjectDelete(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", http.MethodPost)
-		w.WriteHeader(http.StatusMethodNotAllowed)
+	if !allowMethod(w, r, http.MethodPost) {
 		return
 	}
 	if s.projects == nil {

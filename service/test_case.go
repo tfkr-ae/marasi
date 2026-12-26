@@ -376,7 +376,7 @@ func testCaseDetailFromDomain(testCase *domain.TestCase, members []*domain.Reque
 	return testCaseDetail{
 		testCaseResponse: testCaseResponseFromDomain(testCase),
 		Items:            trafficSummariesFromDomain(members),
-		Artifacts:        artifactResponsesForTestCase(testCase),
+		Artifacts:        artifactResponses(testCase.Artifacts, &testCase.ID, nil),
 	}
 }
 

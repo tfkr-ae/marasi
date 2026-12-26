@@ -73,11 +73,6 @@ func (e Endpoint) String() string {
 	return e.socketPath
 }
 
-// dial opens a connection to the endpoint's socket.
-func (e Endpoint) dial(ctx context.Context) (net.Conn, error) {
-	return (&net.Dialer{}).DialContext(ctx, "unix", e.socketPath)
-}
-
 // remoteTransport sends each request to a network address: it rewrites the
 // http://marasi URL to the address, so the Host header names the address the
 // instance checks against, and adds the control password as a bearer token
@@ -117,7 +112,7 @@ func NewEndpointClient(endpoint Endpoint) *Client {
 		roundTripper = remoteTransport{remote: endpoint.remote, password: endpoint.password, next: transport}
 	} else {
 		transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return endpoint.dial(ctx)
+			return (&net.Dialer{}).DialContext(ctx, "unix", endpoint.socketPath)
 		}
 	}
 	return &Client{

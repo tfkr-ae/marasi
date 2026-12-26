@@ -276,7 +276,7 @@ func (s *Server) serveUpdateChannel(w http.ResponseWriter, r *http.Request) {
 	if !s.updatesInstallable(w, r) {
 		return
 	}
-	text, err := decodeUpdateField[string](r, "channel")
+	text, err := decodeUpdateChannel(r)
 	if err != nil {
 		writeUpdateError(w, r, http.StatusBadRequest, "invalid_update_request", `the body must be {"channel": "release" or "nightly"}`)
 		return
@@ -349,10 +349,6 @@ func (s *Server) serveUpdateReinstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	latest, err := s.updates.Latest(r.Context())
-	if errors.Is(err, update.ErrDevBuild) {
-		writeUpdateFailure(w, r, err)
-		return
-	}
 	if err != nil {
 		writeUpdateError(w, r, http.StatusBadGateway, "check_failed", err.Error())
 		return
@@ -552,21 +548,18 @@ func (s *Server) announceAvailable(status UpdateStatus) {
 
 var errInvalidUpdateRequest = errors.New("invalid update request")
 
-// decodeUpdateField reads a body of exactly one non-null field.
-func decodeUpdateField[T any](r *http.Request, field string) (T, error) {
-	var value T
+// decodeUpdateChannel reads {"channel": string}.
+func decodeUpdateChannel(r *http.Request) (string, error) {
 	fields, err := decodeBodyFields(r)
 	if err != nil || len(fields) != 1 {
-		return value, errInvalidUpdateRequest
+		return "", errInvalidUpdateRequest
 	}
-	raw, ok := fields[field]
-	if !ok || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-		return value, errInvalidUpdateRequest
+	// A null or missing channel leaves channel nil.
+	var channel *string
+	if raw, ok := fields["channel"]; !ok || json.Unmarshal(raw, &channel) != nil || channel == nil {
+		return "", errInvalidUpdateRequest
 	}
-	if err := json.Unmarshal(raw, &value); err != nil {
-		return value, errInvalidUpdateRequest
-	}
-	return value, nil
+	return *channel, nil
 }
 
 // decodeReinstall reads {"confirm": bool}. An empty body or {} is no
