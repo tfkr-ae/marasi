@@ -443,6 +443,13 @@ func New(name string, logger *slog.Logger, options ...Option) (*DB, error) {
 		}
 	}
 
+	// An empty name's DSN is not parsed, so its foreign_keys pragma is lost.
+	if _, err := writer.Exec("PRAGMA foreign_keys = ON;"); err != nil {
+		writer.Close()
+		dbLogger.Error("Failed to enable foreign keys", "error", err)
+		return nil, fmt.Errorf("enabling foreign keys: %w", err)
+	}
+
 	reporter := &migrationReporter{progress: settings.migrationProgress}
 	var applied []string
 	if seeded {
