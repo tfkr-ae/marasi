@@ -149,7 +149,8 @@ func writeNotesListHuman(body []byte, stdout, stderr io.Writer) error {
 		return err
 	}
 	if page.NextCursor != nil {
-		fmt.Fprintf(stderr, "next_cursor=%s\n", *page.NextCursor)
+		_, err := fmt.Fprintf(stderr, "next_cursor=%s\n", *page.NextCursor)
+		return err
 	}
 	return nil
 }

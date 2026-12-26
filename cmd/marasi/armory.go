@@ -449,11 +449,17 @@ func writeArmoryTemplateListHuman(body []byte, stdout io.Writer) error {
 	}
 	for index, item := range response.Items {
 		if index > 0 {
-			fmt.Fprintln(stdout)
+			if _, err := fmt.Fprintln(stdout); err != nil {
+				return err
+			}
 		}
-		fmt.Fprintf(stdout, "id: %s\nname: %s\n", item.ID, item.Name)
+		if _, err := fmt.Fprintf(stdout, "id: %s\nname: %s\n", item.ID, item.Name); err != nil {
+			return err
+		}
 		if item.Framing != "" {
-			fmt.Fprintf(stdout, "framing: %s\n", item.Framing)
+			if _, err := fmt.Fprintf(stdout, "framing: %s\n", item.Framing); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -491,7 +497,9 @@ func writeArmoryRunListHuman(body []byte, stdout io.Writer) error {
 	}
 	for index, run := range response.Items {
 		if index > 0 {
-			fmt.Fprintln(stdout)
+			if _, err := fmt.Fprintln(stdout); err != nil {
+				return err
+			}
 		}
 		if err := writeArmoryRunFields(stdout, run); err != nil {
 			return err
@@ -522,7 +530,9 @@ func writeArmoryFailedAttemptsHuman(body []byte, stdout io.Writer) error {
 	}
 	for index, attempt := range response.Items {
 		if index > 0 {
-			fmt.Fprintln(stdout)
+			if _, err := fmt.Fprintln(stdout); err != nil {
+				return err
+			}
 		}
 		payloads := make([]string, len(attempt.Payloads))
 		for i, payload := range attempt.Payloads {

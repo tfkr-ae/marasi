@@ -545,7 +545,9 @@ func writeSitemapLevelsHuman(body []byte, stdout, stderr io.Writer) error {
 		if level.Missing {
 			header += " (missing)"
 		}
-		fmt.Fprintln(stdout, header)
+		if _, err := fmt.Fprintln(stdout, header); err != nil {
+			return err
+		}
 		table := newListTable(stdout, "NAME", "PAIRS", "5XX", "MATCHING", "MATCHING 5XX", "SCOPE", "CHILDREN")
 		for _, item := range level.Items {
 			children := ""

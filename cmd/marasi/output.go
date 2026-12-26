@@ -39,6 +39,7 @@ type listTable struct {
 	writer  *tabwriter.Writer
 	columns string
 	started bool
+	err     error // the first write error; tabwriter does not keep it for Flush
 }
 
 // newListTable starts a table with the given column names. Call flush after
@@ -47,25 +48,34 @@ func newListTable(w io.Writer, columns ...string) *listTable {
 	return &listTable{writer: newTableWriter(w), columns: strings.Join(columns, "\t") + "\n"}
 }
 
+func (t *listTable) write(text string) {
+	if t.err == nil {
+		_, t.err = io.WriteString(t.writer, text)
+	}
+}
+
 // row adds one row, printing each cell as fmt.Print would.
 func (t *listTable) row(cells ...any) {
 	if !t.started {
-		io.WriteString(t.writer, t.columns)
+		t.write(t.columns)
 		t.started = true
 	}
 	for index, cell := range cells {
 		if index > 0 {
-			io.WriteString(t.writer, "\t")
+			t.write("\t")
 		}
-		fmt.Fprint(t.writer, cell)
+		t.write(fmt.Sprint(cell))
 	}
-	io.WriteString(t.writer, "\n")
+	t.write("\n")
 }
 
 // flush writes the footer and the aligned table.
 func (t *listTable) flush() error {
 	if t.started {
-		io.WriteString(t.writer, t.columns)
+		t.write(t.columns)
+	}
+	if t.err != nil {
+		return t.err
 	}
 	return t.writer.Flush()
 }
