@@ -1,8 +1,6 @@
 package service
 
 import (
-	"database/sql"
-	"errors"
 	"io"
 	"mime"
 	"net/http"
@@ -34,7 +32,7 @@ func addArtifactRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 		}
 		artifacts, err := repo.ListArtifacts()
 		if err != nil {
-			writeArtifactRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		items := make([]artifactResponse, 0, len(artifacts))
@@ -78,11 +76,11 @@ func addArtifactRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 			return
 		}
 		if _, err := repo.GetArtifact(id); err != nil {
-			writeArtifactRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		if err := repo.DeleteArtifact(id); err != nil {
-			writeArtifactRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		response := struct {
@@ -115,7 +113,7 @@ func artifactUploadHandler(proxy *marasi.Proxy, events *eventBroadcaster, parent
 			_, err = repo.GetFinding(parentID)
 		}
 		if err != nil {
-			writeArtifactRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		data, err := io.ReadAll(io.LimitReader(r.Body, maxArtifactSize+1))
@@ -146,12 +144,12 @@ func artifactUploadHandler(proxy *marasi.Proxy, events *eventBroadcaster, parent
 			artifact.FindingID = &parentID
 		}
 		if err := repo.SaveArtifact(artifact); err != nil {
-			writeArtifactRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		artifact, err = repo.GetArtifact(id)
 		if err != nil {
-			writeArtifactRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		response := artifactResponseFromDomain(artifact)
@@ -201,16 +199,8 @@ func getArtifact(w http.ResponseWriter, r *http.Request, proxy *marasi.Proxy) (*
 	}
 	artifact, err := repo.GetArtifact(id)
 	if err != nil {
-		writeArtifactRepositoryError(w, r, err)
+		writeRepositoryError(w, r, err)
 		return nil, false
 	}
 	return artifact, true
-}
-
-func writeArtifactRepositoryError(w http.ResponseWriter, r *http.Request, err error) {
-	if errors.Is(err, sql.ErrNoRows) {
-		writeErrorCode(w, r, http.StatusNotFound, "not_found")
-		return
-	}
-	writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 }

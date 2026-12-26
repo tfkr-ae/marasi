@@ -2,7 +2,6 @@ package service
 
 import (
 	"bytes"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -155,7 +154,7 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 		}
 		finding, err := repo.GetFinding(id)
 		if err != nil {
-			writeFindingRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		members, err := repo.GetFindingRequests(id)
@@ -182,7 +181,7 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 			return
 		}
 		if _, err := repo.GetFinding(findingID); err != nil {
-			writeFindingRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		trafficRepo, err := proxy.GetTrafficRepo()
@@ -195,7 +194,7 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 			return
 		}
 		if err := repo.LinkRequestToFinding(findingID, requestID); err != nil {
-			writeFindingRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		response := findingTrafficResponse{FindingID: findingID, ID: requestID}
@@ -218,11 +217,11 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 			return
 		}
 		if _, err := repo.GetFinding(findingID); err != nil {
-			writeFindingRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		if err := repo.UnlinkRequestFromFinding(findingID, requestID); err != nil {
-			writeFindingRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		response := findingTrafficResponse{FindingID: findingID, ID: requestID}
@@ -247,7 +246,7 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 		}
 		finding, err := repo.GetFinding(id)
 		if err != nil {
-			writeFindingRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		if mutation.TestCaseIDSet && mutation.TestCaseID != nil && !findingTestCaseExists(w, r, repo, *mutation.TestCaseID) {
@@ -258,12 +257,12 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 			return
 		}
 		if err := repo.UpdateFinding(id, mutation); err != nil {
-			writeFindingRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		finding, err = repo.GetFinding(id)
 		if err != nil {
-			writeFindingRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		response := findingResponseFromDomain(finding)
@@ -282,11 +281,11 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 			return
 		}
 		if _, err := repo.GetFinding(id); err != nil {
-			writeFindingRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		if err := repo.DeleteFinding(id); err != nil {
-			writeFindingRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		response := struct {
@@ -487,24 +486,8 @@ func findingDetailFromDomain(finding *domain.Finding, members []*domain.RequestR
 
 func findingTestCaseExists(w http.ResponseWriter, r *http.Request, repo domain.ReportingRepository, id uuid.UUID) bool {
 	if _, err := repo.GetTestCase(id); err != nil {
-		writeFindingRepositoryError(w, r, err)
+		writeRepositoryError(w, r, err)
 		return false
 	}
 	return true
-}
-
-func writeFindingRepositoryError(w http.ResponseWriter, r *http.Request, err error) {
-	if errors.Is(err, domain.ErrReportingAlreadyLinked) {
-		writeErrorCode(w, r, http.StatusConflict, "already_linked")
-		return
-	}
-	if errors.Is(err, domain.ErrReportingNotLinked) {
-		writeErrorCode(w, r, http.StatusNotFound, "not_found")
-		return
-	}
-	if errors.Is(err, sql.ErrNoRows) {
-		writeErrorCode(w, r, http.StatusNotFound, "not_found")
-		return
-	}
-	writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 }

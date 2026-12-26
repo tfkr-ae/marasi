@@ -2,7 +2,6 @@ package service
 
 import (
 	"cmp"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -115,11 +114,7 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 		}
 		settings, err := extensionSettingsFromRepository(proxy, id)
 		if err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				writeErrorCode(w, r, http.StatusNotFound, "not_found")
-				return
-			}
-			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeRepositoryError(w, r, err)
 			return
 		}
 		writeJSON(w, r, http.StatusOK, extensionDetailFromRuntime(runtime, settings.Settings))
@@ -150,11 +145,7 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 		}
 		settings, err := extensionSettingsFromRepository(proxy, id)
 		if err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				writeErrorCode(w, r, http.StatusNotFound, "not_found")
-				return
-			}
-			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeRepositoryError(w, r, err)
 			return
 		}
 		writeJSON(w, r, http.StatusOK, settings)
@@ -181,20 +172,12 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 			return
 		}
 		if err := repo.SetExtensionSettingsByUUID(id, settings); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				writeErrorCode(w, r, http.StatusNotFound, "not_found")
-				return
-			}
-			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeRepositoryError(w, r, err)
 			return
 		}
 		envelope, err := extensionSettingsFromRepository(proxy, id)
 		if err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				writeErrorCode(w, r, http.StatusNotFound, "not_found")
-				return
-			}
-			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeRepositoryError(w, r, err)
 			return
 		}
 		data := runtime.MetadataSnapshot()
@@ -270,11 +253,7 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 			return
 		}
 		if err := runtime.SetEnabled(repo, enabled); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				writeErrorCode(w, r, http.StatusNotFound, "not_found")
-				return
-			}
-			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeRepositoryError(w, r, err)
 			return
 		}
 		// A disabled extension's drawing is gone from every client, so a
@@ -399,21 +378,13 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 			return
 		}
 		if err := runtime.UpdateLuaContent(repo, lua); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				writeErrorCode(w, r, http.StatusNotFound, "not_found")
-				return
-			}
-			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeRepositoryError(w, r, err)
 			return
 		}
 		events.publish("extension.updated", extensionSummaryFromData(runtime.MetadataSnapshot()))
 		settings, err := extensionSettingsFromRepository(proxy, id)
 		if err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				writeErrorCode(w, r, http.StatusNotFound, "not_found")
-				return
-			}
-			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+			writeRepositoryError(w, r, err)
 			return
 		}
 		writeJSON(w, r, http.StatusOK, extensionDetailFromRuntime(runtime, settings.Settings))

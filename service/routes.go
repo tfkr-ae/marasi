@@ -1,6 +1,7 @@
 package service
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
+	"github.com/tfkr-ae/marasi/domain"
 )
 
 // routeMux registers control handlers. Project-bound registrars receive an
@@ -134,6 +136,34 @@ func writeErrorCode(w http.ResponseWriter, r *http.Request, status int, code str
 	writeJSON(w, r, status, struct {
 		Error string `json:"error"`
 	}{Error: code})
+}
+
+// writeRepositoryError writes the refusal for a failed repository call: 404
+// not_found for a missing row or link, 409 already_linked for a repeated
+// link, and 500 for anything else.
+func writeRepositoryError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, domain.ErrReportingAlreadyLinked):
+		writeErrorCode(w, r, http.StatusConflict, "already_linked")
+	case errors.Is(err, domain.ErrReportingNotLinked), errors.Is(err, sql.ErrNoRows):
+		writeErrorCode(w, r, http.StatusNotFound, "not_found")
+	default:
+		writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+	}
+}
+
+// writeQueryError writes the refusal for a failed query route: 400 for a
+// query or cursor the caller must fix, and 500 for anything else.
+func writeQueryError(w http.ResponseWriter, r *http.Request, err error) {
+	var queryErr *domain.QueryError
+	switch {
+	case errors.As(err, &queryErr):
+		writeJSON(w, r, http.StatusBadRequest, invalidQuery{Error: "invalid_query", Message: queryErr.Message, Position: queryErr.Position})
+	case errors.Is(err, domain.ErrInvalidCursor):
+		writeJSON(w, r, http.StatusBadRequest, invalidQuery{Error: "invalid_cursor", Message: err.Error()})
+	default:
+		writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+	}
 }
 
 // parsePathID reads the UUID path value name, answering 400 bad_request when

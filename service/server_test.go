@@ -158,7 +158,7 @@ func (s *stubTrafficRepository) GetRequestResponseRow(id uuid.UUID) (*domain.Req
 	if s.row != nil && s.row.Request.ID == id {
 		return s.row, nil
 	}
-	return nil, errors.New("not found")
+	return nil, sql.ErrNoRows
 }
 
 func (s *stubTrafficRepository) GetMetadata(id uuid.UUID) (map[string]any, error) {

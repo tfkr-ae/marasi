@@ -426,18 +426,11 @@ func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 			return
 		}
 		page, err := repo.ListTrafficContext(r.Context(), query)
-		var queryErr *domain.QueryError
 		switch {
 		case r.Context().Err() != nil:
 			return // the client went away; nobody reads the answer
-		case errors.As(err, &queryErr):
-			writeJSON(w, r, http.StatusBadRequest, invalidQuery{Error: "invalid_query", Message: queryErr.Message, Position: queryErr.Position})
-			return
-		case errors.Is(err, domain.ErrInvalidCursor):
-			writeJSON(w, r, http.StatusBadRequest, invalidQuery{Error: "invalid_cursor", Message: err.Error()})
-			return
 		case err != nil:
-			writeJSON(w, r, http.StatusInternalServerError, map[string]string{"error": "internal_server_error"})
+			writeQueryError(w, r, err)
 			return
 		}
 		slices.Reverse(page.Items)
@@ -463,21 +456,14 @@ func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 			return
 		}
 		page, err := repo.ListSitemapChildren(r.Context(), sitemapQuery)
-		var queryErr *domain.QueryError
 		switch {
 		case r.Context().Err() != nil:
 			return // the client went away; nobody reads the answer
 		case errors.Is(err, domain.ErrSitemapNodeNotFound):
 			writeJSON(w, r, http.StatusNotFound, map[string]string{"error": "not_found"})
 			return
-		case errors.As(err, &queryErr):
-			writeJSON(w, r, http.StatusBadRequest, invalidQuery{Error: "invalid_query", Message: queryErr.Message, Position: queryErr.Position})
-			return
-		case errors.Is(err, domain.ErrInvalidCursor):
-			writeJSON(w, r, http.StatusBadRequest, invalidQuery{Error: "invalid_cursor", Message: err.Error()})
-			return
 		case err != nil:
-			writeJSON(w, r, http.StatusInternalServerError, map[string]string{"error": "internal_server_error"})
+			writeQueryError(w, r, err)
 			return
 		}
 		body := sitemapPage{
@@ -502,21 +488,14 @@ func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 			return
 		}
 		levels, err := repo.ListSitemapLevels(r.Context(), levelsQuery)
-		var queryErr *domain.QueryError
 		switch {
 		case r.Context().Err() != nil:
 			return // the client went away; nobody reads the answer
 		case errors.Is(err, domain.ErrInvalidSitemapLevels):
 			writeJSON(w, r, http.StatusBadRequest, invalidQuery{Error: "bad_request", Message: err.Error()})
 			return
-		case errors.As(err, &queryErr):
-			writeJSON(w, r, http.StatusBadRequest, invalidQuery{Error: "invalid_query", Message: queryErr.Message, Position: queryErr.Position})
-			return
-		case errors.Is(err, domain.ErrInvalidCursor):
-			writeJSON(w, r, http.StatusBadRequest, invalidQuery{Error: "invalid_cursor", Message: err.Error()})
-			return
 		case err != nil:
-			writeJSON(w, r, http.StatusInternalServerError, map[string]string{"error": "internal_server_error"})
+			writeQueryError(w, r, err)
 			return
 		}
 		body := sitemapLevelsPage{
@@ -566,18 +545,14 @@ func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 			return
 		}
 		count, err := repo.CountTrafficContext(r.Context(), query)
-		var queryErr *domain.QueryError
 		switch {
 		case r.Context().Err() != nil:
 			return // the client went away; nobody reads the answer
 		case errors.Is(err, domain.ErrInvalidMatchedIn):
 			writeJSON(w, r, http.StatusBadRequest, invalidQuery{Error: "invalid_matched_in", Message: err.Error()})
 			return
-		case errors.As(err, &queryErr):
-			writeJSON(w, r, http.StatusBadRequest, invalidQuery{Error: "invalid_query", Message: queryErr.Message, Position: queryErr.Position})
-			return
 		case err != nil:
-			writeJSON(w, r, http.StatusInternalServerError, map[string]string{"error": "internal_server_error"})
+			writeQueryError(w, r, err)
 			return
 		}
 		body := trafficCount{
@@ -606,18 +581,14 @@ func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 			return
 		}
 		counts, err := repo.CountTrafficByFieldContext(r.Context(), query)
-		var queryErr *domain.QueryError
 		switch {
 		case r.Context().Err() != nil:
 			return // the client went away; nobody reads the answer
 		case errors.Is(err, domain.ErrInvalidCountField):
 			writeJSON(w, r, http.StatusBadRequest, invalidQuery{Error: "invalid_count_field", Message: err.Error()})
 			return
-		case errors.As(err, &queryErr):
-			writeJSON(w, r, http.StatusBadRequest, invalidQuery{Error: "invalid_query", Message: queryErr.Message, Position: queryErr.Position})
-			return
 		case err != nil:
-			writeJSON(w, r, http.StatusInternalServerError, map[string]string{"error": "internal_server_error"})
+			writeQueryError(w, r, err)
 			return
 		}
 		body := trafficFieldCounts{
@@ -648,15 +619,11 @@ func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 		}
 		query := domain.TrafficPathCountQuery{Text: fieldQuery.Text, Exclusion: fieldQuery.Exclusion, AsOf: fieldQuery.AsOf}
 		counts, err := repo.CountTrafficByPathContext(r.Context(), query)
-		var queryErr *domain.QueryError
 		switch {
 		case r.Context().Err() != nil:
 			return // the client went away; nobody reads the answer
-		case errors.As(err, &queryErr):
-			writeJSON(w, r, http.StatusBadRequest, invalidQuery{Error: "invalid_query", Message: queryErr.Message, Position: queryErr.Position})
-			return
 		case err != nil:
-			writeJSON(w, r, http.StatusInternalServerError, map[string]string{"error": "internal_server_error"})
+			writeQueryError(w, r, err)
 			return
 		}
 		body := trafficPathCounts{
@@ -704,15 +671,11 @@ func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 			})
 			return
 		}
-		var queryErr *domain.QueryError
-		switch {
-		case errors.As(err, &queryErr):
-			writeJSON(w, r, http.StatusBadRequest, invalidQuery{Error: "invalid_query", Message: queryErr.Message, Position: queryErr.Position})
-		case err != nil:
-			writeJSON(w, r, http.StatusInternalServerError, map[string]string{"error": "internal_server_error"})
-		default:
-			w.WriteHeader(http.StatusNoContent)
+		if err != nil {
+			writeQueryError(w, r, err)
+			return
 		}
+		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /traffic/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id, ok := parsePathID(w, r, "id")

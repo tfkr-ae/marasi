@@ -1,7 +1,6 @@
 package service
 
 import (
-	"database/sql"
 	"errors"
 	"net/http"
 
@@ -40,11 +39,7 @@ func addNoteRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster) 
 		}
 		note, err := repo.GetNote(id)
 		if err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				writeErrorCode(w, r, http.StatusNotFound, "not_found")
-			} else {
-				writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
-			}
+			writeRepositoryError(w, r, err)
 			return
 		}
 		writeJSON(w, r, http.StatusOK, noteBody{ID: id, Note: note})
@@ -83,7 +78,7 @@ func addNoteRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster) 
 			return
 		}
 		if _, err := repo.GetRequestResponseRow(id); err != nil {
-			writeErrorCode(w, r, http.StatusNotFound, "not_found")
+			writeRepositoryError(w, r, err)
 			return
 		}
 		if err := repo.UpdateNote(id, note); err != nil {
@@ -106,11 +101,11 @@ func addNoteRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster) 
 			return
 		}
 		if _, err := repo.GetRequestResponseRow(id); err != nil {
-			writeErrorCode(w, r, http.StatusNotFound, "not_found")
+			writeRepositoryError(w, r, err)
 			return
 		}
 		if _, err := repo.GetNote(id); err != nil {
-			writeErrorCode(w, r, http.StatusNotFound, "not_found")
+			writeRepositoryError(w, r, err)
 			return
 		}
 		if err := repo.DeleteNote(id); err != nil {

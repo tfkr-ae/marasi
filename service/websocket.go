@@ -213,15 +213,11 @@ func addWebSocketRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 			Cursor: cursor,
 			Limit:  limit,
 		})
-		var queryErr *domain.QueryError
 		switch {
 		case r.Context().Err() != nil:
 			return // the client went away; nobody reads the answer
-		case errors.As(err, &queryErr):
-			writeJSON(w, r, http.StatusBadRequest, invalidQuery{Error: "invalid_query", Message: queryErr.Message, Position: queryErr.Position})
-			return
 		case err != nil:
-			writeJSON(w, r, http.StatusInternalServerError, map[string]string{"error": "internal_server_error"})
+			writeQueryError(w, r, err)
 			return
 		}
 		items := make([]webSocketMessageResponse, len(page.Items))

@@ -127,7 +127,7 @@ func addStreamRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycl
 			return
 		}
 		if _, err := proxy.TrafficRepo.GetMetadata(pairID); err != nil {
-			writeJSON(w, r, http.StatusNotFound, map[string]string{"error": "not_found"})
+			writeRepositoryError(w, r, err)
 			return
 		}
 		page, err := proxy.StreamRepo.QueryStreamMessagesContext(r.Context(), pairID, domain.StreamMessageQuery{
@@ -135,15 +135,11 @@ func addStreamRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycl
 			Cursor: cursor,
 			Limit:  limit,
 		})
-		var queryErr *domain.QueryError
 		switch {
 		case r.Context().Err() != nil:
 			return // the client went away; nobody reads the answer
-		case errors.As(err, &queryErr):
-			writeJSON(w, r, http.StatusBadRequest, invalidQuery{Error: "invalid_query", Message: queryErr.Message, Position: queryErr.Position})
-			return
 		case err != nil:
-			writeJSON(w, r, http.StatusInternalServerError, map[string]string{"error": "internal_server_error"})
+			writeQueryError(w, r, err)
 			return
 		}
 		items := make([]streamMessageResponse, len(page.Items))

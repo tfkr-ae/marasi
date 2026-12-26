@@ -133,15 +133,11 @@ func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, proxy *marasi.Proxy, e
 			return
 		}
 		matches, err := searchLaunchpads(launchpadRepo, trafficRepo, r.URL.Query().Get("q"))
-		var queryErr *domain.QueryError
-		switch {
-		case errors.As(err, &queryErr):
-			writeJSON(w, r, http.StatusBadRequest, invalidQuery{Error: "invalid_query", Message: queryErr.Message, Position: queryErr.Position})
-		case err != nil:
-			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
-		default:
-			writeJSON(w, r, http.StatusOK, matches)
+		if err != nil {
+			writeQueryError(w, r, err)
+			return
 		}
+		writeJSON(w, r, http.StatusOK, matches)
 	})
 
 	mux.HandleFunc("GET /launchpad/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -206,7 +202,7 @@ func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, proxy *marasi.Proxy, e
 			return
 		}
 		if _, err := trafficRepo.GetRequestResponseRow(requestID); err != nil {
-			writeErrorCode(w, r, http.StatusNotFound, "not_found")
+			writeRepositoryError(w, r, err)
 			return
 		}
 		if err := repo.LinkRequestToLaunchpad(requestID, id); err != nil {

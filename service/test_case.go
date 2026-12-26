@@ -2,7 +2,6 @@ package service
 
 import (
 	"bytes"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -145,11 +144,7 @@ func addTestCaseRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 		}
 		testCase, err := repo.GetTestCase(id)
 		if err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				writeErrorCode(w, r, http.StatusNotFound, "not_found")
-			} else {
-				writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
-			}
+			writeRepositoryError(w, r, err)
 			return
 		}
 		members, err := repo.GetTestCaseRequests(id)
@@ -176,7 +171,7 @@ func addTestCaseRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 			return
 		}
 		if _, err := repo.GetTestCase(testCaseID); err != nil {
-			writeTestCaseRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		trafficRepo, err := proxy.GetTrafficRepo()
@@ -189,7 +184,7 @@ func addTestCaseRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 			return
 		}
 		if err := repo.LinkRequestToTestCase(testCaseID, requestID); err != nil {
-			writeTestCaseRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		response := testCaseTrafficResponse{TestCaseID: testCaseID, ID: requestID}
@@ -212,11 +207,11 @@ func addTestCaseRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 			return
 		}
 		if _, err := repo.GetTestCase(testCaseID); err != nil {
-			writeTestCaseRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		if err := repo.UnlinkRequestFromTestCase(testCaseID, requestID); err != nil {
-			writeTestCaseRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		response := testCaseTrafficResponse{TestCaseID: testCaseID, ID: requestID}
@@ -240,16 +235,16 @@ func addTestCaseRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 			return
 		}
 		if _, err := repo.GetTestCase(id); err != nil {
-			writeTestCaseRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		if err := repo.UpdateTestCase(id, mutation); err != nil {
-			writeTestCaseRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		testCase, err := repo.GetTestCase(id)
 		if err != nil {
-			writeTestCaseRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		response := testCaseResponseFromDomain(testCase)
@@ -268,11 +263,11 @@ func addTestCaseRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 			return
 		}
 		if _, err := repo.GetTestCase(id); err != nil {
-			writeTestCaseRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		if err := repo.DeleteTestCase(id); err != nil {
-			writeTestCaseRepositoryError(w, r, err)
+			writeRepositoryError(w, r, err)
 			return
 		}
 		response := struct {
@@ -405,20 +400,4 @@ func parseFullListQuery(r *http.Request) (full, ok bool) {
 	}
 	full, err := strconv.ParseBool(raw)
 	return full, err == nil
-}
-
-func writeTestCaseRepositoryError(w http.ResponseWriter, r *http.Request, err error) {
-	if errors.Is(err, domain.ErrReportingAlreadyLinked) {
-		writeErrorCode(w, r, http.StatusConflict, "already_linked")
-		return
-	}
-	if errors.Is(err, domain.ErrReportingNotLinked) {
-		writeErrorCode(w, r, http.StatusNotFound, "not_found")
-		return
-	}
-	if errors.Is(err, sql.ErrNoRows) {
-		writeErrorCode(w, r, http.StatusNotFound, "not_found")
-		return
-	}
-	writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 }
