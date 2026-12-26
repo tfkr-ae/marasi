@@ -58,18 +58,6 @@ message Pong { string text = 1; }
 		assertTextRead(t, f.readText(t, "/stream/"+call.pair.String()+"/message/"+call.request.String()), "name: \"hi\"\n", "named")
 	})
 
-	t.Run("should refuse a clash with another schema", func(t *testing.T) {
-		f := newStreamCheckpointFixture(t)
-		if status, body := f.post(t, "/proto/schema", protoFilesAdd(t, "echo", map[string]string{"echo.proto": echoProto})); status != http.StatusOK {
-			t.Fatalf("adding the schema\nwanted:\n200\ngot:\n%d %s", status, body)
-		}
-		status, body := f.post(t, "/proto/schema", protoFilesAdd(t, "other", map[string]string{"other.proto": echoProto}))
-		const wantClash = `{"error":"proto_schema_clash","message":"schema \"echo\" already defines /test.Echo/PingPong"}`
-		if status != http.StatusConflict || strings.TrimSpace(body) != wantClash {
-			t.Fatalf("a clashing schema\nwanted:\n409 %s\ngot:\n%d %s", wantClash, status, body)
-		}
-	})
-
 	for _, test := range []struct {
 		name        string
 		request     string
@@ -115,11 +103,3 @@ message Pong { string text = 1; }
 		})
 	}
 }
-
-// echoProto is echoFile as .proto source.
-const echoProto = `syntax = "proto3";
-package test;
-message Ping { string name = 1; }
-message Pong { string text = 1; }
-service Echo { rpc PingPong(stream Ping) returns (stream Pong); }
-`

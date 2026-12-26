@@ -280,15 +280,6 @@ func (repo *stubFindingRepository) GetFinding(id uuid.UUID) (*domain.Finding, er
 	return &copy, nil
 }
 
-func (repo *stubFindingRepository) UpdateFinding(id uuid.UUID, mutation domain.FindingMutation) error {
-	finding, err := repo.GetFinding(id)
-	if err != nil {
-		return err
-	}
-	applyFindingMutation(finding, mutation)
-	return repo.SaveFinding(finding)
-}
-
 func (repo *stubFindingRepository) GetFindingRequests(id uuid.UUID) ([]*domain.RequestResponseSummary, error) {
 	finding, ok := repo.findings[id]
 	if !ok {

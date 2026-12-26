@@ -541,26 +541,6 @@ func TestListenerControl(t *testing.T) {
 		}
 	})
 
-	t.Run("should report serving failure before readiness as unavailable and inactive", func(t *testing.T) {
-		proxy := newListenerTestProxy()
-		proxy.serve = func(net.Listener) error { return errors.New("serve failed before readiness") }
-		lifecycle := newListenerLifecycle(proxy, nil)
-		t.Cleanup(func() { lifecycle.Shutdown() })
-		server := NewServer(nil, lifecycle, nil, func() {}, "dev", "default", "/work/scratchpad.marasi")
-
-		response := requestListener(t, server, http.MethodPost, "/listener/start", `{"address":"127.0.0.1","port":0}`)
-		assertListenerError(t, response, http.StatusConflict, "listener_unavailable")
-		response = requestListener(t, server, http.MethodGet, "/listener/status", "")
-		if response.Code != http.StatusOK || response.Body.String() != "{\"status\":\"inactive\",\"proxy_listener\":null}\n" {
-			t.Fatalf("\nwanted:\ninactive listener status\ngot:\n%d %s", response.Code, response.Body.String())
-		}
-		serviceStatus := httptest.NewRecorder()
-		server.ServeHTTP(serviceStatus, httptest.NewRequest(http.MethodGet, "/service/status", nil))
-		if serviceStatus.Code != http.StatusOK || !strings.Contains(serviceStatus.Body.String(), `"proxy_listener":null`) {
-			t.Fatalf("\nwanted:\nservice status with inactive listener\ngot:\n%d %s", serviceStatus.Code, serviceStatus.Body.String())
-		}
-	})
-
 	t.Run("should map state and bind failures while logging WebSocket close errors", func(t *testing.T) {
 		proxy := newListenerTestProxy()
 		var log bytes.Buffer

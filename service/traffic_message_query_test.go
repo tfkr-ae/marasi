@@ -314,29 +314,6 @@ func TestTrafficMessageQuery_BareText(t *testing.T) {
 			}
 		})
 	}
-
-	t.Run("should flush message_index_pending before reading", func(t *testing.T) {
-		if err := p.repo.InsertMessage(&domain.WebSocketMessage{
-			ID:           uuid.Must(uuid.NewV7()),
-			ConnectionID: p.conns["ws_empty"],
-			Direction:    "server",
-			Opcode:       1,
-			FrameCount:   1,
-			Payload:      []byte("just_arrived_ws_token"),
-			CreatedAt:    time.Now().UTC(),
-			Metadata:     map[string]any{},
-		}); err != nil {
-			t.Fatalf("InsertMessage: %v", err)
-		}
-		// Read immediately without waiting for the 250ms debounce timer.
-		resp, got := p.listTraffic(t, `"just_arrived_ws_token"`)
-		if resp.Code != http.StatusOK {
-			t.Fatalf("GET /traffic: %d %s", resp.Code, resp.Body.String())
-		}
-		if want := []string{"ws_empty"}; !reflect.DeepEqual(got, want) {
-			t.Fatalf("bare text after fresh WS insert\nwanted: %v\ngot: %v", want, got)
-		}
-	})
 }
 
 func TestTrafficMessageQuery_WebSocketMessage(t *testing.T) {

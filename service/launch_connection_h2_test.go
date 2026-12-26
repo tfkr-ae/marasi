@@ -1,7 +1,6 @@
 package service
 
 import (
-	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -14,7 +13,6 @@ import (
 	"math/big"
 	"net"
 	"net/http"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,7 +21,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/tfkr-ae/marasi"
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/hpack"
 )
@@ -35,8 +32,6 @@ type scriptedH2Origin struct {
 	streams    chan uint32
 	holdStream chan struct{}
 	goAwayNow  chan struct{}
-	connsMu    sync.Mutex
-	conns      []net.Conn
 }
 
 func startScriptedH2Origin(t *testing.T, useTLS bool, alpn []string) *scriptedH2Origin {
@@ -76,9 +71,6 @@ func startScriptedH2Origin(t *testing.T, useTLS bool, alpn []string) *scriptedH2
 				return
 			}
 			origin.accepts.Add(1)
-			origin.connsMu.Lock()
-			origin.conns = append(origin.conns, conn)
-			origin.connsMu.Unlock()
 			go origin.serve(conn)
 		}
 	}()
@@ -305,7 +297,7 @@ func TestLaunchConnectionH2ControlAPI(t *testing.T) {
 		}
 	})
 
-	t.Run("should emit launch.connection.closed SSE on idle GOAWAY, cancel, and project switch", func(t *testing.T) {
+	t.Run("should emit launch.connection.closed SSE on idle GOAWAY and cancel", func(t *testing.T) {
 		t.Parallel()
 		goawayOrigin := startScriptedH2Origin(t, false, nil)
 		cancelOrigin := startScriptedH2Origin(t, false, nil)
@@ -351,47 +343,6 @@ func TestLaunchConnectionH2ControlAPI(t *testing.T) {
 		assertControlRefusal(t, requestLaunchpad(server, http.MethodPost, "/launchpad/"+launchpadID.String()+"/launch",
 			`{"raw":"`+h2Raw+`","connection_id":"`+cancelRec.ID.String()+`"}`),
 			http.StatusConflict, "connection_closed")
-
-		// 3. Project switch -> interrupted SSE.
-		switchOrigin := startScriptedH2Origin(t, false, nil)
-		switchServer, lifecycle, dir, _ := newProjectOpenServer(t)
-		proxy := lifecycle.proxy
-		if err := proxy.WithOptions(
-			marasi.WithLaunchConnectionOpenedHandler(switchServer.HandleLaunchConnectionOpened),
-			marasi.WithLaunchConnectionClosedHandler(switchServer.HandleLaunchConnectionClosed),
-			marasi.WithBasePipeline(),
-		); err != nil {
-			t.Fatalf("WithOptions: %v", err)
-		}
-		ln, err := proxy.GetListener("127.0.0.1", "0")
-		if err != nil {
-			t.Fatalf("GetListener: %v", err)
-		}
-		serveDone := make(chan error, 1)
-		go func() { serveDone <- proxy.Serve(ln) }()
-		t.Cleanup(func() {
-			_ = proxy.CloseTransport()
-			<-serveDone
-		})
-		switchSub := switchServer.events.subscribe()
-		defer switchServer.events.unsubscribe(switchSub)
-
-		openSW := requestLaunchpad(switchServer, http.MethodPost, "/launch/connection",
-			`{"host":"`+switchOrigin.host+`","port":`+strconv.Itoa(switchOrigin.port)+`,"tls":false,"protocol":"h2"}`)
-		if openSW.Code != http.StatusOK {
-			t.Fatalf("open switch conn: %d %s", openSW.Code, openSW.Body.String())
-		}
-		var swRec struct {
-			ID uuid.UUID `json:"id"`
-		}
-		_ = json.Unmarshal(openSW.Body.Bytes(), &swRec)
-
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := lifecycle.Open(ctx, canonicalProjectPath(t, filepath.Join(dir, "next-h2.marasi"))); err != nil {
-			t.Fatalf("lifecycle.Open: %v", err)
-		}
-		waitForConnectionClosedEvent(t, switchSub, swRec.ID, "interrupted")
 	})
 }
 

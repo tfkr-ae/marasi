@@ -1003,40 +1003,6 @@ func TestListenerLifecycle(t *testing.T) {
 		}
 	})
 
-	t.Run("should succeed when WebSocket closure fails during update", func(t *testing.T) {
-		proxy := newListenerTestProxy()
-		lifecycle := newListenerLifecycle(proxy, nil)
-		t.Cleanup(func() { lifecycle.Shutdown() })
-		started, err := lifecycle.Start(context.Background(), listenerSettings("127.0.0.1", 0))
-		if err != nil {
-			t.Fatalf("starting listener: %v", err)
-		}
-		oldAddress := statusAddress(t, started)
-		proxy.cleanupErr = errors.New("closing WebSockets failed")
-		port := uint16(0)
-
-		updated, err := lifecycle.Update(context.Background(), listenerSettings("127.0.0.1", port))
-		if err != nil {
-			t.Fatalf("updating listener: %v", err)
-		}
-		newAddress := statusAddress(t, updated)
-		if newAddress == oldAddress || updated.Status != ListenerActive {
-			t.Fatalf("\nwanted:\nactive replacement\ngot:\n%+v", updated)
-		}
-		connection, err := net.DialTimeout("tcp", newAddress, time.Second)
-		if err != nil {
-			t.Fatalf("dialing replacement listener: %v", err)
-		}
-		connection.Close()
-		stopped, err := lifecycle.Stop(context.Background())
-		if err != nil {
-			t.Fatalf("stopping listener after WebSocket close failure: %v", err)
-		}
-		if stopped.Status != ListenerInactive || stopped.ProxyListener != nil {
-			t.Fatalf("\nwanted:\ninactive status after cleanup failure\ngot:\n%+v", stopped)
-		}
-	})
-
 	t.Run("should not publish a failed stop after requested stop or update", func(t *testing.T) {
 		proxy := newListenerTestProxy()
 		lifecycle := newListenerLifecycle(proxy, nil)

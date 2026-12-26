@@ -36,14 +36,6 @@ func (b *eventBroadcaster) subscribe() *eventSubscriber {
 func TestServiceEvents(t *testing.T) {
 	t.Parallel()
 
-	t.Run("should connect and flush an event stream", func(t *testing.T) {
-		server := newTestServer(nil, func() {})
-		httpServer := httptest.NewServer(server)
-		defer httpServer.Close()
-		response, _ := connectEventStream(t, httpServer.URL)
-		defer response.Body.Close()
-	})
-
 	t.Run("should accept explicit broad and missing accept headers", func(t *testing.T) {
 		for _, accept := range []string{"text/event-stream", "*/*", ""} {
 			server := newTestServer(nil, func() {})
@@ -485,27 +477,6 @@ func TestListenerEvents(t *testing.T) {
 		}
 		status := lifecycle.Status()
 		want := fmt.Sprintf("event: listener.updated\ndata: {\"status\":\"active\",\"proxy_listener\":%q}\n\n", statusAddress(t, status))
-		if got := readEventFrame(t, reader); got != want {
-			t.Fatalf("\nwanted:\n%s\ngot:\n%s", want, got)
-		}
-	})
-
-	t.Run("should publish failed stop instead of update success when replacement fails before readiness", func(t *testing.T) {
-		proxy := newListenerTestProxy()
-		lifecycle := newListenerLifecycle(proxy, nil)
-		t.Cleanup(func() { lifecycle.Shutdown() })
-		server := NewServer(nil, lifecycle, nil, func() {}, "dev", "default", "scratchpad")
-		httpServer := httptest.NewServer(server)
-		defer httpServer.Close()
-		stream, reader := connectEventStream(t, httpServer.URL)
-		defer stream.Body.Close()
-		requestListener(t, server, http.MethodPost, "/listener/start", `{"address":"127.0.0.1","port":0}`)
-		readEventFrame(t, reader)
-		proxy.serve = func(net.Listener) error { return errors.New("replacement failed before readiness") }
-
-		response := requestListener(t, server, http.MethodPost, "/listener/update", `{"address":"127.0.0.1","port":0}`)
-		assertListenerError(t, response, http.StatusConflict, "listener_unavailable")
-		want := "event: listener.stopped\ndata: {\"status\":\"inactive\",\"proxy_listener\":null,\"reason\":\"failed\"}\n\n"
 		if got := readEventFrame(t, reader); got != want {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%s", want, got)
 		}

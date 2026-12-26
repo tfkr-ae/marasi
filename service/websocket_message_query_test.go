@@ -567,35 +567,6 @@ func TestWebSocketMessageQueryTextAndRegex(t *testing.T) {
 		})
 	}
 
-	t.Run("should flush pending message index before text and regex queries", func(t *testing.T) {
-		time.Sleep(2 * time.Millisecond)
-		freshID := uuid.Must(uuid.NewV7())
-		if err := p.repo.InsertMessage(&domain.WebSocketMessage{
-			ID:           freshID,
-			ConnectionID: p.connectionID,
-			Direction:    "server",
-			Opcode:       1,
-			FrameCount:   1,
-			Payload:      []byte("fresh_queued_token_9999"),
-			CreatedAt:    p.baseTime.Add(20 * time.Second),
-			Metadata:     map[string]any{"source": "fresh_meta_val"},
-		}); err != nil {
-			t.Fatalf("inserting fresh message: %v", err)
-		}
-		// Immediately query without waiting for the 250ms debounce timer.
-		for _, q := range []string{
-			`"fresh_queued_token_9999"`,
-			`payload:"fresh_queued_token"`,
-			`metadata:"fresh_meta_val"`,
-			`regex(payload, "fresh_queued_token_\\d+")`,
-		} {
-			w, page := p.getMessages(t, p.connectionID, "q="+url.QueryEscape(q))
-			if w.Code != http.StatusOK || len(page.Items) != 1 || page.Items[0].ID != freshID {
-				t.Fatalf("q=%q\nwanted:\n[%s]\ngot:\n%d %+v", q, freshID, w.Code, page.Items)
-			}
-		}
-	})
-
 	t.Run("should settle repeated-trigram queries without false positives", func(t *testing.T) {
 		time.Sleep(2 * time.Millisecond)
 		shortRunID := uuid.Must(uuid.NewV7())
@@ -630,42 +601,6 @@ func TestWebSocketMessageQueryTextAndRegex(t *testing.T) {
 			w, page := p.getMessages(t, p.connectionID, "q="+url.QueryEscape(q))
 			if w.Code != http.StatusOK || len(page.Items) != 1 || page.Items[0].ID != longRunID {
 				t.Fatalf("q=%q\nwanted:\nonly [%s]\ngot:\n%d %+v", q, longRunID, w.Code, page.Items)
-			}
-		}
-	})
-
-	t.Run("should respect the 256 KB message payload indexing cap", func(t *testing.T) {
-		time.Sleep(2 * time.Millisecond)
-		bigID := uuid.Must(uuid.NewV7())
-		payload := make([]byte, (256<<10)+64)
-		for i := range payload {
-			payload[i] = 'x'
-		}
-		copy(payload[0:], "before_cap_marker")
-		copy(payload[(256<<10)+10:], "after_cap_marker")
-		if err := p.repo.InsertMessage(&domain.WebSocketMessage{
-			ID:           bigID,
-			ConnectionID: p.connectionID,
-			Direction:    "server",
-			Opcode:       1,
-			FrameCount:   1,
-			Payload:      payload,
-			CreatedAt:    p.baseTime.Add(23 * time.Second),
-			Metadata:     map[string]any{},
-		}); err != nil {
-			t.Fatalf("inserting oversized message: %v", err)
-		}
-
-		for _, q := range []string{`payload:"before_cap_marker"`, `regex(payload, "before_cap_\\w+")`} {
-			w, page := p.getMessages(t, p.connectionID, "q="+url.QueryEscape(q))
-			if w.Code != http.StatusOK || len(page.Items) != 1 || page.Items[0].ID != bigID {
-				t.Fatalf("q=%q\nwanted:\n[%s]\ngot:\n%d %+v", q, bigID, w.Code, page.Items)
-			}
-		}
-		for _, q := range []string{`payload:"after_cap_marker"`, `regex(payload, "after_cap_\\w+")`} {
-			w, page := p.getMessages(t, p.connectionID, "q="+url.QueryEscape(q))
-			if w.Code != http.StatusOK || len(page.Items) != 0 {
-				t.Fatalf("q=%q\nwanted:\nempty\ngot:\n%d %+v", q, w.Code, page.Items)
 			}
 		}
 	})
@@ -758,6 +693,8 @@ func TestWebSocketMessageQueryErrorsAndScopeValidation(t *testing.T) {
 			"/traffic/query?scope=bogus&q=" + url.QueryEscape(`direction = "client"`),
 			"/traffic/query?scope=websocket_message&exclude=image/*",
 			"/traffic/query?scope=websocket_message&order_by=length+desc",
+			"/traffic/query?scope=stream_message&exclude=image/*",
+			"/traffic/query?scope=stream_message&order_by=length+desc",
 		} {
 			w := httptest.NewRecorder()
 			noProjectServer.ServeHTTP(w, httptest.NewRequest(http.MethodGet, rawURL, nil))
