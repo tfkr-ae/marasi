@@ -46,8 +46,7 @@ func armoryTestRun(t *testing.T, repo *Repository, template *domain.ArmoryTempla
 
 func TestArmoryRepo_Templates(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	first := armoryTestTemplate(t, repo, "First")
 	second := armoryTestTemplate(t, repo, "Second")
@@ -111,8 +110,7 @@ func TestArmoryRepo_Templates(t *testing.T) {
 
 func TestArmoryRepo_TemplateNotFound(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	template := &domain.ArmoryTemplate{ID: uuid.Must(uuid.NewV7()), Name: "Missing"}
 	if _, err := repo.GetArmoryTemplate(template.ID); !errors.Is(err, domain.ErrArmoryTemplateNotFound) {
@@ -128,8 +126,7 @@ func TestArmoryRepo_TemplateNotFound(t *testing.T) {
 
 func TestArmoryRepo_Runs(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	template := armoryTestTemplate(t, repo, "Template")
 	run := armoryTestRun(t, repo, template)
@@ -178,8 +175,7 @@ func TestArmoryRepo_Runs(t *testing.T) {
 func TestArmoryRepo_CancelInterruptedRuns(t *testing.T) {
 	t.Parallel()
 	t.Run("should cancel every in-progress and paused run and leave the others", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		startedAt := time.Now().UTC().Truncate(time.Millisecond).Add(-time.Minute)
 		interrupted := make([]*domain.ArmoryRun, 0, 3)
@@ -235,8 +231,7 @@ func TestArmoryRepo_CancelInterruptedRuns(t *testing.T) {
 
 func TestArmoryRepo_RunForeignKey(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	run := &domain.ArmoryRun{
 		ID:               uuid.Must(uuid.NewV7()),
@@ -255,8 +250,7 @@ func TestArmoryRepo_RunForeignKey(t *testing.T) {
 
 func TestArmoryRepo_RunNotFound(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	run := &domain.ArmoryRun{ID: uuid.Must(uuid.NewV7()), Status: domain.ArmoryRunFailed}
 	if err := repo.UpdateArmoryRun(run); err == nil || !strings.Contains(err.Error(), "not found") {
@@ -269,8 +263,7 @@ func TestArmoryRepo_RunNotFound(t *testing.T) {
 
 func TestArmoryRepo_Entries(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	template := armoryTestTemplate(t, repo, "Template")
 	run := armoryTestRun(t, repo, template)
@@ -303,8 +296,7 @@ func TestArmoryRepo_Entries(t *testing.T) {
 func TestArmoryRepo_RunTraffic(t *testing.T) {
 	t.Parallel()
 	t.Run("should page linked traffic oldest first by request id", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		template := armoryTestTemplate(t, repo, "Template")
 		run := armoryTestRun(t, repo, template)
@@ -362,8 +354,7 @@ func TestArmoryRepo_RunTraffic(t *testing.T) {
 
 func TestArmoryRepo_EntryForeignKeys(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	template := armoryTestTemplate(t, repo, "Template")
 	run := armoryTestRun(t, repo, template)
@@ -381,8 +372,7 @@ func TestArmoryRepo_EntryForeignKeys(t *testing.T) {
 
 func TestArmoryRepo_DeleteRunCascadesEntries(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	template := armoryTestTemplate(t, repo, "Template")
 	run := armoryTestRun(t, repo, template)

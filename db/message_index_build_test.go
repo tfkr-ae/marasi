@@ -12,21 +12,6 @@ import (
 	"github.com/tfkr-ae/marasi/domain"
 )
 
-func messageIndexJobState(t *testing.T, repo *Repository) JobState {
-	t.Helper()
-	jobs, err := repo.ListJobs()
-	if err != nil {
-		t.Fatalf("ListJobs: %v", err)
-	}
-	for _, job := range jobs {
-		if job.Name == domain.JobMessageIndex {
-			return job
-		}
-	}
-	t.Fatalf("\nwanted:\na %s job\ngot:\n%+v", domain.JobMessageIndex, jobs)
-	return JobState{}
-}
-
 // insertLegacyWSMessage writes a WebSocket message directly into SQLite
 // without queueing it or advancing high_water, simulating an older binary.
 func insertLegacyWSMessage(t *testing.T, repo *Repository, connID uuid.UUID, payload string) uuid.UUID {
@@ -69,16 +54,15 @@ func TestMessageIndexBuild(t *testing.T) {
 	t.Parallel()
 
 	t.Run("should start complete on an empty or pair-only project", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
-		if got, want := messageIndexJobState(t, repo), (JobState{Name: domain.JobMessageIndex, Complete: true}); got != want {
+		if got, want := jobState(t, repo, domain.JobMessageIndex), (JobState{Name: domain.JobMessageIndex, Complete: true}); got != want {
 			t.Fatalf("\nwanted:\n%+v\ngot:\n%+v", want, got)
 		}
 		// Capturing HTTP pairs without messages keeps message_index complete on reopen.
 		insertPairWithHeaders(t, repo, []byte("GET /only-http HTTP/1.1\r\nHost: a.example\r\n\r\n"), nil, "")
 		repo = reopenProject(t, repo)
-		if got, want := messageIndexJobState(t, repo), (JobState{Name: domain.JobMessageIndex, Complete: true}); got != want {
+		if got, want := jobState(t, repo, domain.JobMessageIndex), (JobState{Name: domain.JobMessageIndex, Complete: true}); got != want {
 			t.Fatalf("\nwanted:\n%+v\ngot:\n%+v", want, got)
 		}
 		indexed, remaining, err := repo.IndexMissingMessages(indexAll)
@@ -88,8 +72,7 @@ func TestMessageIndexBuild(t *testing.T) {
 	})
 
 	t.Run("should backfill WebSocket and stream messages newest-first in size-capped batches", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		wsPair := insertPairWithHeaders(t, repo, []byte("GET /ws HTTP/1.1\r\nHost: a.example\r\n\r\n"), nil, "")
 		connID := insertWSConn(t, repo, wsPair)
 		grpcPair := insertPairWithHeaders(t, repo, []byte("POST /svc/Call HTTP/1.1\r\nHost: a.example\r\nContent-Type: application/grpc\r\n\r\n"), nil, "")
@@ -109,7 +92,7 @@ func TestMessageIndexBuild(t *testing.T) {
 		if indexComplete(t, repo) {
 			t.Fatalf("\nwanted:\nindex incomplete before message backfill\ngot:\ncomplete")
 		}
-		if got := messageIndexJobState(t, repo); got.Complete || got.Done != 0 {
+		if got := jobState(t, repo, domain.JobMessageIndex); got.Complete || got.Done != 0 {
 			t.Fatalf("\nwanted:\nincomplete with done=0\ngot:\n%+v", got)
 		}
 
@@ -118,7 +101,7 @@ func TestMessageIndexBuild(t *testing.T) {
 		if err != nil || indexed != 2 || !remaining {
 			t.Fatalf("\nwanted:\n2, true, nil\ngot:\n%d, %v, %v", indexed, remaining, err)
 		}
-		if got, want := messageIndexJobState(t, repo), (JobState{Name: domain.JobMessageIndex, Complete: false, Done: 2, Total: 5}); got != want {
+		if got, want := jobState(t, repo, domain.JobMessageIndex), (JobState{Name: domain.JobMessageIndex, Complete: false, Done: 2, Total: 5}); got != want {
 			t.Fatalf("\nwanted:\n%+v\ngot:\n%+v", want, got)
 		}
 		if hits := messageIndexMatches(t, repo, `payload : "msg-m5-"`); !slices.Equal(hits, []uuid.UUID{m5}) {
@@ -133,7 +116,7 @@ func TestMessageIndexBuild(t *testing.T) {
 
 		// Close and reopen mid-way: progress must be preserved.
 		repo = reopenProject(t, repo)
-		if got, want := messageIndexJobState(t, repo), (JobState{Name: domain.JobMessageIndex, Complete: false, Done: 2, Total: 5}); got != want {
+		if got, want := jobState(t, repo, domain.JobMessageIndex), (JobState{Name: domain.JobMessageIndex, Complete: false, Done: 2, Total: 5}); got != want {
 			t.Fatalf("\nwanted:\nprogress preserved across reopen %+v\ngot:\n%+v", want, got)
 		}
 
@@ -142,7 +125,7 @@ func TestMessageIndexBuild(t *testing.T) {
 		if err != nil || indexed != 2 || !remaining {
 			t.Fatalf("\nwanted:\n2, true, nil\ngot:\n%d, %v, %v", indexed, remaining, err)
 		}
-		if got, want := messageIndexJobState(t, repo), (JobState{Name: domain.JobMessageIndex, Complete: false, Done: 4, Total: 5}); got != want {
+		if got, want := jobState(t, repo, domain.JobMessageIndex), (JobState{Name: domain.JobMessageIndex, Complete: false, Done: 4, Total: 5}); got != want {
 			t.Fatalf("\nwanted:\n%+v\ngot:\n%+v", want, got)
 		}
 
@@ -151,7 +134,7 @@ func TestMessageIndexBuild(t *testing.T) {
 		if err != nil || indexed != 1 || remaining {
 			t.Fatalf("\nwanted:\n1, false, nil\ngot:\n%d, %v, %v", indexed, remaining, err)
 		}
-		if got, want := messageIndexJobState(t, repo), (JobState{Name: domain.JobMessageIndex, Complete: true, Done: 5, Total: 5}); got != want {
+		if got, want := jobState(t, repo, domain.JobMessageIndex), (JobState{Name: domain.JobMessageIndex, Complete: true, Done: 5, Total: 5}); got != want {
 			t.Fatalf("\nwanted:\n%+v\ngot:\n%+v", want, got)
 		}
 		if !indexComplete(t, repo) {
@@ -169,8 +152,7 @@ func TestMessageIndexBuild(t *testing.T) {
 	})
 
 	t.Run("should index a message larger than maxBytes in a batch of its own", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		wsPair := insertPairWithHeaders(t, repo, []byte("GET /ws HTTP/1.1\r\nHost: a.example\r\n\r\n"), nil, "")
 		connID := insertWSConn(t, repo, wsPair)
 
@@ -185,14 +167,13 @@ func TestMessageIndexBuild(t *testing.T) {
 				t.Fatalf("\nwanted:\n1 message indexed in batch for %s\ngot:\n%d, %v", wantID, indexed, err)
 			}
 		}
-		if !messageIndexJobState(t, repo).Complete {
+		if !jobState(t, repo, domain.JobMessageIndex).Complete {
 			t.Fatalf("\nwanted:\ncomplete\ngot:\nincomplete")
 		}
 	})
 
 	t.Run("should retry a corrupt message 3 times then skip it without stalling", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		wsPair := insertPairWithHeaders(t, repo, []byte("GET /ws HTTP/1.1\r\nHost: a.example\r\n\r\n"), nil, "")
 		connID := insertWSConn(t, repo, wsPair)
 
@@ -221,7 +202,7 @@ func TestMessageIndexBuild(t *testing.T) {
 		if err != nil || indexed != 2 || remaining {
 			t.Fatalf("\nwanted:\n2, false, nil\ngot:\n%d, %v, %v", indexed, remaining, err)
 		}
-		if !messageIndexJobState(t, repo).Complete {
+		if !jobState(t, repo, domain.JobMessageIndex).Complete {
 			t.Fatalf("\nwanted:\ncomplete once only skipped message remains\ngot:\nincomplete")
 		}
 		if hits := messageIndexMatches(t, repo, `payload : "good-message-"`); len(hits) != 2 || !slices.Contains(hits, good1) || !slices.Contains(hits, good2) {
@@ -293,7 +274,7 @@ func TestMessageIndexBuild(t *testing.T) {
 
 		reopened := openTestProjectFile(t, path)
 		defer reopened.Close()
-		if got := messageIndexJobState(t, reopened); got.Complete || got.Done != 0 || got.Total != 1 {
+		if got := jobState(t, reopened, domain.JobMessageIndex); got.Complete || got.Done != 0 || got.Total != 1 {
 			t.Fatalf("\nwanted:\nreopened with done=0 total=1\ngot:\n%+v", got)
 		}
 		if indexComplete(t, reopened) {
@@ -310,8 +291,7 @@ func TestMessageIndexBuild(t *testing.T) {
 	})
 
 	t.Run("should rebuild message_index from scratch by re-keying and re-indexing all messages", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		wsPair := insertPairWithHeaders(t, repo, []byte("GET /ws HTTP/1.1\r\nHost: a.example\r\n\r\n"), nil, "")
 		connID := insertWSConn(t, repo, wsPair)
 		wsID, _ := uuid.NewV7()
@@ -339,7 +319,7 @@ func TestMessageIndexBuild(t *testing.T) {
 		if err := repo.RebuildJob(domain.JobMessageIndex); err != nil {
 			t.Fatalf("RebuildJob: %v", err)
 		}
-		if got := messageIndexJobState(t, repo); got.Complete || got.Done != 0 {
+		if got := jobState(t, repo, domain.JobMessageIndex); got.Complete || got.Done != 0 {
 			t.Fatalf("\nwanted:\nincomplete with done=0\ngot:\n%+v", got)
 		}
 		if indexComplete(t, repo) {
@@ -365,7 +345,7 @@ func TestMessageIndexBuild(t *testing.T) {
 		if err != nil || indexed != 2 || remaining {
 			t.Fatalf("\nwanted:\n2, false, nil\ngot:\n%d, %v, %v", indexed, remaining, err)
 		}
-		if got, want := messageIndexJobState(t, repo), (JobState{Name: domain.JobMessageIndex, Complete: true, Done: 2, Total: 2}); got != want {
+		if got, want := jobState(t, repo, domain.JobMessageIndex), (JobState{Name: domain.JobMessageIndex, Complete: true, Done: 2, Total: 2}); got != want {
 			t.Fatalf("\nwanted:\n%+v\ngot:\n%+v", want, got)
 		}
 		var minKeyAfter int64

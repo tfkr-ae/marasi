@@ -159,8 +159,7 @@ func indexRows(t *testing.T, repo *Repository) string {
 func TestTrafficRepo_DeleteTraffic(t *testing.T) {
 	t.Parallel()
 	t.Run("should delete every row the pairs own and nothing of the pairs kept", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		owners := newPairOwners(t, repo)
 		gone := captureOwnedPair(t, repo, owners, "gone")
 		kept := captureOwnedPair(t, repo, owners, "kept")
@@ -192,8 +191,7 @@ func TestTrafficRepo_DeleteTraffic(t *testing.T) {
 	})
 
 	t.Run("should remove indexed and pending message rows of deleted pairs while keeping other pairs intact", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		stopMessageIndexQueue(repo)
 		owners := newPairOwners(t, repo)
 		gone := captureOwnedPair(t, repo, owners, "gone")
@@ -265,8 +263,7 @@ func TestTrafficRepo_DeleteTraffic(t *testing.T) {
 	})
 
 	t.Run("should leave no text of the deleted pairs to search", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		owners := newPairOwners(t, repo)
 		ids := map[string]uuid.UUID{
 			"gone": captureOwnedPair(t, repo, owners, "gone"),
@@ -287,8 +284,7 @@ func TestTrafficRepo_DeleteTraffic(t *testing.T) {
 // delete's transaction. Both indexes must leave tombstones to the automerge.
 func TestTrafficRepo_DeleteTrafficLeavesIndexMergesToAutomerge(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	for _, index := range []string{"traffic_index", "traffic_annotation_index", "message_index"} {
 		var deletemerge string
 		err := repo.reader.Get(&deletemerge, `SELECT v FROM `+index+`_config WHERE k = 'deletemerge'`)
@@ -308,8 +304,7 @@ func formatTypeCounts(counts domain.ContentTypeCounts) string {
 
 func TestTrafficRepo_DeleteTrafficSitemap(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	var ids []uuid.UUID
 	for range 2 {
 		for _, pair := range sitemapPairs {

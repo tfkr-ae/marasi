@@ -2,8 +2,6 @@ package db
 
 import (
 	"fmt"
-	"io"
-	"log/slog"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -55,21 +53,12 @@ func TestRepository_ReoptimizesAsTheProjectGrows(t *testing.T) {
 		t.Skip("one goroutine inserting 3000 pairs to check query plan; the race detector only slows it")
 	}
 	path := filepath.Join(t.TempDir(), "grow.marasi")
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	open := func() *Repository {
-		conn, err := New(path, logger)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return NewProxyRepo(conn)
-	}
-
-	repo := open()
+	repo := openTestProjectFile(t, path)
 	for i := 0; i < 50; i++ {
 		insertTrafficResponse(t, repo, insertTraffic(t, repo, "GET", "common.example", "/"), 200+i)
 	}
 	repo.Close()
-	repo = open()
+	repo = openTestProjectFile(t, path)
 	t.Cleanup(func() { repo.Close() })
 
 	for i := 0; i < 3*optimizeEveryPairs; i++ {
@@ -97,16 +86,7 @@ func TestRepository_ReoptimizesAsTheProjectGrows(t *testing.T) {
 func TestRepository_SearchIndexMergesReadByRowid(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "new.marasi")
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	open := func() *Repository {
-		conn, err := New(path, logger)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return NewProxyRepo(conn)
-	}
-
-	repo := open()
+	repo := openTestProjectFile(t, path)
 	for i := 0; i < 20; i++ {
 		insertTrafficResponse(t, repo, insertTraffic(t, repo, "GET", "small.example", fmt.Sprintf("/%d", i)), 200)
 	}
@@ -116,9 +96,9 @@ func TestRepository_SearchIndexMergesReadByRowid(t *testing.T) {
 	repo.Close()
 	// Opening analyses the tables that changed size; a refresh during
 	// capture analyses them again.
-	repo = open()
+	repo = openTestProjectFile(t, path)
 	t.Cleanup(func() { repo.Close() })
-	if err := optimize(repo.writer, `PRAGMA optimize = 0x10002`); err != nil {
+	if err := optimize(repo.writer); err != nil {
 		t.Fatal(err)
 	}
 

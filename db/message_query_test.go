@@ -15,8 +15,7 @@ import (
 
 func TestWebSocketMessageQueryRegexSoundnessAndRepeatedTrigrams(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	base := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
 	reqID := uuid.Must(uuid.NewV7())
@@ -198,8 +197,7 @@ func protoLenField(fieldNum protowire.Number, s string) []byte {
 
 func TestStreamMessageQueryRegexSoundnessAndRepeatedTrigrams(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	base := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
 	pairID := uuid.Must(uuid.NewV7())

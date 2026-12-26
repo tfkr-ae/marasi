@@ -41,8 +41,7 @@ func stopMessageIndexQueue(repo *Repository) {
 
 func TestMessageIndexQueue_CapturedMessagesAreIndexedWithinASecond(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	path := projectFile(t, repo)
 
 	wsPair := insertPairWithHeaders(t, repo, []byte("GET /ws HTTP/1.1\r\nHost: api.example.com\r\n\r\n"), nil, "")
@@ -151,8 +150,7 @@ func TestMessageIndexQueue_FlushesOnClose(t *testing.T) {
 
 func TestMessageIndexQueue_CrashRecoveryResumesOnReopen(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	path := projectFile(t, repo)
 
 	stopMessageIndexQueue(repo)
@@ -179,9 +177,8 @@ func TestMessageIndexQueue_CrashRecoveryResumesOnReopen(t *testing.T) {
 	}
 
 	// Simulate process crash (no close flush).
-	stopIndexQueue(repo)
 	stopMessageIndexQueue(repo)
-	_ = repo.db.Close()
+	crash(repo)
 
 	reopened := openTestProjectFile(t, path)
 	defer reopened.Close()
@@ -207,8 +204,7 @@ func TestMessageIndexQueue_CrashRecoveryResumesOnReopen(t *testing.T) {
 
 func TestMessageIndexQueue_DropsCorruptRowWithoutWedgingQueue(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	stopMessageIndexQueue(repo)
 
 	pair := insertPairWithHeaders(t, repo, []byte("GET /ws HTTP/1.1\r\nHost: api.example.com\r\n\r\n"), nil, "")
@@ -241,8 +237,7 @@ func TestMessageIndexQueue_DropsCorruptRowWithoutWedgingQueue(t *testing.T) {
 
 func TestMessageIndexQueue_FlushesBeforeTextReadsAndBulkAsOfDrain(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	stopIndexQueue(repo)
 	stopMessageIndexQueue(repo)
 
@@ -287,8 +282,7 @@ func TestMessageIndexQueue_FlushesBeforeTextReadsAndBulkAsOfDrain(t *testing.T) 
 
 func TestMessageIndexQueue_InsertResponseRequeuesLiveStreamMessages(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	stopIndexQueue(repo)
 	stopMessageIndexQueue(repo)
 
@@ -389,8 +383,7 @@ func TestMessageIndexQueue_InsertResponseRequeuesLiveStreamMessages(t *testing.T
 
 func TestMessageIndexQueue_PagesPendingWithoutTempSortAndDrainsAll(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	stopIndexQueue(repo)
 	stopMessageIndexQueue(repo)
 

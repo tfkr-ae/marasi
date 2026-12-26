@@ -1,11 +1,7 @@
 package db
 
 import (
-	"context"
 	"fmt"
-	"io"
-	"io/fs"
-	"log/slog"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -25,22 +21,7 @@ const pairNumberMigrationVersion = 22
 func projectBeforePairNumbers(t *testing.T) (string, *sqlx.DB) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "project.db")
-	conn, err := sqlx.Connect("sqlite", path)
-	if err != nil {
-		t.Fatalf("connecting: %v", err)
-	}
-	migrationsFS, err := fs.Sub(embedMigrations, "migrations")
-	if err != nil {
-		t.Fatalf("migrations fs: %v", err)
-	}
-	provider, err := newMigrationProvider(conn.DB, migrationsFS)
-	if err == nil {
-		_, err = provider.UpTo(context.Background(), pairNumberMigrationVersion-1)
-	}
-	if err != nil {
-		t.Fatalf("migrating to %d: %v", pairNumberMigrationVersion-1, err)
-	}
-	return path, conn
+	return path, openProjectAtVersion(t, path, pairNumberMigrationVersion-1)
 }
 
 // insertRawPair inserts a pair as a binary without pair numbers stores it.
@@ -50,16 +31,6 @@ func insertRawPair(t *testing.T, conn *sqlx.DB, id uuid.UUID) {
 	if err != nil {
 		t.Fatalf("inserting: %v", err)
 	}
-}
-
-// openProject opens the project at path with this binary.
-func openProject(t *testing.T, path string) *Repository {
-	t.Helper()
-	dbConn, err := New(path, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatalf("db.New() failed: %v", err)
-	}
-	return NewProxyRepo(dbConn)
 }
 
 // numberOf returns a pair's number as its single read reports it.
@@ -96,7 +67,7 @@ func TestPairNumberMigration(t *testing.T) {
 			t.Fatalf("closing: %v", err)
 		}
 
-		repo := openProject(t, path)
+		repo := openTestProjectFile(t, path)
 		defer repo.Close()
 		for i, id := range ids {
 			if got := numberOf(t, repo, id); got != int64(i+1) {
@@ -110,7 +81,7 @@ func TestPairNumberMigration(t *testing.T) {
 func fileProject(t *testing.T) (string, *Repository) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "project.db")
-	return path, openProject(t, path)
+	return path, openTestProjectFile(t, path)
 }
 
 // newPair returns a request with a new UUIDv7 id and no number.
@@ -131,8 +102,7 @@ func newPair(t *testing.T) *domain.ProxyRequest {
 func TestTrafficRepo_PairNumbers(t *testing.T) {
 	t.Parallel()
 	t.Run("should number pairs inserted without a number 1, 2, 3", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		for want := int64(1); want <= 3; want++ {
 			req := newPair(t)
 			if err := repo.InsertRequest(req); err != nil {
@@ -148,8 +118,7 @@ func TestTrafficRepo_PairNumbers(t *testing.T) {
 	})
 
 	t.Run("should store the number the capture path took, and leave a gap for a failed insert", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		first := newPair(t)
 		first.Number = repo.NextPairNumber()
 		if err := repo.InsertRequest(first); err != nil {
@@ -199,7 +168,7 @@ func TestTrafficRepo_PairNumbers(t *testing.T) {
 			t.Fatalf("Close() error = %v", err)
 		}
 
-		repo = openProject(t, path)
+		repo = openTestProjectFile(t, path)
 		defer repo.Close()
 		if got := repo.NextPairNumber(); got != 5 {
 			t.Errorf("NextPairNumber() after reopening = %d, want 5", got)
@@ -207,8 +176,7 @@ func TestTrafficRepo_PairNumbers(t *testing.T) {
 	})
 
 	t.Run("should give 1000 concurrently captured pairs unique numbers", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		const pairs = 1000
 		taken := make([]*domain.ProxyRequest, pairs)
 		var wg sync.WaitGroup
@@ -296,7 +264,7 @@ func TestTrafficRepo_PairNumbers(t *testing.T) {
 			t.Fatalf("closing: %v", err)
 		}
 
-		repo = openProject(t, path)
+		repo = openTestProjectFile(t, path)
 		defer repo.Close()
 		got := map[uuid.UUID]int64{}
 		for _, id := range []uuid.UUID{ids[0], ids[2], ids[3], ids[4]} {
@@ -342,7 +310,7 @@ func TestPairNumbers_OlderBinaryPairs(t *testing.T) {
 			t.Fatalf("closing: %v", err)
 		}
 
-		repo = openProject(t, path)
+		repo = openTestProjectFile(t, path)
 		defer repo.Close()
 		if got := numberOf(t, repo, first); got != 1 {
 			t.Errorf("number of the pair this binary captured = %d, want 1", got)
@@ -360,8 +328,7 @@ func TestPairNumbers_OlderBinaryPairs(t *testing.T) {
 
 func TestTrafficRepo_ReadsReturnNumber(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	launchpadID, err := repo.CreateLaunchpad("lp", "")
 	if err != nil {
 		t.Fatalf("CreateLaunchpad() error = %v", err)
@@ -443,8 +410,7 @@ func TestTrafficRepo_ReadsReturnNumber(t *testing.T) {
 // third. It returns the pairs' ids by number.
 func numberQueryFixture(t *testing.T) (*Repository, map[int64]uuid.UUID) {
 	t.Helper()
-	repo, teardown := setupTestDB(t)
-	t.Cleanup(teardown)
+	repo := setupTestDB(t)
 	ids := map[int64]uuid.UUID{}
 	for n := int64(1); n <= 5; n++ {
 		ids[n] = insertTraffic(t, repo, "GET", "a.example.com", fmt.Sprintf("/%d", n))
@@ -524,8 +490,7 @@ func TestTrafficRepo_ListTrafficNumberQueryErrors(t *testing.T) {
 
 func TestTrafficRepo_ListTrafficOrderByNumber(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	// Numbers taken in one order and stored in another, as under concurrent
 	// capture: number order differs from id order.
 	reqs := make([]*domain.ProxyRequest, 5)

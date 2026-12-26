@@ -43,8 +43,7 @@ func insertSizedResponse(t *testing.T, repo *Repository, id uuid.UUID, statusCod
 func TestTrafficRepo_CountTrafficByField(t *testing.T) {
 	t.Parallel()
 	t.Run("should count the pairs that match the query by status code, with pending pairs under an empty value", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		for _, code := range []int{404, 404, 404, 403, 500} {
 			insertTrafficResponse(t, repo, insertTraffic(t, repo, "GET", "target.example", "/"), code)
@@ -63,8 +62,7 @@ func TestTrafficRepo_CountTrafficByField(t *testing.T) {
 	})
 
 	t.Run("should count the pairs that match the query by length, as numbers", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		for _, length := range []string{"1245", "1245", "98", "1250", "1245", "98"} {
 			insertSizedResponse(t, repo, insertTraffic(t, repo, "GET", "target.example", "/"), 404, length)
@@ -84,8 +82,7 @@ func TestTrafficRepo_CountTrafficByField(t *testing.T) {
 	})
 
 	t.Run("should return no counts, not nil, when no pair matches", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		insertTrafficResponse(t, repo, insertTraffic(t, repo, "GET", "target.example", "/"), 200)
 
@@ -99,8 +96,7 @@ func TestTrafficRepo_CountTrafficByField(t *testing.T) {
 	})
 
 	t.Run("should refuse a field it cannot count by", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		for _, field := range []string{"host", "", "Status_Code", "nullif(status_code, -1)"} {
 			_, err := repo.CountTrafficByField(domain.TrafficFieldCountQuery{Field: field})
@@ -111,8 +107,7 @@ func TestTrafficRepo_CountTrafficByField(t *testing.T) {
 	})
 
 	t.Run("should refuse an invalid query as the traffic list does, not count it as empty", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		insertTrafficResponse(t, repo, insertTraffic(t, repo, "GET", "target.example", "/"), 200)
 
@@ -129,8 +124,7 @@ func TestTrafficRepo_CountTrafficByField(t *testing.T) {
 	})
 
 	t.Run("should count a text term over every captured pair and report the jobs it depends on", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		insertTrafficResponse(t, repo, insertTraffic(t, repo, "GET", "target.example", "/"), 200)
 		needle := uuid.Must(uuid.NewV7())
@@ -159,8 +153,7 @@ func TestTrafficRepo_CountTrafficByField(t *testing.T) {
 	})
 
 	t.Run("should bound a count without as_of by the newest pair and return that bound", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		insertTrafficResponse(t, repo, insertTraffic(t, repo, "GET", "target.example", "/"), 200)
 		newest := insertTraffic(t, repo, "GET", "target.example", "/")
@@ -181,8 +174,7 @@ func TestTrafficRepo_CountTrafficByField(t *testing.T) {
 	})
 
 	t.Run("should return no as_of when the project has no pairs", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		got, err := repo.CountTrafficByField(domain.TrafficFieldCountQuery{Field: "length"})
 		if err != nil || got.AsOf != nil || got.Counts == nil || len(got.Counts) != 0 {
@@ -191,8 +183,7 @@ func TestTrafficRepo_CountTrafficByField(t *testing.T) {
 	})
 
 	t.Run("should count only pairs at or below as_of that survive the exclusion", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		insertSizedResponse(t, repo, insertTraffic(t, repo, "GET", "target.example", "/"), 404, "10")
 		insertTypedPair(t, repo, "image/png")
@@ -215,8 +206,7 @@ func TestTrafficRepo_CountTrafficByField(t *testing.T) {
 // index rather than read every pair in the project.
 func TestTrafficRepo_CountTrafficByFieldForAnArmoryRun(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	run := uuid.Must(uuid.NewV7())
 	for _, code := range []int{404, 404, 403} {
@@ -292,8 +282,7 @@ func insertGRPCResponse(t *testing.T, repo *Repository, id uuid.UUID, grpcStatus
 // with, since its HTTP status is almost always 200.
 func TestTrafficRepo_CountTrafficByGRPCStatus(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	status := func(n int) *int { return &n }
 	run := uuid.Must(uuid.NewV7())

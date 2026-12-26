@@ -25,8 +25,7 @@ func launchpadMembers(t *testing.T, repo *Repository, launchpadID uuid.UUID) []u
 
 func TestTrafficRepo_LinkTraffic_QuerySelectionStopsAtAsOf(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	launchpadID, err := repo.CreateLaunchpad("bulk", "")
 	if err != nil {
@@ -63,8 +62,7 @@ func TestTrafficRepo_LinkTraffic_QuerySelectionStopsAtAsOf(t *testing.T) {
 
 func TestTrafficRepo_LinkTraffic_LargeIDSelection(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	finding := &domain.Finding{ID: uuid.New(), Title: "bulk", Severity: "Low"}
 	if err := repo.SaveFinding(finding); err != nil {
@@ -101,8 +99,7 @@ func TestTrafficRepo_LinkTraffic_LargeIDSelection(t *testing.T) {
 
 func TestTrafficRepo_UnlinkTraffic_CountsOnlyLinkedPairs(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	testCase := &domain.TestCase{ID: uuid.New(), Title: "bulk"}
 	if err := repo.SaveTestCase(testCase); err != nil {
@@ -145,8 +142,7 @@ func sameIDs(a, b []uuid.UUID) bool {
 
 func TestTrafficRepo_LinkTraffic_InvalidQuery(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	launchpadID, err := repo.CreateLaunchpad("bulk", "")
 	if err != nil {
 		t.Fatalf("CreateLaunchpad() error = %v", err)
@@ -163,8 +159,7 @@ func TestTrafficRepo_LinkTraffic_InvalidQuery(t *testing.T) {
 
 func TestLaunchpadRepo_UnlinkRequestFromLaunchpad(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	launchpadID, err := repo.CreateLaunchpad("unlink", "")
 	if err != nil {
 		t.Fatalf("CreateLaunchpad() error = %v", err)
@@ -190,8 +185,7 @@ func TestLaunchpadRepo_UnlinkRequestFromLaunchpad(t *testing.T) {
 
 func TestTrafficRepo_LinkTraffic_MissingTarget(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	id := insertTraffic(t, repo, "GET", "a.example.com", "/")
 	sel := domain.Selection{IDs: []uuid.UUID{id}}
 

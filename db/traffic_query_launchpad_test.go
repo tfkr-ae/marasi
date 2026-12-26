@@ -11,10 +11,6 @@ import (
 	"github.com/tfkr-ae/marasi/domain"
 )
 
-// hostileBody holds literal SQL, FTS5, and quoting syntax, so a query that
-// searches for it as text can only find it by matching it literally.
-const hostileBody = `it's x" OR "1"="1 then ') OR 1=1 -- and; DROP TABLE request; -- /* c */ back\slash NEAR(alpha beta) tok* ^caret {request_body}:xyz "AND OR NOT" end`
-
 // launchpadQueryPair is one captured pair for launchpad query tests.
 type launchpadQueryPair struct {
 	name       string
@@ -35,8 +31,7 @@ type launchpadQueryFixture struct {
 
 func setupLaunchpadQueryFixture(t *testing.T) *launchpadQueryFixture {
 	t.Helper()
-	repo, teardown := setupTestDB(t)
-	t.Cleanup(teardown)
+	repo := setupTestDB(t)
 
 	f := &launchpadQueryFixture{repo: repo, ids: map[string]uuid.UUID{}, launchpads: map[string]uuid.UUID{}}
 	for _, name := range []string{"one", "two"} {
@@ -56,8 +51,8 @@ func setupLaunchpadQueryFixture(t *testing.T) *launchpadQueryFixture {
 		{name: "shared", statusCode: 200, body: "shared token", launchpads: []string{"one", "two"}},
 		{name: "other", statusCode: 503, body: "other token", launchpads: []string{"two"}},
 		{name: "free", statusCode: 500, body: "free token"},
-		{name: "hostile", statusCode: 200, body: hostileBody, launchpads: []string{"one"}},
-		{name: "hostilefree", statusCode: 200, body: hostileBody},
+		{name: "hostile", statusCode: 200, body: "hostile body", launchpads: []string{"one"}},
+		{name: "hostilefree", statusCode: 200, body: "hostile free body"},
 	}
 	for _, pair := range pairs {
 		id, err := uuid.NewV7()

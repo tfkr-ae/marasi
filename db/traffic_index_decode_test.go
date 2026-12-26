@@ -53,8 +53,7 @@ func encode(t *testing.T, body string, codings ...string) string {
 
 func TestTrafficRepo_ListTrafficSearchesDecodedBodies(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	response := func(header, body string) []byte {
 		return []byte("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n" + header + "\r\n\r\n" + body)
 	}
@@ -104,8 +103,7 @@ func TestTrafficRepo_ListTrafficSearchesDecodedBodies(t *testing.T) {
 
 func TestTrafficRepo_RebuildDecodesPairsIndexedBeforeDecoding(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	ids := captureTextPairs(t, repo, []textPair{{
 		name:     "old",
 		request:  "GET /old HTTP/1.1\r\n\r\n",
@@ -131,8 +129,7 @@ func TestTrafficRepo_RebuildDecodesPairsIndexedBeforeDecoding(t *testing.T) {
 
 func TestTrafficRepo_DecodedBodyCap(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	// Past the 10 MiB cap the body is indexed as stored, which is binary,
 	// so its text is not searchable.
 	huge := "overflowing-text " + strings.Repeat("x", 10<<20)

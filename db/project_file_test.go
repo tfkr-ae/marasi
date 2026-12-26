@@ -1,10 +1,9 @@
 package db
 
 import (
-	"io"
-	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -15,11 +14,7 @@ import (
 // The project stays open, so its pairs sit in its -wal until it closes.
 func openTestProject(t *testing.T, path string, pairs int) *Repository {
 	t.Helper()
-	connection, err := New(path, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	repo := NewProxyRepo(connection)
+	repo := openTestProjectFile(t, path)
 	for range pairs {
 		captureMetaPair(t, repo, nil, nil)
 	}
@@ -112,11 +107,7 @@ func TestSnapshotProject(t *testing.T) {
 		if names := projectDirNames(t, dir); !slices.Equal(names, []string{"copy.marasi", "source.marasi", "source.marasi-shm", "source.marasi-wal"}) {
 			t.Fatalf("\nwanted:\nthe copy beside the source\ngot:\n%v", names)
 		}
-		connection, err := New(destination, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		copied := NewProxyRepo(connection)
+		copied := openTestProjectFile(t, destination)
 		defer copied.Close()
 		assertDashboardCounts(t, copied, 6, 0)
 	})
@@ -190,19 +181,22 @@ func TestIsMarasiProjectFile(t *testing.T) {
 	}
 
 	t.Run("should check the file it holds after its name is given to another file", func(t *testing.T) {
-		held, err := os.Open(filepath.Join(dir, "text.marasi"))
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows opens the file by its name")
+		}
+		held, err := os.Open(otherSQLite)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer held.Close()
-		if err := os.Rename(filepath.Join(dir, "text.marasi"), filepath.Join(dir, "moved.txt")); err != nil {
+		if err := os.Rename(otherSQLite, filepath.Join(dir, "moved.marasi")); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Link(project, filepath.Join(dir, "text.marasi")); err != nil {
+		if err := os.Link(project, otherSQLite); err != nil {
 			t.Fatal(err)
 		}
 		if isProject, err := IsMarasiProjectFile(held); err != nil || isProject {
-			t.Fatalf("\nwanted:\nfalse, <nil> for the held text file\ngot:\n%v, %v", isProject, err)
+			t.Fatalf("\nwanted:\nfalse, <nil> for the held database\ngot:\n%v, %v", isProject, err)
 		}
 	})
 }

@@ -12,7 +12,7 @@ import (
 	"github.com/tfkr-ae/marasi/domain"
 )
 
-// referenceQueriedChildren is the query-mode read from before ticket 24: one
+// referenceQueriedChildren is a reference for the query-mode read: one
 // SQL statement that counts the matching pairs per leaf and maps each leaf to
 // the node's child by cutting its name. It is slow, because the planner
 // drives it from pair_sitemap, but its answers are the ones the fast read
@@ -96,8 +96,7 @@ var referencePairs = []struct {
 
 func TestSitemap_QueryModeAgreesWithTheReference(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	var ids []uuid.UUID
 	for round := range 3 {
 		for _, pair := range referencePairs {

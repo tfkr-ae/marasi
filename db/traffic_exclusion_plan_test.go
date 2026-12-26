@@ -13,8 +13,7 @@ import (
 // project (ticket 25).
 func TestTrafficMatch_ExclusionKeepsTheQueryIndex(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	// The statistics of ledgerbench's 100k project, where a plain
 	// condition on content_type read every pair.
 	if _, err := repo.writer.Exec(`ANALYZE`); err != nil {

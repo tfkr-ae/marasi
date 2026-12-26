@@ -27,8 +27,7 @@ func TestTrafficRepo_RegexOnMessageIndexIsSound(t *testing.T) {
 	if raceEnabled {
 		t.Skip("one goroutine sweeping many regex queries; the race detector only slows it")
 	}
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	r := rand.New(rand.NewPCG(7, 2))
 
 	type storedPairTexts struct {
@@ -203,8 +202,7 @@ func TestTrafficRepo_BareTextMessageWalkAndIndexPlansAgree(t *testing.T) {
 	if raceEnabled {
 		t.Skip("one goroutine sweeping many walk/index plans; the race detector only slows it")
 	}
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	ids := planPairs(t, repo, 60)
 	indexCapturedTraffic(t, repo)
@@ -383,8 +381,7 @@ func TestTrafficRepo_BareTextMessageWalkAndIndexPlansAgree(t *testing.T) {
 // message_index_key.id.
 func TestTrafficRepo_WalkPlanBoundsMessageIndexByRequestID(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	ids := planPairs(t, repo, 10)
 	indexCapturedTraffic(t, repo)

@@ -41,8 +41,7 @@ func formatLevels(levels domain.SitemapLevels) string {
 
 func TestSitemap_ListLevels(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	for _, pair := range referencePairs {
 		capturePair(t, repo, pair.url, pair.contentType, pair.status)
 	}

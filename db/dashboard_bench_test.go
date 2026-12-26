@@ -2,7 +2,7 @@
 
 package db
 
-// Ticket 23: the reads marasi-app's Home dashboard makes, cold and warm. It
+// BenchmarkDashboardCounts measures the reads marasi-app's Home dashboard makes, cold and warm. It
 // reads the project named by MARASI_BENCH_PROJECT and never writes it: each
 // round opens an APFS clone (cp -c) of it, whose pages are not in the OS
 // cache, so the first call of a round is cold in the way a fresh app start

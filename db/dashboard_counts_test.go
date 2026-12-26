@@ -11,8 +11,7 @@ import (
 	"github.com/tfkr-ae/marasi/domain"
 )
 
-// scannedCounts is what the dashboard counted before ticket 23, by scanning
-// request: the oracle every maintained count must equal.
+// scannedCounts counts by scanning request: the oracle every maintained count must equal.
 func scannedCounts(t *testing.T, q sqlx.Queryer) (pairs, intercepted int) {
 	t.Helper()
 	if err := sqlx.Get(q, &pairs, `SELECT COUNT(*) FROM request`); err != nil {
@@ -69,8 +68,7 @@ func captureMetaPair(t *testing.T, repo *Repository, requestMeta, responseMeta m
 func TestStatsRepo_DashboardCounts(t *testing.T) {
 	t.Parallel()
 	t.Run("should count notes, launchpads, pairs and intercepted pairs, complete on a new project", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		noted := captureMetaPair(t, repo, map[string]any{"intercepted": true}, nil)
 		captureMetaPair(t, repo, nil, map[string]any{"intercepted": true})
@@ -93,8 +91,7 @@ func TestStatsRepo_DashboardCounts(t *testing.T) {
 	})
 
 	t.Run("should follow metadata edits, bulk edits and deletes", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		a := captureMetaPair(t, repo, map[string]any{"intercepted": true}, nil)
 		b := captureMetaPair(t, repo, nil, nil)
@@ -164,7 +161,7 @@ func TestStatsRepo_DashboardCounts(t *testing.T) {
 			t.Fatalf("closing: %v", err)
 		}
 
-		repo = openProject(t, path)
+		repo = openTestProjectFile(t, path)
 		defer repo.Close()
 		counts, err := repo.DashboardCounts()
 		if err != nil {
@@ -215,7 +212,7 @@ func TestDashboardCountsMigration(t *testing.T) {
 			t.Fatalf("closing: %v", err)
 		}
 
-		repo := openProject(t, path)
+		repo := openTestProjectFile(t, path)
 		defer repo.Close()
 		counts, err := repo.DashboardCounts()
 		if err != nil {
@@ -267,7 +264,7 @@ func TestDashboardCountsMigration(t *testing.T) {
 		if err := repo.Close(); err != nil {
 			t.Fatalf("Close() error = %v", err)
 		}
-		reopened := openProject(t, path)
+		reopened := openTestProjectFile(t, path)
 		defer reopened.Close()
 		assertDashboardCounts(t, reopened, 8, 5)
 	})
@@ -300,7 +297,7 @@ func TestDashboardCounts_IncompleteJobDoesNotScan(t *testing.T) {
 			t.Fatalf("closing: %v", err)
 		}
 
-		repo := openProject(t, path)
+		repo := openTestProjectFile(t, path)
 		defer repo.Close()
 		started := time.Now()
 		counts, err := repo.DashboardCounts()
@@ -331,8 +328,7 @@ func TestDashboardCounts_IncompleteJobDoesNotScan(t *testing.T) {
 }
 
 // TestClose_FoldsThePairCountAtomically checks that a close whose pair count
-// fold fails part way leaves the count for the next open to fold once
-// (ticket 27).
+// fold fails part way leaves the count for the next open to fold once.
 func TestClose_FoldsThePairCountAtomically(t *testing.T) {
 	t.Parallel()
 	t.Run("should count a session's captures once after the fold fails on close", func(t *testing.T) {
@@ -351,7 +347,7 @@ func TestClose_FoldsThePairCountAtomically(t *testing.T) {
 			t.Fatalf("Close() error = %v", err)
 		}
 
-		repo = openProject(t, path)
+		repo = openTestProjectFile(t, path)
 		defer repo.Close()
 		counts, err := repo.DashboardCounts()
 		if err != nil {

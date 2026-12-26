@@ -1,16 +1,11 @@
 package db
 
 import (
-	"context"
-	"io"
-	"io/fs"
-	"log/slog"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jmoiron/sqlx"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
@@ -19,21 +14,7 @@ const allowEmptyMethodMigrationVersion = 44
 func TestAllowEmptyRequestMethodMigration(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "project.db")
-	conn, err := sqlx.Connect("sqlite", path+"?_pragma=foreign_keys(1)")
-	if err != nil {
-		t.Fatalf("connecting: %v", err)
-	}
-	migrationsFS, err := fs.Sub(embedMigrations, "migrations")
-	if err != nil {
-		t.Fatalf("migrations fs: %v", err)
-	}
-	provider, err := newMigrationProvider(conn.DB, migrationsFS)
-	if err == nil {
-		_, err = provider.UpTo(context.Background(), allowEmptyMethodMigrationVersion-1)
-	}
-	if err != nil {
-		t.Fatalf("migrating to %d: %v", allowEmptyMethodMigrationVersion-1, err)
-	}
+	conn := openProjectAtVersion(t, path, allowEmptyMethodMigrationVersion-1)
 
 	const existingID, launchpadID = "0193802f-f0e7-73d9-a764-06d21e367809", "01938032-1b17-7243-b035-e6a9f4645904"
 	for _, stmt := range []string{
@@ -52,11 +33,7 @@ func TestAllowEmptyRequestMethodMigration(t *testing.T) {
 		t.Fatalf("closing: %v", err)
 	}
 
-	dbConn, err := New(path, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatalf("db.New() failed: %v", err)
-	}
-	repo := NewProxyRepo(dbConn)
+	repo := openTestProjectFile(t, path)
 	t.Cleanup(func() { repo.Close() })
 
 	existing, err := repo.GetRequestResponseRow(uuid.MustParse(existingID))
@@ -92,13 +69,13 @@ func TestAllowEmptyRequestMethodMigration(t *testing.T) {
 	}
 
 	var violations, foreignKeys, legacyAlter int
-	if err := dbConn.Reader().Get(&violations, `SELECT COUNT(*) FROM pragma_foreign_key_check`); err != nil {
+	if err := repo.reader.Get(&violations, `SELECT COUNT(*) FROM pragma_foreign_key_check`); err != nil {
 		t.Fatalf("checking foreign keys: %v", err)
 	}
-	if err := dbConn.Writer().Get(&foreignKeys, `PRAGMA foreign_keys`); err != nil {
+	if err := repo.writer.Get(&foreignKeys, `PRAGMA foreign_keys`); err != nil {
 		t.Fatalf("reading foreign_keys: %v", err)
 	}
-	if err := dbConn.Writer().Get(&legacyAlter, `PRAGMA legacy_alter_table`); err != nil {
+	if err := repo.writer.Get(&legacyAlter, `PRAGMA legacy_alter_table`); err != nil {
 		t.Fatalf("reading legacy_alter_table: %v", err)
 	}
 	if violations != 0 || foreignKeys != 1 || legacyAlter != 0 {

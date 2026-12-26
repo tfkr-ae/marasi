@@ -128,8 +128,7 @@ func textSearchPairs() []textPair {
 
 func TestTrafficRepo_ListTrafficTextSearch(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	ids := captureTextPairs(t, repo, textSearchPairs())
 
 	tests := []struct {
@@ -182,8 +181,7 @@ func TestTrafficRepo_ListTrafficTextSearch(t *testing.T) {
 
 func TestTrafficRepo_ListTrafficTextSearchSkipsBinaryBodies(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	ids := captureTextPairs(t, repo, []textPair{
 		{
 			name:     "nul",
@@ -226,8 +224,7 @@ func TestTrafficRepo_ListTrafficTextSearchSkipsBinaryBodies(t *testing.T) {
 
 func TestTrafficRepo_ListTrafficTextSearchLateResponse(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	id := captureRequest(t, repo, "example.com", "GET /later HTTP/1.1\r\nHost: example.com\r\n\r\n")
 	ids := map[string]uuid.UUID{"later": id}
 
@@ -246,8 +243,7 @@ func TestTrafficRepo_ListTrafficTextSearchLateResponse(t *testing.T) {
 
 func TestTrafficRepo_ListTrafficTextSearchArmoryEntries(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	run := armoryTestRun(t, repo, armoryTestTemplate(t, repo, "Template"))
 	ids := captureTextPairs(t, repo, []textPair{
 		{name: "fuzzed", request: "GET /?q=fuzzpayload HTTP/1.1\r\nHost: example.com\r\n\r\n", response: []byte("HTTP/1.1 200 OK\r\n\r\nreflected fuzzpayload")},
@@ -263,8 +259,7 @@ func TestTrafficRepo_ListTrafficTextSearchArmoryEntries(t *testing.T) {
 
 func TestTrafficRepo_ListTrafficTextSearchPaging(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	ids := captureTextPairs(t, repo, []textPair{
 		{name: "a", request: "GET /a HTTP/1.1\r\nX-Trace: needle\r\n\r\n"},
 		{name: "b", request: "GET /b HTTP/1.1\r\n\r\n"},
@@ -297,8 +292,7 @@ func TestTrafficRepo_ListTrafficTextSearchPaging(t *testing.T) {
 
 func TestTrafficRepo_ListTrafficTextSearchErrors(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	captureTextPairs(t, repo, textSearchPairs()[:1])
 
 	tests := []struct {
@@ -352,8 +346,7 @@ func assertListNames(t *testing.T, repo *Repository, ids map[string]uuid.UUID, s
 
 func TestTrafficRepo_ListTrafficNoteSearch(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	ids := captureTextPairs(t, repo, []textPair{
 		{name: "noted", request: "GET /users/7 HTTP/1.1\r\n\r\n", response: []byte("HTTP/1.1 200 OK\r\n\r\n{}")},
 		{name: "other", request: "GET /users/8 HTTP/1.1\r\n\r\n"},
@@ -386,8 +379,7 @@ func TestTrafficRepo_ListTrafficNoteSearch(t *testing.T) {
 
 func TestTrafficRepo_ListTrafficMetadataSearch(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	ids := captureTextPairs(t, repo, []textPair{
 		{name: "a", request: "GET /a HTTP/1.1\r\n\r\n"},
 		{name: "b", request: "GET /b HTTP/1.1\r\n\r\n"},
@@ -417,8 +409,7 @@ func TestTrafficRepo_ListTrafficMetadataSearch(t *testing.T) {
 
 func TestTrafficRepo_ListTrafficMetadataSearchAtCapture(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	id, err := uuid.NewV7()
 	if err != nil {
 		t.Fatalf("creating uuid: %v", err)
@@ -465,8 +456,7 @@ func TestTrafficRepo_ListTrafficMetadataSearchAtCapture(t *testing.T) {
 
 func TestTrafficRepo_ListTrafficNoteChangesKeepMetadataSearch(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	ids := captureTextPairs(t, repo, []textPair{{name: "a", request: "GET /a HTTP/1.1\r\n\r\n"}})
 	if err := repo.UpdateMetadata(map[string]any{"extension": "workshop"}, ids["a"]); err != nil {
 		t.Fatalf("updating metadata: %v", err)
@@ -513,8 +503,7 @@ func rebuildRequestTable(t *testing.T, repo *Repository) {
 
 func TestTrafficRepo_ListTrafficTextSearchAfterRequestTableRebuild(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	ids := captureTextPairs(t, repo, textSearchPairs())
 
 	rebuildRequestTable(t, repo)
@@ -539,12 +528,11 @@ func TestTrafficRepo_ListTrafficTextSearchAfterRequestTableRebuild(t *testing.T)
 
 func TestTrafficRepo_ListTrafficTextSearchAfterPairDeleted(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	ids := captureTextPairs(t, repo, []textPair{{name: "deleted", request: "GET /old HTTP/1.1\r\n\r\n", response: []byte("HTTP/1.1 200 OK\r\n\r\nleftover-secret")}})
 
-	// Nothing deletes pairs yet; a future delete removes the request row and,
-	// through its foreign key, the pair's index key.
+	// Deleting the request row removes the pair's index key through its
+	// foreign key.
 	if _, err := repo.writer.Exec(`DELETE FROM request WHERE id = ?`, ids["deleted"]); err != nil {
 		t.Fatalf("deleting the pair: %v", err)
 	}

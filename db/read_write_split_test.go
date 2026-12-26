@@ -20,8 +20,7 @@ import (
 
 func TestReadWriteSplit_ReadsDoNotWaitForHeldWriteTransaction(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	var ids []uuid.UUID
 	for i := range 20 {
@@ -144,8 +143,7 @@ func TestReadWriteSplit_ReadsDoNotWaitForHeldWriteTransaction(t *testing.T) {
 
 func TestReadWriteSplit_ConcurrentWritesSerializeWithoutBusy(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	if err := repo.CreateWaypoint("shared.example:443", "127.0.0.1:8000"); err != nil {
 		t.Fatalf("creating waypoint: %v", err)
@@ -246,8 +244,7 @@ func TestReadWriteSplit_ConcurrentWritesSerializeWithoutBusy(t *testing.T) {
 
 func TestReadWriteSplit_WriteOnReaderFails(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	t.Run("should fail a direct write on the reader pool", func(t *testing.T) {
 		_, err := repo.reader.Exec(`INSERT INTO waypoint (hostname, override) VALUES ('readonly.example:443', '127.0.0.1:1')`)
@@ -276,23 +273,14 @@ func TestReadWriteSplit_WriteOnReaderFails(t *testing.T) {
 func TestReadWriteSplit_ReaderPicksUpRefreshedStatistics(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "stats.marasi")
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	open := func() *Repository {
-		conn, err := New(path, logger)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return NewProxyRepo(conn)
-	}
-
-	repo := open()
+	repo := openTestProjectFile(t, path)
 	for i := range 50 {
 		insertTrafficResponse(t, repo, insertTraffic(t, repo, "GET", "common.example", "/"), 200+i)
 	}
 	if err := repo.Close(); err != nil {
 		t.Fatal(err)
 	}
-	repo = open()
+	repo = openTestProjectFile(t, path)
 	t.Cleanup(func() { repo.Close() })
 
 	// Warm all readerMaxOpenConns connections in the reader pool so every
@@ -302,9 +290,10 @@ func TestReadWriteSplit_ReaderPicksUpRefreshedStatistics(t *testing.T) {
 	var warmWG sync.WaitGroup
 	ready := make(chan struct{}, readerMaxOpenConns)
 	release := make(chan struct{})
-	for range readerMaxOpenConns {
+	warmErrs := make([]error, readerMaxOpenConns)
+	for i := range readerMaxOpenConns {
 		warmWG.Go(func() {
-			_ = repo.inReadTx(func(tx *sqlx.Tx) error {
+			warmErrs[i] = repo.inReadTx(func(tx *sqlx.Tx) error {
 				var dummy int
 				if err := tx.Get(&dummy, `SELECT count(*) FROM request`); err != nil {
 					return err
@@ -313,6 +302,9 @@ func TestReadWriteSplit_ReaderPicksUpRefreshedStatistics(t *testing.T) {
 				<-release
 				return nil
 			})
+			if warmErrs[i] != nil { // It never signalled.
+				ready <- struct{}{}
+			}
 		})
 	}
 	for range readerMaxOpenConns {
@@ -320,6 +312,9 @@ func TestReadWriteSplit_ReaderPicksUpRefreshedStatistics(t *testing.T) {
 	}
 	close(release)
 	warmWG.Wait()
+	if err := errors.Join(warmErrs...); err != nil {
+		t.Fatalf("warming the reader pool: %v", err)
+	}
 
 	if plan := queryPlan(t, repo, page, "h7.example", 200); strings.Contains(plan, "idx_request_host_id") {
 		t.Fatalf("before refresh, reader plan was\n%s\nwant stale statistics from open", plan)
@@ -366,6 +361,9 @@ func TestReadWriteSplit_ReaderPicksUpRefreshedStatistics(t *testing.T) {
 				<-checkRelease
 				return nil
 			})
+			if planErrs[i] != nil {
+				checkReady <- struct{}{}
+			}
 		})
 	}
 	for range readerMaxOpenConns {

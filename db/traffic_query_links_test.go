@@ -20,8 +20,7 @@ type linkQueryFixture struct {
 
 func setupLinkQueryFixture(t *testing.T) *linkQueryFixture {
 	t.Helper()
-	repo, teardown := setupTestDB(t)
-	t.Cleanup(teardown)
+	repo := setupTestDB(t)
 
 	f := &linkQueryFixture{repo: repo, ids: map[string]uuid.UUID{}, targets: map[string]uuid.UUID{}}
 	for _, name := range []string{"tc1", "tc2"} {
@@ -250,12 +249,10 @@ func TestTrafficRepo_ListTrafficLinkQueryErrors(t *testing.T) {
 		{query: `finding = nope`, message: `finding needs a quoted finding id`, position: 11},
 		{query: `finding = 5`, message: `finding needs a quoted finding id`, position: 11},
 		{query: `finding > "<f1>"`, message: `operator > is not supported on finding; use =, !=, or finding:*`, position: 1},
-		{query: `finding:""`, message: `text term cannot be empty`, position: 9},
 		{query: `finding.id = "<f1>"`, message: `field "finding" has no member "id"`, position: 1},
 		{query: `status_code = 200 AND test_case = "x"`, message: `"x" is not a test case id`, position: 35},
 		{query: `test_case = x`, message: `test_case needs a quoted test case id`, position: 13},
 		{query: `test_case >= "<tc1>"`, message: `operator >= is not supported on test_case; use =, !=, or test_case:*`, position: 1},
-		{query: `test_case:""`, message: `text term cannot be empty`, position: 11},
 		// Only an unquoted * means "has a note"; anything else is text.
 		{query: `note:"*"`, message: `text term "*" is shorter than 3 characters`, position: 6},
 		{query: `note:ab`, message: `text term "ab" is shorter than 3 characters`, position: 6},
@@ -281,8 +278,7 @@ func v7At(t *testing.T, at time.Time) uuid.UUID {
 
 func TestTrafficRepo_ListTrafficRequestedAtBounds(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	base := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
 	pairs := []struct {

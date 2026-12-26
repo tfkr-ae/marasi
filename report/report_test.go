@@ -73,37 +73,24 @@ func insertTestResponse(t *testing.T, repo *db.Repository, reqID uuid.UUID, meta
 	}
 }
 
-func setupTestDB(t *testing.T) (*db.Repository, func()) {
+func setupTestDB(t *testing.T) *db.Repository {
 	t.Helper()
 
-	tempFile, err := os.CreateTemp(t.TempDir(), "test_*.db")
-	if err != nil {
-		t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-	}
-	tempFile.Close()
-
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	dbConn, err := db.New(tempFile.Name(), logger)
+	dbConn, err := db.New(filepath.Join(t.TempDir(), "test.db"), logger)
 	if err != nil {
 		t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 	}
-
 	repo := db.NewProxyRepo(dbConn)
-
-	teardown := func() {
-		repo.Close()
-		os.Remove(tempFile.Name())
-	}
-
-	return repo, teardown
+	t.Cleanup(func() { repo.Close() })
+	return repo
 }
 
 func TestNewGenerator(t *testing.T) {
 	t.Parallel()
 
 	t.Run("should raise an error if option errors", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		want := errors.New("option failed")
 		_, err := NewGenerator(repo, func(g *Generator) error {
@@ -124,8 +111,7 @@ func TestWithConfigDir(t *testing.T) {
 	t.Parallel()
 
 	t.Run("should create templates directory and default template file", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		configDir := t.TempDir()
 
@@ -152,8 +138,7 @@ func TestWithConfigDir(t *testing.T) {
 	})
 
 	t.Run("should not overwrite existing default template file", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		configDir := t.TempDir()
 		templatesDir := filepath.Join(configDir, "templates")
@@ -234,8 +219,7 @@ func TestGeneratorListTemplates(t *testing.T) {
 	t.Parallel()
 
 	t.Run("should list templates with default template first", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		configDir := t.TempDir()
 
@@ -261,8 +245,7 @@ func TestGeneratorListTemplates(t *testing.T) {
 	})
 
 	t.Run("should skip directories and hidden files", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		configDir := t.TempDir()
 
@@ -293,8 +276,7 @@ func TestGeneratorListTemplates(t *testing.T) {
 	})
 
 	t.Run("should raise an error if templates directory cannot be read", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		generator, err := NewGenerator(repo)
 		if err != nil {
@@ -758,8 +740,7 @@ func TestGeneratorLoadTemplate(t *testing.T) {
 
 	t.Run("should trim template name", func(t *testing.T) {
 		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		configDir := t.TempDir()
 
@@ -786,8 +767,7 @@ func TestGeneratorLoadTemplate(t *testing.T) {
 
 	t.Run("should raise an error if template does not exist", func(t *testing.T) {
 		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		generator, err := NewGenerator(repo, WithConfigDir(t.TempDir()))
 		if err != nil {
@@ -831,8 +811,7 @@ func TestGeneratorSaveTemplate(t *testing.T) {
 
 	t.Run("should trim template name", func(t *testing.T) {
 		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		generator, err := NewGenerator(repo, WithConfigDir(t.TempDir()))
 		if err != nil {
@@ -858,8 +837,7 @@ func TestGeneratorSaveTemplate(t *testing.T) {
 
 	t.Run("should overwrite existing template", func(t *testing.T) {
 		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		generator, err := NewGenerator(repo, WithConfigDir(t.TempDir()))
 		if err != nil {
@@ -891,8 +869,7 @@ func TestGeneratorSaveTemplate(t *testing.T) {
 	t.Run("should raise an error if templates directory does not exist", func(t *testing.T) {
 		t.Parallel()
 
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		generator, err := NewGenerator(repo)
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
@@ -910,8 +887,7 @@ func TestGeneratorFuncMap(t *testing.T) {
 
 	t.Run("should count findings by severity", func(t *testing.T) {
 		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		generator, err := NewGenerator(repo)
 		if err != nil {
@@ -944,8 +920,7 @@ func TestGeneratorFuncMap(t *testing.T) {
 
 	t.Run("should not truncate input shorter than max length", func(t *testing.T) {
 		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		generator, err := NewGenerator(repo)
 		if err != nil {
@@ -964,8 +939,7 @@ func TestGeneratorFuncMap(t *testing.T) {
 
 	t.Run("should truncate input longer than max length", func(t *testing.T) {
 		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		generator, err := NewGenerator(repo)
 		if err != nil {
@@ -984,8 +958,7 @@ func TestGeneratorFuncMap(t *testing.T) {
 
 	t.Run("should not truncate when max length is zero", func(t *testing.T) {
 		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		generator, err := NewGenerator(repo)
 		if err != nil {
@@ -1004,8 +977,7 @@ func TestGeneratorFuncMap(t *testing.T) {
 
 	t.Run("should sort findings by severity and cvss score", func(t *testing.T) {
 		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		generator, err := NewGenerator(repo)
 		if err != nil {
@@ -1040,8 +1012,7 @@ func TestGeneratorFuncMap(t *testing.T) {
 
 	t.Run("should identify image artifacts", func(t *testing.T) {
 		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		generator, err := NewGenerator(repo)
 		if err != nil {
@@ -1062,8 +1033,7 @@ func TestGeneratorFuncMap(t *testing.T) {
 
 	t.Run("should reject non image artifacts", func(t *testing.T) {
 		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		generator, err := NewGenerator(repo)
 		if err != nil {
@@ -1084,8 +1054,7 @@ func TestGeneratorFuncMap(t *testing.T) {
 
 	t.Run("should clean non printable bytes", func(t *testing.T) {
 		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		generator, err := NewGenerator(repo)
 		if err != nil {
@@ -1103,8 +1072,7 @@ func TestGeneratorFuncMap(t *testing.T) {
 	})
 	t.Run("should get row from repository", func(t *testing.T) {
 		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		id := testRequest(t, repo, nil)
 		insertTestResponse(t, repo, id, nil)
@@ -1131,8 +1099,7 @@ func TestGeneratorFuncMap(t *testing.T) {
 	})
 	t.Run("should get rows from repository", func(t *testing.T) {
 		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		id := testRequest(t, repo, nil)
 		insertTestResponse(t, repo, id, nil)
@@ -1163,8 +1130,7 @@ func TestGeneratorFuncMap(t *testing.T) {
 	})
 	t.Run("should get websocket transcript from repository", func(t *testing.T) {
 		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		requestID := testRequest(t, repo, map[string]any{"protocol": "websocket"})
 		connectionID, err := uuid.NewV7()
@@ -1224,8 +1190,7 @@ func TestGeneratorFuncMap(t *testing.T) {
 	})
 	t.Run("should return artifact data uri", func(t *testing.T) {
 		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		fID, err := uuid.NewV7()
 		if err != nil {
@@ -1289,8 +1254,7 @@ func TestGeneratorFuncMap(t *testing.T) {
 	})
 	t.Run("should raise an error if artifact is not an image", func(t *testing.T) {
 		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		fID, err := uuid.NewV7()
 		if err != nil {
@@ -1354,8 +1318,7 @@ func TestGeneratorExecute(t *testing.T) {
 
 	t.Run("should execute template", func(t *testing.T) {
 		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		generator, err := NewGenerator(repo)
 		if err != nil {
@@ -1382,8 +1345,7 @@ func TestGeneratorExecute(t *testing.T) {
 
 	t.Run("should raise an error if template references missing key", func(t *testing.T) {
 		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		generator, err := NewGenerator(repo)
 		if err != nil {
@@ -1399,8 +1361,7 @@ func TestGeneratorExecute(t *testing.T) {
 	})
 	t.Run("should execute template with function map", func(t *testing.T) {
 		t.Parallel()
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		generator, err := NewGenerator(repo)
 		if err != nil {
@@ -1428,8 +1389,7 @@ func TestGeneratorExecute(t *testing.T) {
 func TestDefaultTemplateWebSocketTranscript(t *testing.T) {
 	t.Parallel()
 
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	now := time.Date(2026, time.August, 9, 12, 0, 0, 0, time.UTC)
 	metadata := map[string]any{
@@ -1595,8 +1555,7 @@ func TestGeneratorValidate(t *testing.T) {
 	t.Parallel()
 
 	t.Run("should validate template", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		generator, err := NewGenerator(repo)
 		if err != nil {
@@ -1610,8 +1569,7 @@ func TestGeneratorValidate(t *testing.T) {
 	})
 
 	t.Run("should raise an error if template is invalid", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		generator, err := NewGenerator(repo)
 		if err != nil {
@@ -1678,8 +1636,7 @@ func TestGetStreamMessages(t *testing.T) {
 	t.Parallel()
 
 	t.Run("should return every stream message across pages in arrival order", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		pairID, want := insertTestStreamedPair(t, repo, time.Now())
 
@@ -1703,8 +1660,7 @@ func TestGetStreamMessages(t *testing.T) {
 	})
 
 	t.Run("should return no messages for a pair that is not streamed", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		pairID := testRequest(t, repo, nil)
 
@@ -1726,8 +1682,7 @@ func TestGetStreamMessages(t *testing.T) {
 func TestDefaultTemplateStreamMessages(t *testing.T) {
 	t.Parallel()
 
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	now := time.Date(2026, time.November, 26, 12, 0, 0, 0, time.UTC)
 	pairID, _ := insertTestStreamedPair(t, repo, now)

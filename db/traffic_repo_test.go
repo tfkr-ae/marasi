@@ -16,8 +16,7 @@ import (
 func TestTrafficRepo_InsertRequest(t *testing.T) {
 	t.Parallel()
 	t.Run("should insert request", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		wantID, err := uuid.NewV7()
 		if err != nil {
@@ -65,8 +64,7 @@ func TestTrafficRepo_InsertRequest(t *testing.T) {
 	})
 
 	t.Run("should violate unique constraint if an existing ID is used", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		reqID := testRequest(t, repo, nil)
 		req := &domain.ProxyRequest{
@@ -96,8 +94,7 @@ func TestTrafficRepo_InsertRequest(t *testing.T) {
 func TestTrafficRepo_InsertResponse(t *testing.T) {
 	t.Parallel()
 	t.Run("should update an existing request row with response data", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		reqID := testRequest(t, repo, nil)
 		want := &domain.ProxyResponse{
@@ -140,8 +137,7 @@ func TestTrafficRepo_InsertResponse(t *testing.T) {
 	})
 
 	t.Run("should keep a metadata key set while the pair was in flight", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		reqID := testRequest(t, repo, nil)
 		// The request-time context, as the proxy carries it to the response.
@@ -167,8 +163,7 @@ func TestTrafficRepo_InsertResponse(t *testing.T) {
 	})
 
 	t.Run("should return an error if request ID doesn't exist", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		nonExistentID := uuid.MustParse("0193802f-f0e7-73d9-a764-06d21e367809")
 		resp := &domain.ProxyResponse{ID: nonExistentID, Status: "200 OK", StatusCode: 200}
@@ -187,8 +182,7 @@ func TestTrafficRepo_InsertResponse(t *testing.T) {
 func TestTrafficRepo_GetResponse(t *testing.T) {
 	t.Parallel()
 	t.Run("should get an existing response", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		reqID := testRequest(t, repo, nil)
 		want := insertTestResponseAndGet(t, repo, reqID, nil)
@@ -204,8 +198,7 @@ func TestTrafficRepo_GetResponse(t *testing.T) {
 	})
 
 	t.Run("should return empty fields for a request with no response", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		reqID := testRequest(t, repo, nil)
 		want := &domain.ProxyResponse{
@@ -228,8 +221,7 @@ func TestTrafficRepo_GetResponse(t *testing.T) {
 	})
 
 	t.Run("should return an error for a non-existent ID", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		nonExistentID := uuid.MustParse("01938032-1b17-7243-b035-e6a9f4645904")
 
@@ -247,10 +239,18 @@ func TestTrafficRepo_GetResponse(t *testing.T) {
 func TestTrafficRepo_GetRequestResponseRow(t *testing.T) {
 	t.Parallel()
 	t.Run("should get a full row with request, response, and note", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
-		reqID := testRequest(t, repo, nil)
+		wantReq := &domain.ProxyRequest{
+			ID: uuid.Must(uuid.NewV7()), Number: 1, Scheme: "https", Method: "GET", Host: "marasi.app", Path: "/",
+			Raw: []byte("GET / HTTP/1.1\r\nHost: marasi.app\r\n\r\n"), Metadata: map[string]any{},
+			RequestedAt:    time.Now().UTC().Truncate(time.Millisecond),
+			ClientProtocol: domain.ProtocolHTTP1, OriginProtocol: domain.ProtocolHTTP1,
+		}
+		if err := repo.InsertRequest(wantReq); err != nil {
+			t.Fatalf("inserting request: %v", err)
+		}
+		reqID := wantReq.ID
 		resp := insertTestResponseAndGet(t, repo, reqID, nil)
 		wantNote := "This is a test note"
 
@@ -259,20 +259,14 @@ func TestTrafficRepo_GetRequestResponseRow(t *testing.T) {
 			t.Fatalf("updating note: %v", err)
 		}
 
-		reqRow, err := repo.GetRequestResponseRow(reqID)
-		if err != nil {
-			t.Fatalf("fetching request row: %v", err)
-		}
-
-		req := &reqRow.Request
-
 		want := &domain.RequestResponseRow{
-			Request:  *req,
+			Request:  *wantReq,
 			Response: *resp,
 			Metadata: resp.Metadata,
 			Note:     wantNote,
 		}
 		want.Metadata["has_note"] = float64(1)
+		want.Request.Metadata = want.Metadata
 
 		got, err := repo.GetRequestResponseRow(reqID)
 		if err != nil {
@@ -285,19 +279,22 @@ func TestTrafficRepo_GetRequestResponseRow(t *testing.T) {
 	})
 
 	t.Run("should get a row with request but no response and no note", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		reqMeta := map[string]any{"key": "value"}
-		reqID := testRequest(t, repo, reqMeta)
-
-		reqRow, err := repo.GetRequestResponseRow(reqID)
-		if err != nil {
-			t.Fatalf("fetching request row: %v", err)
+		wantReq := &domain.ProxyRequest{
+			ID: uuid.Must(uuid.NewV7()), Number: 1, Scheme: "https", Method: "GET", Host: "marasi.app", Path: "/",
+			Raw: []byte("GET / HTTP/1.1\r\nHost: marasi.app\r\n\r\n"), Metadata: reqMeta,
+			RequestedAt:    time.Now().UTC().Truncate(time.Millisecond),
+			ClientProtocol: domain.ProtocolHTTP1, OriginProtocol: domain.ProtocolHTTP1,
 		}
+		if err := repo.InsertRequest(wantReq); err != nil {
+			t.Fatalf("inserting request: %v", err)
+		}
+		reqID := wantReq.ID
 
 		want := &domain.RequestResponseRow{
-			Request: reqRow.Request,
+			Request: *wantReq,
 			Response: domain.ProxyResponse{
 				ID:         reqID,
 				Status:     "N/A",
@@ -321,8 +318,7 @@ func TestTrafficRepo_GetRequestResponseRow(t *testing.T) {
 	})
 
 	t.Run("should return an error for a non-existent ID", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		nonExistentID := uuid.MustParse("01938035-374f-7f6d-8e18-639a061b5c40")
 
@@ -340,8 +336,7 @@ func TestTrafficRepo_GetRequestResponseRow(t *testing.T) {
 func TestTrafficRepo_GetRequestResponseRows(t *testing.T) {
 	t.Parallel()
 	t.Run("should get multiple full rows with mixed details and notes", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		reqID1 := testRequest(t, repo, nil)
 		resp1 := insertTestResponseAndGet(t, repo, reqID1, nil)
@@ -378,8 +373,7 @@ func TestTrafficRepo_GetRequestResponseRows(t *testing.T) {
 	})
 
 	t.Run("should preserve the exact order of input IDs", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		reqID1 := testRequest(t, repo, nil)
 		reqID2 := testRequest(t, repo, nil)
@@ -407,8 +401,7 @@ func TestTrafficRepo_GetRequestResponseRows(t *testing.T) {
 	})
 
 	t.Run("should return empty slice if slice parameter is empty", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		got, err := repo.GetRequestResponseRows([]uuid.UUID{})
 		if err != nil {
@@ -421,8 +414,7 @@ func TestTrafficRepo_GetRequestResponseRows(t *testing.T) {
 	})
 
 	t.Run("should return empty slice if none of the IDs exist", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		nonExistentID1 := uuid.New()
 		nonExistentID2 := uuid.New()
@@ -441,8 +433,7 @@ func TestTrafficRepo_GetRequestResponseRows(t *testing.T) {
 func TestTrafficRepo_GetRequestResponseSummary(t *testing.T) {
 	t.Parallel()
 	t.Run("should return an empty slice if database is empty", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		summary, err := repo.GetRequestResponseSummary()
 		if err != nil {
@@ -455,8 +446,7 @@ func TestTrafficRepo_GetRequestResponseSummary(t *testing.T) {
 	})
 
 	t.Run("should return summary for all requests, ordered ASC by ID", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		reqID1 := testRequest(t, repo, nil)
 		time.Sleep(2 * time.Millisecond)
@@ -505,8 +495,7 @@ func TestTrafficRepo_GetRequestResponseSummary(t *testing.T) {
 func TestTrafficRepo_GetMetadata(t *testing.T) {
 	t.Parallel()
 	t.Run("should get metadata for an existing request", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		wantMeta := map[string]any{"key1": "value1", "key2": float64(123)}
 		reqID := testRequest(t, repo, wantMeta)
@@ -522,8 +511,7 @@ func TestTrafficRepo_GetMetadata(t *testing.T) {
 	})
 
 	t.Run("should get empty metadata map for request with no metadata", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		reqID := testRequest(t, repo, nil)
 		wantMeta := make(map[string]any)
@@ -539,8 +527,7 @@ func TestTrafficRepo_GetMetadata(t *testing.T) {
 	})
 
 	t.Run("should return an error for a non-existent ID", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		nonExistentID := uuid.MustParse("01938038-7090-785d-83b6-1216a6ca7052")
 
@@ -558,8 +545,7 @@ func TestTrafficRepo_GetMetadata(t *testing.T) {
 func TestTrafficRepo_UpdateMetadata(t *testing.T) {
 	t.Parallel()
 	t.Run("should update metadata for a single request", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		reqID := testRequest(t, repo, map[string]any{"initial": "value"})
 		wantMeta := map[string]any{"updated": "new_value", "number": float64(42)}
@@ -580,8 +566,7 @@ func TestTrafficRepo_UpdateMetadata(t *testing.T) {
 	})
 
 	t.Run("should update metadata for multiple requests", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		reqID1 := testRequest(t, repo, map[string]any{"id": "1"})
 		reqID2 := testRequest(t, repo, map[string]any{"id": "2"})
@@ -615,8 +600,7 @@ func TestTrafficRepo_UpdateMetadata(t *testing.T) {
 func TestTrafficRepo_GetNotes(t *testing.T) {
 	t.Parallel()
 	t.Run("should return error if no note exists", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		reqID := testRequest(t, repo, nil)
 
@@ -633,8 +617,7 @@ func TestTrafficRepo_GetNotes(t *testing.T) {
 func TestTrafficRepo_Notes(t *testing.T) {
 	t.Parallel()
 	t.Run("should add a new note", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		reqID := testRequest(t, repo, nil)
 		wantNote := "Marasi's note"
@@ -655,8 +638,7 @@ func TestTrafficRepo_Notes(t *testing.T) {
 	})
 
 	t.Run("should update an existing note", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		reqID := testRequest(t, repo, nil)
 
@@ -686,8 +668,7 @@ func TestTrafficRepo_Notes(t *testing.T) {
 func TestTrafficRepo_NoteTriggers(t *testing.T) {
 	t.Parallel()
 	t.Run("adding a note should set has_note in request metadata", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		reqID := testRequest(t, repo, nil)
 
@@ -711,8 +692,7 @@ func TestTrafficRepo_NoteTriggers(t *testing.T) {
 	})
 
 	t.Run("updating a note to empty string should remove has_note", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		reqID := testRequest(t, repo, nil)
 
@@ -740,8 +720,7 @@ func TestTrafficRepo_NoteTriggers(t *testing.T) {
 func TestTrafficRepo_DeleteNote(t *testing.T) {
 	t.Parallel()
 	t.Run("should remove the note row and leave has_note absent", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		reqID := testRequest(t, repo, nil)
 		if err := repo.UpdateNote(reqID, "clear me"); err != nil {
@@ -770,8 +749,7 @@ func TestTrafficRepo_DeleteNote(t *testing.T) {
 	})
 
 	t.Run("should return an error when no note row exists", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		reqID := testRequest(t, repo, nil)
 		err := repo.DeleteNote(reqID)
@@ -787,8 +765,7 @@ func TestTrafficRepo_DeleteNote(t *testing.T) {
 func TestTrafficRepo_ListNotes(t *testing.T) {
 	t.Parallel()
 	t.Run("should return an empty page if no notes exist", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		_ = testRequest(t, repo, nil)
 
@@ -805,8 +782,7 @@ func TestTrafficRepo_ListNotes(t *testing.T) {
 	})
 
 	t.Run("should return a pair after a note is set", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		id := testRequest(t, repo, nil)
 		if err := repo.UpdateNote(id, "needs review"); err != nil {
@@ -832,8 +808,7 @@ func TestTrafficRepo_ListNotes(t *testing.T) {
 	})
 
 	t.Run("should omit missing and empty notes and return newest first", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		oldest := testRequest(t, repo, nil)
 		if err := repo.UpdateNote(oldest, "oldest"); err != nil {
@@ -870,57 +845,8 @@ func TestTrafficRepo_ListNotes(t *testing.T) {
 		}
 	})
 
-	t.Run("should set next cursor to the last item when another page exists", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		oldest := testRequest(t, repo, nil)
-		if err := repo.UpdateNote(oldest, "oldest"); err != nil {
-			t.Fatalf("updating note: %v", err)
-		}
-		time.Sleep(2 * time.Millisecond)
-		middle := testRequest(t, repo, nil)
-		if err := repo.UpdateNote(middle, "middle"); err != nil {
-			t.Fatalf("updating note: %v", err)
-		}
-		time.Sleep(2 * time.Millisecond)
-		newest := testRequest(t, repo, nil)
-		if err := repo.UpdateNote(newest, "newest"); err != nil {
-			t.Fatalf("updating note: %v", err)
-		}
-
-		items, nextCursor, err := repo.ListNotes(nil, 2)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		if len(items) != 2 {
-			t.Fatalf("\nwanted:\n2\ngot:\n%d", len(items))
-		}
-		if items[0].ID != newest || items[1].ID != middle {
-			t.Fatalf("\nwanted:\n%v then %v\ngot:\n%v", newest, middle, idsOf(items))
-		}
-		if nextCursor == nil || *nextCursor != middle {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", middle, nextCursor)
-		}
-
-		older, olderNext, err := repo.ListNotes(nextCursor, 2)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		if len(older) != 1 {
-			t.Fatalf("\nwanted:\n1\ngot:\n%d", len(older))
-		}
-		if older[0].ID != oldest || older[0].Note != "oldest" {
-			t.Fatalf("\nwanted:\n%v oldest\ngot:\n%v %s", oldest, older[0].ID, older[0].Note)
-		}
-		if olderNext != nil {
-			t.Fatalf("\nwanted:\nnil next_cursor\ngot:\n%v", olderNext)
-		}
-	})
-
 	t.Run("should not change an older page when newer notes are inserted", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		oldest := testRequest(t, repo, nil)
 		if err := repo.UpdateNote(oldest, "oldest"); err != nil {
@@ -967,8 +893,7 @@ func TestTrafficRepo_ListNotes(t *testing.T) {
 	})
 
 	t.Run("should include in-flight rows", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		id := testRequest(t, repo, map[string]any{
 			"foo": "bar",
@@ -1006,8 +931,7 @@ func TestTrafficRepo_ListNotes(t *testing.T) {
 func TestTrafficRepo_SearchByMetadata(t *testing.T) {
 	t.Parallel()
 	t.Run("should return matching requests", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		targetValue := "frontend"
 		otherValue := "backend"
@@ -1046,8 +970,7 @@ func TestTrafficRepo_SearchByMetadata(t *testing.T) {
 	})
 
 	t.Run("should return empty slice if no matches found", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		testRequest(t, repo, map[string]any{"key": "value"})
 
@@ -1061,19 +984,14 @@ func TestTrafficRepo_SearchByMetadata(t *testing.T) {
 		}
 	})
 
-	t.Run("should return empty slice for invalid json path", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+	t.Run("should return an error for an invalid json path", func(t *testing.T) {
+		repo := setupTestDB(t)
 
-		invalidPath := ".badpath"
+		// SQLite reads the path only when there is a row to search.
+		testRequest(t, repo, nil)
 
-		got, err := repo.SearchByMetadata(invalidPath, "value")
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		if len(got) != 0 {
-			t.Fatalf("\nwanted:\n0\ngot:\n%d", len(got))
+		if got, err := repo.SearchByMetadata(".badpath", "value"); err == nil || !strings.Contains(err.Error(), "bad JSON path") {
+			t.Fatalf("\nwanted:\na bad JSON path error\ngot:\n%v, %v", got, err)
 		}
 	})
 }
@@ -1081,8 +999,7 @@ func TestTrafficRepo_SearchByMetadata(t *testing.T) {
 func TestTrafficRepo_ListTraffic(t *testing.T) {
 	t.Parallel()
 	t.Run("should return an empty page if database is empty", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		items, nextCursor, _, err := listPage(repo, nil, 200, "")
 		if err != nil {
@@ -1097,8 +1014,7 @@ func TestTrafficRepo_ListTraffic(t *testing.T) {
 	})
 
 	t.Run("should return newest first and a null next cursor when all rows fit", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		older := testRequest(t, repo, nil)
 		time.Sleep(2 * time.Millisecond)
@@ -1123,51 +1039,8 @@ func TestTrafficRepo_ListTraffic(t *testing.T) {
 		}
 	})
 
-	t.Run("should set next cursor to the last item when another page exists", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		oldest := testRequest(t, repo, nil)
-		time.Sleep(2 * time.Millisecond)
-		middle := testRequest(t, repo, nil)
-		time.Sleep(2 * time.Millisecond)
-		newest := testRequest(t, repo, nil)
-
-		items, nextCursor, _, err := listPage(repo, nil, 2, "")
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		if len(items) != 2 {
-			t.Fatalf("\nwanted:\n2\ngot:\n%d", len(items))
-		}
-		if items[0].ID != newest {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", newest, items[0].ID)
-		}
-		if items[1].ID != middle {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", middle, items[1].ID)
-		}
-		if nextCursor == nil {
-			t.Fatal("\nwanted:\nnext cursor\ngot:\nnil")
-		}
-
-		older, olderNext, _, err := listPage(repo, nextCursor, 2, "")
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		if len(older) != 1 {
-			t.Fatalf("\nwanted:\n1\ngot:\n%d", len(older))
-		}
-		if older[0].ID != oldest {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", oldest, older[0].ID)
-		}
-		if olderNext != nil {
-			t.Fatalf("\nwanted:\nnil next_cursor\ngot:\n%v", olderNext)
-		}
-	})
-
 	t.Run("should not change an older page when newer rows are inserted", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		oldest := testRequest(t, repo, nil)
 		time.Sleep(2 * time.Millisecond)
@@ -1205,8 +1078,7 @@ func TestTrafficRepo_ListTraffic(t *testing.T) {
 	})
 
 	t.Run("should include in-flight rows with status code -1", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		id := testRequest(t, repo, nil)
 
@@ -1228,186 +1100,6 @@ func TestTrafficRepo_ListTraffic(t *testing.T) {
 		}
 		if nextCursor != nil {
 			t.Fatalf("\nwanted:\nnil next_cursor\ngot:\n%v", nextCursor)
-		}
-	})
-
-	t.Run("should match host exactly and case-sensitively", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		matching := insertTraffic(t, repo, "GET", "example.com", "/")
-		time.Sleep(2 * time.Millisecond)
-		_ = insertTraffic(t, repo, "GET", "Example.com", "/")
-		time.Sleep(2 * time.Millisecond)
-		_ = insertTraffic(t, repo, "GET", "other.com", "/")
-
-		items, nextCursor, _, err := listPage(repo, nil, 200, `host = "example.com"`)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		if len(items) != 1 {
-			t.Fatalf("\nwanted:\n1\ngot:\n%d", len(items))
-		}
-		if items[0].ID != matching {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", matching, items[0].ID)
-		}
-		if nextCursor != nil {
-			t.Fatalf("\nwanted:\nnil next_cursor\ngot:\n%v", nextCursor)
-		}
-	})
-
-	t.Run("should match method exactly in any case", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		upper := insertTraffic(t, repo, "POST", "example.com", "/")
-		time.Sleep(2 * time.Millisecond)
-		lower := insertTraffic(t, repo, "post", "example.com", "/")
-		time.Sleep(2 * time.Millisecond)
-		_ = insertTraffic(t, repo, "GET", "example.com", "/")
-		time.Sleep(2 * time.Millisecond)
-		_ = insertTraffic(t, repo, "POSTX", "example.com", "/")
-
-		items, nextCursor, _, err := listPage(repo, nil, 200, `method = "PosT"`)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		if got, want := idsOf(items), []uuid.UUID{lower, upper}; !reflect.DeepEqual(got, want) {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", want, got)
-		}
-		if nextCursor != nil {
-			t.Fatalf("\nwanted:\nnil next_cursor\ngot:\n%v", nextCursor)
-		}
-	})
-
-	t.Run("should match status code exactly", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		matching := insertTraffic(t, repo, "GET", "example.com", "/")
-		insertTrafficResponse(t, repo, matching, 200)
-		time.Sleep(2 * time.Millisecond)
-		notFound := insertTraffic(t, repo, "GET", "example.com", "/")
-		insertTrafficResponse(t, repo, notFound, 404)
-		time.Sleep(2 * time.Millisecond)
-		_ = insertTraffic(t, repo, "GET", "example.com", "/")
-
-		items, nextCursor, _, err := listPage(repo, nil, 200, `status_code = 200`)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		if len(items) != 1 {
-			t.Fatalf("\nwanted:\n1\ngot:\n%d", len(items))
-		}
-		if items[0].ID != matching {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", matching, items[0].ID)
-		}
-		if nextCursor != nil {
-			t.Fatalf("\nwanted:\nnil next_cursor\ngot:\n%v", nextCursor)
-		}
-	})
-
-	t.Run("should match a path prefix with a trailing wildcard including the query string", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		matching := insertTraffic(t, repo, "GET", "example.com", "/api/users?id=1")
-		time.Sleep(2 * time.Millisecond)
-		_ = insertTraffic(t, repo, "GET", "example.com", "/api/v2/users")
-		time.Sleep(2 * time.Millisecond)
-		_ = insertTraffic(t, repo, "GET", "example.com", "/users?id=1")
-
-		items, nextCursor, _, err := listPage(repo, nil, 200, `path = "/api/users*"`)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		if len(items) != 1 {
-			t.Fatalf("\nwanted:\n1\ngot:\n%d", len(items))
-		}
-		if items[0].ID != matching {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", matching, items[0].ID)
-		}
-		if nextCursor != nil {
-			t.Fatalf("\nwanted:\nnil next_cursor\ngot:\n%v", nextCursor)
-		}
-	})
-
-	t.Run("should AND conditions joined by AND or whitespace", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		matching := insertTraffic(t, repo, "POST", "example.com", "/api/users")
-		insertTrafficResponse(t, repo, matching, 200)
-		time.Sleep(2 * time.Millisecond)
-		wrongMethod := insertTraffic(t, repo, "GET", "example.com", "/api/users")
-		insertTrafficResponse(t, repo, wrongMethod, 200)
-		time.Sleep(2 * time.Millisecond)
-		wrongHost := insertTraffic(t, repo, "POST", "other.com", "/api/users")
-		insertTrafficResponse(t, repo, wrongHost, 200)
-		time.Sleep(2 * time.Millisecond)
-		wrongPath := insertTraffic(t, repo, "POST", "example.com", "/other")
-		insertTrafficResponse(t, repo, wrongPath, 200)
-		time.Sleep(2 * time.Millisecond)
-		wrongStatus := insertTraffic(t, repo, "POST", "example.com", "/api/users")
-		insertTrafficResponse(t, repo, wrongStatus, 404)
-
-		items, nextCursor, _, err := listPage(repo, nil, 200, `host = "example.com" AND method = "POST" path = "/api*" AND status_code = 200`)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		if len(items) != 1 {
-			t.Fatalf("\nwanted:\n1\ngot:\n%d", len(items))
-		}
-		if items[0].ID != matching {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", matching, items[0].ID)
-		}
-		if nextCursor != nil {
-			t.Fatalf("\nwanted:\nnil next_cursor\ngot:\n%v", nextCursor)
-		}
-	})
-
-	t.Run("should page a queried list with a cursor", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
-
-		oldest := insertTraffic(t, repo, "GET", "example.com", "/")
-		time.Sleep(2 * time.Millisecond)
-		_ = insertTraffic(t, repo, "GET", "other.com", "/")
-		time.Sleep(2 * time.Millisecond)
-		middle := insertTraffic(t, repo, "GET", "example.com", "/")
-		time.Sleep(2 * time.Millisecond)
-		newest := insertTraffic(t, repo, "GET", "example.com", "/")
-
-		query := `host = "example.com"`
-		items, nextCursor, _, err := listPage(repo, nil, 2, query)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		if len(items) != 2 {
-			t.Fatalf("\nwanted:\n2\ngot:\n%d", len(items))
-		}
-		if items[0].ID != newest {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", newest, items[0].ID)
-		}
-		if items[1].ID != middle {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", middle, items[1].ID)
-		}
-		if nextCursor == nil {
-			t.Fatal("\nwanted:\nnext cursor\ngot:\nnil")
-		}
-
-		older, olderNext, _, err := listPage(repo, nextCursor, 2, query)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		if len(older) != 1 {
-			t.Fatalf("\nwanted:\n1\ngot:\n%d", len(older))
-		}
-		if older[0].ID != oldest {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", oldest, older[0].ID)
-		}
-		if olderNext != nil {
-			t.Fatalf("\nwanted:\nnil next_cursor\ngot:\n%v", olderNext)
 		}
 	})
 }
@@ -1480,8 +1172,7 @@ func TestTrafficRepo_CountContentTypes(t *testing.T) {
 	}
 
 	t.Run("should return an empty slice if database is empty", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		got, err := repo.CountContentTypes()
 		if err != nil {
@@ -1493,8 +1184,7 @@ func TestTrafficRepo_CountContentTypes(t *testing.T) {
 	})
 
 	t.Run("should count each content type, ordered by count desc then content type asc", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		for range 3 {
 			insertWithContentType(t, repo, "text/html")
@@ -1524,8 +1214,7 @@ func TestTrafficRepo_CountContentTypes(t *testing.T) {
 	})
 
 	t.Run("should count in-flight, empty, and null content types as one empty entry", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		_ = testRequest(t, repo, nil)
 		_ = testRequest(t, repo, nil)

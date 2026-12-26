@@ -10,10 +10,20 @@ import (
 	"github.com/tfkr-ae/marasi/domain"
 )
 
+// saveParentTestCase saves a test case for findings, artifacts and links to
+// point at.
+func saveParentTestCase(t *testing.T, repo *Repository) uuid.UUID {
+	t.Helper()
+	tc := &domain.TestCase{ID: uuid.Must(uuid.NewV7()), Title: "Parent TC", Tags: []string{}, Requests: []uuid.UUID{}, Artifacts: []*domain.ArtifactMetadata{}}
+	if err := repo.SaveTestCase(tc); err != nil {
+		t.Fatalf("saving the parent test case: %v", err)
+	}
+	return tc.ID
+}
+
 func TestReportingRepo_LinkedTrafficSummaries(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	testCaseID := uuid.MustParse("01938032-1b17-7243-b035-e6a9f4645904")
 	findingID := uuid.MustParse("01938032-1b17-7243-b035-e6a9f4645905")
@@ -70,8 +80,7 @@ func TestReportingRepo_LinkedTrafficSummaries(t *testing.T) {
 func TestReportingRepo_SaveTestCase(t *testing.T) {
 	t.Parallel()
 	t.Run("should insert a new test case with the correct fields", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		wantID, err := uuid.NewV7()
 		if err != nil {
@@ -111,8 +120,7 @@ func TestReportingRepo_SaveTestCase(t *testing.T) {
 	})
 
 	t.Run("should insert a new test case with the correct requests linked", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		wantID, err := uuid.NewV7()
 		if err != nil {
@@ -155,8 +163,7 @@ func TestReportingRepo_SaveTestCase(t *testing.T) {
 	})
 
 	t.Run("should get a test case with artifacts", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		tcID, err := uuid.NewV7()
 		if err != nil {
@@ -215,8 +222,7 @@ func TestReportingRepo_SaveTestCase(t *testing.T) {
 	})
 
 	t.Run("should update an existing test case", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		tcID, err := uuid.NewV7()
 		if err != nil {
@@ -267,8 +273,7 @@ func TestReportingRepo_SaveTestCase(t *testing.T) {
 	})
 
 	t.Run("should update an existing test case and update the correct linked requests", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		tcID, err := uuid.NewV7()
 		if err != nil {
@@ -323,8 +328,7 @@ func TestReportingRepo_SaveTestCase(t *testing.T) {
 	})
 
 	t.Run("should update a test case without altering artifacts", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		tcID, err := uuid.NewV7()
 		if err != nil {
@@ -406,26 +410,9 @@ func TestReportingRepo_SaveTestCase(t *testing.T) {
 func TestReportingRepo_SaveFinding(t *testing.T) {
 	t.Parallel()
 	t.Run("should insert a new finding with the correct fields", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
-		tcID, err := uuid.NewV7()
-		if err != nil {
-			t.Fatalf("creating tc uuid: %v", err)
-		}
-
-		tc := &domain.TestCase{
-			ID:        tcID,
-			Title:     "Parent TC",
-			Tags:      []string{},
-			Requests:  []uuid.UUID{},
-			Artifacts: []*domain.ArtifactMetadata{},
-		}
-
-		err = repo.SaveTestCase(tc)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
+		tcID := saveParentTestCase(t, repo)
 
 		fID, err := uuid.NewV7()
 		if err != nil {
@@ -467,26 +454,9 @@ func TestReportingRepo_SaveFinding(t *testing.T) {
 	})
 
 	t.Run("should insert a new finding with the correct requests linked", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
-		tcID, err := uuid.NewV7()
-		if err != nil {
-			t.Fatalf("creating tc uuid: %v", err)
-		}
-
-		tc := &domain.TestCase{
-			ID:        tcID,
-			Title:     "Parent TC",
-			Tags:      []string{},
-			Requests:  []uuid.UUID{},
-			Artifacts: []*domain.ArtifactMetadata{},
-		}
-
-		err = repo.SaveTestCase(tc)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
+		tcID := saveParentTestCase(t, repo)
 
 		fID, err := uuid.NewV7()
 		if err != nil {
@@ -524,26 +494,9 @@ func TestReportingRepo_SaveFinding(t *testing.T) {
 	})
 
 	t.Run("should insert a new finding with the correct artifacts linked", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
-		tcID, err := uuid.NewV7()
-		if err != nil {
-			t.Fatalf("creating tc uuid: %v", err)
-		}
-
-		tc := &domain.TestCase{
-			ID:        tcID,
-			Title:     "Parent TC",
-			Tags:      []string{},
-			Requests:  []uuid.UUID{},
-			Artifacts: []*domain.ArtifactMetadata{},
-		}
-
-		err = repo.SaveTestCase(tc)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
+		tcID := saveParentTestCase(t, repo)
 
 		fID, err := uuid.NewV7()
 		if err != nil {
@@ -602,26 +555,9 @@ func TestReportingRepo_SaveFinding(t *testing.T) {
 	})
 
 	t.Run("should update an existing finding", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
-		tcID, err := uuid.NewV7()
-		if err != nil {
-			t.Fatalf("creating tc uuid: %v", err)
-		}
-
-		tc := &domain.TestCase{
-			ID:        tcID,
-			Title:     "Parent TC",
-			Tags:      []string{},
-			Requests:  []uuid.UUID{},
-			Artifacts: []*domain.ArtifactMetadata{},
-		}
-
-		err = repo.SaveTestCase(tc)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
+		tcID := saveParentTestCase(t, repo)
 
 		fID, err := uuid.NewV7()
 		if err != nil {
@@ -671,26 +607,9 @@ func TestReportingRepo_SaveFinding(t *testing.T) {
 	})
 
 	t.Run("should update an existing finding and update the correct linked requests", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
-		tcID, err := uuid.NewV7()
-		if err != nil {
-			t.Fatalf("creating tc uuid: %v", err)
-		}
-
-		tc := &domain.TestCase{
-			ID:        tcID,
-			Title:     "Parent TC",
-			Tags:      []string{},
-			Requests:  []uuid.UUID{},
-			Artifacts: []*domain.ArtifactMetadata{},
-		}
-
-		err = repo.SaveTestCase(tc)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
+		tcID := saveParentTestCase(t, repo)
 
 		fID, err := uuid.NewV7()
 		if err != nil {
@@ -744,26 +663,9 @@ func TestReportingRepo_SaveFinding(t *testing.T) {
 	})
 
 	t.Run("should update an existing finding and update the correct linked artifacts", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
-		tcID, err := uuid.NewV7()
-		if err != nil {
-			t.Fatalf("creating tc uuid: %v", err)
-		}
-
-		tc := &domain.TestCase{
-			ID:        tcID,
-			Title:     "Parent TC",
-			Tags:      []string{},
-			Requests:  []uuid.UUID{},
-			Artifacts: []*domain.ArtifactMetadata{},
-		}
-
-		err = repo.SaveTestCase(tc)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
+		tcID := saveParentTestCase(t, repo)
 
 		fID, err := uuid.NewV7()
 		if err != nil {
@@ -840,8 +742,7 @@ func TestReportingRepo_SaveFinding(t *testing.T) {
 		}
 	})
 	t.Run("should insert a new finding without a linked test case", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		fID, err := uuid.NewV7()
 		if err != nil {
@@ -881,25 +782,9 @@ func TestReportingRepo_SaveFinding(t *testing.T) {
 		}
 	})
 	t.Run("should update a finding to remove its linked test case", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
-		tcID, err := uuid.NewV7()
-		if err != nil {
-			t.Fatalf("creating tc uuid: %v", err)
-		}
-
-		tc := &domain.TestCase{
-			ID:        tcID,
-			Title:     "Parent TC",
-			Tags:      []string{},
-			Requests:  []uuid.UUID{},
-			Artifacts: []*domain.ArtifactMetadata{},
-		}
-
-		if err := repo.SaveTestCase(tc); err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
+		tcID := saveParentTestCase(t, repo)
 
 		fID, err := uuid.NewV7()
 		if err != nil {
@@ -949,8 +834,7 @@ func TestReportingRepo_SaveFinding(t *testing.T) {
 func TestReportingRepo_GetTestCase(t *testing.T) {
 	t.Parallel()
 	t.Run("should not return a non-existant test case", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		fakeID, err := uuid.NewV7()
 		if err != nil {
@@ -971,8 +855,7 @@ func TestReportingRepo_GetTestCase(t *testing.T) {
 func TestReportingRepo_GetFinding(t *testing.T) {
 	t.Parallel()
 	t.Run("should not return a non-existant finding", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		fakeID, err := uuid.NewV7()
 		if err != nil {
@@ -993,8 +876,7 @@ func TestReportingRepo_GetFinding(t *testing.T) {
 func TestReportingRepo_ListTestCases(t *testing.T) {
 	t.Parallel()
 	t.Run("should return an empty list when no test cases exist", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		got, err := repo.ListTestCases()
 		if err != nil {
@@ -1011,8 +893,7 @@ func TestReportingRepo_ListTestCases(t *testing.T) {
 	})
 
 	t.Run("should return all saved test cases", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		id1, err := uuid.NewV7()
 		if err != nil {
@@ -1127,26 +1008,9 @@ func TestReportingRepo_ListTestCases(t *testing.T) {
 func TestReportingRepo_ListFindings(t *testing.T) {
 	t.Parallel()
 	t.Run("should return all saved findings", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
-		tcID, err := uuid.NewV7()
-		if err != nil {
-			t.Fatalf("creating tc uuid: %v", err)
-		}
-
-		tc := &domain.TestCase{
-			ID:        tcID,
-			Title:     "Parent TC",
-			Tags:      []string{},
-			Requests:  []uuid.UUID{},
-			Artifacts: []*domain.ArtifactMetadata{},
-		}
-
-		err = repo.SaveTestCase(tc)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
+		tcID := saveParentTestCase(t, repo)
 
 		fID1, err := uuid.NewV7()
 		if err != nil {
@@ -1226,8 +1090,7 @@ func TestReportingRepo_ListFindings(t *testing.T) {
 		}
 	})
 	t.Run("should return an empty list when no findings exist", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		got, err := repo.ListFindings()
 		if err != nil {
@@ -1247,8 +1110,7 @@ func TestReportingRepo_ListFindings(t *testing.T) {
 func TestReportingRepo_LinkRequestToTestCase(t *testing.T) {
 	t.Parallel()
 	t.Run("should successfully link a request to an existing test case", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		tcID, err := uuid.NewV7()
 		if err != nil {
@@ -1285,8 +1147,7 @@ func TestReportingRepo_LinkRequestToTestCase(t *testing.T) {
 	})
 
 	t.Run("should reject duplicate links", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		tcID, err := uuid.NewV7()
 		if err != nil {
@@ -1329,8 +1190,7 @@ func TestReportingRepo_LinkRequestToTestCase(t *testing.T) {
 	})
 
 	t.Run("should return a foreign key constraint error if the test case does not exist", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		fakeTCID, err := uuid.NewV7()
 		if err != nil {
@@ -1349,8 +1209,7 @@ func TestReportingRepo_LinkRequestToTestCase(t *testing.T) {
 func TestReportingRepo_UnlinkRequestFromTestCase(t *testing.T) {
 	t.Parallel()
 	t.Run("should successfully remove an existing request link", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		tcID, err := uuid.NewV7()
 		if err != nil {
@@ -1387,8 +1246,7 @@ func TestReportingRepo_UnlinkRequestFromTestCase(t *testing.T) {
 	})
 
 	t.Run("should return not linked when unlinking a missing link", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		tcID, err := uuid.NewV7()
 		if err != nil {
@@ -1407,8 +1265,7 @@ func TestReportingRepo_UnlinkRequestFromTestCase(t *testing.T) {
 func TestReportingRepo_LinkRequestToFinding(t *testing.T) {
 	t.Parallel()
 	t.Run("should successfully link a request to an existing finding", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		tcID, err := uuid.NewV7()
 		if err != nil {
@@ -1463,8 +1320,7 @@ func TestReportingRepo_LinkRequestToFinding(t *testing.T) {
 	})
 
 	t.Run("should reject duplicate links", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		tcID, err := uuid.NewV7()
 		if err != nil {
@@ -1525,8 +1381,7 @@ func TestReportingRepo_LinkRequestToFinding(t *testing.T) {
 	})
 
 	t.Run("should return a foreign key constraint error if the finding does not exist", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		fakeFID, err := uuid.NewV7()
 		if err != nil {
@@ -1545,8 +1400,7 @@ func TestReportingRepo_LinkRequestToFinding(t *testing.T) {
 func TestReportingRepo_UnlinkRequestFromFinding(t *testing.T) {
 	t.Parallel()
 	t.Run("should successfully remove an existing request link", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		tcID, err := uuid.NewV7()
 		if err != nil {
@@ -1601,8 +1455,7 @@ func TestReportingRepo_UnlinkRequestFromFinding(t *testing.T) {
 	})
 
 	t.Run("should return not linked when unlinking a missing link", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		fID, err := uuid.NewV7()
 		if err != nil {
@@ -1621,26 +1474,9 @@ func TestReportingRepo_UnlinkRequestFromFinding(t *testing.T) {
 func TestReportingRepo_SaveArtifact(t *testing.T) {
 	t.Parallel()
 	t.Run("should successfully insert an artifact linked to a test case", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
-		tcID, err := uuid.NewV7()
-		if err != nil {
-			t.Fatalf("creating uuid: %v", err)
-		}
-
-		tc := &domain.TestCase{
-			ID:        tcID,
-			Title:     "Test Case Title",
-			Tags:      []string{},
-			Requests:  []uuid.UUID{},
-			Artifacts: []*domain.ArtifactMetadata{},
-		}
-
-		err = repo.SaveTestCase(tc)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
+		tcID := saveParentTestCase(t, repo)
 
 		artID, err := uuid.NewV7()
 		if err != nil {
@@ -1677,26 +1513,9 @@ func TestReportingRepo_SaveArtifact(t *testing.T) {
 	})
 
 	t.Run("should successfully insert an artifact linked to a finding", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
-		tcID, err := uuid.NewV7()
-		if err != nil {
-			t.Fatalf("creating tc uuid: %v", err)
-		}
-
-		tc := &domain.TestCase{
-			ID:        tcID,
-			Title:     "Parent TC",
-			Tags:      []string{},
-			Requests:  []uuid.UUID{},
-			Artifacts: []*domain.ArtifactMetadata{},
-		}
-
-		err = repo.SaveTestCase(tc)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
+		tcID := saveParentTestCase(t, repo)
 
 		fID, err := uuid.NewV7()
 		if err != nil {
@@ -1753,26 +1572,9 @@ func TestReportingRepo_SaveArtifact(t *testing.T) {
 	})
 
 	t.Run("should fail constraint check if both test_case_id and finding_id are populated", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
-		tcID, err := uuid.NewV7()
-		if err != nil {
-			t.Fatalf("creating tc uuid: %v", err)
-		}
-
-		tc := &domain.TestCase{
-			ID:        tcID,
-			Title:     "Parent TC",
-			Tags:      []string{},
-			Requests:  []uuid.UUID{},
-			Artifacts: []*domain.ArtifactMetadata{},
-		}
-
-		err = repo.SaveTestCase(tc)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
+		tcID := saveParentTestCase(t, repo)
 
 		fID, err := uuid.NewV7()
 		if err != nil {
@@ -1818,8 +1620,7 @@ func TestReportingRepo_SaveArtifact(t *testing.T) {
 	})
 
 	t.Run("should fail constraint check if neither test_case_id nor finding_id are populated", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		artID, err := uuid.NewV7()
 		if err != nil {
@@ -1848,28 +1649,11 @@ func TestReportingRepo_SaveArtifact(t *testing.T) {
 func TestReportingRepo_DeleteTestCase(t *testing.T) {
 	t.Parallel()
 	t.Run("should successfully delete an existing test case", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
-		tcID, err := uuid.NewV7()
-		if err != nil {
-			t.Fatalf("creating uuid: %v", err)
-		}
+		tcID := saveParentTestCase(t, repo)
 
-		tc := &domain.TestCase{
-			ID:        tcID,
-			Title:     "To Be Deleted",
-			Tags:      []string{},
-			Requests:  []uuid.UUID{},
-			Artifacts: []*domain.ArtifactMetadata{},
-		}
-
-		err = repo.SaveTestCase(tc)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		err = repo.DeleteTestCase(tcID)
+		err := repo.DeleteTestCase(tcID)
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
@@ -1881,8 +1665,7 @@ func TestReportingRepo_DeleteTestCase(t *testing.T) {
 	})
 
 	t.Run("should cascade delete linked records in the test_case_requests junction table", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		tcID, err := uuid.NewV7()
 		if err != nil {
@@ -1921,26 +1704,9 @@ func TestReportingRepo_DeleteTestCase(t *testing.T) {
 	})
 
 	t.Run("should cascade delete linked artifacts", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
-		tcID, err := uuid.NewV7()
-		if err != nil {
-			t.Fatalf("creating uuid: %v", err)
-		}
-
-		tc := &domain.TestCase{
-			ID:        tcID,
-			Title:     "Artifact Cascade Parent",
-			Tags:      []string{},
-			Requests:  []uuid.UUID{},
-			Artifacts: []*domain.ArtifactMetadata{},
-		}
-
-		err = repo.SaveTestCase(tc)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
+		tcID := saveParentTestCase(t, repo)
 
 		artID, err := uuid.NewV7()
 		if err != nil {
@@ -1975,25 +1741,9 @@ func TestReportingRepo_DeleteTestCase(t *testing.T) {
 		}
 	})
 	t.Run("should orphan (not delete) findings when their parent test case is deleted", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
-		tcID, err := uuid.NewV7()
-		if err != nil {
-			t.Fatalf("creating tc uuid: %v", err)
-		}
-
-		tc := &domain.TestCase{
-			ID:        tcID,
-			Title:     "Parent TC to be deleted",
-			Tags:      []string{},
-			Requests:  []uuid.UUID{},
-			Artifacts: []*domain.ArtifactMetadata{},
-		}
-
-		if err := repo.SaveTestCase(tc); err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
+		tcID := saveParentTestCase(t, repo)
 
 		fID, err := uuid.NewV7()
 		if err != nil {
@@ -2034,26 +1784,9 @@ func TestReportingRepo_DeleteTestCase(t *testing.T) {
 func TestReportingRepo_DeleteFinding(t *testing.T) {
 	t.Parallel()
 	t.Run("should successfully delete an existing finding", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
-		tcID, err := uuid.NewV7()
-		if err != nil {
-			t.Fatalf("creating tc uuid: %v", err)
-		}
-
-		tc := &domain.TestCase{
-			ID:        tcID,
-			Title:     "Parent TC",
-			Tags:      []string{},
-			Requests:  []uuid.UUID{},
-			Artifacts: []*domain.ArtifactMetadata{},
-		}
-
-		err = repo.SaveTestCase(tc)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
+		tcID := saveParentTestCase(t, repo)
 
 		fID, err := uuid.NewV7()
 		if err != nil {
@@ -2087,26 +1820,9 @@ func TestReportingRepo_DeleteFinding(t *testing.T) {
 	})
 
 	t.Run("should cascade delete linked records in the finding_requests junction table", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
-		tcID, err := uuid.NewV7()
-		if err != nil {
-			t.Fatalf("creating tc uuid: %v", err)
-		}
-
-		tc := &domain.TestCase{
-			ID:        tcID,
-			Title:     "Parent TC",
-			Tags:      []string{},
-			Requests:  []uuid.UUID{},
-			Artifacts: []*domain.ArtifactMetadata{},
-		}
-
-		err = repo.SaveTestCase(tc)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
+		tcID := saveParentTestCase(t, repo)
 
 		fID, err := uuid.NewV7()
 		if err != nil {
@@ -2147,26 +1863,9 @@ func TestReportingRepo_DeleteFinding(t *testing.T) {
 	})
 
 	t.Run("should cascade delete linked artifacts", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
-		tcID, err := uuid.NewV7()
-		if err != nil {
-			t.Fatalf("creating tc uuid: %v", err)
-		}
-
-		tc := &domain.TestCase{
-			ID:        tcID,
-			Title:     "Parent TC",
-			Tags:      []string{},
-			Requests:  []uuid.UUID{},
-			Artifacts: []*domain.ArtifactMetadata{},
-		}
-
-		err = repo.SaveTestCase(tc)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
+		tcID := saveParentTestCase(t, repo)
 
 		fID, err := uuid.NewV7()
 		if err != nil {

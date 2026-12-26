@@ -10,8 +10,7 @@ import (
 func TestTrafficRepo_CountTraffic(t *testing.T) {
 	t.Parallel()
 	t.Run("should count the pairs that match the query and survive the exclusion", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		insertTypedPair(t, repo, "application/json")
 		insertTypedPair(t, repo, "image/png")
@@ -29,8 +28,7 @@ func TestTrafficRepo_CountTraffic(t *testing.T) {
 	})
 
 	t.Run("should count only pairs after the after bound and at or below as_of", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		var ids []uuid.UUID
 		for range 6 {
@@ -63,8 +61,7 @@ func TestTrafficRepo_CountTraffic(t *testing.T) {
 		if raceEnabled {
 			t.Skip("one goroutine seeding 100,000 rows; the race detector only slows SQLite")
 		}
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		seedBareRequests(t, repo, 100_000)
 		got, err := repo.CountTraffic(domain.TrafficCountQuery{})

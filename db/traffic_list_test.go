@@ -14,8 +14,7 @@ import (
 func TestTrafficRepo_ListTraffic_Exclusion(t *testing.T) {
 	t.Parallel()
 	t.Run("should fill every page to the limit when excluded pairs sit between matches", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		var kept []uuid.UUID
 		for i := range 7 {
@@ -38,8 +37,7 @@ func TestTrafficRepo_ListTraffic_Exclusion(t *testing.T) {
 	})
 
 	t.Run("should keep pairs with no content type even when every type is excluded", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		_ = insertTypedPair(t, repo, "application/json")
 		inFlight := insertTraffic(t, repo, "GET", "example.com", "/")
@@ -57,8 +55,7 @@ func TestTrafficRepo_ListTraffic_Exclusion(t *testing.T) {
 	})
 
 	t.Run("should hide a whole major type and keep types that only share its prefix", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		_ = insertTypedPair(t, repo, "image/png")
 		_ = insertTypedPair(t, repo, "image/svg+xml")
@@ -76,8 +73,7 @@ func TestTrafficRepo_ListTraffic_Exclusion(t *testing.T) {
 	})
 
 	t.Run("should match an exact exclusion regardless of its case and parameters", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		_ = insertTypedPair(t, repo, "text/html")
 		css := insertTypedPair(t, repo, "text/css")
@@ -92,8 +88,7 @@ func TestTrafficRepo_ListTraffic_Exclusion(t *testing.T) {
 	})
 
 	t.Run("should combine the exclusion with the query text", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		matching := insertTraffic(t, repo, "POST", "example.com", "/")
 		insertTrafficResponse(t, repo, matching, 200)
@@ -112,8 +107,7 @@ func TestTrafficRepo_ListTraffic_Exclusion(t *testing.T) {
 
 	for _, value := range []string{"*/json", "ima*", "text/*html"} {
 		t.Run("should reject the exclusion "+value+" and name it", func(t *testing.T) {
-			repo, teardown := setupTestDB(t)
-			defer teardown()
+			repo := setupTestDB(t)
 
 			_, err := repo.ListTraffic(domain.TrafficQuery{Exclusion: []string{"image/*", value}, Limit: 200})
 			var queryErr *domain.QueryError
@@ -130,8 +124,7 @@ func TestTrafficRepo_ListTraffic_Exclusion(t *testing.T) {
 func TestTrafficRepo_ListTraffic_AsOf(t *testing.T) {
 	t.Parallel()
 	t.Run("should report the newest pair id as as_of when none is given", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		_ = insertTypedPair(t, repo, "text/plain")
 		newest := insertTypedPair(t, repo, "text/plain")
@@ -146,8 +139,7 @@ func TestTrafficRepo_ListTraffic_AsOf(t *testing.T) {
 	})
 
 	t.Run("should report a nil as_of for an empty project", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		page, err := repo.ListTraffic(domain.TrafficQuery{Limit: 200})
 		if err != nil {
@@ -159,8 +151,7 @@ func TestTrafficRepo_ListTraffic_AsOf(t *testing.T) {
 	})
 
 	t.Run("should never include a pair inserted after as_of in pages carrying it", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		oldest := insertTypedPair(t, repo, "text/plain")
 		middle := insertTypedPair(t, repo, "text/plain")
@@ -207,8 +198,7 @@ func TestTrafficRepo_ListTraffic_AsOf(t *testing.T) {
 func TestTrafficRepo_ListTraffic_Cursor(t *testing.T) {
 	t.Parallel()
 	t.Run("should return exactly the rows before a forward page's cursor when walking backward", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		var ids []uuid.UUID
 		for range 7 {
@@ -269,8 +259,7 @@ func TestTrafficRepo_ListTraffic_Cursor(t *testing.T) {
 	})
 
 	t.Run("should walk backward from the end when there is no cursor", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		var ids []uuid.UUID
 		for range 5 {
@@ -294,8 +283,7 @@ func TestTrafficRepo_ListTraffic_Cursor(t *testing.T) {
 
 	for _, cursor := range []string{"not a cursor", "0193802f-f0e7-73d9-a764-06d21e367809", "e30"} {
 		t.Run("should reject the malformed cursor "+cursor, func(t *testing.T) {
-			repo, teardown := setupTestDB(t)
-			defer teardown()
+			repo := setupTestDB(t)
 
 			_, err := repo.ListTraffic(domain.TrafficQuery{Cursor: cursor, Limit: 200})
 			if !errors.Is(err, domain.ErrInvalidCursor) {
@@ -305,8 +293,7 @@ func TestTrafficRepo_ListTraffic_Cursor(t *testing.T) {
 	}
 
 	t.Run("should report the traffic index completeness", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		page, err := repo.ListTraffic(domain.TrafficQuery{Limit: 200})
 		if err != nil {
@@ -394,8 +381,7 @@ func listPage(repo *Repository, cursor *string, limit int, text string) ([]*doma
 func TestLaunchpadRepo_GetLaunchpadRequests_Exclusion(t *testing.T) {
 	t.Parallel()
 	t.Run("should hide excluded entries and keep entries with no content type", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		launchpadID, err := repo.CreateLaunchpad("lp", "")
 		if err != nil {

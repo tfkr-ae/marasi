@@ -68,8 +68,7 @@ func TestArmoryRepo_FailedAttempts(t *testing.T) {
 	})
 
 	t.Run("should list no failed attempts for a run with none", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		run := armoryTestRun(t, repo, armoryTestTemplate(t, repo, "Template"))
 
 		got, err := repo.GetArmoryFailedAttempts(run.ID)
@@ -79,8 +78,7 @@ func TestArmoryRepo_FailedAttempts(t *testing.T) {
 	})
 
 	t.Run("should delete a run's failed attempts with the run", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		run := armoryTestRun(t, repo, armoryTestTemplate(t, repo, "Template"))
 		if err := repo.CreateArmoryFailedAttempt(&domain.ArmoryFailedAttempt{ID: uuid.Must(uuid.NewV7()), RunID: run.ID, Error: "bad", CreatedAt: time.Now()}); err != nil {
 			t.Fatalf("recording a failed attempt: %v", err)
@@ -95,8 +93,7 @@ func TestArmoryRepo_FailedAttempts(t *testing.T) {
 	})
 
 	t.Run("should refuse a failed attempt for a run that does not exist", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		err := repo.CreateArmoryFailedAttempt(&domain.ArmoryFailedAttempt{ID: uuid.Must(uuid.NewV7()), RunID: uuid.Must(uuid.NewV7()), Error: "bad", CreatedAt: time.Now()})
 		if err == nil {

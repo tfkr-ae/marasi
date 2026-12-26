@@ -28,8 +28,7 @@ func movePad(t *testing.T, repo *Repository, n int) (uuid.UUID, []uuid.UUID) {
 func TestMoveLaunchpadEntries(t *testing.T) {
 	t.Parallel()
 	t.Run("should place the moved entries before another entry", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		pad, e := movePad(t, repo, 5)
 
 		moved, err := repo.MoveLaunchpadEntries(domain.LaunchpadMove{
@@ -44,8 +43,7 @@ func TestMoveLaunchpadEntries(t *testing.T) {
 	})
 
 	t.Run("should place the moved entries at the top before the first entry", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		pad, e := movePad(t, repo, 4)
 
 		if _, err := repo.MoveLaunchpadEntries(domain.LaunchpadMove{SourceID: pad, TargetID: pad, RequestIDs: []uuid.UUID{e[2]}, BeforeID: e[0]}); err != nil {
@@ -56,8 +54,7 @@ func TestMoveLaunchpadEntries(t *testing.T) {
 	})
 
 	t.Run("should place the moved entries at the end without an entry to place them before", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		pad, e := movePad(t, repo, 4)
 
 		if _, err := repo.MoveLaunchpadEntries(domain.LaunchpadMove{SourceID: pad, TargetID: pad, RequestIDs: []uuid.UUID{e[1], e[0]}}); err != nil {
@@ -68,8 +65,7 @@ func TestMoveLaunchpadEntries(t *testing.T) {
 	})
 
 	t.Run("should keep the entry order of the moved entries and count a repeated id once", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		pad, e := movePad(t, repo, 5)
 
 		moved, err := repo.MoveLaunchpadEntries(domain.LaunchpadMove{
@@ -84,8 +80,7 @@ func TestMoveLaunchpadEntries(t *testing.T) {
 	})
 
 	t.Run("should keep working when entries are placed at the same spot again and again", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		pad, e := movePad(t, repo, 3)
 
 		for i := range 60 {
@@ -102,8 +97,7 @@ func TestMoveLaunchpadEntries(t *testing.T) {
 	})
 
 	t.Run("should refuse the whole move and change nothing", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		pad, e := movePad(t, repo, 3)
 		other, outside := movePad(t, repo, 1)
 		unlinked := testRequest(t, repo, nil)
@@ -135,8 +129,7 @@ func TestMoveLaunchpadEntries(t *testing.T) {
 func TestMoveLaunchpadEntriesToAnotherLaunchpad(t *testing.T) {
 	t.Parallel()
 	t.Run("should move the entries to their place in the target in their source order", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		source, s := movePad(t, repo, 5)
 		target, d := movePad(t, repo, 3)
 
@@ -153,8 +146,7 @@ func TestMoveLaunchpadEntriesToAnotherLaunchpad(t *testing.T) {
 	})
 
 	t.Run("should move the entries after the target's last entry without an entry to place them before", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		source, s := movePad(t, repo, 3)
 		target, d := movePad(t, repo, 2)
 		empty, _ := movePad(t, repo, 0)
@@ -172,8 +164,7 @@ func TestMoveLaunchpadEntriesToAnotherLaunchpad(t *testing.T) {
 	})
 
 	t.Run("should leave the moved pairs' metadata unchanged", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		source, _ := movePad(t, repo, 0)
 		target, _ := movePad(t, repo, 0)
 		id := testRequest(t, repo, map[string]any{"launchpad_id": source.String(), "note": "kept"})
@@ -195,8 +186,7 @@ func TestMoveLaunchpadEntriesToAnotherLaunchpad(t *testing.T) {
 	})
 
 	t.Run("should refuse the whole move and change nothing", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		source, s := movePad(t, repo, 3)
 		target, d := movePad(t, repo, 2)
 		if err := repo.LinkRequestToLaunchpad(s[1], target); err != nil {

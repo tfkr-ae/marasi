@@ -13,8 +13,7 @@ import (
 )
 
 func TestTrafficProvenance_WalkPlanAndPaginationEquivalence(t *testing.T) {
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	insertPair := func(host, path, reqBody, respBody, note string, meta map[string]any) uuid.UUID {
 		t.Helper()
@@ -228,8 +227,7 @@ func TestTrafficProvenance_WalkPlanAndPaginationEquivalence(t *testing.T) {
 
 func TestTrafficProvenance_BatchedMessageRangeScanPath(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	// Create more than provenancePerPairLimit WebSocket pairs on one page so
 	// evalKindMessageContentProbes exercises the batched range-scan path for
@@ -311,8 +309,7 @@ func TestTrafficProvenance_BatchedMessageRangeScanPath(t *testing.T) {
 
 func TestTrafficProvenance_FTSColumnFastPathMatchesGoFallback(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	insert := func(host, reqHead, reqBody, respHead, respBody, note string, meta map[string]any) uuid.UUID {
 		t.Helper()
@@ -401,8 +398,7 @@ func TestTrafficProvenance_FTSColumnFastPathMatchesGoFallback(t *testing.T) {
 
 func TestTrafficProvenance_BooleanBranchesAndDoubleNegation(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	insert := func(host string, statusCode int, respBody, note string) uuid.UUID {
 		t.Helper()

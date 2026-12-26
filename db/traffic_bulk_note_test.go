@@ -12,8 +12,7 @@ import (
 
 func TestTrafficRepo_AppendNote_KeepsExistingNotesAsPrefix(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	const pairs = 1_000
 	ids := make([]uuid.UUID, pairs)
@@ -64,8 +63,7 @@ func hasNote(t *testing.T, repo *Repository, id uuid.UUID) bool {
 
 func TestTrafficRepo_AppendNote_UpdatesHasNoteAndSearch(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	ids := captureTextPairs(t, repo, []textPair{
 		{name: "noted", request: "GET /a HTTP/1.1\r\n\r\n"},
 		{name: "bare", request: "GET /b HTTP/1.1\r\n\r\n"},
@@ -91,8 +89,7 @@ func TestTrafficRepo_AppendNote_UpdatesHasNoteAndSearch(t *testing.T) {
 
 func TestTrafficRepo_AppendNote_RejectsEmptyText(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	id := insertTraffic(t, repo, "GET", "a.example.com", "/")
 
 	_, err := repo.AppendNote(domain.Selection{IDs: []uuid.UUID{id}}, "")
@@ -106,8 +103,7 @@ func TestTrafficRepo_AppendNote_RejectsEmptyText(t *testing.T) {
 
 func TestTrafficRepo_ClearNotes_CountsOnlyNotedPairs(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	ids := captureTextPairs(t, repo, []textPair{
 		{name: "noted", request: "GET /a HTTP/1.1\r\n\r\n"},
 		{name: "bare", request: "GET /b HTTP/1.1\r\n\r\n"},

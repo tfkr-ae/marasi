@@ -46,16 +46,9 @@ func openTestProjectFile(t *testing.T, path string) *Repository {
 // next open after an older binary wrote pairs does.
 func reopenProject(t *testing.T, repo *Repository) *Repository {
 	t.Helper()
-	var databases []struct {
-		Seq  int    `db:"seq"`
-		Name string `db:"name"`
-		File string `db:"file"`
-	}
-	if err := repo.reader.Select(&databases, `PRAGMA database_list`); err != nil || len(databases) == 0 {
-		t.Fatalf("finding the project file: %v", err)
-	}
+	path := projectFile(t, repo)
 	repo.Close()
-	reopened := openTestProjectFile(t, databases[0].File)
+	reopened := openTestProjectFile(t, path)
 	t.Cleanup(func() { reopened.Close() })
 	return reopened
 }
@@ -109,8 +102,7 @@ func indexComplete(t *testing.T, repo *Repository) bool {
 func TestTrafficRepo_IndexMissingTraffic(t *testing.T) {
 	t.Parallel()
 	t.Run("should index missing pairs newest first in batches that fit the byte budget", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		// Each pair holds about 1,100 bytes, so 2,500 bytes fit two.
 		ids := sizedPairs(t, repo, 1000, "alpha", "bravo", "charlie", "delta", "echo")
 		repo = reopenProject(t, repo)
@@ -161,8 +153,7 @@ func TestTrafficRepo_IndexMissingTraffic(t *testing.T) {
 	})
 
 	t.Run("should index a pair larger than the byte budget in a batch of its own", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		ids := sizedPairs(t, repo, 1000, "small1")
 		for name, id := range sizedPairs(t, repo, 10000, "large") {
 			ids[name] = id
@@ -185,8 +176,7 @@ func TestTrafficRepo_IndexMissingTraffic(t *testing.T) {
 	})
 
 	t.Run("should retry a pair that cannot be indexed, then skip it", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		ids := legacyPairs(t, repo, "good1", "broken", "good2")
 		_, err := repo.writer.Exec(`UPDATE request SET metadata = 'not json' WHERE id = ?`, ids["broken"])
 		if err != nil {
@@ -267,8 +257,7 @@ func TestTrafficRepo_IndexMissingTraffic(t *testing.T) {
 	})
 
 	t.Run("should report a complete index when every pair was captured by this version", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		if !indexComplete(t, repo) {
 			t.Fatalf("\nwanted:\nempty project complete\ngot:\nincomplete")
 		}
@@ -283,17 +272,12 @@ func TestTrafficRepo_IndexMissingTraffic(t *testing.T) {
 	})
 
 	t.Run("should index older-version pairs mixed with current captures", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		ids := legacyPairs(t, repo, "old1")
 		repo = reopenProject(t, repo)
 		current := captureTextPairs(t, repo, []textPair{{name: "current", request: "GET /x HTTP/1.1\r\n\r\n", response: []byte("HTTP/1.1 200 OK\r\n\r\nbody-current")}})
 		ids["current"] = current["current"]
-		for _, word := range []string{"old2"} {
-			for name, id := range legacyPairs(t, repo, word) {
-				ids[name] = id
-			}
-		}
+		ids["old2"] = legacyPairs(t, repo, "old2")["old2"]
 		repo = reopenProject(t, repo)
 
 		indexed, remaining := indexMissing(t, repo, indexAll)
@@ -339,8 +323,7 @@ func TestTrafficRepo_IndexMissingTraffic(t *testing.T) {
 	})
 
 	t.Run("should index the notes and metadata older versions wrote", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		ids := legacyPairs(t, repo, "tagged")
 		_, err := repo.writer.Exec(`UPDATE request SET metadata = '{"extension":"workshop"}' WHERE id = ?`, ids["tagged"])
 		if err != nil {

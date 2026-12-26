@@ -6,8 +6,7 @@ package db
 // check (rate.sh in the verify-marasi skill's evidence): a small GET with a
 // short text/plain response, so the cost is the per-pair write overhead, not
 // tokenising large bodies. ns/op is the mean per-pair capture time, and
-// pairs/s its inverse. Run it at the size the throughput check reaches, and
-// against main's write path by copying this file to a main checkout:
+// pairs/s its inverse. Run it at the size the throughput check reaches:
 //
 //	GOWORK=off go test -run '^$' -bench CapturePair -benchtime 50000x ./db/
 
@@ -72,10 +71,8 @@ func BenchmarkCapturePair(b *testing.B) {
 		}
 	}
 	// Index whatever capture left queued, so its cost counts too.
-	if flusher, ok := any(repo).(interface{ flushIndexQueue() error }); ok {
-		if err := flusher.flushIndexQueue(); err != nil {
-			b.Fatal(err)
-		}
+	if err := repo.flushIndexQueue(); err != nil {
+		b.Fatal(err)
 	}
 	b.ReportMetric(float64(b.N)/time.Since(start).Seconds(), "pairs/s")
 }

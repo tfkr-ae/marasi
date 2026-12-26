@@ -13,8 +13,7 @@ import (
 func TestLogRepo_GetLogs(t *testing.T) {
 	t.Parallel()
 	t.Run("should return 0 logs if there are none", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		want := 0
 		got, err := repo.GetLogs()
@@ -28,8 +27,7 @@ func TestLogRepo_GetLogs(t *testing.T) {
 	})
 
 	t.Run("should return the correct log count if there are entries in the DB", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		want := 2
 		fixedTime := time.Date(2025, 10, 20, 12, 0, 0, 0, time.UTC)
@@ -77,8 +75,7 @@ func TestLogRepo_GetLogs(t *testing.T) {
 	})
 
 	t.Run("should insert a log with nil context", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		log := &domain.Log{
 			ID:        uuid.MustParse("00000000-0000-0000-0000-000000000001"),
@@ -112,8 +109,7 @@ func TestLogRepo_GetLogs(t *testing.T) {
 	})
 
 	t.Run("should fail to insert log if the request ID doesn't exist", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		invalidReqID := uuid.MustParse("00000000-0000-0000-0000-000000000002")
 
@@ -137,8 +133,7 @@ func TestLogRepo_GetLogs(t *testing.T) {
 	})
 
 	t.Run("should fail to insert log if the extension ID doesn't exist", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		invalidExtID := uuid.MustParse("00000000-0000-0000-0000-000000000002")
 

@@ -3,14 +3,12 @@ package db
 import (
 	"context"
 	"errors"
-	"io/fs"
 	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jmoiron/sqlx"
 
 	"github.com/tfkr-ae/marasi/domain"
 )
@@ -55,8 +53,7 @@ func TestRecordStreamedPair(t *testing.T) {
 	t.Parallel()
 
 	t.Run("should keep a stored framing and ending a later record leaves out", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		id := insertStreamedPair(t, repo, &domain.StreamedState{Request: framing("grpc")})
 		if err := repo.RecordStreamedPair(&domain.StreamedPairRecord{PairID: id, State: domain.StreamedState{Response: framing("grpc")}}); err != nil {
 			t.Fatal(err)
@@ -85,8 +82,7 @@ func TestRecordStreamedPair(t *testing.T) {
 	})
 
 	t.Run("should read a pair that is not streamed with no streamed state", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		id := insertStreamedPair(t, repo, nil)
 		row, err := repo.GetRequestResponseRow(id)
 		if err != nil || row.Streamed != nil {
@@ -95,8 +91,7 @@ func TestRecordStreamedPair(t *testing.T) {
 	})
 
 	t.Run("should not fail for a pair that no longer exists", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		if err := repo.RecordStreamedPair(&domain.StreamedPairRecord{PairID: uuid.Must(uuid.NewV7()), State: domain.StreamedState{Request: framing("grpc")}}); err != nil {
 			t.Fatalf("RecordStreamedPair() error = %v", err)
 		}
@@ -105,8 +100,7 @@ func TestRecordStreamedPair(t *testing.T) {
 
 func TestStreamedPairQueryFields(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	plain := insertStreamedPair(t, repo, nil)
 	call := insertStreamedPair(t, repo, &domain.StreamedState{Request: framing("grpc"), Response: framing("grpc")})
 	events := insertStreamedPair(t, repo, &domain.StreamedState{Response: framing("sse")})
@@ -164,21 +158,7 @@ func TestStreamedPairStateMigration(t *testing.T) {
 	t.Parallel()
 	t.Run("should backfill the streamed state of a pair stored before it from metadata.streamed", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "project.db")
-		conn, err := sqlx.Connect("sqlite", path)
-		if err != nil {
-			t.Fatalf("connecting: %v", err)
-		}
-		migrationsFS, err := fs.Sub(embedMigrations, "migrations")
-		if err != nil {
-			t.Fatalf("migrations fs: %v", err)
-		}
-		provider, err := newMigrationProvider(conn.DB, migrationsFS)
-		if err == nil {
-			_, err = provider.UpTo(context.Background(), streamedPairStateMigrationVersion-1)
-		}
-		if err != nil {
-			t.Fatalf("migrating to %d: %v", streamedPairStateMigrationVersion-1, err)
-		}
+		conn := openProjectAtVersion(t, path, streamedPairStateMigrationVersion-1)
 		streamed, plain, malformed := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 		for id, metadata := range map[uuid.UUID]string{
 			streamed:  `{"streamed":{"request":{"framing":"grpc","messages":2,"ending":"complete"},"response":{"framing":"grpc","messages":1,"ending":"reset","reset_code":"INTERNAL_ERROR"}}}`,
@@ -194,7 +174,7 @@ func TestStreamedPairStateMigration(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		repo := openProject(t, path)
+		repo := openTestProjectFile(t, path)
 		for id, want := range map[uuid.UUID]string{streamed: "grpc/complete grpc/reset", plain: "<nil>", malformed: "<nil>"} {
 			var state dbStreamedState
 			if err := repo.reader.Get(&state, `SELECT `+streamedStateColumns+` FROM request WHERE id = ?`, id); err != nil {

@@ -13,8 +13,7 @@ import (
 func TestLaunchpadRepo_GetLaunchpads(t *testing.T) {
 	t.Parallel()
 	t.Run("should return 0 launchpads if none are configured", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		want := 0
 		got, err := repo.GetLaunchpads()
@@ -27,8 +26,7 @@ func TestLaunchpadRepo_GetLaunchpads(t *testing.T) {
 		}
 	})
 	t.Run("should return the correct launchpad counts if there are ones configured", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		launchpadIDOne, err := repo.CreateLaunchpad("Test Launchpad 1", "Test Description")
 		if err != nil {
@@ -62,8 +60,7 @@ func TestLaunchpadRepo_GetLaunchpads(t *testing.T) {
 
 func TestLaunchpadRepo_GetLaunchpad(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	id, err := repo.CreateLaunchpad("Test Launchpad", "Test Description")
 	if err != nil {
@@ -88,8 +85,7 @@ func TestLaunchpadRepo_GetLaunchpad(t *testing.T) {
 func TestLaunchpadRepo_UpdateLaunchpad(t *testing.T) {
 	t.Parallel()
 	t.Run("should update an existing launchpad", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		initialName := "Initial Name"
 		initialDesc := "Initial Description"
@@ -126,8 +122,7 @@ func TestLaunchpadRepo_UpdateLaunchpad(t *testing.T) {
 	})
 
 	t.Run("should only update name if description is empty", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		initialName := "Initial Name"
 		wantDesc := "Initial Desc"
@@ -159,8 +154,7 @@ func TestLaunchpadRepo_UpdateLaunchpad(t *testing.T) {
 	})
 
 	t.Run("should only update description if name is empty", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		wantName := "Initial Name"
 		initialDesc := "Initial Desc"
@@ -192,8 +186,7 @@ func TestLaunchpadRepo_UpdateLaunchpad(t *testing.T) {
 	})
 
 	t.Run("should return an error when updating a launchpad that doesn't exist", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		nonExistentID := uuid.MustParse("01937f48-a14a-74b8-8c50-3d5f8f80ea0c")
 		name, description := "Test", "Test"
@@ -209,8 +202,7 @@ func TestLaunchpadRepo_UpdateLaunchpad(t *testing.T) {
 	})
 
 	t.Run("should clear the description when an empty description is supplied", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		id, err := repo.CreateLaunchpad("Test", "Initial Description")
 		if err != nil {
@@ -232,8 +224,7 @@ func TestLaunchpadRepo_UpdateLaunchpad(t *testing.T) {
 func TestLaunchpadRepo_DeleteLaunchpad(t *testing.T) {
 	t.Parallel()
 	t.Run("should delete an existing launchpad", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		id, err := repo.CreateLaunchpad("Test LP", "Test Desc")
 		if err != nil {
@@ -256,8 +247,7 @@ func TestLaunchpadRepo_DeleteLaunchpad(t *testing.T) {
 	})
 
 	t.Run("should return an error when deleting a launchpad that doesn't exist", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		nonExistentID := uuid.MustParse("01937f4c-1d9c-719a-9e38-4e96e05391e6")
 		err := repo.DeleteLaunchpad(nonExistentID)
@@ -275,8 +265,7 @@ func TestLaunchpadRepo_DeleteLaunchpad(t *testing.T) {
 func TestLaunchpadRepo_GetLaunchpadRequests(t *testing.T) {
 	t.Parallel()
 	t.Run("should return an empty slice if no requests are linked", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		launchpadID, err := repo.CreateLaunchpad("Test Launchpad", "Test Description")
 		if err != nil {
@@ -296,8 +285,7 @@ func TestLaunchpadRepo_GetLaunchpadRequests(t *testing.T) {
 	})
 
 	t.Run("should return all linked requests of a launchpad", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		launchpadID, err := repo.CreateLaunchpad("Test Launchpad", "Test Description")
 		if err != nil {
@@ -354,8 +342,7 @@ func TestLaunchpadRepo_GetLaunchpadRequests(t *testing.T) {
 	})
 
 	t.Run("should return an empty slice for a non-existent launchpad ID", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		nonExistentID := uuid.MustParse("01937f5d-351a-7e68-936d-61a7a25661a3")
 
@@ -373,8 +360,7 @@ func TestLaunchpadRepo_GetLaunchpadRequests(t *testing.T) {
 func TestLaunchpadRepo_LinkRequestToLaunchpad(t *testing.T) {
 	t.Parallel()
 	t.Run("should return an error if request ID doesn't exist", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		launchpadID, err := repo.CreateLaunchpad("Test Launchpad", "Test Description")
 		if err != nil {
@@ -393,8 +379,7 @@ func TestLaunchpadRepo_LinkRequestToLaunchpad(t *testing.T) {
 	})
 
 	t.Run("should return an error if launchpad ID doesn't exist", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		nonExistentLpID := uuid.MustParse("01937f56-2a78-7568-a477-5060d4b68452")
 		reqID := testRequest(t, repo, nil)
@@ -409,8 +394,7 @@ func TestLaunchpadRepo_LinkRequestToLaunchpad(t *testing.T) {
 	})
 
 	t.Run("should link one request to two launchpads", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		first, err := repo.CreateLaunchpad("First", "")
 		if err != nil {

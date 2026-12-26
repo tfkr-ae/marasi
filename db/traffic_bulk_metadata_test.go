@@ -51,8 +51,7 @@ func decodeJSON(t *testing.T, literal string) map[string]any {
 
 func TestTrafficRepo_SetMetadataKey_LeavesOtherKeys(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	const pairs = 1_000
 	ids := make([]uuid.UUID, pairs)
@@ -78,8 +77,7 @@ func TestTrafficRepo_SetMetadataKey_LeavesOtherKeys(t *testing.T) {
 
 func TestTrafficRepo_SetMetadataKey_CountsOnlyChangedPairs(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	already := metadataPair(t, repo, map[string]any{"tag": "x"})
 	other := metadataPair(t, repo, map[string]any{"tag": "y"})
@@ -109,8 +107,7 @@ func TestTrafficRepo_SetMetadataKey_CountsOnlyChangedPairs(t *testing.T) {
 
 func TestTrafficRepo_SetMetadataKey_NestedParents(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	missing := metadataPair(t, repo, map[string]any{})
 	scalar := metadataPair(t, repo, map[string]any{"a": "text"})
@@ -134,8 +131,7 @@ func TestTrafficRepo_SetMetadataKey_NestedParents(t *testing.T) {
 
 func TestTrafficRepo_SetMetadataKey_IsSearchable(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	id := metadataPair(t, repo, map[string]any{})
 	if _, err := repo.SetMetadataKey(domain.Selection{IDs: []uuid.UUID{id}}, "triage", json.RawMessage(`"zebracorn"`)); err != nil {
@@ -154,8 +150,7 @@ func TestTrafficRepo_SetMetadataKey_IsSearchable(t *testing.T) {
 
 func TestTrafficRepo_ClearMetadataKey(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	nested := metadataPair(t, repo, map[string]any{"a": map[string]any{"b": 1, "c": 2}, "d": 3})
 	null := metadataPair(t, repo, map[string]any{"a": map[string]any{"b": nil}})
@@ -190,8 +185,7 @@ func TestTrafficRepo_ClearMetadataKey(t *testing.T) {
 
 func TestTrafficRepo_ClearMetadataKey_HasKeySelection(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	var highlighted []uuid.UUID
 	for _, value := range []any{"#EF4444", "#123456", 7, nil} {
@@ -216,8 +210,7 @@ func TestTrafficRepo_ClearMetadataKey_HasKeySelection(t *testing.T) {
 
 func TestTrafficRepo_MetadataKey_RefusesKeys(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 
 	id := metadataPair(t, repo, map[string]any{})
 	sel := domain.Selection{IDs: []uuid.UUID{id}}

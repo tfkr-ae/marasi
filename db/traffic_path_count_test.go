@@ -47,8 +47,7 @@ func markFraming(t *testing.T, repo *Repository, id uuid.UUID, name string) {
 func TestTrafficRepo_CountTrafficByPath(t *testing.T) {
 	t.Parallel()
 	t.Run("should count the matching pairs by origin and by path without its query", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		for _, pair := range []struct{ scheme, host, path, framing string }{
 			{"https", "api.example", "/chat.v1.Chat/Send", "grpc"},
@@ -82,8 +81,7 @@ func TestTrafficRepo_CountTrafficByPath(t *testing.T) {
 	})
 
 	t.Run("should count a path that is only a query, or empty, under its own path", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		insertSchemedTraffic(t, repo, "https", "api.example", "?only=query")
 		insertSchemedTraffic(t, repo, "https", "api.example", "")
@@ -103,8 +101,7 @@ func TestTrafficRepo_CountTrafficByPath(t *testing.T) {
 	})
 
 	t.Run("should count only pairs at or below as_of that survive the exclusion, and return the bound", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		insertTraffic(t, repo, "GET", "api.example", "/a")
 		insertTypedPair(t, repo, "image/png")
@@ -130,8 +127,7 @@ func TestTrafficRepo_CountTrafficByPath(t *testing.T) {
 	})
 
 	t.Run("should return no as_of and no counts, not nil, when the project has no pairs", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		got, err := repo.CountTrafficByPath(domain.TrafficPathCountQuery{})
 		if err != nil || got.AsOf != nil || got.Counts == nil || len(got.Counts) != 0 {
@@ -140,8 +136,7 @@ func TestTrafficRepo_CountTrafficByPath(t *testing.T) {
 	})
 
 	t.Run("should refuse an invalid query as the traffic list does", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 
 		for _, text := range []string{`status_code = "ok"`, `nosuchfield = 1`, `request_framing =`} {
 			_, err := repo.CountTrafficByPath(domain.TrafficPathCountQuery{Text: text})

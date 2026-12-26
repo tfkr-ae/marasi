@@ -1,13 +1,9 @@
 package db
 
 import (
-	"context"
-	"io/fs"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/jmoiron/sqlx"
 )
 
 // checkpointStreamHookMigrationVersion is the migration that gives the
@@ -37,21 +33,7 @@ func TestCheckpointStreamHookMigration(t *testing.T) {
 	migrateBefore := func(t *testing.T, edit string) *Repository {
 		t.Helper()
 		path := filepath.Join(t.TempDir(), "project.db")
-		conn, err := sqlx.Connect("sqlite", path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		migrationsFS, err := fs.Sub(embedMigrations, "migrations")
-		if err != nil {
-			t.Fatal(err)
-		}
-		provider, err := newMigrationProvider(conn.DB, migrationsFS)
-		if err == nil {
-			_, err = provider.UpTo(context.Background(), checkpointStreamHookMigrationVersion-1)
-		}
-		if err != nil {
-			t.Fatalf("migrating to %d: %v", checkpointStreamHookMigrationVersion-1, err)
-		}
+		conn := openProjectAtVersion(t, path, checkpointStreamHookMigrationVersion-1)
 		if edit != "" {
 			if _, err := conn.Exec(edit); err != nil {
 				t.Fatal(err)
@@ -60,12 +42,11 @@ func TestCheckpointStreamHookMigration(t *testing.T) {
 		if err := conn.Close(); err != nil {
 			t.Fatal(err)
 		}
-		return openProject(t, path)
+		return openTestProjectFile(t, path)
 	}
 
 	t.Run("should give a new project's checkpoint an interceptStreamMessage that holds nothing", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		lua := checkpointLua(t, repo)
 		if !strings.Contains(lua, "function interceptStreamMessage(message)\n\treturn false\nend") {
 			t.Fatalf("the checkpoint Lua\nwanted:\ninterceptStreamMessage returning false\ngot:\n%s", lua)

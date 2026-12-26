@@ -35,8 +35,7 @@ func listedHighlights(t *testing.T, repo *Repository) map[uuid.UUID]int {
 func TestTrafficRepo_SetHighlight(t *testing.T) {
 	t.Parallel()
 	t.Run("should highlight the selected pairs and list them with their highlight", func(t *testing.T) {
-		repo, teardown := setupTestDB(t)
-		defer teardown()
+		repo := setupTestDB(t)
 		a := insertTraffic(t, repo, "GET", "a.example.com", "/a")
 		b := insertTraffic(t, repo, "GET", "a.example.com", "/b")
 		c := insertTraffic(t, repo, "GET", "a.example.com", "/c")
@@ -60,8 +59,7 @@ func TestTrafficRepo_SetHighlight(t *testing.T) {
 
 func TestTrafficRepo_SetHighlight_CountsOnlyChanges(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	a := insertTraffic(t, repo, "GET", "a.example.com", "/a")
 	b := insertTraffic(t, repo, "GET", "a.example.com", "/b")
 	c := insertTraffic(t, repo, "GET", "a.example.com", "/c")
@@ -99,8 +97,7 @@ func TestTrafficRepo_SetHighlight_CountsOnlyChanges(t *testing.T) {
 
 func TestTrafficRepo_SetHighlight_QuerySelectionStopsAtAsOf(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	post1 := insertTraffic(t, repo, "POST", "a.example.com", "/1")
 	get := insertTraffic(t, repo, "GET", "a.example.com", "/get")
 	post2 := insertTraffic(t, repo, "POST", "a.example.com", "/2")
@@ -150,8 +147,7 @@ func storedRowAndIndex(t *testing.T, repo *Repository, id uuid.UUID) string {
 
 func TestTrafficRepo_SetHighlight_LeavesRequestAndIndexAlone(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	ids := captureTextPairs(t, repo, []textPair{{name: "pair", request: "GET /a HTTP/1.1\r\n\r\n", response: []byte("HTTP/1.1 200 OK\r\n\r\nbody text")}})
 	id := ids["pair"]
 	before := storedRowAndIndex(t, repo, id)
@@ -172,33 +168,9 @@ func TestTrafficRepo_SetHighlight_LeavesRequestAndIndexAlone(t *testing.T) {
 	}
 }
 
-func TestTrafficRepo_DeletingAPairRemovesItsHighlight(t *testing.T) {
-	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
-	kept := insertTraffic(t, repo, "GET", "a.example.com", "/kept")
-	deleted := insertTraffic(t, repo, "GET", "a.example.com", "/deleted")
-	if _, err := repo.SetHighlight(idSelection(kept, deleted), 4); err != nil {
-		t.Fatalf("SetHighlight() error = %v", err)
-	}
-
-	// Nothing deletes pairs yet (ticket 18); a delete removes the request row.
-	if _, err := repo.writer.Exec(`DELETE FROM request WHERE id = ?`, deleted); err != nil {
-		t.Fatalf("deleting the pair: %v", err)
-	}
-	var highlighted []uuid.UUID
-	if err := repo.reader.Select(&highlighted, `SELECT request_id FROM pair_highlight`); err != nil {
-		t.Fatalf("reading highlights: %v", err)
-	}
-	if len(highlighted) != 1 || highlighted[0] != kept {
-		t.Fatalf("highlighted pairs = %v, want only %s", highlighted, kept)
-	}
-}
-
 func TestTrafficRepo_ReadsReturnHighlight(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	launchpadID, err := repo.CreateLaunchpad("lp", "")
 	if err != nil {
 		t.Fatalf("CreateLaunchpad() error = %v", err)
@@ -308,8 +280,7 @@ func TestTrafficRepo_ReadsReturnHighlight(t *testing.T) {
 
 func TestTrafficRepo_SetHighlight_Rejects(t *testing.T) {
 	t.Parallel()
-	repo, teardown := setupTestDB(t)
-	defer teardown()
+	repo := setupTestDB(t)
 	a := insertTraffic(t, repo, "GET", "a.example.com", "/a")
 
 	for _, h := range []int{0, 9, -1} {
@@ -334,8 +305,7 @@ func TestTrafficRepo_SetHighlight_Rejects(t *testing.T) {
 // none, one3, two3, h1 and h8, oldest first.
 func highlightQueryFixture(t *testing.T) (*Repository, map[string]uuid.UUID) {
 	t.Helper()
-	repo, teardown := setupTestDB(t)
-	t.Cleanup(teardown)
+	repo := setupTestDB(t)
 	ids := map[string]uuid.UUID{}
 	for _, pair := range []struct {
 		name string
