@@ -16,6 +16,16 @@ func writeJSONBody(cmd *cobra.Command, body []byte) error {
 	return err
 }
 
+// writeConfirmation ends a command that changes something: the JSON body for
+// --json, else one line on stderr (docs/adr/2026-10-06-cli-output-contract.md).
+func writeConfirmation(cmd *cobra.Command, body []byte, format string, args ...any) error {
+	if jsonOutput {
+		return writeJSONBody(cmd, body)
+	}
+	_, err := fmt.Fprintf(cmd.ErrOrStderr(), format, args...)
+	return err
+}
+
 // newTableWriter returns the tab writer human output uses for aligned
 // columns: two spaces between columns. Flush it after the last row.
 func newTableWriter(w io.Writer) *tabwriter.Writer {

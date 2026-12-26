@@ -33,8 +33,7 @@ var logsCmd = &cobra.Command{
 			return err
 		}
 		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(body)
-			return err
+			return writeJSONBody(cmd, body)
 		}
 		return writeProxyLogsHuman(body, cmd.OutOrStdout(), cmd.ErrOrStderr())
 	},

@@ -74,10 +74,7 @@ func printEvents(ctx context.Context, target instanceEndpoint, lastEventID strin
 		if asJSON {
 			return nil
 		}
-		if _, writeErr = fmt.Fprintln(stderr, ": connected"); writeErr != nil {
-			return writeErr
-		}
-		writeErr = flushEventsWriter(stderr)
+		_, writeErr = fmt.Fprintln(stderr, ": connected")
 		return writeErr
 	}, func(frame eventFrame) error {
 		if !connected {
@@ -164,18 +161,9 @@ func writeEvent(writer io.Writer, id, name, data string, asJSON bool) error {
 		line = append(line, `,"data":`...)
 		line = append(line, data...)
 		line = append(line, '}', '\n')
-		if _, err := writer.Write(line); err != nil {
-			return err
-		}
-	} else if _, err := fmt.Fprintf(writer, "%s %s %s\n", name, cmp.Or(id, "-"), data); err != nil {
+		_, err = writer.Write(line)
 		return err
 	}
-	return flushEventsWriter(writer)
-}
-
-func flushEventsWriter(writer io.Writer) error {
-	if flusher, ok := writer.(interface{ Flush() error }); ok {
-		return flusher.Flush()
-	}
-	return nil
+	_, err := fmt.Fprintf(writer, "%s %s %s\n", name, cmp.Or(id, "-"), data)
+	return err
 }

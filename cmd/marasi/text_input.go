@@ -69,6 +69,27 @@ func (input textInput) read(cmd *cobra.Command, text []string) (string, error) {
 	return value, nil
 }
 
+// readFileOrStdin reads what from the file at path when flag is set, else from
+// piped stdin. It reports false, and reads nothing, when stdin is a terminal.
+func readFileOrStdin(cmd *cobra.Command, flag, path, what string) ([]byte, bool, error) {
+	if cmd.Flags().Changed(flag) {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return nil, false, fmt.Errorf("reading %s file: %w", what, err)
+		}
+		return raw, true, nil
+	}
+	piped, err := stdinIsPiped(cmd)
+	if err != nil || !piped {
+		return nil, false, err
+	}
+	raw, err := io.ReadAll(cmd.InOrStdin())
+	if err != nil {
+		return nil, false, fmt.Errorf("reading %s from stdin: %w", what, err)
+	}
+	return raw, true, nil
+}
+
 // stdinIsPiped reports whether stdin carries input: anything that is not a
 // character device, such as a pipe or a file.
 func stdinIsPiped(cmd *cobra.Command) (bool, error) {

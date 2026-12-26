@@ -104,8 +104,7 @@ owner when there is one, and scope_enabled. --json prints the control API body:
 			return err
 		}
 		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(response)
-			return err
+			return writeJSONBody(cmd, response)
 		}
 		return writeScopeCheckHuman(response, cmd.OutOrStdout())
 	},
@@ -185,7 +184,7 @@ Text output confirms on stderr. --json prints the scope as scope list gives it.`
 		if err != nil {
 			return err
 		}
-		return writeScopeMutationResult(cmd, response, "default policy set to "+args[0])
+		return writeConfirmation(cmd, response, "default policy set to %s\n", args[0])
 	},
 }
 
@@ -210,27 +209,17 @@ check still reports what the rules say.`, "scope switched off"
 			if err != nil {
 				return err
 			}
-			return writeScopeMutationResult(cmd, response, done)
+			return writeConfirmation(cmd, response, "%s\n", done)
 		},
 	}
 }
 
-// scopeRuleFlags are the pattern and note flags given on cmd.
 func scopeRuleID(arg string) (string, error) {
 	id, err := strconv.ParseInt(arg, 10, 64)
 	if err != nil || id <= 0 {
 		return "", fmt.Errorf("invalid scope rule id %q: use the id scope list gives", arg)
 	}
 	return strconv.FormatInt(id, 10), nil
-}
-
-func writeScopeMutationResult(cmd *cobra.Command, response []byte, confirmation string) error {
-	if jsonOutput {
-		_, err := cmd.OutOrStdout().Write(response)
-		return err
-	}
-	_, err := fmt.Fprintln(cmd.ErrOrStderr(), confirmation)
-	return err
 }
 
 type scopeRuleOutput struct {

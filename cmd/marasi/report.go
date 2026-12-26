@@ -76,8 +76,7 @@ var reportTemplateListCmd = &cobra.Command{
 			return err
 		}
 		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(body)
-			return err
+			return writeJSONBody(cmd, body)
 		}
 		return writeSizedList(body, cmd.OutOrStdout())
 	},
@@ -97,12 +96,7 @@ var reportTemplateAddCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(body)
-		} else {
-			_, err = fmt.Fprintf(cmd.ErrOrStderr(), "report template %s added\n", filepath.Base(path))
-		}
-		return err
+		return writeConfirmation(cmd, body, "report template %s added\n", filepath.Base(path))
 	},
 }
 
@@ -118,12 +112,7 @@ var reportTemplateRemoveCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(body)
-			return err
-		}
-		_, err = fmt.Fprintf(cmd.ErrOrStderr(), "report template %s removed\n", args[0])
-		return err
+		return writeConfirmation(cmd, body, "report template %s removed\n", args[0])
 	},
 }
 
@@ -136,12 +125,7 @@ var reportTemplateRestoreCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(body)
-			return err
-		}
-		_, err = fmt.Fprintf(cmd.ErrOrStderr(), "report template default_template.md restored\n")
-		return err
+		return writeConfirmation(cmd, body, "report template default_template.md restored\n")
 	},
 }
 

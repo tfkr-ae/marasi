@@ -57,8 +57,7 @@ it, or null.`, where, action, opposite),
 				return err
 			}
 			if jsonOutput {
-				_, err = cmd.OutOrStdout().Write(response)
-				return err
+				return writeJSONBody(cmd, response)
 			}
 			return writeScopePutHuman(response, cmd.OutOrStdout())
 		},

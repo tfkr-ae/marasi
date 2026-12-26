@@ -123,8 +123,7 @@ Combine conditions with AND, OR, NOT and parentheses.`,
 			return err
 		}
 		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(body)
-			return err
+			return writeJSONBody(cmd, body)
 		}
 		var page struct {
 			Items      []streamMessage `json:"items"`
@@ -180,8 +179,7 @@ var streamGetCmd = &cobra.Command{
 			return err
 		}
 		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(body)
-			return err
+			return writeJSONBody(cmd, body)
 		}
 		var message streamMessage
 		if err := json.Unmarshal(body, &message); err != nil {
@@ -213,7 +211,7 @@ var streamInjectCmd = &cobra.Command{
 		if cmd.Flags().Changed("compress") {
 			compress = streamInjectCompress
 		}
-		raw, err := readInjectedBytes(cmd, streamInjectFile, "stream message")
+		raw, _, err := readFileOrStdin(cmd, "file", streamInjectFile, "stream message")
 		if err != nil {
 			return err
 		}
@@ -242,8 +240,7 @@ var streamInjectCmd = &cobra.Command{
 			return err
 		}
 		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(body)
-			return err
+			return writeJSONBody(cmd, body)
 		}
 		var message streamMessage
 		if err := json.Unmarshal(body, &message); err != nil {
@@ -267,12 +264,7 @@ var streamCancelCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(body)
-			return err
-		}
-		_, err = fmt.Fprintf(cmd.ErrOrStderr(), "stream %s cancelled\n", id)
-		return err
+		return writeConfirmation(cmd, body, "stream %s cancelled\n", id)
 	},
 }
 

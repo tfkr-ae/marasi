@@ -8,11 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
-	"os/signal"
 	"strconv"
 	"strings"
-	"syscall"
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
@@ -76,12 +73,7 @@ var websocketCloseCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(body)
-			return err
-		}
-		_, err = fmt.Fprintf(cmd.ErrOrStderr(), "websocket %s closed\n", args[0])
-		return err
+		return writeConfirmation(cmd, body, "websocket %s closed\n", args[0])
 	},
 }
 
@@ -103,7 +95,7 @@ var websocketInjectCmd = &cobra.Command{
 		if cmd.Flags().Changed("compress") {
 			compress = websocketInjectCompress
 		}
-		raw, err := readInjectedBytes(cmd, websocketInjectFile, "websocket")
+		raw, _, err := readFileOrStdin(cmd, "file", websocketInjectFile, "websocket")
 		if err != nil {
 			return err
 		}
@@ -124,12 +116,7 @@ var websocketInjectCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(body)
-			return err
-		}
-		_, err = fmt.Fprintf(cmd.ErrOrStderr(), "websocket %s injected\n", args[0])
-		return err
+		return writeConfirmation(cmd, body, "websocket %s injected\n", args[0])
 	},
 }
 
@@ -138,8 +125,6 @@ var websocketListCmd = &cobra.Command{
 	Short: "List saved WebSocket connections",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-		defer cancel()
 		limit, err := parsePageLimit(websocketListLimit)
 		if err != nil {
 			return err
@@ -148,17 +133,12 @@ var websocketListCmd = &cobra.Command{
 		if err := setCursorQuery(query, websocketListCursor); err != nil {
 			return err
 		}
-		called, err := callInstance(ctx, http.MethodGet, "/websocket?"+query.Encode(), "", nil)
+		body, err := runControlRequest(cmd, http.MethodGet, "/websocket?"+query.Encode(), "listing websocket connections", nil)
 		if err != nil {
 			return err
 		}
-		body := called.Body
-		if called.StatusCode != http.StatusOK {
-			return controlAPIError("listing websocket connections", called.Status, body)
-		}
 		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(body)
-			return err
+			return writeJSONBody(cmd, body)
 		}
 		var page struct {
 			Items []struct {
@@ -176,12 +156,7 @@ var websocketListCmd = &cobra.Command{
 		}
 		table := newListTable(cmd.OutOrStdout(), "ID", "REQUEST ID", "STATE", "TRANSPORT", "HOST", "PATH")
 		for _, item := range page.Items {
-			path := item.Path
-			pathRunes := []rune(path)
-			if len(pathRunes) > trafficPathDisplayLimit {
-				path = string(pathRunes[:trafficPathDisplayLimit-3]) + "..."
-			}
-			table.row(item.ID, item.RequestID, item.State, item.Transport, item.Host, path)
+			table.row(item.ID, item.RequestID, item.State, item.Transport, item.Host, truncateText(item.Path, trafficPathDisplayLimit))
 		}
 		if err := table.flush(); err != nil {
 			return err
@@ -232,8 +207,6 @@ Combine conditions with AND, OR, NOT and parentheses.`,
   marasi websocket messages "$CONNECTION_ID" -q 'regex(payload, "token=\\w+")'`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-		defer cancel()
 		id, err := parseServiceID(args[0])
 		if err != nil {
 			return err
@@ -249,17 +222,12 @@ Combine conditions with AND, OR, NOT and parentheses.`,
 		if cmd.Flags().Changed("query") {
 			query.Set("q", websocketMessagesQuery)
 		}
-		called, err := callInstance(ctx, http.MethodGet, "/websocket/"+id+"/message?"+query.Encode(), "", nil)
+		body, err := runControlRequest(cmd, http.MethodGet, "/websocket/"+id+"/message?"+query.Encode(), "listing websocket messages", nil)
 		if err != nil {
 			return err
 		}
-		body := called.Body
-		if called.StatusCode != http.StatusOK {
-			return controlAPIError("listing websocket messages", called.Status, body)
-		}
 		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(body)
-			return err
+			return writeJSONBody(cmd, body)
 		}
 		var page struct {
 			Items []struct {
@@ -323,22 +291,12 @@ var trafficWebSocketCmd = &cobra.Command{
 }
 
 func getWebSocketConnection(cmd *cobra.Command, path, operation string) error {
-	ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
-
-	called, err := callInstance(ctx, http.MethodGet, path, "", nil)
+	body, err := runControlRequest(cmd, http.MethodGet, path, operation, nil)
 	if err != nil {
 		return err
 	}
-	body := called.Body
-	responseStatus := called.Status
-	responseCode := called.StatusCode
-	if responseCode != http.StatusOK {
-		return controlAPIError(operation, responseStatus, body)
-	}
 	if jsonOutput {
-		_, err = cmd.OutOrStdout().Write(body)
-		return err
+		return writeJSONBody(cmd, body)
 	}
 	return writeWebSocketConnectionHuman(body, cmd.OutOrStdout())
 }
@@ -396,31 +354,4 @@ func writeWebSocketConnectionHuman(body []byte, stdout io.Writer) error {
 		strings.Join(connection.RemovedExtensions, ", "),
 	)
 	return err
-}
-
-// readInjectedBytes reads the bytes to inject: the file when --file is
-// set, else piped stdin, else none, so an open terminal is not read.
-func readInjectedBytes(cmd *cobra.Command, file, what string) ([]byte, error) {
-	if cmd.Flags().Changed("file") {
-		raw, err := os.ReadFile(file)
-		if err != nil {
-			return nil, fmt.Errorf("reading %s file: %w", what, err)
-		}
-		return raw, nil
-	}
-	stdin := cmd.InOrStdin()
-	if f, ok := stdin.(*os.File); ok {
-		info, err := f.Stat()
-		if err != nil {
-			return nil, fmt.Errorf("checking stdin: %w", err)
-		}
-		if info.Mode()&os.ModeCharDevice != 0 {
-			return nil, nil
-		}
-	}
-	raw, err := io.ReadAll(stdin)
-	if err != nil {
-		return nil, fmt.Errorf("reading %s from stdin: %w", what, err)
-	}
-	return raw, nil
 }

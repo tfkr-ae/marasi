@@ -109,5 +109,5 @@ func runScopeRuleWrite(cmd *cobra.Command, noun, method, path, operation string,
 	if err := json.Unmarshal(response, &rule); err != nil {
 		return fmt.Errorf("decoding %s: %w", noun, err)
 	}
-	return writeScopeMutationResult(cmd, response, fmt.Sprintf("%s %s %s", noun, bytes.Trim(rule.ID, `"`), done))
+	return writeConfirmation(cmd, response, "%s %s %s\n", noun, bytes.Trim(rule.ID, `"`), done)
 }

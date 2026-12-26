@@ -86,8 +86,7 @@ var chromePathListCmd = &cobra.Command{
 			return err
 		}
 		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(body)
-			return err
+			return writeJSONBody(cmd, body)
 		}
 		return writeChromePaths(body, cmd.OutOrStdout())
 	},
@@ -107,7 +106,7 @@ var chromeProfileAddCmd = &cobra.Command{
 		if err != nil {
 			return fmt.Errorf("encoding chrome profile request: %w", err)
 		}
-		return runChromeMutation(cmd, http.MethodPost, "/chrome/profile", "adding chrome profile", body, "chrome profile "+args[0]+" added")
+		return runMutation(cmd, http.MethodPost, "/chrome/profile", "adding chrome profile", body, "chrome profile "+args[0]+" added")
 	},
 }
 
@@ -120,7 +119,7 @@ var chromeProfileRemoveCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		return runChromeMutation(cmd, http.MethodDelete, "/chrome/profile/"+name, "removing chrome profile", nil, "chrome profile "+args[0]+" removed")
+		return runMutation(cmd, http.MethodDelete, "/chrome/profile/"+name, "removing chrome profile", nil, "chrome profile "+args[0]+" removed")
 	},
 }
 
@@ -134,8 +133,7 @@ var chromeProfileListCmd = &cobra.Command{
 			return err
 		}
 		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(body)
-			return err
+			return writeJSONBody(cmd, body)
 		}
 		return writeChromeProfiles(body, cmd.OutOrStdout())
 	},
@@ -159,8 +157,7 @@ var chromeStartCmd = &cobra.Command{
 			return err
 		}
 		if jsonOutput {
-			_, err = cmd.OutOrStdout().Write(response)
-			return err
+			return writeJSONBody(cmd, response)
 		}
 		var result struct {
 			Profile string `json:"profile"`
@@ -200,7 +197,7 @@ func runChromePathCommand(cmd *cobra.Command, method, operation, confirmation st
 	if err != nil {
 		return fmt.Errorf("encoding chrome path request: %w", err)
 	}
-	return runChromeMutation(cmd, method, "/chrome/path", operation, body, confirmation)
+	return runMutation(cmd, method, "/chrome/path", operation, body, confirmation)
 }
 
 // instanceOS reads the instance machine's operating system from its status.
@@ -219,19 +216,6 @@ func instanceOS(cmd *cobra.Command) (string, error) {
 		return "", errors.New("the instance does not report its operating system: pass --os")
 	}
 	return status.OS, nil
-}
-
-func runChromeMutation(cmd *cobra.Command, method, path, operation string, body []byte, confirmation string) error {
-	response, err := runControlRequest(cmd, method, path, operation, body)
-	if err != nil {
-		return err
-	}
-	if jsonOutput {
-		_, err = cmd.OutOrStdout().Write(response)
-	} else {
-		_, err = fmt.Fprintln(cmd.ErrOrStderr(), confirmation)
-	}
-	return err
 }
 
 func writeChromePaths(body []byte, stdout io.Writer) error {

@@ -1,17 +1,12 @@
 package main
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"os/signal"
 	"strings"
-	"syscall"
 
 	"github.com/spf13/cobra"
 )
@@ -108,9 +103,9 @@ var testCaseListCmd = &cobra.Command{
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		if testCaseListFull {
-			return runTestCaseCommand(cmd, http.MethodGet, "/test-case?full=1", "listing test cases", "list-full", testCaseRequest{})
+			return runTestCaseCommand(cmd, http.MethodGet, "/test-case?full=1", "listing test cases", "list-full", nil)
 		}
-		return runTestCaseCommand(cmd, http.MethodGet, "/test-case", "listing test cases", "list", testCaseRequest{})
+		return runTestCaseCommand(cmd, http.MethodGet, "/test-case", "listing test cases", "list", nil)
 	},
 }
 
@@ -123,7 +118,7 @@ var testCaseGetCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		return runTestCaseCommand(cmd, http.MethodGet, path, "getting test case", "get", testCaseRequest{})
+		return runTestCaseCommand(cmd, http.MethodGet, path, "getting test case", "get", nil)
 	},
 }
 
@@ -132,7 +127,7 @@ var testCaseChecklistCmd = &cobra.Command{
 	Short: "List predefined test cases",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
-		return runTestCaseCommand(cmd, http.MethodGet, "/test-case/checklist", "listing test case checklist", "checklist", testCaseRequest{})
+		return runTestCaseCommand(cmd, http.MethodGet, "/test-case/checklist", "listing test case checklist", "checklist", nil)
 	},
 }
 
@@ -180,7 +175,7 @@ var testCaseDeleteCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		return runTestCaseCommand(cmd, http.MethodDelete, path, "deleting test case", "delete", testCaseRequest{})
+		return runTestCaseCommand(cmd, http.MethodDelete, path, "deleting test case", "delete", nil)
 	},
 }
 
@@ -203,15 +198,27 @@ var testCaseUnlinkCmd = &cobra.Command{
 }
 
 func runTrafficMembershipCommand(cmd *cobra.Command, resource, parentID, requestID string, link bool) error {
-	ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
-	response, err := controlTrafficMembership(ctx, jsonOutput, resource, parentID, requestID, link)
+	parent, err := parseServiceID(parentID)
+	if err != nil {
+		return err
+	}
+	method, path, operation := http.MethodPost, "/"+resource+"/"+parent+"/traffic", "linking request"
+	var payload any = struct {
+		ID string `json:"id"`
+	}{ID: requestID}
+	if !link {
+		request, err := parseServiceID(requestID)
+		if err != nil {
+			return err
+		}
+		method, path, operation, payload = http.MethodDelete, path+"/"+request, "unlinking request", nil
+	}
+	response, err := runEntityRequest(cmd, method, path, operation, "traffic link", payload, rejectInstanceStatus)
 	if err != nil {
 		return err
 	}
 	if jsonOutput {
-		_, err = cmd.OutOrStdout().Write(response)
-		return err
+		return writeJSONBody(cmd, response)
 	}
 	action := "unlinked"
 	preposition := "from"
@@ -227,65 +234,13 @@ func runTrafficMembershipCommand(cmd *cobra.Command, resource, parentID, request
 	return err
 }
 
-func controlTrafficMembership(ctx context.Context, asJSON bool, resource, parentID, requestID string, link bool) ([]byte, error) {
-	parent, err := parseServiceID(parentID)
-	if err != nil {
-		return nil, err
-	}
-	method := http.MethodDelete
-	path := "/" + resource + "/" + parent + "/traffic/"
-	operation := "unlinking request"
-	var body io.Reader
-	if link {
-		method = http.MethodPost
-		path = "/" + resource + "/" + parent + "/traffic"
-		operation = "linking request"
-		encoded, err := json.Marshal(struct {
-			ID string `json:"id"`
-		}{ID: requestID})
-		if err != nil {
-			return nil, fmt.Errorf("encoding traffic link: %w", err)
-		}
-		body = bytes.NewReader(encoded)
-	} else {
-		request, err := parseServiceID(requestID)
-		if err != nil {
-			return nil, err
-		}
-		path += request
-	}
-	response, err := callInstance(ctx, method, path, "application/json", body)
-	if err != nil {
-		return nil, err
-	}
-	if err := rejectInstanceStatus(operation, response, asJSON); err != nil {
-		return nil, err
-	}
-	return response.Body, nil
-}
-
-func runTestCaseCommand(cmd *cobra.Command, method, path, operation, action string, payload testCaseRequest) error {
-	ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
-	var requestBody io.Reader
-	if method == http.MethodPost {
-		encoded, err := json.Marshal(payload)
-		if err != nil {
-			return fmt.Errorf("encoding test case request: %w", err)
-		}
-		requestBody = bytes.NewReader(encoded)
-	}
-	called, err := callInstance(ctx, method, path, "application/json", requestBody)
+func runTestCaseCommand(cmd *cobra.Command, method, path, operation, action string, payload any) error {
+	response, err := runEntityRequest(cmd, method, path, operation, "test case request", payload, rejectInstanceStatus)
 	if err != nil {
 		return err
 	}
-	if err := rejectInstanceStatus(operation, called, jsonOutput); err != nil {
-		return err
-	}
-	response := called.Body
 	if jsonOutput {
-		_, err = cmd.OutOrStdout().Write(response)
-		return err
+		return writeJSONBody(cmd, response)
 	}
 	if action == "list" || action == "list-full" {
 		return writeTestCaseListHuman(response, cmd.OutOrStdout(), action == "list-full")

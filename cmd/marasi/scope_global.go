@@ -142,7 +142,7 @@ scope global list gives them.`,
 		if err != nil {
 			return err
 		}
-		return writeScopeMutationResult(cmd, response, "built-in global scope rules reset")
+		return writeConfirmation(cmd, response, "built-in global scope rules reset\n")
 	},
 }
 

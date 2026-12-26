@@ -1,15 +1,11 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"os/signal"
-	"syscall"
 
 	"github.com/spf13/cobra"
 )
@@ -97,9 +93,9 @@ var findingListCmd = &cobra.Command{
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		if findingListFull {
-			return runFindingCommand(cmd, http.MethodGet, "/finding?full=1", "listing findings", "list-full", findingRequest{})
+			return runFindingCommand(cmd, http.MethodGet, "/finding?full=1", "listing findings", "list-full", nil)
 		}
-		return runFindingCommand(cmd, http.MethodGet, "/finding", "listing findings", "list", findingRequest{})
+		return runFindingCommand(cmd, http.MethodGet, "/finding", "listing findings", "list", nil)
 	},
 }
 
@@ -112,7 +108,7 @@ var findingGetCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		return runFindingCommand(cmd, http.MethodGet, path, "getting finding", "get", findingRequest{})
+		return runFindingCommand(cmd, http.MethodGet, path, "getting finding", "get", nil)
 	},
 }
 
@@ -183,7 +179,7 @@ var findingDeleteCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		return runFindingCommand(cmd, http.MethodDelete, path, "deleting finding", "delete", findingRequest{})
+		return runFindingCommand(cmd, http.MethodDelete, path, "deleting finding", "delete", nil)
 	},
 }
 
@@ -228,38 +224,24 @@ func applyFindingCreateFlags(cmd *cobra.Command, request *findingRequest) {
 	request.Requests = findingCreateRequests
 }
 
-func runFindingCommand(cmd *cobra.Command, method, path, operation, human string, payload findingRequest) error {
-	ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
-	var requestBody io.Reader
-	if method == http.MethodPost {
-		encoded, err := json.Marshal(payload)
-		if err != nil {
-			return fmt.Errorf("encoding finding request: %w", err)
-		}
-		requestBody = bytes.NewReader(encoded)
-	}
-	response, err := callInstance(ctx, method, path, "application/json", requestBody)
+func runFindingCommand(cmd *cobra.Command, method, path, operation, human string, payload any) error {
+	body, err := runEntityRequest(cmd, method, path, operation, "finding request", payload, rejectInstanceStatus)
 	if err != nil {
 		return err
 	}
-	if err := rejectInstanceStatus(operation, response, jsonOutput); err != nil {
-		return err
-	}
 	if jsonOutput {
-		_, err = cmd.OutOrStdout().Write(response.Body)
-		return err
+		return writeJSONBody(cmd, body)
 	}
 	if human == "list" || human == "list-full" {
-		return writeFindingListHuman(response.Body, cmd.OutOrStdout(), human == "list-full")
+		return writeFindingListHuman(body, cmd.OutOrStdout(), human == "list-full")
 	}
 	if human == "get" {
-		return writeFindingGetHuman(response.Body, cmd.OutOrStdout())
+		return writeFindingGetHuman(body, cmd.OutOrStdout())
 	}
 	var result struct {
 		ID string `json:"id"`
 	}
-	if err := json.Unmarshal(response.Body, &result); err != nil || result.ID == "" {
+	if err := json.Unmarshal(body, &result); err != nil || result.ID == "" {
 		return errors.New("decoding finding response")
 	}
 	_, err = fmt.Fprintf(cmd.ErrOrStderr(), "finding %s %sd successfully\n", result.ID, human)
@@ -290,7 +272,7 @@ func writeFindingListHuman(body []byte, stdout io.Writer, full bool) error {
 	}
 	table := newListTable(stdout, headers...)
 	for _, item := range response.Items {
-		cells := []any{item.ID, truncateDisplay(item.Title, trafficPathDisplayLimit), item.Severity, findingTestCaseText(item.TestCaseID), item.CVSSScore, item.CreatedAt}
+		cells := []any{item.ID, truncateDisplay(item.Title, trafficPathDisplayLimit), item.Severity, optionalString(item.TestCaseID), item.CVSSScore, item.CreatedAt}
 		if full {
 			cells = append(cells, len(item.Items), len(item.Artifacts))
 		}
@@ -314,13 +296,6 @@ func writeFindingGetHuman(body []byte, stdout io.Writer) error {
 	if err := json.Unmarshal(body, &response); err != nil {
 		return fmt.Errorf("decoding finding: %w", err)
 	}
-	_, err := fmt.Fprintf(stdout, "id: %s\ntest_case_id: %s\ntitle: %s\nseverity: %s\ncvss_vector: %s\ncvss_score: %g\nwriteup: %s\ntreatment_plan: %s\ncreated_at: %s\n", response.ID, findingTestCaseText(response.TestCaseID), response.Title, response.Severity, response.CVSSVector, response.CVSSScore, response.WriteUp, response.TreatmentPlan, response.CreatedAt)
+	_, err := fmt.Fprintf(stdout, "id: %s\ntest_case_id: %s\ntitle: %s\nseverity: %s\ncvss_vector: %s\ncvss_score: %g\nwriteup: %s\ntreatment_plan: %s\ncreated_at: %s\n", response.ID, optionalString(response.TestCaseID), response.Title, response.Severity, response.CVSSVector, response.CVSSScore, response.WriteUp, response.TreatmentPlan, response.CreatedAt)
 	return err
-}
-
-func findingTestCaseText(id *string) string {
-	if id == nil {
-		return ""
-	}
-	return *id
 }

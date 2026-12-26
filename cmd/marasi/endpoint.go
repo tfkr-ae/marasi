@@ -18,7 +18,7 @@ const (
 
 // instanceEndpoint is the service instance a command talks to. Every command
 // reaches its instance through one, so a new way to reach an instance is
-// added in resolveInstanceEndpoint and nowhere else.
+// added in this file and chosen in prepareInstancePath.
 type instanceEndpoint struct {
 	label   string           // how messages name the instance, such as "instance work is not running"
 	path    string           // instance path under the config dir, empty for a remote endpoint; the socket, lock and log names extend it

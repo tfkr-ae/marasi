@@ -133,7 +133,7 @@ var upstreamAddCmd = &cobra.Command{
 		if err != nil {
 			return fmt.Errorf("encoding upstream proxy request: %w", err)
 		}
-		return runUpstreamProxyMutation(cmd, http.MethodPost, "/upstream-proxy", "adding upstream proxy", body, "upstream proxy "+args[0]+" added")
+		return runMutation(cmd, http.MethodPost, "/upstream-proxy", "adding upstream proxy", body, "upstream proxy "+args[0]+" added")
 	},
 }
 
@@ -162,7 +162,7 @@ var upstreamUpdateCmd = &cobra.Command{
 		if err != nil {
 			return fmt.Errorf("encoding upstream proxy request: %w", err)
 		}
-		return runUpstreamProxyMutation(cmd, http.MethodPost, "/upstream-proxy/"+url.PathEscape(args[0]), "updating upstream proxy", body, "upstream proxy "+args[0]+" updated")
+		return runMutation(cmd, http.MethodPost, "/upstream-proxy/"+url.PathEscape(args[0]), "updating upstream proxy", body, "upstream proxy "+args[0]+" updated")
 	},
 }
 
@@ -171,7 +171,7 @@ var upstreamRemoveCmd = &cobra.Command{
 	Short: "Remove an upstream proxy",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return runUpstreamProxyMutation(cmd, http.MethodDelete, "/upstream-proxy/"+url.PathEscape(args[0]), "removing upstream proxy", nil, "upstream proxy "+args[0]+" removed")
+		return runMutation(cmd, http.MethodDelete, "/upstream-proxy/"+url.PathEscape(args[0]), "removing upstream proxy", nil, "upstream proxy "+args[0]+" removed")
 	},
 }
 
@@ -201,7 +201,7 @@ every request until you select a listed one or --none.`,
 		if err != nil {
 			return fmt.Errorf("encoding upstream proxy selection: %w", err)
 		}
-		return runUpstreamProxyMutation(cmd, http.MethodPut, "/upstream-proxy-selection", "selecting upstream proxy", body, confirmation)
+		return runMutation(cmd, http.MethodPut, "/upstream-proxy-selection", "selecting upstream proxy", body, confirmation)
 	},
 }
 
@@ -212,18 +212,6 @@ func readUpstreamProxyCA(path string) (string, error) {
 		return "", fmt.Errorf("reading CA file: %w", err)
 	}
 	return string(data), nil
-}
-
-func runUpstreamProxyMutation(cmd *cobra.Command, method, path, operation string, body []byte, confirmation string) error {
-	response, err := runControlRequest(cmd, method, path, operation, body)
-	if err != nil {
-		return err
-	}
-	if jsonOutput {
-		return writeJSONBody(cmd, response)
-	}
-	_, err = fmt.Fprintln(cmd.ErrOrStderr(), confirmation)
-	return err
 }
 
 // writeUpstreamProxies prints the list with the open project's selection
