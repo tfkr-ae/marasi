@@ -31,7 +31,6 @@ func (h *Header) RemoveConnectionOptions(keepUpgrade bool) {
 		}
 	}
 	if upgrade != "" && !h.Has("Upgrade") {
-		named = append(named, "upgrade")
 		upgrade = ""
 	}
 	fields := make([]Field, 0, len(h.Fields))

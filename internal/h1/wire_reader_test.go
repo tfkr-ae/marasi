@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"testing/iotest"
 )
 
 func TestWireReader(t *testing.T) {
@@ -30,7 +31,7 @@ func TestWireReader(t *testing.T) {
 	for _, tt := range tests {
 		t.Run("should give "+tt.name+" exactly as on the wire and stop where ReadBody stops", func(t *testing.T) {
 			br := bufio.NewReader(strings.NewReader(tt.input))
-			got, err := io.ReadAll(iotestOneByte{NewWireReader(br, tt.framing)})
+			got, err := io.ReadAll(iotest.OneByteReader(NewWireReader(br, tt.framing)))
 			if string(got) != tt.body || !errors.Is(err, tt.err) {
 				t.Fatalf("wanted:\n%q %v\ngot:\n%q %v", tt.body, tt.err, got, err)
 			}
@@ -56,14 +57,4 @@ func TestWireReader(t *testing.T) {
 			t.Fatalf("wanted a bad chunk size framing error\ngot:\n%v", err)
 		}
 	})
-}
-
-// iotestOneByte reads one byte at a time, as a slow peer sends.
-type iotestOneByte struct{ r io.Reader }
-
-func (o iotestOneByte) Read(p []byte) (int, error) {
-	if len(p) == 0 {
-		return 0, nil
-	}
-	return o.r.Read(p[:1])
 }

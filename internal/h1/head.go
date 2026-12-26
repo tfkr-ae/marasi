@@ -156,12 +156,12 @@ func (h *ResponseHead) WriteTo(w io.Writer) (int64, error) {
 
 // Bytes returns the head as WriteTo would write it.
 func (h *RequestHead) Bytes() []byte {
-	return appendParts(nil, h.Lead, h.Line, h.Header)
+	return appendParts(h.Lead, h.Line, h.Header)
 }
 
 // Bytes returns the head as WriteTo would write it.
 func (h *ResponseHead) Bytes() []byte {
-	return appendParts(nil, nil, h.Line, h.Header)
+	return appendParts(nil, h.Line, h.Header)
 }
 
 // SetTarget sets the request target and rebuilds the request line around it,
@@ -194,12 +194,12 @@ func (h *ResponseHead) Clone() *ResponseHead {
 }
 
 func writeParts(w io.Writer, lead, line []byte, header Header) (int64, error) {
-	n, err := w.Write(appendParts(nil, lead, line, header))
+	n, err := w.Write(appendParts(lead, line, header))
 	return int64(n), err
 }
 
-func appendParts(b, lead, line []byte, header Header) []byte {
-	b = slices.Grow(b, len(lead)+len(line)+header.size())
+func appendParts(lead, line []byte, header Header) []byte {
+	b := make([]byte, 0, len(lead)+len(line)+header.size())
 	b = append(b, lead...)
 	b = append(b, line...)
 	return header.appendTo(b)

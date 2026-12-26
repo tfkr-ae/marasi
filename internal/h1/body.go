@@ -25,24 +25,11 @@ const readStep = 32 << 10
 type Chunk struct {
 	// Line is the chunk size line with its extensions and line end.
 	Line []byte
-	// Size is the size Line declares.
-	Size int64
-	// Data is the chunk's data. It is shorter than Size only in a body cut
-	// short.
+	// Data is the chunk's data. It is shorter than Line declares only in a
+	// body cut short.
 	Data []byte
 	// End is the line end after the data.
 	End []byte
-}
-
-// Ext returns the chunk extensions as written, from the first ';' or the
-// whitespace before it, without the line end.
-func (c Chunk) Ext() string {
-	line := trimEOL(c.Line)
-	i := 0
-	for i < len(line) && isHex(line[i]) {
-		i++
-	}
-	return string(line[i:])
 }
 
 // Body is a message body as it was on the wire.
@@ -56,7 +43,7 @@ type Body struct {
 	// the section's ending empty line arrives.
 	Trailer Header
 	// Tail holds bytes of a chunked body cut short in the middle of a chunk
-	// size line, a chunk's line end or a trailer line.
+	// size line or a trailer line.
 	Tail []byte
 }
 
@@ -148,7 +135,6 @@ func readN(br *bufio.Reader, buf []byte, n int64) ([]byte, error) {
 type chunkSpan struct {
 	line, end, stop int
 	data, dataStop  int
-	size            int64
 }
 
 // readChunked reads chunks into two buffers, one for framing bytes and one
@@ -179,7 +165,6 @@ func readChunked(br *bufio.Reader, b *Body) error {
 				tail = sp.line
 				return &FramingError{Cause: CauseBadChunkSize, Detail: fmt.Sprintf("%q", trimEOL(wire[sp.line:]))}
 			}
-			sp.size = size
 			sp.data = len(data)
 			sp.end = len(wire)
 			if size == 0 {
@@ -216,7 +201,6 @@ func readChunked(br *bufio.Reader, b *Body) error {
 		for i, sp := range spans {
 			c := Chunk{
 				Line: wire[sp.line:sp.end:sp.end],
-				Size: sp.size,
 			}
 			if sp.dataStop > sp.data {
 				c.Data = data[sp.data:sp.dataStop:sp.dataStop]
