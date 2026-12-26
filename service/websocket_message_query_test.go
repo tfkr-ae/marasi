@@ -220,15 +220,7 @@ func (p *wsQueryProject) getMessages(t *testing.T, connID uuid.UUID, rawQuery st
 	if rawQuery != "" {
 		path += "?" + rawQuery
 	}
-	w := httptest.NewRecorder()
-	p.server.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
-	var page webSocketMessageList
-	if w.Code == http.StatusOK {
-		if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
-			t.Fatalf("decoding response for %s: %v\nbody: %s", path, err, w.Body.String())
-		}
-	}
-	return w, page
+	return requestJSON[webSocketMessageList](t, p.server, http.MethodGet, path, "")
 }
 
 func (p *wsQueryProject) namesOf(items []webSocketMessageResponse) []string {

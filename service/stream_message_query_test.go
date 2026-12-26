@@ -260,15 +260,7 @@ func (p *streamQueryProject) getMessages(t *testing.T, pairID uuid.UUID, rawQuer
 	if rawQuery != "" {
 		target += "?" + rawQuery
 	}
-	w := httptest.NewRecorder()
-	p.server.ServeHTTP(w, httptest.NewRequest(http.MethodGet, target, nil))
-	var page streamMessagePage
-	if w.Code == http.StatusOK {
-		if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
-			t.Fatalf("decoding response %q: %v", w.Body.String(), err)
-		}
-	}
-	return w, page
+	return requestJSON[streamMessagePage](t, p.server, http.MethodGet, target, "")
 }
 
 func (p *streamQueryProject) namesOf(items []streamMessagePageItem) []string {

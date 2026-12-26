@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -205,38 +204,14 @@ func setupReportingQueryProject(t *testing.T) *reportingQueryProject {
 
 func (p *reportingQueryProject) listTraffic(t *testing.T, query string) (*httptest.ResponseRecorder, []string) {
 	t.Helper()
-	resp := httptest.NewRecorder()
-	target := "/traffic?q=" + url.QueryEscape(query)
-	p.server.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, target, nil))
-	if resp.Code != http.StatusOK {
-		return resp, nil
-	}
-	var body trafficPageBody
-	if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
-		t.Fatalf("decoding /traffic body: %v", err)
-	}
-	// /traffic returns items oldest-first on the page.
-	names := make([]string, 0, len(body.Items))
-	for _, item := range body.Items {
-		for name, id := range p.pairs {
-			if id == item.ID {
-				names = append(names, name)
-				break
-			}
-		}
-	}
-	return resp, names
+	return listTrafficNames(t, p.server, p.pairs, query)
 }
 
 func TestTrafficReportingQuery_BareText(t *testing.T) {
 	t.Parallel()
 	p := setupReportingQueryProject(t)
 
-	tests := []struct {
-		name  string
-		query string
-		want  []string // oldest-first as returned by GET /traffic
-	}{
+	tests := []trafficQueryTest{
 		{name: "finding title case-insensitive", query: `"idor on account"`, want: []string{"a", "c"}},
 		{name: "finding writeup", query: `"cve-2026-4242"`, want: []string{"a", "c"}},
 		{name: "finding treatment_plan", query: `"tenant ownership"`, want: []string{"a", "c"}},
@@ -250,17 +225,7 @@ func TestTrafficReportingQuery_BareText(t *testing.T) {
 		{name: "unlinked finding never matches", query: `"orphanfinding"`, want: []string{}},
 		{name: "unlinked test case never matches", query: `"orphantestcase"`, want: []string{}},
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			resp, got := p.listTraffic(t, tc.query)
-			if resp.Code != http.StatusOK {
-				t.Fatalf("GET /traffic?q=%s\nwanted: 200\ngot: %d %s", tc.query, resp.Code, resp.Body)
-			}
-			if !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("GET /traffic?q=%s\nwanted: %v\ngot: %v", tc.query, tc.want, got)
-			}
-		})
-	}
+	checkTrafficQueries(t, p.server, p.pairs, tests)
 
 	t.Run("should enforce 3-character minimum on bare text", func(t *testing.T) {
 		resp, _ := p.listTraffic(t, `"v2"`)
@@ -352,11 +317,7 @@ func TestTrafficReportingQuery_FindingFields(t *testing.T) {
 	t.Parallel()
 	p := setupReportingQueryProject(t)
 
-	tests := []struct {
-		name  string
-		query string
-		want  []string // oldest-first
-	}{
+	tests := []trafficQueryTest{
 		// finding:"..." text search (no 3-char minimum)
 		{name: "finding text title case-insensitive", query: `finding:"idor"`, want: []string{"a", "c"}},
 		{name: "finding text writeup", query: `finding:"cross-tenant"`, want: []string{"a", "c"}},
@@ -407,30 +368,17 @@ func TestTrafficReportingQuery_FindingFields(t *testing.T) {
 		{name: "OR across regex finding and host", query: `regex(finding, "C\\d") OR host = "delta.example.com"`, want: []string{"b", "c", "d"}},
 		{name: "OR with negated severity keeps non-union semantics", query: `finding.severity != "high" OR host = "alpha.example.com"`, want: []string{"a", "b", "d", "e"}},
 	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			q := p.expand(tc.query)
-			resp, got := p.listTraffic(t, q)
-			if resp.Code != http.StatusOK {
-				t.Fatalf("GET /traffic?q=%s\nwanted: 200\ngot: %d %s", q, resp.Code, resp.Body)
-			}
-			if !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("GET /traffic?q=%s\nwanted: %v\ngot: %v", q, tc.want, got)
-			}
-		})
+	for i := range tests {
+		tests[i].query = p.expand(tests[i].query)
 	}
+	checkTrafficQueries(t, p.server, p.pairs, tests)
 }
 
 func TestTrafficReportingQuery_TestCaseFields(t *testing.T) {
 	t.Parallel()
 	p := setupReportingQueryProject(t)
 
-	tests := []struct {
-		name  string
-		query string
-		want  []string // oldest-first
-	}{
+	tests := []trafficQueryTest{
 		// test_case:"..." text search (no 3-char minimum)
 		{name: "test_case text title case-insensitive", query: `test_case:"oauth"`, want: []string{"b", "d"}},
 		{name: "test_case text description", query: `test_case:"rbac isolation"`, want: []string{"a"}},
@@ -480,17 +428,8 @@ func TestTrafficReportingQuery_TestCaseFields(t *testing.T) {
 		{name: "OR across test_case.category and host", query: `test_case.category = "Authorization" OR host = "epsilon.example.com"`, want: []string{"a", "e"}},
 		{name: "OR across regex test_case.tags and test_case text", query: `regex(test_case.tags, "^v2$") OR test_case:"Cookie"`, want: []string{"b", "c", "d"}},
 	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			q := p.expand(tc.query)
-			resp, got := p.listTraffic(t, q)
-			if resp.Code != http.StatusOK {
-				t.Fatalf("GET /traffic?q=%s\nwanted: 200\ngot: %d %s", q, resp.Code, resp.Body)
-			}
-			if !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("GET /traffic?q=%s\nwanted: %v\ngot: %v", q, tc.want, got)
-			}
-		})
+	for i := range tests {
+		tests[i].query = p.expand(tests[i].query)
 	}
+	checkTrafficQueries(t, p.server, p.pairs, tests)
 }

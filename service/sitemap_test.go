@@ -26,27 +26,13 @@ type sitemapBody struct {
 // capture writes one responded pair to the project.
 func (p *trafficListProject) capture(t *testing.T, host, path, contentType string, status int) {
 	t.Helper()
-	id := uuid.Must(uuid.NewV7())
-	now := time.Now()
-	if err := p.repo.InsertRequest(&domain.ProxyRequest{ID: id, Scheme: "https", Method: "GET", Host: host, Path: path, Raw: []byte("GET / HTTP/1.1\r\n\r\n"), Metadata: map[string]any{}, RequestedAt: now}); err != nil {
-		t.Fatalf("inserting request: %v", err)
-	}
-	if err := p.repo.InsertResponse(&domain.ProxyResponse{ID: id, Status: "x", StatusCode: status, ContentType: contentType, Raw: []byte{}, Metadata: map[string]any{}, RespondedAt: now}); err != nil {
-		t.Fatalf("inserting response: %v", err)
-	}
+	p.insertPair(t, domain.ProxyRequest{Host: host, Path: path, Raw: []byte("GET / HTTP/1.1\r\n\r\n")},
+		domain.ProxyResponse{Status: "x", StatusCode: status, ContentType: contentType})
 }
 
 func (p *trafficListProject) sitemap(t *testing.T, query string) (*httptest.ResponseRecorder, sitemapBody) {
 	t.Helper()
-	response := httptest.NewRecorder()
-	p.server.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/traffic/sitemap"+query, nil))
-	var body sitemapBody
-	if response.Code == http.StatusOK {
-		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
-			t.Fatalf("decoding body: %v", err)
-		}
-	}
-	return response, body
+	return requestJSON[sitemapBody](t, p.server, http.MethodGet, "/traffic/sitemap"+query, "")
 }
 
 func formatSitemapItems(items []domain.SitemapChild) string {

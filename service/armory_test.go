@@ -859,6 +859,17 @@ func requestControlAPI(server *Server, method, path, body string) *httptest.Resp
 	return response
 }
 
+// requestJSON serves one control API request and decodes a 200 body into a T.
+func requestJSON[T any](t *testing.T, server *Server, method, path, body string) (*httptest.ResponseRecorder, T) {
+	t.Helper()
+	response := requestControlAPI(server, method, path, body)
+	var decoded T
+	if response.Code == http.StatusOK {
+		decodeResponse(t, response, &decoded)
+	}
+	return response, decoded
+}
+
 func sendControlRequest(t *testing.T, method, url, body string) *http.Response {
 	t.Helper()
 	request, err := http.NewRequest(method, url, strings.NewReader(body))

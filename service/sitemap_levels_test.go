@@ -34,15 +34,7 @@ type sitemapLevelsBody struct {
 
 func (p *trafficListProject) sitemapLevels(t *testing.T, body string) (*httptest.ResponseRecorder, sitemapLevelsBody) {
 	t.Helper()
-	response := httptest.NewRecorder()
-	p.server.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/traffic/sitemap/levels", strings.NewReader(body)))
-	var decoded sitemapLevelsBody
-	if response.Code == http.StatusOK {
-		if err := json.Unmarshal(response.Body.Bytes(), &decoded); err != nil {
-			t.Fatalf("decoding body: %v", err)
-		}
-	}
-	return response, decoded
+	return requestJSON[sitemapLevelsBody](t, p.server, http.MethodPost, "/traffic/sitemap/levels", body)
 }
 
 func formatSitemapLevels(body sitemapLevelsBody) string {

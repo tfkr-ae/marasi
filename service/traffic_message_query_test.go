@@ -200,19 +200,20 @@ func setupMessageQueryProject(t *testing.T) *messageQueryProject {
 
 func (p *messageQueryProject) listTraffic(t *testing.T, query string) (*httptest.ResponseRecorder, []string) {
 	t.Helper()
-	resp := httptest.NewRecorder()
-	target := "/traffic?q=" + url.QueryEscape(query)
-	p.server.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, target, nil))
+	return listTrafficNames(t, p.server, p.pairs, query)
+}
+
+// listTrafficNames lists the traffic query selects and returns the names
+// pairs gives its items, oldest first.
+func listTrafficNames(t *testing.T, server *Server, pairs map[string]uuid.UUID, query string) (*httptest.ResponseRecorder, []string) {
+	t.Helper()
+	resp, body := requestJSON[trafficPageBody](t, server, http.MethodGet, "/traffic?q="+url.QueryEscape(query), "")
 	if resp.Code != http.StatusOK {
 		return resp, nil
 	}
-	var body trafficPageBody
-	if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
-		t.Fatalf("decoding /traffic body: %v", err)
-	}
 	names := make([]string, 0, len(body.Items))
 	for _, item := range body.Items {
-		for name, id := range p.pairs {
+		for name, id := range pairs {
 			if id == item.ID {
 				names = append(names, name)
 				break
@@ -222,42 +223,21 @@ func (p *messageQueryProject) listTraffic(t *testing.T, query string) (*httptest
 	return resp, names
 }
 
-func TestTrafficMessageQuery_WebSocketConnection(t *testing.T) {
-	t.Parallel()
-	p := setupMessageQueryProject(t)
+// trafficQueryTest is a traffic query and the names of the pairs it lists,
+// oldest first.
+type trafficQueryTest struct {
+	name  string
+	query string
+	want  []string
+}
 
-	allExcept := func(exclude ...string) []string {
-		order := []string{"http", "ws_msgs", "ws_empty", "grpc", "grpcweb", "connect", "sse", "ndjson", "stream_empty"}
-		skip := map[string]bool{}
-		for _, name := range exclude {
-			skip[name] = true
-		}
-		var out []string
-		for _, name := range order {
-			if !skip[name] {
-				out = append(out, name)
-			}
-		}
-		return out
-	}
-
-	tests := []struct {
-		name  string
-		query string
-		want  []string
-	}{
-		{name: "websocket:* matches pairs with a WebSocket connection", query: `websocket:*`, want: []string{"ws_msgs", "ws_empty"}},
-		{name: "NOT websocket:* excludes pairs with a WebSocket connection", query: `NOT websocket:*`, want: allExcept("ws_msgs", "ws_empty")},
-		{name: "websocket = uuid matches owning pair", query: fmt.Sprintf(`websocket = %q`, p.conns["ws_msgs"]), want: []string{"ws_msgs"}},
-		{name: "websocket = empty conn uuid matches owning pair", query: fmt.Sprintf(`websocket = %q`, p.conns["ws_empty"]), want: []string{"ws_empty"}},
-		{name: "websocket != uuid excludes owning pair", query: fmt.Sprintf(`websocket != %q`, p.conns["ws_msgs"]), want: allExcept("ws_msgs")},
-		{name: "websocket = unknown uuid matches none", query: fmt.Sprintf(`websocket = %q`, uuid.Must(uuid.NewV7())), want: []string{}},
-	}
+func checkTrafficQueries(t *testing.T, server *Server, pairs map[string]uuid.UUID, tests []trafficQueryTest) {
+	t.Helper()
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			resp, got := p.listTraffic(t, tc.query)
+			resp, got := listTrafficNames(t, server, pairs, tc.query)
 			if resp.Code != http.StatusOK {
-				t.Fatalf("GET /traffic?q=%s\nwanted: 200\ngot: %d %s", tc.query, resp.Code, resp.Body.String())
+				t.Fatalf("GET /traffic?q=%s\nwanted: 200\ngot: %d %s", tc.query, resp.Code, resp.Body)
 			}
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("GET /traffic?q=%s\nwanted: %v\ngot: %v", tc.query, tc.want, got)
@@ -266,15 +246,43 @@ func TestTrafficMessageQuery_WebSocketConnection(t *testing.T) {
 	}
 }
 
+// allPairsExcept names setupMessageQueryProject's pairs, oldest first,
+// without the excluded ones.
+func allPairsExcept(exclude ...string) []string {
+	order := []string{"http", "ws_msgs", "ws_empty", "grpc", "grpcweb", "connect", "sse", "ndjson", "stream_empty"}
+	skip := map[string]bool{}
+	for _, name := range exclude {
+		skip[name] = true
+	}
+	var out []string
+	for _, name := range order {
+		if !skip[name] {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+func TestTrafficMessageQuery_WebSocketConnection(t *testing.T) {
+	t.Parallel()
+	p := setupMessageQueryProject(t)
+
+	tests := []trafficQueryTest{
+		{name: "websocket:* matches pairs with a WebSocket connection", query: `websocket:*`, want: []string{"ws_msgs", "ws_empty"}},
+		{name: "NOT websocket:* excludes pairs with a WebSocket connection", query: `NOT websocket:*`, want: allPairsExcept("ws_msgs", "ws_empty")},
+		{name: "websocket = uuid matches owning pair", query: fmt.Sprintf(`websocket = %q`, p.conns["ws_msgs"]), want: []string{"ws_msgs"}},
+		{name: "websocket = empty conn uuid matches owning pair", query: fmt.Sprintf(`websocket = %q`, p.conns["ws_empty"]), want: []string{"ws_empty"}},
+		{name: "websocket != uuid excludes owning pair", query: fmt.Sprintf(`websocket != %q`, p.conns["ws_msgs"]), want: allPairsExcept("ws_msgs")},
+		{name: "websocket = unknown uuid matches none", query: fmt.Sprintf(`websocket = %q`, uuid.Must(uuid.NewV7())), want: []string{}},
+	}
+	checkTrafficQueries(t, p.server, p.pairs, tests)
+}
+
 func TestTrafficMessageQuery_BareText(t *testing.T) {
 	t.Parallel()
 	p := setupMessageQueryProject(t)
 
-	tests := []struct {
-		name  string
-		query string
-		want  []string
-	}{
+	tests := []trafficQueryTest{
 		{name: "HTTP body still matches", query: `"plain http"`, want: []string{"http"}},
 		{name: "WebSocket text payload", query: `"subscribe"`, want: []string{"ws_msgs"}},
 		{name: "WebSocket text payload case-insensitive", query: `"SUBSCRIBE"`, want: []string{"ws_msgs"}},
@@ -295,45 +303,16 @@ func TestTrafficMessageQuery_BareText(t *testing.T) {
 		{name: "repeated trigram across WS and gRPC", query: `"aaaaaa"`, want: []string{"ws_msgs", "grpc"}},
 		{name: "repeated trigram longer than stored does not match", query: `"aaaaaaa"`, want: []string{}},
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			resp, got := p.listTraffic(t, tc.query)
-			if resp.Code != http.StatusOK {
-				t.Fatalf("GET /traffic?q=%s\nwanted: 200\ngot: %d %s", tc.query, resp.Code, resp.Body.String())
-			}
-			if !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("GET /traffic?q=%s\nwanted: %v\ngot: %v", tc.query, tc.want, got)
-			}
-		})
-	}
+	checkTrafficQueries(t, p.server, p.pairs, tests)
 }
 
 func TestTrafficMessageQuery_WebSocketMessage(t *testing.T) {
 	t.Parallel()
 	p := setupMessageQueryProject(t)
 
-	allExcept := func(exclude ...string) []string {
-		order := []string{"http", "ws_msgs", "ws_empty", "grpc", "grpcweb", "connect", "sse", "ndjson", "stream_empty"}
-		skip := map[string]bool{}
-		for _, name := range exclude {
-			skip[name] = true
-		}
-		var out []string
-		for _, name := range order {
-			if !skip[name] {
-				out = append(out, name)
-			}
-		}
-		return out
-	}
-
-	tests := []struct {
-		name  string
-		query string
-		want  []string
-	}{
+	tests := []trafficQueryTest{
 		{name: "websocket_message:* matches only pairs with at least one WS message", query: `websocket_message:*`, want: []string{"ws_msgs"}},
-		{name: "NOT websocket_message:* includes ws_empty and non-WS pairs", query: `NOT websocket_message:*`, want: allExcept("ws_msgs")},
+		{name: "NOT websocket_message:* includes ws_empty and non-WS pairs", query: `NOT websocket_message:*`, want: allPairsExcept("ws_msgs")},
 		{name: "websocket_message payload substring", query: `websocket_message:"subscribe"`, want: []string{"ws_msgs"}},
 		{name: "websocket_message UTF-8 binary payload", query: `websocket_message:"binutf8_token"`, want: []string{"ws_msgs"}},
 		{name: "websocket_message opaque binary skipped", query: `websocket_message:"opaquebin"`, want: []string{}},
@@ -343,47 +322,18 @@ func TestTrafficMessageQuery_WebSocketMessage(t *testing.T) {
 		{name: "websocket_message Unicode case fold", query: `websocket_message:"CAFÉ"`, want: []string{"ws_msgs"}},
 		{name: "websocket_message does not match stream messages", query: `websocket_message:"GetUserRequest"`, want: []string{}},
 		{name: "websocket_message does not match HTTP bodies", query: `websocket_message:"plain http"`, want: []string{}},
-		{name: "NOT websocket_message:text excludes matching WS pair", query: `NOT websocket_message:"subscribe"`, want: allExcept("ws_msgs")},
+		{name: "NOT websocket_message:text excludes matching WS pair", query: `NOT websocket_message:"subscribe"`, want: allPairsExcept("ws_msgs")},
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			resp, got := p.listTraffic(t, tc.query)
-			if resp.Code != http.StatusOK {
-				t.Fatalf("GET /traffic?q=%s\nwanted: 200\ngot: %d %s", tc.query, resp.Code, resp.Body.String())
-			}
-			if !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("GET /traffic?q=%s\nwanted: %v\ngot: %v", tc.query, tc.want, got)
-			}
-		})
-	}
+	checkTrafficQueries(t, p.server, p.pairs, tests)
 }
 
 func TestTrafficMessageQuery_StreamMessage(t *testing.T) {
 	t.Parallel()
 	p := setupMessageQueryProject(t)
 
-	allExcept := func(exclude ...string) []string {
-		order := []string{"http", "ws_msgs", "ws_empty", "grpc", "grpcweb", "connect", "sse", "ndjson", "stream_empty"}
-		skip := map[string]bool{}
-		for _, name := range exclude {
-			skip[name] = true
-		}
-		var out []string
-		for _, name := range order {
-			if !skip[name] {
-				out = append(out, name)
-			}
-		}
-		return out
-	}
-
-	tests := []struct {
-		name  string
-		query string
-		want  []string
-	}{
+	tests := []trafficQueryTest{
 		{name: "stream_message:* matches only pairs with at least one stream message", query: `stream_message:*`, want: []string{"grpc", "grpcweb", "connect", "sse", "ndjson"}},
-		{name: "NOT stream_message:* includes stream_empty and non-stream pairs", query: `NOT stream_message:*`, want: allExcept("grpc", "grpcweb", "connect", "sse", "ndjson")},
+		{name: "NOT stream_message:* includes stream_empty and non-stream pairs", query: `NOT stream_message:*`, want: allPairsExcept("grpc", "grpcweb", "connect", "sse", "ndjson")},
 		{name: "stream_message gRPC protobuf text form", query: `stream_message:"GetUserRequest"`, want: []string{"grpc"}},
 		{name: "stream_message gRPC metadata", query: `stream_message:"grpcmeta"`, want: []string{"grpc"}},
 		{name: "stream_message decoded compressed protobuf", query: `stream_message:"ProtoResponseDecoded"`, want: []string{"grpc"}},
@@ -398,19 +348,9 @@ func TestTrafficMessageQuery_StreamMessage(t *testing.T) {
 		{name: "stream_message repeated trigram miss", query: `stream_message:"aaaaaaa"`, want: []string{}},
 		{name: "stream_message does not match WS messages", query: `stream_message:"subscribe"`, want: []string{}},
 		{name: "stream_message does not match HTTP bodies", query: `stream_message:"plain http"`, want: []string{}},
-		{name: "NOT stream_message:text excludes matching stream pair", query: `NOT stream_message:"GetUserRequest"`, want: allExcept("grpc")},
+		{name: "NOT stream_message:text excludes matching stream pair", query: `NOT stream_message:"GetUserRequest"`, want: allPairsExcept("grpc")},
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			resp, got := p.listTraffic(t, tc.query)
-			if resp.Code != http.StatusOK {
-				t.Fatalf("GET /traffic?q=%s\nwanted: 200\ngot: %d %s", tc.query, resp.Code, resp.Body.String())
-			}
-			if !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("GET /traffic?q=%s\nwanted: %v\ngot: %v", tc.query, tc.want, got)
-			}
-		})
-	}
+	checkTrafficQueries(t, p.server, p.pairs, tests)
 }
 
 func TestTrafficMessageQuery_ValidationErrors(t *testing.T) {
@@ -497,26 +437,7 @@ func TestTrafficMessageQuery_Regex(t *testing.T) {
 	t.Parallel()
 	p := setupMessageQueryProject(t)
 
-	allExcept := func(exclude ...string) []string {
-		order := []string{"http", "ws_msgs", "ws_empty", "grpc", "grpcweb", "connect", "sse", "ndjson", "stream_empty"}
-		skip := map[string]bool{}
-		for _, name := range exclude {
-			skip[name] = true
-		}
-		var out []string
-		for _, name := range order {
-			if !skip[name] {
-				out = append(out, name)
-			}
-		}
-		return out
-	}
-
-	tests := []struct {
-		name  string
-		query string
-		want  []string
-	}{
+	tests := []trafficQueryTest{
 		{name: "regex websocket_message payload match", query: `regex(websocket_message, "user_\\d+")`, want: []string{"ws_msgs"}},
 		{name: "regex websocket_message RE2 rejects trigram false positive", query: `regex(websocket_message, "user_\\d{4}")`, want: []string{}},
 		{name: "regex websocket_message case-sensitive miss", query: `regex(websocket_message, "USER_\\d+")`, want: []string{}},
@@ -525,7 +446,7 @@ func TestTrafficMessageQuery_Regex(t *testing.T) {
 		{name: "regex websocket_message metadata match", query: `regex(websocket_message, "\"tag\":\"wsmeta\"")`, want: []string{"ws_msgs"}},
 		{name: "regex websocket_message does not span payload and metadata", query: `regex(websocket_message, "subscribe.*wsmeta")`, want: []string{}},
 		{name: "regex websocket_message unsatisfiable pattern", query: `regex(websocket_message, "subscribe^impossible")`, want: []string{}},
-		{name: "NOT regex websocket_message", query: `NOT regex(websocket_message, "user_\\d+")`, want: allExcept("ws_msgs")},
+		{name: "NOT regex websocket_message", query: `NOT regex(websocket_message, "user_\\d+")`, want: allPairsExcept("ws_msgs")},
 		{name: "regex stream_message gRPC protobuf text form", query: `regex(stream_message, "token=[a-f0-9]+")`, want: []string{"grpc"}},
 		{name: "regex stream_message RE2 rejects trigram false positive", query: `regex(stream_message, "token=[0-9]{6}")`, want: []string{}},
 		{name: "regex stream_message decoded compressed protobuf", query: `regex(stream_message, "ProtoResponse\\w+")`, want: []string{"grpc"}},
@@ -536,19 +457,9 @@ func TestTrafficMessageQuery_Regex(t *testing.T) {
 		{name: "regex stream_message SSE metadata", query: `regex(stream_message, "\"event\":\"ssemeta\"")`, want: []string{"sse"}},
 		{name: "regex stream_message does not span payload and metadata", query: `regex(stream_message, "GetUserRequest.*grpcmeta")`, want: []string{}},
 		{name: "regex stream_message unsatisfiable pattern", query: `regex(stream_message, "GetUser^impossible")`, want: []string{}},
-		{name: "NOT regex stream_message", query: `NOT regex(stream_message, "token=[a-f0-9]+")`, want: allExcept("grpc")},
+		{name: "NOT regex stream_message", query: `NOT regex(stream_message, "token=[a-f0-9]+")`, want: allPairsExcept("grpc")},
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			resp, got := p.listTraffic(t, tc.query)
-			if resp.Code != http.StatusOK {
-				t.Fatalf("GET /traffic?q=%s\nwanted: 200\ngot: %d %s", tc.query, resp.Code, resp.Body.String())
-			}
-			if !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("GET /traffic?q=%s\nwanted: %v\ngot: %v", tc.query, tc.want, got)
-			}
-		})
-	}
+	checkTrafficQueries(t, p.server, p.pairs, tests)
 }
 
 func TestTrafficMessageQuery_AllEndpointsAndBulkCompleteness(t *testing.T) {
