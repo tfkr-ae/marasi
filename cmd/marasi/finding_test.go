@@ -137,6 +137,18 @@ func TestFindingCommands(t *testing.T) {
 		}
 	})
 
+	t.Run("should refuse missing or conflicting flags before sending a request", func(t *testing.T) {
+		assertUsageErrorsBeforeRequest(t, binary, usageArgs(
+			[]string{"finding", "create"},
+			[]string{"finding", "create", "--title", ""},
+			[]string{"finding", "update", id},
+			[]string{"finding", "update", id, "--title", ""},
+			[]string{"finding", "update", id, "--test-case", testCaseID, "--clear-test-case"},
+			[]string{"finding", "link", id},
+			[]string{"finding", "unlink", id},
+		))
+	})
+
 	t.Run("reports missing instances and json API errors", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
 		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "finding", "list")

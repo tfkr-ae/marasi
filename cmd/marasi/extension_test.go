@@ -336,6 +336,20 @@ func TestExtensionCommands(t *testing.T) {
 		}
 	})
 
+	t.Run("should refuse wrong arguments before sending a request", func(t *testing.T) {
+		assertUsageErrorsBeforeRequest(t, binary, usageArgs(
+			[]string{"extension", "list", "extra"},
+			[]string{"extension", "get"},
+			[]string{"extension", "update", workshopID},
+			[]string{"extension", "logs"},
+			[]string{"extension", "settings", "get"},
+			[]string{"extension", "settings", "set", workshopID},
+			[]string{"extension", "call", workshopID},
+			[]string{"extension", "enable"},
+			[]string{"extension", "disable", workshopID, "extra"},
+		))
+	})
+
 	t.Run("should report missing instances and json API errors", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
 		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "missing", "extension", "list")
