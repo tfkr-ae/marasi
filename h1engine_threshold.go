@@ -49,7 +49,15 @@ func (p *h1Passing) sendRest(origin *originConn) {
 // unfinished reports whether the rest of the body was not all read, so the
 // connection it comes on cannot carry another message. It stops the read.
 func (p *h1Passing) unfinished() bool {
-	if p == nil || p.rest.ended.Load() {
+	if p == nil {
+		return false
+	}
+	if p.rest.ended.Load() {
+		if p.sent == nil {
+			// Nothing takes the last bytes, so the pump waits to hand
+			// them on. Once the rest is being sent, sendRest takes them.
+			p.rest.close()
+		}
 		return false
 	}
 	p.rest.close()

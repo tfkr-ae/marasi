@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -129,6 +130,100 @@ func TestControlAddressResumeAfterHandover(t *testing.T) {
 		}
 		if !finished.Load() {
 			t.Fatal("\nwanted:\nShutdown returns after the request in flight finished\ngot:\nShutdown returned first")
+		}
+	})
+}
+
+// blockingWriter calls blocked while it writes a line that holds text.
+type blockingWriter struct {
+	text    string
+	blocked func()
+}
+
+func (w blockingWriter) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), w.text) {
+		w.blocked()
+	}
+	return len(p), nil
+}
+
+func TestControlAddressAppliesAccessBeforeServing(t *testing.T) {
+	t.Parallel()
+
+	const oldOrigin = "http://old.example"
+	// newControl is a control address that allows oldOrigin. Replacing its
+	// origins with null logs a warning before they change, and the log write
+	// holds that change until answered has a request's status, or a while.
+	newControl := func(answered chan int) *ControlAddress {
+		return &ControlAddress{
+			api:      http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }),
+			password: NewControlPassword(""),
+			origins:  []string{oldOrigin},
+			logWriter: blockingWriter{text: NullOriginWarning([]string{"null"}), blocked: func() {
+				select {
+				case status := <-answered:
+					answered <- status
+				case <-time.After(300 * time.Millisecond):
+				}
+			}},
+			events: newEventBroadcaster(),
+			status: ControlListenerStatus{Status: ListenerInactive},
+			conns:  map[net.Conn]*networkConn{},
+		}
+	}
+	// request sends a request from oldOrigin once address takes connections.
+	request := func(address string, answered chan int) {
+		r, _ := http.NewRequest(http.MethodGet, "http://"+address+"/service/status", nil)
+		r.Header.Set("Origin", oldOrigin)
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+			if res, err := http.DefaultClient.Do(r); err == nil {
+				res.Body.Close()
+				answered <- res.StatusCode
+				return
+			}
+		}
+		answered <- 0
+	}
+	access := ControlAccess{AllowedOrigins: &[]string{"null"}}
+
+	t.Run("should judge a request queued on a handed-over socket by the new origins", func(t *testing.T) {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		answered := make(chan int, 1)
+		control := newControl(answered)
+		t.Cleanup(func() { _ = control.Shutdown(context.Background()) })
+		go request(listener.Addr().String(), answered)
+		if _, err := control.StartOn(context.Background(), listener, access); err != nil {
+			t.Fatal(err)
+		}
+		if got := <-answered; got != http.StatusForbidden {
+			t.Fatalf("\nwanted:\n%d\ngot:\n%d", http.StatusForbidden, got)
+		}
+	})
+
+	t.Run("should judge a request on the address moved to by the new origins", func(t *testing.T) {
+		answered := make(chan int, 1)
+		control := newControl(answered)
+		t.Cleanup(func() { _ = control.Shutdown(context.Background()) })
+		address, port := "127.0.0.1", uint16(0)
+		if _, err := control.Start(context.Background(), ListenerSettings{Address: &address, Port: &port}, ControlAccess{}); err != nil {
+			t.Fatal(err)
+		}
+		free, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		target := free.Addr().String()
+		port = uint16(free.Addr().(*net.TCPAddr).Port)
+		free.Close()
+		go request(target, answered)
+		if _, err := control.Update(context.Background(), &ListenerSettings{Address: &address, Port: &port}, access); err != nil {
+			t.Fatal(err)
+		}
+		if got := <-answered; got != http.StatusForbidden {
+			t.Fatalf("\nwanted:\n%d\ngot:\n%d", http.StatusForbidden, got)
 		}
 	})
 }

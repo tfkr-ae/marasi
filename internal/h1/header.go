@@ -220,5 +220,14 @@ func validValue(v []byte) bool {
 }
 
 func trimOWS(b []byte) []byte {
-	return bytes.Trim(b, " \t")
+	return bytes.Trim(b, ows)
+}
+
+// ows is the optional whitespace of RFC 9110 §5.6.3. No other byte is
+// trimmed: the next hop may not trim it, and would read another value.
+const ows = " \t"
+
+// TrimOWS is s without the optional whitespace around it.
+func TrimOWS(s string) string {
+	return strings.Trim(s, ows)
 }

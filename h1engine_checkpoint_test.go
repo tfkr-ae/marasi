@@ -3,6 +3,8 @@ package marasi
 import (
 	"net/http/httptest"
 	"testing"
+
+	"github.com/tfkr-ae/marasi/domain"
 )
 
 func TestRebuildWireRequest_Destination(t *testing.T) {
@@ -50,4 +52,31 @@ func TestWithoutDefaultPort(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestH1Engine_CheckpointResponseHeadEdit(t *testing.T) {
+	t.Run("should give the client the response head as edited, and store the same", func(t *testing.T) {
+		const edited = "HTTP/1.1 200 OK\r\nx-second: 2\r\nx-first: 1\r\nx-added: 3\r\ncontent-length: 2\r\n\r\nok"
+		origin := newBodyOrigin(t, "HTTP/1.1 200 OK\r\nX-First: 1\r\nX-Second: 2\r\nContent-Length: 2\r\n\r\nok")
+		_, addr, captured := serveFramingProxy(t, func(proxy *Proxy) {
+			checkpoint := testExtensions["checkpoint"]
+			if err := proxy.WithOptions(WithExtension(&domain.Extension{
+				ID: checkpoint.ID, Name: checkpoint.Name, LuaContent: checkpoint.LuaContent, Enabled: true,
+			})); err != nil {
+				t.Fatalf("loading Checkpoint: %v", err)
+			}
+			proxy.SetIntercept(true)
+			proxy.OnIntercept = func(item domain.CheckpointItem) error {
+				raw := []byte(edited)
+				return proxy.ForwardCheckpoint(item.ID, CheckpointForward{Raw: &raw})
+			}
+			proxy.AddResponsePairModifier(CheckpointResponseModifier)
+		})
+
+		roundTripRaw(t, addr, "GET http://"+origin.addr+"/ HTTP/1.1\r\nHost: "+origin.addr+"\r\n\r\n", edited)
+
+		if _, stored := storedPair(t, captured); stored != edited {
+			t.Fatalf("\nwanted:\n%q\ngot:\n%q", edited, stored)
+		}
+	})
 }

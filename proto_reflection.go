@@ -1,6 +1,7 @@
 package marasi
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
@@ -125,7 +126,7 @@ func (proxy *Proxy) reflect(ctx context.Context, origin *url.URL, header http.He
 	request.Header.Set("Content-Type", "application/grpc")
 	request.Header.Set("Te", "trailers")
 
-	call := &reflectionCall{sender: sender}
+	call := &reflectionCall{sender: sender, limit: proxy.streamMaxMessageSize()}
 	// The origin may hold its response head until the first message, so
 	// the first request goes out while the round trip waits.
 	go func() { _ = call.send(listServicesRequest()) }()
@@ -153,6 +154,8 @@ func (proxy *Proxy) reflect(ctx context.Context, origin *url.URL, header http.He
 type reflectionCall struct {
 	sender   *io.PipeWriter
 	response *http.Response
+	// limit is the longest response message read, in bytes.
+	limit int64
 }
 
 // send writes one request message.
@@ -203,11 +206,17 @@ func (c *reflectionCall) receive() (reflectionResponse, error) {
 	if prefix[0] != 0 {
 		return reflectionResponse{}, errors.New("the origin sent a compressed reflection message")
 	}
-	message := make([]byte, binary.BigEndian.Uint32(prefix[1:]))
-	if _, err := io.ReadFull(c.response.Body, message); err != nil {
+	// The carry's own limit does not cover every type check accepts, and the
+	// origin chooses the length: memory grows only with what arrives.
+	length := int64(binary.BigEndian.Uint32(prefix[1:]))
+	if length > c.limit {
+		return reflectionResponse{}, fmt.Errorf("the origin declared a reflection message of %d bytes, over the limit of %d", length, c.limit)
+	}
+	var message bytes.Buffer
+	if _, err := io.CopyN(&message, c.response.Body, length); err != nil {
 		return reflectionResponse{}, fmt.Errorf("reading the reflection call: %w", err)
 	}
-	return parseReflectionResponse(message)
+	return parseReflectionResponse(message.Bytes())
 }
 
 // ask sends request and reads its answer.

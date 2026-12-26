@@ -19,7 +19,7 @@ func (h *Header) RemoveConnectionOptions(keepUpgrade bool) {
 			continue
 		}
 		for option := range strings.SplitSeq(f.Value(), ",") {
-			option = strings.TrimSpace(option)
+			option = TrimOWS(option)
 			if option == "" {
 				continue
 			}

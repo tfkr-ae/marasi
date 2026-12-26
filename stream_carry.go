@@ -201,16 +201,18 @@ type streamedDirection struct {
 	recorded bool
 }
 
+// streamMaxMessageSize is the per-message limit of a streamed pair's
+// messages, in bytes.
+func (proxy *Proxy) streamMaxMessageSize() int64 {
+	if proxy.Config == nil || proxy.Config.StreamMaxMessageSize <= 0 {
+		return stream.DefaultMaxMessageSize
+	}
+	return proxy.Config.StreamMaxMessageSize
+}
+
 // streamed returns the pair's streamed state, made the first time.
 func (proxy *Proxy) streamed(pair *Pair) *streamedPair {
 	if pair.stream == nil {
-		var limit int64
-		if proxy.Config != nil {
-			limit = proxy.Config.StreamMaxMessageSize
-		}
-		if limit <= 0 {
-			limit = stream.DefaultMaxMessageSize
-		}
 		requestName, path := "request", ""
 		if req := pair.Request; req != nil && req.URL != nil {
 			requestName = fmt.Sprintf("request %s %s", req.Method, req.URL.Redacted())
@@ -218,7 +220,7 @@ func (proxy *Proxy) streamed(pair *Pair) *streamedPair {
 		}
 		pair.stream = &streamedPair{
 			proxy: proxy, pair: pair, id: pair.ID, extensionID: pair.ExtensionID, untouched: pair.OutOfScope, requestName: requestName, path: path,
-			limit: limit, directions: make(map[string]*streamedDirection), cancelledCh: make(chan struct{}),
+			limit: proxy.streamMaxMessageSize(), directions: make(map[string]*streamedDirection), cancelledCh: make(chan struct{}),
 		}
 	}
 	return pair.stream

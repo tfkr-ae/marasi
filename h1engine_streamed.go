@@ -239,7 +239,7 @@ func isChunked(header *h1.Header) bool {
 	if i := strings.LastIndexByte(last, ','); i >= 0 {
 		last = last[i+1:]
 	}
-	return strings.EqualFold(strings.TrimSpace(last), "chunked")
+	return strings.EqualFold(h1.TrimOWS(last), "chunked")
 }
 
 // streamedRequest makes a request whose head names a message framing a

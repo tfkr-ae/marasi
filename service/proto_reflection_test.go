@@ -301,3 +301,22 @@ func TestProtoSchemaFetch(t *testing.T) {
 		}
 	})
 }
+
+func TestProtoSchemaFetch_MessageOverTheLimit(t *testing.T) {
+	t.Parallel()
+	for _, contentType := range []string{"application/grpc-x", "application/grpc-web-text"} {
+		t.Run("should refuse a "+contentType+" message declared over the limit without reading it", func(t *testing.T) {
+			t.Parallel()
+			f := newStreamCheckpointFixture(t)
+			origin := httptest.NewServer(h2c.NewHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", contentType)
+				_, _ = w.Write([]byte("\x00\xff\xff\xff\xff"))
+			}), &http2.Server{}))
+			t.Cleanup(origin.Close)
+			status, body := f.post(t, "/proto/schema/fetch", fmt.Sprintf(`{"origin":%q}`, origin.URL))
+			if status != http.StatusBadGateway || !strings.Contains(body, "4294967295 bytes, over the limit") {
+				t.Fatalf("\nwanted:\n502, over the limit\ngot:\n%d %s", status, body)
+			}
+		})
+	}
+}

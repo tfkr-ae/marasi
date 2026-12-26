@@ -64,6 +64,9 @@ var (
 // extensionIDHeader is the internal field naming the extension that sent a request.
 const extensionIDHeader = "x-extension-id"
 
+// metadataHeader is the internal field carrying metadata to preload on a pair, as JSON.
+const metadataHeader = "x-marasi-metadata"
+
 // armoryRunID returns the Armory run ID carried by an internal request
 // header, when it names a run the Armory has live. Any other value is
 // ignored, as a launch id naming no pending launch is, so a client cannot
@@ -185,18 +188,19 @@ func SetupRequestModifier(proxy *Proxy, pair *Pair) error {
 	}
 	req.Header.Del(armoryRunIDHeader)
 
-	// The extension that sent the request: its hooks run on neither half of its own pair.
-	pair.ExtensionID, _ = uuid.Parse(req.Header.Get(extensionIDHeader))
-	req.Header.Del(extensionIDHeader)
+	// Only the proxy's own client may name the sending extension or preload
+	// metadata: from any other client the fields are only removed.
+	if isSelfClient(pair) {
+		// The extension that sent the request: its hooks run on neither half of its own pair.
+		pair.ExtensionID, _ = uuid.Parse(req.Header.Get(extensionIDHeader))
 
-	if metadataString := req.Header.Get("x-marasi-metadata"); metadataString != "" {
 		var headerMetadata map[string]any
-
-		if err := json.Unmarshal([]byte(metadataString), &headerMetadata); err == nil {
+		if err := json.Unmarshal([]byte(req.Header.Get(metadataHeader)), &headerMetadata); err == nil {
 			maps.Copy(metadata, headerMetadata)
 		}
-		req.Header.Del("x-marasi-metadata")
 	}
+	req.Header.Del(extensionIDHeader)
+	req.Header.Del(metadataHeader)
 	if pinned, ok := pinnedLaunchFromContext(req.Context()); ok {
 		maps.Copy(metadata, pinned.metadata)
 	}
