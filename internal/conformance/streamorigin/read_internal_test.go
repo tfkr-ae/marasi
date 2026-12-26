@@ -151,3 +151,28 @@ func TestRecordWaitsForOriginScript(t *testing.T) {
 		}
 	}
 }
+
+func TestH2ConnRead_PeerClosesAfterItsLastFrame(t *testing.T) {
+	t.Run("should record the frame though its window update cannot be written", func(t *testing.T) {
+		near, far := net.Pipe()
+		tr := newTranscript()
+		c := newH2Conn(SideOrigin, tr, near)
+		go func() {
+			var block bytes.Buffer
+			enc := hpack.NewEncoder(&block)
+			for _, f := range [][2]string{{":method", "POST"}, {":scheme", "https"}, {":authority", "origin.test"}, {":path", "/"}, {"content-type", "text/plain"}} {
+				_ = enc.WriteField(hpack.HeaderField{Name: f[0], Value: f[1]})
+			}
+			framer := http2.NewFramer(far, far)
+			_ = framer.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, BlockFragment: block.Bytes(), EndHeaders: true})
+			_ = framer.WriteData(1, true, []byte("got part 1\n"))
+			far.Close()
+		}()
+		c.read(nil)
+		for _, kind := range []string{KindMessage, KindEnd} {
+			if got, _ := tr.count(SideOrigin, kind); got != 1 {
+				t.Errorf("%v\nwanted:\n1\ngot:\n%d", kind, got)
+			}
+		}
+	})
+}

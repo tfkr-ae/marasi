@@ -219,7 +219,6 @@ func (proxy *Proxy) runH2LaunchOnConnection(
 		flow:         newH2Flow(),
 		decoder:      hpack.NewDecoder(4096, nil),
 		streams:      make(map[uint32]*h2Stream),
-		sent:         make(map[uint32]uint32),
 		origin:       origin,
 		originAddr:   lc.dialAddr,
 		pinnedOrigin: true,

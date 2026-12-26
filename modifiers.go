@@ -91,7 +91,7 @@ func getHostPort(req *http.Request) string {
 	host, port, err := net.SplitHostPort(hostPort)
 	if err != nil {
 		// If port is missing, use default
-		host = hostPort
+		host = unbracketHost(hostPort)
 		if req.URL.Scheme == "https" || req.TLS != nil {
 			port = "443"
 		} else {
@@ -402,7 +402,7 @@ func WriteRequestModifier(proxy *Proxy, pair *Pair) error {
 	if proxy.TrafficRepo != nil {
 		proxyRequest.Number = proxy.TrafficRepo.NextPairNumber()
 	}
-	proxy.DBWriteChannel <- proxyRequest
+	proxy.queueDBWrite(proxyRequest)
 	pair.requestCaptured = true
 	if proxy.OnRequest != nil {
 		proxy.OnRequest(*proxyRequest)
@@ -606,7 +606,7 @@ func WebSocketUpgradeHandler(proxy *Proxy, pair *Pair, client, upstream io.ReadW
 		}
 
 		snapshot := message.ToDomain()
-		proxy.DBWriteChannel <- &snapshot
+		proxy.queueDBWrite(&snapshot)
 		if proxy.OnWebSocketMessage != nil {
 			_ = proxy.OnWebSocketMessage(snapshot)
 		}
@@ -959,7 +959,7 @@ func WriteResponseModifier(proxy *Proxy, pair *Pair) error {
 		// with their endings and trailers (streamedPair.finish).
 		return nil
 	}
-	proxy.DBWriteChannel <- proxyResponse
+	proxy.queueDBWrite(proxyResponse)
 	if proxy.OnResponse != nil {
 		proxy.OnResponse(*proxyResponse)
 	}

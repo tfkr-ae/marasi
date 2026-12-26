@@ -688,7 +688,7 @@ func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 		}
 		row, err := repo.GetRequestResponseRow(id)
 		if err != nil {
-			writeJSON(w, r, http.StatusNotFound, map[string]string{"error": "not_found"})
+			writeRepositoryError(w, r, err)
 			return
 		}
 		writeJSON(w, r, http.StatusOK, parts.apply(trafficDetailFromRow(row)))
@@ -714,9 +714,12 @@ func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 		case errors.Is(err, marasi.ErrStreamedRequestOpen):
 			writeRefusal(w, r, http.StatusConflict, "stream_request_open", "the streamed pair's request direction is still being carried; join it once the request ends")
 			return
-		case err != nil:
-			// No open project, or no such pair.
+		case errors.Is(err, domain.ErrPairNotFound), errors.Is(err, marasi.ErrExtensionRepoNotFound):
+			// GetTrafficRepo reports no open project as ErrExtensionRepoNotFound.
 			writeJSON(w, r, http.StatusNotFound, map[string]string{"error": "not_found"})
+			return
+		case err != nil:
+			writeJSON(w, r, http.StatusInternalServerError, map[string]string{"error": "internal_server_error"})
 			return
 		}
 		response := joinedRequest{ID: joined.ID, Raw: joined.Raw, Streamed: joined.Streamed, Messages: joined.Messages, Omitted: joined.Omitted}
@@ -768,7 +771,7 @@ func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 		}
 		metadata, err := repo.GetMetadata(id)
 		if err != nil {
-			writeJSON(w, r, http.StatusNotFound, map[string]string{"error": "not_found"})
+			writeRepositoryError(w, r, err)
 			return
 		}
 		writeJSON(w, r, http.StatusOK, nonNilMetadata(metadata))
@@ -789,7 +792,7 @@ func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 			return
 		}
 		if _, err := repo.GetMetadata(id); err != nil {
-			writeJSON(w, r, http.StatusNotFound, map[string]string{"error": "not_found"})
+			writeRepositoryError(w, r, err)
 			return
 		}
 		_, noteErr := repo.GetNote(id)

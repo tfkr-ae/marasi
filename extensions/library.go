@@ -2,9 +2,9 @@ package extensions
 
 import (
 	"bytes"
-	"fmt"
 	"io"
 	"net/url"
+	"slices"
 
 	"github.com/Shopify/go-lua"
 	"github.com/google/uuid"
@@ -23,13 +23,13 @@ func registerMarasiLibrary(extension *Runtime, proxy ProxyService) {
 			if extID := GetExtensionID(l); extID != uuid.Nil {
 				err := proxy.WriteLog(level, message, core.LogWithExtensionID(extID))
 				if err != nil {
-					lua.Errorf(l, fmt.Sprintf("writing log : %s", err.Error()))
+					lua.Errorf(l, "writing log : %s", err.Error())
 					return 0
 				}
 			} else {
 				err := proxy.WriteLog(level, message)
 				if err != nil {
-					lua.Errorf(l, fmt.Sprintf("writing log : %s", err.Error()))
+					lua.Errorf(l, "writing log : %s", err.Error())
 					return 0
 				}
 			}
@@ -47,7 +47,7 @@ func registerMarasiLibrary(extension *Runtime, proxy ProxyService) {
 		{Name: "scope", Signature: "() -> scope", Summary: "Returns the proxy's current scope.", Function: func(l *lua.State) int {
 			scope, err := proxy.GetScope()
 			if err != nil {
-				lua.Errorf(l, fmt.Sprintf("getting scope : %s", err.Error()))
+				lua.Errorf(l, "getting scope : %s", err.Error())
 				return 0
 			}
 			l.PushUserData(scope)
@@ -74,15 +74,15 @@ func registerMarasiLibrary(extension *Runtime, proxy ProxyService) {
 						}
 
 						for name, values := range req.Header {
-							builder.headers[name] = values
+							builder.headers[name] = slices.Clone(values)
 						}
 
-						builder.cookies = append(builder.cookies, req.Cookies()...)
+						builder.takeCookies()
 
 						if req.Body != nil {
 							bodyBytes, err := io.ReadAll(req.Body)
 							if err != nil {
-								lua.Errorf(l, fmt.Sprintf("reading request body : %s", err.Error()))
+								lua.Errorf(l, "reading request body : %s", err.Error())
 								return 0
 							}
 							builder.body = string(bodyBytes)
@@ -98,7 +98,7 @@ func registerMarasiLibrary(extension *Runtime, proxy ProxyService) {
 				lua.SetMetaTableNamed(l, "RequestBuilder")
 				return 1
 			}
-			lua.Errorf(l, fmt.Sprintf("getting marasi client : %s", err.Error()))
+			lua.Errorf(l, "getting marasi client : %s", err.Error())
 			return 0
 		}},
 	}

@@ -39,7 +39,7 @@ func settingsLibrary(proxy ProxyService) []APIFunction {
 
 			settings, err := repo.GetExtensionSettingsByUUID(extID)
 			if err != nil {
-				lua.Errorf(l, "getting extension %s settings: %s", extID, err.Error())
+				lua.Errorf(l, "getting extension %s settings: %s", extID.String(), err.Error())
 				return 0
 			}
 
@@ -53,9 +53,7 @@ func settingsLibrary(proxy ProxyService) []APIFunction {
 			// empty tables in lua are cast as []any, need to convert this to map
 			settingsMap := asMap(val)
 			if settingsMap == nil {
-				lua.Errorf(l,
-					fmt.Sprintf("getting table(map) got: %T", val),
-				)
+				lua.Errorf(l, "getting table(map) got: %s", fmt.Sprintf("%T", val))
 				return 0
 			}
 

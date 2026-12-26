@@ -51,13 +51,18 @@ func readProtoFiles(args []string) ([]protoFileUpload, error) {
 			}
 			continue
 		}
+		// WalkDir does not follow a link, even as its root.
+		root, err := filepath.EvalSymlinks(arg)
+		if err != nil {
+			return nil, fmt.Errorf("reading .proto directory: %w", err)
+		}
 		found := false
-		err = filepath.WalkDir(arg, func(path string, entry fs.DirEntry, err error) error {
+		err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 			if err != nil || entry.IsDir() || !strings.HasSuffix(path, ".proto") {
 				return err
 			}
 			found = true
-			name, err := filepath.Rel(arg, path)
+			name, err := filepath.Rel(root, path)
 			if err != nil {
 				return err
 			}

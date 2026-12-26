@@ -224,6 +224,13 @@ func (extension *Runtime) PrepareState(proxy ProxyService, options []func(*Runti
 // defines stops being called. On an error the previous state stays in place,
 // untouched. Cancellation of ctx interrupts Lua as in ExecuteLuaContext.
 func (extension *Runtime) Reload(ctx context.Context, code string) error {
+	return extension.ReloadAndStore(ctx, code, func() error { return nil })
+}
+
+// ReloadAndStore is Reload, then store, which persists code. When store fails
+// the previous state stays in place too. Two calls never interleave, so the
+// state that runs is the one stored last.
+func (extension *Runtime) ReloadAndStore(ctx context.Context, code string, store func() error) error {
 	extension.Mu.Lock()
 	defer extension.Mu.Unlock()
 	if extension.service == nil {
@@ -232,7 +239,11 @@ func (extension *Runtime) Reload(ctx context.Context, code string) error {
 	previous, onLog := extension.LuaState, extension.OnLog
 	// The options set this handler and refuse to replace it.
 	extension.OnLog = nil
-	if err := extension.buildStateLocked(ctx, code); err != nil {
+	err := extension.buildStateLocked(ctx, code)
+	if err == nil {
+		err = store()
+	}
+	if err != nil {
 		extension.LuaState, extension.OnLog = previous, onLog
 		extension.recordWebComponent()
 		return err
@@ -522,10 +533,10 @@ func GetExtensionID(l *lua.State) uuid.UUID {
 	l.Global("extension_id")
 	defer l.Pop(1)
 
-	if l.IsNil(-1) {
+	if l.TypeOf(-1) != lua.TypeString {
 		return uuid.Nil
 	}
-	idString := lua.CheckString(l, -1)
+	idString, _ := l.ToString(-1)
 
 	extID, err := uuid.Parse(idString)
 	if err != nil {
@@ -543,6 +554,20 @@ func asMap(v any) map[string]any {
 		return make(map[string]any)
 	}
 	return nil
+}
+
+// checkMetadata returns the key-value table at index as a map, and raises an
+// argument error for anything else. An empty Lua table is an empty map.
+func checkMetadata(l *lua.State, index int) map[string]any {
+	if l.TypeOf(index) != lua.TypeTable {
+		lua.ArgumentError(l, index, "metadata must be a key-value table")
+		return nil
+	}
+	metadata := asMap(ParseTable(l, index, GoValue))
+	if metadata == nil {
+		lua.ArgumentError(l, index, "metadata must be a key-value table, not an array")
+	}
+	return metadata
 }
 
 // GoValue converts a value at a specific stack index in the Lua state to its Go equivalent.

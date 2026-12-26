@@ -226,7 +226,7 @@ func (h *h2Conn) sendUpstream(pair *Pair, st *h2Stream) (*http.Response, *wireRe
 	h.waitTurn(st)
 	sent, err := h.sendOn(origin, st, pair, out, func(originID uint32) {
 		h.sentMu.Lock()
-		h.sent[st.id] = originID
+		h.sent.add(st.id, originID)
 		h.sentMu.Unlock()
 	})
 	if h2AfterHeadSent != nil {

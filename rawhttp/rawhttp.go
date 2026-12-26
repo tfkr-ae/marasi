@@ -40,6 +40,7 @@ func DumpResponse(res *http.Response) ([]byte, error) {
 	if err != nil {
 		return []byte{}, fmt.Errorf("reading response body: %w", err)
 	}
+	res.Body.Close()
 	res.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 
 	return Assemble(responseDump, bodyBytes), nil
@@ -47,9 +48,13 @@ func DumpResponse(res *http.Response) ([]byte, error) {
 
 // DumpRequest takes a *http.Request, dumps the raw request and resets the body so it can be consumed.
 func DumpRequest(req *http.Request) ([]byte, error) {
-	bodyBytes, err := io.ReadAll(req.Body)
-	if err != nil {
-		return []byte{}, fmt.Errorf("reading request body: %w", err)
+	var bodyBytes []byte
+	if req.Body != nil {
+		var err error
+		if bodyBytes, err = io.ReadAll(req.Body); err != nil {
+			return []byte{}, fmt.Errorf("reading request body: %w", err)
+		}
+		req.Body.Close()
 	}
 	head := req
 	if length := strconv.Itoa(len(bodyBytes)); req.Header.Get("Content-Length") != "" && req.Header.Get("Content-Length") != length {
@@ -82,13 +87,25 @@ func Assemble(head, body []byte) []byte {
 	return raw
 }
 
-// Takes a raw request / response and updates the content-length to match the body length
+// splitHead splits raw at its first empty line, ended by CRLF or LF, into the
+// head, without its last line end, and the body as it is.
+func splitHead(raw []byte) (head, body []byte, ok bool) {
+	for i := 0; i < len(raw); i++ {
+		if raw[i] != '\n' {
+			continue
+		}
+		rest := bytes.TrimPrefix(raw[i+1:], []byte("\r"))
+		if len(rest) > 0 && rest[0] == '\n' {
+			return bytes.TrimSuffix(raw[:i], []byte("\r")), rest[1:], true
+		}
+	}
+	return nil, nil, false
+}
+
+// Takes a raw request / response and updates the content-length to match the body length. The body is kept as it is.
 func RecalculateContentLength(raw []byte) (updated []byte, err error) {
-	normalized := bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n"))
-	parts := bytes.SplitN(normalized, []byte("\n\n"), 2)
-	if len(parts) == 2 {
-		headers := parts[0]
-		body := parts[1]
+	if headers, body, ok := splitHead(raw); ok {
+		headers = bytes.ReplaceAll(headers, []byte("\r\n"), []byte("\n"))
 
 		headerLines := bytes.Split(headers, []byte("\n"))
 		newHeaders := make([][]byte, 0, len(headerLines)+1)

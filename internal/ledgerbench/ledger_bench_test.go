@@ -186,6 +186,7 @@ func unindexedProject(b *testing.B, p *project) string {
 			projectErr = err
 			return
 		}
+		removeAtExit = append(removeAtExit, dir)
 		clone, err := ledgerbench.CloneProject(p.path, dir)
 		if err != nil {
 			projectErr = err
@@ -1194,9 +1195,10 @@ func BenchmarkUnderLoad(b *testing.B) {
 		repo := openRepo(b, cloneOf(b, unindexedProject(b, p)))
 		ctx, stop := context.WithCancel(context.Background())
 		var wg sync.WaitGroup
-		wg.Go(func() { buildIndex(ctx, repo) })
+		var indexErr, captureErr error
+		wg.Go(func() { indexErr = buildIndex(ctx, repo) })
 		var stall time.Duration
-		wg.Go(func() { stall = capture(ctx, repo, p.manifest, 100, 50_000) })
+		wg.Go(func() { stall, captureErr = capture(ctx, repo, p.manifest, 100, 50_000) })
 
 		ledgerbench.Measure(b, ledgerbench.Target{Max: ms(300)}, func() error {
 			_, err := listPage(repo, domain.TrafficQuery{Exclusion: fixture.SeedExclusion})
@@ -1204,6 +1206,9 @@ func BenchmarkUnderLoad(b *testing.B) {
 		})
 		stop()
 		wg.Wait()
+		if err := errors.Join(indexErr, captureErr); err != nil {
+			b.Fatal(err)
+		}
 		b.ReportMetric(float64(stall)/float64(time.Millisecond), "capture-stall-ms")
 	})
 	b.Run("26-bulk-highlight", func(b *testing.B) {
@@ -1250,7 +1255,8 @@ func BenchmarkIncompleteIndex(b *testing.B) {
 		}
 		ctx, stop := context.WithCancel(context.Background())
 		var wg sync.WaitGroup
-		wg.Go(func() { buildIndex(ctx, repo) })
+		var indexErr error
+		wg.Go(func() { indexErr = buildIndex(ctx, repo) })
 		query := domain.TrafficQuery{Text: fmt.Sprintf("%q", p.manifest.RareTerm)}
 		sawIncomplete := false
 		ledgerbench.Measure(b, ledgerbench.Target{Max: ms(150) + batches.Percentile(95)}, func() error {
@@ -1260,6 +1266,9 @@ func BenchmarkIncompleteIndex(b *testing.B) {
 		})
 		stop()
 		wg.Wait()
+		if indexErr != nil {
+			b.Fatal(indexErr)
+		}
 		if !sawIncomplete {
 			b.Error("the traffic index was never reported incomplete while its job ran")
 		}
@@ -1295,19 +1304,24 @@ func BenchmarkOSCold(b *testing.B) {
 }
 
 // buildIndex runs the traffic index job until it finishes or ctx ends, as
-// the service's job runner does.
-func buildIndex(ctx context.Context, repo *db.Repository) {
+// the service's job runner does. A failed batch ends it: the benchmark would
+// no longer measure reads during a build.
+func buildIndex(ctx context.Context, repo *db.Repository) error {
 	for ctx.Err() == nil {
 		_, remaining, err := repo.RunJobBatch(domain.JobTrafficIndex, 1<<20)
-		if err == nil && !remaining {
-			return
+		if err != nil {
+			return fmt.Errorf("building the traffic index: %w", err)
+		}
+		if !remaining {
+			return nil
 		}
 	}
+	return nil
 }
 
 // capture writes perSecond new pairs a second with bodies of bodyBytes until
-// ctx ends, and returns the longest single write.
-func capture(ctx context.Context, repo *db.Repository, manifest *fixture.Manifest, perSecond, bodyBytes int) time.Duration {
+// ctx ends or a write fails, and returns the longest single write.
+func capture(ctx context.Context, repo *db.Repository, manifest *fixture.Manifest, perSecond, bodyBytes int) (time.Duration, error) {
 	var longest time.Duration
 	after := manifest.Newest
 	tick := time.NewTicker(time.Second / time.Duration(perSecond))
@@ -1318,7 +1332,7 @@ func capture(ctx context.Context, repo *db.Repository, manifest *fixture.Manifes
 		for _, pair := range pairs {
 			select {
 			case <-ctx.Done():
-				return longest
+				return longest, nil
 			case <-tick.C:
 			}
 			writes := []func() error{func() error { return repo.InsertRequest(pair.Request) }}
@@ -1328,7 +1342,7 @@ func capture(ctx context.Context, repo *db.Repository, manifest *fixture.Manifes
 			for _, write := range writes {
 				started := time.Now()
 				if err := write(); err != nil {
-					return longest
+					return longest, fmt.Errorf("capturing a pair: %w", err)
 				}
 				longest = max(longest, time.Since(started))
 			}

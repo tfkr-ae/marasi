@@ -190,7 +190,7 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 			return
 		}
 		if _, err := trafficRepo.GetRequestResponseRow(requestID); err != nil {
-			writeErrorCode(w, r, http.StatusNotFound, "not_found")
+			writeRepositoryError(w, r, err)
 			return
 		}
 		if err := repo.LinkRequestToFinding(findingID, requestID); err != nil {

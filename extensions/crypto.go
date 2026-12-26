@@ -99,7 +99,7 @@ func aesLibrary() []APIFunction {
 			key := make([]byte, length)
 			_, err := io.ReadFull(rand.Reader, key)
 			if err != nil {
-				lua.Errorf(l, fmt.Sprintf("generating key : %s", err.Error()))
+				lua.Errorf(l, "generating key : %s", err.Error())
 				return 0
 			}
 
@@ -139,7 +139,7 @@ func aesGCM() []APIFunction {
 			iv := make([]byte, 12)
 			_, err := io.ReadFull(rand.Reader, iv)
 			if err != nil {
-				lua.Errorf(l, fmt.Sprintf("generating iv : %s", err.Error()))
+				lua.Errorf(l, "generating iv : %s", err.Error())
 				return 0
 			}
 
@@ -185,7 +185,7 @@ func aesGCM() []APIFunction {
 
 			plaintext, err := gcm.Open(nil, iv, cipherText, nil)
 			if err != nil {
-				lua.Errorf(l, fmt.Sprintf("decrypting cipher text: %s", err.Error()))
+				lua.Errorf(l, "decrypting cipher text: %s", err.Error())
 				return 0
 			}
 
@@ -202,7 +202,7 @@ func aesCBC() []APIFunction {
 		{Name: "generate_iv", Signature: "() -> string", Summary: "Generates a 16-byte initialization vector suitable for AES-CBC.", Function: func(l *lua.State) int {
 			iv := make([]byte, aes.BlockSize)
 			if _, err := io.ReadFull(rand.Reader, iv); err != nil {
-				lua.Errorf(l, fmt.Sprintf("generating iv: %s", err.Error()))
+				lua.Errorf(l, "generating iv: %s", err.Error())
 				return 0
 			}
 			l.PushString(hex.EncodeToString(iv))
@@ -223,7 +223,7 @@ func aesCBC() []APIFunction {
 
 			block, err := aes.NewCipher(key)
 			if err != nil {
-				lua.Errorf(l, fmt.Sprintf("creating cipher: %s", err.Error()))
+				lua.Errorf(l, "creating cipher: %s", err.Error())
 				return 0
 			}
 
@@ -265,7 +265,7 @@ func aesCBC() []APIFunction {
 
 			block, err := aes.NewCipher(key)
 			if err != nil {
-				lua.Errorf(l, fmt.Sprintf("creating cipher: %s", err.Error()))
+				lua.Errorf(l, "creating cipher: %s", err.Error())
 				return 0
 			}
 
@@ -279,7 +279,7 @@ func aesCBC() []APIFunction {
 			}
 
 			unpadding := int(data[length-1])
-			if unpadding > length || unpadding == 0 {
+			if unpadding > aes.BlockSize || unpadding > length || unpadding == 0 {
 				lua.Errorf(l, "invalid padding")
 				return 0
 			}
@@ -313,14 +313,14 @@ func rsaLibrary() []APIFunction {
 
 			privKey, err := rsa.GenerateKey(rand.Reader, length)
 			if err != nil {
-				lua.Errorf(l, fmt.Sprintf("generating key pair: %s", err.Error()))
+				lua.Errorf(l, "generating key pair: %s", err.Error())
 				return 0
 			}
 
 			privBytes := x509.MarshalPKCS1PrivateKey(privKey)
 			pubBytes, err := x509.MarshalPKIXPublicKey(&privKey.PublicKey)
 			if err != nil {
-				lua.Errorf(l, fmt.Sprintf("marshalling public key: %s", err.Error()))
+				lua.Errorf(l, "marshalling public key: %s", err.Error())
 				return 0
 			}
 
@@ -349,7 +349,7 @@ func rsaLibrary() []APIFunction {
 
 			ciphertext, err := rsa.EncryptOAEP(sha256.New(), rand.Reader, rsaPub, []byte(plaintext), nil)
 			if err != nil {
-				lua.Errorf(l, fmt.Sprintf("encrypting plaintext: %s", err.Error()))
+				lua.Errorf(l, "encrypting plaintext: %s", err.Error())
 				return 0
 			}
 
@@ -366,13 +366,13 @@ func rsaLibrary() []APIFunction {
 
 			priv, err := x509.ParsePKCS1PrivateKey(privBytes)
 			if err != nil {
-				lua.Errorf(l, fmt.Sprintf("parsing private key: %s", err.Error()))
+				lua.Errorf(l, "parsing private key: %s", err.Error())
 				return 0
 			}
 
 			plaintext, err := rsa.DecryptOAEP(sha256.New(), rand.Reader, priv, ciphertext, nil)
 			if err != nil {
-				lua.Errorf(l, fmt.Sprintf("decrypting ciphertext: %s", err.Error()))
+				lua.Errorf(l, "decrypting ciphertext: %s", err.Error())
 				return 0
 			}
 
@@ -388,7 +388,7 @@ func ed25519Library() []APIFunction {
 		{Name: "generate_pair", Signature: "() -> string, string", Summary: "Generates a new Ed25519 private/public key pair.", Function: func(l *lua.State) int {
 			pub, priv, err := ed25519.GenerateKey(rand.Reader)
 			if err != nil {
-				lua.Errorf(l, fmt.Sprintf("generating key pair: %s", err.Error()))
+				lua.Errorf(l, "generating key pair: %s", err.Error())
 				return 0
 			}
 

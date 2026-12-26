@@ -167,30 +167,36 @@ type Proxy struct {
 	// streamedPairs are the streamed pairs being carried, by pair ID,
 	// for injection and cancel (stream_inject.go). streamedClosing is set
 	// once the proxy closes: a pair that starts afterwards is cancelled.
-	streamedPairs         sync.Map
-	streamedClosing       atomic.Bool
-	webSocketLifecycleMu  sync.RWMutex
-	webSocketSessions     sync.WaitGroup
-	webSocketsClosing     bool
-	opaqueRelays          sync.Map       // the *opaqueRelay of each upgrade relayed opaquely (upgrade.go)
-	upgradeHandler        UpgradeHandler // takes over a pair whose response switched protocols
-	requestModifiers      *ModifierGroup // the request chain
-	responseModifiers     *ModifierGroup // the response chain
-	connectionMu          sync.Mutex
-	connectionSessions    sync.WaitGroup
-	connections           map[net.Conn]struct{}
-	clientConnections     map[string]*clientConnection
-	connectionsClosing    bool
-	transportContext      context.Context
-	cancelTransport       context.CancelFunc
-	route                 atomic.Pointer[Route]        // the route new connections to the origin use
-	dialer                atomic.Pointer[originDialer] // the origin dialer the latest Serve built
-	routes                routeResolver                // turns the upstream proxy selection into routes
-	routeMu               sync.Mutex                   // serializes route swaps from the resolver
-	listenerMu            sync.Mutex
-	activeListener        net.Listener
-	activeServeDone       chan struct{}
-	dbWriterStarted       atomic.Bool
+	streamedPairs        sync.Map
+	streamedClosing      atomic.Bool
+	webSocketLifecycleMu sync.RWMutex
+	webSocketSessions    sync.WaitGroup
+	webSocketsClosing    bool
+	opaqueRelays         sync.Map       // the *opaqueRelay of each upgrade relayed opaquely (upgrade.go)
+	upgradeHandler       UpgradeHandler // takes over a pair whose response switched protocols
+	requestModifiers     *ModifierGroup // the request chain
+	responseModifiers    *ModifierGroup // the response chain
+	connectionMu         sync.Mutex
+	connectionSessions   sync.WaitGroup
+	connections          map[net.Conn]struct{}
+	clientConnections    map[string]*clientConnection
+	connectionsClosing   bool
+	transportContext     context.Context
+	cancelTransport      context.CancelFunc
+	route                atomic.Pointer[Route]        // the route new connections to the origin use
+	dialer               atomic.Pointer[originDialer] // the origin dialer the latest Serve built
+	routes               routeResolver                // turns the upstream proxy selection into routes
+	routeMu              sync.Mutex                   // serializes route swaps from the resolver
+	listenerMu           sync.Mutex
+	activeListener       net.Listener
+	activeServeDone      chan struct{}
+	dbWriterStarted      atomic.Bool
+	// dbWriterStop is closed by Close to end the writer, which closes
+	// dbWriterDone once it returned. Later writes are dropped.
+	dbWriterStop          chan struct{}
+	dbWriterDone          chan struct{}
+	dbWriterStopOnce      sync.Once
+	dbWriterDoneOnce      sync.Once
 	writerIdleDelay       time.Duration // quiet period before the writer refreshes statistics; 0 means dbWriterIdleDelay
 	writeQueueBudget      int           // bytes of queued writes held in memory; 0 means dbWriteQueueBudget
 	launchpadWSMu         sync.Mutex
@@ -378,6 +384,8 @@ func New(options ...func(*Proxy) error) (*Proxy, error) {
 		requestModifiers:     NewModifierGroup(),
 		responseModifiers:    NewModifierGroup(),
 		DBWriteChannel:       make(chan any, 10),
+		dbWriterStop:         make(chan struct{}),
+		dbWriterDone:         make(chan struct{}),
 		Extensions:           make([]*extensions.Runtime, 0),
 		Client:               &http.Client{},
 		Scope:                scope.NewMemory(),
@@ -717,19 +725,42 @@ var _ statisticsRefresher = RepositoryProvider(nil)
 // Items are taken off the channel as they arrive and queued in memory up to
 // dbWriteQueueBudget, so a sender does not wait for the database while it is slow.
 // Once the queue has been empty for dbWriterIdleDelay, it refreshes the traffic
-// repository's planner statistics. It returns once the channel is closed and every
-// item sent before is written.
+// repository's planner statistics. It returns once the channel is closed, or
+// Close stops it, and every item sent before is written.
 func (proxy *Proxy) WriteToDB() {
+	defer proxy.dbWriterDoneOnce.Do(func() {
+		if proxy.dbWriterDone != nil {
+			close(proxy.dbWriterDone)
+		}
+	})
 	budget := proxy.writeQueueBudget
 	if budget == 0 {
 		budget = dbWriteQueueBudget
 	}
 	queue := newDBWriteQueue(budget)
 	go func() {
-		for item := range proxy.DBWriteChannel {
-			queue.push(item)
+		defer queue.close()
+		for {
+			select {
+			case item, ok := <-proxy.DBWriteChannel:
+				if !ok {
+					return
+				}
+				queue.push(item)
+			case <-proxy.dbWriterStop:
+				for {
+					select {
+					case item, ok := <-proxy.DBWriteChannel:
+						if !ok {
+							return
+						}
+						queue.push(item)
+					default:
+						return
+					}
+				}
+			}
 		}
-		queue.close()
 	}()
 
 	delay := proxy.writerIdleDelay
@@ -891,8 +922,51 @@ func (proxy *Proxy) flushDBWrites() {
 	}
 
 	barrier := &dbWriteBarrier{done: make(chan struct{})}
-	proxy.DBWriteChannel <- barrier
-	<-barrier.done
+	if proxy.queueDBWrite(barrier) {
+		proxy.awaitDBWrite(barrier.done)
+	}
+}
+
+// queueDBWrite sends item to the database writer. It reports false, and drops
+// item, once Close stopped the writer: the project is closed.
+func (proxy *Proxy) queueDBWrite(item any) bool {
+	select {
+	case <-proxy.dbWriterStop:
+		return false
+	default:
+	}
+	select {
+	case proxy.DBWriteChannel <- item:
+		return true
+	case <-proxy.dbWriterStop:
+		return false
+	}
+}
+
+// awaitDBWrite waits for the writer to close done, and reports false when it
+// stopped without doing so.
+func (proxy *Proxy) awaitDBWrite(done <-chan struct{}) bool {
+	select {
+	case <-done:
+		return true
+	case <-proxy.dbWriterDone:
+	}
+	select {
+	case <-done:
+		return true
+	default:
+		return false
+	}
+}
+
+// stopDBWriter ends the database writer after what it was sent is written,
+// and waits for it.
+func (proxy *Proxy) stopDBWriter() {
+	if proxy.dbWriterStop == nil || !proxy.dbWriterStarted.Load() {
+		return
+	}
+	proxy.dbWriterStopOnce.Do(func() { close(proxy.dbWriterStop) })
+	<-proxy.dbWriterDone
 }
 
 // WriteLog creates a new log entry and sends it to the DBWriteChannel.
@@ -923,7 +997,7 @@ func (proxy *Proxy) WriteLog(level string, message string, options ...func(log *
 			return fmt.Errorf("applying log option: %w", err)
 		}
 	}
-	proxy.DBWriteChannel <- &log
+	proxy.queueDBWrite(&log)
 	return nil
 }
 
@@ -1094,6 +1168,10 @@ func (proxy *Proxy) close(ctx context.Context, closeDatabase bool) error {
 	proxy.ForceCloseTransport()
 	proxy.flushDBWrites()
 	var databaseErr error
+	if closeDatabase {
+		// Before the database closes: an idle writer refreshes statistics.
+		proxy.stopDBWriter()
+	}
 	if closeDatabase && proxy.DBCloser != nil {
 		if proxy.Logger != nil {
 			proxy.Logger.Info("Closing database connection")

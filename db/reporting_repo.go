@@ -736,19 +736,10 @@ func (repo *Repository) UnlinkRequestFromTestCase(tcID, reqID uuid.UUID) error {
 // GetTestCaseRequests retrieves oldest-first traffic summaries linked to a test case.
 func (repo *Repository) GetTestCaseRequests(id uuid.UUID) ([]*domain.RequestResponseSummary, error) {
 	var rows []*dbRequestResponseSummary
-	query := `SELECT
-			  r.id, r.scheme, r.method, r.host, r.path, r.requested_at,
-			  r.status, r.status_code, r.content_type, r.length, r.responded_at,
-			  r.upstream_proxy_name, r.upstream_proxy_address,
-			  r.client_protocol, r.origin_protocol,
-			  r.metadata,
-			  h.highlight, pn.number
-		      FROM request r
-		      JOIN test_case_requests tcr ON r.id = tcr.request_id
-		      LEFT JOIN pair_highlight h ON h.request_id = r.id
-		      LEFT JOIN pair_number pn ON pn.request_id = r.id
-		      WHERE tcr.test_case_id = ?
-		      ORDER BY r.requested_at ASC, r.id ASC`
+	query := `SELECT ` + trafficSummaryColumns + trafficSummarySource + `
+		JOIN test_case_requests ON test_case_requests.request_id = request.id
+		WHERE test_case_requests.test_case_id = ?
+		ORDER BY request.requested_at ASC, request.id ASC`
 	if err := repo.reader.Select(&rows, query, id); err != nil {
 		return nil, fmt.Errorf("getting test case requests: %w", err)
 	}
@@ -772,19 +763,10 @@ func (repo *Repository) UnlinkRequestFromFinding(fID, reqID uuid.UUID) error {
 // GetFindingRequests retrieves oldest-first traffic summaries linked to a finding.
 func (repo *Repository) GetFindingRequests(id uuid.UUID) ([]*domain.RequestResponseSummary, error) {
 	var rows []*dbRequestResponseSummary
-	query := `SELECT
-			  r.id, r.scheme, r.method, r.host, r.path, r.requested_at,
-			  r.status, r.status_code, r.content_type, r.length, r.responded_at,
-			  r.upstream_proxy_name, r.upstream_proxy_address,
-			  r.client_protocol, r.origin_protocol,
-			  r.metadata,
-			  h.highlight, pn.number
-		      FROM request r
-		      JOIN finding_requests fr ON r.id = fr.request_id
-		      LEFT JOIN pair_highlight h ON h.request_id = r.id
-		      LEFT JOIN pair_number pn ON pn.request_id = r.id
-		      WHERE fr.finding_id = ?
-		      ORDER BY r.requested_at ASC, r.id ASC`
+	query := `SELECT ` + trafficSummaryColumns + trafficSummarySource + `
+		JOIN finding_requests ON finding_requests.request_id = request.id
+		WHERE finding_requests.finding_id = ?
+		ORDER BY request.requested_at ASC, request.id ASC`
 	if err := repo.reader.Select(&rows, query, id); err != nil {
 		return nil, fmt.Errorf("getting finding requests: %w", err)
 	}
@@ -806,19 +788,9 @@ type linkedRequestSummaryRow struct {
 // to every parent, and groups it by parent id, oldest-first within each.
 func (repo *Repository) listLinkedRequests(junction, parentColumn string) (map[uuid.UUID][]*domain.RequestResponseSummary, error) {
 	var rows []*linkedRequestSummaryRow
-	query := `SELECT
-			  j.` + parentColumn + ` AS parent_id,
-			  r.id, r.scheme, r.method, r.host, r.path, r.requested_at,
-			  r.status, r.status_code, r.content_type, r.length, r.responded_at,
-			  r.upstream_proxy_name, r.upstream_proxy_address,
-			  r.client_protocol, r.origin_protocol,
-			  r.metadata,
-			  h.highlight, pn.number
-		      FROM request r
-		      JOIN ` + junction + ` j ON r.id = j.request_id
-		      LEFT JOIN pair_highlight h ON h.request_id = r.id
-		      LEFT JOIN pair_number pn ON pn.request_id = r.id
-		      ORDER BY j.` + parentColumn + `, r.requested_at ASC, r.id ASC`
+	query := `SELECT j.` + parentColumn + ` AS parent_id, ` + trafficSummaryColumns + trafficSummarySource + `
+		JOIN ` + junction + ` j ON j.request_id = request.id
+		ORDER BY j.` + parentColumn + `, request.requested_at ASC, request.id ASC`
 	if err := repo.reader.Select(&rows, query); err != nil {
 		return nil, err
 	}

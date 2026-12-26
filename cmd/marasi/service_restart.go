@@ -186,12 +186,17 @@ func (l *handoverListener) suspend() error {
 	return nil
 }
 
-// resume accepts on listener again.
-func (l *handoverListener) resume(listener net.Listener) {
+// resume accepts on listener again. Once l is closed nothing would close
+// listener later, so resume closes it instead.
+func (l *handoverListener) resume(listener net.Listener) error {
 	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed {
+		return listener.Close()
+	}
 	l.current = listener
 	l.signal()
-	l.mu.Unlock()
+	return nil
 }
 
 // Close ends Accept for good.
@@ -222,6 +227,8 @@ type instanceClaim struct {
 	listener   *handoverListener
 	lock       *os.File
 	handedOver bool
+	// released is set at shutdown, after which the name is never taken back.
+	released bool
 }
 
 // claimInstanceName locks lockPath and listens on socketPath.
@@ -238,6 +245,7 @@ func claimInstanceName(socketPath, lockPath string) (*instanceClaim, error) {
 func (c *instanceClaim) release() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.released = true
 	if c.handedOver {
 		if err := c.listener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
 			return wrapError("closing instance listener", err)
@@ -276,7 +284,7 @@ func (c *instanceClaim) handOver() error {
 func (c *instanceClaim) reclaim() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !c.handedOver {
+	if !c.handedOver || c.released {
 		return nil
 	}
 	lock, err := acquireInstanceLock(c.lockPath)
@@ -288,9 +296,8 @@ func (c *instanceClaim) reclaim() error {
 		return errors.Join(err, filelock.Unlock(lock), lock.Close())
 	}
 	c.lock = lock
-	c.listener.resume(listener)
 	c.handedOver = false
-	return nil
+	return wrapError("closing instance listener", c.listener.resume(listener))
 }
 
 // firstExtraFile is the descriptor a child sees exec.Cmd.ExtraFiles[0] as,

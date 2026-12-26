@@ -30,6 +30,11 @@ type WatchedConn struct {
 	// err is the read error that ended a watch. Read returns it after pending.
 	err    error
 	closed bool
+	// reading counts the Reads in progress. A watch does not start then.
+	reading int
+	// ending is set while a Read ends the watch with a past read deadline,
+	// which a deadline set meanwhile must not replace.
+	ending bool
 }
 
 // NewWatchedConnection wraps conn. Wrap the raw socket, beneath protocol inspection and TLS.
@@ -40,8 +45,8 @@ func NewWatchedConnection(conn net.Conn) *WatchedConn {
 // Watch reads conn in the background until the next Read and calls onClosed once if the
 // client closes the connection or it fails. It calls onClosed at once when an earlier
 // watch already saw the close. A deadline that expires while watched is not a close.
-// A watch that starts during a Read is safe: net.Conn serializes reads on a socket,
-// and every Read ends the watch and returns its bytes before reading the socket.
+// Watch does nothing during a Read, which meets the close itself, while an earlier
+// watch runs, or while Read has yet to take the most a watch holds.
 func (c *WatchedConn) Watch(onClosed func()) {
 	c.mu.Lock()
 	if c.err != nil {
@@ -49,7 +54,7 @@ func (c *WatchedConn) Watch(onClosed func()) {
 		onClosed()
 		return
 	}
-	if c.done != nil || c.closed {
+	if c.done != nil || c.closed || c.reading > 0 || len(c.pending) >= maxWatchedBytes {
 		c.mu.Unlock()
 		return
 	}
@@ -71,6 +76,9 @@ func (c *WatchedConn) watch(done chan struct{}, onClosed func()) {
 		if reportClose {
 			c.err = err
 		}
+		if (err != nil || full) && c.done == done {
+			c.done = nil
+		}
 		c.mu.Unlock()
 		if reportClose {
 			onClosed()
@@ -84,12 +92,19 @@ func (c *WatchedConn) watch(done chan struct{}, onClosed func()) {
 // Read ends a pending watch, then returns watched bytes, the watch's error, or a socket read.
 func (c *WatchedConn) Read(b []byte) (int, error) {
 	c.mu.Lock()
-	if done := c.done; done != nil {
-		c.done = nil
+	c.reading++
+	defer func() {
+		c.mu.Lock()
+		c.reading--
 		c.mu.Unlock()
+	}()
+	if done := c.done; done != nil {
+		c.ending = true
 		c.Conn.SetReadDeadline(aLongTimeAgo)
+		c.mu.Unlock()
 		<-done
 		c.mu.Lock()
+		c.ending = false
 		// The deadline as it is now: one set while the watch ended, such
 		// as a close's, must not be lost.
 		c.Conn.SetReadDeadline(c.readDeadline)
@@ -111,16 +126,22 @@ func (c *WatchedConn) Read(b []byte) (int, error) {
 // SetDeadline records the read deadline so Read can restore it after ending a watch.
 func (c *WatchedConn) SetDeadline(t time.Time) error {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.readDeadline = t
-	c.mu.Unlock()
+	if c.ending {
+		return c.Conn.SetWriteDeadline(t)
+	}
 	return c.Conn.SetDeadline(t)
 }
 
 // SetReadDeadline records the read deadline so Read can restore it after ending a watch.
 func (c *WatchedConn) SetReadDeadline(t time.Time) error {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.readDeadline = t
-	c.mu.Unlock()
+	if c.ending {
+		return nil
+	}
 	return c.Conn.SetReadDeadline(t)
 }
 

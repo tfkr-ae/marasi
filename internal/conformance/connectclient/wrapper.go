@@ -79,6 +79,8 @@ func Wrap(ctx context.Context, in io.Reader, out io.Writer, client Client, optio
 	w := &wrapper{out: out, events: options.Events, pending: map[string]*time.Timer{}, shims: map[string]*shim.Shim{}, proxy: options.Proxy}
 	w.idle = sync.NewCond(&w.mu)
 	defer w.closeShims()
+	// The caller may read or close out and Events once Wrap returned.
+	defer w.abandon()
 	defer func() {
 		if client.Stop != nil {
 			client.Stop()
@@ -145,6 +147,17 @@ type wrapper struct {
 
 	shimsMu sync.Mutex
 	shims   map[string]*shim.Shim // by the server's host:port
+}
+
+// abandon drops the cases still pending, so neither their deadlines nor a late
+// result of the client writes anything more.
+func (w *wrapper) abandon() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for name, timer := range w.pending {
+		timer.Stop()
+		delete(w.pending, name)
+	}
 }
 
 // copyResults copies each result of a pending case to out until the

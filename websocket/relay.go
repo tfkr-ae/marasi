@@ -289,7 +289,9 @@ func (in *inbound) start(frame Frame) error {
 	// A compressed message is inflated and compressed again for the
 	// receiver (docs/adr/2026-10-11-proxy-terminates-permessage-deflate-per-leg.md). Without deflate, RSV1 is a protocol violation and
 	// the message goes through unchanged.
-	if frame.Rsv1 && in.c.inflaters != nil {
+	// So is RSV1 on any frame that does not start a text or binary message
+	// (RFC 7692 §6), which has no compressed message to inflate.
+	if frame.Rsv1 && in.c.inflaters != nil && (frame.Opcode == OpText || frame.Opcode == OpBinary) {
 		message.Compressed = true
 	}
 	return nil

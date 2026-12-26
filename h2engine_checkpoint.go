@@ -2,6 +2,7 @@ package marasi
 
 import (
 	"bytes"
+	"cmp"
 	"io"
 	"net/http"
 )
@@ -16,7 +17,8 @@ import (
 
 // h2RequestEdit is the Checkpoint edit of an HTTP/2 request. An edit goes
 // where the held request was going: :authority and host are only fields.
-// An edit whose request line names a target goes there.
+// An edit whose request line names a target goes there,
+// with the scheme it names.
 func h2RequestEdit(original *http.Request, wire *h2Request) *checkpointEdit {
 	var req *http.Request
 	var rebuilt *wireRequest
@@ -31,10 +33,13 @@ func h2RequestEdit(original *http.Request, wire *h2Request) *checkpointEdit {
 				return err
 			}
 			message := &h2Request{fields: text.fields, body: text.body, trailers: wire.trailers, endsOnData: wire.endsOnData || len(text.body) > 0}
+			if text.scheme != "" {
+				message.fields = message.fields.set(":scheme", text.scheme)
+			}
 			view := message.request()
 			view.RemoteAddr = original.RemoteAddr
 			view.TLS = original.TLS
-			view.URL.Scheme = original.URL.Scheme
+			view.URL.Scheme = cmp.Or(text.scheme, original.URL.Scheme)
 			view.URL.Host = original.URL.Host
 			if text.authority != "" {
 				view.URL.Host = text.authority

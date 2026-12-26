@@ -351,7 +351,11 @@ func (lifecycle *ProjectLifecycle) projectWaits() []ProjectWait {
 	var waits []ProjectWait
 	heldHTTP := 0
 	for _, item := range lifecycle.proxy.CheckpointItems() {
-		if item.Type != domain.CheckpointTypeWebSocket {
+		switch item.Type {
+		case domain.CheckpointTypeWebSocket, domain.CheckpointTypeStream, domain.CheckpointTypeTrailer:
+			// Not admitted work: a streamed pair releases its admission once
+			// its heads are out (docs/adr/2026-11-21-project-switch-and-shutdown-cancel-live-streamed-pairs.md).
+		default:
 			heldHTTP++
 		}
 		waits = append(waits, ProjectWait{Kind: "checkpoint", ID: item.ID.String(), Type: item.Type, Summary: checkpointSummary(item)})

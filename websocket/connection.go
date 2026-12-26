@@ -555,6 +555,14 @@ func (c *Connection) Inject(direction string, opcode int, payload []byte, option
 		return message.ToDomain(), nil
 	}
 
+	if message.Opcode == OpClose {
+		// An injected close starts the close handshake as a relayed one
+		// does (handleMessage).
+		c.setCloseDetails(closeDetailsSeen(message.Payload))
+		if !c.closing.Load() {
+			c.noteCloseRelayed()
+		}
+	}
 	sent, err := out.forward(message.outgoing()...)
 	if err != nil {
 		return domain.WebSocketMessage{}, fmt.Errorf("writing injected websocket frame: %w", err)

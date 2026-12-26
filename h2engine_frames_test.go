@@ -163,7 +163,7 @@ func TestH2Conn_Dispatch(t *testing.T) {
 
 	t.Run("should leave no stream waiting for its turn when it closes while being dispatched", func(t *testing.T) {
 		for range 200 {
-			h := &h2Conn{flow: newH2Flow(), streams: make(map[uint32]*h2Stream), sent: make(map[uint32]uint32)}
+			h := &h2Conn{flow: newH2Flow(), streams: make(map[uint32]*h2Stream)}
 			ctx, cancel := context.WithCancel(context.Background())
 			st := &h2Stream{id: 1, ctx: ctx, cancel: cancel}
 			h.streams[st.id] = st

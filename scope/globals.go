@@ -37,9 +37,13 @@ func isCopyOf(rule domain.ScopeRule, id string) bool {
 // patterns or note differ is updated, and keeps the project's enabled
 // flag. No copy is deleted, and a global that is not a valid rule is
 // skipped. It is one write, so the change callback runs once, and only
-// when something changed. It returns whether anything did.
+// when something changed. A storage failure ends the merge and keeps the
+// copies already stored. It returns whether anything changed.
 func (s *Store) MergeGlobals(globals []domain.ScopeRule) (bool, error) {
 	changed := false
+	// A failure after an earlier global was stored keeps that one, so the
+	// snapshot still matches the project; it is returned after the write.
+	var laterErr error
 	err := s.write(func(snap *snapshot) ([]domain.ScopeRule, domain.ScopeSettings, error) {
 		rules := snap.rules
 		cloned := false
@@ -56,7 +60,8 @@ func (s *Store) MergeGlobals(globals []domain.ScopeRule) (bool, error) {
 				if s.repo != nil {
 					id, err := s.repo.InsertScopeRule(global)
 					if err != nil {
-						return nil, domain.ScopeSettings{}, err
+						laterErr = err
+						break
 					}
 					global.ID = id
 				} else {
@@ -76,17 +81,24 @@ func (s *Store) MergeGlobals(globals []domain.ScopeRule) (bool, error) {
 				global.Action, global.Scheme, global.Host, global.Port, global.Path, global.Note
 			if s.repo != nil {
 				if err := s.repo.UpdateScopeRule(updated); err != nil {
-					return nil, domain.ScopeSettings{}, err
+					laterErr = err
+					break
 				}
 			}
 			rules[i] = updated
 			changed = true
 		}
 		if !changed {
+			if laterErr != nil {
+				return nil, domain.ScopeSettings{}, laterErr
+			}
 			return nil, domain.ScopeSettings{}, errUnchanged
 		}
 		return rules, snap.settings, nil
 	})
+	if err == nil {
+		err = laterErr
+	}
 	return changed, err
 }
 

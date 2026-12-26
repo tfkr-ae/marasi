@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -84,19 +85,24 @@ func NewRequestBuilder(client *http.Client) *RequestBuilder {
 	}
 }
 
-// prepareBuilderRequest sets on req what a builder holds, with the metadata and
-// extension ID in the headers that the proxy reads them from. It writes to
-// headers and metadata.
-func prepareBuilderRequest(req *http.Request, headers http.Header, metadata map[string]any, cookies []*http.Cookie, extensionID string) error {
+// prepare sets on req what the builder holds, with the metadata and extension
+// ID in the headers that the proxy reads them from. The builder is left as it
+// was, so it can send again.
+func (builder *RequestBuilder) prepare(req *http.Request, extensionID string) error {
+	metadata := make(map[string]any, len(builder.metadata)+2)
+	maps.Copy(metadata, builder.metadata)
 	metadata["request_builder"] = true
 	metadata["marasi_extension_id"] = extensionID
 	encoded, err := json.Marshal(metadata)
 	if err != nil {
 		return fmt.Errorf("encoding metadata: %w", err)
 	}
-	req.Header = headers
+	req.Header = builder.headers.Clone()
+	if req.Header == nil {
+		req.Header = make(http.Header)
+	}
 	req.Header.Set("x-marasi-metadata", string(encoded))
-	for _, c := range cookies {
+	for _, c := range builder.cookies {
 		req.AddCookie(c)
 	}
 	req.Header.Set("x-extension-id", extensionID)
@@ -143,10 +149,7 @@ func cookiesArgument(l *lua.State) []*http.Cookie {
 // mergeExtensionMetadata merges the table at argument 2 into the metadata that
 // the extension called name has in metadata, and returns metadata.
 func mergeExtensionMetadata(l *lua.State, name string, metadata map[string]any) map[string]any {
-	added, ok := ParseTable(l, 2, GoValue).(map[string]any)
-	if !ok {
-		lua.ArgumentError(l, 2, "metadata must be a key-value table, not an array")
-	}
+	added := checkMetadata(l, 2)
 	if metadata == nil {
 		metadata = make(map[string]any)
 	}
@@ -157,6 +160,39 @@ func mergeExtensionMetadata(l *lua.State, name string, metadata map[string]any) 
 	maps.Copy(own, added)
 	metadata[name] = own
 	return metadata
+}
+
+// takeCookies moves the cookies of the builder's Cookie header into its
+// cookies, which are added to the header when a request is sent. What does
+// not parse as a cookie stays in the header, so it is still sent.
+func (builder *RequestBuilder) takeCookies() {
+	var rest []string
+	for _, line := range builder.headers["Cookie"] {
+		for _, part := range strings.Split(line, ";") {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			parsed := (&http.Request{Header: http.Header{"Cookie": {part}}}).Cookies()
+			if len(parsed) == 0 {
+				rest = append(rest, part)
+			}
+			builder.cookies = append(builder.cookies, parsed...)
+		}
+	}
+	builder.headers.Del("Cookie")
+	if len(rest) > 0 {
+		builder.headers.Set("Cookie", strings.Join(rest, "; "))
+	}
+}
+
+// logCallbackError writes the error a send_async callback raised to the proxy
+// log. Nothing waits for the callback, so nothing else would report it.
+func (extension *Runtime) logCallbackError(err error) {
+	if extension.service == nil {
+		return
+	}
+	_ = extension.service.WriteLog("ERROR", fmt.Sprintf("Running send_async callback : %s", err.Error()), core.LogWithExtensionID(extension.Data.ID))
 }
 
 // RegisterScopeType registers the scope type, from marasi:scope(). It reads
@@ -266,7 +302,7 @@ func RegisterScopeType(extension *Runtime) {
 			policy := lua.CheckString(l, 2)
 			writable(l)
 			if err := store.SetDefault(domain.ScopePolicy(policy)); err != nil {
-				lua.Errorf(l, "scope: setting the default policy to %q: %s", policy, err.Error())
+				lua.Errorf(l, "scope: setting the default policy to \"%s\": %s", policy, err.Error())
 			}
 			return 0
 		}},
@@ -884,7 +920,7 @@ func RegisterRequestType(extension *Runtime) {
 			return 1
 		}
 		l.PushNil()
-		return 0
+		return 1
 	}})
 
 	funcs = append(funcs, APIFunction{Name: "method", Signature: "() -> string", Summary: "Returns the request's method.", Function: func(l *lua.State) int {
@@ -963,7 +999,7 @@ func RegisterRequestType(extension *Runtime) {
 
 		bodyBytes, err := io.ReadAll(req.Body)
 		if err != nil {
-			lua.Errorf(l, fmt.Sprintf("reading body : %s", err.Error()))
+			lua.Errorf(l, "reading body : %s", err.Error())
 			return 0
 		}
 
@@ -1014,8 +1050,12 @@ func RegisterRequestType(extension *Runtime) {
 		name := lua.CheckString(l, 2)
 
 		cookie, err := req.Cookie(name)
+		if errors.Is(err, http.ErrNoCookie) {
+			l.PushNil()
+			return 1
+		}
 		if err != nil {
-			lua.Errorf(l, fmt.Sprintf("getting cookie : %s", err.Error()))
+			lua.Errorf(l, "getting cookie : %s", err.Error())
 			return 0
 		}
 
@@ -1075,15 +1115,7 @@ func RegisterRequestType(extension *Runtime) {
 			return 0
 		}
 
-		val := ParseTable(l, 2, GoValue)
-
-		extensionMetadata, ok := val.(map[string]any)
-		if !ok {
-			lua.ArgumentError(l, 2, "metadata must be a key-value table, not an array")
-			return 0
-		}
-
-		metadata[extension.Data.Name] = dropNilMembers(extensionMetadata)
+		metadata[extension.Data.Name] = dropNilMembers(checkMetadata(l, 2))
 		return 0
 	}})
 
@@ -1240,12 +1272,14 @@ func RegisterResponseType(extension *Runtime) {
 
 	funcs = append(funcs, APIFunction{Name: "id", Signature: "() -> string|nil", Summary: "Returns the response's associated request ID.", Function: func(l *lua.State) int {
 		res := lua.CheckUserData(l, 1, "res").(*http.Response)
-		if requestId, ok := core.RequestIDFromContext(res.Request.Context()); ok {
-			l.PushString(requestId.String())
-			return 1
+		if res.Request != nil {
+			if requestId, ok := core.RequestIDFromContext(res.Request.Context()); ok {
+				l.PushString(requestId.String())
+				return 1
+			}
 		}
 		l.PushNil()
-		return 0
+		return 1
 	}})
 	funcs = append(funcs, APIFunction{Name: "method", Signature: "() -> string|nil", Summary: "Returns the method of the original request.", Function: func(l *lua.State) int {
 		res := lua.CheckUserData(l, 1, "res").(*http.Response)
@@ -1254,7 +1288,7 @@ func RegisterResponseType(extension *Runtime) {
 			return 1
 		}
 		l.PushNil()
-		return 0
+		return 1
 	}})
 	funcs = append(funcs, APIFunction{Name: "url", Signature: "() -> url", Summary: "Returns the URL of the original request.", Function: func(l *lua.State) int {
 		res := lua.CheckUserData(l, 1, "res").(*http.Response)
@@ -1300,7 +1334,7 @@ func RegisterResponseType(extension *Runtime) {
 
 		bodyBytes, err := io.ReadAll(res.Body)
 		if err != nil {
-			lua.Errorf(l, fmt.Sprintf("reading body : %s", err.Error()))
+			lua.Errorf(l, "reading body : %s", err.Error())
 			return 0
 		}
 
@@ -1410,15 +1444,7 @@ func RegisterResponseType(extension *Runtime) {
 			return 0
 		}
 
-		val := ParseTable(l, 2, GoValue)
-
-		extensionMetadata, ok := val.(map[string]any)
-		if !ok {
-			lua.ArgumentError(l, 2, "metadata must be a key-value table, not an array")
-			return 0
-		}
-
-		metadata[extension.Data.Name] = dropNilMembers(extensionMetadata)
+		metadata[extension.Data.Name] = dropNilMembers(checkMetadata(l, 2))
 		*res.Request = *core.ContextWithMetadata(res.Request, metadata)
 		return 0
 	}})
@@ -1603,15 +1629,7 @@ func RegisterRequestBuilderType(extension *Runtime) {
 	funcs = append(funcs, APIFunction{Name: "set_metadata", Signature: "(metadata: table) -> RequestBuilder", Summary: "Sets the request builder's metadata.", Function: func(l *lua.State) int {
 		builder := lua.CheckUserData(l, 1, "RequestBuilder").(*RequestBuilder)
 
-		val := ParseTable(l, 2, GoValue)
-
-		metadataMap, ok := val.(map[string]any)
-		if !ok {
-			lua.ArgumentError(l, 2, "Metadata must be a table with string keys")
-			return 0
-		}
-
-		builder.metadata = metadataMap
+		builder.metadata = checkMetadata(l, 2)
 		l.PushValue(1)
 		return 1
 	}})
@@ -1629,7 +1647,7 @@ func RegisterRequestBuilderType(extension *Runtime) {
 			lua.Errorf(l, "creating new request : %s", err.Error())
 			return 0
 		}
-		if err := prepareBuilderRequest(req, builder.headers, builder.metadata, builder.cookies, extension.Data.ID.String()); err != nil {
+		if err := builder.prepare(req, extension.Data.ID.String()); err != nil {
 			l.PushNil()
 			l.PushString(err.Error())
 			return 2
@@ -1672,22 +1690,16 @@ func RegisterRequestBuilderType(extension *Runtime) {
 			l.SetField(lua.RegistryIndex, callbackKey)
 		}
 
-		reqMethod := builder.method
-		reqURLStr := builder.url.String()
-		reqBody := builder.body
-		reqHeaders := builder.headers.Clone()
-
-		reqCookies := make([]*http.Cookie, len(builder.cookies))
-		copy(reqCookies, builder.cookies)
-
-		reqMetadata := make(map[string]any)
-		maps.Copy(reqMetadata, builder.metadata)
-
-		extID := extension.Data.ID.String()
 		ctx := extension.ExecutionContext
 		if ctx == nil {
 			ctx = context.Background()
 		}
+		// Built now, so later changes to the builder do not reach it.
+		req, err := http.NewRequestWithContext(ctx, builder.method, builder.url.String(), strings.NewReader(builder.body))
+		if err == nil {
+			err = builder.prepare(req, extension.Data.ID.String())
+		}
+		client := builder.client
 		release := func() {}
 		if extension.TrackExecution != nil {
 			release = extension.TrackExecution()
@@ -1698,15 +1710,21 @@ func RegisterRequestBuilderType(extension *Runtime) {
 			defer extension.asyncExecutions.Done()
 			defer release()
 			var resp *http.Response
-			req, err := http.NewRequestWithContext(ctx, reqMethod, reqURLStr, strings.NewReader(reqBody))
 			if err == nil {
-				err = prepareBuilderRequest(req, reqHeaders, reqMetadata, reqCookies, extID)
-			}
-			if err == nil {
-				resp, err = builder.client.Do(req)
+				resp, err = client.Do(req)
 			}
 			if resp != nil {
 				defer resp.Body.Close()
+			}
+			if err == nil && callbackKey != "" {
+				// Read the body before taking Mu: every hook of the
+				// extension waits for Mu.
+				bodyBytes, readErr := io.ReadAll(resp.Body)
+				if readErr != nil {
+					err = fmt.Errorf("reading body: %w", readErr)
+				} else {
+					resp.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+				}
 			}
 
 			if callbackKey != "" {
@@ -1729,22 +1747,17 @@ func RegisterRequestBuilderType(extension *Runtime) {
 						l.PushNil()
 						l.PushString(err.Error())
 					} else {
-						bodyBytes, readErr := io.ReadAll(resp.Body)
-						resp.Body.Close()
-
-						if readErr != nil {
-							l.PushNil()
-							l.PushString(fmt.Sprintf("reading body: %s", readErr.Error()))
-						} else {
-							resp.Body = io.NopCloser(bytes.NewReader(bodyBytes))
-							l.PushUserData(resp)
-							lua.SetMetaTableNamed(l, "res")
-							l.PushNil()
-						}
+						l.PushUserData(resp)
+						lua.SetMetaTableNamed(l, "res")
+						l.PushNil()
 					}
 
 					if callErr := l.ProtectedCall(2, 0, 0); callErr != nil {
-						// TODO: This needs to be properly logged
+						callErr = popLuaError(l, callErr)
+						// A callback the closing project interrupted did not fail.
+						if ctx.Err() == nil {
+							extension.logCallbackError(callErr)
+						}
 					}
 				}
 

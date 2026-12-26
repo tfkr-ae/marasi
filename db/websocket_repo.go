@@ -233,6 +233,9 @@ func (repo *Repository) GetConnectionByRequestID(requestID uuid.UUID) (*domain.W
 
 // ListConnections returns a newest-first page of connections older than cursor.
 func (repo *Repository) ListConnections(cursor *uuid.UUID, limit int) ([]*domain.WebSocketConnection, *uuid.UUID, error) {
+	if limit < 1 {
+		return nil, nil, fmt.Errorf("listing websocket connections: limit %d is not positive", limit)
+	}
 	query := webSocketConnectionSelect
 	var args []any
 	if cursor != nil {
@@ -292,6 +295,9 @@ func (repo *Repository) QueryMessages(connectionID uuid.UUID, q domain.WebSocket
 
 // QueryMessagesContext is QueryMessages for a read that stops when ctx ends.
 func (repo *Repository) QueryMessagesContext(ctx context.Context, connectionID uuid.UUID, q domain.WebSocketMessageQuery) (domain.WebSocketMessagePage, error) {
+	if q.Limit < 1 {
+		return domain.WebSocketMessagePage{}, fmt.Errorf("listing websocket messages for connection %s: limit %d is not positive", connectionID, q.Limit)
+	}
 	translated, err := translateMessageQuery(webSocketMessageScope, q.Text, connectionID)
 	if err != nil {
 		return domain.WebSocketMessagePage{}, err

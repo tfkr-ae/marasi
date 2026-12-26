@@ -200,6 +200,9 @@ func (s *h2OriginStream) receive(data []byte, frameLength uint32, end bool, thre
 	s.response.body = append(s.response.body, data...)
 	switch {
 	case end:
+		// Set under passMu, so a stall that fired already, and waits for
+		// it, finds the body whole.
+		s.response.endsOnData = true
 		s.stall.stop()
 	case s.final && int64(len(s.response.body)) > threshold:
 		s.startPassLocked(threshold, refund)
@@ -207,7 +210,7 @@ func (s *h2OriginStream) receive(data []byte, frameLength uint32, end bool, thre
 		s.stall.arrived(func() {
 			s.passMu.Lock()
 			defer s.passMu.Unlock()
-			if s.pass == nil {
+			if s.pass == nil && !s.response.endsOnData {
 				s.startPassLocked(threshold, refund)
 			}
 		})

@@ -254,6 +254,7 @@ func (o *origin) run(c *originConn, w *frameWriter, windows *windows, changed <-
 		switch step.Kind {
 		case StepAwait:
 			deadline := time.NewTimer(o.timeout)
+			ended := false
 			for {
 				o.mu.Lock()
 				closed := c.recorder.Closed(awaited)
@@ -261,15 +262,15 @@ func (o *origin) run(c *originConn, w *frameWriter, windows *windows, changed <-
 				if closed {
 					break
 				}
+				if ended {
+					deadline.Stop()
+					return
+				}
 				select {
 				case <-changed:
-					select {
-					case <-read:
-						deadline.Stop()
-						return
-					default:
-					}
-					continue
+				case <-read:
+					// Every frame is recorded: look once more.
+					ended = true
 				case <-deadline.C:
 					return
 				}

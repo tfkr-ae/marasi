@@ -163,7 +163,7 @@ func urlKey(u *url.URL) string {
 	scheme := strings.ToLower(u.Scheme)
 	host, port, err := net.SplitHostPort(u.Host)
 	if err != nil {
-		host = u.Host
+		host = unbracketHost(u.Host)
 		port = "80"
 		if scheme == "https" {
 			port = "443"
@@ -177,6 +177,15 @@ func urlKey(u *url.URL) string {
 		requestURI += "?" + u.RawQuery
 	}
 	return scheme + "://" + net.JoinHostPort(strings.ToLower(host), port) + requestURI
+}
+
+// unbracketHost strips the brackets from an IPv6 literal that has no port, so
+// net.JoinHostPort does not add a second pair.
+func unbracketHost(host string) string {
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		return host[1 : len(host)-1]
+	}
+	return host
 }
 
 // clientHost returns the host part of a client address.

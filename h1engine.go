@@ -126,7 +126,14 @@ func (engine *h1Engine) setPipeline(request requestStep, response responseStep) 
 		}
 	}
 	if response == nil {
-		response = func(*http.Response, *wireResponse) error { return nil }
+		// The pair holds the response the client gets, as with a pipeline:
+		// the engine tells a replaced response from the origin's by it.
+		response = func(res *http.Response, _ *wireResponse) error {
+			if pair := requestPair(res.Request); pair != nil {
+				pair.Response = res
+			}
+			return nil
+		}
 	}
 	engine.request, engine.response = request, response
 }
@@ -144,6 +151,20 @@ func (engine *h1Engine) idle(conn *h1Conn, wait time.Duration) bool {
 	conn.retireOrigin()
 	conn.conn.SetReadDeadline(time.Now().Add(wait))
 	conn.watchOrigin()
+	return true
+}
+
+// idleTunnel is idle for a client that opened a tunnel and has sent nothing in
+// it yet. An origin connection left from before the tunnel is not watched: its
+// close does not end the tunnel.
+func (engine *h1Engine) idleTunnel(conn *h1Conn, wait time.Duration) bool {
+	engine.mu.Lock()
+	defer engine.mu.Unlock()
+	if engine.closing.Load() {
+		return false
+	}
+	engine.conns[conn] = true
+	conn.conn.SetReadDeadline(time.Now().Add(wait))
 	return true
 }
 
@@ -334,8 +355,13 @@ func (c *h1Conn) connect(head *h1.RequestHead) bool {
 	if err := res.Write(c.bw); err != nil || c.bw.Flush() != nil {
 		return false
 	}
-	c.engine.setReadDeadline(c, c.engine.headerTimeout)
+	// Idle until the client speaks in the tunnel, so shutdown does not wait
+	// on one that sends nothing.
+	if !c.engine.idleTunnel(c, c.engine.headerTimeout) {
+		return false
+	}
 	first, err := c.br.Peek(1)
+	c.engine.busy(c)
 	if err != nil {
 		return false
 	}

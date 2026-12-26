@@ -17,14 +17,27 @@ func (m *Metadata) Scan(value interface{}) error {
 		return nil
 	}
 
+	var raw []byte
 	switch v := value.(type) {
 	case []byte:
-		return json.Unmarshal(v, m)
+		raw = v
 	case string:
-		return json.Unmarshal([]byte(v), m)
+		raw = []byte(v)
 	default:
 		return fmt.Errorf("unsupported type %T", v)
 	}
+	decoded := make(Metadata)
+	// An empty column holds no metadata; anything else must be JSON.
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			return fmt.Errorf("decoding metadata: %w", err)
+		}
+	}
+	if decoded == nil { // JSON null
+		decoded = make(Metadata)
+	}
+	*m = decoded
+	return nil
 }
 
 // Value implements the driver.Valuer interface, allowing Metadata to be written to the database.

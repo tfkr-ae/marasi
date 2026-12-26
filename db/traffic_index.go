@@ -298,10 +298,12 @@ func writeAnnotationIndexRow(tx sqlx.Execer, row annotationIndexRow) error {
 // headers) and body at the first blank line. A message without a blank line is
 // all head.
 func splitHTTPMessage(raw []byte) (head, body []byte) {
-	for _, separator := range [][]byte{[]byte("\r\n\r\n"), []byte("\n\n")} {
-		if i := bytes.Index(raw, separator); i >= 0 {
-			return raw[:i], raw[i+len(separator):]
-		}
+	crlf, lf := bytes.Index(raw, []byte("\r\n\r\n")), bytes.Index(raw, []byte("\n\n"))
+	switch {
+	case crlf >= 0 && (lf < 0 || crlf < lf):
+		return raw[:crlf], raw[crlf+4:]
+	case lf >= 0:
+		return raw[:lf], raw[lf+2:]
 	}
 	return raw, nil
 }

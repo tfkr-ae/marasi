@@ -291,7 +291,7 @@ func (sp *streamedPair) goLive() bool {
 	}
 	sp.mu.Unlock()
 	if record != nil && sp.proxy.DBWriteChannel != nil {
-		sp.proxy.DBWriteChannel <- record
+		sp.proxy.queueDBWrite(record)
 	}
 	if started != nil {
 		sp.proxy.OnStreamedPairStarted(*started)
@@ -555,7 +555,9 @@ func (sp *streamedPair) carry(name string, d *streamedDirection, src streamSourc
 			} else {
 				sp.end(d, streamComplete, 0)
 			}
-			sink.end(trailers)
+			if err := sink.end(trailers); err != nil {
+				sp.endUndelivered(d, err)
+			}
 		case errors.As(readErr, &reset):
 			sp.ended(d, readErr)
 			sink.reset(reset.code)
@@ -596,6 +598,21 @@ func (sp *streamedPair) ended(d *streamedDirection, err error) {
 		return
 	}
 	sp.end(d, streamCancelled, 0)
+}
+
+// endUndelivered replaces the ending of a direction recorded as complete
+// when its end did not reach the receiver, as ended records it. The ending
+// is recorded before the end is sent, so a receiver that saw it finds it.
+func (sp *streamedPair) endUndelivered(d *streamedDirection, err error) {
+	sp.mu.Lock()
+	complete := d.ending == streamComplete
+	if complete {
+		d.ending = ""
+	}
+	sp.mu.Unlock()
+	if complete {
+		sp.ended(d, err)
+	}
 }
 
 // end records d's ending once; a code goes with a reset.
@@ -675,7 +692,7 @@ func (sp *streamedPair) queue(message domain.StreamMessage) {
 	}
 	if sp.proxy.DBWriteChannel != nil {
 		stored := message
-		sp.proxy.DBWriteChannel <- &stored
+		sp.proxy.queueDBWrite(&stored)
 	}
 	if sp.proxy.OnStreamMessage != nil {
 		sp.proxy.OnStreamMessage(message)
@@ -757,7 +774,7 @@ func (sp *streamedPair) finish() {
 	// The endings are stored before the response, so a client that reads
 	// the pair once its response is announced sees them.
 	if started && proxy.DBWriteChannel != nil {
-		proxy.DBWriteChannel <- &domain.StreamedPairRecord{PairID: sp.id, State: state}
+		proxy.queueDBWrite(&domain.StreamedPairRecord{PairID: sp.id, State: state})
 	}
 	if response == nil {
 		sp.markFinished()
@@ -775,7 +792,7 @@ func (sp *streamedPair) finish() {
 	if grpcStatus != nil {
 		response.GRPCStatus = grpcStatus
 	}
-	proxy.DBWriteChannel <- response
+	proxy.queueDBWrite(response)
 	sp.markFinished()
 	if proxy.OnResponse != nil {
 		proxy.OnResponse(*response)

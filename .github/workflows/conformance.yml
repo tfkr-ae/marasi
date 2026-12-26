@@ -354,7 +354,7 @@ jobs:
             fi
           }
           # Marasi on the HTTP path: the proxy and its modifiers, Checkpoint
-          # and transport (root *.go), the listener, the h1 codec, raw HTTP,
+          # and transport (root *.go), the listener, the h1 codec, content codings, raw HTTP,
           # streamed pairs, the protobuf codecs and schemas, scope, the
           # database writer and migrations (which seed the built-in
           # extensions), extensions, the service and its control API, the
@@ -369,6 +369,7 @@ jobs:
             ':(glob)domain/**'
             ':(glob)listener/**'
             ':(glob)internal/h1/**'
+            ':(glob)internal/contentcoding/**'
             ':(glob)rawhttp/**'
             ':(glob)stream/**'
             ':(glob)protoscope/**'

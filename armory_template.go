@@ -44,7 +44,7 @@ func (proxy *Proxy) CreateArmoryTemplateFromPair(id uuid.UUID, form stream.Form)
 	}
 	row, err := trafficRepo.GetRequestResponseRow(id)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", domain.ErrPairNotFound, err)
+		return nil, pairReadError(id, err)
 	}
 	templateID, err := uuid.NewV7()
 	if err != nil {

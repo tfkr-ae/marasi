@@ -233,6 +233,10 @@ func (s Suite) runCase(ctx context.Context, h2spec, port string, test Test, dir 
 		"--timeout", strconv.Itoa(h2specTimeout), "--junit-report", report, test.ID())
 	cmd.Stdout, cmd.Stderr = &output, &output
 	err := cmd.Run()
+	if ctx.Err() != nil {
+		// h2spec was killed, so what it wrote is no result.
+		return nil, output.String(), ctx.Err()
+	}
 	var exit *exec.ExitError
 	if err != nil && !errors.As(err, &exit) {
 		return nil, output.String(), fmt.Errorf("running h2spec for %s: %w", test.ID(), err)

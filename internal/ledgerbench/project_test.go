@@ -28,8 +28,14 @@ var (
 	sharedSmallErr  error
 )
 
+// removeAtExit are directories shared by the tests or benchmarks of one run.
+var removeAtExit []string
+
 func TestMain(m *testing.M) {
 	code := m.Run()
+	for _, dir := range removeAtExit {
+		_ = os.RemoveAll(dir)
+	}
 	if sharedSmallDir != "" {
 		_ = os.RemoveAll(sharedSmallDir)
 	}

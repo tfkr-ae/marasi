@@ -579,8 +579,9 @@ func (proxy *Proxy) endLaunch(id uuid.UUID, status domain.LaunchStatus, reason d
 		return
 	}
 	if proxy.dbWriterStarted.Load() && proxy.DBWriteChannel != nil {
-		proxy.DBWriteChannel <- &launchOutcomeWrite{id: id}
-		return
+		if proxy.queueDBWrite(&launchOutcomeWrite{id: id}) {
+			return
+		}
 	}
 	proxy.finishLaunch(id)
 }
