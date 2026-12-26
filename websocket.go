@@ -153,16 +153,13 @@ func (proxy *Proxy) closeWebSockets(code int, reason string, flush bool) error {
 		return closeErr
 	}
 
-	return errors.Join(closeErr, proxy.flushDBWrites())
-}
-
-// runWebSocketSession registers a connection, emits lifecycle events, and runs the relay.
-func (proxy *Proxy) runWebSocketSession(connection *marasiws.Connection, record domain.WebSocketConnection) error {
-	return proxy.runWebSocketSessionWithRelease(connection, record, nil)
+	proxy.flushDBWrites()
+	return closeErr
 }
 
 var errWebSocketsClosing = errors.New("proxy websockets closing")
 
+// runWebSocketSessionWithRelease registers a connection, emits lifecycle events, and runs the relay.
 func (proxy *Proxy) runWebSocketSessionWithRelease(connection *marasiws.Connection, record domain.WebSocketConnection, release func()) error {
 	if connection.ID != record.ID {
 		return fmt.Errorf(

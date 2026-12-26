@@ -31,9 +31,7 @@ func TestProxy_MoveLaunchpadEntries(t *testing.T) {
 		}
 		origin.waitPath(t, "/slow")
 		h.waitRequest(t, "/slow")
-		if err := h.proxy.flushDBWrites(); err != nil {
-			t.Fatalf("flushing database writes: %v", err)
-		}
+		h.proxy.flushDBWrites()
 		if got := h.proxy.Launches(); len(got) != 1 || got[0].ID != id {
 			t.Fatalf("\nwanted:\nlaunch %s pending\ngot:\n%v", id, got)
 		}

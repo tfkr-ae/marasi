@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -368,12 +367,7 @@ func TestProxy_WriteToDBLog(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-			dbConnection, err := db.New(":memory:", logger)
-			if err != nil {
-				t.Fatalf("creating in-memory database: %v", err)
-			}
-			repository := db.NewProxyRepo(dbConnection)
+			repository := newTestRepository(t)
 			t.Cleanup(func() { repository.Close() })
 			entry := &domain.Log{
 				ID:        uuid.New(),
@@ -415,12 +409,7 @@ func TestProxy_WriteToDBCheckpointHookLog(t *testing.T) {
 	t.Parallel()
 
 	t.Run("should persist a checkpoint extension Lua error before its request is stored", func(t *testing.T) {
-		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-		dbConnection, err := db.New(":memory:", logger)
-		if err != nil {
-			t.Fatalf("creating in-memory database: %v", err)
-		}
-		repository := db.NewProxyRepo(dbConnection)
+		repository := newTestRepository(t)
 		t.Cleanup(func() { repository.Close() })
 
 		proxy := newTestProxy(t, testExtensions["checkpoint"])
@@ -478,17 +467,7 @@ func TestProxy_ClientDisconnectInterruptsRequestHook(t *testing.T) {
 			}))
 			defer origin.Close()
 
-			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-			dbConnection, err := db.New(":memory:", logger)
-			if err != nil {
-				t.Fatalf("creating in-memory database: %v", err)
-			}
-			repository := db.NewProxyRepo(dbConnection)
-			defaultExtensions, err := repository.GetExtensions()
-			if err != nil {
-				repository.Close()
-				t.Fatalf("getting default extensions: %v", err)
-			}
+			repository, defaultExtensions := newSeededRepository(t)
 			proxy, err := New(
 				WithConfigDir(t.TempDir()),
 				WithDefaultRepositories(repository),
@@ -595,17 +574,7 @@ func newCheckpointAbandonHarness(t *testing.T, onHeld func(*checkpointAbandonHar
 	}))
 	t.Cleanup(harness.origin.Close)
 
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	dbConnection, err := db.New(":memory:", logger)
-	if err != nil {
-		t.Fatalf("creating in-memory database: %v", err)
-	}
-	repository := db.NewProxyRepo(dbConnection)
-	defaultExtensions, err := repository.GetExtensions()
-	if err != nil {
-		repository.Close()
-		t.Fatalf("getting default extensions: %v", err)
-	}
+	repository, defaultExtensions := newSeededRepository(t)
 	proxy, err := New(
 		WithConfigDir(t.TempDir()),
 		WithDefaultRepositories(repository),
@@ -639,20 +608,7 @@ func newCheckpointAbandonHarness(t *testing.T, onHeld func(*checkpointAbandonHar
 	}
 	harness.proxy = proxy
 
-	proxyListener, err := proxy.GetListener("127.0.0.1", "0")
-	if err != nil {
-		proxy.Close()
-		t.Fatalf("creating proxy listener: %v", err)
-	}
-	serveResult := make(chan error, 1)
-	go func() { serveResult <- proxy.Serve(proxyListener) }()
-	t.Cleanup(func() {
-		proxy.Close()
-		select {
-		case <-serveResult:
-		case <-time.After(5 * time.Second):
-		}
-	})
+	serveTestProxy(t, proxy)
 	return harness
 }
 
@@ -673,13 +629,7 @@ func (harness *checkpointAbandonHarness) send(t *testing.T) net.Conn {
 
 func receiveCheckpointItem(t *testing.T, items <-chan domain.CheckpointItem, what string) domain.CheckpointItem {
 	t.Helper()
-	select {
-	case item := <-items:
-		return item
-	case <-time.After(5 * time.Second):
-		t.Fatalf("timed out waiting for %s", what)
-		return domain.CheckpointItem{}
-	}
+	return awaitValue(t, items, "timed out waiting for "+what)
 }
 
 func TestProxy_CheckpointHoldEndsWhenClientLeaves(t *testing.T) {
@@ -863,17 +813,7 @@ func newWebSocketCheckpointHarnessFrames(
 	}))
 	t.Cleanup(harness.origin.Close)
 
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	dbConnection, err := db.New(":memory:", logger)
-	if err != nil {
-		t.Fatalf("creating in-memory database: %v", err)
-	}
-	repository := db.NewProxyRepo(dbConnection)
-	defaultExtensions, err := repository.GetExtensions()
-	if err != nil {
-		repository.Close()
-		t.Fatalf("getting default extensions: %v", err)
-	}
+	repository, defaultExtensions := newSeededRepository(t)
 	proxy, err := New(
 		WithConfigDir(t.TempDir()),
 		WithDefaultRepositories(repository),
@@ -905,20 +845,7 @@ func newWebSocketCheckpointHarnessFrames(
 	}
 	harness.proxy = proxy
 
-	proxyListener, err := proxy.GetListener("127.0.0.1", "0")
-	if err != nil {
-		proxy.Close()
-		t.Fatalf("creating proxy listener: %v", err)
-	}
-	serveResult := make(chan error, 1)
-	go func() { serveResult <- proxy.Serve(proxyListener) }()
-	t.Cleanup(func() {
-		proxy.Close()
-		select {
-		case <-serveResult:
-		case <-time.After(5 * time.Second):
-		}
-	})
+	serveTestProxy(t, proxy)
 	return harness
 }
 
@@ -968,13 +895,7 @@ func writeClientText(t *testing.T, buffered *bufio.ReadWriter, payload string) {
 
 func receiveHeldWebSocketMessage(t *testing.T, held <-chan domain.WebSocketMessage) domain.WebSocketMessage {
 	t.Helper()
-	select {
-	case message := <-held:
-		return message
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for the WebSocket hold")
-		return domain.WebSocketMessage{}
-	}
+	return awaitValue(t, held, "timed out waiting for the WebSocket hold")
 }
 
 // assertWebSocketAbandoned checks that held was abandoned through the callback,
@@ -1026,13 +947,7 @@ func TestProxy_CheckpointWebSocketHoldEndsWhenConnectionCloses(t *testing.T) {
 
 	t.Run("should abandon a held server message when its client closes", func(t *testing.T) {
 		harness := newWebSocketCheckpointHarness(t, []byte("held"), nil)
-		checkpoint, ok := harness.proxy.GetExtension("checkpoint")
-		if !ok {
-			t.Fatal("getting checkpoint extension")
-		}
-		if err := checkpoint.ExecuteLua(`function interceptWebSocketMessage(message) return true end`); err != nil {
-			t.Fatalf("updating checkpoint: %v", err)
-		}
+		holdServerMessages(t, harness)
 		client, _ := harness.open(t)
 		defer client.Close()
 
@@ -1194,13 +1109,7 @@ func holdServerMessages(t *testing.T, harness *webSocketCheckpointHarness) {
 
 func receiveOriginConnection(t *testing.T, harness *webSocketCheckpointHarness) net.Conn {
 	t.Helper()
-	select {
-	case connection := <-harness.originConns:
-		return connection
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for the origin connection")
-		return nil
-	}
+	return awaitValue(t, harness.originConns, "timed out waiting for the origin connection")
 }
 
 // clientTextFrames reads the client until its connection ends and returns the text it received.
@@ -1579,14 +1488,7 @@ func (r *sessionTestErrorReader) Read([]byte) (int, error) {
 
 func receiveSessionDBWrite(t *testing.T, writes <-chan any) any {
 	t.Helper()
-
-	select {
-	case item := <-writes:
-		return item
-	case <-time.After(5 * time.Second):
-		t.Fatalf("\nwanted DB write:\n%v\ngot:\n%v", "queued", "timeout")
-		return nil
-	}
+	return awaitValue(t, writes, "\nwanted DB write:\nqueued\ngot:\ntimeout")
 }
 
 func TestProxy_RunWebSocketSession(t *testing.T) {
@@ -1808,7 +1710,7 @@ func TestProxy_RunWebSocketSession(t *testing.T) {
 
 		runResult := make(chan error, 1)
 		go func() {
-			runResult <- proxy.runWebSocketSession(connection, record)
+			runResult <- proxy.runWebSocketSessionWithRelease(connection, record, nil)
 		}()
 
 		openItem := receiveSessionDBWrite(t, proxy.DBWriteChannel)
@@ -1861,10 +1763,10 @@ func TestProxy_RunWebSocketSession(t *testing.T) {
 			nil,
 		)
 
-		err := proxy.runWebSocketSession(connection, domain.WebSocketConnection{
+		err := proxy.runWebSocketSessionWithRelease(connection, domain.WebSocketConnection{
 			ID:        uuid.New(),
 			RequestID: requestID,
-		})
+		}, nil)
 		if err == nil {
 			t.Fatalf("\nwanted error containing:\n%q\ngot:\n%v", "connection ID mismatch", err)
 		}
@@ -1896,10 +1798,10 @@ func TestProxy_RunWebSocketSession(t *testing.T) {
 			nil,
 		)
 
-		err := proxy.runWebSocketSession(connection, domain.WebSocketConnection{
+		err := proxy.runWebSocketSessionWithRelease(connection, domain.WebSocketConnection{
 			ID:        connectionID,
 			RequestID: uuid.New(),
-		})
+		}, nil)
 		if err == nil {
 			t.Fatalf("\nwanted error containing:\n%q\ngot:\n%v", "request ID mismatch", err)
 		}
@@ -2165,10 +2067,10 @@ func TestProxy_CloseWebSocketsClosesActiveSession(t *testing.T) {
 	)
 	runResult := make(chan error, 1)
 	go func() {
-		runResult <- proxy.runWebSocketSession(connection, domain.WebSocketConnection{
+		runResult <- proxy.runWebSocketSessionWithRelease(connection, domain.WebSocketConnection{
 			ID:        connection.ID,
 			RequestID: connection.RequestID,
-		})
+		}, nil)
 	}()
 
 	openItem := receiveSessionDBWrite(t, proxy.DBWriteChannel)
@@ -2313,10 +2215,10 @@ func TestProxy_CloseWebSocketDuringOpenCompletesCloseHandshake(t *testing.T) {
 	)
 	runResult := make(chan error, 1)
 	go func() {
-		runResult <- proxy.runWebSocketSession(connection, domain.WebSocketConnection{
+		runResult <- proxy.runWebSocketSessionWithRelease(connection, domain.WebSocketConnection{
 			ID:        connection.ID,
 			RequestID: connection.RequestID,
-		})
+		}, nil)
 	}()
 
 	openItem := receiveSessionDBWrite(t, proxy.DBWriteChannel)
@@ -2439,10 +2341,10 @@ func TestProxy_ProjectSwitchDoesNotWriteWebSocketUpdateToNewRepository(t *testin
 	)
 	runResult := make(chan error, 1)
 	go func() {
-		runResult <- proxy.runWebSocketSession(connection, domain.WebSocketConnection{
+		runResult <- proxy.runWebSocketSessionWithRelease(connection, domain.WebSocketConnection{
 			ID:        connection.ID,
 			RequestID: connection.RequestID,
-		})
+		}, nil)
 	}()
 
 	select {
@@ -2728,16 +2630,11 @@ func TestProxy_WebSocketIntegration(t *testing.T) {
 	})
 }
 
-func testProxyWebSocketIntegration(
-	t *testing.T,
-	secure bool,
-	intercept bool,
-	interceptHandler bool,
-	checkpointIntercept bool,
-	checkpointDisabled bool,
-) {
+// newWebSocketEchoOrigin is an origin that upgrades every request and echoes
+// its frames, a close frame too when echoClose is set. What goes wrong at the
+// origin goes to the channel.
+func newWebSocketEchoOrigin(t *testing.T, secure, echoClose bool) (*httptest.Server, <-chan error) {
 	t.Helper()
-
 	originErrors := make(chan error, 1)
 	originHandler := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		hijacker, ok := w.(http.Hijacker)
@@ -2775,6 +2672,10 @@ func testProxyWebSocketIntegration(
 			}
 
 			if frame.Opcode == marasiws.OpClose {
+				if echoClose {
+					_ = marasiws.WriteFrame(buffered, frame, false)
+					_ = buffered.Flush()
+				}
 				return
 			}
 
@@ -2794,19 +2695,23 @@ func testProxyWebSocketIntegration(
 	} else {
 		origin = httptest.NewServer(originHandler)
 	}
-	defer origin.Close()
+	t.Cleanup(origin.Close)
+	return origin, originErrors
+}
 
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	dbConnection, dbErr := db.New(":memory:", logger)
-	if dbErr != nil {
-		t.Fatalf("creating in-memory database: %v", dbErr)
-	}
-	repository := db.NewProxyRepo(dbConnection)
-	defaultExtensions, extensionsErr := repository.GetExtensions()
-	if extensionsErr != nil {
-		repository.Close()
-		t.Fatalf("getting default extensions: %v", extensionsErr)
-	}
+func testProxyWebSocketIntegration(
+	t *testing.T,
+	secure bool,
+	intercept bool,
+	interceptHandler bool,
+	checkpointIntercept bool,
+	checkpointDisabled bool,
+) {
+	t.Helper()
+
+	origin, originErrors := newWebSocketEchoOrigin(t, secure, false)
+
+	repository, defaultExtensions := newSeededRepository(t)
 	if checkpointIntercept {
 		for _, extension := range defaultExtensions {
 			if extension.Name != "checkpoint" {
@@ -2865,6 +2770,7 @@ func testProxyWebSocketIntegration(
 		t.Fatalf("creating proxy: %v", proxyErr)
 	}
 	proxy.SetWebSocketIntercept(intercept)
+	var forwarded atomic.Int32
 	if intercept && !interceptHandler {
 		stopForward := make(chan struct{})
 		defer close(stopForward)
@@ -2875,7 +2781,9 @@ func testProxyWebSocketIntegration(
 					return
 				default:
 					for _, message := range proxy.GetPendingWebSocketInterceptions() {
-						_ = proxy.ForwardCheckpoint(message.ID, CheckpointForward{})
+						if proxy.ForwardCheckpoint(message.ID, CheckpointForward{}) == nil {
+							forwarded.Add(1)
+						}
 					}
 					time.Sleep(time.Millisecond)
 				}
@@ -3064,6 +2972,7 @@ func testProxyWebSocketIntegration(
 	deadline := time.Now().Add(5 * time.Second)
 	var connectionRecord *domain.WebSocketConnection
 	var messages []*domain.WebSocketMessage
+	var dbErr error
 	for time.Now().Before(deadline) {
 		connectionRecord, dbErr = repository.GetConnectionByRequestID(requestID)
 		if dbErr == nil && connectionRecord.State == "closed" {
@@ -3123,7 +3032,7 @@ func testProxyWebSocketIntegration(
 			if message.Metadata["intercepted"] == true {
 				t.Fatal("disabled checkpoint intercepted a frame")
 			}
-		} else if interceptHandler && message.Metadata["intercepted"] != true {
+		} else if (intercept || checkpointIntercept) && message.Metadata["intercepted"] != true {
 			t.Fatalf("wanted intercepted metadata: true\ngot: %v", message.Metadata["intercepted"])
 		}
 	}
@@ -3132,6 +3041,10 @@ func testProxyWebSocketIntegration(
 	}
 	if !serverText {
 		t.Fatalf("wanted server text message: true\ngot: false")
+	}
+
+	if got := forwarded.Load(); intercept && !interceptHandler && got < 2 {
+		t.Fatalf("wanted at least 2 forwarded interceptions\ngot: %d", got)
 	}
 
 	var clientTextEvents, serverTextEvents int
@@ -3285,69 +3198,9 @@ func TestProxy_HoldLaunchpadWebSocket(t *testing.T) {
 func TestProxy_LaunchWebSocket(t *testing.T) {
 	t.Parallel()
 
-	originErrors := make(chan error, 1)
-	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		hijacker, ok := w.(http.Hijacker)
-		if !ok {
-			originErrors <- fmt.Errorf("response writer does not support hijacking")
-			return
-		}
+	origin, originErrors := newWebSocketEchoOrigin(t, false, true)
 
-		connection, buffered, hijackErr := hijacker.Hijack()
-		if hijackErr != nil {
-			originErrors <- fmt.Errorf("hijacking origin connection: %w", hijackErr)
-			return
-		}
-		defer connection.Close()
-
-		key := req.Header.Get("Sec-WebSocket-Key")
-		accept := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
-		if _, writeErr := fmt.Fprintf(
-			buffered,
-			"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: %s\r\n\r\n",
-			base64.StdEncoding.EncodeToString(accept[:]),
-		); writeErr != nil {
-			originErrors <- fmt.Errorf("writing origin handshake: %w", writeErr)
-			return
-		}
-		if flushErr := buffered.Flush(); flushErr != nil {
-			originErrors <- fmt.Errorf("flushing origin handshake: %w", flushErr)
-			return
-		}
-
-		for {
-			frame, readErr := marasiws.ReadFrame(buffered)
-			if readErr != nil {
-				return
-			}
-			if frame.Opcode == marasiws.OpClose {
-				_ = marasiws.WriteFrame(buffered, frame, false)
-				_ = buffered.Flush()
-				return
-			}
-			if writeErr := marasiws.WriteFrame(buffered, frame, false); writeErr != nil {
-				originErrors <- fmt.Errorf("echoing origin frame: %w", writeErr)
-				return
-			}
-			if flushErr := buffered.Flush(); flushErr != nil {
-				originErrors <- fmt.Errorf("flushing origin frame: %w", flushErr)
-				return
-			}
-		}
-	}))
-	defer origin.Close()
-
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	dbConnection, dbErr := db.New(":memory:", logger)
-	if dbErr != nil {
-		t.Fatalf("creating in-memory database: %v", dbErr)
-	}
-	repository := db.NewProxyRepo(dbConnection)
-	defaultExtensions, extensionsErr := repository.GetExtensions()
-	if extensionsErr != nil {
-		repository.Close()
-		t.Fatalf("getting default extensions: %v", extensionsErr)
-	}
+	repository, defaultExtensions := newSeededRepository(t)
 
 	launchpadID, launchpadErr := repository.CreateLaunchpad("websocket", "launch websocket")
 	if launchpadErr != nil {

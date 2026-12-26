@@ -326,6 +326,38 @@ func TestH2Origin_CancelAndResetStreamed(t *testing.T) {
 	})
 }
 
+// h2ClientHandshake opens HTTP/2 on conn, reading from r, and returns its
+// framer once the proxy's SETTINGS and SETTINGS ACK are read.
+func h2ClientHandshake(t *testing.T, conn net.Conn, r io.Reader) *http2.Framer {
+	t.Helper()
+	if _, err := io.WriteString(conn, http2.ClientPreface); err != nil {
+		t.Fatalf("writing preface: %v", err)
+	}
+	framer := http2.NewFramer(conn, r)
+	if err := framer.WriteSettings(); err != nil {
+		t.Fatalf("writing SETTINGS: %v", err)
+	}
+	sawSettings, sawAck := false, false
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for !sawSettings || !sawAck {
+		f, err := framer.ReadFrame()
+		if err != nil {
+			t.Fatalf("reading handshake frames: %v", err)
+		}
+		if sf, ok := f.(*http2.SettingsFrame); ok {
+			if sf.IsAck() {
+				sawAck = true
+			} else {
+				sawSettings = true
+				if err := framer.WriteSettingsAck(); err != nil {
+					t.Fatalf("writing SETTINGS ACK: %v", err)
+				}
+			}
+		}
+	}
+	return framer
+}
+
 func TestH2Conn_Finish(t *testing.T) {
 	t.Parallel()
 
@@ -338,32 +370,7 @@ func TestH2Conn_Finish(t *testing.T) {
 		t.Cleanup(func() { tlsConn.Close() })
 		origin.accept(t)
 
-		if _, err := io.WriteString(tlsConn, http2.ClientPreface); err != nil {
-			t.Fatalf("writing preface: %v", err)
-		}
-		framer := http2.NewFramer(tlsConn, tlsConn)
-		if err := framer.WriteSettings(); err != nil {
-			t.Fatalf("writing SETTINGS: %v", err)
-		}
-		// Read the proxy's SETTINGS and SETTINGS ACK before sending GOAWAY.
-		sawSettings, sawAck := false, false
-		tlsConn.SetReadDeadline(time.Now().Add(5 * time.Second))
-		for !sawSettings || !sawAck {
-			f, err := framer.ReadFrame()
-			if err != nil {
-				t.Fatalf("reading handshake frames: %v", err)
-			}
-			if sf, ok := f.(*http2.SettingsFrame); ok {
-				if sf.IsAck() {
-					sawAck = true
-				} else {
-					sawSettings = true
-					if err := framer.WriteSettingsAck(); err != nil {
-						t.Fatalf("writing SETTINGS ACK: %v", err)
-					}
-				}
-			}
-		}
+		h2ClientHandshake(t, tlsConn, tlsConn)
 
 		// Send GOAWAY followed immediately by PING frames (as h2spec's
 		// http2/7/1 and generic/3.8/1 do) and a TLS close_notify, coalesced
@@ -405,31 +412,7 @@ func TestH2Conn_Finish(t *testing.T) {
 		conn, br := dialProxy(t, addr)
 		openTunnel(t, conn, br, origin)
 
-		if _, err := io.WriteString(conn, http2.ClientPreface); err != nil {
-			t.Fatalf("writing preface: %v", err)
-		}
-		framer := http2.NewFramer(conn, br)
-		if err := framer.WriteSettings(); err != nil {
-			t.Fatalf("writing SETTINGS: %v", err)
-		}
-		sawSettings, sawAck := false, false
-		conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-		for !sawSettings || !sawAck {
-			f, err := framer.ReadFrame()
-			if err != nil {
-				t.Fatalf("reading handshake frames: %v", err)
-			}
-			if sf, ok := f.(*http2.SettingsFrame); ok {
-				if sf.IsAck() {
-					sawAck = true
-				} else {
-					sawSettings = true
-					if err := framer.WriteSettingsAck(); err != nil {
-						t.Fatalf("writing SETTINGS ACK: %v", err)
-					}
-				}
-			}
-		}
+		h2ClientHandshake(t, conn, br)
 
 		var burst bytes.Buffer
 		bf := http2.NewFramer(&burst, io.NopCloser(&bytes.Reader{}))
@@ -465,31 +448,7 @@ func TestH2Conn_Finish(t *testing.T) {
 		t.Cleanup(func() { tlsConn.Close() })
 		upstream := origin.accept(t)
 
-		if _, err := io.WriteString(tlsConn, http2.ClientPreface); err != nil {
-			t.Fatalf("writing preface: %v", err)
-		}
-		framer := http2.NewFramer(tlsConn, tlsConn)
-		if err := framer.WriteSettings(); err != nil {
-			t.Fatalf("writing SETTINGS: %v", err)
-		}
-		sawSettings, sawAck := false, false
-		tlsConn.SetReadDeadline(time.Now().Add(5 * time.Second))
-		for !sawSettings || !sawAck {
-			f, err := framer.ReadFrame()
-			if err != nil {
-				t.Fatalf("reading handshake frames: %v", err)
-			}
-			if sf, ok := f.(*http2.SettingsFrame); ok {
-				if sf.IsAck() {
-					sawAck = true
-				} else {
-					sawSettings = true
-					if err := framer.WriteSettingsAck(); err != nil {
-						t.Fatalf("writing SETTINGS ACK: %v", err)
-					}
-				}
-			}
-		}
+		framer := h2ClientHandshake(t, tlsConn, tlsConn)
 
 		// Origin closes while idle: Marasi half-closes the client side before
 		// h2LingerTimeout, and drains pipelined frames without resetting TCP.

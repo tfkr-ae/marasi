@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"strings"
@@ -13,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
@@ -35,30 +33,18 @@ type rawOrigin struct {
 
 func newRawOrigin(t *testing.T, response string) *rawOrigin {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listening for the origin: %v", err)
-	}
+	l := listenLoopback(t)
 	origin := &rawOrigin{addr: l.Addr().String(), response: response}
-	t.Cleanup(func() { l.Close() })
-	go func() {
-		for {
-			conn, err := l.Accept()
-			if err != nil {
-				return
-			}
-			origin.mu.Lock()
-			origin.connections++
-			origin.mu.Unlock()
-			go origin.serve(conn)
-		}
-	}()
+	serveConns(l, origin.serve)
 	return origin
 }
 
 // serve reads request heads, which carry no body in these tests, and answers
 // each one.
 func (origin *rawOrigin) serve(conn net.Conn) {
+	origin.mu.Lock()
+	origin.connections++
+	origin.mu.Unlock()
 	defer conn.Close()
 	if origin.ended != nil {
 		defer func() { origin.ended <- struct{}{} }()
@@ -102,46 +88,8 @@ type capturedPair struct {
 // the proxy listener's address and the captures.
 func serveH1EngineProxy(t *testing.T) (string, *capturedPair) {
 	t.Helper()
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	database, err := db.New(":memory:", logger)
-	if err != nil {
-		t.Fatalf("creating in-memory database: %v", err)
-	}
-	repository := db.NewProxyRepo(database)
-	captured := &capturedPair{request: make(chan domain.ProxyRequest, 16), response: make(chan domain.ProxyResponse, 16)}
-	proxy, err := New(
-		WithLogger(logger),
-		WithConfigDir(t.TempDir()),
-		WithDefaultRepositories(repository),
-		WithLogHandler(func(domain.Log) error { return nil }),
-		WithRequestHandler(func(req domain.ProxyRequest) error { captured.request <- req; return nil }),
-		WithResponseHandler(func(res domain.ProxyResponse) error { captured.response <- res; return nil }),
-		WithBasePipeline(),
-	)
-	if err != nil {
-		repository.Close()
-		t.Fatalf("creating proxy: %v", err)
-	}
-	proxy.AddRequestPairModifier(SetupRequestModifier)
-	proxy.AddRequestPairModifier(WriteRequestModifier)
-	proxy.AddResponsePairModifier(ResponseFilterModifier)
-	proxy.AddResponsePairModifier(WriteResponseModifier)
-	listener, err := proxy.GetListener("127.0.0.1", "0")
-	if err != nil {
-		proxy.Close()
-		t.Fatalf("creating proxy listener: %v", err)
-	}
-	serveResult := make(chan error, 1)
-	go func() { serveResult <- proxy.Serve(listener) }()
-	t.Cleanup(func() {
-		proxy.Close()
-		select {
-		case <-serveResult:
-		case <-time.After(5 * time.Second):
-			t.Error("proxy serve did not stop")
-		}
-	})
-	return net.JoinHostPort(proxy.Addr, proxy.Port), captured
+	_, addr, captured := serveFramingProxy(t, nil)
+	return addr, captured
 }
 
 // dialProxy opens a client connection to the proxy listener.

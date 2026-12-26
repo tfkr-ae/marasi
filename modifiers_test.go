@@ -2,7 +2,6 @@ package marasi
 
 import (
 	"bytes"
-	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/andybalholm/brotli"
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/extensions"
@@ -46,28 +44,14 @@ func (b *trackingResponseBody) Write(p []byte) (int, error) {
 
 func testBrotliBody(t *testing.T, content string) (io.ReadCloser, int) {
 	t.Helper()
-	var buf bytes.Buffer
-	bw := brotli.NewWriter(&buf)
-	if _, err := bw.Write([]byte(content)); err != nil {
-		t.Fatalf("writing brotli data: %v", err)
-	}
-	if err := bw.Close(); err != nil {
-		t.Fatalf("reading brotli data: %v", err)
-	}
-	return io.NopCloser(bytes.NewReader(buf.Bytes())), buf.Len()
+	coded := brotlied(t, content)
+	return io.NopCloser(strings.NewReader(coded)), len(coded)
 }
 
 func testGzipBody(t *testing.T, content string) (io.ReadCloser, int) {
 	t.Helper()
-	var buf bytes.Buffer
-	gw := gzip.NewWriter(&buf)
-	if _, err := gw.Write([]byte(content)); err != nil {
-		t.Fatalf("writing gzip data: %v", err)
-	}
-	if err := gw.Close(); err != nil {
-		t.Fatalf("closing gzip writier: %v", err)
-	}
-	return io.NopCloser(bytes.NewReader(buf.Bytes())), buf.Len()
+	coded := gzipped(t, content)
+	return io.NopCloser(strings.NewReader(coded)), len(coded)
 }
 
 func testResponse(body string) *http.Response {
@@ -190,13 +174,7 @@ func holdResult(pair *Pair, err error) error {
 
 func receiveHoldResult(t *testing.T, result <-chan error) error {
 	t.Helper()
-	select {
-	case err := <-result:
-		return err
-	case <-time.After(5 * time.Second):
-		t.Fatalf("timed out waiting for checkpoint hold")
-		return nil
-	}
+	return awaitValue(t, result, "timed out waiting for checkpoint hold")
 }
 
 func dropOnHold(proxy *Proxy) {
@@ -211,7 +189,6 @@ func forwardOnHold(proxy *Proxy, fwd CheckpointForward) {
 	}
 }
 
-// RequestModifiers
 // newLoopTestProxy is a test proxy whose listener is on addr:port.
 func newLoopTestProxy(t *testing.T, addr, port string) *Proxy {
 	t.Helper()
@@ -1299,8 +1276,6 @@ func TestWriteRequestModifier(t *testing.T) {
 	})
 }
 
-// Response Modifiers
-
 // newResponsePair builds a test pair around res and the request it answers.
 func newResponsePair(res *http.Response) *Pair {
 	pair := NewTestPair(res.Request)
@@ -2212,6 +2187,26 @@ func TestExtensionsResponseModifier(t *testing.T) {
 
 		if res.Header.Get("x-testExtension-ran-response") != "true" {
 			t.Errorf("expected x-testExtension-ran-response header to be set to true but got %q", res.Header.Get("x-testExtension-ran-response"))
+		}
+	})
+
+	t.Run("should log a processResponse Lua error and still run the later extensions", func(t *testing.T) {
+		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"])
+		updateExtension(t, proxy, "workshop", `function processResponse(response) error("boom") end`)
+		res := &http.Response{Header: make(http.Header), Request: httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)}
+
+		pair := newResponsePair(res)
+		if err := holdResult(pair, ExtensionsResponseModifier(proxy, pair)); err != nil {
+			t.Fatalf("wanted: nil\ngot: %v", err)
+		}
+		if got := res.Header.Get("x-testExtension-ran-response"); got != "true" {
+			t.Errorf("x-testExtension-ran-response\nwanted:\ntrue\ngot:\n%q", got)
+		}
+		if len(proxy.DBWriteChannel) != 1 {
+			t.Fatalf("queued logs\nwanted:\n1\ngot:\n%d", len(proxy.DBWriteChannel))
+		}
+		if entry, ok := (<-proxy.DBWriteChannel).(*domain.Log); !ok || entry.Level != "ERROR" {
+			t.Fatalf("queued log\nwanted:\nlevel ERROR\ngot:\n%+v", entry)
 		}
 	})
 

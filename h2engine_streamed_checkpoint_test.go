@@ -24,22 +24,7 @@ const holdClientMessages = `
 // oldest first.
 func awaitStreamItems(t *testing.T, proxy *Proxy, n int) []domain.CheckpointItem {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		var items []domain.CheckpointItem
-		for _, item := range proxy.CheckpointItems() {
-			if item.Type == domain.CheckpointTypeStream {
-				items = append(items, item)
-			}
-		}
-		if len(items) == n {
-			return items
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("held stream items\nwanted:\n%d\ngot:\n%d %+v", n, len(items), items)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	return awaitItems(t, proxy, domain.CheckpointTypeStream, n)
 }
 
 // awaitAbandoned waits for OnCheckpointAbandoned to report the held item id,

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -36,17 +35,7 @@ type launchHarness struct {
 // Extra options are applied after the harness's own, before the pipelines.
 func startLaunchHarness(t *testing.T, extra ...func(*Proxy) error) *launchHarness {
 	t.Helper()
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	dbConnection, err := db.New(":memory:", logger)
-	if err != nil {
-		t.Fatalf("creating in-memory database: %v", err)
-	}
-	repository := db.NewProxyRepo(dbConnection)
-	defaultExtensions, err := repository.GetExtensions()
-	if err != nil {
-		repository.Close()
-		t.Fatalf("getting default extensions: %v", err)
-	}
+	repository, defaultExtensions := newSeededRepository(t)
 	launchpadID, err := repository.CreateLaunchpad("launches", "")
 	if err != nil {
 		repository.Close()
@@ -109,13 +98,7 @@ func startLaunchHarness(t *testing.T, extra ...func(*Proxy) error) *launchHarnes
 
 func (h *launchHarness) waitFinished(t *testing.T) domain.Launch {
 	t.Helper()
-	select {
-	case launch := <-h.finished:
-		return launch
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for the launch to finish")
-		return domain.Launch{}
-	}
+	return awaitValue(t, h.finished, "timed out waiting for the launch to finish")
 }
 
 func (h *launchHarness) launchpadMembers(t *testing.T) []uuid.UUID {
@@ -372,9 +355,7 @@ func TestProxy_LaunchFailure(t *testing.T) {
 		// Marasi answers an unreachable origin with a proxy error response,
 		// and that response is stored, so the launchpad's newest status is
 		// 502, not nil.
-		if err := h.proxy.flushDBWrites(); err != nil {
-			t.Fatalf("flushing database writes: %v", err)
-		}
+		h.proxy.flushDBWrites()
 		res, err := h.repository.GetResponse(id)
 		if err != nil {
 			t.Fatalf("getting stored response: %v", err)
@@ -795,7 +776,7 @@ func TestProxy_LaunchStoresItsRequest(t *testing.T) {
 	t.Run("should fail a launch whose response an extension drops with dropped", func(t *testing.T) {
 		h := startLaunchHarness(t)
 		origin := startLaunchOrigin(t)
-		h.workshop(t, `function processResponse(response) response:drop() end`)
+		updateExtension(t, h.proxy, "workshop", `function processResponse(response) response:drop() end`)
 
 		id, err := h.proxy.Launch(rawGet(origin.Server, "/response-dropped"), h.launchpadID.String(), false)
 		if err != nil {
@@ -808,18 +789,6 @@ func TestProxy_LaunchStoresItsRequest(t *testing.T) {
 		}
 		h.assertStoredAsLaunched(t, id, "/response-dropped", map[string]any{"status": "failed", "reason": "dropped"})
 	})
-}
-
-// workshop runs script in the Workshop extension.
-func (h *launchHarness) workshop(t *testing.T, script string) {
-	t.Helper()
-	workshop, ok := h.proxy.GetExtension("workshop")
-	if !ok {
-		t.Fatal("getting workshop extension")
-	}
-	if err := workshop.ExecuteLua(script); err != nil {
-		t.Fatalf("updating workshop: %v", err)
-	}
 }
 
 func TestProxy_GetLaunchAfterItFinished(t *testing.T) {
@@ -993,11 +962,7 @@ func TestProxy_InterruptedLaunches(t *testing.T) {
 			t.Fatalf("Launch() returned unexpected error: %v", err)
 		}
 		receiveCheckpointItem(t, held, "the launch to be held")
-		dbConnection, err := db.New(":memory:", slog.New(slog.NewTextHandler(io.Discard, nil)))
-		if err != nil {
-			t.Fatalf("creating the next project's database: %v", err)
-		}
-		next := db.NewProxyRepo(dbConnection)
+		next := newTestRepository(t)
 
 		h.proxy.SetProjectResources(ProjectResources{Repository: next, Extensions: h.proxy.Extensions, Scope: h.proxy.Scope})
 
@@ -1088,11 +1053,7 @@ func TestProxy_InterruptedLaunches(t *testing.T) {
 // emptyProject returns an in-memory project the launch harness has never written to.
 func emptyProject(t *testing.T) *db.Repository {
 	t.Helper()
-	dbConnection, err := db.New(":memory:", slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatalf("creating another project's database: %v", err)
-	}
-	repository := db.NewProxyRepo(dbConnection)
+	repository := newTestRepository(t)
 	t.Cleanup(func() { repository.Close() })
 	return repository
 }

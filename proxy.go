@@ -30,7 +30,6 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -367,15 +366,8 @@ func (proxy *Proxy) GetArmory() (ArmoryService, error) {
 }
 
 // New creates a new Proxy instance with default configuration and applies any provided options.
-// It initializes the proxy engine, database write channel, extensions map, HTTP client,
-// scope, waypoints, and sets up default log modifiers.
-//
-// Parameters:
-//   - options: Variadic list of option functions to configure the proxy
-//
-// Returns:
-//   - *Proxy: Configured proxy instance
-//   - error: Configuration error if any option fails
+// Without options the request and response chains, waypoints and scope are empty,
+// and traffic goes directly to its origin.
 func New(options ...func(*Proxy) error) (*Proxy, error) {
 	transportContext, cancelTransport := context.WithCancel(context.Background())
 	proxy := &Proxy{
@@ -436,7 +428,7 @@ func (proxy *Proxy) SetProjectResources(resources ProjectResources) {
 	proxy.extensionsMu.Unlock()
 	proxy.Scope = resources.Scope
 	proxy.waypointMu.Lock()
-	proxy.Waypoints = cloneWaypointRoutes(resources.Waypoints)
+	proxy.Waypoints = maps.Clone(resources.Waypoints)
 	proxy.waypointMu.Unlock()
 	proxy.Armory = resources.Armory
 	proxy.ReportGenerator = resources.ReportGenerator
@@ -489,22 +481,8 @@ func (proxy *Proxy) publishWaypointSnapshot() error {
 func (proxy *Proxy) waypointOverride(hostport string) (string, bool) {
 	proxy.waypointMu.RLock()
 	defer proxy.waypointMu.RUnlock()
-	if proxy.Waypoints == nil {
-		return "", false
-	}
 	override, ok := proxy.Waypoints[hostport]
 	return override, ok
-}
-
-func cloneWaypointRoutes(routes map[string]string) map[string]string {
-	if routes == nil {
-		return nil
-	}
-	snapshot := make(map[string]string, len(routes))
-	for hostname, override := range routes {
-		snapshot[hostname] = override
-	}
-	return snapshot
 }
 
 // LoadedExtensions is the loaded extensions, in load order. The slice is
@@ -636,20 +614,6 @@ func NewProxyRequest(pair *Pair) (*domain.ProxyRequest, error) {
 	return nil, fmt.Errorf("metadata not set")
 }
 
-// parseContentType tries to parse the content type header and returns an error if parsing fails
-func parseContentType(header string) (string, error) {
-	if header == "" {
-		return "", fmt.Errorf("empty content type header")
-	}
-
-	mediaType, _, err := mime.ParseMediaType(header)
-	if err != nil {
-		return "", fmt.Errorf("parsing content type '%s': %w", header, err)
-	}
-
-	return strings.ToLower(mediaType), nil
-}
-
 // NewProxyResponse creates a new domain.ProxyResponse from the pair's response.
 // It takes the ID, response time, metadata and route from the pair and dumps
 // the raw response.
@@ -694,10 +658,10 @@ func NewProxyResponse(pair *Pair) (*domain.ProxyResponse, error) {
 		contentType = "text/plain"
 	}
 	if ct := res.Header.Get("Content-Type"); ct != "" {
-		if parsedType, err := parseContentType(ct); err == nil {
+		if parsedType, _, err := mime.ParseMediaType(ct); err == nil {
 			contentType = parsedType
 		} else {
-			log.Printf("warning: %v, using default", err)
+			log.Printf("warning: parsing content type '%s': %v, using default", ct, err)
 		}
 	}
 
@@ -928,15 +892,14 @@ func (proxy *Proxy) insertRequestAndLinkLaunch(request *domain.ProxyRequest) err
 	return nil
 }
 
-func (proxy *Proxy) flushDBWrites() error {
+func (proxy *Proxy) flushDBWrites() {
 	if !proxy.dbWriterStarted.Load() || proxy.DBWriteChannel == nil {
-		return nil
+		return
 	}
 
 	barrier := &dbWriteBarrier{done: make(chan struct{})}
 	proxy.DBWriteChannel <- barrier
 	<-barrier.done
-	return nil
 }
 
 // WriteLog creates a new log entry and sends it to the DBWriteChannel.
@@ -1046,9 +1009,7 @@ func (proxy *Proxy) Serve(activeListener net.Listener) error {
 	}
 	// Binding queues "Marasi Service Started" before the writer runs. Publish
 	// it before the listener reports ready, or a subscriber can see it late.
-	if err := proxy.flushDBWrites(); err != nil {
-		return err
-	}
+	proxy.flushDBWrites()
 	proxy.dialer.Store(newOriginDialer(proxy.resolveRoute, proxy.CurrentRoute, proxy.dialTransport))
 	proxy.listenerMu.Lock()
 	// Close marks the engine closing before it takes listenerMu to close
@@ -1138,7 +1099,7 @@ func (proxy *Proxy) close(ctx context.Context, closeDatabase bool) error {
 	// Join accepted sockets too, including not-yet-scheduled handlers.
 	proxy.connectionSessions.Wait()
 	proxy.ForceCloseTransport()
-	flushErr := proxy.flushDBWrites()
+	proxy.flushDBWrites()
 	var databaseErr error
 	if closeDatabase && proxy.DBCloser != nil {
 		if proxy.Logger != nil {
@@ -1147,7 +1108,7 @@ func (proxy *Proxy) close(ctx context.Context, closeDatabase bool) error {
 		databaseErr = proxy.DBCloser.Close()
 	}
 
-	return errors.Join(listenerErr, webSocketErr, flushErr, databaseErr)
+	return errors.Join(listenerErr, webSocketErr, databaseErr)
 }
 
 // Track sockets before protocol inspection or TLS handshakes so forced shutdown

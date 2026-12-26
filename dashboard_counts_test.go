@@ -29,9 +29,7 @@ func TestProxy_CheckpointInterceptCountsPair(t *testing.T) {
 		}
 		response.Body.Close()
 		receiveCheckpointItem(t, harness.held, "the hold")
-		if err := harness.proxy.flushDBWrites(); err != nil {
-			t.Fatalf("flushing writes: %v", err)
-		}
+		harness.proxy.flushDBWrites()
 	}
 	assertCounts := func(t *testing.T, harness *checkpointAbandonHarness, pairs, intercepted int) {
 		t.Helper()

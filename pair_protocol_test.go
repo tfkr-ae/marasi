@@ -5,27 +5,13 @@ import (
 	"io"
 	"net"
 	"testing"
-	"time"
-
-	"github.com/tfkr-ae/marasi/domain"
 )
 
 // capturedProtocols waits for the next captured pair and returns its
 // request's client and origin protocols and its response's origin protocol.
 func capturedProtocols(t *testing.T, captured *capturedPair) string {
 	t.Helper()
-	var req domain.ProxyRequest
-	var res domain.ProxyResponse
-	select {
-	case req = <-captured.request:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the request was not captured")
-	}
-	select {
-	case res = <-captured.response:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the response was not captured")
-	}
+	req, res := streamedResponse(t, captured)
 	return req.ClientProtocol + " " + req.OriginProtocol + " " + res.OriginProtocol
 }
 
@@ -68,7 +54,7 @@ func TestPairProtocols(t *testing.T) {
 	})
 
 	t.Run("should capture an HTTPS HTTP/1.1 pair with http/1.1 on both legs", func(t *testing.T) {
-		origin := newRawTLSOrigin(t, originResponse)
+		origin := newRawTLSOrigin(t, originResponse, "http/1.1")
 		addr, captured, ca := serveH1EngineMITMProxy(t)
 		_, port, _ := net.SplitHostPort(origin.addr)
 		authority := net.JoinHostPort("localhost", port)

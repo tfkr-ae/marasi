@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"io"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -26,8 +27,8 @@ type h2TestOrigin struct {
 	offered chan []string
 }
 
-// newH2TestOrigin serves TLS with ALPN alpn (h2 by default) and SETTINGS
-// settings, and hands each connection to the test.
+// newH2TestOrigin serves TLS with ALPN h2 and SETTINGS settings, and hands
+// each connection to the test.
 func newH2TestOrigin(t *testing.T, settings ...http2.Setting) *h2TestOrigin {
 	t.Helper()
 	issuer, _ := newTestLeafIssuer(t, 24*time.Hour)
@@ -47,35 +48,27 @@ func newH2TestOrigin(t *testing.T, settings ...http2.Setting) *h2TestOrigin {
 	}
 	origin.addr = l.Addr().String()
 	t.Cleanup(func() { l.Close() })
-	go func() {
-		for {
-			conn, err := l.Accept()
-			if err != nil {
-				return
-			}
-			go func() {
-				preface := make([]byte, len(http2.ClientPreface))
-				if _, err := io.ReadFull(conn, preface); err != nil || string(preface) != http2.ClientPreface {
-					conn.Close()
-					return
-				}
-				peer := newH2TestPeer(conn)
-				peer.write(func(f *http2.Framer) error { return f.WriteSettings(settings...) })
-				first, err := peer.framer.ReadFrame()
-				if err != nil {
-					conn.Close()
-					return
-				}
-				first.(*http2.SettingsFrame).ForeachSetting(func(s http2.Setting) error {
-					peer.settings = append(peer.settings, s)
-					return nil
-				})
-				peer.write(func(f *http2.Framer) error { return f.WriteSettingsAck() })
-				go peer.read()
-				origin.conns <- peer
-			}()
+	serveConns(l, func(conn net.Conn) {
+		preface := make([]byte, len(http2.ClientPreface))
+		if _, err := io.ReadFull(conn, preface); err != nil || string(preface) != http2.ClientPreface {
+			conn.Close()
+			return
 		}
-	}()
+		peer := newH2TestPeer(conn)
+		peer.write(func(f *http2.Framer) error { return f.WriteSettings(settings...) })
+		first, err := peer.framer.ReadFrame()
+		if err != nil {
+			conn.Close()
+			return
+		}
+		first.(*http2.SettingsFrame).ForeachSetting(func(s http2.Setting) error {
+			peer.settings = append(peer.settings, s)
+			return nil
+		})
+		peer.write(func(f *http2.Framer) error { return f.WriteSettingsAck() })
+		go peer.read()
+		origin.conns <- peer
+	})
 	return origin
 }
 
@@ -382,11 +375,11 @@ func TestH2Engine(t *testing.T) {
 		addr, _, ca := serveH1EngineMITMProxy(t)
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 		upstream := origin.accept(t)
-		if !hasSetting(upstream.settings, http2.SettingEnablePush, 0) {
+		if !slices.Contains(upstream.settings, http2.Setting{ID: http2.SettingEnablePush, Val: 0}) {
 			t.Errorf("the origin's SETTINGS\nwanted:\nENABLE_PUSH=0\ngot:\n%v", upstream.settings)
 		}
 		client.await(t, "the proxy's SETTINGS", func(p *h2TestPeer) bool { return p.settings != nil })
-		if !hasSetting(client.settings, http2.SettingMaxConcurrentStreams, 7) {
+		if !slices.Contains(client.settings, http2.Setting{ID: http2.SettingMaxConcurrentStreams, Val: 7}) {
 			t.Errorf("the client's SETTINGS\nwanted:\nMAX_CONCURRENT_STREAMS=7\ngot:\n%v", client.settings)
 		}
 		for _, s := range client.settings {
@@ -421,8 +414,6 @@ func TestH2Engine(t *testing.T) {
 		upstream.write(func(f *http2.Framer) error { return f.WriteRSTStream(id, http2.ErrCodeInternal) })
 
 		response := client.stream(t, 1)
-		client.await(t, "the reset", func(p *h2TestPeer) bool { return p.streams[1].reset != "" })
-		response = client.stream(t, 1)
 		if string(response.data) != "partial" || response.reset != "INTERNAL_ERROR" || response.ended {
 			t.Fatalf("the client's stream\nwanted:\n%q then RST_STREAM INTERNAL_ERROR\ngot:\n%q, reset %q, ended %v", "partial", response.data, response.reset, response.ended)
 		}
@@ -563,15 +554,6 @@ func equalFields(a, b h2Fields) bool {
 		}
 	}
 	return true
-}
-
-func hasSetting(settings []http2.Setting, id http2.SettingID, val uint32) bool {
-	for _, s := range settings {
-		if s.ID == id && s.Val == val {
-			return true
-		}
-	}
-	return false
 }
 
 func TestH2TestPeer(t *testing.T) {

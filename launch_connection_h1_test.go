@@ -21,7 +21,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/internal/h1"
-	"github.com/tfkr-ae/marasi/internal/upstreamtest"
 )
 
 func TestProxy_LaunchConnection_NormalH1Reuse_HostPreservation_Decoding_AndIdleWatch(t *testing.T) {
@@ -474,7 +473,7 @@ func TestProxy_LaunchConnection_NormalH1_LuaExtensionsAndCheckpoint(t *testing.T
 		held <- item
 		return nil
 	}))
-	h.workshop(t, `
+	updateExtension(t, h.proxy, "workshop", `
 		function processRequest(request)
 			request:headers():set("X-Lua-Req", "injected")
 		end
@@ -577,7 +576,7 @@ func TestProxy_LaunchConnection_NormalH1_DestinationPinningFailClosed(t *testing
 		})
 
 		h := startLaunchHarness(t)
-		h.workshop(t, `
+		updateExtension(t, h.proxy, "workshop", `
 			function processRequest(request)
 				request:url():set_host("`+otherOrigin.addr+`")
 			end
@@ -626,7 +625,7 @@ func TestProxy_LaunchConnection_NormalH1_DestinationPinningFailClosed(t *testing
 			_, _ = io.Copy(io.Discard, conn)
 		})
 		h := startLaunchHarness(t)
-		h.workshop(t, `
+		updateExtension(t, h.proxy, "workshop", `
 			function processRequest(request)
 				request:url():set_scheme("https")
 			end
@@ -1007,66 +1006,6 @@ func TestProxy_LaunchConnection_NormalH1_ProtocolMismatch_Guards_Cancel_AndOrigi
 					t.Fatal("timed out waiting for launch.connection.closed (origin_closed)")
 				}
 			})
-		}
-	})
-
-	t.Run("should fail closed with route_swapped on normal launch after upstream proxy config edit", func(t *testing.T) {
-		t.Parallel()
-		var originHits atomic.Int32
-		origin := newScriptedRawOrigin(t, func(conn net.Conn, _ chan<- []byte) {
-			br := bufio.NewReader(conn)
-			for {
-				if _, err := h1.ReadRequestHead(br); err != nil {
-					return
-				}
-				originHits.Add(1)
-				if _, err := io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"); err != nil {
-					return
-				}
-			}
-		})
-		upstream := upstreamtest.NewHTTP(t)
-		h := startLaunchHarness(t)
-		cfg, err := ReadConfig(h.proxy.ConfigDir)
-		if err != nil {
-			t.Fatalf("ReadConfig: %v", err)
-		}
-		if err := cfg.AddUpstreamProxy(UpstreamProxyConfig{Name: "corp", URL: upstream.URL("http", "", "")}); err != nil {
-			t.Fatalf("AddUpstreamProxy: %v", err)
-		}
-		h.proxy.SelectUpstreamProxy("corp")
-
-		lc, err := h.proxy.OpenLaunchConnection(context.Background(), domain.LaunchConnectionOptions{
-			Target: domain.LaunchTarget{Host: origin.host, Port: origin.port, TLS: false},
-		})
-		if err != nil {
-			t.Fatalf("OpenLaunchConnection: %v", err)
-		}
-		connID := lc.ID
-
-		cfg, err = ReadConfig(h.proxy.ConfigDir)
-		if err != nil {
-			t.Fatalf("ReadConfig before remove: %v", err)
-		}
-		if err := cfg.RemoveUpstreamProxy("corp"); err != nil {
-			t.Fatalf("RemoveUpstreamProxy: %v", err)
-		}
-
-		_, err = h.proxy.LaunchSyncWithOptions(context.Background(), domain.LaunchOptions{
-			Raw:          []byte("GET /retired HTTP/1.1\r\nHost: x\r\n\r\n"),
-			LaunchpadID:  h.launchpadID,
-			Mode:         domain.LaunchModeNormal,
-			ConnectionID: &connID,
-		})
-		if !errors.Is(err, domain.ErrLaunchConnectionClosed) {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", domain.ErrLaunchConnectionClosed, err)
-		}
-		got, getErr := h.proxy.GetLaunchConnection(connID)
-		if getErr != nil || got.State != domain.LaunchConnectionClosed || got.Reason != domain.LaunchConnectionReasonRouteSwapped {
-			t.Fatalf("\nwanted:\nclosed (route_swapped)\ngot:\n%+v err=%v", got, getErr)
-		}
-		if hits := originHits.Load(); hits != 0 {
-			t.Fatalf("retired route must not receive any request, got %d hits", hits)
 		}
 	})
 

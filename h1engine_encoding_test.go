@@ -7,15 +7,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/andybalholm/brotli"
 	"github.com/klauspost/compress/zstd"
-	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
@@ -24,16 +21,7 @@ import (
 func serveEncodingProxy(t *testing.T) (*Proxy, string, chan domain.ProxyResponse) {
 	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	database, err := db.New(":memory:", logger)
-	if err != nil {
-		t.Fatalf("creating in-memory database: %v", err)
-	}
-	repository := db.NewProxyRepo(database)
-	seeded, err := repository.GetExtensions()
-	if err != nil {
-		repository.Close()
-		t.Fatalf("getting the seeded extensions: %v", err)
-	}
+	repository, seeded := newSeededRepository(t)
 	stored := make(chan domain.ProxyResponse, 16)
 	options := []func(*Proxy) error{
 		WithLogger(logger),
@@ -51,56 +39,23 @@ func serveEncodingProxy(t *testing.T) (*Proxy, string, chan domain.ProxyResponse
 		repository.Close()
 		t.Fatalf("creating proxy: %v", err)
 	}
-	listener, err := proxy.GetListener("127.0.0.1", "0")
-	if err != nil {
-		proxy.Close()
-		t.Fatalf("creating proxy listener: %v", err)
-	}
-	serveResult := make(chan error, 1)
-	go func() { serveResult <- proxy.Serve(listener) }()
-	t.Cleanup(func() {
-		proxy.Close()
-		select {
-		case <-serveResult:
-		case <-time.After(5 * time.Second):
-			t.Error("proxy serve did not stop")
-		}
-	})
-	return proxy, net.JoinHostPort(proxy.Addr, proxy.Port), stored
+	return proxy, serveTestProxy(t, proxy), stored
 }
 
 func gzipped(t *testing.T, text string) string {
 	t.Helper()
-	var b bytes.Buffer
-	w := gzip.NewWriter(&b)
-	io.WriteString(w, text)
-	if err := w.Close(); err != nil {
-		t.Fatalf("gzipping: %v", err)
-	}
-	return b.String()
+	return codedWith(t, []string{"gzip"}, text)
 }
 
 func brotlied(t *testing.T, text string) string {
 	t.Helper()
-	var b bytes.Buffer
-	w := brotli.NewWriter(&b)
-	io.WriteString(w, text)
-	if err := w.Close(); err != nil {
-		t.Fatalf("compressing with brotli: %v", err)
-	}
-	return b.String()
+	return codedWith(t, []string{"br"}, text)
 }
 
 // storedResponse waits for the stored response.
 func storedResponse(t *testing.T, stored chan domain.ProxyResponse) domain.ProxyResponse {
 	t.Helper()
-	select {
-	case res := <-stored:
-		return res
-	case <-time.After(5 * time.Second):
-		t.Fatal("the response was not stored")
-		return domain.ProxyResponse{}
-	}
+	return awaitValue(t, stored, "the response was not stored")
 }
 
 // roundTripThrough sends one GET for origin through the proxy and reads

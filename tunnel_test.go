@@ -17,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
@@ -33,11 +32,7 @@ type tunnelHarness struct {
 func startTunnelHarness(t *testing.T, configure func(*Proxy)) *tunnelHarness {
 	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	database, err := db.New(":memory:", logger)
-	if err != nil {
-		t.Fatalf("creating in-memory database: %v", err)
-	}
-	repository := db.NewProxyRepo(database)
+	repository := newTestRepository(t)
 	proxy, err := New(
 		WithLogger(logger),
 		WithConfigDir(t.TempDir()),
@@ -68,21 +63,7 @@ func startTunnelHarness(t *testing.T, configure func(*Proxy)) *tunnelHarness {
 	if configure != nil {
 		configure(proxy)
 	}
-	listener, err := proxy.GetListener("127.0.0.1", "0")
-	if err != nil {
-		proxy.Close()
-		t.Fatalf("creating proxy listener: %v", err)
-	}
-	serveResult := make(chan error, 1)
-	go func() { serveResult <- proxy.Serve(listener) }()
-	t.Cleanup(func() {
-		proxy.Close()
-		select {
-		case <-serveResult:
-		case <-time.After(5 * time.Second):
-			t.Error("proxy serve did not stop")
-		}
-	})
+	serveTestProxy(t, proxy)
 	return h
 }
 
@@ -93,9 +74,9 @@ func (h *tunnelHarness) observed() ([]string, []bool) {
 }
 
 // connect opens a client connection and sends a CONNECT for target, with the
-// proxy's own credentials when internal. It returns the connection, its reader
+// proxy's own credentials when internal. It returns the connection
 // and the CONNECT response, or the error that reading it ended in.
-func (h *tunnelHarness) connect(t *testing.T, target string, internal bool) (net.Conn, *bufio.Reader, *http.Response, error) {
+func (h *tunnelHarness) connect(t *testing.T, target string, internal bool) (net.Conn, *http.Response, error) {
 	t.Helper()
 	conn, err := net.Dial("tcp", net.JoinHostPort(h.proxy.Addr, h.proxy.Port))
 	if err != nil {
@@ -110,9 +91,8 @@ func (h *tunnelHarness) connect(t *testing.T, target string, internal bool) (net
 	if _, err := fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n%s\r\n", target, target, auth); err != nil {
 		t.Fatalf("writing CONNECT: %v", err)
 	}
-	reader := bufio.NewReader(conn)
-	res, err := http.ReadResponse(reader, &http.Request{Method: http.MethodConnect})
-	return conn, reader, res, err
+	res, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodConnect})
+	return conn, res, err
 }
 
 // get sends a GET for host's root inside an open tunnel and returns the body.
@@ -141,7 +121,7 @@ func TestProxy_TunnelAdmission(t *testing.T) {
 
 	t.Run("should open an admitted tunnel without showing the CONNECT to either chain", func(t *testing.T) {
 		h := startTunnelHarness(t, nil)
-		conn, _, res, err := h.connect(t, "example.test:443", false)
+		conn, res, err := h.connect(t, "example.test:443", false)
 		if err != nil {
 			t.Fatalf("reading CONNECT response: %v", err)
 		}
@@ -159,7 +139,7 @@ func TestProxy_TunnelAdmission(t *testing.T) {
 
 	t.Run("should open a tunnel to a host out of scope, as before", func(t *testing.T) {
 		h := startTunnelHarness(t, func(proxy *Proxy) { _ = proxy.Scope.SetDefault(domain.ScopeOut) })
-		_, _, res, err := h.connect(t, "example.test:443", false)
+		_, res, err := h.connect(t, "example.test:443", false)
 		if err != nil {
 			t.Fatalf("reading CONNECT response: %v", err)
 		}
@@ -170,7 +150,7 @@ func TestProxy_TunnelAdmission(t *testing.T) {
 
 	t.Run("should open a tunnel to the proxy's own listener, as before", func(t *testing.T) {
 		h := startTunnelHarness(t, nil)
-		_, _, res, err := h.connect(t, net.JoinHostPort(h.proxy.Addr, h.proxy.Port), false)
+		_, res, err := h.connect(t, net.JoinHostPort(h.proxy.Addr, h.proxy.Port), false)
 		if err != nil {
 			t.Fatalf("reading CONNECT response: %v", err)
 		}
@@ -185,7 +165,7 @@ func TestProxy_TunnelAdmission(t *testing.T) {
 				return nil, 0, errors.New("project closing")
 			}
 		})
-		_, _, res, err := h.connect(t, "example.test:443", false)
+		_, res, err := h.connect(t, "example.test:443", false)
 		if err == nil {
 			t.Fatalf("CONNECT answered with %d, wanted the connection closed", res.StatusCode)
 		}
@@ -199,14 +179,14 @@ func TestProxy_TunnelAdmission(t *testing.T) {
 
 	t.Run("should recognise the proxy's own client for every request in its tunnel", func(t *testing.T) {
 		h := startTunnelHarness(t, nil)
-		conn, _, res, err := h.connect(t, "example.test:443", true)
+		conn, res, err := h.connect(t, "example.test:443", true)
 		if err != nil {
 			t.Fatalf("reading CONNECT response: %v", err)
 		}
 		res.Body.Close()
 		h.get(t, conn, "example.test")
 
-		other, _, res, err := h.connect(t, "example.test:443", false)
+		other, res, err := h.connect(t, "example.test:443", false)
 		if err != nil {
 			t.Fatalf("reading second CONNECT response: %v", err)
 		}

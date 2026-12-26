@@ -19,9 +19,7 @@ func (h *launchHarness) pendingLaunch(t *testing.T, origin *launchOrigin) uuid.U
 	}
 	origin.waitPath(t, "/slow")
 	h.waitRequest(t, "/slow")
-	if err := h.proxy.flushDBWrites(); err != nil {
-		t.Fatalf("flushing database writes: %v", err)
-	}
+	h.proxy.flushDBWrites()
 	return id
 }
 

@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"errors"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -44,17 +43,9 @@ func startProxyErrorHarness(t *testing.T, pipeline func(*Proxy) error) *proxyErr
 	}))
 	t.Cleanup(h.origin.Close)
 
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	database, err := db.New(":memory:", logger)
-	if err != nil {
-		t.Fatalf("creating in-memory database: %v", err)
-	}
-	h.repository = db.NewProxyRepo(database)
-	defaults, err := h.repository.GetExtensions()
-	if err != nil {
-		h.repository.Close()
-		t.Fatalf("getting default extensions: %v", err)
-	}
+	var defaults []*domain.Extension
+	var err error
+	h.repository, defaults = newSeededRepository(t)
 	h.proxy, err = New(
 		WithConfigDir(t.TempDir()),
 		WithDefaultRepositories(h.repository),
@@ -69,21 +60,7 @@ func startProxyErrorHarness(t *testing.T, pipeline func(*Proxy) error) *proxyErr
 		h.repository.Close()
 		t.Fatalf("creating proxy: %v", err)
 	}
-	listener, err := h.proxy.GetListener("127.0.0.1", "0")
-	if err != nil {
-		h.proxy.Close()
-		t.Fatalf("creating proxy listener: %v", err)
-	}
-	served := make(chan error, 1)
-	go func() { served <- h.proxy.Serve(listener) }()
-	t.Cleanup(func() {
-		listener.Close()
-		h.proxy.Close()
-		select {
-		case <-served:
-		case <-time.After(5 * time.Second):
-		}
-	})
+	serveTestProxy(t, h.proxy)
 	return h
 }
 
@@ -131,9 +108,7 @@ func (h *proxyErrorHarness) stored(t *testing.T) *domain.ProxyResponse {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the response was not captured")
 	}
-	if err := h.proxy.flushDBWrites(); err != nil {
-		t.Fatalf("flushing database writes: %v", err)
-	}
+	h.proxy.flushDBWrites()
 	res, err := h.repository.GetResponse(captured.ID)
 	if err != nil {
 		t.Fatalf("getting stored response: %v", err)
@@ -144,9 +119,7 @@ func (h *proxyErrorHarness) stored(t *testing.T) *domain.ProxyResponse {
 // errorLogs returns the ERROR proxy logs whose message contains text.
 func (h *proxyErrorHarness) errorLogs(t *testing.T, text string) []*domain.Log {
 	t.Helper()
-	if err := h.proxy.flushDBWrites(); err != nil {
-		t.Fatalf("flushing database writes: %v", err)
-	}
+	h.proxy.flushDBWrites()
 	logs, err := h.repository.GetLogs()
 	if err != nil {
 		t.Fatalf("getting logs: %v", err)
@@ -432,7 +405,7 @@ func TestProxyErrorResponse_ClientLegFailure(t *testing.T) {
 			// A modifier that leaves a body nobody can read, and
 			// reports nothing.
 			proxy.AddResponsePairModifier(func(_ *Proxy, pair *Pair) error {
-				pair.Response.Body = io.NopCloser(failingReader{errors.New("the body went away")})
+				pair.Response.Body = io.NopCloser(errorReader{errors.New("the body went away")})
 				return nil
 			})
 			return nil

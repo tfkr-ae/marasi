@@ -7,7 +7,6 @@ import (
 	"crypto/x509"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -40,12 +39,7 @@ type viewHarnessConfig struct {
 
 func startViewHarness(t *testing.T, config viewHarnessConfig) *viewHarness {
 	t.Helper()
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	repository := newViewRepository(t, logger)
-	defaultExtensions, err := repository.GetExtensions()
-	if err != nil {
-		t.Fatalf("getting default extensions: %v", err)
-	}
+	repository, defaultExtensions := newSeededRepository(t)
 	captured := make(chan domain.ProxyRequest, 32)
 	options := []func(*Proxy) error{
 		WithConfigDir(t.TempDir()),
@@ -101,15 +95,6 @@ func startViewHarness(t *testing.T, config viewHarnessConfig) *viewHarness {
 	return &viewHarness{proxy: proxy, repository: repository, captured: captured}
 }
 
-func newViewRepository(t *testing.T, logger *slog.Logger) *db.Repository {
-	t.Helper()
-	dbConnection, err := db.New(":memory:", logger)
-	if err != nil {
-		t.Fatalf("creating in-memory database: %v", err)
-	}
-	return db.NewProxyRepo(dbConnection)
-}
-
 // client returns a browser-like client that reaches the proxy listener at
 // host and does not follow redirects.
 func (h *viewHarness) client(t *testing.T, host string) *http.Client {
@@ -149,9 +134,7 @@ func (h *viewHarness) capture(t *testing.T, client *http.Client, req *http.Reque
 
 func (h *viewHarness) flush(t *testing.T) {
 	t.Helper()
-	if err := h.proxy.flushDBWrites(); err != nil {
-		t.Fatalf("flushing database writes: %v", err)
-	}
+	h.proxy.flushDBWrites()
 }
 
 // pairCount returns how many pairs the open project holds.
@@ -414,7 +397,7 @@ func TestProxy_MarasiPages(t *testing.T) {
 
 	t.Run("should not show a certificate request to extensions", func(t *testing.T) {
 		h := startViewHarness(t, viewHarnessConfig{})
-		h.workshop(t, `function processRequest(request) request:drop() end
+		updateExtension(t, h.proxy, "workshop", `function processRequest(request) request:drop() end
 function processResponse(response) response:drop() end`)
 
 		res, _ := get(t, h.client(t, "127.0.0.1"), "http://marasi/cert")
@@ -435,17 +418,6 @@ function processResponse(response) response:drop() end`)
 			t.Errorf("pairs in the project\nwanted:\n1\ngot:\n%d", got)
 		}
 	})
-}
-
-func (h *viewHarness) workshop(t *testing.T, script string) {
-	t.Helper()
-	workshop, ok := h.proxy.GetExtension("workshop")
-	if !ok {
-		t.Fatal("getting workshop extension")
-	}
-	if err := workshop.ExecuteLua(script); err != nil {
-		t.Fatalf("updating workshop: %v", err)
-	}
 }
 
 func TestProxy_BrowserView(t *testing.T) {
@@ -628,7 +600,7 @@ func TestProxy_BrowserView(t *testing.T) {
 		browser := h.client(t, "127.0.0.1")
 		req, _ := http.NewRequest(http.MethodGet, origin.URL+"/page", nil)
 		pair := h.capture(t, browser, req)
-		h.workshop(t, `function processRequest(request) request:drop() end
+		updateExtension(t, h.proxy, "workshop", `function processRequest(request) request:drop() end
 function processResponse(response) response:drop() end`)
 
 		res, body := get(t, browser, openView(t, browser, pair.ID))
@@ -805,7 +777,7 @@ func TestProxy_PendingBrowserView(t *testing.T) {
 		pair := h.capture(t, browser, req)
 		location := openView(t, browser, pair.ID)
 
-		next := newViewRepository(t, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		next := newTestRepository(t)
 		h.flush(t)
 		h.proxy.SetProjectResources(ProjectResources{Repository: next, Extensions: h.proxy.Extensions, Scope: h.proxy.Scope})
 		h.repository = next

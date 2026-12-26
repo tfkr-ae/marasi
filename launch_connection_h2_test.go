@@ -25,49 +25,37 @@ import (
 // like newH2TestOrigin, handing each accepted connection to the test.
 func newH2CTestOrigin(t *testing.T, settings ...http2.Setting) *h2TestOrigin {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listening for h2c origin: %v", err)
-	}
+	l := listenLoopback(t)
 	origin := &h2TestOrigin{
 		addr:  l.Addr().String(),
 		conns: make(chan *h2TestPeer, 4),
 	}
-	t.Cleanup(func() { l.Close() })
-	go func() {
-		for {
-			conn, err := l.Accept()
-			if err != nil {
-				return
-			}
-			go func() {
-				preface := make([]byte, len(http2.ClientPreface))
-				if _, err := io.ReadFull(conn, preface); err != nil || string(preface) != http2.ClientPreface {
-					conn.Close()
-					return
-				}
-				peer := newH2TestPeer(conn)
-				peer.write(func(f *http2.Framer) error { return f.WriteSettings(settings...) })
-				first, err := peer.framer.ReadFrame()
-				if err != nil {
-					conn.Close()
-					return
-				}
-				sf, ok := first.(*http2.SettingsFrame)
-				if !ok {
-					conn.Close()
-					return
-				}
-				sf.ForeachSetting(func(s http2.Setting) error {
-					peer.settings = append(peer.settings, s)
-					return nil
-				})
-				peer.write(func(f *http2.Framer) error { return f.WriteSettingsAck() })
-				go peer.read()
-				origin.conns <- peer
-			}()
+	serveConns(l, func(conn net.Conn) {
+		preface := make([]byte, len(http2.ClientPreface))
+		if _, err := io.ReadFull(conn, preface); err != nil || string(preface) != http2.ClientPreface {
+			conn.Close()
+			return
 		}
-	}()
+		peer := newH2TestPeer(conn)
+		peer.write(func(f *http2.Framer) error { return f.WriteSettings(settings...) })
+		first, err := peer.framer.ReadFrame()
+		if err != nil {
+			conn.Close()
+			return
+		}
+		sf, ok := first.(*http2.SettingsFrame)
+		if !ok {
+			conn.Close()
+			return
+		}
+		sf.ForeachSetting(func(s http2.Setting) error {
+			peer.settings = append(peer.settings, s)
+			return nil
+		})
+		peer.write(func(f *http2.Framer) error { return f.WriteSettingsAck() })
+		go peer.read()
+		origin.conns <- peer
+	})
 	return origin
 }
 
@@ -577,13 +565,9 @@ func TestProxy_LaunchConnection_H2_StreamedPairsBusyMismatchAndPinning(t *testin
 		}
 	})
 
-	t.Run("should enforce busy, closed, and protocol mismatch refusals on h2 and default launch connections", func(t *testing.T) {
+	t.Run("should enforce busy, closed, and protocol mismatch refusals on h2 launch connections", func(t *testing.T) {
 		h2Origin := newH2TestOrigin(t)
 		h2Host, h2Port := splitHostPortInt(t, h2Origin.addr)
-		rawOrigin := newScriptedRawOrigin(t, func(conn net.Conn, _ chan<- []byte) {
-			_, _ = io.Copy(io.Discard, conn)
-		})
-
 		h := startLaunchHarness(t, WithTLS())
 		h2Conn, err := h.proxy.OpenLaunchConnection(context.Background(), domain.LaunchConnectionOptions{
 			Target:   domain.LaunchTarget{Host: h2Host, Port: h2Port, TLS: true},
@@ -593,13 +577,6 @@ func TestProxy_LaunchConnection_H2_StreamedPairsBusyMismatchAndPinning(t *testin
 			t.Fatalf("OpenLaunchConnection(h2): %v", err)
 		}
 		upstream := h2Origin.accept(t)
-
-		defaultConn, err := h.proxy.OpenLaunchConnection(context.Background(), domain.LaunchConnectionOptions{
-			Target: domain.LaunchTarget{Host: rawOrigin.host, Port: rawOrigin.port, TLS: false},
-		})
-		if err != nil {
-			t.Fatalf("OpenLaunchConnection(default): %v", err)
-		}
 
 		// Protocol mismatches:
 		// 1. Raw launch on h2 connection -> ErrLaunchConnectionProtocolMismatch.
@@ -619,15 +596,6 @@ func TestProxy_LaunchConnection_H2_StreamedPairsBusyMismatchAndPinning(t *testin
 			ConnectionID: &h2Conn.ID,
 		}); !errors.Is(err, domain.ErrLaunchConnectionProtocolMismatch) {
 			t.Fatalf("HTTP/1.1 on h2:\nwanted:\n%v\ngot:\n%v", domain.ErrLaunchConnectionProtocolMismatch, err)
-		}
-		// 3. Normal HTTP/2 launch on default connection -> ErrLaunchConnectionProtocolMismatch.
-		if _, err := h.proxy.LaunchWithOptions(domain.LaunchOptions{
-			Raw:          []byte("GET / HTTP/2\r\n:authority: x\r\n\r\n"),
-			LaunchpadID:  h.launchpadID,
-			Mode:         domain.LaunchModeNormal,
-			ConnectionID: &defaultConn.ID,
-		}); !errors.Is(err, domain.ErrLaunchConnectionProtocolMismatch) {
-			t.Fatalf("HTTP/2 on default:\nwanted:\n%v\ngot:\n%v", domain.ErrLaunchConnectionProtocolMismatch, err)
 		}
 
 		// Single launch in flight: concurrent HTTP/2 launch -> ErrLaunchConnectionBusy.

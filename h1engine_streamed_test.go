@@ -34,11 +34,7 @@ type h1OriginConn struct {
 
 func newH1ScriptedOrigin(t *testing.T) *h1ScriptedOrigin {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listening for the origin: %v", err)
-	}
-	t.Cleanup(func() { l.Close() })
+	l := listenLoopback(t)
 	origin := &h1ScriptedOrigin{addr: l.Addr().String(), conns: make(chan h1OriginConn, 4)}
 	go func() {
 		for {
@@ -413,9 +409,7 @@ func TestH1Engine_StreamMessageHooks(t *testing.T) {
 		const head = "HTTP/1.1 200 OK\r\nContent-Type: application/grpc-web\r\nTransfer-Encoding: chunked\r\n\r\n"
 		io.WriteString(upstream, head+chunk(grpcEnvelope(0, "reply"))+"0\r\n\r\n")
 		readWithin(t, client, br, "the client", head+chunk(grpcEnvelope(0, "reply (edited)"))+"0\r\n\r\n")
-		if err := proxy.flushDBWrites(); err != nil {
-			t.Fatal(err)
-		}
+		proxy.flushDBWrites()
 		if !logs.find("WARN", "declares a length") {
 			t.Error("the proxy logs\nwanted:\na WARN naming the declared length\ngot:\nnone")
 		}

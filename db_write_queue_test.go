@@ -79,9 +79,7 @@ func TestProxy_WriteToDBDoesNotHoldSendersWhileAWriteStalls(t *testing.T) {
 	}
 
 	close(repo.release)
-	if err := proxy.flushDBWrites(); err != nil {
-		t.Fatalf("flushing writes: %v", err)
-	}
+	proxy.flushDBWrites()
 
 	repo.mu.Lock()
 	defer repo.mu.Unlock()

@@ -20,26 +20,14 @@ import (
 // callPair waits for the call's request to be captured and returns it.
 func callPair(t *testing.T, call grpcCall) domain.ProxyRequest {
 	t.Helper()
-	select {
-	case req := <-call.captured.request:
-		return req
-	case <-time.After(5 * time.Second):
-		t.Fatal("the request was not captured")
-		return domain.ProxyRequest{}
-	}
+	return awaitValue(t, call.captured.request, "the request was not captured")
 }
 
 // pairResponse waits for the call's stored response, once its directions
 // ended.
 func pairResponse(t *testing.T, call grpcCall) domain.ProxyResponse {
 	t.Helper()
-	select {
-	case res := <-call.captured.response:
-		return res
-	case <-time.After(5 * time.Second):
-		t.Fatal("the response was not captured")
-		return domain.ProxyResponse{}
-	}
+	return awaitValue(t, call.captured.response, "the response was not captured")
 }
 
 // injectOnceCarried waits until the pair's direction is carried (live in

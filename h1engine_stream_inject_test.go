@@ -12,13 +12,7 @@ import (
 // h1PairOf waits for the request of the one pair the HTTP/1.1 proxy carries.
 func h1PairOf(t *testing.T, captured *capturedPair) domain.ProxyRequest {
 	t.Helper()
-	select {
-	case req := <-captured.request:
-		return req
-	case <-time.After(5 * time.Second):
-		t.Fatal("the request was not captured")
-		return domain.ProxyRequest{}
-	}
+	return awaitValue(t, captured.request, "the request was not captured")
 }
 
 func TestH1Engine_InjectAndCancel(t *testing.T) {
