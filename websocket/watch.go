@@ -3,6 +3,7 @@ package websocket
 import (
 	"bytes"
 	"io"
+	"math"
 	"sync"
 )
 
@@ -42,9 +43,11 @@ type WatchedStream struct {
 	pending []byte
 	// err is the read error that ended a watch. Read returns it after pending.
 	err error
-	// peerClosing is true when the bytes before err held a close frame.
-	peerClosing bool
-	closed      bool
+	// walk follows the frames of the bytes the watch read, whatever part of
+	// them Read has taken since: its close frame tells a peer that is closing
+	// from one that left.
+	walk   frameWalk
+	closed bool
 }
 
 // NewWatchedStream wraps stream.
@@ -62,7 +65,7 @@ func NewWatchedStream(stream io.ReadWriteCloser) *WatchedStream {
 func (s *WatchedStream) Watch(onClosed func()) {
 	s.mu.Lock()
 	if s.err != nil {
-		left := !s.peerClosing
+		left := !s.walk.closing
 		s.mu.Unlock()
 		if left {
 			onClosed()
@@ -80,6 +83,11 @@ func (s *WatchedStream) Watch(onClosed func()) {
 		return
 	}
 	s.watching = true
+	if len(s.pending) == 0 {
+		// The relay has read the stream itself since the last watch, up to a
+		// frame boundary.
+		s.walk = frameWalk{}
+	}
 	s.mu.Unlock()
 	go s.watch()
 }
@@ -90,14 +98,14 @@ func (s *WatchedStream) watch() {
 		n, err := s.ReadWriteCloser.Read(buf)
 		s.mu.Lock()
 		s.pending = append(s.pending, buf[:n]...)
+		s.walk.feed(buf[:n])
 		var onClosed func()
 		if err != nil {
 			s.err = err
-			s.peerClosing = holdsCloseFrame(s.pending)
 			// After a Read asked the watch to stop, the relay reads the peer again
 			// and meets the end itself, possibly after taking the peer's close frame
 			// from pending, so the watch no longer reports it.
-			if !s.closed && !s.stop && !s.peerClosing {
+			if !s.closed && !s.stop && !s.walk.closing {
 				onClosed = s.onClosed
 			}
 		}
@@ -163,23 +171,38 @@ func (s *WatchedStream) Close() error {
 	return err
 }
 
-// holdsCloseFrame reports whether data, starting at a frame boundary, holds the start
-// of a close frame.
-func holdsCloseFrame(data []byte) bool {
-	reader := bytes.NewReader(data)
-	for {
-		frame, length, err := readFrameHeader(reader)
-		if err != nil {
-			return false
+// maxFrameHeaderBytes is the longest frame header: two bytes, a 64-bit length
+// and a mask key (RFC 6455 5.2).
+const maxFrameHeaderBytes = 14
+
+// frameWalk finds a close frame in a stream of frames given in pieces, cut
+// anywhere. The first byte it is fed starts a frame.
+type frameWalk struct {
+	// header is the part of the next frame's header fed so far.
+	header []byte
+	// skip is what is left of the current frame's payload.
+	skip int64
+	// closing is set once the header of a close frame was fed.
+	closing bool
+}
+
+func (w *frameWalk) feed(data []byte) {
+	for len(data) > 0 && !w.closing {
+		if w.skip > 0 {
+			n := min(w.skip, int64(len(data)))
+			w.skip -= n
+			data = data[n:]
+			continue
 		}
-		if frame.Opcode == OpClose {
-			return true
-		}
-		if length > int64(reader.Len()) {
-			return false
-		}
-		if _, err := reader.Seek(length, io.SeekCurrent); err != nil {
-			return false
+		w.header = append(w.header, data[0])
+		data = data[1:]
+		frame, length, err := readFrameHeader(bytes.NewReader(w.header))
+		if err == nil {
+			w.closing = frame.Opcode == OpClose
+			w.skip, w.header = length, w.header[:0]
+		} else if len(w.header) == maxFrameHeaderBytes {
+			// Not a header the relay reads either: nothing after it is a frame.
+			w.skip = math.MaxInt64
 		}
 	}
 }

@@ -55,6 +55,7 @@ func TestCodesignReadsTeamIdentifier(t *testing.T) {
 	}
 	tool := filepath.Join(t.TempDir(), "codesign")
 	script := `#!/bin/sh
+[ "$1" = --verify ] && exit 0
 case "$3" in
   /x/signed) printf 'Executable=%s\nIdentifier=marasi\nAuthority=Developer ID Application: Example (TEAM123)\nTeamIdentifier=TEAM123\n' "$3" >&2 ;;
   /x/adhoc) printf 'Executable=%s\nSignature=adhoc\nTeamIdentifier=not set\n' "$3" >&2 ;;

@@ -294,11 +294,12 @@ func (c *ControlAddress) StartOn(ctx context.Context, listener net.Listener, acc
 }
 
 // startRun serves the control API on listener and makes it the active run.
-// The caller holds mu.
+// access applies before the first request is accepted, so none is judged by
+// the password and origins it replaces. The caller holds mu.
 func (c *ControlAddress) startRun(ctx context.Context, listener net.Listener, access ControlAccess) {
+	c.applyAccess(ctx, access)
 	run := c.serve(listener)
 	c.run = run
-	c.applyAccess(ctx, access)
 	c.warnNoPassword(run)
 	status := c.activeStatus(run)
 	c.setStatus(status)
@@ -472,15 +473,6 @@ func (c *ControlAddress) warnNoPassword(run *controlAddressRun) {
 	if !c.password.IsSet() {
 		fmt.Fprintln(c.logWriter, NoPasswordWarning(run.listener.Addr().String()))
 	}
-}
-
-// bind listens on endpoint and starts serving the control API there.
-func (c *ControlAddress) bind(ctx context.Context, endpoint string) (*controlAddressRun, error) {
-	listener, err := c.listen(ctx, endpoint)
-	if err != nil {
-		return nil, err
-	}
-	return c.serve(listener), nil
 }
 
 // listen binds endpoint.

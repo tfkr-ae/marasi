@@ -297,12 +297,15 @@ func readStoredResponse(raw []byte) (*http.Response, *wireResponse, error) {
 // codec reads: HTTP/2 <status> becomes an HTTP/1.1 status line, and lines
 // that start with ":" are skipped. Any other response is returned as it is.
 func storedAsHTTP1(raw []byte) []byte {
-	status, rest, ok := bytes.Cut(raw, []byte("\r\n"))
+	// The body is cut off first: a response with no fields has its status
+	// line right before the blank line, and body bytes must not be read as
+	// fields.
+	section, body, _ := bytes.Cut(raw, []byte("\r\n\r\n"))
+	status, head, _ := bytes.Cut(section, []byte("\r\n"))
 	code, isH2 := bytes.CutPrefix(status, []byte("HTTP/2 "))
-	if !ok || !isH2 {
+	if !isH2 {
 		return raw
 	}
-	head, body, _ := bytes.Cut(rest, []byte("\r\n\r\n"))
 	n, _ := strconv.Atoi(string(code))
 	out := []byte("HTTP/1.1 " + string(code) + " " + http.StatusText(n) + "\r\n")
 	for line := range bytes.SplitSeq(head, []byte("\r\n")) {
