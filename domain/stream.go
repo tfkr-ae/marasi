@@ -40,9 +40,9 @@ type StreamMessage struct {
 	Compressed bool
 	// CreatedAt is when the proxy observed the message.
 	CreatedAt time.Time
-	// Metadata holds proxy and extension annotations: too_large and
-	// size_seen, cut_short, and later injected, intercepted, dropped and
-	// edited.
+	// Metadata holds proxy and extension annotations, such as too_large and
+	// size_seen, cut_short, inflate_error, injected, intercepted, dropped
+	// and edited.
 	Metadata map[string]any
 }
 

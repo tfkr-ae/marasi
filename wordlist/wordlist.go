@@ -230,14 +230,9 @@ func copyWordlist(source, destination string, sourceInfo os.FileInfo) (err error
 	}
 
 	removeDestination := true
-	destinationClosed := false
 	defer func() {
-		if !destinationClosed {
-			closeErr := destinationFile.Close()
-			if err == nil && closeErr != nil {
-				err = fmt.Errorf("closing wordlist %s: %w", destination, closeErr)
-			}
-		}
+		// Every return before the explicit close below already has an error.
+		_ = destinationFile.Close()
 		if removeDestination {
 			err = errors.Join(err, os.Remove(destination))
 		}
@@ -252,7 +247,6 @@ func copyWordlist(source, destination string, sourceInfo os.FileInfo) (err error
 	if err = destinationFile.Close(); err != nil {
 		return fmt.Errorf("closing wordlist %s: %w", destination, err)
 	}
-	destinationClosed = true
 	currentSourceInfo, err = os.Lstat(source)
 	if err != nil {
 		return fmt.Errorf("getting source wordlist info %s: %w", source, err)

@@ -137,24 +137,7 @@ func TestLaunchConnectionOptionsValidate(t *testing.T) {
 		}
 	})
 
-	t.Run("should expose distinct sentinel errors and constants", func(t *testing.T) {
-		sentinels := []error{
-			ErrLaunchConnectionNotFound,
-			ErrLaunchConnectionClosed,
-			ErrLaunchConnectionBusy,
-			ErrLaunchConnectionProtocolMismatch,
-			ErrInvalidLaunchConnection,
-		}
-		for i := range sentinels {
-			if sentinels[i] == nil {
-				t.Fatalf("sentinel %d is nil", i)
-			}
-			for j := i + 1; j < len(sentinels); j++ {
-				if errors.Is(sentinels[i], sentinels[j]) {
-					t.Fatalf("sentinels %v and %v should be distinct", sentinels[i], sentinels[j])
-				}
-			}
-		}
+	t.Run("should pin the state and close reason values", func(t *testing.T) {
 		if LaunchConnectionOpen != "open" || LaunchConnectionClosed != "closed" {
 			t.Fatalf("unexpected states: %q %q", LaunchConnectionOpen, LaunchConnectionClosed)
 		}

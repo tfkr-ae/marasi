@@ -21,9 +21,9 @@ const (
 	LaunchpadIDKey contextKey = "LaunchpadID"
 	// ArmoryRunIDKey is the context key for the Armory run that generated the request.
 	ArmoryRunIDKey contextKey = "ArmoryRunID"
-	// MetadataKey is the context key for the request & response metadata (Metadata)
+	// MetadataKey is the context key for the request & response metadata (map[string]any)
 	MetadataKey contextKey = "Metadata"
-	// ExtensionKey is the context key for the extension ID (uuid.UUID) that the request originated from
+	// ExtensionKey is the context key for the extension ID (string) that the request originated from
 	ExtensionKey contextKey = "ExtensionID"
 	// DropKey is the context key for the flag (bool) to indicate that the request / response should be dropped by the modifier
 	DropKey contextKey = "Drop"

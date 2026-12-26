@@ -1,6 +1,7 @@
 package scope
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -141,7 +142,7 @@ func (s *Store) State() State {
 // Rule is the rule of id.
 func (s *Store) Rule(id int64) (domain.ScopeRule, bool) {
 	snap := s.current.Load()
-	i, ok := slices.BinarySearchFunc(snap.rules, id, func(rule domain.ScopeRule, id int64) int { return compareID(rule.ID, id) })
+	i, ok := slices.BinarySearchFunc(snap.rules, id, func(rule domain.ScopeRule, id int64) int { return cmp.Compare(rule.ID, id) })
 	if !ok {
 		return domain.ScopeRule{}, false
 	}
