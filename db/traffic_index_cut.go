@@ -64,8 +64,8 @@ func (repo *Repository) RecordIndexCut(maxBytes int) (int, bool, error) {
 }
 
 // recordIndexCut sets the pair's cut flags. A pair with a cut body that is
-// in the body index has its row written again, capped, which sets the
-// flags too; a pair not yet in the index gets its row when it is indexed.
+// in the body index first has its row written again, capped; a pair not yet
+// in the index gets its row when it is indexed.
 func recordIndexCut(tx *sqlx.Tx, pair storedPair) error {
 	cut := bodyCutOf(pair)
 	if cut.request || cut.response {

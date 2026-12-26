@@ -115,18 +115,10 @@ func (repo *Repository) ListLogs(cursor *uuid.UUID, limit int) ([]*domain.Log, *
 	if err := repo.reader.Select(&rows, query, args...); err != nil {
 		return nil, nil, fmt.Errorf("listing logs: %w", err)
 	}
-	hasMore := len(rows) > limit
-	if hasMore {
-		rows = rows[:limit]
-	}
+	rows, nextCursor := trimPage(rows, limit, func(row *dbLog) uuid.UUID { return row.ID })
 	items := make([]*domain.Log, len(rows))
 	for i, row := range rows {
 		items[i] = toDomainLog(row)
-	}
-	var nextCursor *uuid.UUID
-	if hasMore {
-		id := items[len(items)-1].ID
-		nextCursor = &id
 	}
 	return items, nextCursor, nil
 }

@@ -54,14 +54,7 @@ func (repo *Repository) CreateWaypoint(hostname string, override string) error {
 	if err != nil {
 		return fmt.Errorf("creating waypoint for %s: %w", hostname, err)
 	}
-	rowsAffected, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("checking waypoint creation for %s: %w", hostname, err)
-	}
-	if rowsAffected == 0 {
-		return domain.ErrWaypointAlreadyExists
-	}
-	return nil
+	return changedRow(result, domain.ErrWaypointAlreadyExists)
 }
 
 // CreateOrUpdateWaypoint creates a new waypoint or updates an existing one.
@@ -96,12 +89,8 @@ func (repo *Repository) UpdateWaypoint(hostname string, override string) (bool, 
 		if err != nil {
 			return fmt.Errorf("updating waypoint for %s: %w", hostname, err)
 		}
-		rowsAffected, err := result.RowsAffected()
-		if err != nil {
-			return fmt.Errorf("checking waypoint update for %s: %w", hostname, err)
-		}
-		if rowsAffected == 0 {
-			return domain.ErrNoWaypointForHostname
+		if err := changedRow(result, domain.ErrNoWaypointForHostname); err != nil {
+			return err
 		}
 		changed = true
 		return nil
@@ -118,14 +107,5 @@ func (repo *Repository) DeleteWaypoint(hostname string) error {
 		return fmt.Errorf("deleting waypoint for %s: %w", hostname, err)
 	}
 
-	rowsAffected, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("checking deletion rows affected for %s: %w", hostname, err)
-	}
-
-	if rowsAffected == 0 {
-		return ErrNoWaypointForHostname
-	}
-
-	return nil
+	return changedRow(result, ErrNoWaypointForHostname)
 }

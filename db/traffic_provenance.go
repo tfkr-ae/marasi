@@ -660,10 +660,7 @@ func matchTextOrRegexProbes(text string, probes []textOrRegexProbe) bool {
 	return false
 }
 
-func matchNoteProbes(hasNote bool, noteText string, probes []noteProbe) bool {
-	if !hasNote {
-		return false
-	}
+func matchNoteProbes(noteText string, probes []noteProbe) bool {
 	for _, probe := range probes {
 		switch probe.kind {
 		case noteProbePresence:
@@ -901,21 +898,13 @@ func evalHTTPNoteMetadataProbes(ctx context.Context, tx *sqlx.Tx, p *matchProven
 						continue
 					}
 					matchExpr := string(info.col) + " : (" + strings.Join(colPhrases[i], " OR ") + ")"
-					query, args, err := sqlx.In(`SELECT k.request_id
+					if err := markMatched(ctx, tx, masks, info.bit, `SELECT k.request_id
 						FROM traffic_index
 						CROSS JOIN traffic_index_key k ON k.id = traffic_index.rowid
 						WHERE traffic_index MATCH ?
 						  AND traffic_index.rowid BETWEEN ? AND ?
-						  AND k.request_id IN (?)`, matchExpr, span.MinID.Int64, span.MaxID.Int64, ids)
-					if err != nil {
-						return fmt.Errorf("building %s provenance query: %w", info.col, err)
-					}
-					var matched []uuid.UUID
-					if err := tx.SelectContext(ctx, &matched, tx.Rebind(query), args...); err != nil {
+						  AND k.request_id IN (?)`, matchExpr, span.MinID.Int64, span.MaxID.Int64, ids); err != nil {
 						return fmt.Errorf("evaluating %s provenance: %w", info.col, err)
-					}
-					for _, id := range matched {
-						masks[id] |= info.bit
 					}
 					*needFlags[i] = false
 				}
@@ -934,21 +923,13 @@ func evalHTTPNoteMetadataProbes(ctx context.Context, tx *sqlx.Tx, p *matchProven
 					canUseAnnotFTS = rare
 				}
 				if canUseAnnotFTS {
-					query, args, err := sqlx.In(`SELECT k.request_id
+					if err := markMatched(ctx, tx, masks, matchSourceMetadata, `SELECT k.request_id
 						FROM traffic_annotation_index
 						CROSS JOIN traffic_index_key k ON k.id = traffic_annotation_index.rowid
 						WHERE traffic_annotation_index MATCH ?
 						  AND traffic_annotation_index.rowid BETWEEN ? AND ?
-						  AND k.request_id IN (?)`, matchExpr, span.MinID.Int64, span.MaxID.Int64, ids)
-					if err != nil {
-						return fmt.Errorf("building metadata provenance query: %w", err)
-					}
-					var matched []uuid.UUID
-					if err := tx.SelectContext(ctx, &matched, tx.Rebind(query), args...); err != nil {
+						  AND k.request_id IN (?)`, matchExpr, span.MinID.Int64, span.MaxID.Int64, ids); err != nil {
 						return fmt.Errorf("evaluating metadata provenance: %w", err)
-					}
-					for _, id := range matched {
-						masks[id] |= matchSourceMetadata
 					}
 					needMetaText = false
 				}
@@ -977,7 +958,7 @@ func evalHTTPNoteMetadataProbes(ctx context.Context, tx *sqlx.Tx, p *matchProven
 		}
 		for _, n := range notes {
 			text, _ := indexableText(n.Note).(string)
-			if matchNoteProbes(true, text, p.noteProbes) {
+			if matchNoteProbes(text, p.noteProbes) {
 				masks[n.RequestID] |= matchSourceNote
 			}
 		}
@@ -1047,7 +1028,7 @@ func evalHTTPNoteMetadataProbes(ctx context.Context, tx *sqlx.Tx, p *matchProven
 		}
 		if needNote && row.HasNote {
 			text, _ := indexableText(row.Note).(string)
-			if matchNoteProbes(true, text, p.noteProbes) {
+			if matchNoteProbes(text, p.noteProbes) {
 				masks[row.ID] |= matchSourceNote
 			}
 		}
@@ -1056,6 +1037,23 @@ func evalHTTPNoteMetadataProbes(ctx context.Context, tx *sqlx.Tx, p *matchProven
 				masks[row.ID] |= matchSourceMetadata
 			}
 		}
+	}
+	return nil
+}
+
+// markMatched runs query, whose IN (?) args sqlx.In expands, for pair ids and
+// sets bit on each.
+func markMatched(ctx context.Context, tx *sqlx.Tx, masks map[uuid.UUID]matchSource, bit matchSource, query string, args ...any) error {
+	query, args, err := sqlx.In(query, args...)
+	if err != nil {
+		return err
+	}
+	var matched []uuid.UUID
+	if err := tx.SelectContext(ctx, &matched, tx.Rebind(query), args...); err != nil {
+		return err
+	}
+	for _, id := range matched {
+		masks[id] |= bit
 	}
 	return nil
 }
@@ -1071,18 +1069,7 @@ func evalSQLSourceProbes(ctx context.Context, tx *sqlx.Tx, baseSelect string, pr
 		rawArgs = append(rawArgs, probe.args...)
 	}
 	sqlStr := baseSelect + " AND (" + strings.Join(clauses, " OR ") + ")"
-	query, args, err := sqlx.In(sqlStr, rawArgs...)
-	if err != nil {
-		return err
-	}
-	var matched []uuid.UUID
-	if err := tx.SelectContext(ctx, &matched, tx.Rebind(query), args...); err != nil {
-		return err
-	}
-	for _, id := range matched {
-		masks[id] |= bit
-	}
-	return nil
+	return markMatched(ctx, tx, masks, bit, sqlStr, rawArgs...)
 }
 
 func evalMessageProbes(ctx context.Context, tx *sqlx.Tx, p *matchProvenance, ids []uuid.UUID, masks map[uuid.UUID]matchSource) error {
@@ -1093,30 +1080,14 @@ func evalMessageProbes(ctx context.Context, tx *sqlx.Tx, p *matchProvenance, ids
 	}
 
 	if wantWS && hasMessagePresenceProbe(p.wsMsgProbes) {
-		query, args, err := sqlx.In(`SELECT DISTINCT c.request_id FROM websocket_connections c WHERE c.request_id IN (?) AND EXISTS (SELECT 1 FROM websocket_messages m WHERE m.connection_id = c.id)`, ids)
-		if err != nil {
-			return fmt.Errorf("building websocket_message presence provenance query: %w", err)
-		}
-		var matched []uuid.UUID
-		if err := tx.SelectContext(ctx, &matched, tx.Rebind(query), args...); err != nil {
+		if err := markMatched(ctx, tx, masks, matchSourceWebSocketMessage, `SELECT DISTINCT c.request_id FROM websocket_connections c WHERE c.request_id IN (?) AND EXISTS (SELECT 1 FROM websocket_messages m WHERE m.connection_id = c.id)`, ids); err != nil {
 			return fmt.Errorf("evaluating websocket_message presence provenance: %w", err)
-		}
-		for _, id := range matched {
-			masks[id] |= matchSourceWebSocketMessage
 		}
 	}
 
 	if wantStream && hasMessagePresenceProbe(p.streamMsgProbes) {
-		query, args, err := sqlx.In(`SELECT DISTINCT m.request_id FROM stream_messages m WHERE m.request_id IN (?)`, ids)
-		if err != nil {
-			return fmt.Errorf("building stream_message presence provenance query: %w", err)
-		}
-		var matched []uuid.UUID
-		if err := tx.SelectContext(ctx, &matched, tx.Rebind(query), args...); err != nil {
+		if err := markMatched(ctx, tx, masks, matchSourceStreamMessage, `SELECT DISTINCT m.request_id FROM stream_messages m WHERE m.request_id IN (?)`, ids); err != nil {
 			return fmt.Errorf("evaluating stream_message presence provenance: %w", err)
-		}
-		for _, id := range matched {
-			masks[id] |= matchSourceStreamMessage
 		}
 	}
 
@@ -1293,16 +1264,8 @@ func runMessageProvenanceQuery(
 	inArgs := make([]any, 0, 5+len(extraArgs))
 	inArgs = append(inArgs, matchExpr, minID, maxID, remIDs, kind)
 	inArgs = append(inArgs, extraArgs...)
-	query, args, err := sqlx.In(sqlStr, inArgs...)
-	if err != nil {
-		return fmt.Errorf("building %s query: %w", label, err)
-	}
-	var matched []uuid.UUID
-	if err := tx.SelectContext(ctx, &matched, tx.Rebind(query), args...); err != nil {
+	if err := markMatched(ctx, tx, masks, bit, sqlStr, inArgs...); err != nil {
 		return fmt.Errorf("evaluating %s: %w", label, err)
-	}
-	for _, id := range matched {
-		masks[id] |= bit
 	}
 	return nil
 }

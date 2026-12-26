@@ -49,10 +49,5 @@ func (repo *Repository) DeleteProtoSchema(name string) error {
 	if err != nil {
 		return fmt.Errorf("deleting protobuf schema %s: %w", name, err)
 	}
-	if n, err := result.RowsAffected(); err != nil {
-		return fmt.Errorf("checking protobuf schema deletion %s: %w", name, err)
-	} else if n == 0 {
-		return domain.ErrProtoSchemaNotFound
-	}
-	return nil
+	return changedRow(result, domain.ErrProtoSchemaNotFound)
 }

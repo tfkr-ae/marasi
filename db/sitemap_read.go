@@ -41,9 +41,6 @@ type sitemapRow struct {
 // domain.ErrInvalidCursor, and an exclusion outside the query in query mode
 // wraps domain.ErrInvalidSelection.
 func (repo *Repository) ListSitemapChildren(ctx context.Context, q domain.SitemapQuery) (domain.SitemapPage, error) {
-	if q.Limit < 1 {
-		return domain.SitemapPage{}, fmt.Errorf("listing sitemap children: limit %d is not positive", q.Limit)
-	}
 	if q.Query != nil && len(q.Exclusion) > 0 {
 		return domain.SitemapPage{}, fmt.Errorf("%w: in query mode the exclusion belongs to the query", domain.ErrInvalidSelection)
 	}

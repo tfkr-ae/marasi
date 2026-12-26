@@ -30,7 +30,6 @@ type dbRequestResponse struct {
 	RequestedAt time.Time     `db:"requested_at"`
 
 	// Response
-	// TODO: DB will set default values for these columns so they will not be "null". Need to revist and either remove that DB restriction / keep these as normal fields
 	Status      sql.NullString `db:"status"`
 	StatusCode  sql.NullInt64  `db:"status_code"`
 	ResponseRaw []byte         `db:"response_raw"`
@@ -178,7 +177,7 @@ func toDomainProxyResponse(dbReqRes *dbRequestResponse) *domain.ProxyResponse {
 		ID:         dbReqRes.ID,
 		Raw:        dbReqRes.ResponseRaw,
 		Metadata:   map[string]any(dbReqRes.Metadata),
-		GRPCStatus: grpcStatusOf(dbReqRes.GRPCStatus),
+		GRPCStatus: nullInt(dbReqRes.GRPCStatus),
 	}
 
 	if dbReqRes.Status.Valid {
@@ -218,7 +217,7 @@ func toDomainRequestResponseRow(dbReqRes *dbRequestResponse) *domain.RequestResp
 	if dbReqRes.Note.Valid {
 		row.Note = dbReqRes.Note.String
 	}
-	row.Highlight = highlightOf(dbReqRes.Highlight)
+	row.Highlight = nullInt(dbReqRes.Highlight)
 	row.Route = routeOf(dbReqRes.UpstreamProxyName, dbReqRes.UpstreamProxyAddress)
 	row.Streamed = dbReqRes.state()
 	row.IndexCut = dbReqRes.indexCut()
@@ -234,12 +233,12 @@ func grpcStatusColumn(status *int) sql.NullInt64 {
 	return sql.NullInt64{Int64: int64(*status), Valid: true}
 }
 
-// grpcStatusOf returns a read grpc-status, or nil when the pair has none.
-func grpcStatusOf(status sql.NullInt64) *int {
-	if !status.Valid {
+// nullInt returns a read integer column, or nil when it is NULL.
+func nullInt(n sql.NullInt64) *int {
+	if !n.Valid {
 		return nil
 	}
-	v := int(status.Int64)
+	v := int(n.Int64)
 	return &v
 }
 
@@ -302,22 +301,13 @@ func toDomainRequestResponseSummary(dbSummary *dbRequestResponseSummary) *domain
 	if dbSummary.RespondedAt.Valid {
 		reqResSummary.RespondedAt = dbSummary.RespondedAt.Time
 	}
-	reqResSummary.Highlight = highlightOf(dbSummary.Highlight)
+	reqResSummary.Highlight = nullInt(dbSummary.Highlight)
 	reqResSummary.Route = routeOf(dbSummary.UpstreamProxyName, dbSummary.UpstreamProxyAddress)
 	reqResSummary.Streamed = dbSummary.state()
-	reqResSummary.GRPCStatus = grpcStatusOf(dbSummary.GRPCStatus)
+	reqResSummary.GRPCStatus = nullInt(dbSummary.GRPCStatus)
 	reqResSummary.IndexCut = dbSummary.indexCut()
 
 	return reqResSummary
-}
-
-// highlightOf returns a read highlight, or nil when the pair has none.
-func highlightOf(h sql.NullInt64) *int {
-	if !h.Valid {
-		return nil
-	}
-	value := int(h.Int64)
-	return &value
 }
 
 // InsertRequest inserts a new domain.ProxyRequest into the database.
@@ -394,12 +384,8 @@ func (repo *Repository) InsertResponse(resp *domain.ProxyResponse) error {
 		if err != nil {
 			return err
 		}
-		rowsAffected, err := result.RowsAffected()
-		if err != nil {
-			return fmt.Errorf("checking rows affected: %w", err)
-		}
-		if rowsAffected == 0 {
-			return domain.ErrPairNotFound
+		if err := changedRow(result, domain.ErrPairNotFound); err != nil {
+			return err
 		}
 		// Sorted walks started before this write keep the pair with the
 		// pairs that have no value (docs/adr/2026-10-14-traffic-lists-sort-by-any-ledger-column.md).
@@ -432,9 +418,11 @@ func (repo *Repository) InsertResponse(resp *domain.ProxyResponse) error {
 		if err != nil {
 			return fmt.Errorf("re-queueing response stream messages for pair %s: %w", resp.ID, err)
 		}
-		if n, err := requeueRes.RowsAffected(); err == nil && n > 0 {
-			requeuedMessages = true
+		requeued, err := requeueRes.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("counting re-queued stream messages for pair %s: %w", resp.ID, err)
 		}
+		requeuedMessages = requeued > 0
 		return nil
 	})
 	if err != nil {
@@ -463,11 +451,8 @@ func (repo *Repository) GetResponse(id uuid.UUID) (*domain.ProxyResponse, error)
 	return toDomainProxyResponse(&dbRow), nil
 }
 
-// GetRequestResponseRow retrieves a complete request-response pair, including any associated note,
-// for a given request ID. It returns a domain.RequestResponseRow.
-func (repo *Repository) GetRequestResponseRow(id uuid.UUID) (*domain.RequestResponseRow, error) {
-	var dbRow dbRequestResponse
-	query := `SELECT
+// pairRowSelect reads whole pairs into a dbRequestResponse.
+const pairRowSelect = `SELECT
 			  r.id, r.scheme, r.method, r.host, r.path, r.request_raw, r.requested_at,
 			  r.status, r.status_code, r.response_raw, r.content_type, r.length, r.responded_at,
 			  r.upstream_proxy_name, r.upstream_proxy_address,
@@ -478,8 +463,13 @@ func (repo *Repository) GetRequestResponseRow(id uuid.UUID) (*domain.RequestResp
 			  LEFT JOIN notes n ON r.id = n.request_id
 			  LEFT JOIN pair_highlight h ON h.request_id = r.id
 			  LEFT JOIN pair_number pn ON pn.request_id = r.id
-			  LEFT JOIN traffic_index_key index_cut ON index_cut.request_id = r.id
-			  WHERE r.id = ?`
+			  LEFT JOIN traffic_index_key index_cut ON index_cut.request_id = r.id`
+
+// GetRequestResponseRow retrieves a complete request-response pair, including any associated note,
+// for a given request ID. It returns a domain.RequestResponseRow.
+func (repo *Repository) GetRequestResponseRow(id uuid.UUID) (*domain.RequestResponseRow, error) {
+	var dbRow dbRequestResponse
+	query := pairRowSelect + ` WHERE r.id = ?`
 
 	err := repo.reader.Get(&dbRow, query, id)
 	if err != nil {
@@ -496,19 +486,7 @@ func (repo *Repository) GetRequestResponseRows(ids []uuid.UUID) ([]*domain.Reque
 		return nil, nil
 	}
 
-	query := `SELECT
-			  r.id, r.scheme, r.method, r.host, r.path, r.request_raw, r.requested_at,
-			  r.status, r.status_code, r.response_raw, r.content_type, r.length, r.responded_at,
-			  r.upstream_proxy_name, r.upstream_proxy_address,
-			  r.client_protocol, r.origin_protocol,
-			  r.request_framing, r.response_framing, r.request_stream_ending, r.response_stream_ending, r.grpc_status,
-			  r.metadata, n.note, h.highlight, pn.number, ` + indexCutColumns + `
-			  FROM request r
-			  LEFT JOIN notes n ON r.id = n.request_id
-			  LEFT JOIN pair_highlight h ON h.request_id = r.id
-			  LEFT JOIN pair_number pn ON pn.request_id = r.id
-			  LEFT JOIN traffic_index_key index_cut ON index_cut.request_id = r.id
-			  WHERE r.id IN (?)`
+	query := pairRowSelect + ` WHERE r.id IN (?)`
 
 	query, args, err := sqlx.In(query, ids)
 	if err != nil {
@@ -542,15 +520,7 @@ func (repo *Repository) GetRequestResponseRows(ids []uuid.UUID) ([]*domain.Reque
 // It excludes raw request/response bodies for efficiency.
 func (repo *Repository) GetRequestResponseSummary() ([]*domain.RequestResponseSummary, error) {
 	var dbSummary []*dbRequestResponseSummary
-	query := `SELECT
-			  id, scheme, method, host, path, requested_at,
-			  status, status_code, content_type, length, responded_at,
-			  upstream_proxy_name, upstream_proxy_address,
-			  client_protocol, origin_protocol,
-			  ` + streamedStateColumns + `, grpc_status,
-			  metadata,
-			  pair_highlight.highlight, pair_number.number, ` + indexCutColumns + `
-			  FROM request` + highlightJoin + numberJoin + indexCutJoin + `
+	query := `SELECT ` + trafficSummaryColumns + trafficSummarySource + `
 			  ORDER BY id ASC`
 
 	err := repo.reader.Select(&dbSummary, query)
@@ -654,12 +624,8 @@ func (repo *Repository) DeleteNote(requestID uuid.UUID) error {
 		if err != nil {
 			return err
 		}
-		rowsAffected, err := result.RowsAffected()
-		if err != nil {
+		if err := changedRow(result, sql.ErrNoRows); err != nil {
 			return err
-		}
-		if rowsAffected == 0 {
-			return sql.ErrNoRows
 		}
 		return indexAnnotations(tx, requestID)
 	})
@@ -708,26 +674,16 @@ func (repo *Repository) inReadTxContext(ctx context.Context, fn func(tx *sqlx.Tx
 
 // ListNotes returns a newest-first page of summaries that have a non-empty note.
 func (repo *Repository) ListNotes(cursor *uuid.UUID, limit int) ([]*domain.RequestResponseSummary, *uuid.UUID, error) {
-	query := `SELECT
-			  r.id, r.scheme, r.method, r.host, r.path, r.requested_at,
-			  r.status, r.status_code, r.content_type, r.length, r.responded_at,
-			  r.upstream_proxy_name, r.upstream_proxy_address,
-			  r.client_protocol, r.origin_protocol,
-			  r.request_framing, r.response_framing, r.request_stream_ending, r.response_stream_ending, r.grpc_status,
-			  r.metadata,
-			  n.note, h.highlight, pn.number, ` + indexCutColumns + `
-			  FROM request r
-			  INNER JOIN notes n ON r.id = n.request_id
-			  LEFT JOIN pair_highlight h ON h.request_id = r.id
-			  LEFT JOIN pair_number pn ON pn.request_id = r.id
-			  LEFT JOIN traffic_index_key index_cut ON index_cut.request_id = r.id
-			  WHERE n.note IS NOT NULL AND n.note != ''`
+	query := `SELECT ` + trafficSummaryColumns + `, notes.note
+			  FROM request
+			  JOIN notes ON notes.request_id = request.id` + highlightJoin + numberJoin + indexCutJoin + `
+			  WHERE notes.note IS NOT NULL AND notes.note != ''`
 	args := make([]any, 0, 2)
 	if cursor != nil {
-		query += ` AND r.id < ?`
+		query += ` AND request.id < ?`
 		args = append(args, *cursor)
 	}
-	query += ` ORDER BY r.id DESC LIMIT ?`
+	query += ` ORDER BY request.id DESC LIMIT ?`
 	args = append(args, limit+1)
 
 	var rows []*dbNoteSummary
@@ -736,10 +692,7 @@ func (repo *Repository) ListNotes(cursor *uuid.UUID, limit int) ([]*domain.Reque
 		return nil, nil, fmt.Errorf("listing notes: %w", err)
 	}
 
-	hasMore := len(rows) > limit
-	if hasMore {
-		rows = rows[:limit]
-	}
+	rows, nextCursor := trimPage(rows, limit, func(row *dbNoteSummary) uuid.UUID { return row.ID })
 
 	items := make([]*domain.RequestResponseSummary, len(rows))
 	for i, row := range rows {
@@ -747,27 +700,13 @@ func (repo *Repository) ListNotes(cursor *uuid.UUID, limit int) ([]*domain.Reque
 		item.Note = row.Note
 		items[i] = item
 	}
-
-	var nextCursor *uuid.UUID
-	if hasMore {
-		id := items[len(items)-1].ID
-		nextCursor = &id
-	}
 	return items, nextCursor, nil
 }
 
 // SearchByMetadata retrieves requests where the value at the specified JSON path matches the provided value.
 func (repo *Repository) SearchByMetadata(path string, value any) ([]*domain.RequestResponseSummary, error) {
 	var dbSummary []*dbRequestResponseSummary
-	query := `SELECT
-			  id, scheme, method, host, path, requested_at,
-			  status, status_code, content_type, length, responded_at,
-			  upstream_proxy_name, upstream_proxy_address,
-			  client_protocol, origin_protocol,
-			  ` + streamedStateColumns + `, grpc_status,
-			  metadata,
-			  pair_highlight.highlight, pair_number.number, ` + indexCutColumns + `
-			  FROM request` + highlightJoin + numberJoin + indexCutJoin + `
+	query := `SELECT ` + trafficSummaryColumns + trafficSummarySource + `
 			  WHERE json_extract(metadata, ?) = ?
 			  ORDER BY id ASC`
 

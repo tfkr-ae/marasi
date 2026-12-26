@@ -3,6 +3,7 @@ package db
 import (
 	"database/sql/driver"
 	"fmt"
+	"slices"
 	"strings"
 
 	expr "google.golang.org/genproto/googleapis/api/expr/v1alpha1"
@@ -110,25 +111,22 @@ func (t *queryTranslator) testCaseTextSearch(term string) string {
 	return "SELECT tcr.request_id FROM test_case_requests tcr JOIN test_cases tc ON tc.id = tcr.test_case_id WHERE " + testCaseTextWhereSQL
 }
 
-// validateFindingPath checks that path is empty or names a declared member of
-// finding (severity or cvss_score).
-func (t *queryTranslator) validateFindingPath(lhs *expr.Expr, path []string) error {
-	if len(path) == 0 {
+// validateMemberPath checks that path is empty or names one of the members of
+// field.
+func (t *queryTranslator) validateMemberPath(lhs *expr.Expr, field string, path []string, members ...string) error {
+	switch {
+	case len(path) == 0:
 		return nil
+	case !slices.Contains(members, path[0]):
+		return t.errorAt(lhs, "field %q has no member %q", field, path[0])
+	case len(path) > 1:
+		return t.errorAt(lhs, "field %q has no member %q", field+"."+path[0], path[1])
 	}
-	switch path[0] {
-	case "severity", "cvss_score":
-		if len(path) > 1 {
-			return t.errorAt(lhs, "field %q has no member %q", "finding."+path[0], path[1])
-		}
-		return nil
-	default:
-		return t.errorAt(lhs, "field %q has no member %q", "finding", path[0])
-	}
+	return nil
 }
 
 func (t *queryTranslator) findingHas(e, lhs, rhs *expr.Expr, path []string) (string, error) {
-	if err := t.validateFindingPath(lhs, path); err != nil {
+	if err := t.validateMemberPath(lhs, "finding", path, "severity", "cvss_score"); err != nil {
 		return "", err
 	}
 	if len(path) == 1 {
@@ -155,7 +153,7 @@ func (t *queryTranslator) findingHas(e, lhs, rhs *expr.Expr, path []string) (str
 }
 
 func (t *queryTranslator) findingComparison(e *expr.Expr, op string, lhs, rhs *expr.Expr, path []string) (string, error) {
-	if err := t.validateFindingPath(lhs, path); err != nil {
+	if err := t.validateMemberPath(lhs, "finding", path, "severity", "cvss_score"); err != nil {
 		return "", err
 	}
 	if len(path) == 0 {
@@ -240,25 +238,8 @@ func (t *queryTranslator) numberLiteral(e *expr.Expr, name string) (float64, err
 	}
 }
 
-// validateTestCasePath checks that path is empty or names a declared member of
-// test_case (category or tags).
-func (t *queryTranslator) validateTestCasePath(lhs *expr.Expr, path []string) error {
-	if len(path) == 0 {
-		return nil
-	}
-	switch path[0] {
-	case "category", "tags":
-		if len(path) > 1 {
-			return t.errorAt(lhs, "field %q has no member %q", "test_case."+path[0], path[1])
-		}
-		return nil
-	default:
-		return t.errorAt(lhs, "field %q has no member %q", "test_case", path[0])
-	}
-}
-
 func (t *queryTranslator) testCaseHas(e, lhs, rhs *expr.Expr, path []string) (string, error) {
-	if err := t.validateTestCasePath(lhs, path); err != nil {
+	if err := t.validateMemberPath(lhs, "test_case", path, "category", "tags"); err != nil {
 		return "", err
 	}
 	if len(path) == 1 {
@@ -300,7 +281,7 @@ func (t *queryTranslator) testCaseHas(e, lhs, rhs *expr.Expr, path []string) (st
 }
 
 func (t *queryTranslator) testCaseComparison(e *expr.Expr, op string, lhs, rhs *expr.Expr, path []string) (string, error) {
-	if err := t.validateTestCasePath(lhs, path); err != nil {
+	if err := t.validateMemberPath(lhs, "test_case", path, "category", "tags"); err != nil {
 		return "", err
 	}
 	if len(path) == 0 {

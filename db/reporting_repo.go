@@ -15,20 +15,13 @@ var _ domain.ReportingRepository = (*Repository)(nil)
 
 // dbTestCase represents the database schema for a test case.
 type dbTestCase struct {
-	// ID is the primary key.
-	ID uuid.UUID `db:"id"`
-	// Title is the test case title.
-	Title string `db:"title"`
-	// Description is the test case description.
-	Description string `db:"description"`
-	// Category is the test case category.
-	Category string `db:"category"`
-	// Tags is a custom string array type for database storage.
-	Tags StringArray `db:"tags"`
-	// Note is the researcher note.
-	Note string `db:"note"`
-	// CreatedAt is the record creation timestamp.
-	CreatedAt time.Time `db:"created_at"`
+	ID          uuid.UUID   `db:"id"`
+	Title       string      `db:"title"`
+	Description string      `db:"description"`
+	Category    string      `db:"category"`
+	Tags        StringArray `db:"tags"`
+	Note        string      `db:"note"`
+	CreatedAt   time.Time   `db:"created_at"`
 }
 
 // toDomainTestCase converts a database test case model to a domain test case model.
@@ -199,14 +192,7 @@ func (repo *Repository) UpdateTestCase(id uuid.UUID, mutation domain.TestCaseMut
 	if err != nil {
 		return fmt.Errorf("updating test case %s: %w", id, err)
 	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("checking updated test case rows: %w", err)
-	}
-	if rows == 0 {
-		return sql.ErrNoRows
-	}
-	return nil
+	return changedRow(result, sql.ErrNoRows)
 }
 
 // ListTestCases retrieves all test cases with their associated requests and artifacts.
@@ -300,24 +286,15 @@ func (repo *Repository) DeleteTestCase(id uuid.UUID) error {
 
 // dbFinding represents the database schema for a finding.
 type dbFinding struct {
-	// ID is the primary key.
-	ID uuid.UUID `db:"id"`
-	// TestCaseID is the foreign key to the associated test case.
-	TestCaseID *uuid.UUID `db:"test_case_id"`
-	// Title is the finding title.
-	Title string `db:"title"`
-	// CVSSVector is the CVSS vector string.
-	CVSSVector string `db:"cvss_vector"`
-	// CVSSScore is the numerical CVSS score.
-	CVSSScore float64 `db:"cvss_score"`
-	// Severity is the finding severity level.
-	Severity string `db:"severity"`
-	// WriteUp is the finding write-up.
-	WriteUp string `db:"writeup"`
-	// TreatmentPlan is the remediation plan.
-	TreatmentPlan string `db:"treatment_plan"`
-	// CreatedAt is the record creation timestamp.
-	CreatedAt time.Time `db:"created_at"`
+	ID            uuid.UUID  `db:"id"`
+	TestCaseID    *uuid.UUID `db:"test_case_id"`
+	Title         string     `db:"title"`
+	CVSSVector    string     `db:"cvss_vector"`
+	CVSSScore     float64    `db:"cvss_score"`
+	Severity      string     `db:"severity"`
+	WriteUp       string     `db:"writeup"`
+	TreatmentPlan string     `db:"treatment_plan"`
+	CreatedAt     time.Time  `db:"created_at"`
 }
 
 // toDomainFinding converts a database finding model to a domain finding model.
@@ -502,14 +479,7 @@ func (repo *Repository) UpdateFinding(id uuid.UUID, mutation domain.FindingMutat
 	if err != nil {
 		return fmt.Errorf("updating finding %s: %w", id, err)
 	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("checking updated finding rows: %w", err)
-	}
-	if rows == 0 {
-		return sql.ErrNoRows
-	}
-	return nil
+	return changedRow(result, sql.ErrNoRows)
 }
 
 // ListFindings retrieves all findings with their associated requests and artifacts.
@@ -603,35 +573,22 @@ func (repo *Repository) DeleteFinding(id uuid.UUID) error {
 
 // dbArtifact represents the full database schema for an artifact, including binary data.
 type dbArtifact struct {
-	// ID is the primary key.
-	ID uuid.UUID `db:"id"`
-	// TestCaseID is the foreign key to an associated test case.
+	ID         uuid.UUID  `db:"id"`
 	TestCaseID *uuid.UUID `db:"test_case_id"`
-	// FindingID is the foreign key to an associated finding.
-	FindingID *uuid.UUID `db:"finding_id"`
-	// Filename is the artifact filename.
-	Filename string `db:"filename"`
-	// MimeType is the artifact media type.
-	MimeType string `db:"mime_type"`
-	// Size is the size in bytes.
-	Size int64 `db:"size_bytes"`
-	// Data is the raw binary content.
-	Data []byte `db:"data"`
-	// CreatedAt is the record creation timestamp.
-	CreatedAt time.Time `db:"created_at"`
+	FindingID  *uuid.UUID `db:"finding_id"`
+	Filename   string     `db:"filename"`
+	MimeType   string     `db:"mime_type"`
+	Size       int64      `db:"size_bytes"`
+	Data       []byte     `db:"data"`
+	CreatedAt  time.Time  `db:"created_at"`
 }
 
 // dbArtifactMetadata represents the database schema for artifact metadata.
 type dbArtifactMetadata struct {
-	// ID is the primary key.
-	ID uuid.UUID `db:"id"`
-	// Filename is the artifact filename.
-	Filename string `db:"filename"`
-	// MimeType is the artifact media type.
-	MimeType string `db:"mime_type"`
-	// Size is the size in bytes.
-	Size int64 `db:"size_bytes"`
-	// CreatedAt is the record creation timestamp.
+	ID        uuid.UUID `db:"id"`
+	Filename  string    `db:"filename"`
+	MimeType  string    `db:"mime_type"`
+	Size      int64     `db:"size_bytes"`
 	CreatedAt time.Time `db:"created_at"`
 }
 
@@ -746,42 +703,34 @@ func (repo *Repository) DeleteArtifact(id uuid.UUID) error {
 	return nil
 }
 
+// linkRequest links a request to a parent, a test case or finding named by
+// noun, through junction.
+func (repo *Repository) linkRequest(junction, parentColumn, noun string, parentID, reqID uuid.UUID) error {
+	result, err := repo.writer.Exec(`INSERT INTO `+junction+` (`+parentColumn+`, request_id) VALUES (?, ?)
+		ON CONFLICT(`+parentColumn+`, request_id) DO NOTHING`, parentID, reqID)
+	if err != nil {
+		return fmt.Errorf("linking request %s to %s %s: %w", reqID, noun, parentID, err)
+	}
+	return changedRow(result, domain.ErrReportingAlreadyLinked)
+}
+
+// unlinkRequest undoes linkRequest.
+func (repo *Repository) unlinkRequest(junction, parentColumn, noun string, parentID, reqID uuid.UUID) error {
+	result, err := repo.writer.Exec(`DELETE FROM `+junction+` WHERE `+parentColumn+` = ? AND request_id = ?`, parentID, reqID)
+	if err != nil {
+		return fmt.Errorf("unlinking request %s from %s %s: %w", reqID, noun, parentID, err)
+	}
+	return changedRow(result, domain.ErrReportingNotLinked)
+}
+
 // LinkRequestToTestCase creates an association between a test case and a request.
 func (repo *Repository) LinkRequestToTestCase(tcID, reqID uuid.UUID) error {
-	query := `
-		INSERT INTO test_case_requests (test_case_id, request_id) 
-		VALUES (?, ?) 
-		ON CONFLICT(test_case_id, request_id) DO NOTHING
-	`
-	result, err := repo.writer.Exec(query, tcID, reqID)
-	if err != nil {
-		return fmt.Errorf("linking request %s to test case %s: %w", reqID, tcID, err)
-	}
-	rowsAffected, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("checking linked test case rows: %w", err)
-	}
-	if rowsAffected == 0 {
-		return domain.ErrReportingAlreadyLinked
-	}
-	return nil
+	return repo.linkRequest("test_case_requests", "test_case_id", "test case", tcID, reqID)
 }
 
 // UnlinkRequestFromTestCase removes the association between a test case and a request.
 func (repo *Repository) UnlinkRequestFromTestCase(tcID, reqID uuid.UUID) error {
-	query := `DELETE FROM test_case_requests WHERE test_case_id = ? AND request_id = ?`
-	result, err := repo.writer.Exec(query, tcID, reqID)
-	if err != nil {
-		return fmt.Errorf("unlinking request %s from test case %s: %w", reqID, tcID, err)
-	}
-	rowsAffected, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("checking unlinked test case rows: %w", err)
-	}
-	if rowsAffected == 0 {
-		return domain.ErrReportingNotLinked
-	}
-	return nil
+	return repo.unlinkRequest("test_case_requests", "test_case_id", "test case", tcID, reqID)
 }
 
 // GetTestCaseRequests retrieves oldest-first traffic summaries linked to a test case.
@@ -812,40 +761,12 @@ func (repo *Repository) GetTestCaseRequests(id uuid.UUID) ([]*domain.RequestResp
 
 // LinkRequestToFinding creates an association between a finding and a request.
 func (repo *Repository) LinkRequestToFinding(fID, reqID uuid.UUID) error {
-	query := `
-		INSERT INTO finding_requests (finding_id, request_id) 
-		VALUES (?, ?) 
-		ON CONFLICT(finding_id, request_id) DO NOTHING
-	`
-	result, err := repo.writer.Exec(query, fID, reqID)
-	if err != nil {
-		return fmt.Errorf("linking request %s to finding %s: %w", reqID, fID, err)
-	}
-	rowsAffected, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("checking linked finding rows: %w", err)
-	}
-	if rowsAffected == 0 {
-		return domain.ErrReportingAlreadyLinked
-	}
-	return nil
+	return repo.linkRequest("finding_requests", "finding_id", "finding", fID, reqID)
 }
 
 // UnlinkRequestFromFinding removes the association between a finding and a request.
 func (repo *Repository) UnlinkRequestFromFinding(fID, reqID uuid.UUID) error {
-	query := `DELETE FROM finding_requests WHERE finding_id = ? AND request_id = ?`
-	result, err := repo.writer.Exec(query, fID, reqID)
-	if err != nil {
-		return fmt.Errorf("unlinking request %s from finding %s: %w", reqID, fID, err)
-	}
-	rowsAffected, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("checking unlinked finding rows: %w", err)
-	}
-	if rowsAffected == 0 {
-		return domain.ErrReportingNotLinked
-	}
-	return nil
+	return repo.unlinkRequest("finding_requests", "finding_id", "finding", fID, reqID)
 }
 
 // GetFindingRequests retrieves oldest-first traffic summaries linked to a finding.

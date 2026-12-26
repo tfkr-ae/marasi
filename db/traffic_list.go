@@ -28,6 +28,16 @@ const trafficSummaryColumns = `id, scheme, method, host, path, requested_at,
 // trafficSummarySource is the FROM clause trafficSummaryColumns read.
 const trafficSummarySource = ` FROM request` + highlightJoin + numberJoin + indexCutJoin
 
+// trimPage cuts rows, read with one more than limit, to limit. It returns the
+// id of the last row kept as the next cursor, or nil when there was no more.
+func trimPage[T any](rows []T, limit int, id func(T) uuid.UUID) ([]T, *uuid.UUID) {
+	if len(rows) <= limit {
+		return rows, nil
+	}
+	next := id(rows[limit-1])
+	return rows[:limit], &next
+}
+
 // trafficCursorVersion is the version of the cursor token format.
 const trafficCursorVersion = 1
 
@@ -45,7 +55,8 @@ type trafficCursor struct {
 	// Responses is the highest pair_response_order seq when the walk's
 	// first page was read. Pairs whose response was written later are
 	// walked with the pairs that have no value. Nil in a cursor of a sort
-	// without that phase, or made before ticket 28.
+	// without that phase, or encoded without a
+	// response snapshot.
 	Responses *int64 `json:"r,omitempty"`
 }
 
@@ -119,31 +130,37 @@ func cursorAt(sort trafficSort, row sortedRow, responses *int64) *string {
 	return &token
 }
 
-// exclusionCondition returns a SQL condition that hides pairs whose content
-// type is in exclusion, which must be normalised. Exact types are bound into
-// NOT IN; major/* becomes the range [major/, major0), which an index on
-// content_type can serve. Pairs with a NULL or empty content type are kept.
-// It returns "" for an empty exclusion.
-func exclusionCondition(exclusion []string) (string, []any) {
-	if len(exclusion) == 0 {
-		return "", nil
-	}
+// excludedTypes returns the condition that column holds a type in exclusion,
+// which must be normalised and not empty. Exact types are bound into IN;
+// major/* becomes the range [major/, major0), which an index can serve.
+func excludedTypes(column string, exclusion []string) (string, []any) {
 	var exact []any
 	var parts []string
 	var args []any
 	for _, value := range exclusion {
 		if major, ok := strings.CutSuffix(value, "/*"); ok {
-			parts = append(parts, `NOT (content_type >= ? AND content_type < ?)`)
+			parts = append(parts, `(`+column+` >= ? AND `+column+` < ?)`)
 			args = append(args, major+"/", major+"0")
 			continue
 		}
 		exact = append(exact, value)
 	}
 	if len(exact) > 0 {
-		parts = append([]string{`content_type NOT IN (?` + strings.Repeat(`, ?`, len(exact)-1) + `)`}, parts...)
+		parts = append([]string{column + ` IN (?` + strings.Repeat(`, ?`, len(exact)-1) + `)`}, parts...)
 		args = append(exact, args...)
 	}
-	return `content_type IS NULL OR content_type = '' OR (` + strings.Join(parts, ` AND `) + `)`, args
+	return strings.Join(parts, ` OR `), args
+}
+
+// exclusionCondition returns a SQL condition that hides pairs whose content
+// type is in exclusion, which must be normalised. Pairs with a NULL or empty
+// content type are kept. It returns "" for an empty exclusion.
+func exclusionCondition(exclusion []string) (string, []any) {
+	if len(exclusion) == 0 {
+		return "", nil
+	}
+	excluded, args := excludedTypes("content_type", exclusion)
+	return `content_type IS NULL OR content_type = '' OR NOT (` + excluded + `)`, args
 }
 
 // pairExclusionCondition returns a condition on request that hides the
@@ -157,22 +174,8 @@ func pairExclusionCondition(exclusion []string) (string, []any) {
 	if len(exclusion) == 0 {
 		return "", nil
 	}
-	var exact []any
-	var parts []string
-	var args []any
-	for _, value := range exclusion {
-		if major, ok := strings.CutSuffix(value, "/*"); ok {
-			parts = append(parts, `(excluded.content_type >= ? AND excluded.content_type < ?)`)
-			args = append(args, major+"/", major+"0")
-			continue
-		}
-		exact = append(exact, value)
-	}
-	if len(exact) > 0 {
-		parts = append([]string{`excluded.content_type IN (?` + strings.Repeat(`, ?`, len(exact)-1) + `)`}, parts...)
-		args = append(exact, args...)
-	}
-	return `NOT EXISTS (SELECT 1 FROM request excluded WHERE excluded.rowid = request.rowid AND (` + strings.Join(parts, ` OR `) + `))`, args
+	excluded, args := excludedTypes("excluded.content_type", exclusion)
+	return `NOT EXISTS (SELECT 1 FROM request excluded WHERE excluded.rowid = request.rowid AND (` + excluded + `))`, args
 }
 
 // trafficMatch is a translated traffic query and exclusion, ready to be

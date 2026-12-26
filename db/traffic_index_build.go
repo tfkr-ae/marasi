@@ -224,9 +224,8 @@ func (repo *Repository) buildIndex(build indexBuild, maxBytes int) (int, bool, e
 	return len(ids), remaining, nil
 }
 
-// indexComplete reports whether every pair is in both search indexes, from the
-// saved job states. Traffic lists call it in the same transaction as their
-// page query, so the flag describes the snapshot the page was read from.
+// indexComplete reports whether every job in domain.SearchIndexJobs is
+// complete, from the saved job states.
 func (repo *Repository) indexComplete(q sqlx.Queryer) (bool, error) {
 	complete, err := jobCompleteness(q, domain.SearchIndexJobs...)
 	if err != nil {

@@ -119,17 +119,12 @@ func (repo *Repository) UpdateExtensionLuaCodeByUUID(id uuid.UUID, code string) 
 	query := `UPDATE extensions SET lua_content = ?, update_at = ? WHERE id = ?`
 
 	result, err := repo.writer.Exec(query, code, time.Now().UTC(), id)
+	if err == nil {
+		err = changedRow(result, sql.ErrNoRows)
+	}
 	if err != nil {
 		return fmt.Errorf("updating extension %s code: %w", id, err)
 	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("updating extension %s code: %w", id, err)
-	}
-	if rows == 0 {
-		return fmt.Errorf("updating extension %s code: %w", id, sql.ErrNoRows)
-	}
-
 	return nil
 }
 
@@ -154,17 +149,12 @@ func (repo *Repository) SetExtensionSettingsByUUID(id uuid.UUID, settings map[st
 	query := `UPDATE extensions SET settings = ? WHERE id = ?`
 
 	result, err := repo.writer.Exec(query, dbSettings, id)
+	if err == nil {
+		err = changedRow(result, sql.ErrNoRows)
+	}
 	if err != nil {
 		return fmt.Errorf("updating settings for extension %s: %w", id, err)
 	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("updating settings for extension %s: %w", id, err)
-	}
-	if rows == 0 {
-		return fmt.Errorf("updating settings for extension %s: %w", id, sql.ErrNoRows)
-	}
-
 	return nil
 }
 
@@ -173,17 +163,12 @@ func (repo *Repository) SetExtensionEnabledByUUID(id uuid.UUID, enabled bool) er
 	query := `UPDATE extensions SET enabled = ? WHERE id = ?`
 
 	result, err := repo.writer.Exec(query, enabled, id)
+	if err == nil {
+		err = changedRow(result, sql.ErrNoRows)
+	}
 	if err != nil {
 		return fmt.Errorf("updating enabled for extension %s: %w", id, err)
 	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("updating enabled for extension %s: %w", id, err)
-	}
-	if rows == 0 {
-		return fmt.Errorf("updating enabled for extension %s: %w", id, sql.ErrNoRows)
-	}
-
 	return nil
 }
 
@@ -194,15 +179,11 @@ func (repo *Repository) InsertExtension(extension *domain.Extension) error {
 		ON CONFLICT (name) DO NOTHING`
 	result, err := repo.writer.Exec(query, extension.ID, extension.Name, extension.SourceURL, extension.Author,
 		extension.LuaContent, extension.UpdatedAt.UTC(), extension.Enabled, extension.Description)
+	if err == nil {
+		err = changedRow(result, domain.ErrExtensionNameTaken)
+	}
 	if err != nil {
 		return fmt.Errorf("inserting extension %s: %w", extension.Name, err)
-	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("inserting extension %s: %w", extension.Name, err)
-	}
-	if rows == 0 {
-		return fmt.Errorf("inserting extension %s: %w", extension.Name, domain.ErrExtensionNameTaken)
 	}
 	return nil
 }
@@ -211,15 +192,11 @@ func (repo *Repository) InsertExtension(extension *domain.Extension) error {
 // The extension's logs go with it (ON DELETE CASCADE).
 func (repo *Repository) DeleteExtensionByUUID(id uuid.UUID) error {
 	result, err := repo.writer.Exec(`DELETE FROM extensions WHERE id = ?`, id)
+	if err == nil {
+		err = changedRow(result, sql.ErrNoRows)
+	}
 	if err != nil {
 		return fmt.Errorf("deleting extension %s: %w", id, err)
-	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("deleting extension %s: %w", id, err)
-	}
-	if rows == 0 {
-		return fmt.Errorf("deleting extension %s: %w", id, sql.ErrNoRows)
 	}
 	return nil
 }

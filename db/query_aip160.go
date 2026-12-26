@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp/syntax"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -429,10 +430,26 @@ func (t *aip160Translator) validateRegexPattern(rhs *expr.Expr, example string) 
 	if strings.ContainsRune(pattern, '\b') {
 		return "", t.errorAt(rhs, `\b in a quoted string is a backspace; write \\b for a word boundary`)
 	}
-	if _, err := compiledQueryRegexp(pattern); err != nil {
+	if _, err := cachedQueryPattern(pattern); err != nil {
 		return "", t.errorAt(rhs, "%s", err)
 	}
 	return pattern, nil
+}
+
+// regexTrigrams returns the trigrams every match of pattern, which
+// validateRegexPattern accepted, must contain. It refuses a pattern that
+// requires none, since that would read every row of the index.
+func (t *aip160Translator) regexTrigrams(rhs *expr.Expr, name, pattern string) (*trigramQuery, error) {
+	parsed, err := syntax.Parse(pattern, syntax.Perl)
+	if err != nil {
+		return nil, t.errorAt(rhs, "%s", err)
+	}
+	trigrams := regexpTrigramQuery(parsed)
+	if trigrams.op == trigramRequiresNothing {
+		return nil, t.errorAt(rhs, `a regex on %s needs a literal of at least %d characters, as in regex(%s, "card=\\d{16}")`,
+			name, minTextTermLength, name)
+	}
+	return trigrams, nil
 }
 
 // bodyCandidates returns the FTS5 expression whose matches in the index

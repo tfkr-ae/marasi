@@ -504,14 +504,6 @@ func analyzeRegexp(re *syntax.Regexp) regexInfo {
 		info := analyzeRegexp(re.Sub[0])
 		info.demote()
 		return info
-	case syntax.OpRepeat:
-		// Simplify leaves no repeat; this keeps the walk sound if it did.
-		if re.Min == 0 {
-			return anyMatchInfo()
-		}
-		info := analyzeRegexp(re.Sub[0])
-		info.demote()
-		return info
 	}
 	// OpStar, and anything else, can match any text.
 	return anyMatchInfo()
