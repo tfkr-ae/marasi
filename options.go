@@ -93,9 +93,7 @@ func WithConfigDir(appConfigDir string) func(*Proxy) error {
 				return fmt.Errorf("checking if directory exists %s: %w", appConfigDir, err)
 			}
 		}
-		// At this point, the directory exists or was created successfully
 		proxy.ConfigDir = appConfigDir
-		// VIPER
 		viperInstance := viper.New()
 		viperInstance.SetConfigName("marasi_config")
 		viperInstance.SetConfigType("yaml")
@@ -107,9 +105,7 @@ func WithConfigDir(appConfigDir string) func(*Proxy) error {
 		viperInstance.SetConfigPermissions(configFileMode)
 		err = viperInstance.ReadInConfig()
 		if err != nil {
-			// need to check if the error is config file doesn't exist
 			if _, ok := err.(viper.ConfigFileNotFoundError); ok {
-				// Config file is not found
 				err = viperInstance.SafeWriteConfig()
 				if err != nil {
 					if readErr := viperInstance.ReadInConfig(); readErr != nil {
@@ -140,16 +136,13 @@ func WithConfigDir(appConfigDir string) func(*Proxy) error {
 	}
 }
 
-// TODO: Need to fix this, currently if the extension exists it does not overrite it, this breaks opening new projects
 // WithExtension loads a single extension into the proxy.
 // It prepares the extension's Lua state and adds it to the proxy's extension list.
 func WithExtension(extension *domain.Extension, options ...func(*extensions.Runtime) error) func(*Proxy) error {
 	return func(proxy *Proxy) error {
-		// Check if the map is nil and create if it is
 		if proxy.Extensions == nil {
 			proxy.Extensions = make([]*extensions.Runtime, 0)
 		}
-		// Check if the extension doesn't exist
 		if _, ok := proxy.GetExtension(extension.Name); !ok {
 			ext := &extensions.Runtime{Data: extension}
 			err := ext.PrepareState(proxy, options)
@@ -171,8 +164,6 @@ func WithExtensions(exts []*domain.Extension, options ...func(*extensions.Runtim
 		for _, extension := range exts {
 			if _, ok := proxy.GetExtension(extension.Name); !ok {
 				ext := &extensions.Runtime{Data: extension}
-				// Extension does not exist
-				// if it is enabled add it, if not keep it disabled
 				ext.PrepareState(proxy, options)
 				proxy.Extensions = append(proxy.Extensions, ext)
 			}
@@ -411,7 +402,7 @@ func WithWebSocketInterceptHandler(handler func(domain.WebSocketMessage) error) 
 }
 
 // WithTLS will configure the proxy CA based on the proxy.ConfigDir
-// It will also configure the http.Client that is used for the launchpad requests
+// It also configures proxy.MarasiClientTLSConfig to trust the proxy CA.
 // TODO - Check if the certificate expired
 func WithTLS() func(*Proxy) error {
 	return WithTLSContext(context.Background())
@@ -436,7 +427,6 @@ func WithTLSContext(ctx context.Context) func(*Proxy) error {
 			return err
 		}
 
-		// Add system certificates + marasi cert
 		systemPool, err := x509.SystemCertPool()
 		if err != nil {
 			return fmt.Errorf("fetching system cert pool: %w", err)
@@ -957,7 +947,6 @@ func refuseStaleResponse(res *http.Response, body string) {
 // buffered the response body.
 func WithDefaultModifierPipeline() func(*Proxy) error {
 	return func(proxy *Proxy) error {
-		// Request Modifiers
 		proxy.AddRequestPairModifier(MarasiPagesModifier)
 		proxy.AddRequestPairModifier(PreventLoopModifier)
 		proxy.AddRequestPairModifier(SetupRequestModifier)
@@ -968,7 +957,6 @@ func WithDefaultModifierPipeline() func(*Proxy) error {
 		proxy.AddRequestPairModifier(WebSocketOffersModifier)
 		proxy.AddRequestPairModifier(WriteRequestModifier)
 
-		// Response Modifiers
 		proxy.AddResponsePairModifier(ResponseFilterModifier)
 		proxy.AddResponsePairModifier(WebSocketPrepareModifier)
 		proxy.AddResponsePairModifier(CompressedResponseModifier)

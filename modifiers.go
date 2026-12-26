@@ -27,7 +27,7 @@ import (
 )
 
 var (
-	// ErrMetadata is returned when metadata is invalid or missing
+	// ErrMetadataNotFound is returned when metadata is invalid or missing
 	ErrMetadataNotFound = errors.New("invalid or missing metadata")
 
 	// ErrExtensionNotFound is returned when extension is invalid or missing
@@ -51,7 +51,7 @@ var (
 	// ErrProxyRequest is returned when ProxyRequest cannot be created
 	ErrProxyRequest = errors.New("failed to create proxyrequest")
 
-	// ErrProxyResponse is returned when ErrProxyResponse cannot be created
+	// ErrProxyResponse is returned when ProxyResponse cannot be created
 	ErrProxyResponse = errors.New("failed to create proxyresponse")
 
 	// ErrReadBody is returned when there is an error with reading the response body
@@ -383,7 +383,6 @@ func CheckpointRequestModifier(proxy *Proxy, pair *Pair) error {
 
 // WriteRequestModifier is the final modifier in the default request pipeline.
 // It will create a `ProxyRequest` struct and queue it for database insertion.
-// If the request came from launchpad, it will create a `LaunchpadRequest` struct and queue it for database insertion as well.
 // If the `proxy.OnRequest` handler is defined, it is called with the `ProxyRequest`. A proxy with no handler still captures the request.
 func WriteRequestModifier(proxy *Proxy, pair *Pair) error {
 	if pair.ID == uuid.Nil {
