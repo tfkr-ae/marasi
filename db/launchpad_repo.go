@@ -302,6 +302,18 @@ func (repo *Repository) UnlinkRequestFromLaunchpad(requestID uuid.UUID, launchpa
 	return changedRow(result, domain.ErrLaunchpadNotLinked)
 }
 
+// RenameLaunchpadEntry sets the name of the pair's entry in one launchpad. It
+// returns domain.ErrLaunchpadNotLinked if there is no such entry.
+func (repo *Repository) RenameLaunchpadEntry(launchpadID, requestID uuid.UUID, name string) error {
+	query := `UPDATE launchpad_request SET name = ? WHERE launchpad_id = ? AND request_id = ?`
+
+	result, err := repo.writer.Exec(query, name, launchpadID, requestID)
+	if err != nil {
+		return fmt.Errorf("renaming entry %s of launchpad %s: %w", requestID, launchpadID, err)
+	}
+	return changedRow(result, domain.ErrLaunchpadNotLinked)
+}
+
 // MoveLaunchpadEntries moves entries in one transaction, as
 // domain.LaunchpadRepository describes. The moved links are deleted from the
 // source and inserted into the target, names included, with new keys between

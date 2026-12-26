@@ -57,6 +57,13 @@ type launchpadLink struct {
 	RequestID   uuid.UUID `json:"request_id"`
 }
 
+// launchpadEntryRenamed is the POST /launchpad/{id}/link/{request_id} response
+// body and the launchpad.entry_renamed event data.
+type launchpadEntryRenamed struct {
+	launchpadLink
+	Name string `json:"name"` // the stored name; empty if cleared
+}
+
 // launchpadEntriesMoved is the POST /launchpad/{id}/move response body and
 // the launchpad.entries_moved event data. RequestIDs are the moved pairs in
 // their new entry order.
@@ -211,6 +218,34 @@ func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, proxy *marasi.Proxy, e
 		}
 		response := launchpadLink{LaunchpadID: id, RequestID: requestID}
 		events.publish("launchpad.linked", response)
+		writeJSON(w, r, http.StatusOK, response)
+	})
+
+	mux.HandleFunc("POST /launchpad/{id}/link/{request_id}", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := parsePathID(w, r, "id")
+		if !ok {
+			return
+		}
+		requestID, ok := parsePathID(w, r, "request_id")
+		if !ok {
+			return
+		}
+		name, err := decodeLaunchpadEntryName(r)
+		if err != nil {
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_launchpad_request")
+			return
+		}
+		repo, err := proxy.GetLaunchpadRepo()
+		if err != nil {
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
+			return
+		}
+		if err := repo.RenameLaunchpadEntry(id, requestID, name); err != nil {
+			writeLaunchpadRepositoryError(w, r, err)
+			return
+		}
+		response := launchpadEntryRenamed{launchpadLink: launchpadLink{LaunchpadID: id, RequestID: requestID}, Name: name}
+		events.publish("launchpad.entry_renamed", response)
 		writeJSON(w, r, http.StatusOK, response)
 	})
 
@@ -425,6 +460,18 @@ func decodeLaunchpadLink(r *http.Request) (uuid.UUID, error) {
 		return uuid.Nil, errInvalidLaunchpadRequest
 	}
 	return requestID, nil
+}
+
+// decodeLaunchpadEntryName reads an entry's new name. The name is required, so
+// a body that leaves it out does not clear it; an empty one does.
+func decodeLaunchpadEntryName(r *http.Request) (string, error) {
+	var body struct {
+		Name *string `json:"name"`
+	}
+	if r.Body == nil || !decodeStrictJSON(r.Body, &body) || body.Name == nil {
+		return "", errInvalidLaunchpadRequest
+	}
+	return *body.Name, nil
 }
 
 // decodeLaunchpadMove reads a move of entries out of launchpad sourceID. The

@@ -68,6 +68,12 @@ type LaunchpadRepository interface {
 	// Proxy.UnlinkRequestFromLaunchpad does (docs/adr/2026-10-18-a-pending-launchs-pair-stays-in-its-launchpad.md).
 	UnlinkRequestFromLaunchpad(requestID uuid.UUID, launchpadID uuid.UUID) error
 
+	// RenameLaunchpadEntry sets the name of the pair's entry in one
+	// launchpad and leaves its name in any other launchpad alone. An empty
+	// name clears it. It returns ErrLaunchpadNotLinked if the pair is not an
+	// entry of the launchpad, or the launchpad does not exist.
+	RenameLaunchpadEntry(launchpadID, requestID uuid.UUID, name string) error
+
 	// MoveLaunchpadEntries moves entries in one transaction (docs/adr/2026-10-18-launchpad-entry-order-is-a-fractional-key-on-the-link.md) and
 	// returns the moved pair ids, deduplicated, in their new entry order.
 	// Only the moved entries change place, and they keep their names. Moved to another launchpad, the
