@@ -278,8 +278,9 @@ func TestWithTLS(t *testing.T) {
 			if err := command.Wait(); err != nil {
 				t.Fatalf("\nwanted proxy %d error:\nnil\ngot:\n%v\n%s", i, err, errorsOutput[i].String())
 			}
-			if outputs[i].String() != outputs[0].String() {
-				t.Fatalf("\nwanted proxy %d certificate:\n%s\ngot:\n%s", i, outputs[0].String(), outputs[i].String())
+			want, got := helperSPKIHash(t, outputs[0].String()), helperSPKIHash(t, outputs[i].String())
+			if got != want {
+				t.Fatalf("\nwanted proxy %d certificate:\n%s\ngot:\n%s", i, want, got)
 			}
 		}
 	})
@@ -446,6 +447,23 @@ func TestWithTLS(t *testing.T) {
 	})
 }
 
+// helperSPKIPrefix starts the line the helper process prints its certificate
+// hash on. The test binary prints lines of its own, which differ between
+// processes under -cover.
+const helperSPKIPrefix = "spki: "
+
+// helperSPKIHash is the certificate hash in a helper process's output.
+func helperSPKIHash(t *testing.T, output string) string {
+	t.Helper()
+	for line := range strings.Lines(output) {
+		if hash, ok := strings.CutPrefix(line, helperSPKIPrefix); ok && strings.TrimSpace(hash) != "" {
+			return strings.TrimSpace(hash)
+		}
+	}
+	t.Fatalf("\nwanted:\na line starting %q\ngot:\n%s", helperSPKIPrefix, output)
+	return ""
+}
+
 func TestWithTLSHelperProcess(t *testing.T) {
 	t.Parallel()
 
@@ -459,7 +477,7 @@ func TestWithTLSHelperProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stdout.WriteString(proxy.SPKIHash); err != nil {
+	if _, err := fmt.Println(helperSPKIPrefix + proxy.SPKIHash); err != nil {
 		t.Fatal(err)
 	}
 }

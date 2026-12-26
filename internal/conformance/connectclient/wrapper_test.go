@@ -283,3 +283,31 @@ func equalEvents(a, b []Event) bool {
 	}
 	return true
 }
+
+func TestWrap_WritesNothingAfterItReturns(t *testing.T) {
+	t.Run("should drop pending deadlines when the run is cancelled", func(t *testing.T) {
+		stdinReader, stdinWriter := io.Pipe()
+		stdoutReader, stdoutWriter := io.Pipe()
+		defer stdoutWriter.Close()
+		inReader, inWriter := io.Pipe()
+		defer inWriter.Close()
+		ctx, cancel := context.WithCancel(context.Background())
+		var out, events bytes.Buffer
+		wrapped := make(chan error, 1)
+		go func() {
+			wrapped <- Wrap(ctx, inReader, &out, Client{Stdin: stdinWriter, Stdout: stdoutReader}, Options{Deadline: 50 * time.Millisecond, Parallel: 1, Events: &events})
+		}()
+		go inWriter.Write(append(frame(request("a", "127.0.0.1", 1)), frame(request("b", "127.0.0.1", 1))...))
+		readFrame(t, stdinReader)
+		cancel()
+		if err := <-wrapped; err == nil {
+			t.Fatal("\nwanted:\nthe cancellation\ngot:\nnil")
+		}
+		// Under -race, a deadline that still fired would race these reads.
+		before := out.Len() + events.Len()
+		time.Sleep(150 * time.Millisecond)
+		if after := out.Len() + events.Len(); after != before {
+			t.Fatalf("\nwanted:\nnothing written after Wrap returned\ngot:\n%d bytes", after-before)
+		}
+	})
+}

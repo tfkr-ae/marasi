@@ -64,17 +64,22 @@ func newH2Conn(side string, t *transcript, conn net.Conn) *h2Conn {
 func (c *h2Conn) read(onHead func()) {
 	var split splitter
 	heads, ended := 0, false
+	// A frame that could not be answered still arrived: it is recorded
+	// before the connection's end is.
+	var answerErr error
 	for {
-		frame, err := c.framer.ReadFrame()
+		var frame http2.Frame
+		err := answerErr
+		if err == nil {
+			frame, err = c.framer.ReadFrame()
+		}
 		if err != nil {
 			if heads > 0 && !ended {
 				c.t.add(append(split.end(c.side), Arrival{Side: c.side, Kind: KindClosed})...)
 			}
 			return
 		}
-		if c.answer(frame) != nil {
-			return
-		}
+		answerErr = c.answer(frame)
 		c.mu.Lock()
 		if c.stream == 0 && frame.Header().StreamID%2 == 1 {
 			c.stream = frame.Header().StreamID
