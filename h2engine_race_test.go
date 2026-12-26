@@ -482,7 +482,6 @@ func TestH2Conn_Finish(t *testing.T) {
 				w:       newH2Writer(bw, framer),
 				flow:    newH2Flow(),
 				streams: make(map[uint32]*h2Stream),
-				sent:    make(map[uint32]uint32),
 				maxID:   1,
 			}
 			st := &h2Stream{id: 1, cancel: func() {}}

@@ -210,7 +210,7 @@ func (proxy *Proxy) runWebSocketSessionWithRelease(connection *marasiws.Connecti
 		record.ClosedAt = nil
 
 		openRecord := record
-		proxy.DBWriteChannel <- &openRecord
+		proxy.queueDBWrite(&openRecord)
 
 		if proxy.OnWebSocketOpen != nil {
 			_ = proxy.OnWebSocketOpen(openRecord)
@@ -245,9 +245,9 @@ func (proxy *Proxy) runWebSocketSessionWithRelease(connection *marasiws.Connecti
 	}
 
 	_ = proxy.updateWebSocketRequestState(connection.RequestID, closedRecord.State)
-	proxy.DBWriteChannel <- &domain.WebSocketConnectionUpdate{
+	proxy.queueDBWrite(&domain.WebSocketConnectionUpdate{
 		Connection: closedRecord,
-	}
+	})
 
 	return runErr
 }
@@ -296,9 +296,9 @@ func (proxy *Proxy) updateWebSocketRequestState(requestID uuid.UUID, state strin
 	var err error
 	if proxy.dbWriterStarted.Load() && proxy.DBWriteChannel != nil {
 		change := &webSocketRequestState{requestID: requestID, state: state, done: make(chan struct{})}
-		proxy.DBWriteChannel <- change
-		<-change.done
-		err = change.err
+		if proxy.queueDBWrite(change) && proxy.awaitDBWrite(change.done) {
+			err = change.err
+		}
 	} else {
 		err = proxy.applyWebSocketRequestState(requestID, state)
 	}

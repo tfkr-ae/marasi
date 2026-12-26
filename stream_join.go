@@ -102,7 +102,7 @@ func (proxy *Proxy) JoinedRequest(id uuid.UUID) (JoinedRequest, error) {
 	proxy.flushDBWrites()
 	row, err := repo.GetRequestResponseRow(id)
 	if err != nil {
-		return JoinedRequest{}, fmt.Errorf("%w: %w", domain.ErrPairNotFound, err)
+		return JoinedRequest{}, pairReadError(id, err)
 	}
 	joined := JoinedRequest{ID: id, Raw: row.Request.Raw}
 	if row.Streamed != nil && row.Streamed.Request != nil {
@@ -143,6 +143,15 @@ func (proxy *Proxy) JoinedRequest(id uuid.UUID) (JoinedRequest, error) {
 	joined.head = joined.Raw[:len(joined.Raw)-body.Len()]
 	joined.Streamed = true
 	return joined, nil
+}
+
+// pairReadError wraps an error reading pair id: domain.ErrPairNotFound when
+// the project does not hold the pair, and a storage failure otherwise.
+func pairReadError(id uuid.UUID, err error) error {
+	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, domain.ErrPairNotFound) {
+		return fmt.Errorf("%w: %w", domain.ErrPairNotFound, err)
+	}
+	return fmt.Errorf("reading traffic pair %s: %w", id, err)
 }
 
 // JoinedSSEResponse streams a pair's stored SSE response head followed by its
@@ -191,10 +200,7 @@ func (proxy *Proxy) OpenJoinedSSEResponse(id uuid.UUID) (*JoinedSSEResponse, err
 	proxy.flushDBWrites()
 	row, err := trafficRepo.GetRequestResponseRow(id)
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, domain.ErrPairNotFound) {
-			return nil, fmt.Errorf("%w: %w", domain.ErrPairNotFound, err)
-		}
-		return nil, fmt.Errorf("reading traffic pair %s: %w", id, err)
+		return nil, pairReadError(id, err)
 	}
 	if row.Streamed == nil || row.Streamed.Response == nil || row.Streamed.Response.Framing != string(stream.FramingSSE) {
 		return nil, ErrResponseNotSSE

@@ -223,15 +223,17 @@ func (proxy *Proxy) OpenLaunchConnection(ctx context.Context, options domain.Lau
 		proxy.launchConns = make(map[uuid.UUID]*launchConnection)
 	}
 	proxy.launchConns[id] = lc
-	lc.mu.Lock()
-	lc.startWatchLocked()
-	opened := lc.meta
-	lc.mu.Unlock()
+	opened := lc.snapshot()
 	proxy.launchConnMu.Unlock()
 
 	if proxy.OnLaunchConnectionOpened != nil {
 		proxy.OnLaunchConnectionOpened(opened)
 	}
+	// Watched only now, so an origin that closed at once is reported closed
+	// after the connection is reported opened.
+	lc.mu.Lock()
+	lc.startWatchLocked()
+	lc.mu.Unlock()
 	return opened, nil
 }
 

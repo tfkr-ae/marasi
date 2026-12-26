@@ -82,13 +82,14 @@ func LoadUpstreamProxySelection(repository domain.ConfigRepository) (string, err
 	if err != nil {
 		return "", fmt.Errorf("reading the upstream proxy selection: %w", err)
 	}
-	var name string
-	if err := json.Unmarshal(setting.Value, &name); err != nil {
+	// A pointer tells JSON null, which decodes into a string as "", from "".
+	var name *string
+	if err := json.Unmarshal(setting.Value, &name); err != nil || name == nil {
 		// No list entry can match a value that is not a name, so routing
 		// by the raw value fails closed.
 		return string(setting.Value), fmt.Errorf("%w: the selection is not a JSON string", ErrInvalidUpstreamProxy)
 	}
-	return name, nil
+	return *name, nil
 }
 
 // StoreUpstreamProxySelection writes a project's selection, deleting it for

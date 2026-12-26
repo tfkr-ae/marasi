@@ -56,6 +56,10 @@ func (proxy *Proxy) CheckUpstreamProxy(ctx context.Context, name, target string)
 	if err != nil {
 		return UpstreamProxyCheck{}, err
 	}
+	if name == "" {
+		// The resolver reads "" as no selection, which is a direct route.
+		return UpstreamProxyCheck{}, fmt.Errorf("%w: the name is empty", ErrUpstreamProxyNotFound)
+	}
 	route := proxy.routes.resolveEntry(proxy.ConfigDir, name)
 	if route.failure != nil && route.failure.Failure == UpstreamProxyNotConfigured {
 		return UpstreamProxyCheck{}, fmt.Errorf("%w: %s", ErrUpstreamProxyNotFound, name)

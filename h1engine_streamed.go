@@ -230,16 +230,17 @@ func (s *h1Sink) reset(http2.ErrCode) {
 }
 
 // isChunked reports whether header's Transfer-Encoding ends in chunked.
+// Empty list elements do not count (RFC 9110 §5.6.1.2), as in h1's framing.
 func isChunked(header *h1.Header) bool {
-	codings := header.Values("Transfer-Encoding")
-	if len(codings) == 0 {
-		return false
+	last := ""
+	for _, value := range header.Values("Transfer-Encoding") {
+		for coding := range strings.SplitSeq(value, ",") {
+			if coding = h1.TrimOWS(coding); coding != "" {
+				last = coding
+			}
+		}
 	}
-	last := codings[len(codings)-1]
-	if i := strings.LastIndexByte(last, ','); i >= 0 {
-		last = last[i+1:]
-	}
-	return strings.EqualFold(h1.TrimOWS(last), "chunked")
+	return strings.EqualFold(last, "chunked")
 }
 
 // streamedRequest makes a request whose head names a message framing a

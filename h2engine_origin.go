@@ -287,7 +287,6 @@ func (o *h2Origin) frame(frame http2.Frame, decoder *hpack.Decoder) error {
 			return nil
 		}
 		if f.StreamEnded() {
-			s.response.endsOnData = true
 			o.finish(s, nil)
 		} else if n > 0 {
 			o.w.do(func(fr *http2.Framer) error { return fr.WriteWindowUpdate(f.StreamID, n) })

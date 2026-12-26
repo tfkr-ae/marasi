@@ -222,7 +222,7 @@ func (proxy *Proxy) runRawLaunch(ctx context.Context, launch domain.Launch, targ
 		proxyReq.Number = proxy.TrafficRepo.NextPairNumber()
 	}
 	if proxy.DBWriteChannel != nil {
-		proxy.DBWriteChannel <- proxyReq
+		proxy.queueDBWrite(proxyReq)
 	}
 	pair.requestCaptured = true
 	if proxy.OnRequest != nil {
@@ -368,7 +368,7 @@ func (proxy *Proxy) writeRawProxyErrorResponse(pair *Pair, status int, cause err
 		return
 	}
 	if proxy.DBWriteChannel != nil {
-		proxy.DBWriteChannel <- proxyRes
+		proxy.queueDBWrite(proxyRes)
 	}
 	pair.responseCaptured = true
 	if proxy.OnResponse != nil {
@@ -395,7 +395,7 @@ func (proxy *Proxy) captureRawLaunchResponse(ctx context.Context, generation uin
 		return
 	}
 	if proxy.DBWriteChannel != nil {
-		proxy.DBWriteChannel <- proxyRes
+		proxy.queueDBWrite(proxyRes)
 	}
 	pair.responseCaptured = true
 	if proxy.OnResponse != nil {
@@ -701,7 +701,8 @@ func readRawHeadSection(ctx context.Context, conn net.Conn, br *bufio.Reader, pr
 
 func appendRawLine(ctx context.Context, conn net.Conn, br *bufio.Reader, buf []byte, overallDeadline time.Time, idleSettle time.Duration) ([]byte, int, error) {
 	for {
-		if br.Buffered() == 0 {
+		// ReadSlice reads the connection unless the line's end is buffered.
+		if buffered, _ := br.Peek(br.Buffered()); bytes.IndexByte(buffered, '\n') < 0 {
 			if err := conn.SetReadDeadline(nextRawDeadline(overallDeadline, idleSettle)); err != nil && ctx.Err() == nil {
 				return buf, len(buf), err
 			}

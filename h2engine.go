@@ -111,7 +111,7 @@ type h2Conn struct {
 	// leg's lock, so a GOAWAY the origin leg reads afterwards finds it; it
 	// has its own lock, taken inside the origin leg's and h.mu.
 	sentMu sync.Mutex
-	sent   map[uint32]uint32
+	sent   h2SentStreams
 	// unsent are the streams dispatched and not yet sent to the origin, in
 	// the order the client opened them (waitTurn).
 	unsent []*h2Stream
@@ -151,6 +151,55 @@ func (c *h2ClosedStreams) add(id uint32) {
 // has reports whether stream id was closed.
 func (c *h2ClosedStreams) has(id uint32) bool {
 	return id <= c.below || c.ids[id]
+}
+
+// h2SentStreams maps client streams to the origin streams they were sent on.
+// Closed streams are kept too, since an origin GOAWAY may name one, but only
+// the newest: once more than twice h2ClosedKept are held the oldest closed
+// ones are forgotten, and stand as one stream, the highest of their IDs on
+// each leg.
+type h2SentStreams struct {
+	ids             map[uint32]uint32
+	forgottenClient uint32
+	forgottenOrigin uint32
+}
+
+func (s *h2SentStreams) add(clientID, originID uint32) {
+	if s.ids == nil {
+		s.ids = make(map[uint32]uint32)
+	}
+	s.ids[clientID] = originID
+}
+
+// prune forgets the oldest closed streams once enough are held.
+func (s *h2SentStreams) prune(open func(clientID uint32) bool) {
+	if len(s.ids) <= 2*h2ClosedKept {
+		return
+	}
+	ids := slices.Sorted(maps.Keys(s.ids))
+	for _, id := range ids[:len(ids)-h2ClosedKept] {
+		if open(id) {
+			continue
+		}
+		s.forgottenClient = max(s.forgottenClient, id)
+		s.forgottenOrigin = max(s.forgottenOrigin, s.ids[id])
+		delete(s.ids, id)
+	}
+}
+
+// lastClient is the highest client stream sent on an origin stream at or
+// below last, 0 for none.
+func (s *h2SentStreams) lastClient(last uint32) uint32 {
+	var client uint32
+	if s.forgottenOrigin <= last {
+		client = s.forgottenClient
+	}
+	for clientID, originID := range s.ids {
+		if originID <= last {
+			client = max(client, clientID)
+		}
+	}
+	return client
 }
 
 // h2Stream is one client stream.
@@ -294,7 +343,7 @@ func (c *h1Conn) serveH2() {
 		c: c, engine: c.engine, conn: c.conn, br: c.br,
 		flow:    newH2Flow(),
 		decoder: hpack.NewDecoder(4096, nil),
-		streams: make(map[uint32]*h2Stream), sent: make(map[uint32]uint32),
+		streams: make(map[uint32]*h2Stream),
 	}
 	h.framer = http2.NewFramer(c.bw, c.br)
 	h.framer.AllowIllegalWrites = true
@@ -818,6 +867,9 @@ func (h *h2Conn) endStream(st *h2Stream, clientCode, originCode *http2.ErrCode) 
 	st.gone = true
 	delete(h.streams, st.id)
 	h.closed.add(st.id)
+	h.sentMu.Lock()
+	h.sent.prune(func(id uint32) bool { return h.streams[id] != nil })
+	h.sentMu.Unlock()
 	originStream, origin, queued, pass := st.origin, h.origin, st.turn != nil, st.pass
 	sendReset := clientCode != nil && !h.finishing && !h.ended
 	if sendReset {
@@ -885,13 +937,8 @@ func (h *h2Conn) goAway() {
 // unanswered, as the origin leaves its own.
 func (h *h2Conn) originGoAway(last uint32, code http2.ErrCode, debug []byte) {
 	h.mu.Lock()
-	var clientLast uint32
 	h.sentMu.Lock()
-	for clientID, originID := range h.sent {
-		if originID <= last {
-			clientLast = max(clientLast, clientID)
-		}
-	}
+	clientLast := h.sent.lastClient(last)
 	h.sentMu.Unlock()
 	if h.goingAway {
 		clientLast = min(clientLast, h.goAwayLast)
