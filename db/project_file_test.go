@@ -135,6 +135,47 @@ func TestSnapshotProject(t *testing.T) {
 	})
 }
 
+func TestRepositorySnapshotTo(t *testing.T) {
+	t.Parallel()
+
+	t.Run("should snapshot an open WAL project including uncommitted-to-checkpoint frames", func(t *testing.T) {
+		dir := t.TempDir()
+		source := filepath.Join(dir, "live.marasi")
+		repo := openTestProject(t, source, 5)
+		defer repo.Close()
+
+		destDir := t.TempDir()
+		destination := filepath.Join(destDir, "export.marasi")
+		if err := repo.SnapshotTo(t.Context(), destination); err != nil {
+			t.Fatalf("snapshotting open repo: %v", err)
+		}
+		if names := projectDirNames(t, destDir); !slices.Equal(names, []string{"export.marasi"}) {
+			t.Fatalf("\nwanted:\nonly export.marasi\ngot:\n%v", names)
+		}
+		copied := openTestProjectFile(t, destination)
+		defer copied.Close()
+		assertDashboardCounts(t, copied, 5, 0)
+	})
+
+	t.Run("should refuse to overwrite an existing destination", func(t *testing.T) {
+		dir := t.TempDir()
+		source := filepath.Join(dir, "live.marasi")
+		repo := openTestProject(t, source, 1)
+		defer repo.Close()
+
+		destination := filepath.Join(dir, "taken.marasi")
+		if err := os.WriteFile(destination, []byte("keep"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.SnapshotTo(t.Context(), destination); err == nil {
+			t.Fatal("\nwanted:\nan error\ngot:\n<nil>")
+		}
+		if body, err := os.ReadFile(destination); err != nil || string(body) != "keep" {
+			t.Fatalf("\nwanted:\nkeep\ngot:\n%q, %v", body, err)
+		}
+	})
+}
+
 func TestIsMarasiProjectFile(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
