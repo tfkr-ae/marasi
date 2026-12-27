@@ -32,6 +32,31 @@ func registerMarasiLibrary(extension *Runtime, proxy ProxyService, packaged bool
 			lua.SetMetaTableNamed(l, "state")
 			return 1
 		}},
+		{Name: "secrets", Signature: "() -> secrets", Summary: "Returns the live read-only handle for reading Extension secrets declared in manifest.json.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
+			l.PushUserData(&secretsHandle{proxy: proxy})
+			lua.SetMetaTableNamed(l, "secrets")
+			return 1
+		}},
+		{Name: "documents", Signature: "() -> documents", Summary: "Returns this extension's owner-scoped Project Document Store handle (Routes VM only).", VM: VMRoutes, Effect: EffectPure, Function: func(l *lua.State) int {
+			l.PushUserData(&documentsHandle{proxy: proxy})
+			lua.SetMetaTableNamed(l, "documents")
+			return 1
+		}},
+		{Name: "traffic", Signature: "() -> traffic", Summary: "Returns the Routes-VM-only handle for querying stored traffic and updating annotations.", VM: VMRoutes, Effect: EffectPure, Function: func(l *lua.State) int {
+			l.PushUserData(&trafficHandle{proxy: proxy})
+			lua.SetMetaTableNamed(l, "traffic")
+			return 1
+		}},
+		{Name: "logbook", Signature: "() -> logbook", Summary: "Returns the Routes-VM-only handle for reading and managing test cases and findings.", VM: VMRoutes, Effect: EffectPure, Function: func(l *lua.State) int {
+			l.PushUserData(&logbookHandle{proxy: proxy})
+			lua.SetMetaTableNamed(l, "logbook")
+			return 1
+		}},
+		{Name: "launchpad", Signature: "() -> launchpad", Summary: "Returns the Routes-VM-only handle for reading, organizing, and launching from Launchpads.", VM: VMRoutes, Effect: EffectPure, Function: func(l *lua.State) int {
+			l.PushUserData(&launchpadHandle{proxy: proxy})
+			lua.SetMetaTableNamed(l, "launchpad")
+			return 1
+		}},
 		{Name: "emit", Signature: "(event: string, payload?: any)", Summary: "Emits a live-only extension event with an optional JSON-compatible payload (capped at 64 KiB encoded).", VM: VMBoth, Effect: EffectEmit, Function: func(l *lua.State) int {
 			base := 1
 			if isMarasiSelf(l, 1) {
@@ -131,7 +156,7 @@ func registerMarasiLibrary(extension *Runtime, proxy ProxyService, packaged bool
 			}
 			return 0
 		}},
-		{Name: "scope", Signature: "() -> scope", Summary: "Returns the proxy's current scope.", VM: VMBoth, Permission: domain.PermissionScopeRead, Effect: EffectRead, Function: func(l *lua.State) int {
+		{Name: "scope", Signature: "() -> scope", Summary: "Returns the proxy's current scope.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			scope, err := proxy.GetScope()
 			if err != nil {
 				lua.Errorf(l, "getting scope : %s", err.Error())
@@ -214,14 +239,18 @@ func registerMarasiLibrary(extension *Runtime, proxy ProxyService, packaged bool
 	l.SetField(-2, "null")
 	l.SetGlobal("marasi")
 
-	registerSettingsLibrary(extension, proxy)
+	if !packaged {
+		registerSettingsLibrary(extension, proxy)
+	}
 	registerEncodingLibrary(extension)
 	registerCryptoLibrary(extension)
 	registerUtilsLibrary(extension)
 	registerStringsLibrary(extension)
 	registerRegexLibrary(extension)
 	registerRandomLibrary(extension)
-	registerRepoLibrary(extension, proxy)
+	if !packaged {
+		registerRepoLibrary(extension, proxy)
+	}
 
 	if packaged {
 		// Wrap the global marasi table in a read-only proxy so Lua cannot

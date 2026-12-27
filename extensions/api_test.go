@@ -156,6 +156,11 @@ func TestReferenceAnnotationsAreExplicit(t *testing.T) {
 		if entry.Permission != "" && !domain.ValidExtensionPermission(entry.Permission) {
 			t.Errorf("%s: wanted valid Permission or empty, got %q", where, entry.Permission)
 		}
+		for _, perm := range entry.Permissions {
+			if !domain.ValidExtensionPermission(perm) {
+				t.Errorf("%s: wanted valid Permissions entry, got %q", where, perm)
+			}
+		}
 	}
 
 	for _, library := range ref.Libraries {

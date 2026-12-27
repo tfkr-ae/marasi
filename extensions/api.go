@@ -105,13 +105,14 @@ func (v VMScope) Valid() bool {
 // and runtime metadata. Signature lists parameters and results in the form
 // "(name: type, optional?: type) -> type".
 type APIFunction struct {
-	Name       string
-	Signature  string
-	Summary    string
-	VM         VMScope
-	Permission domain.ExtensionPermission
-	Effect     Effect
-	Function   lua.Function
+	Name             string
+	Signature        string
+	Summary          string
+	VM               VMScope
+	Permission       domain.ExtensionPermission
+	ExtraPermissions []domain.ExtensionPermission
+	Effect           Effect
+	Function         lua.Function
 }
 
 // ValidateAPIFunction checks that fn carries explicit, valid Effect, VM, and
@@ -126,17 +127,23 @@ func ValidateAPIFunction(fn APIFunction) error {
 	if fn.Permission != "" && !domain.ValidExtensionPermission(fn.Permission) {
 		return fmt.Errorf("APIFunction %q has unknown Permission %q", fn.Name, fn.Permission)
 	}
+	for _, extra := range fn.ExtraPermissions {
+		if extra == "" || !domain.ValidExtensionPermission(extra) {
+			return fmt.Errorf("APIFunction %q has unknown ExtraPermission %q", fn.Name, extra)
+		}
+	}
 	return nil
 }
 
 // Entry documents one Lua hook, global, function, or method.
 type Entry struct {
-	Name       string                     `json:"name"`
-	Signature  string                     `json:"signature,omitempty"`
-	Summary    string                     `json:"summary"`
-	VM         VMScope                    `json:"vm,omitempty"`
-	Permission domain.ExtensionPermission `json:"permission,omitempty"`
-	Effect     Effect                     `json:"effect,omitempty"`
+	Name        string                       `json:"name"`
+	Signature   string                       `json:"signature,omitempty"`
+	Summary     string                       `json:"summary"`
+	VM          VMScope                      `json:"vm,omitempty"`
+	Permission  domain.ExtensionPermission   `json:"permission,omitempty"`
+	Permissions []domain.ExtensionPermission `json:"permissions,omitempty"`
+	Effect      Effect                       `json:"effect,omitempty"`
 }
 
 // Library documents a table of functions. Name is its full Lua path, such as marasi.crypto.aes.
@@ -239,6 +246,11 @@ func registerCommonAPI(extension *Runtime, proxy ProxyService, packaged bool) {
 	RegisterRegexType(extension)
 	RegisterScopeType(extension)
 	RegisterStateType(extension)
+	RegisterSecretsType(extension, proxy)
+	RegisterDocumentsType(extension, proxy)
+	RegisterTrafficType(extension, proxy)
+	RegisterLogbookType(extension, proxy)
+	RegisterLaunchpadType(extension, proxy)
 
 	registerMarasiLibrary(extension, proxy, packaged)
 }
@@ -311,13 +323,21 @@ func (extension *Runtime) recordType(name, summary string, methods []APIFunction
 func entries(functions []APIFunction) []Entry {
 	out := make([]Entry, len(functions))
 	for i, function := range functions {
+		var perms []domain.ExtensionPermission
+		if len(function.ExtraPermissions) > 0 {
+			if function.Permission != "" {
+				perms = append(perms, function.Permission)
+			}
+			perms = append(perms, function.ExtraPermissions...)
+		}
 		out[i] = Entry{
-			Name:       function.Name,
-			Signature:  function.Signature,
-			Summary:    function.Summary,
-			VM:         function.VM,
-			Permission: function.Permission,
-			Effect:     function.Effect,
+			Name:        function.Name,
+			Signature:   function.Signature,
+			Summary:     function.Summary,
+			VM:          function.VM,
+			Permission:  function.Permission,
+			Permissions: perms,
+			Effect:      function.Effect,
 		}
 	}
 	sortEntries(out)

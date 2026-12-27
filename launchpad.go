@@ -165,7 +165,11 @@ func (proxy *Proxy) startLaunch(options domain.LaunchOptions) (*launchEntry, err
 		return nil, err
 	}
 
-	ctx, entry, err := proxy.registerLaunchedRequest(options.LaunchpadID, request, nil)
+	var extraMetadata map[string]any
+	if options.ExtensionID != uuid.Nil {
+		extraMetadata = map[string]any{"marasi_extension_id": options.ExtensionID.String()}
+	}
+	ctx, entry, err := proxy.registerLaunchedRequest(options.LaunchpadID, request, extraMetadata)
 	if err != nil {
 		return nil, err
 	}
@@ -177,6 +181,10 @@ func (proxy *Proxy) startLaunch(options domain.LaunchOptions) (*launchEntry, err
 	}
 	if request.target != nil {
 		headerMetadata["target"] = request.target.Metadata()
+	}
+	if options.ExtensionID != uuid.Nil {
+		headerMetadata["marasi_extension_id"] = options.ExtensionID.String()
+		internal = append(internal, [2]string{extensionIDHeader, options.ExtensionID.String()})
 	}
 	if len(headerMetadata) > 0 {
 		encoded, err := json.Marshal(headerMetadata)

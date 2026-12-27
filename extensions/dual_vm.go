@@ -75,6 +75,7 @@ type PackageSpec struct {
 	Index              *domain.ExtensionIndex
 	Permissions        []domain.ExtensionPermission
 	GrantedPermissions []domain.ExtensionPermission
+	DeclaredSecrets    []string
 }
 
 // ExecutionContext holds the Go-owned identity, permissions, VM kind, and
@@ -83,6 +84,7 @@ type ExecutionContext struct {
 	InstallationID     uuid.UUID
 	PackageID          string
 	GrantedPermissions map[domain.ExtensionPermission]bool
+	DeclaredSecrets    map[string]bool
 	VMKind             VMScope
 	ReadOnly           bool
 	Context            context.Context
@@ -214,16 +216,17 @@ type vmInstance struct {
 }
 
 type vmGeneration struct {
-	installationID uuid.UUID
-	packageID      string
-	grantedPerms   map[domain.ExtensionPermission]bool
-	ctx            context.Context
-	cancel         context.CancelFunc
-	hooksVM        *vmInstance
-	hooksExports   map[string]bool
-	routesVM       *vmInstance
-	routesMeta     map[string]domain.ExtensionIndexRoute
-	state          *ExtensionState
+	installationID  uuid.UUID
+	packageID       string
+	grantedPerms    map[domain.ExtensionPermission]bool
+	declaredSecrets map[string]bool
+	ctx             context.Context
+	cancel          context.CancelFunc
+	hooksVM         *vmInstance
+	hooksExports    map[string]bool
+	routesVM        *vmInstance
+	routesMeta      map[string]domain.ExtensionIndexRoute
+	state           *ExtensionState
 }
 
 func (g *vmGeneration) teardown() {
@@ -561,6 +564,12 @@ func (extension *Runtime) buildPackageGenerationLocked(ctx context.Context, prox
 	for _, p := range spec.GrantedPermissions {
 		granted[p] = true
 	}
+	declaredSecrets := make(map[string]bool, len(spec.DeclaredSecrets))
+	for _, key := range spec.DeclaredSecrets {
+		if key != "" {
+			declaredSecrets[key] = true
+		}
+	}
 
 	pkgID := spec.PackageID
 	if pkgID == "" && extension.Data != nil && extension.Data.PackageID != nil {
@@ -573,14 +582,15 @@ func (extension *Runtime) buildPackageGenerationLocked(ctx context.Context, prox
 	}
 
 	gen := &vmGeneration{
-		installationID: installID,
-		packageID:      pkgID,
-		grantedPerms:   granted,
-		ctx:            genCtx,
-		cancel:         genCancel,
-		hooksExports:   hooksExports,
-		routesMeta:     liveRoutes,
-		state:          NewExtensionState(),
+		installationID:  installID,
+		packageID:       pkgID,
+		grantedPerms:    granted,
+		declaredSecrets: declaredSecrets,
+		ctx:             genCtx,
+		cancel:          genCancel,
+		hooksExports:    hooksExports,
+		routesMeta:      liveRoutes,
+		state:           NewExtensionState(),
 	}
 
 	if hooksState != nil {
@@ -787,6 +797,7 @@ func (extension *Runtime) beginVMExecution(ctx context.Context, vm *vmInstance, 
 		InstallationID:     vm.gen.installationID,
 		PackageID:          vm.gen.packageID,
 		GrantedPermissions: vm.gen.grantedPerms,
+		DeclaredSecrets:    vm.gen.declaredSecrets,
 		VMKind:             vm.kind,
 		ReadOnly:           readOnly,
 		Context:            runCtx,
@@ -935,14 +946,32 @@ func (extension *Runtime) callPackagedHook(ctx context.Context, hookName, metata
 	return nil
 }
 
-// wrapAPIFunction enforces Go-level readonly effect checks on every registered
-// APIFunction in packaged Extension VMs.
+// wrapAPIFunction enforces Go-level VM scope, permission, and readonly effect
+// checks on every registered APIFunction in packaged Extension VMs.
 func wrapAPIFunction(vm *vmInstance, owner string, fn APIFunction) lua.Function {
 	if vm == nil {
 		return fn.Function
 	}
 	return func(l *lua.State) int {
 		if active := vm.active; active != nil {
+			if fn.VM == VMHooks && active.VMKind != VMHooks {
+				lua.Errorf(l, "%s", fmt.Sprintf("%s:%s is only available in the Hooks VM", owner, fn.Name))
+				return 0
+			}
+			if fn.VM == VMRoutes && active.VMKind != VMRoutes {
+				lua.Errorf(l, "%s", fmt.Sprintf("%s:%s is only available in the Routes VM", owner, fn.Name))
+				return 0
+			}
+			if fn.Permission != "" && !active.HasPermission(fn.Permission) {
+				lua.Errorf(l, "%s", fmt.Sprintf("permission denied: %s:%s requires permission %q", owner, fn.Name, string(fn.Permission)))
+				return 0
+			}
+			for _, extra := range fn.ExtraPermissions {
+				if !active.HasPermission(extra) {
+					lua.Errorf(l, "%s", fmt.Sprintf("permission denied: %s:%s requires permission %q", owner, fn.Name, string(extra)))
+					return 0
+				}
+			}
 			if active.ReadOnly && !fn.Effect.AllowedInReadOnly() {
 				lua.Errorf(l, "%s", fmt.Sprintf("readonly route cannot call %s:%s (effect %s is forbidden in readonly routes)", owner, fn.Name, string(fn.Effect)))
 				return 0

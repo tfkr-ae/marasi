@@ -65,10 +65,10 @@ func TestLuaErrors_KeepTheirText(t *testing.T) {
 		}
 	})
 
-	t.Run("should say why a default scope policy was refused", func(t *testing.T) {
+	t.Run("should say why a scope rule was refused", func(t *testing.T) {
 		ext, _ := setupTestExtension(t, "")
-		got := luaError(t, ext, `marasi:scope():set_default("invalid")`)
-		if !strings.Contains(got, `setting the default policy to "invalid": `) || strings.Contains(got, "lua_pushfstring") {
+		got := luaError(t, ext, `marasi:scope():add_rule({ action = "invalid", host = "%s" })`)
+		if !strings.Contains(got, "adding a rule:") || strings.Contains(got, "lua_pushfstring") {
 			t.Fatalf("\nwanted:\nthe scope's refusal\ngot:\n%q", got)
 		}
 	})
