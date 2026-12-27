@@ -51,6 +51,16 @@ type Pair struct {
 	// ResponseBodyEnding is how the proxy's read of the response body
 	// ended, BodyUnread on the request chain.
 	ResponseBodyEnding BodyEnding
+	// RequestHighlight and RequestHighlightSet carry an optional highlight
+	// (1..8 or nil to clear) set by request hooks for atomic persistence in
+	// InsertRequest.
+	RequestHighlight    *int
+	RequestHighlightSet bool
+	// ResponseHighlight and ResponseHighlightSet carry an optional highlight
+	// (1..8 or nil to clear) set by response hooks for atomic persistence in
+	// InsertResponse.
+	ResponseHighlight    *int
+	ResponseHighlightSet bool
 
 	// webSocketUpstream is the upstream stream of a successful upgrade,
 	// detached from the response body by WebSocketPrepareModifier.

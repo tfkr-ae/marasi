@@ -671,6 +671,13 @@ func NewProxyRequest(pair *Pair) (*domain.ProxyRequest, error) {
 		// The response pipeline goes on changing the request's metadata while
 		// the database writer stores this request, so the request gets its own copy.
 		proxyRequest.Metadata = maps.Clone(metadata)
+		if pair.RequestHighlightSet {
+			proxyRequest.HighlightSet = true
+			if pair.RequestHighlight != nil {
+				v := *pair.RequestHighlight
+				proxyRequest.Highlight = &v
+			}
+		}
 		return proxyRequest, nil
 	}
 	return nil, fmt.Errorf("metadata not set")
@@ -754,6 +761,13 @@ func NewProxyResponse(pair *Pair) (*domain.ProxyResponse, error) {
 		// origin protocol stored with the request.
 		OriginProtocol: pair.originProtocol,
 		GRPCStatus:     responseGRPCStatus(res, dumpedBody(rawRes)),
+	}
+	if pair.ResponseHighlightSet {
+		proxyResponse.HighlightSet = true
+		if pair.ResponseHighlight != nil {
+			v := *pair.ResponseHighlight
+			proxyResponse.Highlight = &v
+		}
 	}
 	return proxyResponse, nil
 }

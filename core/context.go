@@ -23,6 +23,8 @@ const (
 	DropKey contextKey = "Drop"
 	// SkipKey is the context key for the flag (bool) to indicate that the request / response should be skipped by the modifiers
 	SkipKey contextKey = "Skip"
+	// HighlightKey is the context key for an optional highlight update (1..8 or nil) set by a response hook
+	HighlightKey contextKey = "Highlight"
 	// RouteRecordKey is the context key for the request's route record (*RouteRecord)
 	RouteRecordKey contextKey = "RouteRecord"
 )
@@ -85,6 +87,36 @@ func ContextWithDropFlag(req *http.Request, drop bool) *http.Request {
 func DroppedFlagFromContext(ctx context.Context) (bool, bool) {
 	dropped, ok := ctx.Value(DropKey).(bool)
 	return dropped, ok
+}
+
+type highlightContextValue struct {
+	value *int
+}
+
+// ContextWithHighlight returns a new request carrying an optional highlight
+// update (1..8, or nil to clear) in its context.
+func ContextWithHighlight(req *http.Request, highlight *int) *http.Request {
+	var copied *int
+	if highlight != nil {
+		v := *highlight
+		copied = &v
+	}
+	ctx := context.WithValue(req.Context(), HighlightKey, highlightContextValue{value: copied})
+	return req.WithContext(ctx)
+}
+
+// HighlightFromContext returns the highlight value and true if a hook set or
+// cleared it on ctx.
+func HighlightFromContext(ctx context.Context) (*int, bool) {
+	hv, ok := ctx.Value(HighlightKey).(highlightContextValue)
+	if !ok {
+		return nil, false
+	}
+	if hv.value == nil {
+		return nil, true
+	}
+	v := *hv.value
+	return &v, true
 }
 
 // RouteRecord collects the route a request went out on, for the pair's route

@@ -31,7 +31,8 @@ func checkForm(l *lua.State, index int) stream.Form {
 
 func streamMessageReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 	check := func(l *lua.State) *stream.LiveMessage {
-		return lua.CheckUserData(l, 1, streamMessageType).(*stream.LiveMessage)
+		msg, _ := checkStreamMessageHandle(l, 1)
+		return msg
 	}
 	funcs := []APIFunction{
 		{Name: "id", Signature: "() -> string", Summary: "Returns the message's UUID.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
@@ -105,7 +106,8 @@ func streamMessageReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 // methods with the Lua state. It mirrors wsmsg.
 func RegisterStreamMessageType(extension *Runtime) {
 	check := func(l *lua.State) *stream.LiveMessage {
-		return lua.CheckUserData(l, 1, streamMessageType).(*stream.LiveMessage)
+		msg, _ := checkStreamMessageHandle(l, 1)
+		return msg
 	}
 	funcs, toString := streamMessageReadOnlyMethods()
 	funcs = append(funcs,
@@ -124,7 +126,7 @@ func RegisterStreamMessageType(extension *Runtime) {
 		}},
 		APIFunction{Name: "set_metadata", Signature: "(metadata: table)", Summary: "Merges a key-value table into this extension's metadata on the message.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectWrite, Function: func(l *lua.State) int {
 			message := check(l)
-			message.Metadata = mergeExtensionMetadata(l, extension.MetadataSnapshot().Name, message.Metadata)
+			message.Metadata = mergeExtensionMetadata(l, extension.metadataKey(l), message.Metadata)
 			return 0
 		}},
 		APIFunction{Name: "drop", Signature: "()", Summary: "Marks the message to be dropped instead of forwarded. On a direction whose head declares a length, the drop is ignored and a proxy log says why.", VM: VMHooks, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
@@ -142,10 +144,16 @@ func RegisterStreamMessageType(extension *Runtime) {
 // CallStreamMessageHandler calls the stream message hook in the Lua runtime,
 // passing the live stream message to be processed.
 func (extension *Runtime) CallStreamMessageHandler(message *stream.LiveMessage) error {
+	return extension.CallStreamMessageHandlerContext(context.Background(), message)
+}
+
+// CallStreamMessageHandlerContext calls the stream message hook in the Lua
+// runtime under ctx.
+func (extension *Runtime) CallStreamMessageHandlerContext(ctx context.Context, message *stream.LiveMessage) error {
 	if extension.Data != nil && extension.Data.IsPackage() {
-		return extension.callPackagedHook(context.Background(), domain.ExtensionHookStreamMessage, streamMessageType, message)
+		return extension.callPackagedHook(ctx, domain.ExtensionHookStreamMessage, streamMessageType, message)
 	}
-	_, err := extension.callHook(context.Background(), hookProcessStreamMessage, "processStreamMessage", streamMessageType, message)
+	_, err := extension.callHook(ctx, hookProcessStreamMessage, "processStreamMessage", streamMessageType, message)
 	if err != nil && !errors.Is(err, ErrExtensionVMNotLoaded) {
 		extension.RecordLog(ExtensionLog{
 			Time:   time.Now().UTC(),

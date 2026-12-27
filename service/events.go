@@ -181,6 +181,8 @@ type trafficRequestEvent struct {
 	// origin protocol is the client's until the response names another.
 	ClientProtocol string `json:"client_protocol"`
 	OriginProtocol string `json:"origin_protocol"`
+	// Highlight is an optional highlight (1..8) set by a request hook during capture.
+	Highlight *int `json:"highlight,omitempty"`
 }
 
 // trafficResponseEvent is the JSON body of a traffic.response SSE event.
@@ -203,6 +205,8 @@ type trafficResponseEvent struct {
 	// GRPCStatus is the grpc-status a gRPC or gRPC-Web pair's response
 	// ended with, as pair reads show it; left out for any other pair.
 	GRPCStatus *int `json:"grpc_status,omitempty"`
+	// Highlight is an optional highlight (1..8) set by a response hook during capture.
+	Highlight *int `json:"highlight,omitempty"`
 }
 
 // newEventBroadcaster returns an empty broadcaster.
@@ -302,6 +306,7 @@ func (b *eventBroadcaster) publishRequest(request domain.ProxyRequest) {
 		// The repository stores an empty protocol as HTTP/1.1.
 		ClientProtocol: cmp.Or(request.ClientProtocol, domain.ProtocolHTTP1),
 		OriginProtocol: cmp.Or(request.OriginProtocol, request.ClientProtocol, domain.ProtocolHTTP1),
+		Highlight:      request.Highlight,
 	})
 }
 
@@ -328,6 +333,7 @@ func (b *eventBroadcaster) publishResponse(response domain.ProxyResponse) {
 		OriginProtocol: response.OriginProtocol,
 		Streamed:       streamedStateFromDomain(response.Streamed),
 		GRPCStatus:     response.GRPCStatus,
+		Highlight:      response.Highlight,
 	})
 }
 

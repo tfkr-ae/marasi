@@ -42,7 +42,40 @@ var (
 	// ErrMissingHookPermission is returned when a package ships hooks.lua
 	// without declaring hooks:read or hooks:write in manifest.json.
 	ErrMissingHookPermission = errors.New("hooks.lua requires hooks:read or hooks:write permission")
+	// ErrHookInterrupted is matched by errors.Is on *HookInterruptedError when
+	// a packaged hook is interrupted by timeout, caller cancellation, or
+	// extension/project teardown.
+	ErrHookInterrupted = errors.New("extension hook interrupted")
 )
+
+// HookInterruptedError is returned when a packaged hook invocation is
+// interrupted by its Hooks VM execution budget timeout, request/caller
+// cancellation, or extension/project teardown. FailClosed is true when the
+// extension holds hooks:write, and false when it holds only hooks:read.
+type HookInterruptedError struct {
+	Hook       string
+	FailClosed bool
+	Err        error
+}
+
+func (e *HookInterruptedError) Error() string {
+	action := "failed open under hooks:read"
+	if e.FailClosed {
+		action = "failed closed under hooks:write"
+	}
+	if e.Err != nil {
+		return fmt.Sprintf("extension hook %s interrupted (%s): %s", e.Hook, action, e.Err.Error())
+	}
+	return fmt.Sprintf("extension hook %s interrupted (%s)", e.Hook, action)
+}
+
+func (e *HookInterruptedError) Unwrap() error {
+	return e.Err
+}
+
+func (e *HookInterruptedError) Is(target error) bool {
+	return target == ErrHookInterrupted
+}
 
 // IndexMismatchError wraps ErrIndexMismatch with the specific index parity
 // diagnostics discovered during load.
@@ -89,6 +122,7 @@ type ExecutionContext struct {
 	ReadOnly           bool
 	Context            context.Context
 	State              *ExtensionState
+	interrupted        bool
 	routeErr           *RouteError
 	routeErrMarker     string
 }
@@ -394,6 +428,10 @@ func (extension *Runtime) PreparePackage(ctx context.Context, proxy ProxyService
 	}
 	extension.Mu.Unlock()
 
+	if err := nextGen.ctx.Err(); err != nil {
+		nextGen.teardown()
+		return err
+	}
 	extension.swapGeneration(nextGen)
 	return nil
 }
@@ -442,6 +480,10 @@ func (extension *Runtime) ReloadPackage(ctx context.Context, spec PackageSpec, c
 	}
 	extension.Mu.Unlock()
 
+	if err := nextGen.ctx.Err(); err != nil {
+		nextGen.teardown()
+		return err
+	}
 	extension.swapGeneration(nextGen)
 	return nil
 }
@@ -557,6 +599,9 @@ func (extension *Runtime) buildPackageGenerationLocked(ctx context.Context, prox
 	parent := extension.parentExecutionContext()
 	if parent == nil {
 		parent = context.Background()
+	}
+	if err := parent.Err(); err != nil {
+		return nil, err
 	}
 	genCtx, genCancel := context.WithCancel(parent)
 
@@ -811,6 +856,9 @@ func (extension *Runtime) beginVMExecution(ctx context.Context, vm *vmInstance, 
 
 	lua.SetDebugHook(vm.state, func(l *lua.State, _ lua.Debug) {
 		if err := runCtx.Err(); err != nil {
+			if vm.active != nil {
+				vm.active.interrupted = true
+			}
 			lua.SetDebugHook(l, lua.DebugHook(l), lua.MaskCount, 1)
 			lua.Errorf(l, "extension execution: %s", err.Error())
 		}
@@ -907,10 +955,15 @@ func (extension *Runtime) callPackagedHook(ctx context.Context, hookName, metata
 		ctx = context.Background()
 	}
 
+	failClosed := gen.grantedPerms[domain.PermissionHooksWrite]
 	vm := gen.hooksVM
 	unlock, err := vm.lock.acquire(ctx, contextDone(gen.ctx))
 	if err != nil {
-		return fmt.Errorf("acquiring hooks VM for %s: %w", hookName, err)
+		return &HookInterruptedError{
+			Hook:       hookName,
+			FailClosed: failClosed,
+			Err:        fmt.Errorf("acquiring hooks VM for %s: %w", hookName, err),
+		}
 	}
 	defer unlock()
 
@@ -931,38 +984,77 @@ func (extension *Runtime) callPackagedHook(ctx context.Context, hookName, metata
 		return nil
 	}
 
-	l.PushUserData(value)
-	lua.SetMetaTableNamed(l, metatable)
-	if err := l.ProtectedCall(1, 0, 0); err != nil {
-		callErr := fmt.Errorf("calling %s: %w", hookName, popLuaError(l, err))
+	scope := &hookInvocationScope{}
+	defer scope.revoke()
+
+	pushHookValue(l, metatable, value, scope)
+	callErr := l.ProtectedCall(1, 0, 0)
+	wasInterrupted := (vm.active != nil && vm.active.interrupted) || runCtx.Err() != nil || gen.ctx.Err() != nil
+	if callErr != nil {
+		luaErr := popLuaError(l, callErr)
+		var retErr error
+		if wasInterrupted {
+			retErr = &HookInterruptedError{
+				Hook:       hookName,
+				FailClosed: failClosed,
+				Err:        luaErr,
+			}
+		} else {
+			retErr = fmt.Errorf("calling %s: %w", hookName, luaErr)
+		}
 		extension.RecordLog(ExtensionLog{
 			Time:   time.Now().UTC(),
 			Level:  ExtensionLogLevelError,
 			Source: ExtensionLogSourceHook,
-			Text:   callErr.Error(),
+			Text:   retErr.Error(),
 		})
-		return callErr
+		return retErr
+	}
+	if wasInterrupted {
+		cause := runCtx.Err()
+		if cause == nil {
+			cause = gen.ctx.Err()
+		}
+		retErr := &HookInterruptedError{
+			Hook:       hookName,
+			FailClosed: failClosed,
+			Err:        cause,
+		}
+		extension.RecordLog(ExtensionLog{
+			Time:   time.Now().UTC(),
+			Level:  ExtensionLogLevelError,
+			Source: ExtensionLogSourceHook,
+			Text:   retErr.Error(),
+		})
+		return retErr
 	}
 	return nil
 }
 
-// wrapAPIFunction enforces Go-level VM scope, permission, and readonly effect
-// checks on every registered APIFunction in packaged Extension VMs.
+// wrapAPIFunction enforces Go-level VM scope, invocation-scoped handle
+// revocation, permission, and readonly effect checks on every registered
+// APIFunction in packaged Extension VMs.
 func wrapAPIFunction(vm *vmInstance, owner string, fn APIFunction) lua.Function {
 	if vm == nil {
 		return fn.Function
 	}
 	return func(l *lua.State) int {
+		if fn.VM == VMHooks && vm.kind != VMHooks {
+			lua.Errorf(l, "%s", fmt.Sprintf("%s:%s is only available in the Hooks VM", owner, fn.Name))
+			return 0
+		}
+		if fn.VM == VMRoutes && vm.kind != VMRoutes {
+			lua.Errorf(l, "%s", fmt.Sprintf("%s:%s is only available in the Routes VM (not available in the Hooks VM)", owner, fn.Name))
+			return 0
+		}
+		checkNotRevokedUserData(l, 1, owner)
 		if active := vm.active; active != nil {
-			if fn.VM == VMHooks && active.VMKind != VMHooks {
-				lua.Errorf(l, "%s", fmt.Sprintf("%s:%s is only available in the Hooks VM", owner, fn.Name))
-				return 0
-			}
-			if fn.VM == VMRoutes && active.VMKind != VMRoutes {
-				lua.Errorf(l, "%s", fmt.Sprintf("%s:%s is only available in the Routes VM", owner, fn.Name))
-				return 0
-			}
-			if fn.Permission != "" && !active.HasPermission(fn.Permission) {
+			// Standalone header/url values (marasi.utils:url, builder:headers,
+			// builder:url) do not mutate live traffic and do not require hooks:write.
+			skipHookPerm := (owner == "header" || owner == "url") &&
+				(fn.Permission == domain.PermissionHooksRead || fn.Permission == domain.PermissionHooksWrite) &&
+				!isHookScopedUserData(l, 1)
+			if !skipHookPerm && fn.Permission != "" && !active.HasPermission(fn.Permission) {
 				lua.Errorf(l, "%s", fmt.Sprintf("permission denied: %s:%s requires permission %q", owner, fn.Name, string(fn.Permission)))
 				return 0
 			}

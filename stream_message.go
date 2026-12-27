@@ -67,7 +67,24 @@ func (sp *streamedPair) process(name string, d *streamedDirection, message *stre
 		}
 	}
 	original := live.Payload
-	processStreamMessageExtensions(sp.proxy, sp.extensionID, live)
+	var hookCtx context.Context
+	var cancelHook context.CancelFunc
+	if cutOff != nil {
+		hookCtx, cancelHook = context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			select {
+			case <-cutOff:
+				cancelHook()
+			case <-done:
+			}
+		}()
+		processStreamMessageExtensionsContext(hookCtx, sp.proxy, sp.extensionID, live)
+		close(done)
+		cancelHook()
+	} else {
+		processStreamMessageExtensions(sp.proxy, sp.extensionID, live)
+	}
 	intercept := !live.Dropped && shouldInterceptStreamMessage(sp.proxy, live)
 
 	out := outgoing(d, message, original)
@@ -261,9 +278,14 @@ func (sp *streamedPair) lengthRefused(name string, dropped bool) {
 
 // processStreamMessageExtensions runs processStreamMessage in each enabled
 // extension, and not in the extension that sent the pair.
-// A drop or skip stops later extensions. An interrupted hook drops the
-// message; another Lua error leaves it as it was.
+// A drop or skip stops later extensions. An interrupted hook fails closed when
+// holding hooks:write (or legacy) and fails open when holding only hooks:read;
+// another Lua error leaves it as it was.
 func processStreamMessageExtensions(proxy *Proxy, sentBy uuid.UUID, message *stream.LiveMessage) {
+	processStreamMessageExtensionsContext(context.Background(), proxy, sentBy, message)
+}
+
+func processStreamMessageExtensionsContext(ctx context.Context, proxy *Proxy, sentBy uuid.UUID, message *stream.LiveMessage) {
 	for _, extension := range proxy.LoadedExtensions() {
 		if extension == nil || extension.Data == nil || !extension.MetadataSnapshot().Enabled || !extension.HasVM() {
 			continue
@@ -271,9 +293,9 @@ func processStreamMessageExtensions(proxy *Proxy, sentBy uuid.UUID, message *str
 		if sentBy != uuid.Nil && sentBy == extension.Data.ID {
 			continue
 		}
-		if err := extension.CallStreamMessageHandler(message); err != nil {
+		if err := extension.CallStreamMessageHandlerContext(ctx, message); err != nil {
 			_ = proxy.WriteLog("ERROR", fmt.Sprintf("Running processStreamMessage : %s", err.Error()), core.LogWithExtensionID(extension.Data.ID))
-			if hookInterrupted(context.Background(), extension) {
+			if hookShouldFailClosed(ctx, extension, err) {
 				message.Dropped = true
 			}
 		}
