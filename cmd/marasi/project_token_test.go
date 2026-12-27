@@ -101,6 +101,7 @@ func TestCLIProjectToken(t *testing.T) {
 			{"document", "list", "client", "marasi-app"},
 			{"checkpoint", "list"},
 			{"launchpad", "list"},
+			{"project", "export", filepath.Join(projectDir, "stale-export.marasi")},
 		} {
 			args := append(append([]string{}, base...), "--project-token", token1)
 			args = append(args, sub...)

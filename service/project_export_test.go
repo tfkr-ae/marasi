@@ -263,7 +263,7 @@ func TestProjectExport(t *testing.T) {
 		nextProject := canonicalProjectPath(t, filepath.Join(dir, "next.marasi"))
 
 		// Hold one admitted work item so Open pauses new admissions.
-		release, err := lifecycle.Admit(context.Background())
+		release, _, err := lifecycle.Admit(context.Background())
 		if err != nil {
 			t.Fatalf("admitting blocker: %v", err)
 		}

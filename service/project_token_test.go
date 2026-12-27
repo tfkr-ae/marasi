@@ -238,6 +238,7 @@ func TestProjectTokenAdmittedRoutes(t *testing.T) {
 			{"document list", http.MethodGet, "/documents/client/marasi-app", ""},
 			{"launchpad create", http.MethodPost, "/launchpad", `{"name":"StalePad"}`},
 			{"upstream proxy selection", http.MethodPut, "/upstream-proxy-selection", `{"name":""}`},
+			{"project export", http.MethodGet, "/project/export", ""},
 			{"manual-admit extension add", http.MethodPost, "/extension", `{"name":"staleext","lua_content":"-- nope"}`},
 			{"manual-admit extension update", http.MethodPost, "/extension/" + extDetail.ID.String(), `{"lua_content":"-- nope"}`},
 			{"manual-admit extension call", http.MethodPost, "/extension/" + extDetail.ID.String() + "/call", `{"function":"foo"}`},

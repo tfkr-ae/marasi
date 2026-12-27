@@ -164,6 +164,9 @@ func exportOpenProject(ctx context.Context, target instanceEndpoint, rawOutput s
 	if err != nil {
 		return fmt.Errorf("creating export request: %w", err)
 	}
+	if projectToken != "" {
+		request.Header.Set("X-Marasi-Project-Token", projectToken)
+	}
 	client := target.client()
 	defer client.Close()
 	response, err := client.Do(request)
