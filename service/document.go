@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -18,6 +19,7 @@ import (
 const (
 	documentRequestEnvelopeSlack = 64 << 10
 	documentRenameMaxBodyBytes   = 64 << 10
+	documentBatchGetMaxBodyBytes = 64 << 10
 )
 
 type createDocumentRequest struct {
@@ -35,6 +37,14 @@ type updateDocumentRequest struct {
 
 type renameDocumentRequest struct {
 	Name string `json:"name"`
+}
+
+type batchGetDocumentsRequest struct {
+	IDs []string `json:"ids"`
+}
+
+type batchGetDocumentsResponse struct {
+	Items []domain.Document `json:"items"`
 }
 
 type documentDeletedResponse struct {
@@ -57,6 +67,29 @@ type documentRevisionConflictResponse struct {
 // addDocumentRoutes registers the owner-scoped project document lifecycle routes
 // (docs/adr/2026-12-27-documents-are-owner-scoped-in-path-and-sql.md).
 func addDocumentRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster) {
+	mux.HandleFunc("GET /documents/{owner_type}/{owner_id}", func(w http.ResponseWriter, r *http.Request) {
+		repo, ok := documentRepo(w, r, proxy)
+		if !ok {
+			return
+		}
+		owner, err := domain.ValidateDocumentOwner(documentOwnerFromRequest(r))
+		if err != nil {
+			writeDocumentError(w, r, err)
+			return
+		}
+		query, err := parseDocumentListQuery(r)
+		if err != nil {
+			writeDocumentError(w, r, err)
+			return
+		}
+		page, err := repo.ListDocuments(owner, query)
+		if err != nil {
+			writeDocumentError(w, r, err)
+			return
+		}
+		writeJSON(w, r, http.StatusOK, page)
+	})
+
 	mux.HandleFunc("POST /documents/{owner_type}/{owner_id}", func(w http.ResponseWriter, r *http.Request) {
 		repo, ok := documentRepo(w, r, proxy)
 		if !ok {
@@ -90,6 +123,45 @@ func addDocumentRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 		publishDocumentEvent(events, "document.created", doc.DocumentMetadata)
 		setDocumentETag(w, doc.Revision)
 		writeJSON(w, r, http.StatusOK, doc)
+	})
+
+	mux.HandleFunc("POST /documents/{owner_type}/{owner_id}/batch-get", func(w http.ResponseWriter, r *http.Request) {
+		repo, ok := documentRepo(w, r, proxy)
+		if !ok {
+			return
+		}
+		owner, err := domain.ValidateDocumentOwner(documentOwnerFromRequest(r))
+		if err != nil {
+			writeDocumentError(w, r, err)
+			return
+		}
+		var req batchGetDocumentsRequest
+		if err := decodeStrictDocumentJSON(w, r, documentBatchGetMaxBodyBytes, &req); err != nil {
+			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
+			return
+		}
+		if req.IDs == nil || len(req.IDs) > domain.MaxDocumentBatchGetIDs {
+			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
+			return
+		}
+		ids := make([]uuid.UUID, len(req.IDs))
+		for i, rawID := range req.IDs {
+			parsed, err := uuid.Parse(rawID)
+			if err != nil {
+				writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
+				return
+			}
+			ids[i] = parsed
+		}
+		docs, err := repo.BatchGetDocuments(owner, ids)
+		if err != nil {
+			writeDocumentError(w, r, err)
+			return
+		}
+		if docs == nil {
+			docs = []domain.Document{}
+		}
+		writeJSON(w, r, http.StatusOK, batchGetDocumentsResponse{Items: docs})
 	})
 
 	mux.HandleFunc("GET /documents/{owner_type}/{owner_id}/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -340,11 +412,71 @@ func parseOptionalInt64Field(raw json.RawMessage) (*int64, error) {
 	return &value, nil
 }
 
+func parseDocumentListQuery(r *http.Request) (domain.DocumentListQuery, error) {
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return domain.DocumentListQuery{}, domain.ErrInvalidDocument
+	}
+	var query domain.DocumentListQuery
+
+	if rawIncludeBody, ok := values["include_body"]; ok {
+		if len(rawIncludeBody) != 1 {
+			return domain.DocumentListQuery{}, domain.ErrInvalidDocument
+		}
+		switch rawIncludeBody[0] {
+		case "true":
+			query.IncludeBody = true
+		case "false":
+			query.IncludeBody = false
+		default:
+			return domain.DocumentListQuery{}, domain.ErrInvalidDocument
+		}
+	}
+
+	maxLimit := domain.MaxDocumentListLimit
+	if query.IncludeBody {
+		maxLimit = domain.MaxDocumentIncludeBodyLimit
+	}
+	if rawLimit, ok := values["limit"]; ok {
+		if len(rawLimit) != 1 || rawLimit[0] == "" {
+			return domain.DocumentListQuery{}, domain.ErrInvalidDocument
+		}
+		parsed, err := strconv.Atoi(rawLimit[0])
+		if err != nil || parsed < 1 || parsed > maxLimit {
+			return domain.DocumentListQuery{}, domain.ErrInvalidDocument
+		}
+		query.Limit = parsed
+	}
+
+	if rawKind, ok := values["kind"]; ok {
+		if len(rawKind) != 1 {
+			return domain.DocumentListQuery{}, domain.ErrInvalidDocument
+		}
+		if rawKind[0] != "" {
+			if err := domain.ValidateDocumentKind(rawKind[0]); err != nil {
+				return domain.DocumentListQuery{}, err
+			}
+			query.Kind = rawKind[0]
+		}
+	}
+
+	if rawCursor, ok := values["cursor"]; ok {
+		if len(rawCursor) != 1 || rawCursor[0] == "" {
+			return domain.DocumentListQuery{}, domain.ErrInvalidCursor
+		}
+		query.Cursor = rawCursor[0]
+	}
+
+	return query, nil
+}
+
 func writeDocumentError(w http.ResponseWriter, r *http.Request, err error) {
 	var conflict *domain.DocumentRevisionConflictError
 	switch {
 	case errors.Is(err, domain.ErrReservedClient):
 		writeErrorCode(w, r, http.StatusBadRequest, "reserved_client")
+	case errors.Is(err, domain.ErrInvalidCursor):
+		writeErrorCode(w, r, http.StatusBadRequest, "invalid_cursor")
 	case errors.Is(err, domain.ErrInvalidDocument):
 		writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
 	case errors.Is(err, domain.ErrDocumentNotFound):
@@ -357,6 +489,8 @@ func writeDocumentError(w http.ResponseWriter, r *http.Request, err error) {
 		})
 	case errors.Is(err, domain.ErrDocumentTooLarge):
 		writeRefusal(w, r, http.StatusRequestEntityTooLarge, "document_too_large", err.Error())
+	case errors.Is(err, domain.ErrDocumentResponseTooLarge):
+		writeRefusal(w, r, http.StatusRequestEntityTooLarge, "response_too_large", err.Error())
 	default:
 		writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 	}

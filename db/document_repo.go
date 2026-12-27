@@ -1,10 +1,14 @@
 package db
 
 import (
+	"bytes"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -186,6 +190,287 @@ func (repo *Repository) GetDocument(owner domain.DocumentOwner, id uuid.UUID) (d
 		return domain.Document{}, fmt.Errorf("getting document %s: %w", id, err)
 	}
 	return row.document(), nil
+}
+
+const documentCursorVersion = 1
+
+type documentCursor struct {
+	Version   int       `json:"v"`
+	UpdatedAt string    `json:"u"`
+	ID        uuid.UUID `json:"id"`
+}
+
+func encodeDocumentCursor(row documentMetadataRow) string {
+	raw, _ := json.Marshal(documentCursor{
+		Version:   documentCursorVersion,
+		UpdatedAt: formatDocumentTime(row.UpdatedAt.Time),
+		ID:        row.ID,
+	})
+	return base64.RawURLEncoding.EncodeToString(raw)
+}
+
+func decodeDocumentCursor(token string) (documentCursor, error) {
+	invalid := fmt.Errorf("%w: malformed cursor", domain.ErrInvalidCursor)
+	if token == "" {
+		return documentCursor{}, invalid
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil {
+		return documentCursor{}, invalid
+	}
+	var cursor documentCursor
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&cursor); err != nil {
+		return documentCursor{}, invalid
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return documentCursor{}, invalid
+	}
+	if cursor.Version != documentCursorVersion || cursor.ID == uuid.Nil {
+		return documentCursor{}, invalid
+	}
+	if len(cursor.UpdatedAt) != len(documentTimeLayout) {
+		return documentCursor{}, invalid
+	}
+	parsed, err := time.Parse(documentTimeLayout, cursor.UpdatedAt)
+	if err != nil || parsed.UTC().Format(documentTimeLayout) != cursor.UpdatedAt {
+		return documentCursor{}, invalid
+	}
+	return cursor, nil
+}
+
+// ListDocuments returns one page of documents owned by owner ordered by
+// updated_at DESC, id DESC.
+func (repo *Repository) ListDocuments(owner domain.DocumentOwner, query domain.DocumentListQuery) (domain.DocumentListPage, error) {
+	canonicalOwner, err := domain.ValidateDocumentOwner(owner)
+	if err != nil {
+		return domain.DocumentListPage{}, err
+	}
+	if query.Kind != "" {
+		if err := domain.ValidateDocumentKind(query.Kind); err != nil {
+			return domain.DocumentListPage{}, err
+		}
+	}
+	defaultLimit := domain.DefaultDocumentListLimit
+	maxLimit := domain.MaxDocumentListLimit
+	if query.IncludeBody {
+		defaultLimit = domain.DefaultDocumentIncludeBodyLimit
+		maxLimit = domain.MaxDocumentIncludeBodyLimit
+	}
+	limit := query.Limit
+	if limit == 0 {
+		limit = defaultLimit
+	}
+	if limit < 1 || limit > maxLimit {
+		return domain.DocumentListPage{}, fmt.Errorf("%w: invalid limit %d", domain.ErrInvalidDocument, limit)
+	}
+	var cursor *documentCursor
+	if query.Cursor != "" {
+		decoded, err := decodeDocumentCursor(query.Cursor)
+		if err != nil {
+			return domain.DocumentListPage{}, err
+		}
+		cursor = &decoded
+	}
+
+	var b strings.Builder
+	args := make([]any, 0, 7)
+	b.WriteString(`SELECT `)
+	b.WriteString(selectDocumentMetadataColumns)
+	b.WriteString(` FROM documents d WHERE d.owner_type = ? AND d.owner_id = ?`)
+	args = append(args, canonicalOwner.Type, canonicalOwner.ID)
+	if query.Kind != "" {
+		b.WriteString(` AND d.kind = ?`)
+		args = append(args, query.Kind)
+	}
+	if cursor != nil {
+		b.WriteString(` AND (d.updated_at < ? OR (d.updated_at = ? AND d.id < ?))`)
+		args = append(args, cursor.UpdatedAt, cursor.UpdatedAt, cursor.ID.String())
+	}
+	b.WriteString(` ORDER BY d.updated_at DESC, d.id DESC LIMIT ?`)
+	args = append(args, limit+1)
+	sqlQuery := b.String()
+
+	if !query.IncludeBody {
+		var rows []documentMetadataRow
+		if err := repo.reader.Select(&rows, sqlQuery, args...); err != nil {
+			return domain.DocumentListPage{}, fmt.Errorf("listing documents: %w", err)
+		}
+		hasMore := len(rows) > limit
+		if hasMore {
+			rows = rows[:limit]
+		}
+		items := make([]domain.DocumentListItem, len(rows))
+		for i, row := range rows {
+			items[i] = domain.DocumentListItem{DocumentMetadata: row.metadata()}
+		}
+		var nextCursor *string
+		if hasMore {
+			encoded := encodeDocumentCursor(rows[len(rows)-1])
+			nextCursor = &encoded
+		}
+		return domain.DocumentListPage{
+			Items:      items,
+			NextCursor: nextCursor,
+		}, nil
+	}
+
+	var page domain.DocumentListPage
+	err = repo.inReadTx(func(tx *sqlx.Tx) error {
+		var metaRows []documentMetadataRow
+		if err := tx.Select(&metaRows, sqlQuery, args...); err != nil {
+			return err
+		}
+		var (
+			selected   []documentMetadataRow
+			totalBytes int64
+			hasMore    bool
+		)
+		for i, row := range metaRows {
+			if i == limit {
+				hasMore = true
+				break
+			}
+			if len(selected) > 0 && totalBytes+row.BodySize > domain.MaxDocumentResponseBodyBytes {
+				hasMore = true
+				break
+			}
+			selected = append(selected, row)
+			totalBytes += row.BodySize
+		}
+
+		items := make([]domain.DocumentListItem, len(selected))
+		if len(selected) > 0 {
+			ids := make([]string, len(selected))
+			for i, row := range selected {
+				ids[i] = row.ID.String()
+			}
+			bodyQuery, bodyArgs, err := sqlx.In(`
+				SELECT id, body
+				FROM documents
+				WHERE owner_type = ? AND owner_id = ? AND id IN (?)`,
+				canonicalOwner.Type, canonicalOwner.ID, ids,
+			)
+			if err != nil {
+				return err
+			}
+			var bodyRows []struct {
+				ID   uuid.UUID `db:"id"`
+				Body string    `db:"body"`
+			}
+			if err := tx.Select(&bodyRows, tx.Rebind(bodyQuery), bodyArgs...); err != nil {
+				return err
+			}
+			bodiesByID := make(map[uuid.UUID]json.RawMessage, len(bodyRows))
+			for _, br := range bodyRows {
+				bodiesByID[br.ID] = json.RawMessage(br.Body)
+			}
+			for i, row := range selected {
+				items[i] = domain.DocumentListItem{
+					DocumentMetadata: row.metadata(),
+					Body:             bodiesByID[row.ID],
+				}
+			}
+		}
+
+		var nextCursor *string
+		if hasMore {
+			encoded := encodeDocumentCursor(selected[len(selected)-1])
+			nextCursor = &encoded
+		}
+		page = domain.DocumentListPage{
+			Items:      items,
+			NextCursor: nextCursor,
+		}
+		return nil
+	})
+	if err != nil {
+		return domain.DocumentListPage{}, fmt.Errorf("listing documents: %w", err)
+	}
+	return page, nil
+}
+
+// BatchGetDocuments fetches up to MaxDocumentBatchGetIDs documents owned by
+// owner, deduplicating IDs while preserving request order, silently omitting
+// missing or cross-owner IDs, and enforcing MaxDocumentResponseBodyBytes across
+// the returned documents.
+func (repo *Repository) BatchGetDocuments(owner domain.DocumentOwner, ids []uuid.UUID) ([]domain.Document, error) {
+	canonicalOwner, err := domain.ValidateDocumentOwner(owner)
+	if err != nil {
+		return nil, err
+	}
+	if len(ids) > domain.MaxDocumentBatchGetIDs {
+		return nil, fmt.Errorf("%w: batch-get accepts at most %d ids", domain.ErrInvalidDocument, domain.MaxDocumentBatchGetIDs)
+	}
+	if len(ids) == 0 {
+		return []domain.Document{}, nil
+	}
+
+	uniqueIDs := make([]uuid.UUID, 0, len(ids))
+	idStrings := make([]string, 0, len(ids))
+	seen := make(map[uuid.UUID]struct{}, len(ids))
+	for _, id := range ids {
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		uniqueIDs = append(uniqueIDs, id)
+		idStrings = append(idStrings, id.String())
+	}
+
+	var result []domain.Document
+	err = repo.inReadTx(func(tx *sqlx.Tx) error {
+		sizeQuery, sizeArgs, err := sqlx.In(`
+			SELECT COALESCE(SUM(body_size), 0)
+			FROM documents
+			WHERE owner_type = ? AND owner_id = ? AND id IN (?)`,
+			canonicalOwner.Type, canonicalOwner.ID, idStrings,
+		)
+		if err != nil {
+			return err
+		}
+		var totalBytes int64
+		if err := tx.Get(&totalBytes, tx.Rebind(sizeQuery), sizeArgs...); err != nil {
+			return err
+		}
+		if totalBytes > domain.MaxDocumentResponseBodyBytes {
+			return fmt.Errorf("%w: aggregate body size %d bytes exceeds limit of %d bytes", domain.ErrDocumentResponseTooLarge, totalBytes, domain.MaxDocumentResponseBodyBytes)
+		}
+
+		docQuery, docArgs, err := sqlx.In(`
+			SELECT `+selectDocumentColumns+`
+			FROM documents d
+			WHERE d.owner_type = ? AND d.owner_id = ? AND d.id IN (?)`,
+			canonicalOwner.Type, canonicalOwner.ID, idStrings,
+		)
+		if err != nil {
+			return err
+		}
+		var rows []documentRow
+		if err := tx.Select(&rows, tx.Rebind(docQuery), docArgs...); err != nil {
+			return err
+		}
+		byID := make(map[uuid.UUID]domain.Document, len(rows))
+		for _, row := range rows {
+			doc := row.document()
+			byID[doc.ID] = doc
+		}
+		result = make([]domain.Document, 0, len(rows))
+		for _, id := range uniqueIDs {
+			if doc, ok := byID[id]; ok {
+				result = append(result, doc)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		if isDomainDocumentError(err) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("batch-getting documents: %w", err)
+	}
+	return result, nil
 }
 
 // UpdateDocument replaces a document's body (and optionally name and
@@ -392,7 +677,9 @@ func checkDocumentUpdateRows(tx *sqlx.Tx, result sql.Result, owner domain.Docume
 func isDomainDocumentError(err error) bool {
 	return errors.Is(err, domain.ErrDocumentNotFound) ||
 		errors.Is(err, domain.ErrInvalidDocument) ||
+		errors.Is(err, domain.ErrInvalidCursor) ||
 		errors.Is(err, domain.ErrReservedClient) ||
 		errors.Is(err, domain.ErrDocumentTooLarge) ||
+		errors.Is(err, domain.ErrDocumentResponseTooLarge) ||
 		errors.Is(err, domain.ErrDocumentRevisionConflict)
 }
