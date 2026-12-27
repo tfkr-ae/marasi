@@ -103,6 +103,7 @@ func addRoutes(mux *http.ServeMux, projects *ProjectLifecycle, runID func() stri
 	addDocumentAttachmentRoutes(projectRoutes, proxy, events)
 	addChromeRoutes(mux, chrome)
 	addExtensionRoutes(projectRoutes, mux, projects, runID, proxy, events, localStore)
+	addExtensionPackageRoutes(projectRoutes, mux, projects, runID, proxy, events)
 	addJobRoutes(projectRoutes, mux, projects, runID, events)
 }
 

@@ -45,10 +45,12 @@ var (
 
 type openProject struct {
 	path      string
+	projectID uuid.UUID
 	resources marasi.ProjectResources
-	// extensionsMu guards resources.Extensions, which changes when an
-	// extension is added or removed.
+	// extensionsMu guards resources.Extensions and extStates, which change when
+	// an extension is added, updated, approved, revoked, or removed.
 	extensionsMu sync.Mutex
+	extStates    map[uuid.UUID]*extensionEvalState
 	unlock       func() error
 	// cancelJobs stops the project's background jobs, and jobsDone closes
 	// when they have returned. They are set and used only with
@@ -98,6 +100,10 @@ type ProjectLifecycle struct {
 	jobProgressInterval time.Duration
 	executionContext    context.Context
 	cancelExecution     context.CancelFunc
+	// preparedMeta transfers per-project metadata (project_id and evaluated
+	// extension states) from prepareProject to Open/reopen under lifecycle.mu
+	// without changing the prepare hook signature used by tests.
+	preparedMeta map[string]preparedProjectMeta
 }
 
 // NewProjectLifecycle creates a lifecycle with no open project. Open must
@@ -189,7 +195,7 @@ func (lifecycle *ProjectLifecycle) Open(ctx context.Context, target string) (err
 		removeCreated := !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
 		return errors.Join(err, cleanupPreparedProject(path, existed || !removeCreated, resources, unlock))
 	}
-	targetProject := &openProject{path: path, resources: resources, unlock: unlock}
+	targetProject := lifecycle.newOpenProject(path, resources, unlock)
 
 	// A launch held at Checkpoint keeps the project busy. Interrupt pending
 	// launches first, so they end in the project they were launched in.
@@ -525,7 +531,7 @@ func (lifecycle *ProjectLifecycle) release(ctx context.Context, dropHeld func() 
 		if err != nil {
 			return errors.Join(err, cleanupPreparedProject(path, true, resources, unlock))
 		}
-		target := &openProject{path: path, resources: resources, unlock: unlock}
+		target := lifecycle.newOpenProject(path, resources, unlock)
 		lifecycle.proxy.SetProjectResources(resources)
 		lifecycle.gate.publish()
 		lifecycle.setOpen(target)
@@ -561,7 +567,34 @@ func (lifecycle *ProjectLifecycle) setOpen(project *openProject) {
 	lifecycle.statusMu.Unlock()
 }
 
+func (lifecycle *ProjectLifecycle) newOpenProject(path string, resources marasi.ProjectResources, unlock func() error) *openProject {
+	meta := lifecycle.preparedMeta[path]
+	delete(lifecycle.preparedMeta, path)
+	if meta.projectID == uuid.Nil && resources.Repository != nil {
+		if id, err := resources.Repository.GetProjectID(); err == nil {
+			meta.projectID = id
+		}
+	}
+	if meta.extStates == nil {
+		meta.extStates = make(map[uuid.UUID]*extensionEvalState)
+	}
+	return &openProject{
+		path:      path,
+		projectID: meta.projectID,
+		resources: resources,
+		extStates: meta.extStates,
+		unlock:    unlock,
+	}
+}
+
 func (lifecycle *ProjectLifecycle) prepareProject(ctx context.Context, path string) (marasi.ProjectResources, error) {
+	isNewProject := false
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		isNewProject = true
+	} else if err != nil {
+		return marasi.ProjectResources{}, fmt.Errorf("checking project %s: %w", path, err)
+	}
+
 	var options []db.Option
 	if lifecycle.upgrading != nil {
 		options = append(options, db.WithMigrationProgress(func(step db.MigrationStep) {
@@ -583,6 +616,24 @@ func (lifecycle *ProjectLifecycle) prepareProject(ctx context.Context, path stri
 	}
 	if err := ctx.Err(); err != nil {
 		return fail(err)
+	}
+
+	projectID, err := repository.GetProjectID()
+	if err != nil {
+		return fail(fmt.Errorf("reading project id: %w", err))
+	}
+
+	var store *localstore.Store
+	if s, err := lifecycle.localStore.getIfExists(ctx); err == nil {
+		store = s
+	} else if !errors.Is(err, errLocalStoreUnavailable) {
+		return fail(fmt.Errorf("opening local store: %w", err))
+	}
+
+	if isNewProject && store != nil {
+		if err := lifecycle.snapshotAutoIncludePackages(ctx, path, projectID, logRepository, store); err != nil {
+			return fail(err)
+		}
 	}
 
 	resources.Scope, err = scope.Open(repository)
@@ -641,18 +692,33 @@ func (lifecycle *ProjectLifecycle) prepareProject(ctx context.Context, path stri
 		scope:      resources.Scope,
 	}
 	resources.Extensions = make([]*extensions.Runtime, 0, len(storedExtensions))
+	extStates := make(map[uuid.UUID]*extensionEvalState, len(storedExtensions))
 	for _, stored := range storedExtensions {
 		if err := ctx.Err(); err != nil {
 			return fail(err)
 		}
+		if stored.State == domain.ExtensionStateRemoved {
+			extStates[stored.ID] = &extensionEvalState{
+				ID:     stored.ID,
+				State:  domain.ExtensionStateRemoved,
+				Status: domain.ExtensionStatusRemoved,
+			}
+			continue
+		}
 		runtime := lifecycle.newExtensionRuntime(stored)
 		resources.Extensions = append(resources.Extensions, runtime)
-		stop := context.AfterFunc(ctx, runtime.CancelExecution)
-		if err := runtime.PrepareState(extensionService, lifecycle.extensionOptions); err != nil {
-			stop()
-			return fail(fmt.Errorf("preparing project extension %s: %w", stored.Name, err))
+		st, err := lifecycle.evaluateAndLoadExtension(ctx, path, projectID, logRepository, extensionService, store, stored, runtime)
+		if err != nil {
+			return fail(fmt.Errorf("evaluating project extension %s: %w", stored.Name, err))
 		}
-		stop()
+		extStates[stored.ID] = st
+	}
+	if lifecycle.preparedMeta == nil {
+		lifecycle.preparedMeta = make(map[string]preparedProjectMeta)
+	}
+	lifecycle.preparedMeta[path] = preparedProjectMeta{
+		projectID: projectID,
+		extStates: extStates,
 	}
 
 	checkpointCfg, err := repository.GetCheckpointConfig()

@@ -11,16 +11,29 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"mime"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
+
+	"github.com/google/uuid"
 )
 
 const (
 	// ExtensionPackageDigestDomain prefixes the canonical SHA-256 package digest
 	// (docs/adr/2026-12-27-extension-trust-binds-digest-project-and-data-fingerprint.md).
 	ExtensionPackageDigestDomain = "marasi-ext-v1\n"
+	// LegacyExtensionDigestDomain prefixes the canonical SHA-256 digest of a
+	// legacy single-file extension's Lua source.
+	LegacyExtensionDigestDomain = "marasi-legacy-ext-v1\n"
+	// ExtensionDataFingerprintDomain prefixes the canonical SHA-256 fingerprint
+	// over an extension installation's owned documents and legacy settings.
+	ExtensionDataFingerprintDomain = "marasi-ext-data-v1\n"
+	// ExtensionTokenDomain prefixes the opaque extension precondition token hash.
+	ExtensionTokenDomain = "marasi-ext-token-v1\n"
 
 	// MaxExtensionArchiveFiles is the maximum number of regular files allowed
 	// in one .marasi-ext archive.
@@ -710,4 +723,278 @@ func decodeStrictJSONBytes(raw []byte, dst any) error {
 		return errors.New("trailing JSON data")
 	}
 	return nil
+}
+
+// ComputeLegacyExtensionDigest computes the canonical domain-separated SHA-256
+// digest for a legacy single-file extension's Lua source.
+func ComputeLegacyExtensionDigest(luaContent string) string {
+	h := sha256.New()
+	_, _ = h.Write([]byte(LegacyExtensionDigestDomain))
+	_, _ = h.Write([]byte(luaContent))
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// EmptyExtensionDataFingerprint returns the canonical SHA-256 data fingerprint
+// for an extension installation with no owned documents and no legacy settings.
+func EmptyExtensionDataFingerprint() string {
+	h := sha256.New()
+	_, _ = h.Write([]byte(ExtensionDataFingerprintDomain))
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// ComputeExtensionToken computes the opaque precondition token for an approved
+// and enabled extension installation from its canonical digest and granted
+// permissions.
+func ComputeExtensionToken(digest string, grantedPermissions []ExtensionPermission) string {
+	sorted := slices.Clone(grantedPermissions)
+	slices.Sort(sorted)
+	sorted = slices.Compact(sorted)
+	h := sha256.New()
+	_, _ = h.Write([]byte(ExtensionTokenDomain))
+	_, _ = h.Write([]byte(digest))
+	_, _ = h.Write([]byte("\n"))
+	for i, perm := range sorted {
+		if i > 0 {
+			_, _ = h.Write([]byte(","))
+		}
+		_, _ = h.Write([]byte(perm))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// NewStoredPackageExtension converts a validated ExtensionPackage into the
+// project database Extension metadata row and separate lib/asset ExtensionFile
+// rows for installation under id.
+func NewStoredPackageExtension(id uuid.UUID, pkg *ExtensionPackage, enabled bool, now time.Time) (*Extension, []ExtensionFile) {
+	ts := now.UTC()
+	packageID := pkg.Manifest.ID
+	manifestStr := string(pkg.ManifestJSON)
+
+	ext := &Extension{
+		ID:           id,
+		Name:         pkg.Manifest.Name,
+		Author:       pkg.Manifest.Author,
+		Description:  pkg.Manifest.Description,
+		Enabled:      enabled,
+		Settings:     map[string]any{},
+		UpdatedAt:    ts,
+		PackageID:    &packageID,
+		Version:      pkg.Manifest.Version,
+		ManifestJSON: &manifestStr,
+		State:        ExtensionStateInstalled,
+		InstalledAt:  ts,
+	}
+	if _, hasIndex := pkg.Files["index.json"]; hasIndex {
+		indexStr := string(pkg.IndexJSON)
+		ext.IndexJSON = &indexStr
+	}
+	if pkg.HasHooksLua {
+		hooksStr := string(pkg.HooksLua)
+		ext.HooksLua = &hooksStr
+	}
+	if pkg.HasRoutesLua {
+		routesStr := string(pkg.RoutesLua)
+		ext.RoutesLua = &routesStr
+	}
+
+	paths := make([]string, 0, len(pkg.Files))
+	for p := range pkg.Files {
+		top, _, hasSlash := strings.Cut(p, "/")
+		if hasSlash && (top == "lib" || top == "assets") {
+			paths = append(paths, p)
+		}
+	}
+	slices.Sort(paths)
+
+	files := make([]ExtensionFile, 0, len(paths))
+	for _, p := range paths {
+		top, _, _ := strings.Cut(p, "/")
+		kind := ExtensionFileKindAsset
+		mimeType := mime.TypeByExtension(path.Ext(p))
+		if top == "lib" {
+			kind = ExtensionFileKindLib
+			mimeType = "text/x-lua"
+		}
+		content := slices.Clone(pkg.Files[p])
+		files = append(files, ExtensionFile{
+			ExtensionID: id,
+			Path:        p,
+			Kind:        kind,
+			Content:     content,
+			MimeType:    mimeType,
+			SizeBytes:   int64(len(content)),
+		})
+	}
+	return ext, files
+}
+
+// EvaluatedExtensionPackage is the validated metadata and recomputed canonical
+// SHA-256 digest of an embedded package stored in a project database.
+type EvaluatedExtensionPackage struct {
+	Digest       string
+	Manifest     ExtensionManifest
+	Index        *ExtensionIndex
+	HasHooksLua  bool
+	HasRoutesLua bool
+}
+
+// EvaluateStoredExtensionPackage validates ext's package metadata and streams
+// its lib/asset extension_files (ordered lexicographically by path) to recompute
+// the canonical package digest without retaining asset blobs in memory.
+func EvaluateStoredExtensionPackage(ext *Extension, streamFiles func(yield func(ExtensionFile) error) error) (*EvaluatedExtensionPackage, error) {
+	if ext == nil || ext.ManifestJSON == nil {
+		return nil, fmt.Errorf("%w: missing manifest.json", ErrInvalidExtensionManifest)
+	}
+	manifestRaw := []byte(*ext.ManifestJSON)
+	manifest, err := ParseExtensionManifest(manifestRaw)
+	if err != nil {
+		return nil, err
+	}
+	if ext.PackageID == nil || *ext.PackageID != manifest.ID {
+		return nil, fmt.Errorf("%w: package_id column does not match manifest.id", ErrInvalidExtensionManifest)
+	}
+
+	hasHooks := ext.HooksLua != nil
+	hasRoutes := ext.RoutesLua != nil
+	hasIndex := ext.IndexJSON != nil
+
+	if (hasHooks || hasRoutes) && !hasIndex {
+		return nil, fmt.Errorf("%w: index.json is required when hooks.lua or routes.lua is present", ErrInvalidExtensionIndex)
+	}
+
+	var parsedIndex *ExtensionIndex
+	if hasIndex {
+		idx, err := ParseExtensionIndex([]byte(*ext.IndexJSON))
+		if err != nil {
+			return nil, err
+		}
+		parsedIndex = &idx
+	}
+
+	if len(manifest.Actions) > 0 {
+		if parsedIndex == nil {
+			return nil, fmt.Errorf("%w: index.json is required when manifest declares actions", ErrInvalidExtensionIndex)
+		}
+		for _, action := range manifest.Actions {
+			if _, exists := parsedIndex.Routes[action.Route]; !exists {
+				return nil, fmt.Errorf("%w: action %q references unknown route %q", ErrInvalidExtensionIndex, action.ID, action.Route)
+			}
+		}
+	}
+
+	type topEntry struct {
+		path    string
+		content []byte
+	}
+	topFiles := make([]topEntry, 0, 4)
+	if hasHooks {
+		topFiles = append(topFiles, topEntry{path: "hooks.lua", content: []byte(*ext.HooksLua)})
+	}
+	if hasIndex {
+		topFiles = append(topFiles, topEntry{path: "index.json", content: []byte(*ext.IndexJSON)})
+	}
+	topFiles = append(topFiles, topEntry{path: "manifest.json", content: manifestRaw})
+	if hasRoutes {
+		topFiles = append(topFiles, topEntry{path: "routes.lua", content: []byte(*ext.RoutesLua)})
+	}
+	slices.SortFunc(topFiles, func(a, b topEntry) int { return strings.Compare(a.path, b.path) })
+
+	h := sha256.New()
+	_, _ = h.Write([]byte(ExtensionPackageDigestDomain))
+	var (
+		lenBuf          [8]byte
+		fileCount       int
+		totalBytes      int64
+		prevPath        string
+		seenLower       = make(map[string]string)
+		seenPaths       = make([]string, 0, 16)
+		parentDirsLower = make(map[string]struct{})
+		topIdx          = 0
+	)
+
+	feedEntry := func(p string, content []byte) error {
+		if err := ValidateExtensionPackagePath(p); err != nil {
+			return err
+		}
+		if prevPath != "" && p <= prevPath {
+			return fmt.Errorf("%w: package file paths out of order or duplicate (%q after %q)", ErrInvalidExtensionArchive, p, prevPath)
+		}
+		prevPath = p
+		fileCount++
+		if fileCount > MaxExtensionArchiveFiles {
+			return fmt.Errorf("%w: archive exceeds %d files", ErrInvalidExtensionArchive, MaxExtensionArchiveFiles)
+		}
+		lower := strings.ToLower(p)
+		if prev, dup := seenLower[lower]; dup {
+			return fmt.Errorf("%w: case-insensitive path collision between %q and %q", ErrInvalidExtensionArchive, prev, p)
+		}
+		seenLower[lower] = p
+		seenPaths = append(seenPaths, lower)
+		parts := strings.Split(lower, "/")
+		for i := 1; i < len(parts); i++ {
+			parentDirsLower[strings.Join(parts[:i], "/")] = struct{}{}
+		}
+		if int64(len(content)) > MaxExtensionArchiveFileBytes {
+			return fmt.Errorf("%w: file %q exceeds %d bytes", ErrExtensionArchiveTooLarge, p, MaxExtensionArchiveFileBytes)
+		}
+		totalBytes += int64(len(content))
+		if totalBytes > MaxExtensionArchiveTotalBytes {
+			return fmt.Errorf("%w: archive exceeds %d total bytes", ErrExtensionArchiveTooLarge, MaxExtensionArchiveTotalBytes)
+		}
+		binary.BigEndian.PutUint64(lenBuf[:], uint64(len(p)))
+		_, _ = h.Write(lenBuf[:])
+		_, _ = h.Write([]byte(p))
+		binary.BigEndian.PutUint64(lenBuf[:], uint64(len(content)))
+		_, _ = h.Write(lenBuf[:])
+		_, _ = h.Write(content)
+		return nil
+	}
+
+	if streamFiles != nil {
+		err := streamFiles(func(f ExtensionFile) error {
+			top, _, hasSlash := strings.Cut(f.Path, "/")
+			if !hasSlash || (top != "lib" && top != "assets") {
+				return fmt.Errorf("%w: invalid extension_files path %q", ErrInvalidExtensionArchive, f.Path)
+			}
+			wantKind := ExtensionFileKindAsset
+			if top == "lib" {
+				wantKind = ExtensionFileKindLib
+			}
+			if f.Kind != wantKind {
+				return fmt.Errorf("%w: extension_files kind %q does not match path %q", ErrInvalidExtensionArchive, f.Kind, f.Path)
+			}
+			if f.SizeBytes != int64(len(f.Content)) {
+				return fmt.Errorf("%w: extension_files size_bytes mismatch for %q", ErrInvalidExtensionArchive, f.Path)
+			}
+			for topIdx < len(topFiles) && topFiles[topIdx].path < f.Path {
+				if err := feedEntry(topFiles[topIdx].path, topFiles[topIdx].content); err != nil {
+					return err
+				}
+				topIdx++
+			}
+			return feedEntry(f.Path, f.Content)
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	for topIdx < len(topFiles) {
+		if err := feedEntry(topFiles[topIdx].path, topFiles[topIdx].content); err != nil {
+			return nil, err
+		}
+		topIdx++
+	}
+	for _, lower := range seenPaths {
+		if _, collides := parentDirsLower[lower]; collides {
+			return nil, fmt.Errorf("%w: path %q collides with a directory prefix", ErrInvalidExtensionArchive, lower)
+		}
+	}
+
+	return &EvaluatedExtensionPackage{
+		Digest:       hex.EncodeToString(h.Sum(nil)),
+		Manifest:     manifest,
+		Index:        parsedIndex,
+		HasHooksLua:  hasHooks,
+		HasRoutesLua: hasRoutes,
+	}, nil
 }

@@ -278,30 +278,27 @@ func ExtensionsRequestModifier(proxy *Proxy, pair *Pair) error {
 		defer proxy.keepPassedBody(pair, &req.Body, "request")()
 	}
 	for _, ext := range proxy.LoadedExtensions() {
-		if ext.MetadataSnapshot().Enabled {
-			if pair.ExtensionID != ext.Data.ID {
-				hookReq := hookRequest(pair)
-				err := ext.CallRequestHandler(hookReq)
-				pair.OutOfScope = pair.OutOfScope || hookReq.Skip
-				if err != nil {
-					proxy.WriteLog("ERROR", fmt.Sprintf("Running processRequest : %s", err.Error()), core.LogWithExtensionID(ext.Data.ID))
-					if hookInterrupted(pair.Context(), ext) {
-						pair.Drop()
-						return nil
-					}
-					// Continue as a err in Lua should not bring down the proxy
-				}
-
-				if pair.OutOfScope {
-					pair.Stop()
-					return nil
-				}
-
-				if hookReq.Drop {
+		if ext.MetadataSnapshot().Enabled && pair.ExtensionID != ext.Data.ID && ext.HasVM() {
+			hookReq := hookRequest(pair)
+			err := ext.CallRequestHandler(hookReq)
+			pair.OutOfScope = pair.OutOfScope || hookReq.Skip
+			if err != nil {
+				proxy.WriteLog("ERROR", fmt.Sprintf("Running processRequest : %s", err.Error()), core.LogWithExtensionID(ext.Data.ID))
+				if hookInterrupted(pair.Context(), ext) {
 					pair.Drop()
 					return nil
 				}
+				// Continue as a err in Lua should not bring down the proxy
+			}
 
+			if pair.OutOfScope {
+				pair.Stop()
+				return nil
+			}
+
+			if hookReq.Drop {
+				pair.Drop()
+				return nil
 			}
 		}
 	}
@@ -500,7 +497,7 @@ func shouldInterceptWebSocketMessage(proxy *Proxy, message *marasiws.Message) bo
 // An interrupted hook drops the message.
 func processWebSocketMessageExtensions(proxy *Proxy, message *marasiws.Message) {
 	for _, extension := range proxy.LoadedExtensions() {
-		if extension == nil || extension.Data == nil || !extension.MetadataSnapshot().Enabled {
+		if extension == nil || extension.Data == nil || !extension.MetadataSnapshot().Enabled || !extension.HasVM() {
 			continue
 		}
 
@@ -838,28 +835,25 @@ func ExtensionsResponseModifier(proxy *Proxy, pair *Pair) error {
 		defer proxy.keepPassedBody(pair, &pair.Response.Body, "response")()
 	}
 	for _, ext := range proxy.LoadedExtensions() {
-		if ext.MetadataSnapshot().Enabled {
-			if pair.ExtensionID != ext.Data.ID {
-				marks, err := callResponseHook(pair, ext.CallResponseHandler)
-				if err != nil {
-					proxy.WriteLog("ERROR", fmt.Sprintf("Running processResponse : %s", err.Error()), core.LogWithExtensionID(ext.Data.ID))
-					if hookInterrupted(pair.Context(), ext) {
-						pair.Drop()
-						return nil
-					}
-					// Continue as a err in Lua should not bring down the proxy
-				}
-
-				if marks.skipped {
-					pair.Stop()
-					return nil
-				}
-
-				if marks.dropped {
+		if ext.MetadataSnapshot().Enabled && pair.ExtensionID != ext.Data.ID && ext.HasVM() {
+			marks, err := callResponseHook(pair, ext.CallResponseHandler)
+			if err != nil {
+				proxy.WriteLog("ERROR", fmt.Sprintf("Running processResponse : %s", err.Error()), core.LogWithExtensionID(ext.Data.ID))
+				if hookInterrupted(pair.Context(), ext) {
 					pair.Drop()
 					return nil
 				}
+				// Continue as a err in Lua should not bring down the proxy
+			}
 
+			if marks.skipped {
+				pair.Stop()
+				return nil
+			}
+
+			if marks.dropped {
+				pair.Drop()
+				return nil
 			}
 		}
 	}

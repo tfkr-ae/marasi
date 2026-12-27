@@ -28,6 +28,7 @@ import (
 	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/extensions"
+	"github.com/tfkr-ae/marasi/localstore"
 	marasiws "github.com/tfkr-ae/marasi/websocket"
 	"github.com/tfkr-ae/marasi/wordlist"
 )
@@ -957,11 +958,34 @@ end`, holdURL)
 		lifecycle, _, configDir := newTestProjectLifecycle(t, registerEmbedded)
 		target := canonicalProjectPath(t, filepath.Join(configDir, "embedded.marasi"))
 		repository := openTestRepository(t, target)
-		if err := repository.UpdateExtensionLuaCodeByUUID(uuid.MustParse("01937d13-9632-7f84-add5-14ec2c2c7f43"), `function startup() embedded() end`); err != nil {
+		projectID, err := repository.GetProjectID()
+		if err != nil {
+			t.Fatalf("reading project id: %v", err)
+		}
+		workshopID := uuid.MustParse("01937d13-9632-7f84-add5-14ec2c2c7f43")
+		startupCode := `function startup() embedded() end`
+		if err := repository.UpdateExtensionLuaCodeByUUID(workshopID, startupCode); err != nil {
 			t.Fatalf("storing workshop startup: %v", err)
 		}
 		if err := repository.Close(); err != nil {
 			t.Fatalf("closing seeded project: %v", err)
+		}
+		store, err := lifecycle.LocalStore(context.Background())
+		if err != nil {
+			t.Fatalf("opening local store: %v", err)
+		}
+		digest := domain.ComputeLegacyExtensionDigest(startupCode)
+		if _, err := store.ApprovePackageDigest(context.Background(), digest, "", nil); err != nil {
+			t.Fatalf("approving workshop startup: %v", err)
+		}
+		if _, err := store.UpsertProjectActivation(context.Background(), localstore.ProjectActivation{
+			CanonicalPath:    target,
+			ProjectID:        projectID.String(),
+			InstallationUUID: workshopID.String(),
+			Digest:           digest,
+			DataFingerprint:  domain.EmptyExtensionDataFingerprint(),
+		}); err != nil {
+			t.Fatalf("activating workshop startup: %v", err)
 		}
 
 		if err := lifecycle.Open(context.Background(), target); err != nil {
@@ -982,19 +1006,15 @@ end`, holdURL)
 		var logs bytes.Buffer
 		lifecycle.logger = slog.New(slog.NewTextHandler(&logs, nil))
 		target := canonicalProjectPath(t, filepath.Join(configDir, "broken.marasi"))
-		repository := openTestRepository(t, target)
-		if err := repository.UpdateExtensionLuaCodeByUUID(uuid.MustParse("01937d13-9632-7f84-add5-14ec2c2c7f43"), `this is not lua`); err != nil {
-			t.Fatalf("storing broken workshop: %v", err)
-		}
-		if err := repository.Close(); err != nil {
-			t.Fatalf("closing seeded project: %v", err)
+		if err := os.WriteFile(target, []byte("not a sqlite database"), 0600); err != nil {
+			t.Fatalf("writing corrupt project file: %v", err)
 		}
 
 		if err := lifecycle.Open(context.Background(), target); err == nil {
 			t.Fatal("\nwanted:\nopen to fail\ngot:\nnil")
 		}
 		got := logs.String()
-		for _, want := range []string{"level=ERROR", `msg="Failed to open project"`, "path=" + target, "preparing project extension workshop", "syntax error near is"} {
+		for _, want := range []string{"level=ERROR", `msg="Failed to open project"`, "path=" + target, "opening project"} {
 			if !strings.Contains(got, want) {
 				t.Fatalf("\nwanted:\nlog containing %q\ngot:\n%s", want, got)
 			}
