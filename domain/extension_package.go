@@ -64,16 +64,15 @@ const (
 // ExtensionPermission names one capability an extension package may request.
 type ExtensionPermission string
 
-// Known extension permission taxonomy values.
+// Known extension permission taxonomy values (symmetric 12-permission model).
 const (
-	PermissionHooksObserve   ExtensionPermission = "hooks:observe"
-	PermissionHooksModify    ExtensionPermission = "hooks:modify"
-	PermissionHooksDrop      ExtensionPermission = "hooks:drop"
-	PermissionHooksSkip      ExtensionPermission = "hooks:skip"
+	PermissionHooksRead      ExtensionPermission = "hooks:read"
+	PermissionHooksWrite     ExtensionPermission = "hooks:write"
 	PermissionTrafficRead    ExtensionPermission = "traffic:read"
 	PermissionTrafficWrite   ExtensionPermission = "traffic:write"
 	PermissionLogbookRead    ExtensionPermission = "logbook:read"
 	PermissionLogbookWrite   ExtensionPermission = "logbook:write"
+	PermissionLaunchpadRead  ExtensionPermission = "launchpad:read"
 	PermissionLaunchpadWrite ExtensionPermission = "launchpad:write"
 	PermissionScopeRead      ExtensionPermission = "scope:read"
 	PermissionScopeWrite     ExtensionPermission = "scope:write"
@@ -81,26 +80,112 @@ const (
 	PermissionUINavigate     ExtensionPermission = "ui:navigate"
 )
 
+// ExtensionPermissionInfo describes one capability in the extension permission
+// taxonomy, including its category, human-readable description, and whether
+// granting it warrants an exfiltration warning.
+type ExtensionPermissionInfo struct {
+	Key                 ExtensionPermission `json:"key"`
+	Category            string              `json:"category"`
+	Description         string              `json:"description"`
+	ExfiltrationWarning bool                `json:"exfiltration_warning"`
+}
+
+var extensionPermissionCatalog = []ExtensionPermissionInfo{
+	{
+		Key:                 PermissionHooksRead,
+		Category:            "hooks",
+		Description:         "Observe in-scope traffic in hooks and attach extension-scoped metadata and highlights.",
+		ExfiltrationWarning: false,
+	},
+	{
+		Key:                 PermissionHooksWrite,
+		Category:            "hooks",
+		Description:         "Modify, drop, or skip in-scope requests, responses, WebSocket messages, and stream messages in hooks.",
+		ExfiltrationWarning: true,
+	},
+	{
+		Key:                 PermissionTrafficRead,
+		Category:            "traffic",
+		Description:         "Read stored request/response pairs, metadata, and notes in the open project.",
+		ExfiltrationWarning: false,
+	},
+	{
+		Key:                 PermissionTrafficWrite,
+		Category:            "traffic",
+		Description:         "Update metadata, notes, and highlights on stored request/response pairs in the open project.",
+		ExfiltrationWarning: false,
+	},
+	{
+		Key:                 PermissionLogbookRead,
+		Category:            "logbook",
+		Description:         "Read test cases and findings in the open project.",
+		ExfiltrationWarning: false,
+	},
+	{
+		Key:                 PermissionLogbookWrite,
+		Category:            "logbook",
+		Description:         "Create, update, delete, and link test cases and findings in the open project.",
+		ExfiltrationWarning: false,
+	},
+	{
+		Key:                 PermissionLaunchpadRead,
+		Category:            "launchpad",
+		Description:         "Read launchpads and launchpad entries in the open project.",
+		ExfiltrationWarning: false,
+	},
+	{
+		Key:                 PermissionLaunchpadWrite,
+		Category:            "launchpad",
+		Description:         "Create, organize, and manage launchpads and launchpad entries in the open project.",
+		ExfiltrationWarning: false,
+	},
+	{
+		Key:                 PermissionScopeRead,
+		Category:            "scope",
+		Description:         "Inspect scope rules, default policy, and check whether URLs are in scope.",
+		ExfiltrationWarning: false,
+	},
+	{
+		Key:                 PermissionScopeWrite,
+		Category:            "scope",
+		Description:         "Add, update, and remove scope rules owned by this extension.",
+		ExfiltrationWarning: false,
+	},
+	{
+		Key:                 PermissionNetwork,
+		Category:            "network",
+		Description:         "Send outbound network requests and trigger live launches (excluding the control listener).",
+		ExfiltrationWarning: true,
+	},
+	{
+		Key:                 PermissionUINavigate,
+		Category:            "ui",
+		Description:         "Ask clients to navigate to views or items in the interface.",
+		ExfiltrationWarning: false,
+	},
+}
+
+// ExtensionPermissionCatalog returns a fresh copy of the canonical 12-key
+// extension permission catalog with metadata for each permission.
+func ExtensionPermissionCatalog() []ExtensionPermissionInfo {
+	return slices.Clone(extensionPermissionCatalog)
+}
+
+// LookupExtensionPermission returns the catalog metadata for p, if p belongs
+// to the known permission taxonomy.
+func LookupExtensionPermission(p ExtensionPermission) (ExtensionPermissionInfo, bool) {
+	for _, info := range extensionPermissionCatalog {
+		if info.Key == p {
+			return info, true
+		}
+	}
+	return ExtensionPermissionInfo{}, false
+}
+
 // ValidExtensionPermission reports whether p belongs to the known permission taxonomy.
 func ValidExtensionPermission(p ExtensionPermission) bool {
-	switch p {
-	case PermissionHooksObserve,
-		PermissionHooksModify,
-		PermissionHooksDrop,
-		PermissionHooksSkip,
-		PermissionTrafficRead,
-		PermissionTrafficWrite,
-		PermissionLogbookRead,
-		PermissionLogbookWrite,
-		PermissionLaunchpadWrite,
-		PermissionScopeRead,
-		PermissionScopeWrite,
-		PermissionNetwork,
-		PermissionUINavigate:
-		return true
-	default:
-		return false
-	}
+	_, ok := LookupExtensionPermission(p)
+	return ok
 }
 
 // ExtensionActionTarget names the entity a manifest action operates on.
@@ -146,6 +231,8 @@ var (
 	ErrInvalidPackageDigest = errors.New("invalid package digest")
 	// ErrInvalidSecretKey means a secret key violates the key grammar.
 	ErrInvalidSecretKey = errors.New("invalid secret key")
+	// ErrInvalidRouteName means an extension route name violates the route name grammar.
+	ErrInvalidRouteName = errors.New("invalid extension route name")
 	// ErrInvalidExtensionArchive means a .marasi-ext archive is malformed or violates safety rules.
 	ErrInvalidExtensionArchive = errors.New("invalid extension archive")
 	// ErrExtensionArchiveTooLarge means an archive or one of its files exceeds size limits.
@@ -161,6 +248,7 @@ var (
 var (
 	packageIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}/[a-z0-9][a-z0-9._-]{0,63}$`)
 	secretKeyPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	routeNamePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
 	digestPattern    = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
@@ -207,6 +295,35 @@ func ValidateSecretKey(key string) error {
 		return fmt.Errorf("%w: %q", ErrInvalidSecretKey, key)
 	}
 	return nil
+}
+
+// ValidateExtensionRouteName validates an extension route name against
+// ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$.
+func ValidateExtensionRouteName(name string) error {
+	if !routeNamePattern.MatchString(name) {
+		return fmt.Errorf("%w: %q", ErrInvalidRouteName, name)
+	}
+	return nil
+}
+
+// ExtensionValidationDiagnostic describes one structured error or warning
+// emitted when validating an extension package.
+type ExtensionValidationDiagnostic struct {
+	File    string `json:"file"`
+	Line    int    `json:"line,omitempty"`
+	Column  int    `json:"column,omitempty"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// ExtensionValidationResult is the structured outcome of dry-run validating
+// an extension package.
+type ExtensionValidationResult struct {
+	Valid    bool                            `json:"valid"`
+	Digest   string                          `json:"digest,omitempty"`
+	Index    *ExtensionIndex                 `json:"index,omitempty"`
+	Errors   []ExtensionValidationDiagnostic `json:"errors"`
+	Warnings []ExtensionValidationDiagnostic `json:"warnings"`
 }
 
 // ExtensionAction declares one user-invocable action in manifest.json.
@@ -518,9 +635,8 @@ func ValidateExtensionManifest(manifest ExtensionManifest) error {
 		if !ValidExtensionActionTarget(action.On) {
 			return fmt.Errorf("%w: action %q has invalid target %q", ErrInvalidExtensionManifest, action.ID, action.On)
 		}
-		trimmedRoute := strings.TrimSpace(action.Route)
-		if trimmedRoute == "" || trimmedRoute != action.Route {
-			return fmt.Errorf("%w: action %q route must be non-empty and trimmed", ErrInvalidExtensionManifest, action.ID)
+		if err := ValidateExtensionRouteName(action.Route); err != nil {
+			return fmt.Errorf("%w: action %q has %v", ErrInvalidExtensionManifest, action.ID, err)
 		}
 	}
 
@@ -577,9 +693,8 @@ func ParseExtensionIndex(raw []byte) (ExtensionIndex, error) {
 	}
 	slices.Sort(routeNames)
 	for _, name := range routeNames {
-		trimmed := strings.TrimSpace(name)
-		if trimmed == "" || trimmed != name {
-			return ExtensionIndex{}, fmt.Errorf("%w: route name must be non-empty and trimmed", ErrInvalidExtensionIndex)
+		if err := ValidateExtensionRouteName(name); err != nil {
+			return ExtensionIndex{}, fmt.Errorf("%w: %v", ErrInvalidExtensionIndex, err)
 		}
 		if err := ensureJSONObject(idx.Routes[name]); err != nil {
 			return ExtensionIndex{}, fmt.Errorf("%w: route %q entry must be a JSON object", ErrInvalidExtensionIndex, name)

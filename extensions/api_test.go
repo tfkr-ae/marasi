@@ -126,6 +126,7 @@ func TestReferenceCallsUseColon(t *testing.T) {
 	ext, _ := setupTestExtension(t, "")
 	calls := []string{
 		`assert(marasi.strings:upper("abc") == "ABC")`,
+		`assert(marasi.regex:match("^a+$", "aaa") == true)`,
 		`assert(marasi.encoding.hex:encode("a") == "61")`,
 		`assert(marasi.crypto:md5("a") == "0cc175b9c0f1b6a831c399e269772661")`,
 		`assert(type(marasi.utils:uuid()) == "string")`,

@@ -343,12 +343,12 @@ func TestPhase2ReviewRegressions(t *testing.T) {
 		server, lifecycle, _, _ := newProjectOpenServer(t)
 
 		zipV1 := buildExtensionZip(t, map[string]string{
-			"manifest.json": `{"id":"tfkr/racy","name":"Racy V1","version":"1.0.0","permissions":["hooks:observe"]}`,
+			"manifest.json": `{"id":"tfkr/racy","name":"Racy V1","version":"1.0.0","permissions":["hooks:read"]}`,
 			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
 			"hooks.lua":     `function processRequest(req) end`,
 		})
 		zipV2 := buildExtensionZip(t, map[string]string{
-			"manifest.json": `{"id":"tfkr/racy","name":"Racy V2","version":"2.0.0","permissions":["hooks:observe"]}`,
+			"manifest.json": `{"id":"tfkr/racy","name":"Racy V2","version":"2.0.0","permissions":["hooks:read"]}`,
 			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
 			"hooks.lua":     `function processRequest(req) local _ = req:path() end`,
 		})
@@ -437,7 +437,7 @@ func TestPhase2ReviewRegressions(t *testing.T) {
 		server, lifecycle, _, _ := newProjectOpenServer(t)
 
 		pkgZip := buildExtensionZip(t, map[string]string{
-			"manifest.json": `{"id":"tfkr/guarddel","name":"GuardDel","version":"1.0.0","permissions":["hooks:observe"]}`,
+			"manifest.json": `{"id":"tfkr/guarddel","name":"GuardDel","version":"1.0.0","permissions":["hooks:read"]}`,
 			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
 			"hooks.lua":     `function processRequest(req) end`,
 		})

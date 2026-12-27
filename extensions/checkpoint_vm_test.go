@@ -92,17 +92,27 @@ func TestCheckpointPredicateVMContract(t *testing.T) {
 	// 2. marasi table: pure helpers only (strings, encoding, crypto, pure utils minus sleep).
 	wantMarasiFuncs := map[string]bool{
 		// marasi.strings
-		"marasi.strings:upper":      true,
-		"marasi.strings:lower":      true,
-		"marasi.strings:reverse":    true,
-		"marasi.strings:len":        true,
-		"marasi.strings:replace":    true,
-		"marasi.strings:contains":   true,
-		"marasi.strings:has_prefix": true,
-		"marasi.strings:has_suffix": true,
-		"marasi.strings:split":      true,
-		"marasi.strings:trim":       true,
-		"marasi.strings:substring":  true,
+		"marasi.strings:upper":       true,
+		"marasi.strings:lower":       true,
+		"marasi.strings:reverse":     true,
+		"marasi.strings:len":         true,
+		"marasi.strings:replace":     true,
+		"marasi.strings:contains":    true,
+		"marasi.strings:has_prefix":  true,
+		"marasi.strings:has_suffix":  true,
+		"marasi.strings:split":       true,
+		"marasi.strings:trim":        true,
+		"marasi.strings:substring":   true,
+		"marasi.strings:index":       true,
+		"marasi.strings:last_index":  true,
+		"marasi.strings:join":        true,
+		"marasi.strings:trim_prefix": true,
+		"marasi.strings:trim_suffix": true,
+		"marasi.strings:repeat":      true,
+		"marasi.strings:format":      true,
+		// marasi.regex
+		"marasi.regex:compile": true,
+		"marasi.regex:match":   true,
 		// marasi.encoding
 		"marasi.encoding.base64:encode": true,
 		"marasi.encoding.base64:decode": true,
@@ -187,6 +197,10 @@ func TestCheckpointPredicateVMContract(t *testing.T) {
 		"cookie": {
 			"name", "value", "domain", "path", "expires", "secure", "http_only",
 			"max_age", "same_site", "serialize",
+		},
+		"regexp": {
+			"match", "is_anchored_match", "find_submatch_indices", "find_named_submatch",
+			"find_all", "replace", "split", "pattern", "find", "find_submatch", "find_all_submatches",
 		},
 	}
 
@@ -273,8 +287,13 @@ func TestCheckpointRuntime_PredicatesAndIsolation(t *testing.T) {
 				local digest = marasi.crypto:sha256(data.token)
 				local u = marasi.utils:url("https://example.com/check?flag=yes")
 				local c = marasi.utils:cookie("sid", "123")
+				local re = marasi.regex:compile("^/admin/[a-z]+$")
+				local formatted = marasi.strings:format("%s:%d", marasi.strings:trim_prefix(req:path(), "/"), marasi.strings:index(req:path(), "users"))
 				return req:method() == "POST"
 					and marasi.strings:contains(req:path(), "/admin")
+					and re:match(req:path())
+					and marasi.regex:match("^[a-f0-9]{64}$", digest)
+					and formatted == "admin/users:7"
 					and req:headers():get("X-Test") == "ok"
 					and u:get_param("flag") == "yes"
 					and c:value() == "123"

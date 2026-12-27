@@ -533,7 +533,7 @@ func RegisterRegexType(extension *Runtime) {
 		return 1
 	}})
 
-	RegisterType(extension, "regexp", "A compiled Go regular expression. No Lua function returns one yet.", funcs, func(l *lua.State) int {
+	RegisterType(extension, "regexp", "A compiled Go RE2 regular expression returned by marasi.regex:compile.", funcs, func(l *lua.State) int {
 		re := lua.CheckUserData(l, 1, "regexp").(*regexp.Regexp)
 		l.PushString(fmt.Sprintf("Regexp { Pattern: %s, Subexpressions: %d }", re.String(), re.NumSubexp()))
 		return 1

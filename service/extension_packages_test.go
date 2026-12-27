@@ -190,7 +190,7 @@ func TestExtensionOpenTrustQuarantineAndAutoInclude(t *testing.T) {
 		}
 
 		trustedZip := buildExtensionZip(t, map[string]string{
-			"manifest.json": `{"id":"tfkr/auto-trusted","name":"Auto Trusted","version":"1.0.0","permissions":["hooks:observe"]}`,
+			"manifest.json": `{"id":"tfkr/auto-trusted","name":"Auto Trusted","version":"1.0.0","permissions":["hooks:read"]}`,
 			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
 			"hooks.lua":     `function processRequest(req) end`,
 		})
@@ -308,7 +308,7 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 
 		// Install v1 into library.
 		zipV1 := buildExtensionZip(t, map[string]string{
-			"manifest.json": `{"id":"tfkr/helper","name":"Helper","version":"1.0.0","description":"v1","author":"TFKR","permissions":["hooks:observe","traffic:read"]}`,
+			"manifest.json": `{"id":"tfkr/helper","name":"Helper","version":"1.0.0","description":"v1","author":"TFKR","permissions":["hooks:read","traffic:read"]}`,
 			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
 			"hooks.lua":     `function processRequest(req) req:headers():set("X-Helper", "v1") end`,
 			"assets/app.js": `console.log("v1");`,
@@ -366,7 +366,7 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 		}
 		var approved extDetailDTO
 		decodeResponse(t, approveResp, &approved)
-		wantToken := domain.ComputeExtensionToken(libV1.Digest, []domain.ExtensionPermission{domain.PermissionHooksObserve, domain.PermissionTrafficRead})
+		wantToken := domain.ComputeExtensionToken(libV1.Digest, []domain.ExtensionPermission{domain.PermissionHooksRead, domain.PermissionTrafficRead})
 		if approved.Status != domain.ExtensionStatusEnabled || approved.TrustReason != "" || approved.ExtensionToken != wantToken {
 			t.Fatalf("\nwanted:\nenabled token=%s\ngot:\n%+v", wantToken, approved)
 		}
@@ -405,7 +405,7 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 
 		// Replace package in library with v2 (different digest).
 		zipV2 := buildExtensionZip(t, map[string]string{
-			"manifest.json": `{"id":"tfkr/helper","name":"Helper","version":"2.0.0","description":"v2","author":"TFKR","permissions":["hooks:observe","traffic:read","network"]}`,
+			"manifest.json": `{"id":"tfkr/helper","name":"Helper","version":"2.0.0","description":"v2","author":"TFKR","permissions":["hooks:read","traffic:read","network"]}`,
 			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
 			"hooks.lua":     `function processRequest(req) req:headers():set("X-Helper", "v2") end`,
 			"assets/app.js": `console.log("v2");`,
@@ -486,7 +486,7 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 
 		// Build a package, install & approve it in project A so its digest is trusted.
 		pkgZip := buildExtensionZip(t, map[string]string{
-			"manifest.json": `{"id":"tfkr/shared","name":"Shared Tool","version":"1.0.0","permissions":["hooks:observe"]}`,
+			"manifest.json": `{"id":"tfkr/shared","name":"Shared Tool","version":"1.0.0","permissions":["hooks:read"]}`,
 			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
 			"hooks.lua":     `function processRequest(req) end`,
 		})
@@ -596,7 +596,7 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 
 		// Install and approve a package on Instance 1.
 		pkgZip := buildExtensionZip(t, map[string]string{
-			"manifest.json": `{"id":"tfkr/revocable","name":"Revocable","version":"1.0.0","permissions":["hooks:observe"]}`,
+			"manifest.json": `{"id":"tfkr/revocable","name":"Revocable","version":"1.0.0","permissions":["hooks:read"]}`,
 			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
 			"hooks.lua":     `function processRequest(req) end`,
 		})
