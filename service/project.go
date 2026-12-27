@@ -20,6 +20,7 @@ import (
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/extensions"
 	"github.com/tfkr-ae/marasi/internal/filelock"
+	"github.com/tfkr-ae/marasi/localstore"
 	"github.com/tfkr-ae/marasi/report"
 	"github.com/tfkr-ae/marasi/scope"
 	"github.com/tfkr-ae/marasi/wordlist"
@@ -85,6 +86,7 @@ type ProjectLifecycle struct {
 	// globalScope merges the machine's global scope rules into each
 	// project it opens.
 	globalScope      *globalScope
+	localStore       *localStoreHandle
 	armoryRunUpdated func(*domain.ArmoryRun)
 	// armoryFailedAttemptRecorded announces each failed attempt a run stores.
 	armoryFailedAttemptRecorded func(*domain.ArmoryFailedAttempt)
@@ -115,6 +117,7 @@ func NewProjectLifecycle(proxy *marasi.Proxy, configDir string, wordlists wordli
 		lock:             acquireProjectOwnership,
 		gate:             newProjectGate(),
 		globalScope:      newGlobalScope(configDir),
+		localStore:       newLocalStoreHandle(configDir),
 	}
 	lifecycle.prepare = lifecycle.prepareProject
 	lifecycle.jobBatch = runJobBatch
@@ -416,7 +419,14 @@ func (lifecycle *ProjectLifecycle) Admit(ctx context.Context) (func(), error) {
 	return release, err
 }
 
-// Shutdown flushes, closes, and releases the open project.
+// LocalStore returns the instance machine's local SQLite store (configDir/marasi.db),
+// opening it on first use.
+func (lifecycle *ProjectLifecycle) LocalStore(ctx context.Context) (*localstore.Store, error) {
+	return lifecycle.localStore.get(ctx)
+}
+
+// Shutdown flushes, closes, and releases the open project and closes the
+// machine-local store if opened.
 func (lifecycle *ProjectLifecycle) Shutdown() error {
 	// Interrupt before taking mu: an open may be waiting for running Lua.
 	lifecycle.cancelExecution()
@@ -424,13 +434,13 @@ func (lifecycle *ProjectLifecycle) Shutdown() error {
 	defer lifecycle.mu.Unlock()
 	project := lifecycle.openProject()
 	if project == nil {
-		return nil
+		return lifecycle.localStore.close()
 	}
 	lifecycle.proxy.InterruptLaunches()
 	lifecycle.proxy.CloseLaunchConnections(domain.LaunchConnectionReasonInterrupted)
 	unblock, err := lifecycle.gate.block(context.Background(), nil)
 	if err != nil {
-		return err
+		return errors.Join(err, lifecycle.localStore.close())
 	}
 	defer unblock()
 	flushErr := lifecycle.proxy.CloseLiveTrafficAndFlush()
@@ -438,7 +448,8 @@ func (lifecycle *ProjectLifecycle) Shutdown() error {
 	if cleanupErr == nil {
 		lifecycle.setOpen(nil)
 	}
-	return errors.Join(flushErr, cleanupErr)
+	localStoreErr := lifecycle.localStore.close()
+	return errors.Join(flushErr, cleanupErr, localStoreErr)
 }
 
 // projectRelease is an open project given up for a restart. Until reopen or
