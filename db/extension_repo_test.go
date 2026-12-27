@@ -10,8 +10,7 @@ import (
 )
 
 var (
-	checkpointID = uuid.MustParse("01937d13-9632-75b1-9e73-c5129b06fa8c")
-	workshopID   = uuid.MustParse("01937d13-9632-7f84-add5-14ec2c2c7f43")
+	workshopID = uuid.MustParse("01937d13-9632-7f84-add5-14ec2c2c7f43")
 )
 
 func TestExtensionRepo_GetExtensionByUUID(t *testing.T) {
@@ -242,15 +241,12 @@ func TestExtensionRepo_GetExtensionsOrdering(t *testing.T) {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
 
-		if len(extensions) != 2 {
-			t.Fatalf("\nwanted:\n2\ngot:\n%d", len(extensions))
+		if len(extensions) != 1 {
+			t.Fatalf("\nwanted:\n1\ngot:\n%d", len(extensions))
 		}
 
-		if extensions[0].ID != checkpointID || extensions[0].Name != "checkpoint" {
-			t.Fatalf("\nwanted:\nindex 0 to be checkpoint\ngot:\n%v", extensions[0].Name)
-		}
-		if extensions[1].ID != workshopID || extensions[1].Name != "workshop" {
-			t.Fatalf("\nwanted:\nindex 1 to be workshop\ngot:\n%v", extensions[1].Name)
+		if extensions[0].ID != workshopID || extensions[0].Name != "workshop" {
+			t.Fatalf("\nwanted:\nindex 0 to be workshop\ngot:\n%v", extensions[0].Name)
 		}
 	})
 
@@ -280,15 +276,15 @@ func TestExtensionRepo_GetExtensionsOrdering(t *testing.T) {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
 
-		if len(extensions) != 3 {
-			t.Fatalf("\nwanted:\n3\ngot:\n%d", len(extensions))
+		if len(extensions) != 2 {
+			t.Fatalf("\nwanted:\n2\ngot:\n%d", len(extensions))
 		}
 
 		if extensions[0].ID != newExt.ID || extensions[0].Name != newExt.Name {
 			t.Fatalf("\nwanted:\nindex 0 to be Marasi Test Extension\ngot:\n%v", extensions[0].Name)
 		}
-		if extensions[1].ID != checkpointID || extensions[1].Name != "checkpoint" {
-			t.Fatalf("\nwanted:\nindex 1 to be checkpoint\ngot:\n%v", extensions[1].Name)
+		if extensions[1].ID != workshopID || extensions[1].Name != "workshop" {
+			t.Fatalf("\nwanted:\nindex 1 to be workshop\ngot:\n%v", extensions[1].Name)
 		}
 	})
 }

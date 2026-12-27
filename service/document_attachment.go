@@ -47,7 +47,7 @@ type documentAttachmentDeletedEvent struct {
 // attachment routes on the project gate.
 func addDocumentAttachmentRoutes(mux routeMux, projects *ProjectLifecycle, proxy *marasi.Proxy, events *eventBroadcaster) {
 	mux.HandleFunc("GET /documents/{owner_type}/{owner_id}/{id}/attachments", func(w http.ResponseWriter, r *http.Request) {
-		repo, owner, docID, ok := prepareDocumentItemRequest(w, r, proxy, false)
+		repo, owner, docID, ok := prepareDocumentItemRequest(w, r, projects, proxy, false)
 		if !ok {
 			return
 		}
@@ -60,7 +60,7 @@ func addDocumentAttachmentRoutes(mux routeMux, projects *ProjectLifecycle, proxy
 	})
 
 	mux.HandleFunc("POST /documents/{owner_type}/{owner_id}/{id}/attachments", func(w http.ResponseWriter, r *http.Request) {
-		repo, owner, docID, ok := prepareDocumentItemRequest(w, r, proxy, true)
+		repo, owner, docID, ok := prepareDocumentItemRequest(w, r, projects, proxy, true)
 		if !ok {
 			return
 		}
@@ -109,7 +109,7 @@ func addDocumentAttachmentRoutes(mux routeMux, projects *ProjectLifecycle, proxy
 	})
 
 	mux.HandleFunc("GET /documents/{owner_type}/{owner_id}/{id}/attachments/{attachment_id}", func(w http.ResponseWriter, r *http.Request) {
-		repo, owner, docID, attID, ok := prepareDocumentAttachmentRequest(w, r, proxy, false)
+		repo, owner, docID, attID, ok := prepareDocumentAttachmentRequest(w, r, projects, proxy, false)
 		if !ok {
 			return
 		}
@@ -122,7 +122,7 @@ func addDocumentAttachmentRoutes(mux routeMux, projects *ProjectLifecycle, proxy
 	})
 
 	mux.HandleFunc("GET /documents/{owner_type}/{owner_id}/{id}/attachments/{attachment_id}/content", func(w http.ResponseWriter, r *http.Request) {
-		repo, owner, docID, attID, ok := prepareDocumentAttachmentRequest(w, r, proxy, false)
+		repo, owner, docID, attID, ok := prepareDocumentAttachmentRequest(w, r, projects, proxy, false)
 		if !ok {
 			return
 		}
@@ -147,7 +147,7 @@ func addDocumentAttachmentRoutes(mux routeMux, projects *ProjectLifecycle, proxy
 	})
 
 	mux.HandleFunc("DELETE /documents/{owner_type}/{owner_id}/{id}/attachments/{attachment_id}", func(w http.ResponseWriter, r *http.Request) {
-		repo, owner, docID, attID, ok := prepareDocumentAttachmentRequest(w, r, proxy, true)
+		repo, owner, docID, attID, ok := prepareDocumentAttachmentRequest(w, r, projects, proxy, true)
 		if !ok {
 			return
 		}
@@ -174,8 +174,8 @@ func addDocumentAttachmentRoutes(mux routeMux, projects *ProjectLifecycle, proxy
 	})
 }
 
-func prepareDocumentAttachmentRequest(w http.ResponseWriter, r *http.Request, proxy *marasi.Proxy, writable bool) (domain.DocumentRepository, domain.DocumentOwner, uuid.UUID, uuid.UUID, bool) {
-	repo, owner, docID, ok := prepareDocumentItemRequest(w, r, proxy, writable)
+func prepareDocumentAttachmentRequest(w http.ResponseWriter, r *http.Request, projects *ProjectLifecycle, proxy *marasi.Proxy, writable bool) (domain.DocumentRepository, domain.DocumentOwner, uuid.UUID, uuid.UUID, bool) {
+	repo, owner, docID, ok := prepareDocumentItemRequest(w, r, projects, proxy, writable)
 	if !ok {
 		return nil, domain.DocumentOwner{}, uuid.Nil, uuid.Nil, false
 	}

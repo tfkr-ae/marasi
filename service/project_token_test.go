@@ -18,7 +18,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
-	"github.com/tfkr-ae/marasi/domain"
 )
 
 func TestProjectTokenExposure(t *testing.T) {
@@ -462,21 +461,6 @@ func TestProjectTokenCheckpointSettlementRoutes(t *testing.T) {
 
 	installCheckpoint := func(t *testing.T, proxy *marasi.Proxy) {
 		t.Helper()
-		if err := proxy.WithOptions(marasi.WithExtension(&domain.Extension{
-			Name:    "checkpoint",
-			ID:      uuid.MustParse("01937d13-9632-75b1-9e73-c5129b06fa8c"),
-			Enabled: true,
-			LuaContent: `
-				function interceptRequest(request)
-					return false
-				end
-				function interceptResponse(response)
-					return false
-				end
-			`,
-		})); err != nil {
-			t.Fatalf("loading checkpoint: %v", err)
-		}
 		proxy.SetIntercept(true)
 	}
 

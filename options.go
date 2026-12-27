@@ -49,6 +49,7 @@ type RepositoryProvider interface {
 	domain.ScopeRepository
 	domain.DocumentRepository
 	domain.ProjectRepository
+	domain.CheckpointRepository
 	io.Closer
 	// RefreshStatisticsIfDue refreshes the planner statistics when captures
 	// have marked them due (docs/adr/2026-10-14-traffic-lists-sort-by-any-ledger-column.md). The database writer calls it when idle.
@@ -134,6 +135,26 @@ func WithConfigDir(appConfigDir string) func(*Proxy) error {
 
 		proxy.Config.DesktopOS = runtime.GOOS
 		proxy.Config.ConfigDir = appConfigDir
+		return nil
+	}
+}
+
+// WithCheckpoint loads a dedicated isolated Checkpoint predicate runtime into the proxy.
+func WithCheckpoint(cfg domain.CheckpointConfig) func(*Proxy) error {
+	return func(proxy *Proxy) error {
+		rt := extensions.NewCheckpointRuntime(cfg)
+		if err := rt.Load(context.Background()); err != nil {
+			return fmt.Errorf("loading checkpoint script: %w", err)
+		}
+		proxy.SetCheckpointRuntime(rt)
+		return nil
+	}
+}
+
+// WithCheckpointRuntime attaches a pre-configured isolated Checkpoint predicate runtime to the proxy.
+func WithCheckpointRuntime(rt *extensions.CheckpointRuntime) func(*Proxy) error {
+	return func(proxy *Proxy) error {
+		proxy.SetCheckpointRuntime(rt)
 		return nil
 	}
 }
@@ -458,6 +479,7 @@ func WithDefaultRepositories(repo RepositoryProvider) func(*Proxy) error {
 			WithProtoSchemaRepository(repo),
 			WithDocumentRepository(repo),
 			WithProjectRepository(repo),
+			WithCheckpointRepository(repo),
 			WithDBCloser(repo),
 		)
 	}
@@ -592,6 +614,14 @@ func WithDocumentRepository(repo domain.DocumentRepository) func(*Proxy) error {
 func WithProjectRepository(repo domain.ProjectRepository) func(*Proxy) error {
 	return func(proxy *Proxy) error {
 		proxy.ProjectRepo = repo
+		return nil
+	}
+}
+
+// WithCheckpointRepository injects the Checkpoint configuration repository implementation.
+func WithCheckpointRepository(repo domain.CheckpointRepository) func(*Proxy) error {
+	return func(proxy *Proxy) error {
+		proxy.CheckpointRepo = repo
 		return nil
 	}
 }

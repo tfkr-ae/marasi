@@ -95,6 +95,9 @@ func addExtensionPackageRoutes(mux routeMux, raw *http.ServeMux, projects *Proje
 		if !ok {
 			return
 		}
+		if projects == nil && !checkRequestExtensionToken(nil, proxy, id, w, r) {
+			return
+		}
 		detail, err := getExtensionInstallationDetail(r.Context(), projects, proxy, id)
 		if err != nil {
 			writeExtensionPackageError(w, r, err)
@@ -705,6 +708,10 @@ func buildExtensionInstallationSummary(ext *domain.Extension, st extensionEvalSt
 	if ext.PackageID != nil {
 		packageID = *ext.PackageID
 	}
+	var extensionToken string
+	if st.Status == domain.ExtensionStatusEnabled {
+		extensionToken = st.ExtensionToken
+	}
 	summary := extensionInstallationSummary{
 		ID:                 ext.ID,
 		Name:               ext.Name,
@@ -718,7 +725,7 @@ func buildExtensionInstallationSummary(ext *domain.Extension, st extensionEvalSt
 		TrustReason:        st.TrustReason,
 		Enabled:            ext.Enabled,
 		Digest:             st.Digest,
-		ExtensionToken:     st.ExtensionToken,
+		ExtensionToken:     extensionToken,
 		Permissions:        st.Permissions,
 		GrantedPermissions: st.GrantedPermissions,
 		ErrorCode:          st.ErrorCode,

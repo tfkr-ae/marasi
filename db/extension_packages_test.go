@@ -66,8 +66,8 @@ func TestExtensionPackagesMigration(t *testing.T) {
 		if err != nil {
 			t.Fatalf("listing extensions after 00049: %v", err)
 		}
-		if len(exts) < 2 {
-			t.Fatalf("\nwanted:\nseeded built-in extensions preserved\ngot:\n%d", len(exts))
+		if len(exts) != 1 || exts[0].Name != "workshop" {
+			t.Fatalf("\nwanted:\nseeded workshop extension preserved (checkpoint extracted to checkpoint_config)\ngot:\n%d", len(exts))
 		}
 		for _, ext := range exts {
 			if ext.State != domain.ExtensionStateInstalled {

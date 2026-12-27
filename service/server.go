@@ -183,7 +183,7 @@ func NewServer(proxy *marasi.Proxy, listener ListenerLifecycle, projects *Projec
 		server.Close()
 		stop()
 	}
-	addRoutes(mux, projects, server.RunID, proxy, chrome, events, server.serveStatus, server.serveRestart, server.exit)
+	addRoutes(mux, projects, server.RunID, proxy, chrome, events, localStore, server.serveStatus, server.serveRestart, server.exit)
 	listenerMux := http.NewServeMux()
 	listenerMux.HandleFunc("/status", server.serveListenerStatus)
 	listenerMux.HandleFunc("/start", server.serveListenerStart)

@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
@@ -225,21 +224,6 @@ func TestProjectOpen(t *testing.T) {
 
 	t.Run("should wait for interception that begins during handoff", func(t *testing.T) {
 		server, lifecycle, dir, current := newProjectOpenServer(t)
-		if err := lifecycle.proxy.WithOptions(marasi.WithExtension(&domain.Extension{
-			Name:    "checkpoint",
-			ID:      uuid.MustParse("01937d13-9632-75b1-9e73-c5129b06fa8c"),
-			Enabled: true,
-			LuaContent: `
-				function interceptRequest(request)
-					return false
-				end
-				function interceptResponse(response)
-					return false
-				end
-			`,
-		})); err != nil {
-			t.Fatalf("loading checkpoint: %v", err)
-		}
 		lifecycle.proxy.SetIntercept(true)
 		target := canonicalProjectPath(t, filepath.Join(dir, "during-handoff.marasi"))
 		release, _, err := lifecycle.Admit(context.Background())
@@ -279,7 +263,7 @@ func TestProjectOpen(t *testing.T) {
 		}()
 		select {
 		case response := <-dropResult:
-			assertControlAPIResponse(t, response, http.StatusOK, `{"items":[],"intercept":true,"websocket_intercept":false,"stream_intercept":false}`+"\n")
+			assertControlAPIResponse(t, response, http.StatusOK, `{"items":[],"intercept":true,"websocket_intercept":false,"stream_intercept":false,"enabled":true,"script_status":"ready"}`+"\n")
 		case <-time.After(30 * time.Second):
 			t.Fatal("response drop waited for project handoff")
 		}
