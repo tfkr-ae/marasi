@@ -86,6 +86,18 @@ func pairsInProject(t *testing.T, path string) int {
 	return counts.Pairs
 }
 
+// projectIDInProject opens the project at path and returns its persistent project_id.
+func projectIDInProject(t *testing.T, path string) uuid.UUID {
+	t.Helper()
+	repository := openTestRepository(t, path)
+	defer repository.Close()
+	id, err := repository.GetProjectID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
 // newProjectManageServer is newProjectOpenServer with its projects
 // directory created. It returns the server, the projects directory and the
 // open project, which is outside the projects directory.
@@ -200,6 +212,22 @@ func TestProjectRename(t *testing.T) {
 			t.Fatalf("\nwanted:\nthe target kept\ngot:\n%v", err)
 		}
 	})
+
+	t.Run("should preserve project_id unchanged across rename", func(t *testing.T) {
+		server, _, projectsDir, _ := newProjectManageServer(t)
+		alpha := filepath.Join(projectsDir, "alpha.marasi")
+		writeProjectWithPairs(t, alpha, 1)
+		wantID := projectIDInProject(t, alpha)
+
+		response := requestControlAPI(server, http.MethodPost, "/project/rename", `{"name":"alpha","new_name":"beta"}`)
+		if response.Code != http.StatusOK {
+			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", response.Code, response.Body.String())
+		}
+		beta := filepath.Join(projectsDir, "beta.marasi")
+		if gotID := projectIDInProject(t, beta); gotID != wantID {
+			t.Fatalf("\nwanted:\nproject_id %s preserved\ngot:\n%s", wantID, gotID)
+		}
+	})
 }
 
 func TestProjectDuplicate(t *testing.T) {
@@ -250,6 +278,29 @@ func TestProjectDuplicate(t *testing.T) {
 		}
 		if pairs := pairsInProject(t, duplicate); pairs != 3 {
 			t.Fatalf("\nwanted:\n3 pairs\ngot:\n%d", pairs)
+		}
+	})
+
+	t.Run("should mint a fresh project_id in the duplicated project", func(t *testing.T) {
+		server, _, projectsDir, _ := newProjectManageServer(t)
+		source := filepath.Join(projectsDir, "source.marasi")
+		writeProjectWithPairs(t, source, 2)
+		sourceID := projectIDInProject(t, source)
+
+		response := requestControlAPI(server, http.MethodPost, "/project/duplicate", `{"name":"source","new_name":"copy"}`)
+		if response.Code != http.StatusOK {
+			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", response.Code, response.Body.String())
+		}
+		duplicate := filepath.Join(projectsDir, "copy.marasi")
+		if names := dirNames(t, projectsDir); !slices.Equal(names, []string{"copy.marasi", "source.marasi"}) {
+			t.Fatalf("\nwanted:\nno sidecar files beside duplicate\ngot:\n%v", names)
+		}
+		duplicateID := projectIDInProject(t, duplicate)
+		if duplicateID == uuid.Nil || duplicateID.Version() != 7 || duplicateID == sourceID {
+			t.Fatalf("\nwanted:\nfresh UUIDv7 distinct from source %s\ngot:\n%s (version %d)", sourceID, duplicateID, duplicateID.Version())
+		}
+		if afterSourceID := projectIDInProject(t, source); afterSourceID != sourceID {
+			t.Fatalf("\nwanted:\nsource project_id %s unchanged\ngot:\n%s", sourceID, afterSourceID)
 		}
 	})
 }

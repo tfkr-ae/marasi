@@ -60,6 +60,8 @@ type Server struct {
 	interfaces func() ([]hostInterface, error)
 	// runID identifies the process serving this instance; see RunID.
 	runID string
+	// exportTempDir overrides os.TempDir for project export staging files in tests.
+	exportTempDir string
 }
 
 // RunID identifies the process serving this instance. Every Server in one
@@ -180,6 +182,7 @@ func NewServer(proxy *marasi.Proxy, listener ListenerLifecycle, projects *Projec
 	projectMux.HandleFunc("/rename", server.serveProjectRename)
 	projectMux.HandleFunc("/duplicate", server.serveProjectDuplicate)
 	projectMux.HandleFunc("/delete", server.serveProjectDelete)
+	admittingMux{ServeMux: projectMux, projects: projects}.HandleFunc("/export", server.serveProjectExport)
 	mux.Handle("/project/", http.StripPrefix("/project", projectMux))
 	mux.HandleFunc("/events", server.serveEvents)
 	addUpdateRoutes(mux, server)

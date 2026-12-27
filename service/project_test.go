@@ -449,7 +449,7 @@ end`, holdURL)
 		if lifecycle.Path() != second {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%s", second, lifecycle.Path())
 		}
-		if proxy.TrafficRepo == oldRepository || any(proxy.TrafficRepo) != any(proxy.ConfigRepo) || any(proxy.TrafficRepo) != any(proxy.WaypointRepo) || any(proxy.TrafficRepo) != any(proxy.ReportingRepo) || any(proxy.TrafficRepo) != any(proxy.DocumentRepo) {
+		if proxy.TrafficRepo == oldRepository || any(proxy.TrafficRepo) != any(proxy.ConfigRepo) || any(proxy.TrafficRepo) != any(proxy.WaypointRepo) || any(proxy.TrafficRepo) != any(proxy.ReportingRepo) || any(proxy.TrafficRepo) != any(proxy.DocumentRepo) || any(proxy.TrafficRepo) != any(proxy.ProjectRepo) {
 			t.Fatal("\nwanted:\nall repositories replaced together\ngot:\nmixed project repositories")
 		}
 		if proxy.Scope == nil || proxy.Waypoints == nil || proxy.Armory == nil || proxy.ReportGenerator == nil {

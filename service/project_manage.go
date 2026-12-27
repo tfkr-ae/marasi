@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -418,7 +420,14 @@ func copyProjectInto(entry projectEntry, staging, newBase string) error {
 		}
 		source = filepath.Join(entry.dir, staging, sourceBase)
 	}
-	return db.SnapshotProject(source, filepath.Join(entry.dir, staging, newBase))
+	destination := filepath.Join(entry.dir, staging, newBase)
+	if err := db.SnapshotProject(source, destination); err != nil {
+		return err
+	}
+	if _, err := db.ResetProjectID(destination); err != nil {
+		return fmt.Errorf("copying project: %w", err)
+	}
+	return nil
 }
 
 // DeleteProject deletes the project at entry: its -wal and -shm files, then
@@ -620,4 +629,90 @@ func (s *Server) serveProjectDelete(w http.ResponseWriter, r *http.Request) {
 	result := projectActionResult{Name: entry.name(), Project: entry.project}
 	s.events.publish("project.deleted", result)
 	writeJSON(w, r, http.StatusOK, result)
+}
+
+// serveProjectExport serves GET /project/export (admitted, read-only),
+// writing a single-transaction consistent snapshot of the open project via
+// VACUUM INTO a temporary file, streaming it as application/octet-stream, and
+// deleting the temporary file immediately afterwards.
+func (s *Server) serveProjectExport(w http.ResponseWriter, r *http.Request) {
+	if !allowMethod(w, r, http.MethodGet) {
+		return
+	}
+	if s.proxy == nil {
+		writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+		return
+	}
+	repo, err := s.proxy.GetProjectRepo()
+	if err != nil {
+		writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+		return
+	}
+	tempDir, err := os.MkdirTemp(s.exportTempDir, "marasi-export-*")
+	if err != nil {
+		writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+		return
+	}
+	defer os.RemoveAll(tempDir)
+
+	snapshotPath := filepath.Join(tempDir, "export"+projectSuffix)
+	if err := repo.SnapshotTo(r.Context(), snapshotPath); err != nil {
+		writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+		return
+	}
+
+	file, err := os.Open(snapshotPath)
+	if err != nil {
+		writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+		return
+	}
+	// Close before os.RemoveAll(tempDir) runs (LIFO defer order).
+	defer file.Close()
+
+	info, err := file.Stat()
+	if err != nil {
+		writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+		return
+	}
+
+	projectPath := s.project
+	if s.projects != nil {
+		if openPath := s.projects.Path(); openPath != "" {
+			projectPath = openPath
+		}
+	}
+	filename := exportProjectFilename(projectPath)
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", formatExportDisposition(filename))
+	w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, file)
+}
+
+func exportProjectFilename(projectPath string) string {
+	base := filepath.Base(projectPath)
+	if projectPath == "" || base == "." || base == string(filepath.Separator) || base == "" {
+		return "project" + projectSuffix
+	}
+	if !strings.HasSuffix(base, projectSuffix) {
+		return base + projectSuffix
+	}
+	return base
+}
+
+func formatExportDisposition(filename string) string {
+	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": filename})
+	if disposition == "" {
+		return `attachment; filename="project` + projectSuffix + `"`
+	}
+	const prefix = "attachment; filename="
+	if strings.HasPrefix(disposition, prefix) {
+		value := strings.TrimPrefix(disposition, prefix)
+		if !strings.HasPrefix(value, `"`) {
+			return prefix + `"` + value + `"`
+		}
+	}
+	return disposition
 }
