@@ -6,9 +6,11 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"slices"
 	"strings"
 	"testing"
 
@@ -156,14 +158,13 @@ func TestParseExtensionManifestAndIndex(t *testing.T) {
 			"description": "Scans traffic",
 			"author": "tfkr",
 			"permissions": [
-				"hooks:observe",
-				"hooks:modify",
-				"hooks:drop",
-				"hooks:skip",
+				"hooks:read",
+				"hooks:write",
 				"traffic:read",
 				"traffic:write",
 				"logbook:read",
 				"logbook:write",
+				"launchpad:read",
 				"launchpad:write",
 				"scope:read",
 				"scope:write",
@@ -187,8 +188,8 @@ func TestParseExtensionManifestAndIndex(t *testing.T) {
 		if err != nil {
 			t.Fatalf("\nwanted:\nvalid manifest\ngot:\n%v", err)
 		}
-		if manifest.ID != "tfkr/scanner" || manifest.Version != "1.2.3" || len(manifest.Permissions) != 13 {
-			t.Fatalf("\nwanted:\nparsed manifest fields\ngot:\n%+v", manifest)
+		if manifest.ID != "tfkr/scanner" || manifest.Version != "1.2.3" || len(manifest.Permissions) != 12 {
+			t.Fatalf("\nwanted:\nparsed manifest fields with 12 permissions\ngot:\n%+v", manifest)
 		}
 		if !manifest.CompatibleWithAPILevel(1) {
 			t.Fatalf("\nwanted:\ncompatible with API level 1\ngot:\nincompatible")
@@ -225,6 +226,22 @@ func TestParseExtensionManifestAndIndex(t *testing.T) {
 				raw:  `{"id":"tfkr/demo","name":"Demo","version":"1.0.0","permissions":["shell:exec"]}`,
 			},
 			{
+				name: "legacy hooks:observe permission",
+				raw:  `{"id":"tfkr/demo","name":"Demo","version":"1.0.0","permissions":["hooks:observe"]}`,
+			},
+			{
+				name: "legacy hooks:modify permission",
+				raw:  `{"id":"tfkr/demo","name":"Demo","version":"1.0.0","permissions":["hooks:modify"]}`,
+			},
+			{
+				name: "legacy hooks:drop permission",
+				raw:  `{"id":"tfkr/demo","name":"Demo","version":"1.0.0","permissions":["hooks:drop"]}`,
+			},
+			{
+				name: "legacy hooks:skip permission",
+				raw:  `{"id":"tfkr/demo","name":"Demo","version":"1.0.0","permissions":["hooks:skip"]}`,
+			},
+			{
 				name: "duplicate permission",
 				raw:  `{"id":"tfkr/demo","name":"Demo","version":"1.0.0","permissions":["network","network"]}`,
 			},
@@ -235,6 +252,18 @@ func TestParseExtensionManifestAndIndex(t *testing.T) {
 			{
 				name: "missing action route",
 				raw:  `{"id":"tfkr/demo","name":"Demo","version":"1.0.0","actions":[{"id":"a","label":"A","on":"pair","route":""}]}`,
+			},
+			{
+				name: "invalid action route leading hyphen",
+				raw:  `{"id":"tfkr/demo","name":"Demo","version":"1.0.0","actions":[{"id":"a","label":"A","on":"pair","route":"-bad"}]}`,
+			},
+			{
+				name: "invalid action route slash",
+				raw:  `{"id":"tfkr/demo","name":"Demo","version":"1.0.0","actions":[{"id":"a","label":"A","on":"pair","route":"bad/route"}]}`,
+			},
+			{
+				name: "invalid action route over 64 chars",
+				raw:  `{"id":"tfkr/demo","name":"Demo","version":"1.0.0","actions":[{"id":"a","label":"A","on":"pair","route":"` + strings.Repeat("r", 65) + `"}]}`,
 			},
 			{
 				name: "duplicate action id",
@@ -270,18 +299,29 @@ func TestParseExtensionManifestAndIndex(t *testing.T) {
 		}
 	})
 
-	t.Run("should require index.json when lua modules are present and verify actions routes", func(t *testing.T) {
+	t.Run("should require index.json when lua modules are present, require hooks permission for hooks.lua, and verify actions routes", func(t *testing.T) {
 		manifest := []byte(`{
 			"id": "tfkr/demo",
 			"name": "Demo",
 			"version": "1.0.0",
+			"permissions": ["hooks:read"],
 			"actions": [{"id":"run","label":"Run","on":"pair","route":"scan"}]
 		}`)
 
-		// Missing index.json when hooks.lua is present.
+		// Missing hooks:read/hooks:write when hooks.lua is present.
 		_, err := domain.ValidateExtensionPackageFiles(map[string][]byte{
+			"manifest.json": []byte(`{"id":"tfkr/demo","name":"Demo","version":"1.0.0"}`),
+			"hooks.lua":     []byte(`return { request = function(req) end }`),
+			"index.json":    []byte(`{"hooks":["request"],"routes":{}}`),
+		})
+		if !errors.Is(err, domain.ErrInvalidExtensionManifest) {
+			t.Fatalf("\nwanted:\nErrInvalidExtensionManifest when hooks.lua lacks hooks:read/hooks:write\ngot:\n%v", err)
+		}
+
+		// Missing index.json when hooks.lua is present.
+		_, err = domain.ValidateExtensionPackageFiles(map[string][]byte{
 			"manifest.json": manifest,
-			"hooks.lua":     []byte(`function processRequest(req) end`),
+			"hooks.lua":     []byte(`return { request = function(req) end }`),
 		})
 		if !errors.Is(err, domain.ErrInvalidExtensionIndex) {
 			t.Fatalf("\nwanted:\nErrInvalidExtensionIndex when hooks.lua lacks index.json\ngot:\n%v", err)
@@ -290,7 +330,7 @@ func TestParseExtensionManifestAndIndex(t *testing.T) {
 		// Missing index.json when routes.lua is present.
 		_, err = domain.ValidateExtensionPackageFiles(map[string][]byte{
 			"manifest.json": []byte(`{"id":"tfkr/demo","name":"Demo","version":"1.0.0"}`),
-			"routes.lua":    []byte(`function scan() end`),
+			"routes.lua":    []byte(`return { scan = function() end }`),
 		})
 		if !errors.Is(err, domain.ErrInvalidExtensionIndex) {
 			t.Fatalf("\nwanted:\nErrInvalidExtensionIndex when routes.lua lacks index.json\ngot:\n%v", err)
@@ -299,7 +339,7 @@ func TestParseExtensionManifestAndIndex(t *testing.T) {
 		// Action route missing from index.json.routes.
 		_, err = domain.ValidateExtensionPackageFiles(map[string][]byte{
 			"manifest.json": manifest,
-			"routes.lua":    []byte(`function other() end`),
+			"routes.lua":    []byte(`return { other = function() end }`),
 			"index.json":    []byte(`{"hooks":[],"routes":{"other":{}}}`),
 		})
 		if !errors.Is(err, domain.ErrInvalidExtensionIndex) {
@@ -309,10 +349,10 @@ func TestParseExtensionManifestAndIndex(t *testing.T) {
 		// Valid package with hooks.lua, routes.lua, lib, and matching index.json.
 		pkg, err := domain.ValidateExtensionPackageFiles(map[string][]byte{
 			"manifest.json":  manifest,
-			"hooks.lua":      []byte(`function processRequest(req) end`),
-			"routes.lua":     []byte(`function scan() end`),
+			"hooks.lua":      []byte(`return { request = function(req) end }`),
+			"routes.lua":     []byte(`return { scan = { readonly = true, handler = function() end } }`),
 			"lib/helper.lua": []byte(`return {}`),
-			"index.json":     []byte(`{"hooks":["processRequest"],"routes":{"scan":{"readonly":true}}}`),
+			"index.json":     []byte(`{"hooks":["request"],"routes":{"scan":{"readonly":true}}}`),
 		})
 		if err != nil {
 			t.Fatalf("\nwanted:\nvalid package\ngot:\n%v", err)
@@ -546,7 +586,7 @@ func TestComputeExtensionToken(t *testing.T) {
 		digest := strings.Repeat("a", 64)
 		perms := []domain.ExtensionPermission{
 			domain.PermissionTrafficRead,
-			domain.PermissionHooksObserve,
+			domain.PermissionHooksRead,
 			domain.PermissionTrafficRead,
 			domain.PermissionNetwork,
 		}
@@ -557,7 +597,7 @@ func TestComputeExtensionToken(t *testing.T) {
 		h.Write([]byte("marasi-ext-token-v1\n"))
 		h.Write([]byte(digest))
 		h.Write([]byte("\n"))
-		h.Write([]byte("hooks:observe,network,traffic:read"))
+		h.Write([]byte("hooks:read,network,traffic:read"))
 		want := hex.EncodeToString(h.Sum(nil))
 
 		got := domain.ComputeExtensionToken(digest, perms)
@@ -567,7 +607,7 @@ func TestComputeExtensionToken(t *testing.T) {
 
 		// Same permissions in another order produce the identical token.
 		gotOrdered := domain.ComputeExtensionToken(digest, []domain.ExtensionPermission{
-			domain.PermissionHooksObserve,
+			domain.PermissionHooksRead,
 			domain.PermissionNetwork,
 			domain.PermissionTrafficRead,
 		})
@@ -593,8 +633,320 @@ func TestComputeExtensionToken(t *testing.T) {
 		if domain.ComputeExtensionToken(otherDigest, perms) == got {
 			t.Fatal("\nwanted:\ndifferent token for different digest\ngot:\nsame token")
 		}
-		if domain.ComputeExtensionToken(digest, []domain.ExtensionPermission{domain.PermissionHooksObserve}) == got {
+		if domain.ComputeExtensionToken(digest, []domain.ExtensionPermission{domain.PermissionHooksRead}) == got {
 			t.Fatal("\nwanted:\ndifferent token for different granted permissions\ngot:\nsame token")
+		}
+	})
+}
+
+func TestExtensionPermissionCatalog(t *testing.T) {
+	t.Parallel()
+
+	wantKeys := []domain.ExtensionPermission{
+		"hooks:read",
+		"hooks:write",
+		"traffic:read",
+		"traffic:write",
+		"logbook:read",
+		"logbook:write",
+		"launchpad:read",
+		"launchpad:write",
+		"scope:read",
+		"scope:write",
+		"network",
+		"ui:navigate",
+	}
+
+	catalog := domain.ExtensionPermissionCatalog()
+	if len(catalog) != 12 {
+		t.Fatalf("\nwanted:\n12 permissions in catalog\ngot:\n%d", len(catalog))
+	}
+
+	seen := make(map[domain.ExtensionPermission]domain.ExtensionPermissionInfo, len(catalog))
+	for _, info := range catalog {
+		if _, dup := seen[info.Key]; dup {
+			t.Fatalf("\nwanted:\nunique permission keys\ngot:\nduplicate %q", info.Key)
+		}
+		seen[info.Key] = info
+
+		if strings.TrimSpace(info.Category) == "" {
+			t.Errorf("permission %q: wanted non-empty category, got %q", info.Key, info.Category)
+		}
+		if strings.TrimSpace(info.Description) == "" {
+			t.Errorf("permission %q: wanted non-empty description, got %q", info.Key, info.Description)
+		}
+
+		wantExfil := info.Key == "hooks:write" || info.Key == "network"
+		if info.ExfiltrationWarning != wantExfil {
+			t.Errorf("permission %q: wanted exfiltration_warning=%v, got %v", info.Key, wantExfil, info.ExfiltrationWarning)
+		}
+
+		looked, ok := domain.LookupExtensionPermission(info.Key)
+		if !ok || looked != info {
+			t.Errorf("LookupExtensionPermission(%q): wanted (%+v, true), got (%+v, %v)", info.Key, info, looked, ok)
+		}
+	}
+
+	for _, key := range wantKeys {
+		if !domain.ValidExtensionPermission(key) {
+			t.Errorf("\nwanted:\nValidExtensionPermission(%q) == true\ngot:\nfalse", key)
+		}
+		if _, ok := seen[key]; !ok {
+			t.Errorf("\nwanted:\n%q in ExtensionPermissionCatalog\ngot:\nmissing", key)
+		}
+	}
+
+	for _, legacy := range []domain.ExtensionPermission{"hooks:observe", "hooks:modify", "hooks:drop", "hooks:skip"} {
+		if domain.ValidExtensionPermission(legacy) {
+			t.Errorf("\nwanted:\nValidExtensionPermission(%q) == false\ngot:\ntrue", legacy)
+		}
+		if _, ok := domain.LookupExtensionPermission(legacy); ok {
+			t.Errorf("\nwanted:\nLookupExtensionPermission(%q) == false\ngot:\ntrue", legacy)
+		}
+
+		rawArchive := buildTestZip(t, []zipEntry{
+			{name: "manifest.json", data: []byte(fmt.Sprintf(`{"id":"tfkr/old","name":"Old","version":"1.0.0","permissions":[%q]}`, legacy))},
+		})
+		if _, err := domain.ParseExtensionArchive(rawArchive); !errors.Is(err, domain.ErrInvalidExtensionManifest) {
+			t.Errorf("archive with %q: wanted ErrInvalidExtensionManifest, got %v", legacy, err)
+		}
+	}
+
+	// Mutating the returned slice must not corrupt subsequent calls.
+	catalog[0].Category = "mutated"
+	if fresh := domain.ExtensionPermissionCatalog(); fresh[0].Category == "mutated" {
+		t.Fatal("\nwanted:\nExtensionPermissionCatalog to return a fresh copy\ngot:\nshared slice mutated")
+	}
+
+	// Verify JSON serialization shape includes exfiltration_warning even when false.
+	raw, err := json.Marshal(domain.ExtensionPermissionCatalog())
+	if err != nil {
+		t.Fatalf("marshalling permission catalog: %v", err)
+	}
+	var decoded []map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshalling permission catalog: %v", err)
+	}
+	for _, entry := range decoded {
+		for _, field := range []string{"key", "category", "description", "exfiltration_warning"} {
+			if _, ok := entry[field]; !ok {
+				t.Errorf("permission JSON %v: missing field %q", entry, field)
+			}
+		}
+	}
+}
+
+func TestValidateExtensionRouteName(t *testing.T) {
+	t.Parallel()
+
+	t.Run("should accept valid extension route names", func(t *testing.T) {
+		valid := []string{
+			"a",
+			"Z",
+			"0",
+			"scan",
+			"Scan_Pair.v2-beta",
+			"A" + strings.Repeat("._-9", 15) + "xyz",
+			strings.Repeat("a", 64),
+		}
+		for _, name := range valid {
+			if err := domain.ValidateExtensionRouteName(name); err != nil {
+				t.Errorf("\nwanted:\nvalid route name %q\ngot:\n%v", name, err)
+			}
+		}
+	})
+
+	t.Run("should reject invalid extension route names", func(t *testing.T) {
+		invalid := []string{
+			"",
+			"-scan",
+			".scan",
+			"_scan",
+			"scan/sub",
+			"scan name",
+			"scan:1",
+			" scan",
+			"scan ",
+			"scan\n",
+			"scan$1",
+			strings.Repeat("a", 65),
+		}
+		for _, name := range invalid {
+			err := domain.ValidateExtensionRouteName(name)
+			if !errors.Is(err, domain.ErrInvalidRouteName) {
+				t.Errorf("\nwanted:\nErrInvalidRouteName for %q\ngot:\n%v", name, err)
+			}
+
+			// index.json must also reject invalid route names.
+			indexRaw, marshalErr := json.Marshal(map[string]any{
+				"routes": map[string]any{name: map[string]any{}},
+			})
+			if marshalErr != nil {
+				t.Fatalf("marshalling index: %v", marshalErr)
+			}
+			if _, idxErr := domain.ParseExtensionIndex(indexRaw); !errors.Is(idxErr, domain.ErrInvalidExtensionIndex) {
+				t.Errorf("ParseExtensionIndex(%q): wanted ErrInvalidExtensionIndex, got %v", name, idxErr)
+			}
+		}
+	})
+}
+
+func TestExtensionValidationDiagnosticJSON(t *testing.T) {
+	t.Parallel()
+
+	withPos := domain.ExtensionValidationDiagnostic{
+		File:    "hooks.lua",
+		Line:    12,
+		Column:  5,
+		Code:    "lua_string_stdlib",
+		Message: "use marasi.strings instead of Lua string library",
+	}
+	raw, err := json.Marshal(withPos)
+	if err != nil {
+		t.Fatalf("marshalling diagnostic: %v", err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("unmarshalling diagnostic: %v", err)
+	}
+	if got["file"] != "hooks.lua" || got["line"] != float64(12) || got["column"] != float64(5) ||
+		got["code"] != "lua_string_stdlib" || got["message"] != "use marasi.strings instead of Lua string library" {
+		t.Fatalf("\nwanted:\nstructured diagnostic fields\ngot:\n%v", got)
+	}
+
+	withoutPos := domain.ExtensionValidationDiagnostic{
+		File:    "manifest.json",
+		Code:    "invalid_manifest",
+		Message: "missing id",
+	}
+	rawNoPos, err := json.Marshal(withoutPos)
+	if err != nil {
+		t.Fatalf("marshalling diagnostic without position: %v", err)
+	}
+	var gotNoPos map[string]any
+	if err := json.Unmarshal(rawNoPos, &gotNoPos); err != nil {
+		t.Fatalf("unmarshalling diagnostic without position: %v", err)
+	}
+	if _, hasLine := gotNoPos["line"]; hasLine {
+		t.Errorf("\nwanted:\nline omitted when zero\ngot:\n%v", gotNoPos)
+	}
+	if _, hasCol := gotNoPos["column"]; hasCol {
+		t.Errorf("\nwanted:\ncolumn omitted when zero\ngot:\n%v", gotNoPos)
+	}
+
+	res := domain.ExtensionValidationResult{
+		Valid:    false,
+		Errors:   []domain.ExtensionValidationDiagnostic{withoutPos},
+		Warnings: []domain.ExtensionValidationDiagnostic{withPos},
+	}
+	resRaw, err := json.Marshal(res)
+	if err != nil {
+		t.Fatalf("marshalling validation result: %v", err)
+	}
+	var resMap map[string]any
+	if err := json.Unmarshal(resRaw, &resMap); err != nil {
+		t.Fatalf("unmarshalling validation result: %v", err)
+	}
+	if resMap["valid"] != false {
+		t.Fatalf("\nwanted:\nvalid=false\ngot:\n%v", resMap)
+	}
+	if _, ok := resMap["errors"].([]any); !ok {
+		t.Fatalf("\nwanted:\nerrors array\ngot:\n%T", resMap["errors"])
+	}
+	if _, ok := resMap["warnings"].([]any); !ok {
+		t.Fatalf("\nwanted:\nwarnings array\ngot:\n%T", resMap["warnings"])
+	}
+}
+
+func TestCanonicalHooksActionTargetsAndStructuredIndex(t *testing.T) {
+	t.Parallel()
+
+	t.Run("should expose canonical hook names and action targets", func(t *testing.T) {
+		wantHooks := []domain.ExtensionHook{
+			domain.ExtensionHookRequest,
+			domain.ExtensionHookResponse,
+			domain.ExtensionHookWSMessage,
+			domain.ExtensionHookStreamMessage,
+		}
+		gotHooks := domain.CanonicalExtensionHooks()
+		if !slices.Equal(gotHooks, wantHooks) {
+			t.Fatalf("\nwanted:\n%v\ngot:\n%v", wantHooks, gotHooks)
+		}
+		for _, h := range wantHooks {
+			if !domain.ValidExtensionHook(h) {
+				t.Errorf("\nwanted:\n%q to be a valid canonical hook\ngot:\nfalse", h)
+			}
+		}
+		for _, bad := range []domain.ExtensionHook{"", "processRequest", "startup", "interceptRequest", "request "} {
+			if domain.ValidExtensionHook(bad) {
+				t.Errorf("\nwanted:\n%q rejected as non-canonical hook\ngot:\ntrue", bad)
+			}
+		}
+
+		wantTargets := []domain.ExtensionActionTarget{
+			domain.ExtensionActionOnPair,
+			domain.ExtensionActionOnFinding,
+			domain.ExtensionActionOnTestCase,
+			domain.ExtensionActionOnProject,
+		}
+		gotTargets := domain.ExtensionActionTargets()
+		if !slices.Equal(gotTargets, wantTargets) {
+			t.Fatalf("\nwanted:\n%v\ngot:\n%v", wantTargets, gotTargets)
+		}
+	})
+
+	t.Run("should parse structured route metadata in index.json and reject unknown route keys or null entries", func(t *testing.T) {
+		idx, err := domain.ParseExtensionIndex([]byte(`{
+			"hooks": ["request", "response"],
+			"routes": {
+				"list": {"readonly": true, "description": "List findings"},
+				"mutate": {}
+			}
+		}`))
+		if err != nil {
+			t.Fatalf("ParseExtensionIndex failed: %v", err)
+		}
+		if len(idx.Hooks) != 2 {
+			t.Fatalf("\nwanted:\n2 hooks\ngot:\n%v", idx.Hooks)
+		}
+		listRoute, ok := idx.Routes["list"]
+		if !ok || !listRoute.ReadOnly || listRoute.Description != "List findings" {
+			t.Fatalf("\nwanted:\nlist route readonly=true description='List findings'\ngot:\n%+v ok=%v", listRoute, ok)
+		}
+		mutRoute, ok := idx.Routes["mutate"]
+		if !ok || mutRoute.ReadOnly || mutRoute.Description != "" {
+			t.Fatalf("\nwanted:\nmutate route readonly=false description=''\ngot:\n%+v ok=%v", mutRoute, ok)
+		}
+
+		for _, bad := range []string{
+			`{"hooks": null}`,
+			`{"hooks": ["processRequest"]}`,
+			`{"routes": null}`,
+			`{"routes": {"list": null}}`,
+			`{"routes": {"list": {"readonly": true, "extra": 1}}}`,
+			`{"routes": {"list": {"readonly": "yes"}}}`,
+		} {
+			if _, err := domain.ParseExtensionIndex([]byte(bad)); !errors.Is(err, domain.ErrInvalidExtensionIndex) {
+				t.Errorf("ParseExtensionIndex(%s): wanted ErrInvalidExtensionIndex, got %v", bad, err)
+			}
+		}
+	})
+
+	t.Run("should provide valid draft 2020-12 JSON schemas for manifest and index", func(t *testing.T) {
+		manifestSchema := domain.ExtensionManifestSchema()
+		if manifestSchema["$schema"] != "https://json-schema.org/draft/2020-12/schema" {
+			t.Fatalf("\nwanted:\ndraft 2020-12 $schema for manifest\ngot:\n%v", manifestSchema["$schema"])
+		}
+		if manifestSchema["type"] != "object" || manifestSchema["additionalProperties"] != false {
+			t.Fatalf("\nwanted:\nstrict object manifest schema\ngot:\n%v", manifestSchema)
+		}
+
+		indexSchema := domain.ExtensionIndexSchema()
+		if indexSchema["$schema"] != "https://json-schema.org/draft/2020-12/schema" {
+			t.Fatalf("\nwanted:\ndraft 2020-12 $schema for index\ngot:\n%v", indexSchema["$schema"])
+		}
+		if indexSchema["type"] != "object" || indexSchema["additionalProperties"] != false {
+			t.Fatalf("\nwanted:\nstrict object index schema\ngot:\n%v", indexSchema)
 		}
 	})
 }

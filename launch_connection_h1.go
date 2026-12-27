@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 
+	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/internal/h1"
 	marasiws "github.com/tfkr-ae/marasi/websocket"
@@ -38,6 +39,9 @@ func (proxy *Proxy) startNormalConnectionLaunch(options domain.LaunchOptions) (*
 	}
 
 	extraMetadata := lc.launchHeaderMetadata()
+	if options.ExtensionID != uuid.Nil {
+		extraMetadata["marasi_extension_id"] = options.ExtensionID.String()
+	}
 	ctx, entry, err := proxy.registerLaunchedRequest(options.LaunchpadID, request, extraMetadata)
 	if err != nil {
 		lc.release("")
@@ -49,8 +53,10 @@ func (proxy *Proxy) startNormalConnectionLaunch(options domain.LaunchOptions) (*
 		headerMetadata["websocket.held_by"] = "launchpad"
 	}
 	pinned := &pinnedLaunchMeta{
-		launchID: entry.launch.ID,
-		metadata: headerMetadata,
+		launchID:       entry.launch.ID,
+		extensionID:    options.ExtensionID,
+		extensionChain: options.ExtensionChain,
+		metadata:       headerMetadata,
 	}
 
 	if proxy.OnLaunchStarted != nil {

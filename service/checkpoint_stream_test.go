@@ -271,11 +271,11 @@ func TestCheckpointStreamItems(t *testing.T) {
 	const protobufText = "1:VARINT 150\n"
 
 	t.Run("should give the same text form in the Checkpoint item, Lua's message:text() and the stream message route", func(t *testing.T) {
-		texter := &domain.Extension{ID: uuid.New(), Name: "texter", Enabled: true, LuaContent: `
-			function processStreamMessage(message)
+		texter := newServiceTestPackagedHookExtension(t, "texter", `return {
+			stream_message = function(message)
 				message:set_metadata({ text = message:text() })
-			end
-		`}
+			end,
+		}`)
 		f := newStreamCheckpointFixture(t, texter)
 		if status, body := f.post(t, "/checkpoint/stream-intercept", `{"stream_intercept":true}`); status != http.StatusOK {
 			t.Fatalf("turning the switch on\nwanted:\n200\ngot:\n%d %s", status, body)
@@ -286,7 +286,7 @@ func TestCheckpointStreamItems(t *testing.T) {
 		go func() { _, _ = sender.Write(grpcFrame(protobuf)) }()
 
 		item := f.held(t, 1)[0]
-		lua, _ := item.Metadata["texter"].(map[string]any)
+		lua, _ := item.Metadata["tfkr/texter"].(map[string]any)
 		if item.Text == nil || *item.Text != protobufText || lua["text"] != protobufText {
 			t.Fatalf("the held item's text and Lua's\nwanted:\n%q twice\ngot:\n%v %v", protobufText, item.Text, lua["text"])
 		}
@@ -336,7 +336,7 @@ func TestCheckpointStreamItems(t *testing.T) {
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
-		lua, _ = stored.Metadata["texter"].(map[string]any)
+		lua, _ = stored.Metadata["tfkr/texter"].(map[string]any)
 		if stored.Text == nil || *stored.Text != *item.Text || lua["text"] != *item.Text {
 			t.Fatalf("the route's text and the stored Lua text\nwanted:\n%q, the Checkpoint item's\ngot:\n%v %v", *item.Text, stored.Text, lua["text"])
 		}

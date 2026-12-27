@@ -248,6 +248,12 @@ type ProxyRequest struct {
 	// SitemapLeaf. It is not stored: the repository computes the leaf from
 	// Scheme, Host and Path.
 	SitemapNode string
+	// Highlight is an optional highlight (1..8) set by a request hook during
+	// capture; persisted atomically into pair_highlight inside InsertRequest.
+	Highlight *int
+	// HighlightSet distinguishes an explicit hook clear (Highlight == nil)
+	// from no capture-time highlight change.
+	HighlightSet bool
 }
 
 // ProxyResponse represents the data captured from an HTTP response.
@@ -275,6 +281,12 @@ type ProxyResponse struct {
 	// its trailers or from a trailers-only response head; nil for a pair
 	// that is not gRPC or ended without one.
 	GRPCStatus *int
+	// Highlight is an optional highlight (1..8) set by a response hook during
+	// capture; persisted atomically into pair_highlight inside InsertResponse.
+	Highlight *int
+	// HighlightSet distinguishes an explicit hook clear (Highlight == nil)
+	// from no capture-time highlight change.
+	HighlightSet bool
 }
 
 // The protocols a pair can use on each leg, as stored and as queries name

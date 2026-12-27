@@ -10,7 +10,7 @@ import (
 )
 
 func registerUtilsLibrary(extension *Runtime) {
-	l := extension.LuaState
+	l := extension.regLuaState()
 	l.Global("marasi")
 
 	extension.newLibrary("marasi.utils", utilsLibrary(extension))
@@ -20,7 +20,7 @@ func registerUtilsLibrary(extension *Runtime) {
 }
 
 func registerPureUtilsLibrary(extension *Runtime) {
-	l := extension.LuaState
+	l := extension.regLuaState()
 	l.Global("marasi")
 
 	extension.newLibrary("marasi.utils", pureUtilsLibrary())
@@ -33,7 +33,7 @@ func registerPureUtilsLibrary(extension *Runtime) {
 // Checkpoint's isolated predicate VM (explicitly excluding sleep).
 func pureUtilsLibrary() []APIFunction {
 	return []APIFunction{
-		{Name: "uuid", Signature: "() -> string", Summary: "Generates a new UUIDv7 and returns it as a string.", Function: func(l *lua.State) int {
+		{Name: "uuid", Signature: "() -> string", Summary: "Generates a new UUIDv7 and returns it as a string.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			id, err := uuid.NewV7()
 			if err != nil {
 				lua.Errorf(l, "generating uuid: %s", err.Error())
@@ -42,11 +42,11 @@ func pureUtilsLibrary() []APIFunction {
 			l.PushString(id.String())
 			return 1
 		}},
-		{Name: "timestamp", Signature: "() -> number", Summary: "Returns the current time as a Unix timestamp in milliseconds.", Function: func(l *lua.State) int {
+		{Name: "timestamp", Signature: "() -> number", Summary: "Returns the current time as a Unix timestamp in milliseconds.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			l.PushNumber(float64(time.Now().UnixMilli()))
 			return 1
 		}},
-		{Name: "cookie", Signature: "(name: string, value: string) -> cookie", Summary: "Creates a new cookie object.", Function: func(l *lua.State) int {
+		{Name: "cookie", Signature: "(name: string, value: string) -> cookie", Summary: "Creates a new cookie object.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			name := lua.CheckString(l, 2)
 			value := lua.CheckString(l, 3)
 
@@ -60,7 +60,7 @@ func pureUtilsLibrary() []APIFunction {
 			lua.SetMetaTableNamed(l, "cookie")
 			return 1
 		}},
-		{Name: "url", Signature: "(url: string) -> url", Summary: "Creates a new URL object from a string.", Function: func(l *lua.State) int {
+		{Name: "url", Signature: "(url: string) -> url", Summary: "Creates a new URL object from a string.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			inputString := lua.CheckString(l, 2)
 			parsed, err := url.Parse(inputString)
 
@@ -84,17 +84,20 @@ func utilsLibrary(extension *Runtime) []APIFunction {
 		Name:      "sleep",
 		Signature: "(milliseconds: integer, limit?: integer)",
 		Summary:   "Pauses for a given number of milliseconds. Returns at once if milliseconds is not below limit, which defaults to 60000.",
+		VM:        VMRoutes,
+		Effect:    EffectPure,
 		Function: func(l *lua.State) int {
 			milliseconds := lua.CheckInteger(l, 2)
 			limit := lua.OptInteger(l, 3, 60000)
 
 			if milliseconds < limit {
+				ctx := extension.currentContext(l)
 				timer := time.NewTimer(time.Duration(milliseconds) * time.Millisecond)
 				defer timer.Stop()
 				select {
 				case <-timer.C:
-				case <-extension.executionContext.Done():
-					lua.Errorf(l, "extension execution: %s", extension.executionContext.Err().Error())
+				case <-ctx.Done():
+					lua.Errorf(l, "extension execution: %s", ctx.Err().Error())
 				}
 			}
 			return 0

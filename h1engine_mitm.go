@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tfkr-ae/marasi/core"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
@@ -104,6 +105,7 @@ func (c *h1Conn) intercept(connectHost, explicitSNI string) bool {
 		c.origin = &originConn{
 			addr: dialled.addr, scheme: "https", route: dialled.conn.route, conn: dialled.conn,
 			br: bufio.NewReader(dialled.conn), bw: bufio.NewWriter(dialled.conn),
+			controlChecked: c.extensionOrigin,
 		}
 	}
 	return true
@@ -128,6 +130,9 @@ func (c *h1Conn) dialHandshakeOrigin(hello *tls.ClientHelloInfo, connectHost, ex
 		addr = override
 	}
 	dialCtx := withOriginALPN(c.ctx, offered)
+	if c.extensionOrigin {
+		dialCtx = core.WithExtensionOrigin(dialCtx)
+	}
 	if proxy.isSelfClientConnection(c.conn.RemoteAddr().String()) {
 		if explicitSNI != "" {
 			dialCtx = withOriginSNI(dialCtx, explicitSNI)

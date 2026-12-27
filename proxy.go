@@ -32,9 +32,11 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/tfkr-ae/marasi/core"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/extensions"
 	"github.com/tfkr-ae/marasi/listener"
@@ -175,30 +177,34 @@ type Proxy struct {
 	// streamedPairs are the streamed pairs being carried, by pair ID,
 	// for injection and cancel (stream_inject.go). streamedClosing is set
 	// once the proxy closes: a pair that starts afterwards is cancelled.
-	streamedPairs        sync.Map
-	streamedClosing      atomic.Bool
-	webSocketLifecycleMu sync.RWMutex
-	webSocketSessions    sync.WaitGroup
-	webSocketsClosing    bool
-	opaqueRelays         sync.Map       // the *opaqueRelay of each upgrade relayed opaquely (upgrade.go)
-	upgradeHandler       UpgradeHandler // takes over a pair whose response switched protocols
-	requestModifiers     *ModifierGroup // the request chain
-	responseModifiers    *ModifierGroup // the response chain
-	connectionMu         sync.Mutex
-	connectionSessions   sync.WaitGroup
-	connections          map[net.Conn]struct{}
-	clientConnections    map[string]*clientConnection
-	connectionsClosing   bool
-	transportContext     context.Context
-	cancelTransport      context.CancelFunc
-	route                atomic.Pointer[Route]        // the route new connections to the origin use
-	dialer               atomic.Pointer[originDialer] // the origin dialer the latest Serve built
-	routes               routeResolver                // turns the upstream proxy selection into routes
-	routeMu              sync.Mutex                   // serializes route swaps from the resolver
-	listenerMu           sync.Mutex
-	activeListener       net.Listener
-	activeServeDone      chan struct{}
-	dbWriterStarted      atomic.Bool
+	streamedPairs         sync.Map
+	streamedClosing       atomic.Bool
+	webSocketLifecycleMu  sync.RWMutex
+	webSocketSessions     sync.WaitGroup
+	webSocketsClosing     bool
+	opaqueRelays          sync.Map       // the *opaqueRelay of each upgrade relayed opaquely (upgrade.go)
+	upgradeHandler        UpgradeHandler // takes over a pair whose response switched protocols
+	requestModifiers      *ModifierGroup // the request chain
+	responseModifiers     *ModifierGroup // the response chain
+	connectionMu          sync.Mutex
+	connectionSessions    sync.WaitGroup
+	connections           map[net.Conn]struct{}
+	clientConnections     map[string]*clientConnection
+	connectionsClosing    bool
+	transportContext      context.Context
+	cancelTransport       context.CancelFunc
+	route                 atomic.Pointer[Route]        // the route new connections to the origin use
+	dialer                atomic.Pointer[originDialer] // the origin dialer the latest Serve built
+	routes                routeResolver                // turns the upstream proxy selection into routes
+	routeMu               sync.Mutex                   // serializes route swaps from the resolver
+	controlListenerAddrMu sync.RWMutex
+	controlListenerAddr   func() string
+	originResolverMu      sync.RWMutex
+	originResolver        *net.Resolver
+	listenerMu            sync.Mutex
+	activeListener        net.Listener
+	activeServeDone       chan struct{}
+	dbWriterStarted       atomic.Bool
 	// dbWriterStop is closed by Close to end the writer, which closes
 	// dbWriterDone once it returned. Later writes are dropped.
 	dbWriterStop          chan struct{}
@@ -459,7 +465,7 @@ func New(options ...func(*Proxy) error) (*Proxy, error) {
 	}
 	proxy.engine = newH1Engine(proxy)
 	proxy.route.Store(DirectRoute())
-	proxy.dialer.Store(newOriginDialer(proxy.resolveRoute, proxy.CurrentRoute, proxy.dialTransport))
+	proxy.dialer.Store(proxy.newOriginDialer())
 	err := proxy.WithOptions(options...)
 	if err != nil {
 		return nil, err
@@ -671,6 +677,13 @@ func NewProxyRequest(pair *Pair) (*domain.ProxyRequest, error) {
 		// The response pipeline goes on changing the request's metadata while
 		// the database writer stores this request, so the request gets its own copy.
 		proxyRequest.Metadata = maps.Clone(metadata)
+		if pair.RequestHighlightSet {
+			proxyRequest.HighlightSet = true
+			if pair.RequestHighlight != nil {
+				v := *pair.RequestHighlight
+				proxyRequest.Highlight = &v
+			}
+		}
 		return proxyRequest, nil
 	}
 	return nil, fmt.Errorf("metadata not set")
@@ -755,6 +768,13 @@ func NewProxyResponse(pair *Pair) (*domain.ProxyResponse, error) {
 		OriginProtocol: pair.originProtocol,
 		GRPCStatus:     responseGRPCStatus(res, dumpedBody(rawRes)),
 	}
+	if pair.ResponseHighlightSet {
+		proxyResponse.HighlightSet = true
+		if pair.ResponseHighlight != nil {
+			v := *pair.ResponseHighlight
+			proxyResponse.Highlight = &v
+		}
+	}
 	return proxyResponse, nil
 }
 
@@ -789,7 +809,11 @@ var _ statisticsRefresher = RepositoryProvider(nil)
 // repository's planner statistics. It returns once the channel is closed, or
 // Close stops it, and every item sent before is written.
 func (proxy *Proxy) WriteToDB() {
+	proxy.dbWriterStarted.Store(true)
 	defer proxy.dbWriterDoneOnce.Do(func() {
+		if proxy.dbWriterStop != nil {
+			proxy.dbWriterStopOnce.Do(func() { close(proxy.dbWriterStop) })
+		}
 		if proxy.dbWriterDone != nil {
 			close(proxy.dbWriterDone)
 		}
@@ -1030,6 +1054,21 @@ func (proxy *Proxy) stopDBWriter() {
 	<-proxy.dbWriterDone
 }
 
+// DBWriterRunning reports whether the background WriteToDB loop is active.
+func (proxy *Proxy) DBWriterRunning() bool {
+	if proxy == nil || !proxy.dbWriterStarted.Load() {
+		return false
+	}
+	if proxy.dbWriterStop != nil {
+		select {
+		case <-proxy.dbWriterStop:
+			return false
+		default:
+		}
+	}
+	return true
+}
+
 // WriteLog creates a new log entry and sends it to the DBWriteChannel.
 // It accepts a level, a message, and optional functions to modify the log entry.
 func (proxy *Proxy) WriteLog(level string, message string, options ...func(log *domain.Log) error) error {
@@ -1113,6 +1152,12 @@ func (proxy *Proxy) WrapListener(rawListener net.Listener) net.Listener {
 		Proxy:              http.ProxyURL(parsedURL),
 		TLSClientConfig:    proxy.MarasiClientTLSConfig,
 		DisableCompression: true,
+		GetProxyConnectHeader: func(ctx context.Context, _ *url.URL, _ string) (http.Header, error) {
+			if core.IsExtensionOrigin(ctx) {
+				return http.Header{core.ExtensionOriginHeader: {"1"}}, nil
+			}
+			return nil, nil
+		},
 	}
 	proxy.Client.Transport = transport
 	return marasiListener
@@ -1138,7 +1183,7 @@ func (proxy *Proxy) Serve(activeListener net.Listener) error {
 	// Binding queues "Marasi Service Started" before the writer runs. Publish
 	// it before the listener reports ready, or a subscriber can see it late.
 	proxy.flushDBWrites()
-	proxy.dialer.Store(newOriginDialer(proxy.resolveRoute, proxy.CurrentRoute, proxy.dialTransport))
+	proxy.dialer.Store(proxy.newOriginDialer())
 	proxy.listenerMu.Lock()
 	// Close marks the engine closing before it takes listenerMu to close
 	// the active listener. A Serve that gets here after that would serve a
@@ -1346,8 +1391,36 @@ func (proxy *Proxy) dialTransport(ctx context.Context, network, address string) 
 	stop := context.AfterFunc(proxy.transportContext, cancel)
 	defer stop()
 	defer cancel()
-	conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
+	dialer := &net.Dialer{
+		Resolver: proxy.getOriginResolver(),
+	}
+	var (
+		blockedMu  sync.Mutex
+		blockedErr error
+	)
+	if core.IsExtensionOrigin(ctx) {
+		if controlAddr := proxy.activeControlListenerAddress(); controlAddr != "" {
+			dialer.Control = func(_, resolvedAddr string, _ syscall.RawConn) error {
+				err := checkPeerNotControlListener(resolvedAddr, controlAddr, localInterfaceIPs)
+				if err != nil {
+					blockedMu.Lock()
+					if blockedErr == nil {
+						blockedErr = err
+					}
+					blockedMu.Unlock()
+				}
+				return err
+			}
+		}
+	}
+	conn, err := dialer.DialContext(ctx, network, address)
 	if err != nil {
+		blockedMu.Lock()
+		bErr := blockedErr
+		blockedMu.Unlock()
+		if bErr != nil {
+			return nil, bErr
+		}
 		return nil, err
 	}
 	return proxy.trackConnection(conn, false), nil

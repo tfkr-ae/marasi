@@ -13,10 +13,10 @@ import (
 	"github.com/tfkr-ae/marasi/stream"
 )
 
-// withStreamExtension installs an enabled extension named name with lua.
-func withStreamExtension(t *testing.T, name, lua string) func(*Proxy) {
+// withStreamExtension installs an enabled packaged extension named name with hooksLua.
+func withStreamExtension(t *testing.T, name, hooksLua string) func(*Proxy) {
 	return func(proxy *Proxy) {
-		ext := &domain.Extension{ID: uuid.New(), Name: name, LuaContent: lua, Enabled: true}
+		ext := newTestPackagedExtension(t, uuid.New(), name, hooksLua)
 		onLog := func(extensions.ExtensionLog) error { return nil }
 		if err := proxy.WithOptions(WithExtension(ext, extensions.ExtensionWithLogHandler(onLog))); err != nil {
 			t.Fatalf("installing %s: %v", name, err)
@@ -54,14 +54,14 @@ func TestH2Engine_StreamMessageHooks(t *testing.T) {
 	t.Parallel()
 
 	t.Run("should send and store a payload processStreamMessage rewrote, marked edited", func(t *testing.T) {
-		call := startGRPCCall(t, withStreamExtension(t, "rewriter", `
-			function processStreamMessage(message)
+		call := startGRPCCall(t, withStreamExtension(t, "rewriter", `return {
+			stream_message = function(message)
 				if message:direction() == "request" and message:framing() == "grpc" then
 					message:set_metadata({ seen = message:length() })
 					message:set_payload(message:payload() .. " (edited)")
 				end
-			end
-		`))
+			end,
+		}`))
 		call.client.data(1, true, grpcEnvelope(0, "hello"))
 		awaitData(t, call.upstream, "the origin", call.id, grpcEnvelope(0, "hello (edited)"))
 		call.upstream.headers(call.id, false, ":status", "200", "content-type", "application/grpc")
@@ -75,7 +75,7 @@ func TestH2Engine_StreamMessageHooks(t *testing.T) {
 			t.Fatalf("stored messages\nwanted:\n2\ngot:\n%d", len(messages))
 		}
 		sent, reply := messages[0], messages[1]
-		rewriter, _ := sent.Metadata["rewriter"].(map[string]any)
+		rewriter, _ := sent.Metadata["tfkr/rewriter"].(map[string]any)
 		if string(sent.Payload) != "hello (edited)" || sent.Metadata["edited"] != true || rewriter["seen"] != float64(5) {
 			t.Errorf("the stored request message\nwanted:\n%q, edited, rewriter.seen 5\ngot:\n%q %v", "hello (edited)", sent.Payload, sent.Metadata)
 		}
@@ -85,13 +85,13 @@ func TestH2Engine_StreamMessageHooks(t *testing.T) {
 	})
 
 	t.Run("should send a server-sent event processStreamMessage rewrote as the bare event, with no envelope or flags", func(t *testing.T) {
-		call := startGRPCCall(t, withStreamExtension(t, "rewriter", `
-			function processStreamMessage(message)
+		call := startGRPCCall(t, withStreamExtension(t, "rewriter", `return {
+			stream_message = function(message)
 				if message:framing() == "sse" then
 					message:set_payload("data: edited\n\n")
 				end
-			end
-		`))
+			end,
+		}`))
 		call.client.data(1, true, grpcEnvelope(0, "hello"))
 		awaitData(t, call.upstream, "the origin", call.id, grpcEnvelope(0, "hello"))
 		call.upstream.headers(call.id, false, ":status", "200", "content-type", "text/event-stream")
@@ -111,13 +111,13 @@ func TestH2Engine_StreamMessageHooks(t *testing.T) {
 	})
 
 	t.Run("should run processStreamMessage on the last NDJSON line, which the end of the body makes whole", func(t *testing.T) {
-		call := startGRPCCall(t, withStreamExtension(t, "rewriter", `
-			function processStreamMessage(message)
+		call := startGRPCCall(t, withStreamExtension(t, "rewriter", `return {
+			stream_message = function(message)
 				if message:framing() == "ndjson" then
 					message:set_payload("{\"edited\":true}\n")
 				end
-			end
-		`))
+			end,
+		}`))
 		call.client.data(1, true, grpcEnvelope(0, "hello"))
 		awaitData(t, call.upstream, "the origin", call.id, grpcEnvelope(0, "hello"))
 		call.upstream.headers(call.id, false, ":status", "200", "content-type", "application/x-ndjson")
@@ -137,13 +137,13 @@ func TestH2Engine_StreamMessageHooks(t *testing.T) {
 	})
 
 	t.Run("should not forward a message processStreamMessage dropped, and store it as dropped", func(t *testing.T) {
-		call := startGRPCCall(t, withStreamExtension(t, "dropper", `
-			function processStreamMessage(message)
+		call := startGRPCCall(t, withStreamExtension(t, "dropper", `return {
+			stream_message = function(message)
 				if message:payload() == "secret" then
 					message:drop()
 				end
-			end
-		`))
+			end,
+		}`))
 		call.client.data(1, false, grpcEnvelope(0, "secret"))
 		call.client.data(1, true, grpcEnvelope(0, "public"))
 		request := call.upstream.stream(t, call.id)
@@ -165,16 +165,16 @@ func TestH2Engine_StreamMessageHooks(t *testing.T) {
 
 	t.Run("should not run later extensions on a message processStreamMessage skipped, and still forward it", func(t *testing.T) {
 		call := startGRPCCall(t,
-			withStreamExtension(t, "skipper", `
-				function processStreamMessage(message)
+			withStreamExtension(t, "skipper", `return {
+				stream_message = function(message)
 					message:skip()
-				end
-			`),
-			withStreamExtension(t, "later", `
-				function processStreamMessage(message)
+				end,
+			}`),
+			withStreamExtension(t, "later", `return {
+				stream_message = function(message)
 					message:drop()
-				end
-			`))
+				end,
+			}`))
 		call.client.data(1, true, grpcEnvelope(0, "hello"))
 		if request := call.upstream.stream(t, call.id); string(request.data) != grpcEnvelope(0, "hello") {
 			t.Fatalf("the origin's request body\nwanted:\nthe message\ngot:\n%q", request.data)
@@ -185,8 +185,8 @@ func TestH2Engine_StreamMessageHooks(t *testing.T) {
 		logs := &proxyLogs{}
 		message := grpcEnvelope(0, "abc")
 		origin := newH2TestOrigin(t)
-		addr, captured, ca := serveH1EngineMITMProxy(t, logs.record, withStreamExtension(t, "editor", `
-			function processStreamMessage(message)
+		addr, captured, ca := serveH1EngineMITMProxy(t, logs.record, withStreamExtension(t, "editor", `return {
+			stream_message = function(message)
 				if message:payload() == "abc" then
 					message:set_payload("abcdef")
 				elseif message:payload() == "xyz" then
@@ -194,8 +194,8 @@ func TestH2Engine_StreamMessageHooks(t *testing.T) {
 				elseif message:payload() == "keep" then
 					message:set_payload("KEEP")
 				end
-			end
-		`))
+			end,
+		}`))
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 		upstream := origin.accept(t)
 		body := message + grpcEnvelope(0, "xyz") + grpcEnvelope(0, "keep")
@@ -227,17 +227,15 @@ func TestProcessStreamMessageExtensions(t *testing.T) {
 
 	t.Run("should run enabled extensions in order and not checkpoint", func(t *testing.T) {
 		proxy := newTestProxy(t,
-			&domain.Extension{ID: uuid.New(), Name: "first", LuaContent: `
-				function processStreamMessage(message) message:set_payload("first") end
-			`},
-			&domain.Extension{ID: testExtensions["checkpoint"].ID, Name: "checkpoint", LuaContent: `
-				function processStreamMessage(message) message:drop() end
-			`},
-			&domain.Extension{ID: uuid.New(), Name: "second", LuaContent: `
-				function processStreamMessage(message)
+			newTestPackagedExtension(t, uuid.New(), "first", `return {
+				stream_message = function(message) message:set_payload("first") end,
+			}`),
+			testExtensions["checkpoint"],
+			newTestPackagedExtension(t, uuid.New(), "second", `return {
+				stream_message = function(message)
 					message:set_payload(message:payload() .. ", second")
-				end
-			`},
+				end,
+			}`),
 		)
 		message := &stream.LiveMessage{Framing: stream.FramingGRPC}
 
@@ -249,10 +247,8 @@ func TestProcessStreamMessageExtensions(t *testing.T) {
 	})
 
 	t.Run("should drop the message when a hook is interrupted", func(t *testing.T) {
-		proxy := newTestProxy(t, &domain.Extension{
-			ID: testExtensions["workshop"].ID, Name: "workshop",
-			LuaContent: "function processStreamMessage(message) " + blockingHookBody + " end",
-		})
+		proxy := newTestProxy(t, testExtensions["workshop"])
+		updateExtension(t, proxy, "workshop", "return { stream_message = function(message) "+blockingHookBody+" end }")
 		ext, _ := proxy.GetExtension("workshop")
 		entered := interruptibleHook(t, ext)
 		message := &stream.LiveMessage{}
@@ -261,7 +257,7 @@ func TestProcessStreamMessageExtensions(t *testing.T) {
 			defer close(done)
 			processStreamMessageExtensions(proxy, uuid.Nil, message)
 		}()
-		awaitEntered(t, entered, ext.CancelExecution, done)
+		awaitEntered(t, entered, ext.Cancel, done)
 
 		if !message.Dropped {
 			t.Fatal("wanted the interrupted hook to drop the message")
@@ -269,9 +265,7 @@ func TestProcessStreamMessageExtensions(t *testing.T) {
 	})
 
 	t.Run("should leave the message as it was after a Lua error", func(t *testing.T) {
-		proxy := newTestProxy(t, &domain.Extension{
-			ID: uuid.New(), Name: "broken", LuaContent: `function processStreamMessage(message) error("boom") end`,
-		})
+		proxy := newTestProxy(t, newTestPackagedExtension(t, uuid.New(), "broken", `return { stream_message = function(message) error("boom") end }`))
 		message := &stream.LiveMessage{Payload: []byte("hello")}
 
 		processStreamMessageExtensions(proxy, uuid.Nil, message)

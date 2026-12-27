@@ -40,10 +40,10 @@ func writeExtensionChanged(w http.ResponseWriter, r *http.Request) {
 }
 
 // extensionIDFromRoute extracts the installation UUID from an admitted
-// extension-scoped route (/extensions/{id}/* or /extension/{id}/*). Malformed
-// IDs return false so the route's own path parser answers 400 bad_request.
+// extension-scoped route (/extensions/{id}/*). Malformed IDs return false so
+// the route's own path parser answers 400 bad_request.
 func extensionIDFromRoute(r *http.Request) (uuid.UUID, bool) {
-	if !strings.HasPrefix(r.URL.Path, "/extensions/") && !strings.HasPrefix(r.URL.Path, "/extension/") {
+	if !strings.HasPrefix(r.URL.Path, "/extensions/") {
 		return uuid.Nil, false
 	}
 	rawID := r.PathValue("id")

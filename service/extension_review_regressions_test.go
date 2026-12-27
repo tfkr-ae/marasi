@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -102,119 +101,6 @@ func TestPhase2ReviewRegressions(t *testing.T) {
 			t.Fatalf("manual hold error: %v", err)
 		}
 		requestControlAPI(server, http.MethodPost, "/checkpoint/intercept", `{"intercept":false}`)
-	})
-
-	t.Run("should include extension_token on legacy /extension/* reads and SSE events only when approved and enabled", func(t *testing.T) {
-		server, _, _, _ := newProjectOpenServer(t)
-		reader := connectServiceEvents(t, server)
-
-		drainEvent := func(wantName string) map[string]any {
-			t.Helper()
-			for {
-				ev := nextHTTPServiceEvent(t, reader)
-				if ev.name != wantName {
-					continue
-				}
-				var payload map[string]any
-				if err := json.Unmarshal(ev.data, &payload); err != nil {
-					t.Fatalf("decoding %s event: %v", ev.name, err)
-				}
-				return payload
-			}
-		}
-
-		luaV1 := "function ping() return 1 end"
-		wantTokenV1 := domain.ComputeExtensionToken(domain.ComputeLegacyExtensionDigest(luaV1), nil)
-		addResp := requestControlAPI(server, http.MethodPost, "/extension", fmt.Sprintf(`{"name":"legacy-tok","lua_content":%q}`, luaV1))
-		if addResp.Code != http.StatusOK {
-			t.Fatalf("\nwanted:\n200 adding legacy extension\ngot:\n%d %s", addResp.Code, addResp.Body.String())
-		}
-		var added map[string]any
-		decodeResponse(t, addResp, &added)
-		extID := added["id"].(string)
-		if added["extension_token"] != wantTokenV1 {
-			t.Fatalf("\nwanted:\nextension_token=%q on POST /extension\ngot:\n%v", wantTokenV1, added["extension_token"])
-		}
-		addedEv := drainEvent("extension.added")
-		if addedEv["extension_token"] != wantTokenV1 {
-			t.Fatalf("\nwanted:\nextension_token=%q on legacy extension.added event\ngot:\n%v", wantTokenV1, addedEv["extension_token"])
-		}
-
-		// GET /extension/{id} and GET /extension include extension_token.
-		getResp := requestControlAPI(server, http.MethodGet, "/extension/"+extID, "")
-		var gotDetail map[string]any
-		decodeResponse(t, getResp, &gotDetail)
-		if gotDetail["extension_token"] != wantTokenV1 {
-			t.Fatalf("\nwanted:\nextension_token=%q on GET /extension/{id}\ngot:\n%v", wantTokenV1, gotDetail["extension_token"])
-		}
-		listResp := requestControlAPI(server, http.MethodGet, "/extension", "")
-		var listPayload struct {
-			Items []map[string]any `json:"items"`
-		}
-		decodeResponse(t, listResp, &listPayload)
-		found := false
-		for _, item := range listPayload.Items {
-			if item["id"] == extID {
-				found = true
-				if item["extension_token"] != wantTokenV1 {
-					t.Fatalf("\nwanted:\nextension_token=%q in GET /extension\ngot:\n%v", wantTokenV1, item["extension_token"])
-				}
-			}
-		}
-		if !found {
-			t.Fatalf("\nwanted:\n%s in GET /extension\ngot:\nmissing", extID)
-		}
-
-		// POST /extension/{id} updates token on response and extension.updated event.
-		luaV2 := "function ping() return 2 end"
-		wantTokenV2 := domain.ComputeExtensionToken(domain.ComputeLegacyExtensionDigest(luaV2), nil)
-		updResp := requestControlAPI(server, http.MethodPost, "/extension/"+extID, fmt.Sprintf(`{"lua_content":%q}`, luaV2))
-		if updResp.Code != http.StatusOK {
-			t.Fatalf("\nwanted:\n200 updating legacy extension\ngot:\n%d %s", updResp.Code, updResp.Body.String())
-		}
-		var updated map[string]any
-		decodeResponse(t, updResp, &updated)
-		if updated["extension_token"] != wantTokenV2 {
-			t.Fatalf("\nwanted:\nextension_token=%q on POST /extension/{id}\ngot:\n%v", wantTokenV2, updated["extension_token"])
-		}
-		updEv := drainEvent("extension.updated")
-		if updEv["extension_token"] != wantTokenV2 {
-			t.Fatalf("\nwanted:\nextension_token=%q on legacy extension.updated event\ngot:\n%v", wantTokenV2, updEv["extension_token"])
-		}
-
-		// Disable omits extension_token on response and extension.enabled event.
-		disResp := requestControlAPI(server, http.MethodPost, "/extension/"+extID+"/enable", `{"enabled":false}`)
-		var disabled map[string]any
-		decodeResponse(t, disResp, &disabled)
-		if _, present := disabled["extension_token"]; present {
-			t.Fatalf("\nwanted:\nextension_token omitted when disabled\ngot:\n%v", disabled["extension_token"])
-		}
-		disEv := drainEvent("extension.enabled")
-		if _, present := disEv["extension_token"]; present {
-			t.Fatalf("\nwanted:\nextension_token omitted on legacy extension.enabled when disabled\ngot:\n%v", disEv["extension_token"])
-		}
-
-		// Re-enable restores extension_token on response and extension.enabled event.
-		enResp := requestControlAPI(server, http.MethodPost, "/extension/"+extID+"/enable", `{"enabled":true}`)
-		var enabled map[string]any
-		decodeResponse(t, enResp, &enabled)
-		if enabled["extension_token"] != wantTokenV2 {
-			t.Fatalf("\nwanted:\nextension_token=%q on re-enable\ngot:\n%v", wantTokenV2, enabled["extension_token"])
-		}
-		enEv := drainEvent("extension.enabled")
-		if enEv["extension_token"] != wantTokenV2 {
-			t.Fatalf("\nwanted:\nextension_token=%q on legacy extension.enabled when re-enabled\ngot:\n%v", wantTokenV2, enEv["extension_token"])
-		}
-
-		// Delete omits extension_token on extension.removed event.
-		delResp := requestControlAPI(server, http.MethodDelete, "/extension/"+extID, "")
-		if delResp.Code != http.StatusOK {
-			t.Fatalf("\nwanted:\n200 deleting legacy extension\ngot:\n%d %s", delResp.Code, delResp.Body.String())
-		}
-		remEv := drainEvent("extension.removed")
-		if _, present := remEv["extension_token"]; present {
-			t.Fatalf("\nwanted:\nextension_token omitted on extension.removed\ngot:\n%v", remEv["extension_token"])
-		}
 	})
 
 	t.Run("should reject server-side path JSON loading on POST /extensions/library and POST /extensions", func(t *testing.T) {
@@ -343,14 +229,14 @@ func TestPhase2ReviewRegressions(t *testing.T) {
 		server, lifecycle, _, _ := newProjectOpenServer(t)
 
 		zipV1 := buildExtensionZip(t, map[string]string{
-			"manifest.json": `{"id":"tfkr/racy","name":"Racy V1","version":"1.0.0","permissions":["hooks:observe"]}`,
-			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
-			"hooks.lua":     `function processRequest(req) end`,
+			"manifest.json": `{"id":"tfkr/racy","name":"Racy V1","version":"1.0.0","permissions":["hooks:read"]}`,
+			"index.json":    `{"hooks":["request"],"routes":{}}`,
+			"hooks.lua":     `return { request = function(req) end }`,
 		})
 		zipV2 := buildExtensionZip(t, map[string]string{
-			"manifest.json": `{"id":"tfkr/racy","name":"Racy V2","version":"2.0.0","permissions":["hooks:observe"]}`,
-			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
-			"hooks.lua":     `function processRequest(req) local _ = req:path() end`,
+			"manifest.json": `{"id":"tfkr/racy","name":"Racy V2","version":"2.0.0","permissions":["hooks:read"]}`,
+			"index.json":    `{"hooks":["request"],"routes":{}}`,
+			"hooks.lua":     `return { request = function(req) local _ = req:path() end }`,
 		})
 
 		libV1Res := requestControlAPIBytes(server, http.MethodPost, "/extensions/library", zipV1, map[string]string{"Content-Type": "application/zip"})
@@ -421,7 +307,6 @@ func TestPhase2ReviewRegressions(t *testing.T) {
 				default:
 					_, _ = lifecycle.proxy.GetExtension("Racy V1")
 					_, _ = lifecycle.proxy.GetExtension("Racy V2")
-					_ = requestControlAPI(server, http.MethodGet, "/extension", "")
 					_ = requestControlAPI(server, http.MethodGet, "/extensions", "")
 					pair := marasi.NewTestPair(httptest.NewRequest(http.MethodGet, "https://example.com/race", nil))
 					_ = marasi.SetupRequestModifier(lifecycle.proxy, pair)
@@ -431,177 +316,6 @@ func TestPhase2ReviewRegressions(t *testing.T) {
 		}()
 
 		wg.Wait()
-	})
-
-	t.Run("should reject legacy DELETE /extension/{id} on packaged extensions without orphaning owned documents", func(t *testing.T) {
-		server, lifecycle, _, _ := newProjectOpenServer(t)
-
-		pkgZip := buildExtensionZip(t, map[string]string{
-			"manifest.json": `{"id":"tfkr/guarddel","name":"GuardDel","version":"1.0.0","permissions":["hooks:observe"]}`,
-			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
-			"hooks.lua":     `function processRequest(req) end`,
-		})
-		instRes := requestControlAPIBytes(server, http.MethodPost, "/extensions", pkgZip, map[string]string{"Content-Type": "application/zip"})
-		if instRes.Code != http.StatusOK {
-			t.Fatalf("\nwanted:\n200 install\ngot:\n%d %s", instRes.Code, instRes.Body.String())
-		}
-		var installed extensionInstallationDetail
-		decodeResponse(t, instRes, &installed)
-		if resp := requestControlAPI(server, http.MethodPost, "/extensions/"+installed.ID.String()+"/approve", `{}`); resp.Code != http.StatusOK {
-			t.Fatalf("\nwanted:\n200 approve\ngot:\n%d %s", resp.Code, resp.Body.String())
-		}
-		if docRes := requestControlAPI(server, http.MethodPost, "/documents/extension/"+installed.ID.String(), `{"kind":"note","name":"keep","body":{"ok":true}}`); docRes.Code != http.StatusOK {
-			t.Fatalf("\nwanted:\n200 creating doc\ngot:\n%d %s", docRes.Code, docRes.Body.String())
-		}
-
-		// Legacy DELETE /extension/{id} must refuse with 409 extension_packaged.
-		legacyDel := requestControlAPI(server, http.MethodDelete, "/extension/"+installed.ID.String(), "")
-		assertControlAPIError(t, legacyDel, http.StatusConflict, "extension_packaged")
-
-		// Extension, VM, and owned document remain intact.
-		rt := findExtensionRuntime(lifecycle.proxy, installed.ID)
-		if rt == nil || !rt.HasVM() {
-			t.Fatal("\nwanted:\npackaged extension VM still live after refused legacy delete\ngot:\nmissing or unloaded")
-		}
-		docsRes := requestControlAPI(server, http.MethodGet, "/documents/extension/"+installed.ID.String(), "")
-		if docsRes.Code != http.StatusOK {
-			t.Fatalf("\nwanted:\n200 listing owned docs\ngot:\n%d %s", docsRes.Code, docsRes.Body.String())
-		}
-		var docs struct {
-			Items []domain.Document `json:"items"`
-		}
-		decodeResponse(t, docsRes, &docs)
-		if len(docs.Items) != 1 || docs.Items[0].Name != "keep" {
-			t.Fatalf("\nwanted:\n1 owned document preserved\ngot:\n%+v", docs.Items)
-		}
-	})
-
-	t.Run("should not refresh outgoing project activation fingerprint when newly opening project startup writes settings", func(t *testing.T) {
-		server, lifecycle, configDir, projA := newProjectOpenServer(t)
-		workshopID := defaultWorkshopExtensionID.String()
-
-		// Customize Workshop in Project A so it has an activation in marasi.db.
-		updA := requestControlAPI(server, http.MethodPost, "/extension/"+workshopID, `{"lua_content":"marasi.settings:set({origin = 'A'})"}`)
-		if updA.Code != http.StatusOK {
-			t.Fatalf("\nwanted:\n200 updating workshop in A\ngot:\n%d %s", updA.Code, updA.Body.String())
-		}
-		projAID, err := lifecycle.proxy.ProjectRepo.GetProjectID()
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		// Create Project B where Workshop's startup() writes marasi.settings.
-		projB := canonicalProjectPath(t, filepath.Join(configDir, "project-b.marasi"))
-		if err := lifecycle.Open(context.Background(), projB); err != nil {
-			t.Fatal(err)
-		}
-		updB := requestControlAPI(server, http.MethodPost, "/extension/"+workshopID, `{"lua_content":"function startup() marasi.settings:set({origin = 'B'}) end"}`)
-		if updB.Code != http.StatusOK {
-			t.Fatalf("\nwanted:\n200 updating workshop in B\ngot:\n%d %s", updB.Code, updB.Body.String())
-		}
-
-		// Reopen Project A, then tamper Project A's settings out-of-band in SQLite
-		// without updating Project A's stored activation fingerprint in marasi.db.
-		if err := lifecycle.Open(context.Background(), projA); err != nil {
-			t.Fatal(err)
-		}
-		store, err := lifecycle.localStore.get(context.Background())
-		if err != nil {
-			t.Fatal(err)
-		}
-		actBefore, err := store.GetProjectActivation(context.Background(), projA, projAID.String(), workshopID)
-		if err != nil {
-			t.Fatalf("reading A activation before switch: %v", err)
-		}
-		rawA, err := sql.Open("sqlite", projA)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := rawA.Exec(`UPDATE extensions SET settings = '{"origin":"tampered"}' WHERE id = ?`, workshopID); err != nil {
-			rawA.Close()
-			t.Fatal(err)
-		}
-		if err := rawA.Close(); err != nil {
-			t.Fatal(err)
-		}
-
-		// Switch from Project A -> Project B. Project B's Workshop startup() runs
-		// marasi.settings:set({origin = 'B'}) while Project A is still open.
-		if err := lifecycle.Open(context.Background(), projB); err != nil {
-			t.Fatalf("switching A -> B: %v", err)
-		}
-
-		// Project A's stored activation fingerprint must NOT have been refreshed to the tampered value!
-		actAfter, err := store.GetProjectActivation(context.Background(), projA, projAID.String(), workshopID)
-		if err != nil {
-			t.Fatalf("reading A activation after switch: %v", err)
-		}
-		if actAfter.DataFingerprint != actBefore.DataFingerprint {
-			t.Fatalf("\nwanted:\nproject A data_fingerprint unchanged (%s)\ngot:\n%s", actBefore.DataFingerprint, actAfter.DataFingerprint)
-		}
-
-		// Reopening Project A must detect imported_data_changed!
-		if err := lifecycle.Open(context.Background(), projA); err != nil {
-			t.Fatalf("reopening A: %v", err)
-		}
-		getA := requestControlAPI(server, http.MethodGet, "/extensions/"+workshopID, "")
-		var detailA extensionInstallationDetail
-		decodeResponse(t, getA, &detailA)
-		if detailA.Status != domain.ExtensionStatusUntrusted || detailA.TrustReason != domain.TrustReasonImportedDataChanged {
-			t.Fatalf("\nwanted:\nuntrusted (imported_data_changed) in A\ngot:\n%+v", detailA)
-		}
-	})
-
-	t.Run("should syntax-check disabled legacy extension edits without executing Lua or spawning send_async", func(t *testing.T) {
-		server, lifecycle, _, _ := newProjectOpenServer(t)
-
-		var hitCount atomic.Int32
-		sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			hitCount.Add(1)
-			w.WriteHeader(http.StatusOK)
-		}))
-		defer sink.Close()
-
-		addRes := requestControlAPI(server, http.MethodPost, "/extension", `{"name":"disabled-edit","lua_content":"function ok() return true end"}`)
-		if addRes.Code != http.StatusOK {
-			t.Fatalf("\nwanted:\n200 adding extension\ngot:\n%d %s", addRes.Code, addRes.Body.String())
-		}
-		var added struct {
-			ID uuid.UUID `json:"id"`
-		}
-		decodeResponse(t, addRes, &added)
-
-		// Disable extension -> zero VM.
-		if disRes := requestControlAPI(server, http.MethodPost, "/extension/"+added.ID.String()+"/enable", `{"enabled":false}`); disRes.Code != http.StatusOK {
-			t.Fatalf("\nwanted:\n200 disabling extension\ngot:\n%d %s", disRes.Code, disRes.Body.String())
-		}
-		rt := findExtensionRuntime(lifecycle.proxy, added.ID)
-		if rt == nil || rt.HasVM() {
-			t.Fatal("\nwanted:\nzero VM after disable\ngot:\nstill loaded")
-		}
-
-		// Syntax error on disabled edit is refused with 400 lua_error.
-		badRes := requestControlAPI(server, http.MethodPost, "/extension/"+added.ID.String(), `{"lua_content":"function broken("}`)
-		if badRes.Code != http.StatusBadRequest {
-			t.Fatalf("\nwanted:\n400 on syntax error\ngot:\n%d %s", badRes.Code, badRes.Body.String())
-		}
-
-		// Valid Lua that would fire send_async AND throw at runtime if executed must
-		// succeed with zero execution, zero HTTP hits, and zero VM allocated.
-		sideEffectLua := fmt.Sprintf(`marasi:builder():set_method("GET"):set_url(%q):send_async(function() end)
-error("must not execute while disabled")`, sink.URL)
-		updBody, _ := json.Marshal(map[string]string{"lua_content": sideEffectLua})
-		okRes := requestControlAPI(server, http.MethodPost, "/extension/"+added.ID.String(), string(updBody))
-		if okRes.Code != http.StatusOK {
-			t.Fatalf("\nwanted:\n200 saving valid syntax while disabled\ngot:\n%d %s", okRes.Code, okRes.Body.String())
-		}
-		if rt.HasVM() {
-			t.Fatal("\nwanted:\nzero VM after editing disabled extension\ngot:\nHasVM() == true")
-		}
-		time.Sleep(50 * time.Millisecond)
-		if hits := hitCount.Load(); hits != 0 {
-			t.Fatalf("\nwanted:\n0 HTTP hits from disabled extension edit\ngot:\n%d", hits)
-		}
 	})
 
 	t.Run("should preserve incompatible_api_level error state on trust revocation and include imported_data when disabling untrusted extension", func(t *testing.T) {

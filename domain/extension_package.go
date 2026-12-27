@@ -27,11 +27,8 @@ const (
 	// ExtensionPackageDigestDomain prefixes the canonical SHA-256 package digest
 	// (docs/adr/2026-12-27-extension-trust-binds-digest-project-and-data-fingerprint.md).
 	ExtensionPackageDigestDomain = "marasi-ext-v1\n"
-	// LegacyExtensionDigestDomain prefixes the canonical SHA-256 digest of a
-	// legacy single-file extension's Lua source.
-	LegacyExtensionDigestDomain = "marasi-legacy-ext-v1\n"
 	// ExtensionDataFingerprintDomain prefixes the canonical SHA-256 fingerprint
-	// over an extension installation's owned documents and legacy settings.
+	// over an extension installation's owned documents and attachments.
 	ExtensionDataFingerprintDomain = "marasi-ext-data-v1\n"
 	// ExtensionTokenDomain prefixes the opaque extension precondition token hash.
 	ExtensionTokenDomain = "marasi-ext-token-v1\n"
@@ -64,16 +61,15 @@ const (
 // ExtensionPermission names one capability an extension package may request.
 type ExtensionPermission string
 
-// Known extension permission taxonomy values.
+// Known extension permission taxonomy values (symmetric 12-permission model).
 const (
-	PermissionHooksObserve   ExtensionPermission = "hooks:observe"
-	PermissionHooksModify    ExtensionPermission = "hooks:modify"
-	PermissionHooksDrop      ExtensionPermission = "hooks:drop"
-	PermissionHooksSkip      ExtensionPermission = "hooks:skip"
+	PermissionHooksRead      ExtensionPermission = "hooks:read"
+	PermissionHooksWrite     ExtensionPermission = "hooks:write"
 	PermissionTrafficRead    ExtensionPermission = "traffic:read"
 	PermissionTrafficWrite   ExtensionPermission = "traffic:write"
 	PermissionLogbookRead    ExtensionPermission = "logbook:read"
 	PermissionLogbookWrite   ExtensionPermission = "logbook:write"
+	PermissionLaunchpadRead  ExtensionPermission = "launchpad:read"
 	PermissionLaunchpadWrite ExtensionPermission = "launchpad:write"
 	PermissionScopeRead      ExtensionPermission = "scope:read"
 	PermissionScopeWrite     ExtensionPermission = "scope:write"
@@ -81,26 +77,112 @@ const (
 	PermissionUINavigate     ExtensionPermission = "ui:navigate"
 )
 
+// ExtensionPermissionInfo describes one capability in the extension permission
+// taxonomy, including its category, human-readable description, and whether
+// granting it warrants an exfiltration warning.
+type ExtensionPermissionInfo struct {
+	Key                 ExtensionPermission `json:"key"`
+	Category            string              `json:"category"`
+	Description         string              `json:"description"`
+	ExfiltrationWarning bool                `json:"exfiltration_warning"`
+}
+
+var extensionPermissionCatalog = []ExtensionPermissionInfo{
+	{
+		Key:                 PermissionHooksRead,
+		Category:            "hooks",
+		Description:         "Observe in-scope traffic in hooks and attach extension-scoped metadata and highlights.",
+		ExfiltrationWarning: false,
+	},
+	{
+		Key:                 PermissionHooksWrite,
+		Category:            "hooks",
+		Description:         "Modify, drop, or skip in-scope requests, responses, WebSocket messages, and stream messages in hooks.",
+		ExfiltrationWarning: true,
+	},
+	{
+		Key:                 PermissionTrafficRead,
+		Category:            "traffic",
+		Description:         "Read stored request/response pairs, metadata, and notes in the open project.",
+		ExfiltrationWarning: false,
+	},
+	{
+		Key:                 PermissionTrafficWrite,
+		Category:            "traffic",
+		Description:         "Update metadata, notes, and highlights on stored request/response pairs in the open project.",
+		ExfiltrationWarning: false,
+	},
+	{
+		Key:                 PermissionLogbookRead,
+		Category:            "logbook",
+		Description:         "Read test cases and findings in the open project.",
+		ExfiltrationWarning: false,
+	},
+	{
+		Key:                 PermissionLogbookWrite,
+		Category:            "logbook",
+		Description:         "Create, update, delete, and link test cases and findings in the open project.",
+		ExfiltrationWarning: false,
+	},
+	{
+		Key:                 PermissionLaunchpadRead,
+		Category:            "launchpad",
+		Description:         "Read launchpads and launchpad entries in the open project.",
+		ExfiltrationWarning: false,
+	},
+	{
+		Key:                 PermissionLaunchpadWrite,
+		Category:            "launchpad",
+		Description:         "Create, organize, and manage launchpads and launchpad entries in the open project.",
+		ExfiltrationWarning: false,
+	},
+	{
+		Key:                 PermissionScopeRead,
+		Category:            "scope",
+		Description:         "Inspect scope rules, default policy, and check whether URLs are in scope.",
+		ExfiltrationWarning: false,
+	},
+	{
+		Key:                 PermissionScopeWrite,
+		Category:            "scope",
+		Description:         "Add, update, and remove scope rules owned by this extension.",
+		ExfiltrationWarning: false,
+	},
+	{
+		Key:                 PermissionNetwork,
+		Category:            "network",
+		Description:         "Send outbound network requests and trigger live launches (excluding the control listener).",
+		ExfiltrationWarning: true,
+	},
+	{
+		Key:                 PermissionUINavigate,
+		Category:            "ui",
+		Description:         "Ask clients to navigate to views or items in the interface.",
+		ExfiltrationWarning: false,
+	},
+}
+
+// ExtensionPermissionCatalog returns a fresh copy of the canonical 12-key
+// extension permission catalog with metadata for each permission.
+func ExtensionPermissionCatalog() []ExtensionPermissionInfo {
+	return slices.Clone(extensionPermissionCatalog)
+}
+
+// LookupExtensionPermission returns the catalog metadata for p, if p belongs
+// to the known permission taxonomy.
+func LookupExtensionPermission(p ExtensionPermission) (ExtensionPermissionInfo, bool) {
+	for _, info := range extensionPermissionCatalog {
+		if info.Key == p {
+			return info, true
+		}
+	}
+	return ExtensionPermissionInfo{}, false
+}
+
 // ValidExtensionPermission reports whether p belongs to the known permission taxonomy.
 func ValidExtensionPermission(p ExtensionPermission) bool {
-	switch p {
-	case PermissionHooksObserve,
-		PermissionHooksModify,
-		PermissionHooksDrop,
-		PermissionHooksSkip,
-		PermissionTrafficRead,
-		PermissionTrafficWrite,
-		PermissionLogbookRead,
-		PermissionLogbookWrite,
-		PermissionLaunchpadWrite,
-		PermissionScopeRead,
-		PermissionScopeWrite,
-		PermissionNetwork,
-		PermissionUINavigate:
-		return true
-	default:
-		return false
-	}
+	_, ok := LookupExtensionPermission(p)
+	return ok
 }
 
 // ExtensionActionTarget names the entity a manifest action operates on.
@@ -114,6 +196,16 @@ const (
 	ExtensionActionOnProject  ExtensionActionTarget = "project"
 )
 
+// ExtensionActionTargets returns a fresh copy of the canonical action targets.
+func ExtensionActionTargets() []ExtensionActionTarget {
+	return []ExtensionActionTarget{
+		ExtensionActionOnPair,
+		ExtensionActionOnFinding,
+		ExtensionActionOnTestCase,
+		ExtensionActionOnProject,
+	}
+}
+
 // ValidExtensionActionTarget reports whether target is an allowed action target.
 func ValidExtensionActionTarget(target ExtensionActionTarget) bool {
 	switch target {
@@ -121,6 +213,41 @@ func ValidExtensionActionTarget(target ExtensionActionTarget) bool {
 		ExtensionActionOnFinding,
 		ExtensionActionOnTestCase,
 		ExtensionActionOnProject:
+		return true
+	default:
+		return false
+	}
+}
+
+// ExtensionHook names one canonical proxy hook exported by hooks.lua.
+type ExtensionHook string
+
+// Canonical hook names exported by an extension package's hooks.lua module.
+const (
+	ExtensionHookRequest       ExtensionHook = "request"
+	ExtensionHookResponse      ExtensionHook = "response"
+	ExtensionHookWSMessage     ExtensionHook = "ws_message"
+	ExtensionHookStreamMessage ExtensionHook = "stream_message"
+)
+
+// CanonicalExtensionHooks returns a fresh copy of the canonical hook names
+// supported in extension packages.
+func CanonicalExtensionHooks() []ExtensionHook {
+	return []ExtensionHook{
+		ExtensionHookRequest,
+		ExtensionHookResponse,
+		ExtensionHookWSMessage,
+		ExtensionHookStreamMessage,
+	}
+}
+
+// ValidExtensionHook reports whether name is one of the canonical extension hook names.
+func ValidExtensionHook(name ExtensionHook) bool {
+	switch name {
+	case ExtensionHookRequest,
+		ExtensionHookResponse,
+		ExtensionHookWSMessage,
+		ExtensionHookStreamMessage:
 		return true
 	default:
 		return false
@@ -146,6 +273,8 @@ var (
 	ErrInvalidPackageDigest = errors.New("invalid package digest")
 	// ErrInvalidSecretKey means a secret key violates the key grammar.
 	ErrInvalidSecretKey = errors.New("invalid secret key")
+	// ErrInvalidRouteName means an extension route name violates the route name grammar.
+	ErrInvalidRouteName = errors.New("invalid extension route name")
 	// ErrInvalidExtensionArchive means a .marasi-ext archive is malformed or violates safety rules.
 	ErrInvalidExtensionArchive = errors.New("invalid extension archive")
 	// ErrExtensionArchiveTooLarge means an archive or one of its files exceeds size limits.
@@ -161,6 +290,7 @@ var (
 var (
 	packageIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}/[a-z0-9][a-z0-9._-]{0,63}$`)
 	secretKeyPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	routeNamePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
 	digestPattern    = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
@@ -209,6 +339,35 @@ func ValidateSecretKey(key string) error {
 	return nil
 }
 
+// ValidateExtensionRouteName validates an extension route name against
+// ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$.
+func ValidateExtensionRouteName(name string) error {
+	if !routeNamePattern.MatchString(name) {
+		return fmt.Errorf("%w: %q", ErrInvalidRouteName, name)
+	}
+	return nil
+}
+
+// ExtensionValidationDiagnostic describes one structured error or warning
+// emitted when validating an extension package.
+type ExtensionValidationDiagnostic struct {
+	File    string `json:"file"`
+	Line    int    `json:"line,omitempty"`
+	Column  int    `json:"column,omitempty"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// ExtensionValidationResult is the structured outcome of dry-run validating
+// an extension package.
+type ExtensionValidationResult struct {
+	Valid    bool                            `json:"valid"`
+	Digest   string                          `json:"digest,omitempty"`
+	Index    *ExtensionIndex                 `json:"index,omitempty"`
+	Errors   []ExtensionValidationDiagnostic `json:"errors"`
+	Warnings []ExtensionValidationDiagnostic `json:"warnings"`
+}
+
 // ExtensionAction declares one user-invocable action in manifest.json.
 type ExtensionAction struct {
 	ID      string                `json:"id"`
@@ -255,10 +414,197 @@ func (m ExtensionManifest) SortedPermissions() []ExtensionPermission {
 	return out
 }
 
+// HasHookPermission reports whether m declares hooks:read or hooks:write.
+func (m ExtensionManifest) HasHookPermission() bool {
+	for _, perm := range m.Permissions {
+		if perm == PermissionHooksRead || perm == PermissionHooksWrite {
+			return true
+		}
+	}
+	return false
+}
+
+// ExtensionIndexRoute describes one exported extension route in index.json.
+type ExtensionIndexRoute struct {
+	ReadOnly    bool   `json:"readonly"`
+	Description string `json:"description,omitempty"`
+}
+
 // ExtensionIndex is the validated content of index.json in an extension package.
 type ExtensionIndex struct {
-	Hooks  []string                   `json:"hooks,omitempty"`
-	Routes map[string]json.RawMessage `json:"routes,omitempty"`
+	Hooks  []ExtensionHook                `json:"hooks"`
+	Routes map[string]ExtensionIndexRoute `json:"routes"`
+}
+
+// ExtensionManifestSchema returns a valid JSON Schema (draft 2020-12) describing
+// an extension package's manifest.json.
+func ExtensionManifestSchema() map[string]any {
+	catalog := ExtensionPermissionCatalog()
+	permEnum := make([]string, len(catalog))
+	for i, info := range catalog {
+		permEnum[i] = string(info.Key)
+	}
+	targets := ExtensionActionTargets()
+	targetEnum := make([]string, len(targets))
+	for i, t := range targets {
+		targetEnum[i] = string(t)
+	}
+	return map[string]any{
+		"$schema":              "https://json-schema.org/draft/2020-12/schema",
+		"$id":                  "https://marasi.app/schemas/extension-manifest.schema.json",
+		"title":                "Marasi Extension Manifest",
+		"type":                 "object",
+		"additionalProperties": false,
+		"required":             []string{"id", "name", "version"},
+		"properties": map[string]any{
+			"id": map[string]any{
+				"type":        "string",
+				"pattern":     packageIDPattern.String(),
+				"description": "Author-qualified package ID in author/slug form.",
+			},
+			"name": map[string]any{
+				"type":        "string",
+				"minLength":   1,
+				"maxLength":   MaxExtensionNameRunes,
+				"pattern":     `.*\S.*`,
+				"description": "Human-readable extension name.",
+			},
+			"version": map[string]any{
+				"type":        "string",
+				"minLength":   1,
+				"maxLength":   MaxExtensionVersionRunes,
+				"pattern":     `^\S(?:.*\S)?$`,
+				"description": "Trimmed extension version string.",
+			},
+			"description": map[string]any{
+				"type":        "string",
+				"description": "Short summary of what the extension does.",
+			},
+			"author": map[string]any{
+				"type":        "string",
+				"description": "Author display name.",
+			},
+			"permissions": map[string]any{
+				"type":        "array",
+				"uniqueItems": true,
+				"items": map[string]any{
+					"type": "string",
+					"enum": permEnum,
+				},
+			},
+			"actions": map[string]any{
+				"type": "array",
+				"items": map[string]any{
+					"type":                 "object",
+					"additionalProperties": false,
+					"required":             []string{"id", "label", "on", "route"},
+					"properties": map[string]any{
+						"id": map[string]any{
+							"type":      "string",
+							"minLength": 1,
+							"pattern":   `^\S(?:.*\S)?$`,
+						},
+						"label": map[string]any{
+							"type":      "string",
+							"minLength": 1,
+							"pattern":   `.*\S.*`,
+						},
+						"on": map[string]any{
+							"type": "string",
+							"enum": targetEnum,
+						},
+						"route": map[string]any{
+							"type":    "string",
+							"pattern": routeNamePattern.String(),
+						},
+						"confirm": map[string]any{
+							"type": "boolean",
+						},
+					},
+				},
+			},
+			"secrets": map[string]any{
+				"type": "array",
+				"items": map[string]any{
+					"type":                 "object",
+					"additionalProperties": false,
+					"required":             []string{"key", "label"},
+					"properties": map[string]any{
+						"key": map[string]any{
+							"type":    "string",
+							"pattern": secretKeyPattern.String(),
+						},
+						"label": map[string]any{
+							"type":      "string",
+							"minLength": 1,
+							"pattern":   `.*\S.*`,
+						},
+						"description": map[string]any{
+							"type": "string",
+						},
+						"required": map[string]any{
+							"type": "boolean",
+						},
+					},
+				},
+			},
+			"clients": map[string]any{
+				"type":                 "object",
+				"additionalProperties": true,
+				"description":          "Optional client-specific UI metadata.",
+			},
+			"min_api_level": map[string]any{
+				"type":        "integer",
+				"minimum":     1,
+				"description": "Minimum Marasi control API level required by the extension.",
+			},
+		},
+	}
+}
+
+// ExtensionIndexSchema returns a valid JSON Schema (draft 2020-12) describing
+// an extension package's index.json.
+func ExtensionIndexSchema() map[string]any {
+	hooks := CanonicalExtensionHooks()
+	hookEnum := make([]string, len(hooks))
+	for i, h := range hooks {
+		hookEnum[i] = string(h)
+	}
+	return map[string]any{
+		"$schema":              "https://json-schema.org/draft/2020-12/schema",
+		"$id":                  "https://marasi.app/schemas/extension-index.schema.json",
+		"title":                "Marasi Extension Index",
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties": map[string]any{
+			"hooks": map[string]any{
+				"type":        "array",
+				"uniqueItems": true,
+				"items": map[string]any{
+					"type": "string",
+					"enum": hookEnum,
+				},
+			},
+			"routes": map[string]any{
+				"type": "object",
+				"propertyNames": map[string]any{
+					"pattern": routeNamePattern.String(),
+				},
+				"additionalProperties": map[string]any{
+					"type":                 "object",
+					"additionalProperties": false,
+					"properties": map[string]any{
+						"readonly": map[string]any{
+							"type": "boolean",
+						},
+						"description": map[string]any{
+							"type": "string",
+						},
+					},
+				},
+			},
+		},
+	}
 }
 
 // ExtensionPackage is a validated extension package unpacked from a .marasi-ext
@@ -416,6 +762,9 @@ func (b *packageDigestBuilder) finalize() (string, error) {
 }
 
 func validatePackageIndexAndActions(manifest ExtensionManifest, hasHooks, hasRoutes, hasIndex bool, indexRaw []byte) (*ExtensionIndex, error) {
+	if hasHooks && !manifest.HasHookPermission() {
+		return nil, fmt.Errorf("%w: packages shipping hooks.lua must declare hooks:read or hooks:write in manifest.json permissions", ErrInvalidExtensionManifest)
+	}
 	if (hasHooks || hasRoutes) && !hasIndex {
 		return nil, fmt.Errorf("%w: index.json is required when hooks.lua or routes.lua is present", ErrInvalidExtensionIndex)
 	}
@@ -518,9 +867,8 @@ func ValidateExtensionManifest(manifest ExtensionManifest) error {
 		if !ValidExtensionActionTarget(action.On) {
 			return fmt.Errorf("%w: action %q has invalid target %q", ErrInvalidExtensionManifest, action.ID, action.On)
 		}
-		trimmedRoute := strings.TrimSpace(action.Route)
-		if trimmedRoute == "" || trimmedRoute != action.Route {
-			return fmt.Errorf("%w: action %q route must be non-empty and trimmed", ErrInvalidExtensionManifest, action.ID)
+		if err := ValidateExtensionRouteName(action.Route); err != nil {
+			return fmt.Errorf("%w: action %q has %v", ErrInvalidExtensionManifest, action.ID, err)
 		}
 	}
 
@@ -556,33 +904,70 @@ func ParseExtensionIndex(raw []byte) (ExtensionIndex, error) {
 	if err := ensureJSONObject(raw); err != nil {
 		return ExtensionIndex{}, fmt.Errorf("%w: index must be a JSON object", ErrInvalidExtensionIndex)
 	}
-	var idx ExtensionIndex
-	if err := decodeStrictJSONBytes(raw, &idx); err != nil {
+	var rawIdx struct {
+		Hooks  json.RawMessage `json:"hooks"`
+		Routes json.RawMessage `json:"routes"`
+	}
+	if err := decodeStrictJSONBytes(raw, &rawIdx); err != nil {
 		return ExtensionIndex{}, fmt.Errorf("%w: decoding index: %v", ErrInvalidExtensionIndex, err)
 	}
-	seenHooks := make(map[string]struct{}, len(idx.Hooks))
-	for _, hook := range idx.Hooks {
-		trimmed := strings.TrimSpace(hook)
-		if trimmed == "" || trimmed != hook {
-			return ExtensionIndex{}, fmt.Errorf("%w: hook name must be non-empty and trimmed", ErrInvalidExtensionIndex)
-		}
-		if _, dup := seenHooks[hook]; dup {
-			return ExtensionIndex{}, fmt.Errorf("%w: duplicate hook %q", ErrInvalidExtensionIndex, hook)
-		}
-		seenHooks[hook] = struct{}{}
+	idx := ExtensionIndex{
+		Hooks:  []ExtensionHook{},
+		Routes: map[string]ExtensionIndexRoute{},
 	}
-	routeNames := make([]string, 0, len(idx.Routes))
-	for name := range idx.Routes {
-		routeNames = append(routeNames, name)
-	}
-	slices.Sort(routeNames)
-	for _, name := range routeNames {
-		trimmed := strings.TrimSpace(name)
-		if trimmed == "" || trimmed != name {
-			return ExtensionIndex{}, fmt.Errorf("%w: route name must be non-empty and trimmed", ErrInvalidExtensionIndex)
+	if len(rawIdx.Hooks) > 0 {
+		trimmed := bytes.TrimSpace(rawIdx.Hooks)
+		if len(trimmed) == 0 || trimmed[0] != '[' {
+			return ExtensionIndex{}, fmt.Errorf("%w: hooks must be a JSON array", ErrInvalidExtensionIndex)
 		}
-		if err := ensureJSONObject(idx.Routes[name]); err != nil {
-			return ExtensionIndex{}, fmt.Errorf("%w: route %q entry must be a JSON object", ErrInvalidExtensionIndex, name)
+		var rawHooks []string
+		if err := decodeStrictJSONBytes(trimmed, &rawHooks); err != nil {
+			return ExtensionIndex{}, fmt.Errorf("%w: decoding hooks: %v", ErrInvalidExtensionIndex, err)
+		}
+		seenHooks := make(map[ExtensionHook]struct{}, len(rawHooks))
+		hooks := make([]ExtensionHook, 0, len(rawHooks))
+		for _, rawHook := range rawHooks {
+			trimmedHook := strings.TrimSpace(rawHook)
+			if trimmedHook == "" || trimmedHook != rawHook {
+				return ExtensionIndex{}, fmt.Errorf("%w: hook name must be non-empty and trimmed", ErrInvalidExtensionIndex)
+			}
+			hook := ExtensionHook(rawHook)
+			if !ValidExtensionHook(hook) {
+				return ExtensionIndex{}, fmt.Errorf("%w: unknown hook %q", ErrInvalidExtensionIndex, rawHook)
+			}
+			if _, dup := seenHooks[hook]; dup {
+				return ExtensionIndex{}, fmt.Errorf("%w: duplicate hook %q", ErrInvalidExtensionIndex, rawHook)
+			}
+			seenHooks[hook] = struct{}{}
+			hooks = append(hooks, hook)
+		}
+		idx.Hooks = hooks
+	}
+	if len(rawIdx.Routes) > 0 {
+		if err := ensureJSONObject(rawIdx.Routes); err != nil {
+			return ExtensionIndex{}, fmt.Errorf("%w: routes must be a JSON object", ErrInvalidExtensionIndex)
+		}
+		var rawRoutes map[string]json.RawMessage
+		if err := decodeStrictJSONBytes(rawIdx.Routes, &rawRoutes); err != nil {
+			return ExtensionIndex{}, fmt.Errorf("%w: decoding routes: %v", ErrInvalidExtensionIndex, err)
+		}
+		routeNames := make([]string, 0, len(rawRoutes))
+		for name := range rawRoutes {
+			routeNames = append(routeNames, name)
+		}
+		slices.Sort(routeNames)
+		for _, name := range routeNames {
+			if err := ValidateExtensionRouteName(name); err != nil {
+				return ExtensionIndex{}, fmt.Errorf("%w: %v", ErrInvalidExtensionIndex, err)
+			}
+			if err := ensureJSONObject(rawRoutes[name]); err != nil {
+				return ExtensionIndex{}, fmt.Errorf("%w: route %q entry must be a JSON object", ErrInvalidExtensionIndex, name)
+			}
+			var entry ExtensionIndexRoute
+			if err := decodeStrictJSONBytes(rawRoutes[name], &entry); err != nil {
+				return ExtensionIndex{}, fmt.Errorf("%w: route %q entry invalid: %v", ErrInvalidExtensionIndex, name, err)
+			}
+			idx.Routes[name] = entry
 		}
 	}
 	return idx, nil
@@ -653,9 +1038,11 @@ func ValidateExtensionPackageFiles(files map[string][]byte) (*ExtensionPackage, 
 	}, nil
 }
 
-// ParseExtensionArchive extracts and validates a .marasi-ext zip archive using
-// bounded readers and computes its canonical SHA-256 package digest.
-func ParseExtensionArchive(archiveBytes []byte) (*ExtensionPackage, error) {
+// ExtractExtensionArchiveFiles extracts regular files from a .marasi-ext zip
+// archive using bounded readers, enforcing archive entry count, symlink/special
+// file, path grammar, case-insensitive collision, and size limits without
+// requiring manifest.json or index.json validation yet.
+func ExtractExtensionArchiveFiles(archiveBytes []byte) (map[string][]byte, error) {
 	if len(archiveBytes) == 0 {
 		return nil, fmt.Errorf("%w: archive is empty", ErrInvalidExtensionArchive)
 	}
@@ -722,6 +1109,16 @@ func ParseExtensionArchive(archiveBytes []byte) (*ExtensionPackage, error) {
 		files[f.Name] = content
 	}
 
+	return files, nil
+}
+
+// ParseExtensionArchive extracts and validates a .marasi-ext zip archive using
+// bounded readers and computes its canonical SHA-256 package digest.
+func ParseExtensionArchive(archiveBytes []byte) (*ExtensionPackage, error) {
+	files, err := ExtractExtensionArchiveFiles(archiveBytes)
+	if err != nil {
+		return nil, err
+	}
 	return ValidateExtensionPackageFiles(files)
 }
 
@@ -766,17 +1163,8 @@ func decodeStrictJSONBytes(raw []byte, dst any) error {
 	return nil
 }
 
-// ComputeLegacyExtensionDigest computes the canonical domain-separated SHA-256
-// digest for a legacy single-file extension's Lua source.
-func ComputeLegacyExtensionDigest(luaContent string) string {
-	h := sha256.New()
-	_, _ = h.Write([]byte(LegacyExtensionDigestDomain))
-	_, _ = h.Write([]byte(luaContent))
-	return hex.EncodeToString(h.Sum(nil))
-}
-
 // EmptyExtensionDataFingerprint returns the canonical SHA-256 data fingerprint
-// for an extension installation with no owned documents and no legacy settings.
+// for an extension installation with no owned documents.
 func EmptyExtensionDataFingerprint() string {
 	h := sha256.New()
 	_, _ = h.Write([]byte(ExtensionDataFingerprintDomain))
@@ -817,7 +1205,6 @@ func NewStoredPackageExtension(id uuid.UUID, pkg *ExtensionPackage, enabled bool
 		Author:       pkg.Manifest.Author,
 		Description:  pkg.Manifest.Description,
 		Enabled:      enabled,
-		Settings:     map[string]any{},
 		UpdatedAt:    ts,
 		PackageID:    &packageID,
 		Version:      pkg.Manifest.Version,

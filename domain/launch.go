@@ -256,4 +256,10 @@ type LaunchOptions struct {
 	Target       *LaunchTarget
 	ConnectionID *uuid.UUID
 	ReadTimeout  *time.Duration
+	// ExtensionID, when non-nil, attributes the launched pair to the sending
+	// extension installation (setting x-extension-id and marasi_extension_id).
+	ExtensionID uuid.UUID
+	// ExtensionChain, when non-empty, propagates the causal extension sender
+	// chain for loop prevention and depth-4 enforcement.
+	ExtensionChain []uuid.UUID
 }

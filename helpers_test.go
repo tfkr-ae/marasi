@@ -3,14 +3,19 @@ package marasi
 import (
 	"bufio"
 	"bytes"
+	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
+	"github.com/tfkr-ae/marasi/extensions"
 	"github.com/tfkr-ae/marasi/internal/h1"
 )
 
@@ -116,4 +121,52 @@ func readWireRequest(br *bufio.Reader) (string, error) {
 	head.WriteTo(&raw)
 	body.WriteTo(&raw)
 	return raw.String(), nil
+}
+
+// mustPackagedHookExtension builds a valid packaged *domain.Extension with
+// hooks.lua and auto-computed index.json and manifest.json (granting
+// hooks:write and network). Panics on invalid hooksLua.
+func mustPackagedHookExtension(id uuid.UUID, name, hooksLua string) *domain.Extension {
+	if id == uuid.Nil {
+		id = uuid.Must(uuid.NewV7())
+	}
+	pkgID := "tfkr/" + strings.ToLower(name)
+	eval := extensions.EvaluatePackageModules(context.Background(), map[string][]byte{
+		"hooks.lua": []byte(hooksLua),
+	})
+	if len(eval.Errors) > 0 {
+		panic("evaluating test hooks.lua for " + name + ": " + eval.Errors[0].Message)
+	}
+	indexBytes, err := json.Marshal(eval.Index())
+	if err != nil {
+		panic(err)
+	}
+	manifestBytes, err := json.Marshal(map[string]any{
+		"id":          pkgID,
+		"name":        name,
+		"version":     "1.0.0",
+		"permissions": []string{"hooks:write", "network"},
+	})
+	if err != nil {
+		panic(err)
+	}
+	manifestStr := string(manifestBytes)
+	indexStr := string(indexBytes)
+	hooksStr := hooksLua
+	return &domain.Extension{
+		ID:           id,
+		PackageID:    &pkgID,
+		Name:         name,
+		Version:      "1.0.0",
+		ManifestJSON: &manifestStr,
+		IndexJSON:    &indexStr,
+		HooksLua:     &hooksStr,
+		Enabled:      true,
+		State:        domain.ExtensionStateInstalled,
+	}
+}
+
+func newTestPackagedExtension(t *testing.T, id uuid.UUID, name, hooksLua string) *domain.Extension {
+	t.Helper()
+	return mustPackagedHookExtension(id, name, hooksLua)
 }

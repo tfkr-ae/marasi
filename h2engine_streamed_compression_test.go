@@ -35,13 +35,13 @@ func TestH2Engine_CompressedStreamMessages(t *testing.T) {
 		}
 	})
 	t.Run("should show a hook the decompressed payload and send its edit uncompressed with the flag cleared", func(t *testing.T) {
-		call := startCompressedCall(t, "gzip", withStreamExtension(t, "rewriter", `
-			function processStreamMessage(message)
+		call := startCompressedCall(t, "gzip", withStreamExtension(t, "rewriter", `return {
+			stream_message = function(message)
 				if message:direction() == "request" and message:compressed() then
 					message:set_payload(message:payload() .. " (edited)")
 				end
-			end
-		`))
+			end,
+		}`))
 		call.client.data(1, true, grpcEnvelope(1, gzipped(t, "hello")))
 		awaitData(t, call.upstream, "the origin", call.id, grpcEnvelope(0, "hello (edited)"))
 		call.upstream.headers(call.id, false, ":status", "200", "content-type", "application/grpc")
@@ -74,14 +74,14 @@ func TestH2Engine_CompressedStreamMessages(t *testing.T) {
 	})
 	t.Run("should pass a message in an encoding it does not decode through byte for byte and refuse an edit to it", func(t *testing.T) {
 		logs := &proxyLogs{}
-		call := startCompressedCall(t, "snappy", logs.record, withStreamExtension(t, "rewriter", `
-			function processStreamMessage(message)
+		call := startCompressedCall(t, "snappy", logs.record, withStreamExtension(t, "rewriter", `return {
+			stream_message = function(message)
 				if message:direction() == "request" then
 					message:set_metadata({ editable = message:editable(), encoding = message:encoding() })
 					message:set_payload("edited")
 				end
-			end
-		`))
+			end,
+		}`))
 		sent := grpcEnvelope(1, "\x05\x10hello")
 		call.client.data(1, true, sent)
 		awaitData(t, call.upstream, "the origin", call.id, sent)
@@ -93,7 +93,7 @@ func TestH2Engine_CompressedStreamMessages(t *testing.T) {
 		if len(messages) != 1 || string(messages[0].Payload) != "\x05\x10hello" || !messages[0].Compressed || messages[0].Metadata["edited"] != nil {
 			t.Fatalf("stored messages\nwanted:\nthe raw payload, compressed, not edited\ngot:\n%d %+v", len(messages), messages)
 		}
-		if seen, _ := messages[0].Metadata["rewriter"].(map[string]any); seen["editable"] != false || seen["encoding"] != "snappy" {
+		if seen, _ := messages[0].Metadata["tfkr/rewriter"].(map[string]any); seen["editable"] != false || seen["encoding"] != "snappy" {
 			t.Errorf("what the hook saw\nwanted:\nnot editable, snappy\ngot:\n%v", seen)
 		}
 		if !logs.find("WARN", "cannot be edited") {

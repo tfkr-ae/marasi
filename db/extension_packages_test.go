@@ -64,18 +64,10 @@ func TestExtensionPackagesMigration(t *testing.T) {
 
 		exts, err := repo.GetExtensions()
 		if err != nil {
-			t.Fatalf("listing extensions after 00049: %v", err)
+			t.Fatalf("listing extensions after upgrade: %v", err)
 		}
-		if len(exts) != 1 || exts[0].Name != "workshop" {
-			t.Fatalf("\nwanted:\nseeded workshop extension preserved (checkpoint extracted to checkpoint_config)\ngot:\n%d", len(exts))
-		}
-		for _, ext := range exts {
-			if ext.State != domain.ExtensionStateInstalled {
-				t.Fatalf("\nwanted:\nstate=installed for %s\ngot:\n%q", ext.Name, ext.State)
-			}
-			if ext.IsPackage() {
-				t.Fatalf("\nwanted:\nlegacy extension %s not treated as package\ngot:\nIsPackage=true", ext.Name)
-			}
+		if len(exts) != 0 {
+			t.Fatalf("\nwanted:\n0 legacy extensions after package-only migration (checkpoint extracted to checkpoint_config, workshop dropped)\ngot:\n%d", len(exts))
 		}
 
 		// Verify DownTo(47) works cleanly and Up re-applies cleanly.
@@ -121,9 +113,9 @@ func TestExtensionPackageStorageAndDigest(t *testing.T) {
 	t.Run("should store package files separately recompute matching canonical digest and cascade on delete", func(t *testing.T) {
 		repo := newRepo(t)
 		archiveFiles := map[string][]byte{
-			"manifest.json":    []byte(`{"id":"tfkr/scanner","name":"Scanner","version":"1.2.0","description":"Scan things","author":"TFKR","permissions":["hooks:observe","traffic:read"]}`),
-			"index.json":       []byte(`{"hooks":["processRequest"],"routes":{}}`),
-			"hooks.lua":        []byte(`function processRequest(req) end`),
+			"manifest.json":    []byte(`{"id":"tfkr/scanner","name":"Scanner","version":"1.2.0","description":"Scan things","author":"TFKR","permissions":["hooks:read","traffic:read"]}`),
+			"index.json":       []byte(`{"hooks":["request"],"routes":{}}`),
+			"hooks.lua":        []byte(`return { request = function(req) end }`),
 			"routes.lua":       []byte(``), // empty but present — must affect digest!
 			"lib/util.lua":     []byte(`return { ok = true }`),
 			"assets/ui/app.js": []byte(`console.log("hi");`),

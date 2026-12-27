@@ -123,6 +123,14 @@ func NewServer(proxy *marasi.Proxy, listener ListenerLifecycle, projects *Projec
 		interfaces:        readHostInterfaces,
 		runID:             processRunID,
 	}
+	if proxy != nil {
+		proxy.SetControlListenerAddressProvider(func() string {
+			if addr := server.controlListenerAddress(); addr != nil {
+				return *addr
+			}
+			return ""
+		})
+	}
 	if projects != nil {
 		projects.opening = func(path string) {
 			events.publish("project.opening", struct {
@@ -202,8 +210,31 @@ func NewServer(proxy *marasi.Proxy, listener ListenerLifecycle, projects *Projec
 	mux.HandleFunc("/events", server.serveEvents)
 	addUpdateRoutes(mux, server)
 	addUpstreamProxyRoutes(mux, admittingMux{ServeMux: mux, projects: projects, runID: server.RunID}, upstreamProxies)
-	addExtensionLibraryRoutes(mux, localStore)
-	addExtensionTrustRoutes(mux, localStore, projects, events)
+	// Partition /extensions into disjoint sub-muxes so wildcard installation
+	// routes like GET /extensions/{id}/assets/{path...} never conflict in
+	// http.ServeMux with static subtrees (/extensions/library/*, /extensions/trust/*,
+	// /extensions/contract, /extensions/validate).
+	extInstallMux := http.NewServeMux()
+	addExtensionPackageRoutes(admittingMux{ServeMux: extInstallMux, projects: projects, runID: server.RunID}, extInstallMux, projects, server.RunID, proxy, events)
+	extLibraryMux := http.NewServeMux()
+	addExtensionLibraryRoutes(extLibraryMux, localStore)
+	extTrustMux := http.NewServeMux()
+	addExtensionTrustRoutes(extTrustMux, localStore, projects, events)
+	extAuthoringMux := http.NewServeMux()
+	addExtensionAuthoringRoutes(extAuthoringMux)
+	mux.Handle("/extensions", extInstallMux)
+	mux.Handle("/extensions/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/extensions/library" || strings.HasPrefix(r.URL.Path, "/extensions/library/"):
+			extLibraryMux.ServeHTTP(w, r)
+		case r.URL.Path == "/extensions/trust" || strings.HasPrefix(r.URL.Path, "/extensions/trust/"):
+			extTrustMux.ServeHTTP(w, r)
+		case r.URL.Path == "/extensions/contract" || r.URL.Path == "/extensions/validate":
+			extAuthoringMux.ServeHTTP(w, r)
+		default:
+			extInstallMux.ServeHTTP(w, r)
+		}
+	}))
 	return server
 }
 
@@ -512,6 +543,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodDelete && invalidReportTemplatePath(r.URL.Path) {
 		writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "invalid_report_template_request"})
+		return
+	}
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && invalidExtensionAssetPath(r) {
+		writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
 		return
 	}
 	s.mux.ServeHTTP(w, r)

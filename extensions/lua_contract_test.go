@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Shopify/go-lua"
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi/domain"
 	marasiws "github.com/tfkr-ae/marasi/websocket"
@@ -25,21 +24,20 @@ type failingReader string
 
 func (r failingReader) Read([]byte) (int, error) { return 0, errors.New(string(r)) }
 
-// setGlobalObject puts value in the Lua global name as a registered type.
-func setGlobalObject(ext *Runtime, name, typeName string, value any) {
-	ext.LuaState.PushUserData(value)
-	lua.SetMetaTableNamed(ext.LuaState, typeName)
-	ext.LuaState.SetGlobal(name)
-}
-
-// luaError is the error value a pcall of code catches, "" for none.
-func luaError(t *testing.T, ext *Runtime, code string) string {
+// luaErrorInVM is the error value a pcall of code catches in kind VM, "" for none.
+func luaErrorInVM(t *testing.T, ext *Runtime, kind VMScope, code string) string {
 	t.Helper()
-	if err := ext.ExecuteLua("failure = nil\nlocal ok, err = pcall(function() " + code + " end)\nif not ok then failure = tostring(err) end"); err != nil {
+	got, err := evalInVM(ext, kind, "local ok, err = pcall(function() "+code+" end)\nif not ok then return tostring(err) end\nreturn \"\"")
+	if err != nil {
 		t.Fatalf("running %q: %v", code, err)
 	}
-	failure, _ := ext.GetGlobal("failure").(string)
+	failure, _ := got.(string)
 	return failure
+}
+
+// luaError is the error value a pcall of code catches in the routes VM, "" for none.
+func luaError(t *testing.T, ext *Runtime, code string) string {
+	return luaErrorInVM(t, ext, VMRoutes, code)
 }
 
 func TestLuaErrors_KeepTheirText(t *testing.T) {
@@ -56,52 +54,22 @@ func TestLuaErrors_KeepTheirText(t *testing.T) {
 	t.Run("should report a body error that holds percent signs", func(t *testing.T) {
 		ext, _ := setupTestExtension(t, "")
 		body := io.NopCloser(failingReader(cause))
-		setGlobalObject(ext, "r", "req", &Request{Request: &http.Request{Body: body, Header: http.Header{}}})
-		setGlobalObject(ext, "s", "res", &http.Response{Body: body})
+		setVMGlobal(ext, VMHooks, "r", "req", &Request{Request: &http.Request{Body: body, Header: http.Header{}}})
+		setVMGlobal(ext, VMHooks, "s", "res", &http.Response{Body: body})
 		for _, code := range []string{"r:body()", "s:body()"} {
-			if got := luaError(t, ext, code); !strings.HasSuffix(got, "reading body : "+cause) {
+			if got := luaErrorInVM(t, ext, VMHooks, code); !strings.HasSuffix(got, "reading body : "+cause) {
 				t.Errorf("%s\nwanted:\nan error ending %q\ngot:\n%q", code, cause, got)
 			}
 		}
 	})
 
-	t.Run("should say why a default scope policy was refused", func(t *testing.T) {
+	t.Run("should say why a scope rule was refused", func(t *testing.T) {
 		ext, _ := setupTestExtension(t, "")
-		got := luaError(t, ext, `marasi:scope():set_default("invalid")`)
-		if !strings.Contains(got, `setting the default policy to "invalid": `) || strings.Contains(got, "lua_pushfstring") {
+		got := luaError(t, ext, `marasi:scope():add_rule({ action = "invalid", host = "%s" })`)
+		if !strings.Contains(got, "adding a rule:") || strings.Contains(got, "lua_pushfstring") {
 			t.Fatalf("\nwanted:\nthe scope's refusal\ngot:\n%q", got)
 		}
 	})
-
-	t.Run("should say why settings could not be read", func(t *testing.T) {
-		ext, proxy := setupTestExtension(t, "")
-		proxy.GetExtensionRepoFunc = func() (domain.ExtensionRepository, error) { return &failingSettingsRepo{}, nil }
-		id := uuid.New()
-		if err := ext.ExecuteLua(`extension_id = "` + id.String() + `"`); err != nil {
-			t.Fatal(err)
-		}
-		want := "getting extension " + id.String() + " settings: settings are gone"
-		if got := luaError(t, ext, "marasi.settings:get()"); !strings.HasSuffix(got, want) {
-			t.Fatalf("\nwanted:\n%q\ngot:\n%q", want, got)
-		}
-	})
-}
-
-type failingSettingsRepo struct{ mockExtensionRepo }
-
-func (*failingSettingsRepo) GetExtensionSettingsByUUID(uuid.UUID) (map[string]any, error) {
-	return nil, errors.New("settings are gone")
-}
-
-func TestGetExtensionID_IgnoresOtherTypes(t *testing.T) {
-	for _, value := range []string{"true", "{}", "function() end", "12"} {
-		t.Run("should return no id when extension_id is "+value, func(t *testing.T) {
-			ext, _ := setupTestExtension(t, "extension_id = "+value)
-			if got := GetExtensionID(ext.LuaState); got != uuid.Nil {
-				t.Fatalf("\nwanted:\n%v\ngot:\n%v", uuid.Nil, got)
-			}
-		})
-	}
 }
 
 func TestAESCBC_RefusesPaddingOverOneBlock(t *testing.T) {
@@ -124,15 +92,17 @@ func TestAESCBC_RefusesPaddingOverOneBlock(t *testing.T) {
 func TestLuaNilReturns(t *testing.T) {
 	t.Run("should return one nil for a value that is missing", func(t *testing.T) {
 		ext, _ := setupTestExtension(t, "")
-		setGlobalObject(ext, "r", "req", &Request{Request: httptest.NewRequest(http.MethodGet, "http://example.com/", nil)})
-		setGlobalObject(ext, "s", "res", &http.Response{})
+		setVMGlobal(ext, VMHooks, "r", "req", &Request{Request: httptest.NewRequest(http.MethodGet, "http://example.com/", nil)})
+		setVMGlobal(ext, VMHooks, "s", "res", &http.Response{})
 		for _, call := range []string{"r:id()", `r:cookie("session")`, "s:id()", "s:method()"} {
-			if err := ext.ExecuteLua(`count = select("#", ` + call + `); value = tostring(` + call + `)`); err != nil {
+			got, err := evalInVM(ext, VMHooks, `return { count = select("#", `+call+`), value = tostring(`+call+`) }`)
+			if err != nil {
 				t.Errorf("%s: %v", call, err)
 				continue
 			}
-			if count, value := ext.GetGlobal("count"), ext.GetGlobal("value"); count != float64(1) || value != "nil" {
-				t.Errorf("%s\nwanted:\n1 value, nil\ngot:\n%v values, %v", call, count, value)
+			m := got.(map[string]any)
+			if m["count"] != float64(1) || m["value"] != "nil" {
+				t.Errorf("%s\nwanted:\n1 value, nil\ngot:\n%v", call, m)
 			}
 		}
 	})
@@ -142,18 +112,26 @@ func TestSetMetadata_Arguments(t *testing.T) {
 	ext, proxy := setupTestExtension(t, "")
 	traffic := &mockTrafficRepo{metadataStore: map[uuid.UUID]map[string]any{}}
 	proxy.GetTrafficRepoFunc = func() (domain.TrafficRepository, error) { return traffic, nil }
-	setGlobalObject(ext, "r", "req", &Request{Request: httptest.NewRequest(http.MethodGet, "http://example.com/", nil), Metadata: map[string]any{}})
-	setGlobalObject(ext, "w", "wsmsg", &marasiws.Message{})
-	setGlobalObject(ext, "b", "RequestBuilder", NewRequestBuilder(http.DefaultClient))
-	repoCall := `marasi.repo:set_metadata("` + uuid.NewString() + `", `
+	setVMGlobal(ext, VMHooks, "r", "req", &Request{Request: httptest.NewRequest(http.MethodGet, "http://example.com/", nil), Metadata: map[string]any{}})
+	setVMGlobal(ext, VMHooks, "w", "wsmsg", &marasiws.Message{})
+	setVMGlobal(ext, VMRoutes, "b", "RequestBuilder", NewRequestBuilder(http.DefaultClient))
+	trafficCall := `marasi:traffic():set_metadata("` + uuid.NewString() + `", `
 
-	for _, call := range []string{"r:set_metadata(", "w:set_metadata(", "b:set_metadata(", repoCall} {
-		t.Run("should accept an empty table and refuse anything but a key-value table in "+call, func(t *testing.T) {
-			if got := luaError(t, ext, call+"{})"); got != "" {
+	for _, tc := range []struct {
+		kind VMScope
+		call string
+	}{
+		{VMHooks, "r:set_metadata("},
+		{VMHooks, "w:set_metadata("},
+		{VMRoutes, "b:set_metadata("},
+		{VMRoutes, trafficCall},
+	} {
+		t.Run("should accept an empty table and refuse anything but a key-value table in "+tc.call, func(t *testing.T) {
+			if got := luaErrorInVM(t, ext, tc.kind, tc.call+"{})"); got != "" {
 				t.Errorf("an empty table\nwanted:\nno error\ngot:\n%q", got)
 			}
 			for _, bad := range []string{`"x"`, "nil", `{"a", "b"}`} {
-				if got := luaError(t, ext, call+bad+")"); !strings.Contains(got, "metadata must be a key-value table") {
+				if got := luaErrorInVM(t, ext, tc.kind, tc.call+bad+")"); !strings.Contains(got, "metadata must be a key-value table") {
 					t.Errorf("%s\nwanted:\nmetadata must be a key-value table\ngot:\n%q", bad, got)
 				}
 			}
@@ -181,8 +159,8 @@ func TestRequestBuilder_SendLeavesTheBuilderAlone(t *testing.T) {
 		ext, _ := setupTestExtension(t, "")
 		builder := NewRequestBuilder(origin.Client())
 		builder.cookies = []*http.Cookie{{Name: "s", Value: "1"}}
-		setGlobalObject(ext, "b", "RequestBuilder", builder)
-		if err := ext.ExecuteLua(`b:set_method("GET"):set_url("` + origin.URL + `"); b:send(); b:send()`); err != nil {
+		setVMGlobal(ext, VMRoutes, "b", "RequestBuilder", builder)
+		if _, err := evalInVM(ext, VMRoutes, `b:set_method("GET"):set_url("`+origin.URL+`"); b:send(); b:send()`); err != nil {
 			t.Fatal(err)
 		}
 		if got := strings.Join(sent(), ", "); got != "s=1, s=1" {
@@ -197,8 +175,8 @@ func TestRequestBuilder_SendLeavesTheBuilderAlone(t *testing.T) {
 		ext, _ := setupTestExtension(t, "")
 		req := httptest.NewRequest(http.MethodGet, origin.URL, nil)
 		req.Header.Set("Cookie", "a=1; b=2; =odd")
-		setGlobalObject(ext, "r", "req", &Request{Request: req})
-		if err := ext.ExecuteLua(`marasi:builder(r):send()`); err != nil {
+		setVMGlobal(ext, VMRoutes, "r", "req", &Request{Request: req})
+		if _, err := evalInVM(ext, VMRoutes, `marasi:request_builder(r):send()`); err != nil {
 			t.Fatal(err)
 		}
 		if got := strings.Join(sent(), ", "); strings.Count(got, "a=1") != 1 || strings.Count(got, "b=2") != 1 || !strings.Contains(got, "=odd") {
@@ -220,27 +198,31 @@ func TestSendAsync(t *testing.T) {
 			_, _ = io.WriteString(w, "late")
 		}))
 		defer origin.Close()
-		ext, _ := setupTestExtension(t, "function ping() end")
-		if err := ext.ExecuteLua(`marasi:builder():set_method("GET"):set_url("` + origin.URL + `"):send_async(function(res) got = res:body() end)`); err != nil {
+		ext, _ := setupTestExtension(t, "")
+		if _, err := evalInVM(ext, VMRoutes, `marasi:request_builder():set_method("GET"):set_url("`+origin.URL+`"):send_async(function(res) marasi:state():set("got", res:body()) end)`); err != nil {
 			t.Fatal(err)
 		}
 		<-headed
 		// Long enough for the client to have read the head.
 		time.Sleep(50 * time.Millisecond)
 		called := make(chan error, 1)
-		go func() { called <- ext.CallFunctionContext(context.Background(), "ping") }()
+		go func() {
+			_, err := ext.CallRoute(context.Background(), "noop", nil)
+			called <- err
+		}()
 		select {
 		case err := <-called:
 			if err != nil {
-				t.Errorf("calling ping: %v", err)
+				t.Errorf("calling noop: %v", err)
 			}
 		case <-time.After(2 * time.Second):
 			t.Error("a call waited for the response body")
 		}
 		close(release)
 		ext.WaitExecution()
-		if got := ext.GetGlobal("got"); got != "late" {
-			t.Fatalf("\nwanted:\nlate\ngot:\n%v", got)
+		got, err := evalInVM(ext, VMRoutes, `return marasi:state():get("got")`)
+		if err != nil || got != "late" {
+			t.Fatalf("\nwanted:\nlate\ngot:\n%v (err=%v)", got, err)
 		}
 	})
 
@@ -253,7 +235,7 @@ func TestSendAsync(t *testing.T) {
 			logged <- level + " " + message
 			return nil
 		}
-		if err := ext.ExecuteLua(`marasi:builder():set_method("GET"):set_url("` + origin.URL + `"):send_async(function() error("boom") end)`); err != nil {
+		if _, err := evalInVM(ext, VMRoutes, `marasi:request_builder():set_method("GET"):set_url("`+origin.URL+`"):send_async(function() error("boom") end)`); err != nil {
 			t.Fatal(err)
 		}
 		ext.WaitExecution()

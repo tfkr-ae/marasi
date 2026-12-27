@@ -18,7 +18,6 @@ import (
 	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/extensions"
-	"github.com/tfkr-ae/marasi/localstore"
 )
 
 func TestStoredProxyLogEvent(t *testing.T) {
@@ -98,36 +97,37 @@ func TestProxyLogEventsFollowOpenProject(t *testing.T) {
 	var instanceLog bytes.Buffer
 	proxy.Logger = slog.New(slog.NewTextHandler(&instanceLog, nil))
 	proxy.Logger.Info("instance operational line")
-	extensionID := workshopExtensionID(t, proxy)
-	runtime := &extensions.Runtime{Data: &domain.Extension{
-		ID: extensionID, Name: "workshop",
-		LuaContent: `function print_only() print("extension print") end
-function store_proxy_log() marasi:log("stored from Lua", "WARN") end`,
-	}}
-	extensionService := stagedExtensionService{
-		configDir:  dir,
-		client:     proxy.Client,
-		repository: lifecycle.open.resources.Repository,
-		scope:      lifecycle.open.resources.Scope,
+	installed := installAndApproveTestPackage(t, server, map[string]string{
+		"manifest.json": `{"id":"tfkr/logger","name":"logger","version":"1.0.0"}`,
+		"index.json":    `{"hooks":[],"routes":{"print_only":{},"store_proxy_log":{}}}`,
+		"routes.lua": `return {
+  print_only = function() print("extension print") return { ok = true } end,
+  store_proxy_log = function() marasi:log("stored from Lua", "WARN") return { ok = true } end,
+}`,
+	})
+	extensionID := installed.ID
+	runtime := findExtensionRuntime(proxy, extensionID)
+	if runtime == nil {
+		t.Fatal("installed extension runtime missing")
 	}
-	if err := runtime.PrepareState(extensionService, nil); err != nil {
-		t.Fatalf("preparing extension: %v", err)
+	if resp := requestControlAPI(server, http.MethodPost, "/extensions/"+extensionID.String()+"/fn/print_only", `{}`); resp.Code != http.StatusOK {
+		t.Fatalf("printing extension log: %d %s", resp.Code, resp.Body.String())
 	}
-	if err := runtime.CallFunction("print_only"); err != nil {
-		t.Fatalf("printing extension log: %v", err)
-	}
-	if len(runtime.Logs) != 1 || runtime.Logs[0].Text != "extension print" {
-		t.Fatalf("extension print was not captured: %+v", runtime.Logs)
+	if logs := runtime.LogSnapshot(); len(logs) != 1 || logs[0].Text != "extension print" {
+		t.Fatalf("extension print was not captured: %+v", logs)
 	}
 	if !strings.Contains(instanceLog.String(), "instance operational line") {
 		t.Fatalf("instance log line was not written: %q", instanceLog.String())
 	}
-	if err := runtime.CallFunction("store_proxy_log"); err != nil {
-		t.Fatalf("storing proxy log from extension: %v", err)
+	if resp := requestControlAPI(server, http.MethodPost, "/extensions/"+extensionID.String()+"/fn/store_proxy_log", `{}`); resp.Code != http.StatusOK {
+		t.Fatalf("storing proxy log from extension: %d %s", resp.Code, resp.Body.String())
 	}
-	event := nextHTTPServiceEvent(t, reader)
-	if event.name != "log.added" {
-		t.Fatalf("wanted log.added after Lua log, got %q", event.name)
+	var event serviceEvent
+	for {
+		event = nextHTTPServiceEvent(t, reader)
+		if event.name == "log.added" {
+			break
+		}
 	}
 	var added proxyLogResponse
 	if err := json.Unmarshal(event.data, &added); err != nil {
@@ -141,80 +141,6 @@ function store_proxy_log() marasi:log("stored from Lua", "WARN") end`,
 		t.Fatalf("new project's stored Lua log missing or old log replayed: %+v", page.Items)
 	}
 	assertProxyLogEventMatchesListItem(t, event.data, page.Items[0])
-}
-
-func TestProjectStartupLogsAreAnnouncedAfterOpen(t *testing.T) {
-	t.Parallel()
-
-	lifecycle, proxy, dir := newTestProjectLifecycle(t)
-	firstProject := canonicalProjectPath(t, filepath.Join(dir, "first.marasi"))
-	secondProject := canonicalProjectPath(t, filepath.Join(dir, "second.marasi"))
-	if err := lifecycle.Open(t.Context(), firstProject); err != nil {
-		t.Fatalf("opening first project: %v", err)
-	}
-	server := NewServer(proxy, &statusListener{status: ListenerStatus{Status: ListenerInactive}}, lifecycle, func() {}, "test-version", "test-instance", firstProject)
-	reader := connectServiceEvents(t, server)
-	if err := lifecycle.Open(t.Context(), secondProject); err != nil {
-		t.Fatalf("opening second project: %v", err)
-	}
-	if event := nextHTTPServiceEvent(t, reader); event.name != "project.opened" {
-		t.Fatalf("wanted project.opened after initial switch, got %q", event.name)
-	}
-
-	workshopID := workshopExtensionID(t, proxy)
-	startupLua := `function startup() marasi:log("startup proxy log", "INFO") end`
-	if err := proxy.ExtensionRepo.UpdateExtensionLuaCodeByUUID(workshopID, startupLua); err != nil {
-		t.Fatalf("setting second project startup log: %v", err)
-	}
-	projectID, err := proxy.ProjectRepo.GetProjectID()
-	if err != nil {
-		t.Fatalf("reading second project id: %v", err)
-	}
-	store, err := lifecycle.LocalStore(t.Context())
-	if err != nil {
-		t.Fatalf("opening local store: %v", err)
-	}
-	digest := domain.ComputeLegacyExtensionDigest(startupLua)
-	if _, err := store.ApprovePackageDigest(t.Context(), digest, "", nil); err != nil {
-		t.Fatalf("approving startup lua: %v", err)
-	}
-	if _, err := store.UpsertProjectActivation(t.Context(), localstore.ProjectActivation{
-		CanonicalPath:    secondProject,
-		ProjectID:        projectID.String(),
-		InstallationUUID: workshopID.String(),
-		Digest:           digest,
-		DataFingerprint:  domain.EmptyExtensionDataFingerprint(),
-	}); err != nil {
-		t.Fatalf("activating startup lua: %v", err)
-	}
-	if err := lifecycle.Open(t.Context(), firstProject); err != nil {
-		t.Fatalf("switching back to first project: %v", err)
-	}
-	if event := nextHTTPServiceEvent(t, reader); event.name != "project.opened" {
-		t.Fatalf("wanted project.opened when switching back, got %q", event.name)
-	}
-	if err := lifecycle.Open(t.Context(), secondProject); err != nil {
-		t.Fatalf("reopening second project: %v", err)
-	}
-	if event := nextHTTPServiceEvent(t, reader); event.name != "project.opened" {
-		t.Fatalf("wanted project.opened before startup log, got %q", event.name)
-	}
-	added := nextHTTPServiceEvent(t, reader)
-	if added.name != "log.added" {
-		t.Fatalf("wanted log.added after project.opened, got %q", added.name)
-	}
-	var response proxyLogResponse
-	if err := json.Unmarshal(added.data, &response); err != nil {
-		t.Fatalf("decoding startup log event: %v", err)
-	}
-	if response.Message != "startup proxy log" {
-		t.Fatalf("wanted startup proxy log, got %+v", response)
-	}
-	page := oneProxyLogPage(t, server)
-	if page.Items[0].ID != response.ID {
-		t.Fatalf("startup event was not visible in the newly open project: %+v", page.Items)
-	}
-	assertProxyLogEventMatchesListItem(t, added.data, page.Items[0])
 }
 
 func TestFailedProxyLogInsertDoesNotPublish(t *testing.T) {
@@ -315,17 +241,6 @@ func startProxyDBWriter(t *testing.T, proxy *marasi.Proxy) {
 	})
 }
 
-func workshopExtensionID(t *testing.T, proxy *marasi.Proxy) uuid.UUID {
-	t.Helper()
-	for _, runtime := range proxy.Extensions {
-		if runtime.Data.Name == "workshop" {
-			return runtime.Data.ID
-		}
-	}
-	t.Fatal("workshop extension was not loaded")
-	return uuid.Nil
-}
-
 func oneProxyLogPage(t *testing.T, server *Server) proxyLogList {
 	t.Helper()
 	response := requestControlAPI(server, http.MethodGet, "/logs", "")
@@ -357,11 +272,25 @@ func TestExtensionLogEvents(t *testing.T) {
 	t.Parallel()
 
 	t.Run("should announce each print line on /events as it is printed", func(t *testing.T) {
-		_, _, runtime, reader := openExtensionEventServer(t)
+		server, proxy, reader := openExtensionEventServer(t)
+		installed := installAndApproveTestPackage(t, server, map[string]string{
+			"manifest.json": `{"id":"tfkr/printer","name":"printer","version":"1.0.0"}`,
+			"index.json":    `{"hooks":[],"routes":{"emit":{}}}`,
+			"routes.lua":    `return { emit = function() print("first", 1); print("second") return { ok = true } end }`,
+		})
+		runtime := findExtensionRuntime(proxy, installed.ID)
+		if runtime == nil {
+			t.Fatal("printer runtime missing")
+		}
+		// Drain extension.added and extension.updated from install + approve.
+		for _, wantName := range []string{"extension.added", "extension.updated"} {
+			if ev := nextHTTPServiceEvent(t, reader); ev.name != wantName {
+				t.Fatalf("\nwanted:\n%s\ngot:\n%s", wantName, ev.name)
+			}
+		}
 
-		if err := runtime.ExecuteLua(`print("first", 1)
-print("second")`); err != nil {
-			t.Fatalf("printing: %v", err)
+		if resp := requestControlAPI(server, http.MethodPost, "/extensions/"+installed.ID.String()+"/fn/emit", `{}`); resp.Code != http.StatusOK {
+			t.Fatalf("calling emit: %d %s", resp.Code, resp.Body.String())
 		}
 
 		logs := runtime.LogSnapshot()
@@ -369,14 +298,22 @@ print("second")`); err != nil {
 			t.Fatalf("\nwanted:\n2 print lines\ngot:\n%+v", logs)
 		}
 		for _, entry := range logs {
-			want := map[string]any{"id": runtime.Data.ID.String(), "name": "workshop", "time": entry.Time.Format(time.RFC3339Nano), "text": entry.Text}
-			event := nextHTTPServiceEvent(t, reader)
-			var got map[string]any
-			if err := json.Unmarshal(event.data, &got); err != nil {
-				t.Fatalf("decoding %s: %v", event.name, err)
+			want := map[string]any{
+				"id":         runtime.Data.ID.String(),
+				"name":       "printer",
+				"package_id": "tfkr/printer",
+				"time":       entry.Time.Format(time.RFC3339Nano),
+				"level":      string(extensions.ExtensionLogLevelInfo),
+				"source":     string(extensions.ExtensionLogSourcePrint),
+				"text":       entry.Text,
 			}
-			if event.name != "extension.log" || !reflect.DeepEqual(got, want) {
-				t.Fatalf("\nwanted:\nextension.log %v\ngot:\n%s %v", want, event.name, got)
+			frame := readStreamFrame(t, reader)
+			var got map[string]any
+			if err := json.Unmarshal([]byte(frame.data), &got); err != nil {
+				t.Fatalf("decoding %s: %v", frame.name, err)
+			}
+			if frame.id != "" || frame.name != "extension.log" || !reflect.DeepEqual(got, want) {
+				t.Fatalf("\nwanted:\nlive extension.log (no id) %v\ngot:\nid=%q %s %v", want, frame.id, frame.name, got)
 			}
 		}
 	})

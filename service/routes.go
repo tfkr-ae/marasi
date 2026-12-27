@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -107,8 +108,6 @@ func addRoutes(mux *http.ServeMux, projects *ProjectLifecycle, runID func() stri
 	addDocumentRoutes(projectRoutes, projects, proxy, events)
 	addDocumentAttachmentRoutes(projectRoutes, projects, proxy, events)
 	addChromeRoutes(mux, chrome)
-	addExtensionRoutes(projectRoutes, mux, projects, runID, proxy, events, localStore)
-	addExtensionPackageRoutes(projectRoutes, mux, projects, runID, proxy, events)
 	addJobRoutes(projectRoutes, mux, projects, runID, events)
 }
 
@@ -124,17 +123,41 @@ func addServiceRoutes(mux *http.ServeMux, status, restart http.HandlerFunc, stop
 	})
 }
 
-// writeJSON writes value as JSON and logs encoding failures to stderr.
-func writeJSON(w http.ResponseWriter, _ *http.Request, status int, value any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	encoder := json.NewEncoder(w)
+// writeJSON buffers JSON encoding in memory before calling WriteHeader so an
+// encoding failure returns a clean 500 refusal instead of a truncated response
+// with the caller's status code.
+func writeJSON(w http.ResponseWriter, r *http.Request, status int, value any) {
+	writeJSONWithLimit(w, r, status, value, 0, "")
+}
+
+// writeJSONWithLimit buffers JSON encoding in memory and optionally enforces a
+// maximum payload byte limit (excluding the trailing newline), returning 413
+// with limitCode when exceeded.
+func writeJSONWithLimit(w http.ResponseWriter, r *http.Request, status int, value any, maxBytes int, limitCode string) {
+	var buf bytes.Buffer
+	encoder := json.NewEncoder(&buf)
 	// The control API serves JSON, never HTML, so <, > and & need no
 	// escaping. Escaped, each costs six bytes, which tripled the size of a
 	// stored HTML or JavaScript body in a pair read.
 	encoder.SetEscapeHTML(false)
 	if err := encoder.Encode(value); err != nil {
 		fmt.Fprintf(os.Stderr, "encoding response: %v\n", err)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte("{\"error\":\"internal_server_error\"}\n"))
+		return
+	}
+	if maxBytes > 0 {
+		payload := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
+		if len(payload) > maxBytes {
+			writeErrorCode(w, r, http.StatusRequestEntityTooLarge, limitCode)
+			return
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if _, err := w.Write(buf.Bytes()); err != nil {
+		fmt.Fprintf(os.Stderr, "writing response: %v\n", err)
 	}
 }
 

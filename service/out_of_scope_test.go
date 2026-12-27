@@ -75,24 +75,6 @@ func (o *recordingOrigin) head(t *testing.T, path string) http.Header {
 	}
 }
 
-// extensionID returns the id of the project's extension called name.
-func (s *upstreamProxyService) extensionID(t *testing.T, name string) string {
-	t.Helper()
-	for _, runtime := range s.proxy.Extensions {
-		if runtime.Data.Name == name {
-			return runtime.Data.ID.String()
-		}
-	}
-	t.Fatalf("the %s extension was not loaded", name)
-	return ""
-}
-
-// setLua replaces the Lua of the extension called name.
-func (s *upstreamProxyService) setLua(t *testing.T, name, lua string) {
-	t.Helper()
-	s.mustCall(t, http.MethodPost, "/extension/"+s.extensionID(t, name), fmt.Sprintf(`{"lua_content":%q}`, lua))
-}
-
 // exclude adds a project rule that takes every request to host, a host
 // or host:port, out of scope.
 func (s *upstreamProxyService) exclude(t *testing.T, host string) {
@@ -251,9 +233,15 @@ func TestOutOfScopeIsUntouched(t *testing.T) {
 		origin := httptest.NewServer(h2c.NewHandler(grpcOrigin(received), &http2.Server{}))
 		t.Cleanup(origin.Close)
 		service.exclude(t, strings.TrimPrefix(origin.URL, "http://"))
-		service.setLua(t, "workshop", `function processStreamMessage(message)
-  message:set_payload("hooked")
-end`)
+		installAndApproveTestPackage(t, service.server, map[string]string{
+			"manifest.json": `{"id":"tfkr/stream-hook","name":"stream-hook","version":"1.0.0","permissions":["hooks:write"]}`,
+			"index.json":    `{"hooks":["stream_message"],"routes":{}}`,
+			"hooks.lua": `return {
+  stream_message = function(message)
+    message:set_payload("hooked")
+  end
+}`,
+		})
 		service.mustCall(t, http.MethodPost, "/checkpoint/stream-intercept", `{"stream_intercept":true}`)
 
 		client := &http.Client{Transport: &http2.Transport{
@@ -349,11 +337,18 @@ end`)
 		service := newUpstreamProxyService(t)
 		origin := newRecordingOrigin(t)
 		service.exclude(t, origin.host())
-		service.setLua(t, "workshop", fmt.Sprintf(`function fetch()
-  local res, err = marasi:builder():set_method("GET"):set_url(%q):send()
-  if not res then error(err) end
-end`, origin.URL+"/lua"))
-		service.mustCall(t, http.MethodPost, "/extension/"+service.extensionID(t, "workshop")+"/call", `{"function":"fetch"}`)
+		ext := installAndApproveTestPackage(t, service.server, map[string]string{
+			"manifest.json": `{"id":"tfkr/out-of-scope-fetch","name":"out-of-scope-fetch","version":"1.0.0","permissions":["network"]}`,
+			"index.json":    `{"hooks":[],"routes":{"fetch":{}}}`,
+			"routes.lua": fmt.Sprintf(`return {
+  fetch = function()
+    local res, err = marasi:request_builder():set_method("GET"):set_url(%q):send()
+    if not res then error(err) end
+    return { status = res:status_code() }
+  end
+}`, origin.URL+"/lua"),
+		})
+		service.mustCall(t, http.MethodPost, "/extensions/"+ext.ID.String()+"/fn/fetch", `{}`)
 
 		if values := origin.head(t, "/lua").Values("x-extension-id"); len(values) != 0 {
 			t.Errorf("\nwanted:\nno x-extension-id at the origin\ngot:\n%v", values)

@@ -1,0 +1,1038 @@
+package extensions
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/Shopify/go-lua"
+	"github.com/google/uuid"
+	"github.com/tfkr-ae/marasi/core"
+	"github.com/tfkr-ae/marasi/domain"
+)
+
+const (
+	// DefaultHooksBudget is the Lua-run execution budget for one Hooks VM
+	// invocation (2 seconds, excluding lock wait time).
+	DefaultHooksBudget = 2 * time.Second
+	// DefaultRoutesBudget is the execution budget for one Routes VM
+	// invocation (30 seconds, also cancelled on client disconnect).
+	DefaultRoutesBudget = 30 * time.Second
+	// DefaultRoutesMaxWaiters caps queued callers waiting for a busy Routes VM.
+	DefaultRoutesMaxWaiters = 16
+	// MaxConcurrentAsyncRequests caps concurrent in-flight send_async requests
+	// per Extension across its Hooks and Routes VMs.
+	MaxConcurrentAsyncRequests = 32
+
+	hooksExportsRegistryKey  = "marasi_hooks_exports"
+	routesExportsRegistryKey = "marasi_routes_exports"
+	vmInstanceRegistryKey    = "marasi_vm_instance"
+)
+
+var (
+	// ErrExtensionBusy is returned when all DefaultRoutesMaxWaiters queue slots
+	// on an extension's Routes VM are occupied.
+	ErrExtensionBusy = errors.New("extension routes VM is busy")
+	// ErrRouteNotFound is returned when an invoked extension route name is not
+	// exported by the extension's routes.lua.
+	ErrRouteNotFound = errors.New("extension route not found")
+	// ErrIndexMismatch is returned when an extension package's live Lua exports
+	// (hooks, route names, or readonly flags) do not match its index.json.
+	ErrIndexMismatch = errors.New("extension exports do not match index.json")
+	// ErrMissingHookPermission is returned when a package ships hooks.lua
+	// without declaring hooks:read or hooks:write in manifest.json.
+	ErrMissingHookPermission = errors.New("hooks.lua requires hooks:read or hooks:write permission")
+	// ErrHookInterrupted is matched by errors.Is on *HookInterruptedError when
+	// a packaged hook is interrupted by timeout, caller cancellation, or
+	// extension/project teardown.
+	ErrHookInterrupted = errors.New("extension hook interrupted")
+)
+
+// HookInterruptedError is returned when a packaged hook invocation is
+// interrupted by its Hooks VM execution budget timeout, request/caller
+// cancellation, or extension/project teardown. FailClosed is true when the
+// extension holds hooks:write, and false when it holds only hooks:read.
+type HookInterruptedError struct {
+	Hook       domain.ExtensionHook
+	FailClosed bool
+	Err        error
+}
+
+func (e *HookInterruptedError) Error() string {
+	action := "failed open under hooks:read"
+	if e.FailClosed {
+		action = "failed closed under hooks:write"
+	}
+	if e.Err != nil {
+		return fmt.Sprintf("extension hook %s interrupted (%s): %s", e.Hook, action, e.Err.Error())
+	}
+	return fmt.Sprintf("extension hook %s interrupted (%s)", e.Hook, action)
+}
+
+func (e *HookInterruptedError) Unwrap() error {
+	return e.Err
+}
+
+func (e *HookInterruptedError) Is(target error) bool {
+	return target == ErrHookInterrupted
+}
+
+// IndexMismatchError wraps ErrIndexMismatch with the specific index parity
+// diagnostics discovered during load.
+type IndexMismatchError struct {
+	Diagnostics []domain.ExtensionValidationDiagnostic
+}
+
+func (e *IndexMismatchError) Error() string {
+	if e == nil || len(e.Diagnostics) == 0 {
+		return ErrIndexMismatch.Error()
+	}
+	msgs := make([]string, len(e.Diagnostics))
+	for i, d := range e.Diagnostics {
+		msgs[i] = d.Message
+	}
+	return fmt.Sprintf("%s: %s", ErrIndexMismatch.Error(), strings.Join(msgs, "; "))
+}
+
+func (e *IndexMismatchError) Unwrap() error {
+	return ErrIndexMismatch
+}
+
+// PackageSpec supplies the verified package inputs needed to lazily initialize
+// or transactionally reload a packaged extension's Dual-VM runtime.
+type PackageSpec struct {
+	PackageID          string
+	HooksLua           *string
+	RoutesLua          *string
+	LibFiles           map[string][]byte
+	Index              *domain.ExtensionIndex
+	Permissions        []domain.ExtensionPermission
+	GrantedPermissions []domain.ExtensionPermission
+	DeclaredSecrets    []string
+}
+
+// ExecutionContext holds the Go-owned identity, permissions, VM kind, and
+// readonly mode for an active packaged VM invocation.
+type ExecutionContext struct {
+	InstallationID     uuid.UUID
+	PackageID          string
+	GrantedPermissions map[domain.ExtensionPermission]bool
+	DeclaredSecrets    map[string]bool
+	VMKind             VMScope
+	ReadOnly           bool
+	Context            context.Context
+	State              *ExtensionState
+	SenderChain        []uuid.UUID
+	interrupted        bool
+	routeErr           *RouteError
+	routeErrMarker     string
+}
+
+// HasPermission reports whether the active execution holds perm (with
+// hooks:write implying hooks:read).
+func (ec *ExecutionContext) HasPermission(perm domain.ExtensionPermission) bool {
+	if ec == nil {
+		return false
+	}
+	if ec.GrantedPermissions[perm] {
+		return true
+	}
+	if perm == domain.PermissionHooksRead && ec.GrantedPermissions[domain.PermissionHooksWrite] {
+		return true
+	}
+	return false
+}
+
+// vmLock is a cancellable one-slot semaphore with an optional bounded waiter queue.
+type vmLock struct {
+	slot       chan struct{}
+	maxWaiters int
+	waiters    atomic.Int32
+}
+
+func newVMLock(maxWaiters int) *vmLock {
+	ch := make(chan struct{}, 1)
+	ch <- struct{}{}
+	return &vmLock{slot: ch, maxWaiters: maxWaiters}
+}
+
+func (l *vmLock) acquire(ctx context.Context, parentDone <-chan struct{}) (func(), error) {
+	return l.acquireInternal(ctx, parentDone, true)
+}
+
+func (l *vmLock) acquireUnbounded(ctx context.Context, parentDone <-chan struct{}) (func(), error) {
+	return l.acquireInternal(ctx, parentDone, false)
+}
+
+func (l *vmLock) acquireInternal(ctx context.Context, parentDone <-chan struct{}, enforceMaxWaiters bool) (func(), error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	select {
+	case <-parentDone:
+		return nil, context.Canceled
+	default:
+	}
+
+	// Fast path: acquire immediately without entering the wait queue.
+	select {
+	case <-l.slot:
+		return func() { l.slot <- struct{}{} }, nil
+	default:
+	}
+
+	// Contended path: enforce bounded waiter queue when configured.
+	if enforceMaxWaiters && l.maxWaiters > 0 {
+		for {
+			cur := l.waiters.Load()
+			if int(cur) >= l.maxWaiters {
+				return nil, ErrExtensionBusy
+			}
+			if l.waiters.CompareAndSwap(cur, cur+1) {
+				break
+			}
+		}
+		defer l.waiters.Add(-1)
+	}
+
+	select {
+	case <-l.slot:
+		if err := ctx.Err(); err != nil {
+			l.slot <- struct{}{}
+			return nil, err
+		}
+		select {
+		case <-parentDone:
+			l.slot <- struct{}{}
+			return nil, context.Canceled
+		default:
+		}
+		return func() { l.slot <- struct{}{} }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-parentDone:
+		return nil, context.Canceled
+	}
+}
+
+func contextDone(ctx context.Context) <-chan struct{} {
+	if ctx == nil {
+		return nil
+	}
+	return ctx.Done()
+}
+
+// drain waits unconditionally for any active holder to release the slot.
+func (l *vmLock) drain() {
+	if l == nil {
+		return
+	}
+	<-l.slot
+	l.slot <- struct{}{}
+}
+
+func (l *vmLock) isLocked() bool {
+	if l == nil {
+		return false
+	}
+	return len(l.slot) == 0
+}
+
+func (l *vmLock) waiterCount() int {
+	if l == nil {
+		return 0
+	}
+	return int(l.waiters.Load())
+}
+
+type vmInstance struct {
+	runtime *Runtime
+	gen     *vmGeneration
+	kind    VMScope
+	state   *lua.State
+	lock    *vmLock
+	// active is only accessed while lock is held by the executing goroutine.
+	active *ExecutionContext
+}
+
+type vmGeneration struct {
+	installationID  uuid.UUID
+	packageID       string
+	grantedPerms    map[domain.ExtensionPermission]bool
+	declaredSecrets map[string]bool
+	ctx             context.Context
+	cancel          context.CancelFunc
+	hooksVM         *vmInstance
+	hooksExports    map[domain.ExtensionHook]bool
+	routesVM        *vmInstance
+	routesMeta      map[string]domain.ExtensionIndexRoute
+	state           *ExtensionState
+	asyncInFlight   atomic.Int32
+}
+
+func (g *vmGeneration) teardown() {
+	if g == nil {
+		return
+	}
+	if g.cancel != nil {
+		g.cancel()
+	}
+	if g.hooksVM != nil {
+		g.hooksVM.lock.drain()
+	}
+	if g.routesVM != nil {
+		g.routesVM.lock.drain()
+	}
+	if g.state != nil {
+		g.state.Clear()
+	}
+}
+
+func vmFromLua(l *lua.State) *vmInstance {
+	if l == nil {
+		return nil
+	}
+	l.Field(lua.RegistryIndex, vmInstanceRegistryKey)
+	defer l.Pop(1)
+	vm, _ := l.ToUserData(-1).(*vmInstance)
+	return vm
+}
+
+func (extension *Runtime) currentGeneration() *vmGeneration {
+	extension.genMu.RLock()
+	defer extension.genMu.RUnlock()
+	return extension.gen
+}
+
+// HasPackageGeneration reports whether a packaged extension has been loaded
+// (including UI-only packages that intentionally allocate zero VMs).
+func (extension *Runtime) HasPackageGeneration() bool {
+	return extension.currentGeneration() != nil
+}
+
+// HasHooksVM reports whether a packaged Hooks VM is currently loaded.
+func (extension *Runtime) HasHooksVM() bool {
+	return extension.hasHooksVM.Load()
+}
+
+// HasRoutesVM reports whether a packaged Routes VM is currently loaded.
+func (extension *Runtime) HasRoutesVM() bool {
+	return extension.hasRoutesVM.Load()
+}
+
+// VMCount returns the number of live Lua VMs owned by this runtime (0, 1, or 2).
+func (extension *Runtime) VMCount() int {
+	count := 0
+	if extension.hasHooksVM.Load() {
+		count++
+	}
+	if extension.hasRoutesVM.Load() {
+		count++
+	}
+	return count
+}
+
+// HasRoute reports whether the loaded Routes VM exports route name.
+func (extension *Runtime) HasRoute(name string) bool {
+	gen := extension.currentGeneration()
+	if gen == nil || gen.routesVM == nil {
+		return false
+	}
+	_, ok := gen.routesMeta[name]
+	return ok
+}
+
+// SetHooksBudget overrides the default 2-second Hooks VM Lua-run budget.
+func (extension *Runtime) SetHooksBudget(d time.Duration) {
+	extension.budgetMu.Lock()
+	extension.hooksBudgetOverride = d
+	extension.budgetMu.Unlock()
+}
+
+// SetRoutesBudget overrides the default 30-second Routes VM budget.
+func (extension *Runtime) SetRoutesBudget(d time.Duration) {
+	extension.budgetMu.Lock()
+	extension.routesBudgetOverride = d
+	extension.budgetMu.Unlock()
+}
+
+func (extension *Runtime) hooksBudget() time.Duration {
+	extension.budgetMu.RLock()
+	d := extension.hooksBudgetOverride
+	extension.budgetMu.RUnlock()
+	if d > 0 {
+		return d
+	}
+	return DefaultHooksBudget
+}
+
+func (extension *Runtime) routesBudget() time.Duration {
+	extension.budgetMu.RLock()
+	d := extension.routesBudgetOverride
+	extension.budgetMu.RUnlock()
+	if d > 0 {
+		return d
+	}
+	return DefaultRoutesBudget
+}
+
+// RoutesLockState reports whether the Routes VM lock is currently held and how
+// many RPC callers are parked in its bounded wait queue.
+func (extension *Runtime) RoutesLockState() (locked bool, waiters int) {
+	gen := extension.currentGeneration()
+	if gen == nil || gen.routesVM == nil {
+		return false, 0
+	}
+	return gen.routesVM.lock.isLocked(), gen.routesVM.lock.waiterCount()
+}
+
+// PreparePackage lazily initializes a packaged extension's Dual-VM runtime
+// (0, 1, or 2 VMs) after pure module evaluation and exact index.json parity
+// verification. On failure, zero VMs are left running.
+func (extension *Runtime) PreparePackage(ctx context.Context, proxy ProxyService, options []func(*Runtime) error, spec PackageSpec) error {
+	extension.reloadMu.Lock()
+	defer extension.reloadMu.Unlock()
+
+	extension.Mu.Lock()
+	extension.service = proxy
+	extension.options = options
+	extension.Mu.Unlock()
+
+	nextGen, err := extension.buildPackageGenerationLocked(ctx, proxy, spec)
+	if err != nil {
+		extension.unloadGeneration()
+		return err
+	}
+
+	extension.Mu.Lock()
+	extension.logsMu.Lock()
+	extension.OnLog = nil
+	if len(options) > 0 {
+		extension.OnEmit = nil
+	}
+	extension.logsMu.Unlock()
+	for _, option := range options {
+		if err := option(extension); err != nil {
+			extension.logsMu.Lock()
+			extension.OnLog = nil
+			if len(options) > 0 {
+				extension.OnEmit = nil
+			}
+			extension.logsMu.Unlock()
+			extension.Mu.Unlock()
+			nextGen.teardown()
+			return fmt.Errorf("applying option for extension %s: %w", extension.MetadataSnapshot().Name, err)
+		}
+	}
+	extension.Mu.Unlock()
+
+	if err := nextGen.ctx.Err(); err != nil {
+		nextGen.teardown()
+		return err
+	}
+	extension.swapGeneration(nextGen)
+	return nil
+}
+
+// ReloadPackage transactionally builds a new Dual-VM generation and fresh
+// ExtensionState for spec, executes commit (when non-nil), and swaps both VMs
+// and state atomically. If module evaluation, parity checks, or commit fails,
+// the previous working VM generation and state remain untouched.
+func (extension *Runtime) ReloadPackage(ctx context.Context, spec PackageSpec, commit func() error) error {
+	extension.reloadMu.Lock()
+	defer extension.reloadMu.Unlock()
+
+	extension.Mu.Lock()
+	proxy := extension.service
+	options := extension.options
+	extension.Mu.Unlock()
+
+	nextGen, err := extension.buildPackageGenerationLocked(ctx, proxy, spec)
+	if err != nil {
+		return err
+	}
+	if commit != nil {
+		if err := commit(); err != nil {
+			nextGen.teardown()
+			return err
+		}
+	}
+
+	extension.Mu.Lock()
+	extension.logsMu.Lock()
+	prevOnLog, prevOnEmit := extension.OnLog, extension.OnEmit
+	extension.OnLog = nil
+	if len(options) > 0 {
+		extension.OnEmit = nil
+	}
+	extension.logsMu.Unlock()
+	for _, option := range options {
+		if err := option(extension); err != nil {
+			extension.logsMu.Lock()
+			extension.OnLog, extension.OnEmit = prevOnLog, prevOnEmit
+			extension.logsMu.Unlock()
+			extension.Mu.Unlock()
+			nextGen.teardown()
+			return fmt.Errorf("applying option for extension %s: %w", extension.MetadataSnapshot().Name, err)
+		}
+	}
+	extension.Mu.Unlock()
+
+	if err := nextGen.ctx.Err(); err != nil {
+		nextGen.teardown()
+		return err
+	}
+	extension.swapGeneration(nextGen)
+	return nil
+}
+
+func (extension *Runtime) swapGeneration(next *vmGeneration) {
+	extension.genMu.Lock()
+	old := extension.gen
+	extension.gen = next
+	extension.hasHooksVM.Store(next != nil && next.hooksVM != nil)
+	extension.hasRoutesVM.Store(next != nil && next.routesVM != nil)
+	extension.hasVM.Store(extension.VMCount() > 0)
+	extension.genMu.Unlock()
+
+	if old != nil {
+		old.teardown()
+	}
+}
+
+func (extension *Runtime) unloadGeneration() {
+	extension.genMu.Lock()
+	old := extension.gen
+	extension.gen = nil
+	extension.hasHooksVM.Store(false)
+	extension.hasRoutesVM.Store(false)
+	extension.hasVM.Store(false)
+	extension.genMu.Unlock()
+
+	if old != nil {
+		old.teardown()
+	}
+}
+
+// buildPackageGenerationLocked evaluates hooks.lua and routes.lua in fresh
+// pure sandboxes (no marasi global, 1 s CPU budget), checks hooks permission
+// and exact index.json parity, and installs packaged runtime APIs onto the
+// surviving VM(s). Caller holds extension.reloadMu.
+func (extension *Runtime) buildPackageGenerationLocked(ctx context.Context, proxy ProxyService, spec PackageSpec) (*vmGeneration, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	// Enforce hooks.lua permission requirement on load.
+	if spec.HooksLua != nil {
+		hasHookPerm := false
+		for _, p := range spec.Permissions {
+			if p == domain.PermissionHooksRead || p == domain.PermissionHooksWrite {
+				hasHookPerm = true
+				break
+			}
+		}
+		if !hasHookPerm {
+			for _, p := range spec.GrantedPermissions {
+				if p == domain.PermissionHooksRead || p == domain.PermissionHooksWrite {
+					hasHookPerm = true
+					break
+				}
+			}
+		}
+		if !hasHookPerm {
+			return nil, ErrMissingHookPermission
+		}
+	}
+
+	evalCtx, evalCancel := context.WithTimeout(ctx, DefaultModuleEvalBudget)
+	defer evalCancel()
+
+	var (
+		hooksState   *lua.State
+		liveHooks    = []domain.ExtensionHook{}
+		routesState  *lua.State
+		liveRoutes   = map[string]domain.ExtensionIndexRoute{}
+		hooksExports = map[domain.ExtensionHook]bool{}
+	)
+
+	if spec.HooksLua != nil {
+		var err error
+		hooksState, liveHooks, err = loadHooksModuleIntoVM(evalCtx, *spec.HooksLua, spec.LibFiles)
+		if err != nil {
+			return nil, err
+		}
+		for _, h := range liveHooks {
+			hooksExports[h] = true
+		}
+	}
+
+	if spec.RoutesLua != nil {
+		var err error
+		routesState, liveRoutes, err = loadRoutesModuleIntoVM(evalCtx, *spec.RoutesLua, spec.LibFiles)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	// Verify exact index.json parity (hooks, route names, readonly flags).
+	liveIndex := &domain.ExtensionIndex{
+		Hooks:  liveHooks,
+		Routes: liveRoutes,
+	}
+	if spec.Index != nil {
+		if diags := CheckIndexParity(spec.Index, liveIndex); len(diags) > 0 {
+			return nil, &IndexMismatchError{Diagnostics: diags}
+		}
+	} else if spec.HooksLua != nil || spec.RoutesLua != nil {
+		return nil, &IndexMismatchError{
+			Diagnostics: []domain.ExtensionValidationDiagnostic{{
+				File:    "index.json",
+				Code:    "index_mismatch",
+				Message: "index.json is required when hooks.lua or routes.lua is present",
+			}},
+		}
+	}
+
+	parent := extension.parentExecutionContext()
+	if parent == nil {
+		parent = context.Background()
+	}
+	if err := parent.Err(); err != nil {
+		return nil, err
+	}
+	genCtx, genCancel := context.WithCancel(parent)
+
+	granted := make(map[domain.ExtensionPermission]bool, len(spec.GrantedPermissions))
+	for _, p := range spec.GrantedPermissions {
+		granted[p] = true
+	}
+	declaredSecrets := make(map[string]bool, len(spec.DeclaredSecrets))
+	for _, key := range spec.DeclaredSecrets {
+		if key != "" {
+			declaredSecrets[key] = true
+		}
+	}
+
+	pkgID := spec.PackageID
+	if pkgID == "" && extension.Data != nil && extension.Data.PackageID != nil {
+		pkgID = *extension.Data.PackageID
+	}
+
+	var installID uuid.UUID
+	if extension.Data != nil {
+		installID = extension.Data.ID
+	}
+
+	gen := &vmGeneration{
+		installationID:  installID,
+		packageID:       pkgID,
+		grantedPerms:    granted,
+		declaredSecrets: declaredSecrets,
+		ctx:             genCtx,
+		cancel:          genCancel,
+		hooksExports:    hooksExports,
+		routesMeta:      liveRoutes,
+		state:           NewExtensionState(),
+	}
+
+	if hooksState != nil {
+		vm := &vmInstance{
+			runtime: extension,
+			gen:     gen,
+			kind:    VMHooks,
+			state:   hooksState,
+			lock:    newVMLock(0),
+		}
+		extension.registerPackagedVMAPI(vm, proxy)
+		gen.hooksVM = vm
+	}
+
+	if routesState != nil {
+		vm := &vmInstance{
+			runtime: extension,
+			gen:     gen,
+			kind:    VMRoutes,
+			state:   routesState,
+			lock:    newVMLock(DefaultRoutesMaxWaiters),
+		}
+		extension.registerPackagedVMAPI(vm, proxy)
+		gen.routesVM = vm
+	}
+
+	return gen, nil
+}
+
+func loadHooksModuleIntoVM(ctx context.Context, src string, libFiles map[string][]byte) (*lua.State, []domain.ExtensionHook, error) {
+	l, _, timedOut, err := evalPureModuleChunk(ctx, "hooks.lua", []byte(src), libFiles, nil)
+	if timedOut {
+		if err != nil {
+			return nil, nil, fmt.Errorf("evaluating hooks.lua timed out: %w", err)
+		}
+		return nil, nil, errors.New("evaluating hooks.lua exceeded CPU budget")
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+
+	hooks, diags := inspectHooksExportTable(l)
+	if len(diags) > 0 {
+		return nil, nil, &LuaError{Message: diags[0].Message}
+	}
+
+	// Retain the exported table in the VM's registry.
+	l.SetField(lua.RegistryIndex, hooksExportsRegistryKey)
+	return l, hooks, nil
+}
+
+func loadRoutesModuleIntoVM(ctx context.Context, src string, libFiles map[string][]byte) (*lua.State, map[string]domain.ExtensionIndexRoute, error) {
+	l, _, timedOut, err := evalPureModuleChunk(ctx, "routes.lua", []byte(src), libFiles, nil)
+	if timedOut {
+		if err != nil {
+			return nil, nil, fmt.Errorf("evaluating routes.lua timed out: %w", err)
+		}
+		return nil, nil, errors.New("evaluating routes.lua exceeded CPU budget")
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+
+	tableIdx := l.Top()
+	// Build a normalized { [routeName] = handlerFn } table in the registry.
+	l.NewTable()
+	handlersIdx := l.Top()
+
+	routes, diags := inspectRoutesExportTable(l, tableIdx, handlersIdx)
+	if len(diags) > 0 {
+		return nil, nil, &LuaError{Message: diags[0].Message}
+	}
+
+	l.SetField(lua.RegistryIndex, routesExportsRegistryKey)
+	l.Pop(1) // pop returned routes table
+	return l, routes, nil
+}
+
+// registerPackagedVMAPI binds vm into vm.state's registry and registers the
+// packaged runtime API (without extension_id global or marasi:config(), with
+// Go-enforced readonly effect checks and read-only marasi table).
+func (extension *Runtime) registerPackagedVMAPI(vm *vmInstance, proxy ProxyService) {
+	l := vm.state
+	l.PushUserData(vm)
+	l.SetField(lua.RegistryIndex, vmInstanceRegistryKey)
+
+	extension.regState = l
+	extension.regVM = vm
+	defer func() {
+		extension.regState = nil
+		extension.regVM = nil
+	}()
+
+	registerPackagedAPI(extension, proxy)
+}
+
+// beginVMExecution installs the active ExecutionContext and cancellation debug
+// hook on vm. Caller holds vm.lock.
+func (extension *Runtime) beginVMExecution(ctx context.Context, vm *vmInstance, readOnly bool) func() {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	stopParent := func() bool { return false }
+	if vm.gen != nil && vm.gen.ctx != nil {
+		stopParent = context.AfterFunc(vm.gen.ctx, cancel)
+		if vm.gen.ctx.Err() != nil {
+			cancel()
+		}
+	}
+
+	vm.active = &ExecutionContext{
+		InstallationID:     vm.gen.installationID,
+		PackageID:          vm.gen.packageID,
+		GrantedPermissions: vm.gen.grantedPerms,
+		DeclaredSecrets:    vm.gen.declaredSecrets,
+		VMKind:             vm.kind,
+		ReadOnly:           readOnly,
+		Context:            runCtx,
+		State:              vm.gen.state,
+		SenderChain:        core.ExtensionChainFromContext(ctx),
+	}
+
+	release := func() {}
+	if extension.TrackExecution != nil {
+		release = extension.TrackExecution()
+	}
+
+	lua.SetDebugHook(vm.state, func(l *lua.State, _ lua.Debug) {
+		if err := runCtx.Err(); err != nil {
+			if vm.active != nil {
+				vm.active.interrupted = true
+			}
+			lua.SetDebugHook(l, lua.DebugHook(l), lua.MaskCount, 1)
+			lua.Errorf(l, "extension execution: %s", err.Error())
+		}
+	}, lua.MaskCount, 1000)
+
+	return func() {
+		lua.SetDebugHook(vm.state, nil, 0, 0)
+		vm.active = nil
+		stopParent()
+		cancel()
+		release()
+	}
+}
+
+// CallRoute executes the named exported route in the packaged Routes VM with
+// input decoded as a Lua value, enforcing the 30-second budget (cancelled on
+// ctx disconnect), the 16-waiter queue limit (returning ErrExtensionBusy), and
+// Go-level readonly effect enforcement when the route declares readonly = true.
+func (extension *Runtime) CallRoute(ctx context.Context, name string, input any) (any, error) {
+	gen := extension.currentGeneration()
+	if gen == nil || gen.routesVM == nil {
+		return nil, ErrRouteNotFound
+	}
+	meta, ok := gen.routesMeta[name]
+	if !ok {
+		return nil, ErrRouteNotFound
+	}
+
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	routeCtx, cancel := context.WithTimeout(ctx, extension.routesBudget())
+	defer cancel()
+
+	vm := gen.routesVM
+	unlock, err := vm.lock.acquire(routeCtx, contextDone(gen.ctx))
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
+	endExec := extension.beginVMExecution(routeCtx, vm, meta.ReadOnly)
+	defer endExec()
+
+	l := vm.state
+	top := l.Top()
+	defer l.SetTop(top)
+
+	l.Field(lua.RegistryIndex, routesExportsRegistryKey)
+	l.Field(-1, name)
+	if !l.IsFunction(-1) {
+		return nil, ErrRouteNotFound
+	}
+
+	pushJSONValue(l, input)
+	callErr := l.ProtectedCall(1, 1, 0)
+	wasInterrupted := (vm.active != nil && vm.active.interrupted) || routeCtx.Err() != nil || gen.ctx.Err() != nil
+	if callErr != nil {
+		luaErr := popLuaError(l, callErr)
+		if !wasInterrupted && vm.active != nil && vm.active.routeErr != nil && vm.active.routeErrMarker != "" &&
+			strings.Contains(luaErr.Error(), vm.active.routeErrMarker) {
+			return nil, vm.active.routeErr
+		}
+		if wasInterrupted {
+			cause := ctx.Err()
+			if cause == nil {
+				cause = routeCtx.Err()
+			}
+			if cause == nil {
+				cause = gen.ctx.Err()
+			}
+			if cause != nil {
+				if ctx.Err() == nil {
+					extension.RecordLog(ExtensionLog{
+						Time:   time.Now().UTC(),
+						Level:  ExtensionLogLevelError,
+						Source: ExtensionLogSourceRoute,
+						Text:   luaErr.Error(),
+					})
+				}
+				return nil, fmt.Errorf("running route %s: %w", name, cause)
+			}
+		}
+		extension.RecordLog(ExtensionLog{
+			Time:   time.Now().UTC(),
+			Level:  ExtensionLogLevelError,
+			Source: ExtensionLogSourceRoute,
+			Text:   luaErr.Error(),
+		})
+		return nil, luaErr
+	}
+	if wasInterrupted {
+		cause := ctx.Err()
+		if cause == nil {
+			cause = routeCtx.Err()
+		}
+		if cause == nil {
+			cause = gen.ctx.Err()
+		}
+		if cause == nil {
+			cause = context.DeadlineExceeded
+		}
+		if ctx.Err() == nil {
+			extension.RecordLog(ExtensionLog{
+				Time:   time.Now().UTC(),
+				Level:  ExtensionLogLevelError,
+				Source: ExtensionLogSourceRoute,
+				Text:   fmt.Sprintf("running route %s: %s", name, cause.Error()),
+			})
+		}
+		return nil, fmt.Errorf("running route %s: %w", name, cause)
+	}
+
+	val, err := luaToJSONValue(l, -1, false)
+	if err != nil {
+		luaErr := &LuaError{Message: fmt.Sprintf("route %q returned non-JSON value: %s", name, err.Error()), Err: err}
+		extension.RecordLog(ExtensionLog{
+			Time:   time.Now().UTC(),
+			Level:  ExtensionLogLevelError,
+			Source: ExtensionLogSourceRoute,
+			Text:   luaErr.Error(),
+		})
+		return nil, luaErr
+	}
+	return val, nil
+}
+
+// callPackagedHook invokes a canonical exported hook ("request", "response",
+// "ws_message", "stream_message") in the packaged Hooks VM under its
+// cancellable one-slot lock and 2-second Lua-run budget (excluding lock wait).
+func (extension *Runtime) callPackagedHook(ctx context.Context, hookName domain.ExtensionHook, metatable string, value any) error {
+	gen := extension.currentGeneration()
+	if gen == nil || gen.hooksVM == nil || !gen.hooksExports[hookName] {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	failClosed := gen.grantedPerms[domain.PermissionHooksWrite]
+	vm := gen.hooksVM
+	unlock, err := vm.lock.acquire(ctx, contextDone(gen.ctx))
+	if err != nil {
+		return &HookInterruptedError{
+			Hook:       hookName,
+			FailClosed: failClosed,
+			Err:        fmt.Errorf("acquiring hooks VM for %s: %w", hookName, err),
+		}
+	}
+	defer unlock()
+
+	// The 2-second Hooks VM budget measures Lua run time only (excluding lock wait).
+	runCtx, cancel := context.WithTimeout(ctx, extension.hooksBudget())
+	defer cancel()
+
+	endExec := extension.beginVMExecution(runCtx, vm, false)
+	defer endExec()
+
+	l := vm.state
+	top := l.Top()
+	defer l.SetTop(top)
+
+	l.Field(lua.RegistryIndex, hooksExportsRegistryKey)
+	l.Field(-1, string(hookName))
+	if !l.IsFunction(-1) {
+		return nil
+	}
+
+	scope := &hookInvocationScope{}
+	defer scope.revoke()
+
+	pushHookValue(l, metatable, value, scope)
+	callErr := l.ProtectedCall(1, 0, 0)
+	wasInterrupted := (vm.active != nil && vm.active.interrupted) || runCtx.Err() != nil || gen.ctx.Err() != nil
+	if callErr != nil {
+		luaErr := popLuaError(l, callErr)
+		var retErr error
+		if wasInterrupted {
+			retErr = &HookInterruptedError{
+				Hook:       hookName,
+				FailClosed: failClosed,
+				Err:        luaErr,
+			}
+		} else {
+			retErr = fmt.Errorf("calling %s: %w", hookName, luaErr)
+		}
+		extension.RecordLog(ExtensionLog{
+			Time:   time.Now().UTC(),
+			Level:  ExtensionLogLevelError,
+			Source: ExtensionLogSourceHook,
+			Text:   retErr.Error(),
+		})
+		return retErr
+	}
+	if wasInterrupted {
+		cause := runCtx.Err()
+		if cause == nil {
+			cause = gen.ctx.Err()
+		}
+		retErr := &HookInterruptedError{
+			Hook:       hookName,
+			FailClosed: failClosed,
+			Err:        cause,
+		}
+		extension.RecordLog(ExtensionLog{
+			Time:   time.Now().UTC(),
+			Level:  ExtensionLogLevelError,
+			Source: ExtensionLogSourceHook,
+			Text:   retErr.Error(),
+		})
+		return retErr
+	}
+	return nil
+}
+
+// wrapAPIFunction enforces Go-level VM scope, invocation-scoped handle
+// revocation, permission, and readonly effect checks on every registered
+// APIFunction in packaged Extension VMs.
+func wrapAPIFunction(vm *vmInstance, owner string, fn APIFunction) lua.Function {
+	if vm == nil {
+		return fn.Function
+	}
+	return func(l *lua.State) int {
+		if fn.VM == VMHooks && vm.kind != VMHooks {
+			lua.Errorf(l, "%s", fmt.Sprintf("%s:%s is only available in the Hooks VM", owner, fn.Name))
+			return 0
+		}
+		if fn.VM == VMRoutes && vm.kind != VMRoutes {
+			lua.Errorf(l, "%s", fmt.Sprintf("%s:%s is only available in the Routes VM (not available in the Hooks VM)", owner, fn.Name))
+			return 0
+		}
+		checkNotRevokedUserData(l, 1, owner)
+		if active := vm.active; active != nil {
+			// Standalone req, header, and url values (e.g. from resp:request(),
+			// marasi.utils:url(), builder:headers(), or builder:url()) are not
+			// bound to live proxied traffic, so they do not require hook
+			// permissions and mutating standalone header/url objects is allowed
+			// inside readonly routes.
+			isStandaloneValue := (owner == "req" || owner == "header" || owner == "url") &&
+				!isHookScopedUserData(l, 1)
+			skipHookPerm := isStandaloneValue &&
+				(fn.Permission == domain.PermissionHooksRead || fn.Permission == domain.PermissionHooksWrite)
+			if !skipHookPerm && fn.Permission != "" && !active.HasPermission(fn.Permission) {
+				lua.Errorf(l, "%s", fmt.Sprintf("permission denied: %s:%s requires permission %q", owner, fn.Name, string(fn.Permission)))
+				return 0
+			}
+			for _, extra := range fn.ExtraPermissions {
+				if !active.HasPermission(extra) {
+					lua.Errorf(l, "%s", fmt.Sprintf("permission denied: %s:%s requires permission %q", owner, fn.Name, string(extra)))
+					return 0
+				}
+			}
+			skipReadOnlyEffect := (owner == "header" || owner == "url") &&
+				fn.Effect == EffectWrite &&
+				!isHookScopedUserData(l, 1)
+			if active.ReadOnly && !skipReadOnlyEffect && !fn.Effect.AllowedInReadOnly() {
+				lua.Errorf(l, "%s", fmt.Sprintf("readonly route cannot call %s:%s (effect %s is forbidden in readonly routes)", owner, fn.Name, string(fn.Effect)))
+				return 0
+			}
+		}
+		return fn.Function(l)
+	}
+}

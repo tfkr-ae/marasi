@@ -13,10 +13,12 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi/core"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/internal/h1"
@@ -96,6 +98,13 @@ func (proxy *Proxy) startRawLaunch(options domain.LaunchOptions) (*launchEntry, 
 		}
 	}
 
+	if options.ExtensionID != uuid.Nil {
+		if fallbackExtra == nil {
+			fallbackExtra = make(map[string]any)
+		}
+		fallbackExtra["marasi_extension_id"] = options.ExtensionID.String()
+	}
+
 	payload := bytes.Clone(options.Raw)
 	ctx, cancel := context.WithCancel(context.Background())
 	entry, err := proxy.registerLaunch(options.LaunchpadID, cancel)
@@ -115,7 +124,7 @@ func (proxy *Proxy) startRawLaunch(options domain.LaunchOptions) (*launchEntry, 
 	if proxy.OnLaunchStarted != nil {
 		proxy.OnLaunchStarted(entry.launch)
 	}
-	go proxy.runRawLaunch(ctx, entry.launch, target, payload, readTimeout, lc)
+	go proxy.runRawLaunch(ctx, entry.launch, target, payload, readTimeout, lc, options.ExtensionID, options.ExtensionChain)
 	return entry, nil
 }
 
@@ -123,7 +132,7 @@ func (proxy *Proxy) startRawLaunch(options domain.LaunchOptions) (*launchEntry, 
 // is nil) or over an already-open launch connection (when lc is non-nil),
 // without transiting the proxy listener or running HTTP hooks, Checkpoint,
 // Marasi pages, or WebSocket hijacking.
-func (proxy *Proxy) runRawLaunch(ctx context.Context, launch domain.Launch, target domain.LaunchTarget, payload []byte, readTimeout *time.Duration, lc *launchConnection) {
+func (proxy *Proxy) runRawLaunch(ctx context.Context, launch domain.Launch, target domain.LaunchTarget, payload []byte, readTimeout *time.Duration, lc *launchConnection, extensionID uuid.UUID, extensionChain []uuid.UUID) {
 	released := false
 	releaseConn := func(reason domain.LaunchConnectionCloseReason) {
 		if lc == nil || released {
@@ -148,6 +157,9 @@ func (proxy *Proxy) runRawLaunch(ctx context.Context, launch domain.Launch, targ
 	setLaunchMetadata(metadata, launch)
 	metadata["raw"] = true
 	metadata["target"] = target.Metadata()
+	if extensionID != uuid.Nil {
+		metadata["marasi_extension_id"] = extensionID.String()
+	}
 
 	method, reqPath, host := inspectRawRequestPayload(payload, target)
 
@@ -170,6 +182,8 @@ func (proxy *Proxy) runRawLaunch(ctx context.Context, launch domain.Launch, targ
 	pair := &Pair{
 		ID:             launch.ID,
 		LaunchpadID:    launch.LaunchpadID,
+		ExtensionID:    extensionID,
+		ExtensionChain: slices.Clone(extensionChain),
 		Request:        req,
 		Metadata:       metadata,
 		Route:          routeRecord,
@@ -249,7 +263,11 @@ func (proxy *Proxy) runRawLaunch(ctx context.Context, launch domain.Launch, targ
 		br = lc.br
 		bw = lc.bw
 	} else {
-		routed, err := proxy.dialOrigin(withLaunchTarget(pair.Context(), target), target.Scheme(), dialAddr)
+		dialCtx := withLaunchTarget(pair.Context(), target)
+		if pair.isExtensionOriginated() {
+			dialCtx = core.WithExtensionOrigin(dialCtx)
+		}
+		routed, err := proxy.dialOrigin(dialCtx, target.Scheme(), dialAddr)
 		if err != nil {
 			if ctx.Err() != nil {
 				proxy.endLaunch(launch.ID, domain.LaunchFailed, domain.LaunchReasonNetworkError)

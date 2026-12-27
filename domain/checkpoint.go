@@ -9,10 +9,6 @@ import (
 	"github.com/tfkr-ae/marasi/stream"
 )
 
-// LegacyCheckpointExtensionID is the fixed UUID Checkpoint used when it lived
-// in the extensions table, preserved only for the temporary APILevel = 1 shim.
-var LegacyCheckpointExtensionID = uuid.MustParse("01937d13-9632-75b1-9e73-c5129b06fa8c")
-
 // DefaultCheckpointScript is the shipped no-op Checkpoint predicate script
 // seeded for new projects and used when resetting Checkpoint to default.
 const DefaultCheckpointScript = `-- Intercept Code

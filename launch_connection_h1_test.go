@@ -473,14 +473,14 @@ func TestProxy_LaunchConnection_NormalH1_LuaExtensionsAndCheckpoint(t *testing.T
 		held <- item
 		return nil
 	}))
-	updateExtension(t, h.proxy, "workshop", `
-		function processRequest(request)
+	updateExtension(t, h.proxy, "workshop", `return {
+		request = function(request)
 			request:headers():set("X-Lua-Req", "injected")
-		end
-		function processResponse(response)
+		end,
+		response = function(response)
 			response:headers():set("X-Lua-Res", "annotated")
-		end
-	`)
+		end,
+	}`)
 
 	lc, err := h.proxy.OpenLaunchConnection(context.Background(), domain.LaunchConnectionOptions{
 		Target: domain.LaunchTarget{Host: origin.host, Port: origin.port, TLS: false},
@@ -576,11 +576,11 @@ func TestProxy_LaunchConnection_NormalH1_DestinationPinningFailClosed(t *testing
 		})
 
 		h := startLaunchHarness(t)
-		updateExtension(t, h.proxy, "workshop", `
-			function processRequest(request)
+		updateExtension(t, h.proxy, "workshop", `return {
+			request = function(request)
 				request:url():set_host("`+otherOrigin.addr+`")
-			end
-		`)
+			end,
+		}`)
 
 		lc, err := h.proxy.OpenLaunchConnection(context.Background(), domain.LaunchConnectionOptions{
 			Target: domain.LaunchTarget{Host: pinnedOrigin.host, Port: pinnedOrigin.port, TLS: false},
@@ -625,11 +625,11 @@ func TestProxy_LaunchConnection_NormalH1_DestinationPinningFailClosed(t *testing
 			_, _ = io.Copy(io.Discard, conn)
 		})
 		h := startLaunchHarness(t)
-		updateExtension(t, h.proxy, "workshop", `
-			function processRequest(request)
+		updateExtension(t, h.proxy, "workshop", `return {
+			request = function(request)
 				request:url():set_scheme("https")
-			end
-		`)
+			end,
+		}`)
 
 		lc, err := h.proxy.OpenLaunchConnection(context.Background(), domain.LaunchConnectionOptions{
 			Target: domain.LaunchTarget{Host: pinnedOrigin.host, Port: pinnedOrigin.port, TLS: false},

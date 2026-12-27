@@ -295,10 +295,10 @@ func TestH1Engine_BodyThreshold(t *testing.T) {
 		proxy, addr, _ := serveFramingProxy(t, func(proxy *Proxy) {
 			withBodyThreshold(4)(proxy)
 			collectLogs(logs)(proxy)
-			ext := &domain.Extension{Name: "workshop", ID: testExtensions["workshop"].ID, Enabled: true, LuaContent: `
-				function processRequest(request) request:set_body("edited") end
-				function processResponse(response) response:set_body("edited") end
-			`}
+			ext := newTestPackagedExtension(t, testExtensions["workshop"].ID, "workshop", `return {
+				request = function(request) request:set_body("edited") end,
+				response = function(response) response:set_body("edited") end,
+			}`)
 			if err := proxy.WithOptions(WithExtension(ext)); err != nil {
 				t.Fatalf("adding the extension: %v", err)
 			}
@@ -326,10 +326,10 @@ func TestH1Engine_BodyThreshold(t *testing.T) {
 		origin := newBodyOrigin(t, "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n0123456789")
 		proxy, addr, captured := serveFramingProxy(t, func(proxy *Proxy) {
 			withBodyThreshold(4)(proxy)
-			ext := &domain.Extension{Name: "workshop", ID: testExtensions["workshop"].ID, Enabled: true, LuaContent: `
-				function processRequest(request) request:set_body("edited") end
-				function processResponse(response) response:set_body("edited") end
-			`}
+			ext := newTestPackagedExtension(t, testExtensions["workshop"].ID, "workshop", `return {
+				request = function(request) request:set_body("edited") end,
+				response = function(response) response:set_body("edited") end,
+			}`)
 			if err := proxy.WithOptions(WithExtension(ext)); err != nil {
 				t.Fatalf("adding the extension: %v", err)
 			}

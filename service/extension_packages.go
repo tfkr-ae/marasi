@@ -16,8 +16,41 @@ import (
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/domain"
+	"github.com/tfkr-ae/marasi/extensions"
 	"github.com/tfkr-ae/marasi/localstore"
 )
+
+var errInvalidExtensionRequest = errors.New("invalid extension request")
+
+type extensionEnableRequest struct {
+	Enabled *bool `json:"enabled"`
+}
+
+func findExtensionRuntime(proxy *marasi.Proxy, id uuid.UUID) *extensions.Runtime {
+	for _, runtime := range proxy.LoadedExtensions() {
+		if runtime.Data.ID == id {
+			return runtime
+		}
+	}
+	return nil
+}
+
+func decodeExtensionEnable(r *http.Request) (bool, error) {
+	var request extensionEnableRequest
+	if r.Body == nil || !decodeStrictJSON(r.Body, &request) || request.Enabled == nil {
+		return false, errInvalidExtensionRequest
+	}
+	return *request.Enabled, nil
+}
+
+// writeLuaRefusal refuses a failed Lua run with the message Lua raised.
+func writeLuaRefusal(w http.ResponseWriter, r *http.Request, err error) {
+	message := err.Error()
+	if luaErr, ok := errors.AsType[*extensions.LuaError](err); ok {
+		message = luaErr.Message
+	}
+	writeRefusal(w, r, http.StatusBadRequest, "lua_error", message)
+}
 
 type extensionInstallationSummary struct {
 	ID                     uuid.UUID                    `json:"id"`
@@ -26,7 +59,6 @@ type extensionInstallationSummary struct {
 	Version                string                       `json:"version,omitempty"`
 	Author                 string                       `json:"author"`
 	Description            string                       `json:"description"`
-	SourceURL              string                       `json:"source_url,omitempty"`
 	State                  domain.ExtensionState        `json:"state"`
 	Status                 domain.ExtensionStatus       `json:"status"`
 	TrustReason            domain.ExtensionTrustReason  `json:"trust_reason,omitempty"`
@@ -52,7 +84,6 @@ type extensionInstallationDetail struct {
 	extensionInstallationSummary
 	Manifest     *domain.ExtensionManifest            `json:"manifest,omitempty"`
 	Index        *domain.ExtensionIndex               `json:"index,omitempty"`
-	LuaContent   string                               `json:"lua_content,omitempty"`
 	ImportedData *domain.ExtensionImportedDataSummary `json:"imported_data,omitempty"`
 }
 
@@ -303,6 +334,10 @@ func addExtensionPackageRoutes(mux routeMux, raw *http.ServeMux, projects *Proje
 		events.publish("extension.removed", summary)
 		writeJSON(w, r, http.StatusOK, summary)
 	})
+
+	addExtensionLogRoutes(mux, projects, proxy)
+	addExtensionAssetRoutes(mux, projects, proxy)
+	addExtensionFnRoutes(raw, projects, runID, proxy)
 }
 
 func parseDeleteDataQuery(r *http.Request) (bool, error) {
@@ -612,9 +647,6 @@ func fallbackExtensionState(ext *domain.Extension, hasVM bool) extensionEvalStat
 		st.Status = domain.ExtensionStatusRemoved
 		return st
 	}
-	if !ext.IsPackage() {
-		st.Digest = domain.ComputeLegacyExtensionDigest(ext.LuaContent)
-	}
 	if ext.Enabled && hasVM {
 		st.Status = domain.ExtensionStatusEnabled
 		st.ExtensionToken = domain.ComputeExtensionToken(st.Digest, nil)
@@ -676,7 +708,6 @@ func buildExtensionInstallationSummary(ext *domain.Extension, st extensionEvalSt
 		Version:            version,
 		Author:             author,
 		Description:        description,
-		SourceURL:          ext.SourceURL,
 		State:              state,
 		Status:             st.Status,
 		TrustReason:        st.TrustReason,
@@ -701,13 +732,9 @@ func buildExtensionInstallationSummary(ext *domain.Extension, st extensionEvalSt
 }
 
 func buildExtensionInstallationDetail(ext *domain.Extension, st extensionEvalState, libMap map[string]localstore.LibraryPackage) extensionInstallationDetail {
-	detail := extensionInstallationDetail{
+	return extensionInstallationDetail{
 		extensionInstallationSummary: buildExtensionInstallationSummary(ext, st, libMap),
 		Manifest:                     st.Manifest,
 		Index:                        st.Index,
 	}
-	if !ext.IsPackage() {
-		detail.LuaContent = ext.LuaContent
-	}
-	return detail
 }

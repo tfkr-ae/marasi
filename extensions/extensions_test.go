@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Shopify/go-lua"
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/scope"
@@ -24,19 +25,11 @@ func (er *erroringReader) Close() error {
 }
 
 type mockProxyService struct {
-	GetConfigDirFunc     func() (string, error)
 	GetScopeFunc         func() (*scope.Store, error)
 	GetClientFunc        func() (*http.Client, error)
 	WriteLogFunc         func(level string, message string, options ...func(log *domain.Log) error) error
 	GetExtensionRepoFunc func() (domain.ExtensionRepository, error)
 	GetTrafficRepoFunc   func() (domain.TrafficRepository, error)
-}
-
-func (m *mockProxyService) GetConfigDir() (string, error) {
-	if m.GetConfigDirFunc != nil {
-		return m.GetConfigDirFunc()
-	}
-	return "/tmp/marasi-test", nil
 }
 
 func (m *mockProxyService) GetScope() (*scope.Store, error) {
@@ -74,31 +67,15 @@ func (m *mockProxyService) GetTrafficRepo() (domain.TrafficRepository, error) {
 	return nil, nil
 }
 
-type mockExtensionRepo struct {
-	settingsStore map[uuid.UUID]map[string]any
-	forceSetError bool
-}
+type mockExtensionRepo struct{}
 
 func (m *mockExtensionRepo) GetExtensions() ([]*domain.Extension, error) { return nil, nil }
 func (m *mockExtensionRepo) GetExtensionByUUID(id uuid.UUID) (*domain.Extension, error) {
 	return nil, nil
 }
-func (m *mockExtensionRepo) UpdateExtensionLuaCodeByUUID(id uuid.UUID, code string) error {
-	return nil
-}
-
-func (m *mockExtensionRepo) GetExtensionSettingsByUUID(id uuid.UUID) (map[string]any, error) {
-	if settings, ok := m.settingsStore[id]; ok {
-		return settings, nil
-	}
-	return make(map[string]any), nil
-}
-
 func (m *mockExtensionRepo) SetExtensionEnabledByUUID(id uuid.UUID, enabled bool) error {
 	return nil
 }
-
-func (m *mockExtensionRepo) InsertExtension(extension *domain.Extension) error { return nil }
 func (m *mockExtensionRepo) InsertPackageExtension(extension *domain.Extension, files []domain.ExtensionFile) error {
 	return nil
 }
@@ -109,6 +86,9 @@ func (m *mockExtensionRepo) ReattachPackageExtension(extension *domain.Extension
 	return nil, nil
 }
 func (m *mockExtensionRepo) GetExtensionFiles(extensionID uuid.UUID) ([]domain.ExtensionFile, error) {
+	return nil, nil
+}
+func (m *mockExtensionRepo) GetExtensionFile(extensionID uuid.UUID, path string) (*domain.ExtensionFile, error) {
 	return nil, nil
 }
 func (m *mockExtensionRepo) HasExtensionFiles(extensionID uuid.UUID) (bool, error) {
@@ -129,17 +109,6 @@ func (m *mockExtensionRepo) MarkExtensionRemoved(id uuid.UUID, removedAt time.Ti
 }
 func (m *mockExtensionRepo) PurgeExtensionByUUID(id uuid.UUID) error  { return nil }
 func (m *mockExtensionRepo) DeleteExtensionByUUID(id uuid.UUID) error { return nil }
-
-func (m *mockExtensionRepo) SetExtensionSettingsByUUID(id uuid.UUID, settings map[string]any) error {
-	if m.forceSetError {
-		return errors.New("forced set error")
-	}
-	if m.settingsStore == nil {
-		m.settingsStore = make(map[uuid.UUID]map[string]any)
-	}
-	m.settingsStore[id] = settings
-	return nil
-}
 
 type mockTrafficRepo struct {
 	summaryData   []*domain.RequestResponseSummary
@@ -359,28 +328,120 @@ func (m *mockTrafficRepo) SelectionIncludes(domain.Selection, []uuid.UUID) ([]uu
 	return nil, errors.New("not implemented")
 }
 
-func setupTestExtension(t *testing.T, luaCode string, options ...func(*Runtime) error) (*Runtime, *mockProxyService) {
+func allExtensionPermissions() []domain.ExtensionPermission {
+	return []domain.ExtensionPermission{
+		domain.PermissionHooksRead,
+		domain.PermissionHooksWrite,
+		domain.PermissionTrafficRead,
+		domain.PermissionTrafficWrite,
+		domain.PermissionLogbookRead,
+		domain.PermissionLogbookWrite,
+		domain.PermissionLaunchpadRead,
+		domain.PermissionLaunchpadWrite,
+		domain.PermissionScopeRead,
+		domain.PermissionScopeWrite,
+		domain.PermissionNetwork,
+		domain.PermissionUINavigate,
+	}
+}
+
+func setupTestExtension(t *testing.T, _ string, options ...func(*Runtime) error) (*Runtime, *mockProxyService) {
 	t.Helper()
 
 	id, err := uuid.NewV7()
 	if err != nil {
 		t.Fatalf("generating uuid : %v", err)
 	}
+	pkgID := "tfkr/test-extension"
+	hooksLua := `return {}`
+	routesLua := `return { noop = function() return nil end }`
 	ext := &domain.Extension{
-		ID:         id,
-		Name:       "test-extension",
-		LuaContent: luaCode,
+		ID:        id,
+		PackageID: &pkgID,
+		Name:      "test-extension",
+		HooksLua:  &hooksLua,
+		RoutesLua: &routesLua,
+		Enabled:   true,
 	}
 	runtime := &Runtime{Data: ext}
+	runtime.SetParentExecutionContext(context.Background())
+	t.Cleanup(runtime.UnloadVM)
 
 	mockProxy := &mockProxyService{}
+	perms := allExtensionPermissions()
 
-	err = runtime.PrepareState(mockProxy, options)
+	err = runtime.PreparePackage(context.Background(), mockProxy, options, PackageSpec{
+		PackageID:          pkgID,
+		HooksLua:           &hooksLua,
+		RoutesLua:          &routesLua,
+		Index:              &domain.ExtensionIndex{Hooks: []domain.ExtensionHook{}, Routes: map[string]domain.ExtensionIndexRoute{"noop": {}}},
+		Permissions:        perms,
+		GrantedPermissions: perms,
+	})
 	if err != nil {
-		t.Fatalf("preparing state: %v", err)
+		t.Fatalf("preparing packaged state: %v", err)
 	}
 
 	return runtime, mockProxy
+}
+
+// evalInVM executes code directly inside ext's routes or hooks VM (with active
+// ExecutionContext and VM lock) and returns the top stack value converted by GoValue.
+func evalInVM(ext *Runtime, kind VMScope, code string) (any, error) {
+	gen := ext.currentGeneration()
+	if gen == nil {
+		return nil, ErrExtensionVMNotLoaded
+	}
+	vm := gen.routesVM
+	if kind == VMHooks {
+		vm = gen.hooksVM
+	}
+	if vm == nil {
+		return nil, ErrExtensionVMNotLoaded
+	}
+	unlock, err := vm.lock.acquire(context.Background(), contextDone(gen.ctx))
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
+	end := ext.beginVMExecution(context.Background(), vm, false)
+	defer end()
+
+	top := vm.state.Top()
+	defer vm.state.SetTop(top)
+
+	if err := lua.DoString(vm.state, code); err != nil {
+		return nil, popLuaError(vm.state, err)
+	}
+	if vm.state.Top() > top {
+		return GoValue(vm.state, -1), nil
+	}
+	return nil, nil
+}
+
+// setVMGlobal sets a userdata global on the given packaged VM for unit tests.
+func setVMGlobal(ext *Runtime, kind VMScope, name, typeName string, value any) {
+	gen := ext.currentGeneration()
+	vm := gen.routesVM
+	if kind == VMHooks {
+		vm = gen.hooksVM
+	}
+	vm.state.PushUserData(value)
+	lua.SetMetaTableNamed(vm.state, typeName)
+	vm.state.SetGlobal(name)
+}
+
+// getVMGlobal reads a global userdata/value from the given packaged VM for unit tests.
+func getVMGlobal(ext *Runtime, kind VMScope, name string) any {
+	gen := ext.currentGeneration()
+	vm := gen.routesVM
+	if kind == VMHooks {
+		vm = gen.hooksVM
+	}
+	vm.state.Global(name)
+	defer vm.state.Pop(1)
+	return GoValue(vm.state, -1)
 }
 
 type luaCase struct {
@@ -409,17 +470,23 @@ type luaTypeCase struct {
 
 func runLuaTypeCases(t *testing.T, cases []luaTypeCase) {
 	t.Helper()
+	runLuaTypeCasesInVM(t, VMRoutes, cases)
+}
+
+func runLuaTypeCasesInVM(t *testing.T, kind VMScope, cases []luaTypeCase) {
+	t.Helper()
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
-			extension, _ := setupTestExtension(t, "", tt.options...)
-			if err := extension.ExecuteLua(tt.luaCode); err != nil {
+			extension, _ := setupTestExtension(t, "")
+			for _, opt := range tt.options {
+				if err := opt(extension); err != nil {
+					t.Fatalf("applying test option: %v", err)
+				}
+			}
+			got, err := evalInVM(extension, kind, tt.luaCode)
+			if err != nil {
 				t.Fatalf("executing lua code %s : %v", tt.luaCode, err)
 			}
-
-			// A send_async callback can still use the Lua state.
-			extension.Mu.Lock()
-			got := GoValue(extension.LuaState, -1)
-			extension.Mu.Unlock()
 			tt.validatorFunc(t, extension, got)
 		})
 	}

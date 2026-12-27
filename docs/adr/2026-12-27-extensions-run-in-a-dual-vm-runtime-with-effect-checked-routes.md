@@ -1,0 +1,25 @@
+# Extensions run in a lazy dual-VM runtime with effect-checked routes
+
+A single Lua VM guarded by one `sync.Mutex` forced proxy hooks, `send_async` callbacks, and UI RPC calls to contend on the same lock, allowed top-level script execution during load to trigger side effects, and coupled `marasi` to legacy single-file scripts, `marasi.gui`, and `extensions.settings`.
+
+An enabled extension package now runs in up to two independent, lazily created Lua VMs—one for `hooks.lua` and one for `routes.lua` (zero VMs for UI-only, disabled, untrusted, or quarantined packages)—sharing Go-owned ephemeral state (`marasi:state()`, capped at 1 MiB / 1,024 keys, with optimistic CAS `update`, cleared atomically on reload or unload):
+
+1. **Pure module evaluation and static index parity.** Both `POST /extensions/validate` and service load evaluate `hooks.lua`, `routes.lua`, and package-local `lib/**/*.lua` (via `require()`) with no `marasi` global and a 1 s CPU budget. `hooks.lua` returns a table of canonical keys (`request`, `response`, `ws_message`, `stream_message`); `routes.lua` returns named extension routes (function shorthand or `{ handler, readonly?, description? }`). On load, actual exports and `readonly` flags must match `index.json` exactly or the installation quarantines into `error` (`index_mismatch`).
+2. **Cancellable locks, budgets, and timeout semantics.** Each VM uses a cancellable one-slot lock rather than a blocking `sync.Mutex`:
+   - **Hooks VM**: 2 s Lua-run budget (excluding queue wait), bans blocking `send()`, `sleep()`, and synchronous SQLite project writes, and invalidates hook userdata handles (`req`, `res`, `wsmsg`, `streammsg`, and derived `headers`/`url` handles) when the hook returns. Amends [Interrupted hooks fail closed](2026-10-09-interrupted-hooks-fail-closed.md): timeouts or interruptions fail **open** when the extension holds only `hooks:read`, and fail **closed** (drop + alert) when it holds `hooks:write`. `send_async` is capped at 32 in-flight requests per extension and propagates a stripped internal sender-chain header (`Pair.ExtensionChain`, max depth 4) to prevent A→B→A recursion loops.
+   - **Routes VM**: 30 s budget (cancelled on client disconnect) and a bounded wait queue of 16 returning `503 extension_busy`, with plain Lua tables returned from project APIs (`marasi:traffic()`, `marasi:logbook()`, `marasi:launchpad()`, `marasi:documents()` including binary attachments).
+3. **Go-enforced `readonly` routes and buffered JSON.** Every registered `APIFunction` must carry an explicit `Effect` label (`EffectPure`, `EffectRead`, `EffectWrite`, `EffectNetwork`, `EffectEmit`, `EffectLog`, `EffectStateRead`, `EffectStateWrite`), verified by a contract test. A `readonly = true` extension route permits only `EffectPure`, `EffectRead`, `EffectStateRead`, and `EffectLog`. `writeJSON` buffers JSON encoding before writing HTTP status headers across the control API; RPC calls (`POST /extensions/{uuid}/fn/{name}`) cap requests at 4 MiB and responses at 16 MiB, serialize bare `{}` as `[]` with `marasi.empty_object()`, `marasi.null`, and `marasi.bytes()`, and expose `marasi.error(code, message, status?)` (`400..599` except `401`).
+4. **Clean legacy removal while keeping `APILevel = 1`.** Legacy `/extension/*` routes (including the temporary Phase 2 Checkpoint UUID shim), `marasi.gui`, `extensions.settings`, `lua_content`, `source_url`, seeded `workshop`, and legacy global hook names are removed outright with no inert legacy retention. `APILevel` remains `1` during alpha/beta and will freeze only at v1 release.
+
+**Considered options:**
+
+- **One shared Lua VM per extension with separate locks.** Rejected because long-running blocking HTTP or Document Store queries in `routes.lua` would stall live proxy traffic in `hooks.lua`.
+- **Keeping inert legacy single-file extension rows during migration.** Rejected because pre-v1 clean-slate removal keeps the `extensions` schema and runtime state machine strictly package-only with zero legacy code paths to maintain.
+- **Bumping `APILevel` to `2` immediately.** Rejected because the API is still alpha/beta; `APILevel` stays `1` until v1 freezes the compatibility contract.
+- **Returning userdata handles from Routes VM project APIs.** Rejected because `routes.lua` handlers primarily build JSON RPC responses and Documents; returning plain Lua tables avoids manual conversion boilerplate while Hooks VM keeps live userdata for in-flight wire mutation.
+
+**Consequences:**
+
+- Reloading replaces both VMs and clears `marasi:state()` transactionally; a failed reload preserves the previous working VM generation and state.
+- `internal/conformance` migrates off the removed `workshop` extension onto a minimal packaged extension installed and approved via `/extensions`, and `cmd/marasi/extension.go` re-points surviving basic subcommands at `/extensions/*`.
+- `GET /extensions/contract` and `POST /extensions/validate` run unadmitted and expose the live `extensions.Reference()` (annotated with `vm`, `permission`, and `effect`) alongside draft 2020-12 JSON Schemas for `manifest.json` and `index.json`.

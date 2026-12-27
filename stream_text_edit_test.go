@@ -123,47 +123,47 @@ func TestH2Engine_StreamMessageSetText(t *testing.T) {
 	t.Parallel()
 
 	t.Run("should send what set_text encodes to, the same bytes a Checkpoint text edit gives, and leave other messages byte for byte", func(t *testing.T) {
-		call := startGRPCCall(t, withStreamExtension(t, "rewriter", `
-			function processStreamMessage(message)
+		call := startGRPCCall(t, withStreamExtension(t, "rewriter", `return {
+			stream_message = function(message)
 				local text = message:text()
 				if text and marasi.strings:contains(text, '"alice"') then
 					message:set_text(marasi.strings:replace(text, '"alice"', '"mallory-admin"'))
 				end
-			end
-		`))
+			end,
+		}`))
 		call.client.data(1, false, grpcEnvelope(0, protoAlice))
 		call.client.data(1, false, grpcEnvelope(0, protoPadded))
 		awaitData(t, call.upstream, "the origin", call.id, grpcEnvelope(0, protoMallory)+grpcEnvelope(0, protoPadded))
 	})
 
 	t.Run("should raise for a text form that does not parse, naming its line and column, and send the message unchanged", func(t *testing.T) {
-		call := startGRPCCall(t, withStreamExtension(t, "rewriter", `
-			function processStreamMessage(message)
+		call := startGRPCCall(t, withStreamExtension(t, "rewriter", `return {
+			stream_message = function(message)
 				local ok, err = pcall(function() message:set_text("1:LEN {") end)
 				message:set_metadata({ raised = not ok, err = tostring(err) })
-			end
-		`))
+			end,
+		}`))
 		req := callPair(t, call)
 		call.client.data(1, false, grpcEnvelope(0, protoAlice))
 		awaitData(t, call.upstream, "the origin", call.id, grpcEnvelope(0, protoAlice))
 		messages := storedMessages(t, call.proxy, req.ID)
-		own, _ := messages[0].Metadata["rewriter"].(map[string]any)
+		own, _ := messages[0].Metadata["tfkr/rewriter"].(map[string]any)
 		if len(messages) != 1 || own["raised"] != true || !strings.Contains(fmt.Sprint(own["err"]), "line 1 column 8") || messages[0].Metadata["edited"] != nil {
 			t.Fatalf("the stored message\nwanted:\nset_text raised naming line 1 column 8, not edited\ngot:\n%+v", messages)
 		}
 	})
 	t.Run("should raise for set_text on a message with no text form, leaving its payload", func(t *testing.T) {
-		proxy := newTestProxy(t, &domain.Extension{ID: uuid.New(), Name: "rewriter", LuaContent: `
-			function processStreamMessage(message)
+		proxy := newTestProxy(t, newTestPackagedExtension(t, uuid.New(), "rewriter", `return {
+			stream_message = function(message)
 				local ok, err = pcall(function() message:set_text("data: x") end)
 				message:set_metadata({ raised = not ok, err = tostring(err) })
-			end
-		`})
+			end,
+		}`))
 		message := &stream.LiveMessage{Framing: stream.FramingSSE, ContentType: "text/event-stream", Payload: []byte("data: a\n\n")}
 
 		processStreamMessageExtensions(proxy, uuid.Nil, message)
 
-		own, _ := message.Metadata["rewriter"].(map[string]any)
+		own, _ := message.Metadata["tfkr/rewriter"].(map[string]any)
 		if string(message.Payload) != "data: a\n\n" || own["raised"] != true || !strings.Contains(fmt.Sprint(own["err"]), "no text form") {
 			t.Fatalf("\nwanted:\nset_text raised for no text form, payload unchanged\ngot:\n%q %v", message.Payload, own)
 		}

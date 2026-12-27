@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/tfkr-ae/marasi/core"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/internal/h1"
 )
@@ -214,8 +215,9 @@ type h1Conn struct {
 	// protocol is what the client's TLS handshake negotiated by ALPN, and
 	// handshake the origin dial it made (h1engine_mitm.go); "" and nil
 	// before intercepted TLS.
-	protocol  string
-	handshake *handshakeDial
+	protocol        string
+	handshake       *handshakeDial
+	extensionOrigin bool
 
 	// pinnedOrigin pins this h1Conn to a borrowed launch connection's
 	// originConn without dialling a replacement or closing it on keep-alive.
@@ -364,6 +366,9 @@ func (c *h1Conn) connect(head *h1.RequestHead) bool {
 	c.engine.busy(c)
 	if err != nil {
 		return false
+	}
+	if c.engine.proxy.isSelfClientConnection(c.conn.RemoteAddr().String()) && req.Header.Get(core.ExtensionOriginHeader) != "" {
+		c.extensionOrigin = true
 	}
 	switch {
 	case first[0] == 0x16:

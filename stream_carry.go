@@ -125,9 +125,10 @@ type streamedPair struct {
 	// id, extensionID and requestName are the pair's, taken when its
 	// streamed state is made, after the request chain: the carry reads them
 	// while the response chain loads the pair's fields again.
-	id          uuid.UUID
-	extensionID uuid.UUID
-	requestName string
+	id             uuid.UUID
+	extensionID    uuid.UUID
+	extensionChain []uuid.UUID
+	requestName    string
 	// untouched is set for a pair out of scope (decided when its request
 	// arrived): its stream messages are carried with no extension hook and
 	// no Checkpoint hold, and its trailers are never held.
@@ -219,7 +220,7 @@ func (proxy *Proxy) streamed(pair *Pair) *streamedPair {
 			path = req.URL.EscapedPath()
 		}
 		pair.stream = &streamedPair{
-			proxy: proxy, pair: pair, id: pair.ID, extensionID: pair.ExtensionID, untouched: pair.OutOfScope, requestName: requestName, path: path,
+			proxy: proxy, pair: pair, id: pair.ID, extensionID: pair.ExtensionID, extensionChain: pair.effectiveExtensionChain(), untouched: pair.OutOfScope, requestName: requestName, path: path,
 			limit: proxy.streamMaxMessageSize(), directions: make(map[string]*streamedDirection), cancelledCh: make(chan struct{}),
 		}
 	}

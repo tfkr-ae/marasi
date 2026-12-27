@@ -24,6 +24,9 @@ type originDialer struct {
 	resolveRoute func() *Route
 	currentRoute func() *Route
 	dial         func(context.Context, string, string) (net.Conn, error)
+	// preDialUpstreamTarget, when non-nil, checks the target origin address
+	// before opening a tunnel through an upstream proxy.
+	preDialUpstreamTarget func(context.Context, string) error
 }
 
 // newOriginDialer builds the dialer to the origin. Each new connection asks
@@ -43,6 +46,11 @@ func newOriginDialer(resolveRoute, currentRoute func() *Route, dial func(context
 // dialPlain opens a connection to addr on the current route.
 func (rt *originDialer) dialPlain(ctx context.Context, network, addr string) (net.Conn, error) {
 	return dialOnCurrentRoute(ctx, rt.resolveRoute, rt.currentRoute, func(route *Route) (net.Conn, error) {
+		if !route.Direct() && rt.preDialUpstreamTarget != nil {
+			if err := rt.preDialUpstreamTarget(ctx, addr); err != nil {
+				return nil, err
+			}
+		}
 		return route.dial(ctx, rt.dial, network, addr)
 	})
 }
@@ -68,6 +76,11 @@ func (rt *originDialer) openTLS(ctx context.Context, network, addr string, route
 
 // dialAndHandshake dials addr through route and runs client's handshake.
 func (rt *originDialer) dialAndHandshake(ctx context.Context, network, addr string, route *Route, client originTLSClient) (net.Conn, error) {
+	if !route.Direct() && rt.preDialUpstreamTarget != nil {
+		if err := rt.preDialUpstreamTarget(ctx, addr); err != nil {
+			return nil, err
+		}
+	}
 	tcpConn, err := route.dial(ctx, rt.dial, network, addr)
 	if err != nil {
 		return nil, err

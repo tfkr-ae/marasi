@@ -67,4 +67,4 @@ With `--framing`, Marasi encodes each message and rebuilds every envelope and le
 
 ## Lua
 
-`processStreamMessage` sees each message (`extension api streammsg`). `message:text()` gives its text form and `message:set_text(text [, form])` encodes an edit; it raises on text that does not parse, so wrap it in `pcall`. The `checkpoint` extension's `interceptStreamMessage` decides what Checkpoint holds.
+An extension's `hooks.lua` `stream_message` hook sees each message (`extension api streammsg`). `message:text()` gives its text form and `message:set_text(text [, form])` encodes an edit (requires `hooks:write`); it raises on text that does not parse, so wrap it in `pcall`. The Checkpoint script's `interceptStreamMessage` decides what Checkpoint holds.

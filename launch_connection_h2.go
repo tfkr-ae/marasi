@@ -172,6 +172,9 @@ func (proxy *Proxy) startH2LaunchOnConnection(options domain.LaunchOptions) (*la
 	}
 
 	extraMetadata := lc.launchHeaderMetadata()
+	if options.ExtensionID != uuid.Nil {
+		extraMetadata["marasi_extension_id"] = options.ExtensionID.String()
+	}
 	ctx, entry, err := proxy.registerLaunchedRequest(options.LaunchpadID, request, extraMetadata)
 	if err != nil {
 		lc.release("")
@@ -179,8 +182,10 @@ func (proxy *Proxy) startH2LaunchOnConnection(options domain.LaunchOptions) (*la
 	}
 
 	pinned := &pinnedLaunchMeta{
-		launchID: entry.launch.ID,
-		metadata: maps.Clone(extraMetadata),
+		launchID:       entry.launch.ID,
+		extensionID:    options.ExtensionID,
+		extensionChain: options.ExtensionChain,
+		metadata:       maps.Clone(extraMetadata),
 	}
 
 	if proxy.OnLaunchStarted != nil {

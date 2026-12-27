@@ -162,22 +162,22 @@ Read the group's `--help`, then the subcommand's.
 | Store project documents | `document` | Owner is `client` (`marasi` reserved) or `extension` UUID; pass `--if-match` on `update` or `rename` for concurrent writes, and use `document attachment` for binaries. |
 | Update Marasi | `update`, `service restart` | Install only when the user asks. `service restart` ends Armory runs and launches and refuses while Checkpoint items are held. |
 
-## Write Lua extensions
+## Extensions
 
-An extension is Lua source stored in the project. Add your own with `extension add NAME --file F` rather than rewriting `workshop` or `checkpoint`, and `extension remove` it when done. Read `extension get` and its settings before enabling, calling or changing one. Read the API for the installed version, then each library or type you use:
+Extensions are packaged bundles (`.marasi-ext` archives with `manifest.json`, optional `hooks.lua`, `routes.lua`, `lib/`, and matching `index.json`) installed into the open project. Install a package with `extension install --file F` (or `--package-id ID` from the local library), approve it locally with `extension approve UUID` before it can run, invoke exported routes with `extension call UUID ROUTE`, and uninstall with `extension remove UUID` (`--delete-data` to drop owned documents). Inspect metadata, status, and permissions with `extension get UUID`. Read the Lua API for the installed version before writing hooks or routes:
 
 ```sh
 marasi extension api
-marasi extension api marasi.repo
+marasi extension api marasi.strings
+marasi extension api traffic
 marasi extension api req
 ```
 
-- Call with `:`, as in `marasi.strings:upper(s)` and `request:method()`. A call with `.` passes the wrong arguments.
-- The sandbox has no `string`, `io` or `os`; use the `marasi.*` libraries.
-- Hooks: `startup`, `processRequest`, `processResponse`, `processWebSocketMessage` and `processStreamMessage`. Only the `checkpoint` extension's `intercept*` hooks decide what Checkpoint holds. `drop()` stops the item.
-- A Lua error in a hook is logged and the item goes on. Check `extension logs` after a change.
-- `extension update` runs the new source in a fresh Lua state and stores it only if it succeeds; a failure is `lua_error` and leaves the old source running.
-- Scope rules an extension adds with `marasi:scope():add_rule{…}` belong to it: `scope rule update` can only enable or disable them, `scope rule remove` is refused, and `extension remove` deletes them.
+- Call library functions and object methods with `:`, as in `marasi.strings:upper(s)` and `request:method()`. A call with `.` passes the wrong arguments.
+- The sandbox has no `string`, `io` or `os`; use `marasi.strings`, `marasi.regex`, and the other `marasi.*` libraries.
+- `hooks.lua` returns a table with any of `request`, `response`, `ws_message`, and `stream_message` (requires `hooks:read` to observe/annotate or `hooks:write` to mutate/drop/skip). `routes.lua` returns named JSON-in/JSON-out handlers invoked via `extension call`. Store persistent extension data in project `document`s (`marasi:documents()` in `routes.lua`), not settings.
+- A Lua error in a hook is logged to `extension logs` and the item continues. A timed-out or interrupted hook fails open under `hooks:read` and drops the item under `hooks:write`.
+- Scope rules an extension adds with `marasi:scope():add_rule{…}` (requires `scope:write`) belong to it: `scope rule update` can only enable or disable them, `scope rule remove` is refused, and `extension remove` deletes them.
 
 ## Verify and finish
 

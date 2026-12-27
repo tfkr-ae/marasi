@@ -124,23 +124,24 @@ func (k CheckpointKind) flag() (string, bool) {
 }
 
 // HTTPExtension sets every HTTP request and response body to itself in
-// processRequest and processResponse, and every stream message's payload to
-// itself in processStreamMessage, a no-op edit through the extension path.
-// Lua can set only the body of a message, not its head.
-const HTTPExtension = `
-
--- Conformance harness: a no-op edit through the extension path.
-function processRequest(request)
-	request:set_body(request:body())
-end
-
-function processResponse(response)
-	response:set_body(response:body())
-end
-
-function processStreamMessage(message)
-	message:set_payload(message:payload())
-end
+// request and response, and every WebSocket and stream message's payload to
+// itself in ws_message and stream_message, a no-op edit through the packaged
+// extension path. Lua can set only the body of a message, not its head.
+const HTTPExtension = `-- Conformance harness: a no-op edit through the extension path.
+return {
+	request = function(request)
+		request:set_body(request:body())
+	end,
+	response = function(response)
+		response:set_body(response:body())
+	end,
+	ws_message = function(message)
+		message:set_payload(message:payload())
+	end,
+	stream_message = function(message)
+		message:set_payload(message:payload())
+	end,
+}
 `
 
 // HTTPSetup is the Setup of an HTTP/1.1 suite that runs all four proxied
@@ -154,9 +155,9 @@ func HTTPSetup() Setup {
 type Setup struct {
 	Traffic    TrafficKind      // checked before and after each target
 	Checkpoint []CheckpointKind // held and resolved in the Checkpoint runs
-	Extension  string           // Lua appended to the workshop extension in the extension run
-	// Lua is appended to the workshop extension in every proxied run,
-	// before Extension in the extension run, so Extension can call it.
+	Extension  string           // hooks.lua module installed as a packaged extension in the extension run
+	// Lua is the hooks.lua module installed as a packaged extension in
+	// non-extension proxied runs (and in the extension run when Extension is empty).
 	Lua string
 	// Container runs Marasi in a Linux container (ContainerLauncher)
 	// rather than on the host.

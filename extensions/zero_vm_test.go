@@ -13,49 +13,53 @@ import (
 func TestRuntimeZeroVMInvariant(t *testing.T) {
 	t.Parallel()
 
-	t.Run("should have no VM before load and refuse execution without panicking", func(t *testing.T) {
-		rt := &Runtime{Data: &domain.Extension{ID: uuid.Must(uuid.NewV7()), Name: "unloaded", Enabled: true}}
-		if rt.HasVM() {
-			t.Fatal("\nwanted:\nHasVM() == false before load\ngot:\ntrue")
+	t.Run("should have no VM before load and refuse route calls without panicking", func(t *testing.T) {
+		pkgID := "tfkr/unloaded"
+		rt := &Runtime{Data: &domain.Extension{ID: uuid.Must(uuid.NewV7()), PackageID: &pkgID, Name: "unloaded", Enabled: true}}
+		if rt.HasVM() || rt.VMCount() != 0 {
+			t.Fatalf("\nwanted:\n0 VMs before load\ngot:\nHasVM=%v VMCount=%d", rt.HasVM(), rt.VMCount())
 		}
-		if rt.CheckGlobalFunction("processRequest") {
-			t.Fatal("\nwanted:\nCheckGlobalFunction false when unloaded\ngot:\ntrue")
+		if rt.HasRoute("ping") {
+			t.Fatal("\nwanted:\nHasRoute false when unloaded\ngot:\ntrue")
 		}
-		if got := rt.GetGlobal("x"); got != nil {
-			t.Fatalf("\nwanted:\nGetGlobal nil when unloaded\ngot:\n%v", got)
-		}
-		if err := rt.ExecuteLua(`x = 1`); !errors.Is(err, ErrExtensionVMNotLoaded) {
-			t.Fatalf("\nwanted:\nErrExtensionVMNotLoaded\ngot:\n%v", err)
-		}
-		if err := rt.CallFunction("foo"); !errors.Is(err, ErrExtensionVMNotLoaded) {
-			t.Fatalf("\nwanted:\nErrExtensionVMNotLoaded\ngot:\n%v", err)
+		if _, err := rt.CallRoute(context.Background(), "ping", nil); !errors.Is(err, ErrRouteNotFound) {
+			t.Fatalf("\nwanted:\nErrRouteNotFound\ngot:\n%v", err)
 		}
 	})
 
-	t.Run("should leave zero VM when PrepareStateWithCode fails", func(t *testing.T) {
-		rt := &Runtime{Data: &domain.Extension{ID: uuid.Must(uuid.NewV7()), Name: "broken", Enabled: true}}
-		if err := rt.PrepareStateWithCode(context.Background(), &mockProxyService{}, nil, `this is not lua`); err == nil {
+	t.Run("should leave zero VM when PreparePackage fails", func(t *testing.T) {
+		pkgID := "tfkr/broken"
+		bad := `this is not lua`
+		rt := &Runtime{Data: &domain.Extension{ID: uuid.Must(uuid.NewV7()), PackageID: &pkgID, Name: "broken", Enabled: true}}
+		rt.SetParentExecutionContext(context.Background())
+		if err := rt.PreparePackage(context.Background(), &mockProxyService{}, nil, PackageSpec{
+			PackageID: pkgID,
+			RoutesLua: &bad,
+			Index:     &domain.ExtensionIndex{Hooks: []domain.ExtensionHook{}, Routes: map[string]domain.ExtensionIndexRoute{}},
+		}); err == nil {
 			t.Fatal("\nwanted:\nsyntax error\ngot:\nnil")
 		}
-		if rt.HasVM() {
-			t.Fatal("\nwanted:\nHasVM() == false after failed PrepareStateWithCode\ngot:\ntrue")
+		if rt.HasVM() || rt.VMCount() != 0 {
+			t.Fatalf("\nwanted:\n0 VMs after failed PreparePackage\ngot:\nHasVM=%v VMCount=%d", rt.HasVM(), rt.VMCount())
 		}
 	})
 
 	t.Run("should tear down VM immediately on UnloadVM and allow clean reload after parent context reset", func(t *testing.T) {
 		parent := context.Background()
-		rt := &Runtime{Data: &domain.Extension{ID: uuid.Must(uuid.NewV7()), Name: "reloadable", Enabled: true}}
+		pkgID := "tfkr/reloadable"
+		spinSrc := `return { spin = function() while true do end end }`
+		rt := &Runtime{Data: &domain.Extension{ID: uuid.Must(uuid.NewV7()), PackageID: &pkgID, Name: "reloadable", Enabled: true}}
 		rt.SetParentExecutionContext(parent)
 
-		if err := rt.PrepareStateWithCode(context.Background(), &mockProxyService{}, nil, `
-function spin()
-  while true do end
-end
-function ping()
-  pong = true
-end
-`); err != nil {
-			t.Fatalf("PrepareStateWithCode: %v", err)
+		if err := rt.PreparePackage(context.Background(), &mockProxyService{}, nil, PackageSpec{
+			PackageID: pkgID,
+			RoutesLua: &spinSrc,
+			Index: &domain.ExtensionIndex{
+				Hooks:  []domain.ExtensionHook{},
+				Routes: map[string]domain.ExtensionIndexRoute{"spin": {}},
+			},
+		}); err != nil {
+			t.Fatalf("PreparePackage: %v", err)
 		}
 		if !rt.HasVM() {
 			t.Fatal("\nwanted:\nHasVM() == true\ngot:\nfalse")
@@ -65,7 +69,8 @@ end
 		// cancel the loop, wait for it to stop, and leave HasVM() == false.
 		done := make(chan error, 1)
 		go func() {
-			done <- rt.CallFunction("spin")
+			_, err := rt.CallRoute(context.Background(), "spin", nil)
+			done <- err
 		}()
 		time.Sleep(15 * time.Millisecond)
 		rt.UnloadVM()
@@ -85,23 +90,23 @@ end
 		// Re-loading after UnloadVM must reset the child execution context so
 		// the new VM is not born cancelled.
 		rt.SetParentExecutionContext(parent)
-		if err := rt.PrepareStateWithCode(context.Background(), &mockProxyService{}, nil, `function ping() pong = "ok" end`); err != nil {
+		pingSrc := `return { ping = function() return "ok" end }`
+		if err := rt.PreparePackage(context.Background(), &mockProxyService{}, nil, PackageSpec{
+			PackageID: pkgID,
+			RoutesLua: &pingSrc,
+			Index: &domain.ExtensionIndex{
+				Hooks:  []domain.ExtensionHook{},
+				Routes: map[string]domain.ExtensionIndexRoute{"ping": {}},
+			},
+		}); err != nil {
 			t.Fatalf("reload after UnloadVM: %v", err)
 		}
-		if err := rt.CallFunction("ping"); err != nil {
+		got, err := rt.CallRoute(context.Background(), "ping", nil)
+		if err != nil {
 			t.Fatalf("calling ping after reload: %v", err)
 		}
-		if got := rt.GetGlobal("pong"); got != "ok" {
-			t.Fatalf("\nwanted:\npong=ok\ngot:\n%v", got)
-		}
-	})
-
-	t.Run("should check Lua syntax without executing side effects", func(t *testing.T) {
-		if err := CheckLuaSyntax("routes.lua", `function export() return { ok = true } end`); err != nil {
-			t.Fatalf("valid lua rejected: %v", err)
-		}
-		if err := CheckLuaSyntax("routes.lua", `function broken(`); err == nil {
-			t.Fatal("\nwanted:\nsyntax error\ngot:\nnil")
+		if got != "ok" {
+			t.Fatalf("\nwanted:\nok\ngot:\n%v", got)
 		}
 	})
 }

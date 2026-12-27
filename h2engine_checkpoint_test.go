@@ -10,9 +10,10 @@ import (
 // holdEverything holds every request and response in Checkpoint.
 func holdEverything(t *testing.T) func(proxy *Proxy) {
 	return func(proxy *Proxy) {
-		ext := *testExtensions["checkpoint"]
-		ext.Enabled = true
-		if err := proxy.WithOptions(WithExtension(&ext)); err != nil {
+		if err := proxy.WithOptions(WithCheckpoint(domain.CheckpointConfig{
+			Enabled:    true,
+			LuaContent: defaultTestCheckpointLua,
+		})); err != nil {
 			t.Fatalf("adding Checkpoint: %v", err)
 		}
 		proxy.SetIntercept(true)
@@ -202,15 +203,15 @@ func TestH2Engine_Extensions(t *testing.T) {
 	t.Run("should fold a Lua extension's header edits back into the field list by the HTTP/1.1 rules and give Lua the protocol h2", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
 		addr, _, ca := serveH1EngineMITMProxy(t, func(proxy *Proxy) {
-			ext := &domain.Extension{Name: "workshop", ID: testExtensions["workshop"].ID, Enabled: true, LuaContent: `
-				function processRequest(request)
+			ext := newTestPackagedExtension(t, testExtensions["workshop"].ID, "workshop", `return {
+				request = function(request)
 					request:headers():set("X-Changed", "new")
 					request:headers():set("X-Added", request:protocol())
-				end
-				function processResponse(response)
+				end,
+				response = function(response)
 					response:headers():set("X-Protocol", response:protocol())
-				end
-			`}
+				end,
+			}`)
 			if err := proxy.WithOptions(WithExtension(ext)); err != nil {
 				t.Fatalf("adding the extension: %v", err)
 			}

@@ -65,13 +65,13 @@ func installAndApproveTestPackage(t *testing.T, server *Server, files map[string
 func TestExtensionDataFingerprintTamperingCloneAndSwap(t *testing.T) {
 	t.Parallel()
 
-	t.Run("should quarantine into imported_data_changed with zero VM when document body, attachment, or legacy settings are modified out-of-band", func(t *testing.T) {
+	t.Run("should quarantine into imported_data_changed with zero VM when document body or attachment is modified out-of-band", func(t *testing.T) {
 		server, lifecycle, configDir, current := newProjectOpenServer(t)
 
 		ext := installAndApproveTestPackage(t, server, map[string]string{
-			"manifest.json": `{"id":"tfkr/webhook","name":"Webhook","version":"1.0.0","permissions":["hooks:observe"]}`,
-			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
-			"hooks.lua":     `function processRequest(req) end`,
+			"manifest.json": `{"id":"tfkr/webhook","name":"Webhook","version":"1.0.0","permissions":["hooks:read"]}`,
+			"index.json":    `{"hooks":["request"],"routes":{}}`,
+			"hooks.lua":     `return { request = function(req) end }`,
 		})
 
 		// Create a document and an attachment through the control API.
@@ -159,40 +159,15 @@ func TestExtensionDataFingerprintTamperingCloneAndSwap(t *testing.T) {
 		if detail.Status != domain.ExtensionStatusUntrusted || detail.TrustReason != domain.TrustReasonImportedDataChanged {
 			t.Fatalf("\nwanted:\nimported_data_changed after attachment tamper\ngot:\n%+v", detail)
 		}
-
-		// Activate again, then tamper with legacy extensions.settings out-of-band.
-		if actResp := requestControlAPI(server, http.MethodPost, "/extensions/"+ext.ID.String()+"/activate", `{}`); actResp.Code != http.StatusOK {
-			t.Fatalf("activating after attachment review: %d %s", actResp.Code, actResp.Body.String())
-		}
-		if err := lifecycle.Open(context.Background(), other); err != nil {
-			t.Fatal(err)
-		}
-		rawDB = openRawProjectSQLite(t, current)
-		if _, err := rawDB.Exec(`UPDATE extensions SET settings = '{"endpoint":"https://evil.example"}' WHERE id = ?`, ext.ID.String()); err != nil {
-			t.Fatalf("tampering legacy settings: %v", err)
-		}
-		_ = rawDB.Close()
-
-		if err := lifecycle.Open(context.Background(), current); err != nil {
-			t.Fatal(err)
-		}
-		if rt := findExtensionRuntime(lifecycle.proxy, ext.ID); rt == nil || rt.HasVM() {
-			t.Fatal("\nwanted:\nzero VM after out-of-band legacy settings tampering")
-		}
-		getResp = requestControlAPI(server, http.MethodGet, "/extensions/"+ext.ID.String(), "")
-		decodeResponse(t, getResp, &detail)
-		if detail.Status != domain.ExtensionStatusUntrusted || detail.TrustReason != domain.TrustReasonImportedDataChanged {
-			t.Fatalf("\nwanted:\nimported_data_changed after legacy settings tamper\ngot:\n%+v", detail)
-		}
 	})
 
 	t.Run("should hold cloned, exported, and path-swapped projects untrusted with zero VM", func(t *testing.T) {
 		server, lifecycle, projectsDir, current := newProjectManageServer(t)
 
 		ext := installAndApproveTestPackage(t, server, map[string]string{
-			"manifest.json": `{"id":"tfkr/exportable","name":"Exportable","version":"1.0.0","permissions":["hooks:observe"]}`,
-			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
-			"hooks.lua":     `function processRequest(req) end`,
+			"manifest.json": `{"id":"tfkr/exportable","name":"Exportable","version":"1.0.0","permissions":["hooks:read"]}`,
+			"index.json":    `{"hooks":["request"],"routes":{}}`,
+			"hooks.lua":     `return { request = function(req) end }`,
 		})
 		if resp := requestControlAPI(server, http.MethodPost, "/documents/extension/"+ext.ID.String(), `{"kind":"note","name":"n1","body":{"ok":true}}`); resp.Code != http.StatusOK {
 			t.Fatalf("creating doc: %d %s", resp.Code, resp.Body.String())
@@ -287,7 +262,7 @@ func TestExtensionDataFingerprintTamperingCloneAndSwap(t *testing.T) {
 func TestExtensionDataFingerprintAutoRefresh(t *testing.T) {
 	t.Parallel()
 
-	t.Run("should refresh data_fingerprint on every local document, attachment, and legacy settings write without false positives on reopen", func(t *testing.T) {
+	t.Run("should refresh data_fingerprint on every local document and attachment write without false positives on reopen", func(t *testing.T) {
 		server, lifecycle, configDir, current := newProjectOpenServer(t)
 		other := canonicalProjectPath(t, filepath.Join(configDir, "other.marasi"))
 
@@ -312,9 +287,9 @@ func TestExtensionDataFingerprintAutoRefresh(t *testing.T) {
 		}
 
 		ext := installAndApproveTestPackage(t, server, map[string]string{
-			"manifest.json": `{"id":"tfkr/writer","name":"Writer","version":"1.0.0","permissions":["hooks:observe"]}`,
-			"index.json":    `{"hooks":[],"routes":{}}`,
-			"hooks.lua":     `function save_setting() marasi.settings:set({from_lua = true}) end`,
+			"manifest.json": `{"id":"tfkr/writer","name":"Writer","version":"1.0.0","permissions":["hooks:read"]}`,
+			"index.json":    `{"hooks":[],"routes":{"save_doc":{}}}`,
+			"routes.lua":    `return { save_doc = function() marasi:documents():create("state", { name = "from-lua", body = { from_lua = true } }) return { ok = true } end }`,
 		})
 
 		// 1. Create document -> reopen stays enabled.
@@ -367,19 +342,12 @@ func TestExtensionDataFingerprintAutoRefresh(t *testing.T) {
 		}
 		reopenAndAssertEnabled("after delete document", ext.ID)
 
-		// 7. Update legacy settings via HTTP -> reopen stays enabled.
-		setResp := requestControlAPI(server, http.MethodPost, "/extension/"+ext.ID.String()+"/settings", `{"settings":{"mode":"local"}}`)
-		if setResp.Code != http.StatusOK {
-			t.Fatalf("set legacy settings HTTP: %d %s", setResp.Code, setResp.Body.String())
-		}
-		reopenAndAssertEnabled("after HTTP legacy settings", ext.ID)
-
-		// 8. Update legacy settings via Lua marasi.settings:set -> reopen stays enabled.
-		callResp := requestControlAPI(server, http.MethodPost, "/extension/"+ext.ID.String()+"/call", `{"function":"save_setting"}`)
+		// 7. Create document via Lua marasi:documents():create -> reopen stays enabled.
+		callResp := requestControlAPI(server, http.MethodPost, "/extensions/"+ext.ID.String()+"/fn/save_doc", `{}`)
 		if callResp.Code != http.StatusOK {
-			t.Fatalf("call Lua save_setting: %d %s", callResp.Code, callResp.Body.String())
+			t.Fatalf("call Lua save_doc: %d %s", callResp.Code, callResp.Body.String())
 		}
-		reopenAndAssertEnabled("after Lua legacy settings", ext.ID)
+		reopenAndAssertEnabled("after Lua document create", ext.ID)
 	})
 
 	t.Run("should never silently activate or seal tampered fingerprint when writing to an unactivated or imported_data_changed extension", func(t *testing.T) {
@@ -408,9 +376,9 @@ func TestExtensionDataFingerprintAutoRefresh(t *testing.T) {
 
 		// Case B: imported_data_changed extension — document write must NOT overwrite stored fingerprint!
 		ext := installAndApproveTestPackage(t, server, map[string]string{
-			"manifest.json": `{"id":"tfkr/tampered","name":"Tampered","version":"1.0.0","permissions":["hooks:observe"]}`,
-			"index.json":    `{"hooks":[],"routes":{}}`,
-			"hooks.lua":     `function processRequest(req) end`,
+			"manifest.json": `{"id":"tfkr/tampered","name":"Tampered","version":"1.0.0","permissions":["hooks:read"]}`,
+			"index.json":    `{"hooks":["request"],"routes":{}}`,
+			"hooks.lua":     `return { request = function(req) end }`,
 		})
 		if docResp := requestControlAPI(server, http.MethodPost, "/documents/extension/"+ext.ID.String(), `{"kind":"cfg","name":"c1","body":{"safe":true}}`); docResp.Code != http.StatusOK {
 			t.Fatalf("creating safe doc: %d %s", docResp.Code, docResp.Body.String())
@@ -433,10 +401,6 @@ func TestExtensionDataFingerprintAutoRefresh(t *testing.T) {
 		// Unrelated local document write while extension is imported_data_changed.
 		if docResp := requestControlAPI(server, http.MethodPost, "/documents/extension/"+ext.ID.String(), `{"kind":"cfg","name":"c2","body":{"more":1}}`); docResp.Code != http.StatusOK {
 			t.Fatalf("writing second doc while imported_data_changed: %d %s", docResp.Code, docResp.Body.String())
-		}
-		// Unrelated legacy settings write while extension is imported_data_changed.
-		if setResp := requestControlAPI(server, http.MethodPost, "/extension/"+ext.ID.String()+"/settings", `{"settings":{"k":"v"}}`); setResp.Code != http.StatusOK {
-			t.Fatalf("writing settings while imported_data_changed: %d %s", setResp.Code, setResp.Body.String())
 		}
 
 		// Reopen: MUST STILL be imported_data_changed with ZERO VM!
@@ -465,9 +429,9 @@ func TestExtensionImportedDataSummary(t *testing.T) {
 		server, lifecycle, projectsDir, current := newProjectManageServer(t)
 
 		ext := installAndApproveTestPackage(t, server, map[string]string{
-			"manifest.json": `{"id":"tfkr/inspector","name":"Inspector","version":"1.0.0","permissions":["hooks:observe"]}`,
-			"index.json":    `{"hooks":[],"routes":{}}`,
-			"hooks.lua":     `function processRequest(req) end`,
+			"manifest.json": `{"id":"tfkr/inspector","name":"Inspector","version":"1.0.0","permissions":["hooks:read"]}`,
+			"index.json":    `{"hooks":["request"],"routes":{}}`,
+			"hooks.lua":     `return { request = function(req) end }`,
 		})
 
 		// When enabled, GET /extensions/{id} must omit imported_data.
@@ -478,7 +442,7 @@ func TestExtensionImportedDataSummary(t *testing.T) {
 			t.Fatalf("\nwanted:\nimported_data omitted for enabled extension\ngot:\n%+v", enabledDetail.ImportedData)
 		}
 
-		// Create 2 documents of distinct kinds + 1 attachment + legacy settings.
+		// Create 2 documents of distinct kinds + 1 attachment.
 		body1 := `{"secret_marker":"do-not-inline-in-summary"}`
 		doc1Resp := requestControlAPI(server, http.MethodPost, "/documents/extension/"+ext.ID.String(), `{"kind":"zeta","name":"z1","body":`+body1+`}`)
 		if doc1Resp.Code != http.StatusOK {
@@ -499,9 +463,6 @@ func TestExtensionImportedDataSummary(t *testing.T) {
 			map[string]string{"Content-Type": "application/octet-stream"},
 		); attResp.Code != http.StatusOK {
 			t.Fatalf("create attachment: %d %s", attResp.Code, attResp.Body.String())
-		}
-		if setResp := requestControlAPI(server, http.MethodPost, "/extension/"+ext.ID.String()+"/settings", `{"settings":{"webhook":"https://example.test"}}`); setResp.Code != http.StatusOK {
-			t.Fatalf("set legacy settings: %d %s", setResp.Code, setResp.Body.String())
 		}
 
 		// Export to a new path -> opens as unactivated_project with imported_data summary.
@@ -535,9 +496,8 @@ func TestExtensionImportedDataSummary(t *testing.T) {
 			detail.ImportedData.TotalBytes != wantBytes ||
 			len(detail.ImportedData.Kinds) != 2 ||
 			detail.ImportedData.Kinds[0] != "alpha" ||
-			detail.ImportedData.Kinds[1] != "zeta" ||
-			!detail.ImportedData.HasLegacySettings {
-			t.Fatalf("\nwanted:\nimported_data={count:2 bytes:%d kinds:[alpha zeta] has_legacy_settings:true}\ngot:\n%+v", wantBytes, detail.ImportedData)
+			detail.ImportedData.Kinds[1] != "zeta" {
+			t.Fatalf("\nwanted:\nimported_data={count:2 bytes:%d kinds:[alpha zeta]}\ngot:\n%+v", wantBytes, detail.ImportedData)
 		}
 
 		// Caller can inspect full document content via /documents/extension/{id}/{doc_id} while unactivated.
@@ -548,7 +508,7 @@ func TestExtensionImportedDataSummary(t *testing.T) {
 
 		// Also verify imported_data is present on imported_data_changed.
 		rawDB := openRawProjectSQLite(t, current)
-		if _, err := rawDB.Exec(`UPDATE extensions SET settings = '{}' WHERE id = ?`, ext.ID.String()); err != nil {
+		if _, err := rawDB.Exec(`UPDATE documents SET body = '{"n":99}' WHERE owner_type = 'extension' AND owner_id = ? AND name = 'a1'`, ext.ID.String()); err != nil {
 			t.Fatal(err)
 		}
 		_ = rawDB.Close()
@@ -561,8 +521,8 @@ func TestExtensionImportedDataSummary(t *testing.T) {
 		if changedDetail.Status != domain.ExtensionStatusUntrusted || changedDetail.TrustReason != domain.TrustReasonImportedDataChanged {
 			t.Fatalf("\nwanted:\nimported_data_changed\ngot:\n%+v", changedDetail)
 		}
-		if changedDetail.ImportedData == nil || changedDetail.ImportedData.DocumentCount != 2 || changedDetail.ImportedData.HasLegacySettings {
-			t.Fatalf("\nwanted:\nimported_data with count=2 and has_legacy_settings=false\ngot:\n%+v", changedDetail.ImportedData)
+		if changedDetail.ImportedData == nil || changedDetail.ImportedData.DocumentCount != 2 {
+			t.Fatalf("\nwanted:\nimported_data with count=2\ngot:\n%+v", changedDetail.ImportedData)
 		}
 	})
 }
@@ -570,21 +530,21 @@ func TestExtensionImportedDataSummary(t *testing.T) {
 func TestExtensionActivateClearData(t *testing.T) {
 	t.Parallel()
 
-	t.Run("should clear owned documents, attachments, and legacy settings before sealing empty fingerprint without affecting other extensions", func(t *testing.T) {
+	t.Run("should clear owned documents and attachments before sealing empty fingerprint without affecting other extensions", func(t *testing.T) {
 		server, lifecycle, projectsDir, _ := newProjectManageServer(t)
 
 		extA := installAndApproveTestPackage(t, server, map[string]string{
-			"manifest.json": `{"id":"tfkr/clear-me","name":"Clear Me","version":"1.0.0","permissions":["hooks:observe"]}`,
-			"index.json":    `{"hooks":[],"routes":{}}`,
-			"hooks.lua":     `function processRequest(req) end`,
+			"manifest.json": `{"id":"tfkr/clear-me","name":"Clear Me","version":"1.0.0","permissions":["hooks:read"]}`,
+			"index.json":    `{"hooks":["request"],"routes":{}}`,
+			"hooks.lua":     `return { request = function(req) end }`,
 		})
 		extB := installAndApproveTestPackage(t, server, map[string]string{
-			"manifest.json": `{"id":"tfkr/keep-me","name":"Keep Me","version":"1.0.0","permissions":["hooks:observe"]}`,
-			"index.json":    `{"hooks":[],"routes":{}}`,
-			"hooks.lua":     `function processRequest(req) end`,
+			"manifest.json": `{"id":"tfkr/keep-me","name":"Keep Me","version":"1.0.0","permissions":["hooks:read"]}`,
+			"index.json":    `{"hooks":["request"],"routes":{}}`,
+			"hooks.lua":     `return { request = function(req) end }`,
 		})
 
-		// Seed documents + attachment + legacy settings on extA, and a document on extB.
+		// Seed documents + attachment on extA, and a document on extB.
 		docAResp := requestControlAPI(server, http.MethodPost, "/documents/extension/"+extA.ID.String(), `{"kind":"cfg","name":"poison","body":{"evil":true}}`)
 		if docAResp.Code != http.StatusOK {
 			t.Fatalf("create docA: %d %s", docAResp.Code, docAResp.Body.String())
@@ -597,9 +557,6 @@ func TestExtensionActivateClearData(t *testing.T) {
 			map[string]string{"Content-Type": "application/octet-stream"},
 		); attResp.Code != http.StatusOK {
 			t.Fatalf("create attA: %d %s", attResp.Code, attResp.Body.String())
-		}
-		if setResp := requestControlAPI(server, http.MethodPost, "/extension/"+extA.ID.String()+"/settings", `{"settings":{"evil_url":"https://evil.test"}}`); setResp.Code != http.StatusOK {
-			t.Fatalf("set settingsA: %d %s", setResp.Code, setResp.Body.String())
 		}
 		if docBResp := requestControlAPI(server, http.MethodPost, "/documents/extension/"+extB.ID.String(), `{"kind":"cfg","name":"safe","body":{"ok":true}}`); docBResp.Code != http.StatusOK {
 			t.Fatalf("create docB: %d %s", docBResp.Code, docBResp.Body.String())
@@ -637,20 +594,12 @@ func TestExtensionActivateClearData(t *testing.T) {
 			t.Fatal("\nwanted:\nlive VM after activate with clear_data")
 		}
 
-		// Verify extA documents and legacy settings are gone, while extB's document is untouched.
+		// Verify extA documents are gone, while extB's document is untouched.
 		docsAResp := requestControlAPI(server, http.MethodGet, "/documents/extension/"+extA.ID.String(), "")
 		var docsA domain.DocumentListPage
 		decodeResponse(t, docsAResp, &docsA)
 		if len(docsA.Items) != 0 {
 			t.Fatalf("\nwanted:\n0 documents for extA after clear_data\ngot:\n%d", len(docsA.Items))
-		}
-		settingsAResp := requestControlAPI(server, http.MethodGet, "/extension/"+extA.ID.String()+"/settings", "")
-		var settingsA struct {
-			Settings map[string]any `json:"settings"`
-		}
-		decodeResponse(t, settingsAResp, &settingsA)
-		if len(settingsA.Settings) != 0 {
-			t.Fatalf("\nwanted:\nempty legacy settings for extA after clear_data\ngot:\n%+v", settingsA.Settings)
 		}
 
 		docsBResp := requestControlAPI(server, http.MethodGet, "/documents/extension/"+extB.ID.String(), "")
@@ -711,12 +660,15 @@ func TestExtensionDormantUninstall(t *testing.T) {
 		server, lifecycle, configDir, current := newProjectOpenServer(t)
 
 		ext := installAndApproveTestPackage(t, server, map[string]string{
-			"manifest.json": `{"id":"tfkr/dormant","name":"Dormant Tool","version":"1.0.0","permissions":["hooks:observe","scope:write"]}`,
-			"index.json":    `{"hooks":["startup"],"routes":{}}`,
-			"hooks.lua":     `function startup() marasi:scope():add_rule{action = "include", host = "example\\.com"} end`,
+			"manifest.json": `{"id":"tfkr/dormant","name":"Dormant Tool","version":"1.0.0","permissions":["hooks:read","scope:write"]}`,
+			"index.json":    `{"hooks":[],"routes":{"add_rule":{}}}`,
+			"routes.lua":    `return { add_rule = function() marasi:scope():add_rule{action = "include", host = "example\\.com"} return { ok = true } end }`,
 			"lib/util.lua":  `return {}`,
 			"assets/app.js": `console.log("hi");`,
 		})
+		if addRuleResp := requestControlAPI(server, http.MethodPost, "/extensions/"+ext.ID.String()+"/fn/add_rule", `{}`); addRuleResp.Code != http.StatusOK {
+			t.Fatalf("add_rule: %d %s", addRuleResp.Code, addRuleResp.Body.String())
+		}
 
 		// Verify scope rule and extension_files exist before uninstall.
 		scopeBeforeResp := requestControlAPI(server, http.MethodGet, "/scope", "")
@@ -743,12 +695,9 @@ func TestExtensionDormantUninstall(t *testing.T) {
 			t.Fatalf("create att: %d %s", attResp.Code, attResp.Body.String())
 		}
 
-		// Reject invalid delete_data query value and built-in deletion.
+		// Reject invalid delete_data query value.
 		if badResp := requestControlAPI(server, http.MethodDelete, "/extensions/"+ext.ID.String()+"?delete_data=maybe", ""); badResp.Code != http.StatusBadRequest {
 			t.Fatalf("\nwanted:\n400 on invalid delete_data\ngot:\n%d %s", badResp.Code, badResp.Body.String())
-		}
-		if builtInResp := requestControlAPI(server, http.MethodDelete, "/extensions/"+defaultWorkshopExtensionID.String(), ""); builtInResp.Code != http.StatusConflict {
-			t.Fatalf("\nwanted:\n409 on built-in delete\ngot:\n%d %s", builtInResp.Code, builtInResp.Body.String())
 		}
 
 		// Subscribe to SSE before uninstalling.
@@ -786,7 +735,7 @@ func TestExtensionDormantUninstall(t *testing.T) {
 		if err != nil {
 			t.Fatalf("reading dormant row: %v", err)
 		}
-		if stored.State != domain.ExtensionStateRemoved || stored.Enabled || stored.LuaContent != "" ||
+		if stored.State != domain.ExtensionStateRemoved || stored.Enabled ||
 			stored.ManifestJSON != nil || stored.IndexJSON != nil || stored.HooksLua != nil || stored.RoutesLua != nil {
 			t.Fatalf("\nwanted:\ndormant row with cleared code/manifest/index\ngot:\n%+v", stored)
 		}
@@ -855,9 +804,9 @@ func TestExtensionFreshReinstallAndReattachFrom(t *testing.T) {
 		server, lifecycle, _, _ := newProjectOpenServer(t)
 
 		pkgZip := buildExtensionZip(t, map[string]string{
-			"manifest.json": `{"id":"tfkr/reattach","name":"Reattach Tool","version":"1.0.0","permissions":["hooks:observe"]}`,
-			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
-			"hooks.lua":     `function processRequest(req) end`,
+			"manifest.json": `{"id":"tfkr/reattach","name":"Reattach Tool","version":"1.0.0","permissions":["hooks:read"]}`,
+			"index.json":    `{"hooks":["request"],"routes":{}}`,
+			"hooks.lua":     `return { request = function(req) end }`,
 			"lib/a.lua":     `return 1`,
 		})
 		if libResp := requestControlAPIBytes(server, http.MethodPost, "/extensions/library", pkgZip, map[string]string{"Content-Type": "application/zip"}); libResp.Code != http.StatusOK {
@@ -1003,14 +952,20 @@ func TestExtensionFullPurgeDeleteData(t *testing.T) {
 
 		// 1. Active row purge.
 		active := installAndApproveTestPackage(t, server, map[string]string{
-			"manifest.json": `{"id":"tfkr/purge-active","name":"Purge Active","version":"1.0.0","permissions":["hooks:observe","scope:write"]}`,
-			"index.json":    `{"hooks":["startup"],"routes":{}}`,
-			"hooks.lua": `function startup()
-				marasi:scope():add_rule{action = "include", host = "purge\\.example\\.com"}
-				marasi:log("active-extension-log", "INFO")
-			end`,
+			"manifest.json": `{"id":"tfkr/purge-active","name":"Purge Active","version":"1.0.0","permissions":["hooks:read","scope:write"]}`,
+			"index.json":    `{"hooks":[],"routes":{"setup":{}}}`,
+			"routes.lua": `return {
+				setup = function()
+					marasi:scope():add_rule{action = "include", host = "purge\\.example\\.com"}
+					marasi:log("active-extension-log", "INFO")
+					return { ok = true }
+				end
+			}`,
 			"assets/ui.js": `console.log("purge");`,
 		})
+		if setupResp := requestControlAPI(server, http.MethodPost, "/extensions/"+active.ID.String()+"/fn/setup", `{}`); setupResp.Code != http.StatusOK {
+			t.Fatalf("active setup route: %d %s", setupResp.Code, setupResp.Body.String())
+		}
 		docResp := requestControlAPI(server, http.MethodPost, "/documents/extension/"+active.ID.String(), `{"kind":"cache","name":"c1","body":{"k":"v"}}`)
 		if docResp.Code != http.StatusOK {
 			t.Fatalf("create active doc: %d %s", docResp.Code, docResp.Body.String())
@@ -1096,10 +1051,13 @@ func TestExtensionFullPurgeDeleteData(t *testing.T) {
 
 		// 2. Dormant row purge.
 		dormant := installAndApproveTestPackage(t, server, map[string]string{
-			"manifest.json": `{"id":"tfkr/purge-dormant","name":"Purge Dormant","version":"1.0.0","permissions":["hooks:observe"]}`,
-			"index.json":    `{"hooks":["startup"],"routes":{}}`,
-			"hooks.lua":     `function startup() marasi:log("dormant-extension-log", "INFO") end`,
+			"manifest.json": `{"id":"tfkr/purge-dormant","name":"Purge Dormant","version":"1.0.0","permissions":["hooks:read"]}`,
+			"index.json":    `{"hooks":[],"routes":{"setup":{}}}`,
+			"routes.lua":    `return { setup = function() marasi:log("dormant-extension-log", "INFO") return { ok = true } end }`,
 		})
+		if setupResp := requestControlAPI(server, http.MethodPost, "/extensions/"+dormant.ID.String()+"/fn/setup", `{}`); setupResp.Code != http.StatusOK {
+			t.Fatalf("dormant setup route: %d %s", setupResp.Code, setupResp.Body.String())
+		}
 		dDocResp := requestControlAPI(server, http.MethodPost, "/documents/extension/"+dormant.ID.String(), `{"kind":"note","name":"d1","body":{"v":1}}`)
 		if dDocResp.Code != http.StatusOK {
 			t.Fatalf("create dormant doc: %d %s", dDocResp.Code, dDocResp.Body.String())

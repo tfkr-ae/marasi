@@ -67,9 +67,9 @@ func TestExtensionTokenExposure(t *testing.T) {
 
 		// Install a package with unsorted permissions in manifest.json.
 		zipV1 := buildExtensionZip(t, map[string]string{
-			"manifest.json": `{"id":"tfkr/tokexp","name":"TokExp","version":"1.0.0","permissions":["traffic:read","hooks:observe"]}`,
-			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
-			"hooks.lua":     `function processRequest(req) end`,
+			"manifest.json": `{"id":"tfkr/tokexp","name":"TokExp","version":"1.0.0","permissions":["traffic:read","hooks:read"]}`,
+			"index.json":    `{"hooks":["request"],"routes":{}}`,
+			"hooks.lua":     `return { request = function(req) end }`,
 		})
 		installResp := requestControlAPIBytes(server, http.MethodPost, "/extensions", zipV1, map[string]string{"Content-Type": "application/zip"})
 		if installResp.Code != http.StatusOK {
@@ -88,7 +88,7 @@ func TestExtensionTokenExposure(t *testing.T) {
 		}
 
 		// Approve -> enabled: token must match exact formula in response, GET reads, and SSE event.
-		wantToken := expectedExtensionToken(digest, "hooks:observe,traffic:read")
+		wantToken := expectedExtensionToken(digest, "hooks:read,traffic:read")
 		approveResp := requestControlAPI(server, http.MethodPost, "/extensions/"+extID+"/approve", `{}`)
 		if approveResp.Code != http.StatusOK {
 			t.Fatalf("approve: %d %s", approveResp.Code, approveResp.Body.String())
@@ -187,7 +187,7 @@ func TestExtensionTokenExposure(t *testing.T) {
 		}
 
 		brokenZip := buildExtensionZip(t, map[string]string{
-			"manifest.json": `{"id":"tfkr/broken","name":"Broken","version":"1.0.0"}`,
+			"manifest.json": `{"id":"tfkr/broken","name":"Broken","version":"1.0.0","permissions":["hooks:read"]}`,
 			"index.json":    `{"hooks":[],"routes":{}}`,
 			"hooks.lua":     `function ( broken lua`,
 		})
@@ -276,9 +276,10 @@ func TestExtensionTokenOnExtensionRoutes(t *testing.T) {
 
 		// Install v1 in library and project, then approve so it gets a live extension_token.
 		zipV1 := buildExtensionZip(t, map[string]string{
-			"manifest.json": `{"id":"tfkr/tokroute","name":"TokRoute","version":"1.0.0","permissions":["hooks:observe"]}`,
-			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
-			"hooks.lua":     `called = 0; function ping() called = called + 1 end; function processRequest(req) end`,
+			"manifest.json": `{"id":"tfkr/tokroute","name":"TokRoute","version":"1.0.0","permissions":["hooks:read"]}`,
+			"index.json":    `{"hooks":["request"],"routes":{"ping":{}}}`,
+			"hooks.lua":     `return { request = function(req) end }`,
+			"routes.lua":    `return { ping = function() return { ok = true } end }`,
 		})
 		if resp := requestControlAPIBytes(server, http.MethodPost, "/extensions/library", zipV1, map[string]string{"Content-Type": "application/zip"}); resp.Code != http.StatusOK {
 			t.Fatalf("library install v1: %d %s", resp.Code, resp.Body.String())
@@ -339,8 +340,8 @@ func TestExtensionTokenOnExtensionRoutes(t *testing.T) {
 		if resp := requestControlAPIWithHeaders(server, http.MethodPost, "/extensions/"+installed.ID.String()+"/update-from-library", `{}`, validHeaders); resp.Code != http.StatusOK {
 			t.Fatalf("update-from-library (same digest) with matching token: %d %s", resp.Code, resp.Body.String())
 		}
-		if resp := requestControlAPIWithHeaders(server, http.MethodPost, "/extension/"+installed.ID.String()+"/call", `{"function":"ping"}`, validHeaders); resp.Code != http.StatusOK {
-			t.Fatalf("POST /extension/{id}/call with matching token: %d %s", resp.Code, resp.Body.String())
+		if resp := requestControlAPIWithHeaders(server, http.MethodPost, "/extensions/"+installed.ID.String()+"/fn/ping", `{}`, validHeaders); resp.Code != http.StatusOK {
+			t.Fatalf("POST /extensions/{id}/fn/ping with matching token: %d %s", resp.Code, resp.Body.String())
 		}
 
 		// Mismatched / malformed / empty / duplicate tokens fail 409 extension_changed BEFORE executing work.
@@ -405,7 +406,7 @@ func TestExtensionTokenOnExtensionDocuments(t *testing.T) {
 		projectToken := formatProjectToken(server.RunID(), 1)
 
 		zipV1 := buildExtensionZip(t, map[string]string{
-			"manifest.json": `{"id":"tfkr/docowner","name":"DocOwner","version":"1.0.0","permissions":["hooks:observe"]}`,
+			"manifest.json": `{"id":"tfkr/docowner","name":"DocOwner","version":"1.0.0","permissions":["hooks:read"]}`,
 			"index.json":    `{"hooks":[],"routes":{}}`,
 		})
 		installResp := requestControlAPIBytes(server, http.MethodPost, "/extensions", zipV1, map[string]string{"Content-Type": "application/zip"})
@@ -579,9 +580,9 @@ func TestExtensionTokenInvalidationAndPostAdmission(t *testing.T) {
 
 		// Install v1 into library and project, then approve.
 		zipV1 := buildExtensionZip(t, map[string]string{
-			"manifest.json": `{"id":"tfkr/inv","name":"Inv","version":"1.0.0","permissions":["hooks:observe"]}`,
-			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
-			"hooks.lua":     `function processRequest(req) end`,
+			"manifest.json": `{"id":"tfkr/inv","name":"Inv","version":"1.0.0","permissions":["hooks:read"]}`,
+			"index.json":    `{"hooks":["request"],"routes":{}}`,
+			"hooks.lua":     `return { request = function(req) end }`,
 		})
 		if resp := requestControlAPIBytes(server, http.MethodPost, "/extensions/library", zipV1, map[string]string{"Content-Type": "application/zip"}); resp.Code != http.StatusOK {
 			t.Fatalf("library install v1: %d %s", resp.Code, resp.Body.String())
@@ -636,9 +637,9 @@ func TestExtensionTokenInvalidationAndPostAdmission(t *testing.T) {
 
 		// 2) Update from library to v2 immediately invalidates tokV1 (and approving v2 yields a distinct tokV2).
 		zipV2 := buildExtensionZip(t, map[string]string{
-			"manifest.json": `{"id":"tfkr/inv","name":"Inv","version":"2.0.0","permissions":["hooks:observe","traffic:read"]}`,
-			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
-			"hooks.lua":     `function processRequest(req) req:headers():set("X-V", "2") end`,
+			"manifest.json": `{"id":"tfkr/inv","name":"Inv","version":"2.0.0","permissions":["hooks:read","traffic:read"]}`,
+			"index.json":    `{"hooks":["request"],"routes":{}}`,
+			"hooks.lua":     `return { request = function(req) req:headers():set("X-V", "2") end }`,
 		})
 		if resp := requestControlAPIBytes(server, http.MethodPost, "/extensions/library", zipV2, map[string]string{"Content-Type": "application/zip"}); resp.Code != http.StatusOK {
 			t.Fatalf("library install v2: %d %s", resp.Code, resp.Body.String())
@@ -696,7 +697,7 @@ func TestExtensionTokenInvalidationAndPostAdmission(t *testing.T) {
 		if err != nil {
 			t.Fatalf("opening localstore: %v", err)
 		}
-		if _, err := store.ApprovePackageDigest(context.Background(), approvedV2.Digest, "tfkr/inv", []domain.ExtensionPermission{domain.PermissionHooksObserve}); err != nil {
+		if _, err := store.ApprovePackageDigest(context.Background(), approvedV2.Digest, "tfkr/inv", []domain.ExtensionPermission{domain.PermissionHooksRead}); err != nil {
 			t.Fatalf("re-approving with subset permissions: %v", err)
 		}
 		_ = store.Close()
@@ -711,7 +712,7 @@ func TestExtensionTokenInvalidationAndPostAdmission(t *testing.T) {
 		}
 		decodeResponse(t, actResp, &activated)
 		tokV2Subset := activated.ExtensionToken
-		wantSubset := expectedExtensionToken(approvedV2.Digest, "hooks:observe")
+		wantSubset := expectedExtensionToken(approvedV2.Digest, "hooks:read")
 		if tokV2Subset != wantSubset || tokV2Subset == tokV2 {
 			t.Fatalf("\nwanted:\nchanged token %q for changed permissions\ngot:\n%q", wantSubset, tokV2Subset)
 		}
@@ -720,10 +721,12 @@ func TestExtensionTokenInvalidationAndPostAdmission(t *testing.T) {
 			t.Fatalf("GET ext with new permission token: %d %s", resp.Code, resp.Body.String())
 		}
 
-		// 5) Legacy DELETE /extension/{id} refuses packaged extensions with 409 extension_packaged,
+		// 5) Removed legacy DELETE /extension/{id} returns 404,
 		// while DELETE /extensions/{id} immediately invalidates the token.
 		legacyDelResp := requestControlAPIWithHeaders(server, http.MethodDelete, "/extension/"+extID, "", map[string]string{"X-Marasi-Extension-Token": tokV2Subset})
-		assertControlAPIError(t, legacyDelResp, http.StatusConflict, "extension_packaged")
+		if legacyDelResp.Code != http.StatusNotFound {
+			t.Fatalf("\nwanted:\n404 on removed legacy DELETE /extension/{id}\ngot:\n%d %s", legacyDelResp.Code, legacyDelResp.Body.String())
+		}
 
 		delResp := requestControlAPIWithHeaders(server, http.MethodDelete, "/extensions/"+extID, "", map[string]string{"X-Marasi-Extension-Token": tokV2Subset})
 		if delResp.Code != http.StatusOK {

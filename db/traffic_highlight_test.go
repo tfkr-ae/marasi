@@ -395,3 +395,102 @@ func TestTrafficRepo_ListTrafficHighlightQueryErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestTrafficRepo_InsertCaptureHighlight(t *testing.T) {
+	t.Parallel()
+	repo := setupTestDB(t)
+
+	t.Run("should persist request highlight atomically and update or clear on response", func(t *testing.T) {
+		h3 := 3
+		h7 := 7
+		id := uuid.Must(uuid.NewV7())
+		if err := repo.InsertRequest(&domain.ProxyRequest{
+			ID:           id,
+			Scheme:       "https",
+			Method:       "GET",
+			Host:         "example.com",
+			Path:         "/atomic",
+			Metadata:     map[string]any{},
+			Highlight:    &h3,
+			HighlightSet: true,
+		}); err != nil {
+			t.Fatalf("InsertRequest: %v", err)
+		}
+		row, err := repo.GetRequestResponseRow(id)
+		if err != nil {
+			t.Fatalf("GetRequestResponseRow after request: %v", err)
+		}
+		if row.Highlight == nil || *row.Highlight != 3 {
+			t.Fatalf("\nwanted:\nhighlight 3 after InsertRequest\ngot:\n%v", row.Highlight)
+		}
+
+		// Response without HighlightSet preserves existing highlight.
+		idKeep := uuid.Must(uuid.NewV7())
+		if err := repo.InsertRequest(&domain.ProxyRequest{
+			ID: idKeep, Scheme: "https", Method: "GET", Host: "example.com", Path: "/keep",
+			Metadata: map[string]any{}, Highlight: &h3, HighlightSet: true,
+		}); err != nil {
+			t.Fatalf("InsertRequest keep: %v", err)
+		}
+		if err := repo.InsertResponse(&domain.ProxyResponse{
+			ID: idKeep, Status: "200 OK", StatusCode: 200, Metadata: map[string]any{},
+		}); err != nil {
+			t.Fatalf("InsertResponse keep: %v", err)
+		}
+		kept, err := repo.GetRequestResponseRow(idKeep)
+		if err != nil {
+			t.Fatalf("GetRequestResponseRow keep: %v", err)
+		}
+		if kept.Highlight == nil || *kept.Highlight != 3 {
+			t.Fatalf("\nwanted:\nhighlight 3 preserved\ngot:\n%v", kept.Highlight)
+		}
+
+		// Response with Highlight=7 overwrites request highlight.
+		if err := repo.InsertResponse(&domain.ProxyResponse{
+			ID: id, Status: "200 OK", StatusCode: 200, Metadata: map[string]any{},
+			Highlight: &h7, HighlightSet: true,
+		}); err != nil {
+			t.Fatalf("InsertResponse overwrite: %v", err)
+		}
+		overwritten, err := repo.GetRequestResponseRow(id)
+		if err != nil {
+			t.Fatalf("GetRequestResponseRow overwrite: %v", err)
+		}
+		if overwritten.Highlight == nil || *overwritten.Highlight != 7 {
+			t.Fatalf("\nwanted:\nhighlight 7 after InsertResponse\ngot:\n%v", overwritten.Highlight)
+		}
+
+		// Response with HighlightSet=true and Highlight=nil clears highlight.
+		idClear := uuid.Must(uuid.NewV7())
+		if err := repo.InsertRequest(&domain.ProxyRequest{
+			ID: idClear, Scheme: "https", Method: "GET", Host: "example.com", Path: "/clear",
+			Metadata: map[string]any{}, Highlight: &h3, HighlightSet: true,
+		}); err != nil {
+			t.Fatalf("InsertRequest clear: %v", err)
+		}
+		if err := repo.InsertResponse(&domain.ProxyResponse{
+			ID: idClear, Status: "200 OK", StatusCode: 200, Metadata: map[string]any{},
+			Highlight: nil, HighlightSet: true,
+		}); err != nil {
+			t.Fatalf("InsertResponse clear: %v", err)
+		}
+		cleared, err := repo.GetRequestResponseRow(idClear)
+		if err != nil {
+			t.Fatalf("GetRequestResponseRow clear: %v", err)
+		}
+		if cleared.Highlight != nil {
+			t.Fatalf("\nwanted:\nhighlight nil after clear\ngot:\n%v", *cleared.Highlight)
+		}
+	})
+
+	t.Run("should reject out-of-range capture highlights", func(t *testing.T) {
+		bad := 9
+		err := repo.InsertRequest(&domain.ProxyRequest{
+			ID: uuid.Must(uuid.NewV7()), Scheme: "https", Method: "GET", Host: "example.com", Path: "/bad",
+			Metadata: map[string]any{}, Highlight: &bad, HighlightSet: true,
+		})
+		if !errors.Is(err, domain.ErrInvalidHighlight) {
+			t.Fatalf("\nwanted:\nErrInvalidHighlight\ngot:\n%v", err)
+		}
+	})
+}

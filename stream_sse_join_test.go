@@ -234,15 +234,15 @@ func TestProxy_JoinedSSEResponse(t *testing.T) {
 	t.Run("should include forwarded edits and injections and exclude dropped, cut-short, oversized, and undecodable events", func(t *testing.T) {
 		t.Run("should include edited and injected events and exclude dropped and cut-short events", func(t *testing.T) {
 			origin := newH1ScriptedOrigin(t)
-			proxy, addr, captured := serveFramingProxy(t, withStreamExtension(t, "sse-hook", `
-				function processStreamMessage(message)
+			proxy, addr, captured := serveFramingProxy(t, withStreamExtension(t, "sse-hook", `return {
+				stream_message = function(message)
 					if message:payload() == "data: edit-me\n\n" then
 						message:set_payload("data: edited\n\n")
 					elseif message:payload() == "data: drop-me\n\n" then
 						message:drop()
 					end
-				end
-			`))
+				end,
+			}`))
 			client, br := dialProxy(t, addr)
 			fmt.Fprintf(client, "GET http://%s/events HTTP/1.1\r\nHost: %s\r\n\r\n", origin.addr, origin.addr)
 

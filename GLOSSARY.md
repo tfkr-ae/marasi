@@ -131,7 +131,7 @@ An in-flight request, response, WebSocket message, stream message, or trailer bl
 _Avoid_: intercepted item, intercept, paused traffic, held flow
 
 **Scope**:
-The open project's scope rules, plus the default policy for traffic that matches no rule. Stored in the project and changed only through the control API, never by running code.
+The open project's scope rules, plus the default policy for traffic that matches no rule. Stored in the project and changed through the control API, or by extensions granted `scope:write` managing only their own extension-owned rules.
 _Avoid_: report scope, compass scope, filter
 
 **Compass**:
@@ -347,8 +347,20 @@ A non-portable secret (such as an API key or token) stored locally on the instan
 _Avoid_: extension setting, credential, config
 
 **Hook**:
-A global function in an extension's Lua that the proxy calls by name, such as processRequest or startup. `marasi extension api hooks` lists them.
-_Avoid_: callback, handler
+An exported function in an extension package's `hooks.lua` (`request`, `response`, `ws_message`, or `stream_message`) that the proxy calls on in-scope traffic.
+_Avoid_: callback, handler, global hook
+
+**Extension route**:
+An exported JSON-in/JSON-out handler in an extension package's `routes.lua`, invoked through the control API. Distinct from a route to an origin.
+_Avoid_: route on its own (which means how Marasi reaches an origin), RPC endpoint, action (which is a manifest binding to an extension route)
+
+**Extension state**:
+Ephemeral in-memory key-value data shared between one extension installation's hooks and extension routes, cleared whenever the extension reloads or unloads. Never persisted in a project.
+_Avoid_: settings, cache, document
+
+**Extension event**:
+A live-only notification emitted by an extension over the event stream. Unlike a core event, it carries no event id, never enters the replay buffer, and is dropped under subscriber backpressure.
+_Avoid_: event on its own when replay semantics matter, push message
 
 **Logbook**:
 The GUI name for the combined test case and finding list. It is not stored and has no id.

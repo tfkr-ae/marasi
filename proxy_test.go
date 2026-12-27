@@ -482,15 +482,11 @@ func TestProxy_ClientDisconnectInterruptsRequestHook(t *testing.T) {
 				repository.Close()
 				t.Fatalf("creating proxy: %v", err)
 			}
+			updateExtension(t, proxy, "workshop", `return { request = function(request) if request:path() == "/probe" then return end print("entered") while true do end end }`)
 			workshop, ok := proxy.GetExtension("workshop")
 			if !ok {
 				t.Fatal("getting workshop extension")
 			}
-			if err := workshop.ExecuteLua(`function processRequest(request) print("entered") while true do end end`); err != nil {
-				t.Fatalf("updating workshop: %v", err)
-			}
-			// Cleanup cancels the runtime, so a hook the disconnect missed cannot block proxy.Close.
-			workshop.ExecutionContext, workshop.CancelExecution = context.WithCancel(context.Background())
 			entered := make(chan struct{})
 			var once sync.Once
 			workshop.OnLog = func(extensions.ExtensionLog) error {
@@ -506,7 +502,7 @@ func TestProxy_ClientDisconnectInterruptsRequestHook(t *testing.T) {
 			serveResult := make(chan error, 1)
 			go func() { serveResult <- proxy.Serve(proxyListener) }()
 			defer func() {
-				workshop.CancelExecution()
+				workshop.Cancel()
 				proxy.Close()
 				select {
 				case <-serveResult:
@@ -525,13 +521,17 @@ func TestProxy_ClientDisconnectInterruptsRequestHook(t *testing.T) {
 			select {
 			case <-entered:
 			case <-time.After(5 * time.Second):
-				t.Fatal("processRequest did not enter Lua")
+				t.Fatal("request hook did not enter Lua")
 			}
 
 			client.Close()
 
 			interrupted := make(chan error, 1)
-			go func() { interrupted <- workshop.ExecuteLua("probe = true") }()
+			go func() {
+				interrupted <- workshop.CallRequestHandler(&extensions.Request{
+					Request: httptest.NewRequest(http.MethodGet, "http://example.com/probe", nil),
+				})
+			}()
 			select {
 			case err := <-interrupted:
 				if err != nil {

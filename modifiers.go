@@ -102,14 +102,16 @@ func getHostPort(req *http.Request) string {
 	return net.JoinHostPort(host, port)
 }
 
-// hookInterrupted reports whether a failed hook was interrupted rather than raising a Lua error.
-// A project switch, service stop, or listener shutdown cancels the execution context, and a client disconnect cancels ctx.
-// Interrupted hooks fail closed so the item is never sent. Other Lua errors fail open.
-func hookInterrupted(ctx context.Context, extension *extensions.Runtime) bool {
-	if extension.ExecutionContext != nil && extension.ExecutionContext.Err() != nil {
-		return true
+// hookShouldFailClosed reports whether a failed hook should drop the pair or
+// message. Amending 2026-10-09-interrupted-hooks-fail-closed.md, timeout or
+// context interruption fails open when holding only hooks:read and fails closed
+// when holding hooks:write; ordinary Lua runtime errors fail open.
+func hookShouldFailClosed(err error) bool {
+	var interrupted *extensions.HookInterruptedError
+	if errors.As(err, &interrupted) {
+		return interrupted.FailClosed
 	}
-	return ctx.Err() != nil
+	return false
 }
 
 // checkpointLogOptions attaches the pair's request_id in log context without an
@@ -123,7 +125,12 @@ func checkpointLogOptions(requestID uuid.UUID) []func(*domain.Log) error {
 
 // hookRequest returns the `req` a Lua hook receives for pair.
 func hookRequest(pair *Pair) *extensions.Request {
-	return &extensions.Request{Request: pair.Request, ID: pair.ID, Metadata: pair.Metadata}
+	return &extensions.Request{
+		Request:        pair.Request,
+		ID:             pair.ID,
+		Metadata:       pair.Metadata,
+		ExtensionChain: pair.effectiveExtensionChain(),
+	}
 }
 
 // PreventLoopModifier answers a request made to marasi's active listener
@@ -188,11 +195,13 @@ func SetupRequestModifier(proxy *Proxy, pair *Pair) error {
 	}
 	req.Header.Del(armoryRunIDHeader)
 
-	// Only the proxy's own client may name the sending extension or preload
-	// metadata: from any other client the fields are only removed.
+	// Only the proxy's own client may name the sending extension, its sender
+	// chain, or preload metadata: from any other client the fields are only removed.
 	if isSelfClient(pair) {
-		// The extension that sent the request: its hooks run on neither half of its own pair.
-		pair.ExtensionID, _ = uuid.Parse(req.Header.Get(extensionIDHeader))
+		// The extension that sent the request and its causal sender chain: hooks
+		// of every extension in the chain are skipped on this pair.
+		extID, _ := uuid.Parse(req.Header.Get(extensionIDHeader))
+		pair.ExtensionID, pair.ExtensionChain = core.NormalizeExtensionChain(extID, core.ParseExtensionChain(req.Header.Get(core.ExtensionChainHeader)))
 
 		var headerMetadata map[string]any
 		if err := json.Unmarshal([]byte(req.Header.Get(metadataHeader)), &headerMetadata); err == nil {
@@ -200,9 +209,19 @@ func SetupRequestModifier(proxy *Proxy, pair *Pair) error {
 		}
 	}
 	req.Header.Del(extensionIDHeader)
+	req.Header.Del(core.ExtensionChainHeader)
 	req.Header.Del(metadataHeader)
 	if pinned, ok := pinnedLaunchFromContext(req.Context()); ok {
 		maps.Copy(metadata, pinned.metadata)
+		extID := pair.ExtensionID
+		if pinned.extensionID != uuid.Nil {
+			extID = pinned.extensionID
+		}
+		extChain := pair.ExtensionChain
+		if len(pinned.extensionChain) > 0 {
+			extChain = pinned.extensionChain
+		}
+		pair.ExtensionID, pair.ExtensionChain = core.NormalizeExtensionChain(extID, extChain)
 	}
 
 	if marasiws.IsUpgradeRequest(req) {
@@ -220,6 +239,12 @@ func SetupRequestModifier(proxy *Proxy, pair *Pair) error {
 	// The transport records the route the request goes out on, and the
 	// response writes it as the pair's route snapshot.
 	pair.Route = &core.RouteRecord{}
+
+	if len(pair.ExtensionChain) > core.MaxExtensionChainDepth {
+		proxy.respondWithProxyError(pair, http.StatusBadGateway, errExtensionChainDepth)
+		proxy.logProxyError(pair, errExtensionChainDepth)
+		return nil
+	}
 	return nil
 }
 
@@ -269,22 +294,31 @@ func ScopeRequestModifier(proxy *Proxy, pair *Pair) error {
 	return nil
 }
 
-// ExtensionsRequestModifier will run the `processRequest` function (if it is defined) for all the loaded extensions,
+// ExtensionsRequestModifier runs the exported `request` hook in hooks.lua for all enabled packaged extensions,
 // but not in the extension that sent the request, which SetupRequestModifier recorded on the pair.
-// After processRequest, it will check if the request is passed through (nil), stopped (Stop), or dropped (Drop).
+// After request hooks run, it checks if the request is passed through (nil), stopped (Stop), or dropped (Drop).
 func ExtensionsRequestModifier(proxy *Proxy, pair *Pair) error {
 	req := pair.Request
 	if pair.RequestBodyEnding == BodyTooLarge {
 		defer proxy.keepPassedBody(pair, &req.Body, "request")()
 	}
 	for _, ext := range proxy.LoadedExtensions() {
-		if ext.MetadataSnapshot().Enabled && pair.ExtensionID != ext.Data.ID && ext.HasVM() {
+		if ext.MetadataSnapshot().Enabled && !pair.hasExtensionInChain(ext.Data.ID) && ext.HasVM() {
 			hookReq := hookRequest(pair)
 			err := ext.CallRequestHandler(hookReq)
+			if hookReq.HighlightSet {
+				pair.RequestHighlightSet = true
+				if hookReq.Highlight != nil {
+					v := *hookReq.Highlight
+					pair.RequestHighlight = &v
+				} else {
+					pair.RequestHighlight = nil
+				}
+			}
 			pair.OutOfScope = pair.OutOfScope || hookReq.Skip
 			if err != nil {
-				proxy.WriteLog("ERROR", fmt.Sprintf("Running processRequest : %s", err.Error()), core.LogWithExtensionID(ext.Data.ID))
-				if hookInterrupted(pair.Context(), ext) {
+				proxy.WriteLog("ERROR", fmt.Sprintf("Running request : %s", err.Error()), core.LogWithExtensionID(ext.Data.ID))
+				if hookShouldFailClosed(err) {
 					pair.Drop()
 					return nil
 				}
@@ -496,18 +530,31 @@ func shouldInterceptWebSocketMessage(proxy *Proxy, message *marasiws.Message) bo
 // Dropped and skipped messages stop further extension processing.
 // An interrupted hook drops the message.
 func processWebSocketMessageExtensions(proxy *Proxy, message *marasiws.Message) {
+	processWebSocketMessageExtensionsChain(context.Background(), proxy, nil, message)
+}
+
+func processWebSocketMessageExtensionsChain(ctx context.Context, proxy *Proxy, chain []uuid.UUID, message *marasiws.Message) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if len(chain) > 0 {
+		ctx = core.WithExtensionChain(ctx, chain)
+	}
 	for _, extension := range proxy.LoadedExtensions() {
 		if extension == nil || extension.Data == nil || !extension.MetadataSnapshot().Enabled || !extension.HasVM() {
 			continue
 		}
+		if slices.Contains(chain, extension.Data.ID) {
+			continue
+		}
 
-		if err := extension.CallWebSocketMessageHandler(message); err != nil {
+		if err := extension.CallWebSocketMessageHandlerContext(ctx, message); err != nil {
 			proxy.WriteLog(
 				"ERROR",
-				fmt.Sprintf("Running processWebSocketMessage : %s", err.Error()),
+				fmt.Sprintf("Running ws_message : %s", err.Error()),
 				core.LogWithExtensionID(extension.Data.ID),
 			)
-			if hookInterrupted(context.Background(), extension) {
+			if hookShouldFailClosed(err) {
 				message.Dropped = true
 			}
 		}
@@ -543,12 +590,13 @@ func WebSocketUpgradeHandler(proxy *Proxy, pair *Pair, client, upstream io.ReadW
 	watchedUpstream := marasiws.NewWatchedStream(upstream)
 	var connection *marasiws.Connection
 	var ended atomic.Bool
+	extensionChain := pair.effectiveExtensionChain()
 	process := func(message *marasiws.Message) error {
 		generated, _ := message.Metadata["generated"].(bool)
 		// A passthrough message is only recorded: the relay cannot forward
 		// it as processed, so no hook may hold or change it.
 		if !generated && !message.Passthrough {
-			processWebSocketMessageExtensions(proxy, message)
+			processWebSocketMessageExtensionsChain(context.Background(), proxy, extensionChain, message)
 
 			if !message.Dropped && shouldInterceptWebSocketMessage(proxy, message) {
 				if proxy.WebSocketInterceptor == nil {
@@ -809,6 +857,9 @@ func callResponseHook(pair *Pair, hook func(*http.Response) error) (responseHook
 	if pair.Metadata != nil {
 		view = core.ContextWithMetadata(view, pair.Metadata)
 	}
+	if chain := pair.effectiveExtensionChain(); len(chain) > 0 {
+		view = core.ContextWithExtensionChain(view, chain)
+	}
 	res.Request = view
 	err := hook(res)
 	ctx := res.Request.Context()
@@ -816,6 +867,10 @@ func callResponseHook(pair *Pair, hook func(*http.Response) error) (responseHook
 
 	if metadata, ok := core.MetadataFromContext(ctx); ok {
 		pair.Metadata = metadata
+	}
+	if highlight, changed := core.HighlightFromContext(ctx); changed {
+		pair.ResponseHighlightSet = true
+		pair.ResponseHighlight = highlight
 	}
 	var marks responseHookMarks
 	marks.dropped, _ = core.DroppedFlagFromContext(ctx)
@@ -835,11 +890,11 @@ func ExtensionsResponseModifier(proxy *Proxy, pair *Pair) error {
 		defer proxy.keepPassedBody(pair, &pair.Response.Body, "response")()
 	}
 	for _, ext := range proxy.LoadedExtensions() {
-		if ext.MetadataSnapshot().Enabled && pair.ExtensionID != ext.Data.ID && ext.HasVM() {
+		if ext.MetadataSnapshot().Enabled && !pair.hasExtensionInChain(ext.Data.ID) && ext.HasVM() {
 			marks, err := callResponseHook(pair, ext.CallResponseHandler)
 			if err != nil {
-				proxy.WriteLog("ERROR", fmt.Sprintf("Running processResponse : %s", err.Error()), core.LogWithExtensionID(ext.Data.ID))
-				if hookInterrupted(pair.Context(), ext) {
+				proxy.WriteLog("ERROR", fmt.Sprintf("Running response : %s", err.Error()), core.LogWithExtensionID(ext.Data.ID))
+				if hookShouldFailClosed(err) {
 					pair.Drop()
 					return nil
 				}

@@ -1,21 +1,44 @@
 package extensions
 
 import (
+	"context"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/Shopify/go-lua"
+	"github.com/google/uuid"
+	"github.com/tfkr-ae/marasi/domain"
 )
 
-// TestReferenceMatchesLiveState walks the Lua state an extension runs in and
-// compares every name it finds with Reference, in both directions.
+// TestReferenceMatchesLiveState walks the packaged Lua VM state an extension
+// runs in and compares every name it finds with Reference, in both directions.
 func TestReferenceMatchesLiveState(t *testing.T) {
-	// marasi.gui is an embedder's option rather than part of registerAPI, so
-	// the live state gets it the way a service instance does.
-	ext, _ := setupTestExtension(t, "", WithGUI(GUI{Type: ServiceGUIType, Render: func(string, any) {}, Update: func(string, any) {}}))
-	l := ext.LuaState
+	pkgID := "tfkr/contract-check"
+	routesLua := `return { noop = function() return nil end }`
+	ext := &Runtime{
+		Data: &domain.Extension{
+			ID:        uuid.Must(uuid.NewV7()),
+			PackageID: &pkgID,
+			Name:      "contract-check",
+			Enabled:   true,
+			RoutesLua: &routesLua,
+		},
+	}
+	ext.SetParentExecutionContext(context.Background())
+	t.Cleanup(ext.UnloadVM)
+	if err := ext.PreparePackage(context.Background(), &mockProxyService{}, nil, PackageSpec{
+		PackageID: pkgID,
+		RoutesLua: &routesLua,
+		Index: &domain.ExtensionIndex{
+			Hooks:  []domain.ExtensionHook{},
+			Routes: map[string]domain.ExtensionIndexRoute{"noop": {}},
+		},
+	}); err != nil {
+		t.Fatalf("PreparePackage: %v", err)
+	}
+	l := ext.currentGeneration().routesVM.state
 	ref := Reference()
 
 	documented := map[string]bool{}
@@ -25,7 +48,7 @@ func TestReferenceMatchesLiveState(t *testing.T) {
 		}
 	}
 	live := map[string]bool{}
-	l.Global("marasi")
+	l.Field(lua.RegistryIndex, "marasi_backing_table")
 	walkLibrary(l, "marasi", live)
 	l.Pop(1)
 	compareNames(t, "library function", live, documented)
@@ -34,7 +57,7 @@ func TestReferenceMatchesLiveState(t *testing.T) {
 	for _, global := range ref.Globals {
 		documented[global.Name] = true
 	}
-	standard := map[string]bool{"marasi": true}
+	standard := map[string]bool{"marasi": true, "require": true, "package": true}
 	for _, library := range ref.Standard {
 		if library.Name == "base" {
 			for _, function := range library.Functions {
@@ -83,6 +106,39 @@ func TestReferenceMatchesLiveState(t *testing.T) {
 	compareNames(t, "type", live, documented)
 }
 
+func TestReferenceOmitsRemovedLegacySurfaces(t *testing.T) {
+	ref := Reference()
+
+	var hookNames []string
+	for _, h := range ref.Hooks {
+		hookNames = append(hookNames, h.Name)
+	}
+	wantHooks := []string{"request", "response", "ws_message", "stream_message"}
+	if !slices.Equal(hookNames, wantHooks) {
+		t.Fatalf("\nwanted:\ncanonical hooks %v\ngot:\n%v", wantHooks, hookNames)
+	}
+
+	for _, g := range ref.Globals {
+		if g.Name == "extension_id" {
+			t.Errorf("\nwanted:\nextension_id global removed from Reference\ngot:\npresent")
+		}
+	}
+	for _, lib := range ref.Libraries {
+		for _, forbidden := range []string{"marasi.gui", "marasi.repo", "marasi.settings"} {
+			if lib.Name == forbidden {
+				t.Errorf("\nwanted:\nlegacy library %s removed from Reference\ngot:\npresent", forbidden)
+			}
+		}
+		if lib.Name == "marasi" {
+			for _, fn := range lib.Functions {
+				if fn.Name == "config" || fn.Name == "builder" {
+					t.Errorf("\nwanted:\nlegacy marasi:%s removed from Reference\ngot:\npresent", fn.Name)
+				}
+			}
+		}
+	}
+}
+
 // TestReferenceEntriesAreDescribed checks that no entry has an empty summary or
 // a signature that does not start with its parameter list.
 func TestReferenceEntriesAreDescribed(t *testing.T) {
@@ -106,6 +162,12 @@ func TestReferenceEntriesAreDescribed(t *testing.T) {
 	}
 	for _, library := range ref.Libraries {
 		for _, function := range library.Functions {
+			if function.Signature == "" {
+				if strings.TrimSpace(function.Summary) == "" {
+					t.Errorf("\nwanted:\na summary for %s.%s\ngot:\nnone", library.Name, function.Name)
+				}
+				continue
+			}
 			check(library.Name+":"+function.Name, function)
 		}
 	}
@@ -126,16 +188,112 @@ func TestReferenceCallsUseColon(t *testing.T) {
 	ext, _ := setupTestExtension(t, "")
 	calls := []string{
 		`assert(marasi.strings:upper("abc") == "ABC")`,
+		`assert(marasi.regex:match("^a+$", "aaa") == true)`,
 		`assert(marasi.encoding.hex:encode("a") == "61")`,
 		`assert(marasi.crypto:md5("a") == "0cc175b9c0f1b6a831c399e269772661")`,
 		`assert(type(marasi.utils:uuid()) == "string")`,
 		`assert(type(marasi.random:int(1, 2)) == "number")`,
 	}
 	for _, call := range calls {
-		if err := ext.ExecuteLua(call); err != nil {
+		if _, err := evalInVM(ext, VMRoutes, call); err != nil {
 			t.Errorf("\nwanted:\n%s to run\ngot:\n%v", call, err)
 		}
 	}
+}
+
+// TestReferenceAnnotationsAreExplicit verifies that every registered library
+// function, type method, and callable global declares an explicit non-unset
+// Effect, valid VM scope, and valid Permission (empty or known permission key).
+func TestReferenceAnnotationsAreExplicit(t *testing.T) {
+	ref := Reference()
+
+	check := func(where string, entry Entry) {
+		if entry.Effect == EffectUnset || !entry.Effect.Valid() {
+			t.Errorf("%s: wanted explicit valid Effect, got %q", where, entry.Effect)
+		}
+		if entry.VM == VMUnset || !entry.VM.Valid() {
+			t.Errorf("%s: wanted explicit valid VM, got %q", where, entry.VM)
+		}
+		if entry.Permission != "" && !domain.ValidExtensionPermission(entry.Permission) {
+			t.Errorf("%s: wanted valid Permission or empty, got %q", where, entry.Permission)
+		}
+		for _, perm := range entry.Permissions {
+			if !domain.ValidExtensionPermission(perm) {
+				t.Errorf("%s: wanted valid Permissions entry, got %q", where, perm)
+			}
+		}
+	}
+
+	for _, library := range ref.Libraries {
+		for _, fn := range library.Functions {
+			check(library.Name+":"+fn.Name, fn)
+		}
+	}
+	for _, typ := range ref.Types {
+		for _, method := range typ.Methods {
+			check(typ.Name+":"+method.Name, method)
+		}
+	}
+	for _, global := range ref.Globals {
+		if global.Signature == "" {
+			continue
+		}
+		check("global "+global.Name, global)
+	}
+
+	// Verify readonly effect policy matches ADR.
+	for _, allowed := range []Effect{EffectPure, EffectRead, EffectStateRead, EffectLog} {
+		if !allowed.AllowedInReadOnly() {
+			t.Errorf("expected %q to be allowed in readonly routes", allowed)
+		}
+	}
+	for _, blocked := range []Effect{EffectUnset, EffectWrite, EffectNetwork, EffectEmit, EffectStateWrite} {
+		if blocked.AllowedInReadOnly() {
+			t.Errorf("expected %q to be blocked in readonly routes", blocked)
+		}
+	}
+}
+
+// TestRegisterAPIFunctionRejectsEffectUnset verifies that registering any
+// library function or type method without an explicit Effect is rejected.
+func TestRegisterAPIFunctionRejectsEffectUnset(t *testing.T) {
+	t.Run("should reject EffectUnset in ValidateAPIFunction", func(t *testing.T) {
+		err := ValidateAPIFunction(APIFunction{
+			Name:      "bad",
+			Signature: "()",
+			Summary:   "missing effect",
+			VM:        VMBoth,
+			Effect:    EffectUnset,
+			Function:  func(*lua.State) int { return 0 },
+		})
+		if err == nil {
+			t.Fatal("\nwanted:\nerror rejecting EffectUnset\ngot:\nnil")
+		}
+	})
+
+	t.Run("should panic when registering a library function with EffectUnset", func(t *testing.T) {
+		rt := &Runtime{regState: lua.NewState()}
+		defer func() {
+			if r := recover(); r == nil {
+				t.Fatal("\nwanted:\npanic on EffectUnset in newLibrary\ngot:\nno panic")
+			}
+		}()
+		rt.newLibrary("marasi.bad", []APIFunction{
+			{Name: "oops", Signature: "()", Summary: "no effect", VM: VMBoth, Function: func(*lua.State) int { return 0 }},
+		})
+	})
+
+	t.Run("should panic when registering a type method with EffectUnset", func(t *testing.T) {
+		rt := &Runtime{regState: lua.NewState()}
+		defer func() {
+			if r := recover(); r == nil {
+				t.Fatal("\nwanted:\npanic on EffectUnset in RegisterType\ngot:\nno panic")
+			}
+		}()
+		RegisterType(rt, "badtype", "bad", []APIFunction{
+			{Name: "oops", Signature: "()", Summary: "no effect", VM: VMBoth, Function: func(*lua.State) int { return 0 }},
+		}, func(*lua.State) int { return 0 })
+	})
 }
 
 func walkLibrary(l *lua.State, path string, found map[string]bool) {
@@ -143,7 +301,7 @@ func walkLibrary(l *lua.State, path string, found map[string]bool) {
 	for l.Next(-2) {
 		name, _ := l.ToString(-2)
 		switch {
-		case l.IsGoFunction(-1):
+		case l.IsGoFunction(-1), l.IsUserData(-1):
 			found[path+":"+name] = true
 		case l.IsTable(-1):
 			walkLibrary(l, path+"."+name, found)

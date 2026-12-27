@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -67,7 +68,24 @@ func (sp *streamedPair) process(name string, d *streamedDirection, message *stre
 		}
 	}
 	original := live.Payload
-	processStreamMessageExtensions(sp.proxy, sp.extensionID, live)
+	var hookCtx context.Context
+	var cancelHook context.CancelFunc
+	if cutOff != nil {
+		hookCtx, cancelHook = context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			select {
+			case <-cutOff:
+				cancelHook()
+			case <-done:
+			}
+		}()
+		processStreamMessageExtensionsChain(hookCtx, sp.proxy, sp.extensionChain, live)
+		close(done)
+		cancelHook()
+	} else {
+		processStreamMessageExtensionsChain(context.Background(), sp.proxy, sp.extensionChain, live)
+	}
 	intercept := !live.Dropped && shouldInterceptStreamMessage(sp.proxy, live)
 
 	out := outgoing(d, message, original)
@@ -259,21 +277,36 @@ func (sp *streamedPair) lengthRefused(name string, dropped bool) {
 	_ = sp.proxy.WriteLog("WARN", entry, sp.logOptions()...)
 }
 
-// processStreamMessageExtensions runs processStreamMessage in each enabled
+// processStreamMessageExtensions runs stream_message in each enabled
 // extension, and not in the extension that sent the pair.
-// A drop or skip stops later extensions. An interrupted hook drops the
-// message; another Lua error leaves it as it was.
+// A drop or skip stops later extensions. An interrupted hook fails closed when
+// holding hooks:write and fails open when holding only hooks:read;
+// another Lua error leaves it as it was.
 func processStreamMessageExtensions(proxy *Proxy, sentBy uuid.UUID, message *stream.LiveMessage) {
+	var chain []uuid.UUID
+	if sentBy != uuid.Nil {
+		chain = []uuid.UUID{sentBy}
+	}
+	processStreamMessageExtensionsChain(context.Background(), proxy, chain, message)
+}
+
+func processStreamMessageExtensionsChain(ctx context.Context, proxy *Proxy, chain []uuid.UUID, message *stream.LiveMessage) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if len(chain) > 0 {
+		ctx = core.WithExtensionChain(ctx, chain)
+	}
 	for _, extension := range proxy.LoadedExtensions() {
 		if extension == nil || extension.Data == nil || !extension.MetadataSnapshot().Enabled || !extension.HasVM() {
 			continue
 		}
-		if sentBy != uuid.Nil && sentBy == extension.Data.ID {
+		if slices.Contains(chain, extension.Data.ID) {
 			continue
 		}
-		if err := extension.CallStreamMessageHandler(message); err != nil {
-			_ = proxy.WriteLog("ERROR", fmt.Sprintf("Running processStreamMessage : %s", err.Error()), core.LogWithExtensionID(extension.Data.ID))
-			if hookInterrupted(context.Background(), extension) {
+		if err := extension.CallStreamMessageHandlerContext(ctx, message); err != nil {
+			_ = proxy.WriteLog("ERROR", fmt.Sprintf("Running stream_message : %s", err.Error()), core.LogWithExtensionID(extension.Data.ID))
+			if hookShouldFailClosed(err) {
 				message.Dropped = true
 			}
 		}

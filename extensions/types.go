@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"mime"
 	"net/http"
 	"net/url"
@@ -22,7 +23,6 @@ import (
 	"github.com/tfkr-ae/marasi/core"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/scope"
-	marasiws "github.com/tfkr-ae/marasi/websocket"
 )
 
 var globalCallbackCounter uint64
@@ -31,10 +31,13 @@ var globalCallbackCounter uint64
 // It registers methods for the type and a `__tostring` metamethod, and records
 // them in the reference under summary. This is a generic helper for exposing Go types to Lua.
 func RegisterType(extension *Runtime, name, summary string, methods []APIFunction, toString func(l *lua.State) int) {
-	l := extension.LuaState
+	l := extension.regLuaState()
 	functions := make(map[string]lua.Function, len(methods))
 	for _, method := range methods {
-		functions[method.Name] = method.Function
+		if err := ValidateAPIFunction(method); err != nil {
+			panic(fmt.Sprintf("registering %s:%s: %v", name, method.Name, err))
+		}
+		functions[method.Name] = wrapAPIFunction(extension.regVM, name, method)
 	}
 	lua.NewMetaTable(l, name)
 	l.PushGoFunction(FunctionIndex(functions))
@@ -85,10 +88,10 @@ func NewRequestBuilder(client *http.Client) *RequestBuilder {
 	}
 }
 
-// prepare sets on req what the builder holds, with the metadata and extension
-// ID in the headers that the proxy reads them from. The builder is left as it
-// was, so it can send again.
-func (builder *RequestBuilder) prepare(req *http.Request, extensionID string) error {
+// prepare sets on req what the builder holds, with the metadata, extension ID,
+// and causal sender chain in the headers that the proxy reads them from. The
+// builder is left as it was, so it can send again.
+func (builder *RequestBuilder) prepare(req *http.Request, extensionID string, chain []uuid.UUID) error {
 	metadata := make(map[string]any, len(builder.metadata)+2)
 	maps.Copy(metadata, builder.metadata)
 	metadata["request_builder"] = true
@@ -106,6 +109,11 @@ func (builder *RequestBuilder) prepare(req *http.Request, extensionID string) er
 		req.AddCookie(c)
 	}
 	req.Header.Set("x-extension-id", extensionID)
+	if formatted := core.FormatExtensionChain(chain); formatted != "" {
+		req.Header.Set(core.ExtensionChainHeader, formatted)
+	} else {
+		req.Header.Del(core.ExtensionChainHeader)
+	}
 	return nil
 }
 
@@ -128,6 +136,25 @@ func replaceCookie(cookies []*http.Cookie, cookie *http.Cookie) []*http.Cookie {
 		}
 	}
 	return append(cookies, cookie)
+}
+
+// checkHighlightArg validates a Lua highlight argument at idx: nil/none to
+// clear, or an exact whole number in [domain.MinHighlight, domain.MaxHighlight].
+func checkHighlightArg(l *lua.State, idx int) *int {
+	if l.IsNoneOrNil(idx) {
+		return nil
+	}
+	if l.TypeOf(idx) != lua.TypeNumber {
+		lua.ArgumentError(l, idx, fmt.Sprintf("highlight must be an integer from %d to %d or nil", domain.MinHighlight, domain.MaxHighlight))
+		return nil
+	}
+	n, ok := l.ToNumber(idx)
+	if !ok || math.IsNaN(n) || math.IsInf(n, 0) || math.Trunc(n) != n || n < float64(domain.MinHighlight) || n > float64(domain.MaxHighlight) {
+		lua.ArgumentError(l, idx, fmt.Sprintf("highlight must be an integer from %d to %d or nil", domain.MinHighlight, domain.MaxHighlight))
+		return nil
+	}
+	v := int(n)
+	return &v
 }
 
 // cookiesArgument returns the cookies in the table at argument 2.
@@ -186,13 +213,48 @@ func (builder *RequestBuilder) takeCookies() {
 	}
 }
 
-// logCallbackError writes the error a send_async callback raised to the proxy
-// log. Nothing waits for the callback, so nothing else would report it.
-func (extension *Runtime) logCallbackError(err error) {
+// logCallbackError writes the error a send_async callback raised to both the
+// extension's log stream (extension.log) and the Proxy log. Nothing waits for
+// the callback, so nothing else would report it.
+func (extension *Runtime) logCallbackError(source ExtensionLogSource, err error) {
+	if source == "" {
+		source = ExtensionLogSourceHook
+	}
+	msg := fmt.Sprintf("Running send_async callback : %s", err.Error())
+	extension.RecordLog(ExtensionLog{
+		Time:   time.Now().UTC(),
+		Level:  ExtensionLogLevelError,
+		Source: source,
+		Text:   msg,
+	})
 	if extension.service == nil {
 		return
 	}
-	_ = extension.service.WriteLog("ERROR", fmt.Sprintf("Running send_async callback : %s", err.Error()), core.LogWithExtensionID(extension.Data.ID))
+	_ = extension.service.WriteLog("ERROR", msg, core.LogWithExtensionID(extension.Data.ID))
+}
+
+func (extension *Runtime) asyncCounter(vm *vmInstance) *atomic.Int32 {
+	if vm != nil && vm.gen != nil {
+		return &vm.gen.asyncInFlight
+	}
+	return &extension.asyncInFlight
+}
+
+func (extension *Runtime) tryAcquireAsyncSlot(vm *vmInstance) bool {
+	counter := extension.asyncCounter(vm)
+	for {
+		cur := counter.Load()
+		if cur >= MaxConcurrentAsyncRequests {
+			return false
+		}
+		if counter.CompareAndSwap(cur, cur+1) {
+			return true
+		}
+	}
+}
+
+func (extension *Runtime) releaseAsyncSlot(vm *vmInstance) {
+	extension.asyncCounter(vm).Add(-1)
 }
 
 // RegisterScopeType registers the scope type, from marasi:scope(). It reads
@@ -220,7 +282,7 @@ func RegisterScopeType(extension *Runtime) {
 		}
 	}
 	funcs := []APIFunction{
-		{Name: "rules", Signature: "() -> table", Summary: "The rules by id, each a table with id, action (\"include\" or \"exclude\"), scheme, host, port and path (Go regular expressions that must match the whole part; \"\" matches anything), enabled, note, owner (\"project\", \"global\" or \"extension\"), owner_id and orphaned.", Function: func(l *lua.State) int {
+		{Name: "rules", Signature: "() -> table", Summary: "The rules by id, each a table with id, action (\"include\" or \"exclude\"), scheme, host, port and path (Go regular expressions that must match the whole part; \"\" matches anything), enabled, note, owner (\"project\", \"global\" or \"extension\"), owner_id and orphaned.", VM: VMBoth, Permission: domain.PermissionScopeRead, Effect: EffectRead, Function: func(l *lua.State) int {
 			store := lua.CheckUserData(l, 1, "scope").(*scope.Store)
 			state := store.State()
 			l.CreateTable(len(state.Rules), 0)
@@ -230,30 +292,29 @@ func RegisterScopeType(extension *Runtime) {
 			}
 			return 1
 		}},
-		{Name: "default_policy", Signature: "() -> string", Summary: "The default policy: \"in\" or \"out\", where a request no enabled rule matches falls.", Function: func(l *lua.State) int {
+		{Name: "default_policy", Signature: "() -> string", Summary: "The default policy: \"in\" or \"out\", where a request no enabled rule matches falls.", VM: VMBoth, Permission: domain.PermissionScopeRead, Effect: EffectRead, Function: func(l *lua.State) int {
 			store := lua.CheckUserData(l, 1, "scope").(*scope.Store)
 			l.PushString(string(store.State().Settings.Default))
 			return 1
 		}},
-		{Name: "enabled", Signature: "() -> boolean", Summary: "The scope switch. While it is off, every request is in scope.", Function: func(l *lua.State) int {
+		{Name: "enabled", Signature: "() -> boolean", Summary: "The scope switch. While it is off, every request is in scope.", VM: VMBoth, Permission: domain.PermissionScopeRead, Effect: EffectRead, Function: func(l *lua.State) int {
 			store := lua.CheckUserData(l, 1, "scope").(*scope.Store)
 			l.PushBoolean(store.State().Settings.Enabled)
 			return 1
 		}},
-		{Name: "matches", Signature: "(input: req|res) -> boolean, integer?", Summary: "Whether a request, or a response's request, is in scope as the proxy decides it, and the id of the deciding rule (nil when the default policy or the scope switch decided).", Function: func(l *lua.State) int {
+		{Name: "matches", Signature: "(input: req|res) -> boolean, integer?", Summary: "Whether a request, or a response's request, is in scope as the proxy decides it, and the id of the deciding rule (nil when the default policy or the scope switch decided).", VM: VMBoth, Permission: domain.PermissionScopeRead, Effect: EffectRead, Function: func(l *lua.State) int {
 			store := lua.CheckUserData(l, 1, "scope").(*scope.Store)
 			var request *http.Request
-			switch v := l.ToUserData(2).(type) {
-			case *Request:
-				request = v.Request
-			case *http.Response:
-				request = v.Request
-			default:
+			if hookReq, ok := tryRequestHandle(l, 2); ok {
+				request = hookReq.Request
+			} else if res, ok := tryResponseHandle(l, 2); ok {
+				request = res.Request
+			} else {
 				lua.ArgumentError(l, 2, "expected request / response object")
 			}
 			return pushDecision(l, store.Decide(scope.PartsOfRequest(request)))
 		}},
-		{Name: "check", Signature: "(url: string) -> boolean, integer?", Summary: "Whether url is in scope as the proxy would decide it, and the id of the deciding rule. A url with no scheme is taken as https.", Function: func(l *lua.State) int {
+		{Name: "check", Signature: "(url: string) -> boolean, integer?", Summary: "Whether url is in scope as the proxy would decide it, and the id of the deciding rule. A url with no scheme is taken as https.", VM: VMBoth, Permission: domain.PermissionScopeRead, Effect: EffectRead, Function: func(l *lua.State) int {
 			store := lua.CheckUserData(l, 1, "scope").(*scope.Store)
 			parsed, ok := scope.ParseCheckURL(lua.CheckString(l, 2))
 			if !ok {
@@ -262,7 +323,7 @@ func RegisterScopeType(extension *Runtime) {
 			}
 			return pushDecision(l, store.Decide(scope.PartsOfURL(parsed)))
 		}},
-		{Name: "add_rule", Signature: "(rule: {action: string, scheme?: string, host?: string, port?: string, path?: string, note?: string}) -> integer", Summary: "Stores an enabled rule owned by this extension and returns its id. When a rule with the same action and the same four patterns exists, whoever owns it, returns that rule's id and changes nothing: it is not enabled again, and its owner stays. Raises an error when a pattern does not compile.", Function: func(l *lua.State) int {
+		{Name: "add_rule", Signature: "(rule: {action: string, scheme?: string, host?: string, port?: string, path?: string, note?: string}) -> integer", Summary: "Stores an enabled rule owned by this extension and returns its id. When a rule with the same action and the same four patterns exists, whoever owns it, returns that rule's id and changes nothing: it is not enabled again, and its owner stays. Raises an error when a pattern does not compile.", VM: VMRoutes, Permission: domain.PermissionScopeWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
 			store := lua.CheckUserData(l, 1, "scope").(*scope.Store)
 			change := checkScopeRuleTable(l, 2)
 			writable(l)
@@ -278,7 +339,7 @@ func RegisterScopeType(extension *Runtime) {
 			l.PushInteger(int(stored.ID))
 			return 1
 		}},
-		{Name: "update_rule", Signature: "(id: integer, fields: {action?: string, scheme?: string, host?: string, port?: string, path?: string, note?: string})", Summary: "Changes the given fields of a rule this extension owns. Whether a rule is enabled is the project's choice, so enabled is not a field. Raises an error for an enabled field, a rule it does not own, an unknown id, or a pattern that does not compile.", Function: func(l *lua.State) int {
+		{Name: "update_rule", Signature: "(id: integer, fields: {action?: string, scheme?: string, host?: string, port?: string, path?: string, note?: string})", Summary: "Changes the given fields of a rule this extension owns. Whether a rule is enabled is the project's choice, so enabled is not a field. Raises an error for an enabled field, a rule it does not own, an unknown id, or a pattern that does not compile.", VM: VMRoutes, Permission: domain.PermissionScopeWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
 			store := lua.CheckUserData(l, 1, "scope").(*scope.Store)
 			id := lua.CheckInteger(l, 2)
 			change := checkScopeRuleTable(l, 3)
@@ -288,21 +349,12 @@ func RegisterScopeType(extension *Runtime) {
 			}
 			return 0
 		}},
-		{Name: "remove_rule", Signature: "(id: integer)", Summary: "Deletes a rule this extension owns. Raises an error for a rule it does not own or an unknown id.", Function: func(l *lua.State) int {
+		{Name: "remove_rule", Signature: "(id: integer)", Summary: "Deletes a rule this extension owns. Raises an error for a rule it does not own or an unknown id.", VM: VMRoutes, Permission: domain.PermissionScopeWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
 			store := lua.CheckUserData(l, 1, "scope").(*scope.Store)
 			id := lua.CheckInteger(l, 2)
 			writable(l)
 			if _, err := store.DeleteRule(actor(), int64(id)); err != nil {
 				lua.Errorf(l, "scope: removing rule %d: %s", id, err.Error())
-			}
-			return 0
-		}},
-		{Name: "set_default", Signature: "(policy: string)", Summary: "Sets the default policy to \"in\" or \"out\".", Function: func(l *lua.State) int {
-			store := lua.CheckUserData(l, 1, "scope").(*scope.Store)
-			policy := lua.CheckString(l, 2)
-			writable(l)
-			if err := store.SetDefault(domain.ScopePolicy(policy)); err != nil {
-				lua.Errorf(l, "scope: setting the default policy to \"%s\": %s", policy, err.Error())
 			}
 			return 0
 		}},
@@ -401,7 +453,7 @@ func checkScopeRuleTable(l *lua.State, index int) scope.RuleChange {
 func RegisterRegexType(extension *Runtime) {
 	var funcs []APIFunction
 
-	funcs = append(funcs, APIFunction{Name: "match", Signature: "(input: string) -> boolean", Summary: "Checks if the regex matches a string.", Function: func(l *lua.State) int {
+	funcs = append(funcs, APIFunction{Name: "match", Signature: "(input: string) -> boolean", Summary: "Checks if the regex matches a string.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 		re := lua.CheckUserData(l, 1, "regexp").(*regexp.Regexp)
 		input := lua.CheckString(l, 2)
 		matched := re.MatchString(input)
@@ -410,7 +462,7 @@ func RegisterRegexType(extension *Runtime) {
 		return 1
 	}})
 
-	funcs = append(funcs, APIFunction{Name: "is_anchored_match", Signature: "(input: string) -> boolean", Summary: "Checks if the regex matches the entire string.", Function: func(l *lua.State) int {
+	funcs = append(funcs, APIFunction{Name: "is_anchored_match", Signature: "(input: string) -> boolean", Summary: "Checks if the regex matches the entire string.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 		re := lua.CheckUserData(l, 1, "regexp").(*regexp.Regexp)
 		input := lua.CheckString(l, 2)
 
@@ -421,7 +473,7 @@ func RegisterRegexType(extension *Runtime) {
 		return 1
 	}})
 
-	funcs = append(funcs, APIFunction{Name: "find_submatch_indices", Signature: "(input: string) -> table|nil", Summary: "Returns the indices of the first match and its submatches.", Function: func(l *lua.State) int {
+	funcs = append(funcs, APIFunction{Name: "find_submatch_indices", Signature: "(input: string) -> table|nil", Summary: "Returns the indices of the first match and its submatches.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 		re := lua.CheckUserData(l, 1, "regexp").(*regexp.Regexp)
 		input := lua.CheckString(l, 2)
 		indices := re.FindStringSubmatchIndex(input)
@@ -435,7 +487,7 @@ func RegisterRegexType(extension *Runtime) {
 		return 1
 	}})
 
-	funcs = append(funcs, APIFunction{Name: "find_named_submatch", Signature: "(input: string) -> table|nil", Summary: "Returns a table of named submatches.", Function: func(l *lua.State) int {
+	funcs = append(funcs, APIFunction{Name: "find_named_submatch", Signature: "(input: string) -> table|nil", Summary: "Returns a table of named submatches.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 		re := lua.CheckUserData(l, 1, "regexp").(*regexp.Regexp)
 		input := lua.CheckString(l, 2)
 		submatches := re.FindStringSubmatch(input)
@@ -458,7 +510,7 @@ func RegisterRegexType(extension *Runtime) {
 		return 1
 	}})
 
-	funcs = append(funcs, APIFunction{Name: "find_all", Signature: "(input: string) -> table|nil", Summary: "Returns all non-overlapping matches in a string.", Function: func(l *lua.State) int {
+	funcs = append(funcs, APIFunction{Name: "find_all", Signature: "(input: string) -> table|nil", Summary: "Returns all non-overlapping matches in a string.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 		re := lua.CheckUserData(l, 1, "regexp").(*regexp.Regexp)
 		input := lua.CheckString(l, 2)
 		matches := re.FindAllString(input, -1)
@@ -472,7 +524,7 @@ func RegisterRegexType(extension *Runtime) {
 		return 1
 	}})
 
-	funcs = append(funcs, APIFunction{Name: "replace", Signature: "(input: string, replacement: string) -> string", Summary: "Replaces all matches in a string with a replacement string.", Function: func(l *lua.State) int {
+	funcs = append(funcs, APIFunction{Name: "replace", Signature: "(input: string, replacement: string) -> string", Summary: "Replaces all matches in a string with a replacement string.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 		re := lua.CheckUserData(l, 1, "regexp").(*regexp.Regexp)
 		input := lua.CheckString(l, 2)
 		replacement := lua.CheckString(l, 3)
@@ -482,7 +534,7 @@ func RegisterRegexType(extension *Runtime) {
 		return 1
 	}})
 
-	funcs = append(funcs, APIFunction{Name: "split", Signature: "(input: string) -> table", Summary: "Splits a string by the regex.", Function: func(l *lua.State) int {
+	funcs = append(funcs, APIFunction{Name: "split", Signature: "(input: string) -> table", Summary: "Splits a string by the regex.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 		re := lua.CheckUserData(l, 1, "regexp").(*regexp.Regexp)
 		input := lua.CheckString(l, 2)
 		parts := re.Split(input, -1)
@@ -490,13 +542,13 @@ func RegisterRegexType(extension *Runtime) {
 		return 1
 	}})
 
-	funcs = append(funcs, APIFunction{Name: "pattern", Signature: "() -> string", Summary: "Returns the regex pattern as a string.", Function: func(l *lua.State) int {
+	funcs = append(funcs, APIFunction{Name: "pattern", Signature: "() -> string", Summary: "Returns the regex pattern as a string.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 		re := lua.CheckUserData(l, 1, "regexp").(*regexp.Regexp)
 		l.PushString(re.String())
 		return 1
 	}})
 
-	funcs = append(funcs, APIFunction{Name: "find", Signature: "(input: string) -> string", Summary: "Returns the first match in a string.", Function: func(l *lua.State) int {
+	funcs = append(funcs, APIFunction{Name: "find", Signature: "(input: string) -> string", Summary: "Returns the first match in a string.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 		re := lua.CheckUserData(l, 1, "regexp").(*regexp.Regexp)
 		input := lua.CheckString(l, 2)
 		match := re.FindString(input)
@@ -505,7 +557,7 @@ func RegisterRegexType(extension *Runtime) {
 		return 1
 	}})
 
-	funcs = append(funcs, APIFunction{Name: "find_submatch", Signature: "(input: string) -> table|nil", Summary: "Returns the first match and its submatches.", Function: func(l *lua.State) int {
+	funcs = append(funcs, APIFunction{Name: "find_submatch", Signature: "(input: string) -> table|nil", Summary: "Returns the first match and its submatches.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 		re := lua.CheckUserData(l, 1, "regexp").(*regexp.Regexp)
 		input := lua.CheckString(l, 2)
 		submatches := re.FindStringSubmatch(input)
@@ -519,7 +571,7 @@ func RegisterRegexType(extension *Runtime) {
 		return 1
 	}})
 
-	funcs = append(funcs, APIFunction{Name: "find_all_submatches", Signature: "(input: string) -> table|nil", Summary: "Returns all matches and their submatches.", Function: func(l *lua.State) int {
+	funcs = append(funcs, APIFunction{Name: "find_all_submatches", Signature: "(input: string) -> table|nil", Summary: "Returns all matches and their submatches.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 		re := lua.CheckUserData(l, 1, "regexp").(*regexp.Regexp)
 		input := lua.CheckString(l, 2)
 		submatches := re.FindAllStringSubmatch(input, -1)
@@ -533,7 +585,7 @@ func RegisterRegexType(extension *Runtime) {
 		return 1
 	}})
 
-	RegisterType(extension, "regexp", "A compiled Go regular expression. No Lua function returns one yet.", funcs, func(l *lua.State) int {
+	RegisterType(extension, "regexp", "A compiled Go RE2 regular expression returned by marasi.regex:compile.", funcs, func(l *lua.State) int {
 		re := lua.CheckUserData(l, 1, "regexp").(*regexp.Regexp)
 		l.PushString(fmt.Sprintf("Regexp { Pattern: %s, Subexpressions: %d }", re.String(), re.NumSubexp()))
 		return 1
@@ -544,27 +596,27 @@ func RegisterRegexType(extension *Runtime) {
 // This allows Lua scripts to read and modify HTTP cookies.
 func cookieReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 	funcs := []APIFunction{
-		{Name: "name", Signature: "() -> string", Summary: "Returns the cookie's name.", Function: func(l *lua.State) int {
+		{Name: "name", Signature: "() -> string", Summary: "Returns the cookie's name.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			cookie := lua.CheckUserData(l, 1, "cookie").(*http.Cookie)
 			l.PushString(cookie.Name)
 			return 1
 		}},
-		{Name: "value", Signature: "() -> string", Summary: "Returns the cookie's value.", Function: func(l *lua.State) int {
+		{Name: "value", Signature: "() -> string", Summary: "Returns the cookie's value.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			cookie := lua.CheckUserData(l, 1, "cookie").(*http.Cookie)
 			l.PushString(cookie.Value)
 			return 1
 		}},
-		{Name: "domain", Signature: "() -> string", Summary: "Returns the cookie's domain.", Function: func(l *lua.State) int {
+		{Name: "domain", Signature: "() -> string", Summary: "Returns the cookie's domain.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			cookie := lua.CheckUserData(l, 1, "cookie").(*http.Cookie)
 			l.PushString(cookie.Domain)
 			return 1
 		}},
-		{Name: "path", Signature: "() -> string", Summary: "Returns the cookie's path.", Function: func(l *lua.State) int {
+		{Name: "path", Signature: "() -> string", Summary: "Returns the cookie's path.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			cookie := lua.CheckUserData(l, 1, "cookie").(*http.Cookie)
 			l.PushString(cookie.Path)
 			return 1
 		}},
-		{Name: "expires", Signature: "() -> number|nil", Summary: "Returns the cookie's expiration time as a Unix timestamp.", Function: func(l *lua.State) int {
+		{Name: "expires", Signature: "() -> number|nil", Summary: "Returns the cookie's expiration time as a Unix timestamp.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			cookie := lua.CheckUserData(l, 1, "cookie").(*http.Cookie)
 			if cookie.Expires.IsZero() {
 				l.PushNil()
@@ -573,22 +625,22 @@ func cookieReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 			l.PushNumber(float64(cookie.Expires.Unix()))
 			return 1
 		}},
-		{Name: "secure", Signature: "() -> boolean", Summary: "Returns the cookie's Secure flag.", Function: func(l *lua.State) int {
+		{Name: "secure", Signature: "() -> boolean", Summary: "Returns the cookie's Secure flag.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			cookie := lua.CheckUserData(l, 1, "cookie").(*http.Cookie)
 			l.PushBoolean(cookie.Secure)
 			return 1
 		}},
-		{Name: "http_only", Signature: "() -> boolean", Summary: "Returns the cookie's HttpOnly flag.", Function: func(l *lua.State) int {
+		{Name: "http_only", Signature: "() -> boolean", Summary: "Returns the cookie's HttpOnly flag.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			cookie := lua.CheckUserData(l, 1, "cookie").(*http.Cookie)
 			l.PushBoolean(cookie.HttpOnly)
 			return 1
 		}},
-		{Name: "max_age", Signature: "() -> number", Summary: "Returns the cookie's Max-Age value.", Function: func(l *lua.State) int {
+		{Name: "max_age", Signature: "() -> number", Summary: "Returns the cookie's Max-Age value.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			cookie := lua.CheckUserData(l, 1, "cookie").(*http.Cookie)
 			l.PushNumber(float64(cookie.MaxAge))
 			return 1
 		}},
-		{Name: "same_site", Signature: "() -> string", Summary: "Returns the cookie's SameSite attribute.", Function: func(l *lua.State) int {
+		{Name: "same_site", Signature: "() -> string", Summary: "Returns the cookie's SameSite attribute.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			cookie := lua.CheckUserData(l, 1, "cookie").(*http.Cookie)
 
 			switch cookie.SameSite {
@@ -604,7 +656,7 @@ func cookieReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 
 			return 1
 		}},
-		{Name: "serialize", Signature: "() -> string", Summary: "Returns the cookie as a string.", Function: func(l *lua.State) int {
+		{Name: "serialize", Signature: "() -> string", Summary: "Returns the cookie as a string.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			cookie := lua.CheckUserData(l, 1, "cookie").(*http.Cookie)
 			l.PushString(cookie.String())
 			return 1
@@ -621,51 +673,51 @@ func cookieReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 func RegisterCookieType(extension *Runtime) {
 	funcs, toString := cookieReadOnlyMethods()
 	funcs = append(funcs,
-		APIFunction{Name: "set_name", Signature: "(name: string)", Summary: "Sets the cookie's name.", Function: func(l *lua.State) int {
+		APIFunction{Name: "set_name", Signature: "(name: string)", Summary: "Sets the cookie's name.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			cookie := lua.CheckUserData(l, 1, "cookie").(*http.Cookie)
 			cookie.Name = lua.CheckString(l, 2)
 			return 0
 		}},
-		APIFunction{Name: "set_value", Signature: "(value: string)", Summary: "Sets the cookie's value.", Function: func(l *lua.State) int {
+		APIFunction{Name: "set_value", Signature: "(value: string)", Summary: "Sets the cookie's value.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			cookie := lua.CheckUserData(l, 1, "cookie").(*http.Cookie)
 			cookie.Value = lua.CheckString(l, 2)
 			return 0
 		}},
-		APIFunction{Name: "set_domain", Signature: "(domain: string)", Summary: "Sets the cookie's domain.", Function: func(l *lua.State) int {
+		APIFunction{Name: "set_domain", Signature: "(domain: string)", Summary: "Sets the cookie's domain.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			cookie := lua.CheckUserData(l, 1, "cookie").(*http.Cookie)
 			cookie.Domain = lua.CheckString(l, 2)
 			return 0
 		}},
-		APIFunction{Name: "set_path", Signature: "(path: string)", Summary: "Sets the cookie's path.", Function: func(l *lua.State) int {
+		APIFunction{Name: "set_path", Signature: "(path: string)", Summary: "Sets the cookie's path.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			cookie := lua.CheckUserData(l, 1, "cookie").(*http.Cookie)
 			cookie.Path = lua.CheckString(l, 2)
 			return 0
 		}},
-		APIFunction{Name: "set_expires", Signature: "(timestamp: number)", Summary: "Sets the cookie's expiration time from a Unix timestamp.", Function: func(l *lua.State) int {
+		APIFunction{Name: "set_expires", Signature: "(timestamp: number)", Summary: "Sets the cookie's expiration time from a Unix timestamp.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			cookie := lua.CheckUserData(l, 1, "cookie").(*http.Cookie)
 			timestamp := lua.CheckNumber(l, 2)
 
 			cookie.Expires = time.Unix(int64(timestamp), 0)
 			return 0
 		}},
-		APIFunction{Name: "set_secure", Signature: "(secure: boolean)", Summary: "Sets the cookie's Secure flag.", Function: func(l *lua.State) int {
+		APIFunction{Name: "set_secure", Signature: "(secure: boolean)", Summary: "Sets the cookie's Secure flag.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			cookie := lua.CheckUserData(l, 1, "cookie").(*http.Cookie)
 			cookie.Secure = l.ToBoolean(2)
 			return 0
 		}},
-		APIFunction{Name: "set_http_only", Signature: "(httpOnly: boolean)", Summary: "Sets the cookie's HttpOnly flag.", Function: func(l *lua.State) int {
+		APIFunction{Name: "set_http_only", Signature: "(httpOnly: boolean)", Summary: "Sets the cookie's HttpOnly flag.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			cookie := lua.CheckUserData(l, 1, "cookie").(*http.Cookie)
 			cookie.HttpOnly = l.ToBoolean(2)
 			return 0
 		}},
-		APIFunction{Name: "set_max_age", Signature: "(maxAge: number)", Summary: "Sets the cookie's Max-Age value.", Function: func(l *lua.State) int {
+		APIFunction{Name: "set_max_age", Signature: "(maxAge: number)", Summary: "Sets the cookie's Max-Age value.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			cookie := lua.CheckUserData(l, 1, "cookie").(*http.Cookie)
 			maxAge := lua.CheckNumber(l, 2)
 
 			cookie.MaxAge = int(maxAge)
 			return 0
 		}},
-		APIFunction{Name: "set_same_site", Signature: "(sameSite: string)", Summary: "Sets the cookie's SameSite attribute. sameSite is \"lax\", \"strict\", \"none\", or \"default\".", Function: func(l *lua.State) int {
+		APIFunction{Name: "set_same_site", Signature: "(sameSite: string)", Summary: "Sets the cookie's SameSite attribute. sameSite is \"lax\", \"strict\", \"none\", or \"default\".", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			cookie := lua.CheckUserData(l, 1, "cookie").(*http.Cookie)
 			sameSite := strings.ToLower(lua.CheckString(l, 2))
 
@@ -687,8 +739,8 @@ func RegisterCookieType(extension *Runtime) {
 
 func headerReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 	funcs := []APIFunction{
-		{Name: "get", Signature: "(key: string) -> string|nil", Summary: "Returns the first value associated with the given key.", Function: func(l *lua.State) int {
-			header := lua.CheckUserData(l, 1, "header").(*http.Header)
+		{Name: "get", Signature: "(key: string) -> string|nil", Summary: "Returns the first value associated with the given key.", VM: VMBoth, Effect: EffectRead, Function: func(l *lua.State) int {
+			header, _ := checkHeaderHandle(l, 1)
 			key := lua.CheckString(l, 2)
 
 			value := header.Get(key)
@@ -699,8 +751,8 @@ func headerReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 			l.PushString(value)
 			return 1
 		}},
-		{Name: "values", Signature: "(key: string) -> table|nil", Summary: "Returns all values associated with the given key.", Function: func(l *lua.State) int {
-			header := lua.CheckUserData(l, 1, "header").(*http.Header)
+		{Name: "values", Signature: "(key: string) -> table|nil", Summary: "Returns all values associated with the given key.", VM: VMBoth, Effect: EffectRead, Function: func(l *lua.State) int {
+			header, _ := checkHeaderHandle(l, 1)
 			key := lua.CheckString(l, 2)
 
 			values := header.Values(key)
@@ -713,13 +765,13 @@ func headerReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 			util.DeepPush(l, values)
 			return 1
 		}},
-		{Name: "to_table", Signature: "() -> table", Summary: "Returns the headers as a Lua table.", Function: func(l *lua.State) int {
-			header := lua.CheckUserData(l, 1, "header").(*http.Header)
+		{Name: "to_table", Signature: "() -> table", Summary: "Returns the headers as a Lua table.", VM: VMBoth, Effect: EffectRead, Function: func(l *lua.State) int {
+			header, _ := checkHeaderHandle(l, 1)
 			util.DeepPush(l, *header)
 			return 1
 		}},
-		{Name: "has", Signature: "(key: string) -> boolean", Summary: "Checks if a header with the given key exists.", Function: func(l *lua.State) int {
-			header := lua.CheckUserData(l, 1, "header").(*http.Header)
+		{Name: "has", Signature: "(key: string) -> boolean", Summary: "Checks if a header with the given key exists.", VM: VMBoth, Effect: EffectRead, Function: func(l *lua.State) int {
+			header, _ := checkHeaderHandle(l, 1)
 			key := lua.CheckString(l, 2)
 			if value := header.Get(key); value != "" {
 				l.PushBoolean(true)
@@ -730,7 +782,7 @@ func headerReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 		}},
 	}
 	toString := func(l *lua.State) int {
-		header := lua.CheckUserData(l, 1, "header").(*http.Header)
+		header, _ := checkHeaderHandle(l, 1)
 		var builder strings.Builder
 
 		err := header.Write(&builder)
@@ -749,8 +801,8 @@ func headerReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 func RegisterHeaderType(extension *Runtime) {
 	funcs, toString := headerReadOnlyMethods()
 	funcs = append(funcs,
-		APIFunction{Name: "set", Signature: "(key: string, value: string)", Summary: "Sets the header entries associated with key to the single element value. It replaces any existing values associated with key.", Function: func(l *lua.State) int {
-			header := lua.CheckUserData(l, 1, "header").(*http.Header)
+		APIFunction{Name: "set", Signature: "(key: string, value: string)", Summary: "Sets the header entries associated with key to the single element value. It replaces any existing values associated with key.", VM: VMBoth, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+			header, _ := checkHeaderHandle(l, 1)
 			key := lua.CheckString(l, 2)
 			value := lua.CheckString(l, 3)
 
@@ -762,8 +814,8 @@ func RegisterHeaderType(extension *Runtime) {
 			header.Set(key, value)
 			return 0
 		}},
-		APIFunction{Name: "add", Signature: "(key: string, value: string)", Summary: "Adds the key, value pair to the header. It appends to any existing values associated with key.", Function: func(l *lua.State) int {
-			header := lua.CheckUserData(l, 1, "header").(*http.Header)
+		APIFunction{Name: "add", Signature: "(key: string, value: string)", Summary: "Adds the key, value pair to the header. It appends to any existing values associated with key.", VM: VMBoth, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+			header, _ := checkHeaderHandle(l, 1)
 			key := lua.CheckString(l, 2)
 			value := lua.CheckString(l, 3)
 
@@ -775,8 +827,8 @@ func RegisterHeaderType(extension *Runtime) {
 			header.Add(key, value)
 			return 0
 		}},
-		APIFunction{Name: "delete", Signature: "(key: string)", Summary: "Deletes the values associated with key.", Function: func(l *lua.State) int {
-			header := lua.CheckUserData(l, 1, "header").(*http.Header)
+		APIFunction{Name: "delete", Signature: "(key: string)", Summary: "Deletes the values associated with key.", VM: VMBoth, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+			header, _ := checkHeaderHandle(l, 1)
 			key := lua.CheckString(l, 2)
 			header.Del(key)
 			return 0
@@ -787,33 +839,33 @@ func RegisterHeaderType(extension *Runtime) {
 
 func urlReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 	funcs := []APIFunction{
-		{Name: "string", Signature: "() -> string", Summary: "Returns the URL as a string.", Function: func(l *lua.State) int {
-			u := lua.CheckUserData(l, 1, "url").(*url.URL)
+		{Name: "string", Signature: "() -> string", Summary: "Returns the URL as a string.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
+			u, _ := checkURLHandle(l, 1)
 			l.PushString(u.String())
 			return 1
 		}},
-		{Name: "scheme", Signature: "() -> string", Summary: "Returns the URL's scheme.", Function: func(l *lua.State) int {
-			u := lua.CheckUserData(l, 1, "url").(*url.URL)
+		{Name: "scheme", Signature: "() -> string", Summary: "Returns the URL's scheme.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
+			u, _ := checkURLHandle(l, 1)
 			l.PushString(u.Scheme)
 			return 1
 		}},
-		{Name: "host", Signature: "() -> string", Summary: "Returns the URL's host.", Function: func(l *lua.State) int {
-			u := lua.CheckUserData(l, 1, "url").(*url.URL)
+		{Name: "host", Signature: "() -> string", Summary: "Returns the URL's host.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
+			u, _ := checkURLHandle(l, 1)
 			l.PushString(u.Host)
 			return 1
 		}},
-		{Name: "path", Signature: "() -> string", Summary: "Returns the URL's path.", Function: func(l *lua.State) int {
-			u := lua.CheckUserData(l, 1, "url").(*url.URL)
+		{Name: "path", Signature: "() -> string", Summary: "Returns the URL's path.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
+			u, _ := checkURLHandle(l, 1)
 			l.PushString(u.Path)
 			return 1
 		}},
-		{Name: "query", Signature: "() -> string", Summary: "Returns the URL's raw query string.", Function: func(l *lua.State) int {
-			u := lua.CheckUserData(l, 1, "url").(*url.URL)
+		{Name: "query", Signature: "() -> string", Summary: "Returns the URL's raw query string.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
+			u, _ := checkURLHandle(l, 1)
 			l.PushString(u.RawQuery)
 			return 1
 		}},
-		{Name: "get_param", Signature: "(key: string) -> string|nil", Summary: "Returns the first value for the given query parameter.", Function: func(l *lua.State) int {
-			u := lua.CheckUserData(l, 1, "url").(*url.URL)
+		{Name: "get_param", Signature: "(key: string) -> string|nil", Summary: "Returns the first value for the given query parameter.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
+			u, _ := checkURLHandle(l, 1)
 			key := lua.CheckString(l, 2)
 			val := u.Query().Get(key)
 			if val == "" {
@@ -825,7 +877,7 @@ func urlReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 		}},
 	}
 	toString := func(l *lua.State) int {
-		u := lua.CheckUserData(l, 1, "url").(*url.URL)
+		u, _ := checkURLHandle(l, 1)
 		l.PushString(u.String())
 		return 1
 	}
@@ -837,32 +889,32 @@ func urlReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 func RegisterURLType(extension *Runtime) {
 	funcs, toString := urlReadOnlyMethods()
 	funcs = append(funcs,
-		APIFunction{Name: "set_scheme", Signature: "(scheme: string)", Summary: "Sets the URL's scheme.", Function: func(l *lua.State) int {
-			u := lua.CheckUserData(l, 1, "url").(*url.URL)
+		APIFunction{Name: "set_scheme", Signature: "(scheme: string)", Summary: "Sets the URL's scheme.", VM: VMBoth, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+			u, _ := checkURLHandle(l, 1)
 			scheme := lua.CheckString(l, 2)
 			u.Scheme = scheme
 			return 0
 		}},
-		APIFunction{Name: "set_host", Signature: "(host: string)", Summary: "Sets the URL's host.", Function: func(l *lua.State) int {
-			u := lua.CheckUserData(l, 1, "url").(*url.URL)
+		APIFunction{Name: "set_host", Signature: "(host: string)", Summary: "Sets the URL's host.", VM: VMBoth, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+			u, _ := checkURLHandle(l, 1)
 			host := lua.CheckString(l, 2)
 			u.Host = host
 			return 0
 		}},
-		APIFunction{Name: "set_path", Signature: "(path: string)", Summary: "Sets the URL's path.", Function: func(l *lua.State) int {
-			u := lua.CheckUserData(l, 1, "url").(*url.URL)
+		APIFunction{Name: "set_path", Signature: "(path: string)", Summary: "Sets the URL's path.", VM: VMBoth, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+			u, _ := checkURLHandle(l, 1)
 			path := lua.CheckString(l, 2)
 			u.Path = path
 			return 0
 		}},
-		APIFunction{Name: "set_query", Signature: "(query: string)", Summary: "Sets the URL's raw query string.", Function: func(l *lua.State) int {
-			u := lua.CheckUserData(l, 1, "url").(*url.URL)
+		APIFunction{Name: "set_query", Signature: "(query: string)", Summary: "Sets the URL's raw query string.", VM: VMBoth, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+			u, _ := checkURLHandle(l, 1)
 			query := lua.CheckString(l, 2)
 			u.RawQuery = query
 			return 0
 		}},
-		APIFunction{Name: "set_param", Signature: "(key: string, value: string)", Summary: "Sets a query parameter to a single value.", Function: func(l *lua.State) int {
-			u := lua.CheckUserData(l, 1, "url").(*url.URL)
+		APIFunction{Name: "set_param", Signature: "(key: string, value: string)", Summary: "Sets a query parameter to a single value.", VM: VMBoth, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+			u, _ := checkURLHandle(l, 1)
 			key := lua.CheckString(l, 2)
 			value := lua.CheckString(l, 3)
 
@@ -871,8 +923,8 @@ func RegisterURLType(extension *Runtime) {
 			u.RawQuery = q.Encode()
 			return 0
 		}},
-		APIFunction{Name: "del_param", Signature: "(key: string)", Summary: "Deletes a query parameter.", Function: func(l *lua.State) int {
-			u := lua.CheckUserData(l, 1, "url").(*url.URL)
+		APIFunction{Name: "del_param", Signature: "(key: string)", Summary: "Deletes a query parameter.", VM: VMBoth, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+			u, _ := checkURLHandle(l, 1)
 			key := lua.CheckString(l, 2)
 
 			q := u.Query()
@@ -896,8 +948,8 @@ func protocolName(major int) string {
 
 func requestReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 	funcs := []APIFunction{
-		{Name: "id", Signature: "() -> string|nil", Summary: "Returns the request's unique ID.", Function: func(l *lua.State) int {
-			hookReq := lua.CheckUserData(l, 1, "req").(*Request)
+		{Name: "id", Signature: "() -> string|nil", Summary: "Returns the request's unique ID.", VM: VMBoth, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+			hookReq, _ := checkRequestHandle(l, 1)
 			if hookReq.ID != uuid.Nil {
 				l.PushString(hookReq.ID.String())
 				return 1
@@ -905,49 +957,49 @@ func requestReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 			l.PushNil()
 			return 1
 		}},
-		{Name: "method", Signature: "() -> string", Summary: "Returns the request's method.", Function: func(l *lua.State) int {
-			req := lua.CheckUserData(l, 1, "req").(*Request).Request
-			l.PushString(req.Method)
+		{Name: "method", Signature: "() -> string", Summary: "Returns the request's method.", VM: VMBoth, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+			hookReq, _ := checkRequestHandle(l, 1)
+			l.PushString(hookReq.Request.Method)
 			return 1
 		}},
-		{Name: "url", Signature: "() -> url", Summary: "Returns the request's URL object.", Function: func(l *lua.State) int {
-			req := lua.CheckUserData(l, 1, "req").(*Request).Request
-			l.PushUserData(req.URL)
-			lua.SetMetaTableNamed(l, "url")
+		{Name: "url", Signature: "() -> url", Summary: "Returns the request's URL object.", VM: VMBoth, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+			hookReq, scope := checkRequestHandle(l, 1)
+			pushURLHandle(l, hookReq.Request.URL, scope)
 			return 1
 		}},
-		{Name: "path", Signature: "() -> string", Summary: "Returns the request's path.", Function: func(l *lua.State) int {
-			req := lua.CheckUserData(l, 1, "req").(*Request).Request
-			l.PushString(req.URL.Path)
+		{Name: "path", Signature: "() -> string", Summary: "Returns the request's path.", VM: VMBoth, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+			hookReq, _ := checkRequestHandle(l, 1)
+			l.PushString(hookReq.Request.URL.Path)
 			return 1
 		}},
-		{Name: "host", Signature: "() -> string", Summary: "Returns the request's host.", Function: func(l *lua.State) int {
-			req := lua.CheckUserData(l, 1, "req").(*Request).Request
-			l.PushString(req.Host)
+		{Name: "host", Signature: "() -> string", Summary: "Returns the request's host.", VM: VMBoth, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+			hookReq, _ := checkRequestHandle(l, 1)
+			l.PushString(hookReq.Request.Host)
 			return 1
 		}},
-		{Name: "scheme", Signature: "() -> string", Summary: "Returns the request's scheme.", Function: func(l *lua.State) int {
-			req := lua.CheckUserData(l, 1, "req").(*Request).Request
-			l.PushString(req.URL.Scheme)
+		{Name: "scheme", Signature: "() -> string", Summary: "Returns the request's scheme.", VM: VMBoth, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+			hookReq, _ := checkRequestHandle(l, 1)
+			l.PushString(hookReq.Request.URL.Scheme)
 			return 1
 		}},
-		{Name: "proto", Signature: "() -> string", Summary: "Returns the request's protocol.", Function: func(l *lua.State) int {
-			req := lua.CheckUserData(l, 1, "req").(*Request).Request
-			l.PushString(req.Proto)
+		{Name: "proto", Signature: "() -> string", Summary: "Returns the request's protocol.", VM: VMBoth, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+			hookReq, _ := checkRequestHandle(l, 1)
+			l.PushString(hookReq.Request.Proto)
 			return 1
 		}},
-		{Name: "protocol", Signature: "() -> string", Summary: "Returns the request's protocol on the client leg, http/1.1 or h2. Read-only.", Function: func(l *lua.State) int {
-			req := lua.CheckUserData(l, 1, "req").(*Request).Request
-			l.PushString(protocolName(req.ProtoMajor))
+		{Name: "protocol", Signature: "() -> string", Summary: "Returns the request's protocol on the client leg, http/1.1 or h2. Read-only.", VM: VMBoth, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+			hookReq, _ := checkRequestHandle(l, 1)
+			l.PushString(protocolName(hookReq.Request.ProtoMajor))
 			return 1
 		}},
-		{Name: "remote_addr", Signature: "() -> string", Summary: "Returns the remote address of the client.", Function: func(l *lua.State) int {
-			req := lua.CheckUserData(l, 1, "req").(*Request).Request
-			l.PushString(req.RemoteAddr)
+		{Name: "remote_addr", Signature: "() -> string", Summary: "Returns the remote address of the client.", VM: VMBoth, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+			hookReq, _ := checkRequestHandle(l, 1)
+			l.PushString(hookReq.Request.RemoteAddr)
 			return 1
 		}},
-		{Name: "body", Signature: "() -> string", Summary: "Returns the request's body as a string.", Function: func(l *lua.State) int {
-			req := lua.CheckUserData(l, 1, "req").(*Request).Request
+		{Name: "body", Signature: "() -> string", Summary: "Returns the request's body as a string.", VM: VMBoth, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+			hookReq, _ := checkRequestHandle(l, 1)
+			req := hookReq.Request
 
 			if req.Body == nil {
 				l.PushString("")
@@ -965,15 +1017,14 @@ func requestReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 			l.PushString(string(bodyBytes))
 			return 1
 		}},
-		{Name: "headers", Signature: "() -> header", Summary: "Returns the request's headers.", Function: func(l *lua.State) int {
-			req := lua.CheckUserData(l, 1, "req").(*Request).Request
-
-			l.PushUserData(&req.Header)
-			lua.SetMetaTableNamed(l, "header")
+		{Name: "headers", Signature: "() -> header", Summary: "Returns the request's headers.", VM: VMBoth, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+			hookReq, scope := checkRequestHandle(l, 1)
+			pushHeaderHandle(l, &hookReq.Request.Header, scope)
 			return 1
 		}},
-		{Name: "content_type", Signature: "() -> string", Summary: "Returns the request's Content-Type.", Function: func(l *lua.State) int {
-			req := lua.CheckUserData(l, 1, "req").(*Request).Request
+		{Name: "content_type", Signature: "() -> string", Summary: "Returns the request's Content-Type.", VM: VMBoth, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+			hookReq, _ := checkRequestHandle(l, 1)
+			req := hookReq.Request
 			ct := req.Header.Get("Content-Type")
 			if ct == "" {
 				l.PushString("")
@@ -988,8 +1039,9 @@ func requestReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 			}
 			return 1
 		}},
-		{Name: "cookie", Signature: "(name: string) -> cookie|nil", Summary: "Returns a specific cookie from the request.", Function: func(l *lua.State) int {
-			req := lua.CheckUserData(l, 1, "req").(*Request).Request
+		{Name: "cookie", Signature: "(name: string) -> cookie|nil", Summary: "Returns a specific cookie from the request.", VM: VMBoth, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+			hookReq, _ := checkRequestHandle(l, 1)
+			req := hookReq.Request
 			name := lua.CheckString(l, 2)
 
 			cookie, err := req.Cookie(name)
@@ -1006,12 +1058,12 @@ func requestReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 			lua.SetMetaTableNamed(l, "cookie")
 			return 1
 		}},
-		{Name: "cookies", Signature: "() -> table", Summary: "Returns all cookies from the request.", Function: func(l *lua.State) int {
-			req := lua.CheckUserData(l, 1, "req").(*Request).Request
-			return pushCookies(l, req.Cookies())
+		{Name: "cookies", Signature: "() -> table", Summary: "Returns all cookies from the request.", VM: VMBoth, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+			hookReq, _ := checkRequestHandle(l, 1)
+			return pushCookies(l, hookReq.Request.Cookies())
 		}},
-		{Name: "metadata", Signature: "() -> table|nil", Summary: "Returns the request's metadata.", Function: func(l *lua.State) int {
-			hookReq := lua.CheckUserData(l, 1, "req").(*Request)
+		{Name: "metadata", Signature: "() -> table|nil", Summary: "Returns the request's metadata.", VM: VMBoth, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+			hookReq, _ := checkRequestHandle(l, 1)
 
 			if metadata := hookReq.Metadata; metadata != nil {
 				util.DeepPush(l, metadata)
@@ -1023,7 +1075,7 @@ func requestReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 		}},
 	}
 	toString := func(l *lua.State) int {
-		hookReq := lua.CheckUserData(l, 1, "req").(*Request)
+		hookReq, _ := checkRequestHandle(l, 1)
 		req := hookReq.Request
 
 		id := "unknown"
@@ -1050,8 +1102,8 @@ func requestReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 func RegisterRequestType(extension *Runtime) {
 	funcs, toString := requestReadOnlyMethods()
 	funcs = append(funcs,
-		APIFunction{Name: "set_host", Signature: "(host: string)", Summary: "Sets the request's host.", Function: func(l *lua.State) int {
-			hookReq := lua.CheckUserData(l, 1, "req").(*Request)
+		APIFunction{Name: "set_host", Signature: "(host: string)", Summary: "Sets the request's host.", VM: VMHooks, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+			hookReq, _ := checkRequestHandle(l, 1)
 			req := hookReq.Request
 			newHost := lua.CheckString(l, 2)
 
@@ -1065,8 +1117,9 @@ func RegisterRequestType(extension *Runtime) {
 			req.Host = newHost
 			return 0
 		}},
-		APIFunction{Name: "set_body", Signature: "(body: string)", Summary: "Sets the request's body.", Function: func(l *lua.State) int {
-			req := lua.CheckUserData(l, 1, "req").(*Request).Request
+		APIFunction{Name: "set_body", Signature: "(body: string)", Summary: "Sets the request's body.", VM: VMHooks, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+			hookReq, _ := checkRequestHandle(l, 1)
+			req := hookReq.Request
 			body := lua.CheckString(l, 2)
 
 			req.Body = io.NopCloser(bytes.NewBufferString(body))
@@ -1075,8 +1128,9 @@ func RegisterRequestType(extension *Runtime) {
 			req.ContentLength = int64(len(body))
 			return 0
 		}},
-		APIFunction{Name: "set_cookie", Signature: "(cookie: cookie)", Summary: "Adds or replaces a cookie in the request.", Function: func(l *lua.State) int {
-			req := lua.CheckUserData(l, 1, "req").(*Request).Request
+		APIFunction{Name: "set_cookie", Signature: "(cookie: cookie)", Summary: "Adds or replaces a cookie in the request.", VM: VMHooks, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+			hookReq, _ := checkRequestHandle(l, 1)
+			req := hookReq.Request
 			newCookie := lua.CheckUserData(l, 2, "cookie").(*http.Cookie)
 
 			cookies := replaceCookie(req.Cookies(), newCookie)
@@ -1088,8 +1142,9 @@ func RegisterRequestType(extension *Runtime) {
 
 			return 0
 		}},
-		APIFunction{Name: "set_cookies", Signature: "(cookies: table)", Summary: "Replaces all cookies in the request.", Function: func(l *lua.State) int {
-			req := lua.CheckUserData(l, 1, "req").(*Request).Request
+		APIFunction{Name: "set_cookies", Signature: "(cookies: table)", Summary: "Replaces all cookies in the request.", VM: VMHooks, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+			hookReq, _ := checkRequestHandle(l, 1)
+			req := hookReq.Request
 			cookies := cookiesArgument(l)
 
 			req.Header.Del("Cookie")
@@ -1098,8 +1153,8 @@ func RegisterRequestType(extension *Runtime) {
 			}
 			return 0
 		}},
-		APIFunction{Name: "set_metadata", Signature: "(metadata: table)", Summary: "Replaces this extension's metadata on the request.", Function: func(l *lua.State) int {
-			hookReq := lua.CheckUserData(l, 1, "req").(*Request)
+		APIFunction{Name: "set_metadata", Signature: "(metadata: table)", Summary: "Replaces this extension's metadata on the request.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectWrite, Function: func(l *lua.State) int {
+			hookReq, _ := checkRequestHandle(l, 1)
 
 			metadata := hookReq.Metadata
 			if metadata == nil {
@@ -1107,81 +1162,88 @@ func RegisterRequestType(extension *Runtime) {
 				return 0
 			}
 
-			metadata[extension.MetadataSnapshot().Name] = dropNilMembers(checkMetadata(l, 2))
+			metadata[extension.metadataKey(l)] = dropNilMembers(checkMetadata(l, 2))
 			return 0
 		}},
-		APIFunction{Name: "drop", Signature: "()", Summary: "Marks the request to be dropped by the proxy.", Function: func(l *lua.State) int {
-			lua.CheckUserData(l, 1, "req").(*Request).drop()
+		APIFunction{Name: "set_highlight", Signature: "(highlight: integer|nil)", Summary: "Sets this pair's highlight (1 to 8) or clears it (nil), persisted atomically during capture.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectWrite, Function: func(l *lua.State) int {
+			hookReq, _ := checkRequestHandle(l, 1)
+			hookReq.setHighlight(checkHighlightArg(l, 2))
 			return 0
 		}},
-		APIFunction{Name: "skip", Signature: "()", Summary: "Forwards the request without running later extensions or Checkpoint. A skipped request is not stored.", Function: func(l *lua.State) int {
-			lua.CheckUserData(l, 1, "req").(*Request).skip()
+		APIFunction{Name: "drop", Signature: "()", Summary: "Marks the request to be dropped by the proxy.", VM: VMHooks, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+			hookReq, _ := checkRequestHandle(l, 1)
+			hookReq.drop()
+			return 0
+		}},
+		APIFunction{Name: "skip", Signature: "()", Summary: "Forwards the request without running later extensions or Checkpoint. A skipped request is not stored.", VM: VMHooks, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+			hookReq, _ := checkRequestHandle(l, 1)
+			hookReq.skip()
 			return 0
 		}},
 	)
-	RegisterType(extension, "req", "An HTTP request, passed to processRequest and interceptRequest.", funcs, toString)
+	RegisterType(extension, "req", "An HTTP request, passed to the request hook or returned by res:request().", funcs, toString)
 }
 
 func webSocketMessageReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 	funcs := []APIFunction{
-		{Name: "id", Signature: "() -> string", Summary: "Returns the message's UUID.", Function: func(l *lua.State) int {
-			message := lua.CheckUserData(l, 1, "wsmsg").(*marasiws.Message)
+		{Name: "id", Signature: "() -> string", Summary: "Returns the message's UUID.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+			message, _ := checkWebSocketMessageHandle(l, 1)
 			l.PushString(message.ID.String())
 			return 1
 		}},
-		{Name: "connection_id", Signature: "() -> string", Summary: "Returns the UUID of the WebSocket connection that carried the message.", Function: func(l *lua.State) int {
-			message := lua.CheckUserData(l, 1, "wsmsg").(*marasiws.Message)
+		{Name: "connection_id", Signature: "() -> string", Summary: "Returns the UUID of the WebSocket connection that carried the message.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+			message, _ := checkWebSocketMessageHandle(l, 1)
 			l.PushString(message.ConnectionID.String())
 			return 1
 		}},
-		{Name: "request_id", Signature: "() -> string", Summary: "Returns the UUID of the upgrade request that opened the connection.", Function: func(l *lua.State) int {
-			message := lua.CheckUserData(l, 1, "wsmsg").(*marasiws.Message)
+		{Name: "request_id", Signature: "() -> string", Summary: "Returns the UUID of the upgrade request that opened the connection.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+			message, _ := checkWebSocketMessageHandle(l, 1)
 			l.PushString(message.RequestID.String())
 			return 1
 		}},
-		{Name: "direction", Signature: "() -> string", Summary: "Returns the side that sent the message: \"client\" or \"server\".", Function: func(l *lua.State) int {
-			message := lua.CheckUserData(l, 1, "wsmsg").(*marasiws.Message)
+		{Name: "direction", Signature: "() -> string", Summary: "Returns the side that sent the message: \"client\" or \"server\".", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+			message, _ := checkWebSocketMessageHandle(l, 1)
 			l.PushString(message.Direction)
 			return 1
 		}},
-		{Name: "opcode", Signature: "() -> integer", Summary: "Returns the WebSocket opcode, such as 1 for text or 2 for binary.", Function: func(l *lua.State) int {
-			message := lua.CheckUserData(l, 1, "wsmsg").(*marasiws.Message)
+		{Name: "opcode", Signature: "() -> integer", Summary: "Returns the WebSocket opcode, such as 1 for text or 2 for binary.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+			message, _ := checkWebSocketMessageHandle(l, 1)
 			l.PushInteger(message.Opcode)
 			return 1
 		}},
-		{Name: "payload", Signature: "() -> string", Summary: "Returns the message payload.", Function: func(l *lua.State) int {
-			message := lua.CheckUserData(l, 1, "wsmsg").(*marasiws.Message)
+		{Name: "payload", Signature: "() -> string", Summary: "Returns the message payload.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+			message, _ := checkWebSocketMessageHandle(l, 1)
 			l.PushString(string(message.Payload))
 			return 1
 		}},
-		{Name: "length", Signature: "() -> integer", Summary: "Returns the payload length in bytes.", Function: func(l *lua.State) int {
-			message := lua.CheckUserData(l, 1, "wsmsg").(*marasiws.Message)
+		{Name: "length", Signature: "() -> integer", Summary: "Returns the payload length in bytes.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+			message, _ := checkWebSocketMessageHandle(l, 1)
 			l.PushInteger(len(message.Payload))
 			return 1
 		}},
-		{Name: "frame_count", Signature: "() -> integer", Summary: "Returns how many frames carried the message on the wire.", Function: func(l *lua.State) int {
-			message := lua.CheckUserData(l, 1, "wsmsg").(*marasiws.Message)
+		{Name: "frame_count", Signature: "() -> integer", Summary: "Returns how many frames carried the message on the wire.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+			message, _ := checkWebSocketMessageHandle(l, 1)
 			l.PushInteger(message.FrameCount)
 			return 1
 		}},
-		{Name: "compressed", Signature: "() -> boolean", Summary: "Reports whether the message was compressed with permessage-deflate on the wire. payload() is always uncompressed.", Function: func(l *lua.State) int {
-			message := lua.CheckUserData(l, 1, "wsmsg").(*marasiws.Message)
+		{Name: "compressed", Signature: "() -> boolean", Summary: "Reports whether the message was compressed with permessage-deflate on the wire. payload() is always uncompressed.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+			message, _ := checkWebSocketMessageHandle(l, 1)
 			l.PushBoolean(message.Compressed)
 			return 1
 		}},
-		{Name: "is_binary", Signature: "() -> boolean", Summary: "Reports whether the message is binary.", Function: func(l *lua.State) int {
-			message := lua.CheckUserData(l, 1, "wsmsg").(*marasiws.Message)
+		{Name: "is_binary", Signature: "() -> boolean", Summary: "Reports whether the message is binary.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+			message, _ := checkWebSocketMessageHandle(l, 1)
 			l.PushBoolean(message.IsBinary())
 			return 1
 		}},
-		{Name: "metadata", Signature: "() -> table", Summary: "Returns the message metadata, keyed by extension name.", Function: func(l *lua.State) int {
-			message := lua.CheckUserData(l, 1, "wsmsg").(*marasiws.Message)
+		{Name: "metadata", Signature: "() -> table", Summary: "Returns the message metadata, keyed by extension name.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+			message, _ := checkWebSocketMessageHandle(l, 1)
 			util.DeepPush(l, message.Metadata)
 			return 1
 		}},
 	}
 	toString := func(l *lua.State) int {
-		message := lua.CheckUserData(l, 1, "wsmsg").(*marasiws.Message)
+		message, _ := checkWebSocketMessageHandle(l, 1)
 		l.PushString(fmt.Sprintf(
 			"WebSocketMessage { ID: %s, ConnectionID: %s, Direction: %s, Opcode: %d, Length: %d }",
 			message.ID,
@@ -1199,39 +1261,39 @@ func webSocketMessageReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 func RegisterWebSocketMessageType(extension *Runtime) {
 	funcs, toString := webSocketMessageReadOnlyMethods()
 	funcs = append(funcs,
-		APIFunction{Name: "set_opcode", Signature: "(opcode: integer)", Summary: "Sets the WebSocket opcode.", Function: func(l *lua.State) int {
-			message := lua.CheckUserData(l, 1, "wsmsg").(*marasiws.Message)
+		APIFunction{Name: "set_opcode", Signature: "(opcode: integer)", Summary: "Sets the WebSocket opcode.", VM: VMHooks, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+			message, _ := checkWebSocketMessageHandle(l, 1)
 			message.Opcode = lua.CheckInteger(l, 2)
 			return 0
 		}},
-		APIFunction{Name: "set_payload", Signature: "(payload: string)", Summary: "Replaces the message payload.", Function: func(l *lua.State) int {
-			message := lua.CheckUserData(l, 1, "wsmsg").(*marasiws.Message)
+		APIFunction{Name: "set_payload", Signature: "(payload: string)", Summary: "Replaces the message payload.", VM: VMHooks, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+			message, _ := checkWebSocketMessageHandle(l, 1)
 			message.Payload = []byte(lua.CheckString(l, 2))
 			return 0
 		}},
-		APIFunction{Name: "set_metadata", Signature: "(metadata: table)", Summary: "Merges a key-value table into this extension's metadata on the message.", Function: func(l *lua.State) int {
-			message := lua.CheckUserData(l, 1, "wsmsg").(*marasiws.Message)
-			message.Metadata = mergeExtensionMetadata(l, extension.MetadataSnapshot().Name, message.Metadata)
+		APIFunction{Name: "set_metadata", Signature: "(metadata: table)", Summary: "Merges a key-value table into this extension's metadata on the message.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectWrite, Function: func(l *lua.State) int {
+			message, _ := checkWebSocketMessageHandle(l, 1)
+			message.Metadata = mergeExtensionMetadata(l, extension.metadataKey(l), message.Metadata)
 			return 0
 		}},
-		APIFunction{Name: "drop", Signature: "()", Summary: "Marks the message to be dropped instead of forwarded.", Function: func(l *lua.State) int {
-			message := lua.CheckUserData(l, 1, "wsmsg").(*marasiws.Message)
+		APIFunction{Name: "drop", Signature: "()", Summary: "Marks the message to be dropped instead of forwarded.", VM: VMHooks, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+			message, _ := checkWebSocketMessageHandle(l, 1)
 			message.Dropped = true
 			return 0
 		}},
-		APIFunction{Name: "skip", Signature: "()", Summary: "Marks the message to skip later extensions while still forwarding it.", Function: func(l *lua.State) int {
-			message := lua.CheckUserData(l, 1, "wsmsg").(*marasiws.Message)
+		APIFunction{Name: "skip", Signature: "()", Summary: "Marks the message to skip later extensions while still forwarding it.", VM: VMHooks, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+			message, _ := checkWebSocketMessageHandle(l, 1)
 			message.Skipped = true
 			return 0
 		}},
 	)
-	RegisterType(extension, "wsmsg", "A WebSocket message, passed to processWebSocketMessage and interceptWebSocketMessage.", funcs, toString)
+	RegisterType(extension, "wsmsg", "A WebSocket message, passed to the ws_message hook.", funcs, toString)
 }
 
 func responseReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 	funcs := []APIFunction{
-		{Name: "id", Signature: "() -> string|nil", Summary: "Returns the response's associated request ID.", Function: func(l *lua.State) int {
-			res := lua.CheckUserData(l, 1, "res").(*http.Response)
+		{Name: "id", Signature: "() -> string|nil", Summary: "Returns the response's associated request ID.", VM: VMBoth, Effect: EffectRead, Function: func(l *lua.State) int {
+			res, _ := checkResponseHandle(l, 1)
 			if res.Request != nil {
 				if requestId, ok := core.RequestIDFromContext(res.Request.Context()); ok {
 					l.PushString(requestId.String())
@@ -1241,8 +1303,8 @@ func responseReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 			l.PushNil()
 			return 1
 		}},
-		{Name: "method", Signature: "() -> string|nil", Summary: "Returns the method of the original request.", Function: func(l *lua.State) int {
-			res := lua.CheckUserData(l, 1, "res").(*http.Response)
+		{Name: "method", Signature: "() -> string|nil", Summary: "Returns the method of the original request.", VM: VMBoth, Effect: EffectRead, Function: func(l *lua.State) int {
+			res, _ := checkResponseHandle(l, 1)
 			if res.Request != nil {
 				l.PushString(res.Request.Method)
 				return 1
@@ -1250,34 +1312,33 @@ func responseReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 			l.PushNil()
 			return 1
 		}},
-		{Name: "url", Signature: "() -> url", Summary: "Returns the URL of the original request.", Function: func(l *lua.State) int {
-			res := lua.CheckUserData(l, 1, "res").(*http.Response)
-			l.PushUserData(res.Request.URL)
-			lua.SetMetaTableNamed(l, "url")
+		{Name: "url", Signature: "() -> url", Summary: "Returns the URL of the original request.", VM: VMBoth, Effect: EffectRead, Function: func(l *lua.State) int {
+			res, scope := checkResponseHandle(l, 1)
+			pushURLHandle(l, res.Request.URL, scope)
 			return 1
 		}},
-		{Name: "status", Signature: "() -> string", Summary: "Returns the response's status line.", Function: func(l *lua.State) int {
-			res := lua.CheckUserData(l, 1, "res").(*http.Response)
+		{Name: "status", Signature: "() -> string", Summary: "Returns the response's status line.", VM: VMBoth, Effect: EffectRead, Function: func(l *lua.State) int {
+			res, _ := checkResponseHandle(l, 1)
 			l.PushString(res.Status)
 			return 1
 		}},
-		{Name: "protocol", Signature: "() -> string", Summary: "Returns the response's protocol on the origin leg, http/1.1 or h2. Read-only.", Function: func(l *lua.State) int {
-			res := lua.CheckUserData(l, 1, "res").(*http.Response)
+		{Name: "protocol", Signature: "() -> string", Summary: "Returns the response's protocol on the origin leg, http/1.1 or h2. Read-only.", VM: VMBoth, Effect: EffectRead, Function: func(l *lua.State) int {
+			res, _ := checkResponseHandle(l, 1)
 			l.PushString(protocolName(res.ProtoMajor))
 			return 1
 		}},
-		{Name: "status_code", Signature: "() -> number", Summary: "Returns the response's status code.", Function: func(l *lua.State) int {
-			res := lua.CheckUserData(l, 1, "res").(*http.Response)
+		{Name: "status_code", Signature: "() -> number", Summary: "Returns the response's status code.", VM: VMBoth, Effect: EffectRead, Function: func(l *lua.State) int {
+			res, _ := checkResponseHandle(l, 1)
 			l.PushInteger(res.StatusCode)
 			return 1
 		}},
-		{Name: "length", Signature: "() -> number", Summary: "Returns the response's content length.", Function: func(l *lua.State) int {
-			res := lua.CheckUserData(l, 1, "res").(*http.Response)
+		{Name: "length", Signature: "() -> number", Summary: "Returns the response's content length.", VM: VMBoth, Effect: EffectRead, Function: func(l *lua.State) int {
+			res, _ := checkResponseHandle(l, 1)
 			l.PushInteger(int(res.ContentLength))
 			return 1
 		}},
-		{Name: "body", Signature: "() -> string", Summary: "Returns the response's body as a string.", Function: func(l *lua.State) int {
-			res := lua.CheckUserData(l, 1, "res").(*http.Response)
+		{Name: "body", Signature: "() -> string", Summary: "Returns the response's body as a string.", VM: VMBoth, Effect: EffectRead, Function: func(l *lua.State) int {
+			res, _ := checkResponseHandle(l, 1)
 
 			if res.Body == nil {
 				l.PushString("")
@@ -1295,15 +1356,13 @@ func responseReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 			l.PushString(string(bodyBytes))
 			return 1
 		}},
-		{Name: "headers", Signature: "() -> header", Summary: "Returns the response's headers.", Function: func(l *lua.State) int {
-			res := lua.CheckUserData(l, 1, "res").(*http.Response)
-
-			l.PushUserData(&res.Header)
-			lua.SetMetaTableNamed(l, "header")
+		{Name: "headers", Signature: "() -> header", Summary: "Returns the response's headers.", VM: VMBoth, Effect: EffectRead, Function: func(l *lua.State) int {
+			res, scope := checkResponseHandle(l, 1)
+			pushHeaderHandle(l, &res.Header, scope)
 			return 1
 		}},
-		{Name: "content_type", Signature: "() -> string", Summary: "Returns the response's Content-Type.", Function: func(l *lua.State) int {
-			res := lua.CheckUserData(l, 1, "res").(*http.Response)
+		{Name: "content_type", Signature: "() -> string", Summary: "Returns the response's Content-Type.", VM: VMBoth, Effect: EffectRead, Function: func(l *lua.State) int {
+			res, _ := checkResponseHandle(l, 1)
 			ct := res.Header.Get("Content-Type")
 			if ct == "" {
 				l.PushString("")
@@ -1318,8 +1377,8 @@ func responseReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 			}
 			return 1
 		}},
-		{Name: "cookie", Signature: "(name: string) -> cookie|nil", Summary: "Returns a specific cookie from the response.", Function: func(l *lua.State) int {
-			res := lua.CheckUserData(l, 1, "res").(*http.Response)
+		{Name: "cookie", Signature: "(name: string) -> cookie|nil", Summary: "Returns a specific cookie from the response.", VM: VMBoth, Effect: EffectRead, Function: func(l *lua.State) int {
+			res, _ := checkResponseHandle(l, 1)
 			name := lua.CheckString(l, 2)
 			for _, cookie := range res.Cookies() {
 				if cookie.Name == name {
@@ -1331,12 +1390,12 @@ func responseReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 			l.PushNil()
 			return 1
 		}},
-		{Name: "cookies", Signature: "() -> table", Summary: "Returns all cookies from the response.", Function: func(l *lua.State) int {
-			res := lua.CheckUserData(l, 1, "res").(*http.Response)
+		{Name: "cookies", Signature: "() -> table", Summary: "Returns all cookies from the response.", VM: VMBoth, Effect: EffectRead, Function: func(l *lua.State) int {
+			res, _ := checkResponseHandle(l, 1)
 			return pushCookies(l, res.Cookies())
 		}},
-		{Name: "metadata", Signature: "() -> table|nil", Summary: "Returns the response's metadata.", Function: func(l *lua.State) int {
-			res := lua.CheckUserData(l, 1, "res").(*http.Response)
+		{Name: "metadata", Signature: "() -> table|nil", Summary: "Returns the response's metadata.", VM: VMBoth, Effect: EffectRead, Function: func(l *lua.State) int {
+			res, _ := checkResponseHandle(l, 1)
 
 			if metadata, ok := core.MetadataFromContext(res.Request.Context()); ok {
 				util.DeepPush(l, metadata)
@@ -1346,11 +1405,10 @@ func responseReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 			l.PushNil()
 			return 1
 		}},
-		{Name: "request", Signature: "() -> req", Summary: "Returns the original request object associated with this response.", Function: func(l *lua.State) int {
-			res := lua.CheckUserData(l, 1, "res").(*http.Response)
+		{Name: "request", Signature: "() -> req", Summary: "Returns the original request object associated with this response.", VM: VMBoth, Effect: EffectRead, Function: func(l *lua.State) int {
+			res, scope := checkResponseHandle(l, 1)
 			if res.Request != nil {
-				l.PushUserData(requestOfResponse(res))
-				lua.SetMetaTableNamed(l, "req")
+				pushRequestHandle(l, requestOfResponse(res), scope)
 				return 1
 			}
 			l.PushNil()
@@ -1358,7 +1416,7 @@ func responseReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 		}},
 	}
 	toString := func(l *lua.State) int {
-		res := lua.CheckUserData(l, 1, "res").(*http.Response)
+		res, _ := checkResponseHandle(l, 1)
 
 		id := "unknown"
 		if val := res.Request.Context().Value(core.RequestIDKey); val != nil {
@@ -1387,16 +1445,16 @@ func responseReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 func RegisterResponseType(extension *Runtime) {
 	funcs, toString := responseReadOnlyMethods()
 	funcs = append(funcs,
-		APIFunction{Name: "set_status_code", Signature: "(code: number)", Summary: "Sets the response's status code.", Function: func(l *lua.State) int {
-			res := lua.CheckUserData(l, 1, "res").(*http.Response)
+		APIFunction{Name: "set_status_code", Signature: "(code: number)", Summary: "Sets the response's status code.", VM: VMHooks, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+			res, _ := checkResponseHandle(l, 1)
 			code := lua.CheckInteger(l, 2)
 
 			res.StatusCode = code
 			res.Status = fmt.Sprintf("%d %s", code, http.StatusText(code))
 			return 0
 		}},
-		APIFunction{Name: "set_body", Signature: "(body: string)", Summary: "Sets the response's body.", Function: func(l *lua.State) int {
-			res := lua.CheckUserData(l, 1, "res").(*http.Response)
+		APIFunction{Name: "set_body", Signature: "(body: string)", Summary: "Sets the response's body.", VM: VMHooks, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+			res, _ := checkResponseHandle(l, 1)
 			body := lua.CheckString(l, 2)
 
 			res.Body = io.NopCloser(bytes.NewBufferString(body))
@@ -1405,8 +1463,8 @@ func RegisterResponseType(extension *Runtime) {
 			res.ContentLength = int64(len(body))
 			return 0
 		}},
-		APIFunction{Name: "set_cookie", Signature: "(cookie: cookie)", Summary: "Adds or replaces a cookie in the response.", Function: func(l *lua.State) int {
-			res := lua.CheckUserData(l, 1, "res").(*http.Response)
+		APIFunction{Name: "set_cookie", Signature: "(cookie: cookie)", Summary: "Adds or replaces a cookie in the response.", VM: VMHooks, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+			res, _ := checkResponseHandle(l, 1)
 			newCookie := lua.CheckUserData(l, 2, "cookie").(*http.Cookie)
 
 			cookies := replaceCookie(res.Cookies(), newCookie)
@@ -1417,8 +1475,8 @@ func RegisterResponseType(extension *Runtime) {
 			}
 			return 0
 		}},
-		APIFunction{Name: "set_cookies", Signature: "(cookies: table)", Summary: "Replaces all cookies in the response.", Function: func(l *lua.State) int {
-			res := lua.CheckUserData(l, 1, "res").(*http.Response)
+		APIFunction{Name: "set_cookies", Signature: "(cookies: table)", Summary: "Replaces all cookies in the response.", VM: VMHooks, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+			res, _ := checkResponseHandle(l, 1)
 			cookies := cookiesArgument(l)
 
 			res.Header.Del("Set-Cookie")
@@ -1428,8 +1486,8 @@ func RegisterResponseType(extension *Runtime) {
 
 			return 0
 		}},
-		APIFunction{Name: "set_metadata", Signature: "(metadata: table)", Summary: "Replaces this extension's metadata on the response.", Function: func(l *lua.State) int {
-			res := lua.CheckUserData(l, 1, "res").(*http.Response)
+		APIFunction{Name: "set_metadata", Signature: "(metadata: table)", Summary: "Replaces this extension's metadata on the response.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectWrite, Function: func(l *lua.State) int {
+			res, _ := checkResponseHandle(l, 1)
 
 			metadata, ok := core.MetadataFromContext(res.Request.Context())
 			if !ok {
@@ -1437,35 +1495,49 @@ func RegisterResponseType(extension *Runtime) {
 				return 0
 			}
 
-			metadata[extension.MetadataSnapshot().Name] = dropNilMembers(checkMetadata(l, 2))
+			metadata[extension.metadataKey(l)] = dropNilMembers(checkMetadata(l, 2))
 			*res.Request = *core.ContextWithMetadata(res.Request, metadata)
 			return 0
 		}},
-		APIFunction{Name: "drop", Signature: "()", Summary: "Marks the response to be dropped by the proxy.", Function: func(l *lua.State) int {
-			res := lua.CheckUserData(l, 1, "res").(*http.Response)
+		APIFunction{Name: "set_highlight", Signature: "(highlight: integer|nil)", Summary: "Sets this pair's highlight (1 to 8) or clears it (nil), persisted atomically during capture.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectWrite, Function: func(l *lua.State) int {
+			res, scope := checkResponseHandle(l, 1)
+			if vm := vmFromLua(l); vm != nil && scope == nil {
+				lua.Errorf(l, "set_highlight is only valid on a proxied response")
+				return 0
+			}
+			if res.Request == nil {
+				lua.Errorf(l, "response missing request context")
+				return 0
+			}
+			h := checkHighlightArg(l, 2)
+			*res.Request = *core.ContextWithHighlight(res.Request, h)
+			return 0
+		}},
+		APIFunction{Name: "drop", Signature: "()", Summary: "Marks the response to be dropped by the proxy.", VM: VMHooks, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+			res, _ := checkResponseHandle(l, 1)
 			res.Request = core.ContextWithDropFlag(res.Request, true)
 			return 0
 		}},
-		APIFunction{Name: "skip", Signature: "()", Summary: "Forwards the response without running later extensions or Checkpoint. A skipped response is not stored.", Function: func(l *lua.State) int {
-			res := lua.CheckUserData(l, 1, "res").(*http.Response)
+		APIFunction{Name: "skip", Signature: "()", Summary: "Forwards the response without running later extensions or Checkpoint. A skipped response is not stored.", VM: VMHooks, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+			res, _ := checkResponseHandle(l, 1)
 			res.Request = core.ContextWithSkipFlag(res.Request, true)
 			return 0
 		}},
 	)
-	RegisterType(extension, "res", "An HTTP response, passed to processResponse and interceptResponse.", funcs, toString)
+	RegisterType(extension, "res", "An HTTP response, passed to the response hook or returned by RequestBuilder:send().", funcs, toString)
 }
 
 // RegisterRequestBuilderType registers the `RequestBuilder` type and its methods with the Lua state.
 // This allows Lua scripts to construct and send new HTTP requests from within an extension.
 func RegisterRequestBuilderType(extension *Runtime) {
 	var funcs []APIFunction
-	funcs = append(funcs, APIFunction{Name: "method", Signature: "() -> string", Summary: "Returns the request builder's method.", Function: func(l *lua.State) int {
+	funcs = append(funcs, APIFunction{Name: "method", Signature: "() -> string", Summary: "Returns the request builder's method.", VM: VMBoth, Permission: domain.PermissionNetwork, Effect: EffectPure, Function: func(l *lua.State) int {
 		builder := lua.CheckUserData(l, 1, "RequestBuilder").(*RequestBuilder)
 		l.PushString(builder.method)
 		return 1
 	}})
 
-	funcs = append(funcs, APIFunction{Name: "set_method", Signature: "(method: string) -> RequestBuilder", Summary: "Sets the request builder's method.", Function: func(l *lua.State) int {
+	funcs = append(funcs, APIFunction{Name: "set_method", Signature: "(method: string) -> RequestBuilder", Summary: "Sets the request builder's method.", VM: VMBoth, Permission: domain.PermissionNetwork, Effect: EffectPure, Function: func(l *lua.State) int {
 		builder := lua.CheckUserData(l, 1, "RequestBuilder").(*RequestBuilder)
 		method := lua.CheckString(l, 2)
 
@@ -1478,14 +1550,14 @@ func RegisterRequestBuilderType(extension *Runtime) {
 		return 1
 	}})
 
-	funcs = append(funcs, APIFunction{Name: "url", Signature: "() -> url", Summary: "Returns the request builder's URL object.", Function: func(l *lua.State) int {
+	funcs = append(funcs, APIFunction{Name: "url", Signature: "() -> url", Summary: "Returns the request builder's URL object.", VM: VMBoth, Permission: domain.PermissionNetwork, Effect: EffectPure, Function: func(l *lua.State) int {
 		builder := lua.CheckUserData(l, 1, "RequestBuilder").(*RequestBuilder)
 		l.PushUserData(builder.url)
 		lua.SetMetaTableNamed(l, "url")
 		return 1
 	}})
 
-	funcs = append(funcs, APIFunction{Name: "set_url", Signature: "(url: string|url) -> RequestBuilder", Summary: "Sets the request builder's URL.", Function: func(l *lua.State) int {
+	funcs = append(funcs, APIFunction{Name: "set_url", Signature: "(url: string|url) -> RequestBuilder", Summary: "Sets the request builder's URL.", VM: VMBoth, Permission: domain.PermissionNetwork, Effect: EffectPure, Function: func(l *lua.State) int {
 		builder := lua.CheckUserData(l, 1, "RequestBuilder").(*RequestBuilder)
 
 		if l.IsString(2) {
@@ -1503,7 +1575,7 @@ func RegisterRequestBuilderType(extension *Runtime) {
 			l.PushValue(1)
 			return 1
 		}
-		u := lua.CheckUserData(l, 2, "url").(*url.URL)
+		u, _ := checkURLHandle(l, 2)
 
 		newUrl := *u
 		builder.url = &newUrl
@@ -1511,35 +1583,35 @@ func RegisterRequestBuilderType(extension *Runtime) {
 		return 1
 	}})
 
-	funcs = append(funcs, APIFunction{Name: "body", Signature: "() -> string", Summary: "Returns the request builder's body.", Function: func(l *lua.State) int {
+	funcs = append(funcs, APIFunction{Name: "body", Signature: "() -> string", Summary: "Returns the request builder's body.", VM: VMBoth, Permission: domain.PermissionNetwork, Effect: EffectPure, Function: func(l *lua.State) int {
 		builder := lua.CheckUserData(l, 1, "RequestBuilder").(*RequestBuilder)
 		l.PushString(builder.body)
 		return 1
 	}})
 
-	funcs = append(funcs, APIFunction{Name: "set_body", Signature: "(body: string) -> RequestBuilder", Summary: "Sets the request builder's body.", Function: func(l *lua.State) int {
+	funcs = append(funcs, APIFunction{Name: "set_body", Signature: "(body: string) -> RequestBuilder", Summary: "Sets the request builder's body.", VM: VMBoth, Permission: domain.PermissionNetwork, Effect: EffectPure, Function: func(l *lua.State) int {
 		builder := lua.CheckUserData(l, 1, "RequestBuilder").(*RequestBuilder)
 		builder.body = lua.CheckString(l, 2)
 		l.PushValue(1)
 		return 1
 	}})
 
-	funcs = append(funcs, APIFunction{Name: "headers", Signature: "() -> header", Summary: "Returns the request builder's headers.", Function: func(l *lua.State) int {
+	funcs = append(funcs, APIFunction{Name: "headers", Signature: "() -> header", Summary: "Returns the request builder's headers.", VM: VMBoth, Permission: domain.PermissionNetwork, Effect: EffectPure, Function: func(l *lua.State) int {
 		builder := lua.CheckUserData(l, 1, "RequestBuilder").(*RequestBuilder)
 		l.PushUserData(&builder.headers)
 		lua.SetMetaTableNamed(l, "header")
 		return 1
 	}})
 
-	funcs = append(funcs, APIFunction{Name: "set_headers", Signature: "(headers: header) -> RequestBuilder", Summary: "Sets the request builder's headers.", Function: func(l *lua.State) int {
+	funcs = append(funcs, APIFunction{Name: "set_headers", Signature: "(headers: header) -> RequestBuilder", Summary: "Sets the request builder's headers.", VM: VMBoth, Permission: domain.PermissionNetwork, Effect: EffectPure, Function: func(l *lua.State) int {
 		builder := lua.CheckUserData(l, 1, "RequestBuilder").(*RequestBuilder)
-		header := lua.CheckUserData(l, 2, "header").(*http.Header)
+		header, _ := checkHeaderHandle(l, 2)
 		builder.headers = header.Clone()
 		l.PushValue(1)
 		return 1
 	}})
 
-	funcs = append(funcs, APIFunction{Name: "add_header", Signature: "(name: string, value: string) -> RequestBuilder", Summary: "Adds a header to the request builder.", Function: func(l *lua.State) int {
+	funcs = append(funcs, APIFunction{Name: "add_header", Signature: "(name: string, value: string) -> RequestBuilder", Summary: "Adds a header to the request builder.", VM: VMBoth, Permission: domain.PermissionNetwork, Effect: EffectPure, Function: func(l *lua.State) int {
 		builder := lua.CheckUserData(l, 1, "RequestBuilder").(*RequestBuilder)
 		name := lua.CheckString(l, 2)
 		value := lua.CheckString(l, 3)
@@ -1554,12 +1626,12 @@ func RegisterRequestBuilderType(extension *Runtime) {
 		return 1
 	}})
 
-	funcs = append(funcs, APIFunction{Name: "cookies", Signature: "() -> table", Summary: "Returns the request builder's cookies.", Function: func(l *lua.State) int {
+	funcs = append(funcs, APIFunction{Name: "cookies", Signature: "() -> table", Summary: "Returns the request builder's cookies.", VM: VMBoth, Permission: domain.PermissionNetwork, Effect: EffectPure, Function: func(l *lua.State) int {
 		builder := lua.CheckUserData(l, 1, "RequestBuilder").(*RequestBuilder)
 		return pushCookies(l, builder.cookies)
 	}})
 
-	funcs = append(funcs, APIFunction{Name: "set_cookie", Signature: "(cookie: cookie) -> RequestBuilder", Summary: "Adds or replaces a cookie in the request builder.", Function: func(l *lua.State) int {
+	funcs = append(funcs, APIFunction{Name: "set_cookie", Signature: "(cookie: cookie) -> RequestBuilder", Summary: "Adds or replaces a cookie in the request builder.", VM: VMBoth, Permission: domain.PermissionNetwork, Effect: EffectPure, Function: func(l *lua.State) int {
 		builder := lua.CheckUserData(l, 1, "RequestBuilder").(*RequestBuilder)
 		c := lua.CheckUserData(l, 2, "cookie").(*http.Cookie)
 
@@ -1569,7 +1641,7 @@ func RegisterRequestBuilderType(extension *Runtime) {
 		l.PushValue(1)
 		return 1
 	}})
-	funcs = append(funcs, APIFunction{Name: "set_cookies", Signature: "(cookies: table) -> RequestBuilder", Summary: "Replaces all cookies in the request builder.", Function: func(l *lua.State) int {
+	funcs = append(funcs, APIFunction{Name: "set_cookies", Signature: "(cookies: table) -> RequestBuilder", Summary: "Replaces all cookies in the request builder.", VM: VMBoth, Permission: domain.PermissionNetwork, Effect: EffectPure, Function: func(l *lua.State) int {
 		builder := lua.CheckUserData(l, 1, "RequestBuilder").(*RequestBuilder)
 		builder.cookies = cookiesArgument(l)
 		for i, c := range builder.cookies {
@@ -1581,13 +1653,13 @@ func RegisterRequestBuilderType(extension *Runtime) {
 		return 1
 	}})
 
-	funcs = append(funcs, APIFunction{Name: "metadata", Signature: "() -> table", Summary: "Returns the request builder's metadata.", Function: func(l *lua.State) int {
+	funcs = append(funcs, APIFunction{Name: "metadata", Signature: "() -> table", Summary: "Returns the request builder's metadata.", VM: VMBoth, Permission: domain.PermissionNetwork, Effect: EffectPure, Function: func(l *lua.State) int {
 		builder := lua.CheckUserData(l, 1, "RequestBuilder").(*RequestBuilder)
 		util.DeepPush(l, builder.metadata)
 		return 1
 	}})
 
-	funcs = append(funcs, APIFunction{Name: "set_metadata", Signature: "(metadata: table) -> RequestBuilder", Summary: "Sets the request builder's metadata.", Function: func(l *lua.State) int {
+	funcs = append(funcs, APIFunction{Name: "set_metadata", Signature: "(metadata: table) -> RequestBuilder", Summary: "Sets the request builder's metadata.", VM: VMBoth, Permission: domain.PermissionNetwork, Effect: EffectPure, Function: func(l *lua.State) int {
 		builder := lua.CheckUserData(l, 1, "RequestBuilder").(*RequestBuilder)
 
 		builder.metadata = checkMetadata(l, 2)
@@ -1595,7 +1667,7 @@ func RegisterRequestBuilderType(extension *Runtime) {
 		return 1
 	}})
 
-	funcs = append(funcs, APIFunction{Name: "send", Signature: "() -> res|nil, string|nil", Summary: "Sends the request and waits for the response. On failure, returns nil and an error message.", Function: func(l *lua.State) int {
+	funcs = append(funcs, APIFunction{Name: "send", Signature: "() -> res|nil, string|nil", Summary: "Sends the request and waits for the response. On failure, returns nil and an error message.", VM: VMRoutes, Permission: domain.PermissionNetwork, Effect: EffectNetwork, Function: func(l *lua.State) int {
 		builder := lua.CheckUserData(l, 1, "RequestBuilder").(*RequestBuilder)
 
 		if builder.method == "" || builder.url.String() == "" {
@@ -1603,12 +1675,19 @@ func RegisterRequestBuilderType(extension *Runtime) {
 			return 0
 		}
 
-		req, err := http.NewRequestWithContext(extension.executionContext, builder.method, builder.url.String(), strings.NewReader(builder.body))
+		nextChain := extension.nextSenderChain(l)
+		if len(nextChain) > core.MaxExtensionChainDepth {
+			lua.Errorf(l, "extension sender chain depth exceeds maximum of %d", core.MaxExtensionChainDepth)
+			return 0
+		}
+
+		reqCtx := core.WithExtensionOrigin(extension.currentContext(l))
+		req, err := http.NewRequestWithContext(reqCtx, builder.method, builder.url.String(), strings.NewReader(builder.body))
 		if err != nil {
 			lua.Errorf(l, "creating new request : %s", err.Error())
 			return 0
 		}
-		if err := builder.prepare(req, extension.Data.ID.String()); err != nil {
+		if err := builder.prepare(req, extension.currentInstallationID(l).String(), nextChain); err != nil {
 			l.PushNil()
 			l.PushString(err.Error())
 			return 2
@@ -1636,29 +1715,52 @@ func RegisterRequestBuilderType(extension *Runtime) {
 		return 2
 	}})
 
-	funcs = append(funcs, APIFunction{Name: "send_async", Signature: "(callback?: function)", Summary: "Sends the request without waiting. The callback receives the response and nil, or nil and an error message.", Function: func(l *lua.State) int {
+	funcs = append(funcs, APIFunction{Name: "send_async", Signature: "(callback?: function)", Summary: "Sends the request without waiting (capped at 32 concurrent in-flight requests per extension). The callback receives the response and nil, or nil and an error message.", VM: VMBoth, Permission: domain.PermissionNetwork, Effect: EffectNetwork, Function: func(l *lua.State) int {
 		builder := lua.CheckUserData(l, 1, "RequestBuilder").(*RequestBuilder)
 
 		if builder.method == "" || builder.url.String() == "" {
 			lua.Errorf(l, "method and url must be set before sending the request")
 			return 0
 		}
+		if !l.IsNoneOrNil(2) && !l.IsFunction(2) {
+			lua.ArgumentError(l, 2, "expected function")
+			return 0
+		}
+
+		nextChain := extension.nextSenderChain(l)
+		if len(nextChain) > core.MaxExtensionChainDepth {
+			lua.Errorf(l, "extension sender chain depth exceeds maximum of %d", core.MaxExtensionChainDepth)
+			return 0
+		}
+
+		vm := vmFromLua(l)
+		if !extension.tryAcquireAsyncSlot(vm) {
+			lua.Errorf(l, "too many concurrent send_async requests (limit %d)", MaxConcurrentAsyncRequests)
+			return 0
+		}
 
 		var callbackKey string
-		if l.IsFunction(2) {
+		if l.IsFunction(2) && vm != nil && vm.gen != nil {
 			callbackKey = fmt.Sprintf("marasi_cb_%d", atomic.AddUint64(&globalCallbackCounter, 1))
 			l.PushValue(2)
 			l.SetField(lua.RegistryIndex, callbackKey)
 		}
 
 		ctx := extension.parentExecutionContext()
+		if vm != nil && vm.gen != nil && vm.gen.ctx != nil {
+			ctx = vm.gen.ctx
+		}
 		if ctx == nil {
 			ctx = context.Background()
 		}
+		logSource := ExtensionLogSourceHook
+		if vm != nil && vm.kind == VMRoutes {
+			logSource = ExtensionLogSourceRoute
+		}
 		// Built now, so later changes to the builder do not reach it.
-		req, err := http.NewRequestWithContext(ctx, builder.method, builder.url.String(), strings.NewReader(builder.body))
+		req, err := http.NewRequestWithContext(core.WithExtensionOrigin(ctx), builder.method, builder.url.String(), strings.NewReader(builder.body))
 		if err == nil {
-			err = builder.prepare(req, extension.Data.ID.String())
+			err = builder.prepare(req, extension.currentInstallationID(l).String(), nextChain)
 		}
 		client := builder.client
 		release := func() {}
@@ -1668,6 +1770,7 @@ func RegisterRequestBuilderType(extension *Runtime) {
 		extension.asyncExecutions.Add(1)
 
 		go func() {
+			defer extension.releaseAsyncSlot(vm)
 			defer extension.asyncExecutions.Done()
 			defer release()
 			var resp *http.Response
@@ -1678,8 +1781,7 @@ func RegisterRequestBuilderType(extension *Runtime) {
 				defer resp.Body.Close()
 			}
 			if err == nil && callbackKey != "" {
-				// Read the body before taking Mu: every hook of the
-				// extension waits for Mu.
+				// Read the body before taking the VM lock.
 				bodyBytes, readErr := io.ReadAll(resp.Body)
 				if readErr != nil {
 					err = fmt.Errorf("reading body: %w", readErr)
@@ -1689,14 +1791,30 @@ func RegisterRequestBuilderType(extension *Runtime) {
 			}
 
 			if callbackKey != "" {
-				extension.Mu.Lock()
-				defer extension.Mu.Unlock()
-				// A Reload replaced the state that registered the
-				// callback: the source that asked for it is gone.
-				if ctx.Err() != nil || l != extension.LuaState {
+				if vm == nil || vm.gen == nil {
 					return
 				}
-				defer extension.beginExecution(ctx)()
+				// send_async concurrency is already bounded by MaxConcurrentAsyncRequests (32);
+				// bypass the 16-waiter RPC queue so simultaneous completions never drop callbacks.
+				unlock, lockErr := vm.lock.acquireUnbounded(ctx, contextDone(vm.gen.ctx))
+				if lockErr != nil {
+					return
+				}
+				defer unlock()
+				defer func() {
+					l.PushNil()
+					l.SetField(lua.RegistryIndex, callbackKey)
+				}()
+				if ctx.Err() != nil || extension.currentGeneration() != vm.gen {
+					return
+				}
+				budget := extension.routesBudget()
+				if vm.kind == VMHooks {
+					budget = extension.hooksBudget()
+				}
+				cbCtx, cbCancel := context.WithTimeout(core.WithExtensionChain(ctx, nextChain), budget)
+				defer cbCancel()
+				defer extension.beginVMExecution(cbCtx, vm, false)()
 
 				top := l.Top()
 				defer l.SetTop(top)
@@ -1713,23 +1831,25 @@ func RegisterRequestBuilderType(extension *Runtime) {
 						l.PushNil()
 					}
 
-					if callErr := l.ProtectedCall(2, 0, 0); callErr != nil {
-						callErr = popLuaError(l, callErr)
-						// A callback the closing project interrupted did not fail.
-						if ctx.Err() == nil {
-							extension.logCallbackError(callErr)
-						}
+					var callbackErr error
+					callErr := l.ProtectedCall(2, 0, 0)
+					wasInterrupted := (vm != nil && vm.active != nil && vm.active.interrupted) || (cbCtx != nil && cbCtx.Err() != nil)
+					if callErr != nil {
+						callbackErr = popLuaError(l, callErr)
+					} else if wasInterrupted && ctx.Err() == nil && cbCtx != nil {
+						callbackErr = cbCtx.Err()
+					}
+					// A callback the closing or reloading extension interrupted did not fail.
+					if callbackErr != nil && ctx.Err() == nil {
+						extension.logCallbackError(logSource, callbackErr)
 					}
 				}
-
-				l.PushNil()
-				l.SetField(lua.RegistryIndex, callbackKey)
 			}
 		}()
 		return 0
 	}})
 
-	RegisterType(extension, "RequestBuilder", "Builds and sends a new HTTP request, from marasi:builder().", funcs, func(l *lua.State) int {
+	RegisterType(extension, "RequestBuilder", "Builds and sends a new HTTP request, from marasi:request_builder().", funcs, func(l *lua.State) int {
 		rb := lua.CheckUserData(l, 1, "RequestBuilder").(*RequestBuilder)
 
 		var cookies []string

@@ -183,7 +183,7 @@ func TestProxy_DeleteLaunchpadRefusesPendingLaunch(t *testing.T) {
 	t.Run("should refuse while a launch whose pair is not written yet is pending from it", func(t *testing.T) {
 		h := startLaunchHarness(t)
 		origin := startLaunchOrigin(t)
-		h.blockingWorkshop(t, `function processRequest(request) while true do end end`)
+		h.blockingWorkshop(t, `return { request = function(request) while true do end end }`)
 		id, err := h.proxy.Launch(rawGet(origin.Server, "/hooked"), h.launchpadID.String(), false)
 		if err != nil {
 			t.Fatalf("Launch() returned unexpected error: %v", err)

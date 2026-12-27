@@ -215,7 +215,7 @@ func TestProxyErrorResponse_NoResponseFromOrigin(t *testing.T) {
 
 	t.Run("should keep the 502 from extensions and Checkpoint", func(t *testing.T) {
 		h := startProxyErrorHarness(t, WithDefaultModifierPipeline())
-		updateExtension(t, h.proxy, "workshop", `function processResponse(response) response:headers():set("X-Workshop", "saw") end`)
+		updateExtension(t, h.proxy, "workshop", `return { response = function(response) response:headers():set("X-Workshop", "saw") end }`)
 		updateExtension(t, h.proxy, "checkpoint", `function interceptResponse(response) return true end`)
 		address := closedAddress(t)
 
@@ -317,7 +317,7 @@ func TestProxyErrorResponse_GoModifierError(t *testing.T) {
 
 	t.Run("should let an ordinary Lua error fail open", func(t *testing.T) {
 		h := startProxyErrorHarness(t, WithDefaultModifierPipeline())
-		updateExtension(t, h.proxy, "workshop", `function processRequest(request) error("the script broke") end`)
+		updateExtension(t, h.proxy, "workshop", `return { request = function(request) error("the script broke") end }`)
 
 		res, body := h.get(t, h.originAddress(), "/lua")
 
