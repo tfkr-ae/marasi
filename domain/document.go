@@ -249,4 +249,9 @@ type DocumentRepository interface {
 	UpdateDocument(owner DocumentOwner, id uuid.UUID, input DocumentUpdate) (Document, error)
 	RenameDocument(owner DocumentOwner, id uuid.UUID, input DocumentRename) (DocumentMetadata, error)
 	DeleteDocument(owner DocumentOwner, id uuid.UUID) (DocumentMetadata, error)
+	ListDocumentAttachments(owner DocumentOwner, documentID uuid.UUID) ([]DocumentAttachmentMetadata, error)
+	CreateDocumentAttachment(owner DocumentOwner, documentID uuid.UUID, input DocumentAttachmentCreate) (DocumentAttachmentChange, error)
+	GetDocumentAttachmentMetadata(owner DocumentOwner, documentID, attachmentID uuid.UUID) (DocumentAttachmentMetadata, error)
+	GetDocumentAttachment(owner DocumentOwner, documentID, attachmentID uuid.UUID) (DocumentAttachment, error)
+	DeleteDocumentAttachment(owner DocumentOwner, documentID, attachmentID uuid.UUID) (DocumentAttachmentChange, error)
 }
