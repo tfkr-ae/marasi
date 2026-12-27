@@ -7,12 +7,25 @@ import (
 	"github.com/tfkr-ae/marasi/extensions"
 )
 
-// extensionLogEvent is the JSON body of an extension.log SSE event.
+// extensionEvent is the JSON body of a live-only extension.event SSE frame.
+type extensionEvent struct {
+	ID        uuid.UUID `json:"id"`
+	PackageID string    `json:"package_id,omitempty"`
+	Name      string    `json:"name"`
+	Event     string    `json:"event"`
+	Payload   any       `json:"payload"`
+	Time      time.Time `json:"time"`
+}
+
+// extensionLogEvent is the JSON body of a live-only extension.log SSE frame.
 type extensionLogEvent struct {
-	ID   uuid.UUID `json:"id"`   // extension UUID
-	Name string    `json:"name"` // extension name
-	Time time.Time `json:"time"` // when the extension printed the line
-	Text string    `json:"text"` // the printed line
+	ID        uuid.UUID `json:"id"`                   // extension UUID
+	PackageID string    `json:"package_id,omitempty"` // package ID for packaged extensions
+	Name      string    `json:"name"`                 // extension name
+	Time      time.Time `json:"time"`                 // when the log entry was created
+	Level     string    `json:"level"`                // "info", "warn", or "error"
+	Source    string    `json:"source"`               // "print", "hook", or "route"
+	Text      string    `json:"text"`                 // log message (capped at 8 KiB)
 }
 
 // extensionGUIRenderedEvent is the JSON body of an extension.gui.rendered SSE event.
@@ -48,7 +61,40 @@ func (l *listenerLifecycle) ExtensionEvents(runtime *extensions.Runtime) error {
 	err := extensions.ExtensionWithLogHandler(func(entry extensions.ExtensionLog) error {
 		data := runtime.MetadataSnapshot()
 		if data.Enabled {
-			l.events.publish("extension.log", extensionLogEvent{ID: id, Name: data.Name, Time: entry.Time, Text: entry.Text})
+			var packageID string
+			if data.PackageID != nil {
+				packageID = *data.PackageID
+			}
+			l.events.publishExtensionLive(id, "extension.log", extensionLogEvent{
+				ID:        id,
+				PackageID: packageID,
+				Name:      data.Name,
+				Time:      entry.Time,
+				Level:     entry.Level,
+				Source:    entry.Source,
+				Text:      entry.Text,
+			})
+		}
+		return nil
+	})(runtime)
+	if err != nil {
+		return err
+	}
+	err = extensions.ExtensionWithEmitHandler(func(eventName string, payload any) error {
+		data := runtime.MetadataSnapshot()
+		if data.Enabled {
+			var packageID string
+			if data.PackageID != nil {
+				packageID = *data.PackageID
+			}
+			l.events.publishExtensionLive(id, "extension.event", extensionEvent{
+				ID:        id,
+				PackageID: packageID,
+				Name:      data.Name,
+				Event:     eventName,
+				Payload:   payload,
+				Time:      time.Now().UTC(),
+			})
 		}
 		return nil
 	})(runtime)

@@ -111,6 +111,9 @@ func (m *mockExtensionRepo) ReattachPackageExtension(extension *domain.Extension
 func (m *mockExtensionRepo) GetExtensionFiles(extensionID uuid.UUID) ([]domain.ExtensionFile, error) {
 	return nil, nil
 }
+func (m *mockExtensionRepo) GetExtensionFile(extensionID uuid.UUID, path string) (*domain.ExtensionFile, error) {
+	return nil, nil
+}
 func (m *mockExtensionRepo) HasExtensionFiles(extensionID uuid.UUID) (bool, error) {
 	return false, nil
 }

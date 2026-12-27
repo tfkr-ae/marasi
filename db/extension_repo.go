@@ -411,6 +411,17 @@ func (repo *Repository) GetExtensionFiles(extensionID uuid.UUID) ([]domain.Exten
 	return files, nil
 }
 
+// GetExtensionFile implements domain.ExtensionRepository.
+func (repo *Repository) GetExtensionFile(extensionID uuid.UUID, path string) (*domain.ExtensionFile, error) {
+	var row dbExtensionFile
+	if err := repo.reader.Get(&row, `SELECT extension_id, path, kind, content, mime_type, size_bytes
+		FROM extension_files WHERE extension_id = ? AND path = ?`, extensionID, path); err != nil {
+		return nil, fmt.Errorf("fetching extension file %q for %s: %w", path, extensionID, err)
+	}
+	file := toDomainExtensionFile(row)
+	return &file, nil
+}
+
 // HasExtensionFiles implements domain.ExtensionRepository.
 func (repo *Repository) HasExtensionFiles(extensionID uuid.UUID) (bool, error) {
 	var count int

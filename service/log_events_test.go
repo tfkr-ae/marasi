@@ -116,8 +116,8 @@ function store_proxy_log() marasi:log("stored from Lua", "WARN") end`,
 	if err := runtime.CallFunction("print_only"); err != nil {
 		t.Fatalf("printing extension log: %v", err)
 	}
-	if len(runtime.Logs) != 1 || runtime.Logs[0].Text != "extension print" {
-		t.Fatalf("extension print was not captured: %+v", runtime.Logs)
+	if logs := runtime.LogSnapshot(); len(logs) != 1 || logs[0].Text != "extension print" {
+		t.Fatalf("extension print was not captured: %+v", logs)
 	}
 	if !strings.Contains(instanceLog.String(), "instance operational line") {
 		t.Fatalf("instance log line was not written: %q", instanceLog.String())
@@ -369,14 +369,21 @@ print("second")`); err != nil {
 			t.Fatalf("\nwanted:\n2 print lines\ngot:\n%+v", logs)
 		}
 		for _, entry := range logs {
-			want := map[string]any{"id": runtime.Data.ID.String(), "name": "workshop", "time": entry.Time.Format(time.RFC3339Nano), "text": entry.Text}
-			event := nextHTTPServiceEvent(t, reader)
-			var got map[string]any
-			if err := json.Unmarshal(event.data, &got); err != nil {
-				t.Fatalf("decoding %s: %v", event.name, err)
+			want := map[string]any{
+				"id":     runtime.Data.ID.String(),
+				"name":   "workshop",
+				"time":   entry.Time.Format(time.RFC3339Nano),
+				"level":  extensions.ExtensionLogLevelInfo,
+				"source": extensions.ExtensionLogSourcePrint,
+				"text":   entry.Text,
 			}
-			if event.name != "extension.log" || !reflect.DeepEqual(got, want) {
-				t.Fatalf("\nwanted:\nextension.log %v\ngot:\n%s %v", want, event.name, got)
+			frame := readStreamFrame(t, reader)
+			var got map[string]any
+			if err := json.Unmarshal([]byte(frame.data), &got); err != nil {
+				t.Fatalf("decoding %s: %v", frame.name, err)
+			}
+			if frame.id != "" || frame.name != "extension.log" || !reflect.DeepEqual(got, want) {
+				t.Fatalf("\nwanted:\nlive extension.log (no id) %v\ngot:\nid=%q %s %v", want, frame.id, frame.name, got)
 			}
 		}
 	})
