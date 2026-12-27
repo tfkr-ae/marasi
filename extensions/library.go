@@ -136,7 +136,7 @@ func registerMarasiLibrary(extension *Runtime, proxy ProxyService, packaged bool
 				builder := NewRequestBuilder(client)
 
 				if nargs >= 2 {
-					if hookReq, ok := l.ToUserData(2).(*Request); ok {
+					if hookReq, ok := tryRequestHandle(l, 2); ok {
 						req := hookReq.Request
 						builder.method = req.Method
 

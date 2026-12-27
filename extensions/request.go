@@ -20,6 +20,10 @@ type Request struct {
 	Drop bool
 	// Skip is set when the hook asked for the request to be skipped.
 	Skip bool
+	// Highlight is an optional highlight (1..8) set by the hook, or nil when
+	// cleared or unset. HighlightSet is true whenever set_highlight was called.
+	Highlight    *int
+	HighlightSet bool
 
 	// ofResponse is set for the request a response hook reached through
 	// res:request(). Its flags are still kept in the request context, which
@@ -48,5 +52,19 @@ func (req *Request) skip() {
 	req.Skip = true
 	if req.ofResponse {
 		*req.Request = *core.ContextWithSkipFlag(req.Request, true)
+	}
+}
+
+// setHighlight records an optional capture-time highlight (1..8 or nil to clear).
+func (req *Request) setHighlight(h *int) {
+	if h != nil {
+		v := *h
+		req.Highlight = &v
+	} else {
+		req.Highlight = nil
+	}
+	req.HighlightSet = true
+	if req.ofResponse && req.Request != nil {
+		*req.Request = *core.ContextWithHighlight(req.Request, h)
 	}
 }

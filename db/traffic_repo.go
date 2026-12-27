@@ -331,6 +331,11 @@ func (repo *Repository) InsertRequest(req *domain.ProxyRequest) error {
 		if err := insertPairNumber(tx, req.ID, req.Number); err != nil {
 			return err
 		}
+		if req.HighlightSet || req.Highlight != nil {
+			if err := applyCaptureHighlight(tx, req.ID, req.Highlight); err != nil {
+				return err
+			}
+		}
 		if _, ok := req.Metadata[interceptedKey]; ok {
 			if err := syncIntercepted(tx, req.ID); err != nil {
 				return err
@@ -394,6 +399,11 @@ func (repo *Repository) InsertResponse(resp *domain.ProxyResponse) error {
 		}
 		if _, ok := resp.Metadata[interceptedKey]; ok {
 			if err := syncIntercepted(tx, resp.ID); err != nil {
+				return err
+			}
+		}
+		if resp.HighlightSet || resp.Highlight != nil {
+			if err := applyCaptureHighlight(tx, resp.ID, resp.Highlight); err != nil {
 				return err
 			}
 		}

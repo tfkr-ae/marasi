@@ -178,7 +178,9 @@ func (extension *Runtime) Cancel() {
 // GUI/WebComponent state.
 func (extension *Runtime) UnloadVM() {
 	extension.Cancel()
+	extension.reloadMu.Lock()
 	extension.unloadGeneration()
+	extension.reloadMu.Unlock()
 	extension.WaitExecution()
 	extension.Mu.Lock()
 	extension.LuaState = nil
@@ -225,6 +227,17 @@ func (extension *Runtime) currentInstallationID(l *lua.State) uuid.UUID {
 		return extension.Data.ID
 	}
 	return uuid.Nil
+}
+
+func (extension *Runtime) metadataKey(l *lua.State) string {
+	if vm := vmFromLua(l); vm != nil && vm.gen != nil && vm.gen.packageID != "" {
+		return vm.gen.packageID
+	}
+	snap := extension.MetadataSnapshot()
+	if snap.PackageID != nil && *snap.PackageID != "" {
+		return *snap.PackageID
+	}
+	return snap.Name
 }
 
 func (extension *Runtime) currentState(l *lua.State) *ExtensionState {
@@ -612,10 +625,16 @@ func (extension *Runtime) ShouldInterceptWebSocketMessage(message *marasiws.Mess
 // CallWebSocketMessageHandler calls the WebSocket message hook in the Lua
 // runtime, passing the live WebSocket message to be processed by the extension.
 func (extension *Runtime) CallWebSocketMessageHandler(message *marasiws.Message) error {
+	return extension.CallWebSocketMessageHandlerContext(context.Background(), message)
+}
+
+// CallWebSocketMessageHandlerContext calls the WebSocket message hook in the
+// Lua runtime under ctx.
+func (extension *Runtime) CallWebSocketMessageHandlerContext(ctx context.Context, message *marasiws.Message) error {
 	if extension.Data != nil && extension.Data.IsPackage() {
-		return extension.callPackagedHook(context.Background(), domain.ExtensionHookWSMessage, "wsmsg", message)
+		return extension.callPackagedHook(ctx, domain.ExtensionHookWSMessage, "wsmsg", message)
 	}
-	_, err := extension.callHook(context.Background(), hookProcessWebSocketMessage, "processWebSocketMessage", "wsmsg", message)
+	_, err := extension.callHook(ctx, hookProcessWebSocketMessage, "processWebSocketMessage", "wsmsg", message)
 	return err
 }
 
@@ -632,10 +651,14 @@ func (extension *Runtime) CallResponseHandler(res *http.Response) error {
 // CallRequestHandler calls the request hook in the Lua runtime,
 // passing the HTTP request to be processed by the extension.
 func (extension *Runtime) CallRequestHandler(req *Request) error {
-	if extension.Data != nil && extension.Data.IsPackage() {
-		return extension.callPackagedHook(req.Request.Context(), domain.ExtensionHookRequest, "req", req)
+	ctx := context.Background()
+	if req != nil && req.Request != nil {
+		ctx = req.Request.Context()
 	}
-	_, err := extension.callHook(req.Request.Context(), hookProcessRequest, "processRequest", "req", req)
+	if extension.Data != nil && extension.Data.IsPackage() {
+		return extension.callPackagedHook(ctx, domain.ExtensionHookRequest, "req", req)
+	}
+	_, err := extension.callHook(ctx, hookProcessRequest, "processRequest", "req", req)
 	return err
 }
 

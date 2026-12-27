@@ -679,6 +679,31 @@ func TestEventBroadcaster(t *testing.T) {
 		}
 	})
 
+	t.Run("should carry optional highlight on traffic.request and traffic.response and omit it when nil", func(t *testing.T) {
+		broadcaster := newEventBroadcaster()
+		subscriber := broadcaster.subscribe()
+		defer broadcaster.unsubscribe(subscriber)
+
+		h3, h6 := 3, 6
+		broadcaster.publishRequest(domain.ProxyRequest{Path: "/a", Highlight: &h3})
+		broadcaster.publishRequest(domain.ProxyRequest{Path: "/b"})
+		broadcaster.publishResponse(domain.ProxyResponse{StatusCode: 200, Highlight: &h6})
+		broadcaster.publishResponse(domain.ProxyResponse{StatusCode: 200})
+
+		if got := string((<-subscriber.events).data); !strings.Contains(got, `"highlight":3`) {
+			t.Fatalf("\nwanted:\n\"highlight\":3\ngot:\n%s", got)
+		}
+		if got := string((<-subscriber.events).data); strings.Contains(got, `"highlight"`) {
+			t.Fatalf("\nwanted:\nno highlight\ngot:\n%s", got)
+		}
+		if got := string((<-subscriber.events).data); !strings.Contains(got, `"highlight":6`) {
+			t.Fatalf("\nwanted:\n\"highlight\":6\ngot:\n%s", got)
+		}
+		if got := string((<-subscriber.events).data); strings.Contains(got, `"highlight"`) {
+			t.Fatalf("\nwanted:\nno highlight\ngot:\n%s", got)
+		}
+	})
+
 	t.Run("should send one encoding to multiple subscribers in publication order", func(t *testing.T) {
 		broadcaster := newEventBroadcaster()
 		first := broadcaster.subscribe()

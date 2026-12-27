@@ -112,6 +112,22 @@ func hookInterrupted(ctx context.Context, extension *extensions.Runtime) bool {
 	return ctx.Err() != nil
 }
 
+// hookShouldFailClosed reports whether a failed hook should drop the pair or
+// message. For packaged extensions (amending 2026-10-09-interrupted-hooks-fail-closed.md),
+// timeout or context interruption fails open when holding only hooks:read and
+// fails closed when holding hooks:write; ordinary Lua runtime errors fail open.
+// Legacy single-file extensions keep the prior interrupted-fail-closed check.
+func hookShouldFailClosed(ctx context.Context, extension *extensions.Runtime, err error) bool {
+	var interrupted *extensions.HookInterruptedError
+	if errors.As(err, &interrupted) {
+		return interrupted.FailClosed
+	}
+	if extension != nil && extension.Data != nil && extension.Data.IsPackage() {
+		return false
+	}
+	return hookInterrupted(ctx, extension)
+}
+
 // checkpointLogOptions attaches the pair's request_id in log context without an
 // extension_id, because Checkpoint is not an Extension.
 func checkpointLogOptions(requestID uuid.UUID) []func(*domain.Log) error {
@@ -281,10 +297,19 @@ func ExtensionsRequestModifier(proxy *Proxy, pair *Pair) error {
 		if ext.MetadataSnapshot().Enabled && pair.ExtensionID != ext.Data.ID && ext.HasVM() {
 			hookReq := hookRequest(pair)
 			err := ext.CallRequestHandler(hookReq)
+			if hookReq.HighlightSet {
+				pair.RequestHighlightSet = true
+				if hookReq.Highlight != nil {
+					v := *hookReq.Highlight
+					pair.RequestHighlight = &v
+				} else {
+					pair.RequestHighlight = nil
+				}
+			}
 			pair.OutOfScope = pair.OutOfScope || hookReq.Skip
 			if err != nil {
 				proxy.WriteLog("ERROR", fmt.Sprintf("Running processRequest : %s", err.Error()), core.LogWithExtensionID(ext.Data.ID))
-				if hookInterrupted(pair.Context(), ext) {
+				if hookShouldFailClosed(pair.Context(), ext, err) {
 					pair.Drop()
 					return nil
 				}
@@ -507,7 +532,7 @@ func processWebSocketMessageExtensions(proxy *Proxy, message *marasiws.Message) 
 				fmt.Sprintf("Running processWebSocketMessage : %s", err.Error()),
 				core.LogWithExtensionID(extension.Data.ID),
 			)
-			if hookInterrupted(context.Background(), extension) {
+			if hookShouldFailClosed(context.Background(), extension, err) {
 				message.Dropped = true
 			}
 		}
@@ -817,6 +842,10 @@ func callResponseHook(pair *Pair, hook func(*http.Response) error) (responseHook
 	if metadata, ok := core.MetadataFromContext(ctx); ok {
 		pair.Metadata = metadata
 	}
+	if highlight, changed := core.HighlightFromContext(ctx); changed {
+		pair.ResponseHighlightSet = true
+		pair.ResponseHighlight = highlight
+	}
 	var marks responseHookMarks
 	marks.dropped, _ = core.DroppedFlagFromContext(ctx)
 	marks.skipped, _ = core.SkipFlagFromContext(ctx)
@@ -839,7 +868,7 @@ func ExtensionsResponseModifier(proxy *Proxy, pair *Pair) error {
 			marks, err := callResponseHook(pair, ext.CallResponseHandler)
 			if err != nil {
 				proxy.WriteLog("ERROR", fmt.Sprintf("Running processResponse : %s", err.Error()), core.LogWithExtensionID(ext.Data.ID))
-				if hookInterrupted(pair.Context(), ext) {
+				if hookShouldFailClosed(pair.Context(), ext, err) {
 					pair.Drop()
 					return nil
 				}
