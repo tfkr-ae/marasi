@@ -451,6 +451,14 @@ func New(name string, logger *slog.Logger, options ...Option) (*DB, error) {
 	reporter := &migrationReporter{progress: settings.migrationProgress}
 	var applied []string
 	if seeded {
+		// emptyDBTemplate carries the project_id minted when the template was
+		// built once per process; replace it so every seeded project gets its
+		// own persistent UUIDv7.
+		if _, err := mintProjectID(writer); err != nil {
+			writer.Close()
+			dbLogger.Error("Failed to assign project id", "error", err)
+			return nil, err
+		}
 		applied, err = reportAllMigrations(reporter)
 		reporter.finish()
 		if err != nil {
