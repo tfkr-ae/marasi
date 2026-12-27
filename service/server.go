@@ -20,6 +20,7 @@ import (
 	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/internal/update"
+	"github.com/tfkr-ae/marasi/localstore"
 )
 
 const eventHeartbeatInterval = 15 * time.Second
@@ -39,6 +40,8 @@ type Server struct {
 	projects          *ProjectLifecycle
 	chrome            *Chrome
 	upstreamProxies   *UpstreamProxies
+	localStore        *localStoreHandle
+	ownsLocalStore    bool
 	version           string
 	updates           *Updates
 	installer         *updateInstaller
@@ -90,6 +93,16 @@ func NewServer(proxy *marasi.Proxy, listener ListenerLifecycle, projects *Projec
 		configDir = proxy.ConfigDir
 	}
 	upstreamProxies := newUpstreamProxies(configDir, events, proxy)
+	var (
+		localStore     *localStoreHandle
+		ownsLocalStore bool
+	)
+	if projects != nil {
+		localStore = projects.localStore
+	} else {
+		localStore = newLocalStoreHandle(configDir)
+		ownsLocalStore = true
+	}
 	server := &Server{
 		mux:               mux,
 		events:            events,
@@ -99,6 +112,8 @@ func NewServer(proxy *marasi.Proxy, listener ListenerLifecycle, projects *Projec
 		projects:          projects,
 		chrome:            chrome,
 		upstreamProxies:   upstreamProxies,
+		localStore:        localStore,
+		ownsLocalStore:    ownsLocalStore,
 		installer:         newUpdateInstaller(),
 		version:           version,
 		instance:          instance,
@@ -184,6 +199,7 @@ func NewServer(proxy *marasi.Proxy, listener ListenerLifecycle, projects *Projec
 	mux.HandleFunc("/events", server.serveEvents)
 	addUpdateRoutes(mux, server)
 	addUpstreamProxyRoutes(mux, admittingMux{ServeMux: mux, projects: projects}, upstreamProxies)
+	addExtensionLibraryRoutes(mux, localStore)
 	return server
 }
 
@@ -537,11 +553,20 @@ func (s *Server) dropPendingCheckpoint() {
 	}
 }
 
+// LocalStore returns the instance machine's local SQLite store (configDir/marasi.db),
+// opening it on first use.
+func (s *Server) LocalStore(ctx context.Context) (*localstore.Store, error) {
+	return s.localStore.get(ctx)
+}
+
 // Close cancels an install that has not reached its swap, waits for it to
-// end, and closes active event streams.
+// end, closes active event streams, and closes a server-owned local store.
 func (s *Server) Close() {
 	s.installer.close()
 	s.events.close()
+	if s.ownsLocalStore {
+		_ = s.localStore.close()
+	}
 }
 
 // serveEvents handles GET /events as a Server-Sent Events stream of service events.
