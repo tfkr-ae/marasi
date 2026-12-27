@@ -102,30 +102,16 @@ func getHostPort(req *http.Request) string {
 	return net.JoinHostPort(host, port)
 }
 
-// hookInterrupted reports whether a failed hook was interrupted rather than raising a Lua error.
-// A project switch, service stop, or listener shutdown cancels the execution context, and a client disconnect cancels ctx.
-// Interrupted hooks fail closed so the item is never sent. Other Lua errors fail open.
-func hookInterrupted(ctx context.Context, extension *extensions.Runtime) bool {
-	if extension.ExecutionContext != nil && extension.ExecutionContext.Err() != nil {
-		return true
-	}
-	return ctx.Err() != nil
-}
-
 // hookShouldFailClosed reports whether a failed hook should drop the pair or
-// message. For packaged extensions (amending 2026-10-09-interrupted-hooks-fail-closed.md),
-// timeout or context interruption fails open when holding only hooks:read and
-// fails closed when holding hooks:write; ordinary Lua runtime errors fail open.
-// Legacy single-file extensions keep the prior interrupted-fail-closed check.
-func hookShouldFailClosed(ctx context.Context, extension *extensions.Runtime, err error) bool {
+// message. Amending 2026-10-09-interrupted-hooks-fail-closed.md, timeout or
+// context interruption fails open when holding only hooks:read and fails closed
+// when holding hooks:write; ordinary Lua runtime errors fail open.
+func hookShouldFailClosed(err error) bool {
 	var interrupted *extensions.HookInterruptedError
 	if errors.As(err, &interrupted) {
 		return interrupted.FailClosed
 	}
-	if extension != nil && extension.Data != nil && extension.Data.IsPackage() {
-		return false
-	}
-	return hookInterrupted(ctx, extension)
+	return false
 }
 
 // checkpointLogOptions attaches the pair's request_id in log context without an
@@ -317,7 +303,7 @@ func ScopeRequestModifier(proxy *Proxy, pair *Pair) error {
 
 // ExtensionsRequestModifier will run the `processRequest` function (if it is defined) for all the loaded extensions,
 // but not in the extension that sent the request, which SetupRequestModifier recorded on the pair.
-// After processRequest, it will check if the request is passed through (nil), stopped (Stop), or dropped (Drop).
+// After request hooks run, it checks if the request is passed through (nil), stopped (Stop), or dropped (Drop).
 func ExtensionsRequestModifier(proxy *Proxy, pair *Pair) error {
 	req := pair.Request
 	if pair.RequestBodyEnding == BodyTooLarge {
@@ -338,8 +324,8 @@ func ExtensionsRequestModifier(proxy *Proxy, pair *Pair) error {
 			}
 			pair.OutOfScope = pair.OutOfScope || hookReq.Skip
 			if err != nil {
-				proxy.WriteLog("ERROR", fmt.Sprintf("Running processRequest : %s", err.Error()), core.LogWithExtensionID(ext.Data.ID))
-				if hookShouldFailClosed(pair.Context(), ext, err) {
+				proxy.WriteLog("ERROR", fmt.Sprintf("Running request : %s", err.Error()), core.LogWithExtensionID(ext.Data.ID))
+				if hookShouldFailClosed(err) {
 					pair.Drop()
 					return nil
 				}
@@ -572,10 +558,10 @@ func processWebSocketMessageExtensionsChain(ctx context.Context, proxy *Proxy, c
 		if err := extension.CallWebSocketMessageHandlerContext(ctx, message); err != nil {
 			proxy.WriteLog(
 				"ERROR",
-				fmt.Sprintf("Running processWebSocketMessage : %s", err.Error()),
+				fmt.Sprintf("Running ws_message : %s", err.Error()),
 				core.LogWithExtensionID(extension.Data.ID),
 			)
-			if hookShouldFailClosed(ctx, extension, err) {
+			if hookShouldFailClosed(err) {
 				message.Dropped = true
 			}
 		}
@@ -914,8 +900,8 @@ func ExtensionsResponseModifier(proxy *Proxy, pair *Pair) error {
 		if ext.MetadataSnapshot().Enabled && !pair.hasExtensionInChain(ext.Data.ID) && ext.HasVM() {
 			marks, err := callResponseHook(pair, ext.CallResponseHandler)
 			if err != nil {
-				proxy.WriteLog("ERROR", fmt.Sprintf("Running processResponse : %s", err.Error()), core.LogWithExtensionID(ext.Data.ID))
-				if hookShouldFailClosed(pair.Context(), ext, err) {
+				proxy.WriteLog("ERROR", fmt.Sprintf("Running response : %s", err.Error()), core.LogWithExtensionID(ext.Data.ID))
+				if hookShouldFailClosed(err) {
 					pair.Drop()
 					return nil
 				}

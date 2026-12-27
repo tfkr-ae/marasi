@@ -1,32 +1,43 @@
 package db
 
 import (
-	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/tfkr-ae/marasi/domain"
 )
 
-var (
-	workshopID = uuid.MustParse("01937d13-9632-7f84-add5-14ec2c2c7f43")
-)
+func insertTestPackagedExtension(t *testing.T, repo *Repository, id uuid.UUID, pkgID, name string, enabled bool) *domain.Extension {
+	t.Helper()
+	pkg, err := domain.ParseExtensionArchive(buildTestPackageZip(t, map[string][]byte{
+		"manifest.json": []byte(`{"id":"` + pkgID + `","name":"` + name + `","version":"1.0.0","author":"TFKR","description":"Test extension"}`),
+	}))
+	if err != nil {
+		t.Fatalf("parsing test package %s: %v", pkgID, err)
+	}
+	ext, files := domain.NewStoredPackageExtension(id, pkg, enabled, time.Now().UTC().Truncate(time.Second))
+	if err := repo.InsertPackageExtension(ext, files); err != nil {
+		t.Fatalf("inserting test package %s: %v", pkgID, err)
+	}
+	return ext
+}
 
 func TestExtensionRepo_GetExtensionByUUID(t *testing.T) {
 	t.Parallel()
-	t.Run("should return a seeded extension by uuid", func(t *testing.T) {
-		repo := setupTestDB(t)
 
-		ext, err := repo.GetExtensionByUUID(workshopID)
+	t.Run("should return an installed packaged extension by uuid", func(t *testing.T) {
+		repo := setupTestDB(t)
+		id := uuid.Must(uuid.NewV7())
+		insertTestPackagedExtension(t, repo, id, "tfkr/demo", "Demo", true)
+
+		ext, err := repo.GetExtensionByUUID(id)
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
-		if ext.ID != workshopID || ext.Name != "workshop" {
-			t.Fatalf("\nwanted:\nworkshop %s\ngot:\n%s %s", workshopID, ext.Name, ext.ID)
-		}
-		if !strings.Contains(ext.LuaContent, "Welcome to the Marasi Workshop") {
-			t.Fatalf("\nwanted:\nthe Workshop's Lua\ngot:\n%s", ext.LuaContent)
+		if ext.ID != id || ext.Name != "Demo" || ext.PackageID == nil || *ext.PackageID != "tfkr/demo" {
+			t.Fatalf("\nwanted:\nDemo (%s, tfkr/demo)\ngot:\n%+v", id, ext)
 		}
 	})
 
@@ -43,124 +54,39 @@ func TestExtensionRepo_GetExtensionByUUID(t *testing.T) {
 	})
 }
 
-func TestExtensionRepo_UpdateExtensionLuaCodeByUUID(t *testing.T) {
-	t.Parallel()
-	t.Run("should persist lua and bump update_at", func(t *testing.T) {
-		repo := setupTestDB(t)
-
-		before, err := repo.GetExtensionByUUID(workshopID)
-		if err != nil {
-			t.Fatalf("getting workshop: %v", err)
-		}
-
-		wantCode := `print("updated")`
-		if err := repo.UpdateExtensionLuaCodeByUUID(workshopID, wantCode); err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		after, err := repo.GetExtensionByUUID(workshopID)
-		if err != nil {
-			t.Fatalf("getting updated workshop: %v", err)
-		}
-		if after.LuaContent != wantCode {
-			t.Fatalf("\nwanted:\n%s\ngot:\n%s", wantCode, after.LuaContent)
-		}
-		if !after.UpdatedAt.After(before.UpdatedAt) {
-			t.Fatalf("\nwanted:\nupdated_at after %v\ngot:\n%v", before.UpdatedAt, after.UpdatedAt)
-		}
-	})
-
-	t.Run("should allow empty lua content", func(t *testing.T) {
-		repo := setupTestDB(t)
-
-		if err := repo.UpdateExtensionLuaCodeByUUID(workshopID, ""); err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		after, err := repo.GetExtensionByUUID(workshopID)
-		if err != nil {
-			t.Fatalf("getting updated workshop: %v", err)
-		}
-		if after.LuaContent != "" {
-			t.Fatalf("\nwanted:\nempty lua\ngot:\n%s", after.LuaContent)
-		}
-	})
-
-	t.Run("should return an error when no row matches", func(t *testing.T) {
-		repo := setupTestDB(t)
-
-		err := repo.UpdateExtensionLuaCodeByUUID(uuid.MustParse("00000000-0000-0000-0000-000000000001"), "code")
-		if err == nil {
-			t.Fatalf("\nwanted:\nerror\ngot:\nnil")
-		}
-		if !strings.Contains(err.Error(), "no rows") {
-			t.Fatalf("\nwanted:\nerror containing 'no rows'\ngot:\n%v", err)
-		}
-	})
-}
-
-func TestExtensionRepo_GetExtensionSettingsByUUID(t *testing.T) {
-	t.Parallel()
-	t.Run("should get default settings for an extension", func(t *testing.T) {
-		repo := setupTestDB(t)
-
-		wantSettings := make(map[string]any)
-
-		gotSettings, err := repo.GetExtensionSettingsByUUID(workshopID)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		if !reflect.DeepEqual(wantSettings, gotSettings) {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", wantSettings, gotSettings)
-		}
-	})
-
-	t.Run("should return an error for a non-existent uuid", func(t *testing.T) {
-		repo := setupTestDB(t)
-
-		nonExistentID := uuid.MustParse("00000000-0000-0000-0000-000000000001")
-
-		_, err := repo.GetExtensionSettingsByUUID(nonExistentID)
-		if err == nil {
-			t.Fatalf("\nwanted:\nerror\ngot:\nnil")
-		}
-
-		if !strings.Contains(err.Error(), "no rows") {
-			t.Fatalf("\nwanted:\nerror containing 'no rows'\ngot:\n%v", err)
-		}
-	})
-}
-
 func TestExtensionRepo_SetExtensionEnabledByUUID(t *testing.T) {
 	t.Parallel()
+
 	t.Run("should persist enabled false and true", func(t *testing.T) {
 		repo := setupTestDB(t)
+		id := uuid.Must(uuid.NewV7())
+		insertTestPackagedExtension(t, repo, id, "tfkr/toggle", "Toggle", true)
 
-		before, err := repo.GetExtensionByUUID(workshopID)
+		before, err := repo.GetExtensionByUUID(id)
 		if err != nil {
-			t.Fatalf("getting workshop: %v", err)
+			t.Fatalf("getting extension: %v", err)
 		}
 		if !before.Enabled {
-			t.Fatalf("wanted seeded workshop enabled")
+			t.Fatalf("wanted extension enabled")
 		}
 
-		if err := repo.SetExtensionEnabledByUUID(workshopID, false); err != nil {
+		if err := repo.SetExtensionEnabledByUUID(id, false); err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
-		after, err := repo.GetExtensionByUUID(workshopID)
+		after, err := repo.GetExtensionByUUID(id)
 		if err != nil {
-			t.Fatalf("getting disabled workshop: %v", err)
+			t.Fatalf("getting disabled extension: %v", err)
 		}
 		if after.Enabled {
 			t.Fatalf("\nwanted:\nenabled false\ngot:\ntrue")
 		}
 
-		if err := repo.SetExtensionEnabledByUUID(workshopID, true); err != nil {
+		if err := repo.SetExtensionEnabledByUUID(id, true); err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
-		restored, err := repo.GetExtensionByUUID(workshopID)
+		restored, err := repo.GetExtensionByUUID(id)
 		if err != nil {
-			t.Fatalf("getting restored workshop: %v", err)
+			t.Fatalf("getting restored extension: %v", err)
 		}
 		if !restored.Enabled {
 			t.Fatalf("\nwanted:\nenabled true\ngot:\nfalse")
@@ -169,11 +95,13 @@ func TestExtensionRepo_SetExtensionEnabledByUUID(t *testing.T) {
 
 	t.Run("should succeed when the flag is already the stored value", func(t *testing.T) {
 		repo := setupTestDB(t)
+		id := uuid.Must(uuid.NewV7())
+		insertTestPackagedExtension(t, repo, id, "tfkr/idempotent", "Idempotent", true)
 
-		if err := repo.SetExtensionEnabledByUUID(workshopID, true); err != nil {
+		if err := repo.SetExtensionEnabledByUUID(id, true); err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
-		after, err := repo.GetExtensionByUUID(workshopID)
+		after, err := repo.GetExtensionByUUID(id)
 		if err != nil || !after.Enabled {
 			t.Fatalf("\nwanted:\nenabled true\ngot:\n%v %v", after.Enabled, err)
 		}
@@ -192,99 +120,37 @@ func TestExtensionRepo_SetExtensionEnabledByUUID(t *testing.T) {
 	})
 }
 
-func TestExtensionRepo_SetExtensionSettingsByUUID(t *testing.T) {
-	t.Parallel()
-	t.Run("should set settings for an existing extension", func(t *testing.T) {
-		repo := setupTestDB(t)
-
-		wantSettings := map[string]any{
-			"key":     "value",
-			"enabled": true,
-			"num":     float64(123),
-		}
-
-		err := repo.SetExtensionSettingsByUUID(workshopID, wantSettings)
-		if err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-
-		gotSettings, err := repo.GetExtensionSettingsByUUID(workshopID)
-		if err != nil {
-			t.Fatalf("getting updated settings: %v", err)
-		}
-
-		if !reflect.DeepEqual(wantSettings, gotSettings) {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", wantSettings, gotSettings)
-		}
-	})
-
-	t.Run("should return an error when no row matches", func(t *testing.T) {
-		repo := setupTestDB(t)
-
-		err := repo.SetExtensionSettingsByUUID(uuid.MustParse("00000000-0000-0000-0000-000000000001"), map[string]any{"key": "value"})
-		if err == nil {
-			t.Fatalf("\nwanted:\nerror\ngot:\nnil")
-		}
-		if !strings.Contains(err.Error(), "no rows") {
-			t.Fatalf("\nwanted:\nerror containing 'no rows'\ngot:\n%v", err)
-		}
-	})
-}
-
 func TestExtensionRepo_GetExtensionsOrdering(t *testing.T) {
 	t.Parallel()
-	t.Run("should return extensions ordered by ID ascending", func(t *testing.T) {
+
+	t.Run("should return empty list for fresh project and order installed packages by ID ascending", func(t *testing.T) {
 		repo := setupTestDB(t)
 
 		extensions, err := repo.GetExtensions()
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
-
-		if len(extensions) != 1 {
-			t.Fatalf("\nwanted:\n1\ngot:\n%d", len(extensions))
+		if len(extensions) != 0 {
+			t.Fatalf("\nwanted:\n0\ngot:\n%d", len(extensions))
 		}
 
-		if extensions[0].ID != workshopID || extensions[0].Name != "workshop" {
-			t.Fatalf("\nwanted:\nindex 0 to be workshop\ngot:\n%v", extensions[0].Name)
-		}
-	})
+		secondID := uuid.MustParse("00000000-0000-0000-0000-000000000002")
+		firstID := uuid.MustParse("00000000-0000-0000-0000-000000000001")
+		insertTestPackagedExtension(t, repo, secondID, "tfkr/second", "Second", true)
+		insertTestPackagedExtension(t, repo, firstID, "tfkr/first", "First", false)
 
-	t.Run("should handle inserted extensions and maintain order", func(t *testing.T) {
-		repo := setupTestDB(t)
-
-		newExt := dbExtension{
-			ID:          uuid.MustParse("00000000-0000-0000-0000-000000000001"),
-			Name:        "Marasi Test Extension",
-			SourceURL:   "test",
-			Author:      "test",
-			LuaContent:  "test",
-			UpdatedAt:   time.Now(),
-			Enabled:     false,
-			Description: "test",
-			Settings:    Metadata{},
-		}
-		query := `INSERT INTO extensions (id, name, source_url, author, lua_content, update_at, enabled, description, settings)
-				  VALUES (:id, :name, :source_url, :author, :lua_content, :update_at, :enabled, :description, :settings)`
-		_, err := repo.writer.NamedExec(query, newExt)
-		if err != nil {
-			t.Fatalf("inserting new extension: %v", err)
-		}
-
-		extensions, err := repo.GetExtensions()
+		extensions, err = repo.GetExtensions()
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
-
 		if len(extensions) != 2 {
 			t.Fatalf("\nwanted:\n2\ngot:\n%d", len(extensions))
 		}
-
-		if extensions[0].ID != newExt.ID || extensions[0].Name != newExt.Name {
-			t.Fatalf("\nwanted:\nindex 0 to be Marasi Test Extension\ngot:\n%v", extensions[0].Name)
+		if extensions[0].ID != firstID || extensions[0].Name != "First" {
+			t.Fatalf("\nwanted:\nindex 0 to be First\ngot:\n%+v", extensions[0])
 		}
-		if extensions[1].ID != workshopID || extensions[1].Name != "workshop" {
-			t.Fatalf("\nwanted:\nindex 1 to be workshop\ngot:\n%v", extensions[1].Name)
+		if extensions[1].ID != secondID || extensions[1].Name != "Second" {
+			t.Fatalf("\nwanted:\nindex 1 to be Second\ngot:\n%+v", extensions[1])
 		}
 	})
 }

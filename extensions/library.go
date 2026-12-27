@@ -14,11 +14,9 @@ import (
 	"github.com/tfkr-ae/marasi/domain"
 )
 
-// registerMarasiLibrary registers the `marasi` global library and its sub-libraries
-// into the Lua state. When packaged is true, marasi:config() is omitted and the
-// global marasi table is wrapped in a read-only proxy so Lua cannot tamper with
-// marasi.id or host bindings.
-func registerMarasiLibrary(extension *Runtime, proxy ProxyService, packaged bool) {
+// registerMarasiLibrary registers the read-only `marasi` global library and its
+// sub-libraries into the packaged Lua VM state.
+func registerMarasiLibrary(extension *Runtime, proxy ProxyService) {
 	l := extension.regLuaState()
 	funcs := []APIFunction{
 		{Name: "id", Signature: "() -> string", Summary: "Returns this extension installation's Go-bound UUID as a string.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
@@ -169,82 +167,46 @@ func registerMarasiLibrary(extension *Runtime, proxy ProxyService, packaged bool
 		{Name: "request_builder", Signature: "(request?: req) -> RequestBuilder", Summary: "Creates a new request builder, optionally cloned from an in-flight request.", VM: VMBoth, Permission: domain.PermissionNetwork, Effect: EffectNetwork, Function: newRequestBuilderLua(proxy)},
 	}
 
-	if !packaged {
-		funcs = append(funcs, APIFunction{
-			Name:       "builder",
-			Signature:  "(request?: req) -> RequestBuilder",
-			Summary:    "Creates a new request builder.",
-			VM:         VMBoth,
-			Permission: domain.PermissionNetwork,
-			Effect:     EffectNetwork,
-			Function:   newRequestBuilderLua(proxy),
-		})
-		funcs = append(funcs, APIFunction{
-			Name:      "config",
-			Signature: "() -> string",
-			Summary:   "Returns the path to the proxy's configuration directory.",
-			VM:        VMBoth,
-			Effect:    EffectRead,
-			Function: func(l *lua.State) int {
-				config, err := proxy.GetConfigDir()
-				if err != nil {
-					l.PushString("")
-					return 1
-				}
-				l.PushString(config)
-				return 1
-			},
-		})
-	}
-
 	extension.newLibrary("marasi", funcs)
 	pushNullSentinel(l)
 	l.SetField(-2, "null")
 	l.SetGlobal("marasi")
 
-	if !packaged {
-		registerSettingsLibrary(extension, proxy)
-	}
 	registerEncodingLibrary(extension)
 	registerCryptoLibrary(extension)
 	registerUtilsLibrary(extension)
 	registerStringsLibrary(extension)
 	registerRegexLibrary(extension)
 	registerRandomLibrary(extension)
-	if !packaged {
-		registerRepoLibrary(extension, proxy)
-	}
 
-	if packaged {
-		// Wrap the global marasi table in a read-only proxy so Lua cannot
-		// overwrite marasi.id or inject/replace host functions.
-		l.Global("marasi")
-		backingKey := "marasi_backing_table"
-		l.PushValue(-1)
-		l.SetField(lua.RegistryIndex, backingKey)
+	// Wrap the global marasi table in a read-only proxy so Lua cannot
+	// overwrite marasi.id or inject/replace host functions.
+	l.Global("marasi")
+	backingKey := "marasi_backing_table"
+	l.PushValue(-1)
+	l.SetField(lua.RegistryIndex, backingKey)
 
-		l.NewTable() // proxy table
-		l.NewTable() // metatable
-		l.PushValue(-3)
-		l.SetField(-2, "__index")
-		l.PushGoFunction(func(l *lua.State) int {
-			lua.Errorf(l, "marasi table is read-only")
-			return 0
-		})
-		l.SetField(-2, "__newindex")
-		l.PushGoFunction(func(l *lua.State) int {
-			l.Global("next")
-			l.Field(lua.RegistryIndex, backingKey)
-			l.PushNil()
-			return 3
-		})
-		l.SetField(-2, "__pairs")
-		l.PushBoolean(false)
-		l.SetField(-2, "__metatable")
-		l.SetMetaTable(-2)
-		l.SetGlobal("marasi")
-		l.Pop(1) // pop backing table
-	}
+	l.NewTable() // proxy table
+	l.NewTable() // metatable
+	l.PushValue(-3)
+	l.SetField(-2, "__index")
+	l.PushGoFunction(func(l *lua.State) int {
+		lua.Errorf(l, "marasi table is read-only")
+		return 0
+	})
+	l.SetField(-2, "__newindex")
+	l.PushGoFunction(func(l *lua.State) int {
+		l.Global("next")
+		l.Field(lua.RegistryIndex, backingKey)
+		l.PushNil()
+		return 3
+	})
+	l.SetField(-2, "__pairs")
+	l.PushBoolean(false)
+	l.SetField(-2, "__metatable")
+	l.SetMetaTable(-2)
+	l.SetGlobal("marasi")
+	l.Pop(1) // pop backing table
 }
 
 func newRequestBuilderLua(proxy ProxyService) lua.Function {

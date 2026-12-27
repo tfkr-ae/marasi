@@ -277,10 +277,10 @@ func (sp *streamedPair) lengthRefused(name string, dropped bool) {
 	_ = sp.proxy.WriteLog("WARN", entry, sp.logOptions()...)
 }
 
-// processStreamMessageExtensions runs processStreamMessage in each enabled
+// processStreamMessageExtensions runs stream_message in each enabled
 // extension, and not in the extension that sent the pair.
 // A drop or skip stops later extensions. An interrupted hook fails closed when
-// holding hooks:write (or legacy) and fails open when holding only hooks:read;
+// holding hooks:write and fails open when holding only hooks:read;
 // another Lua error leaves it as it was.
 func processStreamMessageExtensions(proxy *Proxy, sentBy uuid.UUID, message *stream.LiveMessage) {
 	var chain []uuid.UUID
@@ -305,8 +305,8 @@ func processStreamMessageExtensionsChain(ctx context.Context, proxy *Proxy, chai
 			continue
 		}
 		if err := extension.CallStreamMessageHandlerContext(ctx, message); err != nil {
-			_ = proxy.WriteLog("ERROR", fmt.Sprintf("Running processStreamMessage : %s", err.Error()), core.LogWithExtensionID(extension.Data.ID))
-			if hookShouldFailClosed(ctx, extension, err) {
+			_ = proxy.WriteLog("ERROR", fmt.Sprintf("Running stream_message : %s", err.Error()), core.LogWithExtensionID(extension.Data.ID))
+			if hookShouldFailClosed(err) {
 				message.Dropped = true
 			}
 		}

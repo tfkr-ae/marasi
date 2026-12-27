@@ -124,11 +124,11 @@ func TestH1Engine_CompressedResponses(t *testing.T) {
 		response := fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Encoding: gzip\r\nContent-Length: %d\r\n\r\n%s", len(coded), coded)
 		origin := newRawOrigin(t, response)
 		proxy, addr, stored := serveEncodingProxy(t)
-		updateExtension(t, proxy, "workshop", `
-			function processResponse(response)
+		updateExtension(t, proxy, "workshop", `return {
+			response = function(response)
 				response:set_body(response:body() .. "!")
-			end
-		`)
+			end,
+		}`)
 
 		want := "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 13\r\n\r\n" + text + "!"
 		roundTripThrough(t, addr, origin, want)

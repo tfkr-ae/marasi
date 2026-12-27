@@ -8,8 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/tfkr-ae/marasi/domain"
 )
 
@@ -163,8 +161,8 @@ func TestProtoNamedEdits(t *testing.T) {
 	})
 
 	t.Run("should let a Lua extension read and rewrite a message by name, or in protoscope when it asks", func(t *testing.T) {
-		renamer := &domain.Extension{ID: uuid.New(), Name: "renamer", Enabled: true, LuaContent: `
-			function processStreamMessage(message)
+		renamer := newServiceTestPackagedHookExtension(t, "renamer", `return {
+			stream_message = function(message)
 				if message:direction() ~= "request" then return end
 				local named = message:text()
 				local protoscope = message:text("protoscope")
@@ -174,8 +172,8 @@ func TestProtoNamedEdits(t *testing.T) {
 				elseif named == 'name: "raw"\n' then
 					message:set_text('1:LEN {"bytes"} 99:VARINT 1', "protoscope")
 				end
-			end
-		`}
+			end,
+		}`)
 		f := newStreamCheckpointFixture(t, renamer)
 		f.addEchoSchema(t)
 		body, sender := io.Pipe()
@@ -192,7 +190,7 @@ func TestProtoNamedEdits(t *testing.T) {
 			t.Fatalf("the origin's second message\nwanted:\n%x\ngot:\n%x", want, got)
 		}
 		messages := f.storedRequestMessages(t, 2)
-		lua, _ := messages[0].Metadata["renamer"].(map[string]any)
+		lua, _ := messages[0].Metadata["tfkr/renamer"].(map[string]any)
 		if lua["named"] != "name: \"hi\"\n" || lua["protoscope"] != "1:LEN {\"hi\"}\n" {
 			t.Fatalf("what Lua read\nwanted:\nthe named form and the protobuf text form\ngot:\n%v", lua)
 		}

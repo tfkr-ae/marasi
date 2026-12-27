@@ -9,7 +9,7 @@ import (
 func TestRegexLibrary(t *testing.T) {
 	t.Run("should compile a pattern into regexp userdata with working methods", func(t *testing.T) {
 		ext, _ := setupTestExtension(t, "")
-		err := ext.ExecuteLua(`
+		got, err := evalInVM(ext, VMRoutes, `
 			local re = marasi.regex:compile("(?P<kind>Bearer|Basic) ([A-Za-z0-9._-]+)")
 			local named = re:find_named_submatch("Authorization: Bearer tok_123")
 			return {
@@ -24,7 +24,6 @@ func TestRegexLibrary(t *testing.T) {
 		if err != nil {
 			t.Fatalf("executing lua: %v", err)
 		}
-		got := GoValue(ext.LuaState, -1)
 		want := map[string]any{
 			"matched":      true,
 			"anchored":     true,
@@ -40,7 +39,7 @@ func TestRegexLibrary(t *testing.T) {
 
 	t.Run("should perform one-shot RE2 matching", func(t *testing.T) {
 		ext, _ := setupTestExtension(t, "")
-		err := ext.ExecuteLua(`
+		got, err := evalInVM(ext, VMRoutes, `
 			return {
 				yes = marasi.regex:match("^/api/v[0-9]+/users$", "/api/v2/users"),
 				no = marasi.regex:match("^/api/v[0-9]+/users$", "/api/v2/orders"),
@@ -49,7 +48,6 @@ func TestRegexLibrary(t *testing.T) {
 		if err != nil {
 			t.Fatalf("executing lua: %v", err)
 		}
-		got := GoValue(ext.LuaState, -1)
 		want := map[string]any{"yes": true, "no": false}
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("\nwanted:\n%#v\ngot:\n%#v", want, got)
@@ -60,7 +58,7 @@ func TestRegexLibrary(t *testing.T) {
 		ext, _ := setupTestExtension(t, "")
 
 		// Exact 4 KiB (4096 bytes) pattern must succeed for both compile and match.
-		if err := ext.ExecuteLua(`
+		if _, err := evalInVM(ext, VMRoutes, `
 			local pat = marasi.strings["repeat"](marasi.strings, "a", 4096)
 			local re = marasi.regex:compile(pat)
 			assert(re:match(pat) == true)
@@ -95,10 +93,11 @@ func TestRegexLibrary(t *testing.T) {
 
 	t.Run("should keep Lua string stdlib absent in extension runtime", func(t *testing.T) {
 		ext, _ := setupTestExtension(t, "")
-		if err := ext.ExecuteLua(`return string == nil`); err != nil {
+		got, err := evalInVM(ext, VMRoutes, `return string == nil`)
+		if err != nil {
 			t.Fatalf("executing lua: %v", err)
 		}
-		if got := GoValue(ext.LuaState, -1); got != true {
+		if got != true {
 			t.Fatalf("\nwanted:\nstring == nil (true)\ngot:\n%v", got)
 		}
 	})

@@ -763,12 +763,10 @@ func (lifecycle *ProjectLifecycle) publishLogAdded(entry *domain.Log) {
 }
 
 type stagedExtensionService struct {
-	configDir         string
 	proxy             *marasi.Proxy
 	client            *http.Client
 	repository        marasi.RepositoryProvider
 	scope             *scope.Store
-	onSettingsUpdated func(uuid.UUID)
 	getSecret         func(ctx context.Context, packageID, key string) (string, bool, error)
 	documentLimits    func() domain.DocumentLimits
 	onDocumentMutated func(ctx context.Context, ownerID string) error
@@ -777,15 +775,11 @@ type stagedExtensionService struct {
 
 func (lifecycle *ProjectLifecycle) newStagedExtensionService(repo marasi.RepositoryProvider, scopeStore *scope.Store) stagedExtensionService {
 	return stagedExtensionService{
-		configDir:  lifecycle.configDir,
 		proxy:      lifecycle.proxy,
 		client:     lifecycle.proxy.Client,
 		repository: repo,
 		scope:      scopeStore,
-		onSettingsUpdated: func(id uuid.UUID) {
-			lifecycle.onLuaExtensionSettingsUpdatedForRepo(repo, id)
-		},
-		getSecret: lifecycle.getExtensionSecretValue,
+		getSecret:  lifecycle.getExtensionSecretValue,
 		documentLimits: func() domain.DocumentLimits {
 			return lifecycle.proxy.DocumentLimits()
 		},
@@ -1145,32 +1139,10 @@ func (lifecycle *ProjectLifecycle) getExtensionSecretValue(ctx context.Context, 
 	return val, true, nil
 }
 
-func (service stagedExtensionService) GetConfigDir() (string, error)    { return service.configDir, nil }
 func (service stagedExtensionService) GetScope() (*scope.Store, error)  { return service.scope, nil }
 func (service stagedExtensionService) GetClient() (*http.Client, error) { return service.client, nil }
 func (service stagedExtensionService) GetExtensionRepo() (domain.ExtensionRepository, error) {
-	if service.onSettingsUpdated == nil {
-		return service.repository, nil
-	}
-	return settingsRefreshExtensionRepo{
-		ExtensionRepository: service.repository,
-		onSettingsUpdated:   service.onSettingsUpdated,
-	}, nil
-}
-
-type settingsRefreshExtensionRepo struct {
-	domain.ExtensionRepository
-	onSettingsUpdated func(uuid.UUID)
-}
-
-func (repo settingsRefreshExtensionRepo) SetExtensionSettingsByUUID(id uuid.UUID, settings map[string]any) error {
-	if err := repo.ExtensionRepository.SetExtensionSettingsByUUID(id, settings); err != nil {
-		return err
-	}
-	if repo.onSettingsUpdated != nil {
-		repo.onSettingsUpdated(id)
-	}
-	return nil
+	return service.repository, nil
 }
 func (service stagedExtensionService) GetTrafficRepo() (domain.TrafficRepository, error) {
 	return service.repository, nil

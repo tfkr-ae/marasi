@@ -328,9 +328,6 @@ func (extension *Runtime) VMCount() int {
 	if extension.hasRoutesVM.Load() {
 		count++
 	}
-	if count == 0 && extension.hasLegacyVM.Load() {
-		return 1
-	}
 	return count
 }
 
@@ -514,7 +511,7 @@ func (extension *Runtime) unloadGeneration() {
 	extension.gen = nil
 	extension.hasHooksVM.Store(false)
 	extension.hasRoutesVM.Store(false)
-	extension.hasVM.Store(extension.hasLegacyVM.Load())
+	extension.hasVM.Store(false)
 	extension.genMu.Unlock()
 
 	if old != nil {

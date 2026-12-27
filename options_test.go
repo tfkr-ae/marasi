@@ -764,9 +764,18 @@ func TestWithExtensions(t *testing.T) {
 	t.Parallel()
 
 	t.Run("should return the error of an extension it cannot prepare", func(t *testing.T) {
+		pkgID := "tfkr/broken"
+		badHooks := "this is not lua"
+		manifest := `{"id":"tfkr/broken","name":"broken","version":"1.0.0","permissions":["hooks:read"]}`
 		_, err := New(
 			WithConfigDir(t.TempDir()),
-			WithExtensions([]*domain.Extension{{Name: "broken", Enabled: true, LuaContent: "this is not lua"}}),
+			WithExtensions([]*domain.Extension{{
+				Name:         "broken",
+				PackageID:    &pkgID,
+				ManifestJSON: &manifest,
+				HooksLua:     &badHooks,
+				Enabled:      true,
+			}}),
 		)
 		if err == nil || !strings.Contains(err.Error(), "preparing extension broken") {
 			t.Fatalf("\nwanted:\npreparing extension broken\ngot:\n%v", err)

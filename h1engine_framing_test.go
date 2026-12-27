@@ -258,10 +258,10 @@ func TestH1Engine_LuaSetBody(t *testing.T) {
 	t.Run("should frame a body Lua set_body changed from its final bytes, keeping chunked messages chunked", func(t *testing.T) {
 		origin := newBodyOrigin(t, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n")
 		_, addr, _ := serveFramingProxy(t, func(proxy *Proxy) {
-			ext := &domain.Extension{Name: "workshop", ID: testExtensions["workshop"].ID, Enabled: true, LuaContent: `
-				function processRequest(request) request:set_body("lua!") end
-				function processResponse(response) response:set_body("from lua") end
-			`}
+			ext := newTestPackagedExtension(t, testExtensions["workshop"].ID, "workshop", `return {
+				request = function(request) request:set_body("lua!") end,
+				response = function(response) response:set_body("from lua") end,
+			}`)
 			if err := proxy.WithOptions(WithExtension(ext)); err != nil {
 				t.Fatalf("adding the extension: %v", err)
 			}
@@ -287,10 +287,10 @@ func TestH1Engine_LuaSetBodyUnchanged(t *testing.T) {
 		const response = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok"
 		origin := newBodyOrigin(t, response)
 		_, addr, _ := serveFramingProxy(t, func(proxy *Proxy) {
-			ext := &domain.Extension{Name: "workshop", ID: testExtensions["workshop"].ID, Enabled: true, LuaContent: `
-				function processRequest(request) request:set_body(request:body()) end
-				function processResponse(response) response:set_body(response:body()) end
-			`}
+			ext := newTestPackagedExtension(t, testExtensions["workshop"].ID, "workshop", `return {
+				request = function(request) request:set_body(request:body()) end,
+				response = function(response) response:set_body(response:body()) end,
+			}`)
 			if err := proxy.WithOptions(WithExtension(ext)); err != nil {
 				t.Fatalf("adding the extension: %v", err)
 			}

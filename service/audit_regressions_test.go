@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -201,43 +200,6 @@ func TestRebuildJob_ReadsTheStateBeforeASwitch(t *testing.T) {
 		}
 		if err := <-opened; err != nil {
 			t.Fatal(err)
-		}
-	})
-}
-
-// refusingSource is an extension repository that does not store source.
-type refusingSource struct{ domain.ExtensionRepository }
-
-func (refusingSource) UpdateExtensionLuaCodeByUUID(uuid.UUID, string) error { return errDisk }
-
-func TestExtensionUpdate_KeepsTheOldStateWhenStoringFails(t *testing.T) {
-	t.Parallel()
-
-	t.Run("should run the source that is stored", func(t *testing.T) {
-		repo, runtime := preparedWorkshop(t, `state = "stored"`)
-		proxy := &marasi.Proxy{ExtensionRepo: refusingSource{repo}}
-		proxy.Extensions = append(proxy.Extensions, runtime)
-		server := newTestServer(proxy, func() {})
-		response := requestControlAPI(server, "POST", "/extension/"+runtime.Data.ID.String(), `{"lua_content":"state = \"unstored\""}`)
-		if response.Code != http.StatusInternalServerError || runtime.GetGlobal("state") != "stored" {
-			t.Fatalf("\nwanted:\n500 and state stored\ngot:\n%d and state %v", response.Code, runtime.GetGlobal("state"))
-		}
-	})
-}
-
-func TestExtensionGUI_RefusesValuesJSONCannotHold(t *testing.T) {
-	t.Parallel()
-
-	t.Run("should raise an error and keep GET ui readable", func(t *testing.T) {
-		server, _, runtime, _ := openExtensionEventServer(t)
-		for _, call := range []string{`marasi.gui:update("bad", 0/0)`, `marasi.gui:render("main", {x = 1/0})`} {
-			if err := runtime.ExecuteLua(call); err == nil || !strings.Contains(err.Error(), "unsupported value") {
-				t.Errorf("%s\nwanted:\nan unsupported value error\ngot:\n%v", call, err)
-			}
-		}
-		response := requestControlAPI(server, "GET", "/extension/"+runtime.Data.ID.String()+"/ui", "")
-		if response.Code != http.StatusOK || !json.Valid(response.Body.Bytes()) {
-			t.Fatalf("\nwanted:\n200 and JSON\ngot:\n%d %q", response.Code, response.Body)
 		}
 	})
 }

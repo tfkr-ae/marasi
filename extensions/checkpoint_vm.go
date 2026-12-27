@@ -14,6 +14,15 @@ import (
 	marasiws "github.com/tfkr-ae/marasi/websocket"
 )
 
+// Checkpoint predicate hook names exist solely inside the isolated Checkpoint
+// predicate VM and are never called on Extensions.
+const (
+	checkpointHookInterceptRequest          = "interceptRequest"
+	checkpointHookInterceptResponse         = "interceptResponse"
+	checkpointHookInterceptWebSocketMessage = "interceptWebSocketMessage"
+	checkpointHookInterceptStreamMessage    = "interceptStreamMessage"
+)
+
 // DefaultCheckpointPredicateBudget bounds a single Checkpoint predicate
 // evaluation or script compilation (~1 s).
 const DefaultCheckpointPredicateBudget = time.Second
@@ -318,24 +327,24 @@ func (r *CheckpointRuntime) ShouldInterceptRequest(req *Request) (bool, error) {
 	if req != nil && req.Request != nil {
 		ctx = req.Request.Context()
 	}
-	return r.callPredicate(ctx, hookInterceptRequest, "req", req)
+	return r.callPredicate(ctx, checkpointHookInterceptRequest, "req", req)
 }
 
 // ShouldInterceptResponse evaluates interceptResponse(response) in the isolated VM.
 func (r *CheckpointRuntime) ShouldInterceptResponse(res *http.Response) (bool, error) {
-	return r.callPredicate(responseContext(res), hookInterceptResponse, "res", res)
+	return r.callPredicate(responseContext(res), checkpointHookInterceptResponse, "res", res)
 }
 
 // ShouldInterceptWebSocketMessage evaluates interceptWebSocketMessage(message)
 // in the isolated VM.
 func (r *CheckpointRuntime) ShouldInterceptWebSocketMessage(message *marasiws.Message) (bool, error) {
-	return r.callPredicate(context.Background(), hookInterceptWebSocketMessage, "wsmsg", message)
+	return r.callPredicate(context.Background(), checkpointHookInterceptWebSocketMessage, "wsmsg", message)
 }
 
 // ShouldInterceptStreamMessage evaluates interceptStreamMessage(message) in
 // the isolated VM.
 func (r *CheckpointRuntime) ShouldInterceptStreamMessage(message *stream.LiveMessage) (bool, error) {
-	return r.callPredicate(context.Background(), hookInterceptStreamMessage, streamMessageType, message)
+	return r.callPredicate(context.Background(), checkpointHookInterceptStreamMessage, streamMessageType, message)
 }
 
 func (r *CheckpointRuntime) setState(status domain.CheckpointScriptStatus, errMsg string) {
@@ -456,7 +465,7 @@ func openCheckpointStandardLibraries(l *lua.State) {
 // registerCheckpointPredicateAPI populates the isolated Checkpoint VM with
 // read-only inspection userdata types and the pure-helper-only marasi subset.
 func registerCheckpointPredicateAPI(l *lua.State) {
-	temp := &Runtime{LuaState: l}
+	temp := &Runtime{regState: l}
 
 	registerReadOnlyType := func(name string, methods []APIFunction, toString func(*lua.State) int) {
 		RegisterType(temp, name, "", methods, toString)

@@ -80,12 +80,7 @@ func negotiateThroughProxy(t *testing.T, clientOffer []string, upstreamAccept []
 
 	repository, extensions := newSeededRepository(t)
 	if workshopLua != "" {
-		for _, extension := range extensions {
-			if extension.Name == "workshop" {
-				extension.LuaContent = workshopLua
-				extension.Enabled = true
-			}
-		}
+		extensions = append(extensions, newTestPackagedExtension(t, uuid.Nil, "workshop", workshopLua))
 	}
 
 	requestIDs := make(chan uuid.UUID, 1)
@@ -274,11 +269,11 @@ func TestProxy_WebSocketDeflateNegotiation(t *testing.T) {
 	})
 
 	t.Run("should remove an unknown extension that a Lua extension added to the offer", func(t *testing.T) {
-		result := negotiateThroughProxy(t, nil, nil, `
-			function processRequest(request)
+		result := negotiateThroughProxy(t, nil, nil, `return {
+			request = function(request)
 				request:headers():set("Sec-WebSocket-Extensions", "x-added")
-			end
-		`)
+			end,
+		}`)
 
 		if len(result.upstreamOffer) != 0 {
 			t.Fatalf("\nwanted upstream offer:\nnone\ngot:\n%q", result.upstreamOffer)
@@ -292,11 +287,11 @@ func TestProxy_WebSocketDeflateNegotiation(t *testing.T) {
 		result := negotiateThroughProxy(t,
 			[]string{"permessage-deflate"},
 			[]string{"permessage-deflate"},
-			`
-			function processResponse(response)
-				response:headers():set("Sec-WebSocket-Extensions", "permessage-deflate; server_no_context_takeover")
-			end
-		`)
+			`return {
+				response = function(response)
+					response:headers():set("Sec-WebSocket-Extensions", "permessage-deflate; server_no_context_takeover")
+				end,
+			}`)
 
 		if result.response == nil {
 			t.Fatalf("\nwanted:\n101 response\ngot:\nnil")
@@ -317,7 +312,7 @@ func TestProxy_WebSocketDeflateNegotiation(t *testing.T) {
 		result := negotiateThroughProxy(t,
 			nil,
 			nil,
-			"function processResponse(res)\n\tres:drop()\nend\n",
+			`return { response = function(res) res:drop() end }`,
 		)
 
 		if result.response != nil {
@@ -372,7 +367,7 @@ func TestProxy_WebSocketDeflateNegotiation(t *testing.T) {
 		result := negotiateThroughProxy(t,
 			nil,
 			nil,
-			"function processResponse(res)\n\tres:drop()\nend\n",
+			`return { response = function(res) res:drop() end }`,
 			delayRequestInsert,
 		)
 
@@ -441,7 +436,7 @@ func TestProxy_WebSocketDeflateNegotiation(t *testing.T) {
 		negotiateThroughProxy(t,
 			nil,
 			nil,
-			"function processResponse(res)\n\tres:drop()\nend\n",
+			`return { response = function(res) res:drop() end }`,
 			announceHandshakeEnd(ends),
 		)
 

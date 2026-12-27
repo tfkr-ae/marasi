@@ -397,8 +397,10 @@ func TestProxy_MarasiPages(t *testing.T) {
 
 	t.Run("should not show a certificate request to extensions", func(t *testing.T) {
 		h := startViewHarness(t, viewHarnessConfig{})
-		updateExtension(t, h.proxy, "workshop", `function processRequest(request) request:drop() end
-function processResponse(response) response:drop() end`)
+		updateExtension(t, h.proxy, "workshop", `return {
+			request = function(request) request:drop() end,
+			response = function(response) response:drop() end,
+		}`)
 
 		res, _ := get(t, h.client(t, "127.0.0.1"), "http://marasi/cert")
 
@@ -600,8 +602,10 @@ func TestProxy_BrowserView(t *testing.T) {
 		browser := h.client(t, "127.0.0.1")
 		req, _ := http.NewRequest(http.MethodGet, origin.URL+"/page", nil)
 		pair := h.capture(t, browser, req)
-		updateExtension(t, h.proxy, "workshop", `function processRequest(request) request:drop() end
-function processResponse(response) response:drop() end`)
+		updateExtension(t, h.proxy, "workshop", `return {
+			request = function(request) request:drop() end,
+			response = function(response) response:drop() end,
+		}`)
 
 		res, body := get(t, browser, openView(t, browser, pair.ID))
 

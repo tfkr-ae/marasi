@@ -76,11 +76,11 @@ func TestProxy_EmptyBodyIsSentWithContentLengthZero(t *testing.T) {
 	t.Run("POST an extension empties", func(t *testing.T) {
 		origin, seen := emptyBodyOrigin(t)
 		h := startLaunchHarness(t)
-		updateExtension(t, h.proxy, "workshop", `
-			function processRequest(request)
+		updateExtension(t, h.proxy, "workshop", `return {
+			request = function(request)
 				request:set_body("")
-			end
-		`)
+			end,
+		}`)
 
 		res, err := h.outsideClient(t).Post(origin.URL+"/empty", "text/plain", strings.NewReader("body"))
 		if err != nil {

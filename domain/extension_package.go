@@ -27,11 +27,8 @@ const (
 	// ExtensionPackageDigestDomain prefixes the canonical SHA-256 package digest
 	// (docs/adr/2026-12-27-extension-trust-binds-digest-project-and-data-fingerprint.md).
 	ExtensionPackageDigestDomain = "marasi-ext-v1\n"
-	// LegacyExtensionDigestDomain prefixes the canonical SHA-256 digest of a
-	// legacy single-file extension's Lua source.
-	LegacyExtensionDigestDomain = "marasi-legacy-ext-v1\n"
 	// ExtensionDataFingerprintDomain prefixes the canonical SHA-256 fingerprint
-	// over an extension installation's owned documents and legacy settings.
+	// over an extension installation's owned documents and attachments.
 	ExtensionDataFingerprintDomain = "marasi-ext-data-v1\n"
 	// ExtensionTokenDomain prefixes the opaque extension precondition token hash.
 	ExtensionTokenDomain = "marasi-ext-token-v1\n"
@@ -1139,17 +1136,8 @@ func decodeStrictJSONBytes(raw []byte, dst any) error {
 	return nil
 }
 
-// ComputeLegacyExtensionDigest computes the canonical domain-separated SHA-256
-// digest for a legacy single-file extension's Lua source.
-func ComputeLegacyExtensionDigest(luaContent string) string {
-	h := sha256.New()
-	_, _ = h.Write([]byte(LegacyExtensionDigestDomain))
-	_, _ = h.Write([]byte(luaContent))
-	return hex.EncodeToString(h.Sum(nil))
-}
-
 // EmptyExtensionDataFingerprint returns the canonical SHA-256 data fingerprint
-// for an extension installation with no owned documents and no legacy settings.
+// for an extension installation with no owned documents.
 func EmptyExtensionDataFingerprint() string {
 	h := sha256.New()
 	_, _ = h.Write([]byte(ExtensionDataFingerprintDomain))
@@ -1190,7 +1178,6 @@ func NewStoredPackageExtension(id uuid.UUID, pkg *ExtensionPackage, enabled bool
 		Author:       pkg.Manifest.Author,
 		Description:  pkg.Manifest.Description,
 		Enabled:      enabled,
-		Settings:     map[string]any{},
 		UpdatedAt:    ts,
 		PackageID:    &packageID,
 		Version:      pkg.Manifest.Version,

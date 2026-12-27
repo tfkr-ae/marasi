@@ -648,22 +648,17 @@ func TestProxy_LaunchConnection_H2_StreamedPairsBusyMismatchAndPinning(t *testin
 		host, port := splitHostPortInt(t, origin.addr)
 		otherOrigin := newH2TestOrigin(t)
 
-		luaExt := &domain.Extension{
-			ID:      uuid.New(),
-			Name:    "h2-conn-ext",
-			Enabled: true,
-			LuaContent: `
-function processRequest(req)
-	req:headers():set("x-lua", "applied")
-	if req:path() == "/lua-redirect-host" then
-		req:url():set_host("` + otherOrigin.addr + `")
-	end
-	if req:path() == "/lua-redirect-scheme" then
-		req:url():set_scheme("http")
-	end
-end
-`,
-		}
+		luaExt := newTestPackagedExtension(t, uuid.New(), "h2-conn-ext", `return {
+			request = function(req)
+				req:headers():set("x-lua", "applied")
+				if req:path() == "/lua-redirect-host" then
+					req:url():set_host("`+otherOrigin.addr+`")
+				end
+				if req:path() == "/lua-redirect-scheme" then
+					req:url():set_scheme("http")
+				end
+			end,
+		}`)
 		h := startLaunchHarness(t, WithTLS(), WithExtension(luaExt))
 
 		lc, err := h.proxy.OpenLaunchConnection(context.Background(), domain.LaunchConnectionOptions{

@@ -23,7 +23,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Shopify/go-lua"
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/domain"
@@ -154,9 +153,8 @@ func canonicalProjectPath(t *testing.T, path string) string {
 func TestProjectLifecycle(t *testing.T) {
 	t.Parallel()
 
-	for _, mode := range []string{"sync", "async", "checkpoint", "sync-https", "async-https", "sync-checkpoint"} {
+	for _, mode := range []string{"async", "checkpoint", "async-https"} {
 		t.Run("should exclude unrelated work during a late WebSocket Lua callback "+mode, func(t *testing.T) {
-			async := strings.HasPrefix(mode, "async") || mode == "checkpoint"
 			checkpoint := strings.Contains(mode, "checkpoint")
 			httpsNested := strings.Contains(mode, "https")
 			server, lifecycle, dir, current := newProjectOpenServer(t)
@@ -211,40 +209,35 @@ func TestProjectLifecycle(t *testing.T) {
 			if httpsNested {
 				holdURL = strings.Replace(holdURL, "http://", "https://", 1)
 			}
-			runtime := findExtensionRuntime(proxy, uuid.MustParse("01937d13-9632-7f84-add5-14ec2c2c7f43"))
-			runtime.Data.Enabled = true
+			ext := installAndApproveTestPackage(t, server, map[string]string{
+				"manifest.json": `{"id":"tfkr/ws-late","name":"ws-late","version":"1.0.0","permissions":["hooks:read","network"]}`,
+				"index.json":    `{"hooks":["ws_message"],"routes":{}}`,
+				"hooks.lua": fmt.Sprintf(`return {
+  ws_message = function(message)
+    marasi:request_builder():set_method("GET"):set_url(%q):send_async(function(res, err)
+      if not res then error(err) end
+      marasi:state():set("phase", "closed")
+    end)
+    print("sent")
+  end
+}`, holdURL),
+			})
+			runtime := findExtensionRuntime(proxy, ext.ID)
 			checkpointHeld := proxy.CheckpointHoldStarted()
-			script := fmt.Sprintf(`function processWebSocketMessage(message)
-  local res, err = marasi:builder():set_method("GET"):set_url("%s"):send()
-  if not res then error(err) end
-  marasi.settings:set({phase = "closed"})
-end`, holdURL)
-			if async {
-				script = fmt.Sprintf(`function processWebSocketMessage(message)
-  marasi:builder():set_method("GET"):set_url("%s"):send_async(function(res, err)
-    if not res then error(err) end
-    marasi.settings:set({phase = "closed"})
-  end)
-  print("sent")
-end`, holdURL)
-				runtime.OnLog = func(extensions.ExtensionLog) error {
-					if checkpoint {
-						select {
-						case <-checkpointHeld:
-						case <-release:
-						}
-						close(entered)
-						return nil
-					}
+			runtime.OnLog = func(extensions.ExtensionLog) error {
+				if checkpoint {
 					select {
-					case <-entered:
+					case <-checkpointHeld:
 					case <-release:
 					}
+					close(entered)
 					return nil
 				}
-			}
-			if err := runtime.ExecuteLua(script); err != nil {
-				t.Fatal(err)
+				select {
+				case <-entered:
+				case <-release:
+				}
+				return nil
 			}
 			listener := NewListenerLifecycle(proxy, io.Discard)
 			listener.BindProject(lifecycle)
@@ -354,11 +347,6 @@ end`, holdURL)
 			case <-time.After(30 * time.Second):
 				t.Fatal("handoff deadlocked on nested Lua proxy request")
 			}
-			settingsPath := "/extension/" + runtime.Data.ID.String() + "/settings"
-			settings := requestControlAPI(server, http.MethodGet, settingsPath, "")
-			if strings.Contains(settings.Body.String(), `"phase":"closed"`) {
-				t.Fatalf("old callback wrote settings into the target: %s", settings.Body.String())
-			}
 			traffic := requestControlAPI(server, http.MethodGet, "/traffic", "")
 			if strings.Contains(traffic.Body.String(), `"path":"/hold"`) {
 				t.Fatalf("nested traffic leaked into target: %s", traffic.Body.String())
@@ -366,8 +354,6 @@ end`, holdURL)
 			if err := lifecycle.Open(context.Background(), current); err != nil {
 				t.Fatal(err)
 			}
-			settings = requestControlAPI(server, http.MethodGet, settingsPath, "")
-			assertControlAPIResponse(t, settings, http.StatusOK, `{"settings":{"phase":"closed"}}`+"\n")
 			traffic = requestControlAPI(server, http.MethodGet, "/traffic", "")
 			var captured trafficList
 			if err := json.Unmarshal(traffic.Body.Bytes(), &captured); err != nil {
@@ -385,19 +371,22 @@ end`, holdURL)
 		})
 	}
 	t.Run("should cancel non-returning Lua before releasing project ownership during shutdown", func(t *testing.T) {
-		lifecycle, proxy, dir := newTestProjectLifecycle(t)
-		path := canonicalProjectPath(t, filepath.Join(dir, "hang.marasi"))
-		if err := lifecycle.Open(context.Background(), path); err != nil {
-			t.Fatal(err)
-		}
-		runtime := findExtensionRuntime(proxy, uuid.MustParse("01937d13-9632-7f84-add5-14ec2c2c7f43"))
-		if err := runtime.ExecuteLua(`function hang() print("entered"); while true do end end`); err != nil {
-			t.Fatal(err)
-		}
+		server, lifecycle, _, path := newProjectOpenServer(t)
+		ext := installAndApproveTestPackage(t, server, map[string]string{
+			"manifest.json": `{"id":"tfkr/hang","name":"hang","version":"1.0.0"}`,
+			"index.json":    `{"hooks":[],"routes":{"hang":{}}}`,
+			"routes.lua":    `return { hang = function() print("entered"); while true do end end }`,
+		})
+		runtime := findExtensionRuntime(lifecycle.proxy, ext.ID)
 		entered := make(chan struct{})
-		runtime.OnLog = func(_ extensions.ExtensionLog) error { close(entered); return nil }
+		runtime.OnLog = func(entry extensions.ExtensionLog) error {
+			if entry.Text == "entered" {
+				close(entered)
+			}
+			return nil
+		}
 		done := make(chan error, 1)
-		go func() { done <- runtime.CallFunction("hang") }()
+		go func() { _, err := runtime.CallRoute(context.Background(), "hang", nil); done <- err }()
 		select {
 		case <-entered:
 		case <-time.After(30 * time.Second):
@@ -946,26 +935,32 @@ end`, holdURL)
 		}
 	})
 
-	t.Run("should apply extension options before extension startup", func(t *testing.T) {
+	t.Run("should apply extension options when loading a packaged extension on open", func(t *testing.T) {
 		called := make(chan string, 1)
-		registerEmbedded := func(extension *extensions.Runtime) error {
-			extension.LuaState.Register("embedded", func(*lua.State) int {
-				called <- extension.Data.Name
-				return 0
-			})
+		recordOption := func(extension *extensions.Runtime) error {
+			called <- extension.Data.Name
 			return nil
 		}
-		lifecycle, _, configDir := newTestProjectLifecycle(t, registerEmbedded)
+		lifecycle, _, configDir := newTestProjectLifecycle(t, recordOption)
 		target := canonicalProjectPath(t, filepath.Join(configDir, "embedded.marasi"))
 		repository := openTestRepository(t, target)
 		projectID, err := repository.GetProjectID()
 		if err != nil {
 			t.Fatalf("reading project id: %v", err)
 		}
-		workshopID := uuid.MustParse("01937d13-9632-7f84-add5-14ec2c2c7f43")
-		startupCode := `function startup() embedded() end`
-		if err := repository.UpdateExtensionLuaCodeByUUID(workshopID, startupCode); err != nil {
-			t.Fatalf("storing workshop startup: %v", err)
+		pkgZip := buildExtensionZip(t, map[string]string{
+			"manifest.json": `{"id":"tfkr/opt-test","name":"Opt Test","version":"1.0.0"}`,
+			"index.json":    `{"hooks":[],"routes":{"ping":{}}}`,
+			"routes.lua":    `return { ping = function() return { ok = true } end }`,
+		})
+		pkg, err := domain.ParseExtensionArchive(pkgZip)
+		if err != nil {
+			t.Fatalf("parsing package: %v", err)
+		}
+		extID := uuid.Must(uuid.NewV7())
+		storedExt, storedFiles := domain.NewStoredPackageExtension(extID, pkg, true, time.Now().UTC())
+		if err := repository.InsertPackageExtension(storedExt, storedFiles); err != nil {
+			t.Fatalf("inserting packaged extension: %v", err)
 		}
 		if err := repository.Close(); err != nil {
 			t.Fatalf("closing seeded project: %v", err)
@@ -974,18 +969,17 @@ end`, holdURL)
 		if err != nil {
 			t.Fatalf("opening local store: %v", err)
 		}
-		digest := domain.ComputeLegacyExtensionDigest(startupCode)
-		if _, err := store.ApprovePackageDigest(context.Background(), digest, "", nil); err != nil {
-			t.Fatalf("approving workshop startup: %v", err)
+		if _, err := store.ApprovePackageDigest(context.Background(), pkg.Digest, pkg.Manifest.ID, pkg.Manifest.Permissions); err != nil {
+			t.Fatalf("approving package: %v", err)
 		}
 		if _, err := store.UpsertProjectActivation(context.Background(), localstore.ProjectActivation{
 			CanonicalPath:    target,
 			ProjectID:        projectID.String(),
-			InstallationUUID: workshopID.String(),
-			Digest:           digest,
+			InstallationUUID: extID.String(),
+			Digest:           pkg.Digest,
 			DataFingerprint:  domain.EmptyExtensionDataFingerprint(),
 		}); err != nil {
-			t.Fatalf("activating workshop startup: %v", err)
+			t.Fatalf("activating package: %v", err)
 		}
 
 		if err := lifecycle.Open(context.Background(), target); err != nil {
@@ -993,11 +987,11 @@ end`, holdURL)
 		}
 		select {
 		case name := <-called:
-			if name != "workshop" {
-				t.Fatalf("\nwanted:\nworkshop startup\ngot:\n%s", name)
+			if name != "Opt Test" {
+				t.Fatalf("\nwanted:\nOpt Test option applied\ngot:\n%s", name)
 			}
 		default:
-			t.Fatal("\nwanted:\nstartup called the embedded function\ngot:\nno call")
+			t.Fatal("\nwanted:\nextension option applied on open\ngot:\nno call")
 		}
 	})
 

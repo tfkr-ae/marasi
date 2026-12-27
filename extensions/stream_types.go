@@ -2,9 +2,7 @@ package extensions
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"time"
 
 	"github.com/Shopify/go-lua"
 	"github.com/Shopify/goluago/util"
@@ -138,35 +136,17 @@ func RegisterStreamMessageType(extension *Runtime) {
 			return 0
 		}},
 	)
-	RegisterType(extension, streamMessageType, "A stream message of a streamed pair, such as one gRPC message, passed to processStreamMessage.", funcs, toString)
+	RegisterType(extension, streamMessageType, "A stream message of a streamed pair, such as one gRPC message, passed to stream_message.", funcs, toString)
 }
 
-// CallStreamMessageHandler calls the stream message hook in the Lua runtime,
+// CallStreamMessageHandler calls the stream_message hook in the Lua runtime,
 // passing the live stream message to be processed.
 func (extension *Runtime) CallStreamMessageHandler(message *stream.LiveMessage) error {
 	return extension.CallStreamMessageHandlerContext(context.Background(), message)
 }
 
-// CallStreamMessageHandlerContext calls the stream message hook in the Lua
-// runtime under ctx.
+// CallStreamMessageHandlerContext calls the stream_message hook in the
+// packaged Hooks VM under ctx.
 func (extension *Runtime) CallStreamMessageHandlerContext(ctx context.Context, message *stream.LiveMessage) error {
-	if extension.Data != nil && extension.Data.IsPackage() {
-		return extension.callPackagedHook(ctx, domain.ExtensionHookStreamMessage, streamMessageType, message)
-	}
-	_, err := extension.callHook(ctx, hookProcessStreamMessage, "processStreamMessage", streamMessageType, message)
-	if err != nil && !errors.Is(err, ErrExtensionVMNotLoaded) {
-		extension.RecordLog(ExtensionLog{
-			Time:   time.Now().UTC(),
-			Level:  ExtensionLogLevelError,
-			Source: ExtensionLogSourceHook,
-			Text:   err.Error(),
-		})
-	}
-	return err
-}
-
-// ShouldInterceptStreamMessage calls the `interceptStreamMessage` function in
-// the Lua script to decide whether Checkpoint holds the stream message.
-func (extension *Runtime) ShouldInterceptStreamMessage(message *stream.LiveMessage) (bool, error) {
-	return extension.callHook(context.Background(), hookInterceptStreamMessage, "interceptStreamMessage", streamMessageType, message)
+	return extension.callPackagedHook(ctx, domain.ExtensionHookStreamMessage, streamMessageType, message)
 }

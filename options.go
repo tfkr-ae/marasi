@@ -159,18 +159,88 @@ func WithCheckpointRuntime(rt *extensions.CheckpointRuntime) func(*Proxy) error 
 	}
 }
 
-// WithExtension loads a single extension into the proxy.
-// It prepares the extension's Lua state and adds it to the proxy's extension list.
+// preparePackagedExtensionRuntime initializes a packaged extension runtime for
+// direct Go library callers using WithExtension / WithExtensions.
+func preparePackagedExtensionRuntime(proxy *Proxy, extension *domain.Extension, options []func(*extensions.Runtime) error) (*extensions.Runtime, error) {
+	if extension == nil {
+		return nil, errors.New("extension is nil")
+	}
+	ext := &extensions.Runtime{Data: extension}
+	ext.SetParentExecutionContext(context.Background())
+	if extension.State == domain.ExtensionStateRemoved || !extension.Enabled {
+		return ext, nil
+	}
+
+	var (
+		pkgID           string
+		permissions     []domain.ExtensionPermission
+		declaredSecrets []string
+		index           *domain.ExtensionIndex
+	)
+	if extension.PackageID != nil {
+		pkgID = *extension.PackageID
+	}
+	if extension.ManifestJSON != nil {
+		manifest, err := domain.ParseExtensionManifest([]byte(*extension.ManifestJSON))
+		if err != nil {
+			return nil, fmt.Errorf("parsing manifest for extension %s: %w", extension.Name, err)
+		}
+		if pkgID == "" {
+			pkgID = manifest.ID
+		}
+		permissions = manifest.SortedPermissions()
+		for _, s := range manifest.Secrets {
+			declaredSecrets = append(declaredSecrets, s.Key)
+		}
+	}
+	if extension.IndexJSON != nil {
+		parsedIndex, err := domain.ParseExtensionIndex([]byte(*extension.IndexJSON))
+		if err != nil {
+			return nil, fmt.Errorf("parsing index for extension %s: %w", extension.Name, err)
+		}
+		index = &parsedIndex
+	}
+
+	var libFiles map[string][]byte
+	if proxy != nil && proxy.ExtensionRepo != nil && extension.ID != uuid.Nil {
+		storedFiles, err := proxy.ExtensionRepo.GetExtensionFiles(extension.ID)
+		if err == nil && len(storedFiles) > 0 {
+			libFiles = make(map[string][]byte)
+			for _, f := range storedFiles {
+				if f.Kind == domain.ExtensionFileKindLib {
+					libFiles[f.Path] = f.Content
+				}
+			}
+		}
+	}
+
+	spec := extensions.PackageSpec{
+		PackageID:          pkgID,
+		HooksLua:           extension.HooksLua,
+		RoutesLua:          extension.RoutesLua,
+		LibFiles:           libFiles,
+		Index:              index,
+		Permissions:        permissions,
+		GrantedPermissions: permissions,
+		DeclaredSecrets:    declaredSecrets,
+	}
+	if err := ext.PreparePackage(context.Background(), proxy, options, spec); err != nil {
+		return nil, fmt.Errorf("preparing extension %s: %w", extension.Name, err)
+	}
+	return ext, nil
+}
+
+// WithExtension loads a single packaged extension into the proxy.
+// It prepares the extension's Dual-VM runtime and adds it to the proxy's extension list.
 func WithExtension(extension *domain.Extension, options ...func(*extensions.Runtime) error) func(*Proxy) error {
 	return func(proxy *Proxy) error {
 		if proxy.Extensions == nil {
 			proxy.Extensions = make([]*extensions.Runtime, 0)
 		}
 		if _, ok := proxy.GetExtension(extension.Name); !ok {
-			ext := &extensions.Runtime{Data: extension}
-			err := ext.PrepareState(proxy, options)
+			ext, err := preparePackagedExtensionRuntime(proxy, extension, options)
 			if err != nil {
-				return fmt.Errorf("preparing extension %s: %w", extension.Name, err)
+				return err
 			}
 			proxy.Extensions = append(proxy.Extensions, ext)
 		}
@@ -179,16 +249,16 @@ func WithExtension(extension *domain.Extension, options ...func(*extensions.Runt
 	}
 }
 
-// WithExtensions loads multiple extensions into the proxy.
+// WithExtensions loads multiple packaged extensions into the proxy.
 // It iterates through the provided extensions and prepares each one.
 func WithExtensions(exts []*domain.Extension, options ...func(*extensions.Runtime) error) func(*Proxy) error {
 	return func(proxy *Proxy) error {
 		proxy.Extensions = make([]*extensions.Runtime, 0)
 		for _, extension := range exts {
 			if _, ok := proxy.GetExtension(extension.Name); !ok {
-				ext := &extensions.Runtime{Data: extension}
-				if err := ext.PrepareState(proxy, options); err != nil {
-					return fmt.Errorf("preparing extension %s: %w", extension.Name, err)
+				ext, err := preparePackagedExtensionRuntime(proxy, extension, options)
+				if err != nil {
+					return err
 				}
 				proxy.Extensions = append(proxy.Extensions, ext)
 			}
