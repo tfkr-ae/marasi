@@ -19,6 +19,14 @@ A Marasi workspace stored in a `.marasi` file and identified by its canonical ab
 A JSON value that a client stores in a project under its own client name and a key, such as `marasi-app` and `ledger.exclusion`. Marasi keeps it but never reads its meaning.
 _Avoid_: preference, config, app settings
 
+**Document**:
+A named, revisioned JSON record stored in the open project under an owner (a client or an extension) and an immutable kind, with optional document attachments. Marasi keeps it without reading its body.
+_Avoid_: tool document, extension setting, client setting (which is an unversioned key-value setting with no events)
+
+**Document attachment**:
+An immutable binary file owned by one document and removed with it, identified by UUID. It is never tied to a finding or test case and never included in a report.
+_Avoid_: artifact, attachment on its own when an Artifact could be meant
+
 **Open project**:
 The project whose persisted data and configuration a service instance currently controls. A service instance always has exactly one.
 _Avoid_: Active project, current project, closed project, projectless instance.
@@ -300,7 +308,7 @@ _Avoid_: vuln, issue, logbook
 
 **Artifact**:
 A file attached to either one test case or one finding, never both, identified by UUID.
-_Avoid_: artefact, attachment
+_Avoid_: artefact, document attachment, attachment when referring to an Artifact
 
 **Extension**:
 A Lua program stored in the open project, identified by UUID, with a unique name. Every new project includes checkpoint and workshop.
@@ -360,7 +368,7 @@ _Avoid_: dictionary, payload file, word list
 
 **Report**:
 A rendered assessment document from one report template and the open project's test cases and findings. It is not stored and has no id.
-_Avoid_: export file, document, draft report
+_Avoid_: export file, draft report
 
 **Report template**:
 A named file in the machine templates directory, identified by its filename. Shared across projects and service instances that use that config dir. It is the file itself, not a pointer to a file elsewhere.
