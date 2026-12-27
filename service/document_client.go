@@ -51,6 +51,10 @@ type documentRenamePayload struct {
 	Name string `json:"name"`
 }
 
+type documentBatchGetPayload struct {
+	IDs []string `json:"ids"`
+}
+
 // CreateDocument creates a new project document for owner.
 func (c *Client) CreateDocument(ctx context.Context, owner domain.DocumentOwner, input domain.DocumentCreate) (domain.Document, error) {
 	payload := documentCreatePayload{
@@ -73,6 +77,52 @@ func (c *Client) GetDocument(ctx context.Context, owner domain.DocumentOwner, id
 		return domain.Document{}, err
 	}
 	return doc, nil
+}
+
+// ListDocuments returns one paginated page of project documents owned by owner.
+func (c *Client) ListDocuments(ctx context.Context, owner domain.DocumentOwner, query domain.DocumentListQuery) (domain.DocumentListPage, error) {
+	path := documentOwnerPath(owner)
+	params := url.Values{}
+	if query.Kind != "" {
+		params.Set("kind", query.Kind)
+	}
+	if query.Limit != 0 {
+		params.Set("limit", strconv.Itoa(query.Limit))
+	}
+	if query.Cursor != "" {
+		params.Set("cursor", query.Cursor)
+	}
+	if query.IncludeBody {
+		params.Set("include_body", "true")
+	}
+	if encoded := params.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+	var page domain.DocumentListPage
+	if err := c.doDocumentJSON(ctx, http.MethodGet, path, nil, nil, &page); err != nil {
+		return domain.DocumentListPage{}, err
+	}
+	if page.Items == nil {
+		page.Items = []domain.DocumentListItem{}
+	}
+	return page, nil
+}
+
+// BatchGetDocuments fetches up to 50 documents owned by owner by UUID,
+// preserving request order and omitting missing or out-of-scope IDs.
+func (c *Client) BatchGetDocuments(ctx context.Context, owner domain.DocumentOwner, ids []uuid.UUID) ([]domain.Document, error) {
+	idStrings := make([]string, len(ids))
+	for i, id := range ids {
+		idStrings[i] = id.String()
+	}
+	var res batchGetDocumentsResponse
+	if err := c.doDocumentJSON(ctx, http.MethodPost, documentOwnerPath(owner)+"/batch-get", documentBatchGetPayload{IDs: idStrings}, nil, &res); err != nil {
+		return nil, err
+	}
+	if res.Items == nil {
+		res.Items = []domain.Document{}
+	}
+	return res.Items, nil
 }
 
 // UpdateDocument replaces a document's body (and optionally name and

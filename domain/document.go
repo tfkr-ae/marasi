@@ -26,6 +26,12 @@ const (
 	DefaultDocumentExtensionQuotaBytes = 50 << 20
 	DefaultDocumentExtensionMaxCount   = 1000
 	DefaultDocumentClientQuotaBytes    = 0
+	DefaultDocumentListLimit           = 200
+	MaxDocumentListLimit               = 500
+	DefaultDocumentIncludeBodyLimit    = 100
+	MaxDocumentIncludeBodyLimit        = 100
+	MaxDocumentBatchGetIDs             = 50
+	MaxDocumentResponseBodyBytes       = 16 << 20
 )
 
 // Sentinel errors returned by the project document store.
@@ -43,6 +49,9 @@ var (
 	// document or uploading an attachment would exceed the owner's aggregate
 	// byte quota or document count limit.
 	ErrDocumentQuotaExceeded = errors.New("document quota exceeded")
+	// ErrDocumentResponseTooLarge is returned when a batch-get response would
+	// exceed the aggregate body byte limit.
+	ErrDocumentResponseTooLarge = errors.New("document response exceeds maximum size")
 	// ErrDocumentRevisionConflict is returned when an update or rename
 	// precondition does not match the document's current revision.
 	ErrDocumentRevisionConflict = errors.New("document revision conflict")
@@ -192,6 +201,27 @@ type DocumentRename struct {
 	ExpectedRevision *int64
 }
 
+// DocumentListQuery filters and paginates a document list for one owner.
+type DocumentListQuery struct {
+	Kind        string
+	Limit       int
+	Cursor      string
+	IncludeBody bool
+}
+
+// DocumentListItem is one item in a DocumentListPage. Body is omitted unless
+// IncludeBody was requested.
+type DocumentListItem struct {
+	DocumentMetadata
+	Body json.RawMessage `json:"body,omitempty"`
+}
+
+// DocumentListPage is one page of documents returned by ListDocuments.
+type DocumentListPage struct {
+	Items      []DocumentListItem `json:"items"`
+	NextCursor *string            `json:"next_cursor"`
+}
+
 // ValidateDocumentOwner validates owner and returns its canonical form.
 // Extension owner IDs are normalized to canonical hyphenated UUID strings.
 func ValidateDocumentOwner(owner DocumentOwner) (DocumentOwner, error) {
@@ -295,6 +325,8 @@ func ValidateDocumentDataVersion(version int64) error {
 type DocumentRepository interface {
 	CreateDocument(owner DocumentOwner, input DocumentCreate) (Document, error)
 	GetDocument(owner DocumentOwner, id uuid.UUID) (Document, error)
+	ListDocuments(owner DocumentOwner, query DocumentListQuery) (DocumentListPage, error)
+	BatchGetDocuments(owner DocumentOwner, ids []uuid.UUID) ([]Document, error)
 	UpdateDocument(owner DocumentOwner, id uuid.UUID, input DocumentUpdate) (Document, error)
 	RenameDocument(owner DocumentOwner, id uuid.UUID, input DocumentRename) (DocumentMetadata, error)
 	DeleteDocument(owner DocumentOwner, id uuid.UUID) (DocumentMetadata, error)

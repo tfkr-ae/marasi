@@ -50,6 +50,7 @@ var readOnlyGetRoutes = map[string][]string{
 	"GET /client-settings/{client}":                           {"/client-settings/app"},
 	"GET /client-settings/{client}/{key...}":                  {"/client-settings/app/theme"},
 	"GET /dashboard":                                          {"/dashboard"},
+	"GET /documents/{owner_type}/{owner_id}":                  {"/documents/client/app"},
 	"GET /documents/{owner_type}/{owner_id}/{id}":             {"/documents/client/app/0190f0c4-7b6e-7000-8000-000000000001"},
 	"GET /documents/{owner_type}/{owner_id}/{id}/attachments": {"/documents/client/app/0190f0c4-7b6e-7000-8000-000000000001/attachments"},
 	"GET /documents/{owner_type}/{owner_id}/{id}/attachments/{attachment_id}":         {"/documents/client/app/0190f0c4-7b6e-7000-8000-000000000001/attachments/0190f0c4-7b6e-7000-8000-000000000002"},
