@@ -423,18 +423,24 @@ func (repo *Repository) HasExtensionFiles(extensionID uuid.UUID) (bool, error) {
 // EvaluateStoredPackage implements domain.ExtensionRepository, streaming
 // extension_files one row at a time ordered by path to recompute the canonical
 // SHA-256 package digest without retaining asset blobs in memory.
-func (repo *Repository) EvaluateStoredPackage(extension *domain.Extension) (*domain.EvaluatedExtensionPackage, error) {
+func (repo *Repository) EvaluateStoredPackage(ctx context.Context, extension *domain.Extension) (*domain.EvaluatedExtensionPackage, error) {
 	if extension == nil {
 		return nil, fmt.Errorf("%w: extension is nil", domain.ErrInvalidExtensionManifest)
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	return domain.EvaluateStoredExtensionPackage(extension, func(yield func(domain.ExtensionFile) error) error {
-		rows, err := repo.reader.Queryx(`SELECT extension_id, path, kind, content, mime_type, size_bytes
+		rows, err := repo.reader.QueryxContext(ctx, `SELECT extension_id, path, kind, content, mime_type, size_bytes
 			FROM extension_files WHERE extension_id = ? ORDER BY path ASC`, extension.ID)
 		if err != nil {
 			return fmt.Errorf("streaming extension files for %s: %w", extension.ID, err)
 		}
 		defer rows.Close()
 		for rows.Next() {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			var row dbExtensionFile
 			if err := rows.StructScan(&row); err != nil {
 				return fmt.Errorf("scanning extension file for %s: %w", extension.ID, err)
@@ -550,26 +556,19 @@ func (repo *Repository) ComputeExtensionDataFingerprint(ctx context.Context, id 
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("reading extension settings for fingerprint %s: %w", ownerID, err)
 		}
-		if rawSettings.Valid {
-			trimmed := strings.TrimSpace(rawSettings.String)
-			if trimmed != "" {
-				var parsed map[string]any
-				if err := json.Unmarshal([]byte(trimmed), &parsed); err == nil {
-					if len(parsed) > 0 {
-						canonical, err := json.Marshal(parsed)
-						if err != nil {
-							return fmt.Errorf("marshaling canonical extension settings for fingerprint %s: %w", ownerID, err)
-						}
-						_, _ = h.Write([]byte("settings\n"))
-						writeHashBytes(h, canonical)
-					}
-				} else {
-					// Out-of-band non-object or malformed settings still contribute so
-					// tampering cannot silently match the empty fingerprint.
-					_, _ = h.Write([]byte("settings-raw\n"))
-					writeHashString(h, trimmed)
-				}
-			}
+		canonical, raw, err := classifyLegacySettings(rawSettings)
+		if err != nil {
+			return fmt.Errorf("marshaling canonical extension settings for fingerprint %s: %w", ownerID, err)
+		}
+		switch {
+		case len(canonical) > 0:
+			_, _ = h.Write([]byte("settings\n"))
+			writeHashBytes(h, canonical)
+		case raw != "":
+			// Out-of-band non-object or malformed settings still contribute so
+			// tampering cannot silently match the empty fingerprint.
+			_, _ = h.Write([]byte("settings-raw\n"))
+			writeHashString(h, raw)
 		}
 		return nil
 	})
@@ -649,19 +648,34 @@ func (repo *Repository) GetExtensionImportedDataSummary(ctx context.Context, id 
 	return summary, nil
 }
 
-func hasNonEmptyLegacySettings(rawSettings sql.NullString) bool {
+// classifyLegacySettings parses a nullable extensions.settings column into
+// either canonical JSON bytes for a non-empty object, raw trimmed text for
+// non-object/malformed non-empty content, or empty values when absent/empty/{}.
+func classifyLegacySettings(rawSettings sql.NullString) (canonical []byte, raw string, err error) {
 	if !rawSettings.Valid {
-		return false
+		return nil, "", nil
 	}
 	trimmed := strings.TrimSpace(rawSettings.String)
 	if trimmed == "" {
-		return false
+		return nil, "", nil
 	}
 	var parsed map[string]any
-	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
-		return true
+	if unmarshalErr := json.Unmarshal([]byte(trimmed), &parsed); unmarshalErr != nil {
+		return nil, trimmed, nil
 	}
-	return len(parsed) > 0
+	if len(parsed) == 0 {
+		return nil, "", nil
+	}
+	canonical, err = json.Marshal(parsed)
+	if err != nil {
+		return nil, "", err
+	}
+	return canonical, "", nil
+}
+
+func hasNonEmptyLegacySettings(rawSettings sql.NullString) bool {
+	canonical, raw, err := classifyLegacySettings(rawSettings)
+	return err != nil || len(canonical) > 0 || raw != ""
 }
 
 // ClearExtensionData implements domain.ExtensionRepository, atomically deleting
@@ -747,9 +761,6 @@ func (repo *Repository) DeleteExtensionByUUID(id uuid.UUID) error {
 	result, err := repo.writer.Exec(`DELETE FROM extensions WHERE id = ?`, id)
 	if err == nil {
 		err = changedRow(result, sql.ErrNoRows)
-	}
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("deleting extension %s: %w", id, err)
 	}
 	if err != nil {
 		return fmt.Errorf("deleting extension %s: %w", id, err)

@@ -218,7 +218,7 @@ func TestProjectExport(t *testing.T) {
 			if exportRes.Code != http.StatusOK {
 				close(stopWrites)
 				writerWG.Wait()
-				t.Fatalf("export %d: wanted 200, got %d %s", i, exportRes.Code, exportRes.Body.String())
+				t.Fatalf("\nwanted:\n200 on export %d\ngot:\n%d %s", i, exportRes.Code, exportRes.Body.String())
 			}
 			snapshotPath := filepath.Join(t.TempDir(), "snap.marasi")
 			if err := os.WriteFile(snapshotPath, exportRes.Body.Bytes(), 0o600); err != nil {

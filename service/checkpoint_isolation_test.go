@@ -29,30 +29,30 @@ func TestCheckpointIsolationControlRoutes(t *testing.T) {
 
 	t.Run("should open a default project with ready Checkpoint script, APILevel 1, and no checkpoint extension row", func(t *testing.T) {
 		if APILevel != 1 {
-			t.Fatalf("wanted APILevel 1, got %d", APILevel)
+			t.Fatalf("\nwanted:\nAPILevel 1\ngot:\n%d", APILevel)
 		}
 		server, _, _, _ := newProjectOpenServer(t)
 
 		res := requestControlAPI(server, http.MethodGet, "/checkpoint/script", "")
 		if res.Code != http.StatusOK {
-			t.Fatalf("GET /checkpoint/script: wanted 200, got %d %s", res.Code, res.Body.String())
+			t.Fatalf("\nwanted:\n200 on GET /checkpoint/script\ngot:\n%d %s", res.Code, res.Body.String())
 		}
 		var got checkpointScriptPayload
 		decodeResponse(t, res, &got)
 		if !got.Enabled || !got.IsDefault || got.ScriptStatus != domain.CheckpointScriptStatusReady || got.ScriptError != "" {
-			t.Fatalf("unexpected default checkpoint script response: %+v", got)
+			t.Fatalf("\nwanted:\nenabled default ready checkpoint script with empty error\ngot:\n%+v", got)
 		}
 		if got.LuaContent != domain.DefaultCheckpointScript {
-			t.Fatalf("wanted default script, got %q", got.LuaContent)
+			t.Fatalf("\nwanted:\n%q\ngot:\n%q", domain.DefaultCheckpointScript, got.LuaContent)
 		}
 		if got.Digest != domain.CheckpointScriptDigest(domain.DefaultCheckpointScript) {
-			t.Fatalf("wanted digest %s, got %s", domain.CheckpointScriptDigest(domain.DefaultCheckpointScript), got.Digest)
+			t.Fatalf("\nwanted:\n%s\ngot:\n%s", domain.CheckpointScriptDigest(domain.DefaultCheckpointScript), got.Digest)
 		}
 
 		// GET /checkpoint also surfaces script_status.
 		listRes := requestControlAPI(server, http.MethodGet, "/checkpoint", "")
 		if listRes.Code != http.StatusOK {
-			t.Fatalf("GET /checkpoint: wanted 200, got %d %s", listRes.Code, listRes.Body.String())
+			t.Fatalf("\nwanted:\n200 on GET /checkpoint\ngot:\n%d %s", listRes.Code, listRes.Body.String())
 		}
 		var list struct {
 			Enabled      bool                          `json:"enabled"`
@@ -60,13 +60,13 @@ func TestCheckpointIsolationControlRoutes(t *testing.T) {
 		}
 		decodeResponse(t, listRes, &list)
 		if !list.Enabled || list.ScriptStatus != domain.CheckpointScriptStatusReady {
-			t.Fatalf("unexpected GET /checkpoint status: %+v", list)
+			t.Fatalf("\nwanted:\nenabled ready GET /checkpoint status\ngot:\n%+v", list)
 		}
 
 		// Checkpoint is decoupled from Proxy.LoadedExtensions().
 		for _, ext := range server.proxy.LoadedExtensions() {
 			if ext.Data.Name == "checkpoint" || ext.Data.ID == domain.LegacyCheckpointExtensionID {
-				t.Fatalf("checkpoint must not be in Proxy.LoadedExtensions(): %+v", ext.Data)
+				t.Fatalf("\nwanted:\nno checkpoint entry in Proxy.LoadedExtensions()\ngot:\n%+v", ext.Data)
 			}
 		}
 	})
@@ -92,16 +92,16 @@ func TestCheckpointIsolationControlRoutes(t *testing.T) {
 
 		// Untrusted script starts quarantined with zero VM allocated.
 		if proxy.CheckpointRuntime().LuaState != nil {
-			t.Fatal("untrusted checkpoint script must not allocate a Lua VM")
+			t.Fatal("\nwanted:\nnil LuaState for untrusted checkpoint script\ngot:\nnon-nil LuaState")
 		}
 		res := requestControlAPI(server, http.MethodGet, "/checkpoint/script", "")
 		if res.Code != http.StatusOK {
-			t.Fatalf("GET /checkpoint/script: wanted 200, got %d %s", res.Code, res.Body.String())
+			t.Fatalf("\nwanted:\n200 on GET /checkpoint/script\ngot:\n%d %s", res.Code, res.Body.String())
 		}
 		var script checkpointScriptPayload
 		decodeResponse(t, res, &script)
 		if script.ScriptStatus != domain.CheckpointScriptStatusUntrusted || script.IsDefault || script.LuaContent != foreignScript {
-			t.Fatalf("wanted untrusted_script for foreign script, got %+v", script)
+			t.Fatalf("\nwanted:\nuntrusted_script for foreign script\ngot:\n%+v", script)
 		}
 
 		// Predicate evaluates false while untrusted.
@@ -113,19 +113,19 @@ func TestCheckpointIsolationControlRoutes(t *testing.T) {
 			t.Fatal(err)
 		}
 		if proxy.HasPendingCheckpoint() {
-			t.Fatal("untrusted script predicate must not hold traffic")
+			t.Fatal("\nwanted:\nno held traffic while checkpoint script is untrusted\ngot:\npending checkpoint item")
 		}
 
 		// Manual global intercept switch STILL works while untrusted!
 		flagRes := requestControlAPI(server, http.MethodPost, "/checkpoint/intercept", `{"intercept":true}`)
 		if flagRes.Code != http.StatusOK {
-			t.Fatalf("POST /checkpoint/intercept: %d %s", flagRes.Code, flagRes.Body.String())
+			t.Fatalf("\nwanted:\n200 on POST /checkpoint/intercept\ngot:\n%d %s", flagRes.Code, flagRes.Body.String())
 		}
 		_, manualID, manualDone := startCheckpointHTTPHold(t, proxy)
 		waitForCheckpointItems(t, proxy, 1)
 		fwdRes := requestControlAPI(server, http.MethodPost, "/checkpoint/"+manualID.String()+"/forward", `{}`)
 		if fwdRes.Code != http.StatusOK {
-			t.Fatalf("forwarding manual hold: %d %s", fwdRes.Code, fwdRes.Body.String())
+			t.Fatalf("\nwanted:\n200 forwarding manual hold\ngot:\n%d %s", fwdRes.Code, fwdRes.Body.String())
 		}
 		if err := receiveCheckpointHold(t, manualDone); err != nil {
 			t.Fatalf("manual hold forward error: %v", err)
@@ -135,15 +135,15 @@ func TestCheckpointIsolationControlRoutes(t *testing.T) {
 		// Approve records digest in marasi.db and activates the isolated predicate VM.
 		approveRes := requestControlAPI(server, http.MethodPost, "/checkpoint/script/approve", `{}`)
 		if approveRes.Code != http.StatusOK {
-			t.Fatalf("POST /checkpoint/script/approve: wanted 200, got %d %s", approveRes.Code, approveRes.Body.String())
+			t.Fatalf("\nwanted:\n200 on POST /checkpoint/script/approve\ngot:\n%d %s", approveRes.Code, approveRes.Body.String())
 		}
 		var approved checkpointScriptPayload
 		decodeResponse(t, approveRes, &approved)
 		if approved.ScriptStatus != domain.CheckpointScriptStatusReady {
-			t.Fatalf("wanted ready after approve, got %+v", approved)
+			t.Fatalf("\nwanted:\n%s after approve\ngot:\n%+v", domain.CheckpointScriptStatusReady, approved)
 		}
 		if proxy.CheckpointRuntime().LuaState == nil {
-			t.Fatal("expected live predicate VM after approve")
+			t.Fatal("\nwanted:\nlive predicate VM after approve\ngot:\nnil LuaState")
 		}
 
 		// Approved predicate now holds /trap!
@@ -164,12 +164,12 @@ func TestCheckpointIsolationControlRoutes(t *testing.T) {
 		// Reset restores shipped default script and ready status.
 		resetRes := requestControlAPI(server, http.MethodPost, "/checkpoint/script/reset", `{}`)
 		if resetRes.Code != http.StatusOK {
-			t.Fatalf("POST /checkpoint/script/reset: wanted 200, got %d %s", resetRes.Code, resetRes.Body.String())
+			t.Fatalf("\nwanted:\n200 on POST /checkpoint/script/reset\ngot:\n%d %s", resetRes.Code, resetRes.Body.String())
 		}
 		var reset checkpointScriptPayload
 		decodeResponse(t, resetRes, &reset)
 		if !reset.IsDefault || reset.ScriptStatus != domain.CheckpointScriptStatusReady || reset.LuaContent != domain.DefaultCheckpointScript {
-			t.Fatalf("unexpected reset response: %+v", reset)
+			t.Fatalf("\nwanted:\ndefault ready checkpoint script after reset\ngot:\n%+v", reset)
 		}
 	})
 
@@ -206,17 +206,17 @@ func TestCheckpointIsolationControlRoutes(t *testing.T) {
 		t.Cleanup(server.Close)
 
 		if proxy.CheckpointRuntime().LuaState != nil {
-			t.Fatal("script_error must hold zero Lua VM")
+			t.Fatal("\nwanted:\nnil LuaState in script_error\ngot:\nnon-nil LuaState")
 		}
 
 		res := requestControlAPI(server, http.MethodGet, "/checkpoint/script", "")
 		if res.Code != http.StatusOK {
-			t.Fatalf("GET /checkpoint/script: %d %s", res.Code, res.Body.String())
+			t.Fatalf("\nwanted:\n200 on GET /checkpoint/script\ngot:\n%d %s", res.Code, res.Body.String())
 		}
 		var got checkpointScriptPayload
 		decodeResponse(t, res, &got)
 		if got.ScriptStatus != domain.CheckpointScriptStatusError || got.ScriptError == "" {
-			t.Fatalf("wanted script_error with message, got %+v", got)
+			t.Fatalf("\nwanted:\n%s with error message\ngot:\n%+v", domain.CheckpointScriptStatusError, got)
 		}
 
 		// GET /checkpoint also surfaces script_status and script_error.
@@ -227,7 +227,7 @@ func TestCheckpointIsolationControlRoutes(t *testing.T) {
 		}
 		decodeResponse(t, listRes, &list)
 		if list.ScriptStatus != domain.CheckpointScriptStatusError || list.ScriptError == "" {
-			t.Fatalf("wanted script_error in GET /checkpoint, got %+v", list)
+			t.Fatalf("\nwanted:\n%s in GET /checkpoint\ngot:\n%+v", domain.CheckpointScriptStatusError, list)
 		}
 
 		// Proxy ERROR log was recorded.
@@ -242,7 +242,7 @@ func TestCheckpointIsolationControlRoutes(t *testing.T) {
 			}
 		}
 		if !foundErrLog {
-			t.Fatalf("expected ERROR proxy log for broken checkpoint script, got %+v", logs)
+			t.Fatalf("\nwanted:\nERROR proxy log for broken checkpoint script\ngot:\n%+v", logs)
 		}
 
 		// Approving an untrusted broken script transitions to script_error with 200 and logs ERROR.
@@ -260,16 +260,16 @@ func TestCheckpointIsolationControlRoutes(t *testing.T) {
 		server2 := NewServer(proxy2, nil, lc2, func() {}, "test", "inst", projectPath)
 		t.Cleanup(server2.Close)
 		if got := proxy2.CheckpointRuntime().ScriptStatus(); got != domain.CheckpointScriptStatusUntrusted {
-			t.Fatalf("wanted untrusted_script before approve, got %s", got)
+			t.Fatalf("\nwanted:\n%s before approve\ngot:\n%s", domain.CheckpointScriptStatusUntrusted, got)
 		}
 		appRes := requestControlAPI(server2, http.MethodPost, "/checkpoint/script/approve", `{}`)
 		if appRes.Code != http.StatusOK {
-			t.Fatalf("approve broken script: wanted 200, got %d %s", appRes.Code, appRes.Body.String())
+			t.Fatalf("\nwanted:\n200 approving broken script\ngot:\n%d %s", appRes.Code, appRes.Body.String())
 		}
 		var appPayload checkpointScriptPayload
 		decodeResponse(t, appRes, &appPayload)
 		if appPayload.ScriptStatus != domain.CheckpointScriptStatusError || appPayload.ScriptError == "" {
-			t.Fatalf("wanted script_error after approving broken script, got %+v", appPayload)
+			t.Fatalf("\nwanted:\n%s after approving broken script\ngot:\n%+v", domain.CheckpointScriptStatusError, appPayload)
 		}
 	})
 
@@ -280,49 +280,49 @@ func TestCheckpointIsolationControlRoutes(t *testing.T) {
 		body, _ := json.Marshal(map[string]string{"lua_content": goodScript})
 		putRes := requestControlAPI(server, http.MethodPut, "/checkpoint/script", string(body))
 		if putRes.Code != http.StatusOK {
-			t.Fatalf("PUT /checkpoint/script: wanted 200, got %d %s", putRes.Code, putRes.Body.String())
+			t.Fatalf("\nwanted:\n200 on PUT /checkpoint/script\ngot:\n%d %s", putRes.Code, putRes.Body.String())
 		}
 		var saved checkpointScriptPayload
 		decodeResponse(t, putRes, &saved)
 		if saved.ScriptStatus != domain.CheckpointScriptStatusReady || saved.LuaContent != goodScript {
-			t.Fatalf("unexpected PUT response: %+v", saved)
+			t.Fatalf("\nwanted:\nready checkpoint script %q\ngot:\n%+v", goodScript, saved)
 		}
 
 		// Invalid edit fails with 400 lua_error and keeps previous working VM active!
 		badBody, _ := json.Marshal(map[string]string{"lua_content": "function interceptRequest("})
 		badRes := requestControlAPI(server, http.MethodPut, "/checkpoint/script", string(badBody))
 		if badRes.Code != http.StatusBadRequest {
-			t.Fatalf("invalid PUT /checkpoint/script: wanted 400, got %d %s", badRes.Code, badRes.Body.String())
+			t.Fatalf("\nwanted:\n400 on invalid PUT /checkpoint/script\ngot:\n%d %s", badRes.Code, badRes.Body.String())
 		}
 		var errEnv struct {
 			Error string `json:"error"`
 		}
 		decodeResponse(t, badRes, &errEnv)
 		if errEnv.Error != "lua_error" {
-			t.Fatalf("wanted lua_error, got %q", errEnv.Error)
+			t.Fatalf("\nwanted:\nlua_error\ngot:\n%q", errEnv.Error)
 		}
 		// Previous script is still persisted and active.
 		checkRes := requestControlAPI(server, http.MethodGet, "/checkpoint/script", "")
 		var afterBad checkpointScriptPayload
 		decodeResponse(t, checkRes, &afterBad)
 		if afterBad.LuaContent != goodScript || afterBad.ScriptStatus != domain.CheckpointScriptStatusReady {
-			t.Fatalf("previous working script was disturbed: %+v", afterBad)
+			t.Fatalf("\nwanted:\nprevious working script %q ready\ngot:\n%+v", goodScript, afterBad)
 		}
 
 		// Disabling tears down VM; re-enabling restores it.
 		disableRes := requestControlAPI(server, http.MethodPost, "/checkpoint/enable", `{"enabled":false}`)
 		if disableRes.Code != http.StatusOK {
-			t.Fatalf("POST /checkpoint/enable false: %d %s", disableRes.Code, disableRes.Body.String())
+			t.Fatalf("\nwanted:\n200 disabling checkpoint\ngot:\n%d %s", disableRes.Code, disableRes.Body.String())
 		}
 		if server.proxy.CheckpointRuntime().LuaState != nil {
-			t.Fatal("disabling Checkpoint must tear down Lua VM immediately")
+			t.Fatal("\nwanted:\nnil LuaState after disabling checkpoint\ngot:\nnon-nil LuaState")
 		}
 		enableRes := requestControlAPI(server, http.MethodPost, "/checkpoint/enable", `{"enabled":true}`)
 		if enableRes.Code != http.StatusOK {
-			t.Fatalf("POST /checkpoint/enable true: %d %s", enableRes.Code, enableRes.Body.String())
+			t.Fatalf("\nwanted:\n200 enabling checkpoint\ngot:\n%d %s", enableRes.Code, enableRes.Body.String())
 		}
 		if server.proxy.CheckpointRuntime().LuaState == nil {
-			t.Fatal("re-enabling ready Checkpoint must recreate Lua VM")
+			t.Fatal("\nwanted:\nlive LuaState after re-enabling ready checkpoint\ngot:\nnil LuaState")
 		}
 
 		// Close and reopen in the SAME configDir: auto-trusted script loads ready!
@@ -334,7 +334,7 @@ func TestCheckpointIsolationControlRoutes(t *testing.T) {
 			t.Fatalf("reopening project in same configDir: %v", err)
 		}
 		if got := reopenProxy.CheckpointRuntime().ScriptStatus(); got != domain.CheckpointScriptStatusReady {
-			t.Fatalf("reopened auto-trusted script: wanted ready, got %s", got)
+			t.Fatalf("\nwanted:\n%s on reopened auto-trusted script\ngot:\n%s", domain.CheckpointScriptStatusReady, got)
 		}
 		if err := reopenLC.Shutdown(); err != nil {
 			t.Fatal(err)
@@ -346,7 +346,7 @@ func TestCheckpointIsolationControlRoutes(t *testing.T) {
 			t.Fatalf("opening project in fresh configDir: %v", err)
 		}
 		if got := foreignProxy.CheckpointRuntime().ScriptStatus(); got != domain.CheckpointScriptStatusUntrusted {
-			t.Fatalf("foreign instance opening shared project: wanted untrusted_script, got %s", got)
+			t.Fatalf("\nwanted:\n%s for foreign instance\ngot:\n%s", domain.CheckpointScriptStatusUntrusted, got)
 		}
 	})
 
@@ -372,7 +372,7 @@ func TestCheckpointIsolationControlRoutes(t *testing.T) {
 
 			validRes := requestControlAPIWithHeaders(server, tc.method, tc.path, tc.body, valid)
 			if validRes.Code != http.StatusOK {
-				t.Fatalf("%s %s with valid token: wanted 200, got %d %s", tc.method, tc.path, validRes.Code, validRes.Body.String())
+				t.Fatalf("\nwanted:\n200 for %s %s with valid token\ngot:\n%d %s", tc.method, tc.path, validRes.Code, validRes.Body.String())
 			}
 		}
 	})
@@ -386,7 +386,7 @@ func TestCheckpointIsolationControlRoutes(t *testing.T) {
 		// GET /extension includes checkpoint via shim.
 		listRes := requestControlAPI(server, http.MethodGet, "/extension", "")
 		if listRes.Code != http.StatusOK {
-			t.Fatalf("GET /extension: %d %s", listRes.Code, listRes.Body.String())
+			t.Fatalf("\nwanted:\n200 on GET /extension\ngot:\n%d %s", listRes.Code, listRes.Body.String())
 		}
 		var list extensionList
 		decodeResponse(t, listRes, &list)
@@ -397,18 +397,18 @@ func TestCheckpointIsolationControlRoutes(t *testing.T) {
 			}
 		}
 		if !found {
-			t.Fatalf("GET /extension missing legacy checkpoint shim: %+v", list.Items)
+			t.Fatalf("\nwanted:\nlegacy checkpoint shim in GET /extension\ngot:\n%+v", list.Items)
 		}
 
 		// GET /extension/{legacy-id} returns detail backed by checkpoint_config.
 		getRes := requestControlAPI(server, http.MethodGet, "/extension/"+cpID, "")
 		if getRes.Code != http.StatusOK {
-			t.Fatalf("GET /extension/%s: %d %s", cpID, getRes.Code, getRes.Body.String())
+			t.Fatalf("\nwanted:\n200 on GET /extension/%s\ngot:\n%d %s", cpID, getRes.Code, getRes.Body.String())
 		}
 		var detail extensionDetail
 		decodeResponse(t, getRes, &detail)
 		if detail.ID != domain.LegacyCheckpointExtensionID || detail.LuaContent != domain.DefaultCheckpointScript || !detail.Enabled {
-			t.Fatalf("unexpected legacy checkpoint detail: %+v", detail)
+			t.Fatalf("\nwanted:\nenabled legacy checkpoint detail with default script\ngot:\n%+v", detail)
 		}
 
 		// POST /extension/{legacy-id} updates checkpoint_config via isolated VM and publishes extension.updated.
@@ -416,11 +416,11 @@ func TestCheckpointIsolationControlRoutes(t *testing.T) {
 		body, _ := json.Marshal(map[string]string{"lua_content": updatedLua})
 		postRes := requestControlAPI(server, http.MethodPost, "/extension/"+cpID, string(body))
 		if postRes.Code != http.StatusOK {
-			t.Fatalf("POST /extension/%s: %d %s", cpID, postRes.Code, postRes.Body.String())
+			t.Fatalf("\nwanted:\n200 on POST /extension/%s\ngot:\n%d %s", cpID, postRes.Code, postRes.Body.String())
 		}
 		ev := <-subscriber.events
 		if ev.name != "extension.updated" {
-			t.Fatalf("wanted extension.updated event, got %s", ev.name)
+			t.Fatalf("\nwanted:\nextension.updated\ngot:\n%s", ev.name)
 		}
 
 		// Verify change is reflected on /checkpoint/script!
@@ -428,20 +428,20 @@ func TestCheckpointIsolationControlRoutes(t *testing.T) {
 		var cpPayload checkpointScriptPayload
 		decodeResponse(t, cpRes, &cpPayload)
 		if cpPayload.LuaContent != updatedLua {
-			t.Fatalf("legacy POST did not persist to checkpoint_config: got %q", cpPayload.LuaContent)
+			t.Fatalf("\nwanted:\n%q in checkpoint_config\ngot:\n%q", updatedLua, cpPayload.LuaContent)
 		}
 
 		// POST /extension/{legacy-id}/enable updates checkpoint_config.enabled and publishes extension.enabled.
 		enableRes := requestControlAPI(server, http.MethodPost, "/extension/"+cpID+"/enable", `{"enabled":false}`)
 		if enableRes.Code != http.StatusOK {
-			t.Fatalf("POST /extension/%s/enable: %d %s", cpID, enableRes.Code, enableRes.Body.String())
+			t.Fatalf("\nwanted:\n200 on POST /extension/%s/enable\ngot:\n%d %s", cpID, enableRes.Code, enableRes.Body.String())
 		}
 		ev = <-subscriber.events
 		if ev.name != "extension.enabled" {
-			t.Fatalf("wanted extension.enabled event, got %s", ev.name)
+			t.Fatalf("\nwanted:\nextension.enabled\ngot:\n%s", ev.name)
 		}
 		if server.proxy.CheckpointRuntime().Enabled() || server.proxy.CheckpointRuntime().LuaState != nil {
-			t.Fatal("legacy disable must disable CheckpointRuntime and tear down VM")
+			t.Fatal("\nwanted:\ndisabled CheckpointRuntime with nil LuaState\ngot:\nenabled or non-nil LuaState")
 		}
 
 		// DELETE /extension/{legacy-id} refuses as built-in.

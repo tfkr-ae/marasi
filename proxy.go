@@ -588,7 +588,7 @@ func (proxy *Proxy) RemoveExtension(runtime *extensions.Runtime) bool {
 // It returns the extension and true if found, otherwise nil and false.
 func (proxy *Proxy) GetExtension(name string) (*extensions.Runtime, bool) {
 	for _, ext := range proxy.LoadedExtensions() {
-		if ext.Data.Name == name {
+		if ext.MetadataSnapshot().Name == name {
 			return ext, true
 		}
 	}

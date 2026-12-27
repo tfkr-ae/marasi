@@ -15,13 +15,14 @@ import (
 )
 
 type extensionSummary struct {
-	ID          uuid.UUID `json:"id"`
-	Name        string    `json:"name"`
-	Enabled     bool      `json:"enabled"`
-	Author      string    `json:"author"`
-	Description string    `json:"description"`
-	SourceURL   string    `json:"source_url"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID             uuid.UUID `json:"id"`
+	Name           string    `json:"name"`
+	Enabled        bool      `json:"enabled"`
+	Author         string    `json:"author"`
+	Description    string    `json:"description"`
+	SourceURL      string    `json:"source_url"`
+	ExtensionToken string    `json:"extension_token,omitempty"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 type extensionList struct {
@@ -99,7 +100,7 @@ var errInvalidExtensionRequest = errors.New("invalid extension request")
 
 func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycle, runID func() string, proxy *marasi.Proxy, events *eventBroadcaster, localStore *localStoreHandle) {
 	mux.HandleFunc("GET /extension", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, r, http.StatusOK, extensionList{Items: listExtensionSummaries(proxy)})
+		writeJSON(w, r, http.StatusOK, extensionList{Items: listExtensionSummaries(projects, proxy)})
 	})
 
 	mux.HandleFunc("GET /extension/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -118,7 +119,7 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 			writeRepositoryError(w, r, err)
 			return
 		}
-		writeJSON(w, r, http.StatusOK, extensionDetailFromRuntime(runtime, settings.Settings))
+		writeJSON(w, r, http.StatusOK, extensionDetailFromRuntime(projects, proxy, runtime, settings.Settings))
 	})
 
 	mux.HandleFunc("GET /extension/{id}/logs", func(w http.ResponseWriter, r *http.Request) {
@@ -225,7 +226,8 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 			return
 		}
 		renders, state := runtime.GUISnapshot()
-		writeJSON(w, r, http.StatusOK, extensionUI{ID: runtime.Data.ID, Name: runtime.Data.Name, Renders: renders, State: state})
+		data := runtime.MetadataSnapshot()
+		writeJSON(w, r, http.StatusOK, extensionUI{ID: data.ID, Name: data.Name, Renders: renders, State: state})
 	})
 
 	raw.HandleFunc("POST /extension/{id}/enable", func(w http.ResponseWriter, r *http.Request) {
@@ -264,7 +266,7 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 		}
 		if projects != nil {
 			if _, _, err := projects.setExtensionEnabled(r.Context(), runtime.Data.ID, enabled); err != nil {
-				writeExtensionPackageError(w, r, err)
+				writeExtensionError(w, r, err)
 				return
 			}
 		} else {
@@ -286,7 +288,7 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 				}
 			}
 		}
-		summary := extensionSummaryFromData(runtime.MetadataSnapshot())
+		summary := extensionSummaryForRuntime(projects, proxy, runtime)
 		events.publish("extension.enabled", summary)
 		writeJSON(w, r, http.StatusOK, summary)
 	})
@@ -330,8 +332,8 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 			}
 			return
 		}
-		events.publish("extension.added", extensionSummaryFromData(runtime.MetadataSnapshot()))
-		writeJSON(w, r, http.StatusOK, extensionDetailFromRuntime(runtime, map[string]any{}))
+		events.publish("extension.added", extensionSummaryForRuntime(projects, proxy, runtime))
+		writeJSON(w, r, http.StatusOK, extensionDetailFromRuntime(projects, proxy, runtime, map[string]any{}))
 	})
 
 	// Removing waits for the extension's running Lua to stop, so it is
@@ -358,7 +360,12 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 		if !ok {
 			return
 		}
-		summary := extensionSummaryFromData(runtime.MetadataSnapshot())
+		snapshot := runtime.MetadataSnapshot()
+		if snapshot.IsPackage() {
+			writeErrorCode(w, r, http.StatusConflict, "extension_packaged")
+			return
+		}
+		summary := extensionSummaryFromData(snapshot, "")
 		if summary.SourceURL == builtInExtensionSource {
 			writeErrorCode(w, r, http.StatusConflict, "extension_built_in")
 			return
@@ -427,8 +434,8 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 			}
 		}
 		// Build a fresh state before storing: source that fails here must keep
-		// any previous working VM intact. For disabled extensions, validate in
-		// a temporary VM and leave zero VM allocated.
+		// any previous working VM intact. For disabled extensions, syntax-check
+		// without executing Lua so zero VM is allocated.
 		var storeErr error
 		storeFn := func() error {
 			storeErr = runtime.UpdateLuaContent(repo, lua)
@@ -450,21 +457,21 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 		if projects != nil && openProj != nil {
 			updated := runtime.MetadataSnapshot()
 			if _, err := projects.trustAndActivateLocalLegacyExtension(r.Context(), openProj, &updated); err != nil {
-				writeExtensionPackageError(w, r, err)
+				writeExtensionError(w, r, err)
 				return
 			}
 		}
-		events.publish("extension.updated", extensionSummaryFromData(runtime.MetadataSnapshot()))
+		events.publish("extension.updated", extensionSummaryForRuntime(projects, proxy, runtime))
 		settings, err := extensionSettingsFromRepository(proxy, runtime.Data.ID)
 		if err != nil {
 			writeRepositoryError(w, r, err)
 			return
 		}
-		writeJSON(w, r, http.StatusOK, extensionDetailFromRuntime(runtime, settings.Settings))
+		writeJSON(w, r, http.StatusOK, extensionDetailFromRuntime(projects, proxy, runtime, settings.Settings))
 	})
 }
 
-func listExtensionSummaries(proxy *marasi.Proxy) []extensionSummary {
+func listExtensionSummaries(projects *ProjectLifecycle, proxy *marasi.Proxy) []extensionSummary {
 	items := make([]extensionSummary, 0, len(proxy.LoadedExtensions())+1)
 	hasLegacyCheckpoint := false
 	for _, runtime := range proxy.LoadedExtensions() {
@@ -472,7 +479,7 @@ func listExtensionSummaries(proxy *marasi.Proxy) []extensionSummary {
 		if data.ID == domain.LegacyCheckpointExtensionID {
 			hasLegacyCheckpoint = true
 		}
-		items = append(items, extensionSummaryFromData(data))
+		items = append(items, extensionSummaryFromData(data, resolveExtensionToken(projects, proxy, data.ID)))
 	}
 	if !hasLegacyCheckpoint {
 		if cp := proxy.CheckpointRuntime(); cp != nil {
@@ -511,23 +518,29 @@ func checkpointLegacyDetail(snap extensions.CheckpointSnapshot) extensionDetail 
 	}
 }
 
-func extensionSummaryFromData(data domain.Extension) extensionSummary {
+func extensionSummaryFromData(data domain.Extension, extensionToken string) extensionSummary {
 	return extensionSummary{
-		ID:          data.ID,
-		Name:        data.Name,
-		Enabled:     data.Enabled,
-		Author:      data.Author,
-		Description: data.Description,
-		SourceURL:   data.SourceURL,
-		UpdatedAt:   data.UpdatedAt,
+		ID:             data.ID,
+		Name:           data.Name,
+		Enabled:        data.Enabled,
+		Author:         data.Author,
+		Description:    data.Description,
+		SourceURL:      data.SourceURL,
+		ExtensionToken: extensionToken,
+		UpdatedAt:      data.UpdatedAt,
 	}
 }
 
-func extensionDetailFromRuntime(runtime *extensions.Runtime, settings map[string]any) extensionDetail {
+func extensionSummaryForRuntime(projects *ProjectLifecycle, proxy *marasi.Proxy, runtime *extensions.Runtime) extensionSummary {
+	data := runtime.MetadataSnapshot()
+	return extensionSummaryFromData(data, resolveExtensionToken(projects, proxy, data.ID))
+}
+
+func extensionDetailFromRuntime(projects *ProjectLifecycle, proxy *marasi.Proxy, runtime *extensions.Runtime, settings map[string]any) extensionDetail {
 	data := runtime.MetadataSnapshot()
 	component := runtime.WebComponentSnapshot()
 	return extensionDetail{
-		extensionSummary: extensionSummaryFromData(data),
+		extensionSummary: extensionSummaryFromData(data, resolveExtensionToken(projects, proxy, data.ID)),
 		LuaContent:       data.LuaContent,
 		Settings:         settings,
 		UICode:           component.UICode,

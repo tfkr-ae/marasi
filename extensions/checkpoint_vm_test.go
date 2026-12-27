@@ -37,7 +37,7 @@ func TestCheckpointPredicateVMContract(t *testing.T) {
 	}
 	l := rt.LuaState
 	if l == nil {
-		t.Fatal("expected live LuaState after loading default checkpoint script")
+		t.Fatal("\nwanted:\nlive LuaState after loading default checkpoint script\ngot:\nnil")
 	}
 
 	// 1. Globals: exact sandboxed pure Lua (no print, no extension_id, no load/dofile/loadfile/require/collectgarbage).
@@ -85,7 +85,7 @@ func TestCheckpointPredicateVMContract(t *testing.T) {
 
 	for _, forbidden := range []string{"print", "extension_id", "load", "loadfile", "dofile", "require", "collectgarbage", "os", "io", "debug", "package", "coroutine", "string"} {
 		if liveGlobals[forbidden] {
-			t.Errorf("forbidden global %q present in checkpoint predicate VM", forbidden)
+			t.Errorf("\nwanted:\nno forbidden global %q\ngot:\npresent in checkpoint predicate VM", forbidden)
 		}
 	}
 
@@ -149,14 +149,14 @@ func TestCheckpointPredicateVMContract(t *testing.T) {
 	for _, forbidden := range []string{"builder", "repo", "scope", "config", "log", "settings", "gui", "random"} {
 		l.Field(-1, forbidden)
 		if !l.IsNil(-1) {
-			t.Errorf("forbidden marasi.%s present in checkpoint predicate VM", forbidden)
+			t.Errorf("\nwanted:\nnil marasi.%s\ngot:\npresent in checkpoint predicate VM", forbidden)
 		}
 		l.Pop(1)
 	}
 	l.Field(-1, "utils")
 	l.Field(-1, "sleep")
 	if !l.IsNil(-1) {
-		t.Error("forbidden marasi.utils.sleep present in checkpoint predicate VM")
+		t.Error("\nwanted:\nnil marasi.utils.sleep\ngot:\npresent in checkpoint predicate VM")
 	}
 	l.Pop(3)
 
@@ -226,12 +226,12 @@ func TestCheckpointPredicateVMContract(t *testing.T) {
 	for typeName, methods := range wantTypes {
 		for _, method := range methods {
 			if !hasMethod(l, typeName, method) {
-				t.Errorf("wanted read-only method %s:%s in checkpoint predicate VM, got nil", typeName, method)
+				t.Errorf("\nwanted:\nread-only method %s:%s\ngot:\nnil", typeName, method)
 			}
 		}
 		for _, forbidden := range mutatorsByType[typeName] {
 			if hasMethod(l, typeName, forbidden) {
-				t.Errorf("forbidden mutator %s:%s exposed in checkpoint predicate VM", typeName, forbidden)
+				t.Errorf("\nwanted:\nno mutator %s:%s\ngot:\nexposed in checkpoint predicate VM", typeName, forbidden)
 			}
 		}
 	}
@@ -243,7 +243,7 @@ func TestCheckpointPredicateVMContract(t *testing.T) {
 		allowedList, ok := wantTypes[typ.Name]
 		if !ok {
 			if liveTypes[typ.Name] {
-				t.Errorf("non-allowlisted extension type %q leaked into checkpoint predicate VM", typ.Name)
+				t.Errorf("\nwanted:\nno non-allowlisted extension type %q\ngot:\npresent in checkpoint predicate VM", typ.Name)
 			}
 			continue
 		}
@@ -253,7 +253,7 @@ func TestCheckpointPredicateVMContract(t *testing.T) {
 		}
 		for _, m := range typ.Methods {
 			if !allowed[m.Name] && hasMethod(l, typ.Name, m.Name) {
-				t.Errorf("non-allowlisted method %s:%s leaked into checkpoint predicate VM", typ.Name, m.Name)
+				t.Errorf("\nwanted:\nno non-allowlisted method %s:%s\ngot:\npresent in checkpoint predicate VM", typ.Name, m.Name)
 			}
 		}
 	}
@@ -302,14 +302,14 @@ func TestCheckpointRuntime_PredicatesAndIsolation(t *testing.T) {
 		rt.LuaState.Pop(1)
 		rt.Mu.Unlock()
 		if ran {
-			t.Fatal("startup() must not be called in Checkpoint predicate VM")
+			t.Fatal("\nwanted:\nstartup() not called\ngot:\nstartup_ran=true")
 		}
 
 		req := httptest.NewRequest(http.MethodPost, "https://example.com/admin/users", bytes.NewBufferString(`{"token":"abc"}`))
 		req.Header.Set("X-Test", "ok")
 		gotReq, err := rt.ShouldInterceptRequest(&Request{ID: uuid.New(), Request: req, Metadata: map[string]any{}})
 		if err != nil || !gotReq {
-			t.Fatalf("interceptRequest: wanted true, nil; got %v, %v", gotReq, err)
+			t.Fatalf("\nwanted:\ninterceptRequest true, nil\ngot:\n%v, %v", gotReq, err)
 		}
 
 		res := &http.Response{
@@ -321,19 +321,19 @@ func TestCheckpointRuntime_PredicatesAndIsolation(t *testing.T) {
 		}
 		gotRes, err := rt.ShouldInterceptResponse(res)
 		if err != nil || !gotRes {
-			t.Fatalf("interceptResponse: wanted true, nil; got %v, %v", gotRes, err)
+			t.Fatalf("\nwanted:\ninterceptResponse true, nil\ngot:\n%v, %v", gotRes, err)
 		}
 
 		wsMsg := &marasiws.Message{ID: uuid.New(), Direction: "client", Opcode: 1, Payload: []byte("hello")}
 		gotWS, err := rt.ShouldInterceptWebSocketMessage(wsMsg)
 		if err != nil || !gotWS {
-			t.Fatalf("interceptWebSocketMessage: wanted true, nil; got %v, %v", gotWS, err)
+			t.Fatalf("\nwanted:\ninterceptWebSocketMessage true, nil\ngot:\n%v, %v", gotWS, err)
 		}
 
 		streamMsg := &stream.LiveMessage{ID: uuid.New(), PairID: uuid.New(), Direction: "request", Framing: stream.FramingGRPC, Payload: []byte("ping")}
 		gotStream, err := rt.ShouldInterceptStreamMessage(streamMsg)
 		if err != nil || !gotStream {
-			t.Fatalf("interceptStreamMessage: wanted true, nil; got %v, %v", gotStream, err)
+			t.Fatalf("\nwanted:\ninterceptStreamMessage true, nil\ngot:\n%v, %v", gotStream, err)
 		}
 	})
 
@@ -369,16 +369,16 @@ func TestCheckpointRuntime_PredicatesAndIsolation(t *testing.T) {
 				hookReq := &Request{ID: uuid.New(), Request: req, Metadata: map[string]any{}}
 				intercept, err := rt.ShouldInterceptRequest(hookReq)
 				if err == nil {
-					t.Fatalf("expected runtime error for %s, got nil (intercept=%v)", tc.name, intercept)
+					t.Fatalf("\nwanted:\nruntime error for %s\ngot:\nnil (intercept=%v)", tc.name, intercept)
 				}
 				if errors.Is(err, ErrCheckpointInterrupted) {
-					t.Fatalf("expected ordinary runtime error, not ErrCheckpointInterrupted: %v", err)
+					t.Fatalf("\nwanted:\nordinary runtime error\ngot:\n%v", err)
 				}
 				if intercept {
-					t.Fatalf("expected false on runtime error")
+					t.Fatal("\nwanted:\nintercept=false on runtime error\ngot:\ntrue")
 				}
 				if hookReq.Drop || hookReq.Skip || req.URL.Path != "/ok" || req.Header.Get("X-Bad") != "" {
-					t.Fatalf("request was mutated by forbidden call %s", tc.name)
+					t.Fatalf("\nwanted:\nrequest untouched by forbidden call %s\ngot:\ndrop=%v skip=%v path=%q hdr=%q", tc.name, hookReq.Drop, hookReq.Skip, req.URL.Path, req.Header.Get("X-Bad"))
 				}
 			})
 		}
@@ -403,13 +403,13 @@ func TestCheckpointRuntime_PredicatesAndIsolation(t *testing.T) {
 		intercept, err := rt.ShouldInterceptRequest(&Request{ID: uuid.New(), Request: req, Metadata: map[string]any{}})
 		elapsed := time.Since(start)
 		if !errors.Is(err, ErrCheckpointInterrupted) {
-			t.Fatalf("wanted ErrCheckpointInterrupted, got %v", err)
+			t.Fatalf("\nwanted:\n%v\ngot:\n%v", ErrCheckpointInterrupted, err)
 		}
 		if intercept {
-			t.Fatal("wanted intercept=false on interruption")
+			t.Fatal("\nwanted:\nintercept=false on interruption\ngot:\ntrue")
 		}
 		if elapsed > 2*time.Second {
-			t.Fatalf("predicate ran too long past budget: %v", elapsed)
+			t.Fatalf("\nwanted:\nelapsed <= 2s\ngot:\n%v", elapsed)
 		}
 	})
 
@@ -420,15 +420,15 @@ func TestCheckpointRuntime_PredicatesAndIsolation(t *testing.T) {
 		})
 		rt.SetUntrusted()
 		if rt.LuaState != nil {
-			t.Fatal("expected nil LuaState in untrusted_script state")
+			t.Fatal("\nwanted:\nnil LuaState in untrusted_script state\ngot:\nnon-nil")
 		}
 		if rt.ScriptStatus() != domain.CheckpointScriptStatusUntrusted {
-			t.Fatalf("wanted %s, got %s", domain.CheckpointScriptStatusUntrusted, rt.ScriptStatus())
+			t.Fatalf("\nwanted:\n%s\ngot:\n%s", domain.CheckpointScriptStatusUntrusted, rt.ScriptStatus())
 		}
 		req := httptest.NewRequest(http.MethodGet, "https://example.com/", nil)
 		got, err := rt.ShouldInterceptRequest(&Request{ID: uuid.New(), Request: req})
 		if err != nil || got {
-			t.Fatalf("untrusted script must evaluate false, nil; got %v, %v", got, err)
+			t.Fatalf("\nwanted:\nfalse, nil for untrusted script\ngot:\n%v, %v", got, err)
 		}
 	})
 
@@ -446,21 +446,21 @@ func TestCheckpointRuntime_PredicatesAndIsolation(t *testing.T) {
 			t.Fatal("store must not be called on Lua syntax error")
 			return nil, nil
 		}); err == nil {
-			t.Fatal("expected syntax error on bad script")
+			t.Fatal("\nwanted:\nsyntax error on bad script\ngot:\nnil")
 		}
 		// Store failure leaves previous VM untouched.
 		storeFail := errors.New("disk full")
 		if err := rt.ReloadAndStore(context.Background(), `function interceptRequest(req) return req:path() == "/new" end`, func() (*domain.CheckpointConfig, error) {
 			return nil, storeFail
 		}); !errors.Is(err, storeFail) {
-			t.Fatalf("wanted %v, got %v", storeFail, err)
+			t.Fatalf("\nwanted:\n%v\ngot:\n%v", storeFail, err)
 		}
 
 		// Old predicate still works!
 		oldReq := httptest.NewRequest(http.MethodGet, "https://example.com/old", nil)
 		got, err := rt.ShouldInterceptRequest(&Request{ID: uuid.New(), Request: oldReq})
 		if err != nil || !got {
-			t.Fatalf("previous VM should remain active; got %v, %v", got, err)
+			t.Fatalf("\nwanted:\nprevious VM active (true, nil)\ngot:\n%v, %v", got, err)
 		}
 	})
 }
@@ -469,12 +469,12 @@ func compareExactNames(t *testing.T, kind string, live, want map[string]bool) {
 	t.Helper()
 	for _, name := range slices.Sorted(maps.Keys(live)) {
 		if !want[name] {
-			t.Errorf("unexpected %s %q in checkpoint predicate VM", kind, name)
+			t.Errorf("\nwanted:\nno unexpected %s %q\ngot:\npresent in checkpoint predicate VM", kind, name)
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(want)) {
 		if !live[name] {
-			t.Errorf("missing expected %s %q in checkpoint predicate VM", kind, name)
+			t.Errorf("\nwanted:\n%s %q in checkpoint predicate VM\ngot:\nmissing", kind, name)
 		}
 	}
 }

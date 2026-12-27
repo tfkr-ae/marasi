@@ -21,13 +21,13 @@ func TestCheckpointConfigMigrationAndRepo(t *testing.T) {
 			t.Fatalf("getting checkpoint config: %v", err)
 		}
 		if !cfg.Enabled {
-			t.Fatal("wanted new project checkpoint enabled=true, got false")
+			t.Fatal("\nwanted:\nnew project checkpoint enabled=true\ngot:\nfalse")
 		}
 		if cfg.LuaContent != domain.DefaultCheckpointScript {
-			t.Fatalf("wanted default checkpoint script:\n%q\ngot:\n%q", domain.DefaultCheckpointScript, cfg.LuaContent)
+			t.Fatalf("\nwanted:\n%q\ngot:\n%q", domain.DefaultCheckpointScript, cfg.LuaContent)
 		}
 		if cfg.UpdatedAt.IsZero() {
-			t.Fatal("wanted non-zero updated_at")
+			t.Fatal("\nwanted:\nnon-zero updated_at\ngot:\nzero")
 		}
 
 		exts, err := repo.GetExtensions()
@@ -36,7 +36,7 @@ func TestCheckpointConfigMigrationAndRepo(t *testing.T) {
 		}
 		for _, ext := range exts {
 			if ext.Name == "checkpoint" || ext.ID == domain.LegacyCheckpointExtensionID {
-				t.Fatalf("checkpoint row must not exist in extensions after migration 00048: %+v", ext)
+				t.Fatalf("\nwanted:\nno checkpoint row in extensions after migration 00048\ngot:\n%+v", ext)
 			}
 		}
 	})
@@ -58,10 +58,10 @@ func TestCheckpointConfigMigrationAndRepo(t *testing.T) {
 			t.Fatalf("getting migrated checkpoint config: %v", err)
 		}
 		if cfg.Enabled {
-			t.Fatal("wanted migrated checkpoint enabled=false, got true")
+			t.Fatal("\nwanted:\nmigrated checkpoint enabled=false\ngot:\ntrue")
 		}
 		if cfg.LuaContent != customLua {
-			t.Fatalf("wanted migrated lua %q, got %q", customLua, cfg.LuaContent)
+			t.Fatalf("\nwanted:\n%q\ngot:\n%q", customLua, cfg.LuaContent)
 		}
 
 		exts, err := repo.GetExtensions()
@@ -70,7 +70,7 @@ func TestCheckpointConfigMigrationAndRepo(t *testing.T) {
 		}
 		for _, ext := range exts {
 			if ext.Name == "checkpoint" || ext.ID == domain.LegacyCheckpointExtensionID {
-				t.Fatalf("checkpoint row still present in extensions after migration: %+v", ext)
+				t.Fatalf("\nwanted:\nno checkpoint row in extensions after migration\ngot:\n%+v", ext)
 			}
 		}
 	})
@@ -91,7 +91,7 @@ func TestCheckpointConfigMigrationAndRepo(t *testing.T) {
 			t.Fatalf("getting fallback checkpoint config: %v", err)
 		}
 		if !cfg.Enabled || cfg.LuaContent != domain.DefaultCheckpointScript {
-			t.Fatalf("wanted default fallback config, got %+v", cfg)
+			t.Fatalf("\nwanted:\ndefault fallback config\ngot:\n%+v", cfg)
 		}
 	})
 
@@ -105,7 +105,7 @@ func TestCheckpointConfigMigrationAndRepo(t *testing.T) {
 			t.Fatalf("updating checkpoint lua: %v", err)
 		}
 		if cfg.LuaContent != updatedLua || !cfg.Enabled || cfg.UpdatedAt.Before(before) {
-			t.Fatalf("unexpected updated config: %+v", cfg)
+			t.Fatalf("\nwanted:\nupdated enabled config with %q\ngot:\n%+v", updatedLua, cfg)
 		}
 
 		cfg, err = repo.SetCheckpointEnabled(false)
@@ -113,7 +113,7 @@ func TestCheckpointConfigMigrationAndRepo(t *testing.T) {
 			t.Fatalf("disabling checkpoint: %v", err)
 		}
 		if cfg.Enabled || cfg.LuaContent != updatedLua {
-			t.Fatalf("unexpected disabled config: %+v", cfg)
+			t.Fatalf("\nwanted:\ndisabled config with %q\ngot:\n%+v", updatedLua, cfg)
 		}
 
 		reloaded, err := repo.GetCheckpointConfig()
@@ -121,7 +121,7 @@ func TestCheckpointConfigMigrationAndRepo(t *testing.T) {
 			t.Fatalf("reloading checkpoint config: %v", err)
 		}
 		if reloaded.Enabled || reloaded.LuaContent != updatedLua {
-			t.Fatalf("unexpected reloaded config: %+v", reloaded)
+			t.Fatalf("\nwanted:\nreloaded disabled config with %q\ngot:\n%+v", updatedLua, reloaded)
 		}
 	})
 }

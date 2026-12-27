@@ -114,7 +114,7 @@ func (m *mockExtensionRepo) GetExtensionFiles(extensionID uuid.UUID) ([]domain.E
 func (m *mockExtensionRepo) HasExtensionFiles(extensionID uuid.UUID) (bool, error) {
 	return false, nil
 }
-func (m *mockExtensionRepo) EvaluateStoredPackage(extension *domain.Extension) (*domain.EvaluatedExtensionPackage, error) {
+func (m *mockExtensionRepo) EvaluateStoredPackage(ctx context.Context, extension *domain.Extension) (*domain.EvaluatedExtensionPackage, error) {
 	return nil, nil
 }
 func (m *mockExtensionRepo) ComputeExtensionDataFingerprint(ctx context.Context, id uuid.UUID) (string, error) {

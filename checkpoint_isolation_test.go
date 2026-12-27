@@ -29,7 +29,7 @@ func TestCheckpointIsolation(t *testing.T) {
 			t.Fatalf("creating proxy: %v", err)
 		}
 		if len(proxy.LoadedExtensions()) != 0 {
-			t.Fatalf("wanted 0 extensions, got %d", len(proxy.LoadedExtensions()))
+			t.Fatalf("\nwanted:\n0 extensions\ngot:\n%d", len(proxy.LoadedExtensions()))
 		}
 
 		// Non-matching request passes without holding.
@@ -41,7 +41,7 @@ func TestCheckpointIsolation(t *testing.T) {
 			t.Fatalf("CheckpointRequestModifier on /pass: %v", err)
 		}
 		if passPair.Dropped() {
-			t.Fatal("non-matching request should not be dropped")
+			t.Fatal("\nwanted:\nnon-matching request not dropped\ngot:\ndropped=true")
 		}
 
 		// Matching request is held until forwarded.
@@ -93,10 +93,10 @@ func TestCheckpointIsolation(t *testing.T) {
 					t.Fatalf("unexpected error: %v", err)
 				}
 				if shouldInterceptWebSocketMessage(proxy, &marasiws.Message{}) {
-					t.Fatal("ws predicate should evaluate false when quarantined")
+					t.Fatal("\nwanted:\nws predicate false when quarantined\ngot:\ntrue")
 				}
 				if shouldInterceptStreamMessage(proxy, &stream.LiveMessage{}) {
-					t.Fatal("stream predicate should evaluate false when quarantined")
+					t.Fatal("\nwanted:\nstream predicate false when quarantined\ngot:\ntrue")
 				}
 
 				// Manual switches STILL hold!
@@ -104,13 +104,13 @@ func TestCheckpointIsolation(t *testing.T) {
 				proxy.SetWebSocketIntercept(true)
 				proxy.SetStreamIntercept(true)
 				if !shouldInterceptWebSocketMessage(proxy, &marasiws.Message{}) {
-					t.Fatal("manual websocket_intercept must still hold when script is quarantined")
+					t.Fatal("\nwanted:\nmanual websocket_intercept true when quarantined\ngot:\nfalse")
 				}
 				if !shouldInterceptStreamMessage(proxy, &stream.LiveMessage{}) {
-					t.Fatal("manual stream_intercept must still hold when script is quarantined")
+					t.Fatal("\nwanted:\nmanual stream_intercept true when quarantined\ngot:\nfalse")
 				}
 				if !shouldInterceptTrailers(proxy) {
-					t.Fatal("manual stream_intercept trailers must still hold when script is quarantined")
+					t.Fatal("\nwanted:\nmanual stream_intercept trailers true when quarantined\ngot:\nfalse")
 				}
 
 				held := make(chan domain.CheckpointItem, 1)
@@ -153,13 +153,13 @@ func TestCheckpointIsolation(t *testing.T) {
 			t.Fatal(err)
 		}
 		if shouldInterceptWebSocketMessage(proxy, &marasiws.Message{}) {
-			t.Fatal("disabled checkpoint must skip websocket_intercept")
+			t.Fatal("\nwanted:\ndisabled checkpoint to skip websocket_intercept\ngot:\ntrue")
 		}
 		if shouldInterceptStreamMessage(proxy, &stream.LiveMessage{}) {
-			t.Fatal("disabled checkpoint must skip stream_intercept")
+			t.Fatal("\nwanted:\ndisabled checkpoint to skip stream_intercept\ngot:\ntrue")
 		}
 		if shouldInterceptTrailers(proxy) {
-			t.Fatal("disabled checkpoint must skip trailers")
+			t.Fatal("\nwanted:\ndisabled checkpoint to skip trailers\ngot:\ntrue")
 		}
 	})
 
@@ -194,7 +194,7 @@ func TestCheckpointIsolation(t *testing.T) {
 			t.Fatal(err)
 		}
 		if !reqPair.Dropped() {
-			t.Fatal("timed-out interceptRequest must fail closed (drop)")
+			t.Fatal("\nwanted:\ntimed-out interceptRequest dropped\ngot:\ndropped=false")
 		}
 
 		res := &http.Response{
@@ -208,17 +208,17 @@ func TestCheckpointIsolation(t *testing.T) {
 			t.Fatal(err)
 		}
 		if !resPair.Dropped() {
-			t.Fatal("timed-out interceptResponse must fail closed (drop)")
+			t.Fatal("\nwanted:\ntimed-out interceptResponse dropped\ngot:\ndropped=false")
 		}
 
 		wsMsg := &marasiws.Message{ID: uuid.New()}
 		if shouldInterceptWebSocketMessage(proxy, wsMsg) || !wsMsg.Dropped {
-			t.Fatal("timed-out interceptWebSocketMessage must drop message")
+			t.Fatal("\nwanted:\ntimed-out interceptWebSocketMessage dropped\ngot:\nnot dropped")
 		}
 
 		streamMsg := &stream.LiveMessage{ID: uuid.New()}
 		if shouldInterceptStreamMessage(proxy, streamMsg) || !streamMsg.Dropped {
-			t.Fatal("timed-out interceptStreamMessage must drop message")
+			t.Fatal("\nwanted:\ntimed-out interceptStreamMessage dropped\ngot:\nnot dropped")
 		}
 
 		// 2. Runtime error (e.g. calling forbidden marasi:builder) fails open, mutates nothing, logs with nil extension_id.
@@ -233,7 +233,7 @@ func TestCheckpointIsolation(t *testing.T) {
 			t.Fatal(err)
 		}
 		if errPair.Dropped() {
-			t.Fatal("ordinary Lua runtime error in interceptRequest must fail open (not drop)")
+			t.Fatal("\nwanted:\nordinary Lua runtime error to fail open\ngot:\ndropped=true")
 		}
 
 		close(proxy.DBWriteChannel)
@@ -243,11 +243,11 @@ func TestCheckpointIsolation(t *testing.T) {
 			t.Fatal(err)
 		}
 		if len(logs) == 0 {
-			t.Fatal("expected Checkpoint error logs to be persisted")
+			t.Fatal("\nwanted:\npersisted Checkpoint error logs\ngot:\n0 logs")
 		}
 		for _, entry := range logs {
 			if entry.ExtensionID != nil {
-				t.Fatalf("Checkpoint log must not set ExtensionID, got %v", entry.ExtensionID)
+				t.Fatalf("\nwanted:\nnil ExtensionID on Checkpoint log\ngot:\n%v", entry.ExtensionID)
 			}
 		}
 	})

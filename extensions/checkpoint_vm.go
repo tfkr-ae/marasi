@@ -118,6 +118,31 @@ func (r *CheckpointRuntime) SetUntrusted() {
 	r.setState(domain.CheckpointScriptStatusUntrusted, "")
 }
 
+// RevokeIfDigest tears down the Checkpoint VM and transitions script_status to
+// untrusted_script when the runtime holds a non-default script whose digest
+// matches digest.
+func (r *CheckpointRuntime) RevokeIfDigest(digest string) bool {
+	if r == nil {
+		return false
+	}
+	r.Mu.Lock()
+	defer r.Mu.Unlock()
+
+	r.stateMu.RLock()
+	luaContent := r.config.LuaContent
+	r.stateMu.RUnlock()
+
+	if luaContent == domain.DefaultCheckpointScript {
+		return false
+	}
+	if domain.CheckpointScriptDigest(luaContent) != digest {
+		return false
+	}
+	r.LuaState = nil
+	r.setState(domain.CheckpointScriptStatusUntrusted, "")
+	return true
+}
+
 // SetScriptError quarantines Checkpoint in script_error with zero Lua VM.
 func (r *CheckpointRuntime) SetScriptError(errMsg string) {
 	r.Mu.Lock()

@@ -19,10 +19,11 @@ var errNoOpenProject = errors.New("no project is open")
 // opens: its Lua stops when the project closes, and its executions count as
 // project work.
 func (lifecycle *ProjectLifecycle) newExtensionRuntime(stored *domain.Extension) *extensions.Runtime {
+	copied := *stored
 	rt := &extensions.Runtime{
-		Data:           stored,
-		TrackExecution: func() func() { return lifecycle.gate.trackExtension(stored.Name) },
+		Data: &copied,
 	}
+	rt.TrackExecution = func() func() { return lifecycle.gate.trackExtension(rt.MetadataSnapshot().Name) }
 	rt.SetParentExecutionContext(lifecycle.executionContext)
 	return rt
 }

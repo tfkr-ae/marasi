@@ -194,9 +194,20 @@ func (s *Store) installValidatedPackage(ctx context.Context, pkg *domain.Extensi
 		return nil
 	})
 	if err != nil {
+		if renamed {
+			// If the transaction rolled back after moving finalPath into place,
+			// remove it when no committed library row references this digest.
+			_ = s.gcUnreferencedArchive(context.WithoutCancel(ctx), pkg.Digest)
+		}
 		return LibraryPackage{}, err
 	}
 	return result, nil
+}
+
+func (s *Store) gcUnreferencedArchive(ctx context.Context, digest string) error {
+	return s.inTxContext(ctx, func(tx *sqlx.Tx) error {
+		return s.removeUnreferencedArchiveTx(ctx, tx, digest)
+	})
 }
 
 // ListLibraryPackages returns all packages in the Extension library ordered by package_id.

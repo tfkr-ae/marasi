@@ -720,8 +720,12 @@ func TestExtensionTokenInvalidationAndPostAdmission(t *testing.T) {
 			t.Fatalf("GET ext with new permission token: %d %s", resp.Code, resp.Body.String())
 		}
 
-		// 5) Uninstall (via legacy DELETE /extension/{id}) immediately invalidates the token.
-		delResp := requestControlAPIWithHeaders(server, http.MethodDelete, "/extension/"+extID, "", map[string]string{"X-Marasi-Extension-Token": tokV2Subset})
+		// 5) Legacy DELETE /extension/{id} refuses packaged extensions with 409 extension_packaged,
+		// while DELETE /extensions/{id} immediately invalidates the token.
+		legacyDelResp := requestControlAPIWithHeaders(server, http.MethodDelete, "/extension/"+extID, "", map[string]string{"X-Marasi-Extension-Token": tokV2Subset})
+		assertControlAPIError(t, legacyDelResp, http.StatusConflict, "extension_packaged")
+
+		delResp := requestControlAPIWithHeaders(server, http.MethodDelete, "/extensions/"+extID, "", map[string]string{"X-Marasi-Extension-Token": tokV2Subset})
 		if delResp.Code != http.StatusOK {
 			t.Fatalf("uninstall extension: %d %s", delResp.Code, delResp.Body.String())
 		}
@@ -794,13 +798,13 @@ func TestExtensionTokenInvalidationAndPostAdmission(t *testing.T) {
 		select {
 		case got := <-resBoth:
 			release()
-			t.Fatalf("wanted resBoth waiting on admission, got %d %s", got.Code, got.Body.String())
+			t.Fatalf("\nwanted:\nresBoth waiting on admission\ngot:\n%d %s", got.Code, got.Body.String())
 		case got := <-resExtOnly:
 			release()
-			t.Fatalf("wanted resExtOnly waiting on admission, got %d %s", got.Code, got.Body.String())
+			t.Fatalf("\nwanted:\nresExtOnly waiting on admission\ngot:\n%d %s", got.Code, got.Body.String())
 		case got := <-resExtRoute:
 			release()
-			t.Fatalf("wanted resExtRoute waiting on admission, got %d %s", got.Code, got.Body.String())
+			t.Fatalf("\nwanted:\nresExtRoute waiting on admission\ngot:\n%d %s", got.Code, got.Body.String())
 		case <-time.After(50 * time.Millisecond):
 		}
 

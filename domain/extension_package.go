@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
 	"mime"
@@ -336,6 +337,111 @@ func validateRelativePOSIXPath(p string) error {
 	return nil
 }
 
+type packageDigestBuilder struct {
+	h               hash.Hash
+	lenBuf          [8]byte
+	enforceLimits   bool
+	fileCount       int
+	totalBytes      int64
+	prevPath        string
+	seenLower       map[string]string
+	seenPaths       []string
+	parentDirsLower map[string]struct{}
+}
+
+func newPackageDigestBuilder(enforceLimits bool) *packageDigestBuilder {
+	h := sha256.New()
+	_, _ = h.Write([]byte(ExtensionPackageDigestDomain))
+	return &packageDigestBuilder{
+		h:               h,
+		enforceLimits:   enforceLimits,
+		seenLower:       make(map[string]string),
+		parentDirsLower: make(map[string]struct{}),
+	}
+}
+
+func (b *packageDigestBuilder) add(p string, content []byte) error {
+	if err := ValidateExtensionPackagePath(p); err != nil {
+		return err
+	}
+	if b.prevPath != "" && p <= b.prevPath {
+		return fmt.Errorf("%w: package file paths out of order or duplicate (%q after %q)", ErrInvalidExtensionArchive, p, b.prevPath)
+	}
+	b.prevPath = p
+	b.fileCount++
+	if b.enforceLimits && b.fileCount > MaxExtensionArchiveFiles {
+		return fmt.Errorf("%w: archive exceeds %d files", ErrInvalidExtensionArchive, MaxExtensionArchiveFiles)
+	}
+	lower := strings.ToLower(p)
+	if prev, dup := b.seenLower[lower]; dup {
+		return fmt.Errorf("%w: case-insensitive path collision between %q and %q", ErrInvalidExtensionArchive, prev, p)
+	}
+	b.seenLower[lower] = p
+	b.seenPaths = append(b.seenPaths, lower)
+	if b.enforceLimits {
+		// Record every ancestor directory segment to detect file/dir collisions.
+		parts := strings.Split(lower, "/")
+		for i := 1; i < len(parts); i++ {
+			b.parentDirsLower[strings.Join(parts[:i], "/")] = struct{}{}
+		}
+		if int64(len(content)) > MaxExtensionArchiveFileBytes {
+			return fmt.Errorf("%w: file %q exceeds %d bytes", ErrExtensionArchiveTooLarge, p, MaxExtensionArchiveFileBytes)
+		}
+		b.totalBytes += int64(len(content))
+		if b.totalBytes > MaxExtensionArchiveTotalBytes {
+			return fmt.Errorf("%w: archive exceeds %d total bytes", ErrExtensionArchiveTooLarge, MaxExtensionArchiveTotalBytes)
+		}
+	}
+	binary.BigEndian.PutUint64(b.lenBuf[:], uint64(len(p)))
+	_, _ = b.h.Write(b.lenBuf[:])
+	_, _ = b.h.Write([]byte(p))
+	binary.BigEndian.PutUint64(b.lenBuf[:], uint64(len(content)))
+	_, _ = b.h.Write(b.lenBuf[:])
+	_, _ = b.h.Write(content)
+	return nil
+}
+
+func (b *packageDigestBuilder) finalize() (string, error) {
+	if b.fileCount == 0 {
+		return "", fmt.Errorf("%w: package has no files", ErrInvalidExtensionArchive)
+	}
+	if b.enforceLimits {
+		for _, lower := range b.seenPaths {
+			if _, collides := b.parentDirsLower[lower]; collides {
+				return "", fmt.Errorf("%w: path %q collides with a directory prefix", ErrInvalidExtensionArchive, b.seenLower[lower])
+			}
+		}
+	}
+	return hex.EncodeToString(b.h.Sum(nil)), nil
+}
+
+func validatePackageIndexAndActions(manifest ExtensionManifest, hasHooks, hasRoutes, hasIndex bool, indexRaw []byte) (*ExtensionIndex, error) {
+	if (hasHooks || hasRoutes) && !hasIndex {
+		return nil, fmt.Errorf("%w: index.json is required when hooks.lua or routes.lua is present", ErrInvalidExtensionIndex)
+	}
+
+	var parsedIndex *ExtensionIndex
+	if hasIndex {
+		idx, err := ParseExtensionIndex(indexRaw)
+		if err != nil {
+			return nil, err
+		}
+		parsedIndex = &idx
+	}
+
+	if len(manifest.Actions) > 0 {
+		if parsedIndex == nil {
+			return nil, fmt.Errorf("%w: index.json is required when manifest declares actions", ErrInvalidExtensionIndex)
+		}
+		for _, action := range manifest.Actions {
+			if _, exists := parsedIndex.Routes[action.Route]; !exists {
+				return nil, fmt.Errorf("%w: action %q references unknown route %q", ErrInvalidExtensionIndex, action.ID, action.Route)
+			}
+		}
+	}
+	return parsedIndex, nil
+}
+
 // ComputePackageDigest computes the canonical domain-separated SHA-256 package
 // digest over normalized package paths and their contents.
 func ComputePackageDigest(files map[string][]byte) (string, error) {
@@ -348,31 +454,13 @@ func ComputePackageDigest(files map[string][]byte) (string, error) {
 	}
 	slices.Sort(paths)
 
-	seenLower := make(map[string]string, len(paths))
+	builder := newPackageDigestBuilder(false)
 	for _, p := range paths {
-		if err := ValidateExtensionPackagePath(p); err != nil {
+		if err := builder.add(p, files[p]); err != nil {
 			return "", err
 		}
-		lower := strings.ToLower(p)
-		if prev, exists := seenLower[lower]; exists {
-			return "", fmt.Errorf("%w: case-insensitive path collision between %q and %q", ErrInvalidExtensionArchive, prev, p)
-		}
-		seenLower[lower] = p
 	}
-
-	h := sha256.New()
-	_, _ = h.Write([]byte(ExtensionPackageDigestDomain))
-	var lenBuf [8]byte
-	for _, p := range paths {
-		content := files[p]
-		binary.BigEndian.PutUint64(lenBuf[:], uint64(len(p)))
-		_, _ = h.Write(lenBuf[:])
-		_, _ = h.Write([]byte(p))
-		binary.BigEndian.PutUint64(lenBuf[:], uint64(len(content)))
-		_, _ = h.Write(lenBuf[:])
-		_, _ = h.Write(content)
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return builder.finalize()
 }
 
 // ParseExtensionManifest parses and strictly validates manifest.json bytes.
@@ -517,38 +605,15 @@ func ValidateExtensionPackageFiles(files map[string][]byte) (*ExtensionPackage, 
 	}
 	slices.Sort(paths)
 
-	var totalBytes int64
-	seenLower := make(map[string]string, len(paths))
-	parentDirsLower := make(map[string]struct{})
+	builder := newPackageDigestBuilder(true)
 	for _, p := range paths {
-		if err := ValidateExtensionPackagePath(p); err != nil {
+		if err := builder.add(p, files[p]); err != nil {
 			return nil, err
 		}
-		lower := strings.ToLower(p)
-		if prev, dup := seenLower[lower]; dup {
-			return nil, fmt.Errorf("%w: case-insensitive path collision between %q and %q", ErrInvalidExtensionArchive, prev, p)
-		}
-		seenLower[lower] = p
-
-		// Record every ancestor directory segment to detect file/dir collisions.
-		parts := strings.Split(lower, "/")
-		for i := 1; i < len(parts); i++ {
-			parentDirsLower[strings.Join(parts[:i], "/")] = struct{}{}
-		}
-
-		content := files[p]
-		if int64(len(content)) > MaxExtensionArchiveFileBytes {
-			return nil, fmt.Errorf("%w: file %q exceeds %d bytes", ErrExtensionArchiveTooLarge, p, MaxExtensionArchiveFileBytes)
-		}
-		totalBytes += int64(len(content))
-		if totalBytes > MaxExtensionArchiveTotalBytes {
-			return nil, fmt.Errorf("%w: archive exceeds %d total bytes", ErrExtensionArchiveTooLarge, MaxExtensionArchiveTotalBytes)
-		}
 	}
-	for _, p := range paths {
-		if _, collides := parentDirsLower[strings.ToLower(p)]; collides {
-			return nil, fmt.Errorf("%w: path %q collides with a directory prefix", ErrInvalidExtensionArchive, p)
-		}
+	digest, err := builder.finalize()
+	if err != nil {
+		return nil, err
 	}
 
 	manifestRaw, ok := files["manifest.json"]
@@ -564,31 +629,7 @@ func ValidateExtensionPackageFiles(files map[string][]byte) (*ExtensionPackage, 
 	routesLua, hasRoutes := files["routes.lua"]
 	indexRaw, hasIndex := files["index.json"]
 
-	if (hasHooks || hasRoutes) && !hasIndex {
-		return nil, fmt.Errorf("%w: index.json is required when hooks.lua or routes.lua is present", ErrInvalidExtensionIndex)
-	}
-
-	var parsedIndex *ExtensionIndex
-	if hasIndex {
-		idx, err := ParseExtensionIndex(indexRaw)
-		if err != nil {
-			return nil, err
-		}
-		parsedIndex = &idx
-	}
-
-	if len(manifest.Actions) > 0 {
-		if parsedIndex == nil {
-			return nil, fmt.Errorf("%w: index.json is required when manifest declares actions", ErrInvalidExtensionIndex)
-		}
-		for _, action := range manifest.Actions {
-			if _, exists := parsedIndex.Routes[action.Route]; !exists {
-				return nil, fmt.Errorf("%w: action %q references unknown route %q", ErrInvalidExtensionIndex, action.ID, action.Route)
-			}
-		}
-	}
-
-	digest, err := ComputePackageDigest(files)
+	parsedIndex, err := validatePackageIndexAndActions(manifest, hasHooks, hasRoutes, hasIndex, indexRaw)
 	if err != nil {
 		return nil, err
 	}
@@ -858,28 +899,13 @@ func EvaluateStoredExtensionPackage(ext *Extension, streamFiles func(yield func(
 	hasRoutes := ext.RoutesLua != nil
 	hasIndex := ext.IndexJSON != nil
 
-	if (hasHooks || hasRoutes) && !hasIndex {
-		return nil, fmt.Errorf("%w: index.json is required when hooks.lua or routes.lua is present", ErrInvalidExtensionIndex)
-	}
-
-	var parsedIndex *ExtensionIndex
+	var indexRaw []byte
 	if hasIndex {
-		idx, err := ParseExtensionIndex([]byte(*ext.IndexJSON))
-		if err != nil {
-			return nil, err
-		}
-		parsedIndex = &idx
+		indexRaw = []byte(*ext.IndexJSON)
 	}
-
-	if len(manifest.Actions) > 0 {
-		if parsedIndex == nil {
-			return nil, fmt.Errorf("%w: index.json is required when manifest declares actions", ErrInvalidExtensionIndex)
-		}
-		for _, action := range manifest.Actions {
-			if _, exists := parsedIndex.Routes[action.Route]; !exists {
-				return nil, fmt.Errorf("%w: action %q references unknown route %q", ErrInvalidExtensionIndex, action.ID, action.Route)
-			}
-		}
+	parsedIndex, err := validatePackageIndexAndActions(manifest, hasHooks, hasRoutes, hasIndex, indexRaw)
+	if err != nil {
+		return nil, err
 	}
 
 	type topEntry struct {
@@ -891,7 +917,7 @@ func EvaluateStoredExtensionPackage(ext *Extension, streamFiles func(yield func(
 		topFiles = append(topFiles, topEntry{path: "hooks.lua", content: []byte(*ext.HooksLua)})
 	}
 	if hasIndex {
-		topFiles = append(topFiles, topEntry{path: "index.json", content: []byte(*ext.IndexJSON)})
+		topFiles = append(topFiles, topEntry{path: "index.json", content: indexRaw})
 	}
 	topFiles = append(topFiles, topEntry{path: "manifest.json", content: manifestRaw})
 	if hasRoutes {
@@ -899,56 +925,8 @@ func EvaluateStoredExtensionPackage(ext *Extension, streamFiles func(yield func(
 	}
 	slices.SortFunc(topFiles, func(a, b topEntry) int { return strings.Compare(a.path, b.path) })
 
-	h := sha256.New()
-	_, _ = h.Write([]byte(ExtensionPackageDigestDomain))
-	var (
-		lenBuf          [8]byte
-		fileCount       int
-		totalBytes      int64
-		prevPath        string
-		seenLower       = make(map[string]string)
-		seenPaths       = make([]string, 0, 16)
-		parentDirsLower = make(map[string]struct{})
-		topIdx          = 0
-	)
-
-	feedEntry := func(p string, content []byte) error {
-		if err := ValidateExtensionPackagePath(p); err != nil {
-			return err
-		}
-		if prevPath != "" && p <= prevPath {
-			return fmt.Errorf("%w: package file paths out of order or duplicate (%q after %q)", ErrInvalidExtensionArchive, p, prevPath)
-		}
-		prevPath = p
-		fileCount++
-		if fileCount > MaxExtensionArchiveFiles {
-			return fmt.Errorf("%w: archive exceeds %d files", ErrInvalidExtensionArchive, MaxExtensionArchiveFiles)
-		}
-		lower := strings.ToLower(p)
-		if prev, dup := seenLower[lower]; dup {
-			return fmt.Errorf("%w: case-insensitive path collision between %q and %q", ErrInvalidExtensionArchive, prev, p)
-		}
-		seenLower[lower] = p
-		seenPaths = append(seenPaths, lower)
-		parts := strings.Split(lower, "/")
-		for i := 1; i < len(parts); i++ {
-			parentDirsLower[strings.Join(parts[:i], "/")] = struct{}{}
-		}
-		if int64(len(content)) > MaxExtensionArchiveFileBytes {
-			return fmt.Errorf("%w: file %q exceeds %d bytes", ErrExtensionArchiveTooLarge, p, MaxExtensionArchiveFileBytes)
-		}
-		totalBytes += int64(len(content))
-		if totalBytes > MaxExtensionArchiveTotalBytes {
-			return fmt.Errorf("%w: archive exceeds %d total bytes", ErrExtensionArchiveTooLarge, MaxExtensionArchiveTotalBytes)
-		}
-		binary.BigEndian.PutUint64(lenBuf[:], uint64(len(p)))
-		_, _ = h.Write(lenBuf[:])
-		_, _ = h.Write([]byte(p))
-		binary.BigEndian.PutUint64(lenBuf[:], uint64(len(content)))
-		_, _ = h.Write(lenBuf[:])
-		_, _ = h.Write(content)
-		return nil
-	}
+	builder := newPackageDigestBuilder(true)
+	topIdx := 0
 
 	if streamFiles != nil {
 		err := streamFiles(func(f ExtensionFile) error {
@@ -967,31 +945,30 @@ func EvaluateStoredExtensionPackage(ext *Extension, streamFiles func(yield func(
 				return fmt.Errorf("%w: extension_files size_bytes mismatch for %q", ErrInvalidExtensionArchive, f.Path)
 			}
 			for topIdx < len(topFiles) && topFiles[topIdx].path < f.Path {
-				if err := feedEntry(topFiles[topIdx].path, topFiles[topIdx].content); err != nil {
+				if err := builder.add(topFiles[topIdx].path, topFiles[topIdx].content); err != nil {
 					return err
 				}
 				topIdx++
 			}
-			return feedEntry(f.Path, f.Content)
+			return builder.add(f.Path, f.Content)
 		})
 		if err != nil {
 			return nil, err
 		}
 	}
 	for topIdx < len(topFiles) {
-		if err := feedEntry(topFiles[topIdx].path, topFiles[topIdx].content); err != nil {
+		if err := builder.add(topFiles[topIdx].path, topFiles[topIdx].content); err != nil {
 			return nil, err
 		}
 		topIdx++
 	}
-	for _, lower := range seenPaths {
-		if _, collides := parentDirsLower[lower]; collides {
-			return nil, fmt.Errorf("%w: path %q collides with a directory prefix", ErrInvalidExtensionArchive, lower)
-		}
+	digest, err := builder.finalize()
+	if err != nil {
+		return nil, err
 	}
 
 	return &EvaluatedExtensionPackage{
-		Digest:       hex.EncodeToString(h.Sum(nil)),
+		Digest:       digest,
 		Manifest:     manifest,
 		Index:        parsedIndex,
 		HasHooksLua:  hasHooks,

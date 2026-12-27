@@ -721,11 +721,11 @@ func TestExtensionDormantUninstall(t *testing.T) {
 		// Verify scope rule and extension_files exist before uninstall.
 		scopeBeforeResp := requestControlAPI(server, http.MethodGet, "/scope", "")
 		if scopeBeforeResp.Code != http.StatusOK || !bytes.Contains(scopeBeforeResp.Body.Bytes(), []byte(ext.ID.String())) {
-			t.Fatalf("expected extension scope rule before uninstall: %d %s", scopeBeforeResp.Code, scopeBeforeResp.Body.String())
+			t.Fatalf("\nwanted:\nextension scope rule before uninstall\ngot:\n%d %s", scopeBeforeResp.Code, scopeBeforeResp.Body.String())
 		}
 		hasFiles, err := lifecycle.proxy.ExtensionRepo.HasExtensionFiles(ext.ID)
 		if err != nil || !hasFiles {
-			t.Fatalf("expected extension_files before uninstall: hasFiles=%v err=%v", hasFiles, err)
+			t.Fatalf("\nwanted:\nextension_files present before uninstall\ngot:\nhasFiles=%v err=%v", hasFiles, err)
 		}
 
 		// Create a document and attachment owned by ext.

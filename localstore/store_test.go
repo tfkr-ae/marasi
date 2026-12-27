@@ -360,3 +360,67 @@ func TestLocalStoreWALModeAndConcurrentOpen(t *testing.T) {
 		}
 	})
 }
+
+func TestInstallLibraryPackageRollbackGC(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	configDir := t.TempDir()
+	store, err := localstore.Open(ctx, configDir)
+	if err != nil {
+		t.Fatalf("opening local store: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	zipBytes := buildPackageZip(t, map[string]string{
+		"manifest.json": `{"id":"tfkr/rollback-gc","name":"RollbackGC","version":"1.0.0"}`,
+		"assets/a.txt":  `payload`,
+	})
+	pkg, err := domain.ParseExtensionArchive(zipBytes)
+	if err != nil {
+		t.Fatalf("parsing test archive: %v", err)
+	}
+	archivePath, err := store.ArchivePath(pkg.Digest)
+	if err != nil {
+		t.Fatalf("computing archive path: %v", err)
+	}
+
+	rawDB, err := sql.Open("sqlite", filepath.Join(configDir, "marasi.db"))
+	if err != nil {
+		t.Fatalf("opening raw sqlite db: %v", err)
+	}
+	defer rawDB.Close()
+
+	// Induce an INSERT failure inside the SQLite transaction after os.Rename.
+	if _, err := rawDB.Exec(`CREATE TRIGGER fail_library_insert BEFORE INSERT ON extension_library BEGIN SELECT RAISE(ABORT, 'simulated failure'); END;`); err != nil {
+		t.Fatalf("creating trigger: %v", err)
+	}
+	if _, err := store.InstallLibraryPackage(ctx, zipBytes); err == nil {
+		t.Fatal("\nwanted:\nerror when extension_library insert fails\ngot:\nnil")
+	}
+	if _, err := os.Stat(archivePath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("\nwanted:\nunreferenced archive garbage-collected after rollback\ngot:\nerr=%v", err)
+	}
+
+	// Drop the insert trigger, install normally, then verify a failed update
+	// referencing the same digest does NOT delete the committed archive.
+	if _, err := rawDB.Exec(`DROP TRIGGER fail_library_insert`); err != nil {
+		t.Fatalf("dropping trigger: %v", err)
+	}
+	if _, err := store.InstallLibraryPackage(ctx, zipBytes); err != nil {
+		t.Fatalf("installing library package: %v", err)
+	}
+	if _, err := os.Stat(archivePath); err != nil {
+		t.Fatalf("\nwanted:\ncommitted archive on disk\ngot:\n%v", err)
+	}
+
+	if _, err := rawDB.Exec(`CREATE TRIGGER fail_library_update BEFORE UPDATE ON extension_library BEGIN SELECT RAISE(ABORT, 'simulated update failure'); END;`); err != nil {
+		t.Fatalf("creating update trigger: %v", err)
+	}
+	if _, err := store.InstallLibraryPackage(ctx, zipBytes); err == nil {
+		t.Fatal("\nwanted:\nerror when extension_library update fails\ngot:\nnil")
+	}
+	if _, err := os.Stat(archivePath); err != nil {
+		t.Fatalf("\nwanted:\nreferenced archive preserved after failed update rollback\ngot:\n%v", err)
+	}
+}

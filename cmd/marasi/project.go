@@ -20,6 +20,10 @@ import (
 	"github.com/tfkr-ae/marasi/service"
 )
 
+// exportErrorBodyLimit caps how many bytes of a non-200 control API error
+// response body `marasi project export` reads before formatting the refusal.
+const exportErrorBodyLimit = 1 << 20
+
 var projectOpenPath string
 var projectOpenName string
 var projectExportForce bool
@@ -177,7 +181,7 @@ func exportOpenProject(ctx context.Context, target instanceEndpoint, rawOutput s
 		return target.unreachable(err)
 	}
 	if response.StatusCode != http.StatusOK {
-		errBody, readErr := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+		errBody, readErr := io.ReadAll(io.LimitReader(response.Body, exportErrorBodyLimit))
 		closeErr := response.Body.Close()
 		if readErr != nil || closeErr != nil {
 			return errors.Join(wrapError("reading control response", readErr), wrapError("closing control response", closeErr))

@@ -121,7 +121,7 @@ func RegisterStreamMessageType(extension *Runtime) {
 		}},
 		APIFunction{Name: "set_metadata", Signature: "(metadata: table)", Summary: "Merges a key-value table into this extension's metadata on the message.", Function: func(l *lua.State) int {
 			message := check(l)
-			message.Metadata = mergeExtensionMetadata(l, extension.Data.Name, message.Metadata)
+			message.Metadata = mergeExtensionMetadata(l, extension.MetadataSnapshot().Name, message.Metadata)
 			return 0
 		}},
 		APIFunction{Name: "drop", Signature: "()", Summary: "Marks the message to be dropped instead of forwarded. On a direction whose head declares a length, the drop is ignored and a proxy log says why.", Function: func(l *lua.State) int {

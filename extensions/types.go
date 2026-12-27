@@ -215,8 +215,8 @@ func RegisterScopeType(extension *Runtime) {
 	// the extension is removed or its project closes, its execution
 	// context is cancelled before its rules are deleted.
 	writable := func(l *lua.State) {
-		if extension.ExecutionContext != nil && extension.ExecutionContext.Err() != nil {
-			lua.Errorf(l, "scope: extension %s is no longer loaded", extension.Data.Name)
+		if parentCtx := extension.parentExecutionContext(); parentCtx != nil && parentCtx.Err() != nil {
+			lua.Errorf(l, "scope: extension %s is no longer loaded", extension.MetadataSnapshot().Name)
 		}
 	}
 	funcs := []APIFunction{
@@ -1107,7 +1107,7 @@ func RegisterRequestType(extension *Runtime) {
 				return 0
 			}
 
-			metadata[extension.Data.Name] = dropNilMembers(checkMetadata(l, 2))
+			metadata[extension.MetadataSnapshot().Name] = dropNilMembers(checkMetadata(l, 2))
 			return 0
 		}},
 		APIFunction{Name: "drop", Signature: "()", Summary: "Marks the request to be dropped by the proxy.", Function: func(l *lua.State) int {
@@ -1211,7 +1211,7 @@ func RegisterWebSocketMessageType(extension *Runtime) {
 		}},
 		APIFunction{Name: "set_metadata", Signature: "(metadata: table)", Summary: "Merges a key-value table into this extension's metadata on the message.", Function: func(l *lua.State) int {
 			message := lua.CheckUserData(l, 1, "wsmsg").(*marasiws.Message)
-			message.Metadata = mergeExtensionMetadata(l, extension.Data.Name, message.Metadata)
+			message.Metadata = mergeExtensionMetadata(l, extension.MetadataSnapshot().Name, message.Metadata)
 			return 0
 		}},
 		APIFunction{Name: "drop", Signature: "()", Summary: "Marks the message to be dropped instead of forwarded.", Function: func(l *lua.State) int {
@@ -1437,7 +1437,7 @@ func RegisterResponseType(extension *Runtime) {
 				return 0
 			}
 
-			metadata[extension.Data.Name] = dropNilMembers(checkMetadata(l, 2))
+			metadata[extension.MetadataSnapshot().Name] = dropNilMembers(checkMetadata(l, 2))
 			*res.Request = *core.ContextWithMetadata(res.Request, metadata)
 			return 0
 		}},
@@ -1651,7 +1651,7 @@ func RegisterRequestBuilderType(extension *Runtime) {
 			l.SetField(lua.RegistryIndex, callbackKey)
 		}
 
-		ctx := extension.ExecutionContext
+		ctx := extension.parentExecutionContext()
 		if ctx == nil {
 			ctx = context.Background()
 		}

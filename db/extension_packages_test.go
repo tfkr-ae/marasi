@@ -160,7 +160,7 @@ func TestExtensionPackageStorageAndDigest(t *testing.T) {
 			t.Fatalf("\nwanted:\nempty non-nil RoutesLua preserved\ngot:\n%v", stored.RoutesLua)
 		}
 
-		eval, err := repo.EvaluateStoredPackage(stored)
+		eval, err := repo.EvaluateStoredPackage(context.Background(), stored)
 		if err != nil {
 			t.Fatalf("evaluating stored package: %v", err)
 		}
@@ -254,7 +254,7 @@ func TestExtensionPackageStorageAndDigest(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		eval, err := repo.EvaluateStoredPackage(stored)
+		eval, err := repo.EvaluateStoredPackage(context.Background(), stored)
 		if err != nil {
 			t.Fatalf("evaluating v2: %v", err)
 		}
@@ -293,7 +293,7 @@ func TestExtensionPackageStorageAndDigest(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := repo.EvaluateStoredPackage(stored); !errors.Is(err, domain.ErrInvalidExtensionArchive) {
+		if _, err := repo.EvaluateStoredPackage(context.Background(), stored); !errors.Is(err, domain.ErrInvalidExtensionArchive) {
 			t.Fatalf("\nwanted:\nErrInvalidExtensionArchive on size_bytes tamper\ngot:\n%v", err)
 		}
 	})

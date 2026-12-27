@@ -190,11 +190,11 @@ func TestProjectExportCommand(t *testing.T) {
 			defer repo.Close()
 			id, err := repo.GetProjectID()
 			if err != nil || id == uuid.Nil || id.Version() != 7 {
-				t.Fatalf("export %s project_id: got %s (v%d), err %v", path, id, id.Version(), err)
+				t.Fatalf("\nwanted:\nUUIDv7 project_id in %s\ngot:\n%s (v%d), err=%v", path, id, id.Version(), err)
 			}
 			page, err := repo.ListDocuments(domain.DocumentOwner{Type: domain.DocumentOwnerClient, ID: "tester"}, domain.DocumentListQuery{Limit: 10})
 			if err != nil || len(page.Items) != 1 || page.Items[0].Name != "live-doc" {
-				t.Fatalf("export %s documents: got %+v, err %v", path, page.Items, err)
+				t.Fatalf("\nwanted:\n1 document live-doc in %s\ngot:\n%+v, err=%v", path, page.Items, err)
 			}
 			return id
 		}

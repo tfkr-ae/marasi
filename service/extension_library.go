@@ -1,14 +1,13 @@
 package service
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"mime"
 	"net/http"
-	"os"
-	"path/filepath"
 
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/localstore"
@@ -61,7 +60,7 @@ func addExtensionLibraryRoutes(mux *http.ServeMux, storeHandle *localStoreHandle
 		}
 		items, err := store.ListLibraryPackages(r.Context())
 		if err != nil {
-			writeExtensionLibraryError(w, r, err)
+			writeExtensionError(w, r, err)
 			return
 		}
 		if items == nil {
@@ -77,12 +76,12 @@ func addExtensionLibraryRoutes(mux *http.ServeMux, storeHandle *localStoreHandle
 		}
 		archiveBytes, err := readExtensionArchiveUpload(w, r)
 		if err != nil {
-			writeExtensionLibraryError(w, r, err)
+			writeExtensionError(w, r, err)
 			return
 		}
 		pkg, err := store.InstallLibraryPackageForAPILevel(r.Context(), archiveBytes, APILevel)
 		if err != nil {
-			writeExtensionLibraryError(w, r, err)
+			writeExtensionError(w, r, err)
 			return
 		}
 		writeJSON(w, r, http.StatusOK, pkg)
@@ -103,7 +102,7 @@ func addExtensionLibraryRoutes(mux *http.ServeMux, storeHandle *localStoreHandle
 		}
 		pkg, err := store.GetLibraryPackage(r.Context(), packageID)
 		if err != nil {
-			writeExtensionLibraryError(w, r, err)
+			writeExtensionError(w, r, err)
 			return
 		}
 		writeJSON(w, r, http.StatusOK, pkg)
@@ -127,7 +126,7 @@ func addExtensionLibraryRoutes(mux *http.ServeMux, storeHandle *localStoreHandle
 			return
 		}
 		if err := store.DeleteLibraryPackage(r.Context(), packageID); err != nil {
-			writeExtensionLibraryError(w, r, err)
+			writeExtensionError(w, r, err)
 			return
 		}
 		writeJSON(w, r, http.StatusOK, extensionLibraryDeletedResponse{PackageID: packageID})
@@ -153,7 +152,7 @@ func addExtensionLibraryRoutes(mux *http.ServeMux, storeHandle *localStoreHandle
 		}
 		pkg, err := store.SetLibraryPackageAutoInclude(r.Context(), packageID, *req.AutoInclude)
 		if err != nil {
-			writeExtensionLibraryError(w, r, err)
+			writeExtensionError(w, r, err)
 			return
 		}
 		writeJSON(w, r, http.StatusOK, pkg)
@@ -174,7 +173,7 @@ func addExtensionLibraryRoutes(mux *http.ServeMux, storeHandle *localStoreHandle
 		}
 		items, err := store.ListExtensionSecrets(r.Context(), packageID)
 		if err != nil {
-			writeExtensionLibraryError(w, r, err)
+			writeExtensionError(w, r, err)
 			return
 		}
 		if items == nil {
@@ -194,7 +193,7 @@ func addExtensionLibraryRoutes(mux *http.ServeMux, storeHandle *localStoreHandle
 		}
 		key := r.PathValue("key")
 		if err := domain.ValidateSecretKey(key); err != nil {
-			writeExtensionLibraryError(w, r, err)
+			writeExtensionError(w, r, err)
 			return
 		}
 		var req extensionSecretSetRequest
@@ -213,7 +212,7 @@ func addExtensionLibraryRoutes(mux *http.ServeMux, storeHandle *localStoreHandle
 		}
 		meta, err := store.SetExtensionSecret(r.Context(), packageID, key, *req.Value)
 		if err != nil {
-			writeExtensionLibraryError(w, r, err)
+			writeExtensionError(w, r, err)
 			return
 		}
 		writeJSON(w, r, http.StatusOK, meta)
@@ -226,7 +225,7 @@ func addExtensionLibraryRoutes(mux *http.ServeMux, storeHandle *localStoreHandle
 		}
 		key := r.PathValue("key")
 		if err := domain.ValidateSecretKey(key); err != nil {
-			writeExtensionLibraryError(w, r, err)
+			writeExtensionError(w, r, err)
 			return
 		}
 		if !emptyRequestBody(r) {
@@ -242,7 +241,7 @@ func addExtensionLibraryRoutes(mux *http.ServeMux, storeHandle *localStoreHandle
 			return
 		}
 		if err := store.DeleteExtensionSecret(r.Context(), packageID, key); err != nil {
-			writeExtensionLibraryError(w, r, err)
+			writeExtensionError(w, r, err)
 			return
 		}
 		writeJSON(w, r, http.StatusOK, extensionSecretDeletedResponse{
@@ -255,7 +254,7 @@ func addExtensionLibraryRoutes(mux *http.ServeMux, storeHandle *localStoreHandle
 func resolveLocalStore(w http.ResponseWriter, r *http.Request, handle *localStoreHandle) (*localstore.Store, bool) {
 	store, err := handle.get(r.Context())
 	if err != nil {
-		writeExtensionLibraryError(w, r, err)
+		writeExtensionError(w, r, err)
 		return nil, false
 	}
 	return store, true
@@ -264,7 +263,7 @@ func resolveLocalStore(w http.ResponseWriter, r *http.Request, handle *localStor
 func resolveExistingLocalStore(w http.ResponseWriter, r *http.Request, handle *localStoreHandle) (*localstore.Store, bool) {
 	store, err := handle.getIfExists(r.Context())
 	if err != nil {
-		writeExtensionLibraryError(w, r, err)
+		writeExtensionError(w, r, err)
 		return nil, false
 	}
 	return store, true
@@ -273,7 +272,7 @@ func resolveExistingLocalStore(w http.ResponseWriter, r *http.Request, handle *l
 func parseLibraryPackageIDPath(w http.ResponseWriter, r *http.Request) (string, bool) {
 	packageID, err := domain.FormatPackageID(r.PathValue("author"), r.PathValue("slug"))
 	if err != nil {
-		writeExtensionLibraryError(w, r, err)
+		writeExtensionError(w, r, err)
 		return "", false
 	}
 	return packageID, true
@@ -322,25 +321,7 @@ func readExtensionArchiveUpload(w http.ResponseWriter, r *http.Request) ([]byte,
 		return nil, fmt.Errorf("%w: multipart upload missing package file", domain.ErrInvalidExtensionArchive)
 
 	case "application/json":
-		var req struct {
-			Path string `json:"path"`
-		}
-		if err := decodeStrictBoundedJSON(w, r, extensionLibraryJSONMaxBytes, &req); err != nil || req.Path == "" || !filepath.IsAbs(req.Path) {
-			return nil, errInvalidExtensionLibraryRequest
-		}
-		f, err := os.Open(req.Path)
-		if err != nil {
-			return nil, err
-		}
-		defer f.Close()
-		info, err := f.Stat()
-		if err != nil {
-			return nil, err
-		}
-		if !info.Mode().IsRegular() {
-			return nil, errInvalidExtensionLibraryRequest
-		}
-		return readBoundedArchiveReader(f, domain.MaxExtensionArchiveUploadBytes)
+		return nil, errInvalidExtensionLibraryRequest
 
 	default:
 		return readBoundedArchiveReader(r.Body, domain.MaxExtensionArchiveUploadBytes)
@@ -378,31 +359,40 @@ func decodeStrictBoundedJSON(w http.ResponseWriter, r *http.Request, maxBytes in
 	return nil
 }
 
-func writeExtensionLibraryError(w http.ResponseWriter, r *http.Request, err error) {
-	switch {
-	case errors.Is(err, errLocalStoreUnavailable):
-		writeErrorCode(w, r, http.StatusNotFound, "not_found")
-	case errors.Is(err, errInvalidExtensionLibraryRequest):
-		writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
-	case errors.Is(err, domain.ErrInvalidPackageID):
-		writeRefusal(w, r, http.StatusBadRequest, "invalid_package_id", err.Error())
-	case errors.Is(err, domain.ErrInvalidSecretKey):
-		writeRefusal(w, r, http.StatusBadRequest, "invalid_secret_key", err.Error())
-	case errors.Is(err, domain.ErrInvalidExtensionArchive):
-		writeRefusal(w, r, http.StatusBadRequest, "invalid_extension_archive", err.Error())
-	case errors.Is(err, domain.ErrInvalidExtensionManifest):
-		writeRefusal(w, r, http.StatusBadRequest, "invalid_extension_manifest", err.Error())
-	case errors.Is(err, domain.ErrInvalidExtensionIndex):
-		writeRefusal(w, r, http.StatusBadRequest, "invalid_extension_index", err.Error())
-	case errors.Is(err, domain.ErrIncompatibleAPILevel):
-		writeRefusal(w, r, http.StatusBadRequest, "incompatible_api_level", err.Error())
-	case errors.Is(err, domain.ErrExtensionArchiveTooLarge):
-		writeRefusal(w, r, http.StatusRequestEntityTooLarge, "archive_too_large", err.Error())
-	case errors.Is(err, localstore.ErrInvalidSecretValue):
-		writeRefusal(w, r, http.StatusBadRequest, "invalid_secret_value", err.Error())
-	case errors.Is(err, localstore.ErrNotFound), errors.Is(err, os.ErrNotExist):
-		writeErrorCode(w, r, http.StatusNotFound, "not_found")
-	default:
-		writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+// decodeOptionalStrictBoundedJSON reads up to maxBytes from r.Body. An empty
+// or whitespace-only body returns (false, nil); otherwise it strictly decodes
+// a single JSON value into dst with unknown fields and trailing data rejected.
+func decodeOptionalStrictBoundedJSON(r *http.Request, maxBytes int64, dst any) (bool, error) {
+	if r.Body == nil {
+		return false, nil
 	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxBytes+1))
+	if err != nil {
+		return false, err
+	}
+	if int64(len(raw)) > maxBytes {
+		return false, errInvalidExtensionRequest
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return false, nil
+	}
+	if !decodeStrictJSON(bytes.NewReader(trimmed), dst) {
+		return false, errInvalidExtensionRequest
+	}
+	return true, nil
+}
+
+// decodeOptionalEmptyJSONObject accepts an empty request body or an empty JSON
+// object ({}) and rejects null, non-objects, unknown fields, and trailing data.
+func decodeOptionalEmptyJSONObject(r *http.Request) error {
+	var fields map[string]json.RawMessage
+	present, err := decodeOptionalStrictBoundedJSON(r, extensionLibraryJSONMaxBytes, &fields)
+	if err != nil {
+		return err
+	}
+	if present && (fields == nil || len(fields) != 0) {
+		return errInvalidExtensionRequest
+	}
+	return nil
 }

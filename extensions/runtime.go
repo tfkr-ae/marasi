@@ -53,8 +53,9 @@ type ExtensionLog struct {
 // It holds the extension's data, its Lua state, logs, and provides thread-safe
 // methods for interacting with the Lua runtime.
 type Runtime struct {
-	// Data is initialized before publication; ID and Name never change afterward.
-	// Live mutable metadata access uses MetadataSnapshot, SetEnabled, and UpdateLuaContent.
+	// Data is initialized before publication; the Data pointer and ID never change afterward.
+	// Live mutable metadata access uses MetadataSnapshot, SetEnabled, UpdateLuaContent,
+	// and UpdatePackageMetadata.
 	Data *domain.Extension
 	// LuaState is the isolated Lua execution environment.
 	LuaState *lua.State
@@ -121,16 +122,28 @@ func (extension *Runtime) HasVM() bool {
 }
 
 // SetParentExecutionContext assigns a fresh child execution context derived
-// from parent so a runtime can be cleanly reloaded after UnloadVM.
+// from parent so a runtime can be cleanly reloaded after UnloadVM. Any prior
+// child execution context is cancelled first so it does not leak on parent.
 func (extension *Runtime) SetParentExecutionContext(parent context.Context) {
 	if parent == nil {
 		parent = context.Background()
 	}
 	ctx, cancel := context.WithCancel(parent)
 	extension.cancelMu.Lock()
+	prev := extension.CancelExecution
 	extension.ExecutionContext = ctx
 	extension.CancelExecution = cancel
 	extension.cancelMu.Unlock()
+	if prev != nil {
+		prev()
+	}
+}
+
+func (extension *Runtime) parentExecutionContext() context.Context {
+	extension.cancelMu.Lock()
+	ctx := extension.ExecutionContext
+	extension.cancelMu.Unlock()
+	return ctx
 }
 
 // Cancel interrupts any running Lua execution on this runtime.
@@ -160,15 +173,29 @@ func (extension *Runtime) UnloadVM() {
 	extension.webComponentMu.Unlock()
 }
 
-// UpdatePackageMetadata publishes replaced package metadata on the runtime.
+// UpdatePackageMetadata publishes replaced package metadata on the runtime
+// in place without replacing the Data pointer or ID.
 func (extension *Runtime) UpdatePackageMetadata(stored *domain.Extension) {
 	extension.dataMu.Lock()
 	defer extension.dataMu.Unlock()
-	if stored == nil {
+	if stored == nil || extension.Data == nil {
 		return
 	}
-	copied := *stored
-	extension.Data = &copied
+	extension.Data.Name = stored.Name
+	extension.Data.SourceURL = stored.SourceURL
+	extension.Data.Author = stored.Author
+	extension.Data.LuaContent = stored.LuaContent
+	extension.Data.Enabled = stored.Enabled
+	extension.Data.Description = stored.Description
+	extension.Data.UpdatedAt = stored.UpdatedAt
+	extension.Data.PackageID = stored.PackageID
+	extension.Data.Version = stored.Version
+	extension.Data.ManifestJSON = stored.ManifestJSON
+	extension.Data.IndexJSON = stored.IndexJSON
+	extension.Data.HooksLua = stored.HooksLua
+	extension.Data.RoutesLua = stored.RoutesLua
+	extension.Data.State = stored.State
+	extension.Data.InstalledAt = stored.InstalledAt
 }
 
 // recordWebComponent runs under Mu at the end of each execution.
@@ -304,44 +331,23 @@ func (extension *Runtime) PrepareStateWithCode(ctx context.Context, proxy ProxyS
 	return nil
 }
 
-// ValidateAndStore compiles and runs code in a fresh temporary VM, executes
-// store on success, and leaves the runtime with no loaded VM (used when
-// updating a disabled extension's source without allocating a live VM).
-func (extension *Runtime) ValidateAndStore(ctx context.Context, proxy ProxyService, options []func(*Runtime) error, code string, store func() error) error {
+// ValidateAndStore syntax-checks code without creating a Lua VM or executing
+// Lua, executes store on success, and leaves the runtime with no loaded VM
+// (preserving the zero-VM invariant for disabled extensions).
+func (extension *Runtime) ValidateAndStore(_ context.Context, _ ProxyService, _ []func(*Runtime) error, code string, store func() error) error {
 	extension.Mu.Lock()
 	defer extension.Mu.Unlock()
-	if proxy != nil {
-		extension.service = proxy
-		extension.options = options
-	}
-	if extension.service == nil {
-		return fmt.Errorf("validating extension %s: no proxy service configured", extension.Data.Name)
-	}
-	previous, onLog := extension.LuaState, extension.OnLog
-	extension.OnLog = nil
-	err := extension.buildStateLocked(ctx, code)
-	if err == nil {
-		err = store()
-	}
-	if err != nil {
-		extension.LuaState, extension.OnLog = previous, onLog
-		extension.hasVM.Store(previous != nil)
-		extension.recordWebComponent()
+	if err := CheckLuaSyntax(extension.MetadataSnapshot().Name, code); err != nil {
 		return err
 	}
-	// Tear down the temporary validation VM so a disabled extension retains zero VM.
-	extension.LuaState = nil
-	extension.hasVM.Store(false)
-	extension.OnLog = nil
-	extension.recordWebComponent()
-	return nil
+	return store()
 }
 
 // CheckLuaSyntax verifies that code parses as valid Lua without executing it.
 func CheckLuaSyntax(chunkName, code string) error {
 	l := lua.NewState()
 	if err := lua.LoadBuffer(l, code, "="+chunkName, "t"); err != nil {
-		return fmt.Errorf("syntax check %s: %w", chunkName, popLuaError(l, err))
+		return fmt.Errorf("checking syntax of %s: %w", chunkName, popLuaError(l, err))
 	}
 	return nil
 }
@@ -372,7 +378,7 @@ func (extension *Runtime) ReloadAndStore(ctx context.Context, code string, store
 	extension.Mu.Lock()
 	defer extension.Mu.Unlock()
 	if extension.service == nil {
-		return fmt.Errorf("reloading extension %s: its state was never prepared", extension.Data.Name)
+		return fmt.Errorf("reloading extension %s: its state was never prepared", extension.MetadataSnapshot().Name)
 	}
 	previous, onLog := extension.LuaState, extension.OnLog
 	// The options set this handler and refuse to replace it.
@@ -398,18 +404,19 @@ func (extension *Runtime) buildStateLocked(ctx context.Context, code string) err
 	openStandardLibraries(extension.LuaState)
 	registerAPI(extension, extension.service)
 
+	name := extension.MetadataSnapshot().Name
 	for _, option := range extension.options {
 		err := option(extension)
 		if err != nil {
-			return fmt.Errorf("applying option for extension %s: %w", extension.Data.Name, err)
+			return fmt.Errorf("applying option for extension %s: %w", name, err)
 		}
 	}
 	if err := extension.executeLocked(ctx, code); err != nil {
-		return fmt.Errorf("preparing state for extension %s: %w", extension.Data.Name, err)
+		return fmt.Errorf("preparing state for extension %s: %w", name, err)
 	}
 
 	if err := extension.callFunctionLocked(ctx, hookStartup); err != nil {
-		return fmt.Errorf("running startup for %s: %w", extension.Data.Name, err)
+		return fmt.Errorf("running startup for %s: %w", name, err)
 	}
 	return nil
 }

@@ -1,6 +1,6 @@
 # Control API enforces optional generation and extension precondition tokens
 
-`ProjectLifecycle.Admit()` previously discarded the open-project generation returned by `gate.admit()`, and launch and Checkpoint routes bypassed project admission altogether. A client, CLI script, or extension iframe bridge issuing requests across a project switch, extension update, or permission change could silently mutate or execute against the wrong project or a changed extension generation.
+`ProjectLifecycle.Admit()` previously discarded the open-project generation returned by `gate.admit()`, and launch and Checkpoint routes bypassed project admission altogether. A client, CLI script, or extension iframe bridge issuing requests across a project switch, extension update, or permission change could silently mutate or execute against the wrong project or a changed extension state.
 
 The control API now exposes two opaque precondition tokens:
 

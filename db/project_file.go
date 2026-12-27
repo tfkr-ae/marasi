@@ -68,6 +68,17 @@ func mintProjectID(db *sqlx.DB) (uuid.UUID, error) {
 	return id, nil
 }
 
+func hasAppProjectIDColumn(connection *sqlx.DB) (bool, error) {
+	var hasColumn int
+	if err := connection.Get(&hasColumn, `SELECT COUNT(*) FROM pragma_table_info('app') WHERE name = 'project_id'`); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, fmt.Errorf("checking app.project_id column: %w", err)
+	}
+	return hasColumn > 0, nil
+}
+
 // ResetProjectID mints a fresh UUIDv7 project_id in the closed project
 // database at path without enabling WAL mode or leaving sidecar files behind.
 // If the database predates migration 00047 (no app.project_id column), it
@@ -84,14 +95,11 @@ func ResetProjectID(path string) (uuid.UUID, error) {
 	connection.SetMaxOpenConns(1)
 	defer connection.Close()
 
-	var hasColumn int
-	if err := connection.Get(&hasColumn, `SELECT COUNT(*) FROM pragma_table_info('app') WHERE name = 'project_id'`); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return uuid.Nil, nil
-		}
-		return uuid.Nil, fmt.Errorf("checking app.project_id column: %w", err)
+	hasColumn, err := hasAppProjectIDColumn(connection)
+	if err != nil {
+		return uuid.Nil, err
 	}
-	if hasColumn == 0 {
+	if !hasColumn {
 		return uuid.Nil, nil
 	}
 	id, err := mintProjectID(connection)
@@ -149,14 +157,11 @@ func ReadProjectID(path string) (uuid.UUID, error) {
 	}
 	defer connection.Close()
 
-	var hasColumn int
-	if err := connection.Get(&hasColumn, `SELECT COUNT(*) FROM pragma_table_info('app') WHERE name = 'project_id'`); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return uuid.Nil, nil
-		}
-		return uuid.Nil, fmt.Errorf("checking app.project_id column: %w", err)
+	hasColumn, err := hasAppProjectIDColumn(connection)
+	if err != nil {
+		return uuid.Nil, err
 	}
-	if hasColumn == 0 {
+	if !hasColumn {
 		return uuid.Nil, nil
 	}
 	var raw string

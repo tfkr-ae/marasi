@@ -615,6 +615,7 @@ func (lifecycle *ProjectLifecycle) prepareProject(ctx context.Context, path stri
 	}
 	resources := marasi.ProjectResources{Repository: logRepository}
 	fail := func(err error) (marasi.ProjectResources, error) {
+		delete(lifecycle.preparedMeta, path)
 		return resources, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -689,11 +690,13 @@ func (lifecycle *ProjectLifecycle) prepareProject(ctx context.Context, path stri
 		return fail(fmt.Errorf("loading project extensions: %w", err))
 	}
 	extensionService := stagedExtensionService{
-		configDir:         lifecycle.configDir,
-		client:            lifecycle.proxy.Client,
-		repository:        logRepository,
-		scope:             resources.Scope,
-		onSettingsUpdated: lifecycle.onLuaExtensionSettingsUpdated,
+		configDir:  lifecycle.configDir,
+		client:     lifecycle.proxy.Client,
+		repository: logRepository,
+		scope:      resources.Scope,
+		onSettingsUpdated: func(id uuid.UUID) {
+			lifecycle.onLuaExtensionSettingsUpdatedForRepo(logRepository, id)
+		},
 	}
 	resources.Extensions = make([]*extensions.Runtime, 0, len(storedExtensions))
 	extStates := make(map[uuid.UUID]*extensionEvalState, len(storedExtensions))
@@ -716,13 +719,6 @@ func (lifecycle *ProjectLifecycle) prepareProject(ctx context.Context, path stri
 			return fail(fmt.Errorf("evaluating project extension %s: %w", stored.Name, err))
 		}
 		extStates[stored.ID] = st
-	}
-	if lifecycle.preparedMeta == nil {
-		lifecycle.preparedMeta = make(map[string]preparedProjectMeta)
-	}
-	lifecycle.preparedMeta[path] = preparedProjectMeta{
-		projectID: projectID,
-		extStates: extStates,
 	}
 
 	checkpointCfg, err := repository.GetCheckpointConfig()
@@ -755,6 +751,13 @@ func (lifecycle *ProjectLifecycle) prepareProject(ctx context.Context, path stri
 	armoryManager.SetFailedAttemptRecorded(lifecycle.armoryFailedAttemptRecorded)
 	armoryManager.SetProtoSchemas(lifecycle.proxy.ProtoSchemas())
 	resources.Armory = armoryManager
+	if lifecycle.preparedMeta == nil {
+		lifecycle.preparedMeta = make(map[string]preparedProjectMeta)
+	}
+	lifecycle.preparedMeta[path] = preparedProjectMeta{
+		projectID: projectID,
+		extStates: extStates,
+	}
 	return resources, nil
 }
 

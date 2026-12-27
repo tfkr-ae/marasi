@@ -62,8 +62,8 @@ type ExtensionRepository interface {
 
 	// EvaluateStoredPackage validates a stored packaged extension row and streams
 	// its extension_files to recompute its canonical package digest without
-	// retaining asset blobs in memory.
-	EvaluateStoredPackage(extension *Extension) (*EvaluatedExtensionPackage, error)
+	// retaining asset blobs in memory. Cancelling ctx aborts streaming.
+	EvaluateStoredPackage(ctx context.Context, extension *Extension) (*EvaluatedExtensionPackage, error)
 
 	// ComputeExtensionDataFingerprint computes the canonical SHA-256 data
 	// fingerprint over all Documents (including attachment hashes and metadata)

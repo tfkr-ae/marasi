@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"time"
 
@@ -208,7 +207,7 @@ func addCheckpointRoutes(mux routeMux, projectRoutes routeMux, projects *Project
 			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
-		if err := decodeCheckpointDrop(r); err != nil {
+		if err := decodeOptionalEmptyJSONObject(r); err != nil {
 			writeErrorCode(w, r, http.StatusBadRequest, "invalid_checkpoint_request")
 			return
 		}
@@ -286,7 +285,7 @@ func addCheckpointRoutes(mux routeMux, projectRoutes routeMux, projects *Project
 	})
 
 	projectRoutes.HandleFunc("POST /checkpoint/script/approve", func(w http.ResponseWriter, r *http.Request) {
-		if err := decodeCheckpointDrop(r); err != nil {
+		if err := decodeOptionalEmptyJSONObject(r); err != nil {
 			writeErrorCode(w, r, http.StatusBadRequest, "invalid_checkpoint_request")
 			return
 		}
@@ -316,7 +315,7 @@ func addCheckpointRoutes(mux routeMux, projectRoutes routeMux, projects *Project
 	})
 
 	projectRoutes.HandleFunc("POST /checkpoint/script/reset", func(w http.ResponseWriter, r *http.Request) {
-		if err := decodeCheckpointDrop(r); err != nil {
+		if err := decodeOptionalEmptyJSONObject(r); err != nil {
 			writeErrorCode(w, r, http.StatusBadRequest, "invalid_checkpoint_request")
 			return
 		}
@@ -735,28 +734,6 @@ func decodeCheckpointBytes(raw json.RawMessage) ([]byte, error) {
 		return nil, errInvalidCheckpointRequest
 	}
 	return value, nil
-}
-
-func decodeCheckpointDrop(r *http.Request) error {
-	if r.Body == nil {
-		return nil
-	}
-	decoder := json.NewDecoder(r.Body)
-	var fields map[string]json.RawMessage
-	err := decoder.Decode(&fields)
-	if errors.Is(err, io.EOF) {
-		return nil
-	}
-	if err != nil || fields == nil {
-		return errInvalidCheckpointRequest
-	}
-	if len(fields) != 0 {
-		return errInvalidCheckpointRequest
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return errInvalidCheckpointRequest
-	}
-	return nil
 }
 
 func decodeCheckpointFlag(r *http.Request, field string) (bool, error) {
