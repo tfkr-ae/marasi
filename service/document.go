@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
-	"strings"
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
@@ -18,8 +17,15 @@ import (
 )
 
 const (
+	// documentRequestEnvelopeSlack reserves room above MaxBodyBytes for the
+	// surrounding JSON envelope (kind, name, data_version, keys, and whitespace)
+	// so an exact-limit body is not rejected by MaxBytesReader.
 	documentRequestEnvelopeSlack = 64 << 10
-	documentRenameMaxBodyBytes   = 64 << 10
+	// documentRenameMaxBodyBytes caps the JSON envelope accepted by /rename,
+	// which carries only a document name (at most 256 bytes).
+	documentRenameMaxBodyBytes = 64 << 10
+	// documentBatchGetMaxBodyBytes caps the JSON envelope accepted by /batch-get,
+	// which carries at most 50 UUID strings.
 	documentBatchGetMaxBodyBytes = 64 << 10
 )
 
@@ -53,10 +59,10 @@ type documentDeletedResponse struct {
 }
 
 type documentDeletedEvent struct {
-	ID        uuid.UUID `json:"id"`
-	OwnerType string    `json:"owner_type"`
-	OwnerID   string    `json:"owner_id"`
-	Kind      string    `json:"kind"`
+	ID        uuid.UUID                `json:"id"`
+	OwnerType domain.DocumentOwnerType `json:"owner_type"`
+	OwnerID   string                   `json:"owner_id"`
+	Kind      string                   `json:"kind"`
 }
 
 type documentRevisionConflictResponse struct {
@@ -69,13 +75,8 @@ type documentRevisionConflictResponse struct {
 // (docs/adr/2026-12-27-documents-are-owner-scoped-in-path-and-sql.md).
 func addDocumentRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster) {
 	mux.HandleFunc("GET /documents/{owner_type}/{owner_id}", func(w http.ResponseWriter, r *http.Request) {
-		repo, ok := documentRepo(w, r, proxy)
+		repo, owner, ok := prepareDocumentRequest(w, r, proxy, false)
 		if !ok {
-			return
-		}
-		owner, err := domain.ValidateDocumentOwner(documentOwnerFromRequest(r))
-		if err != nil {
-			writeDocumentError(w, r, err)
 			return
 		}
 		query, err := parseDocumentListQuery(r)
@@ -83,7 +84,7 @@ func addDocumentRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 			writeDocumentError(w, r, err)
 			return
 		}
-		page, err := repo.ListDocuments(owner, query)
+		page, err := repo.ListDocumentsContext(r.Context(), owner, query)
 		if err != nil {
 			writeDocumentError(w, r, err)
 			return
@@ -92,13 +93,8 @@ func addDocumentRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 	})
 
 	mux.HandleFunc("POST /documents/{owner_type}/{owner_id}", func(w http.ResponseWriter, r *http.Request) {
-		repo, ok := documentRepo(w, r, proxy)
+		repo, owner, ok := prepareDocumentRequest(w, r, proxy, true)
 		if !ok {
-			return
-		}
-		owner, err := domain.ValidateWritableDocumentOwner(documentOwnerFromRequest(r))
-		if err != nil {
-			writeDocumentError(w, r, err)
 			return
 		}
 		limits := proxy.DocumentLimits()
@@ -107,7 +103,7 @@ func addDocumentRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 			writeDocumentError(w, r, err)
 			return
 		}
-		dataVersion, err := parseOptionalInt64Field(req.DataVersion)
+		dataVersion, err := parseOptionalField[int64](req.DataVersion)
 		if err != nil {
 			writeDocumentError(w, r, err)
 			return
@@ -129,13 +125,8 @@ func addDocumentRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 	})
 
 	mux.HandleFunc("POST /documents/{owner_type}/{owner_id}/batch-get", func(w http.ResponseWriter, r *http.Request) {
-		repo, ok := documentRepo(w, r, proxy)
+		repo, owner, ok := prepareDocumentRequest(w, r, proxy, false)
 		if !ok {
-			return
-		}
-		owner, err := domain.ValidateDocumentOwner(documentOwnerFromRequest(r))
-		if err != nil {
-			writeDocumentError(w, r, err)
 			return
 		}
 		var req batchGetDocumentsRequest
@@ -156,7 +147,7 @@ func addDocumentRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 			}
 			ids[i] = parsed
 		}
-		docs, err := repo.BatchGetDocuments(owner, ids)
+		docs, err := repo.BatchGetDocumentsContext(r.Context(), owner, ids)
 		if err != nil {
 			writeDocumentError(w, r, err)
 			return
@@ -168,20 +159,11 @@ func addDocumentRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 	})
 
 	mux.HandleFunc("GET /documents/{owner_type}/{owner_id}/{id}", func(w http.ResponseWriter, r *http.Request) {
-		repo, ok := documentRepo(w, r, proxy)
+		repo, owner, id, ok := prepareDocumentItemRequest(w, r, proxy, false)
 		if !ok {
 			return
 		}
-		owner, err := domain.ValidateDocumentOwner(documentOwnerFromRequest(r))
-		if err != nil {
-			writeDocumentError(w, r, err)
-			return
-		}
-		id, ok := parsePathID(w, r, "id")
-		if !ok {
-			return
-		}
-		doc, err := repo.GetDocument(owner, id)
+		doc, err := repo.GetDocumentContext(r.Context(), owner, id)
 		if err != nil {
 			writeDocumentError(w, r, err)
 			return
@@ -191,16 +173,7 @@ func addDocumentRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 	})
 
 	mux.HandleFunc("PUT /documents/{owner_type}/{owner_id}/{id}", func(w http.ResponseWriter, r *http.Request) {
-		repo, ok := documentRepo(w, r, proxy)
-		if !ok {
-			return
-		}
-		owner, err := domain.ValidateWritableDocumentOwner(documentOwnerFromRequest(r))
-		if err != nil {
-			writeDocumentError(w, r, err)
-			return
-		}
-		id, ok := parsePathID(w, r, "id")
+		repo, owner, id, ok := prepareDocumentItemRequest(w, r, proxy, true)
 		if !ok {
 			return
 		}
@@ -215,12 +188,12 @@ func addDocumentRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 			writeDocumentError(w, r, err)
 			return
 		}
-		name, err := parseOptionalStringField(req.Name)
+		name, err := parseOptionalField[string](req.Name)
 		if err != nil {
 			writeDocumentError(w, r, err)
 			return
 		}
-		dataVersion, err := parseOptionalInt64Field(req.DataVersion)
+		dataVersion, err := parseOptionalField[int64](req.DataVersion)
 		if err != nil {
 			writeDocumentError(w, r, err)
 			return
@@ -242,16 +215,7 @@ func addDocumentRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 	})
 
 	mux.HandleFunc("POST /documents/{owner_type}/{owner_id}/{id}/rename", func(w http.ResponseWriter, r *http.Request) {
-		repo, ok := documentRepo(w, r, proxy)
-		if !ok {
-			return
-		}
-		owner, err := domain.ValidateWritableDocumentOwner(documentOwnerFromRequest(r))
-		if err != nil {
-			writeDocumentError(w, r, err)
-			return
-		}
-		id, ok := parsePathID(w, r, "id")
+		repo, owner, id, ok := prepareDocumentItemRequest(w, r, proxy, true)
 		if !ok {
 			return
 		}
@@ -262,7 +226,7 @@ func addDocumentRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 		}
 		var req renameDocumentRequest
 		if err := decodeStrictDocumentJSON(w, r, documentRenameMaxBodyBytes, &req); err != nil {
-			writeDocumentError(w, r, err)
+			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
 			return
 		}
 		meta, err := repo.RenameDocument(owner, id, domain.DocumentRename{
@@ -279,16 +243,7 @@ func addDocumentRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 	})
 
 	mux.HandleFunc("DELETE /documents/{owner_type}/{owner_id}/{id}", func(w http.ResponseWriter, r *http.Request) {
-		repo, ok := documentRepo(w, r, proxy)
-		if !ok {
-			return
-		}
-		owner, err := domain.ValidateWritableDocumentOwner(documentOwnerFromRequest(r))
-		if err != nil {
-			writeDocumentError(w, r, err)
-			return
-		}
-		id, ok := parsePathID(w, r, "id")
+		repo, owner, id, ok := prepareDocumentItemRequest(w, r, proxy, true)
 		if !ok {
 			return
 		}
@@ -307,6 +262,40 @@ func addDocumentRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 	})
 }
 
+func prepareDocumentRequest(w http.ResponseWriter, r *http.Request, proxy *marasi.Proxy, writable bool) (domain.DocumentRepository, domain.DocumentOwner, bool) {
+	repo, ok := documentRepo(w, r, proxy)
+	if !ok {
+		return nil, domain.DocumentOwner{}, false
+	}
+	rawOwner := documentOwnerFromRequest(r)
+	var (
+		owner domain.DocumentOwner
+		err   error
+	)
+	if writable {
+		owner, err = domain.ValidateWritableDocumentOwner(rawOwner)
+	} else {
+		owner, err = domain.ValidateDocumentOwner(rawOwner)
+	}
+	if err != nil {
+		writeDocumentError(w, r, err)
+		return nil, domain.DocumentOwner{}, false
+	}
+	return repo, owner, true
+}
+
+func prepareDocumentItemRequest(w http.ResponseWriter, r *http.Request, proxy *marasi.Proxy, writable bool) (domain.DocumentRepository, domain.DocumentOwner, uuid.UUID, bool) {
+	repo, owner, ok := prepareDocumentRequest(w, r, proxy, writable)
+	if !ok {
+		return nil, domain.DocumentOwner{}, uuid.Nil, false
+	}
+	id, ok := parsePathID(w, r, "id")
+	if !ok {
+		return nil, domain.DocumentOwner{}, uuid.Nil, false
+	}
+	return repo, owner, id, true
+}
+
 func documentRepo(w http.ResponseWriter, r *http.Request, proxy *marasi.Proxy) (domain.DocumentRepository, bool) {
 	repo, err := proxy.GetDocumentRepo()
 	if err != nil {
@@ -318,7 +307,7 @@ func documentRepo(w http.ResponseWriter, r *http.Request, proxy *marasi.Proxy) (
 
 func documentOwnerFromRequest(r *http.Request) domain.DocumentOwner {
 	return domain.DocumentOwner{
-		Type: r.PathValue("owner_type"),
+		Type: domain.DocumentOwnerType(r.PathValue("owner_type")),
 		ID:   r.PathValue("owner_id"),
 	}
 }
@@ -343,23 +332,8 @@ func parseDocumentIfMatch(r *http.Request) (*int64, bool) {
 	if len(values) > 1 {
 		return nil, false
 	}
-	raw := strings.TrimSpace(values[0])
-	if raw == "" {
-		return nil, false
-	}
-	if len(raw) >= 2 && raw[0] == '"' && raw[len(raw)-1] == '"' {
-		raw = raw[1 : len(raw)-1]
-	}
-	if raw == "" {
-		return nil, false
-	}
-	for i := range len(raw) {
-		if raw[i] < '0' || raw[i] > '9' {
-			return nil, false
-		}
-	}
-	rev, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || rev < 1 {
+	rev, err := domain.ParseDocumentIfMatch(values[0])
+	if err != nil {
 		return nil, false
 	}
 	return &rev, true
@@ -396,28 +370,14 @@ func decodeStrictDocumentJSON(w http.ResponseWriter, r *http.Request, maxBytes i
 	return nil
 }
 
-func parseOptionalStringField(raw json.RawMessage) (*string, error) {
+func parseOptionalField[T any](raw json.RawMessage) (*T, error) {
 	if len(raw) == 0 {
 		return nil, nil
 	}
 	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 		return nil, domain.ErrInvalidDocument
 	}
-	var value string
-	if err := json.Unmarshal(raw, &value); err != nil {
-		return nil, domain.ErrInvalidDocument
-	}
-	return &value, nil
-}
-
-func parseOptionalInt64Field(raw json.RawMessage) (*int64, error) {
-	if len(raw) == 0 {
-		return nil, nil
-	}
-	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-		return nil, domain.ErrInvalidDocument
-	}
-	var value int64
+	var value T
 	if err := json.Unmarshal(raw, &value); err != nil {
 		return nil, domain.ErrInvalidDocument
 	}

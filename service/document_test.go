@@ -75,76 +75,76 @@ func TestDocumentControlAPI(t *testing.T) {
 		}
 		var created domain.Document
 		decodeResponse(t, createRes, &created)
-		if created.OwnerType != "client" || created.OwnerID != "marasi-app" || created.Kind != "drawing" ||
+		if created.OwnerType != domain.DocumentOwnerClient || created.OwnerID != "marasi-app" || created.Kind != "drawing" ||
 			created.Name != "Architecture" || created.Revision != 1 || created.DataVersion != 1 ||
 			created.BodySize != int64(len(`{"shapes":["box"]}`)) || created.AttachmentCount != 0 ||
 			string(created.Body) != `{"shapes":["box"]}` {
-			t.Fatalf("unexpected created document: %+v", created)
+			t.Fatalf("\nwanted:\nclient/marasi-app drawing Architecture rev=1 ver=1 body={\"shapes\":[\"box\"]}\ngot:\n%+v", created)
 		}
 
 		// Verify document.created SSE event has metadata only (no body key)
 		createdEv := nextDocumentEvent(t, sub)
 		if createdEv.name != "document.created" {
-			t.Fatalf("wanted: document.created\ngot: %s", createdEv.name)
+			t.Fatalf("\nwanted:\ndocument.created\ngot:\n%s", createdEv.name)
 		}
 		var createdEvMap map[string]any
 		if err := json.Unmarshal(createdEv.data, &createdEvMap); err != nil {
 			t.Fatalf("decoding created event: %v", err)
 		}
 		if _, hasBody := createdEvMap["body"]; hasBody {
-			t.Fatalf("wanted: metadata-only document.created event without body\ngot: %s", createdEv.data)
+			t.Fatalf("\nwanted:\nmetadata-only document.created event without body\ngot:\n%s", createdEv.data)
 		}
 		if createdEvMap["id"] != created.ID.String() || createdEvMap["name"] != "Architecture" || createdEvMap["revision"] != float64(1) {
-			t.Fatalf("unexpected created event payload: %s", createdEv.data)
+			t.Fatalf("\nwanted:\nid=%s name=Architecture revision=1\ngot:\n%s", created.ID, createdEv.data)
 		}
 
 		// Duplicate name is allowed under same owner and kind
 		dupRes := requestControlAPI(server, http.MethodPost, "/documents/client/marasi-app", `{"kind":"drawing","name":"Architecture","body":null,"data_version":2}`)
 		if dupRes.Code != http.StatusOK {
-			t.Fatalf("wanted: 200 for duplicate name\ngot: %d %s", dupRes.Code, dupRes.Body)
+			t.Fatalf("\nwanted:\n200 for duplicate name\ngot:\n%d %s", dupRes.Code, dupRes.Body)
 		}
 		var dup domain.Document
 		decodeResponse(t, dupRes, &dup)
 		if dup.ID == created.ID || dup.DataVersion != 2 || string(dup.Body) != "null" {
-			t.Fatalf("unexpected duplicate document: %+v", dup)
+			t.Fatalf("\nwanted:\ndistinct id, data_version=2, body=null\ngot:\n%+v", dup)
 		}
 		_ = nextDocumentEvent(t, sub) // consume duplicate document.created
 
 		// Get
 		getRes := requestControlAPI(server, http.MethodGet, "/documents/client/marasi-app/"+created.ID.String(), "")
 		if getRes.Code != http.StatusOK || getRes.Header().Get("ETag") != `"1"` {
-			t.Fatalf("wanted: 200 with ETag \"1\"\ngot: %d ETag=%q body=%s", getRes.Code, getRes.Header().Get("ETag"), getRes.Body)
+			t.Fatalf("\nwanted:\n200 with ETag \"1\"\ngot:\n%d ETag=%q body=%s", getRes.Code, getRes.Header().Get("ETag"), getRes.Body)
 		}
 		var fetched domain.Document
 		decodeResponse(t, getRes, &fetched)
 		if fetched.ID != created.ID || string(fetched.Body) != `{"shapes":["box"]}` {
-			t.Fatalf("unexpected fetched document: %+v", fetched)
+			t.Fatalf("\nwanted:\nid=%s body={\"shapes\":[\"box\"]}\ngot:\n%+v", created.ID, fetched)
 		}
 
 		// PUT preserving omitted name and data_version
 		putRes := requestControlAPI(server, http.MethodPut, "/documents/client/marasi-app/"+created.ID.String(), `{"body":{"shapes":["box","arrow"]}}`)
 		if putRes.Code != http.StatusOK || putRes.Header().Get("ETag") != `"2"` {
-			t.Fatalf("wanted: 200 with ETag \"2\"\ngot: %d ETag=%q body=%s", putRes.Code, putRes.Header().Get("ETag"), putRes.Body)
+			t.Fatalf("\nwanted:\n200 with ETag \"2\"\ngot:\n%d ETag=%q body=%s", putRes.Code, putRes.Header().Get("ETag"), putRes.Body)
 		}
 		var updated domain.Document
 		decodeResponse(t, putRes, &updated)
 		if updated.Name != "Architecture" || updated.DataVersion != 1 || updated.Revision != 2 ||
 			string(updated.Body) != `{"shapes":["box","arrow"]}` || updated.UpdatedAt.Before(created.UpdatedAt) {
-			t.Fatalf("unexpected updated document: %+v", updated)
+			t.Fatalf("\nwanted:\nname=Architecture ver=1 rev=2 body={\"shapes\":[\"box\",\"arrow\"]}\ngot:\n%+v", updated)
 		}
 		updatedEv := nextDocumentEvent(t, sub)
 		if updatedEv.name != "document.updated" {
-			t.Fatalf("wanted: document.updated\ngot: %s", updatedEv.name)
+			t.Fatalf("\nwanted:\ndocument.updated\ngot:\n%s", updatedEv.name)
 		}
 		var updatedEvMap map[string]any
 		if err := json.Unmarshal(updatedEv.data, &updatedEvMap); err != nil {
 			t.Fatalf("decoding updated event: %v", err)
 		}
 		if _, hasBody := updatedEvMap["body"]; hasBody {
-			t.Fatalf("wanted: metadata-only document.updated event without body\ngot: %s", updatedEv.data)
+			t.Fatalf("\nwanted:\nmetadata-only document.updated event without body\ngot:\n%s", updatedEv.data)
 		}
 		if updatedEvMap["revision"] != float64(2) {
-			t.Fatalf("wanted: revision 2 in document.updated\ngot: %s", updatedEv.data)
+			t.Fatalf("\nwanted:\nrevision 2 in document.updated\ngot:\n%s", updatedEv.data)
 		}
 
 		// PUT updating body, name, and data_version atomically with quoted If-Match
@@ -153,12 +153,12 @@ func TestDocumentControlAPI(t *testing.T) {
 			map[string]string{"If-Match": `"2"`},
 		)
 		if putAllRes.Code != http.StatusOK || putAllRes.Header().Get("ETag") != `"3"` {
-			t.Fatalf("wanted: 200 with ETag \"3\"\ngot: %d ETag=%q body=%s", putAllRes.Code, putAllRes.Header().Get("ETag"), putAllRes.Body)
+			t.Fatalf("\nwanted:\n200 with ETag \"3\"\ngot:\n%d ETag=%q body=%s", putAllRes.Code, putAllRes.Header().Get("ETag"), putAllRes.Body)
 		}
 		var updatedAll domain.Document
 		decodeResponse(t, putAllRes, &updatedAll)
 		if updatedAll.Name != "Updated Arch" || updatedAll.DataVersion != 3 || updatedAll.Revision != 3 || string(updatedAll.Body) != `{"v":3}` {
-			t.Fatalf("unexpected updatedAll document: %+v", updatedAll)
+			t.Fatalf("\nwanted:\nname=\"Updated Arch\" ver=3 rev=3 body={\"v\":3}\ngot:\n%+v", updatedAll)
 		}
 		_ = nextDocumentEvent(t, sub)
 
@@ -168,26 +168,26 @@ func TestDocumentControlAPI(t *testing.T) {
 			map[string]string{"If-Match": "3"},
 		)
 		if renameRes.Code != http.StatusOK || renameRes.Header().Get("ETag") != `"4"` {
-			t.Fatalf("wanted: 200 with ETag \"4\"\ngot: %d ETag=%q body=%s", renameRes.Code, renameRes.Header().Get("ETag"), renameRes.Body)
+			t.Fatalf("\nwanted:\n200 with ETag \"4\"\ngot:\n%d ETag=%q body=%s", renameRes.Code, renameRes.Header().Get("ETag"), renameRes.Body)
 		}
 		var renameMap map[string]any
 		decodeResponse(t, renameRes, &renameMap)
 		if _, hasBody := renameMap["body"]; hasBody {
-			t.Fatalf("wanted: rename response without body\ngot: %s", renameRes.Body)
+			t.Fatalf("\nwanted:\nrename response without body\ngot:\n%s", renameRes.Body)
 		}
 		if renameMap["name"] != "Final Arch" || renameMap["revision"] != float64(4) {
-			t.Fatalf("unexpected rename response: %s", renameRes.Body)
+			t.Fatalf("\nwanted:\nname=\"Final Arch\" revision=4\ngot:\n%s", renameRes.Body)
 		}
 		renameEv := nextDocumentEvent(t, sub)
 		if renameEv.name != "document.updated" {
-			t.Fatalf("wanted: document.updated after rename\ngot: %s", renameEv.name)
+			t.Fatalf("\nwanted:\ndocument.updated after rename\ngot:\n%s", renameEv.name)
 		}
 		var renameEvMap map[string]any
 		if err := json.Unmarshal(renameEv.data, &renameEvMap); err != nil {
 			t.Fatalf("decoding rename event: %v", err)
 		}
 		if _, hasBody := renameEvMap["body"]; hasBody || renameEvMap["name"] != "Final Arch" || renameEvMap["revision"] != float64(4) {
-			t.Fatalf("unexpected rename event: %s", renameEv.data)
+			t.Fatalf("\nwanted:\nmetadata-only event with name=\"Final Arch\" revision=4\ngot:\n%s", renameEv.data)
 		}
 
 		// Verify body was preserved by rename
@@ -195,7 +195,7 @@ func TestDocumentControlAPI(t *testing.T) {
 		var afterRenameDoc domain.Document
 		decodeResponse(t, afterRename, &afterRenameDoc)
 		if string(afterRenameDoc.Body) != `{"v":3}` || afterRenameDoc.Name != "Final Arch" || afterRenameDoc.Revision != 4 {
-			t.Fatalf("unexpected document after rename: %+v", afterRenameDoc)
+			t.Fatalf("\nwanted:\nname=\"Final Arch\" rev=4 body={\"v\":3}\ngot:\n%+v", afterRenameDoc)
 		}
 
 		// Delete
@@ -229,8 +229,8 @@ func TestDocumentControlAPI(t *testing.T) {
 		}
 		var doc domain.Document
 		decodeResponse(t, createRes, &doc)
-		if doc.OwnerType != "extension" || doc.OwnerID != extID.String() {
-			t.Fatalf("wanted: normalized lowercase extension UUID %s\ngot: %s/%s", extID.String(), doc.OwnerType, doc.OwnerID)
+		if doc.OwnerType != domain.DocumentOwnerExtension || doc.OwnerID != extID.String() {
+			t.Fatalf("\nwanted:\nnormalized lowercase extension UUID %s\ngot:\n%s/%s", extID.String(), doc.OwnerType, doc.OwnerID)
 		}
 
 		// Same owner via lowercase UUID succeeds
@@ -289,19 +289,19 @@ func TestDocumentControlAPI(t *testing.T) {
 		var conflict documentRevisionConflictResponse
 		decodeResponse(t, stalePut, &conflict)
 		if conflict.Error != "revision_conflict" || conflict.Message == "" || conflict.Revision != 2 {
-			t.Fatalf("unexpected conflict response: %+v", conflict)
+			t.Fatalf("\nwanted:\nrevision_conflict with message and revision=2\ngot:\n%+v", conflict)
 		}
 		assertNoPendingEvent(t, sub)
 
 		// Stale If-Match on rename -> 412 revision_conflict with revision: 2 and no SSE event
 		staleRename := requestControlAPIWithHeaders(server, http.MethodPost, "/documents/client/marasi-app/"+doc.ID.String()+"/rename", `{"name":"Stale"}`, map[string]string{"If-Match": "1"})
 		if staleRename.Code != http.StatusPreconditionFailed {
-			t.Fatalf("wanted: 412\ngot: %d %s", staleRename.Code, staleRename.Body)
+			t.Fatalf("\nwanted:\n412\ngot:\n%d %s", staleRename.Code, staleRename.Body)
 		}
 		var renameConflict documentRevisionConflictResponse
 		decodeResponse(t, staleRename, &renameConflict)
 		if renameConflict.Error != "revision_conflict" || renameConflict.Message == "" || renameConflict.Revision != 2 {
-			t.Fatalf("unexpected rename conflict response: %+v", renameConflict)
+			t.Fatalf("\nwanted:\nrevision_conflict with message and revision=2\ngot:\n%+v", renameConflict)
 		}
 		assertNoPendingEvent(t, sub)
 
@@ -387,10 +387,11 @@ func TestDocumentControlAPI(t *testing.T) {
 			{"null data_version on PUT", http.MethodPut, "/documents/client/marasi-app/" + doc.ID.String(), `{"data_version":null,"body":{}}`},
 			{"empty name on rename", http.MethodPost, "/documents/client/marasi-app/" + doc.ID.String() + "/rename", `{"name":"   "}`},
 			{"unknown field on rename", http.MethodPost, "/documents/client/marasi-app/" + doc.ID.String() + "/rename", `{"name":"ok","body":{}}`},
+			{"oversized body on rename", http.MethodPost, "/documents/client/marasi-app/" + doc.ID.String() + "/rename", `{"name":"` + strings.Repeat("n", documentRenameMaxBodyBytes+1) + `"}`},
 		} {
 			res := requestControlAPI(server, tc.method, tc.path, tc.body)
 			if res.Code != http.StatusBadRequest || res.Body.String() != "{\"error\":\"bad_request\"}\n" {
-				t.Errorf("%s: wanted 400 bad_request, got %d %s", tc.name, res.Code, res.Body)
+				t.Errorf("%s:\nwanted:\n400 {\"error\":\"bad_request\"}\ngot:\n%d %s", tc.name, res.Code, res.Body)
 			}
 		}
 
@@ -524,7 +525,31 @@ func TestDocumentClient(t *testing.T) {
 		t.Fatalf("CreateDocument: %v", err)
 	}
 	if created.Revision != 1 || created.DataVersion != 2 || created.Name != "Client Doc" || string(created.Body) != `{"nodes":[1]}` {
-		t.Fatalf("unexpected created document: %+v", created)
+		t.Fatalf("\nwanted:\nrev=1 ver=2 name=\"Client Doc\" body={\"nodes\":[1]}\ngot:\n%+v", created)
+	}
+
+	// Create with nil Body fails with 400 bad_request instead of serializing JSON null
+	_, err = client.CreateDocument(ctx, owner, domain.DocumentCreate{
+		Kind: "drawing",
+		Name: "Missing Body",
+		Body: nil,
+	})
+	var apiErr *DocumentAPIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest || apiErr.Code != "bad_request" {
+		t.Fatalf("\nwanted:\n400 DocumentAPIError bad_request\ngot:\n%v", err)
+	}
+
+	// Create with explicit json.RawMessage("null") succeeds
+	nullDoc, err := client.CreateDocument(ctx, owner, domain.DocumentCreate{
+		Kind: "drawing",
+		Name: "Explicit Null",
+		Body: json.RawMessage("null"),
+	})
+	if err != nil {
+		t.Fatalf("CreateDocument with null body: %v", err)
+	}
+	if string(nullDoc.Body) != "null" {
+		t.Fatalf("\nwanted:\nnull\ngot:\n%s", string(nullDoc.Body))
 	}
 
 	// Get
@@ -533,7 +558,23 @@ func TestDocumentClient(t *testing.T) {
 		t.Fatalf("GetDocument: %v", err)
 	}
 	if fetched.ID != created.ID || string(fetched.Body) != `{"nodes":[1]}` {
-		t.Fatalf("unexpected fetched document: %+v", fetched)
+		t.Fatalf("\nwanted:\nid=%s body={\"nodes\":[1]}\ngot:\n%+v", created.ID, fetched)
+	}
+
+	// Update with nil Body fails with 400 bad_request and leaves stored body unchanged
+	_, err = client.UpdateDocument(ctx, owner, created.ID, domain.DocumentUpdate{
+		Body: nil,
+	})
+	apiErr = nil
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest || apiErr.Code != "bad_request" {
+		t.Fatalf("\nwanted:\n400 DocumentAPIError bad_request\ngot:\n%v", err)
+	}
+	unchanged, err := client.GetDocument(ctx, owner, created.ID)
+	if err != nil {
+		t.Fatalf("GetDocument after nil update: %v", err)
+	}
+	if unchanged.Revision != 1 || string(unchanged.Body) != `{"nodes":[1]}` {
+		t.Fatalf("\nwanted:\nrev=1 body={\"nodes\":[1]}\ngot:\nrev=%d body=%s", unchanged.Revision, unchanged.Body)
 	}
 
 	// Update preserving Name and DataVersion with matching If-Match
@@ -546,7 +587,18 @@ func TestDocumentClient(t *testing.T) {
 		t.Fatalf("UpdateDocument: %v", err)
 	}
 	if updated.Revision != 2 || updated.Name != "Client Doc" || updated.DataVersion != 2 || string(updated.Body) != `{"nodes":[1,2]}` {
-		t.Fatalf("unexpected updated document: %+v", updated)
+		t.Fatalf("\nwanted:\nrev=2 name=\"Client Doc\" ver=2 body={\"nodes\":[1,2]}\ngot:\n%+v", updated)
+	}
+
+	// Update with explicit json.RawMessage("null") succeeds
+	updatedNull, err := client.UpdateDocument(ctx, owner, nullDoc.ID, domain.DocumentUpdate{
+		Body: json.RawMessage("null"),
+	})
+	if err != nil {
+		t.Fatalf("UpdateDocument with null body: %v", err)
+	}
+	if updatedNull.Revision != 2 || string(updatedNull.Body) != "null" {
+		t.Fatalf("\nwanted:\nrev=2 body=null\ngot:\nrev=%d body=%s", updatedNull.Revision, updatedNull.Body)
 	}
 
 	// Stale Update returns *DocumentAPIError with 412 revision_conflict and Revision == 2
@@ -554,9 +606,9 @@ func TestDocumentClient(t *testing.T) {
 		Body:             json.RawMessage(`{"nodes":[]}`),
 		ExpectedRevision: &rev1,
 	})
-	var apiErr *DocumentAPIError
+	apiErr = nil
 	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusPreconditionFailed || apiErr.Code != "revision_conflict" || apiErr.Revision != 2 {
-		t.Fatalf("wanted: 412 DocumentAPIError revision_conflict rev=2\ngot: %v", err)
+		t.Fatalf("\nwanted:\n412 DocumentAPIError revision_conflict rev=2\ngot:\n%v", err)
 	}
 
 	// Rename with matching If-Match
@@ -569,7 +621,7 @@ func TestDocumentClient(t *testing.T) {
 		t.Fatalf("RenameDocument: %v", err)
 	}
 	if renamed.Revision != 3 || renamed.Name != "Renamed Client Doc" {
-		t.Fatalf("unexpected renamed metadata: %+v", renamed)
+		t.Fatalf("\nwanted:\nrev=3 name=\"Renamed Client Doc\"\ngot:\n%+v", renamed)
 	}
 
 	// Stale Rename returns 412 revision_conflict with Revision == 3

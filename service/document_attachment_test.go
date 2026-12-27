@@ -45,7 +45,7 @@ func TestDocumentAttachmentControlAPI(t *testing.T) {
 
 		createDocRes := requestControlAPI(server, http.MethodPost, "/documents/client/marasi-app", `{"kind":"drawing","name":"Canvas","body":{"shapes":[]}}`)
 		if createDocRes.Code != http.StatusOK {
-			t.Fatalf("creating document: %d %s", createDocRes.Code, createDocRes.Body)
+			t.Fatalf("\nwanted:\n200 creating document\ngot:\n%d %s", createDocRes.Code, createDocRes.Body)
 		}
 		var doc domain.Document
 		decodeResponse(t, createDocRes, &doc)
@@ -63,26 +63,26 @@ func TestDocumentAttachmentControlAPI(t *testing.T) {
 			"Content-Type": "image/png",
 		})
 		if uploadRes.Code != http.StatusOK {
-			t.Fatalf("wanted: 200\ngot: %d %s", uploadRes.Code, uploadRes.Body)
+			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", uploadRes.Code, uploadRes.Body)
 		}
 		var att1 documentAttachmentMetadataJSON
 		decodeResponse(t, uploadRes, &att1)
 		if att1.ID.Version() != 7 || att1.DocumentID != doc.ID || att1.Filename != "shot.png" ||
 			att1.MimeType != "image/png" || att1.Size != int64(len(pngBytes)) || att1.CreatedAt.IsZero() {
-			t.Fatalf("unexpected uploaded attachment metadata: %+v", att1)
+			t.Fatalf("\nwanted:\nuuidv7 doc=%s filename=shot.png mime=image/png size=%d\ngot:\n%+v", doc.ID, len(pngBytes), att1)
 		}
 
 		// Verify document.attachment.created SSE event is metadata-only and carries owner/kind
 		createdEv := nextDocumentEvent(t, sub)
 		if createdEv.name != "document.attachment.created" {
-			t.Fatalf("wanted: document.attachment.created\ngot: %s", createdEv.name)
+			t.Fatalf("\nwanted:\ndocument.attachment.created\ngot:\n%s", createdEv.name)
 		}
 		var createdEvMap map[string]any
 		if err := json.Unmarshal(createdEv.data, &createdEvMap); err != nil {
 			t.Fatalf("decoding created event: %v", err)
 		}
 		if _, hasData := createdEvMap["data"]; hasData {
-			t.Fatalf("wanted: metadata-only event without data\ngot: %s", createdEv.data)
+			t.Fatalf("\nwanted:\nmetadata-only event without data\ngot:\n%s", createdEv.data)
 		}
 		if createdEvMap["id"] != att1.ID.String() ||
 			createdEvMap["document_id"] != doc.ID.String() ||
@@ -93,47 +93,47 @@ func TestDocumentAttachmentControlAPI(t *testing.T) {
 			createdEvMap["mime_type"] != "image/png" ||
 			createdEvMap["size"] != float64(len(pngBytes)) ||
 			createdEvMap["created_at"] == "" {
-			t.Fatalf("unexpected document.attachment.created payload: %s", createdEv.data)
+			t.Fatalf("\nwanted:\nmetadata for attachment %s on client/marasi-app drawing shot.png\ngot:\n%s", att1.ID, createdEv.data)
 		}
 
 		// Upload second attachment without Content-Type -> defaults to application/octet-stream
 		rawBytes := []byte("hello raw")
 		uploadRes2 := requestControlAPIBytes(server, http.MethodPost, basePath+"/attachments?filename=notes.bin", rawBytes, nil)
 		if uploadRes2.Code != http.StatusOK {
-			t.Fatalf("wanted: 200\ngot: %d %s", uploadRes2.Code, uploadRes2.Body)
+			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", uploadRes2.Code, uploadRes2.Body)
 		}
 		var att2 documentAttachmentMetadataJSON
 		decodeResponse(t, uploadRes2, &att2)
 		if att2.ID.Version() != 7 || att2.MimeType != "application/octet-stream" || att2.Size != int64(len(rawBytes)) {
-			t.Fatalf("unexpected default mime upload: %+v", att2)
+			t.Fatalf("\nwanted:\nuuidv7 mime=application/octet-stream size=%d\ngot:\n%+v", len(rawBytes), att2)
 		}
 		_ = nextDocumentEvent(t, sub) // consume second document.attachment.created
 
 		// List returns both attachments in created_at ASC, id ASC order
 		listRes := requestControlAPI(server, http.MethodGet, basePath+"/attachments", "")
 		if listRes.Code != http.StatusOK {
-			t.Fatalf("wanted: 200\ngot: %d %s", listRes.Code, listRes.Body)
+			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", listRes.Code, listRes.Body)
 		}
 		var listed struct {
 			Items []documentAttachmentMetadataJSON `json:"items"`
 		}
 		decodeResponse(t, listRes, &listed)
 		if len(listed.Items) != 2 || listed.Items[0].ID != att1.ID || listed.Items[1].ID != att2.ID {
-			t.Fatalf("wanted: [%s, %s]\ngot: %+v", att1.ID, att2.ID, listed.Items)
+			t.Fatalf("\nwanted:\n[%s, %s]\ngot:\n%+v", att1.ID, att2.ID, listed.Items)
 		}
 
 		// Get single attachment metadata (no data field)
 		getAttRes := requestControlAPI(server, http.MethodGet, basePath+"/attachments/"+att1.ID.String(), "")
 		if getAttRes.Code != http.StatusOK {
-			t.Fatalf("wanted: 200\ngot: %d %s", getAttRes.Code, getAttRes.Body)
+			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", getAttRes.Code, getAttRes.Body)
 		}
 		var getAttMap map[string]any
 		decodeResponse(t, getAttRes, &getAttMap)
 		if _, hasData := getAttMap["data"]; hasData {
-			t.Fatalf("wanted: metadata without data\ngot: %s", getAttRes.Body)
+			t.Fatalf("\nwanted:\nmetadata without data\ngot:\n%s", getAttRes.Body)
 		}
 		if getAttMap["id"] != att1.ID.String() || getAttMap["document_id"] != doc.ID.String() || getAttMap["filename"] != "shot.png" {
-			t.Fatalf("unexpected get attachment response: %s", getAttRes.Body)
+			t.Fatalf("\nwanted:\nid=%s document_id=%s filename=shot.png\ngot:\n%s", att1.ID, doc.ID, getAttRes.Body)
 		}
 
 		// Parent document revision and ETag are unchanged, while attachment_count is 2
@@ -195,21 +195,21 @@ func TestDocumentAttachmentControlAPI(t *testing.T) {
 		var emptyAtt documentAttachmentMetadataJSON
 		decodeResponse(t, uploadEmpty, &emptyAtt)
 		if emptyAtt.Size != 0 || emptyAtt.MimeType != "application/octet-stream" {
-			t.Fatalf("unexpected empty attachment metadata: %+v", emptyAtt)
+			t.Fatalf("\nwanted:\nsize=0 mime_type=application/octet-stream\ngot:\n%+v", emptyAtt)
 		}
 
 		emptyContentRes := requestControlAPI(server, http.MethodGet, basePath+"/attachments/"+emptyAtt.ID.String()+"/content", "")
 		if emptyContentRes.Code != http.StatusOK || emptyContentRes.Body.Len() != 0 {
-			t.Fatalf("wanted: 200 with 0 bytes\ngot: %d len=%d", emptyContentRes.Code, emptyContentRes.Body.Len())
+			t.Fatalf("\nwanted:\n200 with 0 bytes\ngot:\n%d len=%d", emptyContentRes.Code, emptyContentRes.Body.Len())
 		}
 		if got := emptyContentRes.Header().Get("Content-Type"); got != "application/octet-stream" {
-			t.Fatalf("wanted: application/octet-stream\ngot: %q", got)
+			t.Fatalf("\nwanted:\napplication/octet-stream\ngot:\n%q", got)
 		}
 		if got := emptyContentRes.Header().Get("Content-Disposition"); got != "attachment; filename=empty.dat" {
-			t.Fatalf("wanted: attachment; filename=empty.dat\ngot: %q", got)
+			t.Fatalf("\nwanted:\nattachment; filename=empty.dat\ngot:\n%q", got)
 		}
 		if got := emptyContentRes.Header().Get("Content-Security-Policy"); got != "sandbox" || emptyContentRes.Header().Get("X-Content-Type-Options") != "nosniff" {
-			t.Fatalf("missing security headers: %v", emptyContentRes.Header())
+			t.Fatalf("\nwanted:\nContent-Security-Policy=sandbox X-Content-Type-Options=nosniff\ngot:\n%v", emptyContentRes.Header())
 		}
 	})
 
@@ -537,7 +537,7 @@ func TestDocumentAttachmentClient(t *testing.T) {
 	}
 	if att1.ID.Version() != 7 || att1.DocumentID != doc.ID || att1.Filename != "café shot.png" ||
 		att1.MimeType != "image/png" || att1.Size != int64(len(rawPNG)) {
-		t.Fatalf("unexpected att1: %+v", att1)
+		t.Fatalf("\nwanted:\nuuidv7 doc=%s filename=\"café shot.png\" mime=image/png size=%d\ngot:\n%+v", doc.ID, len(rawPNG), att1)
 	}
 
 	// Upload with empty MIME type -> defaults to application/octet-stream
@@ -549,7 +549,7 @@ func TestDocumentAttachmentClient(t *testing.T) {
 		t.Fatalf("UploadDocumentAttachment 2: %v", err)
 	}
 	if att2.MimeType != "application/octet-stream" || att2.Size != 6 {
-		t.Fatalf("unexpected att2: %+v", att2)
+		t.Fatalf("\nwanted:\nmime=application/octet-stream size=6\ngot:\n%+v", att2)
 	}
 
 	// List returns both in creation order
@@ -558,7 +558,7 @@ func TestDocumentAttachmentClient(t *testing.T) {
 		t.Fatalf("ListDocumentAttachments: %v", err)
 	}
 	if len(items) != 2 || items[0].ID != att1.ID || items[1].ID != att2.ID {
-		t.Fatalf("wanted: [%s, %s]\ngot: %+v", att1.ID, att2.ID, items)
+		t.Fatalf("\nwanted:\n[%s, %s]\ngot:\n%+v", att1.ID, att2.ID, items)
 	}
 
 	// Get metadata
@@ -567,7 +567,7 @@ func TestDocumentAttachmentClient(t *testing.T) {
 		t.Fatalf("GetDocumentAttachment: %v", err)
 	}
 	if meta.ID != att1.ID || meta.Filename != "café shot.png" || meta.Size != int64(len(rawPNG)) {
-		t.Fatalf("unexpected metadata: %+v", meta)
+		t.Fatalf("\nwanted:\nid=%s filename=\"café shot.png\" size=%d\ngot:\n%+v", att1.ID, len(rawPNG), meta)
 	}
 
 	// Download content
@@ -576,7 +576,7 @@ func TestDocumentAttachmentClient(t *testing.T) {
 		t.Fatalf("DownloadDocumentAttachment: %v", err)
 	}
 	if !bytes.Equal(downloaded.Data, rawPNG) || downloaded.MimeType != "image/png" || downloaded.Filename != "café shot.png" {
-		t.Fatalf("unexpected downloaded content: filename=%q mime=%q data=%x", downloaded.Filename, downloaded.MimeType, downloaded.Data)
+		t.Fatalf("\nwanted:\nfilename=\"café shot.png\" mime=image/png data=%x\ngot:\nfilename=%q mime=%q data=%x", rawPNG, downloaded.Filename, downloaded.MimeType, downloaded.Data)
 	}
 
 	// Parent document revision stays 1 while AttachmentCount is 2

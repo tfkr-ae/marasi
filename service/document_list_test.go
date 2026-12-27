@@ -82,7 +82,7 @@ func TestDocumentListMetadataAndFiltering(t *testing.T) {
 			}
 			for _, field := range []string{"owner_type", "owner_id", "kind", "name", "revision", "data_version", "body_size", "attachment_count", "created_at", "updated_at"} {
 				if _, ok := rawPage.Items[i][field]; !ok {
-					t.Fatalf("item %d: missing metadata field %q in %v", i, field, rawPage.Items[i])
+					t.Fatalf("item %d:\nwanted:\nmetadata field %q present\ngot:\n%v", i, field, rawPage.Items[i])
 				}
 			}
 		}
@@ -91,14 +91,14 @@ func TestDocumentListMetadataAndFiltering(t *testing.T) {
 		time.Sleep(2 * time.Millisecond)
 		updRes := requestControlAPI(server, http.MethodPut, "/documents/client/marasi-app/"+docA.ID.String(), `{"body":{"a":2}}`)
 		if updRes.Code != http.StatusOK {
-			t.Fatalf("update docA: %d %s", updRes.Code, updRes.Body)
+			t.Fatalf("\nwanted:\n200 updating docA\ngot:\n%d %s", updRes.Code, updRes.Body)
 		}
 
 		// Rename docB -> docB moves to the front: B, A, C.
 		time.Sleep(2 * time.Millisecond)
 		renRes := requestControlAPI(server, http.MethodPost, "/documents/client/marasi-app/"+docB.ID.String()+"/rename", `{"name":"Beta Renamed"}`)
 		if renRes.Code != http.StatusOK {
-			t.Fatalf("rename docB: %d %s", renRes.Code, renRes.Body)
+			t.Fatalf("\nwanted:\n200 renaming docB\ngot:\n%d %s", renRes.Code, renRes.Body)
 		}
 
 		afterMut := requestControlAPI(server, http.MethodGet, "/documents/client/marasi-app", "")
@@ -110,20 +110,20 @@ func TestDocumentListMetadataAndFiltering(t *testing.T) {
 		wantMutIDs := []uuid.UUID{docB.ID, docA.ID, docC.ID}
 		for i := range wantMutIDs {
 			if gotIDs[i] != wantMutIDs[i] {
-				t.Fatalf("after update+rename: wanted order %v\ngot %v", wantMutIDs, gotIDs)
+				t.Fatalf("after update+rename:\nwanted:\n%v\ngot:\n%v", wantMutIDs, gotIDs)
 			}
 		}
 		if mutPage.Items[0].Name != "Beta Renamed" || mutPage.Items[0].Revision != 2 {
-			t.Fatalf("unexpected renamed item metadata: %+v", mutPage.Items[0])
+			t.Fatalf("\nwanted:\nname=\"Beta Renamed\" rev=2\ngot:\n%+v", mutPage.Items[0])
 		}
 		if mutPage.Items[1].BodySize != int64(len(`{"a":2}`)) || mutPage.Items[1].Revision != 2 {
-			t.Fatalf("unexpected updated item metadata: %+v", mutPage.Items[1])
+			t.Fatalf("\nwanted:\nbody_size=%d rev=2\ngot:\n%+v", len(`{"a":2}`), mutPage.Items[1])
 		}
 
 		// Filter by ?kind=drawing -> returns A, C (newest-updated first).
 		drawingRes := requestControlAPI(server, http.MethodGet, "/documents/client/marasi-app?kind=drawing", "")
 		if drawingRes.Code != http.StatusOK {
-			t.Fatalf("wanted: 200\ngot: %d %s", drawingRes.Code, drawingRes.Body)
+			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", drawingRes.Code, drawingRes.Body)
 		}
 		var drawingPage struct {
 			Items      []domain.DocumentMetadata `json:"items"`
@@ -131,7 +131,7 @@ func TestDocumentListMetadataAndFiltering(t *testing.T) {
 		}
 		decodeResponse(t, drawingRes, &drawingPage)
 		if len(drawingPage.Items) != 2 || drawingPage.Items[0].ID != docA.ID || drawingPage.Items[1].ID != docC.ID || drawingPage.NextCursor != nil {
-			t.Fatalf("unexpected drawing list: %+v", drawingPage)
+			t.Fatalf("\nwanted:\n[%s, %s] with nil next_cursor\ngot:\n%+v", docA.ID, docC.ID, drawingPage)
 		}
 
 		// Unknown kind returns empty list.
@@ -141,14 +141,14 @@ func TestDocumentListMetadataAndFiltering(t *testing.T) {
 		// Extension owner list normalizes uppercase UUID and returns only its document.
 		extRes := requestControlAPI(server, http.MethodGet, "/documents/extension/"+strings.ToUpper(extID.String()), "")
 		if extRes.Code != http.StatusOK {
-			t.Fatalf("wanted: 200\ngot: %d %s", extRes.Code, extRes.Body)
+			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", extRes.Code, extRes.Body)
 		}
 		var extPage struct {
 			Items []domain.DocumentMetadata `json:"items"`
 		}
 		decodeResponse(t, extRes, &extPage)
 		if len(extPage.Items) != 1 || extPage.Items[0].ID != extDoc.ID || extPage.Items[0].OwnerID != extID.String() {
-			t.Fatalf("unexpected extension list: %+v", extPage)
+			t.Fatalf("\nwanted:\n[%s] with owner_id=%s\ngot:\n%+v", extDoc.ID, extID, extPage)
 		}
 
 		// Reserved client/marasi is allowed on GET list and returns empty list.
@@ -204,7 +204,7 @@ func TestDocumentListCursorPaginationAndValidation(t *testing.T) {
 				break
 			}
 			if pages > 5 {
-				t.Fatalf("pagination did not terminate after %d pages", pages)
+				t.Fatalf("\nwanted:\npagination to finish within 5 pages\ngot:\n%d pages", pages)
 			}
 			cursor = *page.NextCursor
 		}
@@ -274,7 +274,7 @@ func TestDocumentListCursorPaginationAndValidation(t *testing.T) {
 					break
 				}
 				if len(gotIDs) > len(wantIDs) {
-					t.Fatalf("limit=%s: cursor loop exceeded total rows (%v)", tc.limit, gotIDs)
+					t.Fatalf("limit=%s:\nwanted:\nat most %d rows\ngot:\n%d rows (%v)", tc.limit, len(wantIDs), len(gotIDs), gotIDs)
 				}
 				cursor = *page.NextCursor
 			}
@@ -369,24 +369,24 @@ func TestDocumentListIncludeBody(t *testing.T) {
 		decodeResponse(t, falseRes, &falsePage)
 		for i, item := range falsePage.Items {
 			if _, hasBody := item["body"]; hasBody {
-				t.Fatalf("include_body=false item %d: unexpected body key", i)
+				t.Fatalf("include_body=false item %d:\nwanted:\nno body key\ngot:\n%v", i, item)
 			}
 		}
 
 		// include_body=true includes both bodies, including explicit "body":null.
 		trueRes := requestControlAPI(server, http.MethodGet, "/documents/client/marasi-app?include_body=true", "")
 		if trueRes.Code != http.StatusOK {
-			t.Fatalf("wanted 200, got %d %s", trueRes.Code, trueRes.Body)
+			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", trueRes.Code, trueRes.Body)
 		}
 		var rawTruePage struct {
 			Items []map[string]any `json:"items"`
 		}
 		decodeResponse(t, trueRes, &rawTruePage)
 		if len(rawTruePage.Items) != 2 {
-			t.Fatalf("wanted 2 items, got %d", len(rawTruePage.Items))
+			t.Fatalf("\nwanted:\n2 items\ngot:\n%d", len(rawTruePage.Items))
 		}
 		if _, hasBody := rawTruePage.Items[1]["body"]; !hasBody {
-			t.Fatalf("wanted explicit body key for JSON null body, got %v", rawTruePage.Items[1])
+			t.Fatalf("\nwanted:\nexplicit body key for JSON null body\ngot:\n%v", rawTruePage.Items[1])
 		}
 
 		var typedPage domain.DocumentListPage
@@ -394,10 +394,10 @@ func TestDocumentListIncludeBody(t *testing.T) {
 			t.Fatalf("decoding typed page: %v", err)
 		}
 		if typedPage.Items[0].ID != docObj.ID || string(typedPage.Items[0].Body) != `{"k":"v"}` {
-			t.Fatalf("unexpected first item: %+v", typedPage.Items[0])
+			t.Fatalf("\nwanted:\nid=%s body={\"k\":\"v\"}\ngot:\n%+v", docObj.ID, typedPage.Items[0])
 		}
 		if typedPage.Items[1].ID != docNull.ID || string(typedPage.Items[1].Body) != "null" {
-			t.Fatalf("unexpected second item: %+v", typedPage.Items[1])
+			t.Fatalf("\nwanted:\nid=%s body=null\ngot:\n%+v", docNull.ID, typedPage.Items[1])
 		}
 	})
 
@@ -427,21 +427,21 @@ func TestDocumentListIncludeBody(t *testing.T) {
 		if p1.Items[0].ID != docs[3].ID || string(p1.Items[0].Body) != bodies[3] ||
 			p1.Items[1].ID != docs[2].ID || string(p1.Items[1].Body) != bodies[2] ||
 			p1.Items[2].ID != docs[1].ID || string(p1.Items[2].Body) != bodies[1] {
-			t.Fatalf("page 1 items did not match expected newest 3 documents")
+			t.Fatalf("\nwanted:\nnewest 3 documents [%s, %s, %s]\ngot:\n[%s, %s, %s]", docs[3].ID, docs[2].ID, docs[1].ID, p1.Items[0].ID, p1.Items[1].ID, p1.Items[2].ID)
 		}
 
 		// Page 2 returns the remaining 1 item (5 MiB) and null next_cursor.
 		p2Res := requestControlAPI(server, http.MethodGet, "/documents/client/marasi-app?include_body=true&cursor="+url.QueryEscape(*p1.NextCursor), "")
 		if p2Res.Code != http.StatusOK {
-			t.Fatalf("page 2: wanted 200, got %d %s", p2Res.Code, p2Res.Body)
+			t.Fatalf("page 2:\nwanted:\n200\ngot:\n%d %s", p2Res.Code, p2Res.Body)
 		}
 		var p2 domain.DocumentListPage
 		decodeResponse(t, p2Res, &p2)
 		if len(p2.Items) != 1 || p2.NextCursor != nil {
-			t.Fatalf("page 2: wanted 1 item and nil next_cursor\ngot %d items, next_cursor=%v", len(p2.Items), p2.NextCursor)
+			t.Fatalf("page 2:\nwanted:\n1 item and nil next_cursor\ngot:\n%d items, next_cursor=%v", len(p2.Items), p2.NextCursor)
 		}
 		if p2.Items[0].ID != docs[0].ID || string(p2.Items[0].Body) != bodies[0] {
-			t.Fatalf("page 2 item did not match oldest document")
+			t.Fatalf("\nwanted:\noldest document %s\ngot:\n%s", docs[0].ID, p2.Items[0].ID)
 		}
 	})
 
@@ -613,21 +613,21 @@ func TestDocumentBatchGet(t *testing.T) {
 		if out.Items[0].ID != docC.ID || string(out.Items[0].Body) != "null" ||
 			out.Items[1].ID != docA.ID || string(out.Items[1].Body) != `{"doc":"a"}` ||
 			out.Items[2].ID != docB.ID || string(out.Items[2].Body) != `{"doc":"b"}` {
-			t.Fatalf("unexpected batch-get order or bodies: %+v", out.Items)
+			t.Fatalf("\nwanted:\n[%s(null), %s({\"doc\":\"a\"}), %s({\"doc\":\"b\"})]\ngot:\n%+v", docC.ID, docA.ID, docB.ID, out.Items)
 		}
 
 		// Extension owner normalizes uppercase path UUID and returns only its own document.
 		extPayload, _ := json.Marshal(map[string][]string{"ids": {docA.ID.String(), extDoc.ID.String()}})
 		extRes := requestControlAPI(server, http.MethodPost, "/documents/extension/"+strings.ToUpper(extOwner.String())+"/batch-get", string(extPayload))
 		if extRes.Code != http.StatusOK {
-			t.Fatalf("extension batch-get: wanted 200, got %d %s", extRes.Code, extRes.Body)
+			t.Fatalf("extension batch-get:\nwanted:\n200\ngot:\n%d %s", extRes.Code, extRes.Body)
 		}
 		var extOut struct {
 			Items []domain.Document `json:"items"`
 		}
 		decodeResponse(t, extRes, &extOut)
 		if len(extOut.Items) != 1 || extOut.Items[0].ID != extDoc.ID || extOut.Items[0].OwnerID != extOwner.String() {
-			t.Fatalf("unexpected extension batch-get result: %+v", extOut.Items)
+			t.Fatalf("\nwanted:\n[%s] with owner_id=%s\ngot:\n%+v", extDoc.ID, extOwner, extOut.Items)
 		}
 
 		// Reserved client/marasi is allowed on read and omits documents it does not own.
@@ -797,7 +797,7 @@ func TestDocumentListAndBatchGetClient(t *testing.T) {
 		t.Fatalf("ListDocuments p1: %v", err)
 	}
 	if len(p1.Items) != 1 || p1.Items[0].ID != d3.ID || len(p1.Items[0].Body) != 0 || p1.NextCursor == nil {
-		t.Fatalf("unexpected p1: %+v", p1)
+		t.Fatalf("\nwanted:\n[%s] without body and non-nil next_cursor\ngot:\n%+v", d3.ID, p1)
 	}
 
 	p2, err := client.ListDocuments(ctx, owner, domain.DocumentListQuery{
@@ -809,7 +809,7 @@ func TestDocumentListAndBatchGetClient(t *testing.T) {
 		t.Fatalf("ListDocuments p2: %v", err)
 	}
 	if len(p2.Items) != 1 || p2.Items[0].ID != d1.ID || len(p2.Items[0].Body) != 0 || p2.NextCursor != nil {
-		t.Fatalf("unexpected p2: %+v", p2)
+		t.Fatalf("\nwanted:\n[%s] without body and nil next_cursor\ngot:\n%+v", d1.ID, p2)
 	}
 
 	// List with include_body=true returns bodies across all kinds
@@ -823,14 +823,14 @@ func TestDocumentListAndBatchGetClient(t *testing.T) {
 		withBodies.Items[0].ID != d3.ID || string(withBodies.Items[0].Body) != `{"n":3}` ||
 		withBodies.Items[1].ID != d2.ID || string(withBodies.Items[1].Body) != `{"n":2}` ||
 		withBodies.Items[2].ID != d1.ID || string(withBodies.Items[2].Body) != `{"n":1}` {
-		t.Fatalf("unexpected include_body page: %+v", withBodies)
+		t.Fatalf("\nwanted:\n[%s, %s, %s] with bodies and nil next_cursor\ngot:\n%+v", d3.ID, d2.ID, d1.ID, withBodies)
 	}
 
 	// Malformed cursor surfaces *DocumentAPIError with 400 invalid_cursor
 	_, err = client.ListDocuments(ctx, owner, domain.DocumentListQuery{Cursor: "bad"})
 	var apiErr *DocumentAPIError
 	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest || apiErr.Code != "invalid_cursor" {
-		t.Fatalf("wanted 400 invalid_cursor DocumentAPIError, got %v", err)
+		t.Fatalf("\nwanted:\n400 invalid_cursor DocumentAPIError\ngot:\n%v", err)
 	}
 
 	// BatchGetDocuments preserves order, deduplicates, omits missing and cross-owner
@@ -839,13 +839,13 @@ func TestDocumentListAndBatchGetClient(t *testing.T) {
 		t.Fatalf("BatchGetDocuments: %v", err)
 	}
 	if len(batch) != 2 || batch[0].ID != d1.ID || string(batch[0].Body) != `{"n":1}` || batch[1].ID != d3.ID || string(batch[1].Body) != `{"n":3}` {
-		t.Fatalf("unexpected batch result: %+v", batch)
+		t.Fatalf("\nwanted:\n[%s, %s] with bodies\ngot:\n%+v", d1.ID, d3.ID, batch)
 	}
 
 	// Empty BatchGetDocuments returns empty slice without error
 	emptyBatch, err := client.BatchGetDocuments(ctx, owner, nil)
 	if err != nil || len(emptyBatch) != 0 {
-		t.Fatalf("empty BatchGetDocuments: wanted empty slice, got %+v (err=%v)", emptyBatch, err)
+		t.Fatalf("\nwanted:\nempty slice without error\ngot:\n%+v (err=%v)", emptyBatch, err)
 	}
 
 	// BatchGetDocuments exceeding 16 MiB surfaces 413 response_too_large *DocumentAPIError

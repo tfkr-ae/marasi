@@ -49,7 +49,7 @@ func TestDocumentAttachmentPersistenceAcrossReopen(t *testing.T) {
 	}
 	if att1.OwnerType != owner.Type || att1.OwnerID != owner.ID || att1.Kind != "drawing" {
 		repo.Close()
-		t.Fatalf("unexpected attachment change metadata: %+v", att1)
+		t.Fatalf("\nwanted:\nowner=%s/%s kind=drawing\ngot:\nowner=%s/%s kind=%s", owner.Type, owner.ID, att1.OwnerType, att1.OwnerID, att1.Kind)
 	}
 
 	att2, err := repo.CreateDocumentAttachment(owner, docA.ID, domain.DocumentAttachmentCreate{
@@ -62,7 +62,7 @@ func TestDocumentAttachmentPersistenceAcrossReopen(t *testing.T) {
 	}
 	if att2.MimeType != domain.DefaultDocumentAttachmentMimeType || att2.Size != 0 {
 		repo.Close()
-		t.Fatalf("unexpected empty attachment: %+v", att2)
+		t.Fatalf("\nwanted:\nmime_type=%q size=0\ngot:\nmime_type=%q size=%d", domain.DefaultDocumentAttachmentMimeType, att2.MimeType, att2.Size)
 	}
 
 	if err := repo.Close(); err != nil {
@@ -103,7 +103,8 @@ func TestDocumentAttachmentPersistenceAcrossReopen(t *testing.T) {
 		gotAtt1.MimeType != "image/png" || gotAtt1.Size != int64(len(rawBinary)) ||
 		!gotAtt1.CreatedAt.Equal(att1.CreatedAt) {
 		reopened.Close()
-		t.Fatalf("unexpected att1 after reopen: %+v", gotAtt1)
+		t.Fatalf("\nwanted:\nfilename=shot.png mime_type=image/png size=%d created_at=%s data=%x\ngot:\nfilename=%s mime_type=%s size=%d created_at=%s data=%x",
+			len(rawBinary), att1.CreatedAt, rawBinary, gotAtt1.Filename, gotAtt1.MimeType, gotAtt1.Size, gotAtt1.CreatedAt, gotAtt1.Data)
 	}
 
 	gotAtt2, err := reopened.GetDocumentAttachment(owner, docA.ID, att2.ID)
@@ -113,7 +114,7 @@ func TestDocumentAttachmentPersistenceAcrossReopen(t *testing.T) {
 	}
 	if len(gotAtt2.Data) != 0 || gotAtt2.Size != 0 {
 		reopened.Close()
-		t.Fatalf("unexpected att2 after reopen: %+v", gotAtt2)
+		t.Fatalf("\nwanted:\nlen(data)=0 size=0\ngot:\nlen(data)=%d size=%d", len(gotAtt2.Data), gotAtt2.Size)
 	}
 
 	// Cross-owner and mismatched document_id SQL enforcement
@@ -158,7 +159,7 @@ func TestDocumentAttachmentPersistenceAcrossReopen(t *testing.T) {
 	}
 	if deleted.ID != att1.ID || deleted.DocumentID != docA.ID || deleted.Kind != "drawing" {
 		reopened.Close()
-		t.Fatalf("unexpected deleted change: %+v", deleted)
+		t.Fatalf("\nwanted:\nid=%s document_id=%s kind=drawing\ngot:\nid=%s document_id=%s kind=%s", att1.ID, docA.ID, deleted.ID, deleted.DocumentID, deleted.Kind)
 	}
 	if err := reopened.Close(); err != nil {
 		t.Fatalf("closing reopened project: %v", err)

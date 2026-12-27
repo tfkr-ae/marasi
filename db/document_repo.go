@@ -2,6 +2,7 @@ package db
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -52,17 +53,17 @@ func (ts *documentTimestamp) Scan(src any) error {
 }
 
 type documentMetadataRow struct {
-	ID              uuid.UUID         `db:"id"`
-	OwnerType       string            `db:"owner_type"`
-	OwnerID         string            `db:"owner_id"`
-	Kind            string            `db:"kind"`
-	Name            string            `db:"name"`
-	Revision        int64             `db:"revision"`
-	DataVersion     int64             `db:"data_version"`
-	BodySize        int64             `db:"body_size"`
-	AttachmentCount int64             `db:"attachment_count"`
-	CreatedAt       documentTimestamp `db:"created_at"`
-	UpdatedAt       documentTimestamp `db:"updated_at"`
+	ID              uuid.UUID                `db:"id"`
+	OwnerType       domain.DocumentOwnerType `db:"owner_type"`
+	OwnerID         string                   `db:"owner_id"`
+	Kind            string                   `db:"kind"`
+	Name            string                   `db:"name"`
+	Revision        int64                    `db:"revision"`
+	DataVersion     int64                    `db:"data_version"`
+	BodySize        int64                    `db:"body_size"`
+	AttachmentCount int64                    `db:"attachment_count"`
+	CreatedAt       documentTimestamp        `db:"created_at"`
+	UpdatedAt       documentTimestamp        `db:"updated_at"`
 }
 
 func (r documentMetadataRow) metadata() domain.DocumentMetadata {
@@ -179,12 +180,17 @@ func (repo *Repository) CreateDocument(owner domain.DocumentOwner, input domain.
 
 // GetDocument fetches one document owned by owner, or ErrDocumentNotFound.
 func (repo *Repository) GetDocument(owner domain.DocumentOwner, id uuid.UUID) (domain.Document, error) {
+	return repo.GetDocumentContext(context.Background(), owner, id)
+}
+
+// GetDocumentContext fetches one document owned by owner, or ErrDocumentNotFound.
+func (repo *Repository) GetDocumentContext(ctx context.Context, owner domain.DocumentOwner, id uuid.UUID) (domain.Document, error) {
 	canonicalOwner, err := domain.ValidateDocumentOwner(owner)
 	if err != nil {
 		return domain.Document{}, err
 	}
 	var row documentRow
-	err = repo.reader.Get(&row, `
+	err = repo.reader.GetContext(ctx, &row, `
 		SELECT `+selectDocumentColumns+`
 		FROM documents d
 		WHERE d.id = ? AND d.owner_type = ? AND d.owner_id = ?`,
@@ -199,6 +205,8 @@ func (repo *Repository) GetDocument(owner domain.DocumentOwner, id uuid.UUID) (d
 	return row.document(), nil
 }
 
+// documentCursorVersion versions the opaque keyset cursor payload so tokens
+// from an incompatible schema are rejected with ErrInvalidCursor.
 const documentCursorVersion = 1
 
 type documentCursor struct {
@@ -250,6 +258,12 @@ func decodeDocumentCursor(token string) (documentCursor, error) {
 // ListDocuments returns one page of documents owned by owner ordered by
 // updated_at DESC, id DESC.
 func (repo *Repository) ListDocuments(owner domain.DocumentOwner, query domain.DocumentListQuery) (domain.DocumentListPage, error) {
+	return repo.ListDocumentsContext(context.Background(), owner, query)
+}
+
+// ListDocumentsContext returns one page of documents owned by owner ordered by
+// updated_at DESC, id DESC.
+func (repo *Repository) ListDocumentsContext(ctx context.Context, owner domain.DocumentOwner, query domain.DocumentListQuery) (domain.DocumentListPage, error) {
 	canonicalOwner, err := domain.ValidateDocumentOwner(owner)
 	if err != nil {
 		return domain.DocumentListPage{}, err
@@ -301,7 +315,7 @@ func (repo *Repository) ListDocuments(owner domain.DocumentOwner, query domain.D
 
 	if !query.IncludeBody {
 		var rows []documentMetadataRow
-		if err := repo.reader.Select(&rows, sqlQuery, args...); err != nil {
+		if err := repo.reader.SelectContext(ctx, &rows, sqlQuery, args...); err != nil {
 			return domain.DocumentListPage{}, fmt.Errorf("listing documents: %w", err)
 		}
 		hasMore := len(rows) > limit
@@ -324,9 +338,9 @@ func (repo *Repository) ListDocuments(owner domain.DocumentOwner, query domain.D
 	}
 
 	var page domain.DocumentListPage
-	err = repo.inReadTx(func(tx *sqlx.Tx) error {
+	err = repo.inReadTxContext(ctx, func(tx *sqlx.Tx) error {
 		var metaRows []documentMetadataRow
-		if err := tx.Select(&metaRows, sqlQuery, args...); err != nil {
+		if err := tx.SelectContext(ctx, &metaRows, sqlQuery, args...); err != nil {
 			return err
 		}
 		var (
@@ -366,7 +380,7 @@ func (repo *Repository) ListDocuments(owner domain.DocumentOwner, query domain.D
 				ID   uuid.UUID `db:"id"`
 				Body string    `db:"body"`
 			}
-			if err := tx.Select(&bodyRows, tx.Rebind(bodyQuery), bodyArgs...); err != nil {
+			if err := tx.SelectContext(ctx, &bodyRows, tx.Rebind(bodyQuery), bodyArgs...); err != nil {
 				return err
 			}
 			bodiesByID := make(map[uuid.UUID]json.RawMessage, len(bodyRows))
@@ -403,6 +417,14 @@ func (repo *Repository) ListDocuments(owner domain.DocumentOwner, query domain.D
 // missing or cross-owner IDs, and enforcing MaxDocumentResponseBodyBytes across
 // the returned documents.
 func (repo *Repository) BatchGetDocuments(owner domain.DocumentOwner, ids []uuid.UUID) ([]domain.Document, error) {
+	return repo.BatchGetDocumentsContext(context.Background(), owner, ids)
+}
+
+// BatchGetDocumentsContext fetches up to MaxDocumentBatchGetIDs documents owned
+// by owner, deduplicating IDs while preserving request order, silently omitting
+// missing or cross-owner IDs, and enforcing MaxDocumentResponseBodyBytes across
+// the returned documents.
+func (repo *Repository) BatchGetDocumentsContext(ctx context.Context, owner domain.DocumentOwner, ids []uuid.UUID) ([]domain.Document, error) {
 	canonicalOwner, err := domain.ValidateDocumentOwner(owner)
 	if err != nil {
 		return nil, err
@@ -427,7 +449,7 @@ func (repo *Repository) BatchGetDocuments(owner domain.DocumentOwner, ids []uuid
 	}
 
 	var result []domain.Document
-	err = repo.inReadTx(func(tx *sqlx.Tx) error {
+	err = repo.inReadTxContext(ctx, func(tx *sqlx.Tx) error {
 		sizeQuery, sizeArgs, err := sqlx.In(`
 			SELECT COALESCE(SUM(body_size), 0)
 			FROM documents
@@ -438,7 +460,7 @@ func (repo *Repository) BatchGetDocuments(owner domain.DocumentOwner, ids []uuid
 			return err
 		}
 		var totalBytes int64
-		if err := tx.Get(&totalBytes, tx.Rebind(sizeQuery), sizeArgs...); err != nil {
+		if err := tx.GetContext(ctx, &totalBytes, tx.Rebind(sizeQuery), sizeArgs...); err != nil {
 			return err
 		}
 		if totalBytes > domain.MaxDocumentResponseBodyBytes {
@@ -455,7 +477,7 @@ func (repo *Repository) BatchGetDocuments(owner domain.DocumentOwner, ids []uuid
 			return err
 		}
 		var rows []documentRow
-		if err := tx.Select(&rows, tx.Rebind(docQuery), docArgs...); err != nil {
+		if err := tx.SelectContext(ctx, &rows, tx.Rebind(docQuery), docArgs...); err != nil {
 			return err
 		}
 		byID := make(map[uuid.UUID]domain.Document, len(rows))
@@ -533,17 +555,36 @@ func (repo *Repository) UpdateDocument(owner domain.DocumentOwner, id uuid.UUID,
 		if err := checkOwnerDocumentQuota(tx, canonicalOwner, limits, 0, bodySize-existing.BodySize); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`
-			UPDATE documents
-			SET body = ?, body_size = ?,
-			    name = COALESCE(?, name),
-			    data_version = COALESCE(?, data_version),
-			    revision = revision + 1,
-			    updated_at = ?
-			WHERE id = ? AND owner_type = ? AND owner_id = ?`,
-			string(input.Body), bodySize, nextName, nextDataVersion, nowStr,
-			id.String(), canonicalOwner.Type, canonicalOwner.ID,
-		); err != nil {
+		var result sql.Result
+		if input.ExpectedRevision != nil {
+			result, err = tx.Exec(`
+				UPDATE documents
+				SET body = ?, body_size = ?,
+				    name = COALESCE(?, name),
+				    data_version = COALESCE(?, data_version),
+				    revision = revision + 1,
+				    updated_at = ?
+				WHERE id = ? AND owner_type = ? AND owner_id = ? AND revision = ?`,
+				string(input.Body), bodySize, nextName, nextDataVersion, nowStr,
+				id.String(), canonicalOwner.Type, canonicalOwner.ID, *input.ExpectedRevision,
+			)
+		} else {
+			result, err = tx.Exec(`
+				UPDATE documents
+				SET body = ?, body_size = ?,
+				    name = COALESCE(?, name),
+				    data_version = COALESCE(?, data_version),
+				    revision = revision + 1,
+				    updated_at = ?
+				WHERE id = ? AND owner_type = ? AND owner_id = ?`,
+				string(input.Body), bodySize, nextName, nextDataVersion, nowStr,
+				id.String(), canonicalOwner.Type, canonicalOwner.ID,
+			)
+		}
+		if err != nil {
+			return err
+		}
+		if err := checkDocumentUpdateRows(tx, result, canonicalOwner, id, input.ExpectedRevision); err != nil {
 			return err
 		}
 		return tx.Get(&row, `

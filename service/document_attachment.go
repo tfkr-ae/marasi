@@ -19,15 +19,15 @@ type documentAttachmentListResponse struct {
 }
 
 type documentAttachmentCreatedEvent struct {
-	ID         uuid.UUID `json:"id"`
-	DocumentID uuid.UUID `json:"document_id"`
-	OwnerType  string    `json:"owner_type"`
-	OwnerID    string    `json:"owner_id"`
-	Kind       string    `json:"kind"`
-	Filename   string    `json:"filename"`
-	MimeType   string    `json:"mime_type"`
-	Size       int64     `json:"size"`
-	CreatedAt  time.Time `json:"created_at"`
+	ID         uuid.UUID                `json:"id"`
+	DocumentID uuid.UUID                `json:"document_id"`
+	OwnerType  domain.DocumentOwnerType `json:"owner_type"`
+	OwnerID    string                   `json:"owner_id"`
+	Kind       string                   `json:"kind"`
+	Filename   string                   `json:"filename"`
+	MimeType   string                   `json:"mime_type"`
+	Size       int64                    `json:"size"`
+	CreatedAt  time.Time                `json:"created_at"`
 }
 
 type documentAttachmentDeletedResponse struct {
@@ -36,31 +36,22 @@ type documentAttachmentDeletedResponse struct {
 }
 
 type documentAttachmentDeletedEvent struct {
-	ID         uuid.UUID `json:"id"`
-	DocumentID uuid.UUID `json:"document_id"`
-	OwnerType  string    `json:"owner_type"`
-	OwnerID    string    `json:"owner_id"`
-	Kind       string    `json:"kind"`
+	ID         uuid.UUID                `json:"id"`
+	DocumentID uuid.UUID                `json:"document_id"`
+	OwnerType  domain.DocumentOwnerType `json:"owner_type"`
+	OwnerID    string                   `json:"owner_id"`
+	Kind       string                   `json:"kind"`
 }
 
 // addDocumentAttachmentRoutes registers the owner-scoped immutable document
 // attachment routes on the project gate.
 func addDocumentAttachmentRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster) {
 	mux.HandleFunc("GET /documents/{owner_type}/{owner_id}/{id}/attachments", func(w http.ResponseWriter, r *http.Request) {
-		repo, ok := documentRepo(w, r, proxy)
+		repo, owner, docID, ok := prepareDocumentItemRequest(w, r, proxy, false)
 		if !ok {
 			return
 		}
-		owner, err := domain.ValidateDocumentOwner(documentOwnerFromRequest(r))
-		if err != nil {
-			writeDocumentAttachmentError(w, r, err)
-			return
-		}
-		docID, ok := parsePathID(w, r, "id")
-		if !ok {
-			return
-		}
-		items, err := repo.ListDocumentAttachments(owner, docID)
+		items, err := repo.ListDocumentAttachmentsContext(r.Context(), owner, docID)
 		if err != nil {
 			writeDocumentAttachmentError(w, r, err)
 			return
@@ -69,16 +60,7 @@ func addDocumentAttachmentRoutes(mux routeMux, proxy *marasi.Proxy, events *even
 	})
 
 	mux.HandleFunc("POST /documents/{owner_type}/{owner_id}/{id}/attachments", func(w http.ResponseWriter, r *http.Request) {
-		repo, ok := documentRepo(w, r, proxy)
-		if !ok {
-			return
-		}
-		owner, err := domain.ValidateWritableDocumentOwner(documentOwnerFromRequest(r))
-		if err != nil {
-			writeDocumentAttachmentError(w, r, err)
-			return
-		}
-		docID, ok := parsePathID(w, r, "id")
+		repo, owner, docID, ok := prepareDocumentItemRequest(w, r, proxy, true)
 		if !ok {
 			return
 		}
@@ -123,24 +105,11 @@ func addDocumentAttachmentRoutes(mux routeMux, proxy *marasi.Proxy, events *even
 	})
 
 	mux.HandleFunc("GET /documents/{owner_type}/{owner_id}/{id}/attachments/{attachment_id}", func(w http.ResponseWriter, r *http.Request) {
-		repo, ok := documentRepo(w, r, proxy)
+		repo, owner, docID, attID, ok := prepareDocumentAttachmentRequest(w, r, proxy, false)
 		if !ok {
 			return
 		}
-		owner, err := domain.ValidateDocumentOwner(documentOwnerFromRequest(r))
-		if err != nil {
-			writeDocumentAttachmentError(w, r, err)
-			return
-		}
-		docID, ok := parsePathID(w, r, "id")
-		if !ok {
-			return
-		}
-		attID, ok := parsePathID(w, r, "attachment_id")
-		if !ok {
-			return
-		}
-		meta, err := repo.GetDocumentAttachmentMetadata(owner, docID, attID)
+		meta, err := repo.GetDocumentAttachmentMetadataContext(r.Context(), owner, docID, attID)
 		if err != nil {
 			writeDocumentAttachmentError(w, r, err)
 			return
@@ -149,28 +118,18 @@ func addDocumentAttachmentRoutes(mux routeMux, proxy *marasi.Proxy, events *even
 	})
 
 	mux.HandleFunc("GET /documents/{owner_type}/{owner_id}/{id}/attachments/{attachment_id}/content", func(w http.ResponseWriter, r *http.Request) {
-		repo, ok := documentRepo(w, r, proxy)
+		repo, owner, docID, attID, ok := prepareDocumentAttachmentRequest(w, r, proxy, false)
 		if !ok {
 			return
 		}
-		owner, err := domain.ValidateDocumentOwner(documentOwnerFromRequest(r))
+		att, err := repo.GetDocumentAttachmentContext(r.Context(), owner, docID, attID)
 		if err != nil {
 			writeDocumentAttachmentError(w, r, err)
 			return
 		}
-		docID, ok := parsePathID(w, r, "id")
-		if !ok {
-			return
-		}
-		attID, ok := parsePathID(w, r, "attachment_id")
-		if !ok {
-			return
-		}
-		att, err := repo.GetDocumentAttachment(owner, docID, attID)
-		if err != nil {
-			writeDocumentAttachmentError(w, r, err)
-			return
-		}
+		// Force download and sandbox raw attachment bytes so untrusted HTML or
+		// scripts cannot execute in the control origin
+		// (docs/adr/2026-10-06-raw-artifact-bodies.md).
 		disposition := mime.FormatMediaType("attachment", map[string]string{"filename": att.Filename})
 		if disposition == "" {
 			disposition = "attachment"
@@ -184,20 +143,7 @@ func addDocumentAttachmentRoutes(mux routeMux, proxy *marasi.Proxy, events *even
 	})
 
 	mux.HandleFunc("DELETE /documents/{owner_type}/{owner_id}/{id}/attachments/{attachment_id}", func(w http.ResponseWriter, r *http.Request) {
-		repo, ok := documentRepo(w, r, proxy)
-		if !ok {
-			return
-		}
-		owner, err := domain.ValidateWritableDocumentOwner(documentOwnerFromRequest(r))
-		if err != nil {
-			writeDocumentAttachmentError(w, r, err)
-			return
-		}
-		docID, ok := parsePathID(w, r, "id")
-		if !ok {
-			return
-		}
-		attID, ok := parsePathID(w, r, "attachment_id")
+		repo, owner, docID, attID, ok := prepareDocumentAttachmentRequest(w, r, proxy, true)
 		if !ok {
 			return
 		}
@@ -218,6 +164,18 @@ func addDocumentAttachmentRoutes(mux routeMux, proxy *marasi.Proxy, events *even
 			DocumentID: deleted.DocumentID,
 		})
 	})
+}
+
+func prepareDocumentAttachmentRequest(w http.ResponseWriter, r *http.Request, proxy *marasi.Proxy, writable bool) (domain.DocumentRepository, domain.DocumentOwner, uuid.UUID, uuid.UUID, bool) {
+	repo, owner, docID, ok := prepareDocumentItemRequest(w, r, proxy, writable)
+	if !ok {
+		return nil, domain.DocumentOwner{}, uuid.Nil, uuid.Nil, false
+	}
+	attID, ok := parsePathID(w, r, "attachment_id")
+	if !ok {
+		return nil, domain.DocumentOwner{}, uuid.Nil, uuid.Nil, false
+	}
+	return repo, owner, docID, attID, true
 }
 
 func readBoundedAttachmentBody(body io.Reader, maxBytes int64) ([]byte, error) {

@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 )
@@ -50,7 +48,7 @@ type DocumentAttachment struct {
 // parent document's owner and kind for metadata-only change events.
 type DocumentAttachmentChange struct {
 	DocumentAttachmentMetadata
-	OwnerType string
+	OwnerType DocumentOwnerType
 	OwnerID   string
 	Kind      string
 }
@@ -63,23 +61,18 @@ type DocumentAttachmentCreate struct {
 	Filename string
 	MimeType string
 	Data     []byte
-	Limits   DocumentLimits `json:"-"`
+	Limits   DocumentLimits
 }
 
 // ValidateDocumentAttachmentFilename trims surrounding whitespace and checks
 // that filename is non-empty valid UTF-8 with no control characters.
 func ValidateDocumentAttachmentFilename(filename string) (string, error) {
-	if !utf8.ValidString(filename) {
-		return "", fmt.Errorf("%w: filename is not valid UTF-8", ErrInvalidDocument)
-	}
 	trimmed := strings.TrimSpace(filename)
+	if err := validateDocumentText("filename", trimmed); err != nil {
+		return "", err
+	}
 	if trimmed == "" {
 		return "", fmt.Errorf("%w: filename is required", ErrInvalidDocument)
-	}
-	for _, r := range trimmed {
-		if unicode.IsControl(r) {
-			return "", fmt.Errorf("%w: filename contains a control character", ErrInvalidDocument)
-		}
 	}
 	return trimmed, nil
 }
@@ -88,17 +81,12 @@ func ValidateDocumentAttachmentFilename(filename string) (string, error) {
 // values to application/octet-stream and rejecting invalid UTF-8 or control
 // characters.
 func ValidateDocumentAttachmentMimeType(mimeType string) (string, error) {
-	if !utf8.ValidString(mimeType) {
-		return "", fmt.Errorf("%w: mime_type is not valid UTF-8", ErrInvalidDocument)
-	}
 	trimmed := strings.TrimSpace(mimeType)
+	if err := validateDocumentText("mime_type", trimmed); err != nil {
+		return "", err
+	}
 	if trimmed == "" {
 		return DefaultDocumentAttachmentMimeType, nil
-	}
-	for _, r := range trimmed {
-		if unicode.IsControl(r) {
-			return "", fmt.Errorf("%w: mime_type contains a control character", ErrInvalidDocument)
-		}
 	}
 	return trimmed, nil
 }

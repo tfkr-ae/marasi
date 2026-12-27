@@ -1,9 +1,11 @@
 package domain
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -12,10 +14,14 @@ import (
 	"github.com/google/uuid"
 )
 
+// DocumentOwnerType identifies whether a document belongs to a client or an
+// extension installation.
+type DocumentOwnerType string
+
 // Owner types for project documents.
 const (
-	DocumentOwnerClient    = "client"
-	DocumentOwnerExtension = "extension"
+	DocumentOwnerClient    DocumentOwnerType = "client"
+	DocumentOwnerExtension DocumentOwnerType = "extension"
 )
 
 // Default limits for the project document store.
@@ -103,7 +109,7 @@ func (l DocumentLimits) Effective() DocumentLimits {
 
 // QuotaBytesForOwner returns the aggregate byte quota for ownerType, or 0
 // when aggregate storage is unlimited for that owner type.
-func (l DocumentLimits) QuotaBytesForOwner(ownerType string) int64 {
+func (l DocumentLimits) QuotaBytesForOwner(ownerType DocumentOwnerType) int64 {
 	effective := l.Effective()
 	switch ownerType {
 	case DocumentOwnerExtension:
@@ -117,7 +123,7 @@ func (l DocumentLimits) QuotaBytesForOwner(ownerType string) int64 {
 
 // MaxCountForOwner returns the document count limit for ownerType, or 0 when
 // document count is unlimited for that owner type.
-func (l DocumentLimits) MaxCountForOwner(ownerType string) int64 {
+func (l DocumentLimits) MaxCountForOwner(ownerType DocumentOwnerType) int64 {
 	effective := l.Effective()
 	if ownerType == DocumentOwnerExtension {
 		return effective.ExtensionMaxCount
@@ -142,24 +148,24 @@ func (e *DocumentRevisionConflictError) Unwrap() error {
 // DocumentOwner identifies who owns a document: either a client by client name
 // or an extension by installation UUID.
 type DocumentOwner struct {
-	Type string `json:"owner_type"`
-	ID   string `json:"owner_id"`
+	Type DocumentOwnerType `json:"owner_type"`
+	ID   string            `json:"owner_id"`
 }
 
 // DocumentMetadata holds the metadata fields of a stored project document
 // without its JSON body.
 type DocumentMetadata struct {
-	ID              uuid.UUID `json:"id"`
-	OwnerType       string    `json:"owner_type"`
-	OwnerID         string    `json:"owner_id"`
-	Kind            string    `json:"kind"`
-	Name            string    `json:"name"`
-	Revision        int64     `json:"revision"`
-	DataVersion     int64     `json:"data_version"`
-	BodySize        int64     `json:"body_size"`
-	AttachmentCount int64     `json:"attachment_count"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	ID              uuid.UUID         `json:"id"`
+	OwnerType       DocumentOwnerType `json:"owner_type"`
+	OwnerID         string            `json:"owner_id"`
+	Kind            string            `json:"kind"`
+	Name            string            `json:"name"`
+	Revision        int64             `json:"revision"`
+	DataVersion     int64             `json:"data_version"`
+	BodySize        int64             `json:"body_size"`
+	AttachmentCount int64             `json:"attachment_count"`
+	CreatedAt       time.Time         `json:"created_at"`
+	UpdatedAt       time.Time         `json:"updated_at"`
 }
 
 // Document is a named, revisioned JSON record stored in the open project under
@@ -177,7 +183,7 @@ type DocumentCreate struct {
 	Name        string
 	Body        json.RawMessage
 	DataVersion *int64
-	Limits      DocumentLimits `json:"-"`
+	Limits      DocumentLimits
 }
 
 // DocumentUpdate describes an update to an existing document. Body is required;
@@ -190,7 +196,7 @@ type DocumentUpdate struct {
 	Body             json.RawMessage
 	DataVersion      *int64
 	ExpectedRevision *int64
-	Limits           DocumentLimits `json:"-"`
+	Limits           DocumentLimits
 }
 
 // DocumentRename describes a rename of an existing document without changing
@@ -255,14 +261,28 @@ func ValidateWritableDocumentOwner(owner DocumentOwner) (DocumentOwner, error) {
 	return canonical, nil
 }
 
+// validateDocumentText checks that value is valid UTF-8 with no control
+// characters, naming field in any validation error.
+func validateDocumentText(field, value string) error {
+	if !utf8.ValidString(value) {
+		return fmt.Errorf("%w: %s is not valid UTF-8", ErrInvalidDocument, field)
+	}
+	for _, r := range value {
+		if unicode.IsControl(r) {
+			return fmt.Errorf("%w: %s contains a control character", ErrInvalidDocument, field)
+		}
+	}
+	return nil
+}
+
 // ValidateDocumentKind checks that kind is non-empty valid UTF-8 with no
 // leading/trailing whitespace, no control characters, and at most 256 bytes.
 func ValidateDocumentKind(kind string) error {
 	if kind == "" {
 		return fmt.Errorf("%w: kind is empty", ErrInvalidDocument)
 	}
-	if !utf8.ValidString(kind) {
-		return fmt.Errorf("%w: kind is not valid UTF-8", ErrInvalidDocument)
+	if err := validateDocumentText("kind", kind); err != nil {
+		return err
 	}
 	if strings.TrimSpace(kind) != kind {
 		return fmt.Errorf("%w: kind must not have leading or trailing whitespace", ErrInvalidDocument)
@@ -270,33 +290,45 @@ func ValidateDocumentKind(kind string) error {
 	if len(kind) > MaxDocumentKindBytes {
 		return fmt.Errorf("%w: kind is longer than %d bytes", ErrInvalidDocument, MaxDocumentKindBytes)
 	}
-	for _, r := range kind {
-		if unicode.IsControl(r) {
-			return fmt.Errorf("%w: kind contains a control character", ErrInvalidDocument)
-		}
-	}
 	return nil
 }
 
 // ValidateDocumentName trims surrounding whitespace and checks that the name
 // is non-empty valid UTF-8 with no control characters and at most 256 bytes.
 func ValidateDocumentName(name string) (string, error) {
-	if !utf8.ValidString(name) {
-		return "", fmt.Errorf("%w: name is not valid UTF-8", ErrInvalidDocument)
-	}
 	trimmed := strings.TrimSpace(name)
+	if err := validateDocumentText("name", trimmed); err != nil {
+		return "", err
+	}
 	if trimmed == "" {
 		return "", fmt.Errorf("%w: name is empty", ErrInvalidDocument)
 	}
 	if len(trimmed) > MaxDocumentNameBytes {
 		return "", fmt.Errorf("%w: name is longer than %d bytes", ErrInvalidDocument, MaxDocumentNameBytes)
 	}
-	for _, r := range trimmed {
-		if unicode.IsControl(r) {
-			return "", fmt.Errorf("%w: name contains a control character", ErrInvalidDocument)
+	return trimmed, nil
+}
+
+// ParseDocumentIfMatch parses an If-Match revision value, accepting a bare or
+// double-quoted positive integer such as 3 or "3".
+func ParseDocumentIfMatch(raw string) (int64, error) {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) >= 2 && trimmed[0] == '"' && trimmed[len(trimmed)-1] == '"' {
+		trimmed = trimmed[1 : len(trimmed)-1]
+	}
+	if trimmed == "" {
+		return 0, fmt.Errorf("%w: invalid if-match revision %q", ErrInvalidDocument, raw)
+	}
+	for i := range len(trimmed) {
+		if trimmed[i] < '0' || trimmed[i] > '9' {
+			return 0, fmt.Errorf("%w: invalid if-match revision %q", ErrInvalidDocument, raw)
 		}
 	}
-	return trimmed, nil
+	rev, err := strconv.ParseInt(trimmed, 10, 64)
+	if err != nil || rev < 1 {
+		return 0, fmt.Errorf("%w: invalid if-match revision %q", ErrInvalidDocument, raw)
+	}
+	return rev, nil
 }
 
 // ValidateDocumentBody checks that body is non-empty valid JSON within maxBytes.
@@ -325,14 +357,20 @@ func ValidateDocumentDataVersion(version int64) error {
 type DocumentRepository interface {
 	CreateDocument(owner DocumentOwner, input DocumentCreate) (Document, error)
 	GetDocument(owner DocumentOwner, id uuid.UUID) (Document, error)
+	GetDocumentContext(ctx context.Context, owner DocumentOwner, id uuid.UUID) (Document, error)
 	ListDocuments(owner DocumentOwner, query DocumentListQuery) (DocumentListPage, error)
+	ListDocumentsContext(ctx context.Context, owner DocumentOwner, query DocumentListQuery) (DocumentListPage, error)
 	BatchGetDocuments(owner DocumentOwner, ids []uuid.UUID) ([]Document, error)
+	BatchGetDocumentsContext(ctx context.Context, owner DocumentOwner, ids []uuid.UUID) ([]Document, error)
 	UpdateDocument(owner DocumentOwner, id uuid.UUID, input DocumentUpdate) (Document, error)
 	RenameDocument(owner DocumentOwner, id uuid.UUID, input DocumentRename) (DocumentMetadata, error)
 	DeleteDocument(owner DocumentOwner, id uuid.UUID) (DocumentMetadata, error)
 	ListDocumentAttachments(owner DocumentOwner, documentID uuid.UUID) ([]DocumentAttachmentMetadata, error)
+	ListDocumentAttachmentsContext(ctx context.Context, owner DocumentOwner, documentID uuid.UUID) ([]DocumentAttachmentMetadata, error)
 	CreateDocumentAttachment(owner DocumentOwner, documentID uuid.UUID, input DocumentAttachmentCreate) (DocumentAttachmentChange, error)
 	GetDocumentAttachmentMetadata(owner DocumentOwner, documentID, attachmentID uuid.UUID) (DocumentAttachmentMetadata, error)
+	GetDocumentAttachmentMetadataContext(ctx context.Context, owner DocumentOwner, documentID, attachmentID uuid.UUID) (DocumentAttachmentMetadata, error)
 	GetDocumentAttachment(owner DocumentOwner, documentID, attachmentID uuid.UUID) (DocumentAttachment, error)
+	GetDocumentAttachmentContext(ctx context.Context, owner DocumentOwner, documentID, attachmentID uuid.UUID) (DocumentAttachment, error)
 	DeleteDocumentAttachment(owner DocumentOwner, documentID, attachmentID uuid.UUID) (DocumentAttachmentChange, error)
 }

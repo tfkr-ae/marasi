@@ -204,10 +204,10 @@ func TestDocumentUpdateAndRenameCommands(t *testing.T) {
 		}
 		got := sent.snapshot()
 		if got.Method != http.MethodPut || got.Path != "/documents/client/marasi-app/"+testDocumentID || got.Header.Get("If-Match") != `"1"` {
-			t.Fatalf("unexpected request: %+v", got)
+			t.Fatalf("\nwanted:\nPUT /documents/client/marasi-app/%s If-Match=\"1\"\ngot:\n%s %s If-Match=%q", testDocumentID, got.Method, got.Path, got.Header.Get("If-Match"))
 		}
 		if stdout != "" || stderr != "document "+testDocumentID+" updated (revision 2)\n" {
-			t.Fatalf("unexpected output stdout %q stderr %q", stdout, stderr)
+			t.Fatalf("\nwanted:\nstdout=\"\" stderr=%q\ngot:\nstdout=%q stderr=%q", "document "+testDocumentID+" updated (revision 2)\n", stdout, stderr)
 		}
 
 		configDir = serviceConfigDir(t)
@@ -216,10 +216,10 @@ func TestDocumentUpdateAndRenameCommands(t *testing.T) {
 		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "conflict",
 			"document", "update", "client", "marasi-app", testDocumentID, "--if-match", `"1"`, `{"elements":[1]}`)
 		if err == nil || stdout != "" || !strings.Contains(stderr, "revision_conflict") || !strings.Contains(stderr, "current revision is 2") {
-			t.Fatalf("wanted revision_conflict error, got stdout %q stderr %q err %v", stdout, stderr, err)
+			t.Fatalf("\nwanted:\nerror with revision_conflict and current revision is 2\ngot:\nstdout=%q stderr=%q err=%v", stdout, stderr, err)
 		}
 		if got := sent.snapshot(); got.Header.Get("If-Match") != `"1"` {
-			t.Fatalf("wanted quoted If-Match header, got %q", got.Header.Get("If-Match"))
+			t.Fatalf("\nwanted:\nIf-Match=\"1\"\ngot:\n%q", got.Header.Get("If-Match"))
 		}
 	})
 
@@ -233,10 +233,10 @@ func TestDocumentUpdateAndRenameCommands(t *testing.T) {
 		}
 		got := sent.snapshot()
 		if got.Method != http.MethodPost || got.Path != "/documents/client/marasi-app/"+testDocumentID+"/rename" || got.Header.Get("If-Match") != `"2"` || got.Body != `{"name":"Renamed"}` {
-			t.Fatalf("unexpected rename request: %+v", got)
+			t.Fatalf("\nwanted:\nPOST /documents/client/marasi-app/%s/rename If-Match=\"2\" body=%q\ngot:\n%s %s If-Match=%q body=%q", testDocumentID, `{"name":"Renamed"}`, got.Method, got.Path, got.Header.Get("If-Match"), got.Body)
 		}
 		if stderr != "document "+testDocumentID+" renamed (revision 1)\n" {
-			t.Fatalf("unexpected stderr %q", stderr)
+			t.Fatalf("\nwanted:\n%q\ngot:\n%q", "document "+testDocumentID+" renamed (revision 1)\n", stderr)
 		}
 	})
 }
@@ -259,10 +259,14 @@ func TestDocumentUsageErrors(t *testing.T) {
 		{args: []string{"document", "create", "client", "marasi-app", "--kind", "drawing", "--name", "Auth", "--data-version", "0", `{}`}, want: "data-version must be at least 1"},
 		{args: []string{"document", "create", "client", "marasi-app", "--kind", "drawing", "--name", "Auth"}, want: "document create requires exactly one of text, --file, or piped stdin"},
 		{args: []string{"document", "create", "client", "marasi-app", "--kind", "drawing", "--name", "Auth", `{}`}, stdin: `{}`, want: "document create requires exactly one of text, --file, or piped stdin"},
+		{args: []string{"document", "update", "client", "marasi-app", testDocumentID, "--if-match", "", `{}`}, want: "invalid --if-match"},
+		{args: []string{"document", "update", "client", "marasi-app", testDocumentID, "--if-match", "   ", `{}`}, want: "invalid --if-match"},
 		{args: []string{"document", "update", "client", "marasi-app", testDocumentID, "--if-match", "abc", `{}`}, want: "invalid --if-match"},
 		{args: []string{"document", "update", "client", "marasi-app", testDocumentID, "--if-match", "0", `{}`}, want: "invalid --if-match"},
 		{args: []string{"document", "update", "client", "marasi-app", testDocumentID, "--data-version", "0", `{}`}, want: "data-version must be at least 1"},
 		{args: []string{"document", "update", "client", "marasi-app", testDocumentID}, want: "document update requires exactly one of text, --file, or piped stdin"},
+		{args: []string{"document", "rename", "client", "marasi-app", testDocumentID, "--name", "New", "--if-match", ""}, want: "invalid --if-match"},
+		{args: []string{"document", "rename", "client", "marasi-app", testDocumentID, "--name", "New", "--if-match", "   "}, want: "invalid --if-match"},
 		{args: []string{"document", "rename", "client", "marasi-app", testDocumentID, "--name", "New", "--if-match", "bad"}, want: "invalid --if-match"},
 		{args: []string{"document", "batch-get", "client", "marasi-app", "not-a-uuid"}, want: "invalid uuid"},
 		{args: tooManyIDs, want: "at most 50 UUIDs"},
@@ -330,10 +334,56 @@ func TestDocumentAttachmentCommands(t *testing.T) {
 			got.RawQuery != "filename=shot+1.png" ||
 			got.ContentType != "image/png" ||
 			got.Body != "PNG bytes" {
-			t.Fatalf("unexpected upload request: %+v", got)
+			t.Fatalf("\nwanted:\nPOST /documents/client/marasi-app/%s/attachments?filename=shot+1.png Content-Type=image/png body=%q\ngot:\n%s %s?%s Content-Type=%q body=%q", testDocumentID, "PNG bytes", got.Method, got.Path, got.RawQuery, got.ContentType, got.Body)
 		}
 		if stdout != "" || stderr != "document attachment "+testAttachmentID+" added\n" {
-			t.Fatalf("unexpected output stdout %q stderr %q", stdout, stderr)
+			t.Fatalf("\nwanted:\nstdout=\"\" stderr=%q\ngot:\nstdout=%q stderr=%q", "document attachment "+testAttachmentID+" added\n", stdout, stderr)
+		}
+
+		// With extensionless --file and --filename screenshot.png, infer MIME type from --filename first
+		configDir = serviceConfigDir(t)
+		blobPath := filepath.Join(t.TempDir(), "blob")
+		if err := os.WriteFile(blobPath, []byte("PNG blob"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sent = startCannedControlAPI(t, configDir, "infer", http.StatusOK, attMeta)
+		_, _, err = runMarasi(binary, "--config-dir", configDir, "--instance", "infer",
+			"document", "attachment", "add", "client", "marasi-app", testDocumentID,
+			"--file", blobPath, "--filename", "screenshot.png")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = sent.snapshot()
+		if got.RawQuery != "filename=screenshot.png" || got.ContentType != "image/png" {
+			t.Fatalf("\nwanted:\nfilename=screenshot.png Content-Type=image/png\ngot:\n%s Content-Type=%q", got.RawQuery, got.ContentType)
+		}
+
+		// With --filename lacking an extension, fall back to --file extension
+		configDir = serviceConfigDir(t)
+		sent = startCannedControlAPI(t, configDir, "fallback-file", http.StatusOK, attMeta)
+		_, _, err = runMarasi(binary, "--config-dir", configDir, "--instance", "fallback-file",
+			"document", "attachment", "add", "client", "marasi-app", testDocumentID,
+			"--file", filePath, "--filename", "renamed")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = sent.snapshot()
+		if got.RawQuery != "filename=renamed" || got.ContentType != "image/png" {
+			t.Fatalf("\nwanted:\nfilename=renamed Content-Type=image/png\ngot:\n%s Content-Type=%q", got.RawQuery, got.ContentType)
+		}
+
+		// With neither --filename nor --file having a known extension, fall back to application/octet-stream
+		configDir = serviceConfigDir(t)
+		sent = startCannedControlAPI(t, configDir, "fallback-octet", http.StatusOK, attMeta)
+		_, _, err = runMarasi(binary, "--config-dir", configDir, "--instance", "fallback-octet",
+			"document", "attachment", "add", "client", "marasi-app", testDocumentID,
+			"--file", blobPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = sent.snapshot()
+		if got.ContentType != "application/octet-stream" {
+			t.Fatalf("\nwanted:\napplication/octet-stream\ngot:\n%q", got.ContentType)
 		}
 
 		// With explicit --filename, --content-type, and --json
@@ -354,10 +404,10 @@ func TestDocumentAttachmentCommands(t *testing.T) {
 			got.RawQuery != "filename=custom.bin" ||
 			got.ContentType != "application/x-custom" ||
 			got.Body != string([]byte{0x00, 0x01, 0x02}) {
-			t.Fatalf("unexpected override upload request: %+v", got)
+			t.Fatalf("\nwanted:\n/documents/extension/%s/%s/attachments?filename=custom.bin Content-Type=application/x-custom body=%x\ngot:\n%s?%s Content-Type=%q body=%x", testExtensionID, testDocumentID, []byte{0x00, 0x01, 0x02}, got.Path, got.RawQuery, got.ContentType, []byte(got.Body))
 		}
 		if stdout != attMeta || stderr != "" {
-			t.Fatalf("unexpected JSON output stdout %q stderr %q", stdout, stderr)
+			t.Fatalf("\nwanted:\nstdout=%q stderr=\"\"\ngot:\nstdout=%q stderr=%q", attMeta, stdout, stderr)
 		}
 	})
 
@@ -382,13 +432,14 @@ func TestDocumentAttachmentCommands(t *testing.T) {
 		}
 		contents, err := os.ReadFile(outFile)
 		if err != nil || string(contents) != "raw binary" {
-			t.Fatalf("wanted raw binary, got %q, %v", contents, err)
+			t.Fatalf("\nwanted:\nraw binary\ngot:\n%q (err=%v)", contents, err)
 		}
 		if stdout != outFile+"\n" || stderr != "" {
-			t.Fatalf("unexpected stdout %q stderr %q", stdout, stderr)
+			t.Fatalf("\nwanted:\nstdout=%q stderr=\"\"\ngot:\nstdout=%q stderr=%q", outFile+"\n", stdout, stderr)
 		}
-		if got := requests.requests(); len(got) != 1 || got[0].Path != "/documents/client/marasi-app/"+testDocumentID+"/attachments/"+testAttachmentID+"/content" {
-			t.Fatalf("unexpected requests: %+v", got)
+		wantPath := "/documents/client/marasi-app/" + testDocumentID + "/attachments/" + testAttachmentID + "/content"
+		if got := requests.requests(); len(got) != 1 || got[0].Path != wantPath {
+			t.Fatalf("\nwanted:\n1 request to %s\ngot:\n%+v", wantPath, got)
 		}
 	})
 
@@ -411,14 +462,14 @@ func TestDocumentAttachmentCommands(t *testing.T) {
 		}
 		contents, err := os.ReadFile(filepath.Join(dir, "shot 1.png"))
 		if err != nil || string(contents) != "downloaded bytes" {
-			t.Fatalf("wanted downloaded bytes, got %q, %v", contents, err)
+			t.Fatalf("\nwanted:\ndownloaded bytes\ngot:\n%q (err=%v)", contents, err)
 		}
 		if stdout != "shot 1.png\n" || stderr != "" {
-			t.Fatalf("unexpected stdout %q stderr %q", stdout, stderr)
+			t.Fatalf("\nwanted:\nstdout=%q stderr=\"\"\ngot:\nstdout=%q stderr=%q", "shot 1.png\n", stdout, stderr)
 		}
 		base := "/documents/client/marasi-app/" + testDocumentID + "/attachments/" + testAttachmentID
 		if got := requests.requests(); len(got) != 2 || got[0].Path != base || got[1].Path != base+"/content" {
-			t.Fatalf("unexpected requests: %+v", got)
+			t.Fatalf("\nwanted:\n2 requests [%s, %s/content]\ngot:\n%+v", base, base, got)
 		}
 	})
 

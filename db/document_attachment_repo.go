@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -50,14 +51,20 @@ func (r documentAttachmentRow) attachment() domain.DocumentAttachment {
 // ListDocumentAttachments returns metadata for every attachment belonging to
 // documentID under owner, ordered by creation time ascending then ID ascending.
 func (repo *Repository) ListDocumentAttachments(owner domain.DocumentOwner, documentID uuid.UUID) ([]domain.DocumentAttachmentMetadata, error) {
+	return repo.ListDocumentAttachmentsContext(context.Background(), owner, documentID)
+}
+
+// ListDocumentAttachmentsContext returns metadata for every attachment belonging
+// to documentID under owner, ordered by creation time ascending then ID ascending.
+func (repo *Repository) ListDocumentAttachmentsContext(ctx context.Context, owner domain.DocumentOwner, documentID uuid.UUID) ([]domain.DocumentAttachmentMetadata, error) {
 	canonicalOwner, err := domain.ValidateDocumentOwner(owner)
 	if err != nil {
 		return nil, err
 	}
 	var rows []documentAttachmentMetadataRow
-	err = repo.inReadTx(func(tx *sqlx.Tx) error {
+	err = repo.inReadTxContext(ctx, func(tx *sqlx.Tx) error {
 		var exists int
-		err := tx.Get(&exists, `
+		err := tx.GetContext(ctx, &exists, `
 			SELECT 1 FROM documents
 			WHERE id = ? AND owner_type = ? AND owner_id = ?`,
 			documentID.String(), canonicalOwner.Type, canonicalOwner.ID,
@@ -68,7 +75,7 @@ func (repo *Repository) ListDocumentAttachments(owner domain.DocumentOwner, docu
 		if err != nil {
 			return err
 		}
-		return tx.Select(&rows, `
+		return tx.SelectContext(ctx, &rows, `
 			SELECT a.id, a.document_id, a.filename, a.mime_type, a.size_bytes, a.created_at
 			FROM document_attachments a
 			JOIN documents d ON d.id = a.document_id
@@ -174,12 +181,18 @@ func (repo *Repository) CreateDocumentAttachment(owner domain.DocumentOwner, doc
 // GetDocumentAttachmentMetadata fetches one attachment's metadata without
 // loading its binary payload, enforcing both document_id and owner in SQL.
 func (repo *Repository) GetDocumentAttachmentMetadata(owner domain.DocumentOwner, documentID, attachmentID uuid.UUID) (domain.DocumentAttachmentMetadata, error) {
+	return repo.GetDocumentAttachmentMetadataContext(context.Background(), owner, documentID, attachmentID)
+}
+
+// GetDocumentAttachmentMetadataContext fetches one attachment's metadata without
+// loading its binary payload, enforcing both document_id and owner in SQL.
+func (repo *Repository) GetDocumentAttachmentMetadataContext(ctx context.Context, owner domain.DocumentOwner, documentID, attachmentID uuid.UUID) (domain.DocumentAttachmentMetadata, error) {
 	canonicalOwner, err := domain.ValidateDocumentOwner(owner)
 	if err != nil {
 		return domain.DocumentAttachmentMetadata{}, err
 	}
 	var row documentAttachmentMetadataRow
-	err = repo.reader.Get(&row, `
+	err = repo.reader.GetContext(ctx, &row, `
 		SELECT a.id, a.document_id, a.filename, a.mime_type, a.size_bytes, a.created_at
 		FROM document_attachments a
 		JOIN documents d ON d.id = a.document_id
@@ -198,12 +211,18 @@ func (repo *Repository) GetDocumentAttachmentMetadata(owner domain.DocumentOwner
 // GetDocumentAttachment fetches one attachment's metadata and raw bytes,
 // enforcing both document_id and owner in SQL.
 func (repo *Repository) GetDocumentAttachment(owner domain.DocumentOwner, documentID, attachmentID uuid.UUID) (domain.DocumentAttachment, error) {
+	return repo.GetDocumentAttachmentContext(context.Background(), owner, documentID, attachmentID)
+}
+
+// GetDocumentAttachmentContext fetches one attachment's metadata and raw bytes,
+// enforcing both document_id and owner in SQL.
+func (repo *Repository) GetDocumentAttachmentContext(ctx context.Context, owner domain.DocumentOwner, documentID, attachmentID uuid.UUID) (domain.DocumentAttachment, error) {
 	canonicalOwner, err := domain.ValidateDocumentOwner(owner)
 	if err != nil {
 		return domain.DocumentAttachment{}, err
 	}
 	var row documentAttachmentRow
-	err = repo.reader.Get(&row, `
+	err = repo.reader.GetContext(ctx, &row, `
 		SELECT a.id, a.document_id, a.filename, a.mime_type, a.size_bytes, a.created_at, a.data
 		FROM document_attachments a
 		JOIN documents d ON d.id = a.document_id

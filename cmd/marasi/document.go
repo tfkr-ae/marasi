@@ -5,70 +5,58 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mime"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/tfkr-ae/marasi/domain"
 )
 
 var (
-	documentListKind              string
-	documentListLimit             int
-	documentListCursor            string
-	documentListIncludeBody       bool
-	documentCreateKind            string
-	documentCreateName            string
-	documentCreateDataVersion     int64
-	documentCreateFile            string
-	documentUpdateName            string
-	documentUpdateDataVersion     int64
-	documentUpdateIfMatch         string
-	documentUpdateFile            string
-	documentRenameName            string
-	documentRenameIfMatch         string
-	documentAttachmentAddFile     string
-	documentAttachmentAddFilename string
-	documentAttachmentAddType     string
-	documentAttachmentDownloadOut string
+	documentListKind          string
+	documentListLimit         int
+	documentListCursor        string
+	documentListIncludeBody   bool
+	documentCreateKind        string
+	documentCreateName        string
+	documentCreateDataVersion int64
+	documentCreateFile        string
+	documentUpdateName        string
+	documentUpdateDataVersion int64
+	documentUpdateIfMatch     string
+	documentUpdateFile        string
+	documentRenameName        string
+	documentRenameIfMatch     string
 )
 
 const (
+	// documentNameDisplayLimit caps kind, name, and filename columns in tabular
+	// terminal output so wide rows stay readable.
 	documentNameDisplayLimit = 40
+	// documentBodyDisplayLimit caps compact JSON body previews in tabular
+	// terminal output so large bodies do not flood the screen.
 	documentBodyDisplayLimit = 60
-	documentMaxBatchGetIDs   = 50
 )
 
 type cliDocumentMetadata struct {
-	ID              string `json:"id"`
-	OwnerType       string `json:"owner_type"`
-	OwnerID         string `json:"owner_id"`
-	Kind            string `json:"kind"`
-	Name            string `json:"name"`
-	Revision        int64  `json:"revision"`
-	DataVersion     int64  `json:"data_version"`
-	BodySize        int64  `json:"body_size"`
-	AttachmentCount int64  `json:"attachment_count"`
-	CreatedAt       string `json:"created_at"`
-	UpdatedAt       string `json:"updated_at"`
+	ID              string                   `json:"id"`
+	OwnerType       domain.DocumentOwnerType `json:"owner_type"`
+	OwnerID         string                   `json:"owner_id"`
+	Kind            string                   `json:"kind"`
+	Name            string                   `json:"name"`
+	Revision        int64                    `json:"revision"`
+	DataVersion     int64                    `json:"data_version"`
+	BodySize        int64                    `json:"body_size"`
+	AttachmentCount int64                    `json:"attachment_count"`
+	CreatedAt       string                   `json:"created_at"`
+	UpdatedAt       string                   `json:"updated_at"`
 }
 
 type cliDocument struct {
 	cliDocumentMetadata
 	Body json.RawMessage `json:"body"`
-}
-
-type cliDocumentAttachmentMetadata struct {
-	ID         string `json:"id"`
-	DocumentID string `json:"document_id"`
-	Filename   string `json:"filename"`
-	MimeType   string `json:"mime_type"`
-	Size       int64  `json:"size"`
-	CreatedAt  string `json:"created_at"`
 }
 
 func init() {
@@ -93,21 +81,6 @@ func init() {
 	documentRenameCmd.Flags().StringVar(&documentRenameIfMatch, "if-match", "", "Expected current revision for optimistic concurrency (sent as If-Match; conflicts fail with revision_conflict)")
 	documentRenameCmd.MarkFlagRequired("name")
 
-	documentAttachmentAddCmd.Flags().StringVar(&documentAttachmentAddFile, "file", "", "File to upload. Required")
-	documentAttachmentAddCmd.Flags().StringVar(&documentAttachmentAddFilename, "filename", "", "Filename to record (defaults to the basename of --file)")
-	documentAttachmentAddCmd.Flags().StringVar(&documentAttachmentAddType, "content-type", "", "MIME type (defaults from the file extension, else application/octet-stream)")
-	documentAttachmentAddCmd.MarkFlagRequired("file")
-
-	documentAttachmentDownloadCmd.Flags().StringVar(&documentAttachmentDownloadOut, "output", "", "File to write (defaults to the attachment filename in the current directory)")
-
-	documentAttachmentCmd.AddCommand(
-		documentAttachmentListCmd,
-		documentAttachmentAddCmd,
-		documentAttachmentGetCmd,
-		documentAttachmentDownloadCmd,
-		documentAttachmentDeleteCmd,
-	)
-
 	documentCmd.AddCommand(
 		documentListCmd,
 		documentGetCmd,
@@ -116,7 +89,6 @@ func init() {
 		documentRenameCmd,
 		documentDeleteCmd,
 		documentBatchGetCmd,
-		documentAttachmentCmd,
 	)
 	rootCmd.AddCommand(documentCmd)
 }
@@ -165,9 +137,9 @@ exist, next_cursor=<token> is written to stderr. An empty list prints nothing.
 			query.Set("kind", documentListKind)
 		}
 		if cmd.Flags().Changed("limit") {
-			maxLimit := 500
+			maxLimit := domain.MaxDocumentListLimit
 			if documentListIncludeBody {
-				maxLimit = 100
+				maxLimit = domain.MaxDocumentIncludeBodyLimit
 			}
 			if documentListLimit < 1 || documentListLimit > maxLimit {
 				return fmt.Errorf("invalid limit %d: must be between 1 and %d", documentListLimit, maxLimit)
@@ -214,8 +186,8 @@ ATTACHMENTS, UPDATED AT, and shortened BODY. An empty result prints nothing.
 			return err
 		}
 		rawIDs := args[2:]
-		if len(rawIDs) > documentMaxBatchGetIDs {
-			return fmt.Errorf("document batch-get accepts at most %d UUIDs", documentMaxBatchGetIDs)
+		if len(rawIDs) > domain.MaxDocumentBatchGetIDs {
+			return fmt.Errorf("document batch-get accepts at most %d UUIDs", domain.MaxDocumentBatchGetIDs)
 		}
 		ids := make([]string, len(rawIDs))
 		for i, rawID := range rawIDs {
@@ -408,7 +380,7 @@ Text output prints a confirmation line with the updated revision on stderr.
 		if err != nil {
 			return err
 		}
-		headers, err := documentIfMatchHeaders(documentUpdateIfMatch)
+		headers, err := documentIfMatchHeaders(cmd.Flags().Changed("if-match"), documentUpdateIfMatch)
 		if err != nil {
 			return err
 		}
@@ -481,7 +453,7 @@ Text output prints a confirmation line with the new revision on stderr.
 		if strings.TrimSpace(documentRenameName) == "" {
 			return errors.New("document rename requires a non-empty --name")
 		}
-		headers, err := documentIfMatchHeaders(documentRenameIfMatch)
+		headers, err := documentIfMatchHeaders(cmd.Flags().Changed("if-match"), documentRenameIfMatch)
 		if err != nil {
 			return err
 		}
@@ -529,221 +501,15 @@ on stdout.`,
 	},
 }
 
-var documentAttachmentCmd = &cobra.Command{
-	Use:   "attachment",
-	Short: "Manage immutable binary attachments on a project document",
-	Long: `List, upload, inspect, download, and delete immutable binary attachments owned
-by one project document. Uploading or deleting an attachment does not change
-the parent document's revision.`,
-	Args: cobra.NoArgs,
-	RunE: showSubcommandHelp,
-}
-
-var documentAttachmentListCmd = &cobra.Command{
-	Use:   "list OWNER_TYPE OWNER_ID DOC_UUID",
-	Short: "List attachments on a project document",
-	Long: `List metadata for all document attachments owned by DOC_UUID under OWNER_TYPE
-and OWNER_ID, ordered oldest-first.
-
-Text output prints a table with ID, FILENAME, MIME TYPE, SIZE, and CREATED AT.
-An empty list prints nothing. --json prints {"items": [...]} on stdout.`,
-	Args: cobra.ExactArgs(3),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		itemPath, _, err := documentItemPath(args[0], args[1], args[2])
-		if err != nil {
-			return err
-		}
-		response, err := runControlRequest(cmd, http.MethodGet, itemPath+"/attachments", "listing document attachments", nil)
-		if err != nil {
-			return err
-		}
-		if jsonOutput {
-			return writeJSONBody(cmd, response)
-		}
-		var list struct {
-			Items []cliDocumentAttachmentMetadata `json:"items"`
-		}
-		if err := json.Unmarshal(response, &list); err != nil {
-			return fmt.Errorf("decoding document attachments: %w", err)
-		}
-		table := newListTable(cmd.OutOrStdout(), "ID", "FILENAME", "MIME TYPE", "SIZE", "CREATED AT")
-		for _, item := range list.Items {
-			table.row(item.ID, truncateDisplay(item.Filename, documentNameDisplayLimit), item.MimeType, item.Size, item.CreatedAt)
-		}
-		return table.flush()
-	},
-}
-
-var documentAttachmentAddCmd = &cobra.Command{
-	Use:   "add OWNER_TYPE OWNER_ID DOC_UUID",
-	Short: "Upload a binary file as an attachment on a project document",
-	Long: `Upload a raw binary file from --file as an immutable attachment on DOC_UUID
-under OWNER_TYPE and OWNER_ID. Uploading an attachment does not change the
-parent document's revision.
-
---filename defaults to the basename of --file. --content-type defaults from the
-file extension, falling back to application/octet-stream.
-
-Text output prints a confirmation line with the new attachment UUID on stderr.
---json prints the attachment metadata object on stdout.`,
-	Args: cobra.ExactArgs(3),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		itemPath, _, err := documentItemPath(args[0], args[1], args[2])
-		if err != nil {
-			return err
-		}
-		if documentAttachmentAddFile == "" {
-			return errors.New("document attachment add requires --file")
-		}
-		filename := documentAttachmentAddFilename
-		if filename == "" {
-			filename = filepath.Base(documentAttachmentAddFile)
-		}
-		contentType := documentAttachmentAddType
-		if contentType == "" {
-			contentType = mime.TypeByExtension(filepath.Ext(documentAttachmentAddFile))
-			if contentType == "" {
-				contentType = "application/octet-stream"
-			}
-		}
-		file, err := os.Open(documentAttachmentAddFile)
-		if err != nil {
-			return fmt.Errorf("opening attachment file: %w", err)
-		}
-		defer file.Close()
-		endpoint := itemPath + "/attachments?" + url.Values{"filename": {filename}}.Encode()
-		response, err := sendControlRequest(cmd, http.MethodPost, endpoint, "adding document attachment", contentType, file, http.StatusOK)
-		if err != nil {
-			return err
-		}
-		if jsonOutput {
-			return writeJSONBody(cmd, response)
-		}
-		var meta cliDocumentAttachmentMetadata
-		if err := json.Unmarshal(response, &meta); err != nil {
-			return fmt.Errorf("decoding document attachment: %w", err)
-		}
-		_, err = fmt.Fprintf(cmd.ErrOrStderr(), "document attachment %s added\n", meta.ID)
-		return err
-	},
-}
-
-var documentAttachmentGetCmd = &cobra.Command{
-	Use:   "get OWNER_TYPE OWNER_ID DOC_UUID ATTACHMENT_UUID",
-	Short: "Get metadata for one document attachment",
-	Long: `Fetch metadata for one document attachment belonging to DOC_UUID under
-OWNER_TYPE and OWNER_ID.
-
-Text output prints id, document_id, filename, mime_type, size, and created_at
-lines on stdout. --json prints the metadata object on stdout.`,
-	Args: cobra.ExactArgs(4),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		attPath, _, err := documentAttachmentPath(args[0], args[1], args[2], args[3])
-		if err != nil {
-			return err
-		}
-		response, err := runControlRequest(cmd, http.MethodGet, attPath, "getting document attachment", nil)
-		if err != nil {
-			return err
-		}
-		if jsonOutput {
-			return writeJSONBody(cmd, response)
-		}
-		var meta cliDocumentAttachmentMetadata
-		if err := json.Unmarshal(response, &meta); err != nil {
-			return fmt.Errorf("decoding document attachment: %w", err)
-		}
-		_, err = fmt.Fprintf(
-			cmd.OutOrStdout(),
-			"id: %s\ndocument_id: %s\nfilename: %s\nmime_type: %s\nsize: %d\ncreated_at: %s\n",
-			meta.ID, meta.DocumentID, meta.Filename, meta.MimeType, meta.Size, meta.CreatedAt,
-		)
-		return err
-	},
-}
-
-var documentAttachmentDownloadCmd = &cobra.Command{
-	Use:   "download OWNER_TYPE OWNER_ID DOC_UUID ATTACHMENT_UUID",
-	Short: "Download raw bytes of one document attachment",
-	Long: `Download raw bytes of one document attachment to --output, or to the
-attachment's filename in the current directory when --output is omitted.
-
-Prints the written file path on stdout. Does not support --json.`,
-	Args: cobra.ExactArgs(4),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		if jsonOutput {
-			return errors.New("document attachment download does not support --json")
-		}
-		attPath, _, err := documentAttachmentPath(args[0], args[1], args[2], args[3])
-		if err != nil {
-			return err
-		}
-		output := documentAttachmentDownloadOut
-		if output == "" {
-			metaBody, err := runControlRequest(cmd, http.MethodGet, attPath, "getting document attachment", nil)
-			if err != nil {
-				return err
-			}
-			var meta cliDocumentAttachmentMetadata
-			if err := json.Unmarshal(metaBody, &meta); err != nil || meta.Filename == "" {
-				return errors.New("decoding document attachment response")
-			}
-			output = filepath.Join(".", filepath.Base(meta.Filename))
-		}
-		contents, err := runControlRequest(cmd, http.MethodGet, attPath+"/content", "downloading document attachment", nil)
-		if err != nil {
-			return err
-		}
-		if err := os.WriteFile(output, contents, 0o600); err != nil {
-			return fmt.Errorf("writing document attachment: %w", err)
-		}
-		_, err = fmt.Fprintln(cmd.OutOrStdout(), output)
-		return err
-	},
-}
-
-var documentAttachmentDeleteCmd = &cobra.Command{
-	Use:   "delete OWNER_TYPE OWNER_ID DOC_UUID ATTACHMENT_UUID",
-	Short: "Delete one document attachment",
-	Long: `Delete one document attachment from DOC_UUID under OWNER_TYPE and OWNER_ID
-without changing the parent document's revision.
-
-Text output prints a confirmation line on stderr. --json prints
-{"id": "...", "document_id": "..."} on stdout.`,
-	Args: cobra.ExactArgs(4),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		attPath, attID, err := documentAttachmentPath(args[0], args[1], args[2], args[3])
-		if err != nil {
-			return err
-		}
-		response, err := runControlRequest(cmd, http.MethodDelete, attPath, "deleting document attachment", nil)
-		if err != nil {
-			return err
-		}
-		return writeConfirmation(cmd, response, "document attachment %s deleted\n", attID)
-	},
-}
-
-func documentAttachmentPath(ownerType, ownerID, rawDocID, rawAttID string) (string, string, error) {
-	itemPath, _, err := documentItemPath(ownerType, ownerID, rawDocID)
-	if err != nil {
-		return "", "", err
-	}
-	attID, err := parseServiceID(rawAttID)
-	if err != nil {
-		return "", "", err
-	}
-	return itemPath + "/attachments/" + attID, attID, nil
-}
-
 func documentOwnerPath(ownerType, ownerID string) (string, error) {
-	if ownerType != "client" && ownerType != "extension" {
-		return "", fmt.Errorf("invalid owner type %q: must be client or extension", ownerType)
+	typed := domain.DocumentOwnerType(ownerType)
+	if typed != domain.DocumentOwnerClient && typed != domain.DocumentOwnerExtension {
+		return "", fmt.Errorf("invalid owner type %q: must be %s or %s", ownerType, domain.DocumentOwnerClient, domain.DocumentOwnerExtension)
 	}
 	if strings.TrimSpace(ownerID) == "" {
 		return "", errors.New("owner id cannot be empty")
 	}
-	return "/documents/" + url.PathEscape(ownerType) + "/" + url.PathEscape(ownerID), nil
+	return "/documents/" + url.PathEscape(string(typed)) + "/" + url.PathEscape(ownerID), nil
 }
 
 func documentItemPath(ownerType, ownerID, rawID string) (string, string, error) {
@@ -769,24 +535,12 @@ func readDocumentJSONBody(cmd *cobra.Command, file string, trailing []string) ([
 	return []byte(raw), nil
 }
 
-func documentIfMatchHeaders(raw string) (http.Header, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
+func documentIfMatchHeaders(changed bool, raw string) (http.Header, error) {
+	if !changed {
 		return nil, nil
 	}
-	if len(raw) >= 2 && raw[0] == '"' && raw[len(raw)-1] == '"' {
-		raw = raw[1 : len(raw)-1]
-	}
-	if raw == "" {
-		return nil, errors.New(`invalid --if-match: expected a positive integer revision, such as 1 or "1"`)
-	}
-	for i := range len(raw) {
-		if raw[i] < '0' || raw[i] > '9' {
-			return nil, fmt.Errorf("invalid --if-match %q: expected a positive integer revision", raw)
-		}
-	}
-	rev, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || rev < 1 {
+	rev, err := domain.ParseDocumentIfMatch(raw)
+	if err != nil {
 		return nil, fmt.Errorf("invalid --if-match %q: expected a positive integer revision", raw)
 	}
 	headers := make(http.Header, 1)

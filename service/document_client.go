@@ -34,16 +34,20 @@ func (e *DocumentAPIError) Error() string {
 	}
 }
 
+// documentErrorBodyMaxBytes caps how much of an error response body the client
+// reads when decoding a control API refusal.
+const documentErrorBodyMaxBytes = 64 << 10
+
 type documentCreatePayload struct {
 	Kind        string          `json:"kind"`
 	Name        string          `json:"name"`
-	Body        json.RawMessage `json:"body"`
+	Body        json.RawMessage `json:"body,omitempty"`
 	DataVersion *int64          `json:"data_version,omitempty"`
 }
 
 type documentUpdatePayload struct {
 	Name        *string         `json:"name,omitempty"`
-	Body        json.RawMessage `json:"body"`
+	Body        json.RawMessage `json:"body,omitempty"`
 	DataVersion *int64          `json:"data_version,omitempty"`
 }
 
@@ -157,7 +161,7 @@ func (c *Client) DeleteDocument(ctx context.Context, owner domain.DocumentOwner,
 }
 
 func documentOwnerPath(owner domain.DocumentOwner) string {
-	return "/documents/" + url.PathEscape(owner.Type) + "/" + url.PathEscape(owner.ID)
+	return "/documents/" + url.PathEscape(string(owner.Type)) + "/" + url.PathEscape(owner.ID)
 }
 
 func documentItemPath(owner domain.DocumentOwner, id uuid.UUID) string {
@@ -205,7 +209,7 @@ func (c *Client) doDocumentJSON(ctx context.Context, method, path string, reqBod
 
 func decodeDocumentAPIError(res *http.Response) error {
 	apiErr := &DocumentAPIError{StatusCode: res.StatusCode}
-	body, err := io.ReadAll(io.LimitReader(res.Body, 64<<10))
+	body, err := io.ReadAll(io.LimitReader(res.Body, documentErrorBodyMaxBytes))
 	if err != nil || len(body) == 0 {
 		return apiErr
 	}
