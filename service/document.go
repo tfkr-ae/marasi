@@ -73,9 +73,9 @@ type documentRevisionConflictResponse struct {
 
 // addDocumentRoutes registers the owner-scoped project document lifecycle routes
 // (docs/adr/2026-12-27-documents-are-owner-scoped-in-path-and-sql.md).
-func addDocumentRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster) {
+func addDocumentRoutes(mux routeMux, projects *ProjectLifecycle, proxy *marasi.Proxy, events *eventBroadcaster) {
 	mux.HandleFunc("GET /documents/{owner_type}/{owner_id}", func(w http.ResponseWriter, r *http.Request) {
-		repo, owner, ok := prepareDocumentRequest(w, r, proxy, false)
+		repo, owner, ok := prepareDocumentRequest(w, r, projects, proxy, false)
 		if !ok {
 			return
 		}
@@ -93,7 +93,7 @@ func addDocumentRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 	})
 
 	mux.HandleFunc("POST /documents/{owner_type}/{owner_id}", func(w http.ResponseWriter, r *http.Request) {
-		repo, owner, ok := prepareDocumentRequest(w, r, proxy, true)
+		repo, owner, ok := prepareDocumentRequest(w, r, projects, proxy, true)
 		if !ok {
 			return
 		}
@@ -125,7 +125,7 @@ func addDocumentRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 	})
 
 	mux.HandleFunc("POST /documents/{owner_type}/{owner_id}/batch-get", func(w http.ResponseWriter, r *http.Request) {
-		repo, owner, ok := prepareDocumentRequest(w, r, proxy, false)
+		repo, owner, ok := prepareDocumentRequest(w, r, projects, proxy, false)
 		if !ok {
 			return
 		}
@@ -159,7 +159,7 @@ func addDocumentRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 	})
 
 	mux.HandleFunc("GET /documents/{owner_type}/{owner_id}/{id}", func(w http.ResponseWriter, r *http.Request) {
-		repo, owner, id, ok := prepareDocumentItemRequest(w, r, proxy, false)
+		repo, owner, id, ok := prepareDocumentItemRequest(w, r, projects, proxy, false)
 		if !ok {
 			return
 		}
@@ -173,7 +173,7 @@ func addDocumentRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 	})
 
 	mux.HandleFunc("PUT /documents/{owner_type}/{owner_id}/{id}", func(w http.ResponseWriter, r *http.Request) {
-		repo, owner, id, ok := prepareDocumentItemRequest(w, r, proxy, true)
+		repo, owner, id, ok := prepareDocumentItemRequest(w, r, projects, proxy, true)
 		if !ok {
 			return
 		}
@@ -215,7 +215,7 @@ func addDocumentRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 	})
 
 	mux.HandleFunc("POST /documents/{owner_type}/{owner_id}/{id}/rename", func(w http.ResponseWriter, r *http.Request) {
-		repo, owner, id, ok := prepareDocumentItemRequest(w, r, proxy, true)
+		repo, owner, id, ok := prepareDocumentItemRequest(w, r, projects, proxy, true)
 		if !ok {
 			return
 		}
@@ -243,7 +243,7 @@ func addDocumentRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 	})
 
 	mux.HandleFunc("DELETE /documents/{owner_type}/{owner_id}/{id}", func(w http.ResponseWriter, r *http.Request) {
-		repo, owner, id, ok := prepareDocumentItemRequest(w, r, proxy, true)
+		repo, owner, id, ok := prepareDocumentItemRequest(w, r, projects, proxy, true)
 		if !ok {
 			return
 		}
@@ -262,7 +262,7 @@ func addDocumentRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 	})
 }
 
-func prepareDocumentRequest(w http.ResponseWriter, r *http.Request, proxy *marasi.Proxy, writable bool) (domain.DocumentRepository, domain.DocumentOwner, bool) {
+func prepareDocumentRequest(w http.ResponseWriter, r *http.Request, projects *ProjectLifecycle, proxy *marasi.Proxy, writable bool) (domain.DocumentRepository, domain.DocumentOwner, bool) {
 	repo, ok := documentRepo(w, r, proxy)
 	if !ok {
 		return nil, domain.DocumentOwner{}, false
@@ -281,11 +281,21 @@ func prepareDocumentRequest(w http.ResponseWriter, r *http.Request, proxy *maras
 		writeDocumentError(w, r, err)
 		return nil, domain.DocumentOwner{}, false
 	}
+	if owner.Type == domain.DocumentOwnerExtension {
+		extID, err := uuid.Parse(owner.ID)
+		if err != nil {
+			writeDocumentError(w, r, domain.ErrInvalidDocument)
+			return nil, domain.DocumentOwner{}, false
+		}
+		if !checkRequestExtensionToken(projects, proxy, extID, w, r) {
+			return nil, domain.DocumentOwner{}, false
+		}
+	}
 	return repo, owner, true
 }
 
-func prepareDocumentItemRequest(w http.ResponseWriter, r *http.Request, proxy *marasi.Proxy, writable bool) (domain.DocumentRepository, domain.DocumentOwner, uuid.UUID, bool) {
-	repo, owner, ok := prepareDocumentRequest(w, r, proxy, writable)
+func prepareDocumentItemRequest(w http.ResponseWriter, r *http.Request, projects *ProjectLifecycle, proxy *marasi.Proxy, writable bool) (domain.DocumentRepository, domain.DocumentOwner, uuid.UUID, bool) {
+	repo, owner, ok := prepareDocumentRequest(w, r, projects, proxy, writable)
 	if !ok {
 		return nil, domain.DocumentOwner{}, uuid.Nil, false
 	}
