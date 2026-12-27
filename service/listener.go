@@ -239,6 +239,9 @@ func bindProjectEvents(projects *ProjectLifecycle, events *eventBroadcaster) {
 	projects.armoryFailedAttemptRecorded = func(attempt *domain.ArmoryFailedAttempt) {
 		publishArmoryFailedAttempt(events, attempt)
 	}
+	projects.publishEvent = func(name string, payload any) {
+		events.publish(name, payload)
+	}
 }
 
 // Shutdown closes the proxy through its established full-service cleanup path.

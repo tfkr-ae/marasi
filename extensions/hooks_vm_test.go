@@ -57,12 +57,14 @@ end
 
 return {
 	request = function(req)
+		assert(marasi.repo == nil)
+		assert(marasi.settings == nil)
 		expect_err("sleep_dot", function() marasi.utils.sleep(10) end)
 		expect_err("sleep_colon", function() marasi.utils:sleep(10) end)
-		expect_err("repo_read", function() marasi.repo:get_summary() end)
-		expect_err("repo_write", function() marasi.repo:set_metadata(req:id(), { a = 1 }) end)
-		expect_err("settings_get", function() marasi.settings:get() end)
-		expect_err("settings_set", function() marasi.settings:set({ a = 1 }) end)
+		expect_err("documents", function() marasi:documents() end)
+		expect_err("traffic", function() marasi:traffic() end)
+		expect_err("logbook", function() marasi:logbook() end)
+		expect_err("launchpad", function() marasi:launchpad() end)
 		expect_err("scope_add", function() marasi:scope():add_rule({ action = "include", host = "example\\.com" }) end)
 		expect_err("builder_send", function() marasi:builder():set_method("GET"):set_url("http://127.0.0.1:1/"):send() end)
 	end,
@@ -70,8 +72,11 @@ return {
 `
 		rt, _ := prepareHooksTestRuntime(t, "tfkr/hooks-ban", hooksLua, []string{"request"}, []domain.ExtensionPermission{
 			domain.PermissionHooksWrite,
+			domain.PermissionScopeRead,
 			domain.PermissionScopeWrite,
 			domain.PermissionTrafficWrite,
+			domain.PermissionLogbookWrite,
+			domain.PermissionLaunchpadWrite,
 			domain.PermissionNetwork,
 		})
 
@@ -84,15 +89,15 @@ return {
 			t.Fatalf("CallRequestHandler: %v", err)
 		}
 
-		for _, key := range []string{"sleep_dot", "sleep_colon", "repo_read", "repo_write", "settings_get", "settings_set", "scope_add", "builder_send"} {
+		for _, key := range []string{"sleep_dot", "sleep_colon", "documents", "traffic", "logbook", "launchpad", "scope_add", "builder_send"} {
 			raw, ok := rt.currentGeneration().state.GetRaw(key)
 			if !ok {
 				t.Fatalf("missing recorded error for %s", key)
 			}
 			var msg string
 			_ = json.Unmarshal(raw, &msg)
-			if !strings.Contains(msg, "Hooks VM") {
-				t.Errorf("%s: wanted Hooks VM restriction error, got %q", key, msg)
+			if !strings.Contains(msg, "Hooks VM") || !strings.Contains(msg, "Routes VM") {
+				t.Errorf("%s: wanted Hooks/Routes VM restriction error, got %q", key, msg)
 			}
 		}
 	})
