@@ -175,13 +175,13 @@ func TestLocalStoreTrustActivationsCheckpointAndSecrets(t *testing.T) {
 		digest := sha256Hex("pkg-v1")
 		approved, err := store.ApprovePackageDigest(ctx, digest, "tfkr/demo", []domain.ExtensionPermission{
 			domain.PermissionNetwork,
-			domain.PermissionHooksObserve,
+			domain.PermissionHooksRead,
 			domain.PermissionNetwork, // duplicate should deduplicate and sort
 		})
 		if err != nil {
 			t.Fatalf("\nwanted:\napproved digest\ngot:\n%v", err)
 		}
-		wantPerms := []domain.ExtensionPermission{domain.PermissionHooksObserve, domain.PermissionNetwork}
+		wantPerms := []domain.ExtensionPermission{domain.PermissionHooksRead, domain.PermissionNetwork}
 		if !slices.Equal(approved.GrantedPermissions, wantPerms) {
 			t.Fatalf("\nwanted:\n%v\ngot:\n%v", wantPerms, approved.GrantedPermissions)
 		}

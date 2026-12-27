@@ -483,11 +483,14 @@ func registerCheckpointPredicateAPI(l *lua.State) {
 	resMethods, resToString := responseReadOnlyMethods()
 	registerReadOnlyType("res", resMethods, resToString)
 
+	RegisterRegexType(temp)
+
 	// Pure-helper-only marasi table: zero top-level privileged methods.
 	l.NewTable()
 	l.SetGlobal("marasi")
 
 	registerStringsLibrary(temp)
+	registerRegexLibrary(temp)
 	registerEncodingLibrary(temp)
 	registerCryptoLibrary(temp)
 	registerPureUtilsLibrary(temp)

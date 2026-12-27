@@ -111,6 +111,7 @@ func registerMarasiLibrary(extension *Runtime, proxy ProxyService) {
 	registerCryptoLibrary(extension)
 	registerUtilsLibrary(extension)
 	registerStringsLibrary(extension)
+	registerRegexLibrary(extension)
 	registerRandomLibrary(extension)
 	registerRepoLibrary(extension, proxy)
 }

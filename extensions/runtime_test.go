@@ -527,6 +527,7 @@ func TestRuntime_MarasiModules(t *testing.T) {
 		"marasi.builder",
 
 		"marasi.strings",
+		"marasi.regex",
 		"marasi.crypto",
 		"marasi.utils",
 		"marasi.settings",

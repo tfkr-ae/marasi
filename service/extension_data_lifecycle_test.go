@@ -69,7 +69,7 @@ func TestExtensionDataFingerprintTamperingCloneAndSwap(t *testing.T) {
 		server, lifecycle, configDir, current := newProjectOpenServer(t)
 
 		ext := installAndApproveTestPackage(t, server, map[string]string{
-			"manifest.json": `{"id":"tfkr/webhook","name":"Webhook","version":"1.0.0","permissions":["hooks:observe"]}`,
+			"manifest.json": `{"id":"tfkr/webhook","name":"Webhook","version":"1.0.0","permissions":["hooks:read"]}`,
 			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
 			"hooks.lua":     `function processRequest(req) end`,
 		})
@@ -190,7 +190,7 @@ func TestExtensionDataFingerprintTamperingCloneAndSwap(t *testing.T) {
 		server, lifecycle, projectsDir, current := newProjectManageServer(t)
 
 		ext := installAndApproveTestPackage(t, server, map[string]string{
-			"manifest.json": `{"id":"tfkr/exportable","name":"Exportable","version":"1.0.0","permissions":["hooks:observe"]}`,
+			"manifest.json": `{"id":"tfkr/exportable","name":"Exportable","version":"1.0.0","permissions":["hooks:read"]}`,
 			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
 			"hooks.lua":     `function processRequest(req) end`,
 		})
@@ -312,7 +312,7 @@ func TestExtensionDataFingerprintAutoRefresh(t *testing.T) {
 		}
 
 		ext := installAndApproveTestPackage(t, server, map[string]string{
-			"manifest.json": `{"id":"tfkr/writer","name":"Writer","version":"1.0.0","permissions":["hooks:observe"]}`,
+			"manifest.json": `{"id":"tfkr/writer","name":"Writer","version":"1.0.0","permissions":["hooks:read"]}`,
 			"index.json":    `{"hooks":[],"routes":{}}`,
 			"hooks.lua":     `function save_setting() marasi.settings:set({from_lua = true}) end`,
 		})
@@ -408,7 +408,7 @@ func TestExtensionDataFingerprintAutoRefresh(t *testing.T) {
 
 		// Case B: imported_data_changed extension — document write must NOT overwrite stored fingerprint!
 		ext := installAndApproveTestPackage(t, server, map[string]string{
-			"manifest.json": `{"id":"tfkr/tampered","name":"Tampered","version":"1.0.0","permissions":["hooks:observe"]}`,
+			"manifest.json": `{"id":"tfkr/tampered","name":"Tampered","version":"1.0.0","permissions":["hooks:read"]}`,
 			"index.json":    `{"hooks":[],"routes":{}}`,
 			"hooks.lua":     `function processRequest(req) end`,
 		})
@@ -465,7 +465,7 @@ func TestExtensionImportedDataSummary(t *testing.T) {
 		server, lifecycle, projectsDir, current := newProjectManageServer(t)
 
 		ext := installAndApproveTestPackage(t, server, map[string]string{
-			"manifest.json": `{"id":"tfkr/inspector","name":"Inspector","version":"1.0.0","permissions":["hooks:observe"]}`,
+			"manifest.json": `{"id":"tfkr/inspector","name":"Inspector","version":"1.0.0","permissions":["hooks:read"]}`,
 			"index.json":    `{"hooks":[],"routes":{}}`,
 			"hooks.lua":     `function processRequest(req) end`,
 		})
@@ -574,12 +574,12 @@ func TestExtensionActivateClearData(t *testing.T) {
 		server, lifecycle, projectsDir, _ := newProjectManageServer(t)
 
 		extA := installAndApproveTestPackage(t, server, map[string]string{
-			"manifest.json": `{"id":"tfkr/clear-me","name":"Clear Me","version":"1.0.0","permissions":["hooks:observe"]}`,
+			"manifest.json": `{"id":"tfkr/clear-me","name":"Clear Me","version":"1.0.0","permissions":["hooks:read"]}`,
 			"index.json":    `{"hooks":[],"routes":{}}`,
 			"hooks.lua":     `function processRequest(req) end`,
 		})
 		extB := installAndApproveTestPackage(t, server, map[string]string{
-			"manifest.json": `{"id":"tfkr/keep-me","name":"Keep Me","version":"1.0.0","permissions":["hooks:observe"]}`,
+			"manifest.json": `{"id":"tfkr/keep-me","name":"Keep Me","version":"1.0.0","permissions":["hooks:read"]}`,
 			"index.json":    `{"hooks":[],"routes":{}}`,
 			"hooks.lua":     `function processRequest(req) end`,
 		})
@@ -711,7 +711,7 @@ func TestExtensionDormantUninstall(t *testing.T) {
 		server, lifecycle, configDir, current := newProjectOpenServer(t)
 
 		ext := installAndApproveTestPackage(t, server, map[string]string{
-			"manifest.json": `{"id":"tfkr/dormant","name":"Dormant Tool","version":"1.0.0","permissions":["hooks:observe","scope:write"]}`,
+			"manifest.json": `{"id":"tfkr/dormant","name":"Dormant Tool","version":"1.0.0","permissions":["hooks:read","scope:write"]}`,
 			"index.json":    `{"hooks":["startup"],"routes":{}}`,
 			"hooks.lua":     `function startup() marasi:scope():add_rule{action = "include", host = "example\\.com"} end`,
 			"lib/util.lua":  `return {}`,
@@ -855,7 +855,7 @@ func TestExtensionFreshReinstallAndReattachFrom(t *testing.T) {
 		server, lifecycle, _, _ := newProjectOpenServer(t)
 
 		pkgZip := buildExtensionZip(t, map[string]string{
-			"manifest.json": `{"id":"tfkr/reattach","name":"Reattach Tool","version":"1.0.0","permissions":["hooks:observe"]}`,
+			"manifest.json": `{"id":"tfkr/reattach","name":"Reattach Tool","version":"1.0.0","permissions":["hooks:read"]}`,
 			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
 			"hooks.lua":     `function processRequest(req) end`,
 			"lib/a.lua":     `return 1`,
@@ -1003,7 +1003,7 @@ func TestExtensionFullPurgeDeleteData(t *testing.T) {
 
 		// 1. Active row purge.
 		active := installAndApproveTestPackage(t, server, map[string]string{
-			"manifest.json": `{"id":"tfkr/purge-active","name":"Purge Active","version":"1.0.0","permissions":["hooks:observe","scope:write"]}`,
+			"manifest.json": `{"id":"tfkr/purge-active","name":"Purge Active","version":"1.0.0","permissions":["hooks:read","scope:write"]}`,
 			"index.json":    `{"hooks":["startup"],"routes":{}}`,
 			"hooks.lua": `function startup()
 				marasi:scope():add_rule{action = "include", host = "purge\\.example\\.com"}
@@ -1096,7 +1096,7 @@ func TestExtensionFullPurgeDeleteData(t *testing.T) {
 
 		// 2. Dormant row purge.
 		dormant := installAndApproveTestPackage(t, server, map[string]string{
-			"manifest.json": `{"id":"tfkr/purge-dormant","name":"Purge Dormant","version":"1.0.0","permissions":["hooks:observe"]}`,
+			"manifest.json": `{"id":"tfkr/purge-dormant","name":"Purge Dormant","version":"1.0.0","permissions":["hooks:read"]}`,
 			"index.json":    `{"hooks":["startup"],"routes":{}}`,
 			"hooks.lua":     `function startup() marasi:log("dormant-extension-log", "INFO") end`,
 		})

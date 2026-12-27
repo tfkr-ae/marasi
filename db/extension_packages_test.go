@@ -121,7 +121,7 @@ func TestExtensionPackageStorageAndDigest(t *testing.T) {
 	t.Run("should store package files separately recompute matching canonical digest and cascade on delete", func(t *testing.T) {
 		repo := newRepo(t)
 		archiveFiles := map[string][]byte{
-			"manifest.json":    []byte(`{"id":"tfkr/scanner","name":"Scanner","version":"1.2.0","description":"Scan things","author":"TFKR","permissions":["hooks:observe","traffic:read"]}`),
+			"manifest.json":    []byte(`{"id":"tfkr/scanner","name":"Scanner","version":"1.2.0","description":"Scan things","author":"TFKR","permissions":["hooks:read","traffic:read"]}`),
 			"index.json":       []byte(`{"hooks":["processRequest"],"routes":{}}`),
 			"hooks.lua":        []byte(`function processRequest(req) end`),
 			"routes.lua":       []byte(``), // empty but present — must affect digest!

@@ -67,7 +67,7 @@ func TestExtensionTokenExposure(t *testing.T) {
 
 		// Install a package with unsorted permissions in manifest.json.
 		zipV1 := buildExtensionZip(t, map[string]string{
-			"manifest.json": `{"id":"tfkr/tokexp","name":"TokExp","version":"1.0.0","permissions":["traffic:read","hooks:observe"]}`,
+			"manifest.json": `{"id":"tfkr/tokexp","name":"TokExp","version":"1.0.0","permissions":["traffic:read","hooks:read"]}`,
 			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
 			"hooks.lua":     `function processRequest(req) end`,
 		})
@@ -88,7 +88,7 @@ func TestExtensionTokenExposure(t *testing.T) {
 		}
 
 		// Approve -> enabled: token must match exact formula in response, GET reads, and SSE event.
-		wantToken := expectedExtensionToken(digest, "hooks:observe,traffic:read")
+		wantToken := expectedExtensionToken(digest, "hooks:read,traffic:read")
 		approveResp := requestControlAPI(server, http.MethodPost, "/extensions/"+extID+"/approve", `{}`)
 		if approveResp.Code != http.StatusOK {
 			t.Fatalf("approve: %d %s", approveResp.Code, approveResp.Body.String())
@@ -276,7 +276,7 @@ func TestExtensionTokenOnExtensionRoutes(t *testing.T) {
 
 		// Install v1 in library and project, then approve so it gets a live extension_token.
 		zipV1 := buildExtensionZip(t, map[string]string{
-			"manifest.json": `{"id":"tfkr/tokroute","name":"TokRoute","version":"1.0.0","permissions":["hooks:observe"]}`,
+			"manifest.json": `{"id":"tfkr/tokroute","name":"TokRoute","version":"1.0.0","permissions":["hooks:read"]}`,
 			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
 			"hooks.lua":     `called = 0; function ping() called = called + 1 end; function processRequest(req) end`,
 		})
@@ -405,7 +405,7 @@ func TestExtensionTokenOnExtensionDocuments(t *testing.T) {
 		projectToken := formatProjectToken(server.RunID(), 1)
 
 		zipV1 := buildExtensionZip(t, map[string]string{
-			"manifest.json": `{"id":"tfkr/docowner","name":"DocOwner","version":"1.0.0","permissions":["hooks:observe"]}`,
+			"manifest.json": `{"id":"tfkr/docowner","name":"DocOwner","version":"1.0.0","permissions":["hooks:read"]}`,
 			"index.json":    `{"hooks":[],"routes":{}}`,
 		})
 		installResp := requestControlAPIBytes(server, http.MethodPost, "/extensions", zipV1, map[string]string{"Content-Type": "application/zip"})
@@ -579,7 +579,7 @@ func TestExtensionTokenInvalidationAndPostAdmission(t *testing.T) {
 
 		// Install v1 into library and project, then approve.
 		zipV1 := buildExtensionZip(t, map[string]string{
-			"manifest.json": `{"id":"tfkr/inv","name":"Inv","version":"1.0.0","permissions":["hooks:observe"]}`,
+			"manifest.json": `{"id":"tfkr/inv","name":"Inv","version":"1.0.0","permissions":["hooks:read"]}`,
 			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
 			"hooks.lua":     `function processRequest(req) end`,
 		})
@@ -636,7 +636,7 @@ func TestExtensionTokenInvalidationAndPostAdmission(t *testing.T) {
 
 		// 2) Update from library to v2 immediately invalidates tokV1 (and approving v2 yields a distinct tokV2).
 		zipV2 := buildExtensionZip(t, map[string]string{
-			"manifest.json": `{"id":"tfkr/inv","name":"Inv","version":"2.0.0","permissions":["hooks:observe","traffic:read"]}`,
+			"manifest.json": `{"id":"tfkr/inv","name":"Inv","version":"2.0.0","permissions":["hooks:read","traffic:read"]}`,
 			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
 			"hooks.lua":     `function processRequest(req) req:headers():set("X-V", "2") end`,
 		})
@@ -696,7 +696,7 @@ func TestExtensionTokenInvalidationAndPostAdmission(t *testing.T) {
 		if err != nil {
 			t.Fatalf("opening localstore: %v", err)
 		}
-		if _, err := store.ApprovePackageDigest(context.Background(), approvedV2.Digest, "tfkr/inv", []domain.ExtensionPermission{domain.PermissionHooksObserve}); err != nil {
+		if _, err := store.ApprovePackageDigest(context.Background(), approvedV2.Digest, "tfkr/inv", []domain.ExtensionPermission{domain.PermissionHooksRead}); err != nil {
 			t.Fatalf("re-approving with subset permissions: %v", err)
 		}
 		_ = store.Close()
@@ -711,7 +711,7 @@ func TestExtensionTokenInvalidationAndPostAdmission(t *testing.T) {
 		}
 		decodeResponse(t, actResp, &activated)
 		tokV2Subset := activated.ExtensionToken
-		wantSubset := expectedExtensionToken(approvedV2.Digest, "hooks:observe")
+		wantSubset := expectedExtensionToken(approvedV2.Digest, "hooks:read")
 		if tokV2Subset != wantSubset || tokV2Subset == tokV2 {
 			t.Fatalf("\nwanted:\nchanged token %q for changed permissions\ngot:\n%q", wantSubset, tokV2Subset)
 		}
