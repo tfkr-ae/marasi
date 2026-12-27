@@ -109,10 +109,11 @@ func (repo *Repository) CreateDocumentAttachment(owner domain.DocumentOwner, doc
 	if data == nil {
 		data = []byte{}
 	}
-	if int64(len(data)) > domain.DefaultDocumentMaxAttachmentBytes {
+	limits := input.Limits.Effective()
+	if int64(len(data)) > limits.MaxAttachmentBytes {
 		return domain.DocumentAttachmentChange{}, fmt.Errorf(
 			"%w: attachment is %d bytes, limit is %d bytes",
-			domain.ErrDocumentAttachmentTooLarge, len(data), domain.DefaultDocumentMaxAttachmentBytes,
+			domain.ErrDocumentAttachmentTooLarge, len(data), limits.MaxAttachmentBytes,
 		)
 	}
 
@@ -135,6 +136,9 @@ func (repo *Repository) CreateDocumentAttachment(owner domain.DocumentOwner, doc
 			return domain.ErrDocumentNotFound
 		}
 		if err != nil {
+			return err
+		}
+		if err := checkOwnerDocumentQuota(tx, canonicalOwner, limits, 0, sizeBytes); err != nil {
 			return err
 		}
 		_, err = tx.Exec(`

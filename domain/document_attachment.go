@@ -56,11 +56,14 @@ type DocumentAttachmentChange struct {
 }
 
 // DocumentAttachmentCreate describes a new immutable binary attachment to
-// attach to an existing project document.
+// attach to an existing project document. Limits overrides the default size
+// and quota limits when calling a repository directly; zero fields use their
+// defaults and HTTP clients ignore it.
 type DocumentAttachmentCreate struct {
 	Filename string
 	MimeType string
 	Data     []byte
+	Limits   DocumentLimits `json:"-"`
 }
 
 // ValidateDocumentAttachmentFilename trims surrounding whitespace and checks

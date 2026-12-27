@@ -20,9 +20,12 @@ const (
 
 // Default limits for the project document store.
 const (
-	MaxDocumentKindBytes        = 256
-	MaxDocumentNameBytes        = 256
-	DefaultDocumentMaxBodyBytes = 5 << 20
+	MaxDocumentKindBytes               = 256
+	MaxDocumentNameBytes               = 256
+	DefaultDocumentMaxBodyBytes        = 5 << 20
+	DefaultDocumentExtensionQuotaBytes = 50 << 20
+	DefaultDocumentExtensionMaxCount   = 1000
+	DefaultDocumentClientQuotaBytes    = 0
 )
 
 // Sentinel errors returned by the project document store.
@@ -36,10 +39,82 @@ var (
 	// ErrDocumentTooLarge is returned when a document body exceeds the
 	// configured maximum byte size.
 	ErrDocumentTooLarge = errors.New("document body exceeds maximum size")
+	// ErrDocumentQuotaExceeded is returned when creating or updating a
+	// document or uploading an attachment would exceed the owner's aggregate
+	// byte quota or document count limit.
+	ErrDocumentQuotaExceeded = errors.New("document quota exceeded")
 	// ErrDocumentRevisionConflict is returned when an update or rename
 	// precondition does not match the document's current revision.
 	ErrDocumentRevisionConflict = errors.New("document revision conflict")
 )
+
+// DocumentLimits holds the effective per-item size limits and per-owner
+// storage quotas for project documents. Zero values select defaults (where
+// ClientQuotaBytes 0 means unlimited aggregate bytes for client owners).
+type DocumentLimits struct {
+	MaxBodyBytes        int64
+	MaxAttachmentBytes  int64
+	ExtensionQuotaBytes int64
+	ExtensionMaxCount   int64
+	ClientQuotaBytes    int64
+}
+
+// DefaultDocumentLimits returns the default document size limits and quotas.
+func DefaultDocumentLimits() DocumentLimits {
+	return DocumentLimits{
+		MaxBodyBytes:        DefaultDocumentMaxBodyBytes,
+		MaxAttachmentBytes:  DefaultDocumentMaxAttachmentBytes,
+		ExtensionQuotaBytes: DefaultDocumentExtensionQuotaBytes,
+		ExtensionMaxCount:   DefaultDocumentExtensionMaxCount,
+		ClientQuotaBytes:    DefaultDocumentClientQuotaBytes,
+	}
+}
+
+// Effective returns l with any non-positive fields replaced by their defaults.
+// ClientQuotaBytes remains 0 (unlimited) unless set to a positive value.
+func (l DocumentLimits) Effective() DocumentLimits {
+	defaults := DefaultDocumentLimits()
+	if l.MaxBodyBytes <= 0 {
+		l.MaxBodyBytes = defaults.MaxBodyBytes
+	}
+	if l.MaxAttachmentBytes <= 0 {
+		l.MaxAttachmentBytes = defaults.MaxAttachmentBytes
+	}
+	if l.ExtensionQuotaBytes <= 0 {
+		l.ExtensionQuotaBytes = defaults.ExtensionQuotaBytes
+	}
+	if l.ExtensionMaxCount <= 0 {
+		l.ExtensionMaxCount = defaults.ExtensionMaxCount
+	}
+	if l.ClientQuotaBytes < 0 {
+		l.ClientQuotaBytes = defaults.ClientQuotaBytes
+	}
+	return l
+}
+
+// QuotaBytesForOwner returns the aggregate byte quota for ownerType, or 0
+// when aggregate storage is unlimited for that owner type.
+func (l DocumentLimits) QuotaBytesForOwner(ownerType string) int64 {
+	effective := l.Effective()
+	switch ownerType {
+	case DocumentOwnerExtension:
+		return effective.ExtensionQuotaBytes
+	case DocumentOwnerClient:
+		return effective.ClientQuotaBytes
+	default:
+		return 0
+	}
+}
+
+// MaxCountForOwner returns the document count limit for ownerType, or 0 when
+// document count is unlimited for that owner type.
+func (l DocumentLimits) MaxCountForOwner(ownerType string) int64 {
+	effective := l.Effective()
+	if ownerType == DocumentOwnerExtension {
+		return effective.ExtensionMaxCount
+	}
+	return 0
+}
 
 // DocumentRevisionConflictError reports an optimistic concurrency failure
 // together with the document's current revision.
@@ -86,21 +161,27 @@ type Document struct {
 }
 
 // DocumentCreate describes a new document to create under an owner.
+// Limits overrides the default size and quota limits when calling a repository
+// directly; zero fields use their defaults and HTTP clients ignore it.
 type DocumentCreate struct {
 	Kind        string
 	Name        string
 	Body        json.RawMessage
 	DataVersion *int64
+	Limits      DocumentLimits `json:"-"`
 }
 
 // DocumentUpdate describes an update to an existing document. Body is required;
 // nil Name or DataVersion preserves the stored value; ExpectedRevision checks
-// the current revision atomically when non-nil.
+// the current revision atomically when non-nil. Limits overrides the default
+// size and quota limits when calling a repository directly; zero fields use
+// their defaults and HTTP clients ignore it.
 type DocumentUpdate struct {
 	Name             *string
 	Body             json.RawMessage
 	DataVersion      *int64
 	ExpectedRevision *int64
+	Limits           DocumentLimits `json:"-"`
 }
 
 // DocumentRename describes a rename of an existing document without changing

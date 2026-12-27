@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime"
 	"net/http"
 	"time"
@@ -91,7 +92,8 @@ func addDocumentAttachmentRoutes(mux routeMux, proxy *marasi.Proxy, events *even
 			writeDocumentAttachmentError(w, r, err)
 			return
 		}
-		data, err := readBoundedAttachmentBody(r.Body, domain.DefaultDocumentMaxAttachmentBytes)
+		limits := proxy.DocumentLimits()
+		data, err := readBoundedAttachmentBody(r.Body, limits.MaxAttachmentBytes)
 		if err != nil {
 			writeDocumentAttachmentError(w, r, err)
 			return
@@ -100,6 +102,7 @@ func addDocumentAttachmentRoutes(mux routeMux, proxy *marasi.Proxy, events *even
 			Filename: filename,
 			MimeType: mimeType,
 			Data:     data,
+			Limits:   limits,
 		})
 		if err != nil {
 			writeDocumentAttachmentError(w, r, err)
@@ -221,7 +224,11 @@ func readBoundedAttachmentBody(body io.Reader, maxBytes int64) ([]byte, error) {
 	if body == nil {
 		return []byte{}, nil
 	}
-	data, err := io.ReadAll(io.LimitReader(body, maxBytes+1))
+	readLimit := maxBytes + 1
+	if maxBytes == math.MaxInt64 {
+		readLimit = math.MaxInt64
+	}
+	data, err := io.ReadAll(io.LimitReader(body, readLimit))
 	if err != nil {
 		return nil, err
 	}

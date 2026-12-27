@@ -114,7 +114,8 @@ func (repo *Repository) CreateDocument(owner domain.DocumentOwner, input domain.
 	if err != nil {
 		return domain.Document{}, err
 	}
-	if err := domain.ValidateDocumentBody(input.Body, domain.DefaultDocumentMaxBodyBytes); err != nil {
+	limits := input.Limits.Effective()
+	if err := domain.ValidateDocumentBody(input.Body, limits.MaxBodyBytes); err != nil {
 		return domain.Document{}, err
 	}
 	dataVersion := int64(1)
@@ -134,6 +135,9 @@ func (repo *Repository) CreateDocument(owner domain.DocumentOwner, input domain.
 	bodySize := int64(len(input.Body))
 
 	err = repo.inTx(func(tx *sqlx.Tx) error {
+		if err := checkOwnerDocumentQuota(tx, canonicalOwner, limits, 1, bodySize); err != nil {
+			return err
+		}
 		_, err := tx.Exec(`
 			INSERT INTO documents (
 				id, owner_type, owner_id, kind, name, body, body_size,
@@ -145,6 +149,9 @@ func (repo *Repository) CreateDocument(owner domain.DocumentOwner, input domain.
 		return err
 	})
 	if err != nil {
+		if isDomainDocumentError(err) {
+			return domain.Document{}, err
+		}
 		return domain.Document{}, fmt.Errorf("creating document: %w", err)
 	}
 
@@ -195,7 +202,8 @@ func (repo *Repository) UpdateDocument(owner domain.DocumentOwner, id uuid.UUID,
 	if err != nil {
 		return domain.Document{}, err
 	}
-	if err := domain.ValidateDocumentBody(input.Body, domain.DefaultDocumentMaxBodyBytes); err != nil {
+	limits := input.Limits.Effective()
+	if err := domain.ValidateDocumentBody(input.Body, limits.MaxBodyBytes); err != nil {
 		return domain.Document{}, err
 	}
 	var nextName sql.NullString
@@ -219,39 +227,38 @@ func (repo *Repository) UpdateDocument(owner domain.DocumentOwner, id uuid.UUID,
 
 	var row documentRow
 	err = repo.inTx(func(tx *sqlx.Tx) error {
-		var (
-			result sql.Result
-			err    error
+		var existing struct {
+			BodySize int64 `db:"body_size"`
+			Revision int64 `db:"revision"`
+		}
+		err := tx.Get(&existing, `
+			SELECT body_size, revision FROM documents
+			WHERE id = ? AND owner_type = ? AND owner_id = ?`,
+			id.String(), canonicalOwner.Type, canonicalOwner.ID,
 		)
-		if input.ExpectedRevision != nil {
-			result, err = tx.Exec(`
-				UPDATE documents
-				SET body = ?, body_size = ?,
-				    name = COALESCE(?, name),
-				    data_version = COALESCE(?, data_version),
-				    revision = revision + 1,
-				    updated_at = ?
-				WHERE id = ? AND owner_type = ? AND owner_id = ? AND revision = ?`,
-				string(input.Body), bodySize, nextName, nextDataVersion, nowStr,
-				id.String(), canonicalOwner.Type, canonicalOwner.ID, *input.ExpectedRevision,
-			)
-		} else {
-			result, err = tx.Exec(`
-				UPDATE documents
-				SET body = ?, body_size = ?,
-				    name = COALESCE(?, name),
-				    data_version = COALESCE(?, data_version),
-				    revision = revision + 1,
-				    updated_at = ?
-				WHERE id = ? AND owner_type = ? AND owner_id = ?`,
-				string(input.Body), bodySize, nextName, nextDataVersion, nowStr,
-				id.String(), canonicalOwner.Type, canonicalOwner.ID,
-			)
+		if errors.Is(err, sql.ErrNoRows) {
+			return domain.ErrDocumentNotFound
 		}
 		if err != nil {
 			return err
 		}
-		if err := checkDocumentUpdateRows(tx, result, canonicalOwner, id, input.ExpectedRevision); err != nil {
+		if input.ExpectedRevision != nil && existing.Revision != *input.ExpectedRevision {
+			return &domain.DocumentRevisionConflictError{CurrentRevision: existing.Revision}
+		}
+		if err := checkOwnerDocumentQuota(tx, canonicalOwner, limits, 0, bodySize-existing.BodySize); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`
+			UPDATE documents
+			SET body = ?, body_size = ?,
+			    name = COALESCE(?, name),
+			    data_version = COALESCE(?, data_version),
+			    revision = revision + 1,
+			    updated_at = ?
+			WHERE id = ? AND owner_type = ? AND owner_id = ?`,
+			string(input.Body), bodySize, nextName, nextDataVersion, nowStr,
+			id.String(), canonicalOwner.Type, canonicalOwner.ID,
+		); err != nil {
 			return err
 		}
 		return tx.Get(&row, `
@@ -389,10 +396,61 @@ func checkDocumentUpdateRows(tx *sqlx.Tx, result sql.Result, owner domain.Docume
 	return &domain.DocumentRevisionConflictError{CurrentRevision: currentRevision}
 }
 
+type ownerDocumentUsage struct {
+	DocumentCount int64 `db:"document_count"`
+	TotalBytes    int64 `db:"total_bytes"`
+}
+
+func queryOwnerDocumentUsage(tx *sqlx.Tx, owner domain.DocumentOwner) (ownerDocumentUsage, error) {
+	var usage ownerDocumentUsage
+	err := tx.Get(&usage, `
+		SELECT
+			(SELECT COUNT(*) FROM documents WHERE owner_type = ? AND owner_id = ?) AS document_count,
+			(SELECT COALESCE(SUM(body_size), 0) FROM documents WHERE owner_type = ? AND owner_id = ?) +
+			(SELECT COALESCE(SUM(a.size_bytes), 0)
+			 FROM document_attachments a
+			 JOIN documents d ON d.id = a.document_id
+			 WHERE d.owner_type = ? AND d.owner_id = ?) AS total_bytes`,
+		owner.Type, owner.ID,
+		owner.Type, owner.ID,
+		owner.Type, owner.ID,
+	)
+	return usage, err
+}
+
+func checkOwnerDocumentQuota(tx *sqlx.Tx, owner domain.DocumentOwner, limits domain.DocumentLimits, addCount, deltaBytes int64) error {
+	quotaBytes := limits.QuotaBytesForOwner(owner.Type)
+	maxCount := limits.MaxCountForOwner(owner.Type)
+	if quotaBytes <= 0 && (addCount <= 0 || maxCount <= 0) {
+		return nil
+	}
+	usage, err := queryOwnerDocumentUsage(tx, owner)
+	if err != nil {
+		return err
+	}
+	if addCount > 0 && maxCount > 0 && usage.DocumentCount+addCount > maxCount {
+		return fmt.Errorf(
+			"%w: %s %q has %d documents, limit is %d",
+			domain.ErrDocumentQuotaExceeded, owner.Type, owner.ID, usage.DocumentCount, maxCount,
+		)
+	}
+	if quotaBytes > 0 {
+		projectedBytes := usage.TotalBytes + deltaBytes
+		if projectedBytes > quotaBytes {
+			return fmt.Errorf(
+				"%w: %s %q storage would be %d bytes, limit is %d bytes",
+				domain.ErrDocumentQuotaExceeded, owner.Type, owner.ID, projectedBytes, quotaBytes,
+			)
+		}
+	}
+	return nil
+}
+
 func isDomainDocumentError(err error) bool {
 	return errors.Is(err, domain.ErrDocumentNotFound) ||
 		errors.Is(err, domain.ErrInvalidDocument) ||
 		errors.Is(err, domain.ErrReservedClient) ||
 		errors.Is(err, domain.ErrDocumentTooLarge) ||
+		errors.Is(err, domain.ErrDocumentQuotaExceeded) ||
 		errors.Is(err, domain.ErrDocumentRevisionConflict)
 }

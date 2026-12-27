@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -67,8 +68,9 @@ func addDocumentRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 			writeDocumentError(w, r, err)
 			return
 		}
+		limits := proxy.DocumentLimits()
 		var req createDocumentRequest
-		if err := decodeStrictDocumentJSON(w, r, domain.DefaultDocumentMaxBodyBytes+documentRequestEnvelopeSlack, &req); err != nil {
+		if err := decodeStrictDocumentJSON(w, r, documentRequestMaxBytes(limits.MaxBodyBytes), &req); err != nil {
 			writeDocumentError(w, r, err)
 			return
 		}
@@ -82,6 +84,7 @@ func addDocumentRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 			Name:        req.Name,
 			Body:        req.Body,
 			DataVersion: dataVersion,
+			Limits:      limits,
 		})
 		if err != nil {
 			writeDocumentError(w, r, err)
@@ -134,8 +137,9 @@ func addDocumentRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
 			return
 		}
+		limits := proxy.DocumentLimits()
 		var req updateDocumentRequest
-		if err := decodeStrictDocumentJSON(w, r, domain.DefaultDocumentMaxBodyBytes+documentRequestEnvelopeSlack, &req); err != nil {
+		if err := decodeStrictDocumentJSON(w, r, documentRequestMaxBytes(limits.MaxBodyBytes), &req); err != nil {
 			writeDocumentError(w, r, err)
 			return
 		}
@@ -154,6 +158,7 @@ func addDocumentRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 			Body:             req.Body,
 			DataVersion:      dataVersion,
 			ExpectedRevision: expectedRevision,
+			Limits:           limits,
 		})
 		if err != nil {
 			writeDocumentError(w, r, err)
@@ -288,6 +293,13 @@ func parseDocumentIfMatch(r *http.Request) (*int64, bool) {
 	return &rev, true
 }
 
+func documentRequestMaxBytes(maxBodyBytes int64) int64 {
+	if maxBodyBytes > math.MaxInt64-documentRequestEnvelopeSlack {
+		return math.MaxInt64
+	}
+	return maxBodyBytes + documentRequestEnvelopeSlack
+}
+
 func decodeStrictDocumentJSON(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) error {
 	if r.Body == nil {
 		return domain.ErrInvalidDocument
@@ -357,6 +369,8 @@ func writeDocumentError(w http.ResponseWriter, r *http.Request, err error) {
 		})
 	case errors.Is(err, domain.ErrDocumentTooLarge):
 		writeRefusal(w, r, http.StatusRequestEntityTooLarge, "document_too_large", err.Error())
+	case errors.Is(err, domain.ErrDocumentQuotaExceeded):
+		writeRefusal(w, r, http.StatusRequestEntityTooLarge, "quota_exceeded", err.Error())
 	default:
 		writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 	}
