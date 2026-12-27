@@ -455,44 +455,97 @@ func (lifecycle *ProjectLifecycle) evaluateAndLoadExtension(
 		return st, nil
 	}
 
-	// Step 6: Load VM for executable extensions.
-	primaryCode, secondaryRoutes, executable := extensionExecutableCode(ext, st.HasHooksLua, st.HasRoutesLua)
-	if executable && runtime != nil {
-		if secondaryRoutes != "" {
-			if err := extensions.CheckLuaSyntax("routes.lua", secondaryRoutes); err != nil {
-				st.Status = domain.ExtensionStatusError
-				st.ErrorCode = "lua_error"
-				st.ErrorMessage = err.Error()
-				runtime.UnloadVM()
-				lifecycle.logExtensionQuarantine(repo, projectPath, ext, err.Error())
-				return st, nil
+	// Step 6: Load VM(s) for enabled extensions.
+	if isPkg {
+		if runtime != nil && !runtime.HasPackageGeneration() {
+			var libFiles map[string][]byte
+			if st.HasHooksLua || st.HasRoutesLua {
+				storedFiles, fileErr := repo.GetExtensionFiles(ext.ID)
+				if fileErr != nil {
+					return nil, fmt.Errorf("loading lib files for extension %s: %w", ext.ID, fileErr)
+				}
+				libFiles = make(map[string][]byte)
+				for _, f := range storedFiles {
+					if f.Kind == domain.ExtensionFileKindLib {
+						libFiles[f.Path] = f.Content
+					}
+				}
 			}
-		}
-		if !runtime.HasVM() {
+			pkgID := ident.packageID
+			if pkgID == "" && ext.PackageID != nil {
+				pkgID = *ext.PackageID
+			}
+			spec := extensions.PackageSpec{
+				PackageID:          pkgID,
+				HooksLua:           ext.HooksLua,
+				RoutesLua:          ext.RoutesLua,
+				LibFiles:           libFiles,
+				Index:              st.Index,
+				Permissions:        st.Permissions,
+				GrantedPermissions: st.GrantedPermissions,
+			}
 			runtime.SetParentExecutionContext(lifecycle.executionContext)
 			stop := context.AfterFunc(ctx, runtime.Cancel)
-			err := runtime.PrepareStateWithCode(ctx, extService, lifecycle.extensionOptions, primaryCode)
+			err := runtime.PreparePackage(ctx, extService, lifecycle.extensionOptions, spec)
 			stop()
 			if err != nil {
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
 				}
 				st.Status = domain.ExtensionStatusError
-				st.ErrorCode = "lua_error"
+				switch {
+				case errors.Is(err, extensions.ErrIndexMismatch):
+					st.ErrorCode = "index_mismatch"
+				case errors.Is(err, extensions.ErrMissingHookPermission):
+					st.ErrorCode = "missing_hook_permission"
+				default:
+					st.ErrorCode = "lua_error"
+				}
 				st.ErrorMessage = err.Error()
+				runtime.UnloadVM()
 				lifecycle.logExtensionQuarantine(repo, projectPath, ext, err.Error())
 				return st, nil
 			}
-			// If startup() legitimately wrote legacy settings while loading an
-			// already-activated extension, refresh its stored data_fingerprint.
-			if !implicit && store != nil {
-				afterFP, fpErr := lifecycle.computeExtensionDataFingerprint(ctx, repo, ext.ID)
-				if fpErr != nil {
-					return nil, fmt.Errorf("recomputing data fingerprint after startup for %s: %w", ext.ID, fpErr)
+		}
+	} else {
+		primaryCode, secondaryRoutes, executable := extensionExecutableCode(ext, st.HasHooksLua, st.HasRoutesLua)
+		if executable && runtime != nil {
+			if secondaryRoutes != "" {
+				if err := extensions.CheckLuaSyntax("routes.lua", secondaryRoutes); err != nil {
+					st.Status = domain.ExtensionStatusError
+					st.ErrorCode = "lua_error"
+					st.ErrorMessage = err.Error()
+					runtime.UnloadVM()
+					lifecycle.logExtensionQuarantine(repo, projectPath, ext, err.Error())
+					return st, nil
 				}
-				if afterFP != liveFingerprint {
-					if updErr := store.UpdateProjectActivationFingerprint(ctx, projectPath, projectID.String(), ext.ID.String(), st.Digest, afterFP); updErr != nil && !errors.Is(updErr, localstore.ErrNotFound) {
-						return nil, fmt.Errorf("refreshing data fingerprint after startup for %s: %w", ext.ID, updErr)
+			}
+			if !runtime.HasVM() {
+				runtime.SetParentExecutionContext(lifecycle.executionContext)
+				stop := context.AfterFunc(ctx, runtime.Cancel)
+				err := runtime.PrepareStateWithCode(ctx, extService, lifecycle.extensionOptions, primaryCode)
+				stop()
+				if err != nil {
+					if ctx.Err() != nil {
+						return nil, ctx.Err()
+					}
+					st.Status = domain.ExtensionStatusError
+					st.ErrorCode = "lua_error"
+					st.ErrorMessage = err.Error()
+					lifecycle.logExtensionQuarantine(repo, projectPath, ext, err.Error())
+					return st, nil
+				}
+				// If startup() legitimately wrote legacy settings while loading an
+				// already-activated extension, refresh its stored data_fingerprint.
+				if !implicit && store != nil {
+					afterFP, fpErr := lifecycle.computeExtensionDataFingerprint(ctx, repo, ext.ID)
+					if fpErr != nil {
+						return nil, fmt.Errorf("recomputing data fingerprint after startup for %s: %w", ext.ID, fpErr)
+					}
+					if afterFP != liveFingerprint {
+						if updErr := store.UpdateProjectActivationFingerprint(ctx, projectPath, projectID.String(), ext.ID.String(), st.Digest, afterFP); updErr != nil && !errors.Is(updErr, localstore.ErrNotFound) {
+							return nil, fmt.Errorf("refreshing data fingerprint after startup for %s: %w", ext.ID, updErr)
+						}
 					}
 				}
 			}

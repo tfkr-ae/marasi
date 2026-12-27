@@ -57,9 +57,25 @@ type Runtime struct {
 	// Live mutable metadata access uses MetadataSnapshot, SetEnabled, UpdateLuaContent,
 	// and UpdatePackageMetadata.
 	Data *domain.Extension
-	// LuaState is the isolated Lua execution environment.
-	LuaState *lua.State
-	hasVM    atomic.Bool
+	// LuaState is the isolated Lua execution environment for legacy single-file extensions.
+	LuaState    *lua.State
+	hasVM       atomic.Bool
+	hasLegacyVM atomic.Bool
+	hasHooksVM  atomic.Bool
+	hasRoutesVM atomic.Bool
+	// Dual-VM generation state for packaged extensions.
+	genMu                sync.RWMutex
+	gen                  *vmGeneration
+	reloadMu             sync.Mutex
+	regState             *lua.State
+	regVM                *vmInstance
+	legacyStateMu        sync.Mutex
+	legacyState          *ExtensionState
+	budgetMu             sync.RWMutex
+	hooksBudgetOverride  time.Duration
+	routesBudgetOverride time.Duration
+	// OnEmit handles marasi:emit(event, payload) calls when configured.
+	OnEmit func(event string, payload any) error `json:"-"`
 	// Mu is a mutex to ensure thread-safe access to the Lua state.
 	Mu sync.Mutex
 	// Logs is initialized before publication. Live reads use LogSnapshot.
@@ -156,21 +172,71 @@ func (extension *Runtime) Cancel() {
 	}
 }
 
-// UnloadVM tears down the Lua VM immediately: cancels in-flight execution,
-// waits for sync and async Lua work to finish, drops LuaState, clears OnLog,
-// and forgets GUI/WebComponent state.
+// UnloadVM tears down all Lua VMs (packaged Dual-VM and legacy single-file VM)
+// immediately: cancels in-flight execution, waits for sync and async Lua work
+// to finish, clears shared state, drops Lua states, clears OnLog, and forgets
+// GUI/WebComponent state.
 func (extension *Runtime) UnloadVM() {
 	extension.Cancel()
+	extension.unloadGeneration()
 	extension.WaitExecution()
 	extension.Mu.Lock()
 	extension.LuaState = nil
+	extension.hasLegacyVM.Store(false)
 	extension.hasVM.Store(false)
 	extension.OnLog = nil
 	extension.Mu.Unlock()
+	extension.legacyStateMu.Lock()
+	if extension.legacyState != nil {
+		extension.legacyState.Clear()
+	}
+	extension.legacyStateMu.Unlock()
 	extension.ForgetGUI()
 	extension.webComponentMu.Lock()
 	extension.webComponent = WebComponent{}
 	extension.webComponentMu.Unlock()
+}
+
+func (extension *Runtime) regLuaState() *lua.State {
+	if extension.regState != nil {
+		return extension.regState
+	}
+	return extension.LuaState
+}
+
+func (extension *Runtime) currentContext(l *lua.State) context.Context {
+	if vm := vmFromLua(l); vm != nil && vm.active != nil && vm.active.Context != nil {
+		return vm.active.Context
+	}
+	if extension.executionContext != nil {
+		return extension.executionContext
+	}
+	return context.Background()
+}
+
+func (extension *Runtime) currentInstallationID(l *lua.State) uuid.UUID {
+	if vm := vmFromLua(l); vm != nil && vm.gen != nil {
+		return vm.gen.installationID
+	}
+	if extID := GetExtensionID(l); extID != uuid.Nil {
+		return extID
+	}
+	if extension.Data != nil {
+		return extension.Data.ID
+	}
+	return uuid.Nil
+}
+
+func (extension *Runtime) currentState(l *lua.State) *ExtensionState {
+	if vm := vmFromLua(l); vm != nil && vm.gen != nil && vm.gen.state != nil {
+		return vm.gen.state
+	}
+	extension.legacyStateMu.Lock()
+	defer extension.legacyStateMu.Unlock()
+	if extension.legacyState == nil {
+		extension.legacyState = NewExtensionState()
+	}
+	return extension.legacyState
 }
 
 // UpdatePackageMetadata publishes replaced package metadata on the runtime
@@ -259,6 +325,14 @@ func (extension *Runtime) UpdateLuaContent(repo domain.ExtensionRepository, code
 
 // WaitExecution waits after cancellation, before the project's database closes.
 func (extension *Runtime) WaitExecution() {
+	if gen := extension.currentGeneration(); gen != nil {
+		if gen.hooksVM != nil {
+			gen.hooksVM.lock.drain()
+		}
+		if gen.routesVM != nil {
+			gen.routesVM.lock.drain()
+		}
+	}
 	extension.Mu.Lock()
 	//lint:ignore SA2001 the empty critical section is a barrier: it waits for a hook call that holds Mu to return.
 	extension.Mu.Unlock()
@@ -322,11 +396,13 @@ func (extension *Runtime) PrepareStateWithCode(ctx context.Context, proxy ProxyS
 	extension.OnLog = nil
 	if err := extension.buildStateLocked(ctx, code); err != nil {
 		extension.LuaState = nil
-		extension.hasVM.Store(false)
+		extension.hasLegacyVM.Store(false)
+		extension.hasVM.Store(extension.VMCount() > 0)
 		extension.OnLog = nil
 		extension.recordWebComponent()
 		return err
 	}
+	extension.hasLegacyVM.Store(true)
 	extension.hasVM.Store(true)
 	return nil
 }
@@ -389,11 +465,13 @@ func (extension *Runtime) ReloadAndStore(ctx context.Context, code string, store
 	}
 	if err != nil {
 		extension.LuaState, extension.OnLog = previous, onLog
-		extension.hasVM.Store(previous != nil)
+		extension.hasLegacyVM.Store(previous != nil)
+		extension.hasVM.Store(extension.VMCount() > 0)
 		extension.recordWebComponent()
 		return err
 	}
-	extension.hasVM.Store(extension.LuaState != nil)
+	extension.hasLegacyVM.Store(extension.LuaState != nil)
+	extension.hasVM.Store(extension.VMCount() > 0)
 	return nil
 }
 
@@ -531,23 +609,32 @@ func (extension *Runtime) ShouldInterceptWebSocketMessage(message *marasiws.Mess
 	return extension.callHook(context.Background(), hookInterceptWebSocketMessage, "shouldInterceptWebSocketMessage", "wsmsg", message)
 }
 
-// CallWebSocketMessageHandler calls the `processWebSocketMessage` function in the Lua script,
-// passing the live WebSocket message to be processed by the extension.
+// CallWebSocketMessageHandler calls the WebSocket message hook in the Lua
+// runtime, passing the live WebSocket message to be processed by the extension.
 func (extension *Runtime) CallWebSocketMessageHandler(message *marasiws.Message) error {
+	if extension.Data != nil && extension.Data.IsPackage() {
+		return extension.callPackagedHook(context.Background(), domain.ExtensionHookWSMessage, "wsmsg", message)
+	}
 	_, err := extension.callHook(context.Background(), hookProcessWebSocketMessage, "processWebSocketMessage", "wsmsg", message)
 	return err
 }
 
-// CallResponseHandler calls the `processResponse` function in the Lua script,
+// CallResponseHandler calls the response hook in the Lua runtime,
 // passing the HTTP response to be processed by the extension.
 func (extension *Runtime) CallResponseHandler(res *http.Response) error {
+	if extension.Data != nil && extension.Data.IsPackage() {
+		return extension.callPackagedHook(responseContext(res), domain.ExtensionHookResponse, "res", res)
+	}
 	_, err := extension.callHook(responseContext(res), hookProcessResponse, "processResponse", "res", res)
 	return err
 }
 
-// CallRequestHandler calls the `processRequest` function in the Lua script,
+// CallRequestHandler calls the request hook in the Lua runtime,
 // passing the HTTP request to be processed by the extension.
 func (extension *Runtime) CallRequestHandler(req *Request) error {
+	if extension.Data != nil && extension.Data.IsPackage() {
+		return extension.callPackagedHook(req.Request.Context(), domain.ExtensionHookRequest, "req", req)
+	}
 	_, err := extension.callHook(req.Request.Context(), hookProcessRequest, "processRequest", "req", req)
 	return err
 }
@@ -635,30 +722,39 @@ func ExtensionWithLogHandler(handler func(log ExtensionLog) error) func(*Runtime
 // The new function captures the output and sends it to the extension's log,
 // making it visible in the Marasi UI.
 func RegisterCustomPrint(extension *Runtime) {
-	extension.LuaState.Register("print", func(l *lua.State) int {
-		n := l.Top()
-		parts := make([]string, 0, n)
+	l := extension.regLuaState()
+	fn := APIFunction{
+		Name:      "print",
+		Signature: "(...: any)",
+		Summary:   "Write the values, separated by tabs, to this extension's print log. Read the log with marasi extension logs.",
+		VM:        VMBoth,
+		Effect:    EffectLog,
+		Function: func(l *lua.State) int {
+			n := l.Top()
+			parts := make([]string, 0, n)
 
-		for i := 1; i <= n; i++ {
-			val := PrintValue(l, i)
-			if val == nil {
-				parts = append(parts, "nil")
-			} else {
-				parts = append(parts, fmt.Sprintf("%v", val))
+			for i := 1; i <= n; i++ {
+				val := PrintValue(l, i)
+				if val == nil {
+					parts = append(parts, "nil")
+				} else {
+					parts = append(parts, fmt.Sprintf("%v", val))
+				}
 			}
-		}
 
-		msg := strings.Join(parts, "\t")
-		entry := ExtensionLog{Time: time.Now(), Text: msg}
-		extension.logsMu.Lock()
-		extension.Logs = append(extension.Logs, entry)
-		extension.logsMu.Unlock()
-		if extension.OnLog != nil {
-			extension.OnLog(entry)
-		}
-		return 0
-	})
-	extension.recordGlobal(Entry{Name: "print", Signature: "(...: any)", Summary: "Write the values, separated by tabs, to this extension's print log. Read the log with marasi extension logs.", VM: VMBoth, Effect: EffectLog})
+			msg := strings.Join(parts, "\t")
+			entry := ExtensionLog{Time: time.Now(), Text: msg}
+			extension.logsMu.Lock()
+			extension.Logs = append(extension.Logs, entry)
+			extension.logsMu.Unlock()
+			if extension.OnLog != nil {
+				extension.OnLog(entry)
+			}
+			return 0
+		},
+	}
+	l.Register("print", wrapAPIFunction(extension.regVM, "global", fn))
+	extension.recordGlobal(Entry{Name: fn.Name, Signature: fn.Signature, Summary: fn.Summary, VM: fn.VM, Effect: fn.Effect})
 }
 
 func PrintValue(l *lua.State, index int) any {

@@ -137,9 +137,12 @@ func RegisterStreamMessageType(extension *Runtime) {
 	RegisterType(extension, streamMessageType, "A stream message of a streamed pair, such as one gRPC message, passed to processStreamMessage.", funcs, toString)
 }
 
-// CallStreamMessageHandler calls the `processStreamMessage` function in the
-// Lua script, passing the live stream message to be processed.
+// CallStreamMessageHandler calls the stream message hook in the Lua runtime,
+// passing the live stream message to be processed.
 func (extension *Runtime) CallStreamMessageHandler(message *stream.LiveMessage) error {
+	if extension.Data != nil && extension.Data.IsPackage() {
+		return extension.callPackagedHook(context.Background(), domain.ExtensionHookStreamMessage, streamMessageType, message)
+	}
 	_, err := extension.callHook(context.Background(), hookProcessStreamMessage, "processStreamMessage", streamMessageType, message)
 	return err
 }

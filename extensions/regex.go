@@ -12,7 +12,7 @@ import (
 const MaxRegexPatternBytes = 4 << 10
 
 func registerRegexLibrary(extension *Runtime) {
-	l := extension.LuaState
+	l := extension.regLuaState()
 	l.Global("marasi")
 
 	extension.newLibrary("marasi.regex", regexLibrary())

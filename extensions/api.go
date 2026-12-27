@@ -208,12 +208,25 @@ func openStandardLibraries(l *lua.State) {
 	}
 }
 
-// registerAPI adds Marasi's globals, types, and libraries to an extension's state.
+// registerAPI adds Marasi's globals, types, and libraries to a legacy extension's state.
 func registerAPI(extension *Runtime, proxy ProxyService) {
-	extension.LuaState.PushString(extension.Data.ID.String())
-	extension.LuaState.SetGlobal("extension_id")
+	l := extension.regLuaState()
+	l.PushString(extension.Data.ID.String())
+	l.SetGlobal("extension_id")
 	extension.recordGlobal(Entry{Name: "extension_id", Summary: "This extension's UUID, as a string."})
 
+	registerCommonAPI(extension, proxy, false)
+}
+
+// registerPackagedAPI adds Marasi's packaged Dual-VM types and libraries to vm's
+// state. It omits the mutable extension_id global and marasi:config(), exposes
+// read-only marasi.id(), and enforces APIFunction.Effect for readonly routes.
+func registerPackagedAPI(extension *Runtime, _ *vmInstance, proxy ProxyService) {
+	registerCommonAPI(extension, proxy, true)
+}
+
+func registerCommonAPI(extension *Runtime, proxy ProxyService, packaged bool) {
+	registerJSONSentinelMetatables(extension.regLuaState())
 	RegisterCustomPrint(extension)
 	RegisterRequestType(extension)
 	RegisterResponseType(extension)
@@ -225,8 +238,9 @@ func registerAPI(extension *Runtime, proxy ProxyService) {
 	RegisterRequestBuilderType(extension)
 	RegisterRegexType(extension)
 	RegisterScopeType(extension)
+	RegisterStateType(extension)
 
-	registerMarasiLibrary(extension, proxy)
+	registerMarasiLibrary(extension, proxy, packaged)
 }
 
 // standardLibraries lists the globals of a state that has only the standard
@@ -271,9 +285,12 @@ func (extension *Runtime) newLibrary(path string, functions []APIFunction) {
 		if err := ValidateAPIFunction(function); err != nil {
 			panic(fmt.Sprintf("registering %s:%s: %v", path, function.Name, err))
 		}
-		registry[i] = lua.RegistryFunction{Name: function.Name, Function: function.Function}
+		registry[i] = lua.RegistryFunction{
+			Name:     function.Name,
+			Function: wrapAPIFunction(extension.regVM, path, function),
+		}
 	}
-	lua.NewLibrary(extension.LuaState, registry)
+	lua.NewLibrary(extension.regLuaState(), registry)
 	if extension.reference != nil {
 		extension.reference.Libraries = append(extension.reference.Libraries, Library{Name: path, Functions: entries(functions)})
 	}

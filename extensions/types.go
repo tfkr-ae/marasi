@@ -31,13 +31,13 @@ var globalCallbackCounter uint64
 // It registers methods for the type and a `__tostring` metamethod, and records
 // them in the reference under summary. This is a generic helper for exposing Go types to Lua.
 func RegisterType(extension *Runtime, name, summary string, methods []APIFunction, toString func(l *lua.State) int) {
-	l := extension.LuaState
+	l := extension.regLuaState()
 	functions := make(map[string]lua.Function, len(methods))
 	for _, method := range methods {
 		if err := ValidateAPIFunction(method); err != nil {
 			panic(fmt.Sprintf("registering %s:%s: %v", name, method.Name, err))
 		}
-		functions[method.Name] = method.Function
+		functions[method.Name] = wrapAPIFunction(extension.regVM, name, method)
 	}
 	lua.NewMetaTable(l, name)
 	l.PushGoFunction(FunctionIndex(functions))
@@ -1606,12 +1606,12 @@ func RegisterRequestBuilderType(extension *Runtime) {
 			return 0
 		}
 
-		req, err := http.NewRequestWithContext(extension.executionContext, builder.method, builder.url.String(), strings.NewReader(builder.body))
+		req, err := http.NewRequestWithContext(extension.currentContext(l), builder.method, builder.url.String(), strings.NewReader(builder.body))
 		if err != nil {
 			lua.Errorf(l, "creating new request : %s", err.Error())
 			return 0
 		}
-		if err := builder.prepare(req, extension.Data.ID.String()); err != nil {
+		if err := builder.prepare(req, extension.currentInstallationID(l).String()); err != nil {
 			l.PushNil()
 			l.PushString(err.Error())
 			return 2
@@ -1654,14 +1654,18 @@ func RegisterRequestBuilderType(extension *Runtime) {
 			l.SetField(lua.RegistryIndex, callbackKey)
 		}
 
+		vm := vmFromLua(l)
 		ctx := extension.parentExecutionContext()
+		if vm != nil && vm.gen != nil && vm.gen.ctx != nil {
+			ctx = vm.gen.ctx
+		}
 		if ctx == nil {
 			ctx = context.Background()
 		}
 		// Built now, so later changes to the builder do not reach it.
 		req, err := http.NewRequestWithContext(ctx, builder.method, builder.url.String(), strings.NewReader(builder.body))
 		if err == nil {
-			err = builder.prepare(req, extension.Data.ID.String())
+			err = builder.prepare(req, extension.currentInstallationID(l).String())
 		}
 		client := builder.client
 		release := func() {}
@@ -1681,8 +1685,7 @@ func RegisterRequestBuilderType(extension *Runtime) {
 				defer resp.Body.Close()
 			}
 			if err == nil && callbackKey != "" {
-				// Read the body before taking Mu: every hook of the
-				// extension waits for Mu.
+				// Read the body before taking the VM lock.
 				bodyBytes, readErr := io.ReadAll(resp.Body)
 				if readErr != nil {
 					err = fmt.Errorf("reading body: %w", readErr)
@@ -1692,14 +1695,32 @@ func RegisterRequestBuilderType(extension *Runtime) {
 			}
 
 			if callbackKey != "" {
-				extension.Mu.Lock()
-				defer extension.Mu.Unlock()
-				// A Reload replaced the state that registered the
-				// callback: the source that asked for it is gone.
-				if ctx.Err() != nil || l != extension.LuaState {
-					return
+				if vm != nil {
+					unlock, lockErr := vm.lock.acquire(ctx, contextDone(vm.gen.ctx))
+					if lockErr != nil {
+						return
+					}
+					defer unlock()
+					if ctx.Err() != nil || extension.currentGeneration() != vm.gen {
+						return
+					}
+					budget := extension.routesBudget()
+					if vm.kind == VMHooks {
+						budget = extension.hooksBudget()
+					}
+					cbCtx, cbCancel := context.WithTimeout(ctx, budget)
+					defer cbCancel()
+					defer extension.beginVMExecution(cbCtx, vm, false)()
+				} else {
+					extension.Mu.Lock()
+					defer extension.Mu.Unlock()
+					// A Reload replaced the state that registered the
+					// callback: the source that asked for it is gone.
+					if ctx.Err() != nil || l != extension.LuaState {
+						return
+					}
+					defer extension.beginExecution(ctx)()
 				}
-				defer extension.beginExecution(ctx)()
 
 				top := l.Top()
 				defer l.SetTop(top)

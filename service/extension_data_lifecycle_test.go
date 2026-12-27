@@ -70,8 +70,8 @@ func TestExtensionDataFingerprintTamperingCloneAndSwap(t *testing.T) {
 
 		ext := installAndApproveTestPackage(t, server, map[string]string{
 			"manifest.json": `{"id":"tfkr/webhook","name":"Webhook","version":"1.0.0","permissions":["hooks:read"]}`,
-			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
-			"hooks.lua":     `function processRequest(req) end`,
+			"index.json":    `{"hooks":["request"],"routes":{}}`,
+			"hooks.lua":     `return { request = function(req) end }`,
 		})
 
 		// Create a document and an attachment through the control API.
@@ -191,8 +191,8 @@ func TestExtensionDataFingerprintTamperingCloneAndSwap(t *testing.T) {
 
 		ext := installAndApproveTestPackage(t, server, map[string]string{
 			"manifest.json": `{"id":"tfkr/exportable","name":"Exportable","version":"1.0.0","permissions":["hooks:read"]}`,
-			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
-			"hooks.lua":     `function processRequest(req) end`,
+			"index.json":    `{"hooks":["request"],"routes":{}}`,
+			"hooks.lua":     `return { request = function(req) end }`,
 		})
 		if resp := requestControlAPI(server, http.MethodPost, "/documents/extension/"+ext.ID.String(), `{"kind":"note","name":"n1","body":{"ok":true}}`); resp.Code != http.StatusOK {
 			t.Fatalf("creating doc: %d %s", resp.Code, resp.Body.String())
@@ -313,8 +313,8 @@ func TestExtensionDataFingerprintAutoRefresh(t *testing.T) {
 
 		ext := installAndApproveTestPackage(t, server, map[string]string{
 			"manifest.json": `{"id":"tfkr/writer","name":"Writer","version":"1.0.0","permissions":["hooks:read"]}`,
-			"index.json":    `{"hooks":[],"routes":{}}`,
-			"hooks.lua":     `function save_setting() marasi.settings:set({from_lua = true}) end`,
+			"index.json":    `{"hooks":[],"routes":{"save_setting":{}}}`,
+			"routes.lua":    `return { save_setting = function() marasi.settings:set({from_lua = true}) return { ok = true } end }`,
 		})
 
 		// 1. Create document -> reopen stays enabled.
@@ -375,7 +375,7 @@ func TestExtensionDataFingerprintAutoRefresh(t *testing.T) {
 		reopenAndAssertEnabled("after HTTP legacy settings", ext.ID)
 
 		// 8. Update legacy settings via Lua marasi.settings:set -> reopen stays enabled.
-		callResp := requestControlAPI(server, http.MethodPost, "/extension/"+ext.ID.String()+"/call", `{"function":"save_setting"}`)
+		callResp := requestControlAPI(server, http.MethodPost, "/extensions/"+ext.ID.String()+"/fn/save_setting", `{}`)
 		if callResp.Code != http.StatusOK {
 			t.Fatalf("call Lua save_setting: %d %s", callResp.Code, callResp.Body.String())
 		}
@@ -409,8 +409,8 @@ func TestExtensionDataFingerprintAutoRefresh(t *testing.T) {
 		// Case B: imported_data_changed extension — document write must NOT overwrite stored fingerprint!
 		ext := installAndApproveTestPackage(t, server, map[string]string{
 			"manifest.json": `{"id":"tfkr/tampered","name":"Tampered","version":"1.0.0","permissions":["hooks:read"]}`,
-			"index.json":    `{"hooks":[],"routes":{}}`,
-			"hooks.lua":     `function processRequest(req) end`,
+			"index.json":    `{"hooks":["request"],"routes":{}}`,
+			"hooks.lua":     `return { request = function(req) end }`,
 		})
 		if docResp := requestControlAPI(server, http.MethodPost, "/documents/extension/"+ext.ID.String(), `{"kind":"cfg","name":"c1","body":{"safe":true}}`); docResp.Code != http.StatusOK {
 			t.Fatalf("creating safe doc: %d %s", docResp.Code, docResp.Body.String())
@@ -466,8 +466,8 @@ func TestExtensionImportedDataSummary(t *testing.T) {
 
 		ext := installAndApproveTestPackage(t, server, map[string]string{
 			"manifest.json": `{"id":"tfkr/inspector","name":"Inspector","version":"1.0.0","permissions":["hooks:read"]}`,
-			"index.json":    `{"hooks":[],"routes":{}}`,
-			"hooks.lua":     `function processRequest(req) end`,
+			"index.json":    `{"hooks":["request"],"routes":{}}`,
+			"hooks.lua":     `return { request = function(req) end }`,
 		})
 
 		// When enabled, GET /extensions/{id} must omit imported_data.
@@ -575,13 +575,13 @@ func TestExtensionActivateClearData(t *testing.T) {
 
 		extA := installAndApproveTestPackage(t, server, map[string]string{
 			"manifest.json": `{"id":"tfkr/clear-me","name":"Clear Me","version":"1.0.0","permissions":["hooks:read"]}`,
-			"index.json":    `{"hooks":[],"routes":{}}`,
-			"hooks.lua":     `function processRequest(req) end`,
+			"index.json":    `{"hooks":["request"],"routes":{}}`,
+			"hooks.lua":     `return { request = function(req) end }`,
 		})
 		extB := installAndApproveTestPackage(t, server, map[string]string{
 			"manifest.json": `{"id":"tfkr/keep-me","name":"Keep Me","version":"1.0.0","permissions":["hooks:read"]}`,
-			"index.json":    `{"hooks":[],"routes":{}}`,
-			"hooks.lua":     `function processRequest(req) end`,
+			"index.json":    `{"hooks":["request"],"routes":{}}`,
+			"hooks.lua":     `return { request = function(req) end }`,
 		})
 
 		// Seed documents + attachment + legacy settings on extA, and a document on extB.
@@ -712,11 +712,14 @@ func TestExtensionDormantUninstall(t *testing.T) {
 
 		ext := installAndApproveTestPackage(t, server, map[string]string{
 			"manifest.json": `{"id":"tfkr/dormant","name":"Dormant Tool","version":"1.0.0","permissions":["hooks:read","scope:write"]}`,
-			"index.json":    `{"hooks":["startup"],"routes":{}}`,
-			"hooks.lua":     `function startup() marasi:scope():add_rule{action = "include", host = "example\\.com"} end`,
+			"index.json":    `{"hooks":[],"routes":{"add_rule":{}}}`,
+			"routes.lua":    `return { add_rule = function() marasi:scope():add_rule{action = "include", host = "example\\.com"} return { ok = true } end }`,
 			"lib/util.lua":  `return {}`,
 			"assets/app.js": `console.log("hi");`,
 		})
+		if addRuleResp := requestControlAPI(server, http.MethodPost, "/extensions/"+ext.ID.String()+"/fn/add_rule", `{}`); addRuleResp.Code != http.StatusOK {
+			t.Fatalf("add_rule: %d %s", addRuleResp.Code, addRuleResp.Body.String())
+		}
 
 		// Verify scope rule and extension_files exist before uninstall.
 		scopeBeforeResp := requestControlAPI(server, http.MethodGet, "/scope", "")
@@ -856,8 +859,8 @@ func TestExtensionFreshReinstallAndReattachFrom(t *testing.T) {
 
 		pkgZip := buildExtensionZip(t, map[string]string{
 			"manifest.json": `{"id":"tfkr/reattach","name":"Reattach Tool","version":"1.0.0","permissions":["hooks:read"]}`,
-			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
-			"hooks.lua":     `function processRequest(req) end`,
+			"index.json":    `{"hooks":["request"],"routes":{}}`,
+			"hooks.lua":     `return { request = function(req) end }`,
 			"lib/a.lua":     `return 1`,
 		})
 		if libResp := requestControlAPIBytes(server, http.MethodPost, "/extensions/library", pkgZip, map[string]string{"Content-Type": "application/zip"}); libResp.Code != http.StatusOK {

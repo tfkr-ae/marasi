@@ -2,9 +2,11 @@ package extensions
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"net/url"
 	"slices"
+	"sync/atomic"
 
 	"github.com/Shopify/go-lua"
 	"github.com/google/uuid"
@@ -13,15 +15,95 @@ import (
 )
 
 // registerMarasiLibrary registers the `marasi` global library and its sub-libraries
-// into the Lua state. This is the main entry point for exposing the proxy's
-// functionality to Lua scripts.
-func registerMarasiLibrary(extension *Runtime, proxy ProxyService) {
-	l := extension.LuaState
+// into the Lua state. When packaged is true, marasi:config() is omitted and the
+// global marasi table is wrapped in a read-only proxy so Lua cannot tamper with
+// marasi.id or host bindings.
+func registerMarasiLibrary(extension *Runtime, proxy ProxyService, packaged bool) {
+	l := extension.regLuaState()
 	funcs := []APIFunction{
+		{Name: "id", Signature: "() -> string", Summary: "Returns this extension installation's Go-bound UUID as a string.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
+			id := extension.currentInstallationID(l)
+			l.PushString(id.String())
+			return 1
+		}},
+		{Name: "state", Signature: "() -> state", Summary: "Returns the Go-owned ephemeral key-value state shared between this extension's Hooks VM and Routes VM.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
+			st := extension.currentState(l)
+			l.PushUserData(st)
+			lua.SetMetaTableNamed(l, "state")
+			return 1
+		}},
+		{Name: "emit", Signature: "(event: string, payload?: any)", Summary: "Emits a live-only extension event with an optional JSON-compatible payload.", VM: VMBoth, Effect: EffectEmit, Function: func(l *lua.State) int {
+			eventName := lua.CheckString(l, 2)
+			if eventName == "" {
+				lua.ArgumentError(l, 2, "event name must not be empty")
+				return 0
+			}
+			var payload any
+			if !l.IsNoneOrNil(3) {
+				var err error
+				payload, err = luaToJSONValue(l, 3, true)
+				if err != nil {
+					lua.ArgumentError(l, 3, err.Error())
+					return 0
+				}
+			}
+			if extension.OnEmit != nil {
+				if err := extension.OnEmit(eventName, payload); err != nil {
+					lua.Errorf(l, "%s", fmt.Sprintf("emitting event %q: %s", eventName, err.Error()))
+					return 0
+				}
+			}
+			return 0
+		}},
+		{Name: "empty_object", Signature: "() -> any", Summary: "Returns a sentinel value that serializes to JSON {} (since an empty Lua table {} serializes to []).", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
+			pushEmptyObjectSentinel(l)
+			return 1
+		}},
+		{Name: "bytes", Signature: "(data: string) -> any", Summary: "Wraps raw bytes as a JSON sentinel that encodes to a standard base64 string.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
+			argIdx := 1
+			if isMarasiSelf(l, 1) {
+				argIdx = 2
+			}
+			raw := lua.CheckString(l, argIdx)
+			pushBytesSentinel(l, []byte(raw))
+			return 1
+		}},
+		{Name: "error", Signature: "(code: string, message: string, status?: integer)", Summary: "Aborts the current extension route with a structured {error, message} HTTP refusal. status defaults to 400 and must be in 400..599 excluding 401.", VM: VMRoutes, Effect: EffectPure, Function: func(l *lua.State) int {
+			base := 1
+			if isMarasiSelf(l, 1) {
+				base = 2
+			}
+			code := lua.CheckString(l, base)
+			if code == "" {
+				lua.ArgumentError(l, base, "error code must not be empty")
+				return 0
+			}
+			message := lua.CheckString(l, base+1)
+			status := 400
+			if !l.IsNoneOrNil(base + 2) {
+				status = lua.CheckInteger(l, base+2)
+			}
+			if status < 400 || status > 599 || status == 401 {
+				lua.ArgumentError(l, base+2, "status must be between 400 and 599 and must not be 401")
+				return 0
+			}
+			routeErr := &RouteError{Code: code, Message: message, Status: status}
+			marker := fmt.Sprintf("[marasi.error:%d]", atomic.AddUint64(&routeErrorSeq, 1))
+			if vm := vmFromLua(l); vm != nil && vm.active != nil {
+				vm.active.routeErr = routeErr
+				vm.active.routeErrMarker = marker
+			}
+			l.PushString(fmt.Sprintf("%s %s", marker, routeErr.Error()))
+			l.Error()
+			return 0
+		}},
 		{Name: "log", Signature: "(message: string, level?: string)", Summary: "Writes a message to the proxy's log. level is \"INFO\" (the default), \"WARN\", or \"ERROR\".", VM: VMBoth, Effect: EffectLog, Function: func(l *lua.State) int {
 			message := lua.CheckString(l, 2)
 			level := lua.OptString(l, 3, "INFO")
-			if extID := GetExtensionID(l); extID != uuid.Nil {
+			if proxy == nil {
+				return 0
+			}
+			if extID := extension.currentInstallationID(l); extID != uuid.Nil {
 				err := proxy.WriteLog(level, message, core.LogWithExtensionID(extID))
 				if err != nil {
 					lua.Errorf(l, "writing log : %s", err.Error())
@@ -35,15 +117,6 @@ func registerMarasiLibrary(extension *Runtime, proxy ProxyService) {
 				}
 			}
 			return 0
-		}},
-		{Name: "config", Signature: "() -> string", Summary: "Returns the path to the proxy's configuration directory.", VM: VMBoth, Effect: EffectRead, Function: func(l *lua.State) int {
-			config, err := proxy.GetConfigDir()
-			if err != nil {
-				l.PushString("")
-				return 1
-			}
-			l.PushString(config)
-			return 1
 		}},
 		{Name: "scope", Signature: "() -> scope", Summary: "Returns the proxy's current scope.", VM: VMBoth, Permission: domain.PermissionScopeRead, Effect: EffectRead, Function: func(l *lua.State) int {
 			scope, err := proxy.GetScope()
@@ -104,7 +177,28 @@ func registerMarasiLibrary(extension *Runtime, proxy ProxyService) {
 		}},
 	}
 
+	if !packaged {
+		funcs = append(funcs, APIFunction{
+			Name:      "config",
+			Signature: "() -> string",
+			Summary:   "Returns the path to the proxy's configuration directory.",
+			VM:        VMBoth,
+			Effect:    EffectRead,
+			Function: func(l *lua.State) int {
+				config, err := proxy.GetConfigDir()
+				if err != nil {
+					l.PushString("")
+					return 1
+				}
+				l.PushString(config)
+				return 1
+			},
+		})
+	}
+
 	extension.newLibrary("marasi", funcs)
+	pushNullSentinel(l)
+	l.SetField(-2, "null")
 	l.SetGlobal("marasi")
 
 	registerSettingsLibrary(extension, proxy)
@@ -115,4 +209,35 @@ func registerMarasiLibrary(extension *Runtime, proxy ProxyService) {
 	registerRegexLibrary(extension)
 	registerRandomLibrary(extension)
 	registerRepoLibrary(extension, proxy)
+
+	if packaged {
+		// Wrap the global marasi table in a read-only proxy so Lua cannot
+		// overwrite marasi.id or inject/replace host functions.
+		l.Global("marasi")
+		backingKey := "marasi_backing_table"
+		l.PushValue(-1)
+		l.SetField(lua.RegistryIndex, backingKey)
+
+		l.NewTable() // proxy table
+		l.NewTable() // metatable
+		l.PushValue(-3)
+		l.SetField(-2, "__index")
+		l.PushGoFunction(func(l *lua.State) int {
+			lua.Errorf(l, "marasi table is read-only")
+			return 0
+		})
+		l.SetField(-2, "__newindex")
+		l.PushGoFunction(func(l *lua.State) int {
+			l.Global("next")
+			l.Field(lua.RegistryIndex, backingKey)
+			l.PushNil()
+			return 3
+		})
+		l.SetField(-2, "__pairs")
+		l.PushBoolean(false)
+		l.SetField(-2, "__metatable")
+		l.SetMetaTable(-2)
+		l.SetGlobal("marasi")
+		l.Pop(1) // pop backing table
+	}
 }

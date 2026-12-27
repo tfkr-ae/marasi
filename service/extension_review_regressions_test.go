@@ -344,13 +344,13 @@ func TestPhase2ReviewRegressions(t *testing.T) {
 
 		zipV1 := buildExtensionZip(t, map[string]string{
 			"manifest.json": `{"id":"tfkr/racy","name":"Racy V1","version":"1.0.0","permissions":["hooks:read"]}`,
-			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
-			"hooks.lua":     `function processRequest(req) end`,
+			"index.json":    `{"hooks":["request"],"routes":{}}`,
+			"hooks.lua":     `return { request = function(req) end }`,
 		})
 		zipV2 := buildExtensionZip(t, map[string]string{
 			"manifest.json": `{"id":"tfkr/racy","name":"Racy V2","version":"2.0.0","permissions":["hooks:read"]}`,
-			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
-			"hooks.lua":     `function processRequest(req) local _ = req:path() end`,
+			"index.json":    `{"hooks":["request"],"routes":{}}`,
+			"hooks.lua":     `return { request = function(req) local _ = req:path() end }`,
 		})
 
 		libV1Res := requestControlAPIBytes(server, http.MethodPost, "/extensions/library", zipV1, map[string]string{"Content-Type": "application/zip"})
@@ -438,8 +438,8 @@ func TestPhase2ReviewRegressions(t *testing.T) {
 
 		pkgZip := buildExtensionZip(t, map[string]string{
 			"manifest.json": `{"id":"tfkr/guarddel","name":"GuardDel","version":"1.0.0","permissions":["hooks:read"]}`,
-			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
-			"hooks.lua":     `function processRequest(req) end`,
+			"index.json":    `{"hooks":["request"],"routes":{}}`,
+			"hooks.lua":     `return { request = function(req) end }`,
 		})
 		instRes := requestControlAPIBytes(server, http.MethodPost, "/extensions", pkgZip, map[string]string{"Content-Type": "application/zip"})
 		if instRes.Code != http.StatusOK {

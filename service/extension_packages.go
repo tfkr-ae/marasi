@@ -303,6 +303,8 @@ func addExtensionPackageRoutes(mux routeMux, raw *http.ServeMux, projects *Proje
 		events.publish("extension.removed", summary)
 		writeJSON(w, r, http.StatusOK, summary)
 	})
+
+	addExtensionFnRoutes(raw, projects, runID, proxy)
 }
 
 func parseDeleteDataQuery(r *http.Request) (bool, error) {

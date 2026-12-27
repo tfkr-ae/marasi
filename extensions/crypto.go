@@ -19,7 +19,7 @@ import (
 )
 
 func registerCryptoLibrary(extension *Runtime) {
-	l := extension.LuaState
+	l := extension.regLuaState()
 	l.Global("marasi")
 
 	extension.newLibrary("marasi.crypto", cryptoLibrary())

@@ -8,7 +8,7 @@ import (
 )
 
 func registerRandomLibrary(extension *Runtime) {
-	l := extension.LuaState
+	l := extension.regLuaState()
 	l.Global("marasi")
 
 	extension.newLibrary("marasi.random", randomLibrary())

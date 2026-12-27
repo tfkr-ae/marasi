@@ -11,7 +11,7 @@ import (
 // This library provides access to the traffic repository for querying
 // request/response data.
 func registerRepoLibrary(extension *Runtime, proxy ProxyService) {
-	l := extension.LuaState
+	l := extension.regLuaState()
 	l.Global("marasi")
 
 	extension.newLibrary("marasi.repo", trafficLibrary(proxy))
