@@ -77,7 +77,7 @@ type webSocketMessageList struct {
 	Index      trafficIndex               `json:"index"`
 }
 
-func addWebSocketRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycle, proxy *marasi.Proxy) {
+func addWebSocketRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycle, runID func() string, proxy *marasi.Proxy) {
 	mux.HandleFunc("POST /websocket/{connection_id}/close", func(w http.ResponseWriter, r *http.Request) {
 		id, valid := parsePathID(w, r, "connection_id")
 		if !valid {
@@ -123,7 +123,7 @@ func addWebSocketRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 
 	// Inject can run extension callbacks that send through the proxy. Release first.
 	raw.HandleFunc("POST /websocket/{connection_id}/inject", func(w http.ResponseWriter, r *http.Request) {
-		release, admitted := admitProjectWork(projects, w, r)
+		release, admitted := admitProjectWork(projects, runID, w, r)
 		if !admitted {
 			return
 		}

@@ -75,7 +75,7 @@ type ProjectLifecycle struct {
 	opening       func(target string)
 	upgrading     func(target string, step db.MigrationStep)
 	openingFailed func(target string, err error)
-	opened        func(string)
+	opened        func(path string, generation uint64)
 	// waiting receives what a switch to the target project is still waiting
 	// for. waitReportDelay is how long a switch waits before it reports.
 	waiting         func(target string, waits []ProjectWait)
@@ -203,6 +203,10 @@ func (lifecycle *ProjectLifecycle) Open(ctx context.Context, target string) (err
 		return errors.Join(err, cleanupPreparedProject(path, true, resources, unlock))
 	}
 	defer unblock()
+	// Interrupt any launch or launch connection that started while waitForHandoff
+	// was draining earlier admitted handlers, now that admission is blocked.
+	lifecycle.proxy.InterruptLaunches()
+	lifecycle.proxy.CloseLaunchConnections(domain.LaunchConnectionReasonInterrupted)
 	if err := ctx.Err(); err != nil {
 		return errors.Join(err, cleanupPreparedProject(path, true, resources, unlock))
 	}
@@ -234,10 +238,10 @@ func (lifecycle *ProjectLifecycle) Open(ctx context.Context, target string) (err
 	}
 
 	lifecycle.proxy.SetProjectResources(resources)
-	lifecycle.gate.publish()
+	generation := lifecycle.gate.publish()
 	lifecycle.setOpen(targetProject)
 	if old != nil && lifecycle.opened != nil {
-		lifecycle.opened(path)
+		lifecycle.opened(path, generation)
 	}
 	if repository, ok := resources.Repository.(*eventLogRepository); ok {
 		repository.startPublishing()
@@ -413,10 +417,16 @@ func (lifecycle *ProjectLifecycle) reportWaits(target string) func() {
 	})
 }
 
-// Admit admits project-bound work and returns its matching release operation.
-func (lifecycle *ProjectLifecycle) Admit(ctx context.Context) (func(), error) {
-	release, _, err := lifecycle.gate.admit(ctx, false)
-	return release, err
+// Admit admits project-bound work and returns its matching release operation
+// and the open-project generation it runs in.
+func (lifecycle *ProjectLifecycle) Admit(ctx context.Context) (func(), uint64, error) {
+	return lifecycle.gate.admit(ctx, false)
+}
+
+// Generation returns the open project's current generation without blocking on
+// the project gate.
+func (lifecycle *ProjectLifecycle) Generation() uint64 {
+	return lifecycle.gate.currentGeneration()
 }
 
 // LocalStore returns the instance machine's local SQLite store (configDir/marasi.db),
@@ -932,14 +942,23 @@ func (gate *projectGate) seal(ctx context.Context) error {
 	return gate.drain(ctx, nil, true)
 }
 
-// publish starts the next generation and lifts the seal. Admission stays
-// blocked until unblock.
-func (gate *projectGate) publish() {
+// publish starts the next generation, lifts the seal, and returns the
+// published generation. Admission stays blocked until unblock.
+func (gate *projectGate) publish() uint64 {
 	gate.mu.Lock()
 	gate.generation++
+	generation := gate.generation
 	gate.sealed = false
 	gate.signal()
 	gate.mu.Unlock()
+	return generation
+}
+
+// currentGeneration returns the current published generation without blocking.
+func (gate *projectGate) currentGeneration() uint64 {
+	gate.mu.Lock()
+	defer gate.mu.Unlock()
+	return gate.generation
 }
 
 // idlePoll is how often drain rechecks an idle condition the gate is not

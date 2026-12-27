@@ -453,7 +453,7 @@ func TestTrafficIndexBuild(t *testing.T) {
 		if got := missingFromIndex(t, path); got != 249 {
 			t.Fatalf("\nwanted:\n249 pairs left after one batch\ngot:\n%d", got)
 		}
-		if got := nextIndexEvent(subscriber, 0); got != fmt.Sprintf("project.opened {\"project\":%q}", other) {
+		if got := nextIndexEvent(subscriber, 0); got != fmt.Sprintf("project.opened {\"project\":%q,\"project_token\":\"%s.2\"}", other, server.RunID()) {
 			t.Fatalf("\nwanted:\nproject.opened only\ngot:\n%q", got)
 		}
 		if got := nextIndexEvent(subscriber, 0); got != "" {
@@ -462,7 +462,7 @@ func TestTrafficIndexBuild(t *testing.T) {
 
 		pacer.release()
 		openProjectPath(t, lifecycle, path)
-		if got := nextIndexEvent(subscriber, 0); got != fmt.Sprintf("project.opened {\"project\":%q}", path) {
+		if got := nextIndexEvent(subscriber, 0); got != fmt.Sprintf("project.opened {\"project\":%q,\"project_token\":\"%s.3\"}", path, server.RunID()) {
 			t.Fatalf("\nwanted:\nproject.opened\ngot:\n%q", got)
 		}
 		want := fmt.Sprintf("traffic.index_complete {\"project\":%q}", path)

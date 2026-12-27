@@ -183,7 +183,7 @@ func NewServer(proxy *marasi.Proxy, listener ListenerLifecycle, projects *Projec
 		server.Close()
 		stop()
 	}
-	addRoutes(mux, projects, proxy, chrome, events, server.serveStatus, server.serveRestart, server.exit)
+	addRoutes(mux, projects, server.RunID, proxy, chrome, events, server.serveStatus, server.serveRestart, server.exit)
 	listenerMux := http.NewServeMux()
 	listenerMux.HandleFunc("/status", server.serveListenerStatus)
 	listenerMux.HandleFunc("/start", server.serveListenerStart)
@@ -197,11 +197,11 @@ func NewServer(proxy *marasi.Proxy, listener ListenerLifecycle, projects *Projec
 	projectMux.HandleFunc("/rename", server.serveProjectRename)
 	projectMux.HandleFunc("/duplicate", server.serveProjectDuplicate)
 	projectMux.HandleFunc("/delete", server.serveProjectDelete)
-	admittingMux{ServeMux: projectMux, projects: projects}.HandleFunc("/export", server.serveProjectExport)
+	admittingMux{ServeMux: projectMux, projects: projects, runID: server.RunID}.HandleFunc("/export", server.serveProjectExport)
 	mux.Handle("/project/", http.StripPrefix("/project", projectMux))
 	mux.HandleFunc("/events", server.serveEvents)
 	addUpdateRoutes(mux, server)
-	addUpstreamProxyRoutes(mux, admittingMux{ServeMux: mux, projects: projects}, upstreamProxies)
+	addUpstreamProxyRoutes(mux, admittingMux{ServeMux: mux, projects: projects, runID: server.RunID}, upstreamProxies)
 	addExtensionLibraryRoutes(mux, localStore)
 	return server
 }
@@ -437,8 +437,10 @@ func (s *Server) serveStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	project := s.project
+	var generation uint64
 	if s.projects != nil {
 		project = s.projects.Path()
+		generation = s.projects.Generation()
 	}
 	if project == "" {
 		writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
@@ -473,6 +475,8 @@ func (s *Server) serveStatus(w http.ResponseWriter, r *http.Request) {
 		OS string `json:"os"`
 		// RunID identifies this process and changes on every start.
 		RunID string `json:"run_id"`
+		// ProjectToken identifies this process and the open project's generation.
+		ProjectToken string `json:"project_token"`
 	}{
 		Status:                  "running",
 		Version:                 s.version,
@@ -487,6 +491,7 @@ func (s *Server) serveStatus(w http.ResponseWriter, r *http.Request) {
 		ControlListener:         s.controlListenerAddress(),
 		OS:                      runtime.GOOS,
 		RunID:                   s.runID,
+		ProjectToken:            formatProjectToken(s.runID, generation),
 	})
 }
 

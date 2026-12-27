@@ -447,6 +447,8 @@ func writeServiceStatusHuman(body []byte, stdout io.Writer) error {
 		OS *string `json:"os"`
 		// RunID is absent from instances older than the run id.
 		RunID *string `json:"run_id"`
+		// ProjectToken is absent from instances older than project generation tokens.
+		ProjectToken *string `json:"project_token"`
 	}
 	if err := json.Unmarshal(body, &status); err != nil {
 		return fmt.Errorf("decoding service status: %w", err)
@@ -530,6 +532,9 @@ func writeServiceStatusHuman(body []byte, stdout io.Writer) error {
 	}
 	if status.RunID != nil {
 		fmt.Fprintf(&output, "run id: %s\n", *status.RunID)
+	}
+	if status.ProjectToken != nil {
+		fmt.Fprintf(&output, "project token: %s\n", *status.ProjectToken)
 	}
 	if _, err := io.WriteString(stdout, output.String()); err != nil {
 		return fmt.Errorf("writing service status: %w", err)

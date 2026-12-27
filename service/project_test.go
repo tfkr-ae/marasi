@@ -595,7 +595,7 @@ end`, holdURL)
 		if err := lifecycle.Open(context.Background(), oldPath); err != nil {
 			t.Fatalf("opening old project: %v", err)
 		}
-		release, err := lifecycle.Admit(context.Background())
+		release, _, err := lifecycle.Admit(context.Background())
 		if err != nil {
 			t.Fatalf("admitting work: %v", err)
 		}
@@ -632,7 +632,7 @@ end`, holdURL)
 		if err := lifecycle.Open(context.Background(), oldPath); err != nil {
 			t.Fatalf("opening old project: %v", err)
 		}
-		releaseOld, err := lifecycle.Admit(context.Background())
+		releaseOld, _, err := lifecycle.Admit(context.Background())
 		if err != nil {
 			t.Fatalf("admitting old work: %v", err)
 		}
@@ -652,7 +652,7 @@ end`, holdURL)
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 		defer cancel()
-		if _, err := lifecycle.Admit(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		if _, _, err := lifecycle.Admit(ctx); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("\nwanted:\nnew work blocked\ngot:\n%v", err)
 		}
 		releaseOld()
@@ -662,7 +662,7 @@ end`, holdURL)
 		if lifecycle.Path() != target {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%s", target, lifecycle.Path())
 		}
-		releaseNew, err := lifecycle.Admit(context.Background())
+		releaseNew, _, err := lifecycle.Admit(context.Background())
 		if err != nil {
 			t.Fatalf("admitting new work: %v", err)
 		}
@@ -676,7 +676,7 @@ end`, holdURL)
 		if err := lifecycle.Open(context.Background(), oldPath); err != nil {
 			t.Fatalf("opening old project: %v", err)
 		}
-		releaseOld, err := lifecycle.Admit(context.Background())
+		releaseOld, _, err := lifecycle.Admit(context.Background())
 		if err != nil {
 			t.Fatalf("admitting extension execution: %v", err)
 		}
@@ -712,7 +712,7 @@ end`, holdURL)
 
 		plain, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 		defer cancel()
-		if _, err := lifecycle.Admit(plain); !errors.Is(err, context.DeadlineExceeded) {
+		if _, _, err := lifecycle.Admit(plain); !errors.Is(err, context.DeadlineExceeded) {
 			releaseOld()
 			t.Fatalf("\nwanted:\nnew work to wait after extension execution\ngot:\n%v", err)
 		}

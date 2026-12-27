@@ -257,7 +257,7 @@ func addGlobalScopeRoutes(mux *http.ServeMux, proxy *marasi.Proxy, projects *Pro
 	}
 	// apply brings the open project's copies of ids up to date.
 	apply := func(r *http.Request, g *globalScope, ids ...string) error {
-		release, err := projects.Admit(r.Context())
+		release, _, err := projects.Admit(r.Context())
 		if err != nil {
 			return err
 		}

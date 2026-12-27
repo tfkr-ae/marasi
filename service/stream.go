@@ -65,12 +65,12 @@ func streamMessageFromDomain(message domain.StreamMessage) streamMessageResponse
 	}
 }
 
-func addStreamRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycle, proxy *marasi.Proxy) {
+func addStreamRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycle, runID func() string, proxy *marasi.Proxy) {
 	// Inject runs the hooks and may be held in Checkpoint, which a project
 	// switch waits for, so the project's admission is released first, as
 	// for a WebSocket injection.
 	raw.HandleFunc("POST /stream/{pair_id}/inject", func(w http.ResponseWriter, r *http.Request) {
-		release, admitted := admitProjectWork(projects, w, r)
+		release, admitted := admitProjectWork(projects, runID, w, r)
 		if !admitted {
 			return
 		}
@@ -95,7 +95,7 @@ func addStreamRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycl
 			if errors.Is(err, marasi.ErrStreamedPairNotFound) {
 				// The answer looks the pair up in the open project,
 				// which a switch may be replacing.
-				release, admitted := admitProjectWork(projects, w, r)
+				release, admitted := admitProjectWork(projects, runID, w, r)
 				if !admitted {
 					return
 				}

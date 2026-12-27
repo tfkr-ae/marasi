@@ -638,9 +638,12 @@ func hostNamesBound(host string, bound net.IP) hostMatch {
 // keep; browsers cache a preflight per URL. If-Match is allowed and ETag is
 // exposed for optimistic concurrency on document writes
 // (docs/adr/2026-12-27-document-updates-use-revision-preconditions-and-metadata-events.md).
+// X-Marasi-Project-Token and X-Marasi-Extension-Token are allowed for optional
+// project-generation and extension precondition checks
+// (docs/adr/2026-12-27-control-api-enforces-optional-generation-and-extension-tokens.md).
 const (
 	controlAllowedMethods  = "GET, POST, PUT, DELETE"
-	controlAllowedHeaders  = "Authorization, Content-Type, If-Match"
+	controlAllowedHeaders  = "Authorization, Content-Type, If-Match, X-Marasi-Project-Token, X-Marasi-Extension-Token"
 	controlExposedHeaders  = "ETag"
 	controlPreflightMaxAge = "600"
 )

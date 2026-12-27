@@ -43,8 +43,11 @@ type launchConnectionClosed struct {
 
 var errInvalidLaunchConnectionRequest = errors.New("invalid launch connection request")
 
-func addLaunchConnectionRoutes(raw *http.ServeMux, proxy *marasi.Proxy) {
+func addLaunchConnectionRoutes(raw *http.ServeMux, projects *ProjectLifecycle, runID func() string, proxy *marasi.Proxy) {
 	raw.HandleFunc("POST /launch/connection", func(w http.ResponseWriter, r *http.Request) {
+		if !checkOpenProjectToken(projects, runID, w, r) {
+			return
+		}
 		options, err := decodeLaunchConnectionOpen(r)
 		if err != nil {
 			writeRefusal(w, r, http.StatusBadRequest, "invalid_launch_connection_request", err.Error())
@@ -63,6 +66,9 @@ func addLaunchConnectionRoutes(raw *http.ServeMux, proxy *marasi.Proxy) {
 	})
 
 	raw.HandleFunc("GET /launch/connection", func(w http.ResponseWriter, r *http.Request) {
+		if !checkOpenProjectToken(projects, runID, w, r) {
+			return
+		}
 		conns := proxy.LaunchConnections()
 		items := make([]launchConnectionRecord, 0, len(conns))
 		for _, conn := range conns {
@@ -72,6 +78,9 @@ func addLaunchConnectionRoutes(raw *http.ServeMux, proxy *marasi.Proxy) {
 	})
 
 	raw.HandleFunc("GET /launch/connection/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if !checkOpenProjectToken(projects, runID, w, r) {
+			return
+		}
 		id, err := uuid.Parse(r.PathValue("id"))
 		if err != nil {
 			writeRefusal(w, r, http.StatusBadRequest, "bad_request", "launch connection id must be a UUID")
@@ -90,6 +99,9 @@ func addLaunchConnectionRoutes(raw *http.ServeMux, proxy *marasi.Proxy) {
 	})
 
 	raw.HandleFunc("POST /launch/connection/{id}/close", func(w http.ResponseWriter, r *http.Request) {
+		if !checkOpenProjectToken(projects, runID, w, r) {
+			return
+		}
 		id, err := uuid.Parse(r.PathValue("id"))
 		if err != nil {
 			writeRefusal(w, r, http.StatusBadRequest, "bad_request", "launch connection id must be a UUID")

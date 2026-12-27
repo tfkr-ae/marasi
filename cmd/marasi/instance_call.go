@@ -56,6 +56,9 @@ func dialInstanceWithHeaders(ctx context.Context, target instanceEndpoint, metho
 			request.Header.Add(name, value)
 		}
 	}
+	if projectToken != "" && request.Header.Get("X-Marasi-Project-Token") == "" {
+		request.Header.Set("X-Marasi-Project-Token", projectToken)
+	}
 	if body != nil {
 		if contentType == "" {
 			contentType = "application/json"

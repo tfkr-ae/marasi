@@ -23,6 +23,11 @@ func TestRejectInstanceStatusExplainsRefusals(t *testing.T) {
 			response: instanceResponse{StatusCode: http.StatusNotFound, Status: "404 Not Found", Body: []byte(`{"error":"not_found"}`)},
 			want:     "creating finding: 404 Not Found",
 		},
+		{
+			name:     "should show a 409 project_changed refusal in human mode",
+			response: instanceResponse{StatusCode: http.StatusConflict, Status: "409 Conflict", Body: []byte(`{"error":"project_changed","message":"open project does not match X-Marasi-Project-Token"}`)},
+			want:     "creating finding: project_changed: open project does not match X-Marasi-Project-Token",
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

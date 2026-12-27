@@ -105,8 +105,16 @@ type checkpointFlags struct {
 
 var errInvalidCheckpointRequest = errors.New("invalid checkpoint request")
 
-func addCheckpointRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster) {
-	mux.HandleFunc("GET /checkpoint", func(w http.ResponseWriter, r *http.Request) {
+func addCheckpointRoutes(mux routeMux, projects *ProjectLifecycle, runID func() string, proxy *marasi.Proxy, events *eventBroadcaster) {
+	handle := func(pattern string, handler func(http.ResponseWriter, *http.Request)) {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			if !checkOpenProjectToken(projects, runID, w, r) {
+				return
+			}
+			handler(w, r)
+		})
+	}
+	handle("GET /checkpoint", func(w http.ResponseWriter, r *http.Request) {
 		kind, err := parseCheckpointKind(r)
 		if err != nil {
 			writeErrorCode(w, r, http.StatusBadRequest, "invalid_checkpoint_request")
@@ -115,7 +123,7 @@ func addCheckpointRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadca
 		writeJSON(w, r, http.StatusOK, getCheckpointList(proxy, kind))
 	})
 
-	mux.HandleFunc("GET /checkpoint/{id}", func(w http.ResponseWriter, r *http.Request) {
+	handle("GET /checkpoint/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
@@ -145,7 +153,7 @@ func addCheckpointRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadca
 		writeJSON(w, r, http.StatusOK, checkpointItemFromDomain(item))
 	})
 
-	mux.HandleFunc("POST /checkpoint/{id}/forward", func(w http.ResponseWriter, r *http.Request) {
+	handle("POST /checkpoint/{id}/forward", func(w http.ResponseWriter, r *http.Request) {
 		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
@@ -168,7 +176,7 @@ func addCheckpointRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadca
 		writeJSON(w, r, http.StatusOK, getCheckpointList(proxy, ""))
 	})
 
-	mux.HandleFunc("POST /checkpoint/{id}/drop", func(w http.ResponseWriter, r *http.Request) {
+	handle("POST /checkpoint/{id}/drop", func(w http.ResponseWriter, r *http.Request) {
 		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
@@ -198,25 +206,25 @@ func addCheckpointRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadca
 		writeJSON(w, r, http.StatusOK, getCheckpointList(proxy, ""))
 	})
 
-	mux.HandleFunc("POST /checkpoint/forward", func(w http.ResponseWriter, r *http.Request) {
+	handle("POST /checkpoint/forward", func(w http.ResponseWriter, r *http.Request) {
 		serveCheckpointBulk(w, r, proxy, events, "checkpoint.forwarded", checkpointForwarded, func(id uuid.UUID) error {
 			return proxy.ForwardCheckpoint(id, marasi.CheckpointForward{})
 		})
 	})
 
-	mux.HandleFunc("POST /checkpoint/drop", func(w http.ResponseWriter, r *http.Request) {
+	handle("POST /checkpoint/drop", func(w http.ResponseWriter, r *http.Request) {
 		serveCheckpointBulk(w, r, proxy, events, "checkpoint.dropped", checkpointDropped, proxy.DropCheckpoint)
 	})
 
-	mux.HandleFunc("POST /checkpoint/intercept", func(w http.ResponseWriter, r *http.Request) {
+	handle("POST /checkpoint/intercept", func(w http.ResponseWriter, r *http.Request) {
 		serveCheckpointFlag(w, r, proxy, events, "intercept", proxy.GetIntercept, proxy.SetIntercept)
 	})
 
-	mux.HandleFunc("POST /checkpoint/websocket-intercept", func(w http.ResponseWriter, r *http.Request) {
+	handle("POST /checkpoint/websocket-intercept", func(w http.ResponseWriter, r *http.Request) {
 		serveCheckpointFlag(w, r, proxy, events, "websocket_intercept", proxy.GetWebSocketIntercept, proxy.SetWebSocketIntercept)
 	})
 
-	mux.HandleFunc("POST /checkpoint/stream-intercept", func(w http.ResponseWriter, r *http.Request) {
+	handle("POST /checkpoint/stream-intercept", func(w http.ResponseWriter, r *http.Request) {
 		serveCheckpointFlag(w, r, proxy, events, "stream_intercept", proxy.GetStreamIntercept, proxy.SetStreamIntercept)
 	})
 }
