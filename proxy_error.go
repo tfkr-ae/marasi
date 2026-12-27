@@ -8,6 +8,7 @@ import (
 	"net/http"
 
 	"github.com/google/uuid"
+	"github.com/tfkr-ae/marasi/core"
 )
 
 // proxyErrorMetadataKey is the metadata field that holds the cause of a proxy
@@ -17,6 +18,10 @@ const proxyErrorMetadataKey = "proxy_error"
 // errLoop is the cause of the proxy error response to a request that would
 // loop back to the proxy listener.
 var errLoop = errors.New("the request loops back to the proxy listener")
+
+// errExtensionChainDepth is the cause when an extension-originated request
+// exceeds the maximum causal sender chain depth.
+var errExtensionChainDepth = fmt.Errorf("extension request chain depth exceeds maximum of %d", core.MaxExtensionChainDepth)
 
 // respondWithProxyError answers pair with a proxy error response: a plain-text
 // status response giving cause, which Marasi made because it could not get a

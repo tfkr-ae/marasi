@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/tfkr-ae/marasi/core"
 	"golang.org/x/net/http2"
 )
 
@@ -43,6 +44,9 @@ func (c *h1Conn) dialPriorKnowledgeOrigin(ctx context.Context, target string) *h
 	addr := target
 	if override, ok := proxy.waypointOverride(addr); ok {
 		addr = override
+	}
+	if c.extensionOrigin {
+		ctx = core.WithExtensionOrigin(ctx)
 	}
 	ctx, cancel := context.WithTimeout(ctx, tlsHandshakeTimeout)
 	defer cancel()

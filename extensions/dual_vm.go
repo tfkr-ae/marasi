@@ -11,6 +11,7 @@ import (
 
 	"github.com/Shopify/go-lua"
 	"github.com/google/uuid"
+	"github.com/tfkr-ae/marasi/core"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
@@ -23,6 +24,9 @@ const (
 	DefaultRoutesBudget = 30 * time.Second
 	// DefaultRoutesMaxWaiters caps queued callers waiting for a busy Routes VM.
 	DefaultRoutesMaxWaiters = 16
+	// MaxConcurrentAsyncRequests caps concurrent in-flight send_async requests
+	// per Extension across its Hooks and Routes VMs.
+	MaxConcurrentAsyncRequests = 32
 
 	hooksExportsRegistryKey  = "marasi_hooks_exports"
 	routesExportsRegistryKey = "marasi_routes_exports"
@@ -122,6 +126,7 @@ type ExecutionContext struct {
 	ReadOnly           bool
 	Context            context.Context
 	State              *ExtensionState
+	SenderChain        []uuid.UUID
 	interrupted        bool
 	routeErr           *RouteError
 	routeErrMarker     string
@@ -261,6 +266,7 @@ type vmGeneration struct {
 	routesVM        *vmInstance
 	routesMeta      map[string]domain.ExtensionIndexRoute
 	state           *ExtensionState
+	asyncInFlight   atomic.Int32
 }
 
 func (g *vmGeneration) teardown() {
@@ -847,6 +853,7 @@ func (extension *Runtime) beginVMExecution(ctx context.Context, vm *vmInstance, 
 		ReadOnly:           readOnly,
 		Context:            runCtx,
 		State:              vm.gen.state,
+		SenderChain:        core.ExtensionChainFromContext(ctx),
 	}
 
 	release := func() {}

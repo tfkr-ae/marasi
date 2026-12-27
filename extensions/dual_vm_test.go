@@ -719,11 +719,11 @@ return {
 	},
 	ro_net_send = {
 		readonly = true,
-		handler = function() marasi:builder():set_method("GET"):set_url("` + origin.URL + `"):send() end,
+		handler = function() marasi:request_builder():set_method("GET"):set_url("` + origin.URL + `"):send() end,
 	},
 	ro_net_async = {
 		readonly = true,
-		handler = function() marasi:builder():set_method("GET"):set_url("` + origin.URL + `"):send_async() end,
+		handler = function() marasi:request_builder():set_method("GET"):set_url("` + origin.URL + `"):send_async() end,
 	},
 }
 `),

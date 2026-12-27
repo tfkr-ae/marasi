@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -35,6 +36,11 @@ type Pair struct {
 	// ExtensionID is the extension that sent the request, or uuid.Nil. That
 	// extension's hooks do not run on its own pair.
 	ExtensionID uuid.UUID
+	// ExtensionChain is the causal chain of extension installation UUIDs that
+	// originated this pair (oldest first, ending with ExtensionID). Hooks skip
+	// every extension already in ExtensionChain, and requests whose chain depth
+	// exceeds core.MaxExtensionChainDepth (4) are refused.
+	ExtensionChain []uuid.UUID
 	// OutOfScope is set when the pair is out of scope (GLOSSARY Out of
 	// scope): by the scope decision (ScopeRequestModifier), or because an
 	// extension's processRequest skipped it, which narrows scope. It goes on
@@ -167,6 +173,36 @@ func (pair *Pair) Context() context.Context {
 		return context.Background()
 	}
 	return pair.ctx
+}
+
+// isExtensionOriginated reports whether pair was originated by an extension.
+func (pair *Pair) isExtensionOriginated() bool {
+	return pair != nil && (pair.ExtensionID != uuid.Nil || len(pair.ExtensionChain) > 0)
+}
+
+// effectiveExtensionChain returns a detached copy of pair's causal sender
+// chain, ensuring pair.ExtensionID is included when non-nil.
+func (pair *Pair) effectiveExtensionChain() []uuid.UUID {
+	if pair == nil {
+		return nil
+	}
+	chain := slices.Clone(pair.ExtensionChain)
+	if pair.ExtensionID != uuid.Nil && !slices.Contains(chain, pair.ExtensionID) {
+		chain = append(chain, pair.ExtensionID)
+	}
+	return chain
+}
+
+// hasExtensionInChain reports whether extID is the sending extension or appears
+// anywhere in pair.ExtensionChain.
+func (pair *Pair) hasExtensionInChain(extID uuid.UUID) bool {
+	if pair == nil || extID == uuid.Nil {
+		return false
+	}
+	if pair.ExtensionID == extID {
+		return true
+	}
+	return slices.Contains(pair.ExtensionChain, extID)
 }
 
 // control is how a modifier ended a chain.

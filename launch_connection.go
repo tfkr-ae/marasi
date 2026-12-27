@@ -77,9 +77,10 @@ type pinnedLaunchKey struct{}
 // so user-supplied Proxy-Authorization or X-Marasi-Metadata headers cannot
 // interfere with internal launch auth or reachability.
 type pinnedLaunchMeta struct {
-	launchID    uuid.UUID
-	extensionID uuid.UUID
-	metadata    map[string]any
+	launchID       uuid.UUID
+	extensionID    uuid.UUID
+	extensionChain []uuid.UUID
+	metadata       map[string]any
 }
 
 func withPinnedLaunch(ctx context.Context, meta *pinnedLaunchMeta) context.Context {

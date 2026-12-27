@@ -133,6 +133,17 @@ func (proxy *Proxy) startLaunch(options domain.LaunchOptions) (*launchEntry, err
 	if options.LaunchpadID == uuid.Nil {
 		return nil, errors.New("parsing launchpad id: launchpad id is required")
 	}
+	extChain := slices.Clone(options.ExtensionChain)
+	if options.ExtensionID != uuid.Nil && !slices.Contains(extChain, options.ExtensionID) {
+		extChain = append(extChain, options.ExtensionID)
+	}
+	if len(extChain) > core.MaxExtensionChainDepth {
+		return nil, errExtensionChainDepth
+	}
+	options.ExtensionChain = extChain
+	if options.ExtensionID == uuid.Nil && len(extChain) > 0 {
+		options.ExtensionID = extChain[len(extChain)-1]
+	}
 	mode := options.Mode
 	if mode == "" {
 		mode = domain.LaunchModeNormal
@@ -185,6 +196,9 @@ func (proxy *Proxy) startLaunch(options domain.LaunchOptions) (*launchEntry, err
 	if options.ExtensionID != uuid.Nil {
 		headerMetadata["marasi_extension_id"] = options.ExtensionID.String()
 		internal = append(internal, [2]string{extensionIDHeader, options.ExtensionID.String()})
+	}
+	if formatted := core.FormatExtensionChain(options.ExtensionChain); formatted != "" {
+		internal = append(internal, [2]string{core.ExtensionChainHeader, formatted})
 	}
 	if len(headerMetadata) > 0 {
 		encoded, err := json.Marshal(headerMetadata)

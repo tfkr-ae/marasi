@@ -53,9 +53,10 @@ func (proxy *Proxy) startNormalConnectionLaunch(options domain.LaunchOptions) (*
 		headerMetadata["websocket.held_by"] = "launchpad"
 	}
 	pinned := &pinnedLaunchMeta{
-		launchID:    entry.launch.ID,
-		extensionID: options.ExtensionID,
-		metadata:    headerMetadata,
+		launchID:       entry.launch.ID,
+		extensionID:    options.ExtensionID,
+		extensionChain: options.ExtensionChain,
+		metadata:       headerMetadata,
 	}
 
 	if proxy.OnLaunchStarted != nil {

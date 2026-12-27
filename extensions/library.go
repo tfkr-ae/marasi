@@ -166,56 +166,19 @@ func registerMarasiLibrary(extension *Runtime, proxy ProxyService, packaged bool
 			lua.SetMetaTableNamed(l, "scope")
 			return 1
 		}},
-		{Name: "builder", Signature: "(request?: req) -> RequestBuilder", Summary: "Creates a new request builder.", VM: VMBoth, Permission: domain.PermissionNetwork, Effect: EffectPure, Function: func(l *lua.State) int {
-			nargs := l.Top()
-			client, err := proxy.GetClient()
-
-			if err == nil {
-				builder := NewRequestBuilder(client)
-
-				if nargs >= 2 {
-					if hookReq, ok := tryRequestHandle(l, 2); ok {
-						req := hookReq.Request
-						builder.method = req.Method
-
-						if req.URL != nil {
-							u := *req.URL
-							builder.url = &u
-						} else {
-							builder.url = &url.URL{}
-						}
-
-						for name, values := range req.Header {
-							builder.headers[name] = slices.Clone(values)
-						}
-
-						builder.takeCookies()
-
-						if req.Body != nil {
-							bodyBytes, err := io.ReadAll(req.Body)
-							if err != nil {
-								lua.Errorf(l, "reading request body : %s", err.Error())
-								return 0
-							}
-							builder.body = string(bodyBytes)
-							req.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
-						}
-					} else {
-						lua.ArgumentError(l, 2, "expected request object")
-						return 0
-					}
-				}
-
-				l.PushUserData(builder)
-				lua.SetMetaTableNamed(l, "RequestBuilder")
-				return 1
-			}
-			lua.Errorf(l, "getting marasi client : %s", err.Error())
-			return 0
-		}},
+		{Name: "request_builder", Signature: "(request?: req) -> RequestBuilder", Summary: "Creates a new request builder, optionally cloned from an in-flight request.", VM: VMBoth, Permission: domain.PermissionNetwork, Effect: EffectNetwork, Function: newRequestBuilderLua(proxy)},
 	}
 
 	if !packaged {
+		funcs = append(funcs, APIFunction{
+			Name:       "builder",
+			Signature:  "(request?: req) -> RequestBuilder",
+			Summary:    "Creates a new request builder.",
+			VM:         VMBoth,
+			Permission: domain.PermissionNetwork,
+			Effect:     EffectNetwork,
+			Function:   newRequestBuilderLua(proxy),
+		})
 		funcs = append(funcs, APIFunction{
 			Name:      "config",
 			Signature: "() -> string",
@@ -281,5 +244,52 @@ func registerMarasiLibrary(extension *Runtime, proxy ProxyService, packaged bool
 		l.SetMetaTable(-2)
 		l.SetGlobal("marasi")
 		l.Pop(1) // pop backing table
+	}
+}
+
+func newRequestBuilderLua(proxy ProxyService) lua.Function {
+	return func(l *lua.State) int {
+		client, err := proxy.GetClient()
+		if err != nil {
+			lua.Errorf(l, "getting marasi client : %s", err.Error())
+			return 0
+		}
+		builder := NewRequestBuilder(client)
+		if !l.IsNoneOrNil(2) {
+			hookReq, ok := tryRequestHandle(l, 2)
+			if !ok {
+				lua.ArgumentError(l, 2, "expected request object")
+				return 0
+			}
+			req := hookReq.Request
+			builder.method = req.Method
+
+			if req.URL != nil {
+				u := *req.URL
+				builder.url = &u
+			} else {
+				builder.url = &url.URL{}
+			}
+
+			for name, values := range req.Header {
+				builder.headers[name] = slices.Clone(values)
+			}
+
+			builder.takeCookies()
+
+			if req.Body != nil {
+				bodyBytes, err := io.ReadAll(req.Body)
+				if err != nil {
+					lua.Errorf(l, "reading request body : %s", err.Error())
+					return 0
+				}
+				builder.body = string(bodyBytes)
+				req.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
+			}
+		}
+
+		l.PushUserData(builder)
+		lua.SetMetaTableNamed(l, "RequestBuilder")
+		return 1
 	}
 }
