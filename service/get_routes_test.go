@@ -109,6 +109,7 @@ var readOnlyGetRoutes = map[string][]string{
 	"GET /wordlist/":                                  {"/wordlist/"},
 	"GET /wordlist/{name}":                            {"/wordlist/common.txt"},
 	"/events":                                         {"/events"},
+	"/export":                                         {"/project/export"},
 	"/interfaces":                                     {"/listener/interfaces"},
 	"/list":                                           {"/project/list"},
 	"/logs":                                           {"/logs"},

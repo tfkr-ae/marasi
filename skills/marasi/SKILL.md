@@ -151,7 +151,7 @@ Read the group's `--help`, then the subcommand's.
 | Send traffic through an upstream proxy | `upstream` | The list is shared by every instance on the config directory; `upstream use` selects one for the open project. Test an entry with `upstream check <name> <url>` first: a broken one makes every request fail with a 502, and traffic never falls back to a direct connection. |
 | Redirect a host without DNS | `waypoint` | Maps host:port to another host:port. |
 | Change the proxy listener | `listener` | `start` and `update` need both `--address` and `--port`. Stopping it leaves the service running. |
-| Manage projects | `project` | `project list` needs no instance. `rename`, `duplicate` and `delete` refuse the open project; `delete` does not ask for confirmation. |
+| Manage projects | `project` | `project list` needs no instance. `project export` snapshots the open project without closing it; `rename`, `duplicate` and `delete` refuse the open project, and `delete` does not ask for confirmation. |
 | Manage attack inputs | `wordlist` | `add` moves the source file: copy it first if the original must stay. |
 | Export a report | `report` | Pass `--output` explicitly. Exports are drafts unless you pass `--draft=false`. `template add` moves the source file. |
 | Watch live activity | `events` | A blocking stream. After a disconnect or a `stream.dropped` event, resume with `--last-event-id`; a `stream.reset` event means re-read the state you need. |
