@@ -1,11 +1,76 @@
 package domain
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi/stream"
 )
+
+// LegacyCheckpointExtensionID is the fixed UUID Checkpoint used when it lived
+// in the extensions table, preserved only for the temporary APILevel = 1 shim.
+var LegacyCheckpointExtensionID = uuid.MustParse("01937d13-9632-75b1-9e73-c5129b06fa8c")
+
+// DefaultCheckpointScript is the shipped no-op Checkpoint predicate script
+// seeded for new projects and used when resetting Checkpoint to default.
+const DefaultCheckpointScript = `-- Intercept Code
+function interceptRequest(request)
+	return 1~=1
+end
+
+function interceptResponse(response)
+	return 1~=1
+end
+
+function interceptWebSocketMessage(message)
+	return false
+end
+
+function interceptStreamMessage(message)
+	return false
+end
+`
+
+// CheckpointScriptDigest returns the canonical lowercase hex SHA-256 digest of
+// a Checkpoint Lua script.
+func CheckpointScriptDigest(luaContent string) string {
+	sum := sha256.Sum256([]byte(luaContent))
+	return hex.EncodeToString(sum[:])
+}
+
+// CheckpointScriptStatus describes the trust and compile state of the open
+// project's Checkpoint script.
+type CheckpointScriptStatus string
+
+const (
+	// CheckpointScriptStatusReady means the script is default or locally trusted
+	// and ready to evaluate predicates (creating a VM while enabled).
+	CheckpointScriptStatusReady CheckpointScriptStatus = "ready"
+	// CheckpointScriptStatusUntrusted means the script is non-default and its
+	// digest is absent from the local Trust registry; no VM is created and
+	// predicates evaluate false while manual switches keep working.
+	CheckpointScriptStatusUntrusted CheckpointScriptStatus = "untrusted_script"
+	// CheckpointScriptStatusError means a trusted script failed compilation; no
+	// VM is created and predicates evaluate false while manual switches keep working.
+	CheckpointScriptStatusError CheckpointScriptStatus = "script_error"
+)
+
+// CheckpointConfig stores the open project's Checkpoint enable flag and
+// predicate script in the dedicated checkpoint_config table.
+type CheckpointConfig struct {
+	Enabled    bool
+	LuaContent string
+	UpdatedAt  time.Time
+}
+
+// CheckpointRepository persists and reads the project's checkpoint_config row.
+type CheckpointRepository interface {
+	GetCheckpointConfig() (*CheckpointConfig, error)
+	UpdateCheckpointLuaContent(luaContent string) (*CheckpointConfig, error)
+	SetCheckpointEnabled(enabled bool) (*CheckpointConfig, error)
+}
 
 const (
 	// CheckpointTypeRequest is a held HTTP request.

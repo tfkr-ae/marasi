@@ -16,6 +16,7 @@ import (
 )
 
 const blockingHookBody = `print("entered"); while true do end`
+const blockingCheckpointBody = `while true do end`
 
 // hookCase names one Lua hook and the modifier or helper that calls it.
 type hookCase struct {
@@ -33,6 +34,19 @@ func interruptibleHook(t *testing.T, ext *extensions.Runtime) <-chan struct{} {
 	ext.OnLog = func(extensions.ExtensionLog) error {
 		once.Do(func() { close(entered) })
 		return nil
+	}
+	return entered
+}
+
+// interruptibleCheckpoint gives cp a cancellable execution context and reports when its predicate starts.
+func interruptibleCheckpoint(t *testing.T, cp *extensions.CheckpointRuntime) <-chan struct{} {
+	t.Helper()
+	cp.ExecutionContext, cp.CancelExecution = context.WithCancel(context.Background())
+	t.Cleanup(cp.CancelExecution)
+	entered := make(chan struct{})
+	var once sync.Once
+	cp.OnPredicateEnter = func() {
+		once.Do(func() { close(entered) })
 	}
 	return entered
 }
@@ -91,16 +105,26 @@ func TestRequestModifiersFailClosedWhenInterrupted(t *testing.T) {
 				defer origin.Close()
 
 				proxy := newTestProxy(t, testExtensions[tc.extension])
-				updateExtension(t, proxy, tc.extension, "function "+tc.function+"(request) "+blockingHookBody+" end")
-				ext, _ := proxy.GetExtension(tc.extension)
-				entered := interruptibleHook(t, ext)
+				var entered <-chan struct{}
+				var cancelExec context.CancelFunc
+				if tc.extension == "checkpoint" {
+					updateExtension(t, proxy, tc.extension, "function "+tc.function+"(request) "+blockingCheckpointBody+" end")
+					cp := proxy.CheckpointRuntime()
+					entered = interruptibleCheckpoint(t, cp)
+					cancelExec = cp.CancelExecution
+				} else {
+					updateExtension(t, proxy, tc.extension, "function "+tc.function+"(request) "+blockingHookBody+" end")
+					ext, _ := proxy.GetExtension(tc.extension)
+					entered = interruptibleHook(t, ext)
+					cancelExec = ext.CancelExecution
+				}
 
 				reqCtx, cancelRequest := context.WithCancel(context.Background())
 				defer cancelRequest()
 				req := httptest.NewRequest(http.MethodGet, origin.URL, nil).WithContext(reqCtx)
 				var err error
 
-				cancel := ext.CancelExecution
+				cancel := cancelExec
 				if source == "request context" {
 					cancel = cancelRequest
 				}
@@ -155,16 +179,26 @@ func TestResponseModifiersFailClosedWhenInterrupted(t *testing.T) {
 		for _, source := range []string{"execution context", "request context"} {
 			t.Run(tc.extension+" "+tc.function+" interrupted by "+source+" should drop the response", func(t *testing.T) {
 				proxy := newTestProxy(t, testExtensions[tc.extension])
-				updateExtension(t, proxy, tc.extension, "function "+tc.function+"(response) "+blockingHookBody+" end")
-				ext, _ := proxy.GetExtension(tc.extension)
-				entered := interruptibleHook(t, ext)
+				var entered <-chan struct{}
+				var cancelExec context.CancelFunc
+				if tc.extension == "checkpoint" {
+					updateExtension(t, proxy, tc.extension, "function "+tc.function+"(response) "+blockingCheckpointBody+" end")
+					cp := proxy.CheckpointRuntime()
+					entered = interruptibleCheckpoint(t, cp)
+					cancelExec = cp.CancelExecution
+				} else {
+					updateExtension(t, proxy, tc.extension, "function "+tc.function+"(response) "+blockingHookBody+" end")
+					ext, _ := proxy.GetExtension(tc.extension)
+					entered = interruptibleHook(t, ext)
+					cancelExec = ext.CancelExecution
+				}
 
 				reqCtx, cancelRequest := context.WithCancel(context.Background())
 				defer cancelRequest()
 				res := testResponse("held")
 				res.Request = httptest.NewRequest(http.MethodGet, "https://marasi.app", nil).WithContext(reqCtx)
 
-				cancel := ext.CancelExecution
+				cancel := cancelExec
 				if source == "request context" {
 					cancel = cancelRequest
 				}
@@ -211,13 +245,28 @@ func TestWebSocketHooksFailClosedWhenInterrupted(t *testing.T) {
 	}
 	for _, tc := range hooks {
 		t.Run(tc.extension+" "+tc.function+" interrupted by execution context should drop the message", func(t *testing.T) {
-			proxy := newTestProxy(t, &domain.Extension{
-				ID:         testExtensions[tc.extension].ID,
-				Name:       tc.extension,
-				LuaContent: "function " + tc.function + "(message) " + blockingHookBody + " end",
-			})
-			ext, _ := proxy.GetExtension(tc.extension)
-			entered := interruptibleHook(t, ext)
+			var proxy *Proxy
+			var entered <-chan struct{}
+			var cancelExec context.CancelFunc
+			if tc.extension == "checkpoint" {
+				proxy = newTestProxy(t, &domain.Extension{
+					ID:         testExtensions[tc.extension].ID,
+					Name:       tc.extension,
+					LuaContent: "function " + tc.function + "(message) " + blockingCheckpointBody + " end",
+				})
+				cp := proxy.CheckpointRuntime()
+				entered = interruptibleCheckpoint(t, cp)
+				cancelExec = cp.CancelExecution
+			} else {
+				proxy = newTestProxy(t, &domain.Extension{
+					ID:         testExtensions[tc.extension].ID,
+					Name:       tc.extension,
+					LuaContent: "function " + tc.function + "(message) " + blockingHookBody + " end",
+				})
+				ext, _ := proxy.GetExtension(tc.extension)
+				entered = interruptibleHook(t, ext)
+				cancelExec = ext.CancelExecution
+			}
 
 			message := &marasiws.Message{}
 			done := make(chan struct{})
@@ -225,7 +274,7 @@ func TestWebSocketHooksFailClosedWhenInterrupted(t *testing.T) {
 				defer close(done)
 				tc.run(proxy, message)
 			}()
-			awaitEntered(t, entered, ext.CancelExecution, done)
+			awaitEntered(t, entered, cancelExec, done)
 
 			if !message.Dropped {
 				t.Fatal("wanted interrupted hook to drop the message")

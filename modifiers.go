@@ -112,14 +112,13 @@ func hookInterrupted(ctx context.Context, extension *extensions.Runtime) bool {
 	return ctx.Err() != nil
 }
 
-// hookLogOptions links a hook error to its extension. The request ID goes in the log context,
-// not the request link, because the request is stored later or, when dropped, never.
-func hookLogOptions(requestID uuid.UUID, extension *extensions.Runtime) []func(*domain.Log) error {
-	options := []func(*domain.Log) error{core.LogWithExtensionID(extension.Data.ID)}
-	if requestID != uuid.Nil {
-		options = append(options, core.LogWithContext(map[string]any{"request_id": requestID.String()}))
+// checkpointLogOptions attaches the pair's request_id in log context without an
+// extension_id, because Checkpoint is not an Extension.
+func checkpointLogOptions(requestID uuid.UUID) []func(*domain.Log) error {
+	if requestID == uuid.Nil {
+		return nil
 	}
-	return options
+	return []func(*domain.Log) error{core.LogWithContext(map[string]any{"request_id": requestID.String()})}
 }
 
 // hookRequest returns the `req` a Lua hook receives for pair.
@@ -270,7 +269,7 @@ func ScopeRequestModifier(proxy *Proxy, pair *Pair) error {
 	return nil
 }
 
-// ExtensionsRequestModifier will run the `processRequest` function (if it is defined) for all the loaded extensions (except checkpoint),
+// ExtensionsRequestModifier will run the `processRequest` function (if it is defined) for all the loaded extensions,
 // but not in the extension that sent the request, which SetupRequestModifier recorded on the pair.
 // After processRequest, it will check if the request is passed through (nil), stopped (Stop), or dropped (Drop).
 func ExtensionsRequestModifier(proxy *Proxy, pair *Pair) error {
@@ -279,7 +278,7 @@ func ExtensionsRequestModifier(proxy *Proxy, pair *Pair) error {
 		defer proxy.keepPassedBody(pair, &req.Body, "request")()
 	}
 	for _, ext := range proxy.LoadedExtensions() {
-		if ext.Data.Name != "checkpoint" && ext.MetadataSnapshot().Enabled {
+		if ext.MetadataSnapshot().Enabled {
 			if pair.ExtensionID != ext.Data.ID {
 				hookReq := hookRequest(pair)
 				err := ext.CallRequestHandler(hookReq)
@@ -313,77 +312,80 @@ func ExtensionsRequestModifier(proxy *Proxy, pair *Pair) error {
 // A nil notify still holds until forward, drop, or drop-all. Forward rebuilds from optional raw. Drop does not rebuild.
 // A Lua error in interceptRequest does not skip the global flag.
 func CheckpointRequestModifier(proxy *Proxy, pair *Pair) error {
-	if checkpointExt, ok := proxy.GetExtension("checkpoint"); ok {
-		if !checkpointExt.MetadataSnapshot().Enabled {
-			return nil
-		}
-		req := pair.Request
-		shouldIntercept, err := checkpointExt.ShouldInterceptRequest(hookRequest(pair))
+	cp := proxy.CheckpointRuntime()
+	if cp != nil && !cp.Enabled() {
+		return nil
+	}
+	req := pair.Request
+	var shouldIntercept bool
+	if cp != nil {
+		var err error
+		shouldIntercept, err = cp.ShouldInterceptRequest(hookRequest(pair))
 		if err != nil {
-			proxy.WriteLog("ERROR", fmt.Sprintf("Running shouldInterceptRequest : %s", err.Error()), hookLogOptions(pair.ID, checkpointExt)...)
-			if hookInterrupted(pair.Context(), checkpointExt) {
+			proxy.WriteLog("ERROR", fmt.Sprintf("Running interceptRequest : %s", err.Error()), checkpointLogOptions(pair.ID)...)
+			if errors.Is(err, extensions.ErrCheckpointInterrupted) {
 				pair.Drop()
 				return nil
 			}
 			// A Lua error does not match the rule. The global flag still holds.
 		}
+	}
 
-		if (shouldIntercept || proxy.GetIntercept()) && pair.RequestBodyEnding == BodyTooLarge {
-			proxy.logPassedThrough(pair, "request", "A Checkpoint hold was")
-			return nil
-		}
-		if shouldIntercept || proxy.GetIntercept() {
-			// A request read from the wire shows as it goes upstream and
-			// is edited through the codec (h1engine_checkpoint.go).
-			var original []byte
-			var edit *checkpointEdit
-			if pair.requestWire != nil {
-				original, err = dumpWireRequest(pair.requestWire, req)
-				edit = wireRequestEdit(req, pair.requestWire)
-			} else {
-				original, err = httputil.DumpRequest(req, true)
-			}
-			if err != nil {
-				return fmt.Errorf("getting raw request for intercept: %w", err)
-			}
-			if pair.ID == uuid.Nil {
-				return ErrRequestIDNotFound
-			}
-
-			result, err := proxy.holdHTTPRequest(pair.ID, original, req, edit)
-			if err != nil {
-				return err
-			}
-
-			metadata := pair.Metadata
-			if metadata == nil {
-				return ErrMetadataNotFound
-			}
-			metadata["intercepted"] = true
-			metadata["original-request"] = string(original)
-			if result.dropped {
-				metadata["dropped"] = true
-			}
-
-			if result.dropped {
-				pair.Drop()
-				return nil
-			}
-
-			if edit != nil {
-				edit.apply(pair)
-			} else {
-				pair.Request = result.rebuiltReq
-			}
-			if result.interceptResponse {
-				pair.InterceptResponse = true
-			}
-
-			return nil
-		}
+	if (shouldIntercept || proxy.GetIntercept()) && pair.RequestBodyEnding == BodyTooLarge {
+		proxy.logPassedThrough(pair, "request", "A Checkpoint hold was")
 		return nil
 	}
-	return ErrExtensionNotFound
+	if shouldIntercept || proxy.GetIntercept() {
+		// A request read from the wire shows as it goes upstream and
+		// is edited through the codec (h1engine_checkpoint.go).
+		var original []byte
+		var edit *checkpointEdit
+		var err error
+		if pair.requestWire != nil {
+			original, err = dumpWireRequest(pair.requestWire, req)
+			edit = wireRequestEdit(req, pair.requestWire)
+		} else {
+			original, err = httputil.DumpRequest(req, true)
+		}
+		if err != nil {
+			return fmt.Errorf("getting raw request for intercept: %w", err)
+		}
+		if pair.ID == uuid.Nil {
+			return ErrRequestIDNotFound
+		}
+
+		result, err := proxy.holdHTTPRequest(pair.ID, original, req, edit)
+		if err != nil {
+			return err
+		}
+
+		metadata := pair.Metadata
+		if metadata == nil {
+			return ErrMetadataNotFound
+		}
+		metadata["intercepted"] = true
+		metadata["original-request"] = string(original)
+		if result.dropped {
+			metadata["dropped"] = true
+		}
+
+		if result.dropped {
+			pair.Drop()
+			return nil
+		}
+
+		if edit != nil {
+			edit.apply(pair)
+		} else {
+			pair.Request = result.rebuiltReq
+		}
+		if result.interceptResponse {
+			pair.InterceptResponse = true
+		}
+
+		return nil
+	}
+	return nil
 }
 
 // WriteRequestModifier is the final modifier in the default request pipeline.
@@ -465,8 +467,8 @@ func WebSocketPrepareModifier(proxy *Proxy, pair *Pair) error {
 // Disabled checkpoint skips interception, including the global flag.
 // An interrupted interceptWebSocketMessage drops the message.
 func shouldInterceptWebSocketMessage(proxy *Proxy, message *marasiws.Message) bool {
-	checkpoint, ok := proxy.GetExtension("checkpoint")
-	if ok && (checkpoint.Data == nil || !checkpoint.MetadataSnapshot().Enabled) {
+	cp := proxy.CheckpointRuntime()
+	if cp != nil && !cp.Enabled() {
 		return false
 	}
 
@@ -474,18 +476,17 @@ func shouldInterceptWebSocketMessage(proxy *Proxy, message *marasiws.Message) bo
 		return true
 	}
 
-	if !ok {
+	if cp == nil {
 		return false
 	}
 
-	shouldIntercept, err := checkpoint.ShouldInterceptWebSocketMessage(message)
+	shouldIntercept, err := cp.ShouldInterceptWebSocketMessage(message)
 	if err != nil {
 		proxy.WriteLog(
 			"ERROR",
 			fmt.Sprintf("Running interceptWebSocketMessage : %s", err.Error()),
-			core.LogWithExtensionID(checkpoint.Data.ID),
 		)
-		if hookInterrupted(context.Background(), checkpoint) {
+		if errors.Is(err, extensions.ErrCheckpointInterrupted) {
 			message.Dropped = true
 		}
 		return false
@@ -494,12 +495,12 @@ func shouldInterceptWebSocketMessage(proxy *Proxy, message *marasiws.Message) bo
 	return shouldIntercept
 }
 
-// processWebSocketMessageExtensions runs enabled non-checkpoint extensions against a live message.
+// processWebSocketMessageExtensions runs enabled extensions against a live message.
 // Dropped and skipped messages stop further extension processing.
 // An interrupted hook drops the message.
 func processWebSocketMessageExtensions(proxy *Proxy, message *marasiws.Message) {
 	for _, extension := range proxy.LoadedExtensions() {
-		if extension == nil || extension.Data == nil || !extension.MetadataSnapshot().Enabled || extension.Data.Name == "checkpoint" {
+		if extension == nil || extension.Data == nil || !extension.MetadataSnapshot().Enabled {
 			continue
 		}
 
@@ -825,7 +826,7 @@ func callResponseHook(pair *Pair, hook func(*http.Response) error) (responseHook
 	return marks, err
 }
 
-// ExtensionsResponseModifier will run the `processResponse` function (if it is defined) for all the loaded extensions (except checkpoint).
+// ExtensionsResponseModifier will run the `processResponse` function (if it is defined) for all the loaded extensions.
 // The modifier will check if the extension ID in request context matches the current extension and skip execution if it does.
 // After `processResponse`, it will check if the request is passed through (nil), stopped (Stop), or dropped (Drop).
 func ExtensionsResponseModifier(proxy *Proxy, pair *Pair) error {
@@ -837,7 +838,7 @@ func ExtensionsResponseModifier(proxy *Proxy, pair *Pair) error {
 		defer proxy.keepPassedBody(pair, &pair.Response.Body, "response")()
 	}
 	for _, ext := range proxy.LoadedExtensions() {
-		if ext.Data.Name != "checkpoint" && ext.MetadataSnapshot().Enabled {
+		if ext.MetadataSnapshot().Enabled {
 			if pair.ExtensionID != ext.Data.ID {
 				marks, err := callResponseHook(pair, ext.CallResponseHandler)
 				if err != nil {
@@ -873,76 +874,77 @@ func CheckpointResponseModifier(proxy *Proxy, pair *Pair) error {
 	if pair.FromMarasi() {
 		return nil
 	}
-	if checkpointExt, ok := proxy.GetExtension("checkpoint"); ok {
-		if !checkpointExt.MetadataSnapshot().Enabled {
-			return nil
-		}
-		var shouldIntercept bool
+	cp := proxy.CheckpointRuntime()
+	if cp != nil && !cp.Enabled() {
+		return nil
+	}
+	var shouldIntercept bool
+	if cp != nil {
 		_, err := callResponseHook(pair, func(res *http.Response) error {
 			var err error
-			shouldIntercept, err = checkpointExt.ShouldInterceptResponse(res)
+			shouldIntercept, err = cp.ShouldInterceptResponse(res)
 			return err
 		})
 		if err != nil {
-			proxy.WriteLog("ERROR", fmt.Sprintf("Running shouldInterceptResponse : %s", err.Error()), hookLogOptions(pair.ID, checkpointExt)...)
-			if hookInterrupted(pair.Context(), checkpointExt) {
+			proxy.WriteLog("ERROR", fmt.Sprintf("Running interceptResponse : %s", err.Error()), checkpointLogOptions(pair.ID)...)
+			if errors.Is(err, extensions.ErrCheckpointInterrupted) {
 				pair.Drop()
 				return nil
 			}
 			// A Lua error does not match the rule. The global and per-request flags still hold.
 		}
+	}
 
-		if (pair.InterceptResponse || shouldIntercept || proxy.GetIntercept()) && pair.ResponseBodyEnding == BodyTooLarge {
-			proxy.logPassedThrough(pair, "response", "A Checkpoint hold was")
+	if (pair.InterceptResponse || shouldIntercept || proxy.GetIntercept()) && pair.ResponseBodyEnding == BodyTooLarge {
+		proxy.logPassedThrough(pair, "response", "A Checkpoint hold was")
+		return nil
+	}
+	if pair.InterceptResponse || shouldIntercept || proxy.GetIntercept() {
+		// A response read from the wire shows as it goes to the
+		// client and is edited through the codec (h1engine_checkpoint.go).
+		var original []byte
+		var edit *checkpointEdit
+		var err error
+		if pair.responseWire != nil {
+			original, _, err = dumpWireResponse(pair.responseWire, pair.Response)
+			edit = wireResponseEdit(pair.Response, pair.responseWire)
+		} else {
+			original, err = httputil.DumpResponse(pair.Response, true)
+		}
+		if err != nil {
+			return fmt.Errorf("getting raw response for intercept: %w", err)
+		}
+		if pair.ID == uuid.Nil {
+			return ErrRequestIDNotFound
+		}
+
+		result, err := proxy.holdHTTPResponse(pair.ID, original, pair.Response, edit)
+		if err != nil {
+			return err
+		}
+
+		if pair.Metadata == nil {
+			return ErrMetadataNotFound
+		}
+		pair.Metadata["intercepted"] = true
+		pair.Metadata["original-response"] = string(original)
+		if result.dropped {
+			pair.Metadata["dropped"] = true
+		}
+
+		if result.dropped {
+			pair.Drop()
 			return nil
 		}
-		if pair.InterceptResponse || shouldIntercept || proxy.GetIntercept() {
-			// A response read from the wire shows as it goes to the
-			// client and is edited through the codec (h1engine_checkpoint.go).
-			var original []byte
-			var edit *checkpointEdit
-			if pair.responseWire != nil {
-				original, _, err = dumpWireResponse(pair.responseWire, pair.Response)
-				edit = wireResponseEdit(pair.Response, pair.responseWire)
-			} else {
-				original, err = httputil.DumpResponse(pair.Response, true)
-			}
-			if err != nil {
-				return fmt.Errorf("getting raw response for intercept: %w", err)
-			}
-			if pair.ID == uuid.Nil {
-				return ErrRequestIDNotFound
-			}
 
-			result, err := proxy.holdHTTPResponse(pair.ID, original, pair.Response, edit)
-			if err != nil {
-				return err
-			}
-
-			if pair.Metadata == nil {
-				return ErrMetadataNotFound
-			}
-			pair.Metadata["intercepted"] = true
-			pair.Metadata["original-response"] = string(original)
-			if result.dropped {
-				pair.Metadata["dropped"] = true
-			}
-
-			if result.dropped {
-				pair.Drop()
-				return nil
-			}
-
-			if edit != nil {
-				edit.apply(pair)
-			} else {
-				*pair.Response = *result.rebuiltRes
-			}
-			return nil
+		if edit != nil {
+			edit.apply(pair)
+		} else {
+			*pair.Response = *result.rebuiltRes
 		}
 		return nil
 	}
-	return ErrExtensionNotFound
+	return nil
 }
 
 // WriteResponseModifier is the final modifier in the default response pipeline.

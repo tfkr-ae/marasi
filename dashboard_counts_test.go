@@ -55,13 +55,7 @@ func TestProxy_CheckpointInterceptCountsPair(t *testing.T) {
 
 	t.Run("should count a pair held at its response", func(t *testing.T) {
 		harness := newCheckpointAbandonHarness(t, forward)
-		checkpoint, ok := harness.proxy.GetExtension("checkpoint")
-		if !ok {
-			t.Fatal("getting checkpoint extension")
-		}
-		if err := checkpoint.ExecuteLua(`function interceptResponse(response) return true end`); err != nil {
-			t.Fatalf("updating checkpoint: %v", err)
-		}
+		updateExtension(t, harness.proxy, "checkpoint", `function interceptResponse(response) return true end`)
 		capture(t, harness)
 		assertCounts(t, harness, 1, 1)
 	})

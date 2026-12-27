@@ -3,6 +3,7 @@ package marasi
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -11,6 +12,7 @@ import (
 
 	"github.com/tfkr-ae/marasi/core"
 	"github.com/tfkr-ae/marasi/domain"
+	"github.com/tfkr-ae/marasi/extensions"
 	"github.com/tfkr-ae/marasi/stream"
 )
 
@@ -258,12 +260,12 @@ func (sp *streamedPair) lengthRefused(name string, dropped bool) {
 }
 
 // processStreamMessageExtensions runs processStreamMessage in each enabled
-// extension but checkpoint, and not in the extension that sent the pair.
+// extension, and not in the extension that sent the pair.
 // A drop or skip stops later extensions. An interrupted hook drops the
 // message; another Lua error leaves it as it was.
 func processStreamMessageExtensions(proxy *Proxy, sentBy uuid.UUID, message *stream.LiveMessage) {
 	for _, extension := range proxy.LoadedExtensions() {
-		if extension == nil || extension.Data == nil || !extension.MetadataSnapshot().Enabled || extension.Data.Name == "checkpoint" {
+		if extension == nil || extension.Data == nil || !extension.MetadataSnapshot().Enabled {
 			continue
 		}
 		if sentBy != uuid.Nil && sentBy == extension.Data.ID {
@@ -282,36 +284,36 @@ func processStreamMessageExtensions(proxy *Proxy, sentBy uuid.UUID, message *str
 }
 
 // shouldInterceptTrailers reports whether Checkpoint holds a streamed
-// direction's trailers: the stream_intercept switch is on and the
-// checkpoint extension, when there is one, is enabled.
+// direction's trailers: the stream_intercept switch is on and Checkpoint is
+// enabled.
 func shouldInterceptTrailers(proxy *Proxy) bool {
-	checkpoint, ok := proxy.GetExtension("checkpoint")
-	if ok && (checkpoint.Data == nil || !checkpoint.MetadataSnapshot().Enabled) {
+	cp := proxy.CheckpointRuntime()
+	if cp != nil && !cp.Enabled() {
 		return false
 	}
 	return proxy.GetStreamIntercept()
 }
 
 // shouldInterceptStreamMessage reports whether Checkpoint holds a stream
-// message: the stream_intercept switch is on, or checkpoint's
-// interceptStreamMessage returns true. A disabled checkpoint holds none,
+// message: the stream_intercept switch is on, or Checkpoint's
+// interceptStreamMessage returns true. A disabled Checkpoint holds none,
 // whatever the switch. An interrupted hook drops the message, as for
 // WebSocket.
 func shouldInterceptStreamMessage(proxy *Proxy, message *stream.LiveMessage) bool {
-	checkpoint, ok := proxy.GetExtension("checkpoint")
-	if ok && (checkpoint.Data == nil || !checkpoint.MetadataSnapshot().Enabled) {
+	cp := proxy.CheckpointRuntime()
+	if cp != nil && !cp.Enabled() {
 		return false
 	}
 	if proxy.GetStreamIntercept() {
 		return true
 	}
-	if !ok {
+	if cp == nil {
 		return false
 	}
-	intercept, err := checkpoint.ShouldInterceptStreamMessage(message)
+	intercept, err := cp.ShouldInterceptStreamMessage(message)
 	if err != nil {
-		_ = proxy.WriteLog("ERROR", fmt.Sprintf("Running interceptStreamMessage : %s", err.Error()), core.LogWithExtensionID(checkpoint.Data.ID))
-		if hookInterrupted(context.Background(), checkpoint) {
+		_ = proxy.WriteLog("ERROR", fmt.Sprintf("Running interceptStreamMessage : %s", err.Error()))
+		if errors.Is(err, extensions.ErrCheckpointInterrupted) {
 			message.Dropped = true
 		}
 		return false

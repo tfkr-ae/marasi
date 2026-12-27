@@ -655,6 +655,15 @@ func (lifecycle *ProjectLifecycle) prepareProject(ctx context.Context, path stri
 		stop()
 	}
 
+	checkpointCfg, err := repository.GetCheckpointConfig()
+	if err != nil {
+		return fail(fmt.Errorf("loading checkpoint config: %w", err))
+	}
+	resources.Checkpoint, err = lifecycle.prepareCheckpoint(ctx, *checkpointCfg, logRepository)
+	if err != nil {
+		return fail(fmt.Errorf("preparing checkpoint: %w", err))
+	}
+
 	resources.ReportGenerator, err = report.NewGenerator(repository, report.WithConfigDir(lifecycle.configDir))
 	if err != nil {
 		return fail(fmt.Errorf("preparing report generator: %w", err))
@@ -715,7 +724,67 @@ func (service stagedExtensionService) WriteLog(level, message string, options ..
 	return service.repository.InsertLog(entry)
 }
 
+func (lifecycle *ProjectLifecycle) newCheckpointRuntime(cfg domain.CheckpointConfig) *extensions.CheckpointRuntime {
+	executionContext, cancel := context.WithCancel(lifecycle.executionContext)
+	rt := extensions.NewCheckpointRuntime(cfg)
+	rt.ExecutionContext = executionContext
+	rt.CancelExecution = cancel
+	rt.TrackExecution = func() func() { return lifecycle.gate.trackExtension("checkpoint") }
+	return rt
+}
+
+func (lifecycle *ProjectLifecycle) prepareCheckpoint(ctx context.Context, cfg domain.CheckpointConfig, logRepo domain.LogRepository) (*extensions.CheckpointRuntime, error) {
+	rt := lifecycle.newCheckpointRuntime(cfg)
+	if cfg.LuaContent != domain.DefaultCheckpointScript {
+		trusted, err := lifecycle.isCheckpointScriptTrusted(ctx, domain.CheckpointScriptDigest(cfg.LuaContent))
+		if err != nil {
+			return nil, err
+		}
+		if !trusted {
+			rt.SetUntrusted()
+			return rt, nil
+		}
+	}
+	if err := rt.Load(ctx); err != nil {
+		writeCheckpointScriptErrorLog(logRepo, err)
+	}
+	return rt, nil
+}
+
+func (lifecycle *ProjectLifecycle) isCheckpointScriptTrusted(ctx context.Context, digest string) (bool, error) {
+	store, err := lifecycle.localStore.getIfExists(ctx)
+	if err != nil {
+		if errors.Is(err, errLocalStoreUnavailable) {
+			return false, nil
+		}
+		return false, err
+	}
+	if store == nil {
+		return false, nil
+	}
+	return store.IsCheckpointScriptTrusted(ctx, digest)
+}
+
+func writeCheckpointScriptErrorLog(logRepo domain.LogRepository, err error) {
+	if logRepo == nil || err == nil {
+		return
+	}
+	id, idErr := uuid.NewV7()
+	if idErr != nil {
+		return
+	}
+	_ = logRepo.InsertLog(&domain.Log{
+		ID:        id,
+		Level:     "ERROR",
+		Message:   fmt.Sprintf("Loading Checkpoint script: %s", err.Error()),
+		Timestamp: time.Now(),
+	})
+}
+
 func cleanupPreparedProject(path string, existed bool, resources marasi.ProjectResources, unlock func() error) error {
+	if resources.Checkpoint != nil {
+		resources.Checkpoint.Close()
+	}
 	for _, runtime := range resources.Extensions {
 		if runtime.CancelExecution != nil {
 			runtime.CancelExecution()
@@ -738,6 +807,9 @@ func cleanupPreparedProject(path string, existed bool, resources marasi.ProjectR
 
 func closeProject(project *openProject) error {
 	stopJobs(project)
+	if project.resources.Checkpoint != nil {
+		project.resources.Checkpoint.Close()
+	}
 	project.extensionsMu.Lock()
 	loaded := project.resources.Extensions
 	project.extensionsMu.Unlock()
