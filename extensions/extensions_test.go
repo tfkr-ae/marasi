@@ -98,7 +98,22 @@ func (m *mockExtensionRepo) SetExtensionEnabledByUUID(id uuid.UUID, enabled bool
 }
 
 func (m *mockExtensionRepo) InsertExtension(extension *domain.Extension) error { return nil }
-func (m *mockExtensionRepo) DeleteExtensionByUUID(id uuid.UUID) error          { return nil }
+func (m *mockExtensionRepo) InsertPackageExtension(extension *domain.Extension, files []domain.ExtensionFile) error {
+	return nil
+}
+func (m *mockExtensionRepo) ReplacePackageExtension(extension *domain.Extension, files []domain.ExtensionFile) error {
+	return nil
+}
+func (m *mockExtensionRepo) GetExtensionFiles(extensionID uuid.UUID) ([]domain.ExtensionFile, error) {
+	return nil, nil
+}
+func (m *mockExtensionRepo) HasExtensionFiles(extensionID uuid.UUID) (bool, error) {
+	return false, nil
+}
+func (m *mockExtensionRepo) EvaluateStoredPackage(extension *domain.Extension) (*domain.EvaluatedExtensionPackage, error) {
+	return nil, nil
+}
+func (m *mockExtensionRepo) DeleteExtensionByUUID(id uuid.UUID) error { return nil }
 
 func (m *mockExtensionRepo) SetExtensionSettingsByUUID(id uuid.UUID, settings map[string]any) error {
 	if m.forceSetError {

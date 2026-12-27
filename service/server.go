@@ -203,6 +203,7 @@ func NewServer(proxy *marasi.Proxy, listener ListenerLifecycle, projects *Projec
 	addUpdateRoutes(mux, server)
 	addUpstreamProxyRoutes(mux, admittingMux{ServeMux: mux, projects: projects, runID: server.RunID}, upstreamProxies)
 	addExtensionLibraryRoutes(mux, localStore)
+	addExtensionTrustRoutes(mux, localStore, projects, events)
 	return server
 }
 

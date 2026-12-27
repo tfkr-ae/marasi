@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -350,6 +351,15 @@ func (lifecycle *ProjectLifecycle) RenameProject(entry projectEntry, newName str
 		// Both names may now hold the project, so it is not reported as
 		// renamed.
 		return projectEntry{}, errors.Join(removeErr, unlock(), unlockNew())
+	}
+	if entry.project != renamed.project {
+		if projectID, idErr := db.ReadProjectID(renamed.project); idErr == nil && projectID != uuid.Nil {
+			if store, storeErr := lifecycle.localStore.getIfExists(context.Background()); storeErr == nil && store != nil {
+				if migErr := store.MigrateProjectActivationPath(context.Background(), entry.project, renamed.project, projectID.String()); migErr != nil && lifecycle.logger != nil {
+					lifecycle.logger.Error("Failed to migrate project extension activations on rename", "old_path", entry.project, "new_path", renamed.project, "error", migErr)
+				}
+			}
+		}
 	}
 	err = errors.Join(removeOwnedLock(root, entry.base, unlock), removeOwnedLock(root, newBase, unlockNew))
 	return renamed, err

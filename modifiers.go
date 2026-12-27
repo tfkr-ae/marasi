@@ -279,30 +279,27 @@ func ExtensionsRequestModifier(proxy *Proxy, pair *Pair) error {
 		defer proxy.keepPassedBody(pair, &req.Body, "request")()
 	}
 	for _, ext := range proxy.LoadedExtensions() {
-		if ext.Data.Name != "checkpoint" && ext.MetadataSnapshot().Enabled {
-			if pair.ExtensionID != ext.Data.ID {
-				hookReq := hookRequest(pair)
-				err := ext.CallRequestHandler(hookReq)
-				pair.OutOfScope = pair.OutOfScope || hookReq.Skip
-				if err != nil {
-					proxy.WriteLog("ERROR", fmt.Sprintf("Running processRequest : %s", err.Error()), core.LogWithExtensionID(ext.Data.ID))
-					if hookInterrupted(pair.Context(), ext) {
-						pair.Drop()
-						return nil
-					}
-					// Continue as a err in Lua should not bring down the proxy
-				}
-
-				if pair.OutOfScope {
-					pair.Stop()
-					return nil
-				}
-
-				if hookReq.Drop {
+		if ext.Data.Name != "checkpoint" && ext.MetadataSnapshot().Enabled && pair.ExtensionID != ext.Data.ID && ext.HasVM() {
+			hookReq := hookRequest(pair)
+			err := ext.CallRequestHandler(hookReq)
+			pair.OutOfScope = pair.OutOfScope || hookReq.Skip
+			if err != nil {
+				proxy.WriteLog("ERROR", fmt.Sprintf("Running processRequest : %s", err.Error()), core.LogWithExtensionID(ext.Data.ID))
+				if hookInterrupted(pair.Context(), ext) {
 					pair.Drop()
 					return nil
 				}
+				// Continue as a err in Lua should not bring down the proxy
+			}
 
+			if pair.OutOfScope {
+				pair.Stop()
+				return nil
+			}
+
+			if hookReq.Drop {
+				pair.Drop()
+				return nil
 			}
 		}
 	}
@@ -318,7 +315,13 @@ func CheckpointRequestModifier(proxy *Proxy, pair *Pair) error {
 			return nil
 		}
 		req := pair.Request
-		shouldIntercept, err := checkpointExt.ShouldInterceptRequest(hookRequest(pair))
+		var (
+			shouldIntercept bool
+			err             error
+		)
+		if checkpointExt.HasVM() {
+			shouldIntercept, err = checkpointExt.ShouldInterceptRequest(hookRequest(pair))
+		}
 		if err != nil {
 			proxy.WriteLog("ERROR", fmt.Sprintf("Running shouldInterceptRequest : %s", err.Error()), hookLogOptions(pair.ID, checkpointExt)...)
 			if hookInterrupted(pair.Context(), checkpointExt) {
@@ -474,7 +477,7 @@ func shouldInterceptWebSocketMessage(proxy *Proxy, message *marasiws.Message) bo
 		return true
 	}
 
-	if !ok {
+	if !ok || !checkpoint.HasVM() {
 		return false
 	}
 
@@ -499,7 +502,7 @@ func shouldInterceptWebSocketMessage(proxy *Proxy, message *marasiws.Message) bo
 // An interrupted hook drops the message.
 func processWebSocketMessageExtensions(proxy *Proxy, message *marasiws.Message) {
 	for _, extension := range proxy.LoadedExtensions() {
-		if extension == nil || extension.Data == nil || !extension.MetadataSnapshot().Enabled || extension.Data.Name == "checkpoint" {
+		if extension == nil || extension.Data == nil || !extension.MetadataSnapshot().Enabled || !extension.HasVM() || extension.Data.Name == "checkpoint" {
 			continue
 		}
 
@@ -837,28 +840,25 @@ func ExtensionsResponseModifier(proxy *Proxy, pair *Pair) error {
 		defer proxy.keepPassedBody(pair, &pair.Response.Body, "response")()
 	}
 	for _, ext := range proxy.LoadedExtensions() {
-		if ext.Data.Name != "checkpoint" && ext.MetadataSnapshot().Enabled {
-			if pair.ExtensionID != ext.Data.ID {
-				marks, err := callResponseHook(pair, ext.CallResponseHandler)
-				if err != nil {
-					proxy.WriteLog("ERROR", fmt.Sprintf("Running processResponse : %s", err.Error()), core.LogWithExtensionID(ext.Data.ID))
-					if hookInterrupted(pair.Context(), ext) {
-						pair.Drop()
-						return nil
-					}
-					// Continue as a err in Lua should not bring down the proxy
-				}
-
-				if marks.skipped {
-					pair.Stop()
-					return nil
-				}
-
-				if marks.dropped {
+		if ext.Data.Name != "checkpoint" && ext.MetadataSnapshot().Enabled && pair.ExtensionID != ext.Data.ID && ext.HasVM() {
+			marks, err := callResponseHook(pair, ext.CallResponseHandler)
+			if err != nil {
+				proxy.WriteLog("ERROR", fmt.Sprintf("Running processResponse : %s", err.Error()), core.LogWithExtensionID(ext.Data.ID))
+				if hookInterrupted(pair.Context(), ext) {
 					pair.Drop()
 					return nil
 				}
+				// Continue as a err in Lua should not bring down the proxy
+			}
 
+			if marks.skipped {
+				pair.Stop()
+				return nil
+			}
+
+			if marks.dropped {
+				pair.Drop()
+				return nil
 			}
 		}
 	}
@@ -877,12 +877,17 @@ func CheckpointResponseModifier(proxy *Proxy, pair *Pair) error {
 		if !checkpointExt.MetadataSnapshot().Enabled {
 			return nil
 		}
-		var shouldIntercept bool
-		_, err := callResponseHook(pair, func(res *http.Response) error {
-			var err error
-			shouldIntercept, err = checkpointExt.ShouldInterceptResponse(res)
-			return err
-		})
+		var (
+			shouldIntercept bool
+			err             error
+		)
+		if checkpointExt.HasVM() {
+			_, err = callResponseHook(pair, func(res *http.Response) error {
+				var callErr error
+				shouldIntercept, callErr = checkpointExt.ShouldInterceptResponse(res)
+				return callErr
+			})
+		}
 		if err != nil {
 			proxy.WriteLog("ERROR", fmt.Sprintf("Running shouldInterceptResponse : %s", err.Error()), hookLogOptions(pair.ID, checkpointExt)...)
 			if hookInterrupted(pair.Context(), checkpointExt) {

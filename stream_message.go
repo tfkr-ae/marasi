@@ -263,7 +263,7 @@ func (sp *streamedPair) lengthRefused(name string, dropped bool) {
 // message; another Lua error leaves it as it was.
 func processStreamMessageExtensions(proxy *Proxy, sentBy uuid.UUID, message *stream.LiveMessage) {
 	for _, extension := range proxy.LoadedExtensions() {
-		if extension == nil || extension.Data == nil || !extension.MetadataSnapshot().Enabled || extension.Data.Name == "checkpoint" {
+		if extension == nil || extension.Data == nil || !extension.MetadataSnapshot().Enabled || !extension.HasVM() || extension.Data.Name == "checkpoint" {
 			continue
 		}
 		if sentBy != uuid.Nil && sentBy == extension.Data.ID {
@@ -305,7 +305,7 @@ func shouldInterceptStreamMessage(proxy *Proxy, message *stream.LiveMessage) boo
 	if proxy.GetStreamIntercept() {
 		return true
 	}
-	if !ok {
+	if !ok || !checkpoint.HasVM() {
 		return false
 	}
 	intercept, err := checkpoint.ShouldInterceptStreamMessage(message)
