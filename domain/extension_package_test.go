@@ -538,3 +538,63 @@ func TestParseExtensionArchiveSafetyLimits(t *testing.T) {
 		}
 	})
 }
+
+func TestComputeExtensionToken(t *testing.T) {
+	t.Parallel()
+
+	t.Run("should match exact sha256 specification with sorted deduplicated permissions", func(t *testing.T) {
+		digest := strings.Repeat("a", 64)
+		perms := []domain.ExtensionPermission{
+			domain.PermissionTrafficRead,
+			domain.PermissionHooksObserve,
+			domain.PermissionTrafficRead,
+			domain.PermissionNetwork,
+		}
+
+		// Independent computation from spec:
+		// sha256("marasi-ext-token-v1\n" || digest || "\n" || sorted_granted_permissions)
+		h := sha256.New()
+		h.Write([]byte("marasi-ext-token-v1\n"))
+		h.Write([]byte(digest))
+		h.Write([]byte("\n"))
+		h.Write([]byte("hooks:observe,network,traffic:read"))
+		want := hex.EncodeToString(h.Sum(nil))
+
+		got := domain.ComputeExtensionToken(digest, perms)
+		if got != want {
+			t.Fatalf("\nwanted:\n%s\ngot:\n%s", want, got)
+		}
+
+		// Same permissions in another order produce the identical token.
+		gotOrdered := domain.ComputeExtensionToken(digest, []domain.ExtensionPermission{
+			domain.PermissionHooksObserve,
+			domain.PermissionNetwork,
+			domain.PermissionTrafficRead,
+		})
+		if gotOrdered != want {
+			t.Fatalf("\nwanted:\n%s for sorted permissions\ngot:\n%s", want, gotOrdered)
+		}
+
+		// Empty vs nil permissions match identically.
+		hEmpty := sha256.New()
+		hEmpty.Write([]byte("marasi-ext-token-v1\n"))
+		hEmpty.Write([]byte(digest))
+		hEmpty.Write([]byte("\n"))
+		wantEmpty := hex.EncodeToString(hEmpty.Sum(nil))
+		if gotNil := domain.ComputeExtensionToken(digest, nil); gotNil != wantEmpty {
+			t.Fatalf("\nwanted:\n%s for nil permissions\ngot:\n%s", wantEmpty, gotNil)
+		}
+		if gotEmpty := domain.ComputeExtensionToken(digest, []domain.ExtensionPermission{}); gotEmpty != wantEmpty {
+			t.Fatalf("\nwanted:\n%s for empty permissions\ngot:\n%s", wantEmpty, gotEmpty)
+		}
+
+		// Changing digest or granted permissions changes the token.
+		otherDigest := strings.Repeat("b", 64)
+		if domain.ComputeExtensionToken(otherDigest, perms) == got {
+			t.Fatal("\nwanted:\ndifferent token for different digest\ngot:\nsame token")
+		}
+		if domain.ComputeExtensionToken(digest, []domain.ExtensionPermission{domain.PermissionHooksObserve}) == got {
+			t.Fatal("\nwanted:\ndifferent token for different granted permissions\ngot:\nsame token")
+		}
+	})
+}

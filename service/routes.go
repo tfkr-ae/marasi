@@ -47,6 +47,11 @@ func admitProjectWork(projects *ProjectLifecycle, runID func() string, w http.Re
 		writeProjectChanged(w, r)
 		return nil, false
 	}
+	if extID, scoped := extensionIDFromRoute(r); scoped && !checkExtensionToken(r, projects.extensionToken(extID)) {
+		release()
+		writeExtensionChanged(w, r)
+		return nil, false
+	}
 	return release, true
 }
 
@@ -98,8 +103,8 @@ func addRoutes(mux *http.ServeMux, projects *ProjectLifecycle, runID func() stri
 	addWordlistRoutes(mux, proxy, events)
 	addReportRoutes(projectRoutes, proxy, events)
 	addClientSettingRoutes(projectRoutes, proxy)
-	addDocumentRoutes(projectRoutes, proxy, events)
-	addDocumentAttachmentRoutes(projectRoutes, proxy, events)
+	addDocumentRoutes(projectRoutes, projects, proxy, events)
+	addDocumentAttachmentRoutes(projectRoutes, projects, proxy, events)
 	addChromeRoutes(mux, chrome)
 	addExtensionRoutes(projectRoutes, mux, projects, runID, proxy, events)
 	addExtensionPackageRoutes(projectRoutes, mux, projects, runID, proxy, events)

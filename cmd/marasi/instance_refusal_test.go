@@ -28,6 +28,11 @@ func TestRejectInstanceStatusExplainsRefusals(t *testing.T) {
 			response: instanceResponse{StatusCode: http.StatusConflict, Status: "409 Conflict", Body: []byte(`{"error":"project_changed","message":"open project does not match X-Marasi-Project-Token"}`)},
 			want:     "creating finding: project_changed: open project does not match X-Marasi-Project-Token",
 		},
+		{
+			name:     "should show a 409 extension_changed refusal in human mode",
+			response: instanceResponse{StatusCode: http.StatusConflict, Status: "409 Conflict", Body: []byte(`{"error":"extension_changed","message":"extension state does not match X-Marasi-Extension-Token"}`)},
+			want:     "creating finding: extension_changed: extension state does not match X-Marasi-Extension-Token",
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
