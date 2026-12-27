@@ -300,15 +300,6 @@ func RegisterScopeType(extension *Runtime) {
 			}
 			return 0
 		}},
-		{Name: "set_default", Signature: "(policy: string)", Summary: "Sets the default policy to \"in\" or \"out\".", VM: VMRoutes, Permission: domain.PermissionScopeWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
-			store := lua.CheckUserData(l, 1, "scope").(*scope.Store)
-			policy := lua.CheckString(l, 2)
-			writable(l)
-			if err := store.SetDefault(domain.ScopePolicy(policy)); err != nil {
-				lua.Errorf(l, "scope: setting the default policy to \"%s\": %s", policy, err.Error())
-			}
-			return 0
-		}},
 	}
 
 	RegisterType(extension, "scope", "The open project's scope, from marasi:scope(). Its rules are stored in the project and listed in Compass; the rules an extension adds are owned by it and deleted with it.", funcs, func(l *lua.State) int {

@@ -313,8 +313,8 @@ func TestExtensionDataFingerprintAutoRefresh(t *testing.T) {
 
 		ext := installAndApproveTestPackage(t, server, map[string]string{
 			"manifest.json": `{"id":"tfkr/writer","name":"Writer","version":"1.0.0","permissions":["hooks:read"]}`,
-			"index.json":    `{"hooks":[],"routes":{"save_setting":{}}}`,
-			"routes.lua":    `return { save_setting = function() marasi.settings:set({from_lua = true}) return { ok = true } end }`,
+			"index.json":    `{"hooks":[],"routes":{"save_doc":{}}}`,
+			"routes.lua":    `return { save_doc = function() marasi:documents():create("state", { name = "from-lua", body = { from_lua = true } }) return { ok = true } end }`,
 		})
 
 		// 1. Create document -> reopen stays enabled.
@@ -374,12 +374,12 @@ func TestExtensionDataFingerprintAutoRefresh(t *testing.T) {
 		}
 		reopenAndAssertEnabled("after HTTP legacy settings", ext.ID)
 
-		// 8. Update legacy settings via Lua marasi.settings:set -> reopen stays enabled.
-		callResp := requestControlAPI(server, http.MethodPost, "/extensions/"+ext.ID.String()+"/fn/save_setting", `{}`)
+		// 8. Create document via Lua marasi:documents():create -> reopen stays enabled.
+		callResp := requestControlAPI(server, http.MethodPost, "/extensions/"+ext.ID.String()+"/fn/save_doc", `{}`)
 		if callResp.Code != http.StatusOK {
-			t.Fatalf("call Lua save_setting: %d %s", callResp.Code, callResp.Body.String())
+			t.Fatalf("call Lua save_doc: %d %s", callResp.Code, callResp.Body.String())
 		}
-		reopenAndAssertEnabled("after Lua legacy settings", ext.ID)
+		reopenAndAssertEnabled("after Lua document create", ext.ID)
 	})
 
 	t.Run("should never silently activate or seal tampered fingerprint when writing to an unactivated or imported_data_changed extension", func(t *testing.T) {

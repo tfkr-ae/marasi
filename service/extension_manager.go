@@ -475,6 +475,13 @@ func (lifecycle *ProjectLifecycle) evaluateAndLoadExtension(
 			if pkgID == "" && ext.PackageID != nil {
 				pkgID = *ext.PackageID
 			}
+			var declaredSecrets []string
+			if st.Manifest != nil && len(st.Manifest.Secrets) > 0 {
+				declaredSecrets = make([]string, len(st.Manifest.Secrets))
+				for i, s := range st.Manifest.Secrets {
+					declaredSecrets[i] = s.Key
+				}
+			}
 			spec := extensions.PackageSpec{
 				PackageID:          pkgID,
 				HooksLua:           ext.HooksLua,
@@ -483,6 +490,7 @@ func (lifecycle *ProjectLifecycle) evaluateAndLoadExtension(
 				Index:              st.Index,
 				Permissions:        st.Permissions,
 				GrantedPermissions: st.GrantedPermissions,
+				DeclaredSecrets:    declaredSecrets,
 			}
 			runtime.SetParentExecutionContext(lifecycle.executionContext)
 			stop := context.AfterFunc(ctx, runtime.Cancel)
@@ -632,16 +640,7 @@ func (lifecycle *ProjectLifecycle) snapshotAutoIncludePackages(
 }
 
 func (lifecycle *ProjectLifecycle) openExtensionService(project *openProject) stagedExtensionService {
-	repo := project.resources.Repository
-	return stagedExtensionService{
-		configDir:  lifecycle.configDir,
-		client:     lifecycle.proxy.Client,
-		repository: repo,
-		scope:      project.resources.Scope,
-		onSettingsUpdated: func(id uuid.UUID) {
-			lifecycle.onLuaExtensionSettingsUpdatedForRepo(repo, id)
-		},
-	}
+	return lifecycle.newStagedExtensionService(project.resources.Repository, project.resources.Scope)
 }
 
 // installPackageIntoProject embeds pkg into the open project, evaluates it

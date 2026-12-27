@@ -364,20 +364,16 @@ end
 		}
 	})
 
-	t.Run("should set the default policy from Lua", func(t *testing.T) {
+	t.Run("should not expose set_default from Lua", func(t *testing.T) {
 		service := newUpstreamProxyService(t)
 		id := service.addExtension(t, "policy", `
 function out() marasi:scope():set_default("out") end
-function bad() marasi:scope():set_default("sideways") end
 `)
-		if code, body := service.callExtension(t, id, "bad"); code != http.StatusBadRequest || !strings.Contains(body, `"lua_error"`) {
-			t.Fatalf("\nwanted:\n400 lua_error\ngot:\n%d %s", code, body)
+		if code, body := service.callExtension(t, id, "out"); code != http.StatusBadRequest || !strings.Contains(body, `"lua_error"`) {
+			t.Fatalf("\nwanted:\n400 lua_error because set_default is removed\ngot:\n%d %s", code, body)
 		}
-		if code, body := service.callExtension(t, id, "out"); code != http.StatusOK {
-			t.Fatalf("out: %d %s", code, body)
-		}
-		if got := service.scope(t); got.Default != "out" {
-			t.Fatalf("\nwanted:\ndefault out\ngot:\n%+v", got)
+		if got := service.scope(t); got.Default != "in" {
+			t.Fatalf("\nwanted:\ndefault policy unchanged (in)\ngot:\n%+v", got)
 		}
 	})
 }

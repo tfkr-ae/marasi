@@ -663,7 +663,6 @@ func TestDualVM_ReadOnlyEffectEnforcement(t *testing.T) {
 			return nil
 		}
 
-		pairID := uuid.New()
 		err := rt.PreparePackage(context.Background(), proxy, nil, PackageSpec{
 			PackageID: "tfkr/readonly-check",
 			RoutesLua: strPtr(`
@@ -718,10 +717,6 @@ return {
 		readonly = true,
 		handler = function() marasi:scope():add_rule({ action = "include", host = "example\\.com" }) end,
 	},
-	ro_repo_write = {
-		readonly = true,
-		handler = function() marasi.repo:set_metadata("` + pairID.String() + `", { a = 1 }) end,
-	},
 	ro_net_send = {
 		readonly = true,
 		handler = function() marasi:builder():set_method("GET"):set_url("` + origin.URL + `"):send() end,
@@ -744,11 +739,12 @@ return {
 					"ro_state_clear":  {ReadOnly: true},
 					"ro_emit":         {ReadOnly: true},
 					"ro_scope_write":  {ReadOnly: true},
-					"ro_repo_write":   {ReadOnly: true},
 					"ro_net_send":     {ReadOnly: true},
 					"ro_net_async":    {ReadOnly: true},
 				},
 			},
+			Permissions:        []domain.ExtensionPermission{domain.PermissionScopeRead, domain.PermissionScopeWrite, domain.PermissionNetwork},
+			GrantedPermissions: []domain.ExtensionPermission{domain.PermissionScopeRead, domain.PermissionScopeWrite, domain.PermissionNetwork},
 		})
 		if err != nil {
 			t.Fatalf("PreparePackage: %v", err)
@@ -781,7 +777,6 @@ return {
 			"ro_state_clear",
 			"ro_emit",
 			"ro_scope_write",
-			"ro_repo_write",
 			"ro_net_send",
 			"ro_net_async",
 		} {
