@@ -23,7 +23,7 @@ func registerRandomLibrary(extension *Runtime) {
 // table in Lua scripts.
 func randomLibrary() []APIFunction {
 	return []APIFunction{
-		{Name: "int", Signature: "(min: integer, max: integer) -> integer", Summary: "Returns a random integer in a given range.", Function: func(l *lua.State) int {
+		{Name: "int", Signature: "(min: integer, max: integer) -> integer", Summary: "Returns a random integer in a given range.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			min := lua.CheckInteger(l, 2)
 			max := lua.CheckInteger(l, 3)
 
@@ -48,7 +48,7 @@ func randomLibrary() []APIFunction {
 			l.PushInteger(int(resultBig.Int64()))
 			return 1
 		}},
-		{Name: "string", Signature: "(length: integer, charset?: string) -> string", Summary: "Returns a random string of a given length, using an optional charset. charset defaults to letters and digits.", Function: func(l *lua.State) int {
+		{Name: "string", Signature: "(length: integer, charset?: string) -> string", Summary: "Returns a random string of a given length, using an optional charset. charset defaults to letters and digits.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			length := lua.CheckInteger(l, 2)
 			charset := lua.OptString(l, 3, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
 

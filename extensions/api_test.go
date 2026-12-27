@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Shopify/go-lua"
+	"github.com/tfkr-ae/marasi/domain"
 )
 
 // TestReferenceMatchesLiveState walks the Lua state an extension runs in and
@@ -137,6 +138,96 @@ func TestReferenceCallsUseColon(t *testing.T) {
 			t.Errorf("\nwanted:\n%s to run\ngot:\n%v", call, err)
 		}
 	}
+}
+
+// TestReferenceAnnotationsAreExplicit verifies that every registered library
+// function, type method, and callable global declares an explicit non-unset
+// Effect, valid VM scope, and valid Permission (empty or known permission key).
+func TestReferenceAnnotationsAreExplicit(t *testing.T) {
+	ref := Reference()
+
+	check := func(where string, entry Entry) {
+		if entry.Effect == EffectUnset || !entry.Effect.Valid() {
+			t.Errorf("%s: wanted explicit valid Effect, got %q", where, entry.Effect)
+		}
+		if entry.VM == VMUnset || !entry.VM.Valid() {
+			t.Errorf("%s: wanted explicit valid VM, got %q", where, entry.VM)
+		}
+		if entry.Permission != "" && !domain.ValidExtensionPermission(entry.Permission) {
+			t.Errorf("%s: wanted valid Permission or empty, got %q", where, entry.Permission)
+		}
+	}
+
+	for _, library := range ref.Libraries {
+		for _, fn := range library.Functions {
+			check(library.Name+":"+fn.Name, fn)
+		}
+	}
+	for _, typ := range ref.Types {
+		for _, method := range typ.Methods {
+			check(typ.Name+":"+method.Name, method)
+		}
+	}
+	for _, global := range ref.Globals {
+		if global.Signature == "" {
+			continue
+		}
+		check("global "+global.Name, global)
+	}
+
+	// Verify readonly effect policy matches ADR.
+	for _, allowed := range []Effect{EffectPure, EffectRead, EffectStateRead, EffectLog} {
+		if !allowed.AllowedInReadOnly() {
+			t.Errorf("expected %q to be allowed in readonly routes", allowed)
+		}
+	}
+	for _, blocked := range []Effect{EffectUnset, EffectWrite, EffectNetwork, EffectEmit, EffectStateWrite} {
+		if blocked.AllowedInReadOnly() {
+			t.Errorf("expected %q to be blocked in readonly routes", blocked)
+		}
+	}
+}
+
+// TestRegisterAPIFunctionRejectsEffectUnset verifies that registering any
+// library function or type method without an explicit Effect is rejected.
+func TestRegisterAPIFunctionRejectsEffectUnset(t *testing.T) {
+	t.Run("should reject EffectUnset in ValidateAPIFunction", func(t *testing.T) {
+		err := ValidateAPIFunction(APIFunction{
+			Name:      "bad",
+			Signature: "()",
+			Summary:   "missing effect",
+			VM:        VMBoth,
+			Effect:    EffectUnset,
+			Function:  func(*lua.State) int { return 0 },
+		})
+		if err == nil {
+			t.Fatal("\nwanted:\nerror rejecting EffectUnset\ngot:\nnil")
+		}
+	})
+
+	t.Run("should panic when registering a library function with EffectUnset", func(t *testing.T) {
+		rt := &Runtime{LuaState: lua.NewState()}
+		defer func() {
+			if r := recover(); r == nil {
+				t.Fatal("\nwanted:\npanic on EffectUnset in newLibrary\ngot:\nno panic")
+			}
+		}()
+		rt.newLibrary("marasi.bad", []APIFunction{
+			{Name: "oops", Signature: "()", Summary: "no effect", VM: VMBoth, Function: func(*lua.State) int { return 0 }},
+		})
+	})
+
+	t.Run("should panic when registering a type method with EffectUnset", func(t *testing.T) {
+		rt := &Runtime{LuaState: lua.NewState()}
+		defer func() {
+			if r := recover(); r == nil {
+				t.Fatal("\nwanted:\npanic on EffectUnset in RegisterType\ngot:\nno panic")
+			}
+		}()
+		RegisterType(rt, "badtype", "bad", []APIFunction{
+			{Name: "oops", Signature: "()", Summary: "no effect", VM: VMBoth, Function: func(*lua.State) int { return 0 }},
+		}, func(*lua.State) int { return 0 })
+	})
 }
 
 func walkLibrary(l *lua.State, path string, found map[string]bool) {

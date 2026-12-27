@@ -73,12 +73,12 @@ func registerEncodingLibrary(extension *Runtime) {
 // table in Lua scripts.
 func base64Library() []APIFunction {
 	return []APIFunction{
-		{Name: "encode", Signature: "(input: string) -> string", Summary: "Encodes a string using base64.", Function: func(l *lua.State) int {
+		{Name: "encode", Signature: "(input: string) -> string", Summary: "Encodes a string using base64.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			inputString := lua.CheckString(l, 2)
 			l.PushString(base64.StdEncoding.EncodeToString([]byte(inputString)))
 			return 1
 		}},
-		{Name: "decode", Signature: "(input: string) -> string", Summary: "Decodes a base64 encoded string.", Function: func(l *lua.State) int {
+		{Name: "decode", Signature: "(input: string) -> string", Summary: "Decodes a base64 encoded string.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			encodedString := lua.CheckString(l, 2)
 
 			decoded, err := base64.StdEncoding.DecodeString(encodedString)
@@ -97,13 +97,13 @@ func base64Library() []APIFunction {
 // table in Lua scripts.
 func hexLibrary() []APIFunction {
 	return []APIFunction{
-		{Name: "encode", Signature: "(input: string) -> string", Summary: "Encodes a string using hexadecimal.", Function: func(l *lua.State) int {
+		{Name: "encode", Signature: "(input: string) -> string", Summary: "Encodes a string using hexadecimal.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			inputString := lua.CheckString(l, 2)
 
 			l.PushString(hex.EncodeToString([]byte(inputString)))
 			return 1
 		}},
-		{Name: "decode", Signature: "(input: string) -> string", Summary: "Decodes a hexadecimal encoded string.", Function: func(l *lua.State) int {
+		{Name: "decode", Signature: "(input: string) -> string", Summary: "Decodes a hexadecimal encoded string.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			encodedString := lua.CheckString(l, 2)
 
 			decoded, err := hex.DecodeString(encodedString)
@@ -122,13 +122,13 @@ func hexLibrary() []APIFunction {
 // table in Lua scripts.
 func urlEncodeLibrary() []APIFunction {
 	return []APIFunction{
-		{Name: "encode", Signature: "(input: string) -> string", Summary: "Encodes a string for use in a URL query.", Function: func(l *lua.State) int {
+		{Name: "encode", Signature: "(input: string) -> string", Summary: "Encodes a string for use in a URL query.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			inputString := lua.CheckString(l, 2)
 
 			l.PushString(url.QueryEscape(inputString))
 			return 1
 		}},
-		{Name: "decode", Signature: "(input: string) -> string", Summary: "Decodes a URL encoded string.", Function: func(l *lua.State) int {
+		{Name: "decode", Signature: "(input: string) -> string", Summary: "Decodes a URL encoded string.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			encodedString := lua.CheckString(l, 2)
 
 			decoded, err := url.QueryUnescape(encodedString)
@@ -147,12 +147,12 @@ func urlEncodeLibrary() []APIFunction {
 // table in Lua scripts.
 func htmlLibrary() []APIFunction {
 	return []APIFunction{
-		{Name: "escape", Signature: "(input: string) -> string", Summary: "Escapes a string for use in HTML.", Function: func(l *lua.State) int {
+		{Name: "escape", Signature: "(input: string) -> string", Summary: "Escapes a string for use in HTML.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			inputString := lua.CheckString(l, 2)
 			l.PushString(html.EscapeString(inputString))
 			return 1
 		}},
-		{Name: "unescape", Signature: "(input: string) -> string", Summary: "Unescapes an HTML escaped string.", Function: func(l *lua.State) int {
+		{Name: "unescape", Signature: "(input: string) -> string", Summary: "Unescapes an HTML escaped string.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			inputString := lua.CheckString(l, 2)
 			l.PushString(html.UnescapeString(inputString))
 			return 1
@@ -165,7 +165,7 @@ func htmlLibrary() []APIFunction {
 // table in Lua scripts.
 func jsonLibrary() []APIFunction {
 	return []APIFunction{
-		{Name: "encode", Signature: "(value: any, indent?: number) -> string", Summary: "Encodes a Lua value to a JSON string.", Function: func(l *lua.State) int {
+		{Name: "encode", Signature: "(value: any, indent?: number) -> string", Summary: "Encodes a Lua value to a JSON string.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			val := GoValue(l, 2)
 			indent := lua.OptInteger(l, 3, 0)
 
@@ -186,7 +186,7 @@ func jsonLibrary() []APIFunction {
 			l.PushString(string(jsonBytes))
 			return 1
 		}},
-		{Name: "decode", Signature: "(input: string) -> any", Summary: "Decodes a JSON string to a Lua value. It also recursively decodes any nested JSON objects or arrays found within the string values of the initial JSON structure.", Function: func(l *lua.State) int {
+		{Name: "decode", Signature: "(input: string) -> any", Summary: "Decodes a JSON string to a Lua value. It also recursively decodes any nested JSON objects or arrays found within the string values of the initial JSON structure.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			inputString := lua.CheckString(l, 2)
 			var decoded any
 

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"slices"
 	"strings"
 	"testing"
 
@@ -844,4 +845,91 @@ func TestExtensionValidationDiagnosticJSON(t *testing.T) {
 	if _, ok := resMap["warnings"].([]any); !ok {
 		t.Fatalf("\nwanted:\nwarnings array\ngot:\n%T", resMap["warnings"])
 	}
+}
+
+func TestCanonicalHooksActionTargetsAndStructuredIndex(t *testing.T) {
+	t.Parallel()
+
+	t.Run("should expose canonical hook names and action targets", func(t *testing.T) {
+		wantHooks := []string{"request", "response", "ws_message", "stream_message"}
+		gotHooks := domain.CanonicalExtensionHooks()
+		if !slices.Equal(gotHooks, wantHooks) {
+			t.Fatalf("\nwanted:\n%v\ngot:\n%v", wantHooks, gotHooks)
+		}
+		for _, h := range wantHooks {
+			if !domain.ValidExtensionHook(h) {
+				t.Errorf("expected %q to be a valid canonical hook", h)
+			}
+		}
+		for _, bad := range []string{"", "processRequest", "startup", "interceptRequest", "request "} {
+			if domain.ValidExtensionHook(bad) {
+				t.Errorf("expected %q to be rejected as non-canonical hook", bad)
+			}
+		}
+
+		wantTargets := []domain.ExtensionActionTarget{
+			domain.ExtensionActionOnPair,
+			domain.ExtensionActionOnFinding,
+			domain.ExtensionActionOnTestCase,
+			domain.ExtensionActionOnProject,
+		}
+		gotTargets := domain.ExtensionActionTargets()
+		if !slices.Equal(gotTargets, wantTargets) {
+			t.Fatalf("\nwanted:\n%v\ngot:\n%v", wantTargets, gotTargets)
+		}
+	})
+
+	t.Run("should parse structured route metadata in index.json and reject unknown route keys or null entries", func(t *testing.T) {
+		idx, err := domain.ParseExtensionIndex([]byte(`{
+			"hooks": ["request", "response"],
+			"routes": {
+				"list": {"readonly": true, "description": "List findings"},
+				"mutate": {}
+			}
+		}`))
+		if err != nil {
+			t.Fatalf("ParseExtensionIndex failed: %v", err)
+		}
+		if len(idx.Hooks) != 2 {
+			t.Fatalf("\nwanted:\n2 hooks\ngot:\n%v", idx.Hooks)
+		}
+		listRoute, ok := idx.Routes["list"]
+		if !ok || !listRoute.ReadOnly || listRoute.Description != "List findings" {
+			t.Fatalf("\nwanted:\nlist route readonly=true description='List findings'\ngot:\n%+v ok=%v", listRoute, ok)
+		}
+		mutRoute, ok := idx.Routes["mutate"]
+		if !ok || mutRoute.ReadOnly || mutRoute.Description != "" {
+			t.Fatalf("\nwanted:\nmutate route readonly=false description=''\ngot:\n%+v ok=%v", mutRoute, ok)
+		}
+
+		for _, bad := range []string{
+			`{"hooks": null}`,
+			`{"routes": null}`,
+			`{"routes": {"list": null}}`,
+			`{"routes": {"list": {"readonly": true, "extra": 1}}}`,
+			`{"routes": {"list": {"readonly": "yes"}}}`,
+		} {
+			if _, err := domain.ParseExtensionIndex([]byte(bad)); !errors.Is(err, domain.ErrInvalidExtensionIndex) {
+				t.Errorf("ParseExtensionIndex(%s): wanted ErrInvalidExtensionIndex, got %v", bad, err)
+			}
+		}
+	})
+
+	t.Run("should provide valid draft 2020-12 JSON schemas for manifest and index", func(t *testing.T) {
+		manifestSchema := domain.ExtensionManifestSchema()
+		if manifestSchema["$schema"] != "https://json-schema.org/draft/2020-12/schema" {
+			t.Fatalf("\nwanted:\ndraft 2020-12 $schema for manifest\ngot:\n%v", manifestSchema["$schema"])
+		}
+		if manifestSchema["type"] != "object" || manifestSchema["additionalProperties"] != false {
+			t.Fatalf("\nwanted:\nstrict object manifest schema\ngot:\n%v", manifestSchema)
+		}
+
+		indexSchema := domain.ExtensionIndexSchema()
+		if indexSchema["$schema"] != "https://json-schema.org/draft/2020-12/schema" {
+			t.Fatalf("\nwanted:\ndraft 2020-12 $schema for index\ngot:\n%v", indexSchema["$schema"])
+		}
+		if indexSchema["type"] != "object" || indexSchema["additionalProperties"] != false {
+			t.Fatalf("\nwanted:\nstrict object index schema\ngot:\n%v", indexSchema)
+		}
+	})
 }

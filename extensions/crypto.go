@@ -50,28 +50,28 @@ func registerCryptoLibrary(extension *Runtime) {
 // table in Lua scripts.
 func cryptoLibrary() []APIFunction {
 	return []APIFunction{
-		{Name: "md5", Signature: "(input: string) -> string", Summary: "Calculates the MD5 hash of a given string.", Function: func(l *lua.State) int {
+		{Name: "md5", Signature: "(input: string) -> string", Summary: "Calculates the MD5 hash of a given string.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			inputString := lua.CheckString(l, 2)
 
 			hash := md5.Sum([]byte(inputString))
 			l.PushString(hex.EncodeToString(hash[:]))
 			return 1
 		}},
-		{Name: "sha1", Signature: "(input: string) -> string", Summary: "Calculates the SHA1 hash of a given string.", Function: func(l *lua.State) int {
+		{Name: "sha1", Signature: "(input: string) -> string", Summary: "Calculates the SHA1 hash of a given string.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			inputString := lua.CheckString(l, 2)
 
 			hash := sha1.Sum([]byte(inputString))
 			l.PushString(hex.EncodeToString(hash[:]))
 			return 1
 		}},
-		{Name: "sha256", Signature: "(input: string) -> string", Summary: "Calculates the SHA256 hash of a given string.", Function: func(l *lua.State) int {
+		{Name: "sha256", Signature: "(input: string) -> string", Summary: "Calculates the SHA256 hash of a given string.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			inputString := lua.CheckString(l, 2)
 
 			hash := sha256.Sum256([]byte(inputString))
 			l.PushString(hex.EncodeToString(hash[:]))
 			return 1
 		}},
-		{Name: "hmac_sha256", Signature: "(secret: string, message: string) -> string", Summary: "Calculates the HMAC-SHA256 of a message with a given secret.", Function: func(l *lua.State) int {
+		{Name: "hmac_sha256", Signature: "(secret: string, message: string) -> string", Summary: "Calculates the HMAC-SHA256 of a message with a given secret.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			secret := lua.CheckString(l, 2)
 			message := lua.CheckString(l, 3)
 
@@ -88,7 +88,7 @@ func cryptoLibrary() []APIFunction {
 // These functions are available under the `marasi.crypto.aes` table in Lua scripts.
 func aesLibrary() []APIFunction {
 	return []APIFunction{
-		{Name: "generate_key", Signature: "(length?: number) -> string", Summary: "Generates a new AES key of a specified length. Supported lengths are 16, 24, or 32 bytes (for AES-128, AES-192, and AES-256 respectively). length defaults to 32.", Function: func(l *lua.State) int {
+		{Name: "generate_key", Signature: "(length?: number) -> string", Summary: "Generates a new AES key of a specified length. Supported lengths are 16, 24, or 32 bytes (for AES-128, AES-192, and AES-256 respectively). length defaults to 32.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			length := lua.OptInteger(l, 2, 32)
 
 			if length != 16 && length != 24 && length != 32 {
@@ -135,7 +135,7 @@ func newGCM(l *lua.State, key []byte, keyHex string) cipher.AEAD {
 // These functions are available under the `marasi.crypto.aes.gcm` table in Lua scripts.
 func aesGCM() []APIFunction {
 	return []APIFunction{
-		{Name: "generate_iv", Signature: "() -> string", Summary: "Generates a 12-byte initialization vector suitable for AES-GCM.", Function: func(l *lua.State) int {
+		{Name: "generate_iv", Signature: "() -> string", Summary: "Generates a 12-byte initialization vector suitable for AES-GCM.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			iv := make([]byte, 12)
 			_, err := io.ReadFull(rand.Reader, iv)
 			if err != nil {
@@ -148,7 +148,7 @@ func aesGCM() []APIFunction {
 
 		}},
 
-		{Name: "encrypt", Signature: "(key: string, plaintext: string, iv: string) -> string", Summary: "Encrypts plaintext using AES-GCM.", Function: func(l *lua.State) int {
+		{Name: "encrypt", Signature: "(key: string, plaintext: string, iv: string) -> string", Summary: "Encrypts plaintext using AES-GCM.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			keyHex := lua.CheckString(l, 2)
 			plaintext := lua.CheckString(l, 3)
 			ivHex := lua.CheckString(l, 4)
@@ -168,7 +168,7 @@ func aesGCM() []APIFunction {
 			return 1
 		}},
 
-		{Name: "decrypt", Signature: "(key: string, ciphertext: string, iv: string) -> string", Summary: "Decrypts ciphertext using AES-GCM.", Function: func(l *lua.State) int {
+		{Name: "decrypt", Signature: "(key: string, ciphertext: string, iv: string) -> string", Summary: "Decrypts ciphertext using AES-GCM.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			keyHex := lua.CheckString(l, 2)
 			cipherHex := lua.CheckString(l, 3)
 			ivHex := lua.CheckString(l, 4)
@@ -199,7 +199,7 @@ func aesGCM() []APIFunction {
 // These functions are available under the `marasi.crypto.aes.cbc` table in Lua scripts.
 func aesCBC() []APIFunction {
 	return []APIFunction{
-		{Name: "generate_iv", Signature: "() -> string", Summary: "Generates a 16-byte initialization vector suitable for AES-CBC.", Function: func(l *lua.State) int {
+		{Name: "generate_iv", Signature: "() -> string", Summary: "Generates a 16-byte initialization vector suitable for AES-CBC.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			iv := make([]byte, aes.BlockSize)
 			if _, err := io.ReadFull(rand.Reader, iv); err != nil {
 				lua.Errorf(l, "generating iv: %s", err.Error())
@@ -208,7 +208,7 @@ func aesCBC() []APIFunction {
 			l.PushString(hex.EncodeToString(iv))
 			return 1
 		}},
-		{Name: "encrypt", Signature: "(key: string, plaintext: string, iv: string) -> string", Summary: "Encrypts plaintext using AES-CBC with PKCS7 padding.", Function: func(l *lua.State) int {
+		{Name: "encrypt", Signature: "(key: string, plaintext: string, iv: string) -> string", Summary: "Encrypts plaintext using AES-CBC with PKCS7 padding.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			keyHex := lua.CheckString(l, 2)
 			plaintext := lua.CheckString(l, 3)
 			ivHex := lua.CheckString(l, 4)
@@ -244,7 +244,7 @@ func aesCBC() []APIFunction {
 			l.PushString(hex.EncodeToString(ciphertext))
 			return 1
 		}},
-		{Name: "decrypt", Signature: "(key: string, ciphertext: string, iv: string) -> string", Summary: "Decrypts ciphertext using AES-CBC and removes PKCS7 padding.", Function: func(l *lua.State) int {
+		{Name: "decrypt", Signature: "(key: string, ciphertext: string, iv: string) -> string", Summary: "Decrypts ciphertext using AES-CBC and removes PKCS7 padding.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			keyHex := lua.CheckString(l, 2)
 			cipherHex := lua.CheckString(l, 3)
 			ivHex := lua.CheckString(l, 4)
@@ -303,7 +303,7 @@ func aesCBC() []APIFunction {
 // These functions are available under the `marasi.crypto.rsa` table in Lua scripts.
 func rsaLibrary() []APIFunction {
 	return []APIFunction{
-		{Name: "generate_pair", Signature: "(length?: number) -> string, string", Summary: "Generates a new RSA private/public key pair. Supported bit lengths are 2048, 3072, and 4096. length defaults to 2048.", Function: func(l *lua.State) int {
+		{Name: "generate_pair", Signature: "(length?: number) -> string, string", Summary: "Generates a new RSA private/public key pair. Supported bit lengths are 2048, 3072, and 4096. length defaults to 2048.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			length := lua.OptInteger(l, 2, 2048)
 
 			if length != 2048 && length != 3072 && length != 4096 {
@@ -329,7 +329,7 @@ func rsaLibrary() []APIFunction {
 			return 2
 
 		}},
-		{Name: "encrypt", Signature: "(public_key: string, plaintext: string) -> string", Summary: "Encrypts plaintext using RSA with OAEP padding and SHA-256.", Function: func(l *lua.State) int {
+		{Name: "encrypt", Signature: "(public_key: string, plaintext: string) -> string", Summary: "Encrypts plaintext using RSA with OAEP padding and SHA-256.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			pubHex := lua.CheckString(l, 2)
 			plaintext := lua.CheckString(l, 3)
 
@@ -357,7 +357,7 @@ func rsaLibrary() []APIFunction {
 			return 1
 		}},
 
-		{Name: "decrypt", Signature: "(private_key: string, ciphertext: string) -> string", Summary: "Decrypts ciphertext using RSA with OAEP padding and SHA-256.", Function: func(l *lua.State) int {
+		{Name: "decrypt", Signature: "(private_key: string, ciphertext: string) -> string", Summary: "Decrypts ciphertext using RSA with OAEP padding and SHA-256.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			keyHex := lua.CheckString(l, 2)
 			cipherHex := lua.CheckString(l, 3)
 
@@ -385,7 +385,7 @@ func rsaLibrary() []APIFunction {
 // ed25519Library returns a list of Lua functions for Ed25519 signing and verification.
 func ed25519Library() []APIFunction {
 	return []APIFunction{
-		{Name: "generate_pair", Signature: "() -> string, string", Summary: "Generates a new Ed25519 private/public key pair.", Function: func(l *lua.State) int {
+		{Name: "generate_pair", Signature: "() -> string, string", Summary: "Generates a new Ed25519 private/public key pair.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			pub, priv, err := ed25519.GenerateKey(rand.Reader)
 			if err != nil {
 				lua.Errorf(l, "generating key pair: %s", err.Error())
@@ -397,7 +397,7 @@ func ed25519Library() []APIFunction {
 			return 2
 		}},
 
-		{Name: "sign", Signature: "(private_key: string, message: string) -> string", Summary: "Calculates the signature of a message using a private key.", Function: func(l *lua.State) int {
+		{Name: "sign", Signature: "(private_key: string, message: string) -> string", Summary: "Calculates the signature of a message using a private key.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			privHex := lua.CheckString(l, 2)
 			message := lua.CheckString(l, 3)
 
@@ -413,7 +413,7 @@ func ed25519Library() []APIFunction {
 			return 1
 		}},
 
-		{Name: "verify", Signature: "(public_key: string, message: string, signature: string) -> boolean", Summary: "Checks if a signature is valid for a given message and public key.", Function: func(l *lua.State) int {
+		{Name: "verify", Signature: "(public_key: string, message: string, signature: string) -> boolean", Summary: "Checks if a signature is valid for a given message and public key.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			pubHex := lua.CheckString(l, 2)
 			message := lua.CheckString(l, 3)
 			sigHex := lua.CheckString(l, 4)

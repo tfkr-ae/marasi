@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -124,17 +125,27 @@ func addServiceRoutes(mux *http.ServeMux, status, restart http.HandlerFunc, stop
 	})
 }
 
-// writeJSON writes value as JSON and logs encoding failures to stderr.
+// writeJSON buffers JSON encoding in memory before calling WriteHeader so an
+// encoding failure returns a clean 500 refusal instead of a truncated response
+// with the caller's status code.
 func writeJSON(w http.ResponseWriter, _ *http.Request, status int, value any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	encoder := json.NewEncoder(w)
+	var buf bytes.Buffer
+	encoder := json.NewEncoder(&buf)
 	// The control API serves JSON, never HTML, so <, > and & need no
 	// escaping. Escaped, each costs six bytes, which tripled the size of a
 	// stored HTML or JavaScript body in a pair read.
 	encoder.SetEscapeHTML(false)
 	if err := encoder.Encode(value); err != nil {
 		fmt.Fprintf(os.Stderr, "encoding response: %v\n", err)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte("{\"error\":\"internal_server_error\"}\n"))
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if _, err := w.Write(buf.Bytes()); err != nil {
+		fmt.Fprintf(os.Stderr, "writing response: %v\n", err)
 	}
 }
 

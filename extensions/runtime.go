@@ -658,7 +658,7 @@ func RegisterCustomPrint(extension *Runtime) {
 		}
 		return 0
 	})
-	extension.recordGlobal(Entry{Name: "print", Signature: "(...: any)", Summary: "Write the values, separated by tabs, to this extension's print log. Read the log with marasi extension logs."})
+	extension.recordGlobal(Entry{Name: "print", Signature: "(...: any)", Summary: "Write the values, separated by tabs, to this extension's print log. Read the log with marasi extension logs.", VM: VMBoth, Effect: EffectLog})
 }
 
 func PrintValue(l *lua.State, index int) any {

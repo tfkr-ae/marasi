@@ -119,7 +119,7 @@ func checkDrawable(l *lua.State, index int, value any) {
 
 func guiLibrary(gui GUI) []APIFunction {
 	return []APIFunction{
-		{Name: "render", Signature: "(target: string, schema: table)", Summary: "Sends schema for the client to draw at target. \"toast\" shows a toast; any other target, such as \"menu\", \"main\" or \"panel\", replaces what this extension last drew there. marasi.gui.type is \"" + ServiceGUIType + "\" in a service instance, which announces the call as extension.gui.rendered on /events.", Function: func(l *lua.State) int {
+		{Name: "render", Signature: "(target: string, schema: table)", Summary: "Sends schema for the client to draw at target. \"toast\" shows a toast; any other target, such as \"menu\", \"main\" or \"panel\", replaces what this extension last drew there. marasi.gui.type is \"" + ServiceGUIType + "\" in a service instance, which announces the call as extension.gui.rendered on /events.", VM: VMRoutes, Effect: EffectEmit, Function: func(l *lua.State) int {
 			target := lua.CheckString(l, 2)
 			lua.CheckType(l, 3, lua.TypeTable)
 			schema := ParseTable(l, 3, GoValue)
@@ -127,7 +127,7 @@ func guiLibrary(gui GUI) []APIFunction {
 			gui.Render(target, schema)
 			return 0
 		}},
-		{Name: "update", Signature: "(key: string, value: any)", Summary: "Sends a new value for key in this extension's UI state. A service instance announces the call as extension.gui.updated on /events.", Function: func(l *lua.State) int {
+		{Name: "update", Signature: "(key: string, value: any)", Summary: "Sends a new value for key in this extension's UI state. A service instance announces the call as extension.gui.updated on /events.", VM: VMRoutes, Effect: EffectEmit, Function: func(l *lua.State) int {
 			key := lua.CheckString(l, 2)
 			value := GoValue(l, 3)
 			checkDrawable(l, 3, value)

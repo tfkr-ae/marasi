@@ -29,19 +29,19 @@ func registerStringsLibrary(extension *Runtime) {
 // These functions are available under the `marasi.strings` table in Lua scripts.
 func stringsLibrary() []APIFunction {
 	return []APIFunction{
-		{Name: "upper", Signature: "(input: string) -> string", Summary: "Converts a string to uppercase.", Function: func(l *lua.State) int {
+		{Name: "upper", Signature: "(input: string) -> string", Summary: "Converts a string to uppercase.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			inputString := lua.CheckString(l, 2)
 
 			l.PushString(strings.ToUpper(inputString))
 			return 1
 		}},
-		{Name: "lower", Signature: "(input: string) -> string", Summary: "Converts a string to lowercase.", Function: func(l *lua.State) int {
+		{Name: "lower", Signature: "(input: string) -> string", Summary: "Converts a string to lowercase.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			inputString := lua.CheckString(l, 2)
 
 			l.PushString(strings.ToLower(inputString))
 			return 1
 		}},
-		{Name: "reverse", Signature: "(input: string) -> string", Summary: "Reverses a string.", Function: func(l *lua.State) int {
+		{Name: "reverse", Signature: "(input: string) -> string", Summary: "Reverses a string.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			inputString := lua.CheckString(l, 2)
 			runes := []rune(inputString)
 			slices.Reverse(runes)
@@ -49,13 +49,13 @@ func stringsLibrary() []APIFunction {
 			l.PushString(string(runes))
 			return 1
 		}},
-		{Name: "len", Signature: "(input: string) -> integer", Summary: "Returns the length of a string in bytes.", Function: func(l *lua.State) int {
+		{Name: "len", Signature: "(input: string) -> integer", Summary: "Returns the length of a string in bytes.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			inputString := lua.CheckString(l, 2)
 
 			l.PushInteger(len(inputString))
 			return 1
 		}},
-		{Name: "replace", Signature: "(input: string, target: string, replacement?: string, n?: integer) -> string", Summary: "Replaces the first n occurrences of target, or every occurrence when n is omitted. replacement defaults to an empty string.", Function: func(l *lua.State) int {
+		{Name: "replace", Signature: "(input: string, target: string, replacement?: string, n?: integer) -> string", Summary: "Replaces the first n occurrences of target, or every occurrence when n is omitted. replacement defaults to an empty string.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			inputString := lua.CheckString(l, 2)
 			target := lua.CheckString(l, 3)
 			replacement := lua.OptString(l, 4, "")
@@ -64,28 +64,28 @@ func stringsLibrary() []APIFunction {
 			l.PushString(strings.Replace(inputString, target, replacement, occurences))
 			return 1
 		}},
-		{Name: "contains", Signature: "(input: string, subString: string) -> boolean", Summary: "Checks if a string contains a substring.", Function: func(l *lua.State) int {
+		{Name: "contains", Signature: "(input: string, subString: string) -> boolean", Summary: "Checks if a string contains a substring.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			inputString := lua.CheckString(l, 2)
 			subString := lua.CheckString(l, 3)
 
 			l.PushBoolean(strings.Contains(inputString, subString))
 			return 1
 		}},
-		{Name: "has_prefix", Signature: "(input: string, prefix: string) -> boolean", Summary: "Checks if a string starts with a prefix.", Function: func(l *lua.State) int {
+		{Name: "has_prefix", Signature: "(input: string, prefix: string) -> boolean", Summary: "Checks if a string starts with a prefix.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			inputString := lua.CheckString(l, 2)
 			prefix := lua.CheckString(l, 3)
 
 			l.PushBoolean(strings.HasPrefix(inputString, prefix))
 			return 1
 		}},
-		{Name: "has_suffix", Signature: "(input: string, suffix: string) -> boolean", Summary: "Checks if a string ends with a suffix.", Function: func(l *lua.State) int {
+		{Name: "has_suffix", Signature: "(input: string, suffix: string) -> boolean", Summary: "Checks if a string ends with a suffix.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			inputString := lua.CheckString(l, 2)
 			suffix := lua.CheckString(l, 3)
 
 			l.PushBoolean(strings.HasSuffix(inputString, suffix))
 			return 1
 		}},
-		{Name: "split", Signature: "(input: string, separator: string) -> table", Summary: "Splits a string by a separator.", Function: func(l *lua.State) int {
+		{Name: "split", Signature: "(input: string, separator: string) -> table", Summary: "Splits a string by a separator.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			inputString := lua.CheckString(l, 2)
 			separator := lua.CheckString(l, 3)
 
@@ -93,13 +93,13 @@ func stringsLibrary() []APIFunction {
 			util.DeepPush(l, parts)
 			return 1
 		}},
-		{Name: "trim", Signature: "(input: string) -> string", Summary: "Removes leading and trailing whitespace from a string.", Function: func(l *lua.State) int {
+		{Name: "trim", Signature: "(input: string) -> string", Summary: "Removes leading and trailing whitespace from a string.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			inputString := lua.CheckString(l, 2)
 
 			l.PushString(strings.TrimSpace(inputString))
 			return 1
 		}},
-		{Name: "substring", Signature: "(input: string, start: integer, end?: integer) -> string", Summary: "Returns the characters from start up to, but not including, end. Indices count characters from 0, unlike Lua's string.sub. end defaults to the length in characters.", Function: func(l *lua.State) int {
+		{Name: "substring", Signature: "(input: string, start: integer, end?: integer) -> string", Summary: "Returns the characters from start up to, but not including, end. Indices count characters from 0, unlike Lua's string.sub. end defaults to the length in characters.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			inputString := lua.CheckString(l, 2)
 			runes := []rune(inputString)
 			lenRunes := len(runes)
@@ -123,21 +123,21 @@ func stringsLibrary() []APIFunction {
 			l.PushString(string(runes[start:end]))
 			return 1
 		}},
-		{Name: "index", Signature: "(input: string, substr: string) -> integer", Summary: "Returns the 0-based byte index of the first occurrence of substr in input, or -1 if not present.", Function: func(l *lua.State) int {
+		{Name: "index", Signature: "(input: string, substr: string) -> integer", Summary: "Returns the 0-based byte index of the first occurrence of substr in input, or -1 if not present.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			input := lua.CheckString(l, 2)
 			substr := lua.CheckString(l, 3)
 
 			l.PushInteger(strings.Index(input, substr))
 			return 1
 		}},
-		{Name: "last_index", Signature: "(input: string, substr: string) -> integer", Summary: "Returns the 0-based byte index of the last occurrence of substr in input, or -1 if not present.", Function: func(l *lua.State) int {
+		{Name: "last_index", Signature: "(input: string, substr: string) -> integer", Summary: "Returns the 0-based byte index of the last occurrence of substr in input, or -1 if not present.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			input := lua.CheckString(l, 2)
 			substr := lua.CheckString(l, 3)
 
 			l.PushInteger(strings.LastIndex(input, substr))
 			return 1
 		}},
-		{Name: "join", Signature: "(items: table, separator?: string) -> string", Summary: "Joins an array table of strings (or numbers) with separator, which defaults to an empty string.", Function: func(l *lua.State) int {
+		{Name: "join", Signature: "(items: table, separator?: string) -> string", Summary: "Joins an array table of strings (or numbers) with separator, which defaults to an empty string.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			lua.CheckType(l, 2, lua.TypeTable)
 			sep := lua.OptString(l, 3, "")
 
@@ -159,21 +159,21 @@ func stringsLibrary() []APIFunction {
 			l.PushString(strings.Join(parts, sep))
 			return 1
 		}},
-		{Name: "trim_prefix", Signature: "(input: string, prefix: string) -> string", Summary: "Removes prefix from the start of input if present.", Function: func(l *lua.State) int {
+		{Name: "trim_prefix", Signature: "(input: string, prefix: string) -> string", Summary: "Removes prefix from the start of input if present.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			input := lua.CheckString(l, 2)
 			prefix := lua.CheckString(l, 3)
 
 			l.PushString(strings.TrimPrefix(input, prefix))
 			return 1
 		}},
-		{Name: "trim_suffix", Signature: "(input: string, suffix: string) -> string", Summary: "Removes suffix from the end of input if present.", Function: func(l *lua.State) int {
+		{Name: "trim_suffix", Signature: "(input: string, suffix: string) -> string", Summary: "Removes suffix from the end of input if present.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			input := lua.CheckString(l, 2)
 			suffix := lua.CheckString(l, 3)
 
 			l.PushString(strings.TrimSuffix(input, suffix))
 			return 1
 		}},
-		{Name: "repeat", Signature: "(input: string, count: integer) -> string", Summary: "Repeats input count times, capped at 1 MiB output. Because repeat is a Lua keyword, call via marasi.strings[\"repeat\"](marasi.strings, input, count) or marasi.strings[\"repeat\"](input, count).", Function: func(l *lua.State) int {
+		{Name: "repeat", Signature: "(input: string, count: integer) -> string", Summary: "Repeats input count times, capped at 1 MiB output. Because repeat is a Lua keyword, call via marasi.strings[\"repeat\"](marasi.strings, input, count) or marasi.strings[\"repeat\"](input, count).", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			argOffset := 2
 			if l.TypeOf(1) == lua.TypeString {
 				argOffset = 1
@@ -197,7 +197,7 @@ func stringsLibrary() []APIFunction {
 			l.PushString(strings.Repeat(input, count))
 			return 1
 		}},
-		{Name: "format", Signature: "(format: string, ...: any) -> string", Summary: "Formats values using safe specifiers (%s, %d, %f, %x, %X, %q, %%), capped at 1 MiB output.", Function: func(l *lua.State) int {
+		{Name: "format", Signature: "(format: string, ...: any) -> string", Summary: "Formats values using safe specifiers (%s, %d, %f, %x, %X, %q, %%), capped at 1 MiB output.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			formatted, err := safeLuaFormat(l)
 			if err != nil {
 				lua.Errorf(l, "%s", err.Error())

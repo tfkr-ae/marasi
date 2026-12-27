@@ -1,0 +1,593 @@
+package extensions
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Shopify/go-lua"
+	"github.com/tfkr-ae/marasi/domain"
+)
+
+// DefaultModuleEvalBudget bounds pure Lua module evaluation for hooks.lua,
+// routes.lua, and lib/**/*.lua (1 second CPU debug-hook budget).
+const DefaultModuleEvalBudget = time.Second
+
+const packageLoadedRegistryKey = "marasi_package_loaded"
+
+type moduleEvalConfig struct {
+	budget time.Duration
+}
+
+// ModuleEvalOption customizes pure module evaluation behavior.
+type ModuleEvalOption func(*moduleEvalConfig)
+
+// WithModuleEvalBudget overrides the default 1-second CPU budget for pure
+// module evaluation.
+func WithModuleEvalBudget(d time.Duration) ModuleEvalOption {
+	return func(cfg *moduleEvalConfig) {
+		if d > 0 {
+			cfg.budget = d
+		}
+	}
+}
+
+// EvaluatedModules holds the extracted exports and diagnostics from pure
+// evaluation of an extension package's Lua modules.
+type EvaluatedModules struct {
+	Hooks     []string
+	Routes    map[string]domain.ExtensionIndexRoute
+	HasHooks  bool
+	HasRoutes bool
+	Errors    []domain.ExtensionValidationDiagnostic
+	Warnings  []domain.ExtensionValidationDiagnostic
+}
+
+// Index returns the computed ExtensionIndex when hooks.lua or routes.lua is
+// present (or nil for packages with no Lua entry modules).
+func (e *EvaluatedModules) Index() *domain.ExtensionIndex {
+	if e == nil || (!e.HasHooks && !e.HasRoutes) {
+		return nil
+	}
+	hooks := e.Hooks
+	if hooks == nil {
+		hooks = []string{}
+	}
+	routes := e.Routes
+	if routes == nil {
+		routes = map[string]domain.ExtensionIndexRoute{}
+	}
+	return &domain.ExtensionIndex{
+		Hooks:  slices.Clone(hooks),
+		Routes: cloneRoutes(routes),
+	}
+}
+
+func cloneRoutes(in map[string]domain.ExtensionIndexRoute) map[string]domain.ExtensionIndexRoute {
+	out := make(map[string]domain.ExtensionIndexRoute, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+// ResolvePackageModulePath maps a Lua require("a.b") module name strictly to
+// "lib/a/b.lua", rejecting path traversal, absolute paths, slashes, empty
+// segments, and NUL bytes.
+func ResolvePackageModulePath(moduleName string) (string, error) {
+	if moduleName == "" {
+		return "", fmt.Errorf("invalid module name %q: must not be empty", moduleName)
+	}
+	if strings.ContainsAny(moduleName, "/\\\x00:") {
+		return "", fmt.Errorf("invalid module name %q: path separators and special characters are not allowed", moduleName)
+	}
+	if strings.HasPrefix(moduleName, ".") || strings.HasSuffix(moduleName, ".") {
+		return "", fmt.Errorf("invalid module name %q: leading or trailing dot is not allowed", moduleName)
+	}
+	segments := strings.Split(moduleName, ".")
+	for _, seg := range segments {
+		if seg == "" || seg == "." || seg == ".." {
+			return "", fmt.Errorf("invalid module name %q: invalid segment", moduleName)
+		}
+	}
+	filePath := "lib/" + strings.Join(segments, "/") + ".lua"
+	if err := domain.ValidateExtensionPackagePath(filePath); err != nil {
+		return "", fmt.Errorf("invalid module name %q: %v", moduleName, err)
+	}
+	return filePath, nil
+}
+
+// RegisterPackageRequire installs package-local require(name) and per-VM
+// package.loaded caching on l, resolving require("a.b") strictly to
+// lib/a/b.lua from libFiles and rejecting traversal, absolute paths, missing
+// modules, and circular requires.
+func RegisterPackageRequire(l *lua.State, libFiles map[string][]byte) {
+	registerPackageRequire(l, libFiles, nil)
+}
+
+func registerPackageRequire(l *lua.State, libFiles map[string][]byte, visited map[string]bool) {
+	// Store the loaded table in the Lua registry and expose the same table at
+	// global package.loaded so per-VM caching is visible to Lua code.
+	l.NewTable()
+	l.PushValue(-1)
+	l.SetField(lua.RegistryIndex, packageLoadedRegistryKey)
+
+	l.NewTable()
+	l.PushValue(-2)
+	l.SetField(-2, "loaded")
+	l.SetGlobal("package")
+	l.Pop(1)
+
+	loading := make(map[string]bool)
+	var stack []string
+
+	l.Register("require", func(l *lua.State) int {
+		name := lua.CheckString(l, 1)
+		filePath, err := ResolvePackageModulePath(name)
+		if err != nil {
+			lua.Errorf(l, "%s", fmt.Sprintf("require: %s", err.Error()))
+			return 0
+		}
+
+		// Return cached module if already loaded in this VM.
+		l.Field(lua.RegistryIndex, packageLoadedRegistryKey)
+		l.Field(-1, name)
+		if !l.IsNil(-1) && l.ToBoolean(-1) {
+			l.Remove(-2)
+			return 1
+		}
+		l.Pop(2)
+
+		if loading[name] {
+			chain := append(slices.Clone(stack), name)
+			lua.Errorf(l, "%s", fmt.Sprintf("require: circular require detected: %s", strings.Join(chain, " -> ")))
+			return 0
+		}
+
+		src, exists := libFiles[filePath]
+		if !exists {
+			lua.Errorf(l, "%s", fmt.Sprintf("require: module %q not found (%s)", name, filePath))
+			return 0
+		}
+
+		if visited != nil {
+			visited[filePath] = true
+		}
+
+		loading[name] = true
+		stack = append(stack, name)
+		defer func() {
+			delete(loading, name)
+			if len(stack) > 0 {
+				stack = stack[:len(stack)-1]
+			}
+		}()
+
+		if err := lua.LoadBuffer(l, string(src), "@"+filePath, "t"); err != nil {
+			luaErr := popLuaError(l, err)
+			lua.Errorf(l, "%s", "syntax error: "+luaErr.Error())
+			return 0
+		}
+
+		l.PushString(name)
+		l.Call(1, 1)
+
+		// Cache returned value (or true when module returned nil) in package.loaded.
+		l.Field(lua.RegistryIndex, packageLoadedRegistryKey)
+		if !l.IsNil(-2) {
+			l.PushValue(-2)
+			l.SetField(-2, name)
+		} else {
+			l.Field(-1, name)
+			if l.IsNil(-1) {
+				l.Pop(1)
+				l.PushBoolean(true)
+				l.SetField(-2, name)
+			} else {
+				l.Pop(1)
+			}
+		}
+		l.Field(-1, name)
+		l.Remove(-2) // pop loaded table
+		l.Remove(-2) // pop original return value
+		return 1
+	})
+}
+
+// openPureModuleLibraries opens the sandboxed pure Lua stdlib subset with no
+// marasi global and no print function.
+func openPureModuleLibraries(l *lua.State) {
+	openStandardLibraries(l)
+	l.PushNil()
+	l.SetGlobal("print")
+}
+
+// EvaluatePackageModules evaluates hooks.lua, routes.lua, and all lib/**/*.lua
+// modules in fresh sandboxed Lua states with no marasi global under a shared
+// CPU debug-hook budget (default 1s).
+func EvaluatePackageModules(ctx context.Context, files map[string][]byte, opts ...ModuleEvalOption) *EvaluatedModules {
+	cfg := moduleEvalConfig{budget: DefaultModuleEvalBudget}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	evalCtx, cancel := context.WithTimeout(ctx, cfg.budget)
+	defer cancel()
+
+	result := &EvaluatedModules{
+		Hooks:    []string{},
+		Routes:   map[string]domain.ExtensionIndexRoute{},
+		Errors:   []domain.ExtensionValidationDiagnostic{},
+		Warnings: []domain.ExtensionValidationDiagnostic{},
+	}
+
+	libFiles := make(map[string][]byte)
+	var libPaths []string
+	for p, content := range files {
+		if strings.HasPrefix(p, "lib/") && strings.HasSuffix(p, ".lua") {
+			libFiles[p] = content
+			libPaths = append(libPaths, p)
+		}
+	}
+	slices.Sort(libPaths)
+
+	visitedLib := make(map[string]bool, len(libPaths))
+
+	if hooksSrc, ok := files["hooks.lua"]; ok {
+		result.HasHooks = true
+		hooks, errs := evalHooksModule(evalCtx, hooksSrc, libFiles, visitedLib)
+		result.Hooks = hooks
+		result.Errors = append(result.Errors, errs...)
+	}
+
+	if routesSrc, ok := files["routes.lua"]; ok {
+		result.HasRoutes = true
+		routes, errs := evalRoutesModule(evalCtx, routesSrc, libFiles, visitedLib)
+		result.Routes = routes
+		result.Errors = append(result.Errors, errs...)
+	}
+
+	// Evaluate any lib/**/*.lua module that was not already executed via require().
+	for _, libPath := range libPaths {
+		if visitedLib[libPath] {
+			continue
+		}
+		errs := evalLibModule(evalCtx, libPath, libFiles, visitedLib)
+		result.Errors = append(result.Errors, errs...)
+	}
+
+	return result
+}
+
+func runSandboxedChunk(ctx context.Context, file string, src []byte, libFiles map[string][]byte, visited map[string]bool, inspect func(*lua.State) []domain.ExtensionValidationDiagnostic) []domain.ExtensionValidationDiagnostic {
+	l := lua.NewState()
+	openPureModuleLibraries(l)
+	registerPackageRequire(l, libFiles, visited)
+
+	var tripped bool
+	lua.SetDebugHook(l, func(l *lua.State, _ lua.Debug) {
+		if err := ctx.Err(); err != nil {
+			tripped = true
+			// Tighten hook frequency so pcall cannot swallow the timeout.
+			lua.SetDebugHook(l, lua.DebugHook(l), lua.MaskCount, 1)
+			lua.Errorf(l, "module evaluation interrupted: %s", err.Error())
+		}
+	}, lua.MaskCount, 1000)
+	defer lua.SetDebugHook(l, nil, 0, 0)
+
+	if err := lua.LoadBuffer(l, string(src), "@"+file, "t"); err != nil {
+		luaErr := popLuaError(l, err)
+		return []domain.ExtensionValidationDiagnostic{
+			luaDiagnostic(file, "lua_syntax_error", luaErr.Error()),
+		}
+	}
+
+	if err := l.ProtectedCall(0, 1, 0); err != nil {
+		luaErr := popLuaError(l, err)
+		if tripped || ctx.Err() != nil {
+			return []domain.ExtensionValidationDiagnostic{{
+				File:    file,
+				Code:    "eval_timeout",
+				Message: fmt.Sprintf("module evaluation exceeded CPU budget: %s", luaErr.Error()),
+			}}
+		}
+		code := "lua_runtime_error"
+		rawMsg := luaErr.Error()
+		if strings.Contains(rawMsg, "syntax error:") {
+			code = "lua_syntax_error"
+		} else if strings.Contains(rawMsg, "require:") {
+			code = "require_error"
+		}
+		return []domain.ExtensionValidationDiagnostic{
+			luaDiagnostic(file, code, rawMsg),
+		}
+	}
+
+	if tripped || ctx.Err() != nil {
+		return []domain.ExtensionValidationDiagnostic{{
+			File:    file,
+			Code:    "eval_timeout",
+			Message: "module evaluation exceeded CPU budget",
+		}}
+	}
+
+	if inspect != nil {
+		return inspect(l)
+	}
+	return nil
+}
+
+func evalHooksModule(ctx context.Context, src []byte, libFiles map[string][]byte, visited map[string]bool) ([]string, []domain.ExtensionValidationDiagnostic) {
+	hooks := []string{}
+	errs := runSandboxedChunk(ctx, "hooks.lua", src, libFiles, visited, func(l *lua.State) []domain.ExtensionValidationDiagnostic {
+		if l.TypeOf(-1) != lua.TypeTable {
+			return []domain.ExtensionValidationDiagnostic{{
+				File:    "hooks.lua",
+				Code:    "invalid_hooks_export",
+				Message: fmt.Sprintf("hooks.lua must return a table, got %s", l.TypeOf(-1).String()),
+			}}
+		}
+		var diags []domain.ExtensionValidationDiagnostic
+		tableIdx := l.Top()
+		l.PushNil()
+		for l.Next(tableIdx) {
+			if l.TypeOf(-2) != lua.TypeString {
+				diags = append(diags, domain.ExtensionValidationDiagnostic{
+					File:    "hooks.lua",
+					Code:    "invalid_hook_key",
+					Message: fmt.Sprintf("hooks.lua keys must be strings, got %s", l.TypeOf(-2).String()),
+				})
+				l.Pop(1)
+				continue
+			}
+			key, _ := l.ToString(-2)
+			if !domain.ValidExtensionHook(key) {
+				diags = append(diags, domain.ExtensionValidationDiagnostic{
+					File:    "hooks.lua",
+					Code:    "unknown_hook",
+					Message: fmt.Sprintf("unknown hook %q; allowed hooks are %s", key, strings.Join(domain.CanonicalExtensionHooks(), ", ")),
+				})
+				l.Pop(1)
+				continue
+			}
+			if l.TypeOf(-1) != lua.TypeFunction {
+				diags = append(diags, domain.ExtensionValidationDiagnostic{
+					File:    "hooks.lua",
+					Code:    "invalid_hook_handler",
+					Message: fmt.Sprintf("hook %q must be a function, got %s", key, l.TypeOf(-1).String()),
+				})
+				l.Pop(1)
+				continue
+			}
+			hooks = append(hooks, key)
+			l.Pop(1)
+		}
+		slices.Sort(hooks)
+		sortDiagnostics(diags)
+		return diags
+	})
+	return hooks, errs
+}
+
+func evalRoutesModule(ctx context.Context, src []byte, libFiles map[string][]byte, visited map[string]bool) (map[string]domain.ExtensionIndexRoute, []domain.ExtensionValidationDiagnostic) {
+	routes := map[string]domain.ExtensionIndexRoute{}
+	errs := runSandboxedChunk(ctx, "routes.lua", src, libFiles, visited, func(l *lua.State) []domain.ExtensionValidationDiagnostic {
+		if l.TypeOf(-1) != lua.TypeTable {
+			return []domain.ExtensionValidationDiagnostic{{
+				File:    "routes.lua",
+				Code:    "invalid_routes_export",
+				Message: fmt.Sprintf("routes.lua must return a table, got %s", l.TypeOf(-1).String()),
+			}}
+		}
+		var diags []domain.ExtensionValidationDiagnostic
+		tableIdx := l.Top()
+		l.PushNil()
+		for l.Next(tableIdx) {
+			if l.TypeOf(-2) != lua.TypeString {
+				diags = append(diags, domain.ExtensionValidationDiagnostic{
+					File:    "routes.lua",
+					Code:    "invalid_route_name",
+					Message: fmt.Sprintf("routes.lua keys must be strings, got %s", l.TypeOf(-2).String()),
+				})
+				l.Pop(1)
+				continue
+			}
+			name, _ := l.ToString(-2)
+			if err := domain.ValidateExtensionRouteName(name); err != nil {
+				diags = append(diags, domain.ExtensionValidationDiagnostic{
+					File:    "routes.lua",
+					Code:    "invalid_route_name",
+					Message: err.Error(),
+				})
+				l.Pop(1)
+				continue
+			}
+
+			valType := l.TypeOf(-1)
+			switch valType {
+			case lua.TypeFunction:
+				routes[name] = domain.ExtensionIndexRoute{ReadOnly: false, Description: ""}
+			case lua.TypeTable:
+				routeDef, routeErrs := parseRouteDescriptorTable(l, name, l.Top())
+				if len(routeErrs) > 0 {
+					diags = append(diags, routeErrs...)
+				} else {
+					routes[name] = routeDef
+				}
+			default:
+				diags = append(diags, domain.ExtensionValidationDiagnostic{
+					File:    "routes.lua",
+					Code:    "invalid_route_definition",
+					Message: fmt.Sprintf("route %q must be a function or route definition table, got %s", name, valType.String()),
+				})
+			}
+			l.Pop(1)
+		}
+		sortDiagnostics(diags)
+		return diags
+	})
+	return routes, errs
+}
+
+func parseRouteDescriptorTable(l *lua.State, routeName string, tableIdx int) (domain.ExtensionIndexRoute, []domain.ExtensionValidationDiagnostic) {
+	var (
+		def        domain.ExtensionIndexRoute
+		hasHandler bool
+		diags      []domain.ExtensionValidationDiagnostic
+	)
+
+	l.PushNil()
+	for l.Next(tableIdx) {
+		if l.TypeOf(-2) != lua.TypeString {
+			diags = append(diags, domain.ExtensionValidationDiagnostic{
+				File:    "routes.lua",
+				Code:    "invalid_route_definition",
+				Message: fmt.Sprintf("route %q definition keys must be strings, got %s", routeName, l.TypeOf(-2).String()),
+			})
+			l.Pop(1)
+			continue
+		}
+		field, _ := l.ToString(-2)
+		switch field {
+		case "handler":
+			if l.TypeOf(-1) != lua.TypeFunction {
+				diags = append(diags, domain.ExtensionValidationDiagnostic{
+					File:    "routes.lua",
+					Code:    "invalid_route_handler",
+					Message: fmt.Sprintf("route %q field \"handler\" must be a function, got %s", routeName, l.TypeOf(-1).String()),
+				})
+			} else {
+				hasHandler = true
+			}
+		case "readonly":
+			if l.TypeOf(-1) != lua.TypeBoolean {
+				diags = append(diags, domain.ExtensionValidationDiagnostic{
+					File:    "routes.lua",
+					Code:    "invalid_route_definition",
+					Message: fmt.Sprintf("route %q field \"readonly\" must be a boolean, got %s", routeName, l.TypeOf(-1).String()),
+				})
+			} else {
+				def.ReadOnly = l.ToBoolean(-1)
+			}
+		case "description":
+			if l.TypeOf(-1) != lua.TypeString {
+				diags = append(diags, domain.ExtensionValidationDiagnostic{
+					File:    "routes.lua",
+					Code:    "invalid_route_definition",
+					Message: fmt.Sprintf("route %q field \"description\" must be a string, got %s", routeName, l.TypeOf(-1).String()),
+				})
+			} else {
+				desc, _ := l.ToString(-1)
+				def.Description = desc
+			}
+		default:
+			diags = append(diags, domain.ExtensionValidationDiagnostic{
+				File:    "routes.lua",
+				Code:    "unknown_route_key",
+				Message: fmt.Sprintf("route %q has unknown field %q; allowed fields are handler, readonly, description", routeName, field),
+			})
+		}
+		l.Pop(1)
+	}
+
+	if !hasHandler {
+		diags = append(diags, domain.ExtensionValidationDiagnostic{
+			File:    "routes.lua",
+			Code:    "missing_route_handler",
+			Message: fmt.Sprintf("route %q definition table must include a \"handler\" function", routeName),
+		})
+	}
+	return def, diags
+}
+
+func evalLibModule(ctx context.Context, libPath string, libFiles map[string][]byte, visited map[string]bool) []domain.ExtensionValidationDiagnostic {
+	if modName, ok := moduleNameFromLibPath(libPath); ok {
+		// Load via require(modName) so circular requires starting from this
+		// un-required module are also detected.
+		bootstrap := fmt.Sprintf("return require(%q)", modName)
+		return runSandboxedChunk(ctx, libPath, []byte(bootstrap), libFiles, visited, nil)
+	}
+	visited[libPath] = true
+	return runSandboxedChunk(ctx, libPath, libFiles[libPath], libFiles, visited, nil)
+}
+
+func moduleNameFromLibPath(libPath string) (string, bool) {
+	rest, ok := strings.CutPrefix(libPath, "lib/")
+	if !ok {
+		return "", false
+	}
+	rest, ok = strings.CutSuffix(rest, ".lua")
+	if !ok || rest == "" {
+		return "", false
+	}
+	// If any segment contains a literal '.', dot-separated require cannot
+	// round-trip back to the exact file path.
+	if strings.ContainsRune(rest, '.') {
+		return "", false
+	}
+	modName := strings.ReplaceAll(rest, "/", ".")
+	resolved, err := ResolvePackageModulePath(modName)
+	if err != nil || resolved != libPath {
+		return "", false
+	}
+	return modName, true
+}
+
+func luaDiagnostic(defaultFile, code, rawMsg string) domain.ExtensionValidationDiagnostic {
+	file := defaultFile
+	line := 0
+	msg := rawMsg
+
+	// Strip outer bootstrap wrapper prefix if an inner chunk error (like
+	// "syntax error: lib/broken.lua:1: ...") is embedded inside it.
+	if idx := strings.Index(msg, "syntax error: "); idx >= 0 {
+		msg = strings.TrimSpace(msg[idx+len("syntax error: "):])
+	}
+
+	// go-lua formats chunk errors loaded with "@<path>" as "<path>:<line>: <msg>".
+	if firstColon := strings.IndexByte(msg, ':'); firstColon > 0 {
+		candidateFile := msg[:firstColon]
+		rest := msg[firstColon+1:]
+		if secondColon := strings.IndexByte(rest, ':'); secondColon > 0 {
+			if parsedLine, err := strconv.Atoi(rest[:secondColon]); err == nil && parsedLine > 0 {
+				if candidateFile == "hooks.lua" || candidateFile == "routes.lua" || strings.HasPrefix(candidateFile, "lib/") {
+					file = candidateFile
+					line = parsedLine
+					msg = strings.TrimSpace(rest[secondColon+1:])
+				}
+			}
+		}
+	}
+
+	return domain.ExtensionValidationDiagnostic{
+		File:    file,
+		Line:    line,
+		Code:    code,
+		Message: msg,
+	}
+}
+
+func sortDiagnostics(diags []domain.ExtensionValidationDiagnostic) {
+	slices.SortFunc(diags, func(a, b domain.ExtensionValidationDiagnostic) int {
+		if a.File != b.File {
+			return strings.Compare(a.File, b.File)
+		}
+		if a.Line != b.Line {
+			return a.Line - b.Line
+		}
+		if a.Column != b.Column {
+			return a.Column - b.Column
+		}
+		if a.Code != b.Code {
+			return strings.Compare(a.Code, b.Code)
+		}
+		return strings.Compare(a.Message, b.Message)
+	})
+}

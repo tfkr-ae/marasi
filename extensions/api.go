@@ -1,6 +1,7 @@
 package extensions
 
 import (
+	"fmt"
 	"sort"
 	"sync"
 
@@ -35,20 +36,107 @@ var hooks = []Entry{
 	{Name: hookInterceptStreamMessage, Signature: "(message: streammsg) -> boolean", Summary: "Called only in checkpoint, after processStreamMessage, for each stream message of a streamed pair. Return true to hold the message for review; nothing more is read from its sender while it is held."},
 }
 
-// APIFunction is a Lua function registered together with its reference entry.
-// Signature lists parameters and results in the form "(name: type, optional?: type) -> type".
+// Effect classifies the side-effect class of a host Lua API function.
+// Every registered APIFunction must declare a non-unset Effect; readonly=true
+// extension routes allow only EffectPure, EffectRead, EffectStateRead, and EffectLog.
+type Effect string
+
+const (
+	EffectUnset      Effect = ""
+	EffectPure       Effect = "pure"
+	EffectRead       Effect = "read"
+	EffectWrite      Effect = "write"
+	EffectNetwork    Effect = "network"
+	EffectEmit       Effect = "emit"
+	EffectLog        Effect = "log"
+	EffectStateRead  Effect = "state_read"
+	EffectStateWrite Effect = "state_write"
+)
+
+// Valid reports whether e is an explicit, known Effect value.
+func (e Effect) Valid() bool {
+	switch e {
+	case EffectPure,
+		EffectRead,
+		EffectWrite,
+		EffectNetwork,
+		EffectEmit,
+		EffectLog,
+		EffectStateRead,
+		EffectStateWrite:
+		return true
+	default:
+		return false
+	}
+}
+
+// AllowedInReadOnly reports whether e is permitted inside a readonly=true
+// extension route.
+func (e Effect) AllowedInReadOnly() bool {
+	switch e {
+	case EffectPure, EffectRead, EffectStateRead, EffectLog:
+		return true
+	default:
+		return false
+	}
+}
+
+// VMScope identifies which Dual-VM runtime VM(s) expose a host Lua API function.
+type VMScope string
+
+const (
+	VMUnset  VMScope = ""
+	VMBoth   VMScope = "both"
+	VMHooks  VMScope = "hooks"
+	VMRoutes VMScope = "routes"
+)
+
+// Valid reports whether v is an explicit, known VMScope value.
+func (v VMScope) Valid() bool {
+	switch v {
+	case VMBoth, VMHooks, VMRoutes:
+		return true
+	default:
+		return false
+	}
+}
+
+// APIFunction is a Lua function registered together with its reference entry
+// and runtime metadata. Signature lists parameters and results in the form
+// "(name: type, optional?: type) -> type".
 type APIFunction struct {
-	Name      string
-	Signature string
-	Summary   string
-	Function  lua.Function
+	Name       string
+	Signature  string
+	Summary    string
+	VM         VMScope
+	Permission domain.ExtensionPermission
+	Effect     Effect
+	Function   lua.Function
+}
+
+// ValidateAPIFunction checks that fn carries explicit, valid Effect, VM, and
+// Permission annotations.
+func ValidateAPIFunction(fn APIFunction) error {
+	if fn.Effect == EffectUnset || !fn.Effect.Valid() {
+		return fmt.Errorf("APIFunction %q has invalid or unset Effect %q", fn.Name, fn.Effect)
+	}
+	if fn.VM == VMUnset || !fn.VM.Valid() {
+		return fmt.Errorf("APIFunction %q has invalid or unset VM %q", fn.Name, fn.VM)
+	}
+	if fn.Permission != "" && !domain.ValidExtensionPermission(fn.Permission) {
+		return fmt.Errorf("APIFunction %q has unknown Permission %q", fn.Name, fn.Permission)
+	}
+	return nil
 }
 
 // Entry documents one Lua hook, global, function, or method.
 type Entry struct {
-	Name      string `json:"name"`
-	Signature string `json:"signature,omitempty"`
-	Summary   string `json:"summary"`
+	Name       string                     `json:"name"`
+	Signature  string                     `json:"signature,omitempty"`
+	Summary    string                     `json:"summary"`
+	VM         VMScope                    `json:"vm,omitempty"`
+	Permission domain.ExtensionPermission `json:"permission,omitempty"`
+	Effect     Effect                     `json:"effect,omitempty"`
 }
 
 // Library documents a table of functions. Name is its full Lua path, such as marasi.crypto.aes.
@@ -180,6 +268,9 @@ func standardLibraries(l *lua.State, replaced []Entry) []Library {
 func (extension *Runtime) newLibrary(path string, functions []APIFunction) {
 	registry := make([]lua.RegistryFunction, len(functions))
 	for i, function := range functions {
+		if err := ValidateAPIFunction(function); err != nil {
+			panic(fmt.Sprintf("registering %s:%s: %v", path, function.Name, err))
+		}
 		registry[i] = lua.RegistryFunction{Name: function.Name, Function: function.Function}
 	}
 	lua.NewLibrary(extension.LuaState, registry)
@@ -203,7 +294,14 @@ func (extension *Runtime) recordType(name, summary string, methods []APIFunction
 func entries(functions []APIFunction) []Entry {
 	out := make([]Entry, len(functions))
 	for i, function := range functions {
-		out[i] = Entry{Name: function.Name, Signature: function.Signature, Summary: function.Summary}
+		out[i] = Entry{
+			Name:       function.Name,
+			Signature:  function.Signature,
+			Summary:    function.Summary,
+			VM:         function.VM,
+			Permission: function.Permission,
+			Effect:     function.Effect,
+		}
 	}
 	sortEntries(out)
 	return out
