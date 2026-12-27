@@ -13,7 +13,11 @@ An opaque value that identifies the process serving a service instance. The proc
 _Avoid_: session ID, boot ID, instance ID
 
 **Project**:
-A Marasi workspace stored in a `.marasi` file and identified by its canonical absolute path.
+A Marasi workspace stored in a `.marasi` file, addressed by its canonical absolute path and carrying a persistent project UUID generated on creation or migration (and minted fresh when duplicated).
+
+**Project token**:
+An opaque precondition token (`run_id` and open-project generation) a service instance reports for its open project. A client passes it on project-scoped requests so work aimed at a project that has since closed or switched is refused instead of running against the wrong project.
+_Avoid_: project generation, generation header, project ID (which is persisted in the file, not per-open)
 
 **Client setting**:
 A JSON value that a client stores in a project under its own client name and a key, such as `marasi-app` and `ledger.exclusion`. Marasi keeps it but never reads its meaning.
@@ -115,8 +119,12 @@ A list of content types, each exact or a whole major type such as `image/*`, tha
 _Avoid_: filter, content type filter, app filters
 
 **Checkpoint**:
-The intercept capability of a service instance. It is not stored and has no id.
-_Avoid_: intercept as the product name, using checkpoint as a synonym for the checkpoint extension
+The intercept capability of a service instance. It is not an Extension and has no id.
+_Avoid_: intercept as the product name, checkpoint extension
+
+**Checkpoint script**:
+The open project's optional Lua predicate script that decides which in-flight traffic Checkpoint holds. Stored separately from Extensions and run in a read-only, pure-helper predicate VM only when default or locally trusted; untrusted or broken scripts leave manual intercept switches working.
+_Avoid_: checkpoint extension, checkpoint rules when referring specifically to the stored Lua script
 
 **Checkpoint item**:
 An in-flight request, response, WebSocket message, stream message, or trailer block of a streamed pair held by Checkpoint. Identified by the request/response pair UUID, or by the WebSocket message's, stream message's or trailer block's own UUID. Not stored in the open project.
@@ -311,8 +319,32 @@ A file attached to either one test case or one finding, never both, identified b
 _Avoid_: artefact, document attachment, attachment when referring to an Artifact
 
 **Extension**:
-A Lua program stored in the open project, identified by UUID, with a unique name. Every new project includes checkpoint and workshop.
-_Avoid_: plugin, script, special extension
+An extension installation embedded in the open project and identified by its installation UUID. It holds a snapshot of an extension package (or a dormant record after uninstalling while keeping data) and runs only when locally trusted, activated for that project, and enabled.
+_Avoid_: plugin, script, special extension, checkpoint
+
+**Extension library**:
+The instance machine's local collection of installed extension packages available to import into projects or auto-include in new projects.
+_Avoid_: extension store, marketplace, global extensions
+
+**Trust registry**:
+The instance machine's local record of approved package digests, granted permissions, per-project extension activations, and trusted Checkpoint scripts. Never stored in a `.marasi` project file.
+_Avoid_: allowlist, approval store, trust table
+
+**Extension package**:
+A portable, self-contained bundle of an extension's manifest, optional Lua modules (`hooks.lua`, `routes.lua`, `lib/`), generated static index, and optional opaque assets, identified by an author-qualified package ID (such as `tfkr/archive`).
+_Avoid_: extension on its own when referring to the distributable bundle rather than a project installation, archive when the logical package is meant
+
+**Package digest**:
+The canonical SHA-256 digest computed by the service over an extension package's normalized file paths and contents. Trust approval and change detection bind to the package digest, never to a version string or stored hash.
+_Avoid_: archive hash, zip hash, version
+
+**Extension token**:
+An opaque precondition token derived from an extension installation's package digest and granted permissions. A client or bridge passes it on extension-scoped requests so calls made before an update, permission change, or disable are refused.
+_Avoid_: extension generation, digest header
+
+**Extension secret**:
+A non-portable secret (such as an API key or token) stored locally on the instance machine under a package ID and never written to a `.marasi` project file.
+_Avoid_: extension setting, credential, config
 
 **Hook**:
 A global function in an extension's Lua that the proxy calls by name, such as processRequest or startup. `marasi extension api hooks` lists them.
