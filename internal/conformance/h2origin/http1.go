@@ -29,13 +29,9 @@ import (
 // removes it as it redirects.
 const RedirectField = "x-conformance-redirect"
 
-// redirectLua redirects a request carrying RedirectField to the origin it
-// names, as a user's rule that changes the URL's host does.
-const redirectLua = `
-
--- Conformance harness: a request carrying x-conformance-redirect goes to
+const redirectHelperLua = `-- Conformance harness: a request carrying x-conformance-redirect goes to
 -- the origin it names instead, as a rule that changes the URL's host does.
-function conformanceRedirect(request)
+local function conformanceRedirect(request)
 	local headers = request:headers()
 	local target = headers:get("X-Conformance-Redirect")
 	if target then
@@ -43,25 +39,31 @@ function conformanceRedirect(request)
 		request:url():set_host(target)
 	end
 end
-
-function processRequest(request)
-	conformanceRedirect(request)
-end
 `
 
-// extensionLua is the extension run's Lua: the redirect, and every body set
-// to itself as conformance.HTTPExtension does.
-const extensionLua = `
+// redirectLua redirects a request carrying RedirectField to the origin it
+// names, as a user's rule that changes the URL's host does.
+const redirectLua = redirectHelperLua + `
+return {
+	request = function(request)
+		conformanceRedirect(request)
+	end,
+}
+`
 
+// extensionLua is the extension run's hooks.lua: the redirect, and every body
+// set to itself as conformance.HTTPExtension does.
+const extensionLua = redirectHelperLua + `
 -- Conformance harness: a no-op edit through the extension path.
-function processRequest(request)
-	conformanceRedirect(request)
-	request:set_body(request:body())
-end
-
-function processResponse(response)
-	response:set_body(response:body())
-end
+return {
+	request = function(request)
+		conformanceRedirect(request)
+		request:set_body(request:body())
+	end,
+	response = function(response)
+		response:set_body(response:body())
+	end,
+}
 `
 
 // http1Origin is a TLS origin offering only http/1.1 by ALPN. It answers

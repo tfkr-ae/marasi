@@ -20,13 +20,13 @@ const Name = "autobahn"
 // push cannot change the verdicts under the committed baseline.
 const Image = "crossbario/autobahn-testsuite@sha256:519915fb568b04c9383f70a1c405ae3ff44ab9e35835b085239c258b6fac3074"
 
-// echoExtension sets every message payload to itself in processWebSocketMessage.
-const echoExtension = `
-
--- Conformance harness: a no-op edit through the extension path.
-function processWebSocketMessage(message)
-	message:set_payload(message:payload())
-end
+// echoExtension sets every message payload to itself in the ws_message hook.
+const echoExtension = `-- Conformance harness: a no-op edit through the extension path.
+return {
+	ws_message = function(message)
+		message:set_payload(message:payload())
+	end,
+}
 `
 
 // Suite is the autobahn conformance suite. Each target is one mode and
