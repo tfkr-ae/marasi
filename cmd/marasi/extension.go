@@ -1,45 +1,76 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"slices"
+	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/spf13/cobra"
+	"github.com/tfkr-ae/marasi/domain"
 )
 
-var extensionUpdateFile string
-var extensionAddFile, extensionAddDescription, extensionAddAuthor, extensionAddSourceURL string
-var extensionSettingsFile string
-var extensionCallArgs string
+var (
+	extensionInstallFile         string
+	extensionInstallPackageID    string
+	extensionInstallReattachFrom string
+	extensionRemoveDeleteData    bool
+	extensionCallInput           string
+	extensionCallFile            string
+)
 
 func init() {
-	extensionUpdateCmd.Flags().StringVar(&extensionUpdateFile, "file", "", "Read Lua from a file. If omitted, read Lua from stdin")
-	extensionAddCmd.Flags().StringVar(&extensionAddFile, "file", "", "Read Lua from a file. If omitted, read Lua from stdin")
-	extensionAddCmd.Flags().StringVar(&extensionAddDescription, "description", "", "What the extension does")
-	extensionAddCmd.Flags().StringVar(&extensionAddAuthor, "author", "", "Who wrote the extension")
-	extensionAddCmd.Flags().StringVar(&extensionAddSourceURL, "source-url", "", "Where the extension's source comes from")
-	extensionSettingsSetCmd.Flags().StringVar(&extensionSettingsFile, "file", "", "Read settings JSON from a file. If omitted, read JSON from stdin")
-	extensionCallCmd.Flags().StringVar(&extensionCallArgs, "args", "", "JSON array of arguments passed to FUNCTION")
-	extensionSettingsCmd.AddCommand(extensionSettingsGetCmd, extensionSettingsSetCmd)
-	extensionCmd.AddCommand(extensionListCmd, extensionGetCmd, extensionAddCmd, extensionRemoveCmd, extensionUpdateCmd, extensionLogsCmd, extensionSettingsCmd, extensionUICmd, extensionCallCmd, extensionEnableCmd, extensionDisableCmd)
+	extensionInstallCmd.Flags().StringVar(&extensionInstallFile, "file", "", "Read a .marasi-ext package archive from a file. If omitted with no --package-id, read archive bytes from stdin")
+	extensionInstallCmd.Flags().StringVar(&extensionInstallPackageID, "package-id", "", "Install a package by author-qualified package ID from the instance machine's extension library")
+	extensionInstallCmd.Flags().StringVar(&extensionInstallReattachFrom, "reattach-from", "", "Dormant removed installation UUID whose owned documents to reattach")
+
+	extensionRemoveCmd.Flags().BoolVar(&extensionRemoveDeleteData, "delete-data", false, "Also delete owned project documents and attachments instead of keeping a dormant record")
+
+	extensionCallCmd.Flags().StringVar(&extensionCallInput, "input", "", "JSON input value passed to ROUTE (defaults to {})")
+	extensionCallCmd.Flags().StringVar(&extensionCallFile, "file", "", "Read the JSON input value from a file")
+
+	extensionCmd.AddCommand(
+		extensionListCmd,
+		extensionGetCmd,
+		extensionInstallCmd,
+		extensionApproveCmd,
+		extensionRemoveCmd,
+		extensionLogsCmd,
+		extensionCallCmd,
+		extensionEnableCmd,
+		extensionDisableCmd,
+	)
 	rootCmd.AddCommand(extensionCmd)
 }
 
 var extensionCmd = &cobra.Command{
 	Use:   "extension",
-	Short: "List, add, update, call, and remove extensions",
+	Short: "List, install, approve, call, enable, disable, and remove extensions",
+	Long: `Manage packaged extensions installed in the open project.
+
+An extension package is installed in untrusted state with "extension install"
+and activated locally with "extension approve". Exported routes in routes.lua
+are invoked with "extension call". Use "extension api" to inspect the Lua API
+available to extensions without a running service.`,
+	Args: cobra.NoArgs,
+	RunE: showSubcommandHelp,
 }
 
 var extensionListCmd = &cobra.Command{
 	Use:   "list",
-	Short: "List extensions",
-	Args:  cobra.NoArgs,
+	Short: "List extensions installed in the open project",
+	Long: `List extensions installed in the open project (GET /extensions), including
+untrusted, disabled, errored, and dormant removed records.`,
+	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
-		body, err := runControlRequest(cmd, http.MethodGet, "/extension", "listing extensions", nil)
+		body, err := runControlRequest(cmd, http.MethodGet, "/extensions", "listing extensions", nil)
 		if err != nil {
 			return err
 		}
@@ -52,10 +83,12 @@ var extensionListCmd = &cobra.Command{
 
 var extensionGetCmd = &cobra.Command{
 	Use:   "get UUID",
-	Short: "Get one extension",
-	Args:  cobra.ExactArgs(1),
+	Short: "Get one extension installation",
+	Long: `Get metadata, trust status, permissions, manifest, and index for one
+extension installation (GET /extensions/{uuid}).`,
+	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		path, err := serviceIDPath("/extension/", args[0], "")
+		path, err := serviceIDPath("/extensions/", args[0], "")
 		if err != nil {
 			return err
 		}
@@ -70,49 +103,127 @@ var extensionGetCmd = &cobra.Command{
 	},
 }
 
-var extensionAddCmd = &cobra.Command{
-	Use:   "add NAME",
-	Short: "Add an extension to the open project",
-	Long: `Add an extension to the open project, enabled, and run its Lua as opening the
-project would. Pass the Lua with --file or piped stdin. NAME must be unique in
-the project.
+var extensionInstallCmd = &cobra.Command{
+	Use:   "install",
+	Short: "Install a packaged extension into the open project",
+	Long: `Install a .marasi-ext extension package into the open project
+(POST /extensions) from --file, piped stdin, or the local extension library
+via --package-id.
 
-Lua that raises an error leaves nothing behind: neither the extension nor any
-scope rule it added. Text output names the new extension's UUID on stderr;
---json prints the extension as "extension get --json" does.
+Newly installed packages start untrusted (no Lua VM allocated) until approved
+with "extension approve UUID". Text output writes the installation UUID and
+status on stderr; --json prints the full installation detail.`,
+	Args: cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, _ []string) error {
+		fileSet := cmd.Flags().Changed("file")
+		pkgSet := cmd.Flags().Changed("package-id")
+		if fileSet && pkgSet {
+			return errors.New("extension install accepts --file or --package-id, not both")
+		}
 
-Refusals: extension_name_taken (409) when another extension has NAME,
-lua_error (400) with the message Lua raised.`,
+		var reattachID string
+		if cmd.Flags().Changed("reattach-from") {
+			parsed, err := uuid.Parse(strings.TrimSpace(extensionInstallReattachFrom))
+			if err != nil {
+				return fmt.Errorf("invalid uuid %q", extensionInstallReattachFrom)
+			}
+			reattachID = parsed.String()
+		}
+
+		var body []byte
+		var err error
+		if pkgSet {
+			if err := domain.ValidatePackageID(extensionInstallPackageID); err != nil {
+				return fmt.Errorf("invalid package id %q: %w", extensionInstallPackageID, err)
+			}
+			payload, err := json.Marshal(struct {
+				PackageID    string `json:"package_id"`
+				ReattachFrom string `json:"reattach_from,omitempty"`
+			}{
+				PackageID:    extensionInstallPackageID,
+				ReattachFrom: reattachID,
+			})
+			if err != nil {
+				return fmt.Errorf("encoding extension install: %w", err)
+			}
+			body, err = runControlRequest(cmd, http.MethodPost, "/extensions", "installing extension", payload)
+			if err != nil {
+				return err
+			}
+		} else {
+			archive, given, err := readFileOrStdin(cmd, "file", extensionInstallFile, "extension archive")
+			if err != nil {
+				return err
+			}
+			if !given || len(archive) == 0 {
+				return errors.New("extension install requires --file, --package-id, or piped stdin")
+			}
+			path := "/extensions"
+			if reattachID != "" {
+				path += "?" + url.Values{"reattach_from": {reattachID}}.Encode()
+			}
+			body, err = sendControlRequest(cmd, http.MethodPost, path, "installing extension", "application/zip", bytes.NewReader(archive), http.StatusOK)
+			if err != nil {
+				return err
+			}
+		}
+
+		if jsonOutput {
+			return writeJSONBody(cmd, body)
+		}
+		var installed struct {
+			ID        string `json:"id"`
+			PackageID string `json:"package_id"`
+			Name      string `json:"name"`
+			Status    string `json:"status"`
+		}
+		if err := json.Unmarshal(body, &installed); err != nil {
+			return fmt.Errorf("decoding extension: %w", err)
+		}
+		label := installed.PackageID
+		if label == "" {
+			label = installed.Name
+		}
+		if label == "" {
+			label = "package"
+		}
+		if installed.Status != "" {
+			_, err = fmt.Fprintf(cmd.ErrOrStderr(), "extension %s installed as %s (%s)\n", label, installed.ID, installed.Status)
+			return err
+		}
+		_, err = fmt.Fprintf(cmd.ErrOrStderr(), "extension %s installed as %s\n", label, installed.ID)
+		return err
+	},
+}
+
+var extensionApproveCmd = &cobra.Command{
+	Use:   "approve UUID",
+	Short: "Approve and activate an installed extension",
+	Long: `Trust the extension's package digest and declared permissions on this
+instance machine, activate it for the open project, and load its Lua VMs
+(POST /extensions/{uuid}/approve).`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		lua, err := readExtensionInput(cmd, extensionAddFile, "lua", "extension add")
+		path, err := serviceIDPath("/extensions/", args[0], "/approve")
 		if err != nil {
 			return err
 		}
-		payload, err := json.Marshal(struct {
-			Name        string `json:"name"`
-			LuaContent  string `json:"lua_content"`
-			Description string `json:"description,omitempty"`
-			Author      string `json:"author,omitempty"`
-			SourceURL   string `json:"source_url,omitempty"`
-		}{Name: args[0], LuaContent: lua, Description: extensionAddDescription, Author: extensionAddAuthor, SourceURL: extensionAddSourceURL})
-		if err != nil {
-			return fmt.Errorf("encoding extension: %w", err)
-		}
-		body, err := runControlRequest(cmd, http.MethodPost, "/extension", "adding extension", payload)
+		body, err := runControlRequest(cmd, http.MethodPost, path, "approving extension", []byte("{}"))
 		if err != nil {
 			return err
 		}
 		if jsonOutput {
 			return writeJSONBody(cmd, body)
 		}
-		var added struct {
-			ID string `json:"id"`
+		var approved struct {
+			Status    string `json:"status"`
+			ErrorCode string `json:"error_code"`
 		}
-		if err := json.Unmarshal(body, &added); err != nil {
-			return fmt.Errorf("decoding extension: %w", err)
+		if err := json.Unmarshal(body, &approved); err == nil && approved.Status == "error" && approved.ErrorCode != "" {
+			_, err = fmt.Fprintf(cmd.ErrOrStderr(), "extension %s approved (error: %s)\n", args[0], approved.ErrorCode)
+			return err
 		}
-		_, err = fmt.Fprintf(cmd.ErrOrStderr(), "extension %s added as %s\n", args[0], added.ID)
+		_, err = fmt.Fprintf(cmd.ErrOrStderr(), "extension %s approved\n", args[0])
 		return err
 	},
 }
@@ -120,16 +231,20 @@ lua_error (400) with the message Lua raised.`,
 var extensionRemoveCmd = &cobra.Command{
 	Use:   "remove UUID",
 	Short: "Remove an extension and the scope rules it owns",
-	Long: `Remove an extension from the open project: its Lua stops, and the extension,
-its logs and the scope rules it owns are deleted.
+	Long: `Remove an extension from the open project (DELETE /extensions/{uuid}): its
+Lua VMs stop, and the scope rules it owns are deleted.
 
-Refusals: extension_built_in (409) for Checkpoint and Workshop, which every
-project has; not_found (404) for an unknown UUID.`,
+By default, owned project documents are preserved under a dormant removed
+record so a future install can pass --reattach-from. Pass --delete-data to
+permanently delete owned documents and attachments as well.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		path, err := serviceIDPath("/extension/", args[0], "")
+		path, err := serviceIDPath("/extensions/", args[0], "")
 		if err != nil {
 			return err
+		}
+		if extensionRemoveDeleteData {
+			path += "?delete_data=true"
 		}
 		body, err := runControlRequest(cmd, http.MethodDelete, path, "removing extension", nil)
 		if err != nil {
@@ -139,40 +254,14 @@ project has; not_found (404) for an unknown UUID.`,
 	},
 }
 
-var extensionUpdateCmd = &cobra.Command{
-	Use:   "update UUID",
-	Short: "Replace an extension's Lua source",
-	Long:  "Replace an extension's Lua source. Pass --file or piped stdin.",
-	Args:  cobra.ExactArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		lua, err := readExtensionInput(cmd, extensionUpdateFile, "lua", "extension update")
-		if err != nil {
-			return err
-		}
-		payload, err := json.Marshal(struct {
-			LuaContent string `json:"lua_content"`
-		}{LuaContent: lua})
-		if err != nil {
-			return fmt.Errorf("encoding extension update: %w", err)
-		}
-		path, err := serviceIDPath("/extension/", args[0], "")
-		if err != nil {
-			return err
-		}
-		body, err := runControlRequest(cmd, http.MethodPost, path, "updating extension", payload)
-		if err != nil {
-			return err
-		}
-		return writeConfirmation(cmd, body, "extension %s updated\n", args[0])
-	},
-}
-
 var extensionLogsCmd = &cobra.Command{
 	Use:   "logs UUID",
-	Short: "List extension print logs",
-	Args:  cobra.ExactArgs(1),
+	Short: "List extension logs",
+	Long: `List the bounded in-memory log ring buffer (print lines and Lua hook/route
+runtime errors) for an extension installation (GET /extensions/{uuid}/logs).`,
+	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		path, err := serviceIDPath("/extension/", args[0], "/logs")
+		path, err := serviceIDPath("/extensions/", args[0], "/logs")
 		if err != nil {
 			return err
 		}
@@ -187,90 +276,30 @@ var extensionLogsCmd = &cobra.Command{
 	},
 }
 
-var extensionUICmd = &cobra.Command{
-	Use:   "ui UUID",
-	Short: "Get what an extension last drew",
-	Long:  "Print what an enabled extension last drew with marasi.gui:render, per target other than toast, and its last marasi.gui:update value per key, as JSON.",
-	Args:  cobra.ExactArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		path, err := serviceIDPath("/extension/", args[0], "/ui")
-		if err != nil {
-			return err
-		}
-		body, err := runControlRequest(cmd, http.MethodGet, path, "getting extension ui", nil)
-		if err != nil {
-			return err
-		}
-		_, err = cmd.OutOrStdout().Write(body)
-		return err
-	},
-}
-
-var extensionSettingsCmd = &cobra.Command{
-	Use:   "settings",
-	Short: "Get or set extension settings",
-}
-
-var extensionSettingsGetCmd = &cobra.Command{
-	Use:   "get UUID",
-	Short: "Get extension settings",
-	Args:  cobra.ExactArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		path, err := serviceIDPath("/extension/", args[0], "/settings")
-		if err != nil {
-			return err
-		}
-		body, err := runControlRequest(cmd, http.MethodGet, path, "getting extension settings", nil)
-		if err != nil {
-			return err
-		}
-		_, err = cmd.OutOrStdout().Write(body)
-		return err
-	},
-}
-
-var extensionSettingsSetCmd = &cobra.Command{
-	Use:   "set UUID",
-	Short: "Replace extension settings",
-	Long:  "Replace extension settings from a JSON object. Pass --file or piped stdin.",
-	Args:  cobra.ExactArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		raw, err := readExtensionInput(cmd, extensionSettingsFile, "settings", "extension settings set")
-		if err != nil {
-			return err
-		}
-		var settings map[string]any
-		if err := json.Unmarshal([]byte(raw), &settings); err != nil {
-			return fmt.Errorf("decoding extension settings: %w", err)
-		}
-		payload, err := json.Marshal(struct {
-			Settings map[string]any `json:"settings"`
-		}{Settings: settings})
-		if err != nil {
-			return fmt.Errorf("encoding extension settings: %w", err)
-		}
-		path, err := serviceIDPath("/extension/", args[0], "/settings")
-		if err != nil {
-			return err
-		}
-		body, err := runControlRequest(cmd, http.MethodPost, path, "setting extension settings", payload)
-		if err != nil {
-			return err
-		}
-		return writeConfirmation(cmd, body, "extension %s settings updated\n", args[0])
-	},
-}
-
 var extensionCallCmd = &cobra.Command{
-	Use:   "call UUID FUNCTION",
-	Short: "Call an extension function",
-	Args:  cobra.ExactArgs(2),
+	Use:   "call UUID ROUTE",
+	Short: "Call an exported extension route",
+	Long: `Invoke an exported route in an enabled extension's routes.lua
+(POST /extensions/{uuid}/fn/{route}) with a JSON input value and print its
+JSON return value to stdout.
+
+Pass input with --input, --file, or piped stdin. If omitted, an empty JSON
+object {} is sent.
+
+Refusals: function_not_found (404), extension_untrusted / extension_disabled /
+extension_error / extension_removed (409), extension_busy (503), lua_error
+(400), or custom marasi.error refusals.`,
+	Args: cobra.ExactArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		payload, err := encodeExtensionCall(cmd, args[1])
+		route := args[1]
+		if err := domain.ValidateExtensionRouteName(route); err != nil {
+			return fmt.Errorf("invalid route name %q: %w", route, err)
+		}
+		path, err := serviceIDPath("/extensions/", args[0], "/fn/"+route)
 		if err != nil {
 			return err
 		}
-		path, err := serviceIDPath("/extension/", args[0], "/call")
+		payload, err := readExtensionCallInput(cmd)
 		if err != nil {
 			return err
 		}
@@ -278,13 +307,18 @@ var extensionCallCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		return writeConfirmation(cmd, body, "extension %s called %s\n", args[0], args[1])
+		if jsonOutput {
+			return writeJSONBody(cmd, body)
+		}
+		_, err = cmd.OutOrStdout().Write(body)
+		return err
 	},
 }
 
 var extensionEnableCmd = &cobra.Command{
 	Use:   "enable UUID",
 	Short: "Enable an extension",
+	Long:  "Enable a trusted extension installation in the open project (POST /extensions/{uuid}/enable).",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return runExtensionEnableDisable(cmd, args[0], true, "enabling extension", "enabled")
@@ -294,6 +328,7 @@ var extensionEnableCmd = &cobra.Command{
 var extensionDisableCmd = &cobra.Command{
 	Use:   "disable UUID",
 	Short: "Disable an extension",
+	Long:  "Disable an extension installation in the open project and unload its Lua VMs (POST /extensions/{uuid}/enable).",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return runExtensionEnableDisable(cmd, args[0], false, "disabling extension", "disabled")
@@ -307,7 +342,7 @@ func runExtensionEnableDisable(cmd *cobra.Command, id string, enabled bool, oper
 	if err != nil {
 		return fmt.Errorf("encoding extension %s: %w", state, err)
 	}
-	path, err := serviceIDPath("/extension/", id, "/enable")
+	path, err := serviceIDPath("/extensions/", id, "/enable")
 	if err != nil {
 		return err
 	}
@@ -318,95 +353,188 @@ func runExtensionEnableDisable(cmd *cobra.Command, id string, enabled bool, oper
 	return writeConfirmation(cmd, body, "extension %s %s\n", id, state)
 }
 
-func encodeExtensionCall(cmd *cobra.Command, function string) ([]byte, error) {
-	request := struct {
-		Function string `json:"function"`
-		Args     []any  `json:"args,omitempty"`
-	}{Function: function}
-	if cmd.Flags().Changed("args") {
-		args, err := parseExtensionCallArgs(extensionCallArgs)
+func readExtensionCallInput(cmd *cobra.Command) ([]byte, error) {
+	inputSet := cmd.Flags().Changed("input")
+	fileSet := cmd.Flags().Changed("file")
+	if inputSet && fileSet {
+		return nil, errors.New("extension call accepts --input or --file, not both")
+	}
+
+	var raw []byte
+	switch {
+	case inputSet:
+		raw = []byte(extensionCallInput)
+	case fileSet:
+		var err error
+		raw, _, err = readFileOrStdin(cmd, "file", extensionCallFile, "extension input")
 		if err != nil {
 			return nil, err
 		}
-		request.Args = args
+	default:
+		stdinRaw, given, err := readFileOrStdin(cmd, "file", "", "extension input")
+		if err != nil {
+			return nil, err
+		}
+		if !given || len(bytes.TrimSpace(stdinRaw)) == 0 {
+			return []byte("{}"), nil
+		}
+		raw = stdinRaw
 	}
-	payload, err := json.Marshal(request)
-	if err != nil {
-		return nil, fmt.Errorf("encoding extension call: %w", err)
-	}
-	return payload, nil
-}
 
-func parseExtensionCallArgs(raw string) ([]any, error) {
-	var value any
-	if err := json.Unmarshal([]byte(raw), &value); err != nil {
-		return nil, fmt.Errorf("decoding extension args: %w", err)
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return []byte("{}"), nil
 	}
-	args, ok := value.([]any)
-	if !ok {
-		return nil, errors.New("extension args must be a JSON array")
+	var parsed any
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	if err := dec.Decode(&parsed); err != nil {
+		return nil, fmt.Errorf("decoding extension input: %w", err)
 	}
-	return args, nil
-}
-
-// readExtensionInput reads what from --file or piped stdin, and refuses neither
-// in the name of command.
-func readExtensionInput(cmd *cobra.Command, path, what, command string) (string, error) {
-	raw, given, err := readFileOrStdin(cmd, "file", path, what)
-	if err != nil {
-		return "", err
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return nil, errors.New("decoding extension input: trailing data after JSON value")
 	}
-	if !given {
-		return "", errors.New(command + " requires --file or piped stdin")
-	}
-	return string(raw), nil
+	return trimmed, nil
 }
 
 func writeExtensionList(body []byte, stdout io.Writer) error {
 	var response struct {
 		Items []struct {
-			ID      string `json:"id"`
-			Name    string `json:"name"`
-			Enabled bool   `json:"enabled"`
+			ID        string `json:"id"`
+			PackageID string `json:"package_id"`
+			Name      string `json:"name"`
+			Version   string `json:"version"`
+			Status    string `json:"status"`
+			Enabled   bool   `json:"enabled"`
 		} `json:"items"`
 	}
 	if err := json.Unmarshal(body, &response); err != nil {
 		return fmt.Errorf("decoding extension list: %w", err)
 	}
-	table := newListTable(stdout, "ID", "NAME", "STATE")
+	table := newListTable(stdout, "ID", "PACKAGE", "NAME", "VERSION", "STATUS")
 	for _, item := range response.Items {
-		state := "disabled"
-		if item.Enabled {
-			state = "enabled"
+		status := item.Status
+		if status == "" {
+			if item.Enabled {
+				status = "enabled"
+			} else {
+				status = "disabled"
+			}
 		}
-		table.row(item.ID, item.Name, state)
+		pkg := item.PackageID
+		if pkg == "" {
+			pkg = "-"
+		}
+		version := item.Version
+		if version == "" {
+			version = "-"
+		}
+		table.row(item.ID, pkg, item.Name, version, status)
 	}
 	return table.flush()
 }
 
 func writeExtensionGet(body []byte, stdout io.Writer) error {
-	var response struct {
-		LuaContent string `json:"lua_content"`
+	var detail struct {
+		ID                 string   `json:"id"`
+		PackageID          string   `json:"package_id"`
+		Name               string   `json:"name"`
+		Version            string   `json:"version"`
+		Author             string   `json:"author"`
+		Description        string   `json:"description"`
+		Status             string   `json:"status"`
+		Enabled            bool     `json:"enabled"`
+		TrustReason        string   `json:"trust_reason"`
+		Digest             string   `json:"digest"`
+		Permissions        []string `json:"permissions"`
+		GrantedPermissions []string `json:"granted_permissions"`
+		ErrorCode          string   `json:"error_code"`
+		ErrorMessage       string   `json:"error_message"`
+		Index              *struct {
+			Hooks  []string               `json:"hooks"`
+			Routes map[string]interface{} `json:"routes"`
+		} `json:"index"`
 	}
-	if err := json.Unmarshal(body, &response); err != nil {
+	if err := json.Unmarshal(body, &detail); err != nil {
 		return fmt.Errorf("decoding extension: %w", err)
 	}
-	_, err := io.WriteString(stdout, response.LuaContent)
+	status := detail.Status
+	if status == "" {
+		if detail.Enabled {
+			status = "enabled"
+		} else {
+			status = "disabled"
+		}
+	}
+	var b strings.Builder
+	writeField := func(label, value string) {
+		if value != "" {
+			fmt.Fprintf(&b, "%s: %s\n", label, value)
+		}
+	}
+	writeField("id", detail.ID)
+	writeField("package_id", detail.PackageID)
+	writeField("name", detail.Name)
+	writeField("version", detail.Version)
+	writeField("author", detail.Author)
+	writeField("description", detail.Description)
+	writeField("status", status)
+	writeField("trust_reason", detail.TrustReason)
+	writeField("digest", detail.Digest)
+	if len(detail.Permissions) > 0 {
+		writeField("permissions", strings.Join(detail.Permissions, ", "))
+	}
+	if len(detail.GrantedPermissions) > 0 {
+		writeField("granted_permissions", strings.Join(detail.GrantedPermissions, ", "))
+	}
+	if detail.Index != nil {
+		if len(detail.Index.Hooks) > 0 {
+			writeField("hooks", strings.Join(detail.Index.Hooks, ", "))
+		}
+		if len(detail.Index.Routes) > 0 {
+			names := make([]string, 0, len(detail.Index.Routes))
+			for name := range detail.Index.Routes {
+				names = append(names, name)
+			}
+			slices.Sort(names)
+			writeField("routes", strings.Join(names, ", "))
+		}
+	}
+	if detail.ErrorCode != "" || detail.ErrorMessage != "" {
+		if detail.ErrorCode != "" && detail.ErrorMessage != "" {
+			writeField("error", detail.ErrorCode+": "+detail.ErrorMessage)
+		} else if detail.ErrorCode != "" {
+			writeField("error", detail.ErrorCode)
+		} else {
+			writeField("error", detail.ErrorMessage)
+		}
+	}
+	_, err := io.WriteString(stdout, b.String())
 	return err
 }
 
 func writeExtensionLogs(body []byte, stdout io.Writer) error {
 	var response struct {
 		Items []struct {
-			Time time.Time `json:"time"`
-			Text string    `json:"text"`
+			Time   time.Time `json:"time"`
+			Level  string    `json:"level"`
+			Source string    `json:"source"`
+			Text   string    `json:"text"`
 		} `json:"items"`
 	}
 	if err := json.Unmarshal(body, &response); err != nil {
 		return fmt.Errorf("decoding extension logs: %w", err)
 	}
 	for _, item := range response.Items {
-		if _, err := fmt.Fprintf(stdout, "%s %s\n", item.Time.Format(time.RFC3339), item.Text); err != nil {
+		var err error
+		switch {
+		case item.Level != "" && item.Source != "":
+			_, err = fmt.Fprintf(stdout, "%s %s [%s] %s\n", item.Time.Format(time.RFC3339), item.Level, item.Source, item.Text)
+		case item.Level != "":
+			_, err = fmt.Fprintf(stdout, "%s %s %s\n", item.Time.Format(time.RFC3339), item.Level, item.Text)
+		default:
+			_, err = fmt.Fprintf(stdout, "%s %s\n", item.Time.Format(time.RFC3339), item.Text)
+		}
+		if err != nil {
 			return err
 		}
 	}

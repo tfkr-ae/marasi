@@ -1,6 +1,7 @@
 package conformance
 
 import (
+	"archive/zip"
 	"bufio"
 	"bytes"
 	"context"
@@ -17,6 +18,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/tfkr-ae/marasi/domain"
+	"github.com/tfkr-ae/marasi/extensions"
 	"github.com/tfkr-ae/marasi/service"
 	"github.com/tfkr-ae/marasi/stream"
 )
@@ -165,50 +168,138 @@ func (i *Instance) client() (*service.Client, error) {
 	return service.NewEndpointClient(endpoint), nil
 }
 
-// InstallExtension appends lua to the workshop extension.
-func (i *Instance) InstallExtension(ctx context.Context, lua string) error {
-	out, err := i.cli(ctx, nil, "extension", "list", "--json")
+// BuildExtensionPackage packs hooksLua into a minimal .marasi-ext zip archive
+// declaring hooks:write with an index.json matching hooksLua's exported hooks.
+func BuildExtensionPackage(packageID, hooksLua string) ([]byte, error) {
+	if packageID == "" {
+		packageID = "conformance/harness"
+	}
+	if err := domain.ValidatePackageID(packageID); err != nil {
+		return nil, fmt.Errorf("validating conformance package id %q: %w", packageID, err)
+	}
+	eval := extensions.EvaluatePackageModules(context.Background(), map[string][]byte{
+		"hooks.lua": []byte(hooksLua),
+	})
+	if len(eval.Errors) > 0 {
+		return nil, fmt.Errorf("evaluating conformance hooks.lua: %s (%s)", eval.Errors[0].Message, eval.Errors[0].Code)
+	}
+	idx := eval.Index()
+	if idx == nil {
+		return nil, errors.New("evaluating conformance hooks.lua: produced no index")
+	}
+	manifestBytes, err := json.Marshal(struct {
+		ID          string                       `json:"id"`
+		Name        string                       `json:"name"`
+		Version     string                       `json:"version"`
+		Permissions []domain.ExtensionPermission `json:"permissions"`
+	}{
+		ID:          packageID,
+		Name:        "Conformance Harness",
+		Version:     "1.0.0",
+		Permissions: []domain.ExtensionPermission{domain.PermissionHooksWrite},
+	})
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("encoding conformance manifest.json: %w", err)
 	}
-	var list struct {
-		Items []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		} `json:"items"`
+	indexBytes, err := json.Marshal(idx)
+	if err != nil {
+		return nil, fmt.Errorf("encoding conformance index.json: %w", err)
 	}
-	if err := json.Unmarshal(out, &list); err != nil {
-		return fmt.Errorf("decoding extension list: %w", err)
-	}
-	id := ""
-	for _, item := range list.Items {
-		if item.Name == "workshop" {
-			id = item.ID
+
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, entry := range []struct {
+		name string
+		data []byte
+	}{
+		{name: "manifest.json", data: manifestBytes},
+		{name: "index.json", data: indexBytes},
+		{name: "hooks.lua", data: []byte(hooksLua)},
+	} {
+		w, err := zw.Create(entry.name)
+		if err != nil {
+			return nil, fmt.Errorf("creating %s in conformance extension archive: %w", entry.name, err)
+		}
+		if _, err := w.Write(entry.data); err != nil {
+			return nil, fmt.Errorf("writing %s in conformance extension archive: %w", entry.name, err)
 		}
 	}
-	if id == "" {
-		return errors.New("no workshop extension in the project")
+	if err := zw.Close(); err != nil {
+		return nil, fmt.Errorf("closing conformance extension archive: %w", err)
 	}
-	out, err = i.cli(ctx, nil, "extension", "get", id, "--json")
+	return buf.Bytes(), nil
+}
+
+// InstallExtension builds a minimal packaged extension from hooksLua, installs
+// it via POST /extensions, and approves it via POST /extensions/{id}/approve.
+func (i *Instance) InstallExtension(ctx context.Context, hooksLua string) error {
+	archive, err := BuildExtensionPackage("conformance/harness", hooksLua)
 	if err != nil {
 		return err
 	}
-	var extension struct {
-		LuaContent string `json:"lua_content"`
+	client, err := i.client()
+	if err != nil {
+		return err
 	}
-	if err := json.Unmarshal(out, &extension); err != nil {
-		return fmt.Errorf("decoding workshop extension: %w", err)
+	defer client.Close()
+
+	installReq, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://marasi/extensions", bytes.NewReader(archive))
+	if err != nil {
+		return fmt.Errorf("creating extension install request: %w", err)
 	}
-	// The Lua goes in on stdin, which reaches an instance in a container
-	// as well as one on the host.
-	_, err = i.cli(ctx, []byte(extension.LuaContent+lua), "extension", "update", id, "--json")
-	return err
+	installReq.Header.Set("Content-Type", "application/zip")
+	installResp, err := client.Do(installReq)
+	if err != nil {
+		return fmt.Errorf("installing conformance extension: %w", err)
+	}
+	defer installResp.Body.Close()
+	if installResp.StatusCode != http.StatusOK {
+		reason, _ := io.ReadAll(io.LimitReader(installResp.Body, refusalReadLimit))
+		return fmt.Errorf("installing conformance extension: %s %s", installResp.Status, bytes.TrimSpace(reason))
+	}
+	var installed struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(installResp.Body).Decode(&installed); err != nil {
+		return fmt.Errorf("decoding installed conformance extension: %w", err)
+	}
+	if installed.ID == "" {
+		return errors.New("installing conformance extension: response missing id")
+	}
+
+	approveReq, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://marasi/extensions/"+installed.ID+"/approve", strings.NewReader("{}"))
+	if err != nil {
+		return fmt.Errorf("creating extension approve request: %w", err)
+	}
+	approveReq.Header.Set("Content-Type", "application/json")
+	approveResp, err := client.Do(approveReq)
+	if err != nil {
+		return fmt.Errorf("approving conformance extension %s: %w", installed.ID, err)
+	}
+	defer approveResp.Body.Close()
+	if approveResp.StatusCode != http.StatusOK {
+		reason, _ := io.ReadAll(io.LimitReader(approveResp.Body, refusalReadLimit))
+		return fmt.Errorf("approving conformance extension %s: %s %s", installed.ID, approveResp.Status, bytes.TrimSpace(reason))
+	}
+	var approved struct {
+		Status       domain.ExtensionStatus `json:"status"`
+		ErrorCode    string                 `json:"error_code"`
+		ErrorMessage string                 `json:"error_message"`
+	}
+	if err := json.NewDecoder(approveResp.Body).Decode(&approved); err != nil {
+		return fmt.Errorf("decoding approved conformance extension: %w", err)
+	}
+	if approved.Status != domain.ExtensionStatusEnabled {
+		return fmt.Errorf("approving conformance extension %s: status=%s error_code=%s error_message=%s",
+			installed.ID, approved.Status, approved.ErrorCode, approved.ErrorMessage)
+	}
+	return nil
 }
 
 // MarasiLauncher starts a Marasi service instance on the host for each
 // proxied conformance run and sets it up for the run: Checkpoint with a
-// resolver for the Checkpoint runs, the suite's Lua for every run and its
-// extension Lua for the extension run.
+// resolver for the Checkpoint runs, and a packaged extension for runs that
+// configure Lua hooks.
 // Its log is copied to the run's report directory when it stops.
 func MarasiLauncher(binary string, log io.Writer) Launcher {
 	return func(ctx context.Context, suite Suite, run RunName, dir string) (Proxy, error) {
@@ -234,11 +325,7 @@ func prepare(ctx context.Context, instance *Instance, suite Suite, run RunName, 
 	}
 	instance.LogCopy = filepath.Join(dir, "marasi.log")
 	setup := suite.Setup()
-	if setup.Lua != "" {
-		if err := instance.InstallExtension(ctx, setup.Lua); err != nil {
-			return nil, err
-		}
-	}
+	hooksLua := setup.Lua
 	switch run {
 	case RunProxy:
 	case RunCheckpointForward, RunCheckpointEdit, RunCheckpointEditNamed:
@@ -281,11 +368,16 @@ func prepare(ctx context.Context, instance *Instance, suite Suite, run RunName, 
 			}
 		})
 	case RunExtension:
-		if err := instance.InstallExtension(ctx, setup.Extension); err != nil {
-			return nil, err
+		if setup.Extension != "" {
+			hooksLua = setup.Extension
 		}
 	default:
 		return nil, fmt.Errorf("%w %q", ErrUnknownRun, run)
+	}
+	if hooksLua != "" {
+		if err := instance.InstallExtension(ctx, hooksLua); err != nil {
+			return nil, err
+		}
 	}
 	return launched, nil
 }

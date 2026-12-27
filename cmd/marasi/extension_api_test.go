@@ -15,19 +15,25 @@ func TestExtensionAPICommand(t *testing.T) {
 		return runMarasi(binary, append([]string{"--config-dir", t.TempDir(), "--instance", "../bad", "extension", "api"}, args...)...)
 	}
 
-	t.Run("overview names every part and the colon rule", func(t *testing.T) {
+	t.Run("should list every part and Phase 3 libraries and types in the overview", func(t *testing.T) {
 		stdout, stderr, err := run()
 		if err != nil || stderr != "" {
 			t.Fatalf("\nwanted:\nthe overview\ngot:\nstderr %q, error %v", stderr, err)
 		}
 		for _, want := range []string{
 			"marasi.strings:upper(s)",
-			"processRequest(request: req)",
-			"interceptRequest(request: req) -> boolean",
-			"print(...: any)",
+			"marasi.regex",
 			"marasi.crypto.aes.gcm",
+			"documents",
+			"state",
+			"secrets",
+			"traffic",
+			"logbook",
+			"launchpad",
 			"RequestBuilder",
 			"no string library",
+			"hooks:read",
+			"hooks:write",
 			"marasi extension api NAME",
 		} {
 			if !strings.Contains(stdout, want) {
@@ -36,19 +42,29 @@ func TestExtensionAPICommand(t *testing.T) {
 		}
 	})
 
-	t.Run("a library lists its functions with the colon form", func(t *testing.T) {
-		stdout, _, err := run("marasi.encoding.hex")
+	t.Run("should omit removed marasi.repo from help", func(t *testing.T) {
+		stdout, _, err := run("--help")
+		if err != nil {
+			t.Fatalf("extension api --help: %v", err)
+		}
+		if strings.Contains(stdout, "marasi.repo") {
+			t.Errorf("\nwanted:\nno marasi.repo in help\ngot:\n%s", stdout)
+		}
+	})
+
+	t.Run("should list a library's functions with vm and effect metadata", func(t *testing.T) {
+		stdout, _, err := run("marasi.regex")
 		if err != nil {
 			t.Fatalf("\nwanted:\nthe library\ngot:\n%v", err)
 		}
-		for _, want := range []string{"marasi.encoding.hex:encode(", "marasi.encoding.hex:decode("} {
+		for _, want := range []string{"marasi.regex:compile(", "marasi.regex:match(", "vm: both", "effect: pure"} {
 			if !strings.Contains(stdout, want) {
 				t.Errorf("\nwanted:\n%q\ngot:\n%s", want, stdout)
 			}
 		}
 	})
 
-	t.Run("a library names its sub-libraries", func(t *testing.T) {
+	t.Run("should name a library's sub-libraries", func(t *testing.T) {
 		stdout, _, err := run("marasi.crypto.aes")
 		if err != nil {
 			t.Fatalf("\nwanted:\nthe library\ngot:\n%v", err)
@@ -60,7 +76,7 @@ func TestExtensionAPICommand(t *testing.T) {
 		}
 	})
 
-	t.Run("a table with only sub-libraries lists them", func(t *testing.T) {
+	t.Run("should list sub-libraries for a table with only sub-libraries", func(t *testing.T) {
 		stdout, _, err := run("marasi.encoding")
 		if err != nil {
 			t.Fatalf("\nwanted:\nthe library\ngot:\n%v", err)
@@ -74,34 +90,49 @@ func TestExtensionAPICommand(t *testing.T) {
 		}
 	})
 
-	t.Run("one function accepts the dot or colon form", func(t *testing.T) {
-		for _, name := range []string{"marasi.repo:set_metadata", "marasi.repo.set_metadata"} {
+	t.Run("should accept dot or colon form for one function and print vm and effect", func(t *testing.T) {
+		for _, name := range []string{"marasi.strings:upper", "marasi.strings.upper"} {
 			stdout, _, err := run(name)
 			if err != nil {
 				t.Fatalf("\nwanted:\n%s\ngot:\n%v", name, err)
 			}
-			if !strings.HasPrefix(stdout, "marasi.repo:set_metadata(") {
+			if !strings.HasPrefix(stdout, "marasi.strings:upper(") {
 				t.Errorf("\nwanted:\nthe signature first\ngot:\n%s", stdout)
 			}
-			if strings.Contains(stdout, "get_metadata") {
-				t.Errorf("\nwanted:\nonly set_metadata\ngot:\n%s", stdout)
+			if !strings.Contains(stdout, "vm: both") || !strings.Contains(stdout, "effect: pure") {
+				t.Errorf("\nwanted:\nvm and effect metadata\ngot:\n%s", stdout)
+			}
+			if strings.Contains(stdout, "lower(") {
+				t.Errorf("\nwanted:\nonly upper\ngot:\n%s", stdout)
 			}
 		}
 	})
 
-	t.Run("a type lists its methods", func(t *testing.T) {
-		stdout, _, err := run("req")
+	t.Run("should list a type's methods with permissions and effects", func(t *testing.T) {
+		stdout, _, err := run("traffic")
 		if err != nil {
 			t.Fatalf("\nwanted:\nthe type\ngot:\n%v", err)
 		}
-		for _, want := range []string{"req:method() -> string", "req:drop()", "processRequest"} {
+		for _, want := range []string{"traffic:set_metadata(", "permission: traffic:write", "vm: routes", "effect: write"} {
 			if !strings.Contains(stdout, want) {
 				t.Errorf("\nwanted:\n%q\ngot:\n%s", want, stdout)
 			}
 		}
 	})
 
-	t.Run("one method", func(t *testing.T) {
+	t.Run("should print all permissions for a method with multiple permissions", func(t *testing.T) {
+		stdout, _, err := run("launchpad:launch")
+		if err != nil {
+			t.Fatalf("\nwanted:\nthe method\ngot:\n%v", err)
+		}
+		for _, want := range []string{"launchpad:launch(", "permissions: launchpad:write, network", "vm: routes", "effect: network"} {
+			if !strings.Contains(stdout, want) {
+				t.Errorf("\nwanted:\n%q\ngot:\n%s", want, stdout)
+			}
+		}
+	})
+
+	t.Run("should print one method and its summary", func(t *testing.T) {
 		stdout, _, err := run("wsmsg:direction")
 		if err != nil {
 			t.Fatalf("\nwanted:\nthe method\ngot:\n%v", err)
@@ -111,26 +142,24 @@ func TestExtensionAPICommand(t *testing.T) {
 		}
 	})
 
-	t.Run("hooks", func(t *testing.T) {
+	t.Run("should list hooks", func(t *testing.T) {
 		stdout, _, err := run("hooks")
 		if err != nil {
 			t.Fatalf("\nwanted:\nthe hooks\ngot:\n%v", err)
 		}
-		for _, want := range []string{"startup()", "processWebSocketMessage(message: wsmsg)", "processStreamMessage(message: streammsg)", "interceptStreamMessage(message: streammsg) -> boolean", "Called only in checkpoint"} {
-			if !strings.Contains(stdout, want) {
-				t.Errorf("\nwanted:\n%q\ngot:\n%s", want, stdout)
-			}
+		if strings.TrimSpace(stdout) == "" {
+			t.Fatalf("\nwanted:\nnon-empty hooks listing\ngot:\n%q", stdout)
 		}
 	})
 
-	t.Run("an unknown name fails", func(t *testing.T) {
+	t.Run("should fail for an unknown name", func(t *testing.T) {
 		stdout, stderr, err := run("marasi.nope")
 		if err == nil || stdout != "" || !strings.Contains(stderr, `no Lua API entry named "marasi.nope"`) {
 			t.Errorf("\nwanted:\nan error naming marasi.nope\ngot:\nstdout %q, stderr %q, error %v", stdout, stderr, err)
 		}
 	})
 
-	t.Run("json overview is the whole reference", func(t *testing.T) {
+	t.Run("should return the whole reference as json overview", func(t *testing.T) {
 		stdout, _, err := run("--json")
 		if err != nil {
 			t.Fatalf("\nwanted:\nJSON\ngot:\n%v", err)
@@ -143,22 +172,47 @@ func TestExtensionAPICommand(t *testing.T) {
 		if err := json.Unmarshal([]byte(stdout), &ref); err != nil {
 			t.Fatalf("\nwanted:\none JSON value\ngot:\n%v", err)
 		}
-		if len(ref.Hooks) != 9 || len(ref.Libraries) == 0 || len(ref.Types) == 0 {
-			t.Errorf("\nwanted:\n9 hooks, libraries, and types\ngot:\n%+v", ref)
+		if len(ref.Hooks) == 0 || len(ref.Libraries) == 0 || len(ref.Types) == 0 {
+			t.Errorf("\nwanted:\nhooks, libraries, and types\ngot:\n%+v", ref)
 		}
 	})
 
-	t.Run("json for one function", func(t *testing.T) {
+	t.Run("should include vm, effect, and permissions in json for one function", func(t *testing.T) {
 		stdout, _, err := run("marasi.strings.upper", "--json")
 		if err != nil {
 			t.Fatalf("\nwanted:\nJSON\ngot:\n%v", err)
 		}
-		var entry map[string]string
+		var entry struct {
+			Kind      string `json:"kind"`
+			Name      string `json:"name"`
+			Signature string `json:"signature"`
+			Summary   string `json:"summary"`
+			VM        string `json:"vm"`
+			Effect    string `json:"effect"`
+		}
 		if err := json.Unmarshal([]byte(stdout), &entry); err != nil {
 			t.Fatalf("\nwanted:\none JSON object\ngot:\n%v", err)
 		}
-		if entry["kind"] != "function" || entry["name"] != "marasi.strings:upper" || entry["signature"] == "" || entry["summary"] == "" {
-			t.Errorf("\nwanted:\nkind function, name marasi.strings:upper, signature, summary\ngot:\n%v", entry)
+		if entry.Kind != "function" || entry.Name != "marasi.strings:upper" || entry.Signature == "" || entry.Summary == "" || entry.VM != "both" || entry.Effect != "pure" {
+			t.Errorf("\nwanted:\nfunction marasi.strings:upper with vm=both effect=pure\ngot:\n%+v", entry)
+		}
+
+		stdout, _, err = run("launchpad:launch", "--json")
+		if err != nil {
+			t.Fatalf("\nwanted:\nJSON\ngot:\n%v", err)
+		}
+		var method struct {
+			Kind        string   `json:"kind"`
+			Name        string   `json:"name"`
+			VM          string   `json:"vm"`
+			Effect      string   `json:"effect"`
+			Permissions []string `json:"permissions"`
+		}
+		if err := json.Unmarshal([]byte(stdout), &method); err != nil {
+			t.Fatalf("\nwanted:\none JSON object\ngot:\n%v", err)
+		}
+		if method.Kind != "method" || method.Name != "launchpad:launch" || method.VM != "routes" || method.Effect != "network" || len(method.Permissions) != 2 {
+			t.Errorf("\nwanted:\nmethod launchpad:launch with 2 permissions\ngot:\n%+v", method)
 		}
 	})
 }

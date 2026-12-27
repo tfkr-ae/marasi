@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/extensions"
 )
 
@@ -20,9 +21,10 @@ var extensionAPICmd = &cobra.Command{
 	Long: `Show the Lua API available to extensions in this version of marasi.
 
 Without NAME, list the hooks, globals, libraries, types, and standard Lua
-functions. NAME is "hooks", a hook, a library such as marasi.crypto.aes, a
-function such as marasi.repo:set_metadata, a type such as req, or a method
-such as req:method. A function or method name may use . or :.`,
+functions. NAME is "hooks", a hook, a library such as marasi.crypto.aes or
+marasi.regex, a function such as marasi.strings:upper, a type such as req or
+traffic, or a method such as traffic:set_metadata. A function or method name
+may use . or :.`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ref := extensions.Reference()
@@ -57,13 +59,30 @@ const (
 
 // apiItem is one named part of the reference.
 type apiItem struct {
-	Kind      string             `json:"kind"`
-	Name      string             `json:"name"`
-	Signature string             `json:"signature,omitempty"`
-	Summary   string             `json:"summary,omitempty"`
-	Entries   []extensions.Entry `json:"entries,omitempty"`
+	Kind        string                       `json:"kind"`
+	Name        string                       `json:"name"`
+	Signature   string                       `json:"signature,omitempty"`
+	Summary     string                       `json:"summary,omitempty"`
+	VM          extensions.VMScope           `json:"vm,omitempty"`
+	Permission  domain.ExtensionPermission   `json:"permission,omitempty"`
+	Permissions []domain.ExtensionPermission `json:"permissions,omitempty"`
+	Effect      extensions.Effect            `json:"effect,omitempty"`
+	Entries     []extensions.Entry           `json:"entries,omitempty"`
 	// Libraries names the sub-libraries of a library.
 	Libraries []string `json:"libraries,omitempty"`
+}
+
+func apiItemFromEntry(kind, name string, entry extensions.Entry) apiItem {
+	return apiItem{
+		Kind:        kind,
+		Name:        name,
+		Signature:   entry.Signature,
+		Summary:     entry.Summary,
+		VM:          entry.VM,
+		Permission:  entry.Permission,
+		Permissions: entry.Permissions,
+		Effect:      entry.Effect,
+	}
 }
 
 func findAPIItem(ref extensions.APIReference, name string) (apiItem, bool) {
@@ -72,12 +91,12 @@ func findAPIItem(ref extensions.APIReference, name string) (apiItem, bool) {
 	}
 	for _, hook := range ref.Hooks {
 		if hook.Name == name {
-			return apiItem{Kind: apiKindHook, Name: hook.Name, Signature: hook.Signature, Summary: hook.Summary}, true
+			return apiItemFromEntry(apiKindHook, hook.Name, hook), true
 		}
 	}
 	for _, global := range ref.Globals {
 		if global.Name == name {
-			return apiItem{Kind: apiKindGlobal, Name: global.Name, Signature: global.Signature, Summary: global.Summary}, true
+			return apiItemFromEntry(apiKindGlobal, global.Name, global), true
 		}
 	}
 	for _, library := range ref.Libraries {
@@ -102,14 +121,14 @@ func findAPIItem(ref extensions.APIReference, name string) (apiItem, bool) {
 	for _, library := range ref.Libraries {
 		if library.Name == owner {
 			if entry, ok := findEntry(library.Functions, member); ok {
-				return apiItem{Kind: apiKindFunction, Name: owner + ":" + entry.Name, Signature: entry.Signature, Summary: entry.Summary}, true
+				return apiItemFromEntry(apiKindFunction, owner+":"+entry.Name, entry), true
 			}
 		}
 	}
 	for _, typ := range ref.Types {
 		if typ.Name == owner {
 			if entry, ok := findEntry(typ.Methods, member); ok {
-				return apiItem{Kind: apiKindMethod, Name: owner + ":" + entry.Name, Signature: entry.Signature, Summary: entry.Summary}, true
+				return apiItemFromEntry(apiKindMethod, owner+":"+entry.Name, entry), true
 			}
 		}
 	}
@@ -147,9 +166,9 @@ func subLibraries(ref extensions.APIReference, name string) []string {
 func writeAPIOverview(w io.Writer, ref extensions.APIReference) error {
 	var b strings.Builder
 	b.WriteString(`Call library functions and object methods with a colon: marasi.strings:upper(s), request:method().
-There is no string library, so use marasi.strings. A Lua error in a hook is
-logged and the request, response, or message continues. A hook interrupted by
-a project switch, service stop, or client disconnect drops it.
+There is no string library, so use marasi.strings and marasi.regex. A Lua error
+in a hook is logged and the request, response, or message continues. A timed-out
+or interrupted hook fails open under hooks:read and drops the item under hooks:write.
 
 HOOKS
 `)
@@ -209,7 +228,14 @@ func writeAPIItem(w io.Writer, item apiItem) error {
 			writeAPIEntry(&b, item.Name+":"+method.Name, method)
 		}
 	default:
-		writeAPIEntry(&b, item.Name, extensions.Entry{Signature: item.Signature, Summary: item.Summary})
+		writeAPIEntry(&b, item.Name, extensions.Entry{
+			Signature:   item.Signature,
+			Summary:     item.Summary,
+			VM:          item.VM,
+			Permission:  item.Permission,
+			Permissions: item.Permissions,
+			Effect:      item.Effect,
+		})
 	}
 	_, err := io.WriteString(w, b.String())
 	return err
@@ -217,6 +243,25 @@ func writeAPIItem(w io.Writer, item apiItem) error {
 
 func writeAPIEntry(b *strings.Builder, name string, entry extensions.Entry) {
 	fmt.Fprintf(b, "%s%s\n    %s\n", name, entry.Signature, entry.Summary)
+	var meta []string
+	if entry.VM != "" {
+		meta = append(meta, "vm: "+string(entry.VM))
+	}
+	if len(entry.Permissions) > 0 {
+		perms := make([]string, len(entry.Permissions))
+		for i, perm := range entry.Permissions {
+			perms[i] = string(perm)
+		}
+		meta = append(meta, "permissions: "+strings.Join(perms, ", "))
+	} else if entry.Permission != "" {
+		meta = append(meta, "permission: "+string(entry.Permission))
+	}
+	if entry.Effect != "" {
+		meta = append(meta, "effect: "+string(entry.Effect))
+	}
+	if len(meta) > 0 {
+		fmt.Fprintf(b, "    %s\n", strings.Join(meta, " | "))
+	}
 }
 
 func entryNames(entries []extensions.Entry) string {

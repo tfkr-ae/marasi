@@ -1152,40 +1152,101 @@ func TestStopService(t *testing.T) {
 			if err := json.Unmarshal([]byte(stdout), &started); err != nil {
 				t.Fatal(err)
 			}
-			entered := make(chan struct{}, 2)
 			origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				entered <- struct{}{}
 				w.WriteHeader(http.StatusOK)
 			}))
 			defer origin.Close()
-			id := "01937d13-9632-7f84-add5-14ec2c2c7f43"
-			script := fmt.Sprintf(`function hang()
-  local res, err = marasi:builder():set_method("GET"):set_url(%q):send()
-  if not res then error(err) end
-  while true do end
-end
-function ping() end`, origin.URL)
-			path := filepath.Join(configDir, "hang.lua")
-			if err := os.WriteFile(path, []byte(script), 0600); err != nil {
+
+			files := map[string]string{
+				"manifest.json": `{"id":"tfkr/hang-test","name":"Hang Test","version":"1.0.0","permissions":["hooks:read"]}`,
+				"index.json":    `{"hooks":[],"routes":{"hang":{"readonly":false},"ping":{"readonly":true}}}`,
+				"routes.lua": `return {
+  hang = function()
+    marasi:emit("entered", {})
+    while true do end
+  end,
+  ping = {
+    readonly = true,
+    handler = function() return "pong" end,
+  },
+}`,
+			}
+			if mode == "traffic hook" {
+				files["index.json"] = `{"hooks":["request"],"routes":{"hang":{"readonly":false},"ping":{"readonly":true}}}`
+				files["hooks.lua"] = `return {
+  request = function(req)
+    marasi:emit("entered", {})
+    while true do end
+  end,
+}`
+			}
+			pkgPath := filepath.Join(configDir, "hang.marasi-ext")
+			if err := os.WriteFile(pkgPath, buildTestExtensionZip(t, files), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if _, _, err := runMarasi(binary, append(args, "extension", "update", id, "--file", path)...); err != nil {
+			installOut, _, err := runMarasi(binary, append(args, "extension", "install", "--file", pkgPath, "--json")...)
+			if err != nil {
 				t.Fatal(err)
 			}
+			var installed struct {
+				ID string `json:"id"`
+			}
+			if err := json.Unmarshal([]byte(installOut), &installed); err != nil || installed.ID == "" {
+				t.Fatalf("decoding installed extension %q: %v", installOut, err)
+			}
+			id := installed.ID
+			if _, _, err := runMarasi(binary, append(args, "extension", "approve", id, "--json")...); err != nil {
+				t.Fatal(err)
+			}
+
 			client := service.NewClient(filepath.Join(configDir, "instances", "lua-stop.sock"))
 			defer client.Close()
+
+			eventsCtx, cancelEvents := context.WithCancel(context.Background())
+			defer cancelEvents()
+			entered := make(chan struct{}, 4)
+			subscribed := make(chan struct{})
+			go func() {
+				evReq, err := http.NewRequestWithContext(eventsCtx, http.MethodGet, "http://marasi/events", nil)
+				if err != nil {
+					return
+				}
+				evResp, err := client.Do(evReq)
+				if err != nil {
+					return
+				}
+				defer evResp.Body.Close()
+				scanner := bufio.NewScanner(evResp.Body)
+				closedSub := false
+				for scanner.Scan() {
+					line := scanner.Text()
+					if !closedSub && line == ": connected" {
+						closedSub = true
+						close(subscribed)
+					}
+					if strings.Contains(line, `"event":"entered"`) {
+						select {
+						case entered <- struct{}{}:
+						default:
+						}
+					}
+				}
+			}()
+			select {
+			case <-subscribed:
+			case <-time.After(5 * time.Second):
+				t.Fatal("events stream did not connect")
+			}
+
 			for attempt := 0; attempt < 2; attempt++ {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
-				request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://marasi/extension/"+id+"/call", strings.NewReader(`{"function":"hang"}`))
+				request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://marasi/extensions/"+id+"/fn/hang", strings.NewReader(`{}`))
+				if err == nil {
+					request.Header.Set("Content-Type", "application/json")
+				}
 				send := client.Do
 				if attempt == 1 && mode == "traffic hook" {
-					if err := os.WriteFile(path, []byte(script+"\nfunction processRequest(req) hang() end"), 0600); err != nil {
-						t.Fatal(err)
-					}
-					if _, _, err := runMarasi(binary, append(args, "extension", "update", id, "--file", path)...); err != nil {
-						t.Fatal(err)
-					}
 					proxyURL, err := url.Parse("http://" + started["proxy_listener"])
 					if err != nil {
 						t.Fatal(err)
@@ -1220,7 +1281,8 @@ function ping() end`, origin.URL)
 					cancel()
 					pingCtx, pingCancel := context.WithTimeout(context.Background(), 3*time.Second)
 					defer pingCancel()
-					ping, _ := http.NewRequestWithContext(pingCtx, http.MethodPost, "http://marasi/extension/"+id+"/call", strings.NewReader(`{"function":"ping"}`))
+					ping, _ := http.NewRequestWithContext(pingCtx, http.MethodPost, "http://marasi/extensions/"+id+"/fn/ping", strings.NewReader(`{}`))
+					ping.Header.Set("Content-Type", "application/json")
 					response, err := client.Do(ping)
 					if err != nil {
 						t.Fatalf("VM kept running after caller disconnect: %v", err)
@@ -1230,6 +1292,7 @@ function ping() end`, origin.URL)
 						t.Fatalf("ping after cancellation: %d", response.StatusCode)
 					}
 				} else {
+					cancelEvents()
 					stopCtx, stopCancel := context.WithTimeout(context.Background(), 15*time.Second)
 					defer stopCancel()
 					output, err := exec.CommandContext(stopCtx, binary, append(args, "service", "stop")...).CombinedOutput()
@@ -1239,7 +1302,7 @@ function ping() end`, origin.URL)
 				}
 				select {
 				case <-done:
-				case <-time.After(2 * time.Second):
+				case <-time.After(5 * time.Second):
 					t.Fatal("Lua caller did not finish")
 				}
 			}
