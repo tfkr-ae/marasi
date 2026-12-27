@@ -2,7 +2,9 @@ package extensions
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"time"
 
 	"github.com/Shopify/go-lua"
 	"github.com/Shopify/goluago/util"
@@ -152,6 +154,14 @@ func (extension *Runtime) CallStreamMessageHandlerContext(ctx context.Context, m
 		return extension.callPackagedHook(ctx, domain.ExtensionHookStreamMessage, streamMessageType, message)
 	}
 	_, err := extension.callHook(ctx, hookProcessStreamMessage, "processStreamMessage", streamMessageType, message)
+	if err != nil && !errors.Is(err, ErrExtensionVMNotLoaded) {
+		extension.RecordLog(ExtensionLog{
+			Time:   time.Now().UTC(),
+			Level:  ExtensionLogLevelError,
+			Source: ExtensionLogSourceHook,
+			Text:   err.Error(),
+		})
+	}
 	return err
 }
 

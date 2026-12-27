@@ -57,23 +57,36 @@ func registerMarasiLibrary(extension *Runtime, proxy ProxyService, packaged bool
 			lua.SetMetaTableNamed(l, "launchpad")
 			return 1
 		}},
-		{Name: "emit", Signature: "(event: string, payload?: any)", Summary: "Emits a live-only extension event with an optional JSON-compatible payload.", VM: VMBoth, Effect: EffectEmit, Function: func(l *lua.State) int {
-			eventName := lua.CheckString(l, 2)
+		{Name: "emit", Signature: "(event: string, payload?: any)", Summary: "Emits a live-only extension event with an optional JSON-compatible payload (capped at 64 KiB encoded).", VM: VMBoth, Effect: EffectEmit, Function: func(l *lua.State) int {
+			base := 1
+			if isMarasiSelf(l, 1) {
+				base = 2
+			}
+			eventName := lua.CheckString(l, base)
 			if eventName == "" {
-				lua.ArgumentError(l, 2, "event name must not be empty")
+				lua.ArgumentError(l, base, "event name must not be empty")
 				return 0
 			}
 			var payload any
-			if !l.IsNoneOrNil(3) {
+			if !l.IsNoneOrNil(base + 1) {
 				var err error
-				payload, err = luaToJSONValue(l, 3, true)
+				payload, err = luaToJSONValue(l, base+1, true)
 				if err != nil {
-					lua.ArgumentError(l, 3, err.Error())
+					lua.ArgumentError(l, base+1, err.Error())
 					return 0
 				}
 			}
-			if extension.OnEmit != nil {
-				if err := extension.OnEmit(eventName, payload); err != nil {
+			encoded, err := marshalJSONNoEscape(payload)
+			if err != nil {
+				lua.ArgumentError(l, base+1, err.Error())
+				return 0
+			}
+			if len(encoded) > MaxExtensionEmitBytes {
+				lua.ArgumentError(l, base+1, fmt.Sprintf("payload exceeds maximum size of %d bytes", MaxExtensionEmitBytes))
+				return 0
+			}
+			if onEmit := extension.emitHandler(); onEmit != nil {
+				if err := onEmit(eventName, payload); err != nil {
 					lua.Errorf(l, "%s", fmt.Sprintf("emitting event %q: %s", eventName, err.Error()))
 					return 0
 				}

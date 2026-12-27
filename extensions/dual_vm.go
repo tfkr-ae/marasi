@@ -407,10 +407,20 @@ func (extension *Runtime) PreparePackage(ctx context.Context, proxy ProxyService
 	}
 
 	extension.Mu.Lock()
+	extension.logsMu.Lock()
 	extension.OnLog = nil
+	if len(options) > 0 {
+		extension.OnEmit = nil
+	}
+	extension.logsMu.Unlock()
 	for _, option := range options {
 		if err := option(extension); err != nil {
+			extension.logsMu.Lock()
 			extension.OnLog = nil
+			if len(options) > 0 {
+				extension.OnEmit = nil
+			}
+			extension.logsMu.Unlock()
 			extension.Mu.Unlock()
 			nextGen.teardown()
 			return fmt.Errorf("applying option for extension %s: %w", extension.MetadataSnapshot().Name, err)
@@ -451,11 +461,18 @@ func (extension *Runtime) ReloadPackage(ctx context.Context, spec PackageSpec, c
 	}
 
 	extension.Mu.Lock()
-	prevOnLog := extension.OnLog
+	extension.logsMu.Lock()
+	prevOnLog, prevOnEmit := extension.OnLog, extension.OnEmit
 	extension.OnLog = nil
+	if len(options) > 0 {
+		extension.OnEmit = nil
+	}
+	extension.logsMu.Unlock()
 	for _, option := range options {
 		if err := option(extension); err != nil {
-			extension.OnLog = prevOnLog
+			extension.logsMu.Lock()
+			extension.OnLog, extension.OnEmit = prevOnLog, prevOnEmit
+			extension.logsMu.Unlock()
 			extension.Mu.Unlock()
 			nextGen.teardown()
 			return fmt.Errorf("applying option for extension %s: %w", extension.MetadataSnapshot().Name, err)
@@ -903,12 +920,25 @@ func (extension *Runtime) CallRoute(ctx context.Context, name string, input any)
 			strings.Contains(luaErr.Error(), vm.active.routeErrMarker) {
 			return nil, vm.active.routeErr
 		}
+		extension.RecordLog(ExtensionLog{
+			Time:   time.Now().UTC(),
+			Level:  ExtensionLogLevelError,
+			Source: ExtensionLogSourceRoute,
+			Text:   luaErr.Error(),
+		})
 		return nil, luaErr
 	}
 
 	val, err := luaToJSONValue(l, -1, false)
 	if err != nil {
-		return nil, &LuaError{Message: fmt.Sprintf("route %q returned non-JSON value: %s", name, err.Error()), Err: err}
+		luaErr := &LuaError{Message: fmt.Sprintf("route %q returned non-JSON value: %s", name, err.Error()), Err: err}
+		extension.RecordLog(ExtensionLog{
+			Time:   time.Now().UTC(),
+			Level:  ExtensionLogLevelError,
+			Source: ExtensionLogSourceRoute,
+			Text:   luaErr.Error(),
+		})
+		return nil, luaErr
 	}
 	return val, nil
 }
@@ -962,25 +992,41 @@ func (extension *Runtime) callPackagedHook(ctx context.Context, hookName, metata
 	wasInterrupted := (vm.active != nil && vm.active.interrupted) || runCtx.Err() != nil || gen.ctx.Err() != nil
 	if callErr != nil {
 		luaErr := popLuaError(l, callErr)
+		var retErr error
 		if wasInterrupted {
-			return &HookInterruptedError{
+			retErr = &HookInterruptedError{
 				Hook:       hookName,
 				FailClosed: failClosed,
 				Err:        luaErr,
 			}
+		} else {
+			retErr = fmt.Errorf("calling %s: %w", hookName, luaErr)
 		}
-		return fmt.Errorf("calling %s: %w", hookName, luaErr)
+		extension.RecordLog(ExtensionLog{
+			Time:   time.Now().UTC(),
+			Level:  ExtensionLogLevelError,
+			Source: ExtensionLogSourceHook,
+			Text:   retErr.Error(),
+		})
+		return retErr
 	}
 	if wasInterrupted {
 		cause := runCtx.Err()
 		if cause == nil {
 			cause = gen.ctx.Err()
 		}
-		return &HookInterruptedError{
+		retErr := &HookInterruptedError{
 			Hook:       hookName,
 			FailClosed: failClosed,
 			Err:        cause,
 		}
+		extension.RecordLog(ExtensionLog{
+			Time:   time.Now().UTC(),
+			Level:  ExtensionLogLevelError,
+			Source: ExtensionLogSourceHook,
+			Text:   retErr.Error(),
+		})
+		return retErr
 	}
 	return nil
 }

@@ -175,9 +175,11 @@ func TestLogList(t *testing.T) {
 		if err := instanceLog.Close(); err != nil {
 			t.Fatalf("closing instance log: %v", err)
 		}
-		proxy.Extensions = []*extensions.Runtime{{Logs: []extensions.ExtensionLog{{
+		extRT := &extensions.Runtime{}
+		extRT.RecordLog(extensions.ExtensionLog{
 			Time: time.Date(2026, 1, 2, 3, 4, 9, 0, time.UTC), Text: "extension print",
-		}}}}
+		})
+		proxy.Extensions = []*extensions.Runtime{extRT}
 		second := requestControlAPI(server, http.MethodGet, "/logs", "")
 		assertControlAPIResponse(t, second, http.StatusOK, "{\"items\":[{\"id\":\"01938033-1b17-7243-b035-e6a9f4645904\",\"timestamp\":\"2026-01-02T03:04:08Z\",\"level\":\"WARN\",\"message\":\"second project\",\"context\":{},\"request_id\":null,\"extension_id\":null}],\"next_cursor\":null}\n")
 	})

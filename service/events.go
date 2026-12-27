@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"fmt"
@@ -17,6 +18,20 @@ import (
 // eventQueueSize is a subscriber's queue length. The last slot is reserved
 // for stream.dropped, so a subscriber counts as full at eventQueueSize-1.
 const eventQueueSize = 1024
+
+// extensionBackpressureLen is the 50% subscriber queue threshold (512) at which
+// live-only extension.event and extension.log entries are dropped without
+// disconnecting the subscriber.
+const extensionBackpressureLen = eventQueueSize / 2
+
+// Token-bucket limits for live-only extension.event and extension.log publishing
+// (docs/adr/2026-12-27-extension-events-and-logs-are-live-only.md).
+const (
+	extensionRatePerSec    = 50.0
+	extensionRateBurst     = 100.0
+	extensionAggRatePerSec = 200.0
+	extensionAggRateBurst  = 200.0
+)
 
 // The replay buffer keeps the newest published events up to both limits
 // (docs/adr/2026-11-07-the-event-stream-resumes-from-a-shared-replay-buffer.md).
@@ -42,9 +57,49 @@ type serviceEvent struct {
 // droppedEvent is the final event of a subscriber whose queue overflowed.
 var droppedEvent = serviceEvent{name: "stream.dropped", data: []byte(`{"reason":"overflow"}`)}
 
+// resyncBackpressureEvent is the coalesced live-only marker emitted when live
+// extension events/logs are dropped for a backpressured subscriber.
+var resyncBackpressureEvent = serviceEvent{name: "extension.resync", data: []byte(`{"reason":"backpressure"}`)}
+
 // eventSubscriber is one live /events connection.
 type eventSubscriber struct {
-	events chan serviceEvent // buffered events, closed when the subscriber is removed
+	events       chan serviceEvent // buffered events, closed when the subscriber is removed
+	resyncQueued bool              // true after extension.resync is emitted until queue drains below 50%
+}
+
+type tokenBucket struct {
+	rate   float64
+	burst  float64
+	tokens float64
+	last   time.Time
+}
+
+func newTokenBucket(rate, burst float64, now time.Time) *tokenBucket {
+	return &tokenBucket{
+		rate:   rate,
+		burst:  burst,
+		tokens: burst,
+		last:   now,
+	}
+}
+
+func (tb *tokenBucket) refill(now time.Time) {
+	if now.After(tb.last) {
+		tb.tokens += now.Sub(tb.last).Seconds() * tb.rate
+		if tb.tokens > tb.burst {
+			tb.tokens = tb.burst
+		}
+		tb.last = now
+	}
+}
+
+func (tb *tokenBucket) hasToken(now time.Time) bool {
+	tb.refill(now)
+	return tb.tokens >= 1.0
+}
+
+func (tb *tokenBucket) take() {
+	tb.tokens -= 1.0
 }
 
 // eventBroadcaster sends service events to live /events subscribers.
@@ -55,6 +110,9 @@ type eventBroadcaster struct {
 	runID       string                        // first part of every event id
 	seq         uint64                        // seq of the newest published event
 	replay      eventReplay                   // newest published events, shared by all subscribers
+	now         func() time.Time              // clock for extension rate limiters (defaults to time.Now)
+	aggLimiter  *tokenBucket                  // aggregate 200/sec limiter across all extensions
+	extLimiters map[uuid.UUID]*tokenBucket    // per-extension 50/sec (burst 100) limiters
 }
 
 // eventReplay is a ring of the newest published events. Their seqs are
@@ -153,7 +211,12 @@ type trafficResponseEvent struct {
 
 // newEventBroadcaster returns an empty broadcaster.
 func newEventBroadcaster() *eventBroadcaster {
-	return &eventBroadcaster{subscribers: make(map[*eventSubscriber]struct{}), runID: processRunID}
+	return &eventBroadcaster{
+		subscribers: make(map[*eventSubscriber]struct{}),
+		runID:       processRunID,
+		now:         time.Now,
+		extLimiters: make(map[uuid.UUID]*tokenBucket),
+	}
 }
 
 // resume adds a subscriber positioned after lastEventID, which is empty for a
@@ -294,13 +357,97 @@ func (b *eventBroadcaster) publish(name string, payload any) {
 	b.replay.add(event)
 	for subscriber := range b.subscribers {
 		// Only publish sends, under b.mu, so the length cannot grow here.
-		if len(subscriber.events) >= eventQueueSize-1 {
+		qlen := len(subscriber.events)
+		if qlen < extensionBackpressureLen {
+			subscriber.resyncQueued = false
+		}
+		if qlen >= eventQueueSize-1 {
 			subscriber.events <- droppedEvent
 			b.removeLocked(subscriber)
 			continue
 		}
 		subscriber.events <- event
 	}
+}
+
+// publishExtensionLive publishes a live-only extension event (extension.event or
+// extension.log) with seq = 0 so it never receives an SSE id, never enters the
+// core replay buffer, and never advances b.seq. It enforces per-extension
+// (50/sec, burst 100) and aggregate (200/sec) rate limits, and drops messages
+// for any subscriber whose queue is >= 50% full (512) without disconnecting it,
+// coalescing a single live extension.resync marker until the queue drains.
+func (b *eventBroadcaster) publishExtensionLive(extID uuid.UUID, name string, payload any) {
+	data, err := marshalEventJSON(payload)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "encoding %s event: %v\n", name, err)
+		return
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return
+	}
+	if !b.allowExtensionLiveLocked(extID) {
+		return
+	}
+
+	event := serviceEvent{name: name, data: data, seq: 0}
+	for subscriber := range b.subscribers {
+		qlen := len(subscriber.events)
+		if qlen >= extensionBackpressureLen {
+			if !subscriber.resyncQueued && qlen < eventQueueSize-1 {
+				subscriber.events <- resyncBackpressureEvent
+				subscriber.resyncQueued = true
+			}
+			continue
+		}
+		subscriber.resyncQueued = false
+		subscriber.events <- event
+	}
+}
+
+func (b *eventBroadcaster) allowExtensionLiveLocked(extID uuid.UUID) bool {
+	clock := b.now
+	if clock == nil {
+		clock = time.Now
+	}
+	now := clock()
+	if b.aggLimiter == nil {
+		b.aggLimiter = newTokenBucket(extensionAggRatePerSec, extensionAggRateBurst, now)
+	}
+	if b.extLimiters == nil {
+		b.extLimiters = make(map[uuid.UUID]*tokenBucket)
+	}
+	extBucket, ok := b.extLimiters[extID]
+	if !ok {
+		if len(b.extLimiters) > 256 {
+			for k, tb := range b.extLimiters {
+				tb.refill(now)
+				if tb.tokens >= tb.burst {
+					delete(b.extLimiters, k)
+				}
+			}
+		}
+		extBucket = newTokenBucket(extensionRatePerSec, extensionRateBurst, now)
+		b.extLimiters[extID] = extBucket
+	}
+	if !extBucket.hasToken(now) || !b.aggLimiter.hasToken(now) {
+		return false
+	}
+	extBucket.take()
+	b.aggLimiter.take()
+	return true
+}
+
+func marshalEventJSON(payload any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(payload); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
 // removeLocked removes subscriber. The caller must hold b.mu.

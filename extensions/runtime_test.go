@@ -422,12 +422,13 @@ func TestRuntime_CallRequestHandler(t *testing.T) {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
 
-		if len(ext.Logs) != 1 {
-			t.Fatalf("\nwanted:\n1 log\ngot:\n%d", len(ext.Logs))
+		logs := ext.LogSnapshot()
+		if len(logs) != 1 {
+			t.Fatalf("\nwanted:\n1 log\ngot:\n%d", len(logs))
 		}
 
-		if ext.Logs[0].Text != "processRequest executed" {
-			t.Errorf("\nwanted:\nprocessRequest executed\ngot:\n%s", ext.Logs[0].Text)
+		if logs[0].Text != "processRequest executed" {
+			t.Errorf("\nwanted:\nprocessRequest executed\ngot:\n%s", logs[0].Text)
 		}
 	})
 
@@ -462,12 +463,13 @@ func TestRuntime_CallResponseHandler(t *testing.T) {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
 
-		if len(ext.Logs) != 1 {
-			t.Fatalf("\nwanted:\n1 log\ngot:\n%d", len(ext.Logs))
+		logs := ext.LogSnapshot()
+		if len(logs) != 1 {
+			t.Fatalf("\nwanted:\n1 log\ngot:\n%d", len(logs))
 		}
 
-		if ext.Logs[0].Text != "processResponse executed" {
-			t.Errorf("\nwanted:\nprocessResponse executed\ngot:\n%s", ext.Logs[0].Text)
+		if logs[0].Text != "processResponse executed" {
+			t.Errorf("\nwanted:\nprocessResponse executed\ngot:\n%s", logs[0].Text)
 		}
 	})
 
@@ -671,11 +673,12 @@ func TestRuntime_CustomPrint(t *testing.T) {
 				t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 			}
 
+			logs := ext.LogSnapshot()
 			if tt.validatorFunc != nil {
-				tt.validatorFunc(t, ext.Logs)
+				tt.validatorFunc(t, logs)
 			}
-			if len(onLogCalled) != len(ext.Logs) {
-				t.Fatalf("\nwanted:\n%d onLog calls\ngot:\n%d onLog calls", len(onLogCalled), len(ext.Logs))
+			if len(onLogCalled) != len(logs) {
+				t.Fatalf("\nwanted:\n%d onLog calls\ngot:\n%d onLog calls", len(onLogCalled), len(logs))
 			}
 		})
 	}
@@ -805,8 +808,9 @@ end`, origin.URL))
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
 
-		if len(ext.Logs) != 1 || ext.Logs[0].Text != "function called" {
-			t.Errorf("\nwanted:\nlog 'function called'\ngot:\n%v", ext.Logs)
+		logs := ext.LogSnapshot()
+		if len(logs) != 1 || logs[0].Text != "function called" {
+			t.Errorf("\nwanted:\nlog 'function called'\ngot:\n%v", logs)
 		}
 	})
 
@@ -850,8 +854,9 @@ end`, origin.URL))
 		}
 
 		want := "hello_123.45_val"
-		if len(ext.Logs) != 1 || ext.Logs[0].Text != want {
-			t.Errorf("\nwanted log:\n%q\ngot:\n%v", want, ext.Logs)
+		logs := ext.LogSnapshot()
+		if len(logs) != 1 || logs[0].Text != want {
+			t.Errorf("\nwanted log:\n%q\ngot:\n%v", want, logs)
 		}
 	})
 }
@@ -881,7 +886,7 @@ func TestRuntime_PrepareState_Startup(t *testing.T) {
 		}
 
 		count := 0
-		for _, log := range ext.Logs {
+		for _, log := range ext.LogSnapshot() {
 			if strings.Contains(log.Text, "startup_called_") {
 				count++
 			}
