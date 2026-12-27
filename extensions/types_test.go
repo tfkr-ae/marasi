@@ -43,13 +43,13 @@ func TestScopeType(t *testing.T) {
 		t.Helper()
 		extension, mockProxy := setupTestExtension(t, "")
 		mockProxy.GetScopeFunc = func() (*scope.Store, error) { return store, nil }
-		extension.LuaState.PushUserData(&Request{Request: httptest.NewRequest(http.MethodGet, "https://admin.marasi.app/", nil)})
-		lua.SetMetaTableNamed(extension.LuaState, "req")
-		extension.LuaState.SetGlobal("admin_request")
-		if err := extension.ExecuteLua(code); err != nil {
+		setVMGlobal(extension, VMRoutes, "admin_request", "req", &Request{Request: httptest.NewRequest(http.MethodGet, "https://admin.marasi.app/", nil)})
+		got, err := evalInVM(extension, VMRoutes, `local a, b = (function() `+code+` end)(); return {a = a, b = b}`)
+		if err != nil {
 			t.Fatalf("executing lua code %s : %v", code, err)
 		}
-		return []any{GoValue(extension.LuaState, -2), GoValue(extension.LuaState, -1)}
+		m := got.(map[string]any)
+		return []any{m["a"], m["b"]}
 	}
 
 	tests := []struct {
@@ -122,15 +122,10 @@ func TestWebSocketMessageType(t *testing.T) {
 		Compressed:   true,
 		Metadata:     map[string]any{"source": "test"},
 	}
-	withMessage := func(runtime *Runtime) error {
-		runtime.LuaState.PushUserData(message)
-		lua.SetMetaTableNamed(runtime.LuaState, "wsmsg")
-		runtime.LuaState.SetGlobal("message")
-		return nil
-	}
-	extension, _ := setupTestExtension(t, "", withMessage)
+	extension, _ := setupTestExtension(t, "")
+	setVMGlobal(extension, VMHooks, "message", "wsmsg", message)
 
-	err := extension.ExecuteLua(`
+	rawGot, err := evalInVM(extension, VMHooks, `
 		return {
 			id = message:id(),
 			connection_id = message:connection_id(),
@@ -150,9 +145,9 @@ func TestWebSocketMessageType(t *testing.T) {
 		t.Fatalf("executing websocket message Lua methods: %v", err)
 	}
 
-	got, ok := GoValue(extension.LuaState, -1).(map[string]any)
+	got, ok := rawGot.(map[string]any)
 	if !ok {
-		t.Fatalf("wanted: map[string]any\ngot: %T", GoValue(extension.LuaState, -1))
+		t.Fatalf("wanted: map[string]any\ngot: %T", rawGot)
 	}
 	want := map[string]any{
 		"id":            messageID.String(),
@@ -179,7 +174,7 @@ func TestWebSocketMessageType(t *testing.T) {
 		t.Fatalf("wanted:\n%v\ngot:\n%v", want, got)
 	}
 
-	err = extension.ExecuteLua(`
+	_, err = evalInVM(extension, VMHooks, `
 		message:set_opcode(2)
 		message:set_payload("modified")
 		message:set_metadata({ source = "lua", count = 2 })
@@ -205,8 +200,8 @@ func TestWebSocketMessageType(t *testing.T) {
 		"source": "lua",
 		"count":  float64(2),
 	}
-	if !reflect.DeepEqual(wantMetadata, message.Metadata[extension.Data.Name]) {
-		t.Fatalf("wanted metadata:\n%v\ngot:\n%v", wantMetadata, message.Metadata[extension.Data.Name])
+	if !reflect.DeepEqual(wantMetadata, message.Metadata[*extension.Data.PackageID]) {
+		t.Fatalf("wanted metadata:\n%v\ngot:\n%v", wantMetadata, message.Metadata[*extension.Data.PackageID])
 	}
 }
 
@@ -214,9 +209,7 @@ func TestRegexType(t *testing.T) {
 	withRegex := func(pattern string) func(*Runtime) error {
 		return func(r *Runtime) error {
 			re := regexp.MustCompile(pattern)
-			r.LuaState.PushUserData(re)
-			lua.SetMetaTableNamed(r.LuaState, "regexp")
-			r.LuaState.SetGlobal("re")
+			setVMGlobal(r, VMRoutes, "re", "regexp", re)
 			return nil
 		}
 	}
@@ -248,19 +241,17 @@ func TestRegexType(t *testing.T) {
 		},
 		{
 			name:    "regexp:is_anchored_match should match full string only",
-			luaCode: `return re:is_anchored_match("marasi"), re:is_anchored_match("marasi-proxy")`,
+			luaCode: `return { exact = re:is_anchored_match("marasi"), partial = re:is_anchored_match("marasi-proxy") }`,
 			options: []func(*Runtime) error{
 				withRegex(`marasi`),
 			},
 			validatorFunc: func(t *testing.T, ext *Runtime, got any) {
-				matchPartial := got.(bool)
-				matchExact := GoValue(ext.LuaState, -2).(bool)
-
-				if matchExact != true {
-					t.Errorf("\nwanted:\ntrue (full match)\ngot:\nfalse")
+				m := got.(map[string]any)
+				if m["exact"] != true {
+					t.Errorf("\nwanted:\ntrue (full match)\ngot:\n%v", m["exact"])
 				}
-				if matchPartial != false {
-					t.Errorf("\nwanted:\nfalse (partial match)\ngot:\ntrue")
+				if m["partial"] != false {
+					t.Errorf("\nwanted:\nfalse (partial match)\ngot:\n%v", m["partial"])
 				}
 			},
 		},
@@ -481,9 +472,7 @@ func TestRegexType(t *testing.T) {
 func TestCookieType(t *testing.T) {
 	withCookie := func(cookie *http.Cookie) func(*Runtime) error {
 		return func(r *Runtime) error {
-			r.LuaState.PushUserData(cookie)
-			lua.SetMetaTableNamed(r.LuaState, "cookie")
-			r.LuaState.SetGlobal("c")
+			setVMGlobal(r, VMRoutes, "c", "cookie", cookie)
 			return nil
 		}
 	}
@@ -785,9 +774,7 @@ func TestHeaderType(t *testing.T) {
 	withHeader := func(h http.Header) func(*Runtime) error {
 		return func(r *Runtime) error {
 			headerCopy := h.Clone()
-			r.LuaState.PushUserData(&headerCopy)
-			lua.SetMetaTableNamed(r.LuaState, "header")
-			r.LuaState.SetGlobal("h")
+			setVMGlobal(r, VMRoutes, "h", "header", &headerCopy)
 			return nil
 		}
 	}
@@ -995,9 +982,7 @@ func TestURLType(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			r.LuaState.PushUserData(u)
-			lua.SetMetaTableNamed(r.LuaState, "url")
-			r.LuaState.SetGlobal("u")
+			setVMGlobal(r, VMRoutes, "u", "url", u)
 			return nil
 		}
 	}
@@ -1178,10 +1163,7 @@ func TestRequestType(t *testing.T) {
 	withRequest := func(req *http.Request) func(*Runtime) error {
 		return func(r *Runtime) error {
 			id, _ := uuid.NewV7()
-
-			r.LuaState.PushUserData(&Request{Request: req, ID: id, Metadata: make(map[string]any)})
-			lua.SetMetaTableNamed(r.LuaState, "req")
-			r.LuaState.SetGlobal("r")
+			setVMGlobal(r, VMHooks, "r", "req", &Request{Request: req, ID: id, Metadata: make(map[string]any)})
 			return nil
 		}
 	}
@@ -1193,7 +1175,7 @@ func TestRequestType(t *testing.T) {
 		return req
 	}
 
-	runLuaTypeCases(t, []luaTypeCase{
+	runLuaTypeCasesInVM(t, VMHooks, []luaTypeCase{
 		{
 			name:    "req:method should return method",
 			luaCode: `return r:method()`,
@@ -1343,9 +1325,7 @@ func TestRequestType(t *testing.T) {
 					t.Errorf("\nwanted:\nnew.marasi.app\ngot:\n%v", got)
 				}
 
-				ext.LuaState.Global("r")
-				req := ext.LuaState.ToUserData(-1).(*Request)
-				ext.LuaState.Pop(1)
+				req := getVMGlobal(ext, VMHooks, "r").(*Request)
 
 				meta := req.Metadata
 				if meta["original_host_header"] != "marasi.app" {
@@ -1495,18 +1475,15 @@ func TestRequestType(t *testing.T) {
 				local c1 = marasi.utils:cookie("c1", "v1")
 				local c2 = marasi.utils:cookie("c2", "v2")
 				r:set_cookies({c1, c2})
-				return r:cookie("c1"):value(), r:cookie("c2"):value()
+				return { r:cookie("c1"):value(), r:cookie("c2"):value() }
 			`,
 			options: []func(*Runtime) error{
 				withRequest(basicReq()),
 			},
 			validatorFunc: func(t *testing.T, ext *Runtime, got any) {
-				val2 := got.(string)
-				ext.LuaState.Pop(1)
-				val1 := GoValue(ext.LuaState, -1).(string)
-
-				if val1 != "v1" || val2 != "v2" {
-					t.Errorf("\nwanted:\nv1, v2\ngot:\n%s, %s", val1, val2)
+				vals := got.([]any)
+				if vals[0] != "v1" || vals[1] != "v2" {
+					t.Errorf("\nwanted:\nv1, v2\ngot:\n%v", vals)
 				}
 			},
 		},
@@ -1550,14 +1527,12 @@ func TestRequestType(t *testing.T) {
 				withRequest(basicReq()),
 			},
 			validatorFunc: func(t *testing.T, ext *Runtime, got any) {
-				ext.LuaState.Global("r")
-				req := ext.LuaState.ToUserData(-1).(*Request)
-				ext.LuaState.Pop(1)
+				req := getVMGlobal(ext, VMHooks, "r").(*Request)
 
 				meta := req.Metadata
-				extMeta, ok := meta[ext.Data.Name].(map[string]any)
+				extMeta, ok := meta[*ext.Data.PackageID].(map[string]any)
 				if !ok {
-					t.Fatalf("\nwanted:\nmetadata for extension %s\ngot:\nmissing", ext.Data.Name)
+					t.Fatalf("\nwanted:\nmetadata for extension %s\ngot:\nmissing", *ext.Data.PackageID)
 				}
 				if val, ok := extMeta["flag"].(bool); !ok || !val {
 					t.Errorf("\nwanted:\nflag=true in metadata\ngot:\n%v", val)
@@ -1591,9 +1566,7 @@ func TestRequestType(t *testing.T) {
 				withRequest(basicReq()),
 			},
 			validatorFunc: func(t *testing.T, ext *Runtime, got any) {
-				ext.LuaState.Global("r")
-				req := ext.LuaState.ToUserData(-1).(*Request)
-				ext.LuaState.Pop(1)
+				req := getVMGlobal(ext, VMHooks, "r").(*Request)
 
 				if dropped := req.Drop; !dropped {
 					t.Errorf("\nwanted:\ndropped=true\ngot:\n%v", dropped)
@@ -1607,9 +1580,7 @@ func TestRequestType(t *testing.T) {
 				withRequest(basicReq()),
 			},
 			validatorFunc: func(t *testing.T, ext *Runtime, got any) {
-				ext.LuaState.Global("r")
-				req := ext.LuaState.ToUserData(-1).(*Request)
-				ext.LuaState.Pop(1)
+				req := getVMGlobal(ext, VMHooks, "r").(*Request)
 
 				if skipped := req.Skip; !skipped {
 					t.Errorf("\nwanted:\nskipped=true\ngot:\n%v", skipped)
@@ -1664,9 +1635,7 @@ func TestResponseType(t *testing.T) {
 			req = core.ContextWithMetadata(req, make(map[string]any))
 			res.Request = req
 
-			r.LuaState.PushUserData(res)
-			lua.SetMetaTableNamed(r.LuaState, "res")
-			r.LuaState.SetGlobal("r")
+			setVMGlobal(r, VMHooks, "r", "res", res)
 			return nil
 		}
 	}
@@ -1687,7 +1656,7 @@ func TestResponseType(t *testing.T) {
 		return res
 	}
 
-	runLuaTypeCases(t, []luaTypeCase{
+	runLuaTypeCasesInVM(t, VMHooks, []luaTypeCase{
 		{
 			name:    "res:id should return request id",
 			luaCode: `return r:id()`,
@@ -1783,20 +1752,17 @@ func TestResponseType(t *testing.T) {
 		},
 		{
 			name:    "res:set_status_code should update status code and string",
-			luaCode: `r:set_status_code(404); return r:status(), r:status_code()`,
+			luaCode: `r:set_status_code(404); return { status = r:status(), code = r:status_code() }`,
 			options: []func(*Runtime) error{
 				withResponse(basicRes()),
 			},
 			validatorFunc: func(t *testing.T, ext *Runtime, got any) {
-				code := got.(float64)
-				ext.LuaState.Pop(1)
-				status := GoValue(ext.LuaState, -1).(string)
-
-				if code != 404.0 {
-					t.Errorf("\nwanted:\n404\ngot:\n%v", code)
+				m := got.(map[string]any)
+				if m["code"] != 404.0 {
+					t.Errorf("\nwanted:\n404\ngot:\n%v", m["code"])
 				}
-				if status != "404 Not Found" {
-					t.Errorf("\nwanted:\n404 Not Found\ngot:\n%v", status)
+				if m["status"] != "404 Not Found" {
+					t.Errorf("\nwanted:\n404 Not Found\ngot:\n%v", m["status"])
 				}
 			},
 		},
@@ -1950,18 +1916,15 @@ func TestResponseType(t *testing.T) {
 				local c1 = marasi.utils:cookie("c1", "v1")
 				local c2 = marasi.utils:cookie("c2", "v2")
 				r:set_cookies({c1, c2})
-				return r:cookie("c1"):value(), r:cookie("c2"):value()
+				return { r:cookie("c1"):value(), r:cookie("c2"):value() }
 			`,
 			options: []func(*Runtime) error{
 				withResponse(basicRes()),
 			},
 			validatorFunc: func(t *testing.T, ext *Runtime, got any) {
-				val2 := got.(string)
-				ext.LuaState.Pop(1)
-				val1 := GoValue(ext.LuaState, -1).(string)
-
-				if val1 != "v1" || val2 != "v2" {
-					t.Errorf("\nwanted:\nv1, v2\ngot:\n%s, %s", val1, val2)
+				vals := got.([]any)
+				if vals[0] != "v1" || vals[1] != "v2" {
+					t.Errorf("\nwanted:\nv1, v2\ngot:\n%v", vals)
 				}
 			},
 		},
@@ -2005,14 +1968,12 @@ func TestResponseType(t *testing.T) {
 				withResponse(basicRes()),
 			},
 			validatorFunc: func(t *testing.T, ext *Runtime, got any) {
-				ext.LuaState.Global("r")
-				res := ext.LuaState.ToUserData(-1).(*http.Response)
-				ext.LuaState.Pop(1)
+				res := getVMGlobal(ext, VMHooks, "r").(*http.Response)
 
 				meta, _ := core.MetadataFromContext(res.Request.Context())
-				extMeta, ok := meta[ext.Data.Name].(map[string]any)
+				extMeta, ok := meta[*ext.Data.PackageID].(map[string]any)
 				if !ok {
-					t.Fatalf("\nwanted:\nmetadata for extension %s\ngot:\nmissing", ext.Data.Name)
+					t.Fatalf("\nwanted:\nmetadata for extension %s\ngot:\nmissing", *ext.Data.PackageID)
 				}
 				if val, ok := extMeta["flag"].(bool); !ok || !val {
 					t.Errorf("\nwanted:\nflag=true in metadata\ngot:\n%v", val)
@@ -2046,9 +2007,7 @@ func TestResponseType(t *testing.T) {
 				withResponse(basicRes()),
 			},
 			validatorFunc: func(t *testing.T, ext *Runtime, got any) {
-				ext.LuaState.Global("r")
-				res := ext.LuaState.ToUserData(-1).(*http.Response)
-				ext.LuaState.Pop(1)
+				res := getVMGlobal(ext, VMHooks, "r").(*http.Response)
 
 				if dropped, _ := core.DroppedFlagFromContext(res.Request.Context()); !dropped {
 					t.Errorf("\nwanted:\ndropped=true\ngot:\n%v", dropped)
@@ -2062,9 +2021,7 @@ func TestResponseType(t *testing.T) {
 				withResponse(basicRes()),
 			},
 			validatorFunc: func(t *testing.T, ext *Runtime, got any) {
-				ext.LuaState.Global("r")
-				res := ext.LuaState.ToUserData(-1).(*http.Response)
-				ext.LuaState.Pop(1)
+				res := getVMGlobal(ext, VMHooks, "r").(*http.Response)
 
 				if skipped, _ := core.SkipFlagFromContext(res.Request.Context()); !skipped {
 					t.Errorf("\nwanted:\nskipped=true\ngot:\n%v", skipped)
@@ -2102,7 +2059,7 @@ func TestResponseType(t *testing.T) {
 			luaCode: `
 				local req = r:request()
 				if req == nil then return "got nil" end
-				return req:method(), req:url():string(), req:body()
+				return { method = req:method(), url = req:url():string(), body = req:body() }
 			`,
 			options: []func(*Runtime) error{
 				func(r *Runtime) error {
@@ -2116,20 +2073,15 @@ func TestResponseType(t *testing.T) {
 				},
 			},
 			validatorFunc: func(t *testing.T, ext *Runtime, got any) {
-				body := got.(string)
-				ext.LuaState.Pop(1)
-				url := GoValue(ext.LuaState, -1).(string)
-				ext.LuaState.Pop(1)
-				method := GoValue(ext.LuaState, -1).(string)
-
-				if method != "POST" {
-					t.Errorf("\nwanted:\nPOST\ngot:\n%v", method)
+				m := got.(map[string]any)
+				if m["method"] != "POST" {
+					t.Errorf("\nwanted:\nPOST\ngot:\n%v", m["method"])
 				}
-				if url != "https://marasi.app/submit" {
-					t.Errorf("\nwanted:\nhttps://marasi.app/submit\ngot:\n%v", url)
+				if m["url"] != "https://marasi.app/submit" {
+					t.Errorf("\nwanted:\nhttps://marasi.app/submit\ngot:\n%v", m["url"])
 				}
-				if body != "request payload" {
-					t.Errorf("\nwanted:\nrequest payload\ngot:\n%v", body)
+				if m["body"] != "request payload" {
+					t.Errorf("\nwanted:\nrequest payload\ngot:\n%v", m["body"])
 				}
 			},
 		},
@@ -2144,9 +2096,7 @@ func TestResponseType(t *testing.T) {
 				withResponse(basicRes()),
 			},
 			validatorFunc: func(t *testing.T, ext *Runtime, got any) {
-				ext.LuaState.Global("r")
-				res := ext.LuaState.ToUserData(-1).(*http.Response)
-				ext.LuaState.Pop(1)
+				res := getVMGlobal(ext, VMHooks, "r").(*http.Response)
 
 				id, _ := core.RequestIDFromContext(res.Request.Context())
 				if got != id.String() {
@@ -2170,9 +2120,7 @@ func TestResponseType(t *testing.T) {
 						Body:   io.NopCloser(strings.NewReader("")),
 					}
 
-					r.LuaState.PushUserData(res)
-					lua.SetMetaTableNamed(r.LuaState, "res")
-					r.LuaState.SetGlobal("r")
+					setVMGlobal(r, VMHooks, "r", "res", res)
 					return nil
 				},
 			},
@@ -2198,9 +2146,7 @@ func TestRequestBuilderType(t *testing.T) {
 	withBuilder := func(client *http.Client) func(*Runtime) error {
 		return func(r *Runtime) error {
 			builder := NewRequestBuilder(client)
-			r.LuaState.PushUserData(builder)
-			lua.SetMetaTableNamed(r.LuaState, "RequestBuilder")
-			r.LuaState.SetGlobal("b")
+			setVMGlobal(r, VMRoutes, "b", "RequestBuilder", builder)
 			return nil
 		}
 	}
@@ -2319,7 +2265,7 @@ func TestRequestBuilderType(t *testing.T) {
 			name: "b:set_headers should replace headers from a header object",
 			luaCode: `
 				-- Create a temporary builder to get a header object
-				local h = marasi.builder():headers()
+				local h = marasi:request_builder():headers()
 				h:set("X-Bulk-Set", "true")
 				
 				-- Apply it to our main builder 'b'
@@ -2359,32 +2305,21 @@ func TestRequestBuilderType(t *testing.T) {
 				b:set_cookies({c1, c2})
 				
 				local list = b:cookies()
-				return #list, list[1]:value(), list[2]:value()
+				return { count = #list, val1 = list[1]:value(), val2 = list[2]:value() }
 			`,
 			options: []func(*Runtime) error{
 				withBuilder(server.Client()),
 			},
 			validatorFunc: func(t *testing.T, ext *Runtime, got any) {
-				// Stack return order: count, val1, val2 (top)
-				val2, ok := got.(string)
-				if !ok {
-					t.Fatalf("\nwanted:\nstring for cookie 2\ngot:\n%T", got)
+				m := got.(map[string]any)
+				if m["count"] != float64(2) {
+					t.Errorf("\nwanted:\n2\ngot:\n%v", m["count"])
 				}
-
-				ext.LuaState.Pop(1)
-				val1 := GoValue(ext.LuaState, -1).(string)
-
-				ext.LuaState.Pop(1)
-				count := GoValue(ext.LuaState, -1).(float64)
-
-				if count != 2 {
-					t.Errorf("\nwanted:\n2\ngot:\n%v", count)
+				if m["val1"] != "abc" {
+					t.Errorf("\nwanted:\nabc\ngot:\n%v", m["val1"])
 				}
-				if val1 != "abc" {
-					t.Errorf("\nwanted:\nabc\ngot:\n%v", val1)
-				}
-				if val2 != "dark" {
-					t.Errorf("\nwanted:\ndark\ngot:\n%v", val2)
+				if m["val2"] != "dark" {
+					t.Errorf("\nwanted:\ndark\ngot:\n%v", m["val2"])
 				}
 			},
 		},
@@ -2409,21 +2344,18 @@ func TestRequestBuilderType(t *testing.T) {
 				b:add_header("X-Test", "true")
 				local res, err = b:send()
 				if err then error(err) end
-				return res:body(), res:headers():get("X-Echo-Method")
+				return { body = res:body(), method = res:headers():get("X-Echo-Method") }
 			`, server.URL),
 			options: []func(*Runtime) error{
 				withBuilder(server.Client()),
 			},
 			validatorFunc: func(t *testing.T, ext *Runtime, got any) {
-				method := got.(string)
-				ext.LuaState.Pop(1)
-				body := GoValue(ext.LuaState, -1).(string)
-
-				if body != "server response" {
-					t.Errorf("\nwanted:\nserver response\ngot:\n%s", body)
+				m := got.(map[string]any)
+				if m["body"] != "server response" {
+					t.Errorf("\nwanted:\nserver response\ngot:\n%v", m["body"])
 				}
-				if method != "POST" {
-					t.Errorf("\nwanted:\nPOST\ngot:\n%s", method)
+				if m["method"] != "POST" {
+					t.Errorf("\nwanted:\nPOST\ngot:\n%v", m["method"])
 				}
 			},
 		},
@@ -2446,7 +2378,7 @@ func TestRequestBuilderType(t *testing.T) {
 			options: []func(*Runtime) error{
 				withBuilder(server.Client()),
 				func(r *Runtime) error {
-					r.LuaState.Register("test_done", func(l *lua.State) int {
+					r.currentGeneration().routesVM.state.Register("test_done", func(l *lua.State) int {
 						res := lua.CheckString(l, 1)
 						asyncResultCh <- res
 						return 0
@@ -2536,11 +2468,12 @@ func TestRequestBuilder_UnencodableMetadata(t *testing.T) {
 		`b:send_async(report)`,
 	} {
 		t.Run("should report metadata that JSON cannot hold from "+send, func(t *testing.T) {
-			ext, _ := setupTestExtension(t, `
-				function report(res, err) print(tostring(res) .. " " .. tostring(err)) end
-				b = marasi:builder():set_method("GET"):set_url("http://127.0.0.1:1"):set_metadata({ratio = 0/0})
-			`)
-			if err := ext.ExecuteLua(send); err != nil {
+			ext, _ := setupTestExtension(t, "")
+			code := `
+				local function report(res, err) print(tostring(res) .. " " .. tostring(err)) end
+				local b = marasi:request_builder():set_method("GET"):set_url("http://127.0.0.1:1"):set_metadata({ratio = 0/0})
+			` + "\n" + send
+			if _, err := evalInVM(ext, VMRoutes, code); err != nil {
 				t.Fatal(err)
 			}
 			ext.WaitExecution()

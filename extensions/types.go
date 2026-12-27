@@ -1791,35 +1791,24 @@ func RegisterRequestBuilderType(extension *Runtime) {
 			}
 
 			if callbackKey != "" {
-				var cbCtx context.Context
-				if vm != nil {
-					unlock, lockErr := vm.lock.acquire(ctx, contextDone(vm.gen.ctx))
-					if lockErr != nil {
-						return
-					}
-					defer unlock()
-					if ctx.Err() != nil || extension.currentGeneration() != vm.gen {
-						return
-					}
-					budget := extension.routesBudget()
-					if vm.kind == VMHooks {
-						budget = extension.hooksBudget()
-					}
-					var cbCancel context.CancelFunc
-					cbCtx, cbCancel = context.WithTimeout(core.WithExtensionChain(ctx, nextChain), budget)
-					defer cbCancel()
-					defer extension.beginVMExecution(cbCtx, vm, false)()
-				} else {
-					extension.Mu.Lock()
-					defer extension.Mu.Unlock()
-					// A Reload replaced the state that registered the
-					// callback: the source that asked for it is gone.
-					if ctx.Err() != nil || l != extension.LuaState {
-						return
-					}
-					cbCtx = ctx
-					defer extension.beginExecution(ctx)()
+				if vm == nil || vm.gen == nil {
+					return
 				}
+				unlock, lockErr := vm.lock.acquire(ctx, contextDone(vm.gen.ctx))
+				if lockErr != nil {
+					return
+				}
+				defer unlock()
+				if ctx.Err() != nil || extension.currentGeneration() != vm.gen {
+					return
+				}
+				budget := extension.routesBudget()
+				if vm.kind == VMHooks {
+					budget = extension.hooksBudget()
+				}
+				cbCtx, cbCancel := context.WithTimeout(core.WithExtensionChain(ctx, nextChain), budget)
+				defer cbCancel()
+				defer extension.beginVMExecution(cbCtx, vm, false)()
 
 				top := l.Top()
 				defer l.SetTop(top)

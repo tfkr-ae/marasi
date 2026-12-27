@@ -455,18 +455,35 @@ func TestStoredScopeReopen(t *testing.T) {
 const storedScopeMigration = 40
 
 // downgradeToCompass turns the closed project at path back into one made
-// before storedScopeMigration: no scope tables, no launchpad entry names, the
-// Compass extension seeded with its noise rules, and the migration not applied.
+// before storedScopeMigration: no scope/document/checkpoint/package tables,
+// no launchpad entry names, the Compass extension seeded with its noise rules,
+// and migrations >= storedScopeMigration not applied.
 func downgradeToCompass(t *testing.T, path string) {
 	t.Helper()
-	conn, err := sql.Open("sqlite", path+"?_pragma=foreign_keys(1)")
+	conn, err := sql.Open("sqlite", path+"?_pragma=foreign_keys(0)")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Close()
 	for _, statement := range []string{
-		`DROP TABLE scope_rule`,
-		`DROP TABLE scope_setting`,
+		`DROP TABLE IF EXISTS extension_files`,
+		`DROP TABLE IF EXISTS checkpoint_config`,
+		`DROP TABLE IF EXISTS document_attachments`,
+		`DROP TABLE IF EXISTS documents`,
+		`DROP TABLE IF EXISTS scope_rule`,
+		`DROP TABLE IF EXISTS scope_setting`,
+		`DROP TABLE IF EXISTS extensions`,
+		`CREATE TABLE extensions (
+			id TEXT PRIMARY KEY,
+			name TEXT UNIQUE NOT NULL,
+			source_url TEXT NOT NULL,
+			author TEXT NOT NULL,
+			lua_content TEXT NOT NULL,
+			update_at DATETIME NOT NULL,
+			enabled BOOLEAN NOT NULL DEFAULT TRUE,
+			description TEXT,
+			settings JSON
+		)`,
 		`ALTER TABLE launchpad_request DROP COLUMN name`,
 		`ALTER TABLE app DROP COLUMN project_id`,
 		`INSERT INTO extensions (id, name, source_url, author, lua_content, update_at, enabled, description, settings)
@@ -504,13 +521,9 @@ func TestStoredScopeMigration(t *testing.T) {
 			Items []struct {
 				Name string `json:"name"`
 			} `json:"items"`
-		}](t, service.mustCall(t, http.MethodGet, "/extension", ""))
-		var names []string
-		for _, item := range list.Items {
-			names = append(names, item.Name)
-		}
-		if slices.Contains(names, "compass") || !slices.Contains(names, "workshop") {
-			t.Fatalf("\nwanted:\nthe seeded extensions but compass\ngot:\n%v", names)
+		}](t, service.mustCall(t, http.MethodGet, "/extensions", ""))
+		if len(list.Items) != 0 {
+			t.Fatalf("\nwanted:\nno legacy compass or workshop extensions after migration\ngot:\n%+v", list.Items)
 		}
 		if got := service.scope(t); !got.Enabled || got.Default != "in" || len(got.Rules) != 0 {
 			t.Fatalf("\nwanted:\nscope on, default in, no rules\ngot:\n%+v", got)
@@ -521,7 +534,7 @@ func TestStoredScopeMigration(t *testing.T) {
 
 	t.Run("should give a new project no compass extension", func(t *testing.T) {
 		service := newUpstreamProxyService(t)
-		if code, body := service.call(t, http.MethodGet, "/extension", ""); code != http.StatusOK || strings.Contains(body, `"compass"`) {
+		if code, body := service.call(t, http.MethodGet, "/extensions", ""); code != http.StatusOK || strings.Contains(body, `"compass"`) {
 			t.Fatalf("\nwanted:\nno compass extension\ngot:\n%d %s", code, body)
 		}
 	})

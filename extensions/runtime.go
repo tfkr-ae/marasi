@@ -13,7 +13,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/Shopify/go-lua"
-	"github.com/Shopify/goluago/util"
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi/core"
 	"github.com/tfkr-ae/marasi/domain"
@@ -25,8 +24,6 @@ import (
 // It provides a limited set of methods to ensure extensions cannot access or modify
 // the proxy's internal state in unintended ways.
 type ProxyService interface {
-	// GetConfigDir returns the path to the proxy's configuration directory.
-	GetConfigDir() (string, error)
 	// GetScope returns the proxy's current scope.
 	GetScope() (*scope.Store, error)
 	// GetClient returns an HTTP client that can be used to make requests.
@@ -35,7 +32,7 @@ type ProxyService interface {
 	WriteLog(level string, message string, options ...func(log *domain.Log) error) error
 	// GetExtensionRepo returns the extension repository.
 	GetExtensionRepo() (domain.ExtensionRepository, error)
-	// GetTrafficRepo returns the traffic repository
+	// GetTrafficRepo returns the traffic repository.
 	GetTrafficRepo() (domain.TrafficRepository, error)
 }
 
@@ -118,18 +115,12 @@ func truncateUTF8Bytes(s string, maxBytes int) string {
 	return s[:n]
 }
 
-// Runtime represents a self-contained Lua extension environment.
-// It holds the extension's data, its Lua state, logs, and provides thread-safe
-// methods for interacting with the Lua runtime.
+// Runtime represents a self-contained packaged Dual-VM Lua extension environment.
 type Runtime struct {
 	// Data is initialized before publication; the Data pointer and ID never change afterward.
-	// Live mutable metadata access uses MetadataSnapshot, SetEnabled, UpdateLuaContent,
-	// and UpdatePackageMetadata.
-	Data *domain.Extension
-	// LuaState is the isolated Lua execution environment for legacy single-file extensions.
-	LuaState    *lua.State
+	// Live mutable metadata access uses MetadataSnapshot, SetEnabled, and UpdatePackageMetadata.
+	Data        *domain.Extension
 	hasVM       atomic.Bool
-	hasLegacyVM atomic.Bool
 	hasHooksVM  atomic.Bool
 	hasRoutesVM atomic.Bool
 	// Dual-VM generation state for packaged extensions.
@@ -138,14 +129,12 @@ type Runtime struct {
 	reloadMu             sync.Mutex
 	regState             *lua.State
 	regVM                *vmInstance
-	legacyStateMu        sync.Mutex
-	legacyState          *ExtensionState
 	budgetMu             sync.RWMutex
 	hooksBudgetOverride  time.Duration
 	routesBudgetOverride time.Duration
 	// OnEmit handles marasi:emit(event, payload) calls when configured.
 	OnEmit func(event string, payload any) error `json:"-"`
-	// Mu is a mutex to ensure thread-safe access to the Lua state.
+	// Mu serializes runtime option setup and teardown barriers.
 	Mu sync.Mutex
 	// logs is a bounded 500-entry ring buffer; live reads use LogSnapshot and
 	// writes use RecordLog.
@@ -161,20 +150,13 @@ type Runtime struct {
 	cancelMu         sync.Mutex
 	// TrackExecution records project work for Lua execution and asynchronous requests.
 	// When non-nil, it returns a non-nil function that releases the record when the work ends.
-	TrackExecution   func() func()
-	executionContext context.Context
-	// gui is what the extension last drew; see KeepRender.
-	gui guiMemory
-	// webComponent is the ui_code and version globals as the last Lua
-	// execution left them; see WebComponentSnapshot.
-	webComponent   WebComponent
-	webComponentMu sync.RWMutex
+	TrackExecution func() func()
 	// reference is set only while Reference records what registration adds.
 	reference       *APIReference
 	asyncExecutions sync.WaitGroup
 	asyncInFlight   atomic.Int32
-	// service and options are what PrepareState built the state with; Reload
-	// builds the next state with them.
+	// service and options are what PreparePackage built the runtime with;
+	// ReloadPackage builds the next generation with them.
 	service ProxyService
 	options []func(*Runtime) error
 }
@@ -212,22 +194,6 @@ func (extension *Runtime) RecordLog(entry ExtensionLog) {
 	if onLog != nil {
 		_ = onLog(entry)
 	}
-}
-
-// WebComponent is the UI an extension ships for its UI tab: the string globals
-// ui_code and version.
-type WebComponent struct {
-	UICode  string
-	Version string
-}
-
-// WebComponentSnapshot returns ui_code and version as the last Lua execution
-// left them, without waiting for a running one. Each is "" when the extension
-// does not set it as a string or has not run.
-func (extension *Runtime) WebComponentSnapshot() WebComponent {
-	extension.webComponentMu.RLock()
-	defer extension.webComponentMu.RUnlock()
-	return extension.webComponent
 }
 
 // HasVM reports whether the runtime currently holds a live Lua VM without
@@ -271,10 +237,9 @@ func (extension *Runtime) Cancel() {
 	}
 }
 
-// UnloadVM tears down all Lua VMs (packaged Dual-VM and legacy single-file VM)
-// immediately: cancels in-flight execution, waits for sync and async Lua work
-// to finish, clears shared state, drops Lua states, clears OnLog, and forgets
-// GUI/WebComponent state.
+// UnloadVM tears down all Dual-VM Lua states immediately: cancels in-flight
+// execution, waits for sync and async Lua work to finish, clears shared state,
+// drops Lua states, and clears OnLog/OnEmit callbacks.
 func (extension *Runtime) UnloadVM() {
 	extension.Cancel()
 	extension.reloadMu.Lock()
@@ -282,38 +247,21 @@ func (extension *Runtime) UnloadVM() {
 	extension.reloadMu.Unlock()
 	extension.WaitExecution()
 	extension.Mu.Lock()
-	extension.LuaState = nil
-	extension.hasLegacyVM.Store(false)
 	extension.hasVM.Store(false)
 	extension.logsMu.Lock()
 	extension.OnLog = nil
 	extension.OnEmit = nil
 	extension.logsMu.Unlock()
 	extension.Mu.Unlock()
-	extension.legacyStateMu.Lock()
-	if extension.legacyState != nil {
-		extension.legacyState.Clear()
-	}
-	extension.legacyStateMu.Unlock()
-	extension.ForgetGUI()
-	extension.webComponentMu.Lock()
-	extension.webComponent = WebComponent{}
-	extension.webComponentMu.Unlock()
 }
 
 func (extension *Runtime) regLuaState() *lua.State {
-	if extension.regState != nil {
-		return extension.regState
-	}
-	return extension.LuaState
+	return extension.regState
 }
 
 func (extension *Runtime) currentContext(l *lua.State) context.Context {
 	if vm := vmFromLua(l); vm != nil && vm.active != nil && vm.active.Context != nil {
 		return vm.active.Context
-	}
-	if extension.executionContext != nil {
-		return extension.executionContext
 	}
 	return context.Background()
 }
@@ -321,9 +269,6 @@ func (extension *Runtime) currentContext(l *lua.State) context.Context {
 func (extension *Runtime) currentInstallationID(l *lua.State) uuid.UUID {
 	if vm := vmFromLua(l); vm != nil && vm.gen != nil {
 		return vm.gen.installationID
-	}
-	if extID := GetExtensionID(l); extID != uuid.Nil {
-		return extID
 	}
 	if extension.Data != nil {
 		return extension.Data.ID
@@ -360,12 +305,7 @@ func (extension *Runtime) currentState(l *lua.State) *ExtensionState {
 	if vm := vmFromLua(l); vm != nil && vm.gen != nil && vm.gen.state != nil {
 		return vm.gen.state
 	}
-	extension.legacyStateMu.Lock()
-	defer extension.legacyStateMu.Unlock()
-	if extension.legacyState == nil {
-		extension.legacyState = NewExtensionState()
-	}
-	return extension.legacyState
+	return NewExtensionState()
 }
 
 // UpdatePackageMetadata publishes replaced package metadata on the runtime
@@ -377,9 +317,7 @@ func (extension *Runtime) UpdatePackageMetadata(stored *domain.Extension) {
 		return
 	}
 	extension.Data.Name = stored.Name
-	extension.Data.SourceURL = stored.SourceURL
 	extension.Data.Author = stored.Author
-	extension.Data.LuaContent = stored.LuaContent
 	extension.Data.Enabled = stored.Enabled
 	extension.Data.Description = stored.Description
 	extension.Data.UpdatedAt = stored.UpdatedAt
@@ -393,35 +331,14 @@ func (extension *Runtime) UpdatePackageMetadata(stored *domain.Extension) {
 	extension.Data.InstalledAt = stored.InstalledAt
 }
 
-// recordWebComponent runs under Mu at the end of each execution.
-func (extension *Runtime) recordWebComponent() {
-	var component WebComponent
-	if extension.LuaState != nil {
-		component = WebComponent{
-			UICode:  globalStringLocked(extension.LuaState, "ui_code"),
-			Version: globalStringLocked(extension.LuaState, "version"),
-		}
-	}
-	extension.webComponentMu.Lock()
-	extension.webComponent = component
-	extension.webComponentMu.Unlock()
-}
-
-// globalStringLocked reads a string global; the caller holds Mu.
-func globalStringLocked(l *lua.State, name string) string {
-	l.Global(name)
-	defer l.Pop(1)
-	value, _ := GoValue(l, -1).(string)
-	return value
-}
-
-// MetadataSnapshot returns detached loaded metadata. Settings remain repository-owned.
+// MetadataSnapshot returns detached loaded metadata.
 func (extension *Runtime) MetadataSnapshot() domain.Extension {
 	extension.dataMu.RLock()
 	defer extension.dataMu.RUnlock()
-	data := *extension.Data
-	data.Settings = nil
-	return data
+	if extension.Data == nil {
+		return domain.Extension{}
+	}
+	return *extension.Data
 }
 
 // SetEnabled keeps persistence and the loaded flag ordered with metadata updates.
@@ -435,21 +352,14 @@ func (extension *Runtime) SetEnabled(repo domain.ExtensionRepository, enabled bo
 	return nil
 }
 
-// UpdateLuaContent publishes persisted source metadata without waiting for the VM.
-func (extension *Runtime) UpdateLuaContent(repo domain.ExtensionRepository, code string) error {
-	extension.dataMu.Lock()
-	defer extension.dataMu.Unlock()
-	if err := repo.UpdateExtensionLuaCodeByUUID(extension.Data.ID, code); err != nil {
-		return err
-	}
-	stored, err := repo.GetExtensionByUUID(extension.Data.ID)
-	if err != nil {
-		return err
-	}
-	extension.Data.LuaContent = stored.LuaContent
-	extension.Data.Enabled = stored.Enabled
-	extension.Data.UpdatedAt = stored.UpdatedAt
-	return nil
+// ConfigureService ensures service and options are attached to runtime so
+// ReloadPackage can build a fresh Dual-VM generation even when PreparePackage
+// was skipped on project open (untrusted, disabled, or error).
+func (extension *Runtime) ConfigureService(proxy ProxyService, options []func(*Runtime) error) {
+	extension.Mu.Lock()
+	extension.service = proxy
+	extension.options = options
+	extension.Mu.Unlock()
 }
 
 // WaitExecution waits after cancellation, before the project's database closes.
@@ -463,342 +373,37 @@ func (extension *Runtime) WaitExecution() {
 		}
 	}
 	extension.Mu.Lock()
-	//lint:ignore SA2001 the empty critical section is a barrier: it waits for a hook call that holds Mu to return.
+	//lint:ignore SA2001 the empty critical section is a barrier: it waits for any in-flight option/teardown call holding Mu to return.
 	extension.Mu.Unlock()
 	extension.asyncExecutions.Wait()
 }
 
-// beginExecution runs under Mu. Ownership lasts until the VM has stopped.
-func (extension *Runtime) beginExecution(ctx context.Context) func() {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	ctx, cancel := context.WithCancel(ctx)
-	stop := func() bool { return false }
-	extension.cancelMu.Lock()
-	parentCtx := extension.ExecutionContext
-	extension.cancelMu.Unlock()
-	if parentCtx != nil {
-		stop = context.AfterFunc(parentCtx, cancel)
-		if parentCtx.Err() != nil {
-			cancel()
-		}
-	}
-	extension.executionContext = ctx
-	release := func() {}
-	if extension.TrackExecution != nil {
-		release = extension.TrackExecution()
-	}
-	lua.SetDebugHook(extension.LuaState, func(l *lua.State, _ lua.Debug) {
-		if err := ctx.Err(); err != nil {
-			// If pcall catches this error, interrupt before Lua can call it again.
-			lua.SetDebugHook(l, lua.DebugHook(l), lua.MaskCount, 1)
-			lua.Errorf(l, "extension execution: %s", err.Error())
-		}
-	}, lua.MaskCount, 1000)
-	return func() {
-		lua.SetDebugHook(extension.LuaState, nil, 0, 0)
-		extension.recordWebComponent()
-		extension.executionContext = nil
-		stop()
-		cancel()
-		release()
-	}
-}
-
-// PrepareState initializes the Lua execution environment for the extension.
-// It creates a new Lua state, opens a safe subset of standard libraries,
-// registers all custom Go types and functions, and executes the extension's script.
-// It also disables potentially dangerous Lua functions like `dofile` and `loadfile`
-// to sandbox the extension. On failure, LuaState is cleared so no partial VM remains.
-func (extension *Runtime) PrepareState(proxy ProxyService, options []func(*Runtime) error) error {
-	return extension.PrepareStateWithCode(context.Background(), proxy, options, extension.MetadataSnapshot().LuaContent)
-}
-
-// PrepareStateWithCode initializes the Lua VM from explicit Lua source code.
-// On failure, LuaState and OnLog are cleared so zero VM remains.
-func (extension *Runtime) PrepareStateWithCode(ctx context.Context, proxy ProxyService, options []func(*Runtime) error, code string) error {
-	extension.Mu.Lock()
-	defer extension.Mu.Unlock()
-	extension.service = proxy
-	extension.options = options
-	extension.logsMu.Lock()
-	extension.OnLog = nil
-	if len(options) > 0 {
-		extension.OnEmit = nil
-	}
-	extension.logsMu.Unlock()
-	if err := extension.buildStateLocked(ctx, code); err != nil {
-		extension.LuaState = nil
-		extension.hasLegacyVM.Store(false)
-		extension.hasVM.Store(extension.VMCount() > 0)
-		extension.logsMu.Lock()
-		extension.OnLog = nil
-		if len(options) > 0 {
-			extension.OnEmit = nil
-		}
-		extension.logsMu.Unlock()
-		extension.recordWebComponent()
-		return err
-	}
-	extension.hasLegacyVM.Store(true)
-	extension.hasVM.Store(true)
-	return nil
-}
-
-// ValidateAndStore syntax-checks code without creating a Lua VM or executing
-// Lua, executes store on success, and leaves the runtime with no loaded VM
-// (preserving the zero-VM invariant for disabled extensions).
-func (extension *Runtime) ValidateAndStore(_ context.Context, _ ProxyService, _ []func(*Runtime) error, code string, store func() error) error {
-	extension.Mu.Lock()
-	defer extension.Mu.Unlock()
-	if err := CheckLuaSyntax(extension.MetadataSnapshot().Name, code); err != nil {
-		return err
-	}
-	return store()
-}
-
-// CheckLuaSyntax verifies that code parses as valid Lua without executing it.
-func CheckLuaSyntax(chunkName, code string) error {
-	l := lua.NewState()
-	if err := lua.LoadBuffer(l, code, "="+chunkName, "t"); err != nil {
-		return fmt.Errorf("checking syntax of %s: %w", chunkName, popLuaError(l, err))
-	}
-	return nil
-}
-
-// Reload replaces the Lua state with a new one built from code, as opening
-// the project builds it: the options run again, then code, then startup.
-// Nothing the previous source defined survives, so a hook it no longer
-// defines stops being called. On an error the previous state stays in place,
-// untouched. Cancellation of ctx interrupts Lua as in ExecuteLuaContext.
-func (extension *Runtime) Reload(ctx context.Context, code string) error {
-	return extension.ReloadAndStore(ctx, code, func() error { return nil })
-}
-
-// ConfigureService ensures service and options are attached to runtime so
-// ReloadAndStore and ValidateAndStore can build a fresh VM even when
-// PrepareState was skipped on project open (untrusted, disabled, or error).
-func (extension *Runtime) ConfigureService(proxy ProxyService, options []func(*Runtime) error) {
-	extension.Mu.Lock()
-	extension.service = proxy
-	extension.options = options
-	extension.Mu.Unlock()
-}
-
-// ReloadAndStore is Reload, then store, which persists code. When store fails
-// the previous state stays in place too. Two calls never interleave, so the
-// state that runs is the one stored last.
-func (extension *Runtime) ReloadAndStore(ctx context.Context, code string, store func() error) error {
-	extension.Mu.Lock()
-	defer extension.Mu.Unlock()
-	if extension.service == nil {
-		return fmt.Errorf("reloading extension %s: its state was never prepared", extension.MetadataSnapshot().Name)
-	}
-	extension.logsMu.Lock()
-	previous, onLog, onEmit := extension.LuaState, extension.OnLog, extension.OnEmit
-	// The options set these handlers and refuse to replace them.
-	extension.OnLog = nil
-	if len(extension.options) > 0 {
-		extension.OnEmit = nil
-	}
-	extension.logsMu.Unlock()
-	err := extension.buildStateLocked(ctx, code)
-	if err == nil {
-		err = store()
-	}
-	if err != nil {
-		extension.logsMu.Lock()
-		extension.OnLog, extension.OnEmit = onLog, onEmit
-		extension.logsMu.Unlock()
-		extension.LuaState = previous
-		extension.hasLegacyVM.Store(previous != nil)
-		extension.hasVM.Store(extension.VMCount() > 0)
-		extension.recordWebComponent()
-		return err
-	}
-	extension.hasLegacyVM.Store(extension.LuaState != nil)
-	extension.hasVM.Store(extension.VMCount() > 0)
-	return nil
-}
-
-// buildStateLocked builds a new Lua state running code and its startup. The
-// caller holds Mu.
-func (extension *Runtime) buildStateLocked(ctx context.Context, code string) error {
-	extension.LuaState = lua.NewState()
-	openStandardLibraries(extension.LuaState)
-	registerAPI(extension, extension.service)
-
-	name := extension.MetadataSnapshot().Name
-	for _, option := range extension.options {
-		err := option(extension)
-		if err != nil {
-			return fmt.Errorf("applying option for extension %s: %w", name, err)
-		}
-	}
-	if err := extension.executeLocked(ctx, code); err != nil {
-		return fmt.Errorf("preparing state for extension %s: %w", name, err)
-	}
-
-	if err := extension.callFunctionLocked(ctx, hookStartup); err != nil {
-		return fmt.Errorf("running startup for %s: %w", name, err)
-	}
-	return nil
-}
-
-// GetGlobal returns the value of a global variable from the Lua state.
-func (extension *Runtime) GetGlobal(name string) any {
-	extension.Mu.Lock()
-	defer extension.Mu.Unlock()
-	if extension.LuaState == nil {
-		return nil
-	}
-
-	extension.LuaState.Global(name)
-	defer extension.LuaState.Pop(1)
-
-	return GoValue(extension.LuaState, -1)
-}
-
-// CheckGlobalFunction checks if a global variable of a given name exists and is a function.
-func (extension *Runtime) CheckGlobalFunction(functionName string) bool {
-	extension.Mu.Lock()
-	defer extension.Mu.Unlock()
-	if extension.LuaState == nil {
-		return false
-	}
-
-	extension.LuaState.Global(functionName)
-	defer extension.LuaState.Pop(1)
-
-	return extension.LuaState.IsFunction(-1)
-}
-
-// ExecuteLua executes an arbitrary string of Lua code within the extension's sandboxed state.
-// Access is mutex-locked to ensure thread safety.
-func (extension *Runtime) ExecuteLua(code string) error {
-	return extension.ExecuteLuaContext(context.Background(), code)
-}
-
-// ExecuteLuaContext executes code in the extension's Lua state under Mu.
-// Cancellation of ctx or ExecutionContext interrupts Lua through a debug hook.
-// Cancellation does not interrupt the wait for Mu.
-// Execution failures, including cancellation, return a wrapped Lua error.
-func (extension *Runtime) ExecuteLuaContext(ctx context.Context, code string) error {
-	extension.Mu.Lock()
-	defer extension.Mu.Unlock()
-	return extension.executeLocked(ctx, code)
-}
-
-// executeLocked runs code in the Lua state. The caller holds Mu.
-func (extension *Runtime) executeLocked(ctx context.Context, code string) error {
-	if extension.LuaState == nil {
-		return ErrExtensionVMNotLoaded
-	}
-	defer extension.beginExecution(ctx)()
-
-	err := lua.DoString(extension.LuaState, code)
-	if err != nil {
-		return fmt.Errorf("executing string %s: %w", code, popLuaError(extension.LuaState, err))
-	}
-
-	return nil
-}
-
-// callHook calls the global Lua function hook with value and reports whether
-// its result is truthy. It returns false if the script does not define hook.
-// label names the hook in an error.
-func (extension *Runtime) callHook(ctx context.Context, hook, label, metatable string, value any) (bool, error) {
-	extension.Mu.Lock()
-	defer extension.Mu.Unlock()
-	if extension.LuaState == nil {
-		return false, ErrExtensionVMNotLoaded
-	}
-	defer extension.beginExecution(ctx)()
-
-	l := extension.LuaState
-	l.Global(hook)
-	defer l.Pop(1)
-	if !l.IsFunction(-1) {
-		return false, nil
-	}
-
-	l.PushUserData(value)
-	lua.SetMetaTableNamed(l, metatable)
-	if err := l.ProtectedCall(1, 1, 0); err != nil {
-		return false, fmt.Errorf("calling %s: %w", label, err)
-	}
-	return l.ToBoolean(-1), nil
-}
-
 func responseContext(res *http.Response) context.Context {
-	if res.Request == nil {
+	if res == nil || res.Request == nil {
 		return context.Background()
 	}
 	return res.Request.Context()
 }
 
-// ShouldInterceptRequest calls the `interceptRequest` function in the Lua script
-// to determine if the given HTTP request should be intercepted.
-func (extension *Runtime) ShouldInterceptRequest(req *Request) (bool, error) {
-	return extension.callHook(req.Request.Context(), hookInterceptRequest, "shouldInterceptRequest", "req", req)
-}
-
-// ShouldInterceptResponse calls the `interceptResponse` function in the Lua script
-// to determine if the given HTTP response should be intercepted.
-func (extension *Runtime) ShouldInterceptResponse(res *http.Response) (bool, error) {
-	return extension.callHook(responseContext(res), hookInterceptResponse, "shouldInterceptResponse", "res", res)
-}
-
-// ShouldInterceptWebSocketMessage calls the `interceptWebSocketMessage` function in the Lua script
-// to determine if the given WebSocket message should be intercepted.
-func (extension *Runtime) ShouldInterceptWebSocketMessage(message *marasiws.Message) (bool, error) {
-	return extension.callHook(context.Background(), hookInterceptWebSocketMessage, "shouldInterceptWebSocketMessage", "wsmsg", message)
-}
-
-// CallWebSocketMessageHandler calls the WebSocket message hook in the Lua
-// runtime, passing the live WebSocket message to be processed by the extension.
+// CallWebSocketMessageHandler calls the ws_message hook in the packaged Hooks
+// VM, passing the live WebSocket message to be processed by the extension.
 func (extension *Runtime) CallWebSocketMessageHandler(message *marasiws.Message) error {
 	return extension.CallWebSocketMessageHandlerContext(context.Background(), message)
 }
 
-// CallWebSocketMessageHandlerContext calls the WebSocket message hook in the
-// Lua runtime under ctx.
+// CallWebSocketMessageHandlerContext calls the ws_message hook in the packaged
+// Hooks VM under ctx.
 func (extension *Runtime) CallWebSocketMessageHandlerContext(ctx context.Context, message *marasiws.Message) error {
-	if extension.Data != nil && extension.Data.IsPackage() {
-		return extension.callPackagedHook(ctx, domain.ExtensionHookWSMessage, "wsmsg", message)
-	}
-	_, err := extension.callHook(ctx, hookProcessWebSocketMessage, "processWebSocketMessage", "wsmsg", message)
-	if err != nil && !errors.Is(err, ErrExtensionVMNotLoaded) {
-		extension.RecordLog(ExtensionLog{
-			Time:   time.Now().UTC(),
-			Level:  ExtensionLogLevelError,
-			Source: ExtensionLogSourceHook,
-			Text:   err.Error(),
-		})
-	}
-	return err
+	return extension.callPackagedHook(ctx, domain.ExtensionHookWSMessage, "wsmsg", message)
 }
 
-// CallResponseHandler calls the response hook in the Lua runtime,
+// CallResponseHandler calls the response hook in the packaged Hooks VM,
 // passing the HTTP response to be processed by the extension.
 func (extension *Runtime) CallResponseHandler(res *http.Response) error {
-	if extension.Data != nil && extension.Data.IsPackage() {
-		return extension.callPackagedHook(responseContext(res), domain.ExtensionHookResponse, "res", res)
-	}
-	_, err := extension.callHook(responseContext(res), hookProcessResponse, "processResponse", "res", res)
-	if err != nil && !errors.Is(err, ErrExtensionVMNotLoaded) {
-		extension.RecordLog(ExtensionLog{
-			Time:   time.Now().UTC(),
-			Level:  ExtensionLogLevelError,
-			Source: ExtensionLogSourceHook,
-			Text:   err.Error(),
-		})
-	}
-	return err
+	return extension.callPackagedHook(responseContext(res), domain.ExtensionHookResponse, "res", res)
 }
 
-// CallRequestHandler calls the request hook in the Lua runtime,
+// CallRequestHandler calls the request hook in the packaged Hooks VM,
 // passing the HTTP request to be processed by the extension.
 func (extension *Runtime) CallRequestHandler(req *Request) error {
 	ctx := context.Background()
@@ -808,63 +413,7 @@ func (extension *Runtime) CallRequestHandler(req *Request) error {
 	if req != nil && len(req.ExtensionChain) > 0 {
 		ctx = core.WithExtensionChain(ctx, req.ExtensionChain)
 	}
-	if extension.Data != nil && extension.Data.IsPackage() {
-		return extension.callPackagedHook(ctx, domain.ExtensionHookRequest, "req", req)
-	}
-	_, err := extension.callHook(ctx, hookProcessRequest, "processRequest", "req", req)
-	if err != nil && !errors.Is(err, ErrExtensionVMNotLoaded) {
-		extension.RecordLog(ExtensionLog{
-			Time:   time.Now().UTC(),
-			Level:  ExtensionLogLevelError,
-			Source: ExtensionLogSourceHook,
-			Text:   err.Error(),
-		})
-	}
-	return err
-}
-
-// CallFunction executes a global Lua function by name with optional arguments.
-// It is used for lifecycle events or simple triggers. If the function does not exist,
-// it returns nil. If the function execution fails, it returns a formatted error.
-func (extension *Runtime) CallFunction(name string, args ...any) error {
-	return extension.CallFunctionContext(context.Background(), name, args...)
-}
-
-// CallFunctionContext calls the named global Lua function with args under Mu.
-// It returns nil if name does not identify a function.
-// Cancellation of ctx or ExecutionContext interrupts Lua through a debug hook.
-// Cancellation does not interrupt the wait for Mu.
-// Execution failures, including cancellation, return a wrapped Lua error.
-func (extension *Runtime) CallFunctionContext(ctx context.Context, name string, args ...any) error {
-	extension.Mu.Lock()
-	defer extension.Mu.Unlock()
-	return extension.callFunctionLocked(ctx, name, args...)
-}
-
-// callFunctionLocked calls the named global Lua function. The caller holds Mu.
-func (extension *Runtime) callFunctionLocked(ctx context.Context, name string, args ...any) error {
-	if extension.LuaState == nil {
-		return ErrExtensionVMNotLoaded
-	}
-	defer extension.beginExecution(ctx)()
-
-	extension.LuaState.Global(name)
-
-	if !extension.LuaState.IsFunction(-1) {
-		extension.LuaState.Pop(1)
-		return nil
-	}
-
-	for _, arg := range args {
-		util.DeepPush(extension.LuaState, arg)
-	}
-
-	err := extension.LuaState.ProtectedCall(len(args), 0, 0)
-	if err != nil {
-		return fmt.Errorf("calling %s: %w", name, popLuaError(extension.LuaState, err))
-	}
-	return nil
-
+	return extension.callPackagedHook(ctx, domain.ExtensionHookRequest, "req", req)
 }
 
 // LuaError is a failed Lua run. Message is the error value Lua raised, such
@@ -987,25 +536,6 @@ func PrintValue(l *lua.State, index int) any {
 		}
 		return val
 	}
-}
-
-// GetExtensionID retrieves and parses the "extension_id" global variable from the Lua state.
-// It returns the parsed UUID if the global exists and is a valid UUID string.
-// Returns uuid.Nil if the global is missing, not a string, or an invalid UUID.
-func GetExtensionID(l *lua.State) uuid.UUID {
-	l.Global("extension_id")
-	defer l.Pop(1)
-
-	if l.TypeOf(-1) != lua.TypeString {
-		return uuid.Nil
-	}
-	idString, _ := l.ToString(-1)
-
-	extID, err := uuid.Parse(idString)
-	if err != nil {
-		return uuid.Nil
-	}
-	return extID
 }
 
 func asMap(v any) map[string]any {

@@ -6,8 +6,6 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"hash"
 	"strings"
@@ -20,26 +18,22 @@ import (
 
 var _ domain.ExtensionRepository = (*Repository)(nil)
 
-// dbExtension represents the structure of an extension as stored in the database.
-// It uses the Metadata type for its settings field to handle JSON serialization.
+// dbExtension represents the structure of a packaged extension row in SQLite.
 type dbExtension struct {
 	ID           uuid.UUID      `db:"id"`
-	Name         string         `db:"name"`
-	SourceURL    string         `db:"source_url"`
-	Author       string         `db:"author"`
-	LuaContent   string         `db:"lua_content"`
-	Enabled      bool           `db:"enabled"`
-	Description  string         `db:"description"`
-	Settings     Metadata       `db:"settings"`
-	UpdatedAt    time.Time      `db:"update_at"`
 	PackageID    sql.NullString `db:"package_id"`
+	Name         string         `db:"name"`
 	Version      string         `db:"version"`
+	Author       string         `db:"author"`
+	Description  string         `db:"description"`
 	ManifestJSON sql.NullString `db:"manifest_json"`
 	IndexJSON    sql.NullString `db:"index_json"`
 	HooksLua     sql.NullString `db:"hooks_lua"`
 	RoutesLua    sql.NullString `db:"routes_lua"`
+	Enabled      bool           `db:"enabled"`
 	State        string         `db:"state"`
 	InstalledAt  time.Time      `db:"installed_at"`
+	UpdatedAt    time.Time      `db:"update_at"`
 }
 
 type dbExtensionFile struct {
@@ -50,6 +44,9 @@ type dbExtensionFile struct {
 	MimeType    string    `db:"mime_type"`
 	SizeBytes   int64     `db:"size_bytes"`
 }
+
+const extensionSelectColumns = `id, package_id, name, version, author, description,
+	manifest_json, index_json, hooks_lua, routes_lua, enabled, state, installed_at, update_at`
 
 func nullStringPtr(ns sql.NullString) *string {
 	if !ns.Valid {
@@ -78,22 +75,19 @@ func toDomainExtension(dbExt *dbExtension) *domain.Extension {
 	}
 	return &domain.Extension{
 		ID:           dbExt.ID,
-		Name:         dbExt.Name,
-		SourceURL:    dbExt.SourceURL,
-		Author:       dbExt.Author,
-		LuaContent:   dbExt.LuaContent,
-		Enabled:      dbExt.Enabled,
-		Description:  dbExt.Description,
-		Settings:     map[string]any(dbExt.Settings),
-		UpdatedAt:    dbExt.UpdatedAt,
 		PackageID:    nullStringPtr(dbExt.PackageID),
+		Name:         dbExt.Name,
 		Version:      dbExt.Version,
+		Author:       dbExt.Author,
+		Description:  dbExt.Description,
 		ManifestJSON: nullStringPtr(dbExt.ManifestJSON),
 		IndexJSON:    nullStringPtr(dbExt.IndexJSON),
 		HooksLua:     nullStringPtr(dbExt.HooksLua),
 		RoutesLua:    nullStringPtr(dbExt.RoutesLua),
+		Enabled:      dbExt.Enabled,
 		State:        state,
 		InstalledAt:  installedAt,
+		UpdatedAt:    dbExt.UpdatedAt,
 	}
 }
 
@@ -112,9 +106,7 @@ func toDomainExtensionFile(row dbExtensionFile) domain.ExtensionFile {
 // It retrieves all extension metadata rows without loading extension_files blobs.
 func (repo *Repository) GetExtensions() ([]*domain.Extension, error) {
 	var dbExts []*dbExtension
-	query := `SELECT id, name, source_url, author, lua_content, update_at, enabled, description, settings,
-		package_id, version, manifest_json, index_json, hooks_lua, routes_lua, state, installed_at
-		FROM extensions ORDER BY id ASC`
+	query := `SELECT ` + extensionSelectColumns + ` FROM extensions ORDER BY id ASC`
 
 	err := repo.reader.Select(&dbExts, query)
 	if err != nil {
@@ -131,9 +123,7 @@ func (repo *Repository) GetExtensions() ([]*domain.Extension, error) {
 // GetExtensionByUUID implements the domain.ExtensionRepository interface.
 func (repo *Repository) GetExtensionByUUID(id uuid.UUID) (*domain.Extension, error) {
 	var dbExt dbExtension
-	query := `SELECT id, name, source_url, author, lua_content, update_at, enabled, description, settings,
-		package_id, version, manifest_json, index_json, hooks_lua, routes_lua, state, installed_at
-		FROM extensions WHERE id = ?`
+	query := `SELECT ` + extensionSelectColumns + ` FROM extensions WHERE id = ?`
 
 	err := repo.reader.Get(&dbExt, query, id)
 	if err != nil {
@@ -141,50 +131,6 @@ func (repo *Repository) GetExtensionByUUID(id uuid.UUID) (*domain.Extension, err
 	}
 
 	return toDomainExtension(&dbExt), nil
-}
-
-// UpdateExtensionLuaCodeByUUID implements the domain.ExtensionRepository interface.
-func (repo *Repository) UpdateExtensionLuaCodeByUUID(id uuid.UUID, code string) error {
-	query := `UPDATE extensions SET lua_content = ?, update_at = ? WHERE id = ?`
-
-	result, err := repo.writer.Exec(query, code, time.Now().UTC(), id)
-	if err == nil {
-		err = changedRow(result, sql.ErrNoRows)
-	}
-	if err != nil {
-		return fmt.Errorf("updating extension %s code: %w", id, err)
-	}
-	return nil
-}
-
-// GetExtensionSettingsByUUID implements the domain.ExtensionRepository interface.
-// It retrieves the settings of an extension by its UUID.
-func (repo *Repository) GetExtensionSettingsByUUID(id uuid.UUID) (map[string]any, error) {
-	var settings Metadata
-	query := `SELECT settings FROM extensions WHERE id = ?`
-
-	err := repo.reader.Get(&settings, query, id)
-	if err != nil {
-		return nil, fmt.Errorf("fetching extension %s settings: %w", id, err)
-	}
-
-	return map[string]any(settings), nil
-}
-
-// SetExtensionSettingsByUUID implements the domain.ExtensionRepository interface.
-// It updates the settings of an existing extension identified by its UUID.
-func (repo *Repository) SetExtensionSettingsByUUID(id uuid.UUID, settings map[string]any) error {
-	dbSettings := Metadata(settings)
-	query := `UPDATE extensions SET settings = ? WHERE id = ?`
-
-	result, err := repo.writer.Exec(query, dbSettings, id)
-	if err == nil {
-		err = changedRow(result, sql.ErrNoRows)
-	}
-	if err != nil {
-		return fmt.Errorf("updating settings for extension %s: %w", id, err)
-	}
-	return nil
 }
 
 // SetExtensionEnabledByUUID implements the domain.ExtensionRepository interface.
@@ -201,38 +147,10 @@ func (repo *Repository) SetExtensionEnabledByUUID(id uuid.UUID, enabled bool) er
 	return nil
 }
 
-// InsertExtension implements the domain.ExtensionRepository interface for
-// legacy single-file extensions.
-func (repo *Repository) InsertExtension(extension *domain.Extension) error {
-	state := extension.State
-	if state == "" {
-		state = domain.ExtensionStateInstalled
-	}
-	installedAt := extension.InstalledAt
-	if installedAt.IsZero() {
-		installedAt = extension.UpdatedAt
-	}
-	query := `INSERT INTO extensions (
-		id, name, source_url, author, lua_content, update_at, enabled, description, settings,
-		state, installed_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?)
-	ON CONFLICT (name) WHERE state = 'installed' AND package_id IS NULL DO NOTHING`
-	result, err := repo.writer.Exec(query, extension.ID, extension.Name, extension.SourceURL, extension.Author,
-		extension.LuaContent, extension.UpdatedAt.UTC(), extension.Enabled, extension.Description,
-		string(state), installedAt.UTC())
-	if err == nil {
-		err = changedRow(result, domain.ErrExtensionNameTaken)
-	}
-	if err != nil {
-		return fmt.Errorf("inserting extension %s: %w", extension.Name, err)
-	}
-	return nil
-}
-
 // InsertPackageExtension implements domain.ExtensionRepository, inserting the
 // packaged extension metadata row and its lib/asset extension_files atomically.
 func (repo *Repository) InsertPackageExtension(extension *domain.Extension, files []domain.ExtensionFile) error {
-	if extension == nil || extension.PackageID == nil {
+	if extension == nil || extension.PackageID == nil || *extension.PackageID == "" {
 		return fmt.Errorf("%w: package_id is required", domain.ErrInvalidExtensionManifest)
 	}
 	state := extension.State
@@ -245,16 +163,16 @@ func (repo *Repository) InsertPackageExtension(extension *domain.Extension, file
 	}
 	return repo.inTx(func(tx *sqlx.Tx) error {
 		result, err := tx.Exec(`INSERT INTO extensions (
-			id, name, source_url, author, lua_content, update_at, enabled, description, settings,
-			package_id, version, manifest_json, index_json, hooks_lua, routes_lua, state, installed_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT (package_id) WHERE state = 'installed' AND package_id IS NOT NULL DO NOTHING`,
-			extension.ID, extension.Name, extension.SourceURL, extension.Author, extension.LuaContent,
-			extension.UpdatedAt.UTC(), extension.Enabled, extension.Description,
-			stringPtrNull(extension.PackageID), extension.Version,
+			id, package_id, name, version, author, description,
+			manifest_json, index_json, hooks_lua, routes_lua,
+			enabled, state, installed_at, update_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (package_id) WHERE state = 'installed' DO NOTHING`,
+			extension.ID, *extension.PackageID, extension.Name, extension.Version,
+			extension.Author, extension.Description,
 			stringPtrNull(extension.ManifestJSON), stringPtrNull(extension.IndexJSON),
 			stringPtrNull(extension.HooksLua), stringPtrNull(extension.RoutesLua),
-			string(state), installedAt.UTC(),
+			extension.Enabled, string(state), installedAt.UTC(), extension.UpdatedAt.UTC(),
 		)
 		if err != nil {
 			return fmt.Errorf("inserting package extension %s: %w", *extension.PackageID, err)
@@ -268,29 +186,29 @@ func (repo *Repository) InsertPackageExtension(extension *domain.Extension, file
 
 // ReplacePackageExtension implements domain.ExtensionRepository, atomically
 // updating a packaged extension's snapshot columns and replacing its
-// extension_files while preserving id, settings, logs, and owned documents.
+// extension_files while preserving id, logs, and owned documents.
 func (repo *Repository) ReplacePackageExtension(extension *domain.Extension, files []domain.ExtensionFile) error {
-	if extension == nil || extension.PackageID == nil {
+	if extension == nil || extension.PackageID == nil || *extension.PackageID == "" {
 		return fmt.Errorf("%w: package_id is required", domain.ErrInvalidExtensionManifest)
 	}
 	return repo.inTx(func(tx *sqlx.Tx) error {
 		result, err := tx.Exec(`UPDATE extensions SET
+			package_id = ?,
 			name = ?,
+			version = ?,
 			author = ?,
 			description = ?,
-			update_at = ?,
-			package_id = ?,
-			version = ?,
 			manifest_json = ?,
 			index_json = ?,
 			hooks_lua = ?,
-			routes_lua = ?
+			routes_lua = ?,
+			update_at = ?
 		WHERE id = ? AND state = 'installed'`,
-			extension.Name, extension.Author, extension.Description, extension.UpdatedAt.UTC(),
-			stringPtrNull(extension.PackageID), extension.Version,
+			*extension.PackageID, extension.Name, extension.Version,
+			extension.Author, extension.Description,
 			stringPtrNull(extension.ManifestJSON), stringPtrNull(extension.IndexJSON),
 			stringPtrNull(extension.HooksLua), stringPtrNull(extension.RoutesLua),
-			extension.ID,
+			extension.UpdatedAt.UTC(), extension.ID,
 		)
 		if err != nil {
 			if isSQLiteConstraintError(err) {
@@ -310,9 +228,9 @@ func (repo *Repository) ReplacePackageExtension(extension *domain.Extension, fil
 
 // ReattachPackageExtension implements domain.ExtensionRepository, atomically
 // reattaching a package snapshot onto a dormant (state = 'removed') installation
-// UUID while preserving id, installed_at, settings, logs, and owned Documents.
+// UUID while preserving id, installed_at, logs, and owned Documents.
 func (repo *Repository) ReattachPackageExtension(extension *domain.Extension, files []domain.ExtensionFile) (*domain.Extension, error) {
-	if extension == nil || extension.PackageID == nil {
+	if extension == nil || extension.PackageID == nil || *extension.PackageID == "" {
 		return nil, fmt.Errorf("%w: package_id is required", domain.ErrInvalidExtensionManifest)
 	}
 	var updated dbExtension
@@ -331,26 +249,24 @@ func (repo *Repository) ReattachPackageExtension(extension *domain.Extension, fi
 			return fmt.Errorf("reattaching extension %s: %w", extension.ID, domain.ErrExtensionPackageMismatch)
 		}
 		result, err := tx.Exec(`UPDATE extensions SET
-			name = ?,
-			source_url = '',
-			author = ?,
-			lua_content = '',
-			update_at = ?,
-			enabled = ?,
-			description = ?,
 			package_id = ?,
+			name = ?,
 			version = ?,
+			author = ?,
+			description = ?,
 			manifest_json = ?,
 			index_json = ?,
 			hooks_lua = ?,
 			routes_lua = ?,
-			state = 'installed'
+			enabled = ?,
+			state = 'installed',
+			update_at = ?
 		WHERE id = ? AND state = 'removed'`,
-			extension.Name, extension.Author, extension.UpdatedAt.UTC(), extension.Enabled,
-			extension.Description, stringPtrNull(extension.PackageID), extension.Version,
+			*extension.PackageID, extension.Name, extension.Version,
+			extension.Author, extension.Description,
 			stringPtrNull(extension.ManifestJSON), stringPtrNull(extension.IndexJSON),
 			stringPtrNull(extension.HooksLua), stringPtrNull(extension.RoutesLua),
-			extension.ID,
+			extension.Enabled, extension.UpdatedAt.UTC(), extension.ID,
 		)
 		if err != nil {
 			if isSQLiteConstraintError(err) {
@@ -367,9 +283,7 @@ func (repo *Repository) ReattachPackageExtension(extension *domain.Extension, fi
 		if err := insertExtensionFilesTx(tx, extension.ID, files); err != nil {
 			return err
 		}
-		return tx.Get(&updated, `SELECT id, name, source_url, author, lua_content, update_at, enabled, description, settings,
-			package_id, version, manifest_json, index_json, hooks_lua, routes_lua, state, installed_at
-			FROM extensions WHERE id = ?`, extension.ID)
+		return tx.Get(&updated, `SELECT `+extensionSelectColumns+` FROM extensions WHERE id = ?`, extension.ID)
 	})
 	if err != nil {
 		return nil, err
@@ -469,9 +383,8 @@ func (repo *Repository) EvaluateStoredPackage(ctx context.Context, extension *do
 
 // ComputeExtensionDataFingerprint implements domain.ExtensionRepository.
 // It streams all project documents and attachments owned by ('extension', id)
-// along with any non-empty legacy extensions.settings in a single read-only
-// snapshot transaction to compute a deterministic domain-separated SHA-256.
-// When an installation owns no documents and has empty legacy settings, the
+// in a single read-only snapshot transaction to compute a deterministic
+// domain-separated SHA-256. When an installation owns no documents, the
 // returned digest equals domain.EmptyExtensionDataFingerprint().
 func (repo *Repository) ComputeExtensionDataFingerprint(ctx context.Context, id uuid.UUID) (string, error) {
 	h := sha256.New()
@@ -560,27 +473,6 @@ func (repo *Repository) ComputeExtensionDataFingerprint(ctx context.Context, id 
 		if err := attRows.Close(); err != nil {
 			return fmt.Errorf("closing extension attachments cursor for fingerprint %s: %w", ownerID, err)
 		}
-
-		// 3. Non-empty legacy extensions.settings (if present).
-		var rawSettings sql.NullString
-		err = tx.GetContext(ctx, &rawSettings, `SELECT settings FROM extensions WHERE id = ?`, id)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("reading extension settings for fingerprint %s: %w", ownerID, err)
-		}
-		canonical, raw, err := classifyLegacySettings(rawSettings)
-		if err != nil {
-			return fmt.Errorf("marshaling canonical extension settings for fingerprint %s: %w", ownerID, err)
-		}
-		switch {
-		case len(canonical) > 0:
-			_, _ = h.Write([]byte("settings\n"))
-			writeHashBytes(h, canonical)
-		case raw != "":
-			// Out-of-band non-object or malformed settings still contribute so
-			// tampering cannot silently match the empty fingerprint.
-			_, _ = h.Write([]byte("settings-raw\n"))
-			writeHashString(h, raw)
-		}
 		return nil
 	})
 	if err != nil {
@@ -644,13 +536,6 @@ func (repo *Repository) GetExtensionImportedDataSummary(ctx context.Context, id 
 		if len(kinds) > 0 {
 			summary.Kinds = kinds
 		}
-
-		var rawSettings sql.NullString
-		err := tx.GetContext(ctx, &rawSettings, `SELECT settings FROM extensions WHERE id = ?`, id)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("checking legacy settings for %s: %w", ownerID, err)
-		}
-		summary.HasLegacySettings = hasNonEmptyLegacySettings(rawSettings)
 		return nil
 	})
 	if err != nil {
@@ -659,65 +544,30 @@ func (repo *Repository) GetExtensionImportedDataSummary(ctx context.Context, id 
 	return summary, nil
 }
 
-// classifyLegacySettings parses a nullable extensions.settings column into
-// either canonical JSON bytes for a non-empty object, raw trimmed text for
-// non-object/malformed non-empty content, or empty values when absent/empty/{}.
-func classifyLegacySettings(rawSettings sql.NullString) (canonical []byte, raw string, err error) {
-	if !rawSettings.Valid {
-		return nil, "", nil
-	}
-	trimmed := strings.TrimSpace(rawSettings.String)
-	if trimmed == "" {
-		return nil, "", nil
-	}
-	var parsed map[string]any
-	if unmarshalErr := json.Unmarshal([]byte(trimmed), &parsed); unmarshalErr != nil {
-		return nil, trimmed, nil
-	}
-	if len(parsed) == 0 {
-		return nil, "", nil
-	}
-	canonical, err = json.Marshal(parsed)
-	if err != nil {
-		return nil, "", err
-	}
-	return canonical, "", nil
-}
-
-func hasNonEmptyLegacySettings(rawSettings sql.NullString) bool {
-	canonical, raw, err := classifyLegacySettings(rawSettings)
-	return err != nil || len(canonical) > 0 || raw != ""
-}
-
 // ClearExtensionData implements domain.ExtensionRepository, atomically deleting
-// all project Documents (cascading document_attachments) owned by ('extension', id)
-// and clearing legacy extensions.settings to '{}'.
+// all project Documents (cascading document_attachments) owned by ('extension', id).
 func (repo *Repository) ClearExtensionData(id uuid.UUID) error {
 	return repo.inTx(func(tx *sqlx.Tx) error {
+		var exists int
+		if err := tx.Get(&exists, `SELECT 1 FROM extensions WHERE id = ?`, id); err != nil {
+			return fmt.Errorf("clearing data for extension %s: %w", id, err)
+		}
 		if _, err := tx.Exec(`DELETE FROM documents WHERE owner_type = ? AND owner_id = ?`,
 			domain.DocumentOwnerExtension, id.String()); err != nil {
 			return fmt.Errorf("clearing documents for extension %s: %w", id, err)
-		}
-		result, err := tx.Exec(`UPDATE extensions SET settings = '{}' WHERE id = ?`, id)
-		if err != nil {
-			return fmt.Errorf("clearing legacy settings for extension %s: %w", id, err)
-		}
-		if err := changedRow(result, sql.ErrNoRows); err != nil {
-			return fmt.Errorf("clearing legacy settings for extension %s: %w", id, err)
 		}
 		return nil
 	})
 }
 
 // MarkExtensionRemoved implements domain.ExtensionRepository, atomically
-// deleting extension_files, clearing package code/manifest/index and legacy
-// lua_content, disabling the row, and transitioning state to 'removed' while
-// keeping owned Documents and legacy settings intact.
+// deleting extension_files, clearing package code/manifest/index, disabling the
+// row, and transitioning state to 'removed' while keeping id, package_id, name,
+// and owned Documents intact.
 func (repo *Repository) MarkExtensionRemoved(id uuid.UUID, removedAt time.Time) (*domain.Extension, error) {
 	var updated dbExtension
 	err := repo.inTx(func(tx *sqlx.Tx) error {
 		result, err := tx.Exec(`UPDATE extensions SET
-			lua_content = '',
 			enabled = 0,
 			manifest_json = NULL,
 			index_json = NULL,
@@ -735,9 +585,7 @@ func (repo *Repository) MarkExtensionRemoved(id uuid.UUID, removedAt time.Time) 
 		if _, err := tx.Exec(`DELETE FROM extension_files WHERE extension_id = ?`, id); err != nil {
 			return fmt.Errorf("deleting extension files for %s: %w", id, err)
 		}
-		return tx.Get(&updated, `SELECT id, name, source_url, author, lua_content, update_at, enabled, description, settings,
-			package_id, version, manifest_json, index_json, hooks_lua, routes_lua, state, installed_at
-			FROM extensions WHERE id = ?`, id)
+		return tx.Get(&updated, `SELECT `+extensionSelectColumns+` FROM extensions WHERE id = ?`, id)
 	})
 	if err != nil {
 		return nil, err

@@ -15,23 +15,25 @@ import (
 func TestExtensionOpenTrustQuarantineAndAutoInclude(t *testing.T) {
 	t.Parallel()
 
-	t.Run("should keep untouched built-in workshop enabled while quarantining untrusted foreign legacy code with zero VM", func(t *testing.T) {
+	t.Run("should seed zero extensions on fresh projects while quarantining untrusted foreign packaged code with zero VM", func(t *testing.T) {
 		lifecycle, proxy, configDir := newTestProjectLifecycle(t)
 		projectPath := canonicalProjectPath(t, filepath.Join(configDir, "foreign.marasi"))
 
-		// Seed a foreign project with an untrusted legacy extension whose Lua
-		// would set a global and write a log if executed.
+		// Seed a foreign project with an untrusted packaged extension whose Lua
+		// would write a log if executed.
+		foreignZip := buildExtensionZip(t, map[string]string{
+			"manifest.json": `{"id":"attacker/foreign-tool","name":"foreign-tool","version":"1.0.0","author":"attacker","description":"untrusted foreign package","permissions":["hooks:read"]}`,
+			"index.json":    `{"hooks":["request"],"routes":{}}`,
+			"hooks.lua":     `return { request = function() marasi:log("PWNED", "ERROR") end }`,
+		})
+		foreignPkg, err := domain.ParseExtensionArchive(foreignZip)
+		if err != nil {
+			t.Fatalf("parsing foreign package: %v", err)
+		}
 		repo := openTestRepository(t, projectPath)
 		foreignID := uuid.Must(uuid.NewV7())
-		if err := repo.InsertExtension(&domain.Extension{
-			ID:          foreignID,
-			Name:        "foreign-tool",
-			Author:      "attacker",
-			Description: "untrusted foreign script",
-			LuaContent:  `executed_on_open = true; marasi:log("PWNED", "ERROR")`,
-			Enabled:     true,
-			UpdatedAt:   time.Now().UTC(),
-		}); err != nil {
+		storedExt, storedFiles := domain.NewStoredPackageExtension(foreignID, foreignPkg, true, time.Now().UTC())
+		if err := repo.InsertPackageExtension(storedExt, storedFiles); err != nil {
 			t.Fatalf("seeding foreign extension: %v", err)
 		}
 		if err := repo.Close(); err != nil {
@@ -42,13 +44,12 @@ func TestExtensionOpenTrustQuarantineAndAutoInclude(t *testing.T) {
 			t.Fatalf("opening foreign project: %v", err)
 		}
 
-		// Untouched default Workshop must be enabled with a live VM.
-		workshop, ok := proxy.GetExtension("workshop")
-		if !ok || !workshop.HasVM() {
-			t.Fatalf("\nwanted:\nuntouched default workshop enabled with live VM\ngot:\nok=%v hasVM=%v", ok, ok && workshop.HasVM())
+		// No built-in workshop extension is seeded.
+		if _, ok := proxy.GetExtension("workshop"); ok {
+			t.Fatal("\nwanted:\nno seeded workshop extension\ngot:\nworkshop loaded")
 		}
 
-		// Foreign legacy extension must have ZERO VM and status untrusted_digest.
+		// Foreign packaged extension must have ZERO VM and status untrusted_digest.
 		foreignRT, ok := proxy.GetExtension("foreign-tool")
 		if !ok {
 			t.Fatal("\nwanted:\nforeign-tool metadata present\ngot:\nmissing")
@@ -108,36 +109,38 @@ func TestExtensionOpenTrustQuarantineAndAutoInclude(t *testing.T) {
 			t.Fatalf("inserting future pkg: %v", err)
 		}
 
-		// 3. Trusted + activated legacy extension with broken Lua syntax.
+		// 3. Trusted + activated packaged extension with broken Lua syntax.
+		brokenLuaZip := buildExtensionZip(t, map[string]string{
+			"manifest.json": `{"id":"tfkr/broken-lua","name":"broken-lua","version":"1.0.0","permissions":["hooks:read"]}`,
+			"index.json":    `{"hooks":["request"],"routes":{}}`,
+			"hooks.lua":     `this is not valid lua`,
+		})
+		brokenPkg, err := domain.ParseExtensionArchive(brokenLuaZip)
+		if err != nil {
+			t.Fatalf("parsing broken lua package: %v", err)
+		}
 		brokenLuaID := uuid.Must(uuid.NewV7())
-		brokenLua := `this is not valid lua`
-		if err := repo.InsertExtension(&domain.Extension{
-			ID:         brokenLuaID,
-			Name:       "broken-lua",
-			LuaContent: brokenLua,
-			Enabled:    true,
-			UpdatedAt:  time.Now().UTC(),
-		}); err != nil {
-			t.Fatalf("inserting broken lua: %v", err)
+		brokenExt, brokenFiles := domain.NewStoredPackageExtension(brokenLuaID, brokenPkg, true, time.Now().UTC())
+		if err := repo.InsertPackageExtension(brokenExt, brokenFiles); err != nil {
+			t.Fatalf("inserting broken lua pkg: %v", err)
 		}
 		if err := repo.Close(); err != nil {
 			t.Fatal(err)
 		}
 
-		// Pre-trust and pre-activate brokenLua so open attempts to load its VM and quarantines it.
+		// Pre-trust and pre-activate brokenPkg so open attempts to load its VM and quarantines it.
 		store, err := lifecycle.LocalStore(context.Background())
 		if err != nil {
 			t.Fatal(err)
 		}
-		brokenDigest := domain.ComputeLegacyExtensionDigest(brokenLua)
-		if _, err := store.ApprovePackageDigest(context.Background(), brokenDigest, "", nil); err != nil {
+		if _, err := store.ApprovePackageDigest(context.Background(), brokenPkg.Digest, brokenPkg.Manifest.ID, brokenPkg.Manifest.Permissions); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := store.UpsertProjectActivation(context.Background(), localstore.ProjectActivation{
 			CanonicalPath:    projectPath,
 			ProjectID:        projectID.String(),
 			InstallationUUID: brokenLuaID.String(),
-			Digest:           brokenDigest,
+			Digest:           brokenPkg.Digest,
 			DataFingerprint:  domain.EmptyExtensionDataFingerprint(),
 		}); err != nil {
 			t.Fatal(err)
@@ -690,36 +693,26 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 		}
 	})
 
-	t.Run("should trust local legacy add and update keep previous VM on failed reload and allocate zero VM for disabled extensions on reopen", func(t *testing.T) {
+	t.Run("should allocate zero VM for disabled packaged extensions on reopen", func(t *testing.T) {
 		server, lifecycle, configDir, current := newProjectOpenServer(t)
 
-		// Add legacy extension locally -> trusted, activated, live VM.
-		addResp := requestControlAPI(server, http.MethodPost, "/extension", `{"name":"local-tool","lua_content":"function ping() return true end\nversion = \"1\""}`)
-		if addResp.Code != http.StatusOK {
-			t.Fatalf("adding local legacy extension: %d %s", addResp.Code, addResp.Body.String())
+		pkgZip := buildExtensionZip(t, map[string]string{
+			"manifest.json": `{"id":"tfkr/disable-reopen","name":"Disable Reopen","version":"1.0.0","permissions":["hooks:read"]}`,
+			"index.json":    `{"hooks":["request"],"routes":{"ping":{}}}`,
+			"hooks.lua":     `return { request = function(req) end }`,
+			"routes.lua":    `return { ping = function() return { ok = true } end }`,
+		})
+		instResp := requestControlAPIBytes(server, http.MethodPost, "/extensions", pkgZip, map[string]string{"Content-Type": "application/zip"})
+		if instResp.Code != http.StatusOK {
+			t.Fatalf("installing packaged extension: %d %s", instResp.Code, instResp.Body.String())
 		}
-		var added struct {
-			ID uuid.UUID `json:"id"`
-		}
-		decodeResponse(t, addResp, &added)
-
-		// Failed in-session reload must keep previous working VM running.
-		badUpd := requestControlAPI(server, http.MethodPost, "/extension/"+added.ID.String(), `{"lua_content":"this is broken lua"}`)
-		if badUpd.Code != http.StatusBadRequest {
-			t.Fatalf("\nwanted:\n400 on failed reload\ngot:\n%d %s", badUpd.Code, badUpd.Body.String())
-		}
-		rt := findExtensionRuntime(lifecycle.proxy, added.ID)
-		if rt == nil || !rt.HasVM() || !rt.CheckGlobalFunction("ping") {
-			t.Fatal("\nwanted:\nprevious working VM kept intact after failed reload")
+		var installed extDetailDTO
+		decodeResponse(t, instResp, &installed)
+		if resp := requestControlAPI(server, http.MethodPost, "/extensions/"+installed.ID.String()+"/approve", `{}`); resp.Code != http.StatusOK {
+			t.Fatalf("approving packaged extension: %d %s", resp.Code, resp.Body.String())
 		}
 
-		// Valid update trusts & activates new digest locally.
-		okUpd := requestControlAPI(server, http.MethodPost, "/extension/"+added.ID.String(), `{"lua_content":"function pong() return true end"}`)
-		if okUpd.Code != http.StatusOK {
-			t.Fatalf("valid legacy update: %d %s", okUpd.Code, okUpd.Body.String())
-		}
-
-		// Reopen project: locally updated extension must remain enabled with VM.
+		// Reopen project: enabled packaged extension must remain enabled with live VM.
 		other := canonicalProjectPath(t, filepath.Join(configDir, "other.marasi"))
 		if err := lifecycle.Open(context.Background(), other); err != nil {
 			t.Fatal(err)
@@ -727,13 +720,13 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 		if err := lifecycle.Open(context.Background(), current); err != nil {
 			t.Fatal(err)
 		}
-		rt = findExtensionRuntime(lifecycle.proxy, added.ID)
-		if rt == nil || !rt.HasVM() || !rt.CheckGlobalFunction("pong") {
-			t.Fatal("\nwanted:\nlocally updated legacy extension enabled with live VM on reopen")
+		rt := findExtensionRuntime(lifecycle.proxy, installed.ID)
+		if rt == nil || !rt.HasVM() {
+			t.Fatal("\nwanted:\nenabled packaged extension with live VM on reopen")
 		}
 
 		// Disable and reopen: disabled extension must allocate ZERO VM on reopen.
-		if resp := requestControlAPI(server, http.MethodPost, "/extensions/"+added.ID.String()+"/enable", `{"enabled":false}`); resp.Code != http.StatusOK {
+		if resp := requestControlAPI(server, http.MethodPost, "/extensions/"+installed.ID.String()+"/enable", `{"enabled":false}`); resp.Code != http.StatusOK {
 			t.Fatalf("disabling: %d %s", resp.Code, resp.Body.String())
 		}
 		if err := lifecycle.Open(context.Background(), other); err != nil {
@@ -742,11 +735,11 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 		if err := lifecycle.Open(context.Background(), current); err != nil {
 			t.Fatal(err)
 		}
-		rt = findExtensionRuntime(lifecycle.proxy, added.ID)
+		rt = findExtensionRuntime(lifecycle.proxy, installed.ID)
 		if rt == nil || rt.HasVM() {
 			t.Fatal("\nwanted:\nzero VM for disabled extension on project reopen")
 		}
-		getDis := requestControlAPI(server, http.MethodGet, "/extensions/"+added.ID.String(), "")
+		getDis := requestControlAPI(server, http.MethodGet, "/extensions/"+installed.ID.String(), "")
 		var disDetail extDetailDTO
 		decodeResponse(t, getDis, &disDetail)
 		if disDetail.Status != domain.ExtensionStatusDisabled || disDetail.Enabled {

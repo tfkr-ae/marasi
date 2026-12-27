@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/localstore"
@@ -64,8 +65,9 @@ func TestCheckpointIsolationControlRoutes(t *testing.T) {
 		}
 
 		// Checkpoint is decoupled from Proxy.LoadedExtensions().
+		legacyCPID := uuid.MustParse("01937d13-9632-75b1-9e73-c5129b06fa8c")
 		for _, ext := range server.proxy.LoadedExtensions() {
-			if ext.Data.Name == "checkpoint" || ext.Data.ID == domain.LegacyCheckpointExtensionID {
+			if ext.Data.Name == "checkpoint" || ext.Data.ID == legacyCPID {
 				t.Fatalf("\nwanted:\nno checkpoint entry in Proxy.LoadedExtensions()\ngot:\n%+v", ext.Data)
 			}
 		}
@@ -377,75 +379,31 @@ func TestCheckpointIsolationControlRoutes(t *testing.T) {
 		}
 	})
 
-	t.Run("should preserve temporary APILevel 1 legacy UUID shim backed by checkpoint_config and isolated VM", func(t *testing.T) {
+	t.Run("should return 404 on removed legacy Checkpoint UUID shim while /checkpoint/script stays operational", func(t *testing.T) {
 		server, _, _, _ := newProjectOpenServer(t)
-		subscriber := server.events.subscribe()
-		defer server.events.unsubscribe(subscriber)
-		cpID := domain.LegacyCheckpointExtensionID.String()
+		const cpID = "01937d13-9632-75b1-9e73-c5129b06fa8c"
 
-		// GET /extension includes checkpoint via shim.
-		listRes := requestControlAPI(server, http.MethodGet, "/extension", "")
-		if listRes.Code != http.StatusOK {
-			t.Fatalf("\nwanted:\n200 on GET /extension\ngot:\n%d %s", listRes.Code, listRes.Body.String())
-		}
-		var list extensionList
-		decodeResponse(t, listRes, &list)
-		found := false
-		for _, item := range list.Items {
-			if item.ID == domain.LegacyCheckpointExtensionID && item.Name == "checkpoint" && item.SourceURL == builtInExtensionSource {
-				found = true
+		for _, tc := range []struct {
+			method string
+			path   string
+			body   string
+		}{
+			{http.MethodGet, "/extension", ""},
+			{http.MethodGet, "/extension/" + cpID, ""},
+			{http.MethodPost, "/extension/" + cpID, `{"lua_content":"function interceptRequest() return false end"}`},
+			{http.MethodPost, "/extension/" + cpID + "/enable", `{"enabled":false}`},
+			{http.MethodDelete, "/extension/" + cpID, ""},
+		} {
+			resp := requestControlAPI(server, tc.method, tc.path, tc.body)
+			if resp.Code != http.StatusNotFound {
+				t.Fatalf("%s %s:\nwanted:\n404\ngot:\n%d %s", tc.method, tc.path, resp.Code, resp.Body.String())
 			}
 		}
-		if !found {
-			t.Fatalf("\nwanted:\nlegacy checkpoint shim in GET /extension\ngot:\n%+v", list.Items)
-		}
 
-		// GET /extension/{legacy-id} returns detail backed by checkpoint_config.
-		getRes := requestControlAPI(server, http.MethodGet, "/extension/"+cpID, "")
-		if getRes.Code != http.StatusOK {
-			t.Fatalf("\nwanted:\n200 on GET /extension/%s\ngot:\n%d %s", cpID, getRes.Code, getRes.Body.String())
-		}
-		var detail extensionDetail
-		decodeResponse(t, getRes, &detail)
-		if detail.ID != domain.LegacyCheckpointExtensionID || detail.LuaContent != domain.DefaultCheckpointScript || !detail.Enabled {
-			t.Fatalf("\nwanted:\nenabled legacy checkpoint detail with default script\ngot:\n%+v", detail)
-		}
-
-		// POST /extension/{legacy-id} updates checkpoint_config via isolated VM and publishes extension.updated.
-		updatedLua := "function interceptRequest(req) return req:method() == 'DELETE' end\n"
-		body, _ := json.Marshal(map[string]string{"lua_content": updatedLua})
-		postRes := requestControlAPI(server, http.MethodPost, "/extension/"+cpID, string(body))
-		if postRes.Code != http.StatusOK {
-			t.Fatalf("\nwanted:\n200 on POST /extension/%s\ngot:\n%d %s", cpID, postRes.Code, postRes.Body.String())
-		}
-		ev := <-subscriber.events
-		if ev.name != "extension.updated" {
-			t.Fatalf("\nwanted:\nextension.updated\ngot:\n%s", ev.name)
-		}
-
-		// Verify change is reflected on /checkpoint/script!
+		// /checkpoint/script remains operational.
 		cpRes := requestControlAPI(server, http.MethodGet, "/checkpoint/script", "")
-		var cpPayload checkpointScriptPayload
-		decodeResponse(t, cpRes, &cpPayload)
-		if cpPayload.LuaContent != updatedLua {
-			t.Fatalf("\nwanted:\n%q in checkpoint_config\ngot:\n%q", updatedLua, cpPayload.LuaContent)
+		if cpRes.Code != http.StatusOK {
+			t.Fatalf("\nwanted:\n200 on GET /checkpoint/script\ngot:\n%d %s", cpRes.Code, cpRes.Body.String())
 		}
-
-		// POST /extension/{legacy-id}/enable updates checkpoint_config.enabled and publishes extension.enabled.
-		enableRes := requestControlAPI(server, http.MethodPost, "/extension/"+cpID+"/enable", `{"enabled":false}`)
-		if enableRes.Code != http.StatusOK {
-			t.Fatalf("\nwanted:\n200 on POST /extension/%s/enable\ngot:\n%d %s", cpID, enableRes.Code, enableRes.Body.String())
-		}
-		ev = <-subscriber.events
-		if ev.name != "extension.enabled" {
-			t.Fatalf("\nwanted:\nextension.enabled\ngot:\n%s", ev.name)
-		}
-		if server.proxy.CheckpointRuntime().Enabled() || server.proxy.CheckpointRuntime().LuaState != nil {
-			t.Fatal("\nwanted:\ndisabled CheckpointRuntime with nil LuaState\ngot:\nenabled or non-nil LuaState")
-		}
-
-		// DELETE /extension/{legacy-id} refuses as built-in.
-		delRes := requestControlAPI(server, http.MethodDelete, "/extension/"+cpID, "")
-		assertControlAPIError(t, delRes, http.StatusConflict, "extension_built_in")
 	})
 }

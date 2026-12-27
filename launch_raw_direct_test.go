@@ -790,16 +790,16 @@ func TestProxy_RawLaunch_ProxyBehaviorAndSkippedHooks(t *testing.T) {
 		h := startLaunchHarness(t)
 		// Enable global Checkpoint intercept and a Lua workshop that drops everything.
 		h.proxy.SetIntercept(true)
-		updateExtension(t, h.proxy, "workshop", `
-			function processRequest(request)
-				request:set_header("X-Lua-Req", "ran")
+		updateExtension(t, h.proxy, "workshop", `return {
+			request = function(request)
+				request:headers():set("X-Lua-Req", "ran")
 				request:drop()
-			end
-			function processResponse(response)
-				response:set_header("X-Lua-Res", "ran")
+			end,
+			response = function(response)
+				response:headers():set("X-Lua-Res", "ran")
 				response:drop()
-			end
-		`)
+			end,
+		}`)
 
 		launch, err := h.proxy.LaunchSyncWithOptions(context.Background(), domain.LaunchOptions{
 			Raw:         wsUpgrade,

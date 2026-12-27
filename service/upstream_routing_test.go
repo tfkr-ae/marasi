@@ -245,13 +245,18 @@ func TestUpstreamProxyRouting(t *testing.T) {
 		service.mustCall(t, http.MethodPost, "/armory/run/"+run.ID.String()+"/start", "")
 
 		// Lua HTTP.
-		lua := fmt.Sprintf(`function fetch()
-  local res, err = marasi:builder():set_method("GET"):set_url(%q):send()
-  if not res then error(err) end
-end`, service.origin.URL+"/lua")
-		workshop := workshopExtensionID(t, service.proxy).String()
-		service.mustCall(t, http.MethodPost, "/extension/"+workshop, fmt.Sprintf(`{"lua_content":%q}`, lua))
-		service.mustCall(t, http.MethodPost, "/extension/"+workshop+"/call", `{"function":"fetch"}`)
+		luaExt := installAndApproveTestPackage(t, service.server, map[string]string{
+			"manifest.json": `{"id":"tfkr/upstream-fetch","name":"upstream-fetch","version":"1.0.0","permissions":["network"]}`,
+			"index.json":    `{"hooks":[],"routes":{"fetch":{}}}`,
+			"routes.lua": fmt.Sprintf(`return {
+  fetch = function()
+    local res, err = marasi:request_builder():set_method("GET"):set_url(%q):send()
+    if not res then error(err) end
+    return { status = res:status_code() }
+  end
+}`, service.origin.URL+"/lua"),
+		})
+		service.mustCall(t, http.MethodPost, "/extensions/"+luaExt.ID.String()+"/fn/fetch", `{}`)
 
 		// WebSocket.
 		if status := service.upgradeAt(t, service.originHost(), "/ws"); status != http.StatusSwitchingProtocols {

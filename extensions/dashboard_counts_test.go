@@ -12,10 +12,10 @@ import (
 	"github.com/tfkr-ae/marasi/domain"
 )
 
-// TestRepoSetMetadataKeepsInterceptedCount checks that marasi.repo's
+// TestTrafficSetMetadataKeepsInterceptedCount checks that marasi:traffic()'s
 // set_metadata keeps the dashboard's maintained intercepted count exact on a
 // real project (ticket 23).
-func TestRepoSetMetadataKeepsInterceptedCount(t *testing.T) {
+func TestTrafficSetMetadataKeepsInterceptedCount(t *testing.T) {
 	t.Run("should count and uncount a pair as set_metadata sets intercepted", func(t *testing.T) {
 		conn, err := db.New(filepath.Join(t.TempDir(), "project.marasi"), slog.New(slog.NewTextHandler(io.Discard, nil)))
 		if err != nil {
@@ -38,11 +38,11 @@ func TestRepoSetMetadataKeepsInterceptedCount(t *testing.T) {
 			lua  string
 			want int
 		}{
-			{`marasi.repo:set_metadata("` + id.String() + `", {intercepted = true})`, 1},
-			{`marasi.repo:set_metadata("` + id.String() + `", {intercepted = true, note = "again"})`, 1},
-			{`marasi.repo:set_metadata("` + id.String() + `", {intercepted = false})`, 0},
+			{`marasi:traffic():set_metadata("` + id.String() + `", {intercepted = true})`, 1},
+			{`marasi:traffic():set_metadata("` + id.String() + `", {intercepted = true, note = "again"})`, 1},
+			{`marasi:traffic():set_metadata("` + id.String() + `", {intercepted = false})`, 0},
 		} {
-			if err := extension.ExecuteLua(step.lua); err != nil {
+			if _, err := evalInVM(extension, VMRoutes, step.lua); err != nil {
 				t.Fatalf("executing %s: %v", step.lua, err)
 			}
 			counts, err := repo.DashboardCounts()

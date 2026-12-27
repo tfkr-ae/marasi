@@ -5,10 +5,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
 const checkpointConfigMigrationVersion = 48
+
+var legacyCheckpointUUID = uuid.MustParse("01937d13-9632-75b1-9e73-c5129b06fa8c")
 
 func TestCheckpointConfigMigrationAndRepo(t *testing.T) {
 	t.Parallel()
@@ -35,7 +38,7 @@ func TestCheckpointConfigMigrationAndRepo(t *testing.T) {
 			t.Fatalf("getting extensions: %v", err)
 		}
 		for _, ext := range exts {
-			if ext.Name == "checkpoint" || ext.ID == domain.LegacyCheckpointExtensionID {
+			if ext.Name == "checkpoint" || ext.ID == legacyCheckpointUUID {
 				t.Fatalf("\nwanted:\nno checkpoint row in extensions after migration 00048\ngot:\n%+v", ext)
 			}
 		}
@@ -69,7 +72,7 @@ func TestCheckpointConfigMigrationAndRepo(t *testing.T) {
 			t.Fatalf("getting extensions: %v", err)
 		}
 		for _, ext := range exts {
-			if ext.Name == "checkpoint" || ext.ID == domain.LegacyCheckpointExtensionID {
+			if ext.Name == "checkpoint" || ext.ID == legacyCheckpointUUID {
 				t.Fatalf("\nwanted:\nno checkpoint row in extensions after migration\ngot:\n%+v", ext)
 			}
 		}

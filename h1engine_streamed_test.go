@@ -394,11 +394,11 @@ func TestH1Engine_StreamMessageHooks(t *testing.T) {
 		logs := &proxyLogs{}
 		proxy, addr, _ := serveFramingProxy(t, func(proxy *Proxy) {
 			logs.record(proxy)
-			withStreamExtension(t, "rewriter", `
-				function processStreamMessage(message)
+			withStreamExtension(t, "rewriter", `return {
+				stream_message = function(message)
 					message:set_payload(message:payload() .. " (edited)")
-				end
-			`)(proxy)
+				end,
+			}`)(proxy)
 		})
 		client, br := dialProxy(t, addr)
 		fmt.Fprintf(client, "POST http://%s/test.Echo/Say HTTP/1.1\r\nHost: %s\r\nContent-Type: application/grpc-web\r\nContent-Length: 10\r\n\r\n", origin.addr, origin.addr)

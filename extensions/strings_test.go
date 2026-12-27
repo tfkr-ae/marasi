@@ -244,12 +244,10 @@ func TestStringsLibrary(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			extension, _ := setupTestExtension(t, "")
 
-			err := extension.ExecuteLua(tt.luaCode)
+			got, err := evalInVM(extension, VMRoutes, tt.luaCode)
 			if err != nil {
 				t.Fatalf("executing lua code %s : %v", tt.luaCode, err)
 			}
-
-			got := GoValue(extension.LuaState, -1)
 
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("\nwanted:\n%v (%T)\ngot:\n%v (%T)", tt.want, tt.want, got, got)

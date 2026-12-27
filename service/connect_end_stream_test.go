@@ -9,8 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/stream"
 )
@@ -159,11 +157,11 @@ func TestConnectEndOfStreamText(t *testing.T) {
 	})
 
 	t.Run("should give Lua an end-of-stream message's text as its JSON, whatever form it asks for", func(t *testing.T) {
-		texter := &domain.Extension{ID: uuid.New(), Name: "texter", Enabled: true, LuaContent: `
-			function processStreamMessage(message)
+		texter := newServiceTestPackagedHookExtension(t, "texter", `return {
+			stream_message = function(message)
 				message:set_metadata({ text = message:text(), protoscope = message:text("protoscope") })
-			end
-		`}
+			end,
+		}`)
 		f := newStreamFixture(t, "application/connect+proto", connectOrigin, texter)
 		body, sender := io.Pipe()
 		f.call(t, body, -1)
@@ -171,7 +169,7 @@ func TestConnectEndOfStreamText(t *testing.T) {
 		f.receive(t)
 		sender.Close()
 		message := f.storedEndStream(t)
-		lua, _ := message.Metadata["texter"].(map[string]any)
+		lua, _ := message.Metadata["tfkr/texter"].(map[string]any)
 		if lua["text"] != connectEndStream || lua["protoscope"] != connectEndStream {
 			t.Fatalf("what Lua read\nwanted:\n%q twice\ngot:\n%v", connectEndStream, lua)
 		}

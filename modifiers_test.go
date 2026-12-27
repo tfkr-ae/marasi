@@ -65,45 +65,45 @@ func testResponse(body string) *http.Response {
 
 var errForced = errors.New("forced error")
 
-var testExtensions = map[string]*domain.Extension{
-	"workshop": {
-		Name: "workshop",
-		ID:   uuid.MustParse("01937d13-9632-7f84-add5-14ec2c2c7f43"),
-		LuaContent: `
-			function processRequest(request)
-				request:headers():set("x-workshop-ran", "true")
-			end
+const defaultTestCheckpointLua = `
+	function interceptRequest(request)
+		return false
+	end
 
-			function processResponse(response)
+	function interceptResponse(response)
+		return false
+	end
+`
+
+var testExtensions = map[string]*domain.Extension{
+	"workshop": mustPackagedHookExtension(
+		uuid.MustParse("01937d13-9632-7f84-add5-14ec2c2c7f43"),
+		"workshop",
+		`return {
+			request = function(request)
+				request:headers():set("x-workshop-ran", "true")
+			end,
+			response = function(response)
 				response:headers():set("x-workshop-ran-response", "true")
-			end
-		`,
-	},
+			end,
+		}`,
+	),
 	"checkpoint": {
 		Name: "checkpoint",
 		ID:   uuid.MustParse("01937d13-9632-75b1-9e73-c5129b06fa8c"),
-		LuaContent: `
-			function interceptRequest(request)
-				return false
-			end
-
-			function interceptResponse(response)
-				return false
-			end
-		`,
 	},
-	"testExtension": {
-		Name: "testExtension", ID: uuid.MustParse("00000000-0000-0000-0000-000000000001"),
-		LuaContent: `
-			function processRequest(request)
-			  request:headers():set("x-testExtension-ran", "true")
-			end
-
-			function processResponse(response)
-			  response:headers():set("x-testExtension-ran-response", "true")
-			end
-		`,
-	},
+	"testExtension": mustPackagedHookExtension(
+		uuid.MustParse("00000000-0000-0000-0000-000000000001"),
+		"testExtension",
+		`return {
+			request = function(request)
+				request:headers():set("x-testExtension-ran", "true")
+			end,
+			response = function(response)
+				response:headers():set("x-testExtension-ran-response", "true")
+			end,
+		}`,
+	),
 }
 
 func newTestProxy(t *testing.T, exts ...*domain.Extension) *Proxy {
@@ -123,24 +123,25 @@ func newTestProxy(t *testing.T, exts ...*domain.Extension) *Proxy {
 		if ext.Name == "checkpoint" {
 			err := proxy.WithOptions(WithCheckpoint(domain.CheckpointConfig{
 				Enabled:    true,
-				LuaContent: ext.LuaContent,
+				LuaContent: defaultTestCheckpointLua,
 			}))
 			if err != nil {
 				t.Fatalf("setting up checkpoint: %v", err)
 			}
 			continue
 		}
-		ext := &domain.Extension{
-			ID:         ext.ID,
-			Name:       ext.Name,
-			LuaContent: ext.LuaContent,
-			Enabled:    true,
-		}
-		err := proxy.WithOptions(WithExtension(ext, extensions.ExtensionWithLogHandler(onLogHandler)))
+		copied := *ext
+		copied.Enabled = true
+		err := proxy.WithOptions(WithExtension(&copied, extensions.ExtensionWithLogHandler(onLogHandler)))
 		if err != nil {
 			t.Fatalf("setting up %s : %v", ext.Name, err)
 		}
 	}
+	t.Cleanup(func() {
+		for _, rt := range proxy.LoadedExtensions() {
+			rt.UnloadVM()
+		}
+	})
 	return proxy
 }
 
@@ -161,13 +162,33 @@ func updateExtension(t *testing.T, proxy *Proxy, name string, luaCode string) {
 		}
 		return
 	}
+	updated := newTestPackagedExtension(t, uuid.Nil, name, luaCode)
 	if ext, ok := proxy.GetExtension(name); ok {
-		err := ext.ExecuteLua(luaCode)
-		if err != nil {
+		updated.ID = ext.Data.ID
+		var idx domain.ExtensionIndex
+		if updated.IndexJSON != nil {
+			var err error
+			idx, err = domain.ParseExtensionIndex([]byte(*updated.IndexJSON))
+			if err != nil {
+				t.Fatalf("parsing test index: %v", err)
+			}
+		}
+		perms := []domain.ExtensionPermission{domain.PermissionHooksWrite, domain.PermissionNetwork}
+		if err := ext.ReloadPackage(context.Background(), extensions.PackageSpec{
+			PackageID:          *updated.PackageID,
+			HooksLua:           updated.HooksLua,
+			Index:              &idx,
+			Permissions:        perms,
+			GrantedPermissions: perms,
+		}, nil); err != nil {
 			t.Fatalf("updating %s extension: %v", name, err)
 		}
-	} else {
-		t.Fatalf("getting %s extension", name)
+		ext.UpdatePackageMetadata(updated)
+		return
+	}
+	onLog := func(extensions.ExtensionLog) error { return nil }
+	if err := proxy.WithOptions(WithExtension(updated, extensions.ExtensionWithLogHandler(onLog))); err != nil {
+		t.Fatalf("installing %s extension: %v", name, err)
 	}
 }
 
@@ -609,12 +630,12 @@ func TestExtensionsRequestModifier(t *testing.T) {
 
 	t.Run("if first extension skips the remaining should not run", func(t *testing.T) {
 		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"])
-		updateExtension(t, proxy, "workshop", `
-			function processRequest(request)
+		updateExtension(t, proxy, "workshop", `return {
+			request = function(request)
 				request:headers():set("x-workshop-ran", "true")
 				request:skip()
-			end
-		`)
+			end,
+		}`)
 		req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
 
 		pair := NewTestPair(req)
@@ -632,12 +653,12 @@ func TestExtensionsRequestModifier(t *testing.T) {
 
 	t.Run("if first extension drops the remaining should not run", func(t *testing.T) {
 		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"])
-		updateExtension(t, proxy, "workshop", `
-			function processRequest(request)
+		updateExtension(t, proxy, "workshop", `return {
+			request = function(request)
 				request:headers():set("x-workshop-ran", "true")
 				request:drop()
-			end
-		`)
+			end,
+		}`)
 		req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
 
 		pair := NewTestPair(req)
@@ -684,9 +705,9 @@ func TestExtensionsRequestModifier(t *testing.T) {
 		}
 	})
 
-	t.Run("extensions without processRequest defined should not be executed on requests", func(t *testing.T) {
+	t.Run("should not execute extensions without request hook defined on requests", func(t *testing.T) {
 		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"])
-		updateExtension(t, proxy, "workshop", "processRequest = nil")
+		updateExtension(t, proxy, "workshop", `return {}`)
 		req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
 		pair := NewTestPair(req)
 		err := ExtensionsRequestModifier(proxy, pair)
@@ -706,11 +727,11 @@ func TestExtensionsRequestModifier(t *testing.T) {
 
 	t.Run("extensions with a lua error should not crash the proxy", func(t *testing.T) {
 		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"])
-		updateExtension(t, proxy, "workshop", `
-			function processRequest(request)
+		updateExtension(t, proxy, "workshop", `return {
+			request = function(request)
 				request:headers():st("x-workshop-ran", "true")
-			end
-		`)
+			end,
+		}`)
 		req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
 		pair := NewTestPair(req)
 		err := ExtensionsRequestModifier(proxy, pair)
@@ -730,11 +751,11 @@ func TestExtensionsRequestModifier(t *testing.T) {
 
 	t.Run("extensions should run in order", func(t *testing.T) {
 		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"])
-		updateExtension(t, proxy, "testExtension", `
-			function processRequest(request)
+		updateExtension(t, proxy, "testExtension", `return {
+			request = function(request)
 				request:headers():set("x-workshop-ran", "overwritten")
-			end
-		`)
+			end,
+		}`)
 		req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
 
 		pair := NewTestPair(req)
@@ -1548,35 +1569,19 @@ func TestProcessWebSocketMessageExtensions(t *testing.T) {
 
 	t.Run("enabled extensions should process messages in order and skip checkpoint", func(t *testing.T) {
 		proxy := newTestProxy(t,
-			&domain.Extension{
-				ID:   uuid.New(),
-				Name: "first",
-				LuaContent: `
-					function processWebSocketMessage(message)
-						message:set_payload("first")
+			newTestPackagedExtension(t, uuid.New(), "first", `return {
+				ws_message = function(message)
+					message:set_payload("first")
+				end,
+			}`),
+			testExtensions["checkpoint"],
+			newTestPackagedExtension(t, uuid.New(), "second", `return {
+				ws_message = function(message)
+					if message:payload() == "first" then
+						message:set_opcode(2)
 					end
-				`,
-			},
-			&domain.Extension{
-				ID:   testExtensions["checkpoint"].ID,
-				Name: "checkpoint",
-				LuaContent: `
-					function processWebSocketMessage(message)
-						message:drop()
-					end
-				`,
-			},
-			&domain.Extension{
-				ID:   uuid.New(),
-				Name: "second",
-				LuaContent: `
-					function processWebSocketMessage(message)
-						if message:payload() == "first" then
-							message:set_opcode(2)
-						end
-					end
-				`,
-			},
+				end,
+			}`),
 		)
 		enableExtensions(proxy)
 		message := &marasiws.Message{Opcode: marasiws.OpText}
@@ -1596,24 +1601,16 @@ func TestProcessWebSocketMessageExtensions(t *testing.T) {
 
 	t.Run("dropped message should stop later extensions", func(t *testing.T) {
 		proxy := newTestProxy(t,
-			&domain.Extension{
-				ID:   uuid.New(),
-				Name: "dropper",
-				LuaContent: `
-					function processWebSocketMessage(message)
-						message:drop()
-					end
-				`,
-			},
-			&domain.Extension{
-				ID:   uuid.New(),
-				Name: "later",
-				LuaContent: `
-					function processWebSocketMessage(message)
-						message:set_payload("should not run")
-					end
-				`,
-			},
+			newTestPackagedExtension(t, uuid.New(), "dropper", `return {
+				ws_message = function(message)
+					message:drop()
+				end,
+			}`),
+			newTestPackagedExtension(t, uuid.New(), "later", `return {
+				ws_message = function(message)
+					message:set_payload("should not run")
+				end,
+			}`),
 		)
 		enableExtensions(proxy)
 		message := &marasiws.Message{}
@@ -1629,17 +1626,13 @@ func TestProcessWebSocketMessageExtensions(t *testing.T) {
 	})
 
 	t.Run("a hook calling the removed message:fin() should fail open with an ERROR log", func(t *testing.T) {
-		proxy := newTestProxy(t, &domain.Extension{
-			ID:   uuid.New(),
-			Name: "old",
-			LuaContent: `
-				function processWebSocketMessage(message)
-					if message:fin() then
-						message:set_payload("changed")
-					end
+		proxy := newTestProxy(t, newTestPackagedExtension(t, uuid.New(), "old", `return {
+			ws_message = function(message)
+				if message:fin() then
+					message:set_payload("changed")
 				end
-			`,
-		})
+			end,
+		}`))
 		enableExtensions(proxy)
 		message := &marasiws.Message{Opcode: marasiws.OpText, Payload: []byte("hello")}
 
@@ -1657,31 +1650,23 @@ func TestProcessWebSocketMessageExtensions(t *testing.T) {
 				levels = append(levels, log.Level+": "+log.Message)
 			}
 		}
-		if len(levels) != 1 || !strings.HasPrefix(levels[0], "ERROR: Running processWebSocketMessage") {
-			t.Fatalf("\nwanted:\none ERROR log for processWebSocketMessage\ngot:\n%q", levels)
+		if len(levels) != 1 || !strings.HasPrefix(levels[0], "ERROR: Running ws_message") {
+			t.Fatalf("\nwanted:\none ERROR log for ws_message\ngot:\n%q", levels)
 		}
 	})
 
 	t.Run("skipped message should stop later extensions without dropping", func(t *testing.T) {
 		proxy := newTestProxy(t,
-			&domain.Extension{
-				ID:   uuid.New(),
-				Name: "skipper",
-				LuaContent: `
-					function processWebSocketMessage(message)
-						message:skip()
-					end
-				`,
-			},
-			&domain.Extension{
-				ID:   uuid.New(),
-				Name: "later",
-				LuaContent: `
-					function processWebSocketMessage(message)
-						message:drop()
-					end
-				`,
-			},
+			newTestPackagedExtension(t, uuid.New(), "skipper", `return {
+				ws_message = function(message)
+					message:skip()
+				end,
+			}`),
+			newTestPackagedExtension(t, uuid.New(), "later", `return {
+				ws_message = function(message)
+					message:drop()
+				end,
+			}`),
 		)
 		enableExtensions(proxy)
 		message := &marasiws.Message{}
@@ -2120,11 +2105,11 @@ func TestExtensionsResponseModifier(t *testing.T) {
 	})
 	t.Run("extensions should run in the order they are defined", func(t *testing.T) {
 		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"])
-		updateExtension(t, proxy, "testExtension", `
-			function processResponse(response)
+		updateExtension(t, proxy, "testExtension", `return {
+			response = function(response)
 				response:headers():set("x-workshop-ran-response", "overwritten")
-			end
-		`)
+			end,
+		}`)
 		req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
 
 		res := &http.Response{
@@ -2152,12 +2137,12 @@ func TestExtensionsResponseModifier(t *testing.T) {
 
 	t.Run("if first extension skips the remaining should not run", func(t *testing.T) {
 		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"])
-		updateExtension(t, proxy, "workshop", `
-			function processResponse(response)
+		updateExtension(t, proxy, "workshop", `return {
+			response = function(response)
 				response:headers():set("x-workshop-ran-response", "true")
 				response:skip()
-			end
-		`)
+			end,
+		}`)
 		req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
 
 		res := &http.Response{
@@ -2180,12 +2165,12 @@ func TestExtensionsResponseModifier(t *testing.T) {
 
 	t.Run("if first extension drops the remaining should not run", func(t *testing.T) {
 		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"])
-		updateExtension(t, proxy, "workshop", `
-			function processResponse(response)
+		updateExtension(t, proxy, "workshop", `return {
+			response = function(response)
 				response:headers():set("x-workshop-ran-response", "true")
 				response:drop()
-			end
-		`)
+			end,
+		}`)
 		req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
 
 		res := &http.Response{
@@ -2231,9 +2216,9 @@ func TestExtensionsResponseModifier(t *testing.T) {
 		}
 	})
 
-	t.Run("should log a processResponse Lua error and still run the later extensions", func(t *testing.T) {
+	t.Run("should log a response hook Lua error and still run the later extensions", func(t *testing.T) {
 		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"])
-		updateExtension(t, proxy, "workshop", `function processResponse(response) error("boom") end`)
+		updateExtension(t, proxy, "workshop", `return { response = function(response) error("boom") end }`)
 		res := &http.Response{Header: make(http.Header), Request: httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)}
 
 		pair := newResponsePair(res)
@@ -2251,9 +2236,9 @@ func TestExtensionsResponseModifier(t *testing.T) {
 		}
 	})
 
-	t.Run("extensions without processResponse defined should not be executed on responses", func(t *testing.T) {
+	t.Run("should not execute extensions without response hook defined on responses", func(t *testing.T) {
 		proxy := newTestProxy(t, testExtensions["workshop"], testExtensions["testExtension"])
-		updateExtension(t, proxy, "workshop", "processResponse = nil")
+		updateExtension(t, proxy, "workshop", `return {}`)
 		req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
 
 		res := &http.Response{
@@ -2769,11 +2754,11 @@ func TestExtensionsResponseModifierPutsNoNullInMetadata(t *testing.T) {
 	t.Parallel()
 
 	proxy := newTestProxy(t, testExtensions["workshop"])
-	updateExtension(t, proxy, "workshop", `
-		function processResponse(response)
+	updateExtension(t, proxy, "workshop", `return {
+		response = function(response)
 			response:set_metadata({kept = "x", fn = function() end, nested = {fn = function() end, n = 1}, list = {1, 2}})
-		end
-	`)
+		end,
+	}`)
 	req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
 	res := &http.Response{Header: make(http.Header), Request: req}
 	pair := newResponsePair(res)
@@ -2781,7 +2766,7 @@ func TestExtensionsResponseModifierPutsNoNullInMetadata(t *testing.T) {
 	if err := ExtensionsResponseModifier(proxy, pair); err != nil {
 		t.Fatalf("wanted: nil\ngot: %v", err)
 	}
-	got, err := json.Marshal(pair.Metadata["workshop"])
+	got, err := json.Marshal(pair.Metadata["tfkr/workshop"])
 	if err != nil {
 		t.Fatalf("marshalling metadata: %v", err)
 	}

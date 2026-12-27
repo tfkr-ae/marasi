@@ -240,7 +240,7 @@ func TestScopePutURLEvents(t *testing.T) {
 	t.Parallel()
 
 	t.Run("should publish scope.updated once for the whole change", func(t *testing.T) {
-		server, _, _, reader := openExtensionEventServer(t)
+		server, _, reader := openExtensionEventServer(t)
 		if response := requestControlAPI(server, http.MethodPost, "/scope/rules", `{"action":"include","host":"target\\.test","path":"/api(/.*)?"}`); response.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", response.Code, response.Body.String())
 		}

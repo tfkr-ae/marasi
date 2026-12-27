@@ -59,9 +59,8 @@ func TestH1Engine_CheckpointResponseHeadEdit(t *testing.T) {
 		const edited = "HTTP/1.1 200 OK\r\nx-second: 2\r\nx-first: 1\r\nx-added: 3\r\ncontent-length: 2\r\n\r\nok"
 		origin := newBodyOrigin(t, "HTTP/1.1 200 OK\r\nX-First: 1\r\nX-Second: 2\r\nContent-Length: 2\r\n\r\nok")
 		_, addr, captured := serveFramingProxy(t, func(proxy *Proxy) {
-			checkpoint := testExtensions["checkpoint"]
-			if err := proxy.WithOptions(WithExtension(&domain.Extension{
-				ID: checkpoint.ID, Name: checkpoint.Name, LuaContent: checkpoint.LuaContent, Enabled: true,
+			if err := proxy.WithOptions(WithCheckpoint(domain.CheckpointConfig{
+				Enabled: true, LuaContent: defaultTestCheckpointLua,
 			})); err != nil {
 				t.Fatalf("loading Checkpoint: %v", err)
 			}

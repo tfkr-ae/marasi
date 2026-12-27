@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/extensions"
 	marasiws "github.com/tfkr-ae/marasi/websocket"
 )
@@ -24,11 +23,11 @@ type hookCase struct {
 	function  string
 }
 
-// interruptibleHook gives ext a cancellable execution context and reports when Lua prints.
+// interruptibleHook registers an OnLog callback that reports when Lua prints,
+// and cleans up by cancelling ext's execution context.
 func interruptibleHook(t *testing.T, ext *extensions.Runtime) <-chan struct{} {
 	t.Helper()
-	ext.ExecutionContext, ext.CancelExecution = context.WithCancel(context.Background())
-	t.Cleanup(ext.CancelExecution)
+	t.Cleanup(ext.Cancel)
 	entered := make(chan struct{})
 	var once sync.Once
 	ext.OnLog = func(extensions.ExtensionLog) error {
@@ -92,7 +91,7 @@ func TestRequestModifiersFailClosedWhenInterrupted(t *testing.T) {
 		hookCase
 		modifier PairModifier
 	}{
-		{hookCase{"workshop", "processRequest"}, ExtensionsRequestModifier},
+		{hookCase{"workshop", "request"}, ExtensionsRequestModifier},
 		{hookCase{"checkpoint", "interceptRequest"}, CheckpointRequestModifier},
 	}
 	for _, tc := range modifiers {
@@ -113,10 +112,10 @@ func TestRequestModifiersFailClosedWhenInterrupted(t *testing.T) {
 					entered = interruptibleCheckpoint(t, cp)
 					cancelExec = cp.CancelExecution
 				} else {
-					updateExtension(t, proxy, tc.extension, "function "+tc.function+"(request) "+blockingHookBody+" end")
+					updateExtension(t, proxy, tc.extension, "return { "+tc.function+" = function(request) "+blockingHookBody+" end }")
 					ext, _ := proxy.GetExtension(tc.extension)
 					entered = interruptibleHook(t, ext)
-					cancelExec = ext.CancelExecution
+					cancelExec = ext.Cancel
 				}
 
 				reqCtx, cancelRequest := context.WithCancel(context.Background())
@@ -152,7 +151,11 @@ func TestRequestModifiersFailClosedWhenInterrupted(t *testing.T) {
 			defer origin.Close()
 
 			proxy := newTestProxy(t, testExtensions[tc.extension])
-			updateExtension(t, proxy, tc.extension, "function "+tc.function+`(request) error("boom") end`)
+			if tc.extension == "checkpoint" {
+				updateExtension(t, proxy, tc.extension, "function "+tc.function+`(request) error("boom") end`)
+			} else {
+				updateExtension(t, proxy, tc.extension, "return { "+tc.function+` = function(request) error("boom") end }`)
+			}
 			req := httptest.NewRequest(http.MethodGet, origin.URL, nil)
 
 			if err := runRequestModifier(proxy, tc.modifier, req); err != nil {
@@ -172,7 +175,7 @@ func TestResponseModifiersFailClosedWhenInterrupted(t *testing.T) {
 		hookCase
 		modifier PairModifier
 	}{
-		{hookCase{"workshop", "processResponse"}, ExtensionsResponseModifier},
+		{hookCase{"workshop", "response"}, ExtensionsResponseModifier},
 		{hookCase{"checkpoint", "interceptResponse"}, CheckpointResponseModifier},
 	}
 	for _, tc := range modifiers {
@@ -187,10 +190,10 @@ func TestResponseModifiersFailClosedWhenInterrupted(t *testing.T) {
 					entered = interruptibleCheckpoint(t, cp)
 					cancelExec = cp.CancelExecution
 				} else {
-					updateExtension(t, proxy, tc.extension, "function "+tc.function+"(response) "+blockingHookBody+" end")
+					updateExtension(t, proxy, tc.extension, "return { "+tc.function+" = function(response) "+blockingHookBody+" end }")
 					ext, _ := proxy.GetExtension(tc.extension)
 					entered = interruptibleHook(t, ext)
-					cancelExec = ext.CancelExecution
+					cancelExec = ext.Cancel
 				}
 
 				reqCtx, cancelRequest := context.WithCancel(context.Background())
@@ -219,7 +222,11 @@ func TestResponseModifiersFailClosedWhenInterrupted(t *testing.T) {
 
 		t.Run(tc.extension+" "+tc.function+" Lua error should still return the response", func(t *testing.T) {
 			proxy := newTestProxy(t, testExtensions[tc.extension])
-			updateExtension(t, proxy, tc.extension, "function "+tc.function+`(response) error("boom") end`)
+			if tc.extension == "checkpoint" {
+				updateExtension(t, proxy, tc.extension, "function "+tc.function+`(response) error("boom") end`)
+			} else {
+				updateExtension(t, proxy, tc.extension, "return { "+tc.function+` = function(response) error("boom") end }`)
+			}
 			res := testResponse("held")
 			res.Request = httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
 
@@ -238,7 +245,7 @@ func TestWebSocketHooksFailClosedWhenInterrupted(t *testing.T) {
 		hookCase
 		run func(*Proxy, *marasiws.Message)
 	}{
-		{hookCase{"workshop", "processWebSocketMessage"}, processWebSocketMessageExtensions},
+		{hookCase{"workshop", "ws_message"}, processWebSocketMessageExtensions},
 		{hookCase{"checkpoint", "interceptWebSocketMessage"}, func(proxy *Proxy, message *marasiws.Message) {
 			shouldInterceptWebSocketMessage(proxy, message)
 		}},
@@ -249,23 +256,17 @@ func TestWebSocketHooksFailClosedWhenInterrupted(t *testing.T) {
 			var entered <-chan struct{}
 			var cancelExec context.CancelFunc
 			if tc.extension == "checkpoint" {
-				proxy = newTestProxy(t, &domain.Extension{
-					ID:         testExtensions[tc.extension].ID,
-					Name:       tc.extension,
-					LuaContent: "function " + tc.function + "(message) " + blockingCheckpointBody + " end",
-				})
+				proxy = newTestProxy(t, testExtensions["checkpoint"])
+				updateExtension(t, proxy, "checkpoint", "function "+tc.function+"(message) "+blockingCheckpointBody+" end")
 				cp := proxy.CheckpointRuntime()
 				entered = interruptibleCheckpoint(t, cp)
 				cancelExec = cp.CancelExecution
 			} else {
-				proxy = newTestProxy(t, &domain.Extension{
-					ID:         testExtensions[tc.extension].ID,
-					Name:       tc.extension,
-					LuaContent: "function " + tc.function + "(message) " + blockingHookBody + " end",
-				})
+				proxy = newTestProxy(t, testExtensions["workshop"])
+				updateExtension(t, proxy, tc.extension, "return { "+tc.function+" = function(message) "+blockingHookBody+" end }")
 				ext, _ := proxy.GetExtension(tc.extension)
 				entered = interruptibleHook(t, ext)
-				cancelExec = ext.CancelExecution
+				cancelExec = ext.Cancel
 			}
 
 			message := &marasiws.Message{}
@@ -282,11 +283,14 @@ func TestWebSocketHooksFailClosedWhenInterrupted(t *testing.T) {
 		})
 
 		t.Run(tc.extension+" "+tc.function+" Lua error should not drop the message", func(t *testing.T) {
-			proxy := newTestProxy(t, &domain.Extension{
-				ID:         testExtensions[tc.extension].ID,
-				Name:       tc.extension,
-				LuaContent: "function " + tc.function + `(message) error("boom") end`,
-			})
+			var proxy *Proxy
+			if tc.extension == "checkpoint" {
+				proxy = newTestProxy(t, testExtensions["checkpoint"])
+				updateExtension(t, proxy, "checkpoint", "function "+tc.function+`(message) error("boom") end`)
+			} else {
+				proxy = newTestProxy(t, newTestPackagedExtension(t, testExtensions["workshop"].ID, "workshop",
+					"return { "+tc.function+` = function(message) error("boom") end }`))
+			}
 
 			message := &marasiws.Message{}
 			tc.run(proxy, message)

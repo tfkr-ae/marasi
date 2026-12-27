@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Shopify/go-lua"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/scope"
 )
@@ -32,15 +31,12 @@ func TestMarasiLog(t *testing.T) {
 			return nil
 		}
 
-		luaCode := `marasi:log("hello from lua", "WARN")`
-		err := ext.ExecuteLua(luaCode)
-		if err != nil {
+		if _, err := evalInVM(ext, VMRoutes, `marasi:log("hello from lua", "WARN")`); err != nil {
 			t.Fatalf("executing lua: %v", err)
 		}
 
 		if capturedLog == nil {
-			t.Errorf("wanted:\nlog called\ngot:\nnil")
-			return
+			t.Fatal("wanted:\nlog called\ngot:\nnil")
 		}
 
 		if capturedLog.Message != "hello from lua" {
@@ -52,8 +48,7 @@ func TestMarasiLog(t *testing.T) {
 		}
 
 		if capturedLog.ExtensionID == nil {
-			t.Errorf("wanted:\nextension ID set\ngot:\nnil")
-			return
+			t.Fatal("wanted:\nextension ID set\ngot:\nnil")
 		}
 
 		if *capturedLog.ExtensionID != ext.Data.ID {
@@ -70,8 +65,7 @@ func TestMarasiLog(t *testing.T) {
 			return nil
 		}
 
-		err := ext.ExecuteLua(`marasi:log("default level check")`)
-		if err != nil {
+		if _, err := evalInVM(ext, VMRoutes, `marasi:log("default level check")`); err != nil {
 			t.Fatalf("executing lua: %v", err)
 		}
 
@@ -87,19 +81,17 @@ func TestMarasiLog(t *testing.T) {
 			return errors.New("log write failed")
 		}
 
-		luaCode := `
+		result, err := evalInVM(ext, VMRoutes, `
 			local ok, res = pcall(marasi.log, marasi, "fail", "INFO")
 			if ok then
 				return "expected error"
 			end
 			return res
-		`
-		err := ext.ExecuteLua(luaCode)
+		`)
 		if err != nil {
 			t.Fatalf("executing lua: %v", err)
 		}
 
-		result := GoValue(ext.LuaState, -1)
 		errStr, ok := result.(string)
 		if !ok {
 			t.Fatalf("wanted:\nstring error\ngot:\n%T", result)
@@ -111,55 +103,15 @@ func TestMarasiLog(t *testing.T) {
 	})
 }
 
-func TestMarasiConfig(t *testing.T) {
-	t.Run("marasi:config should return config directory path", func(t *testing.T) {
-		ext, mockProxy := setupTestExtension(t, "")
-
-		want := "/custom/config/marasi"
-		mockProxy.GetConfigDirFunc = func() (string, error) {
-			return want, nil
-		}
-
-		err := ext.ExecuteLua(`return marasi:config()`)
-		if err != nil {
-			t.Fatalf("executing lua: %v", err)
-		}
-
-		got := GoValue(ext.LuaState, -1)
-		if got != want {
-			t.Errorf("wanted:\n%q\ngot:\n%v", want, got)
-		}
-	})
-
-	t.Run("marasi:config should return empty string on error", func(t *testing.T) {
-		ext, mockProxy := setupTestExtension(t, "")
-
-		mockProxy.GetConfigDirFunc = func() (string, error) {
-			return "", errors.New("config error")
-		}
-
-		err := ext.ExecuteLua(`return marasi:config()`)
-		if err != nil {
-			t.Fatalf("executing lua: %v", err)
-		}
-
-		got := GoValue(ext.LuaState, -1)
-		if got != "" {
-			t.Errorf("wanted:\nempty string\ngot:\n%v", got)
-		}
-	})
-}
-
-func TestMarasiBuilder(t *testing.T) {
-	t.Run("marasi:builder() should return a new empty RequestBuilder", func(t *testing.T) {
+func TestMarasiRequestBuilder(t *testing.T) {
+	t.Run("should return a new empty RequestBuilder from marasi:request_builder()", func(t *testing.T) {
 		ext, _ := setupTestExtension(t, "")
 
-		err := ext.ExecuteLua(`return marasi:builder()`)
+		got, err := evalInVM(ext, VMRoutes, `return marasi:request_builder()`)
 		if err != nil {
 			t.Fatalf("executing lua: %v", err)
 		}
 
-		got := GoValue(ext.LuaState, -1)
 		builder, ok := got.(*RequestBuilder)
 		if !ok {
 			t.Fatalf("\nwanted:\n*RequestBuilder\ngot:\n%T", got)
@@ -174,7 +126,6 @@ func TestMarasiBuilder(t *testing.T) {
 		if builder.url.String() != "" {
 			t.Errorf("\nwanted:\nempty url\ngot:\n%q", builder.url.String())
 		}
-
 		if len(builder.headers) != 0 {
 			t.Errorf("\nwanted:\n0 headers\ngot:\n%d", len(builder.headers))
 		}
@@ -186,7 +137,7 @@ func TestMarasiBuilder(t *testing.T) {
 		}
 	})
 
-	t.Run("marasi:builder(req) should initialize builder from request", func(t *testing.T) {
+	t.Run("should initialize builder from request with marasi:request_builder(req)", func(t *testing.T) {
 		ext, _ := setupTestExtension(t, "")
 
 		bodyContent := `{"marasi":"app"}`
@@ -194,16 +145,13 @@ func TestMarasiBuilder(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Add("X-Custom", "Marasi")
 
-		ext.LuaState.PushUserData(&Request{Request: req})
-		lua.SetMetaTableNamed(ext.LuaState, "req")
-		ext.LuaState.SetGlobal("test_req")
+		setVMGlobal(ext, VMHooks, "test_req", "req", &Request{Request: req})
 
-		err := ext.ExecuteLua(`return marasi:builder(test_req)`)
+		got, err := evalInVM(ext, VMHooks, `return marasi:request_builder(test_req)`)
 		if err != nil {
 			t.Fatalf("executing lua: %v", err)
 		}
 
-		got := GoValue(ext.LuaState, -1)
 		builder, ok := got.(*RequestBuilder)
 		if !ok {
 			t.Fatalf("\nwanted:\n*RequestBuilder\ngot:\n%T", got)
@@ -212,40 +160,34 @@ func TestMarasiBuilder(t *testing.T) {
 		if builder.method != "POST" {
 			t.Errorf("\nwanted:\nPOST\ngot:\n%q", builder.method)
 		}
-
 		if builder.url.String() != "https://marasi.app/test" {
 			t.Errorf("\nwanted:\nhttps://marasi.app/test\ngot:\n%q", builder.url.String())
 		}
-
 		if builder.body != bodyContent {
 			t.Errorf("\nwanted:\n%q\ngot:\n%q", bodyContent, builder.body)
 		}
-
 		if !reflect.DeepEqual(builder.headers, req.Header) {
 			t.Errorf("\nwanted:\n%v\ngot:\n%v", req.Header, builder.headers)
 		}
-
 		if !reflect.DeepEqual(builder.cookies, req.Cookies()) {
 			t.Errorf("\nwanted:\n%v\ngot:\n%v", req.Cookies(), builder.cookies)
 		}
 	})
 
-	t.Run("marasi:builder() should error with invalid arguments", func(t *testing.T) {
+	t.Run("should error with invalid arguments to marasi:request_builder()", func(t *testing.T) {
 		ext, _ := setupTestExtension(t, "")
 
-		luaCode := `
-			local ok, res = pcall(marasi.builder, marasi, "not-a-request-object")
+		result, err := evalInVM(ext, VMRoutes, `
+			local ok, res = pcall(marasi.request_builder, marasi, "not-a-request-object")
 			if ok then
 				return "expected error"
 			end
 			return res
-		`
-		err := ext.ExecuteLua(luaCode)
+		`)
 		if err != nil {
 			t.Fatalf("executing lua: %v", err)
 		}
 
-		result := GoValue(ext.LuaState, -1)
 		errStr, ok := result.(string)
 		if !ok {
 			t.Fatalf("\nwanted:\nstring error\ngot:\n%T", result)
@@ -266,44 +208,32 @@ func TestMarasiScope(t *testing.T) {
 			return want, nil
 		}
 
-		script := `
-			return marasi:scope()
-		`
-		err := ext.ExecuteLua(script)
+		got, err := evalInVM(ext, VMRoutes, `return marasi:scope()`)
 		if err != nil {
 			t.Fatalf("executing lua: %v", err)
 		}
-
-		got := GoValue(ext.LuaState, -1)
-		if got == nil {
-			t.Errorf("wanted:\nscope object\ngot:\nnil")
-		}
-
 		if got != want {
 			t.Errorf("wanted:\n%v\ngot:\n%v", want, got)
 		}
 	})
 
-	t.Run("marasi:scope() should return nil and log error if GetScope fails", func(t *testing.T) {
+	t.Run("should raise error from marasi:scope() if GetScope fails", func(t *testing.T) {
 		ext, mockProxy := setupTestExtension(t, "")
 
 		mockProxy.GetScopeFunc = func() (*scope.Store, error) {
 			return nil, errors.New("scope error")
 		}
 
-		script := `
+		result, err := evalInVM(ext, VMRoutes, `
 			local ok, res = pcall(marasi.scope, marasi)
 			if ok then
 				return "expected error"
 			end
 			return res
-		`
-		err := ext.ExecuteLua(script)
+		`)
 		if err != nil {
 			t.Fatalf("executing lua: %v", err)
 		}
-
-		result := GoValue(ext.LuaState, -1)
 
 		errStr, ok := result.(string)
 		if !ok {

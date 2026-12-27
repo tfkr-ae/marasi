@@ -682,7 +682,7 @@ func TestProxy_LaunchStoresItsRequest(t *testing.T) {
 	t.Run("should store a launch cancelled inside a request hook as launched", func(t *testing.T) {
 		h := startLaunchHarness(t)
 		origin := startLaunchOrigin(t)
-		workshop := h.blockingWorkshop(t, `function processRequest(request) print("entered") while true do end end`)
+		workshop := h.blockingWorkshop(t, `return { request = function(request) if request:path() == "/probe" then return end print("entered") while true do end end }`)
 		entered := make(chan struct{})
 		var once sync.Once
 		workshop.OnLog = func(extensions.ExtensionLog) error {
@@ -696,7 +696,7 @@ func TestProxy_LaunchStoresItsRequest(t *testing.T) {
 		select {
 		case <-entered:
 		case <-time.After(5 * time.Second):
-			t.Fatal("processRequest did not enter Lua")
+			t.Fatal("request hook did not enter Lua")
 		}
 
 		if _, err := h.proxy.CancelLaunch(id); err != nil {
@@ -708,8 +708,8 @@ func TestProxy_LaunchStoresItsRequest(t *testing.T) {
 			t.Fatalf("\nwanted:\n%+v\ngot:\n%+v", want, got)
 		}
 		h.assertStoredAsLaunched(t, id, "/hooked", map[string]any{"status": "cancelled"})
-		// Running Lua again proves the hook has returned, so it can no longer send.
-		if err := workshop.ExecuteLua("probe = true"); err != nil {
+		// Running the request hook again proves the previous hook has returned, so it can no longer send.
+		if err := workshop.CallRequestHandler(&extensions.Request{Request: httptest.NewRequest(http.MethodGet, "http://example.com/probe", nil)}); err != nil {
 			t.Fatalf("running Lua after the hook: %v", err)
 		}
 		select {
@@ -722,7 +722,7 @@ func TestProxy_LaunchStoresItsRequest(t *testing.T) {
 	t.Run("should fail a launch dropped by an extension with dropped and store it as launched", func(t *testing.T) {
 		h := startLaunchHarness(t)
 		origin := startLaunchOrigin(t)
-		h.blockingWorkshop(t, `function processRequest(request) request:drop() end`)
+		h.blockingWorkshop(t, `return { request = function(request) request:drop() end }`)
 
 		id, err := h.proxy.Launch(rawGet(origin.Server, "/dropped"), h.launchpadID.String(), false)
 		if err != nil {
@@ -747,13 +747,7 @@ func TestProxy_LaunchStoresItsRequest(t *testing.T) {
 		if err := h.proxy.Scope.SetDefault(domain.ScopeOut); err != nil {
 			t.Fatal(err)
 		}
-		marker, ok := h.proxy.GetExtension("workshop")
-		if !ok {
-			t.Fatal("getting workshop extension")
-		}
-		if err := marker.ExecuteLua(`function processRequest(request) request:set_metadata({pipeline = "ran"}) end`); err != nil {
-			t.Fatalf("updating workshop: %v", err)
-		}
+		updateExtension(t, h.proxy, "workshop", `return { request = function(request) request:set_metadata({pipeline = "ran"}) end }`)
 
 		id, err := h.proxy.Launch(rawGet(origin.Server, "/outside"), h.launchpadID.String(), false)
 		if err != nil {
@@ -769,7 +763,7 @@ func TestProxy_LaunchStoresItsRequest(t *testing.T) {
 		if err != nil {
 			t.Fatalf("getting pair: %v", err)
 		}
-		if got := row.Metadata["workshop"]; !reflect.DeepEqual(got, map[string]any{"pipeline": "ran"}) || row.Response.StatusCode != http.StatusOK {
+		if got := row.Metadata["tfkr/workshop"]; !reflect.DeepEqual(got, map[string]any{"pipeline": "ran"}) || row.Response.StatusCode != http.StatusOK {
 			t.Fatalf("\nwanted:\npipeline ran and response stored\ngot:\n%v %d", row.Metadata, row.Response.StatusCode)
 		}
 	})
@@ -777,7 +771,7 @@ func TestProxy_LaunchStoresItsRequest(t *testing.T) {
 	t.Run("should fail a launch whose response an extension drops with dropped", func(t *testing.T) {
 		h := startLaunchHarness(t)
 		origin := startLaunchOrigin(t)
-		updateExtension(t, h.proxy, "workshop", `function processResponse(response) response:drop() end`)
+		updateExtension(t, h.proxy, "workshop", `return { response = function(response) response:drop() end }`)
 
 		id, err := h.proxy.Launch(rawGet(origin.Server, "/response-dropped"), h.launchpadID.String(), false)
 		if err != nil {
@@ -868,19 +862,16 @@ func TestProxy_LaunchReadableWhileItsOutcomeIsStored(t *testing.T) {
 	})
 }
 
-// blockingWorkshop loads script into the workshop extension. Cleanup cancels
-// the runtime, so a hook that never returns cannot block proxy.Close.
+// blockingWorkshop installs or updates a packaged test extension named workshop.
+// Cleanup cancels the runtime, so a hook that never returns cannot block proxy.Close.
 func (h *launchHarness) blockingWorkshop(t *testing.T, script string) *extensions.Runtime {
 	t.Helper()
+	updateExtension(t, h.proxy, "workshop", script)
 	workshop, ok := h.proxy.GetExtension("workshop")
 	if !ok {
 		t.Fatal("getting workshop extension")
 	}
-	if err := workshop.ExecuteLua(script); err != nil {
-		t.Fatalf("updating workshop: %v", err)
-	}
-	workshop.ExecutionContext, workshop.CancelExecution = context.WithCancel(context.Background())
-	t.Cleanup(workshop.CancelExecution)
+	t.Cleanup(workshop.Cancel)
 	return workshop
 }
 

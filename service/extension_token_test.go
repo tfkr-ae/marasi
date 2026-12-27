@@ -721,10 +721,12 @@ func TestExtensionTokenInvalidationAndPostAdmission(t *testing.T) {
 			t.Fatalf("GET ext with new permission token: %d %s", resp.Code, resp.Body.String())
 		}
 
-		// 5) Legacy DELETE /extension/{id} refuses packaged extensions with 409 extension_packaged,
+		// 5) Removed legacy DELETE /extension/{id} returns 404,
 		// while DELETE /extensions/{id} immediately invalidates the token.
 		legacyDelResp := requestControlAPIWithHeaders(server, http.MethodDelete, "/extension/"+extID, "", map[string]string{"X-Marasi-Extension-Token": tokV2Subset})
-		assertControlAPIError(t, legacyDelResp, http.StatusConflict, "extension_packaged")
+		if legacyDelResp.Code != http.StatusNotFound {
+			t.Fatalf("\nwanted:\n404 on removed legacy DELETE /extension/{id}\ngot:\n%d %s", legacyDelResp.Code, legacyDelResp.Body.String())
+		}
 
 		delResp := requestControlAPIWithHeaders(server, http.MethodDelete, "/extensions/"+extID, "", map[string]string{"X-Marasi-Extension-Token": tokV2Subset})
 		if delResp.Code != http.StatusOK {

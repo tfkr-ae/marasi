@@ -101,13 +101,13 @@ func TestH2Engine_CompressedEventStream(t *testing.T) {
 
 	t.Run("should show a hook each event decoded and send its edit to the client compressed again", func(t *testing.T) {
 		origin := newH2TestOrigin(t)
-		addr, captured, ca := serveH1EngineMITMProxy(t, withStreamExtension(t, "rewriter", `
-			function processStreamMessage(message)
+		addr, captured, ca := serveH1EngineMITMProxy(t, withStreamExtension(t, "rewriter", `return {
+			stream_message = function(message)
 				if message:payload() == "data: first\n\n" then
 					message:set_payload("data: edited\n\n")
 				end
-			end
-		`))
+			end,
+		}`))
 		client, _ := dialH2(t, addr, origin.addr, "127.0.0.1", ca, "h2")
 		upstream := origin.accept(t)
 		client.headers(1, true, ":method", "GET", ":scheme", "https", ":authority", origin.addr, ":path", "/events")
