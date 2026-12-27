@@ -88,6 +88,10 @@ type GUI struct {
 func WithGUI(gui GUI) func(*Runtime) error {
 	return func(extension *Runtime) error {
 		l := extension.LuaState
+		if l == nil {
+			// Packaged Dual-VM extensions do not expose legacy marasi.gui.
+			return nil
+		}
 		l.Global("marasi")
 		defer l.Pop(1)
 		if !l.IsTable(-1) {

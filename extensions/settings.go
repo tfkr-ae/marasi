@@ -9,10 +9,10 @@ import (
 )
 
 func registerSettingsLibrary(extension *Runtime, proxy ProxyService) {
-	l := extension.LuaState
+	l := extension.regLuaState()
 	l.Global("marasi")
 
-	extension.newLibrary("marasi.settings", settingsLibrary(proxy))
+	extension.newLibrary("marasi.settings", settingsLibrary(extension, proxy))
 
 	l.SetField(-2, "settings")
 
@@ -22,7 +22,7 @@ func registerSettingsLibrary(extension *Runtime, proxy ProxyService) {
 // settingsLibrary returns a list of Lua functions for managing extension
 // settings. These functions are available under the `marasi.settings` table
 // in Lua scripts.
-func settingsLibrary(proxy ProxyService) []APIFunction {
+func settingsLibrary(extension *Runtime, proxy ProxyService) []APIFunction {
 	return []APIFunction{
 		{Name: "get", Signature: "() -> table", Summary: "Returns the settings for the current extension.", VM: VMRoutes, Effect: EffectRead, Function: func(l *lua.State) int {
 			repo, err := proxy.GetExtensionRepo()
@@ -31,7 +31,7 @@ func settingsLibrary(proxy ProxyService) []APIFunction {
 				return 0
 			}
 
-			extID := GetExtensionID(l)
+			extID := extension.currentInstallationID(l)
 			if extID == uuid.Nil {
 				lua.Errorf(l, "extension ID is nil")
 				return 0
@@ -63,7 +63,7 @@ func settingsLibrary(proxy ProxyService) []APIFunction {
 				return 0
 			}
 
-			extID := GetExtensionID(l)
+			extID := extension.currentInstallationID(l)
 			if extID == uuid.Nil {
 				lua.Errorf(l, "extension ID is nil")
 				return 0

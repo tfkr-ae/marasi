@@ -48,7 +48,7 @@ func deepExpand(v any) any {
 }
 
 func registerEncodingLibrary(extension *Runtime) {
-	l := extension.LuaState
+	l := extension.regLuaState()
 	l.Global("marasi")
 
 	l.NewTable()

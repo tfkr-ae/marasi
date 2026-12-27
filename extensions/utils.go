@@ -10,7 +10,7 @@ import (
 )
 
 func registerUtilsLibrary(extension *Runtime) {
-	l := extension.LuaState
+	l := extension.regLuaState()
 	l.Global("marasi")
 
 	extension.newLibrary("marasi.utils", utilsLibrary(extension))
@@ -20,7 +20,7 @@ func registerUtilsLibrary(extension *Runtime) {
 }
 
 func registerPureUtilsLibrary(extension *Runtime) {
-	l := extension.LuaState
+	l := extension.regLuaState()
 	l.Global("marasi")
 
 	extension.newLibrary("marasi.utils", pureUtilsLibrary())
@@ -91,12 +91,13 @@ func utilsLibrary(extension *Runtime) []APIFunction {
 			limit := lua.OptInteger(l, 3, 60000)
 
 			if milliseconds < limit {
+				ctx := extension.currentContext(l)
 				timer := time.NewTimer(time.Duration(milliseconds) * time.Millisecond)
 				defer timer.Stop()
 				select {
 				case <-timer.C:
-				case <-extension.executionContext.Done():
-					lua.Errorf(l, "extension execution: %s", extension.executionContext.Err().Error())
+				case <-ctx.Done():
+					lua.Errorf(l, "extension execution: %s", ctx.Err().Error())
 				}
 			}
 			return 0

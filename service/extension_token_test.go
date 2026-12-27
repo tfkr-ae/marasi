@@ -68,8 +68,8 @@ func TestExtensionTokenExposure(t *testing.T) {
 		// Install a package with unsorted permissions in manifest.json.
 		zipV1 := buildExtensionZip(t, map[string]string{
 			"manifest.json": `{"id":"tfkr/tokexp","name":"TokExp","version":"1.0.0","permissions":["traffic:read","hooks:read"]}`,
-			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
-			"hooks.lua":     `function processRequest(req) end`,
+			"index.json":    `{"hooks":["request"],"routes":{}}`,
+			"hooks.lua":     `return { request = function(req) end }`,
 		})
 		installResp := requestControlAPIBytes(server, http.MethodPost, "/extensions", zipV1, map[string]string{"Content-Type": "application/zip"})
 		if installResp.Code != http.StatusOK {
@@ -277,8 +277,9 @@ func TestExtensionTokenOnExtensionRoutes(t *testing.T) {
 		// Install v1 in library and project, then approve so it gets a live extension_token.
 		zipV1 := buildExtensionZip(t, map[string]string{
 			"manifest.json": `{"id":"tfkr/tokroute","name":"TokRoute","version":"1.0.0","permissions":["hooks:read"]}`,
-			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
-			"hooks.lua":     `called = 0; function ping() called = called + 1 end; function processRequest(req) end`,
+			"index.json":    `{"hooks":["request"],"routes":{"ping":{}}}`,
+			"hooks.lua":     `return { request = function(req) end }`,
+			"routes.lua":    `return { ping = function() return { ok = true } end }`,
 		})
 		if resp := requestControlAPIBytes(server, http.MethodPost, "/extensions/library", zipV1, map[string]string{"Content-Type": "application/zip"}); resp.Code != http.StatusOK {
 			t.Fatalf("library install v1: %d %s", resp.Code, resp.Body.String())
@@ -339,8 +340,8 @@ func TestExtensionTokenOnExtensionRoutes(t *testing.T) {
 		if resp := requestControlAPIWithHeaders(server, http.MethodPost, "/extensions/"+installed.ID.String()+"/update-from-library", `{}`, validHeaders); resp.Code != http.StatusOK {
 			t.Fatalf("update-from-library (same digest) with matching token: %d %s", resp.Code, resp.Body.String())
 		}
-		if resp := requestControlAPIWithHeaders(server, http.MethodPost, "/extension/"+installed.ID.String()+"/call", `{"function":"ping"}`, validHeaders); resp.Code != http.StatusOK {
-			t.Fatalf("POST /extension/{id}/call with matching token: %d %s", resp.Code, resp.Body.String())
+		if resp := requestControlAPIWithHeaders(server, http.MethodPost, "/extensions/"+installed.ID.String()+"/fn/ping", `{}`, validHeaders); resp.Code != http.StatusOK {
+			t.Fatalf("POST /extensions/{id}/fn/ping with matching token: %d %s", resp.Code, resp.Body.String())
 		}
 
 		// Mismatched / malformed / empty / duplicate tokens fail 409 extension_changed BEFORE executing work.
@@ -580,8 +581,8 @@ func TestExtensionTokenInvalidationAndPostAdmission(t *testing.T) {
 		// Install v1 into library and project, then approve.
 		zipV1 := buildExtensionZip(t, map[string]string{
 			"manifest.json": `{"id":"tfkr/inv","name":"Inv","version":"1.0.0","permissions":["hooks:read"]}`,
-			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
-			"hooks.lua":     `function processRequest(req) end`,
+			"index.json":    `{"hooks":["request"],"routes":{}}`,
+			"hooks.lua":     `return { request = function(req) end }`,
 		})
 		if resp := requestControlAPIBytes(server, http.MethodPost, "/extensions/library", zipV1, map[string]string{"Content-Type": "application/zip"}); resp.Code != http.StatusOK {
 			t.Fatalf("library install v1: %d %s", resp.Code, resp.Body.String())
@@ -637,8 +638,8 @@ func TestExtensionTokenInvalidationAndPostAdmission(t *testing.T) {
 		// 2) Update from library to v2 immediately invalidates tokV1 (and approving v2 yields a distinct tokV2).
 		zipV2 := buildExtensionZip(t, map[string]string{
 			"manifest.json": `{"id":"tfkr/inv","name":"Inv","version":"2.0.0","permissions":["hooks:read","traffic:read"]}`,
-			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
-			"hooks.lua":     `function processRequest(req) req:headers():set("X-V", "2") end`,
+			"index.json":    `{"hooks":["request"],"routes":{}}`,
+			"hooks.lua":     `return { request = function(req) req:headers():set("X-V", "2") end }`,
 		})
 		if resp := requestControlAPIBytes(server, http.MethodPost, "/extensions/library", zipV2, map[string]string{"Content-Type": "application/zip"}); resp.Code != http.StatusOK {
 			t.Fatalf("library install v2: %d %s", resp.Code, resp.Body.String())

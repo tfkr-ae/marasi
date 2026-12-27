@@ -191,8 +191,8 @@ func TestExtensionOpenTrustQuarantineAndAutoInclude(t *testing.T) {
 
 		trustedZip := buildExtensionZip(t, map[string]string{
 			"manifest.json": `{"id":"tfkr/auto-trusted","name":"Auto Trusted","version":"1.0.0","permissions":["hooks:read"]}`,
-			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
-			"hooks.lua":     `function processRequest(req) end`,
+			"index.json":    `{"hooks":["request"],"routes":{}}`,
+			"hooks.lua":     `return { request = function(req) end }`,
 		})
 		trustedPkg, err := store.InstallLibraryPackageForAPILevel(context.Background(), trustedZip, APILevel)
 		if err != nil {
@@ -309,8 +309,8 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 		// Install v1 into library.
 		zipV1 := buildExtensionZip(t, map[string]string{
 			"manifest.json": `{"id":"tfkr/helper","name":"Helper","version":"1.0.0","description":"v1","author":"TFKR","permissions":["hooks:read","traffic:read"]}`,
-			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
-			"hooks.lua":     `function processRequest(req) req:headers():set("X-Helper", "v1") end`,
+			"index.json":    `{"hooks":["request"],"routes":{}}`,
+			"hooks.lua":     `return { request = function(req) req:headers():set("X-Helper", "v1") end }`,
 			"assets/app.js": `console.log("v1");`,
 		})
 		libResp := requestControlAPIBytes(server, http.MethodPost, "/extensions/library", zipV1, map[string]string{"Content-Type": "application/zip"})
@@ -406,8 +406,8 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 		// Replace package in library with v2 (different digest).
 		zipV2 := buildExtensionZip(t, map[string]string{
 			"manifest.json": `{"id":"tfkr/helper","name":"Helper","version":"2.0.0","description":"v2","author":"TFKR","permissions":["hooks:read","traffic:read","network"]}`,
-			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
-			"hooks.lua":     `function processRequest(req) req:headers():set("X-Helper", "v2") end`,
+			"index.json":    `{"hooks":["request"],"routes":{}}`,
+			"hooks.lua":     `return { request = function(req) req:headers():set("X-Helper", "v2") end }`,
 			"assets/app.js": `console.log("v2");`,
 		})
 		libV2Resp := requestControlAPIBytes(server, http.MethodPost, "/extensions/library", zipV2, map[string]string{"Content-Type": "application/zip"})
@@ -487,8 +487,8 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 		// Build a package, install & approve it in project A so its digest is trusted.
 		pkgZip := buildExtensionZip(t, map[string]string{
 			"manifest.json": `{"id":"tfkr/shared","name":"Shared Tool","version":"1.0.0","permissions":["hooks:read"]}`,
-			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
-			"hooks.lua":     `function processRequest(req) end`,
+			"index.json":    `{"hooks":["request"],"routes":{}}`,
+			"hooks.lua":     `return { request = function(req) end }`,
 		})
 		pkg, err := domain.ParseExtensionArchive(pkgZip)
 		if err != nil {
@@ -597,8 +597,8 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 		// Install and approve a package on Instance 1.
 		pkgZip := buildExtensionZip(t, map[string]string{
 			"manifest.json": `{"id":"tfkr/revocable","name":"Revocable","version":"1.0.0","permissions":["hooks:read"]}`,
-			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
-			"hooks.lua":     `function processRequest(req) end`,
+			"index.json":    `{"hooks":["request"],"routes":{}}`,
+			"hooks.lua":     `return { request = function(req) end }`,
 		})
 		inst1Resp := requestControlAPIBytes(server1, http.MethodPost, "/extensions", pkgZip, map[string]string{"Content-Type": "application/zip"})
 		if inst1Resp.Code != http.StatusOK {

@@ -15,7 +15,7 @@ import (
 const MaxStringOutputBytes = 1 << 20
 
 func registerStringsLibrary(extension *Runtime) {
-	l := extension.LuaState
+	l := extension.regLuaState()
 	l.Global("marasi")
 
 	extension.newLibrary("marasi.strings", stringsLibrary())
