@@ -569,6 +569,7 @@ func controlAPIError(operation, status string, body []byte) error {
 		Error    json.RawMessage `json:"error"`
 		Message  string          `json:"message"`
 		Position int             `json:"position"`
+		Revision int64           `json:"revision"`
 	}
 	var message string
 	if json.Unmarshal(body, &payload) == nil && json.Unmarshal(payload.Error, &message) == nil {
@@ -577,6 +578,9 @@ func controlAPIError(operation, status string, body []byte) error {
 		}
 		if payload.Message != "" {
 			return fmt.Errorf("%s: %s: %s", operation, message, payload.Message)
+		}
+		if payload.Revision > 0 {
+			return fmt.Errorf("%s: %s (current revision %d)", operation, message, payload.Revision)
 		}
 		return fmt.Errorf("%s: %s", operation, message)
 	}

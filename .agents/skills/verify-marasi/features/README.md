@@ -17,6 +17,7 @@ The primary surface is the `marasi` CLI. It controls a detached proxy service th
 | Background jobs | `jobs list`, `jobs rebuild` | [jobs](jobs.md) |
 | Dashboard counts | `dashboard` | [dashboard](dashboard.md) |
 | Client settings | `settings list`, `settings get`, `settings set`, `settings delete` | [settings](settings.md) |
+| Project documents | `document list`, `document get`, `document create`, `document update`, `document rename`, `document delete`, `document batch-get`, `document attachment list`, `document attachment add`, `document attachment get`, `document attachment download`, `document attachment delete` | [project documents](documents.md) |
 | Test case | `test-case create`, `test-case list`, `test-case list --full`, `test-case get`, `test-case list-requests`, `test-case update`, `test-case delete`, `test-case link`, `test-case unlink`, `test-case checklist` | [test case](test-case.md) |
 | Finding | `finding create`, `finding list`, `finding list --full`, `finding get`, `finding list-requests`, `finding update`, `finding delete`, `finding link`, `finding unlink` | [finding](finding.md) |
 | Artifact | `artifact upload`, `artifact list`, `artifact get`, `artifact download`, `artifact delete` | [artifact](artifact.md) |

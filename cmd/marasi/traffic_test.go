@@ -1275,6 +1275,7 @@ type controlRequest struct {
 	RawQuery    string
 	Body        string
 	ContentType string
+	Header      http.Header
 }
 
 type cannedControlRequest struct {
@@ -1332,6 +1333,7 @@ func startCannedControlAPIHandler(t *testing.T, configDir, name string, handle h
 		got.RawQuery = r.URL.RawQuery
 		got.Body = string(requestBody)
 		got.ContentType = r.Header.Get("Content-Type")
+		got.Header = r.Header.Clone()
 		got.history = append(got.history, got.controlRequest)
 		got.mu.Unlock()
 		handle(w, r)

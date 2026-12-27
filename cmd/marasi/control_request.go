@@ -30,12 +30,28 @@ func runControlRequestStatus(cmd *cobra.Command, method, path, operation string,
 	return sendControlRequest(cmd, method, path, operation, "application/json", requestBody, wantStatus)
 }
 
+// runControlRequestWithHeaders is runControlRequest with additional request
+// headers such as If-Match.
+func runControlRequestWithHeaders(cmd *cobra.Command, method, path, operation string, headers http.Header, body []byte) ([]byte, error) {
+	var requestBody io.Reader
+	if body != nil {
+		requestBody = bytes.NewReader(body)
+	}
+	return sendControlRequestWithHeaders(cmd, method, path, operation, "application/json", headers, requestBody, http.StatusOK)
+}
+
 // sendControlRequest is runControlRequestStatus for a body of any content
 // type, streamed from body rather than held in memory.
 func sendControlRequest(cmd *cobra.Command, method, path, operation, contentType string, body io.Reader, wantStatus int) ([]byte, error) {
+	return sendControlRequestWithHeaders(cmd, method, path, operation, contentType, nil, body, wantStatus)
+}
+
+// sendControlRequestWithHeaders is sendControlRequest with additional request
+// headers such as If-Match.
+func sendControlRequestWithHeaders(cmd *cobra.Command, method, path, operation, contentType string, headers http.Header, body io.Reader, wantStatus int) ([]byte, error) {
 	ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	response, err := callInstance(ctx, method, path, contentType, body)
+	response, err := callInstanceWithHeaders(ctx, method, path, contentType, headers, body)
 	if err != nil {
 		return nil, err
 	}
