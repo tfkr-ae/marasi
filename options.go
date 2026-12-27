@@ -47,6 +47,7 @@ type RepositoryProvider interface {
 	domain.StreamRepository
 	domain.ProtoSchemaRepository
 	domain.ScopeRepository
+	domain.DocumentRepository
 	io.Closer
 	// RefreshStatisticsIfDue refreshes the planner statistics when captures
 	// have marked them due (docs/adr/2026-10-14-traffic-lists-sort-by-any-ledger-column.md). The database writer calls it when idle.
@@ -454,6 +455,7 @@ func WithDefaultRepositories(repo RepositoryProvider) func(*Proxy) error {
 			WithWebSocketRepository(repo),
 			WithStreamRepository(repo),
 			WithProtoSchemaRepository(repo),
+			WithDocumentRepository(repo),
 			WithDBCloser(repo),
 		)
 	}
@@ -572,6 +574,14 @@ func WithProtoSchemaRepository(repo domain.ProtoSchemaRepository) func(*Proxy) e
 func WithStreamRepository(repo domain.StreamRepository) func(*Proxy) error {
 	return func(proxy *Proxy) error {
 		proxy.StreamRepo = repo
+		return nil
+	}
+}
+
+// WithDocumentRepository injects the document repository implementation.
+func WithDocumentRepository(repo domain.DocumentRepository) func(*Proxy) error {
+	return func(proxy *Proxy) error {
+		proxy.DocumentRepo = repo
 		return nil
 	}
 }

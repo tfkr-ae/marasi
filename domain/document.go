@@ -1,0 +1,220 @@
+package domain
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+)
+
+// Owner types for project documents.
+const (
+	DocumentOwnerClient    = "client"
+	DocumentOwnerExtension = "extension"
+)
+
+// Default limits for the project document store.
+const (
+	MaxDocumentKindBytes        = 256
+	MaxDocumentNameBytes        = 256
+	DefaultDocumentMaxBodyBytes = 5 << 20
+)
+
+// Sentinel errors returned by the project document store.
+var (
+	// ErrDocumentNotFound is returned when a document does not exist or belongs
+	// to a different owner.
+	ErrDocumentNotFound = errors.New("document not found")
+	// ErrInvalidDocument is returned when a document owner, field, or payload
+	// violates the document store validation rules.
+	ErrInvalidDocument = errors.New("invalid document")
+	// ErrDocumentTooLarge is returned when a document body exceeds the
+	// configured maximum byte size.
+	ErrDocumentTooLarge = errors.New("document body exceeds maximum size")
+	// ErrDocumentRevisionConflict is returned when an update or rename
+	// precondition does not match the document's current revision.
+	ErrDocumentRevisionConflict = errors.New("document revision conflict")
+)
+
+// DocumentRevisionConflictError reports an optimistic concurrency failure
+// together with the document's current revision.
+type DocumentRevisionConflictError struct {
+	CurrentRevision int64
+}
+
+func (e *DocumentRevisionConflictError) Error() string {
+	return fmt.Sprintf("document revision conflict: current revision is %d", e.CurrentRevision)
+}
+
+func (e *DocumentRevisionConflictError) Unwrap() error {
+	return ErrDocumentRevisionConflict
+}
+
+// DocumentOwner identifies who owns a document: either a client by client name
+// or an extension by installation UUID.
+type DocumentOwner struct {
+	Type string `json:"owner_type"`
+	ID   string `json:"owner_id"`
+}
+
+// DocumentMetadata holds the metadata fields of a stored project document
+// without its JSON body.
+type DocumentMetadata struct {
+	ID              uuid.UUID `json:"id"`
+	OwnerType       string    `json:"owner_type"`
+	OwnerID         string    `json:"owner_id"`
+	Kind            string    `json:"kind"`
+	Name            string    `json:"name"`
+	Revision        int64     `json:"revision"`
+	DataVersion     int64     `json:"data_version"`
+	BodySize        int64     `json:"body_size"`
+	AttachmentCount int64     `json:"attachment_count"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}
+
+// Document is a named, revisioned JSON record stored in the open project under
+// an owner and an immutable kind.
+type Document struct {
+	DocumentMetadata
+	Body json.RawMessage `json:"body"`
+}
+
+// DocumentCreate describes a new document to create under an owner.
+type DocumentCreate struct {
+	Kind        string
+	Name        string
+	Body        json.RawMessage
+	DataVersion *int64
+}
+
+// DocumentUpdate describes an update to an existing document. Body is required;
+// nil Name or DataVersion preserves the stored value; ExpectedRevision checks
+// the current revision atomically when non-nil.
+type DocumentUpdate struct {
+	Name             *string
+	Body             json.RawMessage
+	DataVersion      *int64
+	ExpectedRevision *int64
+}
+
+// DocumentRename describes a rename of an existing document without changing
+// its body. ExpectedRevision checks the current revision atomically when
+// non-nil.
+type DocumentRename struct {
+	Name             string
+	ExpectedRevision *int64
+}
+
+// ValidateDocumentOwner validates owner and returns its canonical form.
+// Extension owner IDs are normalized to canonical hyphenated UUID strings.
+func ValidateDocumentOwner(owner DocumentOwner) (DocumentOwner, error) {
+	switch owner.Type {
+	case DocumentOwnerClient:
+		if !clientNamePattern.MatchString(owner.ID) {
+			return DocumentOwner{}, fmt.Errorf("%w: client owner_id %q does not match %s", ErrInvalidDocument, owner.ID, clientNamePattern)
+		}
+		return owner, nil
+	case DocumentOwnerExtension:
+		parsed, err := uuid.Parse(owner.ID)
+		if err != nil {
+			return DocumentOwner{}, fmt.Errorf("%w: extension owner_id %q is not a valid UUID", ErrInvalidDocument, owner.ID)
+		}
+		return DocumentOwner{Type: DocumentOwnerExtension, ID: parsed.String()}, nil
+	default:
+		return DocumentOwner{}, fmt.Errorf("%w: owner_type %q must be %q or %q", ErrInvalidDocument, owner.Type, DocumentOwnerClient, DocumentOwnerExtension)
+	}
+}
+
+// ValidateWritableDocumentOwner validates owner and rejects the reserved
+// "marasi" client namespace with ErrReservedClient.
+func ValidateWritableDocumentOwner(owner DocumentOwner) (DocumentOwner, error) {
+	canonical, err := ValidateDocumentOwner(owner)
+	if err != nil {
+		return DocumentOwner{}, err
+	}
+	if canonical.Type == DocumentOwnerClient && canonical.ID == ReservedClient {
+		return DocumentOwner{}, fmt.Errorf("%w: %s", ErrReservedClient, canonical.ID)
+	}
+	return canonical, nil
+}
+
+// ValidateDocumentKind checks that kind is non-empty valid UTF-8 with no
+// leading/trailing whitespace, no control characters, and at most 256 bytes.
+func ValidateDocumentKind(kind string) error {
+	if kind == "" {
+		return fmt.Errorf("%w: kind is empty", ErrInvalidDocument)
+	}
+	if !utf8.ValidString(kind) {
+		return fmt.Errorf("%w: kind is not valid UTF-8", ErrInvalidDocument)
+	}
+	if strings.TrimSpace(kind) != kind {
+		return fmt.Errorf("%w: kind must not have leading or trailing whitespace", ErrInvalidDocument)
+	}
+	if len(kind) > MaxDocumentKindBytes {
+		return fmt.Errorf("%w: kind is longer than %d bytes", ErrInvalidDocument, MaxDocumentKindBytes)
+	}
+	for _, r := range kind {
+		if unicode.IsControl(r) {
+			return fmt.Errorf("%w: kind contains a control character", ErrInvalidDocument)
+		}
+	}
+	return nil
+}
+
+// ValidateDocumentName trims surrounding whitespace and checks that the name
+// is non-empty valid UTF-8 with no control characters and at most 256 bytes.
+func ValidateDocumentName(name string) (string, error) {
+	if !utf8.ValidString(name) {
+		return "", fmt.Errorf("%w: name is not valid UTF-8", ErrInvalidDocument)
+	}
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return "", fmt.Errorf("%w: name is empty", ErrInvalidDocument)
+	}
+	if len(trimmed) > MaxDocumentNameBytes {
+		return "", fmt.Errorf("%w: name is longer than %d bytes", ErrInvalidDocument, MaxDocumentNameBytes)
+	}
+	for _, r := range trimmed {
+		if unicode.IsControl(r) {
+			return "", fmt.Errorf("%w: name contains a control character", ErrInvalidDocument)
+		}
+	}
+	return trimmed, nil
+}
+
+// ValidateDocumentBody checks that body is non-empty valid JSON within maxBytes.
+func ValidateDocumentBody(body json.RawMessage, maxBytes int64) error {
+	if len(body) == 0 {
+		return fmt.Errorf("%w: body is required", ErrInvalidDocument)
+	}
+	if maxBytes > 0 && int64(len(body)) > maxBytes {
+		return fmt.Errorf("%w: body is %d bytes, limit is %d bytes", ErrDocumentTooLarge, len(body), maxBytes)
+	}
+	if !json.Valid(body) {
+		return fmt.Errorf("%w: body is not valid JSON", ErrInvalidDocument)
+	}
+	return nil
+}
+
+// ValidateDocumentDataVersion checks that version is at least 1.
+func ValidateDocumentDataVersion(version int64) error {
+	if version < 1 {
+		return fmt.Errorf("%w: data_version must be >= 1", ErrInvalidDocument)
+	}
+	return nil
+}
+
+// DocumentRepository defines persistence operations for project documents.
+type DocumentRepository interface {
+	CreateDocument(owner DocumentOwner, input DocumentCreate) (Document, error)
+	GetDocument(owner DocumentOwner, id uuid.UUID) (Document, error)
+	UpdateDocument(owner DocumentOwner, id uuid.UUID, input DocumentUpdate) (Document, error)
+	RenameDocument(owner DocumentOwner, id uuid.UUID, input DocumentRename) (DocumentMetadata, error)
+	DeleteDocument(owner DocumentOwner, id uuid.UUID) (DocumentMetadata, error)
+}

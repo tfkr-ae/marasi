@@ -1,0 +1,398 @@
+package db
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jmoiron/sqlx"
+	"github.com/tfkr-ae/marasi/domain"
+)
+
+var _ domain.DocumentRepository = (*Repository)(nil)
+
+// documentTimeLayout is fixed-width UTC RFC3339Nano (30 bytes, zero-padded
+// nanoseconds) so SQLite lexicographical ORDER BY updated_at DESC, id DESC and
+// keyset cursor comparisons match exact chronological order.
+const documentTimeLayout = "2006-01-02T15:04:05.000000000Z"
+
+type documentTimestamp struct {
+	time.Time
+}
+
+func (ts *documentTimestamp) Scan(src any) error {
+	switch v := src.(type) {
+	case time.Time:
+		ts.Time = v.UTC()
+		return nil
+	case string:
+		parsed, err := time.Parse(time.RFC3339Nano, v)
+		if err != nil {
+			return fmt.Errorf("parsing document timestamp %q: %w", v, err)
+		}
+		ts.Time = parsed.UTC()
+		return nil
+	case []byte:
+		parsed, err := time.Parse(time.RFC3339Nano, string(v))
+		if err != nil {
+			return fmt.Errorf("parsing document timestamp %q: %w", string(v), err)
+		}
+		ts.Time = parsed.UTC()
+		return nil
+	default:
+		return fmt.Errorf("unsupported document timestamp type %T", src)
+	}
+}
+
+type documentMetadataRow struct {
+	ID              uuid.UUID         `db:"id"`
+	OwnerType       string            `db:"owner_type"`
+	OwnerID         string            `db:"owner_id"`
+	Kind            string            `db:"kind"`
+	Name            string            `db:"name"`
+	Revision        int64             `db:"revision"`
+	DataVersion     int64             `db:"data_version"`
+	BodySize        int64             `db:"body_size"`
+	AttachmentCount int64             `db:"attachment_count"`
+	CreatedAt       documentTimestamp `db:"created_at"`
+	UpdatedAt       documentTimestamp `db:"updated_at"`
+}
+
+func (r documentMetadataRow) metadata() domain.DocumentMetadata {
+	return domain.DocumentMetadata{
+		ID:              r.ID,
+		OwnerType:       r.OwnerType,
+		OwnerID:         r.OwnerID,
+		Kind:            r.Kind,
+		Name:            r.Name,
+		Revision:        r.Revision,
+		DataVersion:     r.DataVersion,
+		BodySize:        r.BodySize,
+		AttachmentCount: r.AttachmentCount,
+		CreatedAt:       r.CreatedAt.Time,
+		UpdatedAt:       r.UpdatedAt.Time,
+	}
+}
+
+type documentRow struct {
+	documentMetadataRow
+	Body string `db:"body"`
+}
+
+func (r documentRow) document() domain.Document {
+	return domain.Document{
+		DocumentMetadata: r.documentMetadataRow.metadata(),
+		Body:             json.RawMessage(r.Body),
+	}
+}
+
+const selectDocumentMetadataColumns = `
+	d.id, d.owner_type, d.owner_id, d.kind, d.name,
+	d.revision, d.data_version, d.body_size,
+	(SELECT COUNT(*) FROM document_attachments a WHERE a.document_id = d.id) AS attachment_count,
+	d.created_at, d.updated_at`
+
+const selectDocumentColumns = selectDocumentMetadataColumns + `, d.body`
+
+func formatDocumentTime(t time.Time) string {
+	return t.UTC().Format(documentTimeLayout)
+}
+
+// CreateDocument stores a new document for owner at revision 1.
+func (repo *Repository) CreateDocument(owner domain.DocumentOwner, input domain.DocumentCreate) (domain.Document, error) {
+	canonicalOwner, err := domain.ValidateWritableDocumentOwner(owner)
+	if err != nil {
+		return domain.Document{}, err
+	}
+	if err := domain.ValidateDocumentKind(input.Kind); err != nil {
+		return domain.Document{}, err
+	}
+	name, err := domain.ValidateDocumentName(input.Name)
+	if err != nil {
+		return domain.Document{}, err
+	}
+	if err := domain.ValidateDocumentBody(input.Body, domain.DefaultDocumentMaxBodyBytes); err != nil {
+		return domain.Document{}, err
+	}
+	dataVersion := int64(1)
+	if input.DataVersion != nil {
+		if err := domain.ValidateDocumentDataVersion(*input.DataVersion); err != nil {
+			return domain.Document{}, err
+		}
+		dataVersion = *input.DataVersion
+	}
+
+	id, err := uuid.NewV7()
+	if err != nil {
+		return domain.Document{}, fmt.Errorf("generating document id: %w", err)
+	}
+	now := time.Now().UTC()
+	nowStr := formatDocumentTime(now)
+	bodySize := int64(len(input.Body))
+
+	err = repo.inTx(func(tx *sqlx.Tx) error {
+		_, err := tx.Exec(`
+			INSERT INTO documents (
+				id, owner_type, owner_id, kind, name, body, body_size,
+				revision, data_version, created_at, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+			id.String(), canonicalOwner.Type, canonicalOwner.ID, input.Kind, name,
+			string(input.Body), bodySize, dataVersion, nowStr, nowStr,
+		)
+		return err
+	})
+	if err != nil {
+		return domain.Document{}, fmt.Errorf("creating document: %w", err)
+	}
+
+	return domain.Document{
+		DocumentMetadata: domain.DocumentMetadata{
+			ID:              id,
+			OwnerType:       canonicalOwner.Type,
+			OwnerID:         canonicalOwner.ID,
+			Kind:            input.Kind,
+			Name:            name,
+			Revision:        1,
+			DataVersion:     dataVersion,
+			BodySize:        bodySize,
+			AttachmentCount: 0,
+			CreatedAt:       now,
+			UpdatedAt:       now,
+		},
+		Body: append(json.RawMessage(nil), input.Body...),
+	}, nil
+}
+
+// GetDocument fetches one document owned by owner, or ErrDocumentNotFound.
+func (repo *Repository) GetDocument(owner domain.DocumentOwner, id uuid.UUID) (domain.Document, error) {
+	canonicalOwner, err := domain.ValidateDocumentOwner(owner)
+	if err != nil {
+		return domain.Document{}, err
+	}
+	var row documentRow
+	err = repo.reader.Get(&row, `
+		SELECT `+selectDocumentColumns+`
+		FROM documents d
+		WHERE d.id = ? AND d.owner_type = ? AND d.owner_id = ?`,
+		id.String(), canonicalOwner.Type, canonicalOwner.ID,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.Document{}, domain.ErrDocumentNotFound
+	}
+	if err != nil {
+		return domain.Document{}, fmt.Errorf("getting document %s: %w", id, err)
+	}
+	return row.document(), nil
+}
+
+// UpdateDocument replaces a document's body (and optionally name and
+// data_version), incrementing revision atomically and honoring ExpectedRevision.
+func (repo *Repository) UpdateDocument(owner domain.DocumentOwner, id uuid.UUID, input domain.DocumentUpdate) (domain.Document, error) {
+	canonicalOwner, err := domain.ValidateWritableDocumentOwner(owner)
+	if err != nil {
+		return domain.Document{}, err
+	}
+	if err := domain.ValidateDocumentBody(input.Body, domain.DefaultDocumentMaxBodyBytes); err != nil {
+		return domain.Document{}, err
+	}
+	var nextName sql.NullString
+	if input.Name != nil {
+		trimmed, err := domain.ValidateDocumentName(*input.Name)
+		if err != nil {
+			return domain.Document{}, err
+		}
+		nextName = sql.NullString{String: trimmed, Valid: true}
+	}
+	var nextDataVersion sql.NullInt64
+	if input.DataVersion != nil {
+		if err := domain.ValidateDocumentDataVersion(*input.DataVersion); err != nil {
+			return domain.Document{}, err
+		}
+		nextDataVersion = sql.NullInt64{Int64: *input.DataVersion, Valid: true}
+	}
+
+	nowStr := formatDocumentTime(time.Now().UTC())
+	bodySize := int64(len(input.Body))
+
+	var row documentRow
+	err = repo.inTx(func(tx *sqlx.Tx) error {
+		var (
+			result sql.Result
+			err    error
+		)
+		if input.ExpectedRevision != nil {
+			result, err = tx.Exec(`
+				UPDATE documents
+				SET body = ?, body_size = ?,
+				    name = COALESCE(?, name),
+				    data_version = COALESCE(?, data_version),
+				    revision = revision + 1,
+				    updated_at = ?
+				WHERE id = ? AND owner_type = ? AND owner_id = ? AND revision = ?`,
+				string(input.Body), bodySize, nextName, nextDataVersion, nowStr,
+				id.String(), canonicalOwner.Type, canonicalOwner.ID, *input.ExpectedRevision,
+			)
+		} else {
+			result, err = tx.Exec(`
+				UPDATE documents
+				SET body = ?, body_size = ?,
+				    name = COALESCE(?, name),
+				    data_version = COALESCE(?, data_version),
+				    revision = revision + 1,
+				    updated_at = ?
+				WHERE id = ? AND owner_type = ? AND owner_id = ?`,
+				string(input.Body), bodySize, nextName, nextDataVersion, nowStr,
+				id.String(), canonicalOwner.Type, canonicalOwner.ID,
+			)
+		}
+		if err != nil {
+			return err
+		}
+		if err := checkDocumentUpdateRows(tx, result, canonicalOwner, id, input.ExpectedRevision); err != nil {
+			return err
+		}
+		return tx.Get(&row, `
+			SELECT `+selectDocumentColumns+`
+			FROM documents d
+			WHERE d.id = ? AND d.owner_type = ? AND d.owner_id = ?`,
+			id.String(), canonicalOwner.Type, canonicalOwner.ID,
+		)
+	})
+	if err != nil {
+		if isDomainDocumentError(err) {
+			return domain.Document{}, err
+		}
+		return domain.Document{}, fmt.Errorf("updating document %s: %w", id, err)
+	}
+	return row.document(), nil
+}
+
+// RenameDocument changes a document's name without touching its body,
+// incrementing revision atomically and honoring ExpectedRevision.
+func (repo *Repository) RenameDocument(owner domain.DocumentOwner, id uuid.UUID, input domain.DocumentRename) (domain.DocumentMetadata, error) {
+	canonicalOwner, err := domain.ValidateWritableDocumentOwner(owner)
+	if err != nil {
+		return domain.DocumentMetadata{}, err
+	}
+	name, err := domain.ValidateDocumentName(input.Name)
+	if err != nil {
+		return domain.DocumentMetadata{}, err
+	}
+	nowStr := formatDocumentTime(time.Now().UTC())
+
+	var row documentMetadataRow
+	err = repo.inTx(func(tx *sqlx.Tx) error {
+		var (
+			result sql.Result
+			err    error
+		)
+		if input.ExpectedRevision != nil {
+			result, err = tx.Exec(`
+				UPDATE documents
+				SET name = ?, revision = revision + 1, updated_at = ?
+				WHERE id = ? AND owner_type = ? AND owner_id = ? AND revision = ?`,
+				name, nowStr, id.String(), canonicalOwner.Type, canonicalOwner.ID, *input.ExpectedRevision,
+			)
+		} else {
+			result, err = tx.Exec(`
+				UPDATE documents
+				SET name = ?, revision = revision + 1, updated_at = ?
+				WHERE id = ? AND owner_type = ? AND owner_id = ?`,
+				name, nowStr, id.String(), canonicalOwner.Type, canonicalOwner.ID,
+			)
+		}
+		if err != nil {
+			return err
+		}
+		if err := checkDocumentUpdateRows(tx, result, canonicalOwner, id, input.ExpectedRevision); err != nil {
+			return err
+		}
+		return tx.Get(&row, `
+			SELECT `+selectDocumentMetadataColumns+`
+			FROM documents d
+			WHERE d.id = ? AND d.owner_type = ? AND d.owner_id = ?`,
+			id.String(), canonicalOwner.Type, canonicalOwner.ID,
+		)
+	})
+	if err != nil {
+		if isDomainDocumentError(err) {
+			return domain.DocumentMetadata{}, err
+		}
+		return domain.DocumentMetadata{}, fmt.Errorf("renaming document %s: %w", id, err)
+	}
+	return row.metadata(), nil
+}
+
+// DeleteDocument removes one document owned by owner (cascading attachments)
+// and returns its metadata for event publication.
+func (repo *Repository) DeleteDocument(owner domain.DocumentOwner, id uuid.UUID) (domain.DocumentMetadata, error) {
+	canonicalOwner, err := domain.ValidateWritableDocumentOwner(owner)
+	if err != nil {
+		return domain.DocumentMetadata{}, err
+	}
+	var row documentMetadataRow
+	err = repo.inTx(func(tx *sqlx.Tx) error {
+		err := tx.Get(&row, `
+			SELECT `+selectDocumentMetadataColumns+`
+			FROM documents d
+			WHERE d.id = ? AND d.owner_type = ? AND d.owner_id = ?`,
+			id.String(), canonicalOwner.Type, canonicalOwner.ID,
+		)
+		if errors.Is(err, sql.ErrNoRows) {
+			return domain.ErrDocumentNotFound
+		}
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(`
+			DELETE FROM documents
+			WHERE id = ? AND owner_type = ? AND owner_id = ?`,
+			id.String(), canonicalOwner.Type, canonicalOwner.ID,
+		)
+		return err
+	})
+	if err != nil {
+		if isDomainDocumentError(err) {
+			return domain.DocumentMetadata{}, err
+		}
+		return domain.DocumentMetadata{}, fmt.Errorf("deleting document %s: %w", id, err)
+	}
+	return row.metadata(), nil
+}
+
+func checkDocumentUpdateRows(tx *sqlx.Tx, result sql.Result, owner domain.DocumentOwner, id uuid.UUID, expectedRevision *int64) error {
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected > 0 {
+		return nil
+	}
+	if expectedRevision == nil {
+		return domain.ErrDocumentNotFound
+	}
+	var currentRevision int64
+	err = tx.Get(&currentRevision, `
+		SELECT revision FROM documents
+		WHERE id = ? AND owner_type = ? AND owner_id = ?`,
+		id.String(), owner.Type, owner.ID,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.ErrDocumentNotFound
+	}
+	if err != nil {
+		return err
+	}
+	return &domain.DocumentRevisionConflictError{CurrentRevision: currentRevision}
+}
+
+func isDomainDocumentError(err error) bool {
+	return errors.Is(err, domain.ErrDocumentNotFound) ||
+		errors.Is(err, domain.ErrInvalidDocument) ||
+		errors.Is(err, domain.ErrReservedClient) ||
+		errors.Is(err, domain.ErrDocumentTooLarge) ||
+		errors.Is(err, domain.ErrDocumentRevisionConflict)
+}

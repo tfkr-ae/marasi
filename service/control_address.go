@@ -638,7 +638,8 @@ func hostNamesBound(host string, bound net.IP) hostMatch {
 // keep; browsers cache a preflight per URL.
 const (
 	controlAllowedMethods  = "GET, POST, PUT, DELETE"
-	controlAllowedHeaders  = "Authorization, Content-Type"
+	controlAllowedHeaders  = "Authorization, Content-Type, If-Match"
+	controlExposedHeaders  = "ETag"
 	controlPreflightMaxAge = "600"
 )
 
@@ -662,6 +663,9 @@ func checkOrigin(w http.ResponseWriter, r *http.Request, access networkAccess) b
 	}
 	if origin != "" {
 		w.Header().Set("Access-Control-Allow-Origin", origin)
+		if !preflight {
+			w.Header().Set("Access-Control-Expose-Headers", controlExposedHeaders)
+		}
 	}
 	if preflight {
 		w.Header().Set("Access-Control-Allow-Methods", controlAllowedMethods)

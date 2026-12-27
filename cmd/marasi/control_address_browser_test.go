@@ -53,7 +53,7 @@ func sendRaw(t *testing.T, network, address string, request rawRequest) (*http.R
 // so a test can compare them all at once.
 func corsHeaders(response *http.Response) string {
 	var lines []string
-	for _, name := range []string{"Access-Control-Allow-Origin", "Access-Control-Allow-Credentials", "Access-Control-Allow-Methods", "Access-Control-Allow-Headers", "Access-Control-Max-Age", "Vary"} {
+	for _, name := range []string{"Access-Control-Allow-Origin", "Access-Control-Allow-Credentials", "Access-Control-Allow-Methods", "Access-Control-Allow-Headers", "Access-Control-Expose-Headers", "Access-Control-Max-Age", "Vary"} {
 		if values := response.Header.Values(name); len(values) > 0 {
 			lines = append(lines, name+": "+strings.Join(values, ", "))
 		}
@@ -73,7 +73,7 @@ func TestControlAddressBrowserAccess(t *testing.T) {
 	t.Run("should echo any origin and never allow credentials", func(t *testing.T) {
 		for _, origin := range []string{"http://localhost:5173", "null", "app://marasi", "https://evil.example"} {
 			response, _ := sendRaw(t, "tcp", address, rawRequest{method: http.MethodGet, path: "/service/status", host: address, headers: []string{bearer, "Origin: " + origin}})
-			want := "Access-Control-Allow-Origin: " + origin + "\nVary: Origin"
+			want := "Access-Control-Allow-Origin: " + origin + "\nAccess-Control-Expose-Headers: ETag\nVary: Origin"
 			if response.StatusCode != http.StatusOK || corsHeaders(response) != want {
 				t.Fatalf("\nwanted:\n200\n%s\ngot:\n%d\n%s", want, response.StatusCode, corsHeaders(response))
 			}
@@ -87,7 +87,7 @@ func TestControlAddressBrowserAccess(t *testing.T) {
 				"Access-Control-Request-Method: POST",
 				"Access-Control-Request-Headers: authorization, content-type",
 			}})
-			want := "Access-Control-Allow-Origin: null\nAccess-Control-Allow-Methods: GET, POST, PUT, DELETE\nAccess-Control-Allow-Headers: Authorization, Content-Type\nAccess-Control-Max-Age: 600\nVary: Origin"
+			want := "Access-Control-Allow-Origin: null\nAccess-Control-Allow-Methods: GET, POST, PUT, DELETE\nAccess-Control-Allow-Headers: Authorization, Content-Type, If-Match\nAccess-Control-Max-Age: 600\nVary: Origin"
 			if response.StatusCode != http.StatusNoContent || corsHeaders(response) != want || body != "" {
 				t.Fatalf("\nwanted:\n204 for %s\n%s\ngot:\n%d\n%s\n%s", path, want, response.StatusCode, corsHeaders(response), body)
 			}
@@ -133,7 +133,7 @@ func TestControlAddressBrowserAccess(t *testing.T) {
 		}
 		// The stream never ends, so closing conn ends it; closing the body
 		// would wait for the end.
-		want := "Access-Control-Allow-Origin: http://localhost:5173\nVary: Origin"
+		want := "Access-Control-Allow-Origin: http://localhost:5173\nAccess-Control-Expose-Headers: ETag\nVary: Origin"
 		if response.StatusCode != http.StatusOK || response.Header.Get("Content-Type") != "text/event-stream" || corsHeaders(response) != want {
 			t.Fatalf("\nwanted:\n200 text/event-stream\n%s\ngot:\n%d %s\n%s", want, response.StatusCode, response.Header.Get("Content-Type"), corsHeaders(response))
 		}
@@ -158,7 +158,7 @@ func TestControlAddressBrowserAccess(t *testing.T) {
 
 	t.Run("should refuse a cross-origin request without the password with CORS headers", func(t *testing.T) {
 		response, body := sendRaw(t, "tcp", address, rawRequest{method: http.MethodGet, path: "/service/status", host: address, headers: []string{"Origin: https://evil.example"}})
-		want := "Access-Control-Allow-Origin: https://evil.example\nVary: Origin"
+		want := "Access-Control-Allow-Origin: https://evil.example\nAccess-Control-Expose-Headers: ETag\nVary: Origin"
 		if response.StatusCode != http.StatusUnauthorized || corsHeaders(response) != want || !strings.Contains(body, "\"unauthorized\"") {
 			t.Fatalf("\nwanted:\n401\n%s\ngot:\n%d\n%s\n%s", want, response.StatusCode, corsHeaders(response), body)
 		}
