@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/json"
 	"net/http"
@@ -12,17 +13,53 @@ import (
 	"testing"
 )
 
+func buildTestExtensionZip(t *testing.T, files map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, content := range files {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatalf("creating zip entry %s: %v", name, err)
+		}
+		if _, err := w.Write([]byte(content)); err != nil {
+			t.Fatalf("writing zip entry %s: %v", name, err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("closing zip archive: %v", err)
+	}
+	return buf.Bytes()
+}
+
 func TestExtensionCommands(t *testing.T) {
 	t.Parallel()
 
 	binary := buildMarasi(t)
-	compassID := "01937d13-9632-72aa-83b9-c10ea1abbdd6"
-	checkpointID := "01937d13-9632-75b1-9e73-c5129b06fa8c"
-	workshopID := "01937d13-9632-7f84-add5-14ec2c2c7f43"
+	extID := "01937d13-9632-7f84-add5-14ec2c2c7f43"
+	otherID := "01937d13-9632-75b1-9e73-c5129b06fa8c"
 
-	t.Run("should list extensions in an id name state table", func(t *testing.T) {
+	t.Run("should reject removed legacy subcommands before sending a request", func(t *testing.T) {
+		for _, legacy := range [][]string{
+			{"extension", "ui", extID},
+			{"extension", "settings", "get", extID},
+			{"extension", "settings", "set", extID},
+			{"extension", "add", "recon"},
+			{"extension", "update", extID},
+		} {
+			configDir := serviceConfigDir(t)
+			sent := startCannedControlAPI(t, configDir, "legacy", http.StatusOK, `{}`)
+			stdout, stderr, err := runMarasi(binary, append([]string{"--config-dir", configDir, "--instance", "legacy"}, legacy...)...)
+			got := sent.snapshot()
+			if err == nil || stdout != "" || stderr == "" || got.Method != "" || got.Path != "" {
+				t.Fatalf("\nwanted:\nunknown command error before request for %v\ngot:\n%s %s stdout %q stderr %q err %v", legacy, got.Method, got.Path, stdout, stderr, err)
+			}
+		}
+	})
+
+	t.Run("should list extensions from /extensions in an id package name version status table", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
-		response := `{"items":[{"id":"` + compassID + `","name":"compass","enabled":true},{"id":"` + checkpointID + `","name":"checkpoint","enabled":false}]}` + "\n"
+		response := `{"items":[{"id":"` + extID + `","package_id":"tfkr/alpha","name":"Alpha","version":"1.2.0","status":"enabled","enabled":true},{"id":"` + otherID + `","package_id":"tfkr/beta","name":"Beta","version":"0.1.0","status":"untrusted","enabled":false}]}` + "\n"
 		sent := startCannedControlAPI(t, configDir, "list", http.StatusOK, response)
 
 		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "list", "extension", "list")
@@ -30,13 +67,13 @@ func TestExtensionCommands(t *testing.T) {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
 		got := sent.snapshot()
-		if got.Method != http.MethodGet || got.Path != "/extension" || got.Body != "" {
-			t.Fatalf("\nwanted:\nGET /extension empty body\ngot:\n%s %s body %q", got.Method, got.Path, got.Body)
+		if got.Method != http.MethodGet || got.Path != "/extensions" || got.Body != "" {
+			t.Fatalf("\nwanted:\nGET /extensions empty body\ngot:\n%s %s body %q", got.Method, got.Path, got.Body)
 		}
-		header := "ID                                    NAME        STATE\n"
+		header := "ID                                    PACKAGE     NAME   VERSION  STATUS\n"
 		wantStdout := header +
-			compassID + "  compass     enabled\n" +
-			checkpointID + "  checkpoint  disabled\n" +
+			extID + "  tfkr/alpha  Alpha  1.2.0    enabled\n" +
+			otherID + "  tfkr/beta   Beta   0.1.0    untrusted\n" +
 			header
 		if stdout != wantStdout || stderr != "" {
 			t.Fatalf("\nwanted:\nstdout %q, empty stderr\ngot:\nstdout %q, stderr %q", wantStdout, stdout, stderr)
@@ -52,302 +89,265 @@ func TestExtensionCommands(t *testing.T) {
 		}
 	})
 
-	t.Run("should write lua content only for human get", func(t *testing.T) {
+	t.Run("should print extension details for human get from /extensions/{id}", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
-		lua := "print(\"workshop\")\n"
-		response := `{"id":"` + workshopID + `","name":"workshop","enabled":true,"lua_content":"print(\"workshop\")\n","settings":{}}` + "\n"
+		response := `{"id":"` + extID + `","package_id":"tfkr/alpha","name":"Alpha","version":"1.2.0","author":"TFKR","description":"Test extension","state":"installed","status":"enabled","enabled":true,"digest":"sha256:abc","permissions":["hooks:read"],"granted_permissions":["hooks:read"],"index":{"hooks":["request"],"routes":{"echo":{"readonly":true},"ping":{}}}}` + "\n"
 		sent := startCannedControlAPI(t, configDir, "get", http.StatusOK, response)
 
-		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "get", "extension", "get", workshopID)
+		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "get", "extension", "get", extID)
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
 		got := sent.snapshot()
-		if got.Method != http.MethodGet || got.Path != "/extension/"+workshopID || got.Body != "" {
-			t.Fatalf("\nwanted:\nGET /extension/%s empty body\ngot:\n%s %s body %q", workshopID, got.Method, got.Path, got.Body)
+		if got.Method != http.MethodGet || got.Path != "/extensions/"+extID || got.Body != "" {
+			t.Fatalf("\nwanted:\nGET /extensions/%s empty body\ngot:\n%s %s body %q", extID, got.Method, got.Path, got.Body)
 		}
-		if stdout != lua || stderr != "" {
-			t.Fatalf("\nwanted:\nstdout %q, empty stderr\ngot:\nstdout %q, stderr %q", lua, stdout, stderr)
+		wantStdout := "id: " + extID + "\n" +
+			"package_id: tfkr/alpha\n" +
+			"name: Alpha\n" +
+			"version: 1.2.0\n" +
+			"author: TFKR\n" +
+			"description: Test extension\n" +
+			"status: enabled\n" +
+			"digest: sha256:abc\n" +
+			"permissions: hooks:read\n" +
+			"granted_permissions: hooks:read\n" +
+			"hooks: request\n" +
+			"routes: echo, ping\n"
+		if stdout != wantStdout || stderr != "" {
+			t.Fatalf("\nwanted:\nstdout %q, empty stderr\ngot:\nstdout %q, stderr %q", wantStdout, stdout, stderr)
 		}
 	})
 
-	t.Run("should update lua from a file and write success on stderr", func(t *testing.T) {
+	t.Run("should install a package archive from --file and name its id on stderr", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
-		lua := "print(1)\n"
-		luaFile := filepath.Join(t.TempDir(), "workshop.lua")
-		if err := os.WriteFile(luaFile, []byte(lua), 0o600); err != nil {
-			t.Fatalf("writing lua file: %v", err)
+		archive := buildTestExtensionZip(t, map[string]string{
+			"manifest.json": `{"id":"tfkr/alpha","name":"Alpha","version":"1.0.0"}`,
+		})
+		pkgFile := filepath.Join(t.TempDir(), "alpha.marasi-ext")
+		if err := os.WriteFile(pkgFile, archive, 0o600); err != nil {
+			t.Fatalf("writing archive file: %v", err)
 		}
-		response := `{"id":"` + workshopID + `","name":"workshop","lua_content":"print(1)\n"}` + "\n"
-		sent := startCannedControlAPI(t, configDir, "update", http.StatusOK, response)
+		response := `{"id":"` + extID + `","package_id":"tfkr/alpha","name":"Alpha","status":"untrusted"}` + "\n"
+		sent := startCannedControlAPI(t, configDir, "install-file", http.StatusOK, response)
 
-		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "update", "extension", "update", workshopID, "--file", luaFile)
+		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "install-file", "extension", "install", "--file", pkgFile)
 		got := sent.snapshot()
-		wantBody := `{"lua_content":"print(1)\n"}`
-		if err != nil || stdout != "" || stderr != "extension "+workshopID+" updated\n" || got.Method != http.MethodPost || got.Path != "/extension/"+workshopID || got.Body != wantBody {
-			t.Fatalf("\nwanted:\nPOST %s body %q, empty stdout, success on stderr\ngot:\n%s %s body %q, stdout %q, stderr %q, error %v", "/extension/"+workshopID, wantBody, got.Method, got.Path, got.Body, stdout, stderr, err)
+		if err != nil || stdout != "" || stderr != "extension tfkr/alpha installed as "+extID+" (untrusted)\n" ||
+			got.Method != http.MethodPost || got.Path != "/extensions" || got.ContentType != "application/zip" || got.Body != string(archive) {
+			t.Fatalf("\nwanted:\nPOST /extensions application/zip archive, stderr confirmation\ngot:\n%s %s ct=%q body_len=%d stdout=%q stderr=%q err=%v",
+				got.Method, got.Path, got.ContentType, len(got.Body), stdout, stderr, err)
 		}
 	})
 
-	t.Run("should add an extension from a file and name its id on stderr", func(t *testing.T) {
+	t.Run("should install a package archive from piped stdin", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
-		luaFile := filepath.Join(t.TempDir(), "recon.lua")
-		if err := os.WriteFile(luaFile, []byte("print(1)\n"), 0o600); err != nil {
-			t.Fatalf("writing lua file: %v", err)
-		}
-		addedID := "0193a000-0000-7000-8000-000000000001"
-		response := `{"id":"` + addedID + `","name":"recon","enabled":true,"lua_content":"print(1)\n","settings":{}}` + "\n"
-		sent := startCannedControlAPI(t, configDir, "add", http.StatusOK, response)
+		archive := buildTestExtensionZip(t, map[string]string{
+			"manifest.json": `{"id":"tfkr/alpha","name":"Alpha","version":"1.0.0"}`,
+		})
+		response := `{"id":"` + extID + `","package_id":"tfkr/alpha","name":"Alpha","status":"untrusted"}` + "\n"
+		sent := startCannedControlAPI(t, configDir, "install-stdin", http.StatusOK, response)
 
-		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "add", "extension", "add", "recon", "--file", luaFile, "--description", "finds hosts")
+		var stdout, stderr bytes.Buffer
+		command := exec.Command(binary, "--config-dir", configDir, "--instance", "install-stdin", "extension", "install")
+		command.Stdin = bytes.NewReader(archive)
+		command.Stdout = &stdout
+		command.Stderr = &stderr
+		err := command.Run()
 		got := sent.snapshot()
-		wantBody := `{"name":"recon","lua_content":"print(1)\n","description":"finds hosts"}`
-		if err != nil || stdout != "" || stderr != "extension recon added as "+addedID+"\n" || got.Method != http.MethodPost || got.Path != "/extension" || got.Body != wantBody {
-			t.Fatalf("\nwanted:\nPOST /extension body %q, empty stdout, the id on stderr\ngot:\n%s %s body %q, stdout %q, stderr %q, error %v", wantBody, got.Method, got.Path, got.Body, stdout, stderr, err)
-		}
-
-		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "add", "extension", "add", "recon", "--file", luaFile, "--json")
-		if err != nil || stdout != response || stderr != "" {
-			t.Fatalf("\nwanted:\nthe API body on stdout\ngot:\nstdout %q, stderr %q, error %v", stdout, stderr, err)
+		if err != nil || stdout.String() != "" || stderr.String() != "extension tfkr/alpha installed as "+extID+" (untrusted)\n" ||
+			got.Method != http.MethodPost || got.Path != "/extensions" || got.ContentType != "application/zip" || got.Body != string(archive) {
+			t.Fatalf("\nwanted:\nPOST /extensions application/zip archive from stdin\ngot:\n%s %s ct=%q body_len=%d stdout=%q stderr=%q err=%v",
+				got.Method, got.Path, got.ContentType, len(got.Body), stdout.String(), stderr.String(), err)
 		}
 	})
 
-	t.Run("should remove an extension and write success on stderr", func(t *testing.T) {
+	t.Run("should install a package from the local library with --package-id", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
-		removedID := "0193a000-0000-7000-8000-000000000001"
-		response := `{"id":"` + removedID + `","name":"recon"}` + "\n"
+		response := `{"id":"` + extID + `","package_id":"tfkr/alpha","name":"Alpha","status":"untrusted"}` + "\n"
+		sent := startCannedControlAPI(t, configDir, "install-pkg", http.StatusOK, response)
+
+		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "install-pkg", "extension", "install", "--package-id", "tfkr/alpha", "--reattach-from", otherID)
+		got := sent.snapshot()
+		wantBody := `{"package_id":"tfkr/alpha","reattach_from":"` + otherID + `"}`
+		if err != nil || stdout != "" || stderr != "extension tfkr/alpha installed as "+extID+" (untrusted)\n" ||
+			got.Method != http.MethodPost || got.Path != "/extensions" || got.ContentType != "application/json" || got.Body != wantBody {
+			t.Fatalf("\nwanted:\nPOST /extensions application/json %q\ngot:\n%s %s ct=%q body=%q stdout=%q stderr=%q err=%v",
+				wantBody, got.Method, got.Path, got.ContentType, got.Body, stdout, stderr, err)
+		}
+	})
+
+	t.Run("should approve an extension via POST /extensions/{id}/approve", func(t *testing.T) {
+		configDir := serviceConfigDir(t)
+		response := `{"id":"` + extID + `","package_id":"tfkr/alpha","name":"Alpha","status":"enabled","enabled":true}` + "\n"
+		sent := startCannedControlAPI(t, configDir, "approve", http.StatusOK, response)
+
+		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "approve", "extension", "approve", extID)
+		got := sent.snapshot()
+		if err != nil || stdout != "" || stderr != "extension "+extID+" approved\n" ||
+			got.Method != http.MethodPost || got.Path != "/extensions/"+extID+"/approve" || got.Body != "{}" {
+			t.Fatalf("\nwanted:\nPOST /extensions/%s/approve body {}, confirmation on stderr\ngot:\n%s %s body %q stdout %q stderr %q err %v",
+				extID, got.Method, got.Path, got.Body, stdout, stderr, err)
+		}
+	})
+
+	t.Run("should remove an extension via DELETE /extensions/{id} and support --delete-data", func(t *testing.T) {
+		configDir := serviceConfigDir(t)
+		response := `{"id":"` + extID + `","name":"Alpha","state":"removed","status":"removed"}` + "\n"
 		sent := startCannedControlAPI(t, configDir, "remove", http.StatusOK, response)
 
-		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "remove", "extension", "remove", removedID)
+		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "remove", "extension", "remove", extID)
 		got := sent.snapshot()
-		if err != nil || stdout != "" || stderr != "extension "+removedID+" removed\n" || got.Method != http.MethodDelete || got.Path != "/extension/"+removedID || got.Body != "" {
-			t.Fatalf("\nwanted:\nDELETE /extension/%s, success on stderr\ngot:\n%s %s body %q, stdout %q, stderr %q, error %v", removedID, got.Method, got.Path, got.Body, stdout, stderr, err)
+		if err != nil || stdout != "" || stderr != "extension "+extID+" removed\n" ||
+			got.Method != http.MethodDelete || got.Path != "/extensions/"+extID || got.RawQuery != "" || got.Body != "" {
+			t.Fatalf("\nwanted:\nDELETE /extensions/%s empty query\ngot:\n%s %s?%s body %q stdout %q stderr %q err %v",
+				extID, got.Method, got.Path, got.RawQuery, got.Body, stdout, stderr, err)
+		}
+
+		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "remove", "extension", "remove", extID, "--delete-data")
+		got = sent.snapshot()
+		if err != nil || stdout != "" || stderr != "extension "+extID+" removed\n" ||
+			got.Method != http.MethodDelete || got.Path != "/extensions/"+extID || got.RawQuery != "delete_data=true" || got.Body != "" {
+			t.Fatalf("\nwanted:\nDELETE /extensions/%s?delete_data=true\ngot:\n%s %s?%s body %q stdout %q stderr %q err %v",
+				extID, got.Method, got.Path, got.RawQuery, got.Body, stdout, stderr, err)
 		}
 	})
 
-	t.Run("should document add and remove refusals in help", func(t *testing.T) {
-		for command, codes := range map[string][]string{
-			"add":    {"--file", "extension_name_taken", "lua_error", "scope rule"},
-			"remove": {"extension_built_in", "scope rules it owns"},
-		} {
-			stdout, _, err := runMarasi(binary, "extension", command, "--help")
-			if err != nil {
-				t.Fatalf("%s --help: %v", command, err)
-			}
-			for _, code := range codes {
-				if !strings.Contains(stdout, code) {
-					t.Errorf("\nwanted:\nextension %s --help to mention %q\ngot:\n%s", command, code, stdout)
-				}
-			}
-		}
-	})
-
-	t.Run("should update lua from piped stdin", func(t *testing.T) {
+	t.Run("should print logs from GET /extensions/{id}/logs with level and source", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
-		lua := []byte("print(2)")
-		body := `{"id":"` + workshopID + `","lua_content":"print(2)"}` + "\n"
-		sent := startCannedControlAPI(t, configDir, "stdin", http.StatusOK, body)
-		var stdout, stderr bytes.Buffer
-		command := exec.Command(binary, "--config-dir", configDir, "--instance", "stdin", "extension", "update", workshopID)
-		command.Stdin = bytes.NewReader(lua)
-		command.Stdout = &stdout
-		command.Stderr = &stderr
-		err := command.Run()
-		got := sent.snapshot()
-		wantBody := `{"lua_content":"print(2)"}`
-		if err != nil || stdout.String() != "" || stderr.String() != "extension "+workshopID+" updated\n" || got.Body != wantBody {
-			t.Fatalf("\nwanted:\nbody %q and success on stderr\ngot:\nbody %q, stdout %q, stderr %q, error %v", wantBody, got.Body, stdout.String(), stderr.String(), err)
-		}
-	})
-
-	t.Run("should print logs as RFC3339 text lines", func(t *testing.T) {
-		configDir := serviceConfigDir(t)
-		response := `{"items":[{"time":"2026-09-19T10:00:00Z","text":"first"},{"time":"2026-09-19T10:00:01Z","text":"second"}]}` + "\n"
+		response := `{"items":[{"time":"2026-09-19T10:00:00Z","level":"info","source":"print","text":"first"},{"time":"2026-09-19T10:00:01Z","level":"error","source":"hook","text":"boom"}]}` + "\n"
 		sent := startCannedControlAPI(t, configDir, "logs", http.StatusOK, response)
 
-		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "logs", "extension", "logs", workshopID)
+		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "logs", "extension", "logs", extID)
 		got := sent.snapshot()
-		wantStdout := "2026-09-19T10:00:00Z first\n2026-09-19T10:00:01Z second\n"
-		if err != nil || stdout != wantStdout || stderr != "" || got.Method != http.MethodGet || got.Path != "/extension/"+workshopID+"/logs" || got.Body != "" {
-			t.Fatalf("\nwanted:\nGET logs, stdout %q\ngot:\n%s %s body %q, stdout %q, stderr %q, error %v", wantStdout, got.Method, got.Path, got.Body, stdout, stderr, err)
+		wantStdout := "2026-09-19T10:00:00Z info [print] first\n2026-09-19T10:00:01Z error [hook] boom\n"
+		if err != nil || stdout != wantStdout || stderr != "" ||
+			got.Method != http.MethodGet || got.Path != "/extensions/"+extID+"/logs" || got.Body != "" {
+			t.Fatalf("\nwanted:\nGET /extensions/%s/logs stdout %q\ngot:\n%s %s body %q stdout %q stderr %q err %v",
+				extID, wantStdout, got.Method, got.Path, got.Body, stdout, stderr, err)
 		}
 	})
 
-	t.Run("should print settings get as the API body", func(t *testing.T) {
+	t.Run("should call an exported route via POST /extensions/{id}/fn/{name} and write JSON result to stdout", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
-		response := `{"settings":{"theme":"dark"}}` + "\n"
-		sent := startCannedControlAPI(t, configDir, "settings-get", http.StatusOK, response)
-
-		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "settings-get", "extension", "settings", "get", workshopID)
-		got := sent.snapshot()
-		if err != nil || stdout != response || stderr != "" || got.Method != http.MethodGet || got.Path != "/extension/"+workshopID+"/settings" || got.Body != "" {
-			t.Fatalf("\nwanted:\nGET settings body on stdout\ngot:\n%s %s body %q, stdout %q, stderr %q, error %v", got.Method, got.Path, got.Body, stdout, stderr, err)
-		}
-	})
-
-	t.Run("should print ui as the API body", func(t *testing.T) {
-		configDir := serviceConfigDir(t)
-		response := `{"id":"` + workshopID + `","name":"workshop","renders":{"main":{"title":"Scan"}},"state":{"progress":42}}` + "\n"
-		sent := startCannedControlAPI(t, configDir, "ui", http.StatusOK, response)
-
-		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "ui", "extension", "ui", workshopID)
-		got := sent.snapshot()
-		if err != nil || stdout != response || stderr != "" || got.Method != http.MethodGet || got.Path != "/extension/"+workshopID+"/ui" || got.Body != "" {
-			t.Fatalf("\nwanted:\nGET ui body on stdout\ngot:\n%s %s body %q, stdout %q, stderr %q, error %v", got.Method, got.Path, got.Body, stdout, stderr, err)
-		}
-	})
-
-	t.Run("should set settings from a file and write success on stderr", func(t *testing.T) {
-		configDir := serviceConfigDir(t)
-		settingsFile := filepath.Join(t.TempDir(), "settings.json")
-		if err := os.WriteFile(settingsFile, []byte(`{"theme":"dark"}`), 0o600); err != nil {
-			t.Fatalf("writing settings file: %v", err)
-		}
-		response := `{"settings":{"theme":"dark"}}` + "\n"
-		sent := startCannedControlAPI(t, configDir, "settings-set", http.StatusOK, response)
-
-		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "settings-set", "extension", "settings", "set", workshopID, "--file", settingsFile)
-		got := sent.snapshot()
-		wantBody := `{"settings":{"theme":"dark"}}`
-		if err != nil || stdout != "" || stderr != "extension "+workshopID+" settings updated\n" || got.Method != http.MethodPost || got.Path != "/extension/"+workshopID+"/settings" || got.Body != wantBody {
-			t.Fatalf("\nwanted:\nPOST %s body %q, empty stdout, success on stderr\ngot:\n%s %s body %q, stdout %q, stderr %q, error %v", "/extension/"+workshopID+"/settings", wantBody, got.Method, got.Path, got.Body, stdout, stderr, err)
-		}
-	})
-
-	t.Run("should set settings from piped stdin", func(t *testing.T) {
-		configDir := serviceConfigDir(t)
-		settings := []byte(`{"theme":"light"}`)
-		body := `{"settings":{"theme":"light"}}` + "\n"
-		sent := startCannedControlAPI(t, configDir, "settings-stdin", http.StatusOK, body)
-		var stdout, stderr bytes.Buffer
-		command := exec.Command(binary, "--config-dir", configDir, "--instance", "settings-stdin", "extension", "settings", "set", workshopID)
-		command.Stdin = bytes.NewReader(settings)
-		command.Stdout = &stdout
-		command.Stderr = &stderr
-		err := command.Run()
-		got := sent.snapshot()
-		wantBody := `{"settings":{"theme":"light"}}`
-		if err != nil || stdout.String() != "" || stderr.String() != "extension "+workshopID+" settings updated\n" || got.Body != wantBody {
-			t.Fatalf("\nwanted:\nbody %q and success on stderr\ngot:\nbody %q, stdout %q, stderr %q, error %v", wantBody, got.Body, stdout.String(), stderr.String(), err)
-		}
-	})
-
-	t.Run("should call a function and write success on stderr", func(t *testing.T) {
-		configDir := serviceConfigDir(t)
-		response := `{"status":"called"}` + "\n"
+		response := `{"ok":true}` + "\n"
 		sent := startCannedControlAPI(t, configDir, "call", http.StatusOK, response)
 
-		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "call", "extension", "call", workshopID, "poke")
+		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "call", "extension", "call", extID, "ping")
 		got := sent.snapshot()
-		wantBody := `{"function":"poke"}`
-		if err != nil || stdout != "" || stderr != "extension "+workshopID+" called poke\n" || got.Method != http.MethodPost || got.Path != "/extension/"+workshopID+"/call" || got.Body != wantBody {
-			t.Fatalf("\nwanted:\nPOST %s body %q, empty stdout, success on stderr\ngot:\n%s %s body %q, stdout %q, stderr %q, error %v", "/extension/"+workshopID+"/call", wantBody, got.Method, got.Path, got.Body, stdout, stderr, err)
+		if err != nil || stdout != response || stderr != "" ||
+			got.Method != http.MethodPost || got.Path != "/extensions/"+extID+"/fn/ping" || got.Body != "{}" {
+			t.Fatalf("\nwanted:\nPOST /extensions/%s/fn/ping body {}, stdout %q\ngot:\n%s %s body %q stdout %q stderr %q err %v",
+				extID, response, got.Method, got.Path, got.Body, stdout, stderr, err)
 		}
 	})
 
-	t.Run("should send --args as a JSON array", func(t *testing.T) {
+	t.Run("should send --input, --file, or piped stdin JSON to POST /extensions/{id}/fn/{name}", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
-		response := `{"status":"called"}` + "\n"
-		sent := startCannedControlAPI(t, configDir, "call-args", http.StatusOK, response)
+		response := `{"echo":"hello"}` + "\n"
+		sent := startCannedControlAPI(t, configDir, "call-input", http.StatusOK, response)
 
-		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "call-args", "extension", "call", workshopID, "poke", "--args", `["hello",1,{"key":"val"}]`)
+		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "call-input", "extension", "call", extID, "echo", "--input", `{"msg":"hello"}`)
 		got := sent.snapshot()
-		wantBody := `{"function":"poke","args":["hello",1,{"key":"val"}]}`
-		if err != nil || stdout != "" || stderr != "extension "+workshopID+" called poke\n" || got.Method != http.MethodPost || got.Path != "/extension/"+workshopID+"/call" || got.Body != wantBody {
-			t.Fatalf("\nwanted:\nPOST %s body %q, empty stdout, success on stderr\ngot:\n%s %s body %q, stdout %q, stderr %q, error %v", "/extension/"+workshopID+"/call", wantBody, got.Method, got.Path, got.Body, stdout, stderr, err)
+		if err != nil || stdout != response || stderr != "" ||
+			got.Method != http.MethodPost || got.Path != "/extensions/"+extID+"/fn/echo" || got.Body != `{"msg":"hello"}` {
+			t.Fatalf("\nwanted:\nPOST /extensions/%s/fn/echo with --input body\ngot:\n%s %s body %q stdout %q stderr %q err %v",
+				extID, got.Method, got.Path, got.Body, stdout, stderr, err)
+		}
+
+		inputFile := filepath.Join(t.TempDir(), "input.json")
+		if err := os.WriteFile(inputFile, []byte(`{"msg":"file"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "call-input", "extension", "call", extID, "echo", "--file", inputFile)
+		got = sent.snapshot()
+		if err != nil || stdout != response || stderr != "" || got.Body != `{"msg":"file"}` {
+			t.Fatalf("\nwanted:\nPOST with --file body\ngot:\nbody %q stdout %q stderr %q err %v", got.Body, stdout, stderr, err)
+		}
+
+		stdout, stderr, err = runMarasiWithStdin(binary, `{"msg":"stdin"}`, "--config-dir", configDir, "--instance", "call-input", "extension", "call", extID, "echo")
+		got = sent.snapshot()
+		if err != nil || stdout != response || stderr != "" || got.Body != `{"msg":"stdin"}` {
+			t.Fatalf("\nwanted:\nPOST with stdin body\ngot:\nbody %q stdout %q stderr %q err %v", got.Body, stdout, stderr, err)
 		}
 	})
 
-	t.Run("should enable an extension and write success on stderr", func(t *testing.T) {
+	t.Run("should enable and disable an extension via POST /extensions/{id}/enable", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
-		response := `{"id":"` + workshopID + `","name":"workshop","enabled":true}` + "\n"
+		response := `{"id":"` + extID + `","name":"Alpha","status":"enabled","enabled":true}` + "\n"
 		sent := startCannedControlAPI(t, configDir, "enable", http.StatusOK, response)
 
-		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "enable", "extension", "enable", workshopID)
+		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "enable", "extension", "enable", extID)
 		got := sent.snapshot()
-		wantBody := `{"enabled":true}`
-		if err != nil || stdout != "" || stderr != "extension "+workshopID+" enabled\n" || got.Method != http.MethodPost || got.Path != "/extension/"+workshopID+"/enable" || got.Body != wantBody {
-			t.Fatalf("\nwanted:\nPOST %s body %q, empty stdout, success on stderr\ngot:\n%s %s body %q, stdout %q, stderr %q, error %v", "/extension/"+workshopID+"/enable", wantBody, got.Method, got.Path, got.Body, stdout, stderr, err)
+		if err != nil || stdout != "" || stderr != "extension "+extID+" enabled\n" ||
+			got.Method != http.MethodPost || got.Path != "/extensions/"+extID+"/enable" || got.Body != `{"enabled":true}` {
+			t.Fatalf("\nwanted:\nPOST /extensions/%s/enable enabled:true\ngot:\n%s %s body %q stdout %q stderr %q err %v",
+				extID, got.Method, got.Path, got.Body, stdout, stderr, err)
+		}
+
+		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "enable", "extension", "disable", extID)
+		got = sent.snapshot()
+		if err != nil || stdout != "" || stderr != "extension "+extID+" disabled\n" ||
+			got.Method != http.MethodPost || got.Path != "/extensions/"+extID+"/enable" || got.Body != `{"enabled":false}` {
+			t.Fatalf("\nwanted:\nPOST /extensions/%s/enable enabled:false\ngot:\n%s %s body %q stdout %q stderr %q err %v",
+				extID, got.Method, got.Path, got.Body, stdout, stderr, err)
 		}
 	})
 
-	t.Run("should disable an extension and write success on stderr", func(t *testing.T) {
-		configDir := serviceConfigDir(t)
-		response := `{"id":"` + workshopID + `","name":"workshop","enabled":false}` + "\n"
-		sent := startCannedControlAPI(t, configDir, "disable", http.StatusOK, response)
-
-		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "disable", "extension", "disable", workshopID)
-		got := sent.snapshot()
-		wantBody := `{"enabled":false}`
-		if err != nil || stdout != "" || stderr != "extension "+workshopID+" disabled\n" || got.Method != http.MethodPost || got.Path != "/extension/"+workshopID+"/enable" || got.Body != wantBody {
-			t.Fatalf("\nwanted:\nPOST %s body %q, empty stdout, success on stderr\ngot:\n%s %s body %q, stdout %q, stderr %q, error %v", "/extension/"+workshopID+"/enable", wantBody, got.Method, got.Path, got.Body, stdout, stderr, err)
-		}
+	t.Run("should reject invalid inputs and wrong arguments before sending a request", func(t *testing.T) {
+		assertUsageErrorsBeforeRequest(t, binary, usageArgs(
+			[]string{"extension", "list", "extra"},
+			[]string{"extension", "get"},
+			[]string{"extension", "install"},
+			[]string{"extension", "install", "--package-id", "bad id"},
+			[]string{"extension", "install", "--package-id", "tfkr/alpha", "--reattach-from", "not-a-uuid"},
+			[]string{"extension", "approve"},
+			[]string{"extension", "logs"},
+			[]string{"extension", "call", extID},
+			[]string{"extension", "call", extID, "../bad"},
+			[]string{"extension", "call", extID, "echo", "--input", "{"},
+			[]string{"extension", "enable"},
+			[]string{"extension", "disable", extID, "extra"},
+			[]string{"extension", "remove"},
+		))
 	})
 
-	t.Run("should reject invalid --args before the request", func(t *testing.T) {
-		configDir := serviceConfigDir(t)
-		for i, raw := range []string{"{", `{"key":"val"}`, `"hello"`, "1", "null"} {
-			name := "call-bad-args-" + string(rune('a'+i))
-			sent := startCannedControlAPI(t, configDir, name, http.StatusOK, `{"status":"called"}`+"\n")
-			stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", name, "extension", "call", workshopID, "poke", "--args", raw)
-			got := sent.snapshot()
-			if err == nil || stdout != "" || stderr == "" || got.Method != "" || got.Path != "" || got.Body != "" {
-				t.Fatalf("\nwanted:\nCLI error before request for --args %q\ngot:\n%s %s body %q, stdout %q, stderr %q, error %v", raw, got.Method, got.Path, got.Body, stdout, stderr, err)
+	t.Run("should document packaged extension behavior in help without legacy subcommands", func(t *testing.T) {
+		stdout, _, err := runMarasi(binary, "extension", "--help")
+		if err != nil {
+			t.Fatalf("extension --help: %v", err)
+		}
+		for _, want := range []string{"install", "approve", "call", "list", "get", "logs", "enable", "disable", "remove", "api"} {
+			if !strings.Contains(stdout, want) {
+				t.Errorf("\nwanted:\nextension --help to mention %q\ngot:\n%s", want, stdout)
 			}
 		}
-	})
-
-	t.Run("should leave empty logs silent", func(t *testing.T) {
-		configDir := serviceConfigDir(t)
-		startCannedControlAPI(t, configDir, "empty-logs", http.StatusOK, `{"items":[]}`+"\n")
-		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "empty-logs", "extension", "logs", workshopID)
-		if err != nil || stdout != "" || stderr != "" {
-			t.Fatalf("\nwanted:\nempty streams, nil error\ngot:\nstdout %q, stderr %q, error %v", stdout, stderr, err)
+		for _, unwanted := range []string{"\n  add ", "\n  update ", "\n  settings ", "\n  ui "} {
+			if strings.Contains(stdout, unwanted) {
+				t.Errorf("\nwanted:\nextension --help not to list removed command %q\ngot:\n%s", unwanted, stdout)
+			}
 		}
 	})
 
 	t.Run("should pass successful responses through byte for byte in JSON mode", func(t *testing.T) {
-		luaFile := filepath.Join(t.TempDir(), "workshop.lua")
-		if err := os.WriteFile(luaFile, []byte("print(1)"), 0o600); err != nil {
-			t.Fatalf("writing lua file: %v", err)
+		pkgFile := filepath.Join(t.TempDir(), "alpha.marasi-ext")
+		if err := os.WriteFile(pkgFile, buildTestExtensionZip(t, map[string]string{
+			"manifest.json": `{"id":"tfkr/alpha","name":"Alpha","version":"1.0.0"}`,
+		}), 0o600); err != nil {
+			t.Fatal(err)
 		}
-		settingsFile := filepath.Join(t.TempDir(), "settings.json")
-		if err := os.WriteFile(settingsFile, []byte(`{"theme":"dark"}`), 0o600); err != nil {
-			t.Fatalf("writing settings file: %v", err)
-		}
-		for _, args := range [][]string{
-			{"--json", "extension", "list"},
-			{"extension", "list", "--json"},
-			{"--json", "extension", "get", workshopID},
-			{"--json", "extension", "update", workshopID, "--file", luaFile},
-			{"--json", "extension", "logs", workshopID},
-			{"--json", "extension", "settings", "set", workshopID, "--file", settingsFile},
-			{"--json", "extension", "call", workshopID, "poke"},
-			{"--json", "extension", "enable", workshopID},
-		} {
-			configDir := serviceConfigDir(t)
-			body := " {\n  \"unexpected\": true\n} "
-			startCannedControlAPI(t, configDir, "json", http.StatusOK, body)
-			commandArgs := append([]string{"--config-dir", configDir, "--instance", "json"}, args...)
-			stdout, stderr, err := runMarasi(binary, commandArgs...)
-			if err != nil || stdout != body || stderr != "" {
-				t.Fatalf("\n%v wanted:\nstdout %q, empty stderr, nil error\ngot:\nstdout %q, stderr %q, error %v", args, body, stdout, stderr, err)
-			}
-		}
-	})
-
-	t.Run("should refuse wrong arguments before sending a request", func(t *testing.T) {
-		assertUsageErrorsBeforeRequest(t, binary, usageArgs(
-			[]string{"extension", "list", "extra"},
-			[]string{"extension", "get"},
-			[]string{"extension", "update", workshopID},
-			[]string{"extension", "logs"},
-			[]string{"extension", "settings", "get"},
-			[]string{"extension", "settings", "set", workshopID},
-			[]string{"extension", "call", workshopID},
-			[]string{"extension", "enable"},
-			[]string{"extension", "disable", workshopID, "extra"},
-		))
+		assertJSONPassthrough(t, binary,
+			[]string{"extension", "list"},
+			[]string{"extension", "get", extID},
+			[]string{"extension", "install", "--file", pkgFile},
+			[]string{"extension", "install", "--package-id", "tfkr/alpha"},
+			[]string{"extension", "approve", extID},
+			[]string{"extension", "logs", extID},
+			[]string{"extension", "call", extID, "ping"},
+			[]string{"extension", "enable", extID},
+			[]string{"extension", "disable", extID},
+			[]string{"extension", "remove", extID},
+		)
 	})
 
 	t.Run("should report missing instances and json API errors", func(t *testing.T) {
@@ -361,44 +361,12 @@ func TestExtensionCommands(t *testing.T) {
 		assertJSONCommandError(t, stdout, stderr, err, "instance missing is not running")
 
 		startCannedControlAPI(t, configDir, "api", http.StatusNotFound, `{"error":"not_found"}`)
-		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "api", "extension", "get", workshopID, "--json")
+		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "api", "extension", "get", extID, "--json")
 		assertJSONCommandError(t, stdout, stderr, err, "getting extension: not_found")
 
-		startCannedControlAPI(t, configDir, "update-api", http.StatusNotFound, `{"error":"not_found"}`)
-		luaFile := filepath.Join(t.TempDir(), "workshop.lua")
-		if err := os.WriteFile(luaFile, []byte("print(1)"), 0o600); err != nil {
-			t.Fatalf("writing lua file: %v", err)
-		}
-		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "update-api", "extension", "update", workshopID, "--file", luaFile, "--json")
-		assertJSONCommandError(t, stdout, stderr, err, "updating extension: not_found")
-
-		startCannedControlAPI(t, configDir, "logs-api", http.StatusNotFound, `{"error":"not_found"}`)
-		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "logs-api", "extension", "logs", workshopID, "--json")
-		assertJSONCommandError(t, stdout, stderr, err, "listing extension logs: not_found")
-
-		startCannedControlAPI(t, configDir, "settings-get-api", http.StatusNotFound, `{"error":"not_found"}`)
-		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "settings-get-api", "extension", "settings", "get", workshopID, "--json")
-		assertJSONCommandError(t, stdout, stderr, err, "getting extension settings: not_found")
-
-		startCannedControlAPI(t, configDir, "settings-set-api", http.StatusNotFound, `{"error":"not_found"}`)
-		settingsFile := filepath.Join(t.TempDir(), "settings.json")
-		if err := os.WriteFile(settingsFile, []byte(`{"theme":"dark"}`), 0o600); err != nil {
-			t.Fatalf("writing settings file: %v", err)
-		}
-		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "settings-set-api", "extension", "settings", "set", workshopID, "--file", settingsFile, "--json")
-		assertJSONCommandError(t, stdout, stderr, err, "setting extension settings: not_found")
-
 		startCannedControlAPI(t, configDir, "call-api", http.StatusNotFound, `{"error":"function_not_found"}`)
-		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "call-api", "extension", "call", workshopID, "poke", "--json")
+		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "call-api", "extension", "call", extID, "poke", "--json")
 		assertJSONCommandError(t, stdout, stderr, err, "calling extension: function_not_found")
-
-		startCannedControlAPI(t, configDir, "enable-api", http.StatusNotFound, `{"error":"not_found"}`)
-		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "enable-api", "extension", "enable", workshopID, "--json")
-		assertJSONCommandError(t, stdout, stderr, err, "enabling extension: not_found")
-
-		startCannedControlAPI(t, configDir, "disable-api", http.StatusNotFound, `{"error":"not_found"}`)
-		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "disable-api", "extension", "disable", workshopID, "--json")
-		assertJSONCommandError(t, stdout, stderr, err, "disabling extension: not_found")
 	})
 }
 
@@ -416,204 +384,90 @@ func TestExtensionCommandLifecycle(t *testing.T) {
 		t.Fatalf("starting service: %v", err)
 	}
 
-	checkpointID := "01937d13-9632-75b1-9e73-c5129b06fa8c"
-	workshopID := "01937d13-9632-7f84-add5-14ec2c2c7f43"
-
-	stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "list")
-	header := "ID                                    NAME        STATE\n"
-	wantList := header +
-		checkpointID + "  checkpoint  enabled\n" +
-		workshopID + "  workshop    enabled\n" +
-		header
-	if err != nil || stdout != wantList || stderr != "" {
-		t.Fatalf("listing extensions: stdout %q, stderr %q, error %v", stdout, stderr, err)
+	archive := buildTestExtensionZip(t, map[string]string{
+		"manifest.json": `{"id":"tfkr/cli-test","name":"CLI Test","version":"1.0.0","author":"TFKR","description":"End-to-end CLI test package","permissions":["hooks:read"]}`,
+		"index.json":    `{"hooks":["request"],"routes":{"echo":{"readonly":false}}}`,
+		"hooks.lua":     `return { request = function(req) end }`,
+		"routes.lua": `return {
+  echo = function(input)
+    print("called:" .. input.msg)
+    return { echo = input.msg }
+  end,
+}`,
+	})
+	pkgFile := filepath.Join(t.TempDir(), "cli-test.marasi-ext")
+	if err := os.WriteFile(pkgFile, archive, 0o600); err != nil {
+		t.Fatalf("writing archive: %v", err)
 	}
 
-	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "list", "--json")
+	stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "install", "--file", pkgFile, "--json")
 	if err != nil || stderr != "" {
-		t.Fatalf("listing extensions as JSON: stderr %q, error %v", stderr, err)
+		t.Fatalf("installing extension: stdout %q stderr %q err %v", stdout, stderr, err)
 	}
-	var listed struct {
-		Items []struct {
-			ID          string          `json:"id"`
-			Name        string          `json:"name"`
-			LuaContent  json.RawMessage `json:"lua_content"`
-			Settings    json.RawMessage `json:"settings"`
-			Logs        json.RawMessage `json:"logs"`
-			Core        json.RawMessage `json:"core"`
-			Enabled     *bool           `json:"enabled"`
-			Author      string          `json:"author"`
-			Description string          `json:"description"`
-			SourceURL   string          `json:"source_url"`
-			UpdatedAt   string          `json:"updated_at"`
-		} `json:"items"`
+	var installed struct {
+		ID        string `json:"id"`
+		PackageID string `json:"package_id"`
+		Status    string `json:"status"`
 	}
-	if err := json.Unmarshal([]byte(stdout), &listed); err != nil {
-		t.Fatalf("decoding extension list: %v", err)
+	if err := json.Unmarshal([]byte(stdout), &installed); err != nil {
+		t.Fatalf("decoding install response: %v", err)
 	}
-	if len(listed.Items) != 2 ||
-		listed.Items[0].ID != checkpointID || listed.Items[0].Name != "checkpoint" ||
-		listed.Items[1].ID != workshopID || listed.Items[1].Name != "workshop" {
-		t.Fatalf("wanted seeded checkpoint, workshop in id order, got %#v", listed.Items)
+	if installed.ID == "" || installed.PackageID != "tfkr/cli-test" || installed.Status != "untrusted" {
+		t.Fatalf("wanted untrusted tfkr/cli-test installation, got %#v", installed)
 	}
-	for _, item := range listed.Items {
-		if item.LuaContent != nil || item.Settings != nil || item.Logs != nil || item.Core != nil {
-			t.Fatalf("list item included omitted fields: %#v", item)
-		}
-		if item.Enabled == nil || !*item.Enabled || item.Author == "" || item.Description == "" || item.SourceURL == "" || item.UpdatedAt == "" {
-			t.Fatalf("list item missing metadata: %#v", item)
-		}
+	extID := installed.ID
+
+	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "list")
+	if err != nil || stderr != "" || !strings.Contains(stdout, extID) || !strings.Contains(stdout, "tfkr/cli-test") || !strings.Contains(stdout, "untrusted") {
+		t.Fatalf("listing untrusted extension: stdout %q stderr %q err %v", stdout, stderr, err)
 	}
 
-	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "get", workshopID)
-	if err != nil || stderr != "" || !strings.Contains(stdout, "Welcome to the Marasi Workshop") {
-		t.Fatalf("getting workshop lua: stdout %q, stderr %q, error %v", stdout, stderr, err)
-	}
-	originalLua := stdout
+	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "call", extID, "echo", "--input", `{"msg":"nope"}`, "--json")
+	assertJSONCommandError(t, stdout, stderr, err, "calling extension: extension_untrusted")
 
-	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "get", workshopID, "--json")
-	if err != nil || stderr != "" {
-		t.Fatalf("getting workshop as JSON: stderr %q, error %v", stderr, err)
-	}
-	var detail struct {
-		ID         string          `json:"id"`
-		Name       string          `json:"name"`
-		LuaContent string          `json:"lua_content"`
-		Settings   map[string]any  `json:"settings"`
-		Logs       json.RawMessage `json:"logs"`
-		Core       json.RawMessage `json:"core"`
-		UICode     *string         `json:"ui_code"`
-		Version    *string         `json:"version"`
-	}
-	if err := json.Unmarshal([]byte(stdout), &detail); err != nil {
-		t.Fatalf("decoding extension get: %v", err)
-	}
-	if detail.ID != workshopID || detail.Name != "workshop" || !strings.Contains(detail.LuaContent, "Welcome to the Marasi Workshop") || detail.Settings == nil || detail.Logs != nil || detail.Core != nil || detail.UICode == nil || *detail.UICode != "" || detail.Version == nil || *detail.Version != "" {
-		t.Fatalf("wanted workshop detail with lua and settings, got %#v", detail)
+	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "approve", extID)
+	if err != nil || stdout != "" || stderr != "extension "+extID+" approved\n" {
+		t.Fatalf("approving extension: stdout %q stderr %q err %v", stdout, stderr, err)
 	}
 
-	luaFile := filepath.Join(t.TempDir(), "workshop.lua")
-	if err := os.WriteFile(luaFile, []byte(originalLua), 0o600); err != nil {
-		t.Fatalf("writing workshop lua: %v", err)
-	}
-	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "update", workshopID, "--file", luaFile)
-	if err != nil || stdout != "" || stderr != "extension "+workshopID+" updated\n" {
-		t.Fatalf("round-tripping workshop lua: stdout %q, stderr %q, error %v", stdout, stderr, err)
-	}
-	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "get", workshopID)
-	if err != nil || stderr != "" || stdout != originalLua {
-		t.Fatalf("wanted get after update to match original lua, got stdout %q, stderr %q, error %v", stdout, stderr, err)
+	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "get", extID)
+	if err != nil || stderr != "" || !strings.Contains(stdout, "status: enabled\n") || !strings.Contains(stdout, "routes: echo\n") {
+		t.Fatalf("getting approved extension: stdout %q stderr %q err %v", stdout, stderr, err)
 	}
 
-	updatedLua := `print("lifecycle")`
-	if err := os.WriteFile(luaFile, []byte(updatedLua), 0o600); err != nil {
-		t.Fatalf("writing updated lua: %v", err)
-	}
-	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "update", workshopID, "--file", luaFile, "--json")
-	if err != nil || stderr != "" {
-		t.Fatalf("updating workshop as JSON: stderr %q, error %v", stderr, err)
-	}
-	if err := json.Unmarshal([]byte(stdout), &detail); err != nil {
-		t.Fatalf("decoding extension update: %v", err)
-	}
-	if detail.LuaContent != updatedLua {
-		t.Fatalf("wanted updated lua %q, got %q", updatedLua, detail.LuaContent)
+	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "call", extID, "echo", "--input", `{"msg":"from-cli"}`)
+	if err != nil || stderr != "" || strings.TrimSpace(stdout) != `{"echo":"from-cli"}` {
+		t.Fatalf("calling extension route: stdout %q stderr %q err %v", stdout, stderr, err)
 	}
 
-	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "logs", workshopID)
-	if err != nil || stderr != "" || !strings.Contains(stdout, "lifecycle") {
-		t.Fatalf("listing workshop logs: stdout %q, stderr %q, error %v", stdout, stderr, err)
+	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "logs", extID)
+	if err != nil || stderr != "" || !strings.Contains(stdout, "info [print] called:from-cli") {
+		t.Fatalf("listing extension logs: stdout %q stderr %q err %v", stdout, stderr, err)
 	}
 
-	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "settings", "get", workshopID)
-	if err != nil || stderr != "" || stdout != `{"settings":{}}`+"\n" {
-		t.Fatalf("getting empty workshop settings: stdout %q, stderr %q, error %v", stdout, stderr, err)
-	}
-
-	settingsFile := filepath.Join(t.TempDir(), "settings.json")
-	if err := os.WriteFile(settingsFile, []byte(`{"theme":"dark","count":1}`), 0o600); err != nil {
-		t.Fatalf("writing settings file: %v", err)
-	}
-	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "settings", "set", workshopID, "--file", settingsFile)
-	if err != nil || stdout != "" || stderr != "extension "+workshopID+" settings updated\n" {
-		t.Fatalf("setting workshop settings: stdout %q, stderr %q, error %v", stdout, stderr, err)
-	}
-	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "settings", "get", workshopID)
-	if err != nil || stderr != "" || stdout != `{"settings":{"count":1,"theme":"dark"}}`+"\n" {
-		t.Fatalf("getting workshop settings: stdout %q, stderr %q, error %v", stdout, stderr, err)
-	}
-
-	if err := os.WriteFile(settingsFile, []byte(`{}`), 0o600); err != nil {
-		t.Fatalf("writing empty settings: %v", err)
-	}
-	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "settings", "set", workshopID, "--file", settingsFile, "--json")
-	if err != nil || stderr != "" || stdout != `{"settings":{}}`+"\n" {
-		t.Fatalf("clearing workshop settings as JSON: stdout %q, stderr %q, error %v", stdout, stderr, err)
-	}
-
-	callLua := `function poke(msg)
-  print(msg)
-end`
-	if err := os.WriteFile(luaFile, []byte(callLua), 0o600); err != nil {
-		t.Fatalf("writing call lua: %v", err)
-	}
-	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "update", workshopID, "--file", luaFile)
-	if err != nil || stdout != "" || stderr != "extension "+workshopID+" updated\n" {
-		t.Fatalf("updating workshop for call: stdout %q, stderr %q, error %v", stdout, stderr, err)
-	}
-	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "call", workshopID, "poke", "--args", `["from-cli"]`)
-	if err != nil || stdout != "" || stderr != "extension "+workshopID+" called poke\n" {
-		t.Fatalf("calling workshop poke: stdout %q, stderr %q, error %v", stdout, stderr, err)
-	}
-	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "logs", workshopID)
-	if err != nil || stderr != "" || !strings.Contains(stdout, "from-cli") {
-		t.Fatalf("listing workshop logs after call: stdout %q, stderr %q, error %v", stdout, stderr, err)
-	}
-	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "call", workshopID, "poke", "--json")
-	if err != nil || stderr != "" || stdout != `{"status":"called"}`+"\n" {
-		t.Fatalf("calling workshop as JSON: stdout %q, stderr %q, error %v", stdout, stderr, err)
-	}
-	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "call", workshopID, "missing", "--json")
+	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "call", extID, "missing", "--json")
 	assertJSONCommandError(t, stdout, stderr, err, "calling extension: function_not_found")
 
-	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "disable", workshopID)
-	if err != nil || stdout != "" || stderr != "extension "+workshopID+" disabled\n" {
-		t.Fatalf("disabling workshop: stdout %q, stderr %q, error %v", stdout, stderr, err)
+	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "disable", extID)
+	if err != nil || stdout != "" || stderr != "extension "+extID+" disabled\n" {
+		t.Fatalf("disabling extension: stdout %q stderr %q err %v", stdout, stderr, err)
 	}
-	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "list")
-	wantDisabled := header +
-		checkpointID + "  checkpoint  enabled\n" +
-		workshopID + "  workshop    disabled\n" +
-		header
-	if err != nil || stdout != wantDisabled || stderr != "" {
-		t.Fatalf("listing after disable: stdout %q, stderr %q, error %v", stdout, stderr, err)
-	}
-	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "get", workshopID)
-	if err != nil || stderr != "" || stdout == "" {
-		t.Fatalf("getting disabled workshop: stdout %q, stderr %q, error %v", stdout, stderr, err)
-	}
-	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "call", workshopID, "poke", "--json")
+	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "call", extID, "echo", "--input", `{"msg":"off"}`, "--json")
 	assertJSONCommandError(t, stdout, stderr, err, "calling extension: extension_disabled")
-	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "enable", workshopID, "--json")
+
+	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "enable", extID, "--json")
 	if err != nil || stderr != "" {
-		t.Fatalf("enabling workshop as JSON: stderr %q, error %v", stderr, err)
+		t.Fatalf("enabling extension: stdout %q stderr %q err %v", stdout, stderr, err)
 	}
-	var enabled struct {
-		ID      string `json:"id"`
-		Enabled bool   `json:"enabled"`
+	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "call", extID, "echo", "--input", `{"msg":"back"}`)
+	if err != nil || stderr != "" || strings.TrimSpace(stdout) != `{"echo":"back"}` {
+		t.Fatalf("calling re-enabled extension: stdout %q stderr %q err %v", stdout, stderr, err)
 	}
-	if err := json.Unmarshal([]byte(stdout), &enabled); err != nil {
-		t.Fatalf("decoding enable response: %v", err)
+
+	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "remove", extID, "--delete-data")
+	if err != nil || stdout != "" || stderr != "extension "+extID+" removed\n" {
+		t.Fatalf("removing extension: stdout %q stderr %q err %v", stdout, stderr, err)
 	}
-	if enabled.ID != workshopID || !enabled.Enabled {
-		t.Fatalf("wanted workshop enabled, got %#v", enabled)
-	}
-	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "call", workshopID, "poke", "--json")
-	if err != nil || stderr != "" || stdout != `{"status":"called"}`+"\n" {
-		t.Fatalf("calling re-enabled workshop: stdout %q, stderr %q, error %v", stdout, stderr, err)
-	}
-	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "list")
-	if err != nil || stdout != wantList || stderr != "" {
-		t.Fatalf("listing after enable: stdout %q, stderr %q, error %v", stdout, stderr, err)
-	}
+	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "get", extID, "--json")
+	assertJSONCommandError(t, stdout, stderr, err, "getting extension: not_found")
 }
