@@ -9,9 +9,11 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
+	"github.com/tfkr-ae/marasi/core"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/extensions"
 )
@@ -77,7 +79,7 @@ func addExtensionFnRoutes(raw *http.ServeMux, projects *ProjectLifecycle, runID 
 
 		result, err := rt.CallRoute(r.Context(), routeName, input)
 		if err != nil {
-			writeExtensionFnError(w, r, err)
+			writeExtensionFnError(w, r, proxy, id, routeName, err)
 			return
 		}
 
@@ -160,7 +162,7 @@ func decodeExtensionFnBody(r *http.Request) (any, string) {
 	return value, ""
 }
 
-func writeExtensionFnError(w http.ResponseWriter, r *http.Request, err error) {
+func writeExtensionFnError(w http.ResponseWriter, r *http.Request, proxy *marasi.Proxy, id uuid.UUID, routeName string, err error) {
 	if errors.Is(err, extensions.ErrRouteNotFound) {
 		writeErrorCode(w, r, http.StatusNotFound, "function_not_found")
 		return
@@ -173,7 +175,31 @@ func writeExtensionFnError(w http.ResponseWriter, r *http.Request, err error) {
 		writeRefusal(w, r, routeErr.Status, routeErr.Code, routeErr.Message)
 		return
 	}
+	recordExtensionRouteProxyLog(proxy, id, routeName, err)
 	writeLuaRefusal(w, r, err)
+}
+
+func recordExtensionRouteProxyLog(proxy *marasi.Proxy, id uuid.UUID, routeName string, err error) {
+	if proxy == nil || proxy.LogRepo == nil {
+		return
+	}
+	logID, idErr := uuid.NewV7()
+	if idErr != nil {
+		return
+	}
+	entry := &domain.Log{
+		ID:        logID,
+		Level:     "ERROR",
+		Message:   fmt.Sprintf("Running route %s : %s", routeName, err.Error()),
+		Timestamp: time.Now().UTC(),
+	}
+	_ = core.LogWithExtensionID(id)(entry)
+	if insertErr := proxy.LogRepo.InsertLog(entry); insertErr != nil {
+		return
+	}
+	if proxy.OnLog != nil {
+		_ = proxy.OnLog(*entry)
+	}
 }
 
 func writeExtensionFnJSON(w http.ResponseWriter, r *http.Request, value any) {

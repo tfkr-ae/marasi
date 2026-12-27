@@ -57,6 +57,10 @@ type ExtensionRepository interface {
 	// GetExtensionFiles returns all lib/asset files for extensionID ordered by path.
 	GetExtensionFiles(extensionID uuid.UUID) ([]ExtensionFile, error)
 
+	// GetExtensionFile returns a single stored lib/asset file for extensionID by
+	// normalized package path (e.g. "assets/index.html"), or sql.ErrNoRows if absent.
+	GetExtensionFile(extensionID uuid.UUID, path string) (*ExtensionFile, error)
+
 	// HasExtensionFiles reports whether extensionID has any rows in extension_files.
 	HasExtensionFiles(extensionID uuid.UUID) (bool, error)
 

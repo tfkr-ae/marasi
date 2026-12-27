@@ -304,6 +304,8 @@ func addExtensionPackageRoutes(mux routeMux, raw *http.ServeMux, projects *Proje
 		writeJSON(w, r, http.StatusOK, summary)
 	})
 
+	addExtensionLogRoutes(mux, projects, proxy)
+	addExtensionAssetRoutes(mux, projects, proxy)
 	addExtensionFnRoutes(raw, projects, runID, proxy)
 }
 

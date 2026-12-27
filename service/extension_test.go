@@ -37,15 +37,16 @@ func TestExtensionControlRoutes(t *testing.T) {
 
 	t.Run("should list loaded runtimes by id without lua settings logs or core", func(t *testing.T) {
 		updatedAt := time.Date(2026, 9, 19, 10, 0, 0, 0, time.UTC)
-		server := newTestServer(&marasi.Proxy{Extensions: []*extensions.Runtime{
-			{
-				Data: &domain.Extension{
-					ID: uuid.MustParse("01937d13-9632-7f84-add5-14ec2c2c7f43"), Name: "workshop", Enabled: true,
-					Author: "TenSoon", Description: "Workshop", SourceURL: "marasi-internal",
-					LuaContent: "-- workshop", Settings: map[string]any{"theme": "dark"}, UpdatedAt: updatedAt,
-				},
-				Logs: []extensions.ExtensionLog{{Time: updatedAt, Text: "print"}},
+		workshopRT := &extensions.Runtime{
+			Data: &domain.Extension{
+				ID: uuid.MustParse("01937d13-9632-7f84-add5-14ec2c2c7f43"), Name: "workshop", Enabled: true,
+				Author: "TenSoon", Description: "Workshop", SourceURL: "marasi-internal",
+				LuaContent: "-- workshop", Settings: map[string]any{"theme": "dark"}, UpdatedAt: updatedAt,
 			},
+		}
+		workshopRT.RecordLog(extensions.ExtensionLog{Time: updatedAt, Text: "print"})
+		server := newTestServer(&marasi.Proxy{Extensions: []*extensions.Runtime{
+			workshopRT,
 			{
 				Data: &domain.Extension{
 					ID: uuid.MustParse("01937d13-9632-72aa-83b9-c10ea1abbdd6"), Name: "compass", Enabled: true,
@@ -78,15 +79,16 @@ func TestExtensionControlRoutes(t *testing.T) {
 		if err := repo.SetExtensionSettingsByUUID(id, map[string]any{"theme": "dark"}); err != nil {
 			t.Fatalf("seeding settings: %v", err)
 		}
-		server := newTestServer(&marasi.Proxy{ExtensionRepo: repo, Extensions: []*extensions.Runtime{
-			{
-				Data: &domain.Extension{
-					ID: id, Name: "workshop", Enabled: true, Author: "TenSoon",
-					Description: "Workshop", SourceURL: "marasi-internal",
-					LuaContent: `print("hi")`, Settings: map[string]any{"theme": "dark"}, UpdatedAt: updatedAt,
-				},
-				Logs: []extensions.ExtensionLog{{Time: updatedAt, Text: "print"}},
+		workshopRT := &extensions.Runtime{
+			Data: &domain.Extension{
+				ID: id, Name: "workshop", Enabled: true, Author: "TenSoon",
+				Description: "Workshop", SourceURL: "marasi-internal",
+				LuaContent: `print("hi")`, Settings: map[string]any{"theme": "dark"}, UpdatedAt: updatedAt,
 			},
+		}
+		workshopRT.RecordLog(extensions.ExtensionLog{Time: updatedAt, Text: "print"})
+		server := newTestServer(&marasi.Proxy{ExtensionRepo: repo, Extensions: []*extensions.Runtime{
+			workshopRT,
 		}}, func() {})
 		subscriber := server.events.subscribe()
 		defer server.events.unsubscribe(subscriber)
@@ -178,15 +180,12 @@ version = "2"`})
 		id := uuid.MustParse("01937d13-9632-7f84-add5-14ec2c2c7f43")
 		older := time.Date(2026, 9, 19, 10, 0, 0, 0, time.UTC)
 		newer := time.Date(2026, 9, 19, 10, 0, 1, 0, time.UTC)
-		server := newTestServer(&marasi.Proxy{Extensions: []*extensions.Runtime{
-			{
-				Data: &domain.Extension{ID: id, Name: "workshop", Settings: map[string]any{}},
-				Logs: []extensions.ExtensionLog{
-					{Time: older, Text: "first"},
-					{Time: newer, Text: "second"},
-				},
-			},
-		}}, func() {})
+		rt := &extensions.Runtime{
+			Data: &domain.Extension{ID: id, Name: "workshop", Settings: map[string]any{}},
+		}
+		rt.RecordLog(extensions.ExtensionLog{Time: older, Text: "first"})
+		rt.RecordLog(extensions.ExtensionLog{Time: newer, Text: "second"})
+		server := newTestServer(&marasi.Proxy{Extensions: []*extensions.Runtime{rt}}, func() {})
 		subscriber := server.events.subscribe()
 		defer server.events.unsubscribe(subscriber)
 
@@ -292,7 +291,7 @@ end`)
 				if err != nil {
 					t.Fatalf("getting persisted workshop: %v", err)
 				}
-				oldLogs := append([]extensions.ExtensionLog(nil), runtime.Logs...)
+				oldLogs := runtime.LogSnapshot()
 				server := newTestServer(&marasi.Proxy{
 					Extensions:    []*extensions.Runtime{runtime},
 					ExtensionRepo: repo,
@@ -311,8 +310,8 @@ end`)
 				if stored.LuaContent != before.LuaContent || data.LuaContent != `print("ready")` || !stored.UpdatedAt.Equal(before.UpdatedAt) || !data.UpdatedAt.Equal(before.UpdatedAt) {
 					t.Fatalf("\nwanted:\nprevious lua and updated_at kept\ngot:\nrepo %q %v runtime %q %v", stored.LuaContent, stored.UpdatedAt, data.LuaContent, data.UpdatedAt)
 				}
-				if len(runtime.Logs) != len(oldLogs) {
-					t.Fatalf("\nwanted:\nprint logs to survive failed eval\ngot:\n%d logs", len(runtime.Logs))
+				if gotLogs := runtime.LogSnapshot(); len(gotLogs) != len(oldLogs) {
+					t.Fatalf("\nwanted:\nprint logs to survive failed eval\ngot:\n%d logs", len(gotLogs))
 				}
 				assertNoEvent(t, subscriber)
 			})
@@ -321,7 +320,7 @@ end`)
 
 	t.Run("should allow empty lua and keep print logs", func(t *testing.T) {
 		repo, runtime := preparedWorkshop(t, `print("ready")`)
-		oldText := runtime.Logs[0].Text
+		oldText := runtime.LogSnapshot()[0].Text
 		server := newTestServer(&marasi.Proxy{
 			Extensions:    []*extensions.Runtime{runtime},
 			ExtensionRepo: repo,
@@ -859,22 +858,25 @@ func TestExtensionLogsDuringLuaExecution(t *testing.T) {
 			return extensionLogs{}
 		}
 	}
-	var first extensionLogs
 	for i := 0; i < 100; i++ {
 		logs := readLogs()
-		if i == 0 {
-			first = logs
+		if len(logs.Items) == 0 || len(logs.Items) > extensions.MaxExtensionLogEntries {
+			t.Fatalf("unexpected log window length %d", len(logs.Items))
+		}
+		var start int
+		if _, err := fmt.Sscanf(logs.Items[0].Text, "%d", &start); err != nil {
+			t.Fatalf("log 0 mutated or non-numeric: %+v", logs.Items[0])
 		}
 		for j, entry := range logs.Items {
-			if entry.Text != fmt.Sprint(j+1) || entry.Time.IsZero() {
-				t.Fatalf("log %d: %+v", j, entry)
+			if entry.Text != fmt.Sprint(start+j) || entry.Time.IsZero() {
+				t.Fatalf("log %d: %+v (expected %d)", j, entry, start+j)
 			}
 		}
 	}
 	<-printed
 	logs := readLogs()
-	if len(logs.Items) != 2000 || first.Items[0].Text != "1" {
-		t.Fatalf("snapshot changed or missing logs: first=%v final=%d", first.Items[0], len(logs.Items))
+	if len(logs.Items) != extensions.MaxExtensionLogEntries || logs.Items[0].Text != "1501" || logs.Items[len(logs.Items)-1].Text != "2000" {
+		t.Fatalf("expected 500-entry ring buffer 1501..2000, got len=%d first=%v last=%v", len(logs.Items), logs.Items[0], logs.Items[len(logs.Items)-1])
 	}
 }
 
