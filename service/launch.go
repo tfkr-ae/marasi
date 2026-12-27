@@ -29,8 +29,11 @@ type launchStarted struct {
 
 // addLaunchRoutes registers launch reads and cancel. The registry lives in memory on the
 // proxy, so these routes need no project admission.
-func addLaunchRoutes(raw *http.ServeMux, proxy *marasi.Proxy) {
+func addLaunchRoutes(raw *http.ServeMux, projects *ProjectLifecycle, runID func() string, proxy *marasi.Proxy) {
 	raw.HandleFunc("GET /launch", func(w http.ResponseWriter, r *http.Request) {
+		if !checkOpenProjectToken(projects, runID, w, r) {
+			return
+		}
 		launches := proxy.Launches()
 		items := make([]launchRecord, 0, len(launches))
 		for _, launch := range launches {
@@ -40,6 +43,9 @@ func addLaunchRoutes(raw *http.ServeMux, proxy *marasi.Proxy) {
 	})
 
 	raw.HandleFunc("GET /launch/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if !checkOpenProjectToken(projects, runID, w, r) {
+			return
+		}
 		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
@@ -59,6 +65,9 @@ func addLaunchRoutes(raw *http.ServeMux, proxy *marasi.Proxy) {
 	// Cancel stays off the project gate: a project switch may be waiting for
 	// the very launch this request would free.
 	raw.HandleFunc("POST /launch/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
+		if !checkOpenProjectToken(projects, runID, w, r) {
+			return
+		}
 		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return

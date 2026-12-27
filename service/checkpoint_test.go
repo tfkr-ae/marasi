@@ -501,7 +501,7 @@ func TestCheckpointControlRoutes(t *testing.T) {
 			t.Fatalf("opening current project: %v", err)
 		}
 		server := NewServer(proxy, &statusListener{status: ListenerStatus{Status: ListenerInactive}}, lifecycle, func() {}, "dev", "default", current)
-		release, err := lifecycle.Admit(context.Background())
+		release, _, err := lifecycle.Admit(context.Background())
 		if err != nil {
 			t.Fatalf("admitting work: %v", err)
 		}

@@ -26,15 +26,25 @@ type routeMux interface {
 type admittingMux struct {
 	*http.ServeMux
 	projects *ProjectLifecycle
+	runID    func() string
 }
 
-func admitProjectWork(projects *ProjectLifecycle, w http.ResponseWriter, r *http.Request) (func(), bool) {
+func admitProjectWork(projects *ProjectLifecycle, runID func() string, w http.ResponseWriter, r *http.Request) (func(), bool) {
 	if projects == nil {
+		if !checkProjectToken(r, resolveRunID(runID), 0) {
+			writeProjectChanged(w, r)
+			return nil, false
+		}
 		return func() {}, true
 	}
-	release, err := projects.Admit(r.Context())
+	release, generation, err := projects.Admit(r.Context())
 	if err != nil {
 		writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+		return nil, false
+	}
+	if !checkProjectToken(r, resolveRunID(runID), generation) {
+		release()
+		writeProjectChanged(w, r)
 		return nil, false
 	}
 	return release, true
@@ -42,7 +52,7 @@ func admitProjectWork(projects *ProjectLifecycle, w http.ResponseWriter, r *http
 
 func (m admittingMux) HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request)) {
 	m.ServeMux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-		release, admitted := admitProjectWork(m.projects, w, r)
+		release, admitted := admitProjectWork(m.projects, m.runID, w, r)
 		if !admitted {
 			return
 		}
@@ -52,11 +62,11 @@ func (m admittingMux) HandleFunc(pattern string, handler func(http.ResponseWrite
 }
 
 // addRoutes registers control and traffic routes on mux.
-func addRoutes(mux *http.ServeMux, projects *ProjectLifecycle, proxy *marasi.Proxy, chrome *Chrome, events *eventBroadcaster, status, restart http.HandlerFunc, stop func()) {
+func addRoutes(mux *http.ServeMux, projects *ProjectLifecycle, runID func() string, proxy *marasi.Proxy, chrome *Chrome, events *eventBroadcaster, status, restart http.HandlerFunc, stop func()) {
 	serviceMux := http.NewServeMux()
 	addServiceRoutes(serviceMux, status, restart, stop)
 	mux.Handle("/service/", http.StripPrefix("/service", serviceMux))
-	projectRoutes := admittingMux{ServeMux: mux, projects: projects}
+	projectRoutes := admittingMux{ServeMux: mux, projects: projects, runID: runID}
 	addScopeRoutes(projectRoutes, proxy)
 	addGlobalScopeRoutes(mux, proxy, projects)
 	addCertificateRoutes(mux, proxy)
@@ -69,17 +79,17 @@ func addRoutes(mux *http.ServeMux, projects *ProjectLifecycle, proxy *marasi.Pro
 		return projects.Path()
 	})
 	addLogRoutes(projectRoutes, proxy)
-	addWebSocketRoutes(projectRoutes, mux, projects, proxy)
-	addStreamRoutes(projectRoutes, mux, projects, proxy)
+	addWebSocketRoutes(projectRoutes, mux, projects, runID, proxy)
+	addStreamRoutes(projectRoutes, mux, projects, runID, proxy)
 	addProtoSchemaRoutes(projectRoutes, proxy, events)
 	addProtoSchemaFetchRoute(projectRoutes, proxy, events)
 	addNoteRoutes(projectRoutes, proxy, events)
 	// Checkpoint items live in memory, not in the open project, and a switch
 	// waits for them, so forwarding or dropping one is not admitted (docs/adr/2026-10-17-project-switch-waits-for-held-checkpoint-items.md).
-	addCheckpointRoutes(mux, proxy, events)
-	addLaunchpadRoutes(projectRoutes, mux, proxy, events)
-	addLaunchRoutes(mux, proxy)
-	addLaunchConnectionRoutes(mux, proxy)
+	addCheckpointRoutes(mux, projects, runID, proxy, events)
+	addLaunchpadRoutes(projectRoutes, mux, projects, runID, proxy, events)
+	addLaunchRoutes(mux, projects, runID, proxy)
+	addLaunchConnectionRoutes(mux, projects, runID, proxy)
 	addWaypointRoutes(projectRoutes, proxy, events)
 	addTestCaseRoutes(projectRoutes, proxy, events)
 	addFindingRoutes(projectRoutes, proxy, events)
@@ -91,8 +101,8 @@ func addRoutes(mux *http.ServeMux, projects *ProjectLifecycle, proxy *marasi.Pro
 	addDocumentRoutes(projectRoutes, proxy, events)
 	addDocumentAttachmentRoutes(projectRoutes, proxy, events)
 	addChromeRoutes(mux, chrome)
-	addExtensionRoutes(projectRoutes, mux, projects, proxy, events)
-	addJobRoutes(projectRoutes, mux, projects, events)
+	addExtensionRoutes(projectRoutes, mux, projects, runID, proxy, events)
+	addJobRoutes(projectRoutes, mux, projects, runID, events)
 }
 
 // addServiceRoutes registers the service status, restart, and stop routes.

@@ -1744,18 +1744,19 @@ func TestStartService(t *testing.T) {
 			t.Fatal(err)
 		}
 		var reported struct {
-			RunID string `json:"run_id"`
+			RunID        string `json:"run_id"`
+			ProjectToken string `json:"project_token"`
 		}
-		if err := json.Unmarshal(body, &reported); err != nil || reported.RunID == "" {
-			t.Fatalf("\nwanted:\nnon-empty run_id\ngot:\n%s, %v", body, err)
+		if err := json.Unmarshal(body, &reported); err != nil || reported.RunID == "" || reported.ProjectToken == "" {
+			t.Fatalf("\nwanted:\nnon-empty run_id and project_token\ngot:\n%s, %v", body, err)
 		}
-		want := fmt.Sprintf("{\"status\":\"running\",\"version\":%q,\"api\":1,\"channel\":\"nightly\",\"instance\":\"work\",\"project\":%q,\"proxy_listener\":%q,\"restart_required\":false,\"upstream_proxy\":\"\",\"upstream_proxy_configured\":true,\"control_listener\":null,\"os\":\""+runtime.GOOS+"\",\"run_id\":%q}\n", wantVersion, canonicalProject, proxyListener, reported.RunID)
+		want := fmt.Sprintf("{\"status\":\"running\",\"version\":%q,\"api\":1,\"channel\":\"nightly\",\"instance\":\"work\",\"project\":%q,\"proxy_listener\":%q,\"restart_required\":false,\"upstream_proxy\":\"\",\"upstream_proxy_configured\":true,\"control_listener\":null,\"os\":\""+runtime.GOOS+"\",\"run_id\":%q,\"project_token\":%q}\n", wantVersion, canonicalProject, proxyListener, reported.RunID, reported.ProjectToken)
 		if got := string(body); got != want {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%s", want, got)
 		}
 
 		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "service", "status")
-		want = fmt.Sprintf("status: running\nversion: %s\napi: 1\nchannel: nightly\ninstance: work\nproject: %s\nproxy listener: %s\nrestart required: no\nupstream proxy: none\ncontrol listener network address: none\nos: %s\nrun id: %s\n", wantVersion, canonicalProject, proxyListener, runtime.GOOS, reported.RunID)
+		want = fmt.Sprintf("status: running\nversion: %s\napi: 1\nchannel: nightly\ninstance: work\nproject: %s\nproxy listener: %s\nrestart required: no\nupstream proxy: none\ncontrol listener network address: none\nos: %s\nrun id: %s\nproject token: %s\n", wantVersion, canonicalProject, proxyListener, runtime.GOOS, reported.RunID, reported.ProjectToken)
 		if err != nil || stdout != want || stderr != "" {
 			t.Fatalf("\nwanted:\nstdout %q, empty stderr, nil error\ngot:\nstdout %q, stderr %q, error %v", want, stdout, stderr, err)
 		}

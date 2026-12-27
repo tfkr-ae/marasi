@@ -75,7 +75,7 @@ type launchpadEntriesMoved struct {
 
 var errInvalidLaunchpadRequest = errors.New("invalid launchpad request")
 
-func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, proxy *marasi.Proxy, events *eventBroadcaster) {
+func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycle, runID func() string, proxy *marasi.Proxy, events *eventBroadcaster) {
 	mux.HandleFunc("GET /launchpad", func(w http.ResponseWriter, r *http.Request) {
 		repo, err := proxy.GetLaunchpadRepo()
 		if err != nil {
@@ -296,9 +296,21 @@ func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, proxy *marasi.Proxy, e
 		writeJSON(w, r, http.StatusOK, response)
 	})
 
-	// Launch sends through the proxy, which admits on its own. Holding this
-	// handler's admission across that call deadlocks a project handoff.
+	// Launch runs its proxy exchange in a background goroutine, which admits on
+	// its own. When X-Marasi-Project-Token is provided we admit before decoding
+	// so stale tokens wait through a switch and fail with 409 project_changed;
+	// otherwise we validate the request shape first, then admit before touching
+	// project state or starting the launch.
 	raw.HandleFunc("POST /launchpad/{id}/launch", func(w http.ResponseWriter, r *http.Request) {
+		var release func()
+		if hasProjectTokenHeader(r) {
+			var admitted bool
+			release, admitted = admitProjectWork(projects, runID, w, r)
+			if !admitted {
+				return
+			}
+			defer release()
+		}
 		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
@@ -311,6 +323,14 @@ func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, proxy *marasi.Proxy, e
 		if err != nil {
 			writeErrorCode(w, r, http.StatusBadRequest, "invalid_launchpad_request")
 			return
+		}
+		if release == nil {
+			var admitted bool
+			release, admitted = admitProjectWork(projects, runID, w, r)
+			if !admitted {
+				return
+			}
+			defer release()
 		}
 		if decoded.framing != "" {
 			// A message-form body is encoded before anything is sent, so

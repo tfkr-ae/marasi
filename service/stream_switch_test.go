@@ -160,7 +160,7 @@ func TestStreamInjectLooksThePairUpAsProjectWork(t *testing.T) {
 		repository := &admittedRepository{TrafficRepository: proxy.TrafficRepo, gate: lifecycle.gate}
 		proxy.TrafficRepo = repository
 		mux := http.NewServeMux()
-		addStreamRoutes(admittingMux{ServeMux: mux, projects: lifecycle}, mux, lifecycle, proxy)
+		addStreamRoutes(admittingMux{ServeMux: mux, projects: lifecycle}, mux, lifecycle, nil, proxy)
 
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/stream/"+uuid.NewString()+"/inject", strings.NewReader(`{"direction":"request","payload":""}`)))

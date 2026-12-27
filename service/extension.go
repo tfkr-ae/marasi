@@ -97,7 +97,7 @@ type extensionCallResult struct {
 
 var errInvalidExtensionRequest = errors.New("invalid extension request")
 
-func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycle, proxy *marasi.Proxy, events *eventBroadcaster) {
+func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycle, runID func() string, proxy *marasi.Proxy, events *eventBroadcaster) {
 	mux.HandleFunc("GET /extension", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, r, http.StatusOK, extensionList{Items: listExtensionSummaries(proxy)})
 	})
@@ -168,7 +168,7 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 	// CallFunction can send through the proxy. Keep the execution project-owned
 	// until it returns; nested admits proceed so a switch cannot deadlock on it.
 	raw.HandleFunc("POST /extension/{id}/call", func(w http.ResponseWriter, r *http.Request) {
-		release, admitted := admitProjectWork(projects, w, r)
+		release, admitted := admitProjectWork(projects, runID, w, r)
 		if !admitted {
 			return
 		}
@@ -238,7 +238,7 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
-		release, admitted := admitProjectWork(projects, w, r)
+		release, admitted := admitProjectWork(projects, runID, w, r)
 		if !admitted {
 			return
 		}
@@ -281,7 +281,7 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
-		release, admitted := admitProjectWork(projects, w, r)
+		release, admitted := admitProjectWork(projects, runID, w, r)
 		if !admitted {
 			return
 		}
@@ -306,7 +306,7 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 	// ExecuteLua can send through the proxy. Keep the execution project-owned
 	// until it returns; nested admits proceed so a switch cannot deadlock on it.
 	raw.HandleFunc("POST /extension/{id}", func(w http.ResponseWriter, r *http.Request) {
-		release, admitted := admitProjectWork(projects, w, r)
+		release, admitted := admitProjectWork(projects, runID, w, r)
 		if !admitted {
 			return
 		}
