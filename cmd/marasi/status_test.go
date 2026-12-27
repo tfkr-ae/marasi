@@ -258,12 +258,13 @@ func TestServiceStatusCommand(t *testing.T) {
 		}
 		statusJSON, _, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "service", "status", "--json")
 		var reported struct {
-			RunID string `json:"run_id"`
+			RunID        string `json:"run_id"`
+			ProjectToken string `json:"project_token"`
 		}
-		if err != nil || json.Unmarshal([]byte(statusJSON), &reported) != nil || reported.RunID == "" {
-			t.Fatalf("\nwanted:\nstatus with run_id\ngot:\n%s, %v", statusJSON, err)
+		if err != nil || json.Unmarshal([]byte(statusJSON), &reported) != nil || reported.RunID == "" || reported.ProjectToken == "" {
+			t.Fatalf("\nwanted:\nstatus with run_id and project_token\ngot:\n%s, %v", statusJSON, err)
 		}
-		want := fmt.Sprintf("status: running\nversion: dev\napi: 1\nchannel: none\ninstance: work\nproject: %s\nproxy listener: %s\nrestart required: no\nupstream proxy: none\ncontrol listener network address: none\nos: %s\nrun id: %s\n", canonicalProject, listener, runtime.GOOS, reported.RunID)
+		want := fmt.Sprintf("status: running\nversion: dev\napi: 1\nchannel: none\ninstance: work\nproject: %s\nproxy listener: %s\nrestart required: no\nupstream proxy: none\ncontrol listener network address: none\nos: %s\nrun id: %s\nproject token: %s\n", canonicalProject, listener, runtime.GOOS, reported.RunID, reported.ProjectToken)
 
 		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "service", "status")
 		if err != nil || stdout != want || stderr != "" {

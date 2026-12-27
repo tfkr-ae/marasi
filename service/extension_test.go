@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -763,18 +764,22 @@ end`)
 		}
 	})
 
-	t.Run("should keep get update call logs and settings working on a disabled extension", func(t *testing.T) {
+	t.Run("should keep get update logs and settings working on a disabled extension while refusing call with zero VM", func(t *testing.T) {
 		repo, runtime := preparedWorkshop(t, `function poke()
   poked = true
 end`)
-		runtime.Data.Enabled = false
-		if err := repo.SetExtensionEnabledByUUID(runtime.Data.ID, false); err != nil {
-			t.Fatalf("disabling workshop: %v", err)
-		}
 		server := newTestServer(&marasi.Proxy{
 			Extensions:    []*extensions.Runtime{runtime},
 			ExtensionRepo: repo,
 		}, func() {})
+
+		disable := requestControlAPI(server, http.MethodPost, "/extension/"+runtime.Data.ID.String()+"/enable", `{"enabled":false}`)
+		if disable.Code != http.StatusOK {
+			t.Fatalf("\nwanted:\n200 disabling workshop\ngot:\n%d %s", disable.Code, disable.Body.String())
+		}
+		if runtime.HasVM() {
+			t.Fatal("\nwanted:\nzero VM after disabling workshop\ngot:\nHasVM() == true")
+		}
 
 		get := requestControlAPI(server, http.MethodGet, "/extension/"+runtime.Data.ID.String(), "")
 		if get.Code != http.StatusOK || !strings.Contains(get.Body.String(), `"enabled":false`) {
@@ -791,14 +796,14 @@ end`)
 		assertControlAPIResponse(t, set, http.StatusOK, `{"settings":{"theme":"dark"}}`+"\n")
 
 		call := requestControlAPI(server, http.MethodPost, "/extension/"+runtime.Data.ID.String()+"/call", `{"function":"poke"}`)
-		assertControlAPIResponse(t, call, http.StatusOK, `{"status":"called"}`+"\n")
-		if runtime.GetGlobal("poked") != true {
-			t.Fatalf("\nwanted:\npoke to run while disabled\ngot:\n%v", runtime.GetGlobal("poked"))
-		}
+		assertControlAPIResponse(t, call, http.StatusConflict, `{"error":"extension_disabled"}`+"\n")
 
 		update := requestControlAPI(server, http.MethodPost, "/extension/"+runtime.Data.ID.String(), `{"lua_content":"print(1)"}`)
 		if update.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\nupdate while disabled\ngot:\n%d %s", update.Code, update.Body.String())
+		}
+		if runtime.HasVM() {
+			t.Fatal("\nwanted:\nzero VM retained after updating disabled workshop\ngot:\nHasVM() == true")
 		}
 	})
 }
@@ -880,10 +885,6 @@ func TestExtensionMetadataDuringControlUpdates(t *testing.T) {
 		repo, runtime := preparedWorkshop(t, `function hold() print("holding") end`)
 		server := newTestServer(&marasi.Proxy{ExtensionRepo: repo, Extensions: []*extensions.Runtime{runtime}}, func() {})
 		path := "/extension/" + runtime.Data.ID.String()
-		response := requestControlAPI(server, http.MethodPost, path+"/enable", `{"enabled":false}`)
-		if response.Code != http.StatusOK {
-			t.Fatalf("disabling before Lua execution: %d %s", response.Code, response.Body.String())
-		}
 		entered, release := make(chan struct{}), make(chan struct{})
 		runtime.OnLog = func(entry extensions.ExtensionLog) error {
 			if entry.Text == "holding" {
@@ -926,7 +927,7 @@ func TestExtensionMetadataDuringControlUpdates(t *testing.T) {
 		}
 		await(start(http.MethodGet, path, ""))
 		await(start(http.MethodGet, "/extension", ""))
-		response = await(start(http.MethodPost, path+"/enable", `{"enabled":true}`))
+		response := await(start(http.MethodPost, path+"/enable", `{"enabled":true}`))
 		var summary extensionSummary
 		if err := json.Unmarshal(response.Body.Bytes(), &summary); err != nil || !summary.Enabled {
 			t.Fatalf("enable did not publish true while Lua was held: %s, %v", response.Body.String(), err)
@@ -1477,7 +1478,7 @@ marasi.gui:update("progress", 42)`)
 			`{"id":"`+id+`","name":"workshop","renders":{"main":{"title":"second"},"panel":{"items":["a"]}},"state":{"progress":42}}`+"\n")
 	})
 
-	t.Run("should forget the drawing when the extension is disabled and keep nothing drawn while disabled", func(t *testing.T) {
+	t.Run("should forget the drawing and tear down the VM when the extension is disabled", func(t *testing.T) {
 		server, _, runtime, _ := openExtensionEventServer(t)
 		id := runtime.Data.ID.String()
 		if err := runtime.ExecuteLua(`marasi.gui:render("main", {title = "shown"})`); err != nil {
@@ -1487,9 +1488,11 @@ marasi.gui:update("progress", 42)`)
 		if disabled.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", disabled.Code, disabled.Body.String())
 		}
-		if err := runtime.ExecuteLua(`marasi.gui:render("main", {title = "hidden"})
-marasi.gui:update("hidden", true)`); err != nil {
-			t.Fatalf("running disabled gui calls: %v", err)
+		if runtime.HasVM() {
+			t.Fatal("\nwanted:\nzero VM while disabled\ngot:\nHasVM() == true")
+		}
+		if err := runtime.ExecuteLua(`marasi.gui:render("main", {title = "hidden"})`); !errors.Is(err, extensions.ErrExtensionVMNotLoaded) {
+			t.Fatalf("\nwanted:\nErrExtensionVMNotLoaded while disabled\ngot:\n%v", err)
 		}
 		empty := `{"id":"` + id + `","name":"workshop","renders":{},"state":{}}` + "\n"
 		assertControlAPIResponse(t, requestControlAPI(server, http.MethodGet, "/extension/"+id+"/ui", ""), http.StatusOK, empty)
@@ -1497,6 +1500,9 @@ marasi.gui:update("hidden", true)`); err != nil {
 		enabled := requestControlAPI(server, http.MethodPost, "/extension/"+id+"/enable", `{"enabled":true}`)
 		if enabled.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", enabled.Code, enabled.Body.String())
+		}
+		if !runtime.HasVM() {
+			t.Fatal("\nwanted:\nlive VM after re-enabling\ngot:\nHasVM() == false")
 		}
 		assertControlAPIResponse(t, requestControlAPI(server, http.MethodGet, "/extension/"+id+"/ui", ""), http.StatusOK, empty)
 	})

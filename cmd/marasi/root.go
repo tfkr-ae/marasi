@@ -22,6 +22,7 @@ var instancePath string
 var jsonOutput bool
 var remoteURL string
 var controlPassword string
+var projectToken string
 
 const unixSocketPathLimit = 104
 
@@ -132,8 +133,10 @@ func init() {
 	bindEnv(rootCmd.PersistentFlags(), "config-dir", "MARASI_CONFIG_DIR")
 	bindEnv(rootCmd.PersistentFlags(), "instance", "MARASI_INSTANCE")
 	rootCmd.PersistentFlags().StringVar(&controlPassword, "password", "", "Control password: sent with --remote, and set on the instance by service start. service control start and update take their own --password, the password to set")
+	rootCmd.PersistentFlags().StringVar(&projectToken, "project-token", "", "Require the open project to match this project token from service status; refuses with project_changed after a project switch or restart")
 	bindEnv(rootCmd.PersistentFlags(), "remote", remoteVariable)
 	bindEnv(rootCmd.PersistentFlags(), "password", passwordVariable)
+	bindEnv(rootCmd.PersistentFlags(), "project-token", "MARASI_PROJECT_TOKEN")
 }
 
 // showSubcommandHelp prints command help when a group command is run with no subcommand.

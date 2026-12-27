@@ -474,8 +474,8 @@ func TestDocumentCORSPreconditions(t *testing.T) {
 	if preflightRes.StatusCode != http.StatusNoContent {
 		t.Fatalf("wanted: 204 preflight\ngot: %d", preflightRes.StatusCode)
 	}
-	if got := preflightRes.Header.Get("Access-Control-Allow-Headers"); got != "Authorization, Content-Type, If-Match" {
-		t.Fatalf("wanted: Access-Control-Allow-Headers: Authorization, Content-Type, If-Match\ngot: %q", got)
+	if got := preflightRes.Header.Get("Access-Control-Allow-Headers"); got != "Authorization, Content-Type, If-Match, X-Marasi-Project-Token, X-Marasi-Extension-Token" {
+		t.Fatalf("wanted: Access-Control-Allow-Headers: Authorization, Content-Type, If-Match, X-Marasi-Project-Token, X-Marasi-Extension-Token\ngot: %q", got)
 	}
 
 	// Actual cross-origin create must expose ETag

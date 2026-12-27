@@ -542,13 +542,10 @@ func getTraffic(ctx context.Context, target instanceEndpoint, asJSON bool, id st
 	if err != nil {
 		return err
 	}
-	body := response.Body
-	if response.StatusCode != http.StatusOK {
-		if asJSON {
-			return controlAPIError("getting traffic", response.Status, body)
-		}
-		return fmt.Errorf("getting traffic: %s", response.Status)
+	if err := rejectInstanceStatus("getting traffic", response, asJSON); err != nil {
+		return err
 	}
+	body := response.Body
 	if asJSON {
 		if _, err := stdout.Write(body); err != nil {
 			return err
@@ -600,14 +597,14 @@ func controlRefusal(response instanceResponse) (code, message string) {
 // to fix, so it is shown in human mode too: a 400 with an error code and a
 // message, such as invalid_query or invalid_cursor, a 404 whose message names
 // what is missing, such as a pair a create links, or a 409 launch_pending,
-// whose message names the pending pairs (docs/adr/2026-10-18-a-pending-launchs-pair-stays-in-its-launchpad.md).
+// project_changed, or extension_changed.
 func explainsRefusal(response instanceResponse) bool {
 	code, message := controlRefusal(response)
 	switch response.StatusCode {
 	case http.StatusBadRequest, http.StatusNotFound:
 		return code != "" && message != ""
 	case http.StatusConflict:
-		return code == "launch_pending"
+		return code == "launch_pending" || code == "project_changed" || code == "extension_changed"
 	}
 	return false
 }

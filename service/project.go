@@ -20,6 +20,7 @@ import (
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/extensions"
 	"github.com/tfkr-ae/marasi/internal/filelock"
+	"github.com/tfkr-ae/marasi/localstore"
 	"github.com/tfkr-ae/marasi/report"
 	"github.com/tfkr-ae/marasi/scope"
 	"github.com/tfkr-ae/marasi/wordlist"
@@ -44,11 +45,16 @@ var (
 
 type openProject struct {
 	path      string
+	projectID uuid.UUID
 	resources marasi.ProjectResources
-	// extensionsMu guards resources.Extensions, which changes when an
-	// extension is added or removed.
+	// extensionsMu guards resources.Extensions and extStates, which change when
+	// an extension is added, updated, approved, revoked, or removed.
 	extensionsMu sync.Mutex
-	unlock       func() error
+	// fingerprintMu serializes data_fingerprint recomputation and marasi.db
+	// updates so concurrent local writes cannot persist a stale fingerprint.
+	fingerprintMu sync.Mutex
+	extStates     map[uuid.UUID]*extensionEvalState
+	unlock        func() error
 	// cancelJobs stops the project's background jobs, and jobsDone closes
 	// when they have returned. They are set and used only with
 	// ProjectLifecycle.mu held.
@@ -74,7 +80,7 @@ type ProjectLifecycle struct {
 	opening       func(target string)
 	upgrading     func(target string, step db.MigrationStep)
 	openingFailed func(target string, err error)
-	opened        func(string)
+	opened        func(path string, generation uint64)
 	// waiting receives what a switch to the target project is still waiting
 	// for. waitReportDelay is how long a switch waits before it reports.
 	waiting         func(target string, waits []ProjectWait)
@@ -85,6 +91,7 @@ type ProjectLifecycle struct {
 	// globalScope merges the machine's global scope rules into each
 	// project it opens.
 	globalScope      *globalScope
+	localStore       *localStoreHandle
 	armoryRunUpdated func(*domain.ArmoryRun)
 	// armoryFailedAttemptRecorded announces each failed attempt a run stores.
 	armoryFailedAttemptRecorded func(*domain.ArmoryFailedAttempt)
@@ -96,6 +103,10 @@ type ProjectLifecycle struct {
 	jobProgressInterval time.Duration
 	executionContext    context.Context
 	cancelExecution     context.CancelFunc
+	// preparedMeta transfers per-project metadata (project_id and evaluated
+	// extension states) from prepareProject to Open/reopen under lifecycle.mu
+	// without changing the prepare hook signature used by tests.
+	preparedMeta map[string]preparedProjectMeta
 }
 
 // NewProjectLifecycle creates a lifecycle with no open project. Open must
@@ -115,6 +126,7 @@ func NewProjectLifecycle(proxy *marasi.Proxy, configDir string, wordlists wordli
 		lock:             acquireProjectOwnership,
 		gate:             newProjectGate(),
 		globalScope:      newGlobalScope(configDir),
+		localStore:       newLocalStoreHandle(configDir),
 	}
 	lifecycle.prepare = lifecycle.prepareProject
 	lifecycle.jobBatch = runJobBatch
@@ -186,7 +198,7 @@ func (lifecycle *ProjectLifecycle) Open(ctx context.Context, target string) (err
 		removeCreated := !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
 		return errors.Join(err, cleanupPreparedProject(path, existed || !removeCreated, resources, unlock))
 	}
-	targetProject := &openProject{path: path, resources: resources, unlock: unlock}
+	targetProject := lifecycle.newOpenProject(path, resources, unlock)
 
 	// A launch held at Checkpoint keeps the project busy. Interrupt pending
 	// launches first, so they end in the project they were launched in.
@@ -200,6 +212,10 @@ func (lifecycle *ProjectLifecycle) Open(ctx context.Context, target string) (err
 		return errors.Join(err, cleanupPreparedProject(path, true, resources, unlock))
 	}
 	defer unblock()
+	// Interrupt any launch or launch connection that started while waitForHandoff
+	// was draining earlier admitted handlers, now that admission is blocked.
+	lifecycle.proxy.InterruptLaunches()
+	lifecycle.proxy.CloseLaunchConnections(domain.LaunchConnectionReasonInterrupted)
 	if err := ctx.Err(); err != nil {
 		return errors.Join(err, cleanupPreparedProject(path, true, resources, unlock))
 	}
@@ -231,10 +247,10 @@ func (lifecycle *ProjectLifecycle) Open(ctx context.Context, target string) (err
 	}
 
 	lifecycle.proxy.SetProjectResources(resources)
-	lifecycle.gate.publish()
+	generation := lifecycle.gate.publish()
 	lifecycle.setOpen(targetProject)
 	if old != nil && lifecycle.opened != nil {
-		lifecycle.opened(path)
+		lifecycle.opened(path, generation)
 	}
 	if repository, ok := resources.Repository.(*eventLogRepository); ok {
 		repository.startPublishing()
@@ -410,13 +426,26 @@ func (lifecycle *ProjectLifecycle) reportWaits(target string) func() {
 	})
 }
 
-// Admit admits project-bound work and returns its matching release operation.
-func (lifecycle *ProjectLifecycle) Admit(ctx context.Context) (func(), error) {
-	release, _, err := lifecycle.gate.admit(ctx, false)
-	return release, err
+// Admit admits project-bound work and returns its matching release operation
+// and the open-project generation it runs in.
+func (lifecycle *ProjectLifecycle) Admit(ctx context.Context) (func(), uint64, error) {
+	return lifecycle.gate.admit(ctx, false)
 }
 
-// Shutdown flushes, closes, and releases the open project.
+// Generation returns the open project's current generation without blocking on
+// the project gate.
+func (lifecycle *ProjectLifecycle) Generation() uint64 {
+	return lifecycle.gate.currentGeneration()
+}
+
+// LocalStore returns the instance machine's local SQLite store (configDir/marasi.db),
+// opening it on first use.
+func (lifecycle *ProjectLifecycle) LocalStore(ctx context.Context) (*localstore.Store, error) {
+	return lifecycle.localStore.get(ctx)
+}
+
+// Shutdown flushes, closes, and releases the open project and closes the
+// machine-local store if opened.
 func (lifecycle *ProjectLifecycle) Shutdown() error {
 	// Interrupt before taking mu: an open may be waiting for running Lua.
 	lifecycle.cancelExecution()
@@ -424,13 +453,13 @@ func (lifecycle *ProjectLifecycle) Shutdown() error {
 	defer lifecycle.mu.Unlock()
 	project := lifecycle.openProject()
 	if project == nil {
-		return nil
+		return lifecycle.localStore.close()
 	}
 	lifecycle.proxy.InterruptLaunches()
 	lifecycle.proxy.CloseLaunchConnections(domain.LaunchConnectionReasonInterrupted)
 	unblock, err := lifecycle.gate.block(context.Background(), nil)
 	if err != nil {
-		return err
+		return errors.Join(err, lifecycle.localStore.close())
 	}
 	defer unblock()
 	flushErr := lifecycle.proxy.CloseLiveTrafficAndFlush()
@@ -438,7 +467,8 @@ func (lifecycle *ProjectLifecycle) Shutdown() error {
 	if cleanupErr == nil {
 		lifecycle.setOpen(nil)
 	}
-	return errors.Join(flushErr, cleanupErr)
+	localStoreErr := lifecycle.localStore.close()
+	return errors.Join(flushErr, cleanupErr, localStoreErr)
 }
 
 // projectRelease is an open project given up for a restart. Until reopen or
@@ -504,7 +534,7 @@ func (lifecycle *ProjectLifecycle) release(ctx context.Context, dropHeld func() 
 		if err != nil {
 			return errors.Join(err, cleanupPreparedProject(path, true, resources, unlock))
 		}
-		target := &openProject{path: path, resources: resources, unlock: unlock}
+		target := lifecycle.newOpenProject(path, resources, unlock)
 		lifecycle.proxy.SetProjectResources(resources)
 		lifecycle.gate.publish()
 		lifecycle.setOpen(target)
@@ -540,7 +570,34 @@ func (lifecycle *ProjectLifecycle) setOpen(project *openProject) {
 	lifecycle.statusMu.Unlock()
 }
 
+func (lifecycle *ProjectLifecycle) newOpenProject(path string, resources marasi.ProjectResources, unlock func() error) *openProject {
+	meta := lifecycle.preparedMeta[path]
+	delete(lifecycle.preparedMeta, path)
+	if meta.projectID == uuid.Nil && resources.Repository != nil {
+		if id, err := resources.Repository.GetProjectID(); err == nil {
+			meta.projectID = id
+		}
+	}
+	if meta.extStates == nil {
+		meta.extStates = make(map[uuid.UUID]*extensionEvalState)
+	}
+	return &openProject{
+		path:      path,
+		projectID: meta.projectID,
+		resources: resources,
+		extStates: meta.extStates,
+		unlock:    unlock,
+	}
+}
+
 func (lifecycle *ProjectLifecycle) prepareProject(ctx context.Context, path string) (marasi.ProjectResources, error) {
+	isNewProject := false
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		isNewProject = true
+	} else if err != nil {
+		return marasi.ProjectResources{}, fmt.Errorf("checking project %s: %w", path, err)
+	}
+
 	var options []db.Option
 	if lifecycle.upgrading != nil {
 		options = append(options, db.WithMigrationProgress(func(step db.MigrationStep) {
@@ -558,10 +615,29 @@ func (lifecycle *ProjectLifecycle) prepareProject(ctx context.Context, path stri
 	}
 	resources := marasi.ProjectResources{Repository: logRepository}
 	fail := func(err error) (marasi.ProjectResources, error) {
+		delete(lifecycle.preparedMeta, path)
 		return resources, err
 	}
 	if err := ctx.Err(); err != nil {
 		return fail(err)
+	}
+
+	projectID, err := repository.GetProjectID()
+	if err != nil {
+		return fail(fmt.Errorf("reading project id: %w", err))
+	}
+
+	var store *localstore.Store
+	if s, err := lifecycle.localStore.getIfExists(ctx); err == nil {
+		store = s
+	} else if !errors.Is(err, errLocalStoreUnavailable) {
+		return fail(fmt.Errorf("opening local store: %w", err))
+	}
+
+	if isNewProject && store != nil {
+		if err := lifecycle.snapshotAutoIncludePackages(ctx, path, projectID, logRepository, store); err != nil {
+			return fail(err)
+		}
 	}
 
 	resources.Scope, err = scope.Open(repository)
@@ -618,20 +694,40 @@ func (lifecycle *ProjectLifecycle) prepareProject(ctx context.Context, path stri
 		client:     lifecycle.proxy.Client,
 		repository: logRepository,
 		scope:      resources.Scope,
+		onSettingsUpdated: func(id uuid.UUID) {
+			lifecycle.onLuaExtensionSettingsUpdatedForRepo(logRepository, id)
+		},
 	}
 	resources.Extensions = make([]*extensions.Runtime, 0, len(storedExtensions))
+	extStates := make(map[uuid.UUID]*extensionEvalState, len(storedExtensions))
 	for _, stored := range storedExtensions {
 		if err := ctx.Err(); err != nil {
 			return fail(err)
 		}
+		if stored.State == domain.ExtensionStateRemoved {
+			extStates[stored.ID] = &extensionEvalState{
+				ID:     stored.ID,
+				State:  domain.ExtensionStateRemoved,
+				Status: domain.ExtensionStatusRemoved,
+			}
+			continue
+		}
 		runtime := lifecycle.newExtensionRuntime(stored)
 		resources.Extensions = append(resources.Extensions, runtime)
-		stop := context.AfterFunc(ctx, runtime.CancelExecution)
-		if err := runtime.PrepareState(extensionService, lifecycle.extensionOptions); err != nil {
-			stop()
-			return fail(fmt.Errorf("preparing project extension %s: %w", stored.Name, err))
+		st, err := lifecycle.evaluateAndLoadExtension(ctx, path, projectID, logRepository, extensionService, store, stored, runtime)
+		if err != nil {
+			return fail(fmt.Errorf("evaluating project extension %s: %w", stored.Name, err))
 		}
-		stop()
+		extStates[stored.ID] = st
+	}
+
+	checkpointCfg, err := repository.GetCheckpointConfig()
+	if err != nil {
+		return fail(fmt.Errorf("loading checkpoint config: %w", err))
+	}
+	resources.Checkpoint, err = lifecycle.prepareCheckpoint(ctx, *checkpointCfg, logRepository)
+	if err != nil {
+		return fail(fmt.Errorf("preparing checkpoint: %w", err))
 	}
 
 	resources.ReportGenerator, err = report.NewGenerator(repository, report.WithConfigDir(lifecycle.configDir))
@@ -655,6 +751,13 @@ func (lifecycle *ProjectLifecycle) prepareProject(ctx context.Context, path stri
 	armoryManager.SetFailedAttemptRecorded(lifecycle.armoryFailedAttemptRecorded)
 	armoryManager.SetProtoSchemas(lifecycle.proxy.ProtoSchemas())
 	resources.Armory = armoryManager
+	if lifecycle.preparedMeta == nil {
+		lifecycle.preparedMeta = make(map[string]preparedProjectMeta)
+	}
+	lifecycle.preparedMeta[path] = preparedProjectMeta{
+		projectID: projectID,
+		extStates: extStates,
+	}
 	return resources, nil
 }
 
@@ -665,17 +768,39 @@ func (lifecycle *ProjectLifecycle) publishLogAdded(entry *domain.Log) {
 }
 
 type stagedExtensionService struct {
-	configDir  string
-	client     *http.Client
-	repository marasi.RepositoryProvider
-	scope      *scope.Store
+	configDir         string
+	client            *http.Client
+	repository        marasi.RepositoryProvider
+	scope             *scope.Store
+	onSettingsUpdated func(uuid.UUID)
 }
 
 func (service stagedExtensionService) GetConfigDir() (string, error)    { return service.configDir, nil }
 func (service stagedExtensionService) GetScope() (*scope.Store, error)  { return service.scope, nil }
 func (service stagedExtensionService) GetClient() (*http.Client, error) { return service.client, nil }
 func (service stagedExtensionService) GetExtensionRepo() (domain.ExtensionRepository, error) {
-	return service.repository, nil
+	if service.onSettingsUpdated == nil {
+		return service.repository, nil
+	}
+	return settingsRefreshExtensionRepo{
+		ExtensionRepository: service.repository,
+		onSettingsUpdated:   service.onSettingsUpdated,
+	}, nil
+}
+
+type settingsRefreshExtensionRepo struct {
+	domain.ExtensionRepository
+	onSettingsUpdated func(uuid.UUID)
+}
+
+func (repo settingsRefreshExtensionRepo) SetExtensionSettingsByUUID(id uuid.UUID, settings map[string]any) error {
+	if err := repo.ExtensionRepository.SetExtensionSettingsByUUID(id, settings); err != nil {
+		return err
+	}
+	if repo.onSettingsUpdated != nil {
+		repo.onSettingsUpdated(id)
+	}
+	return nil
 }
 func (service stagedExtensionService) GetTrafficRepo() (domain.TrafficRepository, error) {
 	return service.repository, nil
@@ -694,7 +819,67 @@ func (service stagedExtensionService) WriteLog(level, message string, options ..
 	return service.repository.InsertLog(entry)
 }
 
+func (lifecycle *ProjectLifecycle) newCheckpointRuntime(cfg domain.CheckpointConfig) *extensions.CheckpointRuntime {
+	executionContext, cancel := context.WithCancel(lifecycle.executionContext)
+	rt := extensions.NewCheckpointRuntime(cfg)
+	rt.ExecutionContext = executionContext
+	rt.CancelExecution = cancel
+	rt.TrackExecution = func() func() { return lifecycle.gate.trackExtension("checkpoint") }
+	return rt
+}
+
+func (lifecycle *ProjectLifecycle) prepareCheckpoint(ctx context.Context, cfg domain.CheckpointConfig, logRepo domain.LogRepository) (*extensions.CheckpointRuntime, error) {
+	rt := lifecycle.newCheckpointRuntime(cfg)
+	if cfg.LuaContent != domain.DefaultCheckpointScript {
+		trusted, err := lifecycle.isCheckpointScriptTrusted(ctx, domain.CheckpointScriptDigest(cfg.LuaContent))
+		if err != nil {
+			return nil, err
+		}
+		if !trusted {
+			rt.SetUntrusted()
+			return rt, nil
+		}
+	}
+	if err := rt.Load(ctx); err != nil {
+		writeCheckpointScriptErrorLog(logRepo, err)
+	}
+	return rt, nil
+}
+
+func (lifecycle *ProjectLifecycle) isCheckpointScriptTrusted(ctx context.Context, digest string) (bool, error) {
+	store, err := lifecycle.localStore.getIfExists(ctx)
+	if err != nil {
+		if errors.Is(err, errLocalStoreUnavailable) {
+			return false, nil
+		}
+		return false, err
+	}
+	if store == nil {
+		return false, nil
+	}
+	return store.IsCheckpointScriptTrusted(ctx, digest)
+}
+
+func writeCheckpointScriptErrorLog(logRepo domain.LogRepository, err error) {
+	if logRepo == nil || err == nil {
+		return
+	}
+	id, idErr := uuid.NewV7()
+	if idErr != nil {
+		return
+	}
+	_ = logRepo.InsertLog(&domain.Log{
+		ID:        id,
+		Level:     "ERROR",
+		Message:   fmt.Sprintf("Loading Checkpoint script: %s", err.Error()),
+		Timestamp: time.Now(),
+	})
+}
+
 func cleanupPreparedProject(path string, existed bool, resources marasi.ProjectResources, unlock func() error) error {
+	if resources.Checkpoint != nil {
+		resources.Checkpoint.Close()
+	}
 	for _, runtime := range resources.Extensions {
 		if runtime.CancelExecution != nil {
 			runtime.CancelExecution()
@@ -717,6 +902,9 @@ func cleanupPreparedProject(path string, existed bool, resources marasi.ProjectR
 
 func closeProject(project *openProject) error {
 	stopJobs(project)
+	if project.resources.Checkpoint != nil {
+		project.resources.Checkpoint.Close()
+	}
 	project.extensionsMu.Lock()
 	loaded := project.resources.Extensions
 	project.extensionsMu.Unlock()
@@ -921,14 +1109,23 @@ func (gate *projectGate) seal(ctx context.Context) error {
 	return gate.drain(ctx, nil, true)
 }
 
-// publish starts the next generation and lifts the seal. Admission stays
-// blocked until unblock.
-func (gate *projectGate) publish() {
+// publish starts the next generation, lifts the seal, and returns the
+// published generation. Admission stays blocked until unblock.
+func (gate *projectGate) publish() uint64 {
 	gate.mu.Lock()
 	gate.generation++
+	generation := gate.generation
 	gate.sealed = false
 	gate.signal()
 	gate.mu.Unlock()
+	return generation
+}
+
+// currentGeneration returns the current published generation without blocking.
+func (gate *projectGate) currentGeneration() uint64 {
+	gate.mu.Lock()
+	defer gate.mu.Unlock()
+	return gate.generation
 }
 
 // idlePoll is how often drain rechecks an idle condition the gate is not

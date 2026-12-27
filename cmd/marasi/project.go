@@ -20,8 +20,13 @@ import (
 	"github.com/tfkr-ae/marasi/service"
 )
 
+// exportErrorBodyLimit caps how many bytes of a non-200 control API error
+// response body `marasi project export` reads before formatting the refusal.
+const exportErrorBodyLimit = 1 << 20
+
 var projectOpenPath string
 var projectOpenName string
+var projectExportForce bool
 
 func init() {
 	projectOpenCmd.Flags().StringVar(&projectOpenPath, "path", "", "Project file path, such as /path/project.marasi. Set this or --name, not both")
@@ -38,13 +43,14 @@ func init() {
 		command.Flags().String("new-name", "", "Name for the new project, in the same directory, checked as a project name is")
 		_ = command.MarkFlagRequired("new-name")
 	}
-	projectCmd.AddCommand(projectListCmd, projectOpenCmd, projectRenameCmd, projectDuplicateCmd, projectDeleteCmd)
+	projectExportCmd.Flags().BoolVar(&projectExportForce, "force", false, "Overwrite the output file if it already exists")
+	projectCmd.AddCommand(projectListCmd, projectOpenCmd, projectRenameCmd, projectDuplicateCmd, projectExportCmd, projectDeleteCmd)
 	rootCmd.AddCommand(projectCmd)
 }
 
 var projectCmd = &cobra.Command{
 	Use:   "project",
-	Short: "List, open, rename, duplicate and delete projects",
+	Short: "List, open, rename, duplicate, export and delete projects",
 }
 
 var projectListCmd = &cobra.Command{
@@ -112,6 +118,122 @@ var projectDuplicateCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		return runProjectAction(cmd, "/project/duplicate", "duplicating project", true)
 	},
+}
+
+var projectExportCmd = &cobra.Command{
+	Use:   "export OUTPUT_PATH",
+	Short: "Export a consistent snapshot of the open project without closing it",
+	Long: `Stream a single-transaction consistent .marasi snapshot of the open project
+from the selected service instance (local or --remote) to OUTPUT_PATH without
+closing the open project.
+
+Refuses to overwrite an existing file unless --force is passed. Text output
+prints the written file path on stdout; --json prints {"path": "..."}.`,
+	Args: cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		return exportOpenProject(ctx, endpoint, args[0], projectExportForce, jsonOutput, cmd.OutOrStdout())
+	},
+}
+
+func exportOpenProject(ctx context.Context, target instanceEndpoint, rawOutput string, force, asJSON bool, stdout io.Writer) error {
+	if rawOutput == "" {
+		return errors.New("output path cannot be empty")
+	}
+	absOutput, err := filepath.Abs(rawOutput)
+	if err != nil {
+		return fmt.Errorf("resolving output path %q: %w", rawOutput, err)
+	}
+	parentDir := filepath.Dir(absOutput)
+	parentInfo, err := os.Stat(parentDir)
+	if err != nil {
+		return fmt.Errorf("checking output directory %s: %w", parentDir, err)
+	}
+	if !parentInfo.IsDir() {
+		return fmt.Errorf("%s: parent path is not a directory", parentDir)
+	}
+	if info, err := os.Lstat(absOutput); err == nil {
+		if info.IsDir() {
+			return fmt.Errorf("%s: output path is a directory", absOutput)
+		}
+		if !force {
+			return fmt.Errorf("%s: output file already exists (pass --force to overwrite)", absOutput)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("checking output path %s: %w", absOutput, err)
+	}
+
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://marasi/project/export", nil)
+	if err != nil {
+		return fmt.Errorf("creating export request: %w", err)
+	}
+	if projectToken != "" {
+		request.Header.Set("X-Marasi-Project-Token", projectToken)
+	}
+	client := target.client()
+	defer client.Close()
+	response, err := client.Do(request)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return target.unreachable(err)
+	}
+	if response.StatusCode != http.StatusOK {
+		errBody, readErr := io.ReadAll(io.LimitReader(response.Body, exportErrorBodyLimit))
+		closeErr := response.Body.Close()
+		if readErr != nil || closeErr != nil {
+			return errors.Join(wrapError("reading control response", readErr), wrapError("closing control response", closeErr))
+		}
+		return rejectInstanceStatus("exporting project", instanceResponse{
+			StatusCode: response.StatusCode,
+			Status:     response.Status,
+			Body:       errBody,
+		}, asJSON)
+	}
+
+	tempFile, err := os.CreateTemp(parentDir, ".marasi-export-*")
+	if err != nil {
+		_ = response.Body.Close()
+		return fmt.Errorf("creating temporary export file: %w", err)
+	}
+	tempPath := tempFile.Name()
+	defer os.Remove(tempPath)
+
+	_, copyErr := io.Copy(tempFile, response.Body)
+	bodyCloseErr := response.Body.Close()
+	fileCloseErr := tempFile.Close()
+	if copyErr != nil || bodyCloseErr != nil || fileCloseErr != nil {
+		return errors.Join(
+			wrapError("streaming project export", copyErr),
+			wrapError("closing export response", bodyCloseErr),
+			wrapError("closing export file", fileCloseErr),
+		)
+	}
+
+	if force {
+		if err := os.Rename(tempPath, absOutput); err != nil {
+			return fmt.Errorf("writing exported project: %w", err)
+		}
+	} else {
+		if err := os.Link(tempPath, absOutput); err != nil {
+			if errors.Is(err, os.ErrExist) {
+				return fmt.Errorf("%s: output file already exists (pass --force to overwrite)", absOutput)
+			}
+			return fmt.Errorf("writing exported project: %w", err)
+		}
+	}
+
+	if asJSON {
+		return json.NewEncoder(stdout).Encode(struct {
+			Path string `json:"path"`
+		}{Path: absOutput})
+	}
+	if _, err := fmt.Fprintln(stdout, absOutput); err != nil {
+		return fmt.Errorf("writing export path: %w", err)
+	}
+	return nil
 }
 
 var projectDeleteCmd = &cobra.Command{

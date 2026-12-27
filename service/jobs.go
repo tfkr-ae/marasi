@@ -307,8 +307,17 @@ func (lifecycle *ProjectLifecycle) RebuildJob(name domain.JobName) error {
 // starts again. The lifecycle lock is held, so the project cannot be switched
 // or closed under rebuilt.
 func (lifecycle *ProjectLifecycle) rebuildJob(name domain.JobName, rebuilt func(jobRunner)) error {
+	return lifecycle.rebuildJobChecked(name, nil, rebuilt)
+}
+
+func (lifecycle *ProjectLifecycle) rebuildJobChecked(name domain.JobName, check func(generation uint64) error, rebuilt func(jobRunner)) error {
 	lifecycle.mu.Lock()
 	defer lifecycle.mu.Unlock()
+	if check != nil {
+		if err := check(lifecycle.Generation()); err != nil {
+			return err
+		}
+	}
 	project := lifecycle.openProject()
 	if project == nil {
 		return ErrNoOpenProject
@@ -343,7 +352,7 @@ func jobFromState(state db.JobState) job {
 // addJobRoutes registers the background job routes. Listing is project-bound
 // work. A rebuild is not: it takes the lifecycle lock, which a project switch
 // holds while it waits for admitted work.
-func addJobRoutes(projectRoutes routeMux, mux *http.ServeMux, projects *ProjectLifecycle, events *eventBroadcaster) {
+func addJobRoutes(projectRoutes routeMux, mux *http.ServeMux, projects *ProjectLifecycle, runID func() string, events *eventBroadcaster) {
 	if projects == nil {
 		return
 	}
@@ -369,8 +378,16 @@ func addJobRoutes(projectRoutes routeMux, mux *http.ServeMux, projects *ProjectL
 		name := domain.JobName(r.PathValue("name"))
 		var states []db.JobState
 		var listErr error
-		err := projects.rebuildJob(name, func(runner jobRunner) { states, listErr = runner.ListJobs() })
+		err := projects.rebuildJobChecked(name, func(generation uint64) error {
+			if !checkProjectToken(r, resolveRunID(runID), generation) {
+				return errProjectTokenChanged
+			}
+			return nil
+		}, func(runner jobRunner) { states, listErr = runner.ListJobs() })
 		switch {
+		case errors.Is(err, errProjectTokenChanged):
+			writeProjectChanged(w, r)
+			return
 		case errors.Is(err, ErrNoOpenProject), errors.Is(err, db.ErrUnknownJob):
 			writeJSON(w, r, http.StatusNotFound, map[string]string{"error": "not_found"})
 			return

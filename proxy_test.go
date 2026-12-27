@@ -442,8 +442,8 @@ func TestProxy_WriteToDBCheckpointHookLog(t *testing.T) {
 			t.Fatalf("\nwanted:\n2 persisted logs\ngot:\n%v", logs)
 		}
 		for _, entry := range logs {
-			if entry.ExtensionID == nil || *entry.ExtensionID != testExtensions["checkpoint"].ID {
-				t.Fatalf("\nwanted:\nextension %s\ngot:\n%v", testExtensions["checkpoint"].ID, entry.ExtensionID)
+			if entry.ExtensionID != nil {
+				t.Fatalf("\nwanted:\nnil extension_id for Checkpoint log\ngot:\n%v", entry.ExtensionID)
 			}
 			if entry.Context["request_id"] != reqID.String() {
 				t.Fatalf("\nwanted:\nrequest_id %s\ngot:\n%v", reqID, entry.Context)
@@ -666,13 +666,7 @@ func TestProxy_CheckpointHoldEndsWhenClientLeaves(t *testing.T) {
 
 	t.Run("should abandon a held response and drop it", func(t *testing.T) {
 		harness := newCheckpointAbandonHarness(t, nil)
-		checkpoint, ok := harness.proxy.GetExtension("checkpoint")
-		if !ok {
-			t.Fatal("getting checkpoint extension")
-		}
-		if err := checkpoint.ExecuteLua(`function interceptResponse(response) return true end`); err != nil {
-			t.Fatalf("updating checkpoint: %v", err)
-		}
+		updateExtension(t, harness.proxy, "checkpoint", `function interceptResponse(response) return true end`)
 
 		client := harness.send(t)
 		defer client.Close()
@@ -1098,13 +1092,7 @@ func TestProxy_CheckpointWebSocketHoldEndsWhenConnectionCloses(t *testing.T) {
 // holdServerMessages makes Checkpoint hold every WebSocket message, server messages included.
 func holdServerMessages(t *testing.T, harness *webSocketCheckpointHarness) {
 	t.Helper()
-	checkpoint, ok := harness.proxy.GetExtension("checkpoint")
-	if !ok {
-		t.Fatal("getting checkpoint extension")
-	}
-	if err := checkpoint.ExecuteLua(`function interceptWebSocketMessage(message) return true end`); err != nil {
-		t.Fatalf("updating checkpoint: %v", err)
-	}
+	updateExtension(t, harness.proxy, "checkpoint", `function interceptWebSocketMessage(message) return true end`)
 }
 
 func receiveOriginConnection(t *testing.T, harness *webSocketCheckpointHarness) net.Conn {
@@ -2697,20 +2685,16 @@ func testProxyWebSocketIntegration(
 	origin, originErrors := newWebSocketEchoOrigin(t, secure, false)
 
 	repository, defaultExtensions := newSeededRepository(t)
+	var checkpointOpt func(*Proxy) error
 	if checkpointIntercept {
-		for _, extension := range defaultExtensions {
-			if extension.Name != "checkpoint" {
-				continue
-			}
-			extension.LuaContent = `
+		checkpointOpt = WithCheckpoint(domain.CheckpointConfig{
+			Enabled: !checkpointDisabled,
+			LuaContent: `
 				function interceptWebSocketMessage(message)
 					return message:opcode() == 1
 				end
-			`
-			if checkpointDisabled {
-				extension.Enabled = false
-			}
-		}
+			`,
+		})
 	}
 
 	requestIDs := make(chan uuid.UUID, 1)
@@ -2719,6 +2703,9 @@ func testProxyWebSocketIntegration(
 	proxyOptions := []func(*Proxy) error{
 		WithConfigDir(t.TempDir()),
 		WithDefaultRepositories(repository),
+	}
+	if checkpointOpt != nil {
+		proxyOptions = append(proxyOptions, checkpointOpt)
 	}
 	if secure {
 		proxyOptions = append(proxyOptions, WithTLS())

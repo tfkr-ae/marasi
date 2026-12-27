@@ -28,6 +28,7 @@ import (
 	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/extensions"
+	"github.com/tfkr-ae/marasi/localstore"
 	marasiws "github.com/tfkr-ae/marasi/websocket"
 	"github.com/tfkr-ae/marasi/wordlist"
 )
@@ -449,7 +450,7 @@ end`, holdURL)
 		if lifecycle.Path() != second {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%s", second, lifecycle.Path())
 		}
-		if proxy.TrafficRepo == oldRepository || any(proxy.TrafficRepo) != any(proxy.ConfigRepo) || any(proxy.TrafficRepo) != any(proxy.WaypointRepo) || any(proxy.TrafficRepo) != any(proxy.ReportingRepo) || any(proxy.TrafficRepo) != any(proxy.DocumentRepo) {
+		if proxy.TrafficRepo == oldRepository || any(proxy.TrafficRepo) != any(proxy.ConfigRepo) || any(proxy.TrafficRepo) != any(proxy.WaypointRepo) || any(proxy.TrafficRepo) != any(proxy.ReportingRepo) || any(proxy.TrafficRepo) != any(proxy.DocumentRepo) || any(proxy.TrafficRepo) != any(proxy.ProjectRepo) {
 			t.Fatal("\nwanted:\nall repositories replaced together\ngot:\nmixed project repositories")
 		}
 		if proxy.Scope == nil || proxy.Waypoints == nil || proxy.Armory == nil || proxy.ReportGenerator == nil {
@@ -595,7 +596,7 @@ end`, holdURL)
 		if err := lifecycle.Open(context.Background(), oldPath); err != nil {
 			t.Fatalf("opening old project: %v", err)
 		}
-		release, err := lifecycle.Admit(context.Background())
+		release, _, err := lifecycle.Admit(context.Background())
 		if err != nil {
 			t.Fatalf("admitting work: %v", err)
 		}
@@ -632,7 +633,7 @@ end`, holdURL)
 		if err := lifecycle.Open(context.Background(), oldPath); err != nil {
 			t.Fatalf("opening old project: %v", err)
 		}
-		releaseOld, err := lifecycle.Admit(context.Background())
+		releaseOld, _, err := lifecycle.Admit(context.Background())
 		if err != nil {
 			t.Fatalf("admitting old work: %v", err)
 		}
@@ -652,7 +653,7 @@ end`, holdURL)
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 		defer cancel()
-		if _, err := lifecycle.Admit(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		if _, _, err := lifecycle.Admit(ctx); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("\nwanted:\nnew work blocked\ngot:\n%v", err)
 		}
 		releaseOld()
@@ -662,7 +663,7 @@ end`, holdURL)
 		if lifecycle.Path() != target {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%s", target, lifecycle.Path())
 		}
-		releaseNew, err := lifecycle.Admit(context.Background())
+		releaseNew, _, err := lifecycle.Admit(context.Background())
 		if err != nil {
 			t.Fatalf("admitting new work: %v", err)
 		}
@@ -676,7 +677,7 @@ end`, holdURL)
 		if err := lifecycle.Open(context.Background(), oldPath); err != nil {
 			t.Fatalf("opening old project: %v", err)
 		}
-		releaseOld, err := lifecycle.Admit(context.Background())
+		releaseOld, _, err := lifecycle.Admit(context.Background())
 		if err != nil {
 			t.Fatalf("admitting extension execution: %v", err)
 		}
@@ -712,7 +713,7 @@ end`, holdURL)
 
 		plain, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 		defer cancel()
-		if _, err := lifecycle.Admit(plain); !errors.Is(err, context.DeadlineExceeded) {
+		if _, _, err := lifecycle.Admit(plain); !errors.Is(err, context.DeadlineExceeded) {
 			releaseOld()
 			t.Fatalf("\nwanted:\nnew work to wait after extension execution\ngot:\n%v", err)
 		}
@@ -957,11 +958,34 @@ end`, holdURL)
 		lifecycle, _, configDir := newTestProjectLifecycle(t, registerEmbedded)
 		target := canonicalProjectPath(t, filepath.Join(configDir, "embedded.marasi"))
 		repository := openTestRepository(t, target)
-		if err := repository.UpdateExtensionLuaCodeByUUID(uuid.MustParse("01937d13-9632-7f84-add5-14ec2c2c7f43"), `function startup() embedded() end`); err != nil {
+		projectID, err := repository.GetProjectID()
+		if err != nil {
+			t.Fatalf("reading project id: %v", err)
+		}
+		workshopID := uuid.MustParse("01937d13-9632-7f84-add5-14ec2c2c7f43")
+		startupCode := `function startup() embedded() end`
+		if err := repository.UpdateExtensionLuaCodeByUUID(workshopID, startupCode); err != nil {
 			t.Fatalf("storing workshop startup: %v", err)
 		}
 		if err := repository.Close(); err != nil {
 			t.Fatalf("closing seeded project: %v", err)
+		}
+		store, err := lifecycle.LocalStore(context.Background())
+		if err != nil {
+			t.Fatalf("opening local store: %v", err)
+		}
+		digest := domain.ComputeLegacyExtensionDigest(startupCode)
+		if _, err := store.ApprovePackageDigest(context.Background(), digest, "", nil); err != nil {
+			t.Fatalf("approving workshop startup: %v", err)
+		}
+		if _, err := store.UpsertProjectActivation(context.Background(), localstore.ProjectActivation{
+			CanonicalPath:    target,
+			ProjectID:        projectID.String(),
+			InstallationUUID: workshopID.String(),
+			Digest:           digest,
+			DataFingerprint:  domain.EmptyExtensionDataFingerprint(),
+		}); err != nil {
+			t.Fatalf("activating workshop startup: %v", err)
 		}
 
 		if err := lifecycle.Open(context.Background(), target); err != nil {
@@ -982,19 +1006,15 @@ end`, holdURL)
 		var logs bytes.Buffer
 		lifecycle.logger = slog.New(slog.NewTextHandler(&logs, nil))
 		target := canonicalProjectPath(t, filepath.Join(configDir, "broken.marasi"))
-		repository := openTestRepository(t, target)
-		if err := repository.UpdateExtensionLuaCodeByUUID(uuid.MustParse("01937d13-9632-7f84-add5-14ec2c2c7f43"), `this is not lua`); err != nil {
-			t.Fatalf("storing broken workshop: %v", err)
-		}
-		if err := repository.Close(); err != nil {
-			t.Fatalf("closing seeded project: %v", err)
+		if err := os.WriteFile(target, []byte("not a sqlite database"), 0600); err != nil {
+			t.Fatalf("writing corrupt project file: %v", err)
 		}
 
 		if err := lifecycle.Open(context.Background(), target); err == nil {
 			t.Fatal("\nwanted:\nopen to fail\ngot:\nnil")
 		}
 		got := logs.String()
-		for _, want := range []string{"level=ERROR", `msg="Failed to open project"`, "path=" + target, "preparing project extension workshop", "syntax error near is"} {
+		for _, want := range []string{"level=ERROR", `msg="Failed to open project"`, "path=" + target, "opening project"} {
 			if !strings.Contains(got, want) {
 				t.Fatalf("\nwanted:\nlog containing %q\ngot:\n%s", want, got)
 			}

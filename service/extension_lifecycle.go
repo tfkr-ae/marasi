@@ -19,20 +19,20 @@ var errNoOpenProject = errors.New("no project is open")
 // opens: its Lua stops when the project closes, and its executions count as
 // project work.
 func (lifecycle *ProjectLifecycle) newExtensionRuntime(stored *domain.Extension) *extensions.Runtime {
-	executionContext, cancel := context.WithCancel(lifecycle.executionContext)
-	return &extensions.Runtime{
-		Data:             stored,
-		ExecutionContext: executionContext,
-		CancelExecution:  cancel,
-		TrackExecution:   func() func() { return lifecycle.gate.trackExtension(stored.Name) },
+	copied := *stored
+	rt := &extensions.Runtime{
+		Data: &copied,
 	}
+	rt.TrackExecution = func() func() { return lifecycle.gate.trackExtension(rt.MetadataSnapshot().Name) }
+	rt.SetParentExecutionContext(lifecycle.executionContext)
+	return rt
 }
 
-// addExtension stores stored in the open project and loads it, running its
-// Lua as opening the project would. Lua that fails leaves nothing behind:
-// neither the extension nor a scope rule its Lua added. The caller holds
-// project work admission.
-func (lifecycle *ProjectLifecycle) addExtension(stored *domain.Extension) (*extensions.Runtime, error) {
+// addExtension stores stored in the open project, trusts and activates it on
+// this instance machine, and loads it, running its Lua as opening the project
+// would. Lua that fails leaves nothing behind: neither the extension nor a
+// scope rule its Lua added. The caller holds project work admission.
+func (lifecycle *ProjectLifecycle) addExtension(ctx context.Context, stored *domain.Extension) (*extensions.Runtime, error) {
 	project := lifecycle.openProject()
 	if project == nil {
 		return nil, errNoOpenProject
@@ -42,13 +42,12 @@ func (lifecycle *ProjectLifecycle) addExtension(stored *domain.Extension) (*exte
 		return nil, err
 	}
 	runtime := lifecycle.newExtensionRuntime(stored)
-	service := stagedExtensionService{
-		configDir:  lifecycle.configDir,
-		client:     lifecycle.proxy.Client,
-		repository: repository,
-		scope:      project.resources.Scope,
-	}
+	service := lifecycle.openExtensionService(project)
 	if err := runtime.PrepareState(service, lifecycle.extensionOptions); err != nil {
+		cleanup := lifecycle.unloadExtension(project, runtime)
+		return nil, errors.Join(err, cleanup)
+	}
+	if _, err := lifecycle.trustAndActivateLocalLegacyExtension(ctx, project, stored); err != nil {
 		cleanup := lifecycle.unloadExtension(project, runtime)
 		return nil, errors.Join(err, cleanup)
 	}
@@ -60,9 +59,9 @@ func (lifecycle *ProjectLifecycle) addExtension(stored *domain.Extension) (*exte
 }
 
 // removeExtension unloads runtime from the open project and deletes it,
-// its logs and the scope rules it owns. The caller holds project work
-// admission.
-func (lifecycle *ProjectLifecycle) removeExtension(runtime *extensions.Runtime) error {
+// its logs, its local activation, and the scope rules it owns. The caller holds
+// project work admission.
+func (lifecycle *ProjectLifecycle) removeExtension(ctx context.Context, runtime *extensions.Runtime) error {
 	project := lifecycle.openProject()
 	if project == nil {
 		return errNoOpenProject
@@ -70,7 +69,11 @@ func (lifecycle *ProjectLifecycle) removeExtension(runtime *extensions.Runtime) 
 	lifecycle.proxy.RemoveExtension(runtime)
 	project.extensionsMu.Lock()
 	project.resources.Extensions = slices.DeleteFunc(slices.Clone(project.resources.Extensions), func(loaded *extensions.Runtime) bool { return loaded == runtime })
+	delete(project.extStates, runtime.Data.ID)
 	project.extensionsMu.Unlock()
+	if store, err := lifecycle.localStore.getIfExists(ctx); err == nil && store != nil {
+		_ = store.DeleteProjectActivation(ctx, project.path, project.projectID.String(), runtime.Data.ID.String())
+	}
 	return lifecycle.unloadExtension(project, runtime)
 }
 
@@ -79,8 +82,7 @@ func (lifecycle *ProjectLifecycle) removeExtension(runtime *extensions.Runtime) 
 // rule after its rules are deleted: a scope write from a stopped extension
 // is refused.
 func (lifecycle *ProjectLifecycle) unloadExtension(project *openProject, runtime *extensions.Runtime) error {
-	runtime.CancelExecution()
-	runtime.WaitExecution()
+	runtime.UnloadVM()
 	id := runtime.Data.ID
 	if _, err := project.resources.Scope.DeleteOwnedRules(scope.ExtensionActor(id.String())); err != nil {
 		return fmt.Errorf("deleting the scope rules of extension %s: %w", id, err)

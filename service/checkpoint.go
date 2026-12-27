@@ -5,13 +5,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/domain"
+	"github.com/tfkr-ae/marasi/extensions"
 	"github.com/tfkr-ae/marasi/stream"
 )
 
@@ -69,10 +69,31 @@ type checkpointTrailerItem struct {
 }
 
 type checkpointList struct {
-	Items              []any `json:"items"`
-	Intercept          bool  `json:"intercept"`
-	WebsocketIntercept bool  `json:"websocket_intercept"`
-	StreamIntercept    bool  `json:"stream_intercept"`
+	Items              []any                         `json:"items"`
+	Intercept          bool                          `json:"intercept"`
+	WebsocketIntercept bool                          `json:"websocket_intercept"`
+	StreamIntercept    bool                          `json:"stream_intercept"`
+	Enabled            bool                          `json:"enabled"`
+	ScriptStatus       domain.CheckpointScriptStatus `json:"script_status"`
+	ScriptError        string                        `json:"script_error,omitempty"`
+}
+
+type checkpointScriptResponse struct {
+	LuaContent   string                        `json:"lua_content"`
+	Enabled      bool                          `json:"enabled"`
+	ScriptStatus domain.CheckpointScriptStatus `json:"script_status"`
+	ScriptError  string                        `json:"script_error,omitempty"`
+	Digest       string                        `json:"digest"`
+	IsDefault    bool                          `json:"is_default"`
+	UpdatedAt    time.Time                     `json:"updated_at"`
+}
+
+type checkpointScriptUpdateRequest struct {
+	LuaContent *string `json:"lua_content"`
+}
+
+type checkpointEnableRequest struct {
+	Enabled *bool `json:"enabled"`
 }
 
 // checkpointResolvedEvent is the data of checkpoint.forwarded and checkpoint.dropped.
@@ -105,8 +126,16 @@ type checkpointFlags struct {
 
 var errInvalidCheckpointRequest = errors.New("invalid checkpoint request")
 
-func addCheckpointRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster) {
-	mux.HandleFunc("GET /checkpoint", func(w http.ResponseWriter, r *http.Request) {
+func addCheckpointRoutes(mux routeMux, projectRoutes routeMux, projects *ProjectLifecycle, runID func() string, proxy *marasi.Proxy, events *eventBroadcaster, localStore *localStoreHandle) {
+	handle := func(pattern string, handler func(http.ResponseWriter, *http.Request)) {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			if !checkOpenProjectToken(projects, runID, w, r) {
+				return
+			}
+			handler(w, r)
+		})
+	}
+	handle("GET /checkpoint", func(w http.ResponseWriter, r *http.Request) {
 		kind, err := parseCheckpointKind(r)
 		if err != nil {
 			writeErrorCode(w, r, http.StatusBadRequest, "invalid_checkpoint_request")
@@ -115,7 +144,7 @@ func addCheckpointRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadca
 		writeJSON(w, r, http.StatusOK, getCheckpointList(proxy, kind))
 	})
 
-	mux.HandleFunc("GET /checkpoint/{id}", func(w http.ResponseWriter, r *http.Request) {
+	handle("GET /checkpoint/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
@@ -145,7 +174,7 @@ func addCheckpointRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadca
 		writeJSON(w, r, http.StatusOK, checkpointItemFromDomain(item))
 	})
 
-	mux.HandleFunc("POST /checkpoint/{id}/forward", func(w http.ResponseWriter, r *http.Request) {
+	handle("POST /checkpoint/{id}/forward", func(w http.ResponseWriter, r *http.Request) {
 		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
@@ -168,7 +197,7 @@ func addCheckpointRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadca
 		writeJSON(w, r, http.StatusOK, getCheckpointList(proxy, ""))
 	})
 
-	mux.HandleFunc("POST /checkpoint/{id}/drop", func(w http.ResponseWriter, r *http.Request) {
+	handle("POST /checkpoint/{id}/drop", func(w http.ResponseWriter, r *http.Request) {
 		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
@@ -178,7 +207,7 @@ func addCheckpointRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadca
 			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
-		if err := decodeCheckpointDrop(r); err != nil {
+		if err := decodeOptionalEmptyJSONObject(r); err != nil {
 			writeErrorCode(w, r, http.StatusBadRequest, "invalid_checkpoint_request")
 			return
 		}
@@ -198,27 +227,219 @@ func addCheckpointRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadca
 		writeJSON(w, r, http.StatusOK, getCheckpointList(proxy, ""))
 	})
 
-	mux.HandleFunc("POST /checkpoint/forward", func(w http.ResponseWriter, r *http.Request) {
+	handle("POST /checkpoint/forward", func(w http.ResponseWriter, r *http.Request) {
 		serveCheckpointBulk(w, r, proxy, events, "checkpoint.forwarded", checkpointForwarded, func(id uuid.UUID) error {
 			return proxy.ForwardCheckpoint(id, marasi.CheckpointForward{})
 		})
 	})
 
-	mux.HandleFunc("POST /checkpoint/drop", func(w http.ResponseWriter, r *http.Request) {
+	handle("POST /checkpoint/drop", func(w http.ResponseWriter, r *http.Request) {
 		serveCheckpointBulk(w, r, proxy, events, "checkpoint.dropped", checkpointDropped, proxy.DropCheckpoint)
 	})
 
-	mux.HandleFunc("POST /checkpoint/intercept", func(w http.ResponseWriter, r *http.Request) {
+	handle("POST /checkpoint/intercept", func(w http.ResponseWriter, r *http.Request) {
 		serveCheckpointFlag(w, r, proxy, events, "intercept", proxy.GetIntercept, proxy.SetIntercept)
 	})
 
-	mux.HandleFunc("POST /checkpoint/websocket-intercept", func(w http.ResponseWriter, r *http.Request) {
+	handle("POST /checkpoint/websocket-intercept", func(w http.ResponseWriter, r *http.Request) {
 		serveCheckpointFlag(w, r, proxy, events, "websocket_intercept", proxy.GetWebSocketIntercept, proxy.SetWebSocketIntercept)
 	})
 
-	mux.HandleFunc("POST /checkpoint/stream-intercept", func(w http.ResponseWriter, r *http.Request) {
+	handle("POST /checkpoint/stream-intercept", func(w http.ResponseWriter, r *http.Request) {
 		serveCheckpointFlag(w, r, proxy, events, "stream_intercept", proxy.GetStreamIntercept, proxy.SetStreamIntercept)
 	})
+
+	projectRoutes.HandleFunc("GET /checkpoint/script", func(w http.ResponseWriter, r *http.Request) {
+		cp := proxy.CheckpointRuntime()
+		if cp == nil {
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
+			return
+		}
+		writeJSON(w, r, http.StatusOK, checkpointScriptFromSnapshot(cp.Snapshot()))
+	})
+
+	projectRoutes.HandleFunc("PUT /checkpoint/script", func(w http.ResponseWriter, r *http.Request) {
+		luaContent, err := decodeCheckpointScriptUpdate(r)
+		if err != nil {
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_checkpoint_request")
+			return
+		}
+		snap, ok := performCheckpointScriptUpdate(w, r, proxy, localStore, luaContent)
+		if !ok {
+			return
+		}
+		writeJSON(w, r, http.StatusOK, checkpointScriptFromSnapshot(snap))
+	})
+
+	projectRoutes.HandleFunc("POST /checkpoint/enable", func(w http.ResponseWriter, r *http.Request) {
+		enabled, err := decodeCheckpointEnable(r)
+		if err != nil {
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_checkpoint_request")
+			return
+		}
+		snap, ok := performCheckpointEnable(w, r, proxy, enabled)
+		if !ok {
+			return
+		}
+		writeJSON(w, r, http.StatusOK, checkpointScriptFromSnapshot(snap))
+	})
+
+	projectRoutes.HandleFunc("POST /checkpoint/script/approve", func(w http.ResponseWriter, r *http.Request) {
+		if err := decodeOptionalEmptyJSONObject(r); err != nil {
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_checkpoint_request")
+			return
+		}
+		cp := proxy.CheckpointRuntime()
+		if cp == nil {
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
+			return
+		}
+		snap := cp.Snapshot()
+		if !snap.IsDefault && localStore != nil {
+			store, err := localStore.get(r.Context())
+			if err != nil && !errors.Is(err, errLocalStoreUnavailable) {
+				writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+				return
+			}
+			if store != nil {
+				if _, err := store.TrustCheckpointScript(r.Context(), snap.Digest); err != nil {
+					writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+					return
+				}
+			}
+		}
+		if err := cp.Approve(r.Context()); err != nil {
+			_ = proxy.WriteLog("ERROR", "Loading Checkpoint script: "+err.Error())
+		}
+		writeJSON(w, r, http.StatusOK, checkpointScriptFromSnapshot(cp.Snapshot()))
+	})
+
+	projectRoutes.HandleFunc("POST /checkpoint/script/reset", func(w http.ResponseWriter, r *http.Request) {
+		if err := decodeOptionalEmptyJSONObject(r); err != nil {
+			writeErrorCode(w, r, http.StatusBadRequest, "invalid_checkpoint_request")
+			return
+		}
+		cp := proxy.CheckpointRuntime()
+		if cp == nil {
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
+			return
+		}
+		repo, err := proxy.GetCheckpointRepo()
+		if err != nil {
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+			return
+		}
+		var storeErr error
+		if err := cp.ReloadAndStore(r.Context(), domain.DefaultCheckpointScript, func() (*domain.CheckpointConfig, error) {
+			cfg, err := repo.UpdateCheckpointLuaContent(domain.DefaultCheckpointScript)
+			storeErr = err
+			return cfg, err
+		}); err != nil {
+			if storeErr != nil {
+				writeRepositoryError(w, r, storeErr)
+				return
+			}
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+			return
+		}
+		writeJSON(w, r, http.StatusOK, checkpointScriptFromSnapshot(cp.Snapshot()))
+	})
+}
+
+func checkpointScriptFromSnapshot(snap extensions.CheckpointSnapshot) checkpointScriptResponse {
+	return checkpointScriptResponse{
+		LuaContent:   snap.LuaContent,
+		Enabled:      snap.Enabled,
+		ScriptStatus: snap.ScriptStatus,
+		ScriptError:  snap.ScriptError,
+		Digest:       snap.Digest,
+		IsDefault:    snap.IsDefault,
+		UpdatedAt:    snap.UpdatedAt,
+	}
+}
+
+func performCheckpointScriptUpdate(w http.ResponseWriter, r *http.Request, proxy *marasi.Proxy, localStore *localStoreHandle, luaContent string) (extensions.CheckpointSnapshot, bool) {
+	cp := proxy.CheckpointRuntime()
+	if cp == nil {
+		writeErrorCode(w, r, http.StatusNotFound, "not_found")
+		return extensions.CheckpointSnapshot{}, false
+	}
+	repo, err := proxy.GetCheckpointRepo()
+	if err != nil {
+		writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+		return extensions.CheckpointSnapshot{}, false
+	}
+	var storeErr error
+	var trustErr error
+	if err := cp.ReloadAndStore(r.Context(), luaContent, func() (*domain.CheckpointConfig, error) {
+		if luaContent != domain.DefaultCheckpointScript && localStore != nil {
+			store, err := localStore.get(r.Context())
+			if err != nil && !errors.Is(err, errLocalStoreUnavailable) {
+				trustErr = err
+				return nil, err
+			}
+			if store != nil {
+				if _, err := store.TrustCheckpointScript(r.Context(), domain.CheckpointScriptDigest(luaContent)); err != nil {
+					trustErr = err
+					return nil, err
+				}
+			}
+		}
+		cfg, err := repo.UpdateCheckpointLuaContent(luaContent)
+		storeErr = err
+		return cfg, err
+	}); err != nil {
+		switch {
+		case trustErr != nil:
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+		case storeErr != nil:
+			writeRepositoryError(w, r, storeErr)
+		default:
+			writeLuaRefusal(w, r, err)
+		}
+		return extensions.CheckpointSnapshot{}, false
+	}
+	return cp.Snapshot(), true
+}
+
+func performCheckpointEnable(w http.ResponseWriter, r *http.Request, proxy *marasi.Proxy, enabled bool) (extensions.CheckpointSnapshot, bool) {
+	cp := proxy.CheckpointRuntime()
+	if cp == nil {
+		writeErrorCode(w, r, http.StatusNotFound, "not_found")
+		return extensions.CheckpointSnapshot{}, false
+	}
+	repo, err := proxy.GetCheckpointRepo()
+	if err != nil {
+		writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+		return extensions.CheckpointSnapshot{}, false
+	}
+	compileErr, storeErr := cp.SetEnabled(r.Context(), enabled, func() (*domain.CheckpointConfig, error) {
+		return repo.SetCheckpointEnabled(enabled)
+	})
+	if storeErr != nil {
+		writeRepositoryError(w, r, storeErr)
+		return extensions.CheckpointSnapshot{}, false
+	}
+	if compileErr != nil {
+		_ = proxy.WriteLog("ERROR", "Loading Checkpoint script: "+compileErr.Error())
+	}
+	return cp.Snapshot(), true
+}
+
+func decodeCheckpointScriptUpdate(r *http.Request) (string, error) {
+	var req checkpointScriptUpdateRequest
+	if r.Body == nil || !decodeStrictJSON(r.Body, &req) || req.LuaContent == nil {
+		return "", errInvalidCheckpointRequest
+	}
+	return *req.LuaContent, nil
+}
+
+func decodeCheckpointEnable(r *http.Request) (bool, error) {
+	var req checkpointEnableRequest
+	if r.Body == nil || !decodeStrictJSON(r.Body, &req) || req.Enabled == nil {
+		return false, errInvalidCheckpointRequest
+	}
+	return *req.Enabled, nil
 }
 
 // checkpointBulkResult answers a bulk forward or drop. Gone counts ids that
@@ -310,11 +531,23 @@ func getCheckpointList(proxy *marasi.Proxy, kind string) checkpointList {
 		}
 		items = append(items, checkpointItemFromDomain(item))
 	}
+	enabled := true
+	scriptStatus := domain.CheckpointScriptStatusReady
+	var scriptError string
+	if cp := proxy.CheckpointRuntime(); cp != nil {
+		snap := cp.Snapshot()
+		enabled = snap.Enabled
+		scriptStatus = snap.ScriptStatus
+		scriptError = snap.ScriptError
+	}
 	return checkpointList{
 		Items:              items,
 		Intercept:          proxy.GetIntercept(),
 		WebsocketIntercept: proxy.GetWebSocketIntercept(),
 		StreamIntercept:    proxy.GetStreamIntercept(),
+		Enabled:            enabled,
+		ScriptStatus:       scriptStatus,
+		ScriptError:        scriptError,
 	}
 }
 
@@ -501,28 +734,6 @@ func decodeCheckpointBytes(raw json.RawMessage) ([]byte, error) {
 		return nil, errInvalidCheckpointRequest
 	}
 	return value, nil
-}
-
-func decodeCheckpointDrop(r *http.Request) error {
-	if r.Body == nil {
-		return nil
-	}
-	decoder := json.NewDecoder(r.Body)
-	var fields map[string]json.RawMessage
-	err := decoder.Decode(&fields)
-	if errors.Is(err, io.EOF) {
-		return nil
-	}
-	if err != nil || fields == nil {
-		return errInvalidCheckpointRequest
-	}
-	if len(fields) != 0 {
-		return errInvalidCheckpointRequest
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return errInvalidCheckpointRequest
-	}
-	return nil
 }
 
 func decodeCheckpointFlag(r *http.Request, field string) (bool, error) {

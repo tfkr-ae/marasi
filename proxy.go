@@ -65,6 +65,10 @@ var (
 	ErrConfigRepoNotFound = errors.New("config repo not found")
 	// ErrDocumentRepoNotFound is returned when the document repository is not found.
 	ErrDocumentRepoNotFound = errors.New("document repo not found")
+	// ErrProjectRepoNotFound is returned when the project repository is not found.
+	ErrProjectRepoNotFound = errors.New("project repo not found")
+	// ErrCheckpointRepoNotFound is returned when the Checkpoint repository is not found.
+	ErrCheckpointRepoNotFound = errors.New("checkpoint repo not found")
 	// ErrStatsRepoNotFound is returned when the stats repository is not found.
 	ErrStatsRepoNotFound = errors.New("stats repo not found")
 	// ErrArmoryNotFound is returned when the Armory service is not found.
@@ -163,6 +167,8 @@ type Proxy struct {
 	// WebSocketInterceptor pauses WebSocket messages for manual inspection.
 	WebSocketInterceptor *marasiws.Interceptor
 	checkpoint           *checkpointState
+	checkpointRuntimeMu  sync.RWMutex
+	checkpointRuntime    *extensions.CheckpointRuntime
 	httpIntercept        atomic.Bool
 	webSocketIntercept   atomic.Bool
 	streamIntercept      atomic.Bool
@@ -233,7 +239,11 @@ type Proxy struct {
 	ProtoSchemaRepo domain.ProtoSchemaRepository
 	// DocumentRepo stores the open project's documents and document attachments.
 	DocumentRepo domain.DocumentRepository
-	protoSchemas protoSchemas // the open project's protobuf schemas, indexed
+	// ProjectRepo provides project-level identity and snapshot operations.
+	ProjectRepo domain.ProjectRepository
+	// CheckpointRepo stores the open project's Checkpoint script and enable switch.
+	CheckpointRepo domain.CheckpointRepository
+	protoSchemas   protoSchemas // the open project's protobuf schemas, indexed
 
 	Armory          ArmoryService          // Provides persistence and execution operations for request fuzzing.
 	ReportGenerator domain.ReportGenerator // Generator for report templates and exports.
@@ -247,6 +257,7 @@ type Proxy struct {
 type ProjectResources struct {
 	Repository      RepositoryProvider
 	Extensions      []*extensions.Runtime
+	Checkpoint      *extensions.CheckpointRuntime
 	Scope           *scope.Store
 	Waypoints       map[string]string
 	Armory          ArmoryService
@@ -366,6 +377,39 @@ func (proxy *Proxy) GetDocumentRepo() (domain.DocumentRepository, error) {
 	return proxy.DocumentRepo, nil
 }
 
+// GetProjectRepo returns the project repository for project identity and snapshot operations.
+// It returns an error if the repository is not set.
+func (proxy *Proxy) GetProjectRepo() (domain.ProjectRepository, error) {
+	if proxy.ProjectRepo == nil {
+		return nil, ErrProjectRepoNotFound
+	}
+	return proxy.ProjectRepo, nil
+}
+
+// GetCheckpointRepo returns the Checkpoint configuration repository.
+// It returns an error if the repository is not set.
+func (proxy *Proxy) GetCheckpointRepo() (domain.CheckpointRepository, error) {
+	if proxy.CheckpointRepo == nil {
+		return nil, ErrCheckpointRepoNotFound
+	}
+	return proxy.CheckpointRepo, nil
+}
+
+// CheckpointRuntime returns the open project's isolated Checkpoint predicate
+// runtime, or nil when none is attached.
+func (proxy *Proxy) CheckpointRuntime() *extensions.CheckpointRuntime {
+	proxy.checkpointRuntimeMu.RLock()
+	defer proxy.checkpointRuntimeMu.RUnlock()
+	return proxy.checkpointRuntime
+}
+
+// SetCheckpointRuntime replaces the proxy's isolated Checkpoint predicate runtime.
+func (proxy *Proxy) SetCheckpointRuntime(rt *extensions.CheckpointRuntime) {
+	proxy.checkpointRuntimeMu.Lock()
+	proxy.checkpointRuntime = rt
+	proxy.checkpointRuntimeMu.Unlock()
+}
+
 // GetStatsRepo returns the stats repository, which holds the dashboard counts.
 // It returns an error if the repository is not set.
 func (proxy *Proxy) GetStatsRepo() (domain.StatsRepository, error) {
@@ -443,11 +487,14 @@ func (proxy *Proxy) SetProjectResources(resources ProjectResources) {
 	proxy.StreamRepo = resources.Repository
 	proxy.ProtoSchemaRepo = resources.Repository
 	proxy.DocumentRepo = resources.Repository
+	proxy.ProjectRepo = resources.Repository
+	proxy.CheckpointRepo = resources.Repository
 	proxy.loadProtoSchemas(resources.Repository)
 	proxy.DBCloser = resources.Repository
 	proxy.extensionsMu.Lock()
 	proxy.Extensions = resources.Extensions
 	proxy.extensionsMu.Unlock()
+	proxy.SetCheckpointRuntime(resources.Checkpoint)
 	proxy.Scope = resources.Scope
 	proxy.waypointMu.Lock()
 	proxy.Waypoints = maps.Clone(resources.Waypoints)
@@ -541,7 +588,7 @@ func (proxy *Proxy) RemoveExtension(runtime *extensions.Runtime) bool {
 // It returns the extension and true if found, otherwise nil and false.
 func (proxy *Proxy) GetExtension(name string) (*extensions.Runtime, bool) {
 	for _, ext := range proxy.LoadedExtensions() {
-		if ext.Data.Name == name {
+		if ext.MetadataSnapshot().Name == name {
 			return ext, true
 		}
 	}

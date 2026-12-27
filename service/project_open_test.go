@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
@@ -37,7 +36,7 @@ func waitForProjectPause(t *testing.T, lifecycle *ProjectLifecycle) {
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
-		release, err := lifecycle.Admit(ctx)
+		release, _, err := lifecycle.Admit(ctx)
 		cancel()
 		if errors.Is(err, context.DeadlineExceeded) {
 			return
@@ -115,7 +114,7 @@ func TestProjectOpen(t *testing.T) {
 		}
 
 		status := requestControlAPI(server, http.MethodGet, "/service/status", "")
-		wantStatus := fmt.Sprintf("{\"status\":\"running\",\"version\":\"dev\",\"api\":1,\"channel\":null,\"instance\":\"default\",\"project\":%q,\"proxy_listener\":null,\"restart_required\":false,\"upstream_proxy\":\"\",\"upstream_proxy_configured\":true,\"control_listener\":null,\"os\":\""+runtime.GOOS+"\",\"run_id\":\""+server.RunID()+"\"}\n", target)
+		wantStatus := fmt.Sprintf("{\"status\":\"running\",\"version\":\"dev\",\"api\":1,\"channel\":null,\"instance\":\"default\",\"project\":%q,\"proxy_listener\":null,\"restart_required\":false,\"upstream_proxy\":\"\",\"upstream_proxy_configured\":true,\"control_listener\":null,\"os\":\""+runtime.GOOS+"\",\"run_id\":\""+server.RunID()+"\",\"project_token\":\""+server.RunID()+".2\"}\n", target)
 		if status.Code != http.StatusOK || status.Body.String() != wantStatus {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%d %s", wantStatus, status.Code, status.Body.String())
 		}
@@ -197,7 +196,7 @@ func TestProjectOpen(t *testing.T) {
 		defer held()
 		response := requestControlAPI(server, http.MethodPost, "/project/open", projectOpenBody(owned))
 		assertControlAPIError(t, response, http.StatusConflict, "project_already_open")
-		wantCurrent := fmt.Sprintf("{\"status\":\"running\",\"version\":\"dev\",\"api\":1,\"channel\":null,\"instance\":\"default\",\"project\":%q,\"proxy_listener\":null,\"restart_required\":false,\"upstream_proxy\":\"\",\"upstream_proxy_configured\":true,\"control_listener\":null,\"os\":\""+runtime.GOOS+"\",\"run_id\":\""+server.RunID()+"\"}\n", current)
+		wantCurrent := fmt.Sprintf("{\"status\":\"running\",\"version\":\"dev\",\"api\":1,\"channel\":null,\"instance\":\"default\",\"project\":%q,\"proxy_listener\":null,\"restart_required\":false,\"upstream_proxy\":\"\",\"upstream_proxy_configured\":true,\"control_listener\":null,\"os\":\""+runtime.GOOS+"\",\"run_id\":\""+server.RunID()+"\",\"project_token\":\""+server.RunID()+".1\"}\n", current)
 		status := requestControlAPI(server, http.MethodGet, "/service/status", "")
 		if status.Code != http.StatusOK || status.Body.String() != wantCurrent {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%d %s", wantCurrent, status.Code, status.Body.String())
@@ -216,7 +215,7 @@ func TestProjectOpen(t *testing.T) {
 		}
 		response = requestControlAPI(server, http.MethodPost, "/project/open", projectOpenBody(target))
 		assertControlAPIError(t, response, http.StatusInternalServerError, "project_cleanup_failed")
-		wantStatus := fmt.Sprintf("{\"status\":\"running\",\"version\":\"dev\",\"api\":1,\"channel\":null,\"instance\":\"default\",\"project\":%q,\"proxy_listener\":null,\"restart_required\":false,\"upstream_proxy\":\"\",\"upstream_proxy_configured\":true,\"control_listener\":null,\"os\":\""+runtime.GOOS+"\",\"run_id\":\""+server.RunID()+"\"}\n", target)
+		wantStatus := fmt.Sprintf("{\"status\":\"running\",\"version\":\"dev\",\"api\":1,\"channel\":null,\"instance\":\"default\",\"project\":%q,\"proxy_listener\":null,\"restart_required\":false,\"upstream_proxy\":\"\",\"upstream_proxy_configured\":true,\"control_listener\":null,\"os\":\""+runtime.GOOS+"\",\"run_id\":\""+server.RunID()+"\",\"project_token\":\""+server.RunID()+".2\"}\n", target)
 		status = requestControlAPI(server, http.MethodGet, "/service/status", "")
 		if status.Code != http.StatusOK || status.Body.String() != wantStatus {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%d %s", wantStatus, status.Code, status.Body.String())
@@ -225,24 +224,9 @@ func TestProjectOpen(t *testing.T) {
 
 	t.Run("should wait for interception that begins during handoff", func(t *testing.T) {
 		server, lifecycle, dir, current := newProjectOpenServer(t)
-		if err := lifecycle.proxy.WithOptions(marasi.WithExtension(&domain.Extension{
-			Name:    "checkpoint",
-			ID:      uuid.MustParse("01937d13-9632-75b1-9e73-c5129b06fa8c"),
-			Enabled: true,
-			LuaContent: `
-				function interceptRequest(request)
-					return false
-				end
-				function interceptResponse(response)
-					return false
-				end
-			`,
-		})); err != nil {
-			t.Fatalf("loading checkpoint: %v", err)
-		}
 		lifecycle.proxy.SetIntercept(true)
 		target := canonicalProjectPath(t, filepath.Join(dir, "during-handoff.marasi"))
-		release, err := lifecycle.Admit(context.Background())
+		release, _, err := lifecycle.Admit(context.Background())
 		if err != nil {
 			t.Fatalf("admitting in-flight work: %v", err)
 		}
@@ -279,7 +263,7 @@ func TestProjectOpen(t *testing.T) {
 		}()
 		select {
 		case response := <-dropResult:
-			assertControlAPIResponse(t, response, http.StatusOK, `{"items":[],"intercept":true,"websocket_intercept":false,"stream_intercept":false}`+"\n")
+			assertControlAPIResponse(t, response, http.StatusOK, `{"items":[],"intercept":true,"websocket_intercept":false,"stream_intercept":false,"enabled":true,"script_status":"ready"}`+"\n")
 		case <-time.After(30 * time.Second):
 			t.Fatal("response drop waited for project handoff")
 		}
@@ -333,7 +317,7 @@ func TestProjectOpen(t *testing.T) {
 	t.Run("should keep the current project when an open is cancelled", func(t *testing.T) {
 		server, lifecycle, dir, current := newProjectOpenServer(t)
 		target := canonicalProjectPath(t, filepath.Join(dir, "canceled.marasi"))
-		release, err := lifecycle.Admit(context.Background())
+		release, _, err := lifecycle.Admit(context.Background())
 		if err != nil {
 			t.Fatalf("admitting work: %v", err)
 		}
@@ -360,7 +344,7 @@ func TestProjectOpen(t *testing.T) {
 		if lifecycle.Path() != current {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%s", current, lifecycle.Path())
 		}
-		wantCurrent := fmt.Sprintf("{\"status\":\"running\",\"version\":\"dev\",\"api\":1,\"channel\":null,\"instance\":\"default\",\"project\":%q,\"proxy_listener\":null,\"restart_required\":false,\"upstream_proxy\":\"\",\"upstream_proxy_configured\":true,\"control_listener\":null,\"os\":\""+runtime.GOOS+"\",\"run_id\":\""+server.RunID()+"\"}\n", current)
+		wantCurrent := fmt.Sprintf("{\"status\":\"running\",\"version\":\"dev\",\"api\":1,\"channel\":null,\"instance\":\"default\",\"project\":%q,\"proxy_listener\":null,\"restart_required\":false,\"upstream_proxy\":\"\",\"upstream_proxy_configured\":true,\"control_listener\":null,\"os\":\""+runtime.GOOS+"\",\"run_id\":\""+server.RunID()+"\",\"project_token\":\""+server.RunID()+".1\"}\n", current)
 		status := requestControlAPI(server, http.MethodGet, "/service/status", "")
 		if status.Code != http.StatusOK || status.Body.String() != wantCurrent {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%d %s", wantCurrent, status.Code, status.Body.String())
@@ -406,7 +390,7 @@ func TestProjectOpen(t *testing.T) {
 		}
 		server := NewServer(proxy, &statusListener{status: ListenerStatus{Status: ListenerInactive}}, lifecycle, func() {}, "dev", "default", current)
 		target := canonicalProjectPath(t, filepath.Join(dir, "target.marasi"))
-		release, err := lifecycle.Admit(context.Background())
+		release, _, err := lifecycle.Admit(context.Background())
 		if err != nil {
 			t.Fatalf("admitting work: %v", err)
 		}
@@ -457,7 +441,7 @@ func TestProjectOpen(t *testing.T) {
 		case <-time.After(50 * time.Millisecond):
 		}
 		status := requestControlAPI(server, http.MethodGet, "/service/status", "")
-		wantCurrent := fmt.Sprintf("{\"status\":\"running\",\"version\":\"dev\",\"api\":1,\"channel\":null,\"instance\":\"default\",\"project\":%q,\"proxy_listener\":null,\"restart_required\":false,\"upstream_proxy\":\"\",\"upstream_proxy_configured\":true,\"control_listener\":null,\"os\":\""+runtime.GOOS+"\",\"run_id\":\""+server.RunID()+"\"}\n", current)
+		wantCurrent := fmt.Sprintf("{\"status\":\"running\",\"version\":\"dev\",\"api\":1,\"channel\":null,\"instance\":\"default\",\"project\":%q,\"proxy_listener\":null,\"restart_required\":false,\"upstream_proxy\":\"\",\"upstream_proxy_configured\":true,\"control_listener\":null,\"os\":\""+runtime.GOOS+"\",\"run_id\":\""+server.RunID()+"\",\"project_token\":\""+server.RunID()+".1\"}\n", current)
 		if status.Code != http.StatusOK || status.Body.String() != wantCurrent {
 			release()
 			t.Fatalf("\nwanted:\n%s\ngot:\n%d %s", wantCurrent, status.Code, status.Body.String())
@@ -599,7 +583,7 @@ func TestProjectEvents(t *testing.T) {
 		stream, reader := connectEventStream(t, httpServer.URL)
 		defer stream.Body.Close()
 
-		release, err := lifecycle.Admit(context.Background())
+		release, _, err := lifecycle.Admit(context.Background())
 		if err != nil {
 			t.Fatalf("admitting work: %v", err)
 		}
@@ -635,7 +619,7 @@ func TestProjectEvents(t *testing.T) {
 		}()
 		waitPrepared()
 		status := requestControlAPI(server, http.MethodGet, "/service/status", "")
-		wantCurrent := fmt.Sprintf("{\"status\":\"running\",\"version\":\"dev\",\"api\":1,\"channel\":null,\"instance\":\"default\",\"project\":%q,\"proxy_listener\":null,\"restart_required\":false,\"upstream_proxy\":\"\",\"upstream_proxy_configured\":true,\"control_listener\":null,\"os\":\""+runtime.GOOS+"\",\"run_id\":\""+server.RunID()+"\"}\n", current)
+		wantCurrent := fmt.Sprintf("{\"status\":\"running\",\"version\":\"dev\",\"api\":1,\"channel\":null,\"instance\":\"default\",\"project\":%q,\"proxy_listener\":null,\"restart_required\":false,\"upstream_proxy\":\"\",\"upstream_proxy_configured\":true,\"control_listener\":null,\"os\":\""+runtime.GOOS+"\",\"run_id\":\""+server.RunID()+"\",\"project_token\":\""+server.RunID()+".1\"}\n", current)
 		if status.Body.String() != wantCurrent {
 			release()
 			t.Fatalf("\nwanted:\nold project before publication\ngot:\n%s", status.Body.String())
@@ -647,7 +631,7 @@ func TestProjectEvents(t *testing.T) {
 		case <-time.After(50 * time.Millisecond):
 		}
 		release()
-		wantOpened := fmt.Sprintf("event: project.opened\ndata: {\"project\":%q}\n\n", target)
+		wantOpened := fmt.Sprintf("event: project.opened\ndata: {\"project\":%q,\"project_token\":\"%s.2\"}\n\n", target, server.RunID())
 		select {
 		case got := <-events:
 			if got != wantOpened {
@@ -677,7 +661,7 @@ func TestProjectEvents(t *testing.T) {
 		stream, reader := connectEventStream(t, httpServer.URL)
 		defer stream.Body.Close()
 
-		release, err := lifecycle.Admit(context.Background())
+		release, _, err := lifecycle.Admit(context.Background())
 		if err != nil {
 			t.Fatalf("admitting work: %v", err)
 		}
@@ -705,7 +689,7 @@ func TestProjectEvents(t *testing.T) {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%s", wantWaiting, got)
 		}
 		release()
-		wantOpened := fmt.Sprintf("event: project.opened\ndata: {\"project\":%q}\n\n", target)
+		wantOpened := fmt.Sprintf("event: project.opened\ndata: {\"project\":%q,\"project_token\":\"%s.2\"}\n\n", target, server.RunID())
 		if got := readEventFrame(t, reader); got != wantOpened {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%s", wantOpened, got)
 		}
@@ -721,7 +705,7 @@ func TestProjectEvents(t *testing.T) {
 		current := canonicalProjectPath(t, filepath.Join(dir, "current.marasi"))
 		for _, want := range []string{
 			fmt.Sprintf("event: project.opening\ndata: {\"project\":%q}\n\n", current),
-			fmt.Sprintf("event: project.opened\ndata: {\"project\":%q}\n\n", current),
+			fmt.Sprintf("event: project.opened\ndata: {\"project\":%q,\"project_token\":\"%s.3\"}\n\n", current, server.RunID()),
 		} {
 			if got := readEventFrame(t, reader); got != want {
 				t.Fatalf("\nwanted:\n%s\ngot:\n%s", want, got)
@@ -783,7 +767,7 @@ func TestProjectEvents(t *testing.T) {
 		}
 		want := []string{
 			fmt.Sprintf("event: project.opening\ndata: {\"project\":%q}\n\n", target),
-			fmt.Sprintf("event: project.opened\ndata: {\"project\":%q}\n\n", target),
+			fmt.Sprintf("event: project.opened\ndata: {\"project\":%q,\"project_token\":\"%s.2\"}\n\n", target, server.RunID()),
 		}
 		if !slices.Equal(got, want) {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%s", strings.Join(want, ""), strings.Join(got, ""))

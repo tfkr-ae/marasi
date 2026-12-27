@@ -1,13 +1,116 @@
 package db
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 
+	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
+	"github.com/tfkr-ae/marasi/domain"
 )
+
+var _ domain.ProjectRepository = (*Repository)(nil)
+
+// GetProjectID implements domain.ProjectRepository, returning the project's
+// persistent UUIDv7 from the singleton app row.
+func (repo *Repository) GetProjectID() (uuid.UUID, error) {
+	var raw string
+	if err := repo.reader.Get(&raw, `SELECT project_id FROM app LIMIT 1`); err != nil {
+		return uuid.Nil, fmt.Errorf("reading project id: %w", err)
+	}
+	id, err := uuid.Parse(raw)
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("parsing project id %q: %w", raw, err)
+	}
+	return id, nil
+}
+
+// SnapshotTo implements domain.ProjectRepository, writing a single-transaction
+// consistent copy of the open project database to destination via VACUUM INTO.
+// destination must not already exist. A failed snapshot may leave a partial
+// file at destination, so write it in a temporary directory the caller removes.
+func (repo *Repository) SnapshotTo(ctx context.Context, destination string) error {
+	if _, err := os.Lstat(destination); err == nil {
+		return fmt.Errorf("snapshotting project: %s: %w", destination, os.ErrExist)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("snapshotting project: %w", err)
+	}
+	if _, err := repo.writer.ExecContext(ctx, `VACUUM INTO ?`, destination); err != nil {
+		return fmt.Errorf("snapshotting project: %w", err)
+	}
+	return nil
+}
+
+// mintProjectID generates a fresh UUIDv7 and writes it into app.project_id on
+// db.
+func mintProjectID(db *sqlx.DB) (uuid.UUID, error) {
+	id, err := uuid.NewV7()
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("generating project id: %w", err)
+	}
+	res, err := db.Exec(`UPDATE app SET project_id = ?`, id.String())
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("updating project id: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("checking project id update: %w", err)
+	}
+	if affected == 0 {
+		if _, err := db.Exec(`INSERT INTO app (version, project_id) VALUES ('1.0.0', ?)`, id.String()); err != nil {
+			return uuid.Nil, fmt.Errorf("inserting project id: %w", err)
+		}
+	}
+	return id, nil
+}
+
+func hasAppProjectIDColumn(connection *sqlx.DB) (bool, error) {
+	var hasColumn int
+	if err := connection.Get(&hasColumn, `SELECT COUNT(*) FROM pragma_table_info('app') WHERE name = 'project_id'`); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, fmt.Errorf("checking app.project_id column: %w", err)
+	}
+	return hasColumn > 0, nil
+}
+
+// ResetProjectID mints a fresh UUIDv7 project_id in the closed project
+// database at path without enabling WAL mode or leaving sidecar files behind.
+// If the database predates migration 00047 (no app.project_id column), it
+// returns uuid.Nil, nil so the copy will mint its own UUIDv7 when first opened.
+func ResetProjectID(path string) (uuid.UUID, error) {
+	dsn, err := fileDSN(path)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	connection, err := sqlx.Connect("sqlite", dsn+"?_pragma=journal_mode(DELETE)&_pragma=busy_timeout(5000)&_txlock=immediate")
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("opening project to reset id: %w", err)
+	}
+	connection.SetMaxOpenConns(1)
+	defer connection.Close()
+
+	hasColumn, err := hasAppProjectIDColumn(connection)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if !hasColumn {
+		return uuid.Nil, nil
+	}
+	id, err := mintProjectID(connection)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if err := connection.Close(); err != nil {
+		return uuid.Nil, fmt.Errorf("closing project after resetting id: %w", err)
+	}
+	return id, nil
+}
 
 // openProjectReadOnly opens the project database at path for reading
 // without changing anything beside it: no -wal or -shm file is created and
@@ -42,6 +145,40 @@ func openProjectReadOnly(path string, queryOnly bool) (*sqlx.DB, error) {
 	}
 	connection.SetMaxOpenConns(1)
 	return connection, nil
+}
+
+// ReadProjectID returns the persistent UUIDv7 project_id of the project at path
+// without opening, migrating, or creating sidecar files beside it. Returns
+// uuid.Nil, nil if the project predates migration 00047.
+func ReadProjectID(path string) (uuid.UUID, error) {
+	connection, err := openProjectReadOnly(path, true)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	defer connection.Close()
+
+	hasColumn, err := hasAppProjectIDColumn(connection)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if !hasColumn {
+		return uuid.Nil, nil
+	}
+	var raw string
+	if err := connection.Get(&raw, `SELECT project_id FROM app LIMIT 1`); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return uuid.Nil, nil
+		}
+		return uuid.Nil, fmt.Errorf("reading project id: %w", err)
+	}
+	if raw == "" {
+		return uuid.Nil, nil
+	}
+	id, err := uuid.Parse(raw)
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("parsing project id %q: %w", raw, err)
+	}
+	return id, nil
 }
 
 // ReadPairCount returns the pair count of the project at path, the figure

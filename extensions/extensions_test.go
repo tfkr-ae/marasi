@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi/domain"
@@ -98,7 +99,36 @@ func (m *mockExtensionRepo) SetExtensionEnabledByUUID(id uuid.UUID, enabled bool
 }
 
 func (m *mockExtensionRepo) InsertExtension(extension *domain.Extension) error { return nil }
-func (m *mockExtensionRepo) DeleteExtensionByUUID(id uuid.UUID) error          { return nil }
+func (m *mockExtensionRepo) InsertPackageExtension(extension *domain.Extension, files []domain.ExtensionFile) error {
+	return nil
+}
+func (m *mockExtensionRepo) ReplacePackageExtension(extension *domain.Extension, files []domain.ExtensionFile) error {
+	return nil
+}
+func (m *mockExtensionRepo) ReattachPackageExtension(extension *domain.Extension, files []domain.ExtensionFile) (*domain.Extension, error) {
+	return nil, nil
+}
+func (m *mockExtensionRepo) GetExtensionFiles(extensionID uuid.UUID) ([]domain.ExtensionFile, error) {
+	return nil, nil
+}
+func (m *mockExtensionRepo) HasExtensionFiles(extensionID uuid.UUID) (bool, error) {
+	return false, nil
+}
+func (m *mockExtensionRepo) EvaluateStoredPackage(ctx context.Context, extension *domain.Extension) (*domain.EvaluatedExtensionPackage, error) {
+	return nil, nil
+}
+func (m *mockExtensionRepo) ComputeExtensionDataFingerprint(ctx context.Context, id uuid.UUID) (string, error) {
+	return domain.EmptyExtensionDataFingerprint(), nil
+}
+func (m *mockExtensionRepo) GetExtensionImportedDataSummary(ctx context.Context, id uuid.UUID) (domain.ExtensionImportedDataSummary, error) {
+	return domain.ExtensionImportedDataSummary{Kinds: []string{}}, nil
+}
+func (m *mockExtensionRepo) ClearExtensionData(id uuid.UUID) error { return nil }
+func (m *mockExtensionRepo) MarkExtensionRemoved(id uuid.UUID, removedAt time.Time) (*domain.Extension, error) {
+	return nil, nil
+}
+func (m *mockExtensionRepo) PurgeExtensionByUUID(id uuid.UUID) error  { return nil }
+func (m *mockExtensionRepo) DeleteExtensionByUUID(id uuid.UUID) error { return nil }
 
 func (m *mockExtensionRepo) SetExtensionSettingsByUUID(id uuid.UUID, settings map[string]any) error {
 	if m.forceSetError {

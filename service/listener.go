@@ -218,10 +218,11 @@ func (l *listenerLifecycle) BindProject(projects *ProjectLifecycle) {
 
 // bindProjectEvents makes projects publish its changes to events.
 func bindProjectEvents(projects *ProjectLifecycle, events *eventBroadcaster) {
-	projects.opened = func(path string) {
+	projects.opened = func(path string, generation uint64) {
 		events.publish("project.opened", struct {
-			Project string `json:"project"`
-		}{Project: path})
+			Project      string `json:"project"`
+			ProjectToken string `json:"project_token"`
+		}{Project: path, ProjectToken: formatProjectToken(events.runID, generation)})
 	}
 	projects.logAdded = func(entry *domain.Log) {
 		events.publish("log.added", proxyLogFromDomain(entry))

@@ -20,6 +20,7 @@ import (
 	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/internal/update"
+	"github.com/tfkr-ae/marasi/localstore"
 )
 
 const eventHeartbeatInterval = 15 * time.Second
@@ -39,6 +40,8 @@ type Server struct {
 	projects          *ProjectLifecycle
 	chrome            *Chrome
 	upstreamProxies   *UpstreamProxies
+	localStore        *localStoreHandle
+	ownsLocalStore    bool
 	version           string
 	updates           *Updates
 	installer         *updateInstaller
@@ -60,6 +63,8 @@ type Server struct {
 	interfaces func() ([]hostInterface, error)
 	// runID identifies the process serving this instance; see RunID.
 	runID string
+	// exportTempDir overrides os.TempDir for project export staging files in tests.
+	exportTempDir string
 }
 
 // RunID identifies the process serving this instance. Every Server in one
@@ -90,6 +95,16 @@ func NewServer(proxy *marasi.Proxy, listener ListenerLifecycle, projects *Projec
 		configDir = proxy.ConfigDir
 	}
 	upstreamProxies := newUpstreamProxies(configDir, events, proxy)
+	var (
+		localStore     *localStoreHandle
+		ownsLocalStore bool
+	)
+	if projects != nil {
+		localStore = projects.localStore
+	} else {
+		localStore = newLocalStoreHandle(configDir)
+		ownsLocalStore = true
+	}
 	server := &Server{
 		mux:               mux,
 		events:            events,
@@ -99,6 +114,8 @@ func NewServer(proxy *marasi.Proxy, listener ListenerLifecycle, projects *Projec
 		projects:          projects,
 		chrome:            chrome,
 		upstreamProxies:   upstreamProxies,
+		localStore:        localStore,
+		ownsLocalStore:    ownsLocalStore,
 		installer:         newUpdateInstaller(),
 		version:           version,
 		instance:          instance,
@@ -166,7 +183,7 @@ func NewServer(proxy *marasi.Proxy, listener ListenerLifecycle, projects *Projec
 		server.Close()
 		stop()
 	}
-	addRoutes(mux, projects, proxy, chrome, events, server.serveStatus, server.serveRestart, server.exit)
+	addRoutes(mux, projects, server.RunID, proxy, chrome, events, localStore, server.serveStatus, server.serveRestart, server.exit)
 	listenerMux := http.NewServeMux()
 	listenerMux.HandleFunc("/status", server.serveListenerStatus)
 	listenerMux.HandleFunc("/start", server.serveListenerStart)
@@ -180,10 +197,13 @@ func NewServer(proxy *marasi.Proxy, listener ListenerLifecycle, projects *Projec
 	projectMux.HandleFunc("/rename", server.serveProjectRename)
 	projectMux.HandleFunc("/duplicate", server.serveProjectDuplicate)
 	projectMux.HandleFunc("/delete", server.serveProjectDelete)
+	admittingMux{ServeMux: projectMux, projects: projects, runID: server.RunID}.HandleFunc("/export", server.serveProjectExport)
 	mux.Handle("/project/", http.StripPrefix("/project", projectMux))
 	mux.HandleFunc("/events", server.serveEvents)
 	addUpdateRoutes(mux, server)
-	addUpstreamProxyRoutes(mux, admittingMux{ServeMux: mux, projects: projects}, upstreamProxies)
+	addUpstreamProxyRoutes(mux, admittingMux{ServeMux: mux, projects: projects, runID: server.RunID}, upstreamProxies)
+	addExtensionLibraryRoutes(mux, localStore)
+	addExtensionTrustRoutes(mux, localStore, projects, events)
 	return server
 }
 
@@ -418,8 +438,10 @@ func (s *Server) serveStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	project := s.project
+	var generation uint64
 	if s.projects != nil {
 		project = s.projects.Path()
+		generation = s.projects.Generation()
 	}
 	if project == "" {
 		writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
@@ -454,6 +476,8 @@ func (s *Server) serveStatus(w http.ResponseWriter, r *http.Request) {
 		OS string `json:"os"`
 		// RunID identifies this process and changes on every start.
 		RunID string `json:"run_id"`
+		// ProjectToken identifies this process and the open project's generation.
+		ProjectToken string `json:"project_token"`
 	}{
 		Status:                  "running",
 		Version:                 s.version,
@@ -468,6 +492,7 @@ func (s *Server) serveStatus(w http.ResponseWriter, r *http.Request) {
 		ControlListener:         s.controlListenerAddress(),
 		OS:                      runtime.GOOS,
 		RunID:                   s.runID,
+		ProjectToken:            formatProjectToken(s.runID, generation),
 	})
 }
 
@@ -537,11 +562,20 @@ func (s *Server) dropPendingCheckpoint() {
 	}
 }
 
+// LocalStore returns the instance machine's local SQLite store (configDir/marasi.db),
+// opening it on first use.
+func (s *Server) LocalStore(ctx context.Context) (*localstore.Store, error) {
+	return s.localStore.get(ctx)
+}
+
 // Close cancels an install that has not reached its swap, waits for it to
-// end, and closes active event streams.
+// end, closes active event streams, and closes a server-owned local store.
 func (s *Server) Close() {
 	s.installer.close()
 	s.events.close()
+	if s.ownsLocalStore {
+		_ = s.localStore.close()
+	}
 }
 
 // serveEvents handles GET /events as a Server-Sent Events stream of service events.

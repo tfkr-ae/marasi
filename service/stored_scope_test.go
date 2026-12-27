@@ -468,6 +468,7 @@ func downgradeToCompass(t *testing.T, path string) {
 		`DROP TABLE scope_rule`,
 		`DROP TABLE scope_setting`,
 		`ALTER TABLE launchpad_request DROP COLUMN name`,
+		`ALTER TABLE app DROP COLUMN project_id`,
 		`INSERT INTO extensions (id, name, source_url, author, lua_content, update_at, enabled, description, settings)
 			VALUES ('01937d13-9632-72aa-83b9-c10ea1abbdd6', 'compass', 'marasi-internal', 'Steris',
 			'local scope = marasi:scope()
