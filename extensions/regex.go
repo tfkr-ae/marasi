@@ -36,7 +36,7 @@ func compileBoundedRegex(pattern string) (*regexp.Regexp, error) {
 // under `marasi.regex` in both Extension VMs and Checkpoint's predicate VM.
 func regexLibrary() []APIFunction {
 	return []APIFunction{
-		{Name: "compile", Signature: "(pattern: string) -> regexp", Summary: "Compiles a Go RE2 regular expression pattern (capped at 4 KiB) into a reusable regexp object.", Function: func(l *lua.State) int {
+		{Name: "compile", Signature: "(pattern: string) -> regexp", Summary: "Compiles a Go RE2 regular expression pattern (capped at 4 KiB) into a reusable regexp object.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			pattern := lua.CheckString(l, 2)
 			re, err := compileBoundedRegex(pattern)
 			if err != nil {
@@ -47,7 +47,7 @@ func regexLibrary() []APIFunction {
 			lua.SetMetaTableNamed(l, "regexp")
 			return 1
 		}},
-		{Name: "match", Signature: "(pattern: string, input: string) -> boolean", Summary: "Compiles pattern as a Go RE2 regular expression (capped at 4 KiB) and reports whether it matches input.", Function: func(l *lua.State) int {
+		{Name: "match", Signature: "(pattern: string, input: string) -> boolean", Summary: "Compiles pattern as a Go RE2 regular expression (capped at 4 KiB) and reports whether it matches input.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			pattern := lua.CheckString(l, 2)
 			input := lua.CheckString(l, 3)
 			re, err := compileBoundedRegex(pattern)

@@ -56,7 +56,7 @@ func summaryTables(summaries []*domain.RequestResponseSummary) []map[string]any 
 // trafficLibrary returns the list of Lua functions for the traffic repository.
 func trafficLibrary(proxy ProxyService) []APIFunction {
 	return []APIFunction{
-		{Name: "get_summary", Signature: "() -> table", Summary: "Retrieves a summary of all request/response pairs in the repository.", Function: func(l *lua.State) int {
+		{Name: "get_summary", Signature: "() -> table", Summary: "Retrieves a summary of all request/response pairs in the repository.", VM: VMRoutes, Permission: domain.PermissionTrafficRead, Effect: EffectRead, Function: func(l *lua.State) int {
 			repo, err := proxy.GetTrafficRepo()
 			if err != nil {
 				lua.Errorf(l, "getting traffic repo: %s", err.Error())
@@ -72,7 +72,7 @@ func trafficLibrary(proxy ProxyService) []APIFunction {
 			util.DeepPush(l, summaryTables(summaries))
 			return 1
 		}},
-		{Name: "get_details", Signature: "(id: string) -> table", Summary: "Retrieves full details for a specific request/response pair.", Function: func(l *lua.State) int {
+		{Name: "get_details", Signature: "(id: string) -> table", Summary: "Retrieves full details for a specific request/response pair.", VM: VMRoutes, Permission: domain.PermissionTrafficRead, Effect: EffectRead, Function: func(l *lua.State) int {
 			repo, id := pairArgument(l, proxy)
 
 			row, err := repo.GetRequestResponseRow(id)
@@ -107,7 +107,7 @@ func trafficLibrary(proxy ProxyService) []APIFunction {
 			util.DeepPush(l, result)
 			return 1
 		}},
-		{Name: "get_metadata", Signature: "(id: string) -> table", Summary: "Retrieves the metadata associated with a specific request/response pair.", Function: func(l *lua.State) int {
+		{Name: "get_metadata", Signature: "(id: string) -> table", Summary: "Retrieves the metadata associated with a specific request/response pair.", VM: VMRoutes, Permission: domain.PermissionTrafficRead, Effect: EffectRead, Function: func(l *lua.State) int {
 			repo, id := pairArgument(l, proxy)
 
 			metadata, err := repo.GetMetadata(id)
@@ -118,7 +118,7 @@ func trafficLibrary(proxy ProxyService) []APIFunction {
 			util.DeepPush(l, metadata)
 			return 1
 		}},
-		{Name: "set_metadata", Signature: "(id: string, metadata: table)", Summary: "Replaces the metadata for a specific request/response pair.", Function: func(l *lua.State) int {
+		{Name: "set_metadata", Signature: "(id: string, metadata: table)", Summary: "Replaces the metadata for a specific request/response pair.", VM: VMRoutes, Permission: domain.PermissionTrafficWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
 			repo, id := pairArgument(l, proxy)
 
 			metadata := checkMetadata(l, 3)
@@ -130,7 +130,7 @@ func trafficLibrary(proxy ProxyService) []APIFunction {
 			}
 			return 0
 		}},
-		{Name: "get_note", Signature: "(id: string) -> string", Summary: "Retrieves the note associated with a specific request/response pair.", Function: func(l *lua.State) int {
+		{Name: "get_note", Signature: "(id: string) -> string", Summary: "Retrieves the note associated with a specific request/response pair.", VM: VMRoutes, Permission: domain.PermissionTrafficRead, Effect: EffectRead, Function: func(l *lua.State) int {
 			repo, id := pairArgument(l, proxy)
 
 			note, err := repo.GetNote(id)
@@ -141,7 +141,7 @@ func trafficLibrary(proxy ProxyService) []APIFunction {
 			util.DeepPush(l, note)
 			return 1
 		}},
-		{Name: "set_note", Signature: "(id: string, note: string)", Summary: "Updates the note for a specific request/response pair.", Function: func(l *lua.State) int {
+		{Name: "set_note", Signature: "(id: string, note: string)", Summary: "Updates the note for a specific request/response pair.", VM: VMRoutes, Permission: domain.PermissionTrafficWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
 			repo, id := pairArgument(l, proxy)
 
 			note := lua.CheckString(l, 3)
@@ -153,7 +153,7 @@ func trafficLibrary(proxy ProxyService) []APIFunction {
 			}
 			return 0
 		}},
-		{Name: "search_by_metadata", Signature: "(path: string, value: any) -> table", Summary: "Retrieves requests where the value at the specified JSON path matches the provided value. path is a JSON path such as \"$.intercepted\".", Function: func(l *lua.State) int {
+		{Name: "search_by_metadata", Signature: "(path: string, value: any) -> table", Summary: "Retrieves requests where the value at the specified JSON path matches the provided value. path is a JSON path such as \"$.intercepted\".", VM: VMRoutes, Permission: domain.PermissionTrafficRead, Effect: EffectRead, Function: func(l *lua.State) int {
 			repo, err := proxy.GetTrafficRepo()
 			if err != nil {
 				lua.Errorf(l, "getting traffic repo: %s", err.Error())

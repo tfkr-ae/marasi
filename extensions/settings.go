@@ -24,7 +24,7 @@ func registerSettingsLibrary(extension *Runtime, proxy ProxyService) {
 // in Lua scripts.
 func settingsLibrary(proxy ProxyService) []APIFunction {
 	return []APIFunction{
-		{Name: "get", Signature: "() -> table", Summary: "Returns the settings for the current extension.", Function: func(l *lua.State) int {
+		{Name: "get", Signature: "() -> table", Summary: "Returns the settings for the current extension.", VM: VMRoutes, Effect: EffectRead, Function: func(l *lua.State) int {
 			repo, err := proxy.GetExtensionRepo()
 			if err != nil {
 				lua.Errorf(l, "getting extension repo: %s", err.Error())
@@ -46,7 +46,7 @@ func settingsLibrary(proxy ProxyService) []APIFunction {
 			util.DeepPush(l, settings)
 			return 1
 		}},
-		{Name: "set", Signature: "(settings: table) -> boolean", Summary: "Updates the settings for the current extension.", Function: func(l *lua.State) int {
+		{Name: "set", Signature: "(settings: table) -> boolean", Summary: "Updates the settings for the current extension.", VM: VMRoutes, Effect: EffectWrite, Function: func(l *lua.State) int {
 			// util.PullTable cannot handle mixed keys
 			val := GoValue(l, 2)
 

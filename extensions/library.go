@@ -9,6 +9,7 @@ import (
 	"github.com/Shopify/go-lua"
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi/core"
+	"github.com/tfkr-ae/marasi/domain"
 )
 
 // registerMarasiLibrary registers the `marasi` global library and its sub-libraries
@@ -17,7 +18,7 @@ import (
 func registerMarasiLibrary(extension *Runtime, proxy ProxyService) {
 	l := extension.LuaState
 	funcs := []APIFunction{
-		{Name: "log", Signature: "(message: string, level?: string)", Summary: "Writes a message to the proxy's log. level is \"INFO\" (the default), \"WARN\", or \"ERROR\".", Function: func(l *lua.State) int {
+		{Name: "log", Signature: "(message: string, level?: string)", Summary: "Writes a message to the proxy's log. level is \"INFO\" (the default), \"WARN\", or \"ERROR\".", VM: VMBoth, Effect: EffectLog, Function: func(l *lua.State) int {
 			message := lua.CheckString(l, 2)
 			level := lua.OptString(l, 3, "INFO")
 			if extID := GetExtensionID(l); extID != uuid.Nil {
@@ -35,7 +36,7 @@ func registerMarasiLibrary(extension *Runtime, proxy ProxyService) {
 			}
 			return 0
 		}},
-		{Name: "config", Signature: "() -> string", Summary: "Returns the path to the proxy's configuration directory.", Function: func(l *lua.State) int {
+		{Name: "config", Signature: "() -> string", Summary: "Returns the path to the proxy's configuration directory.", VM: VMBoth, Effect: EffectRead, Function: func(l *lua.State) int {
 			config, err := proxy.GetConfigDir()
 			if err != nil {
 				l.PushString("")
@@ -44,7 +45,7 @@ func registerMarasiLibrary(extension *Runtime, proxy ProxyService) {
 			l.PushString(config)
 			return 1
 		}},
-		{Name: "scope", Signature: "() -> scope", Summary: "Returns the proxy's current scope.", Function: func(l *lua.State) int {
+		{Name: "scope", Signature: "() -> scope", Summary: "Returns the proxy's current scope.", VM: VMBoth, Permission: domain.PermissionScopeRead, Effect: EffectRead, Function: func(l *lua.State) int {
 			scope, err := proxy.GetScope()
 			if err != nil {
 				lua.Errorf(l, "getting scope : %s", err.Error())
@@ -54,7 +55,7 @@ func registerMarasiLibrary(extension *Runtime, proxy ProxyService) {
 			lua.SetMetaTableNamed(l, "scope")
 			return 1
 		}},
-		{Name: "builder", Signature: "(request?: req) -> RequestBuilder", Summary: "Creates a new request builder.", Function: func(l *lua.State) int {
+		{Name: "builder", Signature: "(request?: req) -> RequestBuilder", Summary: "Creates a new request builder.", VM: VMBoth, Permission: domain.PermissionNetwork, Effect: EffectPure, Function: func(l *lua.State) int {
 			nargs := l.Top()
 			client, err := proxy.GetClient()
 

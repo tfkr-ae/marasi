@@ -62,6 +62,7 @@ var readOnlyGetRoutes = map[string][]string{
 	"GET /extension/{id}/settings":                    {"/extension/0190f0c4-7b6e-7000-8000-000000000001/settings"},
 	"GET /extension/{id}/ui":                          {"/extension/0190f0c4-7b6e-7000-8000-000000000001/ui"},
 	"GET /extensions":                                 {"/extensions"},
+	"GET /extensions/contract":                        {"/extensions/contract"},
 	"GET /extensions/{id}":                            {"/extensions/0190f0c4-7b6e-7000-8000-000000000001"},
 	"GET /extensions/library":                         {"/extensions/library"},
 	"GET /extensions/library/{author}/{slug}":         {"/extensions/library/tfkr/demo"},

@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -99,9 +98,9 @@ func (s *extensionEvalState) clone() extensionEvalState {
 		idx := *s.Index
 		idx.Hooks = slices.Clone(s.Index.Hooks)
 		if s.Index.Routes != nil {
-			idx.Routes = make(map[string]json.RawMessage, len(s.Index.Routes))
+			idx.Routes = make(map[string]domain.ExtensionIndexRoute, len(s.Index.Routes))
 			for k, v := range s.Index.Routes {
-				idx.Routes[k] = slices.Clone(v)
+				idx.Routes[k] = v
 			}
 		}
 		out.Index = &idx
