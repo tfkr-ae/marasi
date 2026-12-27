@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/tfkr-ae/marasi/core"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/internal/h1"
 	"github.com/tfkr-ae/marasi/rawhttp"
@@ -244,8 +245,15 @@ func (proxy *Proxy) sendRaw(ctx context.Context, r *rawRequest, internal [][2]st
 		dest = r.target.HostPort()
 		sni = r.target.SNI
 	}
+	extensionOrigin := false
+	for _, field := range internal {
+		if strings.EqualFold(field[0], extensionIDHeader) || strings.EqualFold(field[0], core.ExtensionChainHeader) {
+			extensionOrigin = true
+			break
+		}
+	}
 	if r.h2 != nil {
-		stream, err := proxy.connectRaw(ctx, conn, dest, credentials, r.scheme, sni)
+		stream, err := proxy.connectRaw(ctx, conn, dest, credentials, r.scheme, sni, extensionOrigin)
 		if err != nil {
 			return nil, err
 		}
@@ -255,14 +263,14 @@ func (proxy *Proxy) sendRaw(ctx context.Context, r *rawRequest, internal [][2]st
 	line := r.head.Line
 	switch {
 	case r.scheme == "https":
-		if stream, err = proxy.connectRaw(ctx, conn, dest, credentials, "", sni); err != nil {
+		if stream, err = proxy.connectRaw(ctx, conn, dest, credentials, "", sni, extensionOrigin); err != nil {
 			return nil, err
 		}
 	case r.target != nil:
 		// Plain HTTP with an explicit launch target tunnels through a plain
 		// CONNECT so the proxy routes to the target authority without
 		// rewriting the request's typed Host header.
-		if err = openRawTunnel(conn, dest, credentials, ""); err != nil {
+		if err = openRawTunnel(conn, dest, credentials, "", extensionOrigin); err != nil {
 			return nil, err
 		}
 	default:
@@ -319,11 +327,14 @@ const tunnelHeadBuffer = 16
 
 // openRawTunnel sends a CONNECT to authority through the proxy listener and
 // reads the 200 OK response head without starting TLS.
-func openRawTunnel(conn net.Conn, authority, credentials, sni string) error {
+func openRawTunnel(conn net.Conn, authority, credentials, sni string, extensionOrigin bool) error {
 	var connect strings.Builder
 	connect.WriteString("CONNECT " + authority + " HTTP/1.1\r\nHost: " + authority + "\r\nProxy-Authorization: " + credentials + "\r\n")
 	if sni != "" {
 		connect.WriteString(originSNIHeader + ": " + sni + "\r\n")
+	}
+	if extensionOrigin {
+		connect.WriteString(core.ExtensionOriginHeader + ": 1\r\n")
 	}
 	connect.WriteString("\r\n")
 	if _, err := io.WriteString(conn, connect.String()); err != nil {
@@ -344,7 +355,7 @@ func openRawTunnel(conn net.Conn, authority, credentials, sni string) error {
 // the scheme of an HTTP/2 request, or "" for HTTP/1.1: an https one offers h2
 // alone by ALPN and fails unless the proxy chose it, and an http one gets
 // the plain tunnel, for prior knowledge.
-func (proxy *Proxy) connectRaw(ctx context.Context, conn net.Conn, host, credentials, h2Scheme, sni string) (net.Conn, error) {
+func (proxy *Proxy) connectRaw(ctx context.Context, conn net.Conn, host, credentials, h2Scheme, sni string, extensionOrigin bool) (net.Conn, error) {
 	port := "443"
 	if h2Scheme == "http" {
 		port = "80"
@@ -353,7 +364,7 @@ func (proxy *Proxy) connectRaw(ctx context.Context, conn net.Conn, host, credent
 	if _, _, err := net.SplitHostPort(host); err != nil {
 		authority = net.JoinHostPort(strings.Trim(host, "[]"), port)
 	}
-	if err := openRawTunnel(conn, authority, credentials, sni); err != nil {
+	if err := openRawTunnel(conn, authority, credentials, sni, extensionOrigin); err != nil {
 		return nil, err
 	}
 	if h2Scheme == "http" {

@@ -66,7 +66,7 @@ return {
 		expect_err("logbook", function() marasi:logbook() end)
 		expect_err("launchpad", function() marasi:launchpad() end)
 		expect_err("scope_add", function() marasi:scope():add_rule({ action = "include", host = "example\\.com" }) end)
-		expect_err("builder_send", function() marasi:builder():set_method("GET"):set_url("http://127.0.0.1:1/"):send() end)
+		expect_err("builder_send", function() marasi:request_builder():set_method("GET"):set_url("http://127.0.0.1:1/"):send() end)
 	end,
 }
 `
@@ -390,9 +390,9 @@ return {
 		assert_expired("req_url:set_path", function() stashed_req_url:set_path("/x") end)
 		assert_expired("tostring(req_url)", function() tostring(stashed_req_url) end)
 		assert_expired("scope:matches(stashed_req)", function() marasi:scope():matches(stashed_req) end)
-		assert_expired("marasi:builder(stashed_req)", function() marasi:builder(stashed_req) end)
-		assert_expired("builder:set_headers(stashed_req_hdr)", function() marasi:builder():set_headers(stashed_req_hdr) end)
-		assert_expired("builder:set_url(stashed_req_url)", function() marasi:builder():set_url(stashed_req_url) end)
+		assert_expired("marasi:request_builder(stashed_req)", function() marasi:request_builder(stashed_req) end)
+		assert_expired("builder:set_headers(stashed_req_hdr)", function() marasi:request_builder():set_headers(stashed_req_hdr) end)
+		assert_expired("builder:set_url(stashed_req_url)", function() marasi:request_builder():set_url(stashed_req_url) end)
 		-- Current invocation's own handle still works.
 		assert(req:url():path() == "/second")
 	end,
@@ -499,7 +499,7 @@ return {
 return {
 	request = function(req)
 		local hdr = req:headers()
-		marasi:builder():set_method("GET"):set_url("` + origin.URL + `"):send_async(function(resp, err)
+		marasi:request_builder():set_method("GET"):set_url("` + origin.URL + `"):send_async(function(resp, err)
 			assert(err == nil)
 			assert(resp:body() == "async-ok")
 			local ok1, e1 = pcall(function() req:method() end)

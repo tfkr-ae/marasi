@@ -88,10 +88,10 @@ func NewRequestBuilder(client *http.Client) *RequestBuilder {
 	}
 }
 
-// prepare sets on req what the builder holds, with the metadata and extension
-// ID in the headers that the proxy reads them from. The builder is left as it
-// was, so it can send again.
-func (builder *RequestBuilder) prepare(req *http.Request, extensionID string) error {
+// prepare sets on req what the builder holds, with the metadata, extension ID,
+// and causal sender chain in the headers that the proxy reads them from. The
+// builder is left as it was, so it can send again.
+func (builder *RequestBuilder) prepare(req *http.Request, extensionID string, chain []uuid.UUID) error {
 	metadata := make(map[string]any, len(builder.metadata)+2)
 	maps.Copy(metadata, builder.metadata)
 	metadata["request_builder"] = true
@@ -109,6 +109,11 @@ func (builder *RequestBuilder) prepare(req *http.Request, extensionID string) er
 		req.AddCookie(c)
 	}
 	req.Header.Set("x-extension-id", extensionID)
+	if formatted := core.FormatExtensionChain(chain); formatted != "" {
+		req.Header.Set(core.ExtensionChainHeader, formatted)
+	} else {
+		req.Header.Del(core.ExtensionChainHeader)
+	}
 	return nil
 }
 
@@ -208,13 +213,48 @@ func (builder *RequestBuilder) takeCookies() {
 	}
 }
 
-// logCallbackError writes the error a send_async callback raised to the proxy
-// log. Nothing waits for the callback, so nothing else would report it.
-func (extension *Runtime) logCallbackError(err error) {
+// logCallbackError writes the error a send_async callback raised to both the
+// extension's log stream (extension.log) and the Proxy log. Nothing waits for
+// the callback, so nothing else would report it.
+func (extension *Runtime) logCallbackError(source string, err error) {
+	if source == "" {
+		source = ExtensionLogSourceHook
+	}
+	msg := fmt.Sprintf("Running send_async callback : %s", err.Error())
+	extension.RecordLog(ExtensionLog{
+		Time:   time.Now().UTC(),
+		Level:  ExtensionLogLevelError,
+		Source: source,
+		Text:   msg,
+	})
 	if extension.service == nil {
 		return
 	}
-	_ = extension.service.WriteLog("ERROR", fmt.Sprintf("Running send_async callback : %s", err.Error()), core.LogWithExtensionID(extension.Data.ID))
+	_ = extension.service.WriteLog("ERROR", msg, core.LogWithExtensionID(extension.Data.ID))
+}
+
+func (extension *Runtime) asyncCounter(vm *vmInstance) *atomic.Int32 {
+	if vm != nil && vm.gen != nil {
+		return &vm.gen.asyncInFlight
+	}
+	return &extension.asyncInFlight
+}
+
+func (extension *Runtime) tryAcquireAsyncSlot(vm *vmInstance) bool {
+	counter := extension.asyncCounter(vm)
+	for {
+		cur := counter.Load()
+		if cur >= MaxConcurrentAsyncRequests {
+			return false
+		}
+		if counter.CompareAndSwap(cur, cur+1) {
+			return true
+		}
+	}
+}
+
+func (extension *Runtime) releaseAsyncSlot(vm *vmInstance) {
+	extension.asyncCounter(vm).Add(-1)
 }
 
 // RegisterScopeType registers the scope type, from marasi:scope(). It reads
@@ -1635,12 +1675,19 @@ func RegisterRequestBuilderType(extension *Runtime) {
 			return 0
 		}
 
-		req, err := http.NewRequestWithContext(extension.currentContext(l), builder.method, builder.url.String(), strings.NewReader(builder.body))
+		nextChain := extension.nextSenderChain(l)
+		if len(nextChain) > core.MaxExtensionChainDepth {
+			lua.Errorf(l, "extension sender chain depth exceeds maximum of %d", core.MaxExtensionChainDepth)
+			return 0
+		}
+
+		reqCtx := core.WithExtensionOrigin(extension.currentContext(l))
+		req, err := http.NewRequestWithContext(reqCtx, builder.method, builder.url.String(), strings.NewReader(builder.body))
 		if err != nil {
 			lua.Errorf(l, "creating new request : %s", err.Error())
 			return 0
 		}
-		if err := builder.prepare(req, extension.currentInstallationID(l).String()); err != nil {
+		if err := builder.prepare(req, extension.currentInstallationID(l).String(), nextChain); err != nil {
 			l.PushNil()
 			l.PushString(err.Error())
 			return 2
@@ -1668,11 +1715,27 @@ func RegisterRequestBuilderType(extension *Runtime) {
 		return 2
 	}})
 
-	funcs = append(funcs, APIFunction{Name: "send_async", Signature: "(callback?: function)", Summary: "Sends the request without waiting. The callback receives the response and nil, or nil and an error message.", VM: VMBoth, Permission: domain.PermissionNetwork, Effect: EffectNetwork, Function: func(l *lua.State) int {
+	funcs = append(funcs, APIFunction{Name: "send_async", Signature: "(callback?: function)", Summary: "Sends the request without waiting (capped at 32 concurrent in-flight requests per extension). The callback receives the response and nil, or nil and an error message.", VM: VMBoth, Permission: domain.PermissionNetwork, Effect: EffectNetwork, Function: func(l *lua.State) int {
 		builder := lua.CheckUserData(l, 1, "RequestBuilder").(*RequestBuilder)
 
 		if builder.method == "" || builder.url.String() == "" {
 			lua.Errorf(l, "method and url must be set before sending the request")
+			return 0
+		}
+		if !l.IsNoneOrNil(2) && !l.IsFunction(2) {
+			lua.ArgumentError(l, 2, "expected function")
+			return 0
+		}
+
+		nextChain := extension.nextSenderChain(l)
+		if len(nextChain) > core.MaxExtensionChainDepth {
+			lua.Errorf(l, "extension sender chain depth exceeds maximum of %d", core.MaxExtensionChainDepth)
+			return 0
+		}
+
+		vm := vmFromLua(l)
+		if !extension.tryAcquireAsyncSlot(vm) {
+			lua.Errorf(l, "too many concurrent send_async requests (limit %d)", MaxConcurrentAsyncRequests)
 			return 0
 		}
 
@@ -1683,7 +1746,6 @@ func RegisterRequestBuilderType(extension *Runtime) {
 			l.SetField(lua.RegistryIndex, callbackKey)
 		}
 
-		vm := vmFromLua(l)
 		ctx := extension.parentExecutionContext()
 		if vm != nil && vm.gen != nil && vm.gen.ctx != nil {
 			ctx = vm.gen.ctx
@@ -1691,10 +1753,14 @@ func RegisterRequestBuilderType(extension *Runtime) {
 		if ctx == nil {
 			ctx = context.Background()
 		}
+		logSource := ExtensionLogSourceHook
+		if vm != nil && vm.kind == VMRoutes {
+			logSource = ExtensionLogSourceRoute
+		}
 		// Built now, so later changes to the builder do not reach it.
-		req, err := http.NewRequestWithContext(ctx, builder.method, builder.url.String(), strings.NewReader(builder.body))
+		req, err := http.NewRequestWithContext(core.WithExtensionOrigin(ctx), builder.method, builder.url.String(), strings.NewReader(builder.body))
 		if err == nil {
-			err = builder.prepare(req, extension.currentInstallationID(l).String())
+			err = builder.prepare(req, extension.currentInstallationID(l).String(), nextChain)
 		}
 		client := builder.client
 		release := func() {}
@@ -1704,6 +1770,7 @@ func RegisterRequestBuilderType(extension *Runtime) {
 		extension.asyncExecutions.Add(1)
 
 		go func() {
+			defer extension.releaseAsyncSlot(vm)
 			defer extension.asyncExecutions.Done()
 			defer release()
 			var resp *http.Response
@@ -1724,6 +1791,7 @@ func RegisterRequestBuilderType(extension *Runtime) {
 			}
 
 			if callbackKey != "" {
+				var cbCtx context.Context
 				if vm != nil {
 					unlock, lockErr := vm.lock.acquire(ctx, contextDone(vm.gen.ctx))
 					if lockErr != nil {
@@ -1737,7 +1805,8 @@ func RegisterRequestBuilderType(extension *Runtime) {
 					if vm.kind == VMHooks {
 						budget = extension.hooksBudget()
 					}
-					cbCtx, cbCancel := context.WithTimeout(ctx, budget)
+					var cbCancel context.CancelFunc
+					cbCtx, cbCancel = context.WithTimeout(core.WithExtensionChain(ctx, nextChain), budget)
 					defer cbCancel()
 					defer extension.beginVMExecution(cbCtx, vm, false)()
 				} else {
@@ -1748,6 +1817,7 @@ func RegisterRequestBuilderType(extension *Runtime) {
 					if ctx.Err() != nil || l != extension.LuaState {
 						return
 					}
+					cbCtx = ctx
 					defer extension.beginExecution(ctx)()
 				}
 
@@ -1766,12 +1836,17 @@ func RegisterRequestBuilderType(extension *Runtime) {
 						l.PushNil()
 					}
 
-					if callErr := l.ProtectedCall(2, 0, 0); callErr != nil {
-						callErr = popLuaError(l, callErr)
-						// A callback the closing project interrupted did not fail.
-						if ctx.Err() == nil {
-							extension.logCallbackError(callErr)
-						}
+					var callbackErr error
+					callErr := l.ProtectedCall(2, 0, 0)
+					wasInterrupted := (vm != nil && vm.active != nil && vm.active.interrupted) || (cbCtx != nil && cbCtx.Err() != nil)
+					if callErr != nil {
+						callbackErr = popLuaError(l, callErr)
+					} else if wasInterrupted && ctx.Err() == nil && cbCtx != nil {
+						callbackErr = cbCtx.Err()
+					}
+					// A callback the closing or reloading extension interrupted did not fail.
+					if callbackErr != nil && ctx.Err() == nil {
+						extension.logCallbackError(logSource, callbackErr)
 					}
 				}
 
@@ -1782,7 +1857,7 @@ func RegisterRequestBuilderType(extension *Runtime) {
 		return 0
 	}})
 
-	RegisterType(extension, "RequestBuilder", "Builds and sends a new HTTP request, from marasi:builder().", funcs, func(l *lua.State) int {
+	RegisterType(extension, "RequestBuilder", "Builds and sends a new HTTP request, from marasi:request_builder().", funcs, func(l *lua.State) int {
 		rb := lua.CheckUserData(l, 1, "RequestBuilder").(*RequestBuilder)
 
 		var cookies []string

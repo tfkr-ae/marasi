@@ -14,6 +14,7 @@ import (
 
 	"golang.org/x/net/http2"
 
+	"github.com/tfkr-ae/marasi/core"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/internal/h1"
 )
@@ -53,7 +54,11 @@ func (h *h2Conn) sendRedirected(pair *Pair, st *h2Stream, addr string) (*http.Re
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	conn, err := h.engine.proxy.dialOrigin(withOriginALPN(st.ctx, h.redirectedALPN()), req.URL.Scheme, addr)
+	dialCtx := withOriginALPN(st.ctx, h.redirectedALPN())
+	if pair.isExtensionOriginated() || h.c.extensionOrigin {
+		dialCtx = core.WithExtensionOrigin(dialCtx)
+	}
+	conn, err := h.engine.proxy.dialOrigin(dialCtx, req.URL.Scheme, addr)
 	if err != nil {
 		return nil, nil, nil, err
 	}

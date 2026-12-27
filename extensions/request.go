@@ -24,6 +24,9 @@ type Request struct {
 	// cleared or unset. HighlightSet is true whenever set_highlight was called.
 	Highlight    *int
 	HighlightSet bool
+	// ExtensionChain carries the pair's causal sender chain so outbound
+	// requests from this hook propagate it.
+	ExtensionChain []uuid.UUID
 
 	// ofResponse is set for the request a response hook reached through
 	// res:request(). Its flags are still kept in the request context, which

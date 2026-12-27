@@ -123,6 +123,14 @@ func NewServer(proxy *marasi.Proxy, listener ListenerLifecycle, projects *Projec
 		interfaces:        readHostInterfaces,
 		runID:             processRunID,
 	}
+	if proxy != nil {
+		proxy.SetControlListenerAddressProvider(func() string {
+			if addr := server.controlListenerAddress(); addr != nil {
+				return *addr
+			}
+			return ""
+		})
+	}
 	if projects != nil {
 		projects.opening = func(path string) {
 			events.publish("project.opening", struct {

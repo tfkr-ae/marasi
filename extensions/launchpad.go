@@ -6,6 +6,7 @@ import (
 
 	"github.com/Shopify/go-lua"
 	"github.com/google/uuid"
+	"github.com/tfkr-ae/marasi/core"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
@@ -685,19 +686,26 @@ func RegisterLaunchpadType(extension *Runtime, proxy ProxyService) {
 					useHTTPS = (scheme == "https")
 				}
 
+				nextChain := extension.nextSenderChain(l)
+				if len(nextChain) > core.MaxExtensionChainDepth {
+					lua.Errorf(l, "extension sender chain depth exceeds maximum of %d", core.MaxExtensionChainDepth)
+					return 0
+				}
+
 				if _, err := repo.GetLaunchpad(lpID); err != nil {
 					lua.Errorf(l, "%s", fmt.Sprintf("launchpad:launch %s: %s", lpID, err.Error()))
 					return 0
 				}
 
 				launchID, err := provider.LaunchWithOptions(domain.LaunchOptions{
-					Raw:         raw,
-					LaunchpadID: lpID,
-					Mode:        mode,
-					UseHTTPS:    useHTTPS,
-					Target:      target,
-					ReadTimeout: readTimeout,
-					ExtensionID: extension.currentInstallationID(l),
+					Raw:            raw,
+					LaunchpadID:    lpID,
+					Mode:           mode,
+					UseHTTPS:       useHTTPS,
+					Target:         target,
+					ReadTimeout:    readTimeout,
+					ExtensionID:    extension.currentInstallationID(l),
+					ExtensionChain: nextChain,
 				})
 				if err != nil {
 					lua.Errorf(l, "%s", fmt.Sprintf("launchpad:launch %s: %s", lpID, err.Error()))

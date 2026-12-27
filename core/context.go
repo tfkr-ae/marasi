@@ -3,10 +3,26 @@ package core
 import (
 	"context"
 	"net/http"
+	"slices"
+	"strings"
 	"sync"
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi/domain"
+)
+
+const (
+	// ExtensionChainHeader is the internal stripped request header carrying the
+	// comma-separated causal chain of extension installation UUIDs that
+	// originated an outbound request.
+	ExtensionChainHeader = "x-marasi-extension-chain"
+	// ExtensionOriginHeader is the internal CONNECT header sent by Marasi's own
+	// clients when opening a tunnel for an extension-originated request so
+	// origin-first dials enforce dial-time Control listener blocking.
+	ExtensionOriginHeader = "X-Marasi-Extension-Origin"
+	// MaxExtensionChainDepth is the maximum allowed causal extension sender
+	// chain depth before subsequent extension-originated requests are refused.
+	MaxExtensionChainDepth = 4
 )
 
 // contextKey is a custom type for context keys to avoid collisions.
@@ -27,6 +43,10 @@ const (
 	HighlightKey contextKey = "Highlight"
 	// RouteRecordKey is the context key for the request's route record (*RouteRecord)
 	RouteRecordKey contextKey = "RouteRecord"
+	// ExtensionChainKey is the context key for the causal sender chain ([]uuid.UUID).
+	ExtensionChainKey contextKey = "ExtensionChain"
+	// ExtensionOriginKey is the context key marking a dial or request as extension-originated.
+	ExtensionOriginKey contextKey = "ExtensionOrigin"
 )
 
 // ContextWithRequestID returns a new request with a request ID in the context.
@@ -168,4 +188,84 @@ func ContextWithRouteRecord(req *http.Request, record *RouteRecord) *http.Reques
 func RouteRecordFromContext(ctx context.Context) (*RouteRecord, bool) {
 	record, ok := ctx.Value(RouteRecordKey).(*RouteRecord)
 	return record, ok
+}
+
+// WithExtensionChain returns a context carrying a detached copy of chain.
+func WithExtensionChain(ctx context.Context, chain []uuid.UUID) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, ExtensionChainKey, slices.Clone(chain))
+}
+
+// ContextWithExtensionChain returns req with chain stored on its context.
+func ContextWithExtensionChain(req *http.Request, chain []uuid.UUID) *http.Request {
+	return req.WithContext(WithExtensionChain(req.Context(), chain))
+}
+
+// ExtensionChainFromContext returns a copy of the sender chain stored on ctx.
+func ExtensionChainFromContext(ctx context.Context) []uuid.UUID {
+	if ctx == nil {
+		return nil
+	}
+	chain, _ := ctx.Value(ExtensionChainKey).([]uuid.UUID)
+	if len(chain) == 0 {
+		return nil
+	}
+	return slices.Clone(chain)
+}
+
+// WithExtensionOrigin marks ctx as belonging to an extension-originated request or dial.
+func WithExtensionOrigin(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, ExtensionOriginKey, true)
+}
+
+// IsExtensionOrigin reports whether ctx was marked as extension-originated.
+func IsExtensionOrigin(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(ExtensionOriginKey).(bool)
+	return v
+}
+
+// ParseExtensionChain parses a comma-separated list of extension UUIDs.
+func ParseExtensionChain(raw string) []uuid.UUID {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var chain []uuid.UUID
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if id, err := uuid.Parse(part); err == nil && id != uuid.Nil {
+			chain = append(chain, id)
+		}
+	}
+	return chain
+}
+
+// FormatExtensionChain formats chain as a comma-separated list of UUIDs.
+func FormatExtensionChain(chain []uuid.UUID) string {
+	parts := make([]string, 0, len(chain))
+	for _, id := range chain {
+		if id != uuid.Nil {
+			parts = append(parts, id.String())
+		}
+	}
+	return strings.Join(parts, ",")
+}
+
+// AppendExtensionChain returns a new slice containing chain followed by id (if non-nil).
+func AppendExtensionChain(chain []uuid.UUID, id uuid.UUID) []uuid.UUID {
+	out := slices.Clone(chain)
+	if id != uuid.Nil {
+		out = append(out, id)
+	}
+	return out
 }

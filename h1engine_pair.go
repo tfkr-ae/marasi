@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/net/http2"
 
+	"github.com/tfkr-ae/marasi/core"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/internal/h1"
 )
@@ -433,6 +434,9 @@ type originConn struct {
 	route *Route
 	// scheme is http, or https when conn runs TLS with the origin.
 	scheme string
+	// controlChecked reports whether conn was opened with the dial-time
+	// Control listener block enforced.
+	controlChecked bool
 
 	// While the client connection is idle (h1engine_endings.go): watch is
 	// closed when the watch's read returns, stopping is set while the
@@ -459,7 +463,8 @@ func (c *h1Conn) originFor(pair *Pair, route *Route, addr string) (*originConn, 
 		pair.originProtocol = domain.ProtocolHTTP1
 		return c.origin, nil
 	}
-	if c.origin == nil || c.origin.addr != addr || c.origin.route != route || c.origin.scheme != scheme {
+	extOrigin := pair.isExtensionOriginated() || c.extensionOrigin
+	if c.origin == nil || c.origin.addr != addr || c.origin.route != route || c.origin.scheme != scheme || (extOrigin && !c.origin.controlChecked) {
 		c.closeOrigin()
 		if h := c.handshake; h != nil && h.err != nil && h.addr == addr && scheme == "https" {
 			// The origin the handshake could not reach: each request
@@ -467,11 +472,15 @@ func (c *h1Conn) originFor(pair *Pair, route *Route, addr string) (*originConn, 
 			recordTried(pair.Request.Context(), h.route)
 			return nil, h.err
 		}
-		conn, err := c.engine.proxy.dialOrigin(pair.Request.Context(), scheme, addr)
+		dialCtx := pair.Request.Context()
+		if extOrigin {
+			dialCtx = core.WithExtensionOrigin(dialCtx)
+		}
+		conn, err := c.engine.proxy.dialOrigin(dialCtx, scheme, addr)
 		if err != nil {
 			return nil, err
 		}
-		c.origin = &originConn{addr: addr, scheme: scheme, route: conn.route, conn: conn, br: bufio.NewReader(conn), bw: bufio.NewWriter(conn)}
+		c.origin = &originConn{addr: addr, scheme: scheme, route: conn.route, conn: conn, br: bufio.NewReader(conn), bw: bufio.NewWriter(conn), controlChecked: extOrigin}
 	}
 	recordOriginConn(pair, c.origin.conn)
 	pair.originProtocol = domain.ProtocolHTTP1

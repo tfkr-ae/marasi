@@ -182,9 +182,10 @@ func (proxy *Proxy) startH2LaunchOnConnection(options domain.LaunchOptions) (*la
 	}
 
 	pinned := &pinnedLaunchMeta{
-		launchID:    entry.launch.ID,
-		extensionID: options.ExtensionID,
-		metadata:    maps.Clone(extraMetadata),
+		launchID:       entry.launch.ID,
+		extensionID:    options.ExtensionID,
+		extensionChain: options.ExtensionChain,
+		metadata:       maps.Clone(extraMetadata),
 	}
 
 	if proxy.OnLaunchStarted != nil {

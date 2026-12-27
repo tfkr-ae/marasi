@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,6 +15,7 @@ import (
 	"github.com/Shopify/go-lua"
 	"github.com/Shopify/goluago/util"
 	"github.com/google/uuid"
+	"github.com/tfkr-ae/marasi/core"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/scope"
 	marasiws "github.com/tfkr-ae/marasi/websocket"
@@ -170,6 +172,7 @@ type Runtime struct {
 	// reference is set only while Reference records what registration adds.
 	reference       *APIReference
 	asyncExecutions sync.WaitGroup
+	asyncInFlight   atomic.Int32
 	// service and options are what PrepareState built the state with; Reload
 	// builds the next state with them.
 	service ProxyService
@@ -326,6 +329,20 @@ func (extension *Runtime) currentInstallationID(l *lua.State) uuid.UUID {
 		return extension.Data.ID
 	}
 	return uuid.Nil
+}
+
+func (extension *Runtime) currentSenderChain(l *lua.State) []uuid.UUID {
+	if vm := vmFromLua(l); vm != nil && vm.active != nil && len(vm.active.SenderChain) > 0 {
+		return slices.Clone(vm.active.SenderChain)
+	}
+	if ctx := extension.currentContext(l); ctx != nil {
+		return core.ExtensionChainFromContext(ctx)
+	}
+	return nil
+}
+
+func (extension *Runtime) nextSenderChain(l *lua.State) []uuid.UUID {
+	return core.AppendExtensionChain(extension.currentSenderChain(l), extension.currentInstallationID(l))
 }
 
 func (extension *Runtime) metadataKey(l *lua.State) string {
@@ -787,6 +804,9 @@ func (extension *Runtime) CallRequestHandler(req *Request) error {
 	ctx := context.Background()
 	if req != nil && req.Request != nil {
 		ctx = req.Request.Context()
+	}
+	if req != nil && len(req.ExtensionChain) > 0 {
+		ctx = core.WithExtensionChain(ctx, req.ExtensionChain)
 	}
 	if extension.Data != nil && extension.Data.IsPackage() {
 		return extension.callPackagedHook(ctx, domain.ExtensionHookRequest, "req", req)

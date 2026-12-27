@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"reflect"
+	"slices"
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi/core"
@@ -25,7 +26,9 @@ type pairValues struct {
 	route       *core.RouteRecord
 	launchpadID uuid.UUID
 
-	outOfScope bool
+	outOfScope      bool
+	extensionChain  []uuid.UUID
+	extensionOrigin bool
 }
 
 // values returns the context-backed fields of pair.
@@ -36,7 +39,9 @@ func (pair *Pair) values() pairValues {
 		route:       pair.Route,
 		launchpadID: pair.LaunchpadID,
 
-		outOfScope: pair.OutOfScope,
+		outOfScope:      pair.OutOfScope,
+		extensionChain:  pair.effectiveExtensionChain(),
+		extensionOrigin: pair.isExtensionOriginated(),
 	}
 }
 
@@ -48,6 +53,8 @@ func contextPairValues(ctx context.Context) pairValues {
 	values.route, _ = core.RouteRecordFromContext(ctx)
 	values.launchpadID, _ = core.LaunchpadIDFromContext(ctx)
 	values.outOfScope, _ = core.SkipFlagFromContext(ctx)
+	values.extensionChain = core.ExtensionChainFromContext(ctx)
+	values.extensionOrigin = core.IsExtensionOrigin(ctx)
 	return values
 }
 
@@ -99,6 +106,12 @@ func storePair(pair *Pair, loaded pairValues, req *http.Request) {
 	// A flag is written back when it changed either way.
 	if now.outOfScope != loaded.outOfScope {
 		out = core.ContextWithSkipFlag(out, now.outOfScope)
+	}
+	if !slices.Equal(now.extensionChain, loaded.extensionChain) {
+		out = core.ContextWithExtensionChain(out, now.extensionChain)
+	}
+	if now.extensionOrigin && !loaded.extensionOrigin {
+		out = out.WithContext(core.WithExtensionOrigin(out.Context()))
 	}
 	if out != req {
 		*req = *out

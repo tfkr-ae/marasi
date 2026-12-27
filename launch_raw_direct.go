@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -123,7 +124,7 @@ func (proxy *Proxy) startRawLaunch(options domain.LaunchOptions) (*launchEntry, 
 	if proxy.OnLaunchStarted != nil {
 		proxy.OnLaunchStarted(entry.launch)
 	}
-	go proxy.runRawLaunch(ctx, entry.launch, target, payload, readTimeout, lc, options.ExtensionID)
+	go proxy.runRawLaunch(ctx, entry.launch, target, payload, readTimeout, lc, options.ExtensionID, options.ExtensionChain)
 	return entry, nil
 }
 
@@ -131,7 +132,7 @@ func (proxy *Proxy) startRawLaunch(options domain.LaunchOptions) (*launchEntry, 
 // is nil) or over an already-open launch connection (when lc is non-nil),
 // without transiting the proxy listener or running HTTP hooks, Checkpoint,
 // Marasi pages, or WebSocket hijacking.
-func (proxy *Proxy) runRawLaunch(ctx context.Context, launch domain.Launch, target domain.LaunchTarget, payload []byte, readTimeout *time.Duration, lc *launchConnection, extensionID uuid.UUID) {
+func (proxy *Proxy) runRawLaunch(ctx context.Context, launch domain.Launch, target domain.LaunchTarget, payload []byte, readTimeout *time.Duration, lc *launchConnection, extensionID uuid.UUID, extensionChain []uuid.UUID) {
 	released := false
 	releaseConn := func(reason domain.LaunchConnectionCloseReason) {
 		if lc == nil || released {
@@ -182,6 +183,7 @@ func (proxy *Proxy) runRawLaunch(ctx context.Context, launch domain.Launch, targ
 		ID:             launch.ID,
 		LaunchpadID:    launch.LaunchpadID,
 		ExtensionID:    extensionID,
+		ExtensionChain: slices.Clone(extensionChain),
 		Request:        req,
 		Metadata:       metadata,
 		Route:          routeRecord,
@@ -261,7 +263,11 @@ func (proxy *Proxy) runRawLaunch(ctx context.Context, launch domain.Launch, targ
 		br = lc.br
 		bw = lc.bw
 	} else {
-		routed, err := proxy.dialOrigin(withLaunchTarget(pair.Context(), target), target.Scheme(), dialAddr)
+		dialCtx := withLaunchTarget(pair.Context(), target)
+		if pair.isExtensionOriginated() {
+			dialCtx = core.WithExtensionOrigin(dialCtx)
+		}
+		routed, err := proxy.dialOrigin(dialCtx, target.Scheme(), dialAddr)
 		if err != nil {
 			if ctx.Err() != nil {
 				proxy.endLaunch(launch.ID, domain.LaunchFailed, domain.LaunchReasonNetworkError)
