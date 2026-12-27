@@ -593,9 +593,7 @@ end`
 		t.Fatalf("getting disabled workshop: stdout %q, stderr %q, error %v", stdout, stderr, err)
 	}
 	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "call", workshopID, "poke", "--json")
-	if err != nil || stderr != "" || stdout != `{"status":"called"}`+"\n" {
-		t.Fatalf("calling disabled workshop: stdout %q, stderr %q, error %v", stdout, stderr, err)
-	}
+	assertJSONCommandError(t, stdout, stderr, err, "calling extension: extension_disabled")
 	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "enable", workshopID, "--json")
 	if err != nil || stderr != "" {
 		t.Fatalf("enabling workshop as JSON: stderr %q, error %v", stderr, err)
@@ -609,6 +607,10 @@ end`
 	}
 	if enabled.ID != workshopID || !enabled.Enabled {
 		t.Fatalf("wanted workshop enabled, got %#v", enabled)
+	}
+	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "call", workshopID, "poke", "--json")
+	if err != nil || stderr != "" || stdout != `{"status":"called"}`+"\n" {
+		t.Fatalf("calling re-enabled workshop: stdout %q, stderr %q, error %v", stdout, stderr, err)
 	}
 	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "list")
 	if err != nil || stdout != wantList || stderr != "" {

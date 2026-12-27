@@ -177,6 +177,22 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 		if !ok {
 			return
 		}
+		if !runtime.HasVM() {
+			if projects != nil {
+				if st, found := projects.extensionState(runtime.Data.ID); found {
+					switch st.Status {
+					case domain.ExtensionStatusUntrusted:
+						writeErrorCode(w, r, http.StatusConflict, "extension_untrusted")
+						return
+					case domain.ExtensionStatusError:
+						writeErrorCode(w, r, http.StatusConflict, "extension_error")
+						return
+					}
+				}
+			}
+			writeErrorCode(w, r, http.StatusConflict, "extension_disabled")
+			return
+		}
 		name, args, err := decodeExtensionCall(r)
 		if err != nil {
 			writeErrorCode(w, r, http.StatusBadRequest, "invalid_extension_request")
@@ -202,7 +218,12 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 		writeJSON(w, r, http.StatusOK, extensionUI{ID: runtime.Data.ID, Name: runtime.Data.Name, Renders: renders, State: state})
 	})
 
-	mux.HandleFunc("POST /extension/{id}/enable", func(w http.ResponseWriter, r *http.Request) {
+	raw.HandleFunc("POST /extension/{id}/enable", func(w http.ResponseWriter, r *http.Request) {
+		release, admitted := admitProjectWork(projects, runID, w, r)
+		if !admitted {
+			return
+		}
+		defer release()
 		runtime, ok := extensionFromPath(w, r, proxy)
 		if !ok {
 			return
@@ -212,19 +233,29 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 			writeErrorCode(w, r, http.StatusBadRequest, "invalid_extension_request")
 			return
 		}
-		repo, err := proxy.GetExtensionRepo()
-		if err != nil {
-			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
-			return
-		}
-		if err := runtime.SetEnabled(repo, enabled); err != nil {
-			writeRepositoryError(w, r, err)
-			return
-		}
-		// A disabled extension's drawing is gone from every client, so a
-		// client that joins later must not draw it either.
-		if !enabled {
-			runtime.ForgetGUI()
+		if projects != nil {
+			if _, _, err := projects.setExtensionEnabled(r.Context(), runtime.Data.ID, enabled); err != nil {
+				writeExtensionPackageError(w, r, err)
+				return
+			}
+		} else {
+			repo, err := proxy.GetExtensionRepo()
+			if err != nil {
+				writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+				return
+			}
+			if err := runtime.SetEnabled(repo, enabled); err != nil {
+				writeRepositoryError(w, r, err)
+				return
+			}
+			if !enabled {
+				runtime.UnloadVM()
+			} else if !runtime.HasVM() {
+				if err := runtime.Reload(r.Context(), runtime.MetadataSnapshot().LuaContent); err != nil {
+					writeLuaRefusal(w, r, err)
+					return
+				}
+			}
 		}
 		summary := extensionSummaryFromData(runtime.MetadataSnapshot())
 		events.publish("extension.enabled", summary)
@@ -258,7 +289,7 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 			Author: request.Author, Description: request.Description, SourceURL: request.SourceURL,
 			UpdatedAt: time.Now().UTC().Truncate(time.Second), Settings: map[string]any{},
 		}
-		runtime, err := projects.addExtension(stored)
+		runtime, err := projects.addExtension(r.Context(), stored)
 		if err != nil {
 			switch {
 			case errors.Is(err, domain.ErrExtensionNameTaken):
@@ -295,7 +326,7 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 			writeErrorCode(w, r, http.StatusConflict, "extension_built_in")
 			return
 		}
-		if err := projects.removeExtension(runtime); err != nil {
+		if err := projects.removeExtension(r.Context(), runtime); err != nil {
 			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
@@ -315,6 +346,11 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 		if !ok {
 			return
 		}
+		snapshot := runtime.MetadataSnapshot()
+		if snapshot.IsPackage() {
+			writeErrorCode(w, r, http.StatusConflict, "extension_packaged")
+			return
+		}
 		lua, err := decodeExtensionUpdate(r)
 		if err != nil {
 			writeErrorCode(w, r, http.StatusBadRequest, "invalid_extension_request")
@@ -325,21 +361,43 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
-		// Build a fresh state before storing, as the project does when it
-		// opens: source that fails here would stop the project opening, and
-		// hooks the old source defined must not outlive it.
-		// Reload keeps the previous state when storing fails.
+		var openProj *openProject
+		if projects != nil {
+			openProj = projects.openProject()
+			if openProj != nil {
+				runtime.ConfigureService(projects.openExtensionService(openProj), projects.extensionOptions)
+				if !runtime.HasVM() {
+					runtime.SetParentExecutionContext(projects.executionContext)
+				}
+			}
+		}
+		// Build a fresh state before storing: source that fails here must keep
+		// any previous working VM intact. For disabled extensions, validate in
+		// a temporary VM and leave zero VM allocated.
 		var storeErr error
-		if err := runtime.ReloadAndStore(r.Context(), lua, func() error {
+		storeFn := func() error {
 			storeErr = runtime.UpdateLuaContent(repo, lua)
 			return storeErr
-		}); err != nil {
+		}
+		if snapshot.Enabled {
+			err = runtime.ReloadAndStore(r.Context(), lua, storeFn)
+		} else {
+			err = runtime.ValidateAndStore(r.Context(), nil, nil, lua, storeFn)
+		}
+		if err != nil {
 			if storeErr == nil {
 				writeLuaRefusal(w, r, err)
 				return
 			}
 			writeRepositoryError(w, r, storeErr)
 			return
+		}
+		if projects != nil && openProj != nil {
+			updated := runtime.MetadataSnapshot()
+			if _, err := projects.trustAndActivateLocalLegacyExtension(r.Context(), openProj, &updated); err != nil {
+				writeExtensionPackageError(w, r, err)
+				return
+			}
 		}
 		events.publish("extension.updated", extensionSummaryFromData(runtime.MetadataSnapshot()))
 		settings, err := extensionSettingsFromRepository(proxy, runtime.Data.ID)

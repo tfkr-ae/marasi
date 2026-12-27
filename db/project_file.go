@@ -139,6 +139,43 @@ func openProjectReadOnly(path string, queryOnly bool) (*sqlx.DB, error) {
 	return connection, nil
 }
 
+// ReadProjectID returns the persistent UUIDv7 project_id of the project at path
+// without opening, migrating, or creating sidecar files beside it. Returns
+// uuid.Nil, nil if the project predates migration 00047.
+func ReadProjectID(path string) (uuid.UUID, error) {
+	connection, err := openProjectReadOnly(path, true)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	defer connection.Close()
+
+	var hasColumn int
+	if err := connection.Get(&hasColumn, `SELECT COUNT(*) FROM pragma_table_info('app') WHERE name = 'project_id'`); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return uuid.Nil, nil
+		}
+		return uuid.Nil, fmt.Errorf("checking app.project_id column: %w", err)
+	}
+	if hasColumn == 0 {
+		return uuid.Nil, nil
+	}
+	var raw string
+	if err := connection.Get(&raw, `SELECT project_id FROM app LIMIT 1`); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return uuid.Nil, nil
+		}
+		return uuid.Nil, fmt.Errorf("reading project id: %w", err)
+	}
+	if raw == "" {
+		return uuid.Nil, nil
+	}
+	id, err := uuid.Parse(raw)
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("parsing project id %q: %w", raw, err)
+	}
+	return id, nil
+}
+
 // ReadPairCount returns the pair count of the project at path, the figure
 // the dashboard reports as pairs, without opening the project: it never
 // migrates, takes ownership of, or waits on the project. A project whose

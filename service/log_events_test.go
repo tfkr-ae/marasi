@@ -18,6 +18,7 @@ import (
 	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/extensions"
+	"github.com/tfkr-ae/marasi/localstore"
 )
 
 func TestStoredProxyLogEvent(t *testing.T) {
@@ -164,6 +165,27 @@ func TestProjectStartupLogsAreAnnouncedAfterOpen(t *testing.T) {
 	startupLua := `function startup() marasi:log("startup proxy log", "INFO") end`
 	if err := proxy.ExtensionRepo.UpdateExtensionLuaCodeByUUID(workshopID, startupLua); err != nil {
 		t.Fatalf("setting second project startup log: %v", err)
+	}
+	projectID, err := proxy.ProjectRepo.GetProjectID()
+	if err != nil {
+		t.Fatalf("reading second project id: %v", err)
+	}
+	store, err := lifecycle.LocalStore(t.Context())
+	if err != nil {
+		t.Fatalf("opening local store: %v", err)
+	}
+	digest := domain.ComputeLegacyExtensionDigest(startupLua)
+	if _, err := store.ApprovePackageDigest(t.Context(), digest, "", nil); err != nil {
+		t.Fatalf("approving startup lua: %v", err)
+	}
+	if _, err := store.UpsertProjectActivation(t.Context(), localstore.ProjectActivation{
+		CanonicalPath:    secondProject,
+		ProjectID:        projectID.String(),
+		InstallationUUID: workshopID.String(),
+		Digest:           digest,
+		DataFingerprint:  domain.EmptyExtensionDataFingerprint(),
+	}); err != nil {
+		t.Fatalf("activating startup lua: %v", err)
 	}
 	if err := lifecycle.Open(t.Context(), firstProject); err != nil {
 		t.Fatalf("switching back to first project: %v", err)

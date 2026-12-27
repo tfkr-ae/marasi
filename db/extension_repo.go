@@ -2,10 +2,13 @@ package db
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jmoiron/sqlx"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
@@ -14,37 +17,98 @@ var _ domain.ExtensionRepository = (*Repository)(nil)
 // dbExtension represents the structure of an extension as stored in the database.
 // It uses the Metadata type for its settings field to handle JSON serialization.
 type dbExtension struct {
-	ID          uuid.UUID `db:"id"`
-	Name        string    `db:"name"`
-	SourceURL   string    `db:"source_url"`
-	Author      string    `db:"author"`
-	LuaContent  string    `db:"lua_content"`
-	Enabled     bool      `db:"enabled"`
-	Description string    `db:"description"`
-	Settings    Metadata  `db:"settings"`
-	UpdatedAt   time.Time `db:"update_at"`
+	ID           uuid.UUID      `db:"id"`
+	Name         string         `db:"name"`
+	SourceURL    string         `db:"source_url"`
+	Author       string         `db:"author"`
+	LuaContent   string         `db:"lua_content"`
+	Enabled      bool           `db:"enabled"`
+	Description  string         `db:"description"`
+	Settings     Metadata       `db:"settings"`
+	UpdatedAt    time.Time      `db:"update_at"`
+	PackageID    sql.NullString `db:"package_id"`
+	Version      string         `db:"version"`
+	ManifestJSON sql.NullString `db:"manifest_json"`
+	IndexJSON    sql.NullString `db:"index_json"`
+	HooksLua     sql.NullString `db:"hooks_lua"`
+	RoutesLua    sql.NullString `db:"routes_lua"`
+	State        string         `db:"state"`
+	InstalledAt  time.Time      `db:"installed_at"`
+}
+
+type dbExtensionFile struct {
+	ExtensionID uuid.UUID `db:"extension_id"`
+	Path        string    `db:"path"`
+	Kind        string    `db:"kind"`
+	Content     []byte    `db:"content"`
+	MimeType    string    `db:"mime_type"`
+	SizeBytes   int64     `db:"size_bytes"`
+}
+
+func nullStringPtr(ns sql.NullString) *string {
+	if !ns.Valid {
+		return nil
+	}
+	s := ns.String
+	return &s
+}
+
+func stringPtrNull(p *string) sql.NullString {
+	if p == nil {
+		return sql.NullString{}
+	}
+	return sql.NullString{String: *p, Valid: true}
 }
 
 // toDomainExtension converts a dbExtension struct to its domain.Extension representation.
 func toDomainExtension(dbExt *dbExtension) *domain.Extension {
+	state := domain.ExtensionState(dbExt.State)
+	if state == "" {
+		state = domain.ExtensionStateInstalled
+	}
+	installedAt := dbExt.InstalledAt
+	if installedAt.IsZero() {
+		installedAt = dbExt.UpdatedAt
+	}
 	return &domain.Extension{
-		ID:          dbExt.ID,
-		Name:        dbExt.Name,
-		SourceURL:   dbExt.SourceURL,
-		Author:      dbExt.Author,
-		LuaContent:  dbExt.LuaContent,
-		Enabled:     dbExt.Enabled,
-		Description: dbExt.Description,
-		Settings:    map[string]any(dbExt.Settings),
-		UpdatedAt:   dbExt.UpdatedAt,
+		ID:           dbExt.ID,
+		Name:         dbExt.Name,
+		SourceURL:    dbExt.SourceURL,
+		Author:       dbExt.Author,
+		LuaContent:   dbExt.LuaContent,
+		Enabled:      dbExt.Enabled,
+		Description:  dbExt.Description,
+		Settings:     map[string]any(dbExt.Settings),
+		UpdatedAt:    dbExt.UpdatedAt,
+		PackageID:    nullStringPtr(dbExt.PackageID),
+		Version:      dbExt.Version,
+		ManifestJSON: nullStringPtr(dbExt.ManifestJSON),
+		IndexJSON:    nullStringPtr(dbExt.IndexJSON),
+		HooksLua:     nullStringPtr(dbExt.HooksLua),
+		RoutesLua:    nullStringPtr(dbExt.RoutesLua),
+		State:        state,
+		InstalledAt:  installedAt,
+	}
+}
+
+func toDomainExtensionFile(row dbExtensionFile) domain.ExtensionFile {
+	return domain.ExtensionFile{
+		ExtensionID: row.ExtensionID,
+		Path:        row.Path,
+		Kind:        domain.ExtensionPackageFileKind(row.Kind),
+		Content:     row.Content,
+		MimeType:    row.MimeType,
+		SizeBytes:   row.SizeBytes,
 	}
 }
 
 // GetExtensions implements the domain.ExtensionRepository interface.
-// It retrieves all extensions from the database and converts them to domain.Extension objects.
+// It retrieves all extension metadata rows without loading extension_files blobs.
 func (repo *Repository) GetExtensions() ([]*domain.Extension, error) {
 	var dbExts []*dbExtension
-	query := `SELECT * FROM extensions ORDER BY id ASC`
+	query := `SELECT id, name, source_url, author, lua_content, update_at, enabled, description, settings,
+		package_id, version, manifest_json, index_json, hooks_lua, routes_lua, state, installed_at
+		FROM extensions ORDER BY id ASC`
 
 	err := repo.reader.Select(&dbExts, query)
 	if err != nil {
@@ -52,7 +116,6 @@ func (repo *Repository) GetExtensions() ([]*domain.Extension, error) {
 	}
 
 	domainExts := make([]*domain.Extension, len(dbExts))
-
 	for i, dbExt := range dbExts {
 		domainExts[i] = toDomainExtension(dbExt)
 	}
@@ -62,7 +125,9 @@ func (repo *Repository) GetExtensions() ([]*domain.Extension, error) {
 // GetExtensionByUUID implements the domain.ExtensionRepository interface.
 func (repo *Repository) GetExtensionByUUID(id uuid.UUID) (*domain.Extension, error) {
 	var dbExt dbExtension
-	query := `SELECT * FROM extensions WHERE id = ?`
+	query := `SELECT id, name, source_url, author, lua_content, update_at, enabled, description, settings,
+		package_id, version, manifest_json, index_json, hooks_lua, routes_lua, state, installed_at
+		FROM extensions WHERE id = ?`
 
 	err := repo.reader.Get(&dbExt, query, id)
 	if err != nil {
@@ -130,13 +195,25 @@ func (repo *Repository) SetExtensionEnabledByUUID(id uuid.UUID, enabled bool) er
 	return nil
 }
 
-// InsertExtension implements the domain.ExtensionRepository interface.
+// InsertExtension implements the domain.ExtensionRepository interface for
+// legacy single-file extensions.
 func (repo *Repository) InsertExtension(extension *domain.Extension) error {
-	query := `INSERT INTO extensions (id, name, source_url, author, lua_content, update_at, enabled, description, settings)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}')
-		ON CONFLICT (name) DO NOTHING`
+	state := extension.State
+	if state == "" {
+		state = domain.ExtensionStateInstalled
+	}
+	installedAt := extension.InstalledAt
+	if installedAt.IsZero() {
+		installedAt = extension.UpdatedAt
+	}
+	query := `INSERT INTO extensions (
+		id, name, source_url, author, lua_content, update_at, enabled, description, settings,
+		state, installed_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?)
+	ON CONFLICT (name) WHERE state = 'installed' AND package_id IS NULL DO NOTHING`
 	result, err := repo.writer.Exec(query, extension.ID, extension.Name, extension.SourceURL, extension.Author,
-		extension.LuaContent, extension.UpdatedAt.UTC(), extension.Enabled, extension.Description)
+		extension.LuaContent, extension.UpdatedAt.UTC(), extension.Enabled, extension.Description,
+		string(state), installedAt.UTC())
 	if err == nil {
 		err = changedRow(result, domain.ErrExtensionNameTaken)
 	}
@@ -146,12 +223,167 @@ func (repo *Repository) InsertExtension(extension *domain.Extension) error {
 	return nil
 }
 
+// InsertPackageExtension implements domain.ExtensionRepository, inserting the
+// packaged extension metadata row and its lib/asset extension_files atomically.
+func (repo *Repository) InsertPackageExtension(extension *domain.Extension, files []domain.ExtensionFile) error {
+	if extension == nil || extension.PackageID == nil {
+		return fmt.Errorf("%w: package_id is required", domain.ErrInvalidExtensionManifest)
+	}
+	state := extension.State
+	if state == "" {
+		state = domain.ExtensionStateInstalled
+	}
+	installedAt := extension.InstalledAt
+	if installedAt.IsZero() {
+		installedAt = extension.UpdatedAt
+	}
+	return repo.inTx(func(tx *sqlx.Tx) error {
+		result, err := tx.Exec(`INSERT INTO extensions (
+			id, name, source_url, author, lua_content, update_at, enabled, description, settings,
+			package_id, version, manifest_json, index_json, hooks_lua, routes_lua, state, installed_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (package_id) WHERE state = 'installed' AND package_id IS NOT NULL DO NOTHING`,
+			extension.ID, extension.Name, extension.SourceURL, extension.Author, extension.LuaContent,
+			extension.UpdatedAt.UTC(), extension.Enabled, extension.Description,
+			stringPtrNull(extension.PackageID), extension.Version,
+			stringPtrNull(extension.ManifestJSON), stringPtrNull(extension.IndexJSON),
+			stringPtrNull(extension.HooksLua), stringPtrNull(extension.RoutesLua),
+			string(state), installedAt.UTC(),
+		)
+		if err != nil {
+			return fmt.Errorf("inserting package extension %s: %w", *extension.PackageID, err)
+		}
+		if err := changedRow(result, domain.ErrExtensionPackageInstalled); err != nil {
+			return fmt.Errorf("inserting package extension %s: %w", *extension.PackageID, err)
+		}
+		return insertExtensionFilesTx(tx, extension.ID, files)
+	})
+}
+
+// ReplacePackageExtension implements domain.ExtensionRepository, atomically
+// updating a packaged extension's snapshot columns and replacing its
+// extension_files while preserving id, settings, logs, and owned documents.
+func (repo *Repository) ReplacePackageExtension(extension *domain.Extension, files []domain.ExtensionFile) error {
+	if extension == nil || extension.PackageID == nil {
+		return fmt.Errorf("%w: package_id is required", domain.ErrInvalidExtensionManifest)
+	}
+	return repo.inTx(func(tx *sqlx.Tx) error {
+		result, err := tx.Exec(`UPDATE extensions SET
+			name = ?,
+			author = ?,
+			description = ?,
+			update_at = ?,
+			package_id = ?,
+			version = ?,
+			manifest_json = ?,
+			index_json = ?,
+			hooks_lua = ?,
+			routes_lua = ?
+		WHERE id = ? AND state = 'installed'`,
+			extension.Name, extension.Author, extension.Description, extension.UpdatedAt.UTC(),
+			stringPtrNull(extension.PackageID), extension.Version,
+			stringPtrNull(extension.ManifestJSON), stringPtrNull(extension.IndexJSON),
+			stringPtrNull(extension.HooksLua), stringPtrNull(extension.RoutesLua),
+			extension.ID,
+		)
+		if err != nil {
+			if isSQLiteConstraintError(err) {
+				return fmt.Errorf("replacing package extension %s: %w", extension.ID, domain.ErrExtensionPackageInstalled)
+			}
+			return fmt.Errorf("replacing package extension %s: %w", extension.ID, err)
+		}
+		if err := changedRow(result, sql.ErrNoRows); err != nil {
+			return fmt.Errorf("replacing package extension %s: %w", extension.ID, err)
+		}
+		if _, err := tx.Exec(`DELETE FROM extension_files WHERE extension_id = ?`, extension.ID); err != nil {
+			return fmt.Errorf("clearing extension files for %s: %w", extension.ID, err)
+		}
+		return insertExtensionFilesTx(tx, extension.ID, files)
+	})
+}
+
+func insertExtensionFilesTx(tx *sqlx.Tx, extensionID uuid.UUID, files []domain.ExtensionFile) error {
+	for _, file := range files {
+		if _, err := tx.Exec(`INSERT INTO extension_files (
+			extension_id, path, kind, content, mime_type, size_bytes
+		) VALUES (?, ?, ?, ?, ?, ?)`,
+			extensionID, file.Path, string(file.Kind), file.Content, file.MimeType, file.SizeBytes,
+		); err != nil {
+			return fmt.Errorf("inserting extension file %q for %s: %w", file.Path, extensionID, err)
+		}
+	}
+	return nil
+}
+
+func isSQLiteConstraintError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return strings.Contains(err.Error(), "UNIQUE constraint failed")
+}
+
+// GetExtensionFiles implements domain.ExtensionRepository.
+func (repo *Repository) GetExtensionFiles(extensionID uuid.UUID) ([]domain.ExtensionFile, error) {
+	var rows []dbExtensionFile
+	if err := repo.reader.Select(&rows, `SELECT extension_id, path, kind, content, mime_type, size_bytes
+		FROM extension_files WHERE extension_id = ? ORDER BY path ASC`, extensionID); err != nil {
+		return nil, fmt.Errorf("fetching extension files for %s: %w", extensionID, err)
+	}
+	files := make([]domain.ExtensionFile, len(rows))
+	for i, row := range rows {
+		files[i] = toDomainExtensionFile(row)
+	}
+	return files, nil
+}
+
+// HasExtensionFiles implements domain.ExtensionRepository.
+func (repo *Repository) HasExtensionFiles(extensionID uuid.UUID) (bool, error) {
+	var count int
+	if err := repo.reader.Get(&count, `SELECT COUNT(*) FROM extension_files WHERE extension_id = ? LIMIT 1`, extensionID); err != nil {
+		return false, fmt.Errorf("checking extension files for %s: %w", extensionID, err)
+	}
+	return count > 0, nil
+}
+
+// EvaluateStoredPackage implements domain.ExtensionRepository, streaming
+// extension_files one row at a time ordered by path to recompute the canonical
+// SHA-256 package digest without retaining asset blobs in memory.
+func (repo *Repository) EvaluateStoredPackage(extension *domain.Extension) (*domain.EvaluatedExtensionPackage, error) {
+	if extension == nil {
+		return nil, fmt.Errorf("%w: extension is nil", domain.ErrInvalidExtensionManifest)
+	}
+	return domain.EvaluateStoredExtensionPackage(extension, func(yield func(domain.ExtensionFile) error) error {
+		rows, err := repo.reader.Queryx(`SELECT extension_id, path, kind, content, mime_type, size_bytes
+			FROM extension_files WHERE extension_id = ? ORDER BY path ASC`, extension.ID)
+		if err != nil {
+			return fmt.Errorf("streaming extension files for %s: %w", extension.ID, err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var row dbExtensionFile
+			if err := rows.StructScan(&row); err != nil {
+				return fmt.Errorf("scanning extension file for %s: %w", extension.ID, err)
+			}
+			if err := yield(toDomainExtensionFile(row)); err != nil {
+				return err
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("iterating extension files for %s: %w", extension.ID, err)
+		}
+		return nil
+	})
+}
+
 // DeleteExtensionByUUID implements the domain.ExtensionRepository interface.
-// The extension's logs go with it (ON DELETE CASCADE).
+// The extension's logs and extension_files go with it (ON DELETE CASCADE).
 func (repo *Repository) DeleteExtensionByUUID(id uuid.UUID) error {
 	result, err := repo.writer.Exec(`DELETE FROM extensions WHERE id = ?`, id)
 	if err == nil {
 		err = changedRow(result, sql.ErrNoRows)
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("deleting extension %s: %w", id, err)
 	}
 	if err != nil {
 		return fmt.Errorf("deleting extension %s: %w", id, err)
