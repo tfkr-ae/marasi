@@ -30,14 +30,31 @@ type instanceResponse struct {
 
 // callInstance calls this process's instance and reads one control response.
 func callInstance(ctx context.Context, method, path, contentType string, body io.Reader) (instanceResponse, error) {
-	return dialInstance(ctx, endpoint, method, path, contentType, body)
+	return dialInstanceWithHeaders(ctx, endpoint, method, path, contentType, nil, body)
+}
+
+// callInstanceWithHeaders calls this process's instance with extra request
+// headers and reads one control response.
+func callInstanceWithHeaders(ctx context.Context, method, path, contentType string, headers http.Header, body io.Reader) (instanceResponse, error) {
+	return dialInstanceWithHeaders(ctx, endpoint, method, path, contentType, headers, body)
 }
 
 // dialInstance calls the instance at target and reads one control response.
 func dialInstance(ctx context.Context, target instanceEndpoint, method, path, contentType string, body io.Reader) (instanceResponse, error) {
+	return dialInstanceWithHeaders(ctx, target, method, path, contentType, nil, body)
+}
+
+// dialInstanceWithHeaders calls the instance at target with extra request
+// headers and reads one control response.
+func dialInstanceWithHeaders(ctx context.Context, target instanceEndpoint, method, path, contentType string, headers http.Header, body io.Reader) (instanceResponse, error) {
 	request, err := http.NewRequestWithContext(ctx, method, "http://marasi"+path, body)
 	if err != nil {
 		return instanceResponse{}, fmt.Errorf("creating control request: %w", err)
+	}
+	for name, values := range headers {
+		for _, value := range values {
+			request.Header.Add(name, value)
+		}
 	}
 	if body != nil {
 		if contentType == "" {

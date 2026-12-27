@@ -160,6 +160,122 @@ func TestWithConfigDir_Updates(t *testing.T) {
 	}
 }
 
+func TestWithConfigDir_Documents(t *testing.T) {
+	t.Parallel()
+
+	defaultLimits := domain.DocumentLimits{
+		MaxBodyBytes:        5 << 20,
+		MaxAttachmentBytes:  20 << 20,
+		ExtensionQuotaBytes: 50 << 20,
+		ExtensionMaxCount:   1000,
+		ClientQuotaBytes:    0,
+	}
+
+	t.Run("should use defaults when omitted or zero", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			yaml string
+		}{
+			{name: "omitted", yaml: ""},
+			{
+				name: "all zero",
+				yaml: "documents:\n  max_body_bytes: 0\n  max_attachment_bytes: 0\n  extension_quota_bytes: 0\n  extension_max_count: 0\n  client_quota_bytes: 0\n",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				proxy, err := loadConfigDir(t, tc.yaml)
+				if err != nil {
+					t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
+				}
+				if got := proxy.DocumentLimits(); got != defaultLimits {
+					t.Fatalf("\nwanted:\n%+v\ngot:\n%+v", defaultLimits, got)
+				}
+
+				loaded, err := ReadConfig(proxy.ConfigDir)
+				if err != nil {
+					t.Fatalf("\nwanted:\nnil from ReadConfig\ngot:\n%v", err)
+				}
+				if got := loaded.Documents.Effective(); got != defaultLimits {
+					t.Fatalf("\nwanted:\n%+v\ngot:\n%+v", defaultLimits, got)
+				}
+			})
+		}
+	})
+
+	t.Run("should use defaults when proxy config is nil", func(t *testing.T) {
+		var nilProxy *Proxy
+		if got := nilProxy.DocumentLimits(); got != defaultLimits {
+			t.Fatalf("\nwanted:\n%+v\ngot:\n%+v", defaultLimits, got)
+		}
+		if got := (&Proxy{}).DocumentLimits(); got != defaultLimits {
+			t.Fatalf("\nwanted:\n%+v\ngot:\n%+v", defaultLimits, got)
+		}
+	})
+
+	t.Run("should apply positive overrides", func(t *testing.T) {
+		yaml := strings.Join([]string{
+			"documents:",
+			"  max_body_bytes: 10485760",
+			"  max_attachment_bytes: 31457280",
+			"  extension_quota_bytes: 104857600",
+			"  extension_max_count: 250",
+			"  client_quota_bytes: 524288000",
+			"",
+		}, "\n")
+		want := domain.DocumentLimits{
+			MaxBodyBytes:        10 << 20,
+			MaxAttachmentBytes:  30 << 20,
+			ExtensionQuotaBytes: 100 << 20,
+			ExtensionMaxCount:   250,
+			ClientQuotaBytes:    500 << 20,
+		}
+
+		proxy, err := loadConfigDir(t, yaml)
+		if err != nil {
+			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
+		}
+		if got := proxy.DocumentLimits(); got != want {
+			t.Fatalf("\nwanted:\n%+v\ngot:\n%+v", want, got)
+		}
+
+		loaded, err := ReadConfig(proxy.ConfigDir)
+		if err != nil {
+			t.Fatalf("\nwanted:\nnil from ReadConfig\ngot:\n%v", err)
+		}
+		if got := loaded.Documents.Effective(); got != want {
+			t.Fatalf("\nwanted:\n%+v\ngot:\n%+v", want, got)
+		}
+	})
+
+	t.Run("should reject negative values naming the field", func(t *testing.T) {
+		fields := []string{
+			"max_body_bytes",
+			"max_attachment_bytes",
+			"extension_quota_bytes",
+			"extension_max_count",
+			"client_quota_bytes",
+		}
+		for _, field := range fields {
+			t.Run(field, func(t *testing.T) {
+				yaml := fmt.Sprintf("documents:\n  %s: -1\n", field)
+				wantField := "documents." + field
+
+				if _, err := loadConfigDir(t, yaml); err == nil || !strings.Contains(err.Error(), wantField) {
+					t.Fatalf("\nwanted:\nan error naming %s\ngot:\n%v", wantField, err)
+				}
+
+				configDir := t.TempDir()
+				if err := os.WriteFile(filepath.Join(configDir, "marasi_config.yaml"), []byte(yaml), 0o600); err != nil {
+					t.Fatalf("writing config: %v", err)
+				}
+				if _, err := ReadConfig(configDir); err == nil || !strings.Contains(err.Error(), wantField) {
+					t.Fatalf("\nwanted:\nan error naming %s from ReadConfig\ngot:\n%v", wantField, err)
+				}
+			})
+		}
+	})
+}
+
 func TestConfigFilePermissions(t *testing.T) {
 	t.Parallel()
 

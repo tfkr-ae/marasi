@@ -25,6 +25,7 @@ import (
 
 	"github.com/spf13/viper"
 	"github.com/tfkr-ae/marasi/chrome"
+	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/internal/filelock"
 	"github.com/tfkr-ae/marasi/internal/filename"
 	"github.com/tfkr-ae/marasi/internal/update"
@@ -52,6 +53,11 @@ type Config struct {
 	// DefaultBodyThreshold (64 MiB). A negative value is rejected when the
 	// config loads.
 	BodyThreshold int64 `mapstructure:"body_threshold"`
+	// Documents is the documents section of marasi_config.yaml, configuring
+	// per-item size limits and per-owner storage quotas for project documents.
+	// Zero or unset fields use their defaults; negative values are rejected
+	// when the config loads.
+	Documents DocumentsConfig `mapstructure:"documents"`
 	// Updates is the updates section of marasi_config.yaml.
 	Updates UpdatesConfig `mapstructure:"updates"`
 	// UpstreamProxies is the machine's upstream proxy list, the
@@ -67,6 +73,38 @@ type Config struct {
 	// this config has ever been given, the given_builtin_scope_rules section
 	// of marasi_config.yaml. A built-in whose id is here is not added again.
 	GivenBuiltinScopeRules []string `mapstructure:"given_builtin_scope_rules"`
+}
+
+// DocumentsConfig overrides size limits and per-owner quotas for project
+// documents in marasi_config.yaml. Zero or unset fields use their defaults.
+type DocumentsConfig struct {
+	MaxBodyBytes        int64 `mapstructure:"max_body_bytes"`
+	MaxAttachmentBytes  int64 `mapstructure:"max_attachment_bytes"`
+	ExtensionQuotaBytes int64 `mapstructure:"extension_quota_bytes"`
+	ExtensionMaxCount   int64 `mapstructure:"extension_max_count"`
+	ClientQuotaBytes    int64 `mapstructure:"client_quota_bytes"`
+}
+
+// Effective returns the document limits resolved with defaults for any zero
+// fields.
+func (d DocumentsConfig) Effective() domain.DocumentLimits {
+	return domain.DocumentLimits{
+		MaxBodyBytes:        d.MaxBodyBytes,
+		MaxAttachmentBytes:  d.MaxAttachmentBytes,
+		ExtensionQuotaBytes: d.ExtensionQuotaBytes,
+		ExtensionMaxCount:   d.ExtensionMaxCount,
+		ClientQuotaBytes:    d.ClientQuotaBytes,
+	}.Effective()
+}
+
+// DocumentLimits returns the effective project document size limits and
+// per-owner quotas from the loaded machine configuration, falling back to
+// defaults for any unset or zero fields.
+func (proxy *Proxy) DocumentLimits() domain.DocumentLimits {
+	if proxy == nil || proxy.Config == nil {
+		return domain.DefaultDocumentLimits()
+	}
+	return proxy.Config.Documents.Effective()
 }
 
 // UpdatesConfig is how the installed build looks for updates.
@@ -93,6 +131,21 @@ func (cfg *Config) validate() error {
 	}
 	if cfg.BodyThreshold < 0 {
 		return fmt.Errorf("body_threshold is %d: use 0 for the 64 MiB default or a positive number of bytes", cfg.BodyThreshold)
+	}
+	if cfg.Documents.MaxBodyBytes < 0 {
+		return fmt.Errorf("documents.max_body_bytes is %d: use 0 for the 5 MiB default or a positive number of bytes", cfg.Documents.MaxBodyBytes)
+	}
+	if cfg.Documents.MaxAttachmentBytes < 0 {
+		return fmt.Errorf("documents.max_attachment_bytes is %d: use 0 for the 20 MiB default or a positive number of bytes", cfg.Documents.MaxAttachmentBytes)
+	}
+	if cfg.Documents.ExtensionQuotaBytes < 0 {
+		return fmt.Errorf("documents.extension_quota_bytes is %d: use 0 for the 50 MiB default or a positive number of bytes", cfg.Documents.ExtensionQuotaBytes)
+	}
+	if cfg.Documents.ExtensionMaxCount < 0 {
+		return fmt.Errorf("documents.extension_max_count is %d: use 0 for the 1000 default or a positive count", cfg.Documents.ExtensionMaxCount)
+	}
+	if cfg.Documents.ClientQuotaBytes < 0 {
+		return fmt.Errorf("documents.client_quota_bytes is %d: use 0 for unlimited or a positive number of bytes", cfg.Documents.ClientQuotaBytes)
 	}
 	if cfg.Updates.Channel != "" {
 		if _, err := update.ParseChannel(string(cfg.Updates.Channel)); err != nil {

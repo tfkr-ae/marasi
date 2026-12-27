@@ -62,12 +62,12 @@ func TestControlAddressWithoutPassword(t *testing.T) {
 		}
 
 		response, _ = sendRaw(t, "tcp", address, rawRequest{method: http.MethodOptions, path: "/service/status", host: address, headers: []string{"Origin: http://localhost:5173", "Access-Control-Request-Method: POST"}})
-		want := "Access-Control-Allow-Origin: http://localhost:5173\nAccess-Control-Allow-Methods: GET, POST, PUT, DELETE\nAccess-Control-Allow-Headers: Authorization, Content-Type\nAccess-Control-Max-Age: 600\nVary: Origin"
+		want := "Access-Control-Allow-Origin: http://localhost:5173\nAccess-Control-Allow-Methods: GET, POST, PUT, DELETE\nAccess-Control-Allow-Headers: Authorization, Content-Type, If-Match\nAccess-Control-Max-Age: 600\nVary: Origin"
 		if response.StatusCode != http.StatusNoContent || corsHeaders(response) != want {
 			t.Fatalf("\nwanted:\n204\n%s\ngot:\n%d\n%s", want, response.StatusCode, corsHeaders(response))
 		}
 		response, body = sendRaw(t, "tcp", address, rawRequest{method: http.MethodGet, path: "/service/status", host: address, headers: []string{"Origin: http://localhost:5173"}})
-		if want := "Access-Control-Allow-Origin: http://localhost:5173\nVary: Origin"; response.StatusCode != http.StatusOK || corsHeaders(response) != want {
+		if want := "Access-Control-Allow-Origin: http://localhost:5173\nAccess-Control-Expose-Headers: ETag\nVary: Origin"; response.StatusCode != http.StatusOK || corsHeaders(response) != want {
 			t.Fatalf("\nwanted:\n200\n%s\ngot:\n%d\n%s\n%s", want, response.StatusCode, corsHeaders(response), body)
 		}
 		if response, body := sendRaw(t, "tcp", address, rawRequest{method: http.MethodGet, path: "/service/status", host: address}); response.StatusCode != http.StatusOK {

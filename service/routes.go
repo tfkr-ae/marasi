@@ -88,6 +88,8 @@ func addRoutes(mux *http.ServeMux, projects *ProjectLifecycle, proxy *marasi.Pro
 	addWordlistRoutes(mux, proxy, events)
 	addReportRoutes(projectRoutes, proxy, events)
 	addClientSettingRoutes(projectRoutes, proxy)
+	addDocumentRoutes(projectRoutes, proxy, events)
+	addDocumentAttachmentRoutes(projectRoutes, proxy, events)
 	addChromeRoutes(mux, chrome)
 	addExtensionRoutes(projectRoutes, mux, projects, proxy, events)
 	addJobRoutes(projectRoutes, mux, projects, events)

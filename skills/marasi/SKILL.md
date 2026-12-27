@@ -159,6 +159,7 @@ Read the group's `--help`, then the subcommand's.
 | Check background jobs | `jobs` | Reads report incomplete results until their job completes. |
 | Diagnose the proxy | `logs` | Proxy logs, not traffic. |
 | Store client settings | `settings` | The client name `marasi` is reserved. |
+| Store project documents | `document` | Owner is `client` (`marasi` reserved) or `extension` UUID; pass `--if-match` on `update` or `rename` for concurrent writes, and use `document attachment` for binaries. |
 | Update Marasi | `update`, `service restart` | Install only when the user asks. `service restart` ends Armory runs and launches and refuses while Checkpoint items are held. |
 
 ## Write Lua extensions

@@ -635,10 +635,13 @@ func hostNamesBound(host string, bound net.IP) hostMatch {
 // may reuse the answer. Every authenticated call from a page is preflighted,
 // so without a max age each one costs an extra round trip to a remote
 // instance. 600 is the most WebKit, which Marasi App's web view uses, will
-// keep; browsers cache a preflight per URL.
+// keep; browsers cache a preflight per URL. If-Match is allowed and ETag is
+// exposed for optimistic concurrency on document writes
+// (docs/adr/2026-12-27-document-updates-use-revision-preconditions-and-metadata-events.md).
 const (
 	controlAllowedMethods  = "GET, POST, PUT, DELETE"
-	controlAllowedHeaders  = "Authorization, Content-Type"
+	controlAllowedHeaders  = "Authorization, Content-Type, If-Match"
+	controlExposedHeaders  = "ETag"
 	controlPreflightMaxAge = "600"
 )
 
@@ -662,6 +665,9 @@ func checkOrigin(w http.ResponseWriter, r *http.Request, access networkAccess) b
 	}
 	if origin != "" {
 		w.Header().Set("Access-Control-Allow-Origin", origin)
+		if !preflight {
+			w.Header().Set("Access-Control-Expose-Headers", controlExposedHeaders)
+		}
 	}
 	if preflight {
 		w.Header().Set("Access-Control-Allow-Methods", controlAllowedMethods)
