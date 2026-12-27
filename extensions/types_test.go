@@ -81,7 +81,7 @@ func TestScopeType(t *testing.T) {
 			}
 		}
 		slices.Sort(methods)
-		want := []string{"add_rule", "check", "default_policy", "enabled", "matches", "remove_rule", "rules", "set_default", "update_rule"}
+		want := []string{"add_rule", "check", "default_policy", "enabled", "matches", "remove_rule", "rules", "update_rule"}
 		if !slices.Equal(methods, want) {
 			t.Errorf("\nwanted:\n%v\ngot:\n%v", want, methods)
 		}

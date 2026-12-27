@@ -203,6 +203,9 @@ func SetupRequestModifier(proxy *Proxy, pair *Pair) error {
 	req.Header.Del(metadataHeader)
 	if pinned, ok := pinnedLaunchFromContext(req.Context()); ok {
 		maps.Copy(metadata, pinned.metadata)
+		if pinned.extensionID != uuid.Nil {
+			pair.ExtensionID = pinned.extensionID
+		}
 	}
 
 	if marasiws.IsUpgradeRequest(req) {

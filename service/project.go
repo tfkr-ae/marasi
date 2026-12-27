@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -95,9 +96,11 @@ type ProjectLifecycle struct {
 	armoryRunUpdated func(*domain.ArmoryRun)
 	// armoryFailedAttemptRecorded announces each failed attempt a run stores.
 	armoryFailedAttemptRecorded func(*domain.ArmoryFailedAttempt)
-	extensionOptions            []func(*extensions.Runtime) error
-	jobEvents                   jobEvents
-	jobBatch                    func(ctx context.Context, path string, runner jobRunner, name domain.JobName) (int, bool, error)
+	// publishEvent publishes control API SSE events triggered by Lua project APIs.
+	publishEvent     func(name string, payload any)
+	extensionOptions []func(*extensions.Runtime) error
+	jobEvents        jobEvents
+	jobBatch         func(ctx context.Context, path string, runner jobRunner, name domain.JobName) (int, bool, error)
 	// jobProgressInterval is the shortest time between two progress
 	// reports for one job.
 	jobProgressInterval time.Duration
@@ -689,15 +692,7 @@ func (lifecycle *ProjectLifecycle) prepareProject(ctx context.Context, path stri
 	if err != nil {
 		return fail(fmt.Errorf("loading project extensions: %w", err))
 	}
-	extensionService := stagedExtensionService{
-		configDir:  lifecycle.configDir,
-		client:     lifecycle.proxy.Client,
-		repository: logRepository,
-		scope:      resources.Scope,
-		onSettingsUpdated: func(id uuid.UUID) {
-			lifecycle.onLuaExtensionSettingsUpdatedForRepo(logRepository, id)
-		},
-	}
+	extensionService := lifecycle.newStagedExtensionService(logRepository, resources.Scope)
 	resources.Extensions = make([]*extensions.Runtime, 0, len(storedExtensions))
 	extStates := make(map[uuid.UUID]*extensionEvalState, len(storedExtensions))
 	for _, stored := range storedExtensions {
@@ -769,10 +764,385 @@ func (lifecycle *ProjectLifecycle) publishLogAdded(entry *domain.Log) {
 
 type stagedExtensionService struct {
 	configDir         string
+	proxy             *marasi.Proxy
 	client            *http.Client
 	repository        marasi.RepositoryProvider
 	scope             *scope.Store
 	onSettingsUpdated func(uuid.UUID)
+	getSecret         func(ctx context.Context, packageID, key string) (string, bool, error)
+	documentLimits    func() domain.DocumentLimits
+	onDocumentMutated func(ctx context.Context, ownerID string) error
+	publishEvent      func(name string, payload any)
+}
+
+func (lifecycle *ProjectLifecycle) newStagedExtensionService(repo marasi.RepositoryProvider, scopeStore *scope.Store) stagedExtensionService {
+	return stagedExtensionService{
+		configDir:  lifecycle.configDir,
+		proxy:      lifecycle.proxy,
+		client:     lifecycle.proxy.Client,
+		repository: repo,
+		scope:      scopeStore,
+		onSettingsUpdated: func(id uuid.UUID) {
+			lifecycle.onLuaExtensionSettingsUpdatedForRepo(repo, id)
+		},
+		getSecret: lifecycle.getExtensionSecretValue,
+		documentLimits: func() domain.DocumentLimits {
+			return lifecycle.proxy.DocumentLimits()
+		},
+		onDocumentMutated: func(ctx context.Context, ownerID string) error {
+			extID, err := uuid.Parse(ownerID)
+			if err != nil {
+				return nil
+			}
+			project := lifecycle.openProject()
+			if project == nil || project.resources.Repository != repo {
+				return nil
+			}
+			return lifecycle.refreshProjectExtensionDataFingerprint(ctx, project, extID)
+		},
+		publishEvent: func(name string, payload any) {
+			if lifecycle.publishEvent != nil {
+				lifecycle.publishEvent(name, payload)
+			}
+		},
+	}
+}
+
+func (service stagedExtensionService) GetDocumentRepo() (domain.DocumentRepository, error) {
+	if service.repository == nil {
+		return nil, marasi.ErrDocumentRepoNotFound
+	}
+	return service.repository, nil
+}
+
+func (service stagedExtensionService) DocumentLimits() domain.DocumentLimits {
+	if service.documentLimits != nil {
+		return service.documentLimits()
+	}
+	return domain.DefaultDocumentLimits()
+}
+
+func (service stagedExtensionService) OnDocumentCreated(ctx context.Context, meta domain.DocumentMetadata) error {
+	if service.onDocumentMutated != nil {
+		if err := service.onDocumentMutated(ctx, meta.OwnerID); err != nil {
+			return err
+		}
+	}
+	if service.publishEvent != nil {
+		service.publishEvent("document.created", meta)
+	}
+	return nil
+}
+
+func (service stagedExtensionService) OnDocumentUpdated(ctx context.Context, meta domain.DocumentMetadata) error {
+	if service.onDocumentMutated != nil {
+		if err := service.onDocumentMutated(ctx, meta.OwnerID); err != nil {
+			return err
+		}
+	}
+	if service.publishEvent != nil {
+		service.publishEvent("document.updated", meta)
+	}
+	return nil
+}
+
+func (service stagedExtensionService) OnDocumentDeleted(ctx context.Context, meta domain.DocumentMetadata) error {
+	if service.onDocumentMutated != nil {
+		if err := service.onDocumentMutated(ctx, meta.OwnerID); err != nil {
+			return err
+		}
+	}
+	if service.publishEvent != nil {
+		service.publishEvent("document.deleted", documentDeletedEvent{
+			ID:        meta.ID,
+			OwnerType: meta.OwnerType,
+			OwnerID:   meta.OwnerID,
+			Kind:      meta.Kind,
+		})
+	}
+	return nil
+}
+
+func (service stagedExtensionService) OnDocumentAttachmentCreated(ctx context.Context, change domain.DocumentAttachmentChange) error {
+	if service.onDocumentMutated != nil {
+		if err := service.onDocumentMutated(ctx, change.OwnerID); err != nil {
+			return err
+		}
+	}
+	if service.publishEvent != nil {
+		service.publishEvent("document.attachment.created", documentAttachmentCreatedEvent{
+			ID:         change.ID,
+			DocumentID: change.DocumentID,
+			OwnerType:  change.OwnerType,
+			OwnerID:    change.OwnerID,
+			Kind:       change.Kind,
+			Filename:   change.Filename,
+			MimeType:   change.MimeType,
+			Size:       change.Size,
+			CreatedAt:  change.CreatedAt,
+		})
+	}
+	return nil
+}
+
+func (service stagedExtensionService) OnDocumentAttachmentDeleted(ctx context.Context, change domain.DocumentAttachmentChange) error {
+	if service.onDocumentMutated != nil {
+		if err := service.onDocumentMutated(ctx, change.OwnerID); err != nil {
+			return err
+		}
+	}
+	if service.publishEvent != nil {
+		service.publishEvent("document.attachment.deleted", documentAttachmentDeletedEvent{
+			ID:         change.ID,
+			DocumentID: change.DocumentID,
+			OwnerType:  change.OwnerType,
+			OwnerID:    change.OwnerID,
+			Kind:       change.Kind,
+		})
+	}
+	return nil
+}
+
+func (service stagedExtensionService) OnTrafficMetadataUpdated(id uuid.UUID, metadata map[string]any) {
+	if service.publishEvent != nil {
+		service.publishEvent("metadata.updated", struct {
+			ID       uuid.UUID      `json:"id"`
+			Metadata map[string]any `json:"metadata"`
+		}{ID: id, Metadata: metadata})
+	}
+}
+
+func (service stagedExtensionService) OnTrafficNoteUpdated(id uuid.UUID, note string) {
+	if service.publishEvent != nil {
+		service.publishEvent("note.updated", noteBody{ID: id, Note: note})
+	}
+}
+
+func (service stagedExtensionService) OnTrafficNoteDeleted(id uuid.UUID) {
+	if service.publishEvent != nil {
+		service.publishEvent("note.deleted", struct {
+			ID uuid.UUID `json:"id"`
+		}{ID: id})
+	}
+}
+
+func (service stagedExtensionService) OnTrafficHighlightChanged(id uuid.UUID, count int) {
+	if service.publishEvent != nil {
+		sel, err := json.Marshal(struct {
+			IDs []uuid.UUID `json:"ids"`
+		}{IDs: []uuid.UUID{id}})
+		if err != nil {
+			return
+		}
+		service.publishEvent("traffic.changed", trafficChanged{
+			Change:    changeHighlight,
+			Count:     count,
+			Selection: sel,
+		})
+	}
+}
+
+func (service stagedExtensionService) GetReportingRepo() (domain.ReportingRepository, error) {
+	if service.repository == nil {
+		return nil, marasi.ErrReportingRepoNotFound
+	}
+	return service.repository, nil
+}
+
+func (service stagedExtensionService) OnTestCaseCreated(tc *domain.TestCase, requests []uuid.UUID) {
+	if service.publishEvent == nil {
+		return
+	}
+	service.publishEvent("test-case.created", testCaseResponseFromDomain(tc))
+	for _, reqID := range requests {
+		service.publishEvent("test-case.linked", testCaseTrafficResponse{TestCaseID: tc.ID, ID: reqID})
+	}
+}
+
+func (service stagedExtensionService) OnTestCaseUpdated(tc *domain.TestCase) {
+	if service.publishEvent != nil {
+		service.publishEvent("test-case.updated", testCaseResponseFromDomain(tc))
+	}
+}
+
+func (service stagedExtensionService) OnTestCaseDeleted(id uuid.UUID) {
+	if service.publishEvent != nil {
+		service.publishEvent("test-case.deleted", struct {
+			ID uuid.UUID `json:"id"`
+		}{ID: id})
+	}
+}
+
+func (service stagedExtensionService) OnTestCaseLinked(testCaseID, requestID uuid.UUID) {
+	if service.publishEvent != nil {
+		service.publishEvent("test-case.linked", testCaseTrafficResponse{TestCaseID: testCaseID, ID: requestID})
+	}
+}
+
+func (service stagedExtensionService) OnTestCaseUnlinked(testCaseID, requestID uuid.UUID) {
+	if service.publishEvent != nil {
+		service.publishEvent("test-case.unlinked", testCaseTrafficResponse{TestCaseID: testCaseID, ID: requestID})
+	}
+}
+
+func (service stagedExtensionService) OnFindingCreated(f *domain.Finding, requests []uuid.UUID) {
+	if service.publishEvent == nil {
+		return
+	}
+	service.publishEvent("finding.created", findingResponseFromDomain(f))
+	for _, reqID := range requests {
+		service.publishEvent("finding.linked", findingTrafficResponse{FindingID: f.ID, ID: reqID})
+	}
+}
+
+func (service stagedExtensionService) OnFindingUpdated(f *domain.Finding) {
+	if service.publishEvent != nil {
+		service.publishEvent("finding.updated", findingResponseFromDomain(f))
+	}
+}
+
+func (service stagedExtensionService) OnFindingDeleted(id uuid.UUID) {
+	if service.publishEvent != nil {
+		service.publishEvent("finding.deleted", struct {
+			ID uuid.UUID `json:"id"`
+		}{ID: id})
+	}
+}
+
+func (service stagedExtensionService) OnFindingLinked(findingID, requestID uuid.UUID) {
+	if service.publishEvent != nil {
+		service.publishEvent("finding.linked", findingTrafficResponse{FindingID: findingID, ID: requestID})
+	}
+}
+
+func (service stagedExtensionService) OnFindingUnlinked(findingID, requestID uuid.UUID) {
+	if service.publishEvent != nil {
+		service.publishEvent("finding.unlinked", findingTrafficResponse{FindingID: findingID, ID: requestID})
+	}
+}
+
+func (service stagedExtensionService) GetLaunchpadRepo() (domain.LaunchpadRepository, error) {
+	if service.repository == nil {
+		return nil, marasi.ErrLaunchpadRepoNotFound
+	}
+	return service.repository, nil
+}
+
+func (service stagedExtensionService) DeleteLaunchpad(id uuid.UUID) error {
+	if service.proxy == nil {
+		return marasi.ErrLaunchpadRepoNotFound
+	}
+	return service.proxy.DeleteLaunchpad(id)
+}
+
+func (service stagedExtensionService) UnlinkRequestFromLaunchpad(requestID, launchpadID uuid.UUID) error {
+	if service.proxy == nil {
+		return marasi.ErrLaunchpadRepoNotFound
+	}
+	return service.proxy.UnlinkRequestFromLaunchpad(requestID, launchpadID)
+}
+
+func (service stagedExtensionService) MoveLaunchpadEntries(move domain.LaunchpadMove) ([]uuid.UUID, error) {
+	if service.proxy == nil {
+		return nil, marasi.ErrLaunchpadRepoNotFound
+	}
+	return service.proxy.MoveLaunchpadEntries(move)
+}
+
+func (service stagedExtensionService) LaunchWithOptions(options domain.LaunchOptions) (uuid.UUID, error) {
+	if service.proxy == nil {
+		return uuid.Nil, marasi.ErrLaunchpadRepoNotFound
+	}
+	return service.proxy.LaunchWithOptions(options)
+}
+
+func (service stagedExtensionService) OnLaunchpadCreated(lp *domain.Launchpad) {
+	if service.publishEvent != nil {
+		service.publishEvent("launchpad.created", launchpadSummaryFromDomain(lp))
+	}
+}
+
+func (service stagedExtensionService) OnLaunchpadUpdated(lp *domain.Launchpad) {
+	if service.publishEvent != nil {
+		service.publishEvent("launchpad.updated", launchpadSummaryFromDomain(lp))
+	}
+}
+
+func (service stagedExtensionService) OnLaunchpadDeleted(id uuid.UUID) {
+	if service.publishEvent != nil {
+		service.publishEvent("launchpad.deleted", struct {
+			ID uuid.UUID `json:"id"`
+		}{ID: id})
+	}
+}
+
+func (service stagedExtensionService) OnLaunchpadLinked(launchpadID, requestID uuid.UUID) {
+	if service.publishEvent != nil {
+		service.publishEvent("launchpad.linked", launchpadLink{LaunchpadID: launchpadID, RequestID: requestID})
+	}
+}
+
+func (service stagedExtensionService) OnLaunchpadUnlinked(launchpadID, requestID uuid.UUID) {
+	if service.publishEvent != nil {
+		service.publishEvent("launchpad.unlinked", launchpadLink{LaunchpadID: launchpadID, RequestID: requestID})
+	}
+}
+
+func (service stagedExtensionService) OnLaunchpadEntryRenamed(launchpadID, requestID uuid.UUID, name string) {
+	if service.publishEvent != nil {
+		service.publishEvent("launchpad.entry_renamed", launchpadEntryRenamed{
+			launchpadLink: launchpadLink{LaunchpadID: launchpadID, RequestID: requestID},
+			Name:          name,
+		})
+	}
+}
+
+func (service stagedExtensionService) OnLaunchpadEntriesMoved(sourceID, targetID uuid.UUID, requestIDs []uuid.UUID) {
+	if service.publishEvent != nil {
+		service.publishEvent("launchpad.entries_moved", launchpadEntriesMoved{
+			SourceLaunchpadID: sourceID,
+			TargetLaunchpadID: targetID,
+			RequestIDs:        requestIDs,
+		})
+	}
+}
+
+var (
+	_ extensions.SecretProvider         = stagedExtensionService{}
+	_ extensions.DocumentProvider       = stagedExtensionService{}
+	_ extensions.TrafficEventObserver   = stagedExtensionService{}
+	_ extensions.LogbookProvider        = stagedExtensionService{}
+	_ extensions.LogbookEventObserver   = stagedExtensionService{}
+	_ extensions.LaunchpadProvider      = stagedExtensionService{}
+	_ extensions.LaunchpadEventObserver = stagedExtensionService{}
+)
+
+func (service stagedExtensionService) GetExtensionSecret(ctx context.Context, packageID, key string) (string, bool, error) {
+	if service.getSecret == nil {
+		return "", false, nil
+	}
+	return service.getSecret(ctx, packageID, key)
+}
+
+func (lifecycle *ProjectLifecycle) getExtensionSecretValue(ctx context.Context, packageID, key string) (string, bool, error) {
+	if lifecycle == nil || lifecycle.localStore == nil {
+		return "", false, nil
+	}
+	store, err := lifecycle.localStore.getIfExists(ctx)
+	if errors.Is(err, errLocalStoreUnavailable) || (err == nil && store == nil) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	val, err := store.GetExtensionSecretValue(ctx, packageID, key)
+	if errors.Is(err, localstore.ErrNotFound) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return val, true, nil
 }
 
 func (service stagedExtensionService) GetConfigDir() (string, error)    { return service.configDir, nil }
