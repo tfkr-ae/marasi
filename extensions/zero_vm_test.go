@@ -35,7 +35,7 @@ func TestRuntimeZeroVMInvariant(t *testing.T) {
 		if err := rt.PreparePackage(context.Background(), &mockProxyService{}, nil, PackageSpec{
 			PackageID: pkgID,
 			RoutesLua: &bad,
-			Index:     &domain.ExtensionIndex{Hooks: []string{}, Routes: map[string]domain.ExtensionIndexRoute{}},
+			Index:     &domain.ExtensionIndex{Hooks: []domain.ExtensionHook{}, Routes: map[string]domain.ExtensionIndexRoute{}},
 		}); err == nil {
 			t.Fatal("\nwanted:\nsyntax error\ngot:\nnil")
 		}
@@ -55,7 +55,7 @@ func TestRuntimeZeroVMInvariant(t *testing.T) {
 			PackageID: pkgID,
 			RoutesLua: &spinSrc,
 			Index: &domain.ExtensionIndex{
-				Hooks:  []string{},
+				Hooks:  []domain.ExtensionHook{},
 				Routes: map[string]domain.ExtensionIndexRoute{"spin": {}},
 			},
 		}); err != nil {
@@ -95,7 +95,7 @@ func TestRuntimeZeroVMInvariant(t *testing.T) {
 			PackageID: pkgID,
 			RoutesLua: &pingSrc,
 			Index: &domain.ExtensionIndex{
-				Hooks:  []string{},
+				Hooks:  []domain.ExtensionHook{},
 				Routes: map[string]domain.ExtensionIndexRoute{"ping": {}},
 			},
 		}); err != nil {

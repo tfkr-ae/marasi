@@ -31,6 +31,9 @@ const (
 	extensionRateBurst     = 100.0
 	extensionAggRatePerSec = 200.0
 	extensionAggRateBurst  = 200.0
+	// maxCachedExtensionLimiters triggers sweeping idle full buckets from
+	// extLimiters so repeated installs/uninstalls cannot grow the map without bound.
+	maxCachedExtensionLimiters = 256
 )
 
 // The replay buffer keeps the newest published events up to both limits
@@ -421,7 +424,7 @@ func (b *eventBroadcaster) allowExtensionLiveLocked(extID uuid.UUID) bool {
 	}
 	extBucket, ok := b.extLimiters[extID]
 	if !ok {
-		if len(b.extLimiters) > 256 {
+		if len(b.extLimiters) > maxCachedExtensionLimiters {
 			for k, tb := range b.extLimiters {
 				tb.refill(now)
 				if tb.tokens >= tb.burst {

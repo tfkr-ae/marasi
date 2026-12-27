@@ -200,15 +200,8 @@ func SetupRequestModifier(proxy *Proxy, pair *Pair) error {
 	if isSelfClient(pair) {
 		// The extension that sent the request and its causal sender chain: hooks
 		// of every extension in the chain are skipped on this pair.
-		pair.ExtensionID, _ = uuid.Parse(req.Header.Get(extensionIDHeader))
-		pair.ExtensionChain = core.ParseExtensionChain(req.Header.Get(core.ExtensionChainHeader))
-		if pair.ExtensionID != uuid.Nil {
-			if !slices.Contains(pair.ExtensionChain, pair.ExtensionID) {
-				pair.ExtensionChain = append(pair.ExtensionChain, pair.ExtensionID)
-			}
-		} else if len(pair.ExtensionChain) > 0 {
-			pair.ExtensionID = pair.ExtensionChain[len(pair.ExtensionChain)-1]
-		}
+		extID, _ := uuid.Parse(req.Header.Get(extensionIDHeader))
+		pair.ExtensionID, pair.ExtensionChain = core.NormalizeExtensionChain(extID, core.ParseExtensionChain(req.Header.Get(core.ExtensionChainHeader)))
 
 		var headerMetadata map[string]any
 		if err := json.Unmarshal([]byte(req.Header.Get(metadataHeader)), &headerMetadata); err == nil {
@@ -220,15 +213,15 @@ func SetupRequestModifier(proxy *Proxy, pair *Pair) error {
 	req.Header.Del(metadataHeader)
 	if pinned, ok := pinnedLaunchFromContext(req.Context()); ok {
 		maps.Copy(metadata, pinned.metadata)
+		extID := pair.ExtensionID
 		if pinned.extensionID != uuid.Nil {
-			pair.ExtensionID = pinned.extensionID
+			extID = pinned.extensionID
 		}
+		extChain := pair.ExtensionChain
 		if len(pinned.extensionChain) > 0 {
-			pair.ExtensionChain = slices.Clone(pinned.extensionChain)
+			extChain = pinned.extensionChain
 		}
-		if pair.ExtensionID != uuid.Nil && !slices.Contains(pair.ExtensionChain, pair.ExtensionID) {
-			pair.ExtensionChain = append(pair.ExtensionChain, pair.ExtensionID)
-		}
+		pair.ExtensionID, pair.ExtensionChain = core.NormalizeExtensionChain(extID, extChain)
 	}
 
 	if marasiws.IsUpgradeRequest(req) {
@@ -301,7 +294,7 @@ func ScopeRequestModifier(proxy *Proxy, pair *Pair) error {
 	return nil
 }
 
-// ExtensionsRequestModifier will run the `processRequest` function (if it is defined) for all the loaded extensions,
+// ExtensionsRequestModifier runs the exported `request` hook in hooks.lua for all enabled packaged extensions,
 // but not in the extension that sent the request, which SetupRequestModifier recorded on the pair.
 // After request hooks run, it checks if the request is passed through (nil), stopped (Stop), or dropped (Drop).
 func ExtensionsRequestModifier(proxy *Proxy, pair *Pair) error {

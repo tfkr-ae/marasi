@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -57,7 +56,7 @@ var (
 // cancellation, or extension/project teardown. FailClosed is true when the
 // extension holds hooks:write, and false when it holds only hooks:read.
 type HookInterruptedError struct {
-	Hook       string
+	Hook       domain.ExtensionHook
 	FailClosed bool
 	Err        error
 }
@@ -161,6 +160,14 @@ func newVMLock(maxWaiters int) *vmLock {
 }
 
 func (l *vmLock) acquire(ctx context.Context, parentDone <-chan struct{}) (func(), error) {
+	return l.acquireInternal(ctx, parentDone, true)
+}
+
+func (l *vmLock) acquireUnbounded(ctx context.Context, parentDone <-chan struct{}) (func(), error) {
+	return l.acquireInternal(ctx, parentDone, false)
+}
+
+func (l *vmLock) acquireInternal(ctx context.Context, parentDone <-chan struct{}, enforceMaxWaiters bool) (func(), error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -181,7 +188,7 @@ func (l *vmLock) acquire(ctx context.Context, parentDone <-chan struct{}) (func(
 	}
 
 	// Contended path: enforce bounded waiter queue when configured.
-	if l.maxWaiters > 0 {
+	if enforceMaxWaiters && l.maxWaiters > 0 {
 		for {
 			cur := l.waiters.Load()
 			if int(cur) >= l.maxWaiters {
@@ -262,7 +269,7 @@ type vmGeneration struct {
 	ctx             context.Context
 	cancel          context.CancelFunc
 	hooksVM         *vmInstance
-	hooksExports    map[string]bool
+	hooksExports    map[domain.ExtensionHook]bool
 	routesVM        *vmInstance
 	routesMeta      map[string]domain.ExtensionIndexRoute
 	state           *ExtensionState
@@ -375,20 +382,14 @@ func (extension *Runtime) routesBudget() time.Duration {
 	return DefaultRoutesBudget
 }
 
-func (extension *Runtime) routesLockedForTest() bool {
+// RoutesLockState reports whether the Routes VM lock is currently held and how
+// many RPC callers are parked in its bounded wait queue.
+func (extension *Runtime) RoutesLockState() (locked bool, waiters int) {
 	gen := extension.currentGeneration()
 	if gen == nil || gen.routesVM == nil {
-		return false
+		return false, 0
 	}
-	return gen.routesVM.lock.isLocked()
-}
-
-func (extension *Runtime) routesWaitersForTest() int {
-	gen := extension.currentGeneration()
-	if gen == nil || gen.routesVM == nil {
-		return 0
-	}
-	return gen.routesVM.lock.waiterCount()
+	return gen.routesVM.lock.isLocked(), gen.routesVM.lock.waiterCount()
 }
 
 // PreparePackage lazily initializes a packaged extension's Dual-VM runtime
@@ -555,10 +556,10 @@ func (extension *Runtime) buildPackageGenerationLocked(ctx context.Context, prox
 
 	var (
 		hooksState   *lua.State
-		liveHooks    = []string{}
+		liveHooks    = []domain.ExtensionHook{}
 		routesState  *lua.State
 		liveRoutes   = map[string]domain.ExtensionIndexRoute{}
-		hooksExports = map[string]bool{}
+		hooksExports = map[domain.ExtensionHook]bool{}
 	)
 
 	if spec.HooksLua != nil {
@@ -668,61 +669,22 @@ func (extension *Runtime) buildPackageGenerationLocked(ctx context.Context, prox
 	return gen, nil
 }
 
-func loadHooksModuleIntoVM(ctx context.Context, src string, libFiles map[string][]byte) (*lua.State, []string, error) {
-	l := lua.NewState()
-	openPureModuleLibraries(l)
-	RegisterPackageRequire(l, libFiles)
-
-	var tripped bool
-	lua.SetDebugHook(l, func(l *lua.State, _ lua.Debug) {
-		if err := ctx.Err(); err != nil {
-			tripped = true
-			lua.SetDebugHook(l, lua.DebugHook(l), lua.MaskCount, 1)
-			lua.Errorf(l, "module evaluation interrupted: %s", err.Error())
+func loadHooksModuleIntoVM(ctx context.Context, src string, libFiles map[string][]byte) (*lua.State, []domain.ExtensionHook, error) {
+	l, _, timedOut, err := evalPureModuleChunk(ctx, "hooks.lua", []byte(src), libFiles, nil)
+	if timedOut {
+		if err != nil {
+			return nil, nil, fmt.Errorf("evaluating hooks.lua timed out: %w", err)
 		}
-	}, lua.MaskCount, 1000)
-	defer lua.SetDebugHook(l, nil, 0, 0)
-
-	if err := lua.LoadBuffer(l, src, "@hooks.lua", "t"); err != nil {
-		return nil, nil, popLuaError(l, err)
-	}
-	if err := l.ProtectedCall(0, 1, 0); err != nil {
-		luaErr := popLuaError(l, err)
-		if tripped || ctx.Err() != nil {
-			return nil, nil, fmt.Errorf("evaluating hooks.lua timed out: %w", luaErr)
-		}
-		return nil, nil, luaErr
-	}
-	if tripped || ctx.Err() != nil {
 		return nil, nil, errors.New("evaluating hooks.lua exceeded CPU budget")
 	}
-
-	if l.TypeOf(-1) != lua.TypeTable {
-		return nil, nil, &LuaError{Message: fmt.Sprintf("hooks.lua must return a table, got %s", l.TypeOf(-1).String())}
+	if err != nil {
+		return nil, nil, err
 	}
 
-	var hooks []string
-	tableIdx := l.Top()
-	l.PushNil()
-	for l.Next(tableIdx) {
-		if l.TypeOf(-2) != lua.TypeString {
-			l.Pop(2)
-			return nil, nil, &LuaError{Message: fmt.Sprintf("hooks.lua keys must be strings, got %s", l.TypeOf(-2).String())}
-		}
-		key, _ := l.ToString(-2)
-		if !domain.ValidExtensionHook(key) {
-			l.Pop(2)
-			return nil, nil, &LuaError{Message: fmt.Sprintf("unknown hook %q in hooks.lua", key)}
-		}
-		if l.TypeOf(-1) != lua.TypeFunction {
-			valType := l.TypeOf(-1).String()
-			l.Pop(2)
-			return nil, nil, &LuaError{Message: fmt.Sprintf("hook %q must be a function, got %s", key, valType)}
-		}
-		hooks = append(hooks, key)
-		l.Pop(1)
+	hooks, diags := inspectHooksExportTable(l)
+	if len(diags) > 0 {
+		return nil, nil, &LuaError{Message: diags[0].Message}
 	}
-	slices.Sort(hooks)
 
 	// Retain the exported table in the VM's registry.
 	l.SetField(lua.RegistryIndex, hooksExportsRegistryKey)
@@ -730,77 +692,25 @@ func loadHooksModuleIntoVM(ctx context.Context, src string, libFiles map[string]
 }
 
 func loadRoutesModuleIntoVM(ctx context.Context, src string, libFiles map[string][]byte) (*lua.State, map[string]domain.ExtensionIndexRoute, error) {
-	l := lua.NewState()
-	openPureModuleLibraries(l)
-	RegisterPackageRequire(l, libFiles)
-
-	var tripped bool
-	lua.SetDebugHook(l, func(l *lua.State, _ lua.Debug) {
-		if err := ctx.Err(); err != nil {
-			tripped = true
-			lua.SetDebugHook(l, lua.DebugHook(l), lua.MaskCount, 1)
-			lua.Errorf(l, "module evaluation interrupted: %s", err.Error())
+	l, _, timedOut, err := evalPureModuleChunk(ctx, "routes.lua", []byte(src), libFiles, nil)
+	if timedOut {
+		if err != nil {
+			return nil, nil, fmt.Errorf("evaluating routes.lua timed out: %w", err)
 		}
-	}, lua.MaskCount, 1000)
-	defer lua.SetDebugHook(l, nil, 0, 0)
-
-	if err := lua.LoadBuffer(l, src, "@routes.lua", "t"); err != nil {
-		return nil, nil, popLuaError(l, err)
-	}
-	if err := l.ProtectedCall(0, 1, 0); err != nil {
-		luaErr := popLuaError(l, err)
-		if tripped || ctx.Err() != nil {
-			return nil, nil, fmt.Errorf("evaluating routes.lua timed out: %w", luaErr)
-		}
-		return nil, nil, luaErr
-	}
-	if tripped || ctx.Err() != nil {
 		return nil, nil, errors.New("evaluating routes.lua exceeded CPU budget")
 	}
-
-	if l.TypeOf(-1) != lua.TypeTable {
-		return nil, nil, &LuaError{Message: fmt.Sprintf("routes.lua must return a table, got %s", l.TypeOf(-1).String())}
+	if err != nil {
+		return nil, nil, err
 	}
 
-	routes := make(map[string]domain.ExtensionIndexRoute)
 	tableIdx := l.Top()
-
 	// Build a normalized { [routeName] = handlerFn } table in the registry.
 	l.NewTable()
 	handlersIdx := l.Top()
 
-	l.PushNil()
-	for l.Next(tableIdx) {
-		if l.TypeOf(-2) != lua.TypeString {
-			l.Pop(2)
-			return nil, nil, &LuaError{Message: fmt.Sprintf("routes.lua keys must be strings, got %s", l.TypeOf(-2).String())}
-		}
-		name, _ := l.ToString(-2)
-		if err := domain.ValidateExtensionRouteName(name); err != nil {
-			l.Pop(2)
-			return nil, nil, &LuaError{Message: err.Error()}
-		}
-
-		switch l.TypeOf(-1) {
-		case lua.TypeFunction:
-			routes[name] = domain.ExtensionIndexRoute{ReadOnly: false}
-			l.PushValue(-1)
-			l.SetField(handlersIdx, name)
-		case lua.TypeTable:
-			def, diags := parseRouteDescriptorTable(l, name, l.Top())
-			if len(diags) > 0 {
-				l.Pop(2)
-				return nil, nil, &LuaError{Message: diags[0].Message}
-			}
-			routes[name] = def
-			l.Field(-1, "handler")
-			l.SetField(handlersIdx, name)
-		default:
-			valType := l.TypeOf(-1).String()
-			l.Pop(2)
-			return nil, nil, &LuaError{Message: fmt.Sprintf("route %q must be a function or route definition table, got %s", name, valType)}
-		}
-		l.Pop(1)
+	routes, diags := inspectRoutesExportTable(l, tableIdx, handlersIdx)
+	if len(diags) > 0 {
+		return nil, nil, &LuaError{Message: diags[0].Message}
 	}
 
 	l.SetField(lua.RegistryIndex, routesExportsRegistryKey)
@@ -823,7 +733,7 @@ func (extension *Runtime) registerPackagedVMAPI(vm *vmInstance, proxy ProxyServi
 		extension.regVM = nil
 	}()
 
-	registerPackagedAPI(extension, vm, proxy)
+	registerPackagedAPI(extension, proxy)
 }
 
 // beginVMExecution installs the active ExecutionContext and cancellation debug
@@ -918,11 +828,33 @@ func (extension *Runtime) CallRoute(ctx context.Context, name string, input any)
 	}
 
 	pushJSONValue(l, input)
-	if err := l.ProtectedCall(1, 1, 0); err != nil {
-		luaErr := popLuaError(l, err)
-		if vm.active != nil && vm.active.routeErr != nil && vm.active.routeErrMarker != "" &&
+	callErr := l.ProtectedCall(1, 1, 0)
+	wasInterrupted := (vm.active != nil && vm.active.interrupted) || routeCtx.Err() != nil || gen.ctx.Err() != nil
+	if callErr != nil {
+		luaErr := popLuaError(l, callErr)
+		if !wasInterrupted && vm.active != nil && vm.active.routeErr != nil && vm.active.routeErrMarker != "" &&
 			strings.Contains(luaErr.Error(), vm.active.routeErrMarker) {
 			return nil, vm.active.routeErr
+		}
+		if wasInterrupted {
+			cause := ctx.Err()
+			if cause == nil {
+				cause = routeCtx.Err()
+			}
+			if cause == nil {
+				cause = gen.ctx.Err()
+			}
+			if cause != nil {
+				if ctx.Err() == nil {
+					extension.RecordLog(ExtensionLog{
+						Time:   time.Now().UTC(),
+						Level:  ExtensionLogLevelError,
+						Source: ExtensionLogSourceRoute,
+						Text:   luaErr.Error(),
+					})
+				}
+				return nil, fmt.Errorf("running route %s: %w", name, cause)
+			}
 		}
 		extension.RecordLog(ExtensionLog{
 			Time:   time.Now().UTC(),
@@ -931,6 +863,27 @@ func (extension *Runtime) CallRoute(ctx context.Context, name string, input any)
 			Text:   luaErr.Error(),
 		})
 		return nil, luaErr
+	}
+	if wasInterrupted {
+		cause := ctx.Err()
+		if cause == nil {
+			cause = routeCtx.Err()
+		}
+		if cause == nil {
+			cause = gen.ctx.Err()
+		}
+		if cause == nil {
+			cause = context.DeadlineExceeded
+		}
+		if ctx.Err() == nil {
+			extension.RecordLog(ExtensionLog{
+				Time:   time.Now().UTC(),
+				Level:  ExtensionLogLevelError,
+				Source: ExtensionLogSourceRoute,
+				Text:   fmt.Sprintf("running route %s: %s", name, cause.Error()),
+			})
+		}
+		return nil, fmt.Errorf("running route %s: %w", name, cause)
 	}
 
 	val, err := luaToJSONValue(l, -1, false)
@@ -950,7 +903,7 @@ func (extension *Runtime) CallRoute(ctx context.Context, name string, input any)
 // callPackagedHook invokes a canonical exported hook ("request", "response",
 // "ws_message", "stream_message") in the packaged Hooks VM under its
 // cancellable one-slot lock and 2-second Lua-run budget (excluding lock wait).
-func (extension *Runtime) callPackagedHook(ctx context.Context, hookName, metatable string, value any) error {
+func (extension *Runtime) callPackagedHook(ctx context.Context, hookName domain.ExtensionHook, metatable string, value any) error {
 	gen := extension.currentGeneration()
 	if gen == nil || gen.hooksVM == nil || !gen.hooksExports[hookName] {
 		return nil
@@ -983,7 +936,7 @@ func (extension *Runtime) callPackagedHook(ctx context.Context, hookName, metata
 	defer l.SetTop(top)
 
 	l.Field(lua.RegistryIndex, hooksExportsRegistryKey)
-	l.Field(-1, hookName)
+	l.Field(-1, string(hookName))
 	if !l.IsFunction(-1) {
 		return nil
 	}
@@ -1053,11 +1006,15 @@ func wrapAPIFunction(vm *vmInstance, owner string, fn APIFunction) lua.Function 
 		}
 		checkNotRevokedUserData(l, 1, owner)
 		if active := vm.active; active != nil {
-			// Standalone header/url values (marasi.utils:url, builder:headers,
-			// builder:url) do not mutate live traffic and do not require hooks:write.
-			skipHookPerm := (owner == "header" || owner == "url") &&
-				(fn.Permission == domain.PermissionHooksRead || fn.Permission == domain.PermissionHooksWrite) &&
+			// Standalone req, header, and url values (e.g. from resp:request(),
+			// marasi.utils:url(), builder:headers(), or builder:url()) are not
+			// bound to live proxied traffic, so they do not require hook
+			// permissions and mutating standalone header/url objects is allowed
+			// inside readonly routes.
+			isStandaloneValue := (owner == "req" || owner == "header" || owner == "url") &&
 				!isHookScopedUserData(l, 1)
+			skipHookPerm := isStandaloneValue &&
+				(fn.Permission == domain.PermissionHooksRead || fn.Permission == domain.PermissionHooksWrite)
 			if !skipHookPerm && fn.Permission != "" && !active.HasPermission(fn.Permission) {
 				lua.Errorf(l, "%s", fmt.Sprintf("permission denied: %s:%s requires permission %q", owner, fn.Name, string(fn.Permission)))
 				return 0
@@ -1068,7 +1025,10 @@ func wrapAPIFunction(vm *vmInstance, owner string, fn APIFunction) lua.Function 
 					return 0
 				}
 			}
-			if active.ReadOnly && !fn.Effect.AllowedInReadOnly() {
+			skipReadOnlyEffect := (owner == "header" || owner == "url") &&
+				fn.Effect == EffectWrite &&
+				!isHookScopedUserData(l, 1)
+			if active.ReadOnly && !skipReadOnlyEffect && !fn.Effect.AllowedInReadOnly() {
 				lua.Errorf(l, "%s", fmt.Sprintf("readonly route cannot call %s:%s (effect %s is forbidden in readonly routes)", owner, fn.Name, string(fn.Effect)))
 				return 0
 			}

@@ -134,7 +134,7 @@ status on stderr; --json prints the full installation detail.`,
 		var err error
 		if pkgSet {
 			if err := domain.ValidatePackageID(extensionInstallPackageID); err != nil {
-				return fmt.Errorf("invalid package id %q: %w", extensionInstallPackageID, err)
+				return fmt.Errorf("validating package id %q: %w", extensionInstallPackageID, err)
 			}
 			payload, err := json.Marshal(struct {
 				PackageID    string `json:"package_id"`
@@ -293,7 +293,7 @@ extension_error / extension_removed (409), extension_busy (503), lua_error
 	RunE: func(cmd *cobra.Command, args []string) error {
 		route := args[1]
 		if err := domain.ValidateExtensionRouteName(route); err != nil {
-			return fmt.Errorf("invalid route name %q: %w", route, err)
+			return fmt.Errorf("validating route name %q: %w", route, err)
 		}
 		path, err := serviceIDPath("/extensions/", args[0], "/fn/"+route)
 		if err != nil {
@@ -450,8 +450,8 @@ func writeExtensionGet(body []byte, stdout io.Writer) error {
 		ErrorCode          string   `json:"error_code"`
 		ErrorMessage       string   `json:"error_message"`
 		Index              *struct {
-			Hooks  []string               `json:"hooks"`
-			Routes map[string]interface{} `json:"routes"`
+			Hooks  []string       `json:"hooks"`
+			Routes map[string]any `json:"routes"`
 		} `json:"index"`
 	}
 	if err := json.Unmarshal(body, &detail); err != nil {

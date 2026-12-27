@@ -16,7 +16,7 @@ func CheckIndexParity(declared, live *domain.ExtensionIndex) []domain.ExtensionV
 	if declared == nil {
 		return nil
 	}
-	var liveHooks []string
+	var liveHooks []domain.ExtensionHook
 	var liveRoutes map[string]domain.ExtensionIndexRoute
 	if live != nil {
 		liveHooks = live.Hooks
@@ -30,11 +30,11 @@ func CheckIndexParity(declared, live *domain.ExtensionIndex) []domain.ExtensionV
 	sortedLiveHooks := slices.Clone(liveHooks)
 	slices.Sort(sortedLiveHooks)
 
-	declaredHookSet := make(map[string]struct{}, len(declaredHooks))
+	declaredHookSet := make(map[domain.ExtensionHook]struct{}, len(declaredHooks))
 	for _, h := range declaredHooks {
 		declaredHookSet[h] = struct{}{}
 	}
-	liveHookSet := make(map[string]struct{}, len(sortedLiveHooks))
+	liveHookSet := make(map[domain.ExtensionHook]struct{}, len(sortedLiveHooks))
 	for _, h := range sortedLiveHooks {
 		liveHookSet[h] = struct{}{}
 	}
@@ -166,7 +166,7 @@ func ValidateExtensionPackage(ctx context.Context, files map[string][]byte, apiL
 
 	// 3. Reject hooks.lua without hooks:read or hooks:write in manifest.json.
 	_, hasHooksFile := files["hooks.lua"]
-	if hasHooksFile && hasValidMF && !manifestHasHookPermission(manifest) {
+	if hasHooksFile && hasValidMF && !manifest.HasHookPermission() {
 		res.Errors = append(res.Errors, domain.ExtensionValidationDiagnostic{
 			File:    "manifest.json",
 			Code:    "missing_hook_permission",
@@ -190,28 +190,15 @@ func ValidateExtensionPackage(ctx context.Context, files map[string][]byte, apiL
 				Code:    "invalid_extension_index",
 				Message: err.Error(),
 			})
-		} else {
-			canonicalOK := true
-			for _, h := range parsedIdx.Hooks {
-				if !domain.ValidExtensionHook(h) {
-					canonicalOK = false
-					res.Errors = append(res.Errors, domain.ExtensionValidationDiagnostic{
-						File:    "index.json",
-						Code:    "invalid_extension_index",
-						Message: fmt.Sprintf("index.json contains non-canonical hook %q; allowed hooks are %s", h, strings.Join(domain.CanonicalExtensionHooks(), ", ")),
-					})
+		} else if len(eval.Errors) == 0 {
+			live := eval.Index()
+			if live == nil {
+				live = &domain.ExtensionIndex{
+					Hooks:  []domain.ExtensionHook{},
+					Routes: map[string]domain.ExtensionIndexRoute{},
 				}
 			}
-			if canonicalOK && len(eval.Errors) == 0 {
-				live := eval.Index()
-				if live == nil {
-					live = &domain.ExtensionIndex{
-						Hooks:  []string{},
-						Routes: map[string]domain.ExtensionIndexRoute{},
-					}
-				}
-				res.Errors = append(res.Errors, CheckIndexParity(&parsedIdx, live)...)
-			}
+			res.Errors = append(res.Errors, CheckIndexParity(&parsedIdx, live)...)
 		}
 	}
 
@@ -244,15 +231,6 @@ func ValidateExtensionPackage(ctx context.Context, files map[string][]byte, apiL
 	sortDiagnostics(res.Warnings)
 	res.Valid = len(res.Errors) == 0
 	return res
-}
-
-func manifestHasHookPermission(m domain.ExtensionManifest) bool {
-	for _, perm := range m.Permissions {
-		if perm == domain.PermissionHooksRead || perm == domain.PermissionHooksWrite {
-			return true
-		}
-	}
-	return false
 }
 
 func validatePackageStructure(files map[string][]byte) []domain.ExtensionValidationDiagnostic {

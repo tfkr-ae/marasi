@@ -374,7 +374,7 @@ func setupTestExtension(t *testing.T, _ string, options ...func(*Runtime) error)
 		PackageID:          pkgID,
 		HooksLua:           &hooksLua,
 		RoutesLua:          &routesLua,
-		Index:              &domain.ExtensionIndex{Hooks: []string{}, Routes: map[string]domain.ExtensionIndexRoute{"noop": {}}},
+		Index:              &domain.ExtensionIndex{Hooks: []domain.ExtensionHook{}, Routes: map[string]domain.ExtensionIndexRoute{"noop": {}}},
 		Permissions:        perms,
 		GrantedPermissions: perms,
 	})

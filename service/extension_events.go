@@ -19,13 +19,13 @@ type extensionEvent struct {
 
 // extensionLogEvent is the JSON body of a live-only extension.log SSE frame.
 type extensionLogEvent struct {
-	ID        uuid.UUID `json:"id"`                   // extension UUID
-	PackageID string    `json:"package_id,omitempty"` // package ID for packaged extensions
-	Name      string    `json:"name"`                 // extension name
-	Time      time.Time `json:"time"`                 // when the log entry was created
-	Level     string    `json:"level"`                // "info", "warn", or "error"
-	Source    string    `json:"source"`               // "print", "hook", or "route"
-	Text      string    `json:"text"`                 // log message (capped at 8 KiB)
+	ID        uuid.UUID                     `json:"id"`                   // extension UUID
+	PackageID string                        `json:"package_id,omitempty"` // package ID for packaged extensions
+	Name      string                        `json:"name"`                 // extension name
+	Time      time.Time                     `json:"time"`                 // when the log entry was created
+	Level     extensions.ExtensionLogLevel  `json:"level"`                // "info", "warn", or "error"
+	Source    extensions.ExtensionLogSource `json:"source"`               // "print", "hook", or "route"
+	Text      string                        `json:"text"`                 // log message (capped at 8 KiB)
 }
 
 // ExtensionEvents is an extension option for NewProjectLifecycle. It announces

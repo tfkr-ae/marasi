@@ -189,9 +189,23 @@ func TestExtensionLibraryRoutes(t *testing.T) {
 			t.Fatalf("\nwanted:\ninvalid_extension_manifest\ngot:\n%s", errBody.Error)
 		}
 
-		missingIndexZip := buildExtensionZip(t, map[string]string{
+		missingHookPermZip := buildExtensionZip(t, map[string]string{
 			"manifest.json": `{"id":"tfkr/bad","name":"Bad","version":"1.0.0"}`,
-			"hooks.lua":     `function processRequest(req) end`,
+			"hooks.lua":     `return { request = function(req) end }`,
+			"index.json":    `{"hooks":["request"],"routes":{}}`,
+		})
+		resp = requestControlAPIBytes(server, http.MethodPost, "/extensions/library", missingHookPermZip, nil)
+		if resp.Code != http.StatusBadRequest {
+			t.Fatalf("\nwanted:\n400\ngot:\n%d (%s)", resp.Code, resp.Body.String())
+		}
+		decodeResponse(t, resp, &errBody)
+		if errBody.Error != "invalid_extension_manifest" {
+			t.Fatalf("\nwanted:\ninvalid_extension_manifest\ngot:\n%s", errBody.Error)
+		}
+
+		missingIndexZip := buildExtensionZip(t, map[string]string{
+			"manifest.json": `{"id":"tfkr/bad","name":"Bad","version":"1.0.0","permissions":["hooks:read"]}`,
+			"hooks.lua":     `return { request = function(req) end }`,
 		})
 		resp = requestControlAPIBytes(server, http.MethodPost, "/extensions/library", missingIndexZip, nil)
 		if resp.Code != http.StatusBadRequest {

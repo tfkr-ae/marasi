@@ -82,9 +82,9 @@ func TestLocalStoreFilePermissionsAndLibraryLifecycle(t *testing.T) {
 
 	t.Run("should install replace auto-include and delete library packages with archive garbage collection", func(t *testing.T) {
 		zipV1 := buildPackageZip(t, map[string]string{
-			"manifest.json": `{"id":"tfkr/demo","name":"Demo","version":"1.0.0","permissions":["network"]}`,
-			"hooks.lua":     `function processRequest(req) end`,
-			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
+			"manifest.json": `{"id":"tfkr/demo","name":"Demo","version":"1.0.0","permissions":["hooks:read","network"]}`,
+			"hooks.lua":     `return { request = function(req) end }`,
+			"index.json":    `{"hooks":["request"],"routes":{}}`,
 		})
 		pkgV1, err := store.InstallLibraryPackage(ctx, zipV1)
 		if err != nil {
@@ -121,9 +121,9 @@ func TestLocalStoreFilePermissionsAndLibraryLifecycle(t *testing.T) {
 
 		// Replace with v2: old archive must be garbage-collected while auto_include is preserved.
 		zipV2 := buildPackageZip(t, map[string]string{
-			"manifest.json": `{"id":"tfkr/demo","name":"Demo","version":"2.0.0","permissions":["network"]}`,
-			"hooks.lua":     `function processRequest(req) return end`,
-			"index.json":    `{"hooks":["processRequest"],"routes":{}}`,
+			"manifest.json": `{"id":"tfkr/demo","name":"Demo","version":"2.0.0","permissions":["hooks:read","network"]}`,
+			"hooks.lua":     `return { request = function(req) return end }`,
+			"index.json":    `{"hooks":["request"],"routes":{}}`,
 		})
 		pkgV2, err := store.InstallLibraryPackage(ctx, zipV2)
 		if err != nil {

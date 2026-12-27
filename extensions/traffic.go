@@ -12,6 +12,14 @@ import (
 	"github.com/tfkr-ae/marasi/domain"
 )
 
+const (
+	// defaultTrafficListLimit is the page size used when marasi:traffic():list
+	// omits opts.limit.
+	defaultTrafficListLimit = 200
+	// maxTrafficListLimit caps opts.limit for marasi:traffic():list.
+	maxTrafficListLimit = 500
+)
+
 // TrafficEventObserver receives notifications when Lua traffic annotation
 // writes succeed so the service can publish control API SSE events.
 type TrafficEventObserver interface {
@@ -327,7 +335,7 @@ func RegisterTrafficType(extension *Runtime, proxy ProxyService) {
 				handle := lua.CheckUserData(l, 1, "traffic").(*trafficHandle)
 				repo := resolveTrafficRepo(l, handle.proxy)
 
-				q := domain.TrafficQuery{Limit: 200}
+				q := domain.TrafficQuery{Limit: defaultTrafficListLimit}
 				if !l.IsNoneOrNil(2) {
 					lua.CheckType(l, 2, lua.TypeTable)
 					l.PushNil()
@@ -395,9 +403,9 @@ func RegisterTrafficType(extension *Runtime, proxy ProxyService) {
 							q.AsOf = &parsed
 						case "limit":
 							lim := int(parseLuaInt64Field(l, -1, 2, "limit"))
-							if lim < 1 || lim > 500 {
+							if lim < 1 || lim > maxTrafficListLimit {
 								l.Pop(2)
-								lua.ArgumentError(l, 2, "limit must be between 1 and 500")
+								lua.ArgumentError(l, 2, fmt.Sprintf("limit must be between 1 and %d", maxTrafficListLimit))
 								return 0
 							}
 							q.Limit = lim

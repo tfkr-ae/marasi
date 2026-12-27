@@ -927,7 +927,7 @@ func (lifecycle *ProjectLifecycle) updateExtensionFromLibrary(ctx context.Contex
 // uninstallExtension uninstalls id from the open project.
 // When deleteData is false (default), it tears down any VM, removes
 // extension-owned scope rules, revokes local activation, strips extension_files
-// and package/legacy code, and marks the row dormant (state = 'removed') while
+// and package code, and marks the row dormant (state = 'removed') while
 // preserving owned Documents.
 // The caller holds project work admission.
 func (lifecycle *ProjectLifecycle) uninstallExtension(ctx context.Context, id uuid.UUID, deleteData bool) (*domain.Extension, extensionEvalState, error) {

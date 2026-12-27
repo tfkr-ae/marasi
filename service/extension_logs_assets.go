@@ -15,10 +15,10 @@ import (
 )
 
 type extensionPackageLogItem struct {
-	Time   time.Time `json:"time"`
-	Level  string    `json:"level"`
-	Source string    `json:"source"`
-	Text   string    `json:"text"`
+	Time   time.Time                     `json:"time"`
+	Level  extensions.ExtensionLogLevel  `json:"level"`
+	Source extensions.ExtensionLogSource `json:"source"`
+	Text   string                        `json:"text"`
 }
 
 type extensionPackageLogs struct {

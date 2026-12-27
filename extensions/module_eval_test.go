@@ -41,7 +41,7 @@ func TestEvaluatePackageModules(t *testing.T) {
 		if len(res.Errors) != 0 {
 			t.Fatalf("\nwanted:\nno errors\ngot:\n%+v", res.Errors)
 		}
-		wantHooks := []string{"request", "response"}
+		wantHooks := []domain.ExtensionHook{"request", "response"}
 		if !slices.Equal(res.Hooks, wantHooks) {
 			t.Fatalf("\nwanted:\nhooks %v\ngot:\n%v", wantHooks, res.Hooks)
 		}
@@ -95,7 +95,7 @@ func TestEvaluatePackageModules(t *testing.T) {
 		if len(res.Errors) != 0 {
 			t.Fatalf("\nwanted:\nno errors\ngot:\n%+v", res.Errors)
 		}
-		wantHooks := []string{"stream_message", "ws_message"}
+		wantHooks := []domain.ExtensionHook{"stream_message", "ws_message"}
 		if !slices.Equal(res.Hooks, wantHooks) {
 			t.Fatalf("\nwanted:\n%v\ngot:\n%v", wantHooks, res.Hooks)
 		}
@@ -306,7 +306,7 @@ func TestValidateExtensionPackage(t *testing.T) {
 		if res.Index == nil {
 			t.Fatal("\nwanted:\ncomputed index\ngot:\nnil")
 		}
-		if !slices.Equal(res.Index.Hooks, []string{"request"}) {
+		if !slices.Equal(res.Index.Hooks, []domain.ExtensionHook{"request"}) {
 			t.Fatalf("\nwanted:\nhooks [request]\ngot:\n%v", res.Index.Hooks)
 		}
 		scan, ok := res.Index.Routes["scan"]

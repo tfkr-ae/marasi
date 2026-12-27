@@ -299,18 +299,29 @@ func TestParseExtensionManifestAndIndex(t *testing.T) {
 		}
 	})
 
-	t.Run("should require index.json when lua modules are present and verify actions routes", func(t *testing.T) {
+	t.Run("should require index.json when lua modules are present, require hooks permission for hooks.lua, and verify actions routes", func(t *testing.T) {
 		manifest := []byte(`{
 			"id": "tfkr/demo",
 			"name": "Demo",
 			"version": "1.0.0",
+			"permissions": ["hooks:read"],
 			"actions": [{"id":"run","label":"Run","on":"pair","route":"scan"}]
 		}`)
 
-		// Missing index.json when hooks.lua is present.
+		// Missing hooks:read/hooks:write when hooks.lua is present.
 		_, err := domain.ValidateExtensionPackageFiles(map[string][]byte{
+			"manifest.json": []byte(`{"id":"tfkr/demo","name":"Demo","version":"1.0.0"}`),
+			"hooks.lua":     []byte(`return { request = function(req) end }`),
+			"index.json":    []byte(`{"hooks":["request"],"routes":{}}`),
+		})
+		if !errors.Is(err, domain.ErrInvalidExtensionManifest) {
+			t.Fatalf("\nwanted:\nErrInvalidExtensionManifest when hooks.lua lacks hooks:read/hooks:write\ngot:\n%v", err)
+		}
+
+		// Missing index.json when hooks.lua is present.
+		_, err = domain.ValidateExtensionPackageFiles(map[string][]byte{
 			"manifest.json": manifest,
-			"hooks.lua":     []byte(`function processRequest(req) end`),
+			"hooks.lua":     []byte(`return { request = function(req) end }`),
 		})
 		if !errors.Is(err, domain.ErrInvalidExtensionIndex) {
 			t.Fatalf("\nwanted:\nErrInvalidExtensionIndex when hooks.lua lacks index.json\ngot:\n%v", err)
@@ -319,7 +330,7 @@ func TestParseExtensionManifestAndIndex(t *testing.T) {
 		// Missing index.json when routes.lua is present.
 		_, err = domain.ValidateExtensionPackageFiles(map[string][]byte{
 			"manifest.json": []byte(`{"id":"tfkr/demo","name":"Demo","version":"1.0.0"}`),
-			"routes.lua":    []byte(`function scan() end`),
+			"routes.lua":    []byte(`return { scan = function() end }`),
 		})
 		if !errors.Is(err, domain.ErrInvalidExtensionIndex) {
 			t.Fatalf("\nwanted:\nErrInvalidExtensionIndex when routes.lua lacks index.json\ngot:\n%v", err)
@@ -328,7 +339,7 @@ func TestParseExtensionManifestAndIndex(t *testing.T) {
 		// Action route missing from index.json.routes.
 		_, err = domain.ValidateExtensionPackageFiles(map[string][]byte{
 			"manifest.json": manifest,
-			"routes.lua":    []byte(`function other() end`),
+			"routes.lua":    []byte(`return { other = function() end }`),
 			"index.json":    []byte(`{"hooks":[],"routes":{"other":{}}}`),
 		})
 		if !errors.Is(err, domain.ErrInvalidExtensionIndex) {
@@ -338,10 +349,10 @@ func TestParseExtensionManifestAndIndex(t *testing.T) {
 		// Valid package with hooks.lua, routes.lua, lib, and matching index.json.
 		pkg, err := domain.ValidateExtensionPackageFiles(map[string][]byte{
 			"manifest.json":  manifest,
-			"hooks.lua":      []byte(`function processRequest(req) end`),
-			"routes.lua":     []byte(`function scan() end`),
+			"hooks.lua":      []byte(`return { request = function(req) end }`),
+			"routes.lua":     []byte(`return { scan = { readonly = true, handler = function() end } }`),
 			"lib/helper.lua": []byte(`return {}`),
-			"index.json":     []byte(`{"hooks":["processRequest"],"routes":{"scan":{"readonly":true}}}`),
+			"index.json":     []byte(`{"hooks":["request"],"routes":{"scan":{"readonly":true}}}`),
 		})
 		if err != nil {
 			t.Fatalf("\nwanted:\nvalid package\ngot:\n%v", err)
@@ -851,19 +862,24 @@ func TestCanonicalHooksActionTargetsAndStructuredIndex(t *testing.T) {
 	t.Parallel()
 
 	t.Run("should expose canonical hook names and action targets", func(t *testing.T) {
-		wantHooks := []string{"request", "response", "ws_message", "stream_message"}
+		wantHooks := []domain.ExtensionHook{
+			domain.ExtensionHookRequest,
+			domain.ExtensionHookResponse,
+			domain.ExtensionHookWSMessage,
+			domain.ExtensionHookStreamMessage,
+		}
 		gotHooks := domain.CanonicalExtensionHooks()
 		if !slices.Equal(gotHooks, wantHooks) {
 			t.Fatalf("\nwanted:\n%v\ngot:\n%v", wantHooks, gotHooks)
 		}
 		for _, h := range wantHooks {
 			if !domain.ValidExtensionHook(h) {
-				t.Errorf("expected %q to be a valid canonical hook", h)
+				t.Errorf("\nwanted:\n%q to be a valid canonical hook\ngot:\nfalse", h)
 			}
 		}
-		for _, bad := range []string{"", "processRequest", "startup", "interceptRequest", "request "} {
+		for _, bad := range []domain.ExtensionHook{"", "processRequest", "startup", "interceptRequest", "request "} {
 			if domain.ValidExtensionHook(bad) {
-				t.Errorf("expected %q to be rejected as non-canonical hook", bad)
+				t.Errorf("\nwanted:\n%q rejected as non-canonical hook\ngot:\ntrue", bad)
 			}
 		}
 
@@ -904,6 +920,7 @@ func TestCanonicalHooksActionTargetsAndStructuredIndex(t *testing.T) {
 
 		for _, bad := range []string{
 			`{"hooks": null}`,
+			`{"hooks": ["processRequest"]}`,
 			`{"routes": null}`,
 			`{"routes": {"list": null}}`,
 			`{"routes": {"list": {"readonly": true, "extra": 1}}}`,

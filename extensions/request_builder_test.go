@@ -46,7 +46,7 @@ return {
 }
 `),
 			Index: &domain.ExtensionIndex{
-				Hooks:  []string{"request"},
+				Hooks:  []domain.ExtensionHook{"request"},
 				Routes: map[string]domain.ExtensionIndexRoute{"try_net": {ReadOnly: false}},
 			},
 			Permissions:        []domain.ExtensionPermission{domain.PermissionHooksRead},
@@ -116,7 +116,7 @@ return {
 }
 `),
 			Index: &domain.ExtensionIndex{
-				Hooks: []string{"request"},
+				Hooks: []domain.ExtensionHook{"request"},
 				Routes: map[string]domain.ExtensionIndexRoute{
 					"ro_builder": {ReadOnly: true},
 					"send_now":   {ReadOnly: false},
@@ -223,7 +223,7 @@ return {
 }
 `),
 			Index: &domain.ExtensionIndex{
-				Hooks: []string{"request"},
+				Hooks: []domain.ExtensionHook{"request"},
 				Routes: map[string]domain.ExtensionIndexRoute{
 					"fire":       {ReadOnly: false},
 					"done_count": {ReadOnly: true},
@@ -341,7 +341,7 @@ return {
 }
 `),
 			Index: &domain.ExtensionIndex{
-				Hooks:  []string{"request"},
+				Hooks:  []domain.ExtensionHook{"request"},
 				Routes: map[string]domain.ExtensionIndexRoute{"boom": {ReadOnly: false}},
 			},
 			Permissions:        []domain.ExtensionPermission{domain.PermissionHooksRead, domain.PermissionNetwork},
@@ -429,7 +429,7 @@ return {
 }
 `),
 			Index: &domain.ExtensionIndex{
-				Hooks:  []string{},
+				Hooks:  []domain.ExtensionHook{},
 				Routes: map[string]domain.ExtensionIndexRoute{"start": {ReadOnly: false}},
 			},
 			Permissions:        []domain.ExtensionPermission{domain.PermissionNetwork},

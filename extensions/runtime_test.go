@@ -15,7 +15,7 @@ import (
 	marasiws "github.com/tfkr-ae/marasi/websocket"
 )
 
-func setupPackagedHooksTest(t *testing.T, hooksLua string, hooks []string, perms []domain.ExtensionPermission) (*Runtime, *mockProxyService) {
+func setupPackagedHooksTest(t *testing.T, hooksLua string, hooks []domain.ExtensionHook, perms []domain.ExtensionPermission) (*Runtime, *mockProxyService) {
 	t.Helper()
 	pkgID := "tfkr/hooks-test"
 	src := hooksLua
@@ -119,7 +119,7 @@ func TestRuntime_CallWebSocketMessageHandler(t *testing.T) {
 			ws_message = function(message)
 				message:set_payload("modified")
 			end,
-		}`, []string{"ws_message"}, []domain.ExtensionPermission{domain.PermissionHooksWrite})
+		}`, []domain.ExtensionHook{"ws_message"}, []domain.ExtensionPermission{domain.PermissionHooksWrite})
 		message := &marasiws.Message{}
 
 		if err := ext.CallWebSocketMessageHandler(message); err != nil {
@@ -131,7 +131,7 @@ func TestRuntime_CallWebSocketMessageHandler(t *testing.T) {
 	})
 
 	t.Run("should return nil when ws_message is not exported", func(t *testing.T) {
-		ext, _ := setupPackagedHooksTest(t, `return {}`, []string{}, []domain.ExtensionPermission{domain.PermissionHooksRead})
+		ext, _ := setupPackagedHooksTest(t, `return {}`, []domain.ExtensionHook{}, []domain.ExtensionPermission{domain.PermissionHooksRead})
 
 		if err := ext.CallWebSocketMessageHandler(&marasiws.Message{}); err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
@@ -143,7 +143,7 @@ func TestRuntime_CallWebSocketMessageHandler(t *testing.T) {
 			ws_message = function(message)
 				error("forced error")
 			end,
-		}`, []string{"ws_message"}, []domain.ExtensionPermission{domain.PermissionHooksRead})
+		}`, []domain.ExtensionHook{"ws_message"}, []domain.ExtensionPermission{domain.PermissionHooksRead})
 
 		if err := ext.CallWebSocketMessageHandler(&marasiws.Message{}); err == nil {
 			t.Fatalf("\nwanted:\nerror\ngot:\nnil")
@@ -157,7 +157,7 @@ func TestRuntime_CallRequestHandler(t *testing.T) {
 			request = function(req)
 				print("request executed")
 			end,
-		}`, []string{"request"}, []domain.ExtensionPermission{domain.PermissionHooksRead})
+		}`, []domain.ExtensionHook{"request"}, []domain.ExtensionPermission{domain.PermissionHooksRead})
 		req, _ := http.NewRequest("GET", "https://marasi.app", nil)
 
 		if err := ext.CallRequestHandler(&Request{Request: req}); err != nil {
@@ -175,7 +175,7 @@ func TestRuntime_CallRequestHandler(t *testing.T) {
 			request = function(req)
 				error("forced error")
 			end,
-		}`, []string{"request"}, []domain.ExtensionPermission{domain.PermissionHooksRead})
+		}`, []domain.ExtensionHook{"request"}, []domain.ExtensionPermission{domain.PermissionHooksRead})
 		req, _ := http.NewRequest("GET", "https://marasi.app", nil)
 
 		if err := ext.CallRequestHandler(&Request{Request: req}); err == nil {
@@ -190,7 +190,7 @@ func TestRuntime_CallResponseHandler(t *testing.T) {
 			response = function(res)
 				print("response executed")
 			end,
-		}`, []string{"response"}, []domain.ExtensionPermission{domain.PermissionHooksRead})
+		}`, []domain.ExtensionHook{"response"}, []domain.ExtensionPermission{domain.PermissionHooksRead})
 
 		if err := ext.CallResponseHandler(&http.Response{}); err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
@@ -207,7 +207,7 @@ func TestRuntime_CallResponseHandler(t *testing.T) {
 			response = function(res)
 				error("forced error")
 			end,
-		}`, []string{"response"}, []domain.ExtensionPermission{domain.PermissionHooksRead})
+		}`, []domain.ExtensionHook{"response"}, []domain.ExtensionPermission{domain.PermissionHooksRead})
 
 		if err := ext.CallResponseHandler(&http.Response{}); err == nil {
 			t.Fatalf("\nwanted:\nerror\ngot:\nnil")

@@ -402,7 +402,7 @@ func TestExtensionCommandLifecycle(t *testing.T) {
 
 	stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "install", "--file", pkgFile, "--json")
 	if err != nil || stderr != "" {
-		t.Fatalf("installing extension: stdout %q stderr %q err %v", stdout, stderr, err)
+		t.Fatalf("\nwanted:\nsuccessful extension install with empty stderr\ngot:\nstdout=%q stderr=%q err=%v", stdout, stderr, err)
 	}
 	var installed struct {
 		ID        string `json:"id"`
@@ -413,13 +413,13 @@ func TestExtensionCommandLifecycle(t *testing.T) {
 		t.Fatalf("decoding install response: %v", err)
 	}
 	if installed.ID == "" || installed.PackageID != "tfkr/cli-test" || installed.Status != "untrusted" {
-		t.Fatalf("wanted untrusted tfkr/cli-test installation, got %#v", installed)
+		t.Fatalf("\nwanted:\nuntrusted tfkr/cli-test installation\ngot:\n%#v", installed)
 	}
 	extID := installed.ID
 
 	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "list")
 	if err != nil || stderr != "" || !strings.Contains(stdout, extID) || !strings.Contains(stdout, "tfkr/cli-test") || !strings.Contains(stdout, "untrusted") {
-		t.Fatalf("listing untrusted extension: stdout %q stderr %q err %v", stdout, stderr, err)
+		t.Fatalf("\nwanted:\nextension list containing %s, tfkr/cli-test, untrusted\ngot:\nstdout=%q stderr=%q err=%v", extID, stdout, stderr, err)
 	}
 
 	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "call", extID, "echo", "--input", `{"msg":"nope"}`, "--json")
@@ -427,22 +427,22 @@ func TestExtensionCommandLifecycle(t *testing.T) {
 
 	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "approve", extID)
 	if err != nil || stdout != "" || stderr != "extension "+extID+" approved\n" {
-		t.Fatalf("approving extension: stdout %q stderr %q err %v", stdout, stderr, err)
+		t.Fatalf("\nwanted:\nempty stdout, stderr %q, nil err\ngot:\nstdout=%q stderr=%q err=%v", "extension "+extID+" approved\n", stdout, stderr, err)
 	}
 
 	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "get", extID)
 	if err != nil || stderr != "" || !strings.Contains(stdout, "status: enabled\n") || !strings.Contains(stdout, "routes: echo\n") {
-		t.Fatalf("getting approved extension: stdout %q stderr %q err %v", stdout, stderr, err)
+		t.Fatalf("\nwanted:\nstatus: enabled and routes: echo\ngot:\nstdout=%q stderr=%q err=%v", stdout, stderr, err)
 	}
 
 	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "call", extID, "echo", "--input", `{"msg":"from-cli"}`)
 	if err != nil || stderr != "" || strings.TrimSpace(stdout) != `{"echo":"from-cli"}` {
-		t.Fatalf("calling extension route: stdout %q stderr %q err %v", stdout, stderr, err)
+		t.Fatalf("\nwanted:\n{\"echo\":\"from-cli\"}\ngot:\nstdout=%q stderr=%q err=%v", stdout, stderr, err)
 	}
 
 	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "logs", extID)
 	if err != nil || stderr != "" || !strings.Contains(stdout, "info [print] called:from-cli") {
-		t.Fatalf("listing extension logs: stdout %q stderr %q err %v", stdout, stderr, err)
+		t.Fatalf("\nwanted:\nlog line containing info [print] called:from-cli\ngot:\nstdout=%q stderr=%q err=%v", stdout, stderr, err)
 	}
 
 	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "call", extID, "missing", "--json")
@@ -450,23 +450,23 @@ func TestExtensionCommandLifecycle(t *testing.T) {
 
 	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "disable", extID)
 	if err != nil || stdout != "" || stderr != "extension "+extID+" disabled\n" {
-		t.Fatalf("disabling extension: stdout %q stderr %q err %v", stdout, stderr, err)
+		t.Fatalf("\nwanted:\nempty stdout, stderr %q, nil err\ngot:\nstdout=%q stderr=%q err=%v", "extension "+extID+" disabled\n", stdout, stderr, err)
 	}
 	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "call", extID, "echo", "--input", `{"msg":"off"}`, "--json")
 	assertJSONCommandError(t, stdout, stderr, err, "calling extension: extension_disabled")
 
 	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "enable", extID, "--json")
 	if err != nil || stderr != "" {
-		t.Fatalf("enabling extension: stdout %q stderr %q err %v", stdout, stderr, err)
+		t.Fatalf("\nwanted:\nsuccessful enable with empty stderr\ngot:\nstdout=%q stderr=%q err=%v", stdout, stderr, err)
 	}
 	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "call", extID, "echo", "--input", `{"msg":"back"}`)
 	if err != nil || stderr != "" || strings.TrimSpace(stdout) != `{"echo":"back"}` {
-		t.Fatalf("calling re-enabled extension: stdout %q stderr %q err %v", stdout, stderr, err)
+		t.Fatalf("\nwanted:\n{\"echo\":\"back\"}\ngot:\nstdout=%q stderr=%q err=%v", stdout, stderr, err)
 	}
 
 	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "remove", extID, "--delete-data")
 	if err != nil || stdout != "" || stderr != "extension "+extID+" removed\n" {
-		t.Fatalf("removing extension: stdout %q stderr %q err %v", stdout, stderr, err)
+		t.Fatalf("\nwanted:\nempty stdout, stderr %q, nil err\ngot:\nstdout=%q stderr=%q err=%v", "extension "+extID+" removed\n", stdout, stderr, err)
 	}
 	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "get", extID, "--json")
 	assertJSONCommandError(t, stdout, stderr, err, "getting extension: not_found")

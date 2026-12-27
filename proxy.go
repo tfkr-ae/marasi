@@ -809,7 +809,11 @@ var _ statisticsRefresher = RepositoryProvider(nil)
 // repository's planner statistics. It returns once the channel is closed, or
 // Close stops it, and every item sent before is written.
 func (proxy *Proxy) WriteToDB() {
+	proxy.dbWriterStarted.Store(true)
 	defer proxy.dbWriterDoneOnce.Do(func() {
+		if proxy.dbWriterStop != nil {
+			proxy.dbWriterStopOnce.Do(func() { close(proxy.dbWriterStop) })
+		}
 		if proxy.dbWriterDone != nil {
 			close(proxy.dbWriterDone)
 		}
@@ -1048,6 +1052,21 @@ func (proxy *Proxy) stopDBWriter() {
 	}
 	proxy.dbWriterStopOnce.Do(func() { close(proxy.dbWriterStop) })
 	<-proxy.dbWriterDone
+}
+
+// DBWriterRunning reports whether the background WriteToDB loop is active.
+func (proxy *Proxy) DBWriterRunning() bool {
+	if proxy == nil || !proxy.dbWriterStarted.Load() {
+		return false
+	}
+	if proxy.dbWriterStop != nil {
+		select {
+		case <-proxy.dbWriterStop:
+			return false
+		default:
+		}
+	}
+	return true
 }
 
 // WriteLog creates a new log entry and sends it to the DBWriteChannel.

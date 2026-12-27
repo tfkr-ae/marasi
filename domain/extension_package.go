@@ -219,18 +219,21 @@ func ValidExtensionActionTarget(target ExtensionActionTarget) bool {
 	}
 }
 
+// ExtensionHook names one canonical proxy hook exported by hooks.lua.
+type ExtensionHook string
+
 // Canonical hook names exported by an extension package's hooks.lua module.
 const (
-	ExtensionHookRequest       = "request"
-	ExtensionHookResponse      = "response"
-	ExtensionHookWSMessage     = "ws_message"
-	ExtensionHookStreamMessage = "stream_message"
+	ExtensionHookRequest       ExtensionHook = "request"
+	ExtensionHookResponse      ExtensionHook = "response"
+	ExtensionHookWSMessage     ExtensionHook = "ws_message"
+	ExtensionHookStreamMessage ExtensionHook = "stream_message"
 )
 
 // CanonicalExtensionHooks returns a fresh copy of the canonical hook names
 // supported in extension packages.
-func CanonicalExtensionHooks() []string {
-	return []string{
+func CanonicalExtensionHooks() []ExtensionHook {
+	return []ExtensionHook{
 		ExtensionHookRequest,
 		ExtensionHookResponse,
 		ExtensionHookWSMessage,
@@ -239,7 +242,7 @@ func CanonicalExtensionHooks() []string {
 }
 
 // ValidExtensionHook reports whether name is one of the canonical extension hook names.
-func ValidExtensionHook(name string) bool {
+func ValidExtensionHook(name ExtensionHook) bool {
 	switch name {
 	case ExtensionHookRequest,
 		ExtensionHookResponse,
@@ -411,6 +414,16 @@ func (m ExtensionManifest) SortedPermissions() []ExtensionPermission {
 	return out
 }
 
+// HasHookPermission reports whether m declares hooks:read or hooks:write.
+func (m ExtensionManifest) HasHookPermission() bool {
+	for _, perm := range m.Permissions {
+		if perm == PermissionHooksRead || perm == PermissionHooksWrite {
+			return true
+		}
+	}
+	return false
+}
+
 // ExtensionIndexRoute describes one exported extension route in index.json.
 type ExtensionIndexRoute struct {
 	ReadOnly    bool   `json:"readonly"`
@@ -419,7 +432,7 @@ type ExtensionIndexRoute struct {
 
 // ExtensionIndex is the validated content of index.json in an extension package.
 type ExtensionIndex struct {
-	Hooks  []string                       `json:"hooks"`
+	Hooks  []ExtensionHook                `json:"hooks"`
 	Routes map[string]ExtensionIndexRoute `json:"routes"`
 }
 
@@ -552,6 +565,11 @@ func ExtensionManifestSchema() map[string]any {
 // ExtensionIndexSchema returns a valid JSON Schema (draft 2020-12) describing
 // an extension package's index.json.
 func ExtensionIndexSchema() map[string]any {
+	hooks := CanonicalExtensionHooks()
+	hookEnum := make([]string, len(hooks))
+	for i, h := range hooks {
+		hookEnum[i] = string(h)
+	}
 	return map[string]any{
 		"$schema":              "https://json-schema.org/draft/2020-12/schema",
 		"$id":                  "https://marasi.app/schemas/extension-index.schema.json",
@@ -564,7 +582,7 @@ func ExtensionIndexSchema() map[string]any {
 				"uniqueItems": true,
 				"items": map[string]any{
 					"type": "string",
-					"enum": CanonicalExtensionHooks(),
+					"enum": hookEnum,
 				},
 			},
 			"routes": map[string]any{
@@ -744,6 +762,9 @@ func (b *packageDigestBuilder) finalize() (string, error) {
 }
 
 func validatePackageIndexAndActions(manifest ExtensionManifest, hasHooks, hasRoutes, hasIndex bool, indexRaw []byte) (*ExtensionIndex, error) {
+	if hasHooks && !manifest.HasHookPermission() {
+		return nil, fmt.Errorf("%w: packages shipping hooks.lua must declare hooks:read or hooks:write in manifest.json permissions", ErrInvalidExtensionManifest)
+	}
 	if (hasHooks || hasRoutes) && !hasIndex {
 		return nil, fmt.Errorf("%w: index.json is required when hooks.lua or routes.lua is present", ErrInvalidExtensionIndex)
 	}
@@ -891,7 +912,7 @@ func ParseExtensionIndex(raw []byte) (ExtensionIndex, error) {
 		return ExtensionIndex{}, fmt.Errorf("%w: decoding index: %v", ErrInvalidExtensionIndex, err)
 	}
 	idx := ExtensionIndex{
-		Hooks:  []string{},
+		Hooks:  []ExtensionHook{},
 		Routes: map[string]ExtensionIndexRoute{},
 	}
 	if len(rawIdx.Hooks) > 0 {
@@ -899,20 +920,26 @@ func ParseExtensionIndex(raw []byte) (ExtensionIndex, error) {
 		if len(trimmed) == 0 || trimmed[0] != '[' {
 			return ExtensionIndex{}, fmt.Errorf("%w: hooks must be a JSON array", ErrInvalidExtensionIndex)
 		}
-		var hooks []string
-		if err := decodeStrictJSONBytes(trimmed, &hooks); err != nil {
+		var rawHooks []string
+		if err := decodeStrictJSONBytes(trimmed, &rawHooks); err != nil {
 			return ExtensionIndex{}, fmt.Errorf("%w: decoding hooks: %v", ErrInvalidExtensionIndex, err)
 		}
-		seenHooks := make(map[string]struct{}, len(hooks))
-		for _, hook := range hooks {
-			trimmedHook := strings.TrimSpace(hook)
-			if trimmedHook == "" || trimmedHook != hook {
+		seenHooks := make(map[ExtensionHook]struct{}, len(rawHooks))
+		hooks := make([]ExtensionHook, 0, len(rawHooks))
+		for _, rawHook := range rawHooks {
+			trimmedHook := strings.TrimSpace(rawHook)
+			if trimmedHook == "" || trimmedHook != rawHook {
 				return ExtensionIndex{}, fmt.Errorf("%w: hook name must be non-empty and trimmed", ErrInvalidExtensionIndex)
 			}
+			hook := ExtensionHook(rawHook)
+			if !ValidExtensionHook(hook) {
+				return ExtensionIndex{}, fmt.Errorf("%w: unknown hook %q", ErrInvalidExtensionIndex, rawHook)
+			}
 			if _, dup := seenHooks[hook]; dup {
-				return ExtensionIndex{}, fmt.Errorf("%w: duplicate hook %q", ErrInvalidExtensionIndex, hook)
+				return ExtensionIndex{}, fmt.Errorf("%w: duplicate hook %q", ErrInvalidExtensionIndex, rawHook)
 			}
 			seenHooks[hook] = struct{}{}
+			hooks = append(hooks, hook)
 		}
 		idx.Hooks = hooks
 	}

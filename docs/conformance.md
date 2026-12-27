@@ -38,7 +38,7 @@ Each run generates an ephemeral harness CA in memory without writing its key to 
 - `checkpoint-forward`: global Checkpoint with an auto-resolver forwarding each item unchanged.
 - `checkpoint-edit`: global Checkpoint forwarding each item as an edit with the same bytes.
 - `checkpoint-edit-named` (`grpc-client` and `connect-client` only): the tester's own `.proto` files are added as a protobuf schema, then each protobuf stream message is forwarded as its named form (or protoscope where it falls back) with a newline added, so Marasi re-encodes it from the schema. Other items are forwarded as in `checkpoint-edit`. The run fails if no message was forwarded in its named form.
-- `extension`: a workshop hook setting each payload or body to itself (`processWebSocketMessage`, `processRequest`/`processResponse`, `processStreamMessage`).
+- `extension`: a minimal packaged extension whose `hooks.lua` sets each payload or body to itself (`ws_message`, `request`/`response`, `stream_message`).
 
 Make variables narrow a run:
 

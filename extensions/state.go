@@ -125,7 +125,7 @@ func (s *ExtensionState) SetRaw(key string, valJSON []byte) error {
 func (s *ExtensionState) SetValue(key string, value any) error {
 	raw, err := marshalJSONNoEscape(value)
 	if err != nil {
-		return fmt.Errorf("non-JSON state value: %w", err)
+		return fmt.Errorf("encoding state value: %w", err)
 	}
 	return s.SetRaw(key, raw)
 }

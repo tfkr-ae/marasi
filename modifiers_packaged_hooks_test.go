@@ -17,7 +17,7 @@ import (
 	marasiws "github.com/tfkr-ae/marasi/websocket"
 )
 
-func newPackagedHooksTestProxy(t *testing.T, pkgID, hooksLua string, hooks []string, granted []domain.ExtensionPermission) (*Proxy, *extensions.Runtime, func() []*domain.Log) {
+func newPackagedHooksTestProxy(t *testing.T, pkgID, hooksLua string, hooks []domain.ExtensionHook, granted []domain.ExtensionPermission) (*Proxy, *extensions.Runtime, func() []*domain.Log) {
 	t.Helper()
 	var (
 		mu   sync.Mutex
@@ -76,7 +76,7 @@ func newPackagedHooksTestProxy(t *testing.T, pkgID, hooksLua string, hooks []str
 func TestPackagedHooks_TimeoutAndInterruptSemantics(t *testing.T) {
 	t.Parallel()
 
-	allHooks := []string{"request", "response", "stream_message", "ws_message"}
+	allHooks := []domain.ExtensionHook{"request", "response", "stream_message", "ws_message"}
 
 	t.Run("should fail open and log alert on timeout when holding only hooks:read", func(t *testing.T) {
 		hooksLua := `
@@ -212,7 +212,7 @@ return {
 	end,
 }
 `
-				proxy, rt, _ := newPackagedHooksTestProxy(t, "tfkr/cancel-test", hooksLua, []string{"request"}, []domain.ExtensionPermission{tc.perm})
+				proxy, rt, _ := newPackagedHooksTestProxy(t, "tfkr/cancel-test", hooksLua, []domain.ExtensionHook{"request"}, []domain.ExtensionPermission{tc.perm})
 				entered := make(chan struct{})
 				var once sync.Once
 				rt.OnLog = func(extensions.ExtensionLog) error {

@@ -17,7 +17,7 @@ import (
 	marasiws "github.com/tfkr-ae/marasi/websocket"
 )
 
-func prepareHooksTestRuntime(t *testing.T, pkgID string, hooksLua string, hooks []string, granted []domain.ExtensionPermission) (*Runtime, *mockProxyService) {
+func prepareHooksTestRuntime(t *testing.T, pkgID string, hooksLua string, hooks []domain.ExtensionHook, granted []domain.ExtensionPermission) (*Runtime, *mockProxyService) {
 	t.Helper()
 	rt, proxy := newPackagedTestRuntime(t, pkgID)
 	rt.Data.Name = "Display Name Different From Package ID"
@@ -70,7 +70,7 @@ return {
 	end,
 }
 `
-		rt, _ := prepareHooksTestRuntime(t, "tfkr/hooks-ban", hooksLua, []string{"request"}, []domain.ExtensionPermission{
+		rt, _ := prepareHooksTestRuntime(t, "tfkr/hooks-ban", hooksLua, []domain.ExtensionHook{"request"}, []domain.ExtensionPermission{
 			domain.PermissionHooksWrite,
 			domain.PermissionScopeRead,
 			domain.PermissionScopeWrite,
@@ -185,7 +185,7 @@ return {
 	end,
 }
 `
-		rt, _ := prepareHooksTestRuntime(t, "tfkr/passive-reader", hooksLua, []string{"request", "response", "stream_message", "ws_message"}, []domain.ExtensionPermission{
+		rt, _ := prepareHooksTestRuntime(t, "tfkr/passive-reader", hooksLua, []domain.ExtensionHook{"request", "response", "stream_message", "ws_message"}, []domain.ExtensionPermission{
 			domain.PermissionHooksRead,
 		})
 
@@ -293,7 +293,7 @@ return {
 	end,
 }
 `
-		rt, _ := prepareHooksTestRuntime(t, "tfkr/active-writer", hooksLua, []string{"request", "response", "stream_message", "ws_message"}, []domain.ExtensionPermission{
+		rt, _ := prepareHooksTestRuntime(t, "tfkr/active-writer", hooksLua, []domain.ExtensionHook{"request", "response", "stream_message", "ws_message"}, []domain.ExtensionPermission{
 			domain.PermissionHooksWrite, // intentionally ONLY hooks:write (implies hooks:read)
 		})
 
@@ -443,7 +443,7 @@ return {
 	end,
 }
 `
-		rt, _ := prepareHooksTestRuntime(t, "tfkr/handle-revoke", hooksLua, []string{"request", "response", "stream_message", "ws_message"}, []domain.ExtensionPermission{
+		rt, _ := prepareHooksTestRuntime(t, "tfkr/handle-revoke", hooksLua, []domain.ExtensionHook{"request", "response", "stream_message", "ws_message"}, []domain.ExtensionPermission{
 			domain.PermissionHooksWrite,
 			domain.PermissionScopeRead,
 			domain.PermissionNetwork,
@@ -512,7 +512,7 @@ return {
 	end,
 }
 `
-		rt, proxy := prepareHooksTestRuntime(t, "tfkr/async-revoke", hooksLua, []string{"request"}, []domain.ExtensionPermission{
+		rt, proxy := prepareHooksTestRuntime(t, "tfkr/async-revoke", hooksLua, []domain.ExtensionHook{"request"}, []domain.ExtensionPermission{
 			domain.PermissionHooksRead,
 			domain.PermissionNetwork,
 		})
@@ -583,7 +583,7 @@ return {
 	end,
 }
 `
-		rt, _ := prepareHooksTestRuntime(t, "tfkr/highlighter", hooksLua, []string{"request", "response"}, []domain.ExtensionPermission{
+		rt, _ := prepareHooksTestRuntime(t, "tfkr/highlighter", hooksLua, []domain.ExtensionHook{"request", "response"}, []domain.ExtensionPermission{
 			domain.PermissionHooksRead,
 		})
 

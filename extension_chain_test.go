@@ -15,7 +15,7 @@ import (
 	marasiws "github.com/tfkr-ae/marasi/websocket"
 )
 
-func preparePackagedHookExt(t *testing.T, pkgID string, hooks []string, hooksLua string, perms []domain.ExtensionPermission) (*extensions.Runtime, uuid.UUID) {
+func preparePackagedHookExt(t *testing.T, pkgID string, hooks []domain.ExtensionHook, hooksLua string, perms []domain.ExtensionPermission) (*extensions.Runtime, uuid.UUID) {
 	t.Helper()
 	id := uuid.New()
 	pkg := pkgID
@@ -158,7 +158,7 @@ return {
 }
 `
 		}
-		allHooks := []string{"request", "response", "stream_message", "ws_message"}
+		allHooks := []domain.ExtensionHook{"request", "response", "stream_message", "ws_message"}
 		perms := []domain.ExtensionPermission{domain.PermissionHooksWrite}
 
 		extA, idA := preparePackagedHookExt(t, "tfkr/ext-a", allHooks, mkHooks("A"), perms)

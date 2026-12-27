@@ -115,7 +115,7 @@ return {
 			PackageID: pkgID,
 			RoutesLua: &routesSrc,
 			Index: &domain.ExtensionIndex{
-				Hooks: []string{},
+				Hooks: []domain.ExtensionHook{},
 				Routes: map[string]domain.ExtensionIndexRoute{
 					"emit_ok":      {},
 					"emit_exact":   {},
@@ -208,7 +208,7 @@ return {
 			HooksLua:  &hooksSrc,
 			RoutesLua: &routesSrc,
 			Index: &domain.ExtensionIndex{
-				Hooks: []string{"request", "response", "stream_message", "ws_message"},
+				Hooks: []domain.ExtensionHook{"request", "response", "stream_message", "ws_message"},
 				Routes: map[string]domain.ExtensionIndexRoute{
 					"print_only":      {},
 					"fail_runtime":    {},
@@ -260,8 +260,8 @@ return {
 		}
 
 		want := []struct {
-			level  string
-			source string
+			level  ExtensionLogLevel
+			source ExtensionLogSource
 			substr string
 		}{
 			{ExtensionLogLevelInfo, ExtensionLogSourcePrint, "hello from route"},
