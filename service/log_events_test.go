@@ -303,8 +303,8 @@ func TestExtensionLogEvents(t *testing.T) {
 				"name":       "printer",
 				"package_id": "tfkr/printer",
 				"time":       entry.Time.Format(time.RFC3339Nano),
-				"level":      extensions.ExtensionLogLevelInfo,
-				"source":     extensions.ExtensionLogSourcePrint,
+				"level":      string(extensions.ExtensionLogLevelInfo),
+				"source":     string(extensions.ExtensionLogSourcePrint),
 				"text":       entry.Text,
 			}
 			frame := readStreamFrame(t, reader)

@@ -269,3 +269,18 @@ func AppendExtensionChain(chain []uuid.UUID, id uuid.UUID) []uuid.UUID {
 	}
 	return out
 }
+
+// NormalizeExtensionChain returns a detached copy of chain reconciled with id:
+// if id is non-nil and not yet in chain it is appended; if id is uuid.Nil and
+// chain is non-empty, the last UUID in chain becomes id.
+func NormalizeExtensionChain(id uuid.UUID, chain []uuid.UUID) (uuid.UUID, []uuid.UUID) {
+	out := slices.Clone(chain)
+	if id != uuid.Nil {
+		if !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	} else if len(out) > 0 {
+		id = out[len(out)-1]
+	}
+	return id, out
+}

@@ -17,7 +17,7 @@ type extensionContractResponse struct {
 	APILevel       int                              `json:"api_level"`
 	Permissions    []domain.ExtensionPermissionInfo `json:"permissions"`
 	ActionTargets  []domain.ExtensionActionTarget   `json:"action_targets"`
-	Hooks          []string                         `json:"hooks"`
+	Hooks          []domain.ExtensionHook           `json:"hooks"`
 	ManifestSchema map[string]any                   `json:"manifest_schema"`
 	IndexSchema    map[string]any                   `json:"index_schema"`
 	LuaAPI         extensions.APIReference          `json:"lua_api"`
@@ -183,7 +183,7 @@ func decodeValidateFilesJSON(w http.ResponseWriter, body io.Reader) (map[string]
 	dec := json.NewDecoder(limited)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
-		return nil, fmt.Errorf("invalid JSON validation request: %w", err)
+		return nil, fmt.Errorf("decoding JSON validation request: %w", err)
 	}
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		return nil, errors.New("trailing data after JSON validation request")

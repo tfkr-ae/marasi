@@ -12,10 +12,10 @@ import (
 // hooks documents every canonical hooks.lua export the proxy calls on an
 // enabled packaged extension.
 var hooks = []Entry{
-	{Name: domain.ExtensionHookRequest, Signature: "(request: req)", Summary: "Exported from hooks.lua and called for each in-scope request before it is sent upstream. Read-only inspection and own-pair metadata/highlight annotations require hooks:read; wire mutations, request:drop(), and request:skip() require hooks:write.", VM: VMHooks, Permission: domain.PermissionHooksRead},
-	{Name: domain.ExtensionHookResponse, Signature: "(response: res)", Summary: "Exported from hooks.lua and called for each response to an in-scope request before it reaches the client. Read-only inspection and own-pair metadata/highlight annotations require hooks:read; wire mutations, response:drop(), and response:skip() require hooks:write.", VM: VMHooks, Permission: domain.PermissionHooksRead},
-	{Name: domain.ExtensionHookWSMessage, Signature: "(message: wsmsg)", Summary: "Exported from hooks.lua and called for each WebSocket message in either direction. Read-only inspection and metadata require hooks:read; wire mutations, message:drop(), and message:skip() require hooks:write.", VM: VMHooks, Permission: domain.PermissionHooksRead},
-	{Name: domain.ExtensionHookStreamMessage, Signature: "(message: streammsg)", Summary: "Exported from hooks.lua and called for each stream message of a streamed pair, such as each gRPC message, in either direction before it is forwarded. Read-only inspection and metadata require hooks:read; wire mutations, message:drop(), and message:skip() require hooks:write.", VM: VMHooks, Permission: domain.PermissionHooksRead},
+	{Name: string(domain.ExtensionHookRequest), Signature: "(request: req)", Summary: "Exported from hooks.lua and called for each in-scope request before it is sent upstream. Read-only inspection and own-pair metadata/highlight annotations require hooks:read; wire mutations, request:drop(), and request:skip() require hooks:write.", VM: VMHooks, Permission: domain.PermissionHooksRead},
+	{Name: string(domain.ExtensionHookResponse), Signature: "(response: res)", Summary: "Exported from hooks.lua and called for each response to an in-scope request before it reaches the client. Read-only inspection and own-pair metadata/highlight annotations require hooks:read; wire mutations, response:drop(), and response:skip() require hooks:write.", VM: VMHooks, Permission: domain.PermissionHooksRead},
+	{Name: string(domain.ExtensionHookWSMessage), Signature: "(message: wsmsg)", Summary: "Exported from hooks.lua and called for each WebSocket message in either direction. Read-only inspection and metadata require hooks:read; wire mutations, message:drop(), and message:skip() require hooks:write.", VM: VMHooks, Permission: domain.PermissionHooksRead},
+	{Name: string(domain.ExtensionHookStreamMessage), Signature: "(message: streammsg)", Summary: "Exported from hooks.lua and called for each stream message of a streamed pair, such as each gRPC message, in either direction before it is forwarded. Read-only inspection and metadata require hooks:read; wire mutations, message:drop(), and message:skip() require hooks:write.", VM: VMHooks, Permission: domain.PermissionHooksRead},
 }
 
 // Effect classifies the side-effect class of a host Lua API function.
@@ -143,7 +143,7 @@ type Type struct {
 
 // APIReference documents what an extension's Lua can call.
 type APIReference struct {
-	// Hooks are the global functions the proxy calls when an extension defines them.
+	// Hooks are the functions exported from hooks.lua that the proxy calls on in-scope traffic.
 	Hooks []Entry `json:"hooks"`
 	// Globals are the non-library globals Marasi adds.
 	Globals []Entry `json:"globals"`
@@ -164,7 +164,7 @@ var Reference = sync.OnceValue(func() APIReference {
 	// Registration only stores the proxy in closures, so a nil proxy is safe
 	// in a runtime that never runs Lua.
 	extension := &Runtime{Data: &domain.Extension{}, regState: lua.NewState(), reference: &ref}
-	registerPackagedAPI(extension, nil, nil)
+	registerPackagedAPI(extension, nil)
 
 	bare := lua.NewState()
 	openStandardLibraries(bare)
@@ -195,10 +195,10 @@ func openStandardLibraries(l *lua.State) {
 	}
 }
 
-// registerPackagedAPI adds Marasi's packaged Dual-VM types and libraries to vm's
-// state. It exposes read-only marasi.id() and enforces APIFunction.Effect for
-// readonly routes.
-func registerPackagedAPI(extension *Runtime, _ *vmInstance, proxy ProxyService) {
+// registerPackagedAPI adds Marasi's packaged Dual-VM types and libraries to the
+// runtime's registration state. It exposes read-only marasi.id() and enforces
+// APIFunction.Effect for readonly routes.
+func registerPackagedAPI(extension *Runtime, proxy ProxyService) {
 	registerJSONSentinelMetatables(extension.regLuaState())
 	RegisterCustomPrint(extension)
 	RegisterRequestType(extension)
@@ -272,6 +272,20 @@ func (extension *Runtime) newLibrary(path string, functions []APIFunction) {
 	if extension.reference != nil {
 		extension.reference.Libraries = append(extension.reference.Libraries, Library{Name: path, Functions: entries(functions)})
 	}
+}
+
+func (extension *Runtime) recordLibraryEntry(path string, entry Entry) {
+	if extension.reference == nil {
+		return
+	}
+	for i := range extension.reference.Libraries {
+		if extension.reference.Libraries[i].Name == path {
+			extension.reference.Libraries[i].Functions = append(extension.reference.Libraries[i].Functions, entry)
+			sortEntries(extension.reference.Libraries[i].Functions)
+			return
+		}
+	}
+	extension.reference.Libraries = append(extension.reference.Libraries, Library{Name: path, Functions: []Entry{entry}})
 }
 
 func (extension *Runtime) recordGlobal(entry Entry) {

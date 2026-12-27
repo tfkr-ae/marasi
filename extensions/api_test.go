@@ -32,7 +32,7 @@ func TestReferenceMatchesLiveState(t *testing.T) {
 		PackageID: pkgID,
 		RoutesLua: &routesLua,
 		Index: &domain.ExtensionIndex{
-			Hooks:  []string{},
+			Hooks:  []domain.ExtensionHook{},
 			Routes: map[string]domain.ExtensionIndexRoute{"noop": {}},
 		},
 	}); err != nil {
@@ -162,6 +162,12 @@ func TestReferenceEntriesAreDescribed(t *testing.T) {
 	}
 	for _, library := range ref.Libraries {
 		for _, function := range library.Functions {
+			if function.Signature == "" {
+				if strings.TrimSpace(function.Summary) == "" {
+					t.Errorf("\nwanted:\na summary for %s.%s\ngot:\nnone", library.Name, function.Name)
+				}
+				continue
+			}
 			check(library.Name+":"+function.Name, function)
 		}
 	}
@@ -295,7 +301,7 @@ func walkLibrary(l *lua.State, path string, found map[string]bool) {
 	for l.Next(-2) {
 		name, _ := l.ToString(-2)
 		switch {
-		case l.IsGoFunction(-1):
+		case l.IsGoFunction(-1), l.IsUserData(-1):
 			found[path+":"+name] = true
 		case l.IsTable(-1):
 			walkLibrary(l, path+"."+name, found)

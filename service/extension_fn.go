@@ -2,13 +2,13 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"time"
 
 	"github.com/google/uuid"
@@ -175,12 +175,22 @@ func writeExtensionFnError(w http.ResponseWriter, r *http.Request, proxy *marasi
 		writeRefusal(w, r, routeErr.Status, routeErr.Code, routeErr.Message)
 		return
 	}
-	recordExtensionRouteProxyLog(proxy, id, routeName, err)
+	if !(errors.Is(err, context.Canceled) && r.Context().Err() != nil) {
+		recordExtensionRouteProxyLog(proxy, id, routeName, err)
+	}
 	writeLuaRefusal(w, r, err)
 }
 
 func recordExtensionRouteProxyLog(proxy *marasi.Proxy, id uuid.UUID, routeName string, err error) {
-	if proxy == nil || proxy.LogRepo == nil {
+	if proxy == nil {
+		return
+	}
+	msg := fmt.Sprintf("Running route %s : %s", routeName, err.Error())
+	if proxy.DBWriterRunning() {
+		_ = proxy.WriteLog("ERROR", msg, core.LogWithExtensionID(id))
+		return
+	}
+	if proxy.LogRepo == nil {
 		return
 	}
 	logID, idErr := uuid.NewV7()
@@ -190,37 +200,13 @@ func recordExtensionRouteProxyLog(proxy *marasi.Proxy, id uuid.UUID, routeName s
 	entry := &domain.Log{
 		ID:        logID,
 		Level:     "ERROR",
-		Message:   fmt.Sprintf("Running route %s : %s", routeName, err.Error()),
+		Message:   msg,
 		Timestamp: time.Now().UTC(),
 	}
 	_ = core.LogWithExtensionID(id)(entry)
-	if insertErr := proxy.LogRepo.InsertLog(entry); insertErr != nil {
-		return
-	}
-	if proxy.OnLog != nil {
-		_ = proxy.OnLog(*entry)
-	}
+	_ = proxy.LogRepo.InsertLog(entry)
 }
 
 func writeExtensionFnJSON(w http.ResponseWriter, r *http.Request, value any) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(value); err != nil {
-		fmt.Fprintf(os.Stderr, "encoding extension route response: %v\n", err)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = w.Write([]byte("{\"error\":\"internal_server_error\"}\n"))
-		return
-	}
-	payload := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
-	if len(payload) > maxExtensionFnResponseBytes {
-		writeErrorCode(w, r, http.StatusRequestEntityTooLarge, "response_too_large")
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	if _, err := w.Write(buf.Bytes()); err != nil {
-		fmt.Fprintf(os.Stderr, "writing extension route response: %v\n", err)
-	}
+	writeJSONWithLimit(w, r, http.StatusOK, value, maxExtensionFnResponseBytes, "response_too_large")
 }

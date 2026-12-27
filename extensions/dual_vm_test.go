@@ -57,7 +57,7 @@ func TestDualVM_LazyAllocationAndIndexParity(t *testing.T) {
 		err := rt.PreparePackage(context.Background(), proxy, nil, PackageSpec{
 			PackageID:          "tfkr/hooks-only",
 			HooksLua:           strPtr(`return { request = function(req) marasi:state():incr("hits") end }`),
-			Index:              &domain.ExtensionIndex{Hooks: []string{"request"}, Routes: map[string]domain.ExtensionIndexRoute{}},
+			Index:              &domain.ExtensionIndex{Hooks: []domain.ExtensionHook{"request"}, Routes: map[string]domain.ExtensionIndexRoute{}},
 			Permissions:        []domain.ExtensionPermission{domain.PermissionHooksRead},
 			GrantedPermissions: []domain.ExtensionPermission{domain.PermissionHooksRead},
 		})
@@ -76,7 +76,7 @@ func TestDualVM_LazyAllocationAndIndexParity(t *testing.T) {
 			PackageID: "tfkr/routes-only",
 			RoutesLua: strPtr(`return { ping = function(input) return { pong = input.msg } end }`),
 			Index: &domain.ExtensionIndex{
-				Hooks:  []string{},
+				Hooks:  []domain.ExtensionHook{},
 				Routes: map[string]domain.ExtensionIndexRoute{"ping": {ReadOnly: false}},
 			},
 		})
@@ -125,7 +125,7 @@ return {
 }
 `),
 			Index: &domain.ExtensionIndex{
-				Hooks: []string{"request"},
+				Hooks: []domain.ExtensionHook{"request"},
 				Routes: map[string]domain.ExtensionIndexRoute{
 					"stats": {ReadOnly: true},
 				},
@@ -169,7 +169,7 @@ return {
 				spec: PackageSpec{
 					PackageID:          "tfkr/bad-hooks",
 					HooksLua:           strPtr(`return { request = function() end }`),
-					Index:              &domain.ExtensionIndex{Hooks: []string{"response"}, Routes: map[string]domain.ExtensionIndexRoute{}},
+					Index:              &domain.ExtensionIndex{Hooks: []domain.ExtensionHook{"response"}, Routes: map[string]domain.ExtensionIndexRoute{}},
 					Permissions:        []domain.ExtensionPermission{domain.PermissionHooksRead},
 					GrantedPermissions: []domain.ExtensionPermission{domain.PermissionHooksRead},
 				},
@@ -180,7 +180,7 @@ return {
 					PackageID: "tfkr/bad-route-name",
 					RoutesLua: strPtr(`return { actual = function() return 1 end }`),
 					Index: &domain.ExtensionIndex{
-						Hooks:  []string{},
+						Hooks:  []domain.ExtensionHook{},
 						Routes: map[string]domain.ExtensionIndexRoute{"declared": {ReadOnly: false}},
 					},
 				},
@@ -191,7 +191,7 @@ return {
 					PackageID: "tfkr/bad-readonly",
 					RoutesLua: strPtr(`return { check = { readonly = false, handler = function() return 1 end } }`),
 					Index: &domain.ExtensionIndex{
-						Hooks:  []string{},
+						Hooks:  []domain.ExtensionHook{},
 						Routes: map[string]domain.ExtensionIndexRoute{"check": {ReadOnly: true}},
 					},
 				},
@@ -218,7 +218,7 @@ return {
 			PackageID: "tfkr/impure",
 			RoutesLua: strPtr(`marasi:log("side effect at load"); return { ping = function() return true end }`),
 			Index: &domain.ExtensionIndex{
-				Hooks:  []string{},
+				Hooks:  []domain.ExtensionHook{},
 				Routes: map[string]domain.ExtensionIndexRoute{"ping": {}},
 			},
 		})
@@ -267,7 +267,7 @@ return {
 }
 `),
 			Index: &domain.ExtensionIndex{
-				Hooks:  []string{},
+				Hooks:  []domain.ExtensionHook{},
 				Routes: map[string]domain.ExtensionIndexRoute{"inspect": {}},
 			},
 		})
@@ -323,7 +323,7 @@ return {
 	end,
 }
 `),
-			Index:              &domain.ExtensionIndex{Hooks: []string{"request"}, Routes: map[string]domain.ExtensionIndexRoute{}},
+			Index:              &domain.ExtensionIndex{Hooks: []domain.ExtensionHook{"request"}, Routes: map[string]domain.ExtensionIndexRoute{}},
 			Permissions:        []domain.ExtensionPermission{domain.PermissionHooksRead},
 			GrantedPermissions: []domain.ExtensionPermission{domain.PermissionHooksRead},
 		})
@@ -386,7 +386,7 @@ return {
 }
 `),
 			Index: &domain.ExtensionIndex{
-				Hooks: []string{},
+				Hooks: []domain.ExtensionHook{},
 				Routes: map[string]domain.ExtensionIndexRoute{
 					"sleep": {},
 					"hang":  {},
@@ -408,7 +408,11 @@ return {
 		}()
 		// Wait until holder acquires the slot.
 		deadline := time.Now().Add(time.Second)
-		for !rt.routesLockedForTest() && time.Now().Before(deadline) {
+		for {
+			locked, _ := rt.RoutesLockState()
+			if locked || !time.Now().Before(deadline) {
+				break
+			}
 			time.Sleep(2 * time.Millisecond)
 		}
 
@@ -430,10 +434,14 @@ return {
 
 		// Wait until all 16 waiters are parked in the queue.
 		deadline = time.Now().Add(time.Second)
-		for rt.routesWaitersForTest() < DefaultRoutesMaxWaiters && time.Now().Before(deadline) {
+		for {
+			_, waiters := rt.RoutesLockState()
+			if waiters >= DefaultRoutesMaxWaiters || !time.Now().Before(deadline) {
+				break
+			}
 			time.Sleep(2 * time.Millisecond)
 		}
-		if got := rt.routesWaitersForTest(); got != DefaultRoutesMaxWaiters {
+		if _, got := rt.RoutesLockState(); got != DefaultRoutesMaxWaiters {
 			t.Fatalf("\nwanted:\n%d parked waiters\ngot:\n%d", DefaultRoutesMaxWaiters, got)
 		}
 
@@ -470,7 +478,7 @@ return {
 }
 `),
 			Index: &domain.ExtensionIndex{
-				Hooks:  []string{},
+				Hooks:  []domain.ExtensionHook{},
 				Routes: map[string]domain.ExtensionIndexRoute{"set": {}, "get": {}},
 			},
 		}
@@ -486,7 +494,7 @@ return {
 			PackageID: "tfkr/reloadable",
 			RoutesLua: strPtr(`return { wrong = function() return "v2" end }`),
 			Index: &domain.ExtensionIndex{
-				Hooks:  []string{},
+				Hooks:  []domain.ExtensionHook{},
 				Routes: map[string]domain.ExtensionIndexRoute{"get": {}},
 			},
 		}
@@ -508,7 +516,7 @@ return {
 			PackageID: "tfkr/reloadable",
 			RoutesLua: strPtr(`return { get = function() return { gen = "v2", v = marasi:state():get("v") } end }`),
 			Index: &domain.ExtensionIndex{
-				Hooks:  []string{},
+				Hooks:  []domain.ExtensionHook{},
 				Routes: map[string]domain.ExtensionIndexRoute{"get": {}},
 			},
 		}
@@ -562,7 +570,7 @@ return {
 }
 `),
 			Index: &domain.ExtensionIndex{
-				Hooks: []string{},
+				Hooks: []domain.ExtensionHook{},
 				Routes: map[string]domain.ExtensionIndexRoute{
 					"ret_nil":       {},
 					"ret_empty":     {},
@@ -728,7 +736,7 @@ return {
 }
 `),
 			Index: &domain.ExtensionIndex{
-				Hooks: []string{},
+				Hooks: []domain.ExtensionHook{},
 				Routes: map[string]domain.ExtensionIndexRoute{
 					"seed":            {ReadOnly: false},
 					"allowed":         {ReadOnly: true},
@@ -856,7 +864,7 @@ return {
 }
 `),
 			Index: &domain.ExtensionIndex{
-				Hooks: []string{"request"},
+				Hooks: []domain.ExtensionHook{"request"},
 				Routes: map[string]domain.ExtensionIndexRoute{
 					"bump":            {},
 					"get":             {ReadOnly: true},
@@ -913,6 +921,127 @@ return {
 		}
 		if got.(map[string]any)["shared"] != float64(2*n) {
 			t.Fatalf("\nwanted:\nshared=%d\ngot:\n%#v", 2*n, got)
+		}
+	})
+}
+
+func TestDualVM_CallRouteTimeoutNotSwallowedByPcall(t *testing.T) {
+	t.Parallel()
+
+	t.Run("should fail with DeadlineExceeded when a route catches timeout inside pcall", func(t *testing.T) {
+		rt, proxy := newPackagedTestRuntime(t, "tfkr/pcall-timeout")
+		rt.SetRoutesBudget(50 * time.Millisecond)
+
+		err := rt.PreparePackage(context.Background(), proxy, nil, PackageSpec{
+			PackageID: "tfkr/pcall-timeout",
+			RoutesLua: strPtr(`
+return {
+	swallow = function()
+		local ok = pcall(function()
+			while true do end
+		end)
+		return { swallowed = not ok }
+	end,
+}
+`),
+			Index: &domain.ExtensionIndex{
+				Hooks:  []domain.ExtensionHook{},
+				Routes: map[string]domain.ExtensionIndexRoute{"swallow": {}},
+			},
+		})
+		if err != nil {
+			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
+		}
+
+		res, err := rt.CallRoute(context.Background(), "swallow", map[string]any{})
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("\nwanted:\ncontext.DeadlineExceeded\ngot:\nres=%#v err=%v", res, err)
+		}
+	})
+}
+
+func TestDualVM_StandaloneReqAndReadOnlyURLHeaderMutations(t *testing.T) {
+	t.Parallel()
+
+	t.Run("should allow reading resp:request() in Routes VM without hooks:read and mutating standalone url/header in readonly routes", func(t *testing.T) {
+		origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte("hello"))
+		}))
+		defer origin.Close()
+
+		rt, proxy := newPackagedTestRuntime(t, "tfkr/standalone-handles")
+		proxy.GetClientFunc = func() (*http.Client, error) { return origin.Client(), nil }
+
+		err := rt.PreparePackage(context.Background(), proxy, nil, PackageSpec{
+			PackageID: "tfkr/standalone-handles",
+			RoutesLua: strPtr(`
+return {
+	send_and_inspect_req = function(input)
+		local res, err = marasi:request_builder():set_method("POST"):set_url(input.url):add_header("X-Test", "abc"):set_body("payload"):send()
+		assert(err == nil, tostring(err))
+		local req = res:request()
+		return {
+			method = req:method(),
+			path = req:path(),
+			url_path = req:url():path(),
+			header = req:headers():get("X-Test"),
+		}
+	end,
+	readonly_standalone = {
+		readonly = true,
+		handler = function()
+			local u = marasi.utils:url("https://example.com/a?keep=1&drop=2")
+			u:set_scheme("http")
+			u:set_host("other.test")
+			u:set_path("/b")
+			u:set_param("added", "yes")
+			u:del_param("drop")
+			standalone_hdr:set("X-New", "ok")
+			standalone_hdr:add("X-New", "two")
+			standalone_hdr:delete("X-Old")
+			return {
+				url = u:string(),
+				x_new = standalone_hdr:get("X-New"),
+				x_old = standalone_hdr:get("X-Old"),
+			}
+		end,
+	},
+}
+`),
+			Index: &domain.ExtensionIndex{
+				Hooks: []domain.ExtensionHook{},
+				Routes: map[string]domain.ExtensionIndexRoute{
+					"send_and_inspect_req": {},
+					"readonly_standalone":  {ReadOnly: true},
+				},
+			},
+			Permissions:        []domain.ExtensionPermission{domain.PermissionNetwork},
+			GrantedPermissions: []domain.ExtensionPermission{domain.PermissionNetwork},
+		})
+		if err != nil {
+			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
+		}
+
+		// 1. Routes VM with only "network" (no hooks:read) can read resp:request().
+		gotReq, err := rt.CallRoute(context.Background(), "send_and_inspect_req", map[string]any{"url": origin.URL + "/probe"})
+		if err != nil {
+			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
+		}
+		reqMap := gotReq.(map[string]any)
+		if reqMap["method"] != "POST" || reqMap["path"] != "/probe" || reqMap["url_path"] != "/probe" || reqMap["header"] != "abc" {
+			t.Fatalf("\nwanted:\nmethod=POST path=/probe url_path=/probe header=abc\ngot:\n%#v", reqMap)
+		}
+
+		// 2. readonly=true route can mutate standalone url and header values.
+		standaloneHeader := http.Header{"X-Old": {"old"}}
+		setVMGlobal(rt, VMRoutes, "standalone_hdr", "header", &standaloneHeader)
+		gotRO, err := rt.CallRoute(context.Background(), "readonly_standalone", map[string]any{})
+		if err != nil {
+			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
+		}
+		roMap := gotRO.(map[string]any)
+		if roMap["url"] != "http://other.test/b?added=yes&keep=1" || roMap["x_new"] != "ok" || roMap["x_old"] != nil {
+			t.Fatalf("\nwanted:\nmutated standalone url and header\ngot:\n%#v", roMap)
 		}
 	})
 }

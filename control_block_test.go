@@ -163,7 +163,7 @@ func TestControlListenerBlock_DirectDNSRebindIPv6AndWildcard(t *testing.T) {
 		// 1. Direct IPv4 to control listener -> blocked before connect(2).
 		if conn, err := proxy.dialOrigin(extCtx, "http", ctrlLn.Addr().String()); err == nil {
 			_ = conn.Close()
-			t.Fatal("expected direct extension dial to control listener to be blocked")
+			t.Fatal("\nwanted:\nerrControlListenerBlocked for direct dial\ngot:\nnil")
 		} else if !errors.Is(err, errControlListenerBlocked) {
 			t.Fatalf("\nwanted:\nerrControlListenerBlocked\ngot:\n%v", err)
 		}
@@ -171,7 +171,7 @@ func TestControlListenerBlock_DirectDNSRebindIPv6AndWildcard(t *testing.T) {
 		// 2. DNS-rebound hostname resolving to 127.0.0.1:<ctrlPort> -> blocked at dial time.
 		if conn, err := proxy.dialOrigin(extCtx, "http", net.JoinHostPort("rebind.test", ctrlPort)); err == nil {
 			_ = conn.Close()
-			t.Fatal("expected DNS-rebound extension dial to control listener to be blocked")
+			t.Fatal("\nwanted:\nerrControlListenerBlocked for DNS rebind\ngot:\nnil")
 		} else if !errors.Is(err, errControlListenerBlocked) {
 			t.Fatalf("\nwanted:\nerrControlListenerBlocked for DNS rebind\ngot:\n%v", err)
 		}
@@ -179,13 +179,13 @@ func TestControlListenerBlock_DirectDNSRebindIPv6AndWildcard(t *testing.T) {
 		// 3. IPv4-mapped IPv6 literal & DNS AAAA -> blocked at dial time.
 		if conn, err := proxy.dialOrigin(extCtx, "http", net.JoinHostPort("::ffff:127.0.0.1", ctrlPort)); err == nil {
 			_ = conn.Close()
-			t.Fatal("expected IPv4-mapped IPv6 literal dial to control listener to be blocked")
+			t.Fatal("\nwanted:\nerrControlListenerBlocked for ::ffff:127.0.0.1\ngot:\nnil")
 		} else if !errors.Is(err, errControlListenerBlocked) {
 			t.Fatalf("\nwanted:\nerrControlListenerBlocked for ::ffff:127.0.0.1\ngot:\n%v", err)
 		}
 		if conn, err := proxy.dialOrigin(extCtx, "http", net.JoinHostPort("rebind-v6mapped.test", ctrlPort)); err == nil {
 			_ = conn.Close()
-			t.Fatal("expected IPv4-mapped IPv6 DNS dial to control listener to be blocked")
+			t.Fatal("\nwanted:\nerrControlListenerBlocked for AAAA ::ffff:127.0.0.1\ngot:\nnil")
 		} else if !errors.Is(err, errControlListenerBlocked) {
 			t.Fatalf("\nwanted:\nerrControlListenerBlocked for AAAA ::ffff:127.0.0.1\ngot:\n%v", err)
 		}
@@ -197,18 +197,18 @@ func TestControlListenerBlock_DirectDNSRebindIPv6AndWildcard(t *testing.T) {
 		// 4. Extension dial to a DIFFERENT loopback port -> allowed!
 		conn, err := proxy.dialOrigin(extCtx, "http", net.JoinHostPort("rebind.test", appPort))
 		if err != nil {
-			t.Fatalf("expected extension dial to other loopback port to succeed, got: %v", err)
+			t.Fatalf("\nwanted:\nconnection to other loopback port\ngot:\n%v", err)
 		}
 		reply, _ := io.ReadAll(conn)
 		_ = conn.Close()
 		if string(reply) != "OK" || appHits.Load() == 0 {
-			t.Fatalf("expected app listener on other loopback port to accept connection (reply=%q hits=%d)", reply, appHits.Load())
+			t.Fatalf("\nwanted:\nOK reply and hits > 0\ngot:\nreply=%q hits=%d", reply, appHits.Load())
 		}
 
 		// 5. Non-extension dial to control listener -> allowed!
 		nonExtConn, err := proxy.dialOrigin(context.Background(), "http", ctrlLn.Addr().String())
 		if err != nil {
-			t.Fatalf("expected non-extension dial to control listener to succeed, got: %v", err)
+			t.Fatalf("\nwanted:\nnon-extension dial to succeed\ngot:\n%v", err)
 		}
 		_ = nonExtConn.Close()
 	})
@@ -240,7 +240,7 @@ func TestControlListenerBlock_DirectDNSRebindIPv6AndWildcard(t *testing.T) {
 				"[::]:19443",
 			} {
 				if err := checkPeerNotControlListener(blockedPeer, ctrl, fakeLocals); !errors.Is(err, errControlListenerBlocked) {
-					t.Errorf("ctrl=%s peer=%s: wanted errControlListenerBlocked, got %v", ctrl, blockedPeer, err)
+					t.Errorf("ctrl=%s peer=%s\nwanted:\nerrControlListenerBlocked\ngot:\n%v", ctrl, blockedPeer, err)
 				}
 			}
 			for _, allowedPeer := range []string{
@@ -250,7 +250,7 @@ func TestControlListenerBlock_DirectDNSRebindIPv6AndWildcard(t *testing.T) {
 				"8.8.8.8:19443",
 			} {
 				if err := checkPeerNotControlListener(allowedPeer, ctrl, fakeLocals); err != nil {
-					t.Errorf("ctrl=%s peer=%s: wanted allowed, got %v", ctrl, allowedPeer, err)
+					t.Errorf("ctrl=%s peer=%s\nwanted:\nnil\ngot:\n%v", ctrl, allowedPeer, err)
 				}
 			}
 		}
@@ -263,7 +263,7 @@ func TestControlListenerBlock_DirectDNSRebindIPv6AndWildcard(t *testing.T) {
 		extCtx := core.WithExtensionOrigin(context.Background())
 		if conn, err := proxy.dialOrigin(extCtx, "http", net.JoinHostPort("127.0.0.1", wildPort)); err == nil {
 			_ = conn.Close()
-			t.Fatal("expected 127.0.0.1 dial to 0.0.0.0-bound control listener to be blocked")
+			t.Fatal("\nwanted:\nerrControlListenerBlocked for 127.0.0.1 against 0.0.0.0 listener\ngot:\nnil")
 		} else if !errors.Is(err, errControlListenerBlocked) {
 			t.Fatalf("\nwanted:\nerrControlListenerBlocked\ngot:\n%v", err)
 		}
@@ -314,9 +314,9 @@ func TestControlListenerBlock_DirectDNSRebindIPv6AndWildcard(t *testing.T) {
 		} {
 			if conn, err := proxy.dialOrigin(extCtx, "http", target); err == nil {
 				_ = conn.Close()
-				t.Fatalf("target %s: expected upstream pre-dial block", target)
+				t.Fatalf("target %s\nwanted:\nerrControlListenerBlocked\ngot:\nnil", target)
 			} else if !errors.Is(err, errControlListenerBlocked) {
-				t.Fatalf("target %s: wanted errControlListenerBlocked, got %v", target, err)
+				t.Fatalf("target %s\nwanted:\nerrControlListenerBlocked\ngot:\n%v", target, err)
 			}
 		}
 		if upstreamHits.Load() != 0 {

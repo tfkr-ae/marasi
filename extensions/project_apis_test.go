@@ -31,7 +31,7 @@ return {
 }
 `),
 			Index: &domain.ExtensionIndex{
-				Hooks:  []string{},
+				Hooks:  []domain.ExtensionHook{},
 				Routes: map[string]domain.ExtensionIndexRoute{"inspect": {}},
 			},
 			Permissions:        []domain.ExtensionPermission{domain.PermissionScopeRead},
@@ -103,7 +103,7 @@ return {
 }
 `),
 			Index: &domain.ExtensionIndex{
-				Hooks: []string{"request"},
+				Hooks: []domain.ExtensionHook{"request"},
 				Routes: map[string]domain.ExtensionIndexRoute{
 					"read":      {ReadOnly: true},
 					"try_write": {ReadOnly: false},
@@ -175,7 +175,7 @@ return {
 }
 `),
 			Index: &domain.ExtensionIndex{
-				Hooks: []string{"request"},
+				Hooks: []domain.ExtensionHook{"request"},
 				Routes: map[string]domain.ExtensionIndexRoute{
 					"try_read":      {ReadOnly: true},
 					"manage_own":    {ReadOnly: false},

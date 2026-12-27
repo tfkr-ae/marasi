@@ -121,7 +121,11 @@ func findAPIItem(ref extensions.APIReference, name string) (apiItem, bool) {
 	for _, library := range ref.Libraries {
 		if library.Name == owner {
 			if entry, ok := findEntry(library.Functions, member); ok {
-				return apiItemFromEntry(apiKindFunction, owner+":"+entry.Name, entry), true
+				sep := ":"
+				if entry.Signature == "" {
+					sep = "."
+				}
+				return apiItemFromEntry(apiKindFunction, owner+sep+entry.Name, entry), true
 			}
 		}
 	}
@@ -214,7 +218,11 @@ func writeAPIItem(w io.Writer, item apiItem) error {
 		}
 	case apiKindLibrary:
 		for _, function := range item.Entries {
-			writeAPIEntry(&b, item.Name+":"+function.Name, function)
+			sep := ":"
+			if function.Signature == "" {
+				sep = "."
+			}
+			writeAPIEntry(&b, item.Name+sep+function.Name, function)
 		}
 		if len(item.Libraries) > 0 {
 			b.WriteString("Libraries:\n")

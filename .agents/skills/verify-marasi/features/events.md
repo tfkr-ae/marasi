@@ -8,7 +8,7 @@ Users subscribe to a running instance and print named events until the stream en
 - Print `traffic.request` and `traffic.response` for proxied exchanges.
 - Print listener, project, launchpad, test-case, finding, artifact, note, metadata, checkpoint, Chrome path/profile, waypoint, wordlist, Armory template/run/failed attempt, extension, WebSocket, report-template, and log (`log.added`) events from those CLI operations.
 - Print `streamed_pair.started`, `streamed_pair.updated`, `stream_message`, `stream_message.progress`, and `streamed_pair.ended` for a streamed pair such as a gRPC call; see [streamed pair](streamed-pair.md).
-- Print `extension.log`, `extension.gui.rendered`, and `extension.gui.updated` when an enabled extension's Lua prints or calls `marasi.gui`; see [extension](extension.md).
+- Print live-only `extension.event`, `extension.log`, and `extension.resync` when an enabled extension emits events, prints, or hits Lua runtime errors; see [extension](extension.md).
 - Print `traffic.changed` for each `traffic bulk` command, and `sitemap.changed` after `traffic bulk delete` and `jobs rebuild sitemap`.
 - Choose human-readable or `--json` output, both showing each event's id.
 - Resume after a disconnect with `--last-event-id ID`, or get `stream.reset` when the id cannot be resumed from.
@@ -51,4 +51,4 @@ Start `dist/marasi --config-dir "$VERIFY_CONFIG_DIR" --instance "$VERIFY_INSTANC
 - `POST /launchpad/{id}/link/{request_id}` (`launchpad rename`) publishes one `launchpad.entry_renamed` with `{"launchpad_id","request_id","name"}`, `name` empty when cleared, and nothing when the rename is refused.
 - `POST /launchpad/{id}/move` (`launchpad move`) publishes one `launchpad.entries_moved` with `{"source_launchpad_id","target_launchpad_id","request_ids"}`, the moved pair ids in their new entry order, and nothing when the move is refused. Clients re-read the pads it names.
 - Report template event names are `report.template.added`, `report.template.removed`, and `report.template.restored`. Export does not publish an event.
-- Extension Lua publishes `extension.log` with `{"id","name","time","text"}` for each print line, `extension.gui.rendered` with `{"id","name","target","schema"}` for `marasi.gui:render`, and `extension.gui.updated` with `{"id","name","key","value"}` for `marasi.gui:update`, in call order. A disabled extension publishes none of them.
+- Extension Lua publishes live-only events (no SSE `id:`, never entering the core replay buffer): `extension.event` with `{"id","package_id","name","event","payload","time"}` for `marasi:emit`, `extension.log` with `{"id","package_id","name","time","level","source","text"}` for print lines and hook/route runtime errors, and coalesced `extension.resync` with `{"reason":"backpressure"}` when dropped for a backpressured subscriber. A disabled extension publishes none of them.

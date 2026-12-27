@@ -43,7 +43,7 @@ type Pair struct {
 	ExtensionChain []uuid.UUID
 	// OutOfScope is set when the pair is out of scope (GLOSSARY Out of
 	// scope): by the scope decision (ScopeRequestModifier), or because an
-	// extension's processRequest skipped it, which narrows scope. It goes on
+	// extension's request hook skipped it, which narrows scope. It goes on
 	// with no further extension or Checkpoint, its upgrade is relayed
 	// opaquely and its stream messages get no hooks, and it is not stored.
 	OutOfScope bool
@@ -186,10 +186,7 @@ func (pair *Pair) effectiveExtensionChain() []uuid.UUID {
 	if pair == nil {
 		return nil
 	}
-	chain := slices.Clone(pair.ExtensionChain)
-	if pair.ExtensionID != uuid.Nil && !slices.Contains(chain, pair.ExtensionID) {
-		chain = append(chain, pair.ExtensionID)
-	}
+	_, chain := core.NormalizeExtensionChain(pair.ExtensionID, pair.ExtensionChain)
 	return chain
 }
 

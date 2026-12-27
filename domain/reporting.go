@@ -2,9 +2,13 @@ package domain
 
 import (
 	"errors"
+	"fmt"
+	"math"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/tfkr-ae/marasi/cvss"
 )
 
 // ErrReportingAlreadyLinked means the request is already linked to the parent.
@@ -12,6 +16,88 @@ var ErrReportingAlreadyLinked = errors.New("request already linked")
 
 // ErrReportingNotLinked means the requested parent/request link does not exist.
 var ErrReportingNotLinked = errors.New("request is not linked")
+
+// CanonicalFindingSeverity normalizes a finding severity string to its
+// canonical casing (or "" when unset). It reports false for unknown values.
+func CanonicalFindingSeverity(severity string) (string, bool) {
+	switch {
+	case severity == "":
+		return "", true
+	case strings.EqualFold(severity, "Critical"):
+		return "Critical", true
+	case strings.EqualFold(severity, "High"):
+		return "High", true
+	case strings.EqualFold(severity, "Medium"):
+		return "Medium", true
+	case strings.EqualFold(severity, "Low"):
+		return "Low", true
+	case strings.EqualFold(severity, "Informational"):
+		return "Informational", true
+	default:
+		return "", false
+	}
+}
+
+// FindingCVSSValidationError describes a CVSS vector or score that a finding
+// cannot store. Code is "invalid_cvss_vector" or "invalid_cvss_score".
+type FindingCVSSValidationError struct {
+	Code    string
+	Message string
+	Err     error
+}
+
+func (e *FindingCVSSValidationError) Error() string { return e.Message }
+
+func (e *FindingCVSSValidationError) Unwrap() error { return e.Err }
+
+// NormalizeFindingCVSS validates and normalizes the CVSS 3.1 base vector and
+// score a finding mutation leaves the finding with, setting both fields on
+// mutation whenever either is sent so the pair is written together.
+func NormalizeFindingCVSS(mutation *FindingMutation, current *Finding) *FindingCVSSValidationError {
+	if mutation.CVSSVector == nil && mutation.CVSSScore == nil {
+		return nil
+	}
+	vector := current.CVSSVector
+	if mutation.CVSSVector != nil {
+		vector = *mutation.CVSSVector
+	}
+	var normalized string
+	var score float64
+	if strings.TrimSpace(vector) != "" {
+		var err error
+		normalized, score, err = cvss.Base(vector)
+		if err != nil {
+			if mutation.CVSSVector == nil {
+				return &FindingCVSSValidationError{
+					Code:    "invalid_cvss_vector",
+					Message: fmt.Sprintf("the stored cvss_vector %q is not a CVSS 3.1 base vector (%v); send cvss_vector with cvss_score", vector, err),
+					Err:     err,
+				}
+			}
+			return &FindingCVSSValidationError{
+				Code:    "invalid_cvss_vector",
+				Message: fmt.Sprintf("cvss_vector %q is not a CVSS 3.1 base vector: %v", vector, err),
+				Err:     err,
+			}
+		}
+	}
+	// Scores have one decimal place; compare in tenths so 4.3 sent as JSON
+	// matches 4.3 worked out.
+	if sent := mutation.CVSSScore; sent != nil && math.Round(*sent*10) != math.Round(score*10) {
+		if normalized == "" {
+			return &FindingCVSSValidationError{
+				Code:    "invalid_cvss_score",
+				Message: fmt.Sprintf("cvss_score %g needs a cvss_vector; an unscored finding has cvss_score 0", *sent),
+			}
+		}
+		return &FindingCVSSValidationError{
+			Code:    "invalid_cvss_score",
+			Message: fmt.Sprintf("cvss_score %g does not match %g, the score of %s; omit cvss_score to have it worked out", *sent, score, normalized),
+		}
+	}
+	mutation.CVSSVector, mutation.CVSSScore = &normalized, &score
+	return nil
+}
 
 // FindingMutation changes only supplied metadata fields; traffic links are separate.
 // TestCaseIDSet distinguishes omission from clearing the optional association.

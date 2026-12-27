@@ -91,26 +91,15 @@ func (proxy *Proxy) checkUpstreamTargetNotControlListener(ctx context.Context, t
 
 	// 1. Literal IP (IPv4, IPv6, IPv4-mapped IPv6, unspecified 0.0.0.0 / ::).
 	if ip, err := netip.ParseAddr(trimmed); err == nil {
-		matched, matchErr := matchesControlListenerIP(ip, ctrlIP, ctrlLocalhost, localInterfaceIPs)
-		if matchErr != nil {
-			return fmt.Errorf("%w: %v", errControlListenerBlocked, matchErr)
-		}
-		if matched {
-			return fmt.Errorf("%w (%s)", errControlListenerBlocked, controlAddr)
-		}
-		return nil
+		return checkControlListenerIP(ip, ctrlIP, ctrlLocalhost, controlAddr, localInterfaceIPs)
 	}
 
 	// 2. localhost and *.localhost (RFC 6761) resolve to loopback.
 	lower := strings.ToLower(trimmed)
 	if lower == "localhost" || strings.HasSuffix(lower, ".localhost") {
 		for _, loopIP := range []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("::1")} {
-			matched, matchErr := matchesControlListenerIP(loopIP, ctrlIP, ctrlLocalhost, localInterfaceIPs)
-			if matchErr != nil {
-				return fmt.Errorf("%w: %v", errControlListenerBlocked, matchErr)
-			}
-			if matched {
-				return fmt.Errorf("%w (%s)", errControlListenerBlocked, controlAddr)
+			if err := checkControlListenerIP(loopIP, ctrlIP, ctrlLocalhost, controlAddr, localInterfaceIPs); err != nil {
+				return err
 			}
 		}
 		return nil
@@ -128,12 +117,8 @@ func (proxy *Proxy) checkUpstreamTargetNotControlListener(ctx context.Context, t
 		return nil
 	}
 	for _, ip := range ips {
-		matched, matchErr := matchesControlListenerIP(ip, ctrlIP, ctrlLocalhost, localInterfaceIPs)
-		if matchErr != nil {
-			return fmt.Errorf("%w: %v", errControlListenerBlocked, matchErr)
-		}
-		if matched {
-			return fmt.Errorf("%w (%s)", errControlListenerBlocked, controlAddr)
+		if err := checkControlListenerIP(ip, ctrlIP, ctrlLocalhost, controlAddr, localInterfaceIPs); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -156,9 +141,13 @@ func checkPeerNotControlListener(peerAddr, controlAddr string, getLocalIPs func(
 	if peerAP.Port() != ctrlPort {
 		return nil
 	}
-	matched, matchErr := matchesControlListenerIP(peerAP.Addr(), ctrlIP, ctrlLocalhost, getLocalIPs)
-	if matchErr != nil {
-		return fmt.Errorf("%w: %v", errControlListenerBlocked, matchErr)
+	return checkControlListenerIP(peerAP.Addr(), ctrlIP, ctrlLocalhost, controlAddr, getLocalIPs)
+}
+
+func checkControlListenerIP(ip, ctrlIP netip.Addr, ctrlLocalhost bool, controlAddr string, getLocalIPs func() ([]netip.Addr, error)) error {
+	matched, err := matchesControlListenerIP(ip, ctrlIP, ctrlLocalhost, getLocalIPs)
+	if err != nil {
+		return fmt.Errorf("%w: %v", errControlListenerBlocked, err)
 	}
 	if matched {
 		return fmt.Errorf("%w (%s)", errControlListenerBlocked, controlAddr)

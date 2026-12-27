@@ -204,7 +204,10 @@ func preparePackagedExtensionRuntime(proxy *Proxy, extension *domain.Extension, 
 	var libFiles map[string][]byte
 	if proxy != nil && proxy.ExtensionRepo != nil && extension.ID != uuid.Nil {
 		storedFiles, err := proxy.ExtensionRepo.GetExtensionFiles(extension.ID)
-		if err == nil && len(storedFiles) > 0 {
+		if err != nil {
+			return nil, fmt.Errorf("loading extension files for %s: %w", extension.Name, err)
+		}
+		if len(storedFiles) > 0 {
 			libFiles = make(map[string][]byte)
 			for _, f := range storedFiles {
 				if f.Kind == domain.ExtensionFileKindLib {

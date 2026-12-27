@@ -216,7 +216,7 @@ func (builder *RequestBuilder) takeCookies() {
 // logCallbackError writes the error a send_async callback raised to both the
 // extension's log stream (extension.log) and the Proxy log. Nothing waits for
 // the callback, so nothing else would report it.
-func (extension *Runtime) logCallbackError(source string, err error) {
+func (extension *Runtime) logCallbackError(source ExtensionLogSource, err error) {
 	if source == "" {
 		source = ExtensionLogSourceHook
 	}
@@ -948,7 +948,7 @@ func protocolName(major int) string {
 
 func requestReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 	funcs := []APIFunction{
-		{Name: "id", Signature: "() -> string|nil", Summary: "Returns the request's unique ID.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+		{Name: "id", Signature: "() -> string|nil", Summary: "Returns the request's unique ID.", VM: VMBoth, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
 			hookReq, _ := checkRequestHandle(l, 1)
 			if hookReq.ID != uuid.Nil {
 				l.PushString(hookReq.ID.String())
@@ -957,47 +957,47 @@ func requestReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 			l.PushNil()
 			return 1
 		}},
-		{Name: "method", Signature: "() -> string", Summary: "Returns the request's method.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+		{Name: "method", Signature: "() -> string", Summary: "Returns the request's method.", VM: VMBoth, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
 			hookReq, _ := checkRequestHandle(l, 1)
 			l.PushString(hookReq.Request.Method)
 			return 1
 		}},
-		{Name: "url", Signature: "() -> url", Summary: "Returns the request's URL object.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+		{Name: "url", Signature: "() -> url", Summary: "Returns the request's URL object.", VM: VMBoth, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
 			hookReq, scope := checkRequestHandle(l, 1)
 			pushURLHandle(l, hookReq.Request.URL, scope)
 			return 1
 		}},
-		{Name: "path", Signature: "() -> string", Summary: "Returns the request's path.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+		{Name: "path", Signature: "() -> string", Summary: "Returns the request's path.", VM: VMBoth, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
 			hookReq, _ := checkRequestHandle(l, 1)
 			l.PushString(hookReq.Request.URL.Path)
 			return 1
 		}},
-		{Name: "host", Signature: "() -> string", Summary: "Returns the request's host.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+		{Name: "host", Signature: "() -> string", Summary: "Returns the request's host.", VM: VMBoth, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
 			hookReq, _ := checkRequestHandle(l, 1)
 			l.PushString(hookReq.Request.Host)
 			return 1
 		}},
-		{Name: "scheme", Signature: "() -> string", Summary: "Returns the request's scheme.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+		{Name: "scheme", Signature: "() -> string", Summary: "Returns the request's scheme.", VM: VMBoth, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
 			hookReq, _ := checkRequestHandle(l, 1)
 			l.PushString(hookReq.Request.URL.Scheme)
 			return 1
 		}},
-		{Name: "proto", Signature: "() -> string", Summary: "Returns the request's protocol.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+		{Name: "proto", Signature: "() -> string", Summary: "Returns the request's protocol.", VM: VMBoth, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
 			hookReq, _ := checkRequestHandle(l, 1)
 			l.PushString(hookReq.Request.Proto)
 			return 1
 		}},
-		{Name: "protocol", Signature: "() -> string", Summary: "Returns the request's protocol on the client leg, http/1.1 or h2. Read-only.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+		{Name: "protocol", Signature: "() -> string", Summary: "Returns the request's protocol on the client leg, http/1.1 or h2. Read-only.", VM: VMBoth, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
 			hookReq, _ := checkRequestHandle(l, 1)
 			l.PushString(protocolName(hookReq.Request.ProtoMajor))
 			return 1
 		}},
-		{Name: "remote_addr", Signature: "() -> string", Summary: "Returns the remote address of the client.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+		{Name: "remote_addr", Signature: "() -> string", Summary: "Returns the remote address of the client.", VM: VMBoth, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
 			hookReq, _ := checkRequestHandle(l, 1)
 			l.PushString(hookReq.Request.RemoteAddr)
 			return 1
 		}},
-		{Name: "body", Signature: "() -> string", Summary: "Returns the request's body as a string.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+		{Name: "body", Signature: "() -> string", Summary: "Returns the request's body as a string.", VM: VMBoth, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
 			hookReq, _ := checkRequestHandle(l, 1)
 			req := hookReq.Request
 
@@ -1017,12 +1017,12 @@ func requestReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 			l.PushString(string(bodyBytes))
 			return 1
 		}},
-		{Name: "headers", Signature: "() -> header", Summary: "Returns the request's headers.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+		{Name: "headers", Signature: "() -> header", Summary: "Returns the request's headers.", VM: VMBoth, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
 			hookReq, scope := checkRequestHandle(l, 1)
 			pushHeaderHandle(l, &hookReq.Request.Header, scope)
 			return 1
 		}},
-		{Name: "content_type", Signature: "() -> string", Summary: "Returns the request's Content-Type.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+		{Name: "content_type", Signature: "() -> string", Summary: "Returns the request's Content-Type.", VM: VMBoth, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
 			hookReq, _ := checkRequestHandle(l, 1)
 			req := hookReq.Request
 			ct := req.Header.Get("Content-Type")
@@ -1039,7 +1039,7 @@ func requestReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 			}
 			return 1
 		}},
-		{Name: "cookie", Signature: "(name: string) -> cookie|nil", Summary: "Returns a specific cookie from the request.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+		{Name: "cookie", Signature: "(name: string) -> cookie|nil", Summary: "Returns a specific cookie from the request.", VM: VMBoth, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
 			hookReq, _ := checkRequestHandle(l, 1)
 			req := hookReq.Request
 			name := lua.CheckString(l, 2)
@@ -1058,11 +1058,11 @@ func requestReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 			lua.SetMetaTableNamed(l, "cookie")
 			return 1
 		}},
-		{Name: "cookies", Signature: "() -> table", Summary: "Returns all cookies from the request.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+		{Name: "cookies", Signature: "() -> table", Summary: "Returns all cookies from the request.", VM: VMBoth, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
 			hookReq, _ := checkRequestHandle(l, 1)
 			return pushCookies(l, hookReq.Request.Cookies())
 		}},
-		{Name: "metadata", Signature: "() -> table|nil", Summary: "Returns the request's metadata.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+		{Name: "metadata", Signature: "() -> table|nil", Summary: "Returns the request's metadata.", VM: VMBoth, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
 			hookReq, _ := checkRequestHandle(l, 1)
 
 			if metadata := hookReq.Metadata; metadata != nil {
@@ -1181,7 +1181,7 @@ func RegisterRequestType(extension *Runtime) {
 			return 0
 		}},
 	)
-	RegisterType(extension, "req", "An HTTP request, passed to processRequest and interceptRequest.", funcs, toString)
+	RegisterType(extension, "req", "An HTTP request, passed to the request hook or returned by res:request().", funcs, toString)
 }
 
 func webSocketMessageReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
@@ -1287,7 +1287,7 @@ func RegisterWebSocketMessageType(extension *Runtime) {
 			return 0
 		}},
 	)
-	RegisterType(extension, "wsmsg", "A WebSocket message, passed to processWebSocketMessage and interceptWebSocketMessage.", funcs, toString)
+	RegisterType(extension, "wsmsg", "A WebSocket message, passed to the ws_message hook.", funcs, toString)
 }
 
 func responseReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
@@ -1524,7 +1524,7 @@ func RegisterResponseType(extension *Runtime) {
 			return 0
 		}},
 	)
-	RegisterType(extension, "res", "An HTTP response, passed to processResponse and interceptResponse.", funcs, toString)
+	RegisterType(extension, "res", "An HTTP response, passed to the response hook or returned by RequestBuilder:send().", funcs, toString)
 }
 
 // RegisterRequestBuilderType registers the `RequestBuilder` type and its methods with the Lua state.
@@ -1740,7 +1740,7 @@ func RegisterRequestBuilderType(extension *Runtime) {
 		}
 
 		var callbackKey string
-		if l.IsFunction(2) {
+		if l.IsFunction(2) && vm != nil && vm.gen != nil {
 			callbackKey = fmt.Sprintf("marasi_cb_%d", atomic.AddUint64(&globalCallbackCounter, 1))
 			l.PushValue(2)
 			l.SetField(lua.RegistryIndex, callbackKey)
@@ -1794,11 +1794,17 @@ func RegisterRequestBuilderType(extension *Runtime) {
 				if vm == nil || vm.gen == nil {
 					return
 				}
-				unlock, lockErr := vm.lock.acquire(ctx, contextDone(vm.gen.ctx))
+				// send_async concurrency is already bounded by MaxConcurrentAsyncRequests (32);
+				// bypass the 16-waiter RPC queue so simultaneous completions never drop callbacks.
+				unlock, lockErr := vm.lock.acquireUnbounded(ctx, contextDone(vm.gen.ctx))
 				if lockErr != nil {
 					return
 				}
 				defer unlock()
+				defer func() {
+					l.PushNil()
+					l.SetField(lua.RegistryIndex, callbackKey)
+				}()
 				if ctx.Err() != nil || extension.currentGeneration() != vm.gen {
 					return
 				}
@@ -1838,9 +1844,6 @@ func RegisterRequestBuilderType(extension *Runtime) {
 						extension.logCallbackError(logSource, callbackErr)
 					}
 				}
-
-				l.PushNil()
-				l.SetField(lua.RegistryIndex, callbackKey)
 			}
 		}()
 		return 0

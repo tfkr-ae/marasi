@@ -170,6 +170,12 @@ func registerMarasiLibrary(extension *Runtime, proxy ProxyService) {
 	extension.newLibrary("marasi", funcs)
 	pushNullSentinel(l)
 	l.SetField(-2, "null")
+	extension.recordLibraryEntry("marasi", Entry{
+		Name:    "null",
+		Summary: "Sentinel value that serializes to JSON null inside tables or return values.",
+		VM:      VMBoth,
+		Effect:  EffectPure,
+	})
 	l.SetGlobal("marasi")
 
 	registerEncodingLibrary(extension)

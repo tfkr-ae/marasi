@@ -767,6 +767,7 @@ type stagedExtensionService struct {
 	client            *http.Client
 	repository        marasi.RepositoryProvider
 	scope             *scope.Store
+	isOpen            func() bool
 	getSecret         func(ctx context.Context, packageID, key string) (string, bool, error)
 	documentLimits    func() domain.DocumentLimits
 	onDocumentMutated func(ctx context.Context, ownerID string) error
@@ -779,7 +780,11 @@ func (lifecycle *ProjectLifecycle) newStagedExtensionService(repo marasi.Reposit
 		client:     lifecycle.proxy.Client,
 		repository: repo,
 		scope:      scopeStore,
-		getSecret:  lifecycle.getExtensionSecretValue,
+		isOpen: func() bool {
+			project := lifecycle.openProject()
+			return project != nil && project.resources.Repository == repo
+		},
+		getSecret: lifecycle.getExtensionSecretValue,
 		documentLimits: func() domain.DocumentLimits {
 			return lifecycle.proxy.DocumentLimits()
 		},
@@ -1148,6 +1153,17 @@ func (service stagedExtensionService) GetTrafficRepo() (domain.TrafficRepository
 	return service.repository, nil
 }
 func (service stagedExtensionService) WriteLog(level, message string, options ...func(*domain.Log) error) error {
+	// Once the project is open and the background DB writer is running, delegate
+	// to proxy.WriteLog so level validation and asynchronous DBWriteChannel
+	// queueing run without blocking Hooks VM on SQLite.
+	if service.proxy != nil && service.isOpen != nil && service.isOpen() && service.proxy.DBWriterRunning() {
+		return service.proxy.WriteLog(level, message, options...)
+	}
+	switch level {
+	case "DEBUG", "INFO", "WARN", "ERROR", "FATAL":
+	default:
+		return fmt.Errorf("level should be either: debug, info, warn, error, fatal")
+	}
 	id, err := uuid.NewV7()
 	if err != nil {
 		return err

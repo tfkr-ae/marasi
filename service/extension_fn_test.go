@@ -333,6 +333,10 @@ return {
 		assertExtensionChanged(t, badExt)
 
 		// 10. Queue saturation (16 waiters) -> 17th returns 503 extension_busy.
+		extRT := findExtensionRuntime(lifecycle.proxy, ext.ID)
+		if extRT == nil {
+			t.Fatalf("\nwanted:\nloaded extension runtime %s\ngot:\nnil", ext.ID)
+		}
 		holderCtx, cancelHolder := context.WithCancel(context.Background())
 		defer cancelHolder()
 		holderDone := make(chan int, 1)
@@ -342,7 +346,16 @@ return {
 			server.ServeHTTP(rec, req)
 			holderDone <- rec.Code
 		}()
-		time.Sleep(30 * time.Millisecond)
+		lockDeadline := time.Now().Add(5 * time.Second)
+		for {
+			if locked, _ := extRT.RoutesLockState(); locked {
+				break
+			}
+			if time.Now().After(lockDeadline) {
+				t.Fatalf("\nwanted:\nroutes VM locked by holder\ngot:\nunlocked")
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
 
 		waiterCtx, cancelWaiters := context.WithCancel(context.Background())
 		defer cancelWaiters()
@@ -356,8 +369,17 @@ return {
 				server.ServeHTTP(rec, req)
 			}()
 		}
-		// Give waiters time to park on the routes lock.
-		time.Sleep(80 * time.Millisecond)
+		waiterDeadline := time.Now().Add(5 * time.Second)
+		for {
+			_, waiters := extRT.RoutesLockState()
+			if waiters == extensions.DefaultRoutesMaxWaiters {
+				break
+			}
+			if time.Now().After(waiterDeadline) {
+				t.Fatalf("\nwanted:\n%d parked waiters\ngot:\n%d", extensions.DefaultRoutesMaxWaiters, waiters)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
 
 		busyResp := requestControlAPI(server, http.MethodPost, basePath+"sleep", `{"ms":10}`)
 		if busyResp.Code != http.StatusServiceUnavailable {
@@ -448,6 +470,66 @@ return {
 		}
 
 		_ = lifecycle
+	})
+
+	t.Run("should not log an ERROR proxy log when the HTTP caller disconnects", func(t *testing.T) {
+		server, lifecycle, _, _ := newProjectOpenServer(t)
+		startProxyDBWriter(t, lifecycle.proxy)
+
+		ext := installAndApprovePackage(t, server, map[string]string{
+			"manifest.json": `{"id":"tfkr/disconnect","name":"Disconnect","version":"1.0.0"}`,
+			"index.json":    `{"hooks":[],"routes":{"sleep":{}}}`,
+			"routes.lua": `return {
+	sleep = function(input)
+		marasi.utils:sleep(input.ms or 5000)
+		return { ok = true }
+	end,
+}`,
+		})
+		extRT := findExtensionRuntime(lifecycle.proxy, ext.ID)
+		if extRT == nil {
+			t.Fatalf("\nwanted:\nloaded extension runtime %s\ngot:\nnil", ext.ID)
+		}
+
+		reqCtx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			req := httptest.NewRequest(http.MethodPost, "/extensions/"+ext.ID.String()+"/fn/sleep", strings.NewReader(`{"ms":5000}`)).WithContext(reqCtx)
+			rec := httptest.NewRecorder()
+			server.ServeHTTP(rec, req)
+		}()
+
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			if locked, _ := extRT.RoutesLockState(); locked {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("\nwanted:\nroutes VM locked\ngot:\nunlocked")
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		cancel()
+		<-done
+
+		// Flush any queued proxy logs via a marker write so DBWriteChannel drains.
+		if err := lifecycle.proxy.WriteLog("INFO", "disconnect-marker"); err != nil {
+			t.Fatalf("WriteLog: %v", err)
+		}
+		pollDeadline := time.Now().Add(5 * time.Second)
+		var logsBody string
+		for time.Now().Before(pollDeadline) {
+			logsResp := requestControlAPI(server, http.MethodGet, "/logs", "")
+			logsBody = logsResp.Body.String()
+			if strings.Contains(logsBody, "disconnect-marker") {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		if strings.Contains(logsBody, "Running route sleep") {
+			t.Fatalf("\nwanted:\nno ERROR proxy log for disconnected caller\ngot:\n%s", logsBody)
+		}
 	})
 }
 

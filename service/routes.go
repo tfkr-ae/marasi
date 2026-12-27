@@ -126,7 +126,14 @@ func addServiceRoutes(mux *http.ServeMux, status, restart http.HandlerFunc, stop
 // writeJSON buffers JSON encoding in memory before calling WriteHeader so an
 // encoding failure returns a clean 500 refusal instead of a truncated response
 // with the caller's status code.
-func writeJSON(w http.ResponseWriter, _ *http.Request, status int, value any) {
+func writeJSON(w http.ResponseWriter, r *http.Request, status int, value any) {
+	writeJSONWithLimit(w, r, status, value, 0, "")
+}
+
+// writeJSONWithLimit buffers JSON encoding in memory and optionally enforces a
+// maximum payload byte limit (excluding the trailing newline), returning 413
+// with limitCode when exceeded.
+func writeJSONWithLimit(w http.ResponseWriter, r *http.Request, status int, value any, maxBytes int, limitCode string) {
 	var buf bytes.Buffer
 	encoder := json.NewEncoder(&buf)
 	// The control API serves JSON, never HTML, so <, > and & need no
@@ -139,6 +146,13 @@ func writeJSON(w http.ResponseWriter, _ *http.Request, status int, value any) {
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = w.Write([]byte("{\"error\":\"internal_server_error\"}\n"))
 		return
+	}
+	if maxBytes > 0 {
+		payload := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
+		if len(payload) > maxBytes {
+			writeErrorCode(w, r, http.StatusRequestEntityTooLarge, limitCode)
+			return
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)

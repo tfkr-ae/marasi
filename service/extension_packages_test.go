@@ -209,7 +209,7 @@ func TestExtensionOpenTrustQuarantineAndAutoInclude(t *testing.T) {
 		}
 
 		untrustedZip := buildExtensionZip(t, map[string]string{
-			"manifest.json": `{"id":"tfkr/auto-untrusted","name":"Auto Untrusted","version":"1.0.0","permissions":["traffic:read"]}`,
+			"manifest.json": `{"id":"tfkr/auto-untrusted","name":"Auto Untrusted","version":"1.0.0","permissions":["hooks:read","traffic:read"]}`,
 			"index.json":    `{"hooks":[],"routes":{}}`,
 			"hooks.lua":     `auto_untrusted_ran = true`,
 		})

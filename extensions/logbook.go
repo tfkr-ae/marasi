@@ -3,12 +3,10 @@ package extensions
 import (
 	"fmt"
 	"math"
-	"strings"
 	"time"
 
 	"github.com/Shopify/go-lua"
 	"github.com/google/uuid"
-	"github.com/tfkr-ae/marasi/cvss"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
@@ -139,52 +137,6 @@ func pushFindingTable(l *lua.State, f *domain.Finding, members []*domain.Request
 	}
 }
 
-func canonicalLuaFindingSeverity(severity string) (string, bool) {
-	switch {
-	case severity == "":
-		return "", true
-	case strings.EqualFold(severity, "Critical"):
-		return "Critical", true
-	case strings.EqualFold(severity, "High"):
-		return "High", true
-	case strings.EqualFold(severity, "Medium"):
-		return "Medium", true
-	case strings.EqualFold(severity, "Low"):
-		return "Low", true
-	case strings.EqualFold(severity, "Informational"):
-		return "Informational", true
-	default:
-		return "", false
-	}
-}
-
-func normalizeLuaFindingCVSS(mutation *domain.FindingMutation, current *domain.Finding) error {
-	if mutation.CVSSVector == nil && mutation.CVSSScore == nil {
-		return nil
-	}
-	vector := current.CVSSVector
-	if mutation.CVSSVector != nil {
-		vector = *mutation.CVSSVector
-	}
-	var normalized string
-	var score float64
-	if strings.TrimSpace(vector) != "" {
-		var err error
-		normalized, score, err = cvss.Base(vector)
-		if err != nil {
-			return fmt.Errorf("invalid cvss_vector %q: %w", vector, err)
-		}
-	}
-	if sent := mutation.CVSSScore; sent != nil && math.Round(*sent*10) != math.Round(score*10) {
-		if normalized == "" {
-			return fmt.Errorf("cvss_score %g requires a cvss_vector", *sent)
-		}
-		return fmt.Errorf("cvss_score %g does not match %g for %s", *sent, score, normalized)
-	}
-	mutation.CVSSVector, mutation.CVSSScore = &normalized, &score
-	return nil
-}
-
 func parseLuaTestCaseFields(l *lua.State, argIdx int, allowRequests bool) (domain.TestCaseMutation, []uuid.UUID) {
 	lua.CheckType(l, argIdx, lua.TypeTable)
 	var (
@@ -282,7 +234,7 @@ func parseLuaFindingFields(l *lua.State, argIdx int, allowRequests bool) (domain
 				return domain.FindingMutation{}, nil
 			}
 			raw, _ := l.ToString(-1)
-			canonical, ok := canonicalLuaFindingSeverity(raw)
+			canonical, ok := domain.CanonicalFindingSeverity(raw)
 			if !ok {
 				l.Pop(2)
 				lua.ArgumentError(l, argIdx, fmt.Sprintf("invalid severity %q", raw))
@@ -695,7 +647,7 @@ func RegisterLogbookType(extension *Runtime, proxy ProxyService) {
 					Requests:  requests,
 					Artifacts: []*domain.ArtifactMetadata{},
 				}
-				if err := normalizeLuaFindingCVSS(&mutation, f); err != nil {
+				if err := domain.NormalizeFindingCVSS(&mutation, f); err != nil {
 					lua.Errorf(l, "%s", fmt.Sprintf("logbook:create_finding: %s", err.Error()))
 					return 0
 				}
@@ -760,7 +712,7 @@ func RegisterLogbookType(extension *Runtime, proxy ProxyService) {
 						return 0
 					}
 				}
-				if err := normalizeLuaFindingCVSS(&mutation, existing); err != nil {
+				if err := domain.NormalizeFindingCVSS(&mutation, existing); err != nil {
 					lua.Errorf(l, "%s", fmt.Sprintf("logbook:update_finding %s: %s", id, err.Error()))
 					return 0
 				}

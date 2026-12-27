@@ -133,16 +133,9 @@ func (proxy *Proxy) startLaunch(options domain.LaunchOptions) (*launchEntry, err
 	if options.LaunchpadID == uuid.Nil {
 		return nil, errors.New("parsing launchpad id: launchpad id is required")
 	}
-	extChain := slices.Clone(options.ExtensionChain)
-	if options.ExtensionID != uuid.Nil && !slices.Contains(extChain, options.ExtensionID) {
-		extChain = append(extChain, options.ExtensionID)
-	}
-	if len(extChain) > core.MaxExtensionChainDepth {
+	options.ExtensionID, options.ExtensionChain = core.NormalizeExtensionChain(options.ExtensionID, options.ExtensionChain)
+	if len(options.ExtensionChain) > core.MaxExtensionChainDepth {
 		return nil, errExtensionChainDepth
-	}
-	options.ExtensionChain = extChain
-	if options.ExtensionID == uuid.Nil && len(extChain) > 0 {
-		options.ExtensionID = extChain[len(extChain)-1]
 	}
 	mode := options.Mode
 	if mode == "" {

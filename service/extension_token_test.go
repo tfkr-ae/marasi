@@ -187,7 +187,7 @@ func TestExtensionTokenExposure(t *testing.T) {
 		}
 
 		brokenZip := buildExtensionZip(t, map[string]string{
-			"manifest.json": `{"id":"tfkr/broken","name":"Broken","version":"1.0.0"}`,
+			"manifest.json": `{"id":"tfkr/broken","name":"Broken","version":"1.0.0","permissions":["hooks:read"]}`,
 			"index.json":    `{"hooks":[],"routes":{}}`,
 			"hooks.lua":     `function ( broken lua`,
 		})

@@ -213,7 +213,7 @@ func TestExtensionValidateRoute(t *testing.T) {
 		if res.Digest == "" || domain.ValidatePackageDigest(res.Digest) != nil {
 			t.Fatalf("\nwanted:\nvalid digest\ngot:\n%q", res.Digest)
 		}
-		if res.Index == nil || !slices.Equal(res.Index.Hooks, []string{"request"}) {
+		if res.Index == nil || !slices.Equal(res.Index.Hooks, []domain.ExtensionHook{domain.ExtensionHookRequest}) {
 			t.Fatalf("\nwanted:\ncomputed index with hook request\ngot:\n%+v", res.Index)
 		}
 		if !res.Index.Routes["inspect"].ReadOnly || res.Index.Routes["mutate"].ReadOnly {

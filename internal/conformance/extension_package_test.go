@@ -39,7 +39,7 @@ func TestBuildExtensionPackage(t *testing.T) {
 		if pkg.Index == nil {
 			t.Fatal("\nwanted:\nnon-nil index.json\ngot:\nnil")
 		}
-		for _, hook := range []string{"request", "response", "ws_message", "stream_message"} {
+		for _, hook := range []domain.ExtensionHook{"request", "response", "ws_message", "stream_message"} {
 			if !slices.Contains(pkg.Index.Hooks, hook) {
 				t.Errorf("\nwanted:\nhook %q in index.json\ngot:\n%v", hook, pkg.Index.Hooks)
 			}
@@ -59,22 +59,22 @@ func TestBuildExtensionPackage(t *testing.T) {
 		cases := []struct {
 			name      string
 			lua       string
-			wantHooks []string
+			wantHooks []domain.ExtensionHook
 		}{
 			{
 				name:      "autobahn extension",
 				lua:       autobahn.Suite{}.Setup().Extension,
-				wantHooks: []string{"ws_message"},
+				wantHooks: []domain.ExtensionHook{"ws_message"},
 			},
 			{
 				name:      "h2origin redirect lua",
 				lua:       h2origin.Suite{}.Setup().Lua,
-				wantHooks: []string{"request"},
+				wantHooks: []domain.ExtensionHook{"request"},
 			},
 			{
 				name:      "h2origin extension lua",
 				lua:       h2origin.Suite{}.Setup().Extension,
-				wantHooks: []string{"request", "response"},
+				wantHooks: []domain.ExtensionHook{"request", "response"},
 			},
 		}
 		for _, tc := range cases {

@@ -120,7 +120,7 @@ func startLiveControlListener(t *testing.T, server *Server, host string, port ui
 		t.Fatalf("starting control listener on %s:%d: %v", host, port, err)
 	}
 	if status.ControlListener == nil {
-		t.Fatal("expected non-nil ControlListener address")
+		t.Fatal("\nwanted:\nnon-nil ControlListener address\ngot:\nnil")
 	}
 	cleanup := func() {
 		_ = control.Shutdown(context.Background())
@@ -259,12 +259,12 @@ return {
 
 		// 2. Fire 32 concurrent send_async requests; 33rd must raise Lua error.
 		if resp := callExtensionFn(t, server, ext.ID.String(), "fire_hold", `{"n":32}`); resp.Code != http.StatusOK {
-			t.Fatalf("fire_hold 32: %d %s", resp.Code, resp.Body.String())
+			t.Fatalf("\nwanted:\n200 OK from fire_hold 32\ngot:\n%d %s", resp.Code, resp.Body.String())
 		}
 		select {
 		case <-allHeld:
 		case <-time.After(10 * time.Second):
-			t.Fatalf("timed out waiting for 32 in-flight held requests (got %d)", holdCount.Load())
+			t.Fatalf("\nwanted:\n32 in-flight held requests\ngot:\n%d", holdCount.Load())
 		}
 		if resp := callExtensionFn(t, server, ext.ID.String(), "fire_hold", `{"n":1}`); resp.Code != http.StatusBadRequest || !strings.Contains(resp.Body.String(), "32") {
 			t.Fatalf("\nwanted:\n400 Lua error above 32 cap\ngot:\n%d %s", resp.Code, resp.Body.String())
@@ -286,23 +286,31 @@ return {
 			t.Fatalf("\nwanted:\n32 completed held_done\ngot:\n%#v", state)
 		}
 
+		// Wait for all 32 send_async goroutines to finish before lowering the
+		// routes budget for cb_budget.
+		var extRT *extensions.Runtime
+		for _, rt := range lifecycle.proxy.LoadedExtensions() {
+			if rt.Data.ID == ext.ID {
+				extRT = rt
+				break
+			}
+		}
+		if extRT == nil {
+			t.Fatalf("\nwanted:\nloaded extension runtime %s\ngot:\nnil", ext.ID)
+		}
+		extRT.WaitExecution()
+
 		// 3. Callback Lua error + callback budget timeout -> routed to both extension.log and Proxy logs.
-		for _, rt := range lifecycle.proxy.LoadedExtensions() {
-			if rt.Data.ID == ext.ID {
-				rt.SetRoutesBudget(100 * time.Millisecond)
-			}
-		}
 		if resp := callExtensionFn(t, server, ext.ID.String(), "cb_error", `{}`); resp.Code != http.StatusOK {
-			t.Fatalf("cb_error: %d %s", resp.Code, resp.Body.String())
+			t.Fatalf("\nwanted:\n200 OK from cb_error\ngot:\n%d %s", resp.Code, resp.Body.String())
 		}
+		extRT.WaitExecution()
+
+		extRT.SetRoutesBudget(100 * time.Millisecond)
 		if resp := callExtensionFn(t, server, ext.ID.String(), "cb_budget", `{}`); resp.Code != http.StatusOK {
-			t.Fatalf("cb_budget: %d %s", resp.Code, resp.Body.String())
+			t.Fatalf("\nwanted:\n200 OK from cb_budget\ngot:\n%d %s", resp.Code, resp.Body.String())
 		}
-		for _, rt := range lifecycle.proxy.LoadedExtensions() {
-			if rt.Data.ID == ext.ID {
-				rt.WaitExecution()
-			}
-		}
+		extRT.WaitExecution()
 
 		// Check GET /extensions/{id}/logs.
 		logsResp := requestControlAPI(server, http.MethodGet, "/extensions/"+ext.ID.String()+"/logs", "")
@@ -332,7 +340,7 @@ return {
 			t.Fatalf("\nwanted:\nboth e2e_callback_boom and deadline in Proxy logs\ngot:\n%s", proxyLogsBody)
 		}
 		if leakedChainHeader.Load() {
-			t.Fatal("internal extension sender-chain or x-extension-id header leaked to origin")
+			t.Fatal("\nwanted:\nno internal extension sender-chain or x-extension-id header leaked to origin\ngot:\nheader leaked")
 		}
 	})
 
@@ -512,12 +520,12 @@ return {
 		for _, p := range originPaths {
 			if p == "/hop5" {
 				originPathsMu.Unlock()
-				t.Fatal("/hop5 should never reach origin (depth 5 > 4)")
+				t.Fatal("\nwanted:\n/hop5 blocked before reaching origin (depth 5 > 4)\ngot:\n/hop5 reached origin")
 			}
 		}
 		originPathsMu.Unlock()
 		if leakedHeader.Load() {
-			t.Fatal("internal sender-chain header leaked to origin")
+			t.Fatal("\nwanted:\nno internal sender-chain header leaked to origin\ngot:\nheader leaked")
 		}
 	})
 }
@@ -621,7 +629,7 @@ return {
 			decodeResponse(t, resp, &got)
 			// Proxy answers with 502 naming control listener block (never 200 status JSON!).
 			if got["status"] == float64(200) || strings.Contains(fmt.Sprint(got["body"]), `"project_token"`) {
-				t.Fatalf("blocked URL %s reached Control listener! got=%#v", blockedURL, got)
+				t.Fatalf("blocked URL %s\nwanted:\nblocked before Control listener\ngot:\n%#v", blockedURL, got)
 			}
 			if got["status"] != float64(502) || !strings.Contains(fmt.Sprint(got["body"]), "control listener") {
 				t.Fatalf("blocked URL %s\nwanted:\n502 control listener block\ngot:\n%#v", blockedURL, got)
@@ -651,14 +659,14 @@ return {
 				time.Sleep(15 * time.Millisecond)
 			}
 			if final.Status == domain.LaunchPending {
-				t.Fatalf("launch_ctrl (%s) stayed pending", mode)
+				t.Fatalf("launch_ctrl (%s)\nwanted:\nterminal launch status\ngot:\npending", mode)
 			}
 			detail := awaitTrafficDetail(t, server, launchID, func(d map[string]any) bool {
 				return d["response"] != nil
 			})
 			resMap, _ := detail["response"].(map[string]any)
 			if resMap["status_code"] == float64(200) {
-				t.Fatalf("launch_ctrl (%s) reached Control listener! detail=%#v", mode, detail)
+				t.Fatalf("launch_ctrl (%s)\nwanted:\nblocked before Control listener\ngot:\n%#v", mode, detail)
 			}
 			rawDecoded, err := base64.StdEncoding.DecodeString(fmt.Sprint(resMap["raw"]))
 			if err != nil {
@@ -766,7 +774,7 @@ return {
 			t.Fatalf("\nwanted:\n200 origin /via-upstream via upstream proxy\ngot:\n%#v", got)
 		}
 		if len(up.Tunnels()) == 0 {
-			t.Fatal("expected other loopback target to route through upstream proxy")
+			t.Fatal("\nwanted:\nother loopback target routed through upstream proxy\ngot:\n0 tunnels")
 		}
 	})
 }
