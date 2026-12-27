@@ -45,7 +45,7 @@ type documentAttachmentDeletedEvent struct {
 
 // addDocumentAttachmentRoutes registers the owner-scoped immutable document
 // attachment routes on the project gate.
-func addDocumentAttachmentRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster) {
+func addDocumentAttachmentRoutes(mux routeMux, projects *ProjectLifecycle, proxy *marasi.Proxy, events *eventBroadcaster) {
 	mux.HandleFunc("GET /documents/{owner_type}/{owner_id}/{id}/attachments", func(w http.ResponseWriter, r *http.Request) {
 		repo, owner, docID, ok := prepareDocumentItemRequest(w, r, proxy, false)
 		if !ok {
@@ -88,6 +88,10 @@ func addDocumentAttachmentRoutes(mux routeMux, proxy *marasi.Proxy, events *even
 		})
 		if err != nil {
 			writeDocumentAttachmentError(w, r, err)
+			return
+		}
+		if err := refreshDocumentOwnerFingerprint(r.Context(), projects, owner); err != nil {
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		publishDocumentEvent(events, "document.attachment.created", documentAttachmentCreatedEvent{
@@ -150,6 +154,10 @@ func addDocumentAttachmentRoutes(mux routeMux, proxy *marasi.Proxy, events *even
 		deleted, err := repo.DeleteDocumentAttachment(owner, docID, attID)
 		if err != nil {
 			writeDocumentAttachmentError(w, r, err)
+			return
+		}
+		if err := refreshDocumentOwnerFingerprint(r.Context(), projects, owner); err != nil {
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		publishDocumentEvent(events, "document.attachment.deleted", documentAttachmentDeletedEvent{

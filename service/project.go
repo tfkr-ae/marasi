@@ -50,8 +50,11 @@ type openProject struct {
 	// extensionsMu guards resources.Extensions and extStates, which change when
 	// an extension is added, updated, approved, revoked, or removed.
 	extensionsMu sync.Mutex
-	extStates    map[uuid.UUID]*extensionEvalState
-	unlock       func() error
+	// fingerprintMu serializes data_fingerprint recomputation and marasi.db
+	// updates so concurrent local writes cannot persist a stale fingerprint.
+	fingerprintMu sync.Mutex
+	extStates     map[uuid.UUID]*extensionEvalState
+	unlock        func() error
 	// cancelJobs stops the project's background jobs, and jobsDone closes
 	// when they have returned. They are set and used only with
 	// ProjectLifecycle.mu held.
@@ -686,10 +689,11 @@ func (lifecycle *ProjectLifecycle) prepareProject(ctx context.Context, path stri
 		return fail(fmt.Errorf("loading project extensions: %w", err))
 	}
 	extensionService := stagedExtensionService{
-		configDir:  lifecycle.configDir,
-		client:     lifecycle.proxy.Client,
-		repository: logRepository,
-		scope:      resources.Scope,
+		configDir:         lifecycle.configDir,
+		client:            lifecycle.proxy.Client,
+		repository:        logRepository,
+		scope:             resources.Scope,
+		onSettingsUpdated: lifecycle.onLuaExtensionSettingsUpdated,
 	}
 	resources.Extensions = make([]*extensions.Runtime, 0, len(storedExtensions))
 	extStates := make(map[uuid.UUID]*extensionEvalState, len(storedExtensions))
@@ -752,17 +756,39 @@ func (lifecycle *ProjectLifecycle) publishLogAdded(entry *domain.Log) {
 }
 
 type stagedExtensionService struct {
-	configDir  string
-	client     *http.Client
-	repository marasi.RepositoryProvider
-	scope      *scope.Store
+	configDir         string
+	client            *http.Client
+	repository        marasi.RepositoryProvider
+	scope             *scope.Store
+	onSettingsUpdated func(uuid.UUID)
 }
 
 func (service stagedExtensionService) GetConfigDir() (string, error)    { return service.configDir, nil }
 func (service stagedExtensionService) GetScope() (*scope.Store, error)  { return service.scope, nil }
 func (service stagedExtensionService) GetClient() (*http.Client, error) { return service.client, nil }
 func (service stagedExtensionService) GetExtensionRepo() (domain.ExtensionRepository, error) {
-	return service.repository, nil
+	if service.onSettingsUpdated == nil {
+		return service.repository, nil
+	}
+	return settingsRefreshExtensionRepo{
+		ExtensionRepository: service.repository,
+		onSettingsUpdated:   service.onSettingsUpdated,
+	}, nil
+}
+
+type settingsRefreshExtensionRepo struct {
+	domain.ExtensionRepository
+	onSettingsUpdated func(uuid.UUID)
+}
+
+func (repo settingsRefreshExtensionRepo) SetExtensionSettingsByUUID(id uuid.UUID, settings map[string]any) error {
+	if err := repo.ExtensionRepository.SetExtensionSettingsByUUID(id, settings); err != nil {
+		return err
+	}
+	if repo.onSettingsUpdated != nil {
+		repo.onSettingsUpdated(id)
+	}
+	return nil
 }
 func (service stagedExtensionService) GetTrafficRepo() (domain.TrafficRepository, error) {
 	return service.repository, nil

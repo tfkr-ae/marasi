@@ -16,6 +16,7 @@ import (
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/extensions"
 	"github.com/tfkr-ae/marasi/localstore"
+	"github.com/tfkr-ae/marasi/scope"
 )
 
 var (
@@ -27,6 +28,7 @@ var (
 	errExtensionUntrusted   = errors.New("extension is untrusted")
 	errExtensionNotPackaged = errors.New("extension is not a package")
 	errExtensionPackaged    = errors.New("extension is a package")
+	errExtensionBuiltIn     = errors.New("extension is built-in")
 )
 
 const defaultWorkshopLua = `--[[
@@ -155,11 +157,69 @@ func extensionValidationErrorCode(err error) string {
 }
 
 // computeExtensionDataFingerprint returns the canonical SHA-256 data
-// fingerprint over installationID's project documents and legacy settings.
-// Ticket 06 replaces this body with the live document+attachment+settings hash
-// without changing any caller in the trust state machine.
-func (lifecycle *ProjectLifecycle) computeExtensionDataFingerprint(_ marasi.RepositoryProvider, _ uuid.UUID) (string, error) {
-	return domain.EmptyExtensionDataFingerprint(), nil
+// fingerprint over installationID's project documents (including attachment
+// metadata and content hashes) and any non-empty legacy settings.
+func (lifecycle *ProjectLifecycle) computeExtensionDataFingerprint(ctx context.Context, repo marasi.RepositoryProvider, installationID uuid.UUID) (string, error) {
+	if repo == nil {
+		return domain.EmptyExtensionDataFingerprint(), nil
+	}
+	return repo.ComputeExtensionDataFingerprint(ctx, installationID)
+}
+
+// refreshExtensionDataFingerprint recomputes installationID's data_fingerprint
+// and updates marasi.db ONLY when installationID is already activated with a
+// matching fingerprint in the open project (status enabled or disabled). It
+// never activates or seals untrusted, unactivated, or imported_data_changed
+// installations.
+func (lifecycle *ProjectLifecycle) refreshExtensionDataFingerprint(ctx context.Context, installationID uuid.UUID) error {
+	if lifecycle == nil {
+		return nil
+	}
+	project := lifecycle.openProject()
+	if project == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	project.fingerprintMu.Lock()
+	defer project.fingerprintMu.Unlock()
+
+	st, ok := lifecycle.extensionState(installationID)
+	if !ok || st.State != domain.ExtensionStateInstalled || st.Digest == "" {
+		return nil
+	}
+	if st.Status != domain.ExtensionStatusEnabled && st.Status != domain.ExtensionStatusDisabled {
+		return nil
+	}
+
+	store, err := lifecycle.localStore.getIfExists(ctx)
+	if errors.Is(err, errLocalStoreUnavailable) || (err == nil && store == nil) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	fp, err := lifecycle.computeExtensionDataFingerprint(ctx, project.resources.Repository, installationID)
+	if err != nil {
+		return err
+	}
+	err = store.UpdateProjectActivationFingerprint(ctx, project.path, project.projectID.String(), installationID.String(), st.Digest, fp)
+	if errors.Is(err, localstore.ErrNotFound) {
+		return nil
+	}
+	return err
+}
+
+func (lifecycle *ProjectLifecycle) onLuaExtensionSettingsUpdated(id uuid.UUID) {
+	if lifecycle == nil {
+		return
+	}
+	if err := lifecycle.refreshExtensionDataFingerprint(lifecycle.executionContext, id); err != nil && lifecycle.logger != nil {
+		lifecycle.logger.Error("Refreshing extension data fingerprint after Lua settings write", "extension_id", id.String(), "error", err)
+	}
 }
 
 func (lifecycle *ProjectLifecycle) extensionState(id uuid.UUID) (extensionEvalState, bool) {
@@ -317,6 +377,7 @@ func (lifecycle *ProjectLifecycle) evaluateAndLoadExtension(
 
 	// Step 2-4: Trust registry, project activation, and data fingerprint check.
 	implicit := !isPkg && isImplicitlyTrustedBuiltIn(ext)
+	var liveFingerprint string
 	if !implicit {
 		var (
 			trusted localstore.TrustedPackage
@@ -353,7 +414,7 @@ func (lifecycle *ProjectLifecycle) evaluateAndLoadExtension(
 			return nil, fmt.Errorf("checking project activation for %s: %w", ext.ID, err)
 		}
 
-		liveFingerprint, err := lifecycle.computeExtensionDataFingerprint(repo, ext.ID)
+		liveFingerprint, err = lifecycle.computeExtensionDataFingerprint(ctx, repo, ext.ID)
 		if err != nil {
 			return nil, fmt.Errorf("computing data fingerprint for %s: %w", ext.ID, err)
 		}
@@ -405,6 +466,19 @@ func (lifecycle *ProjectLifecycle) evaluateAndLoadExtension(
 				st.ErrorMessage = err.Error()
 				lifecycle.logExtensionQuarantine(repo, projectPath, ext, err.Error())
 				return st, nil
+			}
+			// If startup() legitimately wrote legacy settings while loading an
+			// already-activated extension, refresh its stored data_fingerprint.
+			if !implicit && store != nil {
+				afterFP, fpErr := lifecycle.computeExtensionDataFingerprint(ctx, repo, ext.ID)
+				if fpErr != nil {
+					return nil, fmt.Errorf("recomputing data fingerprint after startup for %s: %w", ext.ID, fpErr)
+				}
+				if afterFP != liveFingerprint {
+					if updErr := store.UpdateProjectActivationFingerprint(ctx, projectPath, projectID.String(), ext.ID.String(), st.Digest, afterFP); updErr != nil && !errors.Is(updErr, localstore.ErrNotFound) {
+						return nil, fmt.Errorf("refreshing data fingerprint after startup for %s: %w", ext.ID, updErr)
+					}
+				}
 			}
 		}
 	}
@@ -490,18 +564,22 @@ func (lifecycle *ProjectLifecycle) snapshotAutoIncludePackages(
 
 func (lifecycle *ProjectLifecycle) openExtensionService(project *openProject) stagedExtensionService {
 	return stagedExtensionService{
-		configDir:  lifecycle.configDir,
-		client:     lifecycle.proxy.Client,
-		repository: project.resources.Repository,
-		scope:      project.resources.Scope,
+		configDir:         lifecycle.configDir,
+		client:            lifecycle.proxy.Client,
+		repository:        project.resources.Repository,
+		scope:             project.resources.Scope,
+		onSettingsUpdated: lifecycle.onLuaExtensionSettingsUpdated,
 	}
 }
 
 // installPackageIntoProject embeds pkg into the open project, evaluates it
-// against the local trust registry (activating and loading it only if its
-// digest is already trusted), and attaches its runtime to the proxy.
+// against the local trust registry, and attaches its runtime to the proxy.
+// For fresh installs (reattachFrom == uuid.Nil), an already-trusted digest is
+// activated immediately with the empty data fingerprint. When reattachFrom is
+// set, the dormant installation UUID and its preserved Documents are reused and
+// never auto-activated so the caller explicitly reviews and activates them.
 // The caller holds project work admission.
-func (lifecycle *ProjectLifecycle) installPackageIntoProject(ctx context.Context, pkg *domain.ExtensionPackage) (*domain.Extension, extensionEvalState, error) {
+func (lifecycle *ProjectLifecycle) installPackageIntoProject(ctx context.Context, pkg *domain.ExtensionPackage, reattachFrom uuid.UUID) (*domain.Extension, extensionEvalState, error) {
 	project := lifecycle.openProject()
 	if project == nil {
 		return nil, extensionEvalState{}, errNoOpenProject
@@ -510,28 +588,46 @@ func (lifecycle *ProjectLifecycle) installPackageIntoProject(ctx context.Context
 		return nil, extensionEvalState{}, fmt.Errorf("%w: package %s requires API level %d (instance API level %d)",
 			domain.ErrIncompatibleAPILevel, pkg.Manifest.ID, *pkg.Manifest.MinAPILevel, APILevel)
 	}
-	installID, err := uuid.NewV7()
-	if err != nil {
-		return nil, extensionEvalState{}, fmt.Errorf("generating installation uuid: %w", err)
-	}
+
 	now := time.Now().UTC().Truncate(time.Second)
-	stored, files := domain.NewStoredPackageExtension(installID, pkg, true, now)
-	if err := project.resources.Repository.InsertPackageExtension(stored, files); err != nil {
-		return nil, extensionEvalState{}, err
+	var stored *domain.Extension
+	if reattachFrom != uuid.Nil {
+		candidate, files := domain.NewStoredPackageExtension(reattachFrom, pkg, true, now)
+		reattached, err := project.resources.Repository.ReattachPackageExtension(candidate, files)
+		if err != nil {
+			return nil, extensionEvalState{}, err
+		}
+		stored = reattached
+	} else {
+		installID, err := uuid.NewV7()
+		if err != nil {
+			return nil, extensionEvalState{}, fmt.Errorf("generating installation uuid: %w", err)
+		}
+		candidate, files := domain.NewStoredPackageExtension(installID, pkg, true, now)
+		if err := project.resources.Repository.InsertPackageExtension(candidate, files); err != nil {
+			return nil, extensionEvalState{}, err
+		}
+		stored = candidate
 	}
 
 	store, err := lifecycle.localStore.getIfExists(ctx)
 	if err != nil && !errors.Is(err, errLocalStoreUnavailable) {
 		return nil, extensionEvalState{}, err
 	}
-	// If the package digest is already locally trusted, activate this fresh
-	// installation (with empty data fingerprint) immediately.
 	if store != nil {
-		if _, trustErr := store.GetTrustedPackage(ctx, pkg.Digest); trustErr == nil {
+		if reattachFrom != uuid.Nil {
+			// Ensure reattached installations always start unactivated for explicit
+			// imported-data review even if the package digest is already trusted.
+			if err := store.DeleteProjectActivation(ctx, project.path, project.projectID.String(), stored.ID.String()); err != nil {
+				return nil, extensionEvalState{}, err
+			}
+		} else if _, trustErr := store.GetTrustedPackage(ctx, pkg.Digest); trustErr == nil {
+			// If the package digest is already locally trusted, activate this fresh
+			// installation (with empty data fingerprint) immediately.
 			if _, actErr := store.UpsertProjectActivation(ctx, localstore.ProjectActivation{
 				CanonicalPath:    project.path,
 				ProjectID:        project.projectID.String(),
-				InstallationUUID: installID.String(),
+				InstallationUUID: stored.ID.String(),
 				Digest:           pkg.Digest,
 				DataFingerprint:  domain.EmptyExtensionDataFingerprint(),
 			}); actErr != nil {
@@ -623,8 +719,10 @@ func (lifecycle *ProjectLifecycle) approveExtension(ctx context.Context, id uuid
 	if _, err := store.ApprovePackageDigest(ctx, digest, packageID, permissions); err != nil {
 		return nil, extensionEvalState{}, err
 	}
-	fingerprint, err := lifecycle.computeExtensionDataFingerprint(project.resources.Repository, id)
+	project.fingerprintMu.Lock()
+	fingerprint, err := lifecycle.computeExtensionDataFingerprint(ctx, project.resources.Repository, id)
 	if err != nil {
+		project.fingerprintMu.Unlock()
 		return nil, extensionEvalState{}, err
 	}
 	if _, err := store.UpsertProjectActivation(ctx, localstore.ProjectActivation{
@@ -634,8 +732,10 @@ func (lifecycle *ProjectLifecycle) approveExtension(ctx context.Context, id uuid
 		Digest:           digest,
 		DataFingerprint:  fingerprint,
 	}); err != nil {
+		project.fingerprintMu.Unlock()
 		return nil, extensionEvalState{}, err
 	}
+	project.fingerprintMu.Unlock()
 
 	runtime := findExtensionRuntime(lifecycle.proxy, id)
 	st, err := lifecycle.evaluateAndLoadExtension(
@@ -656,9 +756,11 @@ func (lifecycle *ProjectLifecycle) approveExtension(ctx context.Context, id uuid
 }
 
 // activateExtension activates an already-trusted digest for the open project
-// and seals its current data fingerprint. Refuses with errExtensionUntrusted if
-// the digest has not been approved in marasi.db. The caller holds project admission.
-func (lifecycle *ProjectLifecycle) activateExtension(ctx context.Context, id uuid.UUID) (*domain.Extension, extensionEvalState, error) {
+// and seals its current data fingerprint (optionally clearing all owned
+// Documents, attachments, and legacy settings first when clearData is true).
+// Refuses with errExtensionUntrusted if the digest has not been approved in
+// marasi.db. The caller holds project admission.
+func (lifecycle *ProjectLifecycle) activateExtension(ctx context.Context, id uuid.UUID, clearData bool) (*domain.Extension, extensionEvalState, error) {
 	project := lifecycle.openProject()
 	if project == nil {
 		return nil, extensionEvalState{}, errNoOpenProject
@@ -709,8 +811,17 @@ func (lifecycle *ProjectLifecycle) activateExtension(ctx context.Context, id uui
 		return nil, extensionEvalState{}, err
 	}
 
-	fingerprint, err := lifecycle.computeExtensionDataFingerprint(project.resources.Repository, id)
+	project.fingerprintMu.Lock()
+	if clearData {
+		if err := project.resources.Repository.ClearExtensionData(id); err != nil {
+			project.fingerprintMu.Unlock()
+			return nil, extensionEvalState{}, err
+		}
+		stored.Settings = map[string]any{}
+	}
+	fingerprint, err := lifecycle.computeExtensionDataFingerprint(ctx, project.resources.Repository, id)
 	if err != nil {
+		project.fingerprintMu.Unlock()
 		return nil, extensionEvalState{}, err
 	}
 	if _, err := store.UpsertProjectActivation(ctx, localstore.ProjectActivation{
@@ -720,8 +831,10 @@ func (lifecycle *ProjectLifecycle) activateExtension(ctx context.Context, id uui
 		Digest:           digest,
 		DataFingerprint:  fingerprint,
 	}); err != nil {
+		project.fingerprintMu.Unlock()
 		return nil, extensionEvalState{}, err
 	}
+	project.fingerprintMu.Unlock()
 
 	runtime := findExtensionRuntime(lifecycle.proxy, id)
 	st, err := lifecycle.evaluateAndLoadExtension(
@@ -919,6 +1032,84 @@ func (lifecycle *ProjectLifecycle) updateExtensionFromLibrary(ctx context.Contex
 	return replacement, st.clone(), nil
 }
 
+// uninstallExtension uninstalls id from the open project.
+// When deleteData is false (default), it tears down any VM, removes
+// extension-owned scope rules, revokes local activation, strips extension_files
+// and package/legacy code, and marks the row dormant (state = 'removed') while
+// preserving owned Documents.
+// The caller holds project work admission.
+func (lifecycle *ProjectLifecycle) uninstallExtension(ctx context.Context, id uuid.UUID, deleteData bool) (*domain.Extension, extensionEvalState, error) {
+	project := lifecycle.openProject()
+	if project == nil {
+		return nil, extensionEvalState{}, errNoOpenProject
+	}
+	stored, err := project.resources.Repository.GetExtensionByUUID(id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, extensionEvalState{}, errExtensionNotFound
+	}
+	if err != nil {
+		return nil, extensionEvalState{}, err
+	}
+	if stored.SourceURL == builtInExtensionSource {
+		return nil, extensionEvalState{}, errExtensionBuiltIn
+	}
+	if !deleteData && stored.State == domain.ExtensionStateRemoved {
+		return nil, extensionEvalState{}, errExtensionRemoved
+	}
+
+	if runtime := findExtensionRuntime(lifecycle.proxy, id); runtime != nil {
+		lifecycle.proxy.RemoveExtension(runtime)
+		runtime.UnloadVM()
+		project.extensionsMu.Lock()
+		project.resources.Extensions = slices.DeleteFunc(slices.Clone(project.resources.Extensions), func(loaded *extensions.Runtime) bool {
+			return loaded == runtime
+		})
+		project.extensionsMu.Unlock()
+	}
+
+	if _, err := project.resources.Scope.DeleteOwnedRules(scope.ExtensionActor(id.String())); err != nil {
+		return nil, extensionEvalState{}, fmt.Errorf("deleting the scope rules of extension %s: %w", id, err)
+	}
+
+	if store, err := lifecycle.localStore.getIfExists(ctx); err == nil && store != nil {
+		if err := store.DeleteProjectActivation(ctx, project.path, project.projectID.String(), id.String()); err != nil {
+			return nil, extensionEvalState{}, err
+		}
+	} else if err != nil && !errors.Is(err, errLocalStoreUnavailable) {
+		return nil, extensionEvalState{}, err
+	}
+
+	if deleteData {
+		if err := project.resources.Repository.PurgeExtensionByUUID(id); err != nil {
+			return nil, extensionEvalState{}, err
+		}
+		project.extensionsMu.Lock()
+		delete(project.extStates, id)
+		project.extensionsMu.Unlock()
+		purged := *stored
+		purged.State = domain.ExtensionStateRemoved
+		purged.Enabled = false
+		return &purged, extensionEvalState{
+			ID:     id,
+			State:  domain.ExtensionStateRemoved,
+			Status: domain.ExtensionStatusRemoved,
+		}, nil
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	updated, err := project.resources.Repository.MarkExtensionRemoved(id, now)
+	if err != nil {
+		return nil, extensionEvalState{}, err
+	}
+	dormantState := &extensionEvalState{
+		ID:     id,
+		State:  domain.ExtensionStateRemoved,
+		Status: domain.ExtensionStatusRemoved,
+	}
+	lifecycle.setExtensionState(project, dormantState)
+	return updated, dormantState.clone(), nil
+}
+
 // trustAndActivateLocalLegacyExtension records trust and local project
 // activation for a legacy single-file extension added or edited through the
 // local control API.
@@ -928,7 +1119,7 @@ func (lifecycle *ProjectLifecycle) trustAndActivateLocalLegacyExtension(ctx cont
 		if _, err := store.ApprovePackageDigest(ctx, digest, "", nil); err != nil {
 			return extensionEvalState{}, err
 		}
-		fp, err := lifecycle.computeExtensionDataFingerprint(project.resources.Repository, ext.ID)
+		fp, err := lifecycle.computeExtensionDataFingerprint(ctx, project.resources.Repository, ext.ID)
 		if err != nil {
 			return extensionEvalState{}, err
 		}
@@ -1033,8 +1224,14 @@ func writeExtensionPackageError(w http.ResponseWriter, r *http.Request, err erro
 		writeErrorCode(w, r, http.StatusConflict, "extension_not_packaged")
 	case errors.Is(err, errExtensionPackaged):
 		writeErrorCode(w, r, http.StatusConflict, "extension_packaged")
+	case errors.Is(err, errExtensionBuiltIn):
+		writeErrorCode(w, r, http.StatusConflict, "extension_built_in")
 	case errors.Is(err, domain.ErrExtensionPackageInstalled):
 		writeErrorCode(w, r, http.StatusConflict, "extension_already_installed")
+	case errors.Is(err, domain.ErrExtensionNotRemoved):
+		writeErrorCode(w, r, http.StatusConflict, "extension_not_removed")
+	case errors.Is(err, domain.ErrExtensionPackageMismatch):
+		writeErrorCode(w, r, http.StatusConflict, "package_id_mismatch")
 	case errors.Is(err, domain.ErrExtensionNameTaken):
 		writeErrorCode(w, r, http.StatusConflict, "extension_name_taken")
 	case errors.Is(err, domain.ErrInvalidPackageDigest):

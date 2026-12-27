@@ -1,9 +1,15 @@
 package db
 
 import (
+	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"strings"
 	"time"
 
@@ -302,6 +308,75 @@ func (repo *Repository) ReplacePackageExtension(extension *domain.Extension, fil
 	})
 }
 
+// ReattachPackageExtension implements domain.ExtensionRepository, atomically
+// reattaching a package snapshot onto a dormant (state = 'removed') installation
+// UUID while preserving id, installed_at, settings, logs, and owned Documents.
+func (repo *Repository) ReattachPackageExtension(extension *domain.Extension, files []domain.ExtensionFile) (*domain.Extension, error) {
+	if extension == nil || extension.PackageID == nil {
+		return nil, fmt.Errorf("%w: package_id is required", domain.ErrInvalidExtensionManifest)
+	}
+	var updated dbExtension
+	err := repo.inTx(func(tx *sqlx.Tx) error {
+		var existing struct {
+			State     string         `db:"state"`
+			PackageID sql.NullString `db:"package_id"`
+		}
+		if err := tx.Get(&existing, `SELECT state, package_id FROM extensions WHERE id = ?`, extension.ID); err != nil {
+			return fmt.Errorf("looking up dormant extension %s: %w", extension.ID, err)
+		}
+		if existing.State != string(domain.ExtensionStateRemoved) {
+			return fmt.Errorf("reattaching extension %s: %w", extension.ID, domain.ErrExtensionNotRemoved)
+		}
+		if existing.PackageID.Valid && existing.PackageID.String != "" && existing.PackageID.String != *extension.PackageID {
+			return fmt.Errorf("reattaching extension %s: %w", extension.ID, domain.ErrExtensionPackageMismatch)
+		}
+		result, err := tx.Exec(`UPDATE extensions SET
+			name = ?,
+			source_url = '',
+			author = ?,
+			lua_content = '',
+			update_at = ?,
+			enabled = ?,
+			description = ?,
+			package_id = ?,
+			version = ?,
+			manifest_json = ?,
+			index_json = ?,
+			hooks_lua = ?,
+			routes_lua = ?,
+			state = 'installed'
+		WHERE id = ? AND state = 'removed'`,
+			extension.Name, extension.Author, extension.UpdatedAt.UTC(), extension.Enabled,
+			extension.Description, stringPtrNull(extension.PackageID), extension.Version,
+			stringPtrNull(extension.ManifestJSON), stringPtrNull(extension.IndexJSON),
+			stringPtrNull(extension.HooksLua), stringPtrNull(extension.RoutesLua),
+			extension.ID,
+		)
+		if err != nil {
+			if isSQLiteConstraintError(err) {
+				return fmt.Errorf("reattaching package extension %s: %w", extension.ID, domain.ErrExtensionPackageInstalled)
+			}
+			return fmt.Errorf("reattaching package extension %s: %w", extension.ID, err)
+		}
+		if err := changedRow(result, domain.ErrExtensionNotRemoved); err != nil {
+			return fmt.Errorf("reattaching package extension %s: %w", extension.ID, err)
+		}
+		if _, err := tx.Exec(`DELETE FROM extension_files WHERE extension_id = ?`, extension.ID); err != nil {
+			return fmt.Errorf("clearing extension files for %s: %w", extension.ID, err)
+		}
+		if err := insertExtensionFilesTx(tx, extension.ID, files); err != nil {
+			return err
+		}
+		return tx.Get(&updated, `SELECT id, name, source_url, author, lua_content, update_at, enabled, description, settings,
+			package_id, version, manifest_json, index_json, hooks_lua, routes_lua, state, installed_at
+			FROM extensions WHERE id = ?`, extension.ID)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return toDomainExtension(&updated), nil
+}
+
 func insertExtensionFilesTx(tx *sqlx.Tx, extensionID uuid.UUID, files []domain.ExtensionFile) error {
 	for _, file := range files {
 		if _, err := tx.Exec(`INSERT INTO extension_files (
@@ -370,6 +445,297 @@ func (repo *Repository) EvaluateStoredPackage(extension *domain.Extension) (*dom
 		}
 		if err := rows.Err(); err != nil {
 			return fmt.Errorf("iterating extension files for %s: %w", extension.ID, err)
+		}
+		return nil
+	})
+}
+
+// ComputeExtensionDataFingerprint implements domain.ExtensionRepository.
+// It streams all project documents and attachments owned by ('extension', id)
+// along with any non-empty legacy extensions.settings in a single read-only
+// snapshot transaction to compute a deterministic domain-separated SHA-256.
+// When an installation owns no documents and has empty legacy settings, the
+// returned digest equals domain.EmptyExtensionDataFingerprint().
+func (repo *Repository) ComputeExtensionDataFingerprint(ctx context.Context, id uuid.UUID) (string, error) {
+	h := sha256.New()
+	_, _ = h.Write([]byte(domain.ExtensionDataFingerprintDomain))
+	ownerID := id.String()
+
+	err := repo.inReadTxContext(ctx, func(tx *sqlx.Tx) error {
+		// 1. Documents ordered deterministically by id ASC.
+		docRows, err := tx.QueryxContext(ctx, `
+			SELECT id, kind, name, data_version, revision, body
+			FROM documents
+			WHERE owner_type = ? AND owner_id = ?
+			ORDER BY id ASC`,
+			domain.DocumentOwnerExtension, ownerID,
+		)
+		if err != nil {
+			return fmt.Errorf("streaming extension documents for fingerprint %s: %w", ownerID, err)
+		}
+		for docRows.Next() {
+			var doc struct {
+				ID          string `db:"id"`
+				Kind        string `db:"kind"`
+				Name        string `db:"name"`
+				DataVersion int64  `db:"data_version"`
+				Revision    int64  `db:"revision"`
+				Body        []byte `db:"body"`
+			}
+			if err := docRows.StructScan(&doc); err != nil {
+				_ = docRows.Close()
+				return fmt.Errorf("scanning extension document for fingerprint %s: %w", ownerID, err)
+			}
+			_, _ = h.Write([]byte("doc\n"))
+			writeHashString(h, doc.ID)
+			writeHashString(h, doc.Kind)
+			writeHashString(h, doc.Name)
+			writeHashInt64(h, doc.DataVersion)
+			writeHashInt64(h, doc.Revision)
+			writeHashBytes(h, doc.Body)
+		}
+		if err := docRows.Err(); err != nil {
+			_ = docRows.Close()
+			return fmt.Errorf("iterating extension documents for fingerprint %s: %w", ownerID, err)
+		}
+		if err := docRows.Close(); err != nil {
+			return fmt.Errorf("closing extension documents cursor for fingerprint %s: %w", ownerID, err)
+		}
+
+		// 2. Document attachments ordered deterministically by document_id ASC, id ASC.
+		attRows, err := tx.QueryxContext(ctx, `
+			SELECT a.document_id, a.id, a.filename, a.mime_type, a.size_bytes, a.data
+			FROM document_attachments a
+			JOIN documents d ON d.id = a.document_id
+			WHERE d.owner_type = ? AND d.owner_id = ?
+			ORDER BY a.document_id ASC, a.id ASC`,
+			domain.DocumentOwnerExtension, ownerID,
+		)
+		if err != nil {
+			return fmt.Errorf("streaming extension document attachments for fingerprint %s: %w", ownerID, err)
+		}
+		for attRows.Next() {
+			var att struct {
+				DocumentID string `db:"document_id"`
+				ID         string `db:"id"`
+				Filename   string `db:"filename"`
+				MimeType   string `db:"mime_type"`
+				SizeBytes  int64  `db:"size_bytes"`
+				Data       []byte `db:"data"`
+			}
+			if err := attRows.StructScan(&att); err != nil {
+				_ = attRows.Close()
+				return fmt.Errorf("scanning extension attachment for fingerprint %s: %w", ownerID, err)
+			}
+			dataSum := sha256.Sum256(att.Data)
+			_, _ = h.Write([]byte("att\n"))
+			writeHashString(h, att.DocumentID)
+			writeHashString(h, att.ID)
+			writeHashString(h, att.Filename)
+			writeHashString(h, att.MimeType)
+			writeHashInt64(h, att.SizeBytes)
+			_, _ = h.Write(dataSum[:])
+		}
+		if err := attRows.Err(); err != nil {
+			_ = attRows.Close()
+			return fmt.Errorf("iterating extension attachments for fingerprint %s: %w", ownerID, err)
+		}
+		if err := attRows.Close(); err != nil {
+			return fmt.Errorf("closing extension attachments cursor for fingerprint %s: %w", ownerID, err)
+		}
+
+		// 3. Non-empty legacy extensions.settings (if present).
+		var rawSettings sql.NullString
+		err = tx.GetContext(ctx, &rawSettings, `SELECT settings FROM extensions WHERE id = ?`, id)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("reading extension settings for fingerprint %s: %w", ownerID, err)
+		}
+		if rawSettings.Valid {
+			trimmed := strings.TrimSpace(rawSettings.String)
+			if trimmed != "" {
+				var parsed map[string]any
+				if err := json.Unmarshal([]byte(trimmed), &parsed); err == nil {
+					if len(parsed) > 0 {
+						canonical, err := json.Marshal(parsed)
+						if err != nil {
+							return fmt.Errorf("marshaling canonical extension settings for fingerprint %s: %w", ownerID, err)
+						}
+						_, _ = h.Write([]byte("settings\n"))
+						writeHashBytes(h, canonical)
+					}
+				} else {
+					// Out-of-band non-object or malformed settings still contribute so
+					// tampering cannot silently match the empty fingerprint.
+					_, _ = h.Write([]byte("settings-raw\n"))
+					writeHashString(h, trimmed)
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func writeHashBytes(h hash.Hash, b []byte) {
+	var lenBuf [8]byte
+	binary.BigEndian.PutUint64(lenBuf[:], uint64(len(b)))
+	_, _ = h.Write(lenBuf[:])
+	_, _ = h.Write(b)
+}
+
+func writeHashString(h hash.Hash, s string) {
+	writeHashBytes(h, []byte(s))
+}
+
+func writeHashInt64(h hash.Hash, v int64) {
+	var buf [8]byte
+	binary.BigEndian.PutUint64(buf[:], uint64(v))
+	_, _ = h.Write(buf[:])
+}
+
+// GetExtensionImportedDataSummary implements domain.ExtensionRepository.
+func (repo *Repository) GetExtensionImportedDataSummary(ctx context.Context, id uuid.UUID) (domain.ExtensionImportedDataSummary, error) {
+	summary := domain.ExtensionImportedDataSummary{
+		Kinds: []string{},
+	}
+	ownerID := id.String()
+	err := repo.inReadTxContext(ctx, func(tx *sqlx.Tx) error {
+		var usage ownerDocumentUsage
+		if err := tx.GetContext(ctx, &usage, `
+			SELECT
+				(SELECT COUNT(*) FROM documents WHERE owner_type = ? AND owner_id = ?) AS document_count,
+				(SELECT COALESCE(SUM(body_size), 0) FROM documents WHERE owner_type = ? AND owner_id = ?) +
+				(SELECT COALESCE(SUM(a.size_bytes), 0)
+				 FROM document_attachments a
+				 JOIN documents d ON d.id = a.document_id
+				 WHERE d.owner_type = ? AND d.owner_id = ?) AS total_bytes`,
+			domain.DocumentOwnerExtension, ownerID,
+			domain.DocumentOwnerExtension, ownerID,
+			domain.DocumentOwnerExtension, ownerID,
+		); err != nil {
+			return fmt.Errorf("counting extension documents for %s: %w", ownerID, err)
+		}
+		summary.DocumentCount = usage.DocumentCount
+		summary.TotalBytes = usage.TotalBytes
+
+		var kinds []string
+		if err := tx.SelectContext(ctx, &kinds, `
+			SELECT DISTINCT kind
+			FROM documents
+			WHERE owner_type = ? AND owner_id = ?
+			ORDER BY kind ASC`,
+			domain.DocumentOwnerExtension, ownerID,
+		); err != nil {
+			return fmt.Errorf("listing extension document kinds for %s: %w", ownerID, err)
+		}
+		if len(kinds) > 0 {
+			summary.Kinds = kinds
+		}
+
+		var rawSettings sql.NullString
+		err := tx.GetContext(ctx, &rawSettings, `SELECT settings FROM extensions WHERE id = ?`, id)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("checking legacy settings for %s: %w", ownerID, err)
+		}
+		summary.HasLegacySettings = hasNonEmptyLegacySettings(rawSettings)
+		return nil
+	})
+	if err != nil {
+		return domain.ExtensionImportedDataSummary{}, err
+	}
+	return summary, nil
+}
+
+func hasNonEmptyLegacySettings(rawSettings sql.NullString) bool {
+	if !rawSettings.Valid {
+		return false
+	}
+	trimmed := strings.TrimSpace(rawSettings.String)
+	if trimmed == "" {
+		return false
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
+		return true
+	}
+	return len(parsed) > 0
+}
+
+// ClearExtensionData implements domain.ExtensionRepository, atomically deleting
+// all project Documents (cascading document_attachments) owned by ('extension', id)
+// and clearing legacy extensions.settings to '{}'.
+func (repo *Repository) ClearExtensionData(id uuid.UUID) error {
+	return repo.inTx(func(tx *sqlx.Tx) error {
+		if _, err := tx.Exec(`DELETE FROM documents WHERE owner_type = ? AND owner_id = ?`,
+			domain.DocumentOwnerExtension, id.String()); err != nil {
+			return fmt.Errorf("clearing documents for extension %s: %w", id, err)
+		}
+		result, err := tx.Exec(`UPDATE extensions SET settings = '{}' WHERE id = ?`, id)
+		if err != nil {
+			return fmt.Errorf("clearing legacy settings for extension %s: %w", id, err)
+		}
+		if err := changedRow(result, sql.ErrNoRows); err != nil {
+			return fmt.Errorf("clearing legacy settings for extension %s: %w", id, err)
+		}
+		return nil
+	})
+}
+
+// MarkExtensionRemoved implements domain.ExtensionRepository, atomically
+// deleting extension_files, clearing package code/manifest/index and legacy
+// lua_content, disabling the row, and transitioning state to 'removed' while
+// keeping owned Documents and legacy settings intact.
+func (repo *Repository) MarkExtensionRemoved(id uuid.UUID, removedAt time.Time) (*domain.Extension, error) {
+	var updated dbExtension
+	err := repo.inTx(func(tx *sqlx.Tx) error {
+		result, err := tx.Exec(`UPDATE extensions SET
+			lua_content = '',
+			enabled = 0,
+			manifest_json = NULL,
+			index_json = NULL,
+			hooks_lua = NULL,
+			routes_lua = NULL,
+			state = 'removed',
+			update_at = ?
+		WHERE id = ? AND state = 'installed'`, removedAt.UTC(), id)
+		if err != nil {
+			return fmt.Errorf("marking extension %s removed: %w", id, err)
+		}
+		if err := changedRow(result, sql.ErrNoRows); err != nil {
+			return fmt.Errorf("marking extension %s removed: %w", id, err)
+		}
+		if _, err := tx.Exec(`DELETE FROM extension_files WHERE extension_id = ?`, id); err != nil {
+			return fmt.Errorf("deleting extension files for %s: %w", id, err)
+		}
+		return tx.Get(&updated, `SELECT id, name, source_url, author, lua_content, update_at, enabled, description, settings,
+			package_id, version, manifest_json, index_json, hooks_lua, routes_lua, state, installed_at
+			FROM extensions WHERE id = ?`, id)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return toDomainExtension(&updated), nil
+}
+
+// PurgeExtensionByUUID implements domain.ExtensionRepository, atomically
+// deleting all Documents (cascading document_attachments) owned by
+// ('extension', id) and deleting the extension row itself (cascading
+// extension_files and proxy logs) for either active or dormant rows.
+func (repo *Repository) PurgeExtensionByUUID(id uuid.UUID) error {
+	return repo.inTx(func(tx *sqlx.Tx) error {
+		result, err := tx.Exec(`DELETE FROM extensions WHERE id = ?`, id)
+		if err != nil {
+			return fmt.Errorf("purging extension %s: %w", id, err)
+		}
+		if err := changedRow(result, sql.ErrNoRows); err != nil {
+			return fmt.Errorf("purging extension %s: %w", id, err)
+		}
+		if _, err := tx.Exec(`DELETE FROM documents WHERE owner_type = ? AND owner_id = ?`,
+			domain.DocumentOwnerExtension, id.String()); err != nil {
+			return fmt.Errorf("purging documents for extension %s: %w", id, err)
 		}
 		return nil
 	})

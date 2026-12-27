@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"context"
 	"errors"
 	"time"
 
@@ -48,6 +49,11 @@ type ExtensionRepository interface {
 	// settings, logs, and owned documents.
 	ReplacePackageExtension(extension *Extension, files []ExtensionFile) error
 
+	// ReattachPackageExtension atomically reactivates a dormant (state = 'removed')
+	// installation row with a package snapshot and its extension_files while
+	// preserving id, installed_at, settings, logs, and owned Documents.
+	ReattachPackageExtension(extension *Extension, files []ExtensionFile) (*Extension, error)
+
 	// GetExtensionFiles returns all lib/asset files for extensionID ordered by path.
 	GetExtensionFiles(extensionID uuid.UUID) ([]ExtensionFile, error)
 
@@ -59,9 +65,47 @@ type ExtensionRepository interface {
 	// retaining asset blobs in memory.
 	EvaluateStoredPackage(extension *Extension) (*EvaluatedExtensionPackage, error)
 
+	// ComputeExtensionDataFingerprint computes the canonical SHA-256 data
+	// fingerprint over all Documents (including attachment hashes and metadata)
+	// and any non-empty legacy settings owned by installation id.
+	ComputeExtensionDataFingerprint(ctx context.Context, id uuid.UUID) (string, error)
+
+	// GetExtensionImportedDataSummary returns the metadata-only summary of
+	// project documents, attachment bytes, distinct kinds, and legacy settings
+	// owned by installation id.
+	GetExtensionImportedDataSummary(ctx context.Context, id uuid.UUID) (ExtensionImportedDataSummary, error)
+
+	// ClearExtensionData atomically deletes all Documents (cascading
+	// attachments) owned by ('extension', id) and clears legacy
+	// extensions.settings to '{}' for installation id.
+	ClearExtensionData(id uuid.UUID) error
+
+	// MarkExtensionRemoved atomically removes all extension_files, clears
+	// package code/manifest/index and legacy lua_content, disables the row,
+	// and marks state = 'removed' while preserving id, package_id, settings,
+	// and owned Documents.
+	MarkExtensionRemoved(id uuid.UUID, removedAt time.Time) (*Extension, error)
+
+	// PurgeExtensionByUUID atomically deletes all Documents (cascading
+	// document_attachments) owned by ('extension', id) and deletes the
+	// extension row itself (cascading extension_files and proxy logs). Works on
+	// both active and dormant rows; fails with sql.ErrNoRows when absent.
+	PurgeExtensionByUUID(id uuid.UUID) error
+
 	// DeleteExtensionByUUID removes the extension of id and its logs. It
 	// fails with sql.ErrNoRows when there is none.
 	DeleteExtensionByUUID(id uuid.UUID) error
+}
+
+// ExtensionImportedDataSummary is the metadata-only summary of an extension
+// installation's stored project documents and legacy settings returned on
+// GET /extensions/{id} when the installation is unactivated or has modified
+// imported data.
+type ExtensionImportedDataSummary struct {
+	DocumentCount     int64    `json:"document_count"`
+	TotalBytes        int64    `json:"total_bytes"`
+	Kinds             []string `json:"kinds"`
+	HasLegacySettings bool     `json:"has_legacy_settings"`
 }
 
 // ErrExtensionNameTaken means another active legacy extension in the project has the name.
@@ -69,6 +113,12 @@ var ErrExtensionNameTaken = errors.New("extension name taken")
 
 // ErrExtensionPackageInstalled means another active installation in the project already has the package_id.
 var ErrExtensionPackageInstalled = errors.New("extension package already installed")
+
+// ErrExtensionNotRemoved means reattach_from targeted an installation that is not dormant (state = 'removed').
+var ErrExtensionNotRemoved = errors.New("extension is not removed")
+
+// ErrExtensionPackageMismatch means reattach_from targeted a dormant row from a different package_id.
+var ErrExtensionPackageMismatch = errors.New("extension package id mismatch")
 
 // ExtensionState is the persistence lifecycle state of an extension row in a project.
 type ExtensionState string
