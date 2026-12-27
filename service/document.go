@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -119,6 +120,10 @@ func addDocumentRoutes(mux routeMux, projects *ProjectLifecycle, proxy *marasi.P
 			writeDocumentError(w, r, err)
 			return
 		}
+		if err := refreshDocumentOwnerFingerprint(r.Context(), projects, owner); err != nil {
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+			return
+		}
 		publishDocumentEvent(events, "document.created", doc.DocumentMetadata)
 		setDocumentETag(w, doc.Revision)
 		writeJSON(w, r, http.StatusOK, doc)
@@ -209,6 +214,10 @@ func addDocumentRoutes(mux routeMux, projects *ProjectLifecycle, proxy *marasi.P
 			writeDocumentError(w, r, err)
 			return
 		}
+		if err := refreshDocumentOwnerFingerprint(r.Context(), projects, owner); err != nil {
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+			return
+		}
 		publishDocumentEvent(events, "document.updated", doc.DocumentMetadata)
 		setDocumentETag(w, doc.Revision)
 		writeJSON(w, r, http.StatusOK, doc)
@@ -237,6 +246,10 @@ func addDocumentRoutes(mux routeMux, projects *ProjectLifecycle, proxy *marasi.P
 			writeDocumentError(w, r, err)
 			return
 		}
+		if err := refreshDocumentOwnerFingerprint(r.Context(), projects, owner); err != nil {
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+			return
+		}
 		publishDocumentEvent(events, "document.updated", meta)
 		setDocumentETag(w, meta.Revision)
 		writeJSON(w, r, http.StatusOK, meta)
@@ -250,6 +263,10 @@ func addDocumentRoutes(mux routeMux, projects *ProjectLifecycle, proxy *marasi.P
 		meta, err := repo.DeleteDocument(owner, id)
 		if err != nil {
 			writeDocumentError(w, r, err)
+			return
+		}
+		if err := refreshDocumentOwnerFingerprint(r.Context(), projects, owner); err != nil {
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		publishDocumentEvent(events, "document.deleted", documentDeletedEvent{
@@ -330,6 +347,17 @@ func publishDocumentEvent(events *eventBroadcaster, name string, payload any) {
 	if events != nil {
 		events.publish(name, payload)
 	}
+}
+
+func refreshDocumentOwnerFingerprint(ctx context.Context, projects *ProjectLifecycle, owner domain.DocumentOwner) error {
+	if projects == nil || owner.Type != domain.DocumentOwnerExtension {
+		return nil
+	}
+	extID, err := uuid.Parse(owner.ID)
+	if err != nil {
+		return nil
+	}
+	return projects.refreshExtensionDataFingerprint(ctx, extID)
 }
 
 // parseDocumentIfMatch parses an optional If-Match header accepting a quoted

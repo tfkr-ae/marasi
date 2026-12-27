@@ -10,6 +10,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -52,9 +53,10 @@ type extensionInstallationList struct {
 
 type extensionInstallationDetail struct {
 	extensionInstallationSummary
-	Manifest   *domain.ExtensionManifest `json:"manifest,omitempty"`
-	Index      *domain.ExtensionIndex    `json:"index,omitempty"`
-	LuaContent string                    `json:"lua_content,omitempty"`
+	Manifest     *domain.ExtensionManifest            `json:"manifest,omitempty"`
+	Index        *domain.ExtensionIndex               `json:"index,omitempty"`
+	LuaContent   string                               `json:"lua_content,omitempty"`
+	ImportedData *domain.ExtensionImportedDataSummary `json:"imported_data,omitempty"`
 }
 
 type extensionTrustListResponse struct {
@@ -67,8 +69,13 @@ type extensionTrustRevokedResponse struct {
 }
 
 type extensionInstallJSONRequest struct {
-	PackageID string `json:"package_id"`
-	Path      string `json:"path"`
+	PackageID    string `json:"package_id"`
+	Path         string `json:"path"`
+	ReattachFrom string `json:"reattach_from"`
+}
+
+type extensionActivateRequest struct {
+	ClearData bool `json:"clear_data"`
 }
 
 // addExtensionPackageRoutes registers the project-scoped plural /extensions/*
@@ -113,18 +120,22 @@ func addExtensionPackageRoutes(mux routeMux, raw *http.ServeMux, projects *Proje
 		}
 		defer release()
 
-		pkg, err := parseProjectInstallPackage(w, r, projects)
+		pkg, reattachFrom, err := parseProjectInstallPackage(w, r, projects)
 		if err != nil {
 			writeExtensionPackageError(w, r, err)
 			return
 		}
-		stored, state, err := projects.installPackageIntoProject(r.Context(), pkg)
+		stored, state, err := projects.installPackageIntoProject(r.Context(), pkg, reattachFrom)
 		if err != nil {
 			writeExtensionPackageError(w, r, err)
 			return
 		}
 		libMap := readLibraryPackageMap(r.Context(), projects)
-		detail := buildExtensionInstallationDetail(stored, state, libMap)
+		detail, err := buildExtensionInstallationDetailWithData(r.Context(), proxy, stored, state, libMap)
+		if err != nil {
+			writeExtensionPackageError(w, r, err)
+			return
+		}
 		events.publish("extension.added", detail.extensionInstallationSummary)
 		writeJSON(w, r, http.StatusOK, detail)
 	})
@@ -153,7 +164,11 @@ func addExtensionPackageRoutes(mux routeMux, raw *http.ServeMux, projects *Proje
 			return
 		}
 		libMap := readLibraryPackageMap(r.Context(), projects)
-		detail := buildExtensionInstallationDetail(stored, state, libMap)
+		detail, err := buildExtensionInstallationDetailWithData(r.Context(), proxy, stored, state, libMap)
+		if err != nil {
+			writeExtensionPackageError(w, r, err)
+			return
+		}
 		events.publish("extension.updated", detail.extensionInstallationSummary)
 		writeJSON(w, r, http.StatusOK, detail)
 	})
@@ -172,17 +187,22 @@ func addExtensionPackageRoutes(mux routeMux, raw *http.ServeMux, projects *Proje
 		if !ok {
 			return
 		}
-		if err := decodeOptionalEmptyJSONObject(w, r); err != nil {
+		clearData, err := decodeExtensionActivateRequest(w, r)
+		if err != nil {
 			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
 			return
 		}
-		stored, state, err := projects.activateExtension(r.Context(), id)
+		stored, state, err := projects.activateExtension(r.Context(), id, clearData)
 		if err != nil {
 			writeExtensionPackageError(w, r, err)
 			return
 		}
 		libMap := readLibraryPackageMap(r.Context(), projects)
-		detail := buildExtensionInstallationDetail(stored, state, libMap)
+		detail, err := buildExtensionInstallationDetailWithData(r.Context(), proxy, stored, state, libMap)
+		if err != nil {
+			writeExtensionPackageError(w, r, err)
+			return
+		}
 		events.publish("extension.updated", detail.extensionInstallationSummary)
 		writeJSON(w, r, http.StatusOK, detail)
 	})
@@ -241,10 +261,70 @@ func addExtensionPackageRoutes(mux routeMux, raw *http.ServeMux, projects *Proje
 			return
 		}
 		libMap := readLibraryPackageMap(r.Context(), projects)
-		detail := buildExtensionInstallationDetail(stored, state, libMap)
+		detail, err := buildExtensionInstallationDetailWithData(r.Context(), proxy, stored, state, libMap)
+		if err != nil {
+			writeExtensionPackageError(w, r, err)
+			return
+		}
 		events.publish("extension.updated", detail.extensionInstallationSummary)
 		writeJSON(w, r, http.StatusOK, detail)
 	})
+
+	raw.HandleFunc("DELETE /extensions/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if projects == nil {
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
+			return
+		}
+		release, admitted := admitProjectWork(projects, runID, w, r)
+		if !admitted {
+			return
+		}
+		defer release()
+		id, ok := parsePathID(w, r, "id")
+		if !ok {
+			return
+		}
+		if !emptyRequestBody(r) {
+			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
+			return
+		}
+		deleteData, err := parseDeleteDataQuery(r)
+		if err != nil {
+			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
+			return
+		}
+		stored, state, err := projects.uninstallExtension(r.Context(), id, deleteData)
+		if err != nil {
+			writeExtensionPackageError(w, r, err)
+			return
+		}
+		libMap := readLibraryPackageMap(r.Context(), projects)
+		summary := buildExtensionInstallationSummary(stored, state, libMap)
+		events.publish("extension.removed", summary)
+		writeJSON(w, r, http.StatusOK, summary)
+	})
+}
+
+func parseDeleteDataQuery(r *http.Request) (bool, error) {
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return false, errInvalidExtensionRequest
+	}
+	raw, ok := values["delete_data"]
+	if !ok {
+		return false, nil
+	}
+	if len(raw) != 1 {
+		return false, errInvalidExtensionRequest
+	}
+	switch raw[0] {
+	case "false":
+		return false, nil
+	case "true":
+		return true, nil
+	default:
+		return false, errInvalidExtensionRequest
+	}
 }
 
 // addExtensionTrustRoutes registers the unadmitted machine-local Trust registry
@@ -319,86 +399,151 @@ func addExtensionTrustRoutes(mux *http.ServeMux, storeHandle *localStoreHandle, 
 	})
 }
 
-func parseProjectInstallPackage(w http.ResponseWriter, r *http.Request, projects *ProjectLifecycle) (*domain.ExtensionPackage, error) {
+func parseProjectInstallPackage(w http.ResponseWriter, r *http.Request, projects *ProjectLifecycle) (*domain.ExtensionPackage, uuid.UUID, error) {
 	if r.Body == nil {
-		return nil, errInvalidExtensionLibraryRequest
+		return nil, uuid.Nil, errInvalidExtensionLibraryRequest
+	}
+	queryReattach, err := parseReattachFromQuery(r)
+	if err != nil {
+		return nil, uuid.Nil, err
 	}
 	mediaType := ""
 	if ct := r.Header.Get("Content-Type"); ct != "" {
 		parsed, _, err := mime.ParseMediaType(ct)
 		if err != nil {
-			return nil, errInvalidExtensionLibraryRequest
+			return nil, uuid.Nil, errInvalidExtensionLibraryRequest
 		}
 		mediaType = parsed
 	}
 	if mediaType == "application/json" {
-		return parseProjectInstallJSON(w, r, projects)
+		return parseProjectInstallJSON(w, r, projects, queryReattach)
 	}
 	if mediaType == "" {
 		raw, err := readBoundedArchiveReader(r.Body, domain.MaxExtensionArchiveUploadBytes)
 		if err != nil {
-			return nil, err
+			return nil, uuid.Nil, err
 		}
 		if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 && trimmed[0] == '{' {
 			r.Body = io.NopCloser(bytes.NewReader(raw))
-			return parseProjectInstallJSON(w, r, projects)
+			return parseProjectInstallJSON(w, r, projects, queryReattach)
 		}
-		return domain.ParseExtensionArchive(raw)
+		pkg, err := domain.ParseExtensionArchive(raw)
+		return pkg, queryReattach, err
 	}
 	archiveBytes, err := readExtensionArchiveUpload(w, r)
 	if err != nil {
-		return nil, err
+		return nil, uuid.Nil, err
 	}
-	return domain.ParseExtensionArchive(archiveBytes)
+	pkg, err := domain.ParseExtensionArchive(archiveBytes)
+	return pkg, queryReattach, err
 }
 
-func parseProjectInstallJSON(w http.ResponseWriter, r *http.Request, projects *ProjectLifecycle) (*domain.ExtensionPackage, error) {
+func parseReattachFromQuery(r *http.Request) (uuid.UUID, error) {
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return uuid.Nil, errInvalidExtensionRequest
+	}
+	raw, ok := values["reattach_from"]
+	if !ok {
+		return uuid.Nil, nil
+	}
+	if len(raw) != 1 || raw[0] == "" {
+		return uuid.Nil, errInvalidExtensionRequest
+	}
+	parsed, err := uuid.Parse(raw[0])
+	if err != nil {
+		return uuid.Nil, errInvalidExtensionRequest
+	}
+	return parsed, nil
+}
+
+func parseProjectInstallJSON(w http.ResponseWriter, r *http.Request, projects *ProjectLifecycle, queryReattach uuid.UUID) (*domain.ExtensionPackage, uuid.UUID, error) {
 	var req extensionInstallJSONRequest
 	if err := decodeStrictBoundedJSON(w, r, extensionLibraryJSONMaxBytes, &req); err != nil {
-		return nil, errInvalidExtensionLibraryRequest
+		return nil, uuid.Nil, errInvalidExtensionLibraryRequest
+	}
+	reattachFrom := queryReattach
+	if req.ReattachFrom != "" {
+		parsed, err := uuid.Parse(req.ReattachFrom)
+		if err != nil {
+			return nil, uuid.Nil, errInvalidExtensionRequest
+		}
+		if reattachFrom != uuid.Nil && reattachFrom != parsed {
+			return nil, uuid.Nil, errInvalidExtensionRequest
+		}
+		reattachFrom = parsed
 	}
 	hasPkg := req.PackageID != ""
 	hasPath := req.Path != ""
 	if hasPkg == hasPath {
-		return nil, errInvalidExtensionLibraryRequest
+		return nil, uuid.Nil, errInvalidExtensionLibraryRequest
 	}
 	if hasPkg {
 		if err := domain.ValidatePackageID(req.PackageID); err != nil {
-			return nil, err
+			return nil, uuid.Nil, err
 		}
 		store, err := projects.localStore.getIfExists(r.Context())
 		if err != nil {
-			return nil, err
+			return nil, uuid.Nil, err
 		}
 		if store == nil {
-			return nil, localstore.ErrNotFound
+			return nil, uuid.Nil, localstore.ErrNotFound
 		}
 		raw, _, err := store.ReadLibraryArchive(r.Context(), req.PackageID)
 		if err != nil {
-			return nil, err
+			return nil, uuid.Nil, err
 		}
-		return domain.ParseExtensionArchive(raw)
+		pkg, err := domain.ParseExtensionArchive(raw)
+		return pkg, reattachFrom, err
 	}
 	if !filepath.IsAbs(req.Path) {
-		return nil, errInvalidExtensionLibraryRequest
+		return nil, uuid.Nil, errInvalidExtensionLibraryRequest
 	}
 	f, err := os.Open(req.Path)
 	if err != nil {
-		return nil, err
+		return nil, uuid.Nil, err
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return nil, err
+		return nil, uuid.Nil, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, errInvalidExtensionLibraryRequest
+		return nil, uuid.Nil, errInvalidExtensionLibraryRequest
 	}
 	raw, err := readBoundedArchiveReader(f, domain.MaxExtensionArchiveUploadBytes)
 	if err != nil {
-		return nil, err
+		return nil, uuid.Nil, err
 	}
-	return domain.ParseExtensionArchive(raw)
+	pkg, err := domain.ParseExtensionArchive(raw)
+	return pkg, reattachFrom, err
+}
+
+func decodeExtensionActivateRequest(_ http.ResponseWriter, r *http.Request) (bool, error) {
+	if r.Body == nil {
+		return false, nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, extensionLibraryJSONMaxBytes+1))
+	if err != nil {
+		return false, err
+	}
+	if int64(len(raw)) > extensionLibraryJSONMaxBytes {
+		return false, errInvalidExtensionRequest
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return false, nil
+	}
+	var req extensionActivateRequest
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		return false, errInvalidExtensionRequest
+	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return false, errInvalidExtensionRequest
+	}
+	return req.ClearData, nil
 }
 
 func decodeOptionalEmptyJSONObject(w http.ResponseWriter, r *http.Request) error {
@@ -484,7 +629,21 @@ func getExtensionInstallationDetail(ctx context.Context, projects *ProjectLifecy
 	}
 	libMap := readLibraryPackageMap(ctx, projects)
 	st := resolveExtensionState(projects, proxy, ext)
-	return buildExtensionInstallationDetail(ext, st, libMap), nil
+	return buildExtensionInstallationDetailWithData(ctx, proxy, ext, st, libMap)
+}
+
+func buildExtensionInstallationDetailWithData(ctx context.Context, proxy *marasi.Proxy, ext *domain.Extension, st extensionEvalState, libMap map[string]localstore.LibraryPackage) (extensionInstallationDetail, error) {
+	detail := buildExtensionInstallationDetail(ext, st, libMap)
+	if detail.Status == domain.ExtensionStatusUntrusted && proxy != nil {
+		if repo, err := proxy.GetExtensionRepo(); err == nil {
+			summary, err := repo.GetExtensionImportedDataSummary(ctx, ext.ID)
+			if err != nil {
+				return extensionInstallationDetail{}, err
+			}
+			detail.ImportedData = &summary
+		}
+	}
+	return detail, nil
 }
 
 func resolveExtensionState(projects *ProjectLifecycle, proxy *marasi.Proxy, ext *domain.Extension) extensionEvalState {

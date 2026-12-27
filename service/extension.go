@@ -161,6 +161,10 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 			writeRepositoryError(w, r, err)
 			return
 		}
+		if err := projects.refreshExtensionDataFingerprint(r.Context(), runtime.Data.ID); err != nil {
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+			return
+		}
 		envelope, err := extensionSettingsFromRepository(proxy, runtime.Data.ID)
 		if err != nil {
 			writeRepositoryError(w, r, err)

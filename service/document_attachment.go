@@ -90,6 +90,10 @@ func addDocumentAttachmentRoutes(mux routeMux, projects *ProjectLifecycle, proxy
 			writeDocumentAttachmentError(w, r, err)
 			return
 		}
+		if err := refreshDocumentOwnerFingerprint(r.Context(), projects, owner); err != nil {
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+			return
+		}
 		publishDocumentEvent(events, "document.attachment.created", documentAttachmentCreatedEvent{
 			ID:         created.ID,
 			DocumentID: created.DocumentID,
@@ -150,6 +154,10 @@ func addDocumentAttachmentRoutes(mux routeMux, projects *ProjectLifecycle, proxy
 		deleted, err := repo.DeleteDocumentAttachment(owner, docID, attID)
 		if err != nil {
 			writeDocumentAttachmentError(w, r, err)
+			return
+		}
+		if err := refreshDocumentOwnerFingerprint(r.Context(), projects, owner); err != nil {
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
 		publishDocumentEvent(events, "document.attachment.deleted", documentAttachmentDeletedEvent{
