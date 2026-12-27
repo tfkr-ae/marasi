@@ -51,7 +51,11 @@ func TestH2Engine_CheckpointStreamMessages(t *testing.T) {
 	t.Parallel()
 
 	t.Run("should hold a client message while the origin's messages reach the client, and send the client's later messages after it once forwarded", func(t *testing.T) {
-		call := startGRPCCall(t, withStreamExtension(t, "checkpoint", holdClientMessages))
+		call := startGRPCCall(t, func(proxy *Proxy) {
+			if err := proxy.WithOptions(WithCheckpoint(domain.CheckpointConfig{Enabled: true, LuaContent: holdClientMessages})); err != nil {
+				t.Fatal(err)
+			}
+		})
 		call.client.data(1, false, grpcEnvelope(0, "one"))
 		held := awaitStreamItems(t, call.proxy, 1)[0]
 		if string(held.Payload) != "one" || held.Direction != "request" || held.Framing != "grpc" || held.PairID == [16]byte{} ||
@@ -201,8 +205,7 @@ func TestH2Engine_CheckpointStreamMessages(t *testing.T) {
 	t.Run("should hold nothing when the checkpoint extension is disabled, whatever the switch", func(t *testing.T) {
 		call := startGRPCCall(t, func(proxy *Proxy) {
 			proxy.SetStreamIntercept(true)
-			ext := &domain.Extension{ID: uuid.New(), Name: "checkpoint", LuaContent: holdClientMessages}
-			if err := proxy.WithOptions(WithExtension(ext)); err != nil {
+			if err := proxy.WithOptions(WithCheckpoint(domain.CheckpointConfig{Enabled: false, LuaContent: holdClientMessages})); err != nil {
 				t.Fatal(err)
 			}
 		})

@@ -19,8 +19,7 @@ import (
 )
 
 var (
-	defaultWorkshopExtensionID   = uuid.MustParse("01937d13-9632-7f84-add5-14ec2c2c7f43")
-	defaultCheckpointExtensionID = uuid.MustParse("01937d13-9632-75b1-9e73-c5129b06fa8c")
+	defaultWorkshopExtensionID = uuid.MustParse("01937d13-9632-7f84-add5-14ec2c2c7f43")
 
 	errExtensionNotFound    = errors.New("extension not found")
 	errExtensionRemoved     = errors.New("extension is removed")
@@ -50,41 +49,14 @@ https://marasi.app/docs/
 ]]--
 `
 
-// defaultCheckpointLua is the untouched shipped default Checkpoint script
-// (00001 + 00030), exempted while Ticket 04 runs in parallel to extract
-// Checkpoint out of extensions.
-const defaultCheckpointLua = `-- Intercept Code
-function interceptRequest(request)
-	return 1~=1
-end
-
-function interceptResponse(response)
-	return 1~=1
-end
-
-function interceptWebSocketMessage(message)
-	return false
-end
-
-function interceptStreamMessage(message)
-	return false
-end
-`
-
-// isImplicitlyTrustedBuiltIn reports whether ext is an untouched shipped
-// default Workshop comment or default Checkpoint script, which do not require
-// a trust prompt on project open. Any modification breaks the exemption.
+// isImplicitlyTrustedBuiltIn reports whether ext is the untouched shipped
+// default Workshop comment, which does not require a trust prompt on project
+// open. Any modification breaks the exemption.
 func isImplicitlyTrustedBuiltIn(ext *domain.Extension) bool {
 	if ext == nil || ext.IsPackage() || ext.SourceURL != builtInExtensionSource {
 		return false
 	}
-	if ext.ID == defaultWorkshopExtensionID && ext.Name == "workshop" && ext.LuaContent == defaultWorkshopLua {
-		return true
-	}
-	if ext.ID == defaultCheckpointExtensionID && ext.Name == "checkpoint" && ext.LuaContent == defaultCheckpointLua {
-		return true
-	}
-	return false
+	return ext.ID == defaultWorkshopExtensionID && ext.Name == "workshop" && ext.LuaContent == defaultWorkshopLua
 }
 
 // extensionEvalState holds the service's evaluated trust, validation, digest,

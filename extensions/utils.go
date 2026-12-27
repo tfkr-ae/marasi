@@ -19,10 +19,19 @@ func registerUtilsLibrary(extension *Runtime) {
 	l.Pop(1)
 }
 
-// utilsLibrary returns a list of Lua functions that provide utility
-// functionalities. These functions are available under the `marasi.utils`
-// table in Lua scripts.
-func utilsLibrary(extension *Runtime) []APIFunction {
+func registerPureUtilsLibrary(extension *Runtime) {
+	l := extension.LuaState
+	l.Global("marasi")
+
+	extension.newLibrary("marasi.utils", pureUtilsLibrary())
+
+	l.SetField(-2, "utils")
+	l.Pop(1)
+}
+
+// pureUtilsLibrary returns the stateless subset of marasi.utils exposed to
+// Checkpoint's isolated predicate VM (explicitly excluding sleep).
+func pureUtilsLibrary() []APIFunction {
 	return []APIFunction{
 		{Name: "uuid", Signature: "() -> string", Summary: "Generates a new UUIDv7 and returns it as a string.", Function: func(l *lua.State) int {
 			id, err := uuid.NewV7()
@@ -36,21 +45,6 @@ func utilsLibrary(extension *Runtime) []APIFunction {
 		{Name: "timestamp", Signature: "() -> number", Summary: "Returns the current time as a Unix timestamp in milliseconds.", Function: func(l *lua.State) int {
 			l.PushNumber(float64(time.Now().UnixMilli()))
 			return 1
-		}},
-		{Name: "sleep", Signature: "(milliseconds: integer, limit?: integer)", Summary: "Pauses for a given number of milliseconds. Returns at once if milliseconds is not below limit, which defaults to 60000.", Function: func(l *lua.State) int {
-			milliseconds := lua.CheckInteger(l, 2)
-			limit := lua.OptInteger(l, 3, 60000)
-
-			if milliseconds < limit {
-				timer := time.NewTimer(time.Duration(milliseconds) * time.Millisecond)
-				defer timer.Stop()
-				select {
-				case <-timer.C:
-				case <-extension.executionContext.Done():
-					lua.Errorf(l, "extension execution: %s", extension.executionContext.Err().Error())
-				}
-			}
-			return 0
 		}},
 		{Name: "cookie", Signature: "(name: string, value: string) -> cookie", Summary: "Creates a new cookie object.", Function: func(l *lua.State) int {
 			name := lua.CheckString(l, 2)
@@ -80,4 +74,30 @@ func utilsLibrary(extension *Runtime) []APIFunction {
 			return 1
 		}},
 	}
+}
+
+// utilsLibrary returns a list of Lua functions that provide utility
+// functionalities. These functions are available under the `marasi.utils`
+// table in Lua scripts.
+func utilsLibrary(extension *Runtime) []APIFunction {
+	return append(pureUtilsLibrary(), APIFunction{
+		Name:      "sleep",
+		Signature: "(milliseconds: integer, limit?: integer)",
+		Summary:   "Pauses for a given number of milliseconds. Returns at once if milliseconds is not below limit, which defaults to 60000.",
+		Function: func(l *lua.State) int {
+			milliseconds := lua.CheckInteger(l, 2)
+			limit := lua.OptInteger(l, 3, 60000)
+
+			if milliseconds < limit {
+				timer := time.NewTimer(time.Duration(milliseconds) * time.Millisecond)
+				defer timer.Stop()
+				select {
+				case <-timer.C:
+				case <-extension.executionContext.Done():
+					lua.Errorf(l, "extension execution: %s", extension.executionContext.Err().Error())
+				}
+			}
+			return 0
+		},
+	})
 }

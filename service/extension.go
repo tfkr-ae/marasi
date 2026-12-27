@@ -97,12 +97,18 @@ type extensionCallResult struct {
 
 var errInvalidExtensionRequest = errors.New("invalid extension request")
 
-func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycle, runID func() string, proxy *marasi.Proxy, events *eventBroadcaster) {
+func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycle, runID func() string, proxy *marasi.Proxy, events *eventBroadcaster, localStore *localStoreHandle) {
 	mux.HandleFunc("GET /extension", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, r, http.StatusOK, extensionList{Items: listExtensionSummaries(proxy)})
 	})
 
 	mux.HandleFunc("GET /extension/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if id, ok := parsePathID(w, r, "id"); !ok {
+			return
+		} else if id == domain.LegacyCheckpointExtensionID && proxy.CheckpointRuntime() != nil {
+			writeJSON(w, r, http.StatusOK, checkpointLegacyDetail(proxy.CheckpointRuntime().Snapshot()))
+			return
+		}
 		runtime, ok := extensionFromPath(w, r, proxy)
 		if !ok {
 			return
@@ -224,6 +230,25 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 			return
 		}
 		defer release()
+		id, ok := parsePathID(w, r, "id")
+		if !ok {
+			return
+		}
+		if id == domain.LegacyCheckpointExtensionID && proxy.CheckpointRuntime() != nil {
+			enabled, err := decodeExtensionEnable(r)
+			if err != nil {
+				writeErrorCode(w, r, http.StatusBadRequest, "invalid_extension_request")
+				return
+			}
+			snap, ok := performCheckpointEnable(w, r, proxy, enabled)
+			if !ok {
+				return
+			}
+			summary := checkpointLegacySummary(snap)
+			events.publish("extension.enabled", summary)
+			writeJSON(w, r, http.StatusOK, summary)
+			return
+		}
 		runtime, ok := extensionFromPath(w, r, proxy)
 		if !ok {
 			return
@@ -317,6 +342,14 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 			return
 		}
 		defer release()
+		id, ok := parsePathID(w, r, "id")
+		if !ok {
+			return
+		}
+		if id == domain.LegacyCheckpointExtensionID && proxy.CheckpointRuntime() != nil {
+			writeErrorCode(w, r, http.StatusConflict, "extension_built_in")
+			return
+		}
 		runtime, ok := extensionFromPath(w, r, proxy)
 		if !ok {
 			return
@@ -342,6 +375,24 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 			return
 		}
 		defer release()
+		id, ok := parsePathID(w, r, "id")
+		if !ok {
+			return
+		}
+		if id == domain.LegacyCheckpointExtensionID && proxy.CheckpointRuntime() != nil {
+			lua, err := decodeExtensionUpdate(r)
+			if err != nil {
+				writeErrorCode(w, r, http.StatusBadRequest, "invalid_extension_request")
+				return
+			}
+			snap, ok := performCheckpointScriptUpdate(w, r, proxy, localStore, lua)
+			if !ok {
+				return
+			}
+			events.publish("extension.updated", checkpointLegacySummary(snap))
+			writeJSON(w, r, http.StatusOK, checkpointLegacyDetail(snap))
+			return
+		}
 		runtime, ok := extensionFromPath(w, r, proxy)
 		if !ok {
 			return
@@ -410,14 +461,50 @@ func addExtensionRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 }
 
 func listExtensionSummaries(proxy *marasi.Proxy) []extensionSummary {
-	items := make([]extensionSummary, 0, len(proxy.LoadedExtensions()))
+	items := make([]extensionSummary, 0, len(proxy.LoadedExtensions())+1)
+	hasLegacyCheckpoint := false
 	for _, runtime := range proxy.LoadedExtensions() {
-		items = append(items, extensionSummaryFromData(runtime.MetadataSnapshot()))
+		data := runtime.MetadataSnapshot()
+		if data.ID == domain.LegacyCheckpointExtensionID {
+			hasLegacyCheckpoint = true
+		}
+		items = append(items, extensionSummaryFromData(data))
+	}
+	if !hasLegacyCheckpoint {
+		if cp := proxy.CheckpointRuntime(); cp != nil {
+			items = append(items, checkpointLegacySummary(cp.Snapshot()))
+		}
 	}
 	slices.SortFunc(items, func(a, b extensionSummary) int {
 		return cmp.Compare(a.ID.String(), b.ID.String())
 	})
 	return items
+}
+
+// checkpointLegacySummary synthesizes the temporary APILevel = 1 legacy
+// /extension summary for Checkpoint backed by checkpoint_config.
+func checkpointLegacySummary(snap extensions.CheckpointSnapshot) extensionSummary {
+	return extensionSummary{
+		ID:          domain.LegacyCheckpointExtensionID,
+		Name:        "checkpoint",
+		Enabled:     snap.Enabled,
+		Author:      "Colms",
+		Description: "Intercept Requests / Responses",
+		SourceURL:   builtInExtensionSource,
+		UpdatedAt:   snap.UpdatedAt,
+	}
+}
+
+// checkpointLegacyDetail synthesizes the temporary APILevel = 1 legacy
+// /extension/{id} detail for Checkpoint backed by checkpoint_config.
+func checkpointLegacyDetail(snap extensions.CheckpointSnapshot) extensionDetail {
+	return extensionDetail{
+		extensionSummary: checkpointLegacySummary(snap),
+		LuaContent:       snap.LuaContent,
+		Settings:         map[string]any{},
+		UICode:           "",
+		Version:          "",
+	}
 }
 
 func extensionSummaryFromData(data domain.Extension) extensionSummary {

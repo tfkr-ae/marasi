@@ -26,9 +26,7 @@ func checkForm(l *lua.State, index int) stream.Form {
 	return form
 }
 
-// RegisterStreamMessageType registers the stream message type and its
-// methods with the Lua state. It mirrors wsmsg.
-func RegisterStreamMessageType(extension *Runtime) {
+func streamMessageReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 	check := func(l *lua.State) *stream.LiveMessage {
 		return lua.CheckUserData(l, 1, streamMessageType).(*stream.LiveMessage)
 	}
@@ -70,19 +68,6 @@ func RegisterStreamMessageType(extension *Runtime) {
 			}
 			return 1
 		}},
-		{Name: "set_payload", Signature: "(payload: string)", Summary: "Replaces the message payload; the envelope's length follows it. An edited compressed message goes out uncompressed with its compressed flag cleared. A change is ignored, and a proxy log says why, when editable() is false, or on a direction whose head declares a length when the message would go out at another length.", Function: func(l *lua.State) int {
-			message := check(l)
-			message.Payload = []byte(lua.CheckString(l, 2))
-			return 0
-		}},
-		{Name: "set_text", Signature: "(text: string, form: string?)", Summary: "Replaces the message payload with what its text form encodes to: a protobuf named form is re-encoded from the schema, keeping fields written in protoscope syntax; protoscope text is encoded with every enclosing length following the edit; a JSON codec's text is the payload. form says which form text is in, \"named\" or \"protoscope\"; left out, it is the form text() shows by default. Text equal to that text is no change, so the message keeps its bytes. Raises an error, leaving the payload unchanged, for text that does not parse or names a field the type does not have, naming its line and column, for \"named\" when no schema matches, or for a message with no text form; pcall it to recover. Otherwise it is set_payload, and is ignored and logged where set_payload would be.", Function: func(l *lua.State) int {
-			message := check(l)
-			text := lua.CheckString(l, 2)
-			if err := message.SetText(text, checkForm(l, 3)); err != nil {
-				lua.Errorf(l, "set_text: %s", err.Error())
-			}
-			return 0
-		}},
 		{Name: "length", Signature: "() -> integer", Summary: "Returns the payload length in bytes.", Function: func(l *lua.State) int {
 			l.PushInteger(len(check(l).Payload))
 			return 1
@@ -103,26 +88,52 @@ func RegisterStreamMessageType(extension *Runtime) {
 			util.DeepPush(l, check(l).Metadata)
 			return 1
 		}},
-		{Name: "set_metadata", Signature: "(metadata: table)", Summary: "Merges a key-value table into this extension's metadata on the message.", Function: func(l *lua.State) int {
-			message := check(l)
-			message.Metadata = mergeExtensionMetadata(l, extension.Data.Name, message.Metadata)
-			return 0
-		}},
-		{Name: "drop", Signature: "()", Summary: "Marks the message to be dropped instead of forwarded. On a direction whose head declares a length, the drop is ignored and a proxy log says why.", Function: func(l *lua.State) int {
-			check(l).Dropped = true
-			return 0
-		}},
-		{Name: "skip", Signature: "()", Summary: "Marks the message to skip later extensions while still forwarding it.", Function: func(l *lua.State) int {
-			check(l).Skipped = true
-			return 0
-		}},
 	}
-	RegisterType(extension, streamMessageType, "A stream message of a streamed pair, such as one gRPC message, passed to processStreamMessage.", funcs, func(l *lua.State) int {
+	toString := func(l *lua.State) int {
 		message := check(l)
 		l.PushString(fmt.Sprintf("StreamMessage { ID: %s, PairID: %s, Direction: %s, Framing: %s, Length: %d }",
 			message.ID, message.PairID, message.Direction, message.Framing, len(message.Payload)))
 		return 1
-	})
+	}
+	return funcs, toString
+}
+
+// RegisterStreamMessageType registers the stream message type and its
+// methods with the Lua state. It mirrors wsmsg.
+func RegisterStreamMessageType(extension *Runtime) {
+	check := func(l *lua.State) *stream.LiveMessage {
+		return lua.CheckUserData(l, 1, streamMessageType).(*stream.LiveMessage)
+	}
+	funcs, toString := streamMessageReadOnlyMethods()
+	funcs = append(funcs,
+		APIFunction{Name: "set_payload", Signature: "(payload: string)", Summary: "Replaces the message payload; the envelope's length follows it. An edited compressed message goes out uncompressed with its compressed flag cleared. A change is ignored, and a proxy log says why, when editable() is false, or on a direction whose head declares a length when the message would go out at another length.", Function: func(l *lua.State) int {
+			message := check(l)
+			message.Payload = []byte(lua.CheckString(l, 2))
+			return 0
+		}},
+		APIFunction{Name: "set_text", Signature: "(text: string, form: string?)", Summary: "Replaces the message payload with what its text form encodes to: a protobuf named form is re-encoded from the schema, keeping fields written in protoscope syntax; protoscope text is encoded with every enclosing length following the edit; a JSON codec's text is the payload. form says which form text is in, \"named\" or \"protoscope\"; left out, it is the form text() shows by default. Text equal to that text is no change, so the message keeps its bytes. Raises an error, leaving the payload unchanged, for text that does not parse or names a field the type does not have, naming its line and column, for \"named\" when no schema matches, or for a message with no text form; pcall it to recover. Otherwise it is set_payload, and is ignored and logged where set_payload would be.", Function: func(l *lua.State) int {
+			message := check(l)
+			text := lua.CheckString(l, 2)
+			if err := message.SetText(text, checkForm(l, 3)); err != nil {
+				lua.Errorf(l, "set_text: %s", err.Error())
+			}
+			return 0
+		}},
+		APIFunction{Name: "set_metadata", Signature: "(metadata: table)", Summary: "Merges a key-value table into this extension's metadata on the message.", Function: func(l *lua.State) int {
+			message := check(l)
+			message.Metadata = mergeExtensionMetadata(l, extension.Data.Name, message.Metadata)
+			return 0
+		}},
+		APIFunction{Name: "drop", Signature: "()", Summary: "Marks the message to be dropped instead of forwarded. On a direction whose head declares a length, the drop is ignored and a proxy log says why.", Function: func(l *lua.State) int {
+			check(l).Dropped = true
+			return 0
+		}},
+		APIFunction{Name: "skip", Signature: "()", Summary: "Marks the message to skip later extensions while still forwarding it.", Function: func(l *lua.State) int {
+			check(l).Skipped = true
+			return 0
+		}},
+	)
+	RegisterType(extension, streamMessageType, "A stream message of a streamed pair, such as one gRPC message, passed to processStreamMessage.", funcs, toString)
 }
 
 // CallStreamMessageHandler calls the `processStreamMessage` function in the
