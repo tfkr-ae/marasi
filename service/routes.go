@@ -62,7 +62,7 @@ func (m admittingMux) HandleFunc(pattern string, handler func(http.ResponseWrite
 }
 
 // addRoutes registers control and traffic routes on mux.
-func addRoutes(mux *http.ServeMux, projects *ProjectLifecycle, runID func() string, proxy *marasi.Proxy, chrome *Chrome, events *eventBroadcaster, status, restart http.HandlerFunc, stop func()) {
+func addRoutes(mux *http.ServeMux, projects *ProjectLifecycle, runID func() string, proxy *marasi.Proxy, chrome *Chrome, events *eventBroadcaster, localStore *localStoreHandle, status, restart http.HandlerFunc, stop func()) {
 	serviceMux := http.NewServeMux()
 	addServiceRoutes(serviceMux, status, restart, stop)
 	mux.Handle("/service/", http.StripPrefix("/service", serviceMux))
@@ -86,7 +86,8 @@ func addRoutes(mux *http.ServeMux, projects *ProjectLifecycle, runID func() stri
 	addNoteRoutes(projectRoutes, proxy, events)
 	// Checkpoint items live in memory, not in the open project, and a switch
 	// waits for them, so forwarding or dropping one is not admitted (docs/adr/2026-10-17-project-switch-waits-for-held-checkpoint-items.md).
-	addCheckpointRoutes(mux, projects, runID, proxy, events)
+	// Checkpoint script and enable routes persist in checkpoint_config and are admitted.
+	addCheckpointRoutes(mux, projectRoutes, projects, runID, proxy, events, localStore)
 	addLaunchpadRoutes(projectRoutes, mux, projects, runID, proxy, events)
 	addLaunchRoutes(mux, projects, runID, proxy)
 	addLaunchConnectionRoutes(mux, projects, runID, proxy)
@@ -101,7 +102,7 @@ func addRoutes(mux *http.ServeMux, projects *ProjectLifecycle, runID func() stri
 	addDocumentRoutes(projectRoutes, proxy, events)
 	addDocumentAttachmentRoutes(projectRoutes, proxy, events)
 	addChromeRoutes(mux, chrome)
-	addExtensionRoutes(projectRoutes, mux, projects, runID, proxy, events)
+	addExtensionRoutes(projectRoutes, mux, projects, runID, proxy, events, localStore)
 	addExtensionPackageRoutes(projectRoutes, mux, projects, runID, proxy, events)
 	addJobRoutes(projectRoutes, mux, projects, runID, events)
 }

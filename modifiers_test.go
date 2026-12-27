@@ -2,6 +2,7 @@ package marasi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -119,6 +120,16 @@ func newTestProxy(t *testing.T, exts ...*domain.Extension) *Proxy {
 	onLogHandler := func(log extensions.ExtensionLog) error { return nil }
 
 	for _, ext := range exts {
+		if ext.Name == "checkpoint" {
+			err := proxy.WithOptions(WithCheckpoint(domain.CheckpointConfig{
+				Enabled:    true,
+				LuaContent: ext.LuaContent,
+			}))
+			if err != nil {
+				t.Fatalf("setting up checkpoint: %v", err)
+			}
+			continue
+		}
 		ext := &domain.Extension{
 			ID:         ext.ID,
 			Name:       ext.Name,
@@ -135,6 +146,21 @@ func newTestProxy(t *testing.T, exts ...*domain.Extension) *Proxy {
 
 func updateExtension(t *testing.T, proxy *Proxy, name string, luaCode string) {
 	t.Helper()
+	if name == "checkpoint" {
+		cp := proxy.CheckpointRuntime()
+		if cp == nil {
+			cp = extensions.NewCheckpointRuntime(domain.CheckpointConfig{Enabled: true, LuaContent: luaCode})
+			if err := cp.Load(context.Background()); err != nil {
+				t.Fatalf("loading checkpoint script: %v", err)
+			}
+			proxy.SetCheckpointRuntime(cp)
+			return
+		}
+		if err := cp.Reload(context.Background(), luaCode); err != nil {
+			t.Fatalf("updating checkpoint script: %v", err)
+		}
+		return
+	}
 	if ext, ok := proxy.GetExtension(name); ok {
 		err := ext.ExecuteLua(luaCode)
 		if err != nil {
@@ -756,15 +782,15 @@ func TestExtensionsRequestModifier(t *testing.T) {
 func TestCheckpointRequestModifier(t *testing.T) {
 	t.Parallel()
 
-	t.Run("should return ErrExtensionNotFound if no checkpoint extension is loaded", func(t *testing.T) {
+	t.Run("should run cleanly when no extensions are loaded", func(t *testing.T) {
 		proxy := newTestProxy(t)
 		req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
 
 		pair := NewTestPair(req)
 		err := CheckpointRequestModifier(proxy, pair)
 
-		if !errors.Is(err, ErrExtensionNotFound) {
-			t.Fatalf("wanted: %v, got: %v", ErrExtensionNotFound, err)
+		if err != nil {
+			t.Fatalf("wanted: nil, got: %v", err)
 		}
 	})
 
@@ -1140,17 +1166,17 @@ func TestCheckpointRequestModifier(t *testing.T) {
 	})
 
 	t.Run("disabled checkpoint should not intercept HTTP", func(t *testing.T) {
-		proxy := newTestProxy(t, testExtensions["checkpoint"])
-		updateExtension(t, proxy, "checkpoint", `
-			function interceptRequest(request)
-				return true
-			end
-		`)
-		checkpoint, ok := proxy.GetExtension("checkpoint")
-		if !ok {
-			t.Fatalf("getting checkpoint extension")
+		proxy := newTestProxy(t)
+		if err := proxy.WithOptions(WithCheckpoint(domain.CheckpointConfig{
+			Enabled: false,
+			LuaContent: `
+				function interceptRequest(request)
+					return true
+				end
+			`,
+		})); err != nil {
+			t.Fatalf("configuring disabled checkpoint: %v", err)
 		}
-		checkpoint.Data.Enabled = false
 		proxy.SetIntercept(true)
 		req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
 		pair := NewTestPair(req)
@@ -1445,16 +1471,13 @@ func TestShouldInterceptWebSocketMessage(t *testing.T) {
 	checkpointProxy := func(t *testing.T, luaCode string, enabled bool) *Proxy {
 		t.Helper()
 
-		proxy := newTestProxy(t, &domain.Extension{
-			ID:         testExtensions["checkpoint"].ID,
-			Name:       "checkpoint",
+		proxy := newTestProxy(t)
+		if err := proxy.WithOptions(WithCheckpoint(domain.CheckpointConfig{
+			Enabled:    enabled,
 			LuaContent: luaCode,
-		})
-		checkpoint, ok := proxy.GetExtension("checkpoint")
-		if !ok {
-			t.Fatalf("getting checkpoint extension")
+		})); err != nil {
+			t.Fatalf("configuring checkpoint: %v", err)
 		}
-		checkpoint.Data.Enabled = enabled
 		return proxy
 	}
 
@@ -2283,7 +2306,7 @@ func TestExtensionsResponseModifier(t *testing.T) {
 func TestCheckpointResponseModifier(t *testing.T) {
 	t.Parallel()
 
-	t.Run("should return ErrExtensionNotFound if no checkpoint extension is loaded", func(t *testing.T) {
+	t.Run("should run cleanly when no extensions are loaded", func(t *testing.T) {
 		proxy := newTestProxy(t)
 		req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
 
@@ -2295,8 +2318,8 @@ func TestCheckpointResponseModifier(t *testing.T) {
 		pair := newResponsePair(res)
 		err := CheckpointResponseModifier(proxy, pair)
 
-		if !errors.Is(err, ErrExtensionNotFound) {
-			t.Fatalf("wanted: %v, got: %v", ErrExtensionNotFound, err)
+		if err != nil {
+			t.Fatalf("wanted: nil, got: %v", err)
 		}
 	})
 
@@ -2591,17 +2614,17 @@ func TestCheckpointResponseModifier(t *testing.T) {
 	})
 
 	t.Run("disabled checkpoint should not intercept HTTP", func(t *testing.T) {
-		proxy := newTestProxy(t, testExtensions["checkpoint"])
-		updateExtension(t, proxy, "checkpoint", `
-			function interceptResponse(response)
-				return true
-			end
-		`)
-		checkpoint, ok := proxy.GetExtension("checkpoint")
-		if !ok {
-			t.Fatalf("getting checkpoint extension")
+		proxy := newTestProxy(t)
+		if err := proxy.WithOptions(WithCheckpoint(domain.CheckpointConfig{
+			Enabled: false,
+			LuaContent: `
+				function interceptResponse(response)
+					return true
+				end
+			`,
+		})); err != nil {
+			t.Fatalf("configuring disabled checkpoint: %v", err)
 		}
-		checkpoint.Data.Enabled = false
 		proxy.SetIntercept(true)
 		req := httptest.NewRequest(http.MethodGet, "https://marasi.app", nil)
 

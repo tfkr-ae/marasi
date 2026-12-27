@@ -29,7 +29,7 @@ func TestCheckpointControlRoutes(t *testing.T) {
 		subscriber := server.events.subscribe()
 		defer server.events.unsubscribe(subscriber)
 
-		assertControlAPIResponse(t, requestControlAPI(server, http.MethodGet, "/checkpoint", ""), http.StatusOK, `{"items":[],"intercept":false,"websocket_intercept":false,"stream_intercept":false}`+"\n")
+		assertControlAPIResponse(t, requestControlAPI(server, http.MethodGet, "/checkpoint", ""), http.StatusOK, `{"items":[],"intercept":false,"websocket_intercept":false,"stream_intercept":false,"enabled":true,"script_status":"ready"}`+"\n")
 		assertNoEvent(t, subscriber)
 	})
 
@@ -50,7 +50,7 @@ func TestCheckpointControlRoutes(t *testing.T) {
 		firstRaw := dumpCheckpointRequest(t, firstPair.Request)
 		secondRaw := dumpCheckpointRequest(t, secondPair.Request)
 		want := fmt.Sprintf(
-			`{"items":[{"id":"%s","type":"request","raw":"%s","intercepted_at":"%s"},{"id":"%s","type":"request","raw":"%s","intercepted_at":"%s"}],"intercept":true,"websocket_intercept":false,"stream_intercept":false}`+"\n",
+			`{"items":[{"id":"%s","type":"request","raw":"%s","intercepted_at":"%s"},{"id":"%s","type":"request","raw":"%s","intercepted_at":"%s"}],"intercept":true,"websocket_intercept":false,"stream_intercept":false,"enabled":true,"script_status":"ready"}`+"\n",
 			firstID, firstRaw, checkpointHeldAt(t, proxy, firstID), secondID, secondRaw, checkpointHeldAt(t, proxy, secondID),
 		)
 		assertControlAPIResponse(t, requestControlAPI(server, http.MethodGet, "/checkpoint", ""), http.StatusOK, want)
@@ -73,11 +73,11 @@ func TestCheckpointControlRoutes(t *testing.T) {
 
 		raw := dumpCheckpointRequest(t, pair.Request)
 		httpBody := fmt.Sprintf(
-			`{"items":[{"id":"%s","type":"request","raw":"%s","intercepted_at":"%s"}],"intercept":true,"websocket_intercept":false,"stream_intercept":false}`+"\n",
+			`{"items":[{"id":"%s","type":"request","raw":"%s","intercepted_at":"%s"}],"intercept":true,"websocket_intercept":false,"stream_intercept":false,"enabled":true,"script_status":"ready"}`+"\n",
 			reqID, raw, checkpointHeldAt(t, proxy, reqID),
 		)
 		wsBody := fmt.Sprintf(
-			`{"items":[{"id":"%s","type":"websocket","payload":"%s","opcode":1,"direction":"client","connection_id":"%s","request_id":"%s","frame_count":3,"compressed":true,"metadata":{"tag":"seen"},"intercepted_at":"`+checkpointMessageHeldAt+`"}],"intercept":true,"websocket_intercept":false,"stream_intercept":false}`+"\n",
+			`{"items":[{"id":"%s","type":"websocket","payload":"%s","opcode":1,"direction":"client","connection_id":"%s","request_id":"%s","frame_count":3,"compressed":true,"metadata":{"tag":"seen"},"intercepted_at":"`+checkpointMessageHeldAt+`"}],"intercept":true,"websocket_intercept":false,"stream_intercept":false,"enabled":true,"script_status":"ready"}`+"\n",
 			messageID, base64.StdEncoding.EncodeToString([]byte("held")), uuid.MustParse("0193802f-f0e7-73d9-a764-06d21e367809"), uuid.MustParse("0193802f-f0e7-73d9-a764-06d21e36780a"),
 		)
 		assertControlAPIResponse(t, requestControlAPI(server, http.MethodGet, "/checkpoint?kind=http", ""), http.StatusOK, httpBody)
@@ -113,7 +113,7 @@ func TestCheckpointControlRoutes(t *testing.T) {
 		drainCheckpointHeld(t, subscriber)
 
 		response := requestControlAPI(server, http.MethodPost, "/checkpoint/"+reqID.String()+"/forward", `{}`)
-		assertControlAPIResponse(t, response, http.StatusOK, `{"items":[],"intercept":true,"websocket_intercept":false,"stream_intercept":false}`+"\n")
+		assertControlAPIResponse(t, response, http.StatusOK, `{"items":[],"intercept":true,"websocket_intercept":false,"stream_intercept":false,"enabled":true,"script_status":"ready"}`+"\n")
 		if err := receiveCheckpointHold(t, done); err != nil {
 			t.Fatalf("wanted: nil\ngot: %v", err)
 		}
@@ -201,7 +201,7 @@ func TestCheckpointControlRoutes(t *testing.T) {
 		drainCheckpointHeld(t, subscriber)
 
 		wantRemaining := fmt.Sprintf(
-			`{"items":[{"id":"%s","type":"request","raw":"%s","intercepted_at":"%s"}],"intercept":true,"websocket_intercept":false,"stream_intercept":false}`+"\n",
+			`{"items":[{"id":"%s","type":"request","raw":"%s","intercepted_at":"%s"}],"intercept":true,"websocket_intercept":false,"stream_intercept":false,"enabled":true,"script_status":"ready"}`+"\n",
 			secondID, dumpCheckpointRequest(t, secondPair.Request), checkpointHeldAt(t, proxy, secondID),
 		)
 		assertControlAPIResponse(t, requestControlAPI(server, http.MethodPost, "/checkpoint/"+firstID.String()+"/drop", ""), http.StatusOK, wantRemaining)
@@ -209,7 +209,7 @@ func TestCheckpointControlRoutes(t *testing.T) {
 			t.Fatalf("wanted: %v\ngot: %v", errHoldDropped, err)
 		}
 		assertEvent(t, subscriber, "checkpoint.dropped", fmt.Sprintf(`{"id":"%s","type":"request","request_id":null,"reason":"dropped"}`, firstID))
-		assertControlAPIResponse(t, requestControlAPI(server, http.MethodPost, "/checkpoint/"+secondID.String()+"/drop", `{}`), http.StatusOK, `{"items":[],"intercept":true,"websocket_intercept":false,"stream_intercept":false}`+"\n")
+		assertControlAPIResponse(t, requestControlAPI(server, http.MethodPost, "/checkpoint/"+secondID.String()+"/drop", `{}`), http.StatusOK, `{"items":[],"intercept":true,"websocket_intercept":false,"stream_intercept":false,"enabled":true,"script_status":"ready"}`+"\n")
 		if err := receiveCheckpointHold(t, secondDone); !errors.Is(err, errHoldDropped) {
 			t.Fatalf("wanted: %v\ngot: %v", errHoldDropped, err)
 		}
@@ -235,7 +235,7 @@ func TestCheckpointControlRoutes(t *testing.T) {
 			t.Fatalf("wanted: %v\ngot: %v", errHoldDropped, err)
 		}
 		assertEvent(t, subscriber, "checkpoint.dropped", fmt.Sprintf(`{"id":"%s","type":"request","request_id":null,"reason":"abandoned"}`, reqID))
-		assertControlAPIResponse(t, requestControlAPI(server, http.MethodGet, "/checkpoint", ""), http.StatusOK, `{"items":[],"intercept":true,"websocket_intercept":false,"stream_intercept":false}`+"\n")
+		assertControlAPIResponse(t, requestControlAPI(server, http.MethodGet, "/checkpoint", ""), http.StatusOK, `{"items":[],"intercept":true,"websocket_intercept":false,"stream_intercept":false,"enabled":true,"script_status":"ready"}`+"\n")
 		assertNoEvent(t, subscriber)
 	})
 
@@ -278,7 +278,7 @@ func TestCheckpointControlRoutes(t *testing.T) {
 		waitForCheckpointItems(t, proxy, 1)
 		drainCheckpointHeld(t, subscriber)
 
-		assertControlAPIResponse(t, requestControlAPI(server, http.MethodPost, "/checkpoint/"+reqID.String()+"/forward", `{"intercept_response":true}`), http.StatusOK, `{"items":[],"intercept":true,"websocket_intercept":false,"stream_intercept":false}`+"\n")
+		assertControlAPIResponse(t, requestControlAPI(server, http.MethodPost, "/checkpoint/"+reqID.String()+"/forward", `{"intercept_response":true}`), http.StatusOK, `{"items":[],"intercept":true,"websocket_intercept":false,"stream_intercept":false,"enabled":true,"script_status":"ready"}`+"\n")
 		if err := receiveCheckpointHold(t, done); err != nil {
 			t.Fatalf("wanted: nil\ngot: %v", err)
 		}
@@ -313,25 +313,25 @@ func TestCheckpointControlRoutes(t *testing.T) {
 		subscriber := server.events.subscribe()
 		defer server.events.unsubscribe(subscriber)
 
-		assertControlAPIResponse(t, requestControlAPI(server, http.MethodPost, "/checkpoint/intercept", `{"intercept":false}`), http.StatusOK, `{"items":[],"intercept":false,"websocket_intercept":false,"stream_intercept":false}`+"\n")
+		assertControlAPIResponse(t, requestControlAPI(server, http.MethodPost, "/checkpoint/intercept", `{"intercept":false}`), http.StatusOK, `{"items":[],"intercept":false,"websocket_intercept":false,"stream_intercept":false,"enabled":true,"script_status":"ready"}`+"\n")
 		assertNoEvent(t, subscriber)
 
-		assertControlAPIResponse(t, requestControlAPI(server, http.MethodPost, "/checkpoint/intercept", `{"intercept":true}`), http.StatusOK, `{"items":[],"intercept":true,"websocket_intercept":false,"stream_intercept":false}`+"\n")
+		assertControlAPIResponse(t, requestControlAPI(server, http.MethodPost, "/checkpoint/intercept", `{"intercept":true}`), http.StatusOK, `{"items":[],"intercept":true,"websocket_intercept":false,"stream_intercept":false,"enabled":true,"script_status":"ready"}`+"\n")
 		assertEvent(t, subscriber, "checkpoint.updated", `{"intercept":true,"websocket_intercept":false,"stream_intercept":false}`)
 		if !proxy.GetIntercept() || proxy.GetWebSocketIntercept() {
 			t.Fatalf("wanted http intercept only, got http=%t websocket=%t", proxy.GetIntercept(), proxy.GetWebSocketIntercept())
 		}
 
-		assertControlAPIResponse(t, requestControlAPI(server, http.MethodPost, "/checkpoint/websocket-intercept", `{"websocket_intercept":true}`), http.StatusOK, `{"items":[],"intercept":true,"websocket_intercept":true,"stream_intercept":false}`+"\n")
+		assertControlAPIResponse(t, requestControlAPI(server, http.MethodPost, "/checkpoint/websocket-intercept", `{"websocket_intercept":true}`), http.StatusOK, `{"items":[],"intercept":true,"websocket_intercept":true,"stream_intercept":false,"enabled":true,"script_status":"ready"}`+"\n")
 		assertEvent(t, subscriber, "checkpoint.updated", `{"intercept":true,"websocket_intercept":true,"stream_intercept":false}`)
 		if !proxy.GetIntercept() || !proxy.GetWebSocketIntercept() {
 			t.Fatal("wanted both flags true")
 		}
 
-		assertControlAPIResponse(t, requestControlAPI(server, http.MethodPost, "/checkpoint/websocket-intercept", `{"websocket_intercept":true}`), http.StatusOK, `{"items":[],"intercept":true,"websocket_intercept":true,"stream_intercept":false}`+"\n")
+		assertControlAPIResponse(t, requestControlAPI(server, http.MethodPost, "/checkpoint/websocket-intercept", `{"websocket_intercept":true}`), http.StatusOK, `{"items":[],"intercept":true,"websocket_intercept":true,"stream_intercept":false,"enabled":true,"script_status":"ready"}`+"\n")
 		assertNoEvent(t, subscriber)
 
-		assertControlAPIResponse(t, requestControlAPI(server, http.MethodPost, "/checkpoint/stream-intercept", `{"stream_intercept":true}`), http.StatusOK, `{"items":[],"intercept":true,"websocket_intercept":true,"stream_intercept":true}`+"\n")
+		assertControlAPIResponse(t, requestControlAPI(server, http.MethodPost, "/checkpoint/stream-intercept", `{"stream_intercept":true}`), http.StatusOK, `{"items":[],"intercept":true,"websocket_intercept":true,"stream_intercept":true,"enabled":true,"script_status":"ready"}`+"\n")
 		assertEvent(t, subscriber, "checkpoint.updated", `{"intercept":true,"websocket_intercept":true,"stream_intercept":true}`)
 		if !proxy.GetStreamIntercept() {
 			t.Fatal("wanted the stream switch on")
@@ -429,7 +429,7 @@ func TestCheckpointControlRoutes(t *testing.T) {
 
 		payload := base64.StdEncoding.EncodeToString([]byte("edited"))
 		body := fmt.Sprintf(`{"payload":"%s","opcode":2}`, payload)
-		assertControlAPIResponse(t, requestControlAPI(server, http.MethodPost, "/checkpoint/"+messageID.String()+"/forward", body), http.StatusOK, `{"items":[],"intercept":false,"websocket_intercept":false,"stream_intercept":false}`+"\n")
+		assertControlAPIResponse(t, requestControlAPI(server, http.MethodPost, "/checkpoint/"+messageID.String()+"/forward", body), http.StatusOK, `{"items":[],"intercept":false,"websocket_intercept":false,"stream_intercept":false,"enabled":true,"script_status":"ready"}`+"\n")
 		if err := receiveCheckpointHold(t, done); err != nil {
 			t.Fatalf("wanted: nil\ngot: %v", err)
 		}
@@ -447,7 +447,7 @@ func TestCheckpointControlRoutes(t *testing.T) {
 		waitForCheckpointItems(t, proxy, 1)
 		drainCheckpointHeld(t, subscriber)
 
-		assertControlAPIResponse(t, requestControlAPI(server, http.MethodPost, "/checkpoint/"+messageID.String()+"/drop", ""), http.StatusOK, `{"items":[],"intercept":false,"websocket_intercept":false,"stream_intercept":false}`+"\n")
+		assertControlAPIResponse(t, requestControlAPI(server, http.MethodPost, "/checkpoint/"+messageID.String()+"/drop", ""), http.StatusOK, `{"items":[],"intercept":false,"websocket_intercept":false,"stream_intercept":false,"enabled":true,"script_status":"ready"}`+"\n")
 		drainCheckpointHold(t, done)
 		assertEvent(t, subscriber, "checkpoint.dropped", fmt.Sprintf(
 			`{"id":"%s","type":"websocket","request_id":"%s","reason":"dropped"}`,
@@ -487,7 +487,7 @@ func TestCheckpointControlRoutes(t *testing.T) {
 		}
 
 		edited := base64.StdEncoding.EncodeToString([]byte("GET /edited HTTP/1.1\r\nHost: marasi.app\r\n\r\n"))
-		assertControlAPIResponse(t, requestControlAPI(server, http.MethodPost, "/checkpoint/"+reqID.String()+"/forward", `{"raw":"`+edited+`"}`), http.StatusOK, `{"items":[],"intercept":true,"websocket_intercept":false,"stream_intercept":false}`+"\n")
+		assertControlAPIResponse(t, requestControlAPI(server, http.MethodPost, "/checkpoint/"+reqID.String()+"/forward", `{"raw":"`+edited+`"}`), http.StatusOK, `{"items":[],"intercept":true,"websocket_intercept":false,"stream_intercept":false,"enabled":true,"script_status":"ready"}`+"\n")
 		if err := receiveCheckpointHold(t, done); err != nil {
 			t.Fatalf("wanted: nil\ngot: %v", err)
 		}
@@ -513,7 +513,7 @@ func TestCheckpointControlRoutes(t *testing.T) {
 		}()
 		select {
 		case response := <-result:
-			assertControlAPIResponse(t, response, http.StatusOK, `{"items":[],"intercept":true,"websocket_intercept":false,"stream_intercept":false}`+"\n")
+			assertControlAPIResponse(t, response, http.StatusOK, `{"items":[],"intercept":true,"websocket_intercept":false,"stream_intercept":false,"enabled":true,"script_status":"ready"}`+"\n")
 		case <-time.After(30 * time.Second):
 			t.Fatal("checkpoint flag post waited on the project write gate")
 		}
@@ -616,20 +616,10 @@ func newCheckpointServer(t *testing.T) (*Server, *marasi.Proxy) {
 	if err != nil {
 		t.Fatalf("creating proxy: %v", err)
 	}
-	ext := &domain.Extension{
-		Name:    "checkpoint",
-		ID:      uuid.MustParse("01937d13-9632-75b1-9e73-c5129b06fa8c"),
-		Enabled: true,
-		LuaContent: `
-			function interceptRequest(request)
-				return false
-			end
-			function interceptResponse(response)
-				return false
-			end
-		`,
-	}
-	if err := proxy.WithOptions(marasi.WithExtension(ext)); err != nil {
+	if err := proxy.WithOptions(marasi.WithCheckpoint(domain.CheckpointConfig{
+		Enabled:    true,
+		LuaContent: domain.DefaultCheckpointScript,
+	})); err != nil {
 		t.Fatalf("loading checkpoint: %v", err)
 	}
 	server := newTestServer(proxy, func() {})

@@ -10,20 +10,14 @@ import (
 // built-in Checkpoint extension interceptStreamMessage.
 const checkpointStreamHookMigrationVersion = 30
 
-// checkpointLua is the Lua of the project's checkpoint extension.
+// checkpointLua is the Lua of the project's checkpoint_config row.
 func checkpointLua(t *testing.T, repo *Repository) string {
 	t.Helper()
-	extensions, err := repo.GetExtensions()
+	cfg, err := repo.GetCheckpointConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, extension := range extensions {
-		if extension.Name == "checkpoint" {
-			return extension.LuaContent
-		}
-	}
-	t.Fatal("the project has no checkpoint extension")
-	return ""
+	return cfg.LuaContent
 }
 
 func TestCheckpointStreamHookMigration(t *testing.T) {
