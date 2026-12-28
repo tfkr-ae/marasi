@@ -25,7 +25,7 @@ _Avoid_: preference, config, app settings
 
 **Document**:
 A named, revisioned JSON record stored in the open project under an owner (a client or an extension) and an immutable kind, with optional document attachments. Marasi keeps it without reading its body.
-_Avoid_: tool document, extension setting, client setting (which is an unversioned key-value setting with no events)
+_Avoid_: tool document, client setting (which is an unversioned key-value setting with no events)
 
 **Document attachment**:
 An immutable binary file owned by one document and removed with it, identified by UUID. It is never tied to a finding or test case and never included in a report.
@@ -342,6 +342,10 @@ _Avoid_: archive hash, zip hash, version
 An opaque precondition token derived from an extension installation's package digest and granted permissions. A client or bridge passes it on extension-scoped requests so calls made before an update, permission change, or disable are refused.
 _Avoid_: extension generation, digest header
 
+**Extension setting**:
+A named, typed value an extension package declares with a default and the researcher sets per project. The extension can read it but never change it.
+_Avoid_: config, preference, client setting, extension secret (which never enters the project)
+
 **Extension secret**:
 A non-portable secret (such as an API key or token) stored locally on the instance machine under a package ID and never written to a `.marasi` project file.
 _Avoid_: extension setting, credential, config
@@ -353,6 +357,10 @@ _Avoid_: callback, handler, global hook
 **Extension route**:
 An exported JSON-in/JSON-out handler in an extension package's `routes.lua`, invoked through the control API. Distinct from a route to an origin.
 _Avoid_: route on its own (which means how Marasi reaches an origin), RPC endpoint, action (which is a manifest binding to an extension route)
+
+**Extension action**:
+A user-invocable command an extension package declares on a pair, finding, test case or the project, bound to one of its extension routes. Every client offers it in its own way.
+_Avoid_: action on its own (which in a client can mean a menu item or shortcut), domain action, command
 
 **Extension state**:
 Ephemeral in-memory key-value data shared between one extension installation's hooks and extension routes, cleared whenever the extension reloads or unloads. Never persisted in a project.
