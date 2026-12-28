@@ -314,8 +314,9 @@ func (s *Store) UpdateProjectActivationFingerprint(ctx context.Context, canonica
 	})
 }
 
-// DeleteProjectActivation removes the local activation for one installation.
-// Removing an already-absent activation succeeds without error.
+// DeleteProjectActivation removes the local activation for one installation,
+// and the permissions kept from the version it replaced. Removing an
+// already-absent activation succeeds without error.
 func (s *Store) DeleteProjectActivation(ctx context.Context, canonicalPath, projectID, installationUUID string) error {
 	return s.inTxContext(ctx, func(tx *sqlx.Tx) error {
 		if _, err := tx.ExecContext(ctx, `
@@ -324,12 +325,72 @@ func (s *Store) DeleteProjectActivation(ctx context.Context, canonicalPath, proj
 		`, canonicalPath, projectID, installationUUID); err != nil {
 			return fmt.Errorf("deleting project activation: %w", err)
 		}
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM replaced_extension_permissions
+			WHERE canonical_path = ? AND project_id = ? AND installation_uuid = ?
+		`, canonicalPath, projectID, installationUUID); err != nil {
+			return fmt.Errorf("deleting replaced extension permissions: %w", err)
+		}
 		return nil
 	})
 }
 
-// MigrateProjectActivationPath rekeys all activations for (oldCanonicalPath, projectID)
-// to newCanonicalPath when a project file is renamed.
+// ReplaceProjectActivation removes the local activation of an installation
+// whose package was replaced, and keeps approved, the permissions approved for
+// the replaced version. A nil approved means that version was never approved,
+// and leaves the permissions of the last approved one in place.
+func (s *Store) ReplaceProjectActivation(ctx context.Context, canonicalPath, projectID, installationUUID string, approved []domain.ExtensionPermission) error {
+	return s.inTxContext(ctx, func(tx *sqlx.Tx) error {
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM project_activations
+			WHERE canonical_path = ? AND project_id = ? AND installation_uuid = ?
+		`, canonicalPath, projectID, installationUUID); err != nil {
+			return fmt.Errorf("deleting project activation: %w", err)
+		}
+		if approved == nil {
+			return nil
+		}
+		encoded, err := json.Marshal(normalizePermissions(approved))
+		if err != nil {
+			return fmt.Errorf("encoding replaced extension permissions: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO replaced_extension_permissions (canonical_path, project_id, installation_uuid, permissions)
+			VALUES (?, ?, ?, ?)
+			ON CONFLICT(canonical_path, project_id, installation_uuid) DO UPDATE SET permissions = excluded.permissions
+		`, canonicalPath, projectID, installationUUID, string(encoded)); err != nil {
+			return fmt.Errorf("saving replaced extension permissions: %w", err)
+		}
+		return nil
+	})
+}
+
+// GetReplacedPermissions returns the permissions of the last approved version
+// that was replaced in an installation, or ErrNotFound when there is none. An
+// approved version without permissions gives an empty, non-nil slice.
+func (s *Store) GetReplacedPermissions(ctx context.Context, canonicalPath, projectID, installationUUID string) ([]domain.ExtensionPermission, error) {
+	var encoded string
+	err := s.reader.GetContext(ctx, &encoded, `
+		SELECT permissions
+		FROM replaced_extension_permissions
+		WHERE canonical_path = ? AND project_id = ? AND installation_uuid = ?
+	`, canonicalPath, projectID, installationUUID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading replaced extension permissions: %w", err)
+	}
+	permissions := []domain.ExtensionPermission{}
+	if err := json.Unmarshal([]byte(encoded), &permissions); err != nil {
+		return nil, fmt.Errorf("decoding replaced extension permissions: %w", err)
+	}
+	return permissions, nil
+}
+
+// MigrateProjectActivationPath rekeys everything kept per installation for
+// (oldCanonicalPath, projectID) to newCanonicalPath when a project file is
+// renamed.
 func (s *Store) MigrateProjectActivationPath(ctx context.Context, oldCanonicalPath, newCanonicalPath, projectID string) error {
 	if oldCanonicalPath == newCanonicalPath {
 		return nil
@@ -341,6 +402,13 @@ func (s *Store) MigrateProjectActivationPath(ctx context.Context, oldCanonicalPa
 			WHERE canonical_path = ? AND project_id = ?
 		`, newCanonicalPath, oldCanonicalPath, projectID); err != nil {
 			return fmt.Errorf("migrating project activation path: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE OR REPLACE replaced_extension_permissions
+			SET canonical_path = ?
+			WHERE canonical_path = ? AND project_id = ?
+		`, newCanonicalPath, oldCanonicalPath, projectID); err != nil {
+			return fmt.Errorf("migrating replaced extension permissions path: %w", err)
 		}
 		return nil
 	})

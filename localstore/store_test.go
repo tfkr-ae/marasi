@@ -251,6 +251,37 @@ func TestLocalStoreTrustActivationsCheckpointAndSecrets(t *testing.T) {
 		}
 	})
 
+	t.Run("should keep replaced permissions across a rename and drop them with the activation", func(t *testing.T) {
+		oldPath, newPath := "/work/replaced.marasi", "/work/replaced-renamed.marasi"
+		projectID := "01950000-0000-7000-8000-000000000011"
+		installUUID := "01950000-0000-7000-8000-000000000012"
+		read := func(path string) ([]domain.ExtensionPermission, error) {
+			return store.GetReplacedPermissions(ctx, path, projectID, installUUID)
+		}
+
+		if err := store.ReplaceProjectActivation(ctx, oldPath, projectID, installUUID, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := read(oldPath); !errors.Is(err, localstore.ErrNotFound) {
+			t.Fatalf("\nwanted:\nErrNotFound when no version was approved\ngot:\n%v", err)
+		}
+		if err := store.ReplaceProjectActivation(ctx, oldPath, projectID, installUUID, []domain.ExtensionPermission{"network"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.MigrateProjectActivationPath(ctx, oldPath, newPath, projectID); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := read(newPath); err != nil || !slices.Equal(got, []domain.ExtensionPermission{"network"}) {
+			t.Fatalf("\nwanted:\n[network] at the new path\ngot:\n%v (err=%v)", got, err)
+		}
+		if err := store.DeleteProjectActivation(ctx, newPath, projectID, installUUID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := read(newPath); !errors.Is(err, localstore.ErrNotFound) {
+			t.Fatalf("\nwanted:\nErrNotFound after the activation is deleted\ngot:\n%v", err)
+		}
+	})
+
 	t.Run("should manage trusted checkpoint scripts", func(t *testing.T) {
 		digest := sha256Hex("function interceptRequest() return true end")
 		trusted, err := store.IsCheckpointScriptTrusted(ctx, digest)
