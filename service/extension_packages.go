@@ -53,27 +53,27 @@ func writeLuaRefusal(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 type extensionInstallationSummary struct {
-	ID                     uuid.UUID                    `json:"id"`
-	Name                   string                       `json:"name"`
-	PackageID              string                       `json:"package_id,omitempty"`
-	Version                string                       `json:"version,omitempty"`
-	Author                 string                       `json:"author"`
-	Description            string                       `json:"description"`
-	State                  domain.ExtensionState        `json:"state"`
-	Status                 domain.ExtensionStatus       `json:"status"`
-	TrustReason            domain.ExtensionTrustReason  `json:"trust_reason,omitempty"`
-	Enabled                bool                         `json:"enabled"`
-	Digest                 string                       `json:"digest,omitempty"`
-	ExtensionToken         string                       `json:"extension_token,omitempty"`
-	Permissions            []domain.ExtensionPermission `json:"permissions,omitempty"`
-	GrantedPermissions     []domain.ExtensionPermission `json:"granted_permissions,omitempty"`
-	ErrorCode              string                       `json:"error_code,omitempty"`
-	ErrorMessage           string                       `json:"error_message,omitempty"`
-	LibraryUpdateAvailable bool                         `json:"library_update_available"`
-	LibraryVersion         string                       `json:"library_version,omitempty"`
-	LibraryDigest          string                       `json:"library_digest,omitempty"`
-	InstalledAt            time.Time                    `json:"installed_at"`
-	UpdatedAt              time.Time                    `json:"updated_at"`
+	ID                 uuid.UUID                    `json:"id"`
+	Name               string                       `json:"name"`
+	PackageID          string                       `json:"package_id,omitempty"`
+	Version            string                       `json:"version,omitempty"`
+	Author             string                       `json:"author"`
+	Description        string                       `json:"description"`
+	State              domain.ExtensionState        `json:"state"`
+	Status             domain.ExtensionStatus       `json:"status"`
+	TrustReason        domain.ExtensionTrustReason  `json:"trust_reason,omitempty"`
+	Enabled            bool                         `json:"enabled"`
+	Digest             string                       `json:"digest,omitempty"`
+	ExtensionToken     string                       `json:"extension_token,omitempty"`
+	Permissions        []domain.ExtensionPermission `json:"permissions,omitempty"`
+	GrantedPermissions []domain.ExtensionPermission `json:"granted_permissions,omitempty"`
+	ErrorCode          string                       `json:"error_code,omitempty"`
+	ErrorMessage       string                       `json:"error_message,omitempty"`
+	DiffersFromLibrary bool                         `json:"differs_from_library"`
+	LibraryVersion     string                       `json:"library_version,omitempty"`
+	LibraryDigest      string                       `json:"library_digest,omitempty"`
+	InstalledAt        time.Time                    `json:"installed_at"`
+	UpdatedAt          time.Time                    `json:"updated_at"`
 }
 
 type extensionInstallationList struct {
@@ -696,7 +696,7 @@ func buildExtensionInstallationSummary(ext *domain.Extension, st extensionEvalSt
 		if libPkg, ok := libMap[packageID]; ok {
 			summary.LibraryVersion = libPkg.Version
 			summary.LibraryDigest = libPkg.Digest
-			summary.LibraryUpdateAvailable = libPkg.Digest != st.Digest
+			summary.DiffersFromLibrary = libPkg.Digest != st.Digest
 		}
 	}
 	return summary

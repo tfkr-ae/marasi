@@ -94,6 +94,9 @@ func (m *mockExtensionRepo) GetExtensionFile(extensionID uuid.UUID, path string)
 func (m *mockExtensionRepo) HasExtensionFiles(extensionID uuid.UUID) (bool, error) {
 	return false, nil
 }
+func (m *mockExtensionRepo) GetExtensionSnapshot(ctx context.Context, id uuid.UUID) (*domain.Extension, []domain.ExtensionFile, error) {
+	return nil, nil, nil
+}
 func (m *mockExtensionRepo) EvaluateStoredPackage(ctx context.Context, extension *domain.Extension) (*domain.EvaluatedExtensionPackage, error) {
 	return nil, nil
 }

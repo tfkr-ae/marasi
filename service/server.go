@@ -217,7 +217,7 @@ func NewServer(proxy *marasi.Proxy, listener ListenerLifecycle, projects *Projec
 	extInstallMux := http.NewServeMux()
 	addExtensionPackageRoutes(admittingMux{ServeMux: extInstallMux, projects: projects, runID: server.RunID}, extInstallMux, projects, server.RunID, proxy, events)
 	extLibraryMux := http.NewServeMux()
-	addExtensionLibraryRoutes(extLibraryMux, localStore)
+	addExtensionLibraryRoutes(extLibraryMux, localStore, projects, server.RunID, proxy)
 	extTrustMux := http.NewServeMux()
 	addExtensionTrustRoutes(extTrustMux, localStore, projects, events)
 	extAuthoringMux := http.NewServeMux()
