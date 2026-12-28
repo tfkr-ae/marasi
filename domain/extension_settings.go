@@ -119,7 +119,7 @@ func (s ExtensionSetting) validate() error {
 		}
 	}
 	if err := s.CheckValue(s.Default); err != nil {
-		return fmt.Errorf("setting %q default %w", s.Key, err)
+		return fmt.Errorf("setting %q default: %w", s.Key, err)
 	}
 	return nil
 }
@@ -160,7 +160,7 @@ func (s ExtensionSettings) Check(values map[string]any) error {
 			return fmt.Errorf("%w: %q is not declared by the extension", ErrInvalidExtensionSettings, key)
 		}
 		if err := setting.CheckValue(value); err != nil {
-			return fmt.Errorf("%w: %q %w", ErrInvalidExtensionSettings, key, err)
+			return fmt.Errorf("%w: %q: %w", ErrInvalidExtensionSettings, key, err)
 		}
 	}
 	return nil

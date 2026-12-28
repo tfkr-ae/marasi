@@ -183,10 +183,10 @@ func TestExtensionSettings(t *testing.T) {
 
 		invalid := []struct{ values, message string }{
 			{`{"heder":"x"}`, `"heder" is not declared`},
-			{`{"highlight":9}`, `"highlight" must be at most 8`},
-			{`{"highlight":"3"}`, `"highlight" must be a number`},
-			{`{"enabled":null}`, `"enabled" must be true or false`},
-			{`{"mode":"medium"}`, `"mode" must be one of fast, slow`},
+			{`{"highlight":9}`, `"highlight": must be at most 8`},
+			{`{"highlight":"3"}`, `"highlight": must be a number`},
+			{`{"enabled":null}`, `"enabled": must be true or false`},
+			{`{"mode":"medium"}`, `"mode": must be one of fast, slow`},
 			{`["header"]`, "JSON object"},
 		}
 		for _, tc := range invalid {

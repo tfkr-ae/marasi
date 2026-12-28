@@ -198,7 +198,7 @@ func (settings installedSettings) parse(arguments []string) (map[string]any, err
 			}
 		}
 		if err := setting.CheckValue(value); err != nil {
-			return nil, fmt.Errorf("setting %q %w", key, err)
+			return nil, fmt.Errorf("setting %q: %w", key, err)
 		}
 		values[key] = value
 	}
