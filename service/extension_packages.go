@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -53,27 +54,28 @@ func writeLuaRefusal(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 type extensionInstallationSummary struct {
-	ID                 uuid.UUID                    `json:"id"`
-	Name               string                       `json:"name"`
-	PackageID          string                       `json:"package_id,omitempty"`
-	Version            string                       `json:"version,omitempty"`
-	Author             string                       `json:"author"`
-	Description        string                       `json:"description"`
-	State              domain.ExtensionState        `json:"state"`
-	Status             domain.ExtensionStatus       `json:"status"`
-	TrustReason        domain.ExtensionTrustReason  `json:"trust_reason,omitempty"`
-	Enabled            bool                         `json:"enabled"`
-	Digest             string                       `json:"digest,omitempty"`
-	ExtensionToken     string                       `json:"extension_token,omitempty"`
-	Permissions        []domain.ExtensionPermission `json:"permissions,omitempty"`
-	GrantedPermissions []domain.ExtensionPermission `json:"granted_permissions,omitempty"`
-	ErrorCode          string                       `json:"error_code,omitempty"`
-	ErrorMessage       string                       `json:"error_message,omitempty"`
-	DiffersFromLibrary bool                         `json:"differs_from_library"`
-	LibraryVersion     string                       `json:"library_version,omitempty"`
-	LibraryDigest      string                       `json:"library_digest,omitempty"`
-	InstalledAt        time.Time                    `json:"installed_at"`
-	UpdatedAt          time.Time                    `json:"updated_at"`
+	ID                  uuid.UUID                    `json:"id"`
+	Name                string                       `json:"name"`
+	PackageID           string                       `json:"package_id,omitempty"`
+	Version             string                       `json:"version,omitempty"`
+	Author              string                       `json:"author"`
+	Description         string                       `json:"description"`
+	State               domain.ExtensionState        `json:"state"`
+	Status              domain.ExtensionStatus       `json:"status"`
+	TrustReason         domain.ExtensionTrustReason  `json:"trust_reason,omitempty"`
+	Enabled             bool                         `json:"enabled"`
+	Digest              string                       `json:"digest,omitempty"`
+	ExtensionToken      string                       `json:"extension_token,omitempty"`
+	Permissions         []domain.ExtensionPermission `json:"permissions,omitempty"`
+	GrantedPermissions  []domain.ExtensionPermission `json:"granted_permissions,omitempty"`
+	ReplacedPermissions []domain.ExtensionPermission `json:"replaced_permissions,omitzero"`
+	ErrorCode           string                       `json:"error_code,omitempty"`
+	ErrorMessage        string                       `json:"error_message,omitempty"`
+	DiffersFromLibrary  bool                         `json:"differs_from_library"`
+	LibraryVersion      string                       `json:"library_version,omitempty"`
+	LibraryDigest       string                       `json:"library_digest,omitempty"`
+	InstalledAt         time.Time                    `json:"installed_at"`
+	UpdatedAt           time.Time                    `json:"updated_at"`
 }
 
 type extensionInstallationList struct {
@@ -101,6 +103,7 @@ type extensionTrustRevokedResponse struct {
 type extensionInstallJSONRequest struct {
 	PackageID    string `json:"package_id"`
 	ReattachFrom string `json:"reattach_from"`
+	Replace      bool   `json:"replace"`
 }
 
 // addExtensionPackageRoutes registers the project-scoped plural /extensions/*
@@ -131,9 +134,9 @@ func addExtensionPackageRoutes(mux routeMux, raw *http.ServeMux, projects *Proje
 		writeJSON(w, r, http.StatusOK, detail)
 	})
 
-	// Installing, approving, enabling, and updating from library
-	// can start or stop Lua VMs (which may send through the proxy), so they
-	// take explicit project admission on raw like POST /extension.
+	// Installing, replacing, approving, and enabling can start or stop Lua VMs
+	// (which may send through the proxy), so they take explicit project
+	// admission on raw like POST /extension.
 	raw.HandleFunc("POST /extensions", func(w http.ResponseWriter, r *http.Request) {
 		if projects == nil {
 			writeErrorCode(w, r, http.StatusNotFound, "not_found")
@@ -145,12 +148,12 @@ func addExtensionPackageRoutes(mux routeMux, raw *http.ServeMux, projects *Proje
 		}
 		defer release()
 
-		pkg, reattachFrom, err := parseProjectInstallPackage(w, r, projects)
+		install, err := parseExtensionInstall(w, r, projects)
 		if err != nil {
 			writeExtensionError(w, r, err)
 			return
 		}
-		stored, state, err := projects.installPackageIntoProject(r.Context(), pkg, reattachFrom)
+		stored, state, event, err := projects.installExtension(r.Context(), install)
 		if err != nil {
 			writeExtensionError(w, r, err)
 			return
@@ -161,7 +164,9 @@ func addExtensionPackageRoutes(mux routeMux, raw *http.ServeMux, projects *Proje
 			writeExtensionError(w, r, err)
 			return
 		}
-		events.publish("extension.added", detail.extensionInstallationSummary)
+		if event != "" {
+			events.publish(event, detail.extensionInstallationSummary)
+		}
 		writeJSON(w, r, http.StatusOK, detail)
 	})
 
@@ -233,39 +238,6 @@ func addExtensionPackageRoutes(mux routeMux, raw *http.ServeMux, projects *Proje
 		writeJSON(w, r, http.StatusOK, detail)
 	})
 
-	raw.HandleFunc("POST /extensions/{id}/update-from-library", func(w http.ResponseWriter, r *http.Request) {
-		if projects == nil {
-			writeErrorCode(w, r, http.StatusNotFound, "not_found")
-			return
-		}
-		release, admitted := admitProjectWork(projects, runID, w, r)
-		if !admitted {
-			return
-		}
-		defer release()
-		id, ok := parsePathID(w, r, "id")
-		if !ok {
-			return
-		}
-		if err := decodeOptionalEmptyJSONObject(r); err != nil {
-			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
-			return
-		}
-		stored, state, err := projects.updateExtensionFromLibrary(r.Context(), id)
-		if err != nil {
-			writeExtensionError(w, r, err)
-			return
-		}
-		libMap := readLibraryPackageMap(r.Context(), projects)
-		detail, err := buildExtensionInstallationDetailWithData(r.Context(), proxy, stored, state, libMap)
-		if err != nil {
-			writeExtensionError(w, r, err)
-			return
-		}
-		events.publish("extension.updated", detail.extensionInstallationSummary)
-		writeJSON(w, r, http.StatusOK, detail)
-	})
-
 	raw.HandleFunc("DELETE /extensions/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if projects == nil {
 			writeErrorCode(w, r, http.StatusNotFound, "not_found")
@@ -284,7 +256,7 @@ func addExtensionPackageRoutes(mux routeMux, raw *http.ServeMux, projects *Proje
 			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
 			return
 		}
-		deleteData, err := parseDeleteDataQuery(r)
+		deleteData, err := parseBoolQuery(r, "delete_data")
 		if err != nil {
 			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
 			return
@@ -305,12 +277,13 @@ func addExtensionPackageRoutes(mux routeMux, raw *http.ServeMux, projects *Proje
 	addExtensionFnRoutes(raw, projects, runID, proxy)
 }
 
-func parseDeleteDataQuery(r *http.Request) (bool, error) {
+// parseBoolQuery reads the query parameter name, which is false when absent.
+func parseBoolQuery(r *http.Request, name string) (bool, error) {
 	values, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
 		return false, errInvalidExtensionRequest
 	}
-	raw, ok := values["delete_data"]
+	raw, ok := values[name]
 	if !ok {
 		return false, nil
 	}
@@ -414,43 +387,61 @@ func addExtensionTrustRoutes(mux *http.ServeMux, storeHandle *localStoreHandle, 
 	})
 }
 
-func parseProjectInstallPackage(w http.ResponseWriter, r *http.Request, projects *ProjectLifecycle) (*domain.ExtensionPackage, uuid.UUID, error) {
+// parseExtensionInstall reads POST /extensions: a package archive with its
+// options in the query, or JSON naming a library package with its options in
+// either place.
+func parseExtensionInstall(w http.ResponseWriter, r *http.Request, projects *ProjectLifecycle) (extensionInstall, error) {
 	if r.Body == nil {
-		return nil, uuid.Nil, errInvalidExtensionLibraryRequest
+		return extensionInstall{}, errInvalidExtensionLibraryRequest
 	}
-	queryReattach, err := parseReattachFromQuery(r)
-	if err != nil {
-		return nil, uuid.Nil, err
+	var install extensionInstall
+	var err error
+	if install.reattachFrom, err = parseReattachFromQuery(r); err != nil {
+		return extensionInstall{}, err
 	}
+	if install.replace, err = parseBoolQuery(r, "replace"); err != nil {
+		return extensionInstall{}, err
+	}
+	if err := readInstallPackage(w, r, projects, &install); err != nil {
+		return extensionInstall{}, err
+	}
+	// Replacing keeps the installed copy's data, so there is nothing to reattach.
+	if install.replace && install.reattachFrom != uuid.Nil {
+		return extensionInstall{}, errInvalidExtensionRequest
+	}
+	return install, nil
+}
+
+// readInstallPackage reads the package of install from the body of r, with any
+// options a JSON body adds.
+func readInstallPackage(w http.ResponseWriter, r *http.Request, projects *ProjectLifecycle, install *extensionInstall) error {
 	mediaType := ""
 	if ct := r.Header.Get("Content-Type"); ct != "" {
 		parsed, _, err := mime.ParseMediaType(ct)
 		if err != nil {
-			return nil, uuid.Nil, errInvalidExtensionLibraryRequest
+			return errInvalidExtensionLibraryRequest
 		}
 		mediaType = parsed
 	}
 	if mediaType == "application/json" {
-		return parseProjectInstallJSON(w, r, projects, queryReattach)
+		return readLibraryInstallPackage(w, r, projects, install)
 	}
+	var archive []byte
+	var err error
 	if mediaType == "" {
-		raw, err := readBoundedArchiveReader(r.Body, domain.MaxExtensionArchiveUploadBytes)
+		archive, err = readBoundedArchiveReader(r.Body, domain.MaxExtensionArchiveUploadBytes)
 		if err != nil {
-			return nil, uuid.Nil, err
+			return err
 		}
-		if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 && trimmed[0] == '{' {
-			r.Body = io.NopCloser(bytes.NewReader(raw))
-			return parseProjectInstallJSON(w, r, projects, queryReattach)
+		if trimmed := bytes.TrimSpace(archive); len(trimmed) > 0 && trimmed[0] == '{' {
+			r.Body = io.NopCloser(bytes.NewReader(archive))
+			return readLibraryInstallPackage(w, r, projects, install)
 		}
-		pkg, err := domain.ParseExtensionArchive(raw)
-		return pkg, queryReattach, err
+	} else if archive, err = readExtensionArchiveUpload(w, r); err != nil {
+		return err
 	}
-	archiveBytes, err := readExtensionArchiveUpload(w, r)
-	if err != nil {
-		return nil, uuid.Nil, err
-	}
-	pkg, err := domain.ParseExtensionArchive(archiveBytes)
-	return pkg, queryReattach, err
+	install.pkg, err = domain.ParseExtensionArchive(archive)
+	return err
 }
 
 func parseReattachFromQuery(r *http.Request) (uuid.UUID, error) {
@@ -472,41 +463,48 @@ func parseReattachFromQuery(r *http.Request) (uuid.UUID, error) {
 	return parsed, nil
 }
 
-func parseProjectInstallJSON(w http.ResponseWriter, r *http.Request, projects *ProjectLifecycle, queryReattach uuid.UUID) (*domain.ExtensionPackage, uuid.UUID, error) {
+func readLibraryInstallPackage(w http.ResponseWriter, r *http.Request, projects *ProjectLifecycle, install *extensionInstall) error {
 	var req extensionInstallJSONRequest
 	if err := decodeStrictBoundedJSON(w, r, extensionLibraryJSONMaxBytes, &req); err != nil {
-		return nil, uuid.Nil, errInvalidExtensionLibraryRequest
+		return errInvalidExtensionLibraryRequest
 	}
-	reattachFrom := queryReattach
+	install.replace = install.replace || req.Replace
 	if req.ReattachFrom != "" {
 		parsed, err := uuid.Parse(req.ReattachFrom)
 		if err != nil {
-			return nil, uuid.Nil, errInvalidExtensionRequest
+			return errInvalidExtensionRequest
 		}
-		if reattachFrom != uuid.Nil && reattachFrom != parsed {
-			return nil, uuid.Nil, errInvalidExtensionRequest
+		if install.reattachFrom != uuid.Nil && install.reattachFrom != parsed {
+			return errInvalidExtensionRequest
 		}
-		reattachFrom = parsed
+		install.reattachFrom = parsed
 	}
 	if req.PackageID == "" {
-		return nil, uuid.Nil, errInvalidExtensionLibraryRequest
+		return errInvalidExtensionLibraryRequest
 	}
 	if err := domain.ValidatePackageID(req.PackageID); err != nil {
-		return nil, uuid.Nil, err
+		return err
 	}
 	store, err := projects.localStore.getIfExists(r.Context())
 	if err != nil {
-		return nil, uuid.Nil, err
+		return err
 	}
 	if store == nil {
-		return nil, uuid.Nil, localstore.ErrNotFound
+		return localstore.ErrNotFound
 	}
 	raw, _, err := store.ReadLibraryArchive(r.Context(), req.PackageID)
 	if err != nil {
-		return nil, uuid.Nil, err
+		return err
 	}
 	pkg, err := domain.ParseExtensionArchive(raw)
-	return pkg, reattachFrom, err
+	if err != nil {
+		return err
+	}
+	if pkg.Manifest.ID != req.PackageID {
+		return fmt.Errorf("%w: the library archive of %q holds package %q", domain.ErrInvalidExtensionManifest, req.PackageID, pkg.Manifest.ID)
+	}
+	install.pkg = pkg
+	return nil
 }
 
 // decodeExtensionApproval reads an approval of at most maxBytes, which has to
@@ -681,24 +679,25 @@ func buildExtensionInstallationSummary(ext *domain.Extension, st extensionEvalSt
 		extensionToken = st.ExtensionToken
 	}
 	summary := extensionInstallationSummary{
-		ID:                 ext.ID,
-		Name:               name,
-		PackageID:          packageID,
-		Version:            version,
-		Author:             author,
-		Description:        description,
-		State:              state,
-		Status:             st.Status,
-		TrustReason:        st.TrustReason,
-		Enabled:            ext.Enabled,
-		Digest:             st.Digest,
-		ExtensionToken:     extensionToken,
-		Permissions:        st.Permissions,
-		GrantedPermissions: st.GrantedPermissions,
-		ErrorCode:          st.ErrorCode,
-		ErrorMessage:       st.ErrorMessage,
-		InstalledAt:        ext.InstalledAt,
-		UpdatedAt:          ext.UpdatedAt,
+		ID:                  ext.ID,
+		Name:                name,
+		PackageID:           packageID,
+		Version:             version,
+		Author:              author,
+		Description:         description,
+		State:               state,
+		Status:              st.Status,
+		TrustReason:         st.TrustReason,
+		Enabled:             ext.Enabled,
+		Digest:              st.Digest,
+		ExtensionToken:      extensionToken,
+		Permissions:         st.Permissions,
+		GrantedPermissions:  st.GrantedPermissions,
+		ReplacedPermissions: st.ReplacedPermissions,
+		ErrorCode:           st.ErrorCode,
+		ErrorMessage:        st.ErrorMessage,
+		InstalledAt:         ext.InstalledAt,
+		UpdatedAt:           ext.UpdatedAt,
 	}
 	if packageID != "" && state == domain.ExtensionStateInstalled && libMap != nil {
 		if libPkg, ok := libMap[packageID]; ok {

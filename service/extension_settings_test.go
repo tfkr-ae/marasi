@@ -303,7 +303,7 @@ func TestExtensionSettings(t *testing.T) {
 			{"key":"enabled","label":"Enabled","type":"boolean","default":true},
 			{"key":"added","label":"Added","type":"text","default":"new"}
 		]`))
-		if resp := requestControlAPI(server, http.MethodPost, "/extensions/"+id+"/update-from-library", `{}`); resp.Code != http.StatusOK {
+		if resp := requestControlAPI(server, http.MethodPost, "/extensions?replace=true", `{"package_id":"tfkr/tuned"}`); resp.Code != http.StatusOK {
 			t.Fatalf("update: %d %s", resp.Code, resp.Body.String())
 		}
 		want := map[string]any{"header": "X-Key", "highlight": 1.0, "mode": true, "enabled": false, "added": "new"}
@@ -317,6 +317,15 @@ func TestExtensionSettings(t *testing.T) {
 			if got := readSetting(t, server, id, key); got != value {
 				t.Errorf("\nwanted:\n%s = %v\ngot:\n%v", key, value, got)
 			}
+		}
+
+		installTestLibraryPackage(t, server, tunedPackage("1.0.0", tunedSettings))
+		if resp := requestControlAPI(server, http.MethodPost, "/extensions?replace=true", `{"package_id":"tfkr/tuned"}`); resp.Code != http.StatusOK {
+			t.Fatalf("replacing with the approved version: %d %s", resp.Code, resp.Body.String())
+		}
+		want = map[string]any{"header": "X-Key", "highlight": 7.0, "enabled": false, "mode": "slow"}
+		if got := readTestExtension(t, server, id); got.Status != domain.ExtensionStatusUntrusted || !maps.Equal(currentSettings(t, server, id), want) {
+			t.Fatalf("\nwanted:\nan approved version with saved settings waiting for approval, with %v\ngot:\n%+v %v", want, got, currentSettings(t, server, id))
 		}
 	})
 }

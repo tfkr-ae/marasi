@@ -64,8 +64,10 @@ var extensionCmd = &cobra.Command{
 Build an extension package from a folder with "extension pack". A package is
 installed in untrusted state with "extension install" and started with
 "extension approve". Actions an extension declares are run with "extension run",
-and any exported route in routes.lua is invoked with "extension call". Keep
-packages for other projects with "extension library".
+and any exported route in routes.lua is invoked with "extension call". While
+developing, "extension push" puts a folder over the installed copy. Keep
+packages for other projects with "extension library", and replace the project's
+copy with the library's with "extension update".
 
 EXTENSION is an installation UUID or the package ID of an installed extension,
 such as tfkr/archive. Name a removed copy by its UUID.
@@ -103,7 +105,10 @@ extension installation (GET /extensions/{uuid}).
 When the extension library has the same package, differs_from_library says
 whether its bytes differ from the project's copy, and library_version and
 library_digest name the library's. --json also has the current value of every
-setting; "extension settings get" prints them.`,
+setting; "extension settings get" prints them.
+
+After a replacement, replaced_permissions lists what the last approved version
+that was replaced could do. It is absent when there is none.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		path, err := extensionPath(cmd, args[0], "")
@@ -130,7 +135,10 @@ via --package-id.
 
 Newly installed packages start untrusted (no Lua VM allocated) until approved
 with "extension approve EXTENSION". Text output writes the installation UUID and
-status on stderr; --json prints the full installation detail.`,
+status on stderr; --json prints the full installation detail.
+
+A package that is already installed is refused with extension_already_installed
+(409). Replace it with "extension push" or "extension update".`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		fileSet := cmd.Flags().Changed("file")
@@ -567,24 +575,25 @@ func writeExtensionList(body []byte, stdout io.Writer) error {
 
 func writeExtensionGet(body []byte, stdout io.Writer) error {
 	var detail struct {
-		ID                 string   `json:"id"`
-		PackageID          string   `json:"package_id"`
-		Name               string   `json:"name"`
-		Version            string   `json:"version"`
-		Author             string   `json:"author"`
-		Description        string   `json:"description"`
-		Status             string   `json:"status"`
-		Enabled            bool     `json:"enabled"`
-		TrustReason        string   `json:"trust_reason"`
-		Digest             string   `json:"digest"`
-		Permissions        []string `json:"permissions"`
-		GrantedPermissions []string `json:"granted_permissions"`
-		ErrorCode          string   `json:"error_code"`
-		ErrorMessage       string   `json:"error_message"`
-		DiffersFromLibrary bool     `json:"differs_from_library"`
-		LibraryVersion     string   `json:"library_version"`
-		LibraryDigest      string   `json:"library_digest"`
-		Index              *struct {
+		ID                  string    `json:"id"`
+		PackageID           string    `json:"package_id"`
+		Name                string    `json:"name"`
+		Version             string    `json:"version"`
+		Author              string    `json:"author"`
+		Description         string    `json:"description"`
+		Status              string    `json:"status"`
+		Enabled             bool      `json:"enabled"`
+		TrustReason         string    `json:"trust_reason"`
+		Digest              string    `json:"digest"`
+		Permissions         []string  `json:"permissions"`
+		GrantedPermissions  []string  `json:"granted_permissions"`
+		ReplacedPermissions *[]string `json:"replaced_permissions"`
+		ErrorCode           string    `json:"error_code"`
+		ErrorMessage        string    `json:"error_message"`
+		DiffersFromLibrary  bool      `json:"differs_from_library"`
+		LibraryVersion      string    `json:"library_version"`
+		LibraryDigest       string    `json:"library_digest"`
+		Index               *struct {
 			Hooks  []string       `json:"hooks"`
 			Routes map[string]any `json:"routes"`
 		} `json:"index"`
@@ -625,6 +634,9 @@ func writeExtensionGet(body []byte, stdout io.Writer) error {
 	}
 	if len(detail.GrantedPermissions) > 0 {
 		writeField("granted_permissions", strings.Join(detail.GrantedPermissions, ", "))
+	}
+	if detail.ReplacedPermissions != nil {
+		writeField("replaced_permissions", cmp.Or(strings.Join(*detail.ReplacedPermissions, ", "), "none"))
 	}
 	if detail.Index != nil {
 		if len(detail.Index.Hooks) > 0 {

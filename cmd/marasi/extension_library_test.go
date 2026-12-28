@@ -116,6 +116,8 @@ func TestExtensionLibraryCommands(t *testing.T) {
 			{`"differs_from_library":true,"library_version":"1.0.0","library_digest":"def"`, "version: 2.0.0\nstatus: enabled\ndigest: abc\ndiffers_from_library: true\nlibrary_version: 1.0.0\nlibrary_digest: def\n"},
 			{`"differs_from_library":false,"library_version":"2.0.0","library_digest":"abc"`, "version: 2.0.0\nstatus: enabled\ndigest: abc\ndiffers_from_library: false\nlibrary_version: 2.0.0\nlibrary_digest: abc\n"},
 			{`"differs_from_library":false`, "version: 2.0.0\nstatus: enabled\ndigest: abc\n"},
+			{`"replaced_permissions":["network","scope:read"]`, "version: 2.0.0\nstatus: enabled\ndigest: abc\nreplaced_permissions: network, scope:read\n"},
+			{`"replaced_permissions":[]`, "version: 2.0.0\nstatus: enabled\ndigest: abc\nreplaced_permissions: none\n"},
 		} {
 			configDir := serviceConfigDir(t)
 			startCannedControlAPI(t, configDir, "get", http.StatusOK, `{"version":"2.0.0","status":"enabled","digest":"abc",`+tc.fields+`}`)

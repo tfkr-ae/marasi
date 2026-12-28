@@ -306,7 +306,7 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 		Index    *domain.ExtensionIndex    `json:"index"`
 	}
 
-	t.Run("should install from library and archive approve enable disable and update from library preserving documents", func(t *testing.T) {
+	t.Run("should install from library and archive approve enable disable and replace from library preserving documents", func(t *testing.T) {
 		server, lifecycle, configDir, _ := newProjectOpenServer(t)
 
 		// Install v1 into library.
@@ -371,7 +371,7 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 			t.Fatal("\nwanted:\nlive VM after approve\ngot:\nHasVM() == false")
 		}
 
-		// Store an extension-owned document to verify update-from-library preserves it.
+		// Store an extension-owned document to verify a replacement preserves it.
 		docResp := requestControlAPI(server, http.MethodPost, "/documents/extension/"+installed.ID.String(), `{"kind":"note","name":"keep-me","body":{"v":1}}`)
 		if docResp.Code != http.StatusOK {
 			t.Fatalf("creating extension document: %d %s", docResp.Code, docResp.Body.String())
@@ -425,10 +425,10 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 			t.Fatalf("\nwanted:\ndiffers_from_library=true v2.0.0\ngot:\n%+v", beforeUpdate)
 		}
 
-		// Update from library: updates snapshot, preserves documents, tears down VM, resets to untrusted.
-		updResp := requestControlAPI(server, http.MethodPost, "/extensions/"+installed.ID.String()+"/update-from-library", `{}`)
+		// Replace from library: updates snapshot, preserves documents, tears down VM, resets to untrusted.
+		updResp := requestControlAPI(server, http.MethodPost, "/extensions", `{"package_id":"tfkr/helper","replace":true}`)
 		if updResp.Code != http.StatusOK {
-			t.Fatalf("update-from-library: %d %s", updResp.Code, updResp.Body.String())
+			t.Fatalf("replace from library: %d %s", updResp.Code, updResp.Body.String())
 		}
 		var updated extDetailDTO
 		decodeResponse(t, updResp, &updated)
@@ -436,7 +436,7 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 			t.Fatalf("\nwanted:\nv2 untrusted_digest differs_from_library=false\ngot:\n%+v", updated)
 		}
 		if rt.HasVM() {
-			t.Fatal("\nwanted:\nVM torn down after digest-changing update-from-library\ngot:\nHasVM() == true")
+			t.Fatal("\nwanted:\nVM torn down after digest-changing replacement\ngot:\nHasVM() == true")
 		}
 
 		// Owned document must still exist intact.

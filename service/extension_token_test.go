@@ -295,7 +295,7 @@ func TestExtensionTokenOnExtensionRoutes(t *testing.T) {
 		decodeResponse(t, installResp, &installed)
 
 		// While untrusted (token is empty), any X-Marasi-Extension-Token must fail 409 extension_changed
-		// on GET, approve, enable, and update-from-library.
+		// on GET, approve, and enable.
 		for _, tc := range []struct {
 			name   string
 			method string
@@ -305,7 +305,6 @@ func TestExtensionTokenOnExtensionRoutes(t *testing.T) {
 			{"GET untrusted", http.MethodGet, "/extensions/" + installed.ID.String(), ""},
 			{"approve untrusted", http.MethodPost, "/extensions/" + installed.ID.String() + "/approve", `{}`},
 			{"enable untrusted", http.MethodPost, "/extensions/" + installed.ID.String() + "/enable", `{"enabled":true}`},
-			{"update-from-library untrusted", http.MethodPost, "/extensions/" + installed.ID.String() + "/update-from-library", `{}`},
 		} {
 			for _, hdr := range []string{"", "   ", "deadbeef"} {
 				res := requestControlAPIWithHeaders(server, tc.method, tc.path, tc.body, map[string]string{
@@ -335,9 +334,6 @@ func TestExtensionTokenOnExtensionRoutes(t *testing.T) {
 		// Matching token succeeds on /extensions/{id}/* and legacy /extension/{id}/call.
 		if resp := requestControlAPIWithHeaders(server, http.MethodGet, "/extensions/"+installed.ID.String(), "", validHeaders); resp.Code != http.StatusOK {
 			t.Fatalf("GET /extensions/{id} with matching token: %d %s", resp.Code, resp.Body.String())
-		}
-		if resp := requestControlAPIWithHeaders(server, http.MethodPost, "/extensions/"+installed.ID.String()+"/update-from-library", `{}`, validHeaders); resp.Code != http.StatusOK {
-			t.Fatalf("update-from-library (same digest) with matching token: %d %s", resp.Code, resp.Body.String())
 		}
 		if resp := requestControlAPIWithHeaders(server, http.MethodPost, "/extensions/"+installed.ID.String()+"/fn/ping", `{}`, validHeaders); resp.Code != http.StatusOK {
 			t.Fatalf("POST /extensions/{id}/fn/ping with matching token: %d %s", resp.Code, resp.Body.String())
@@ -564,7 +560,7 @@ func TestExtensionTokenOnExtensionDocuments(t *testing.T) {
 func TestExtensionTokenInvalidationAndPostAdmission(t *testing.T) {
 	t.Parallel()
 
-	t.Run("should immediately invalidate extension_token on disable update-from-library trust revocation permission change and uninstall", func(t *testing.T) {
+	t.Run("should immediately invalidate extension_token on disable replacement trust revocation permission change and uninstall", func(t *testing.T) {
 		server, _, dir, _ := newProjectOpenServer(t)
 
 		// Verify API level stays 1.
@@ -634,7 +630,7 @@ func TestExtensionTokenInvalidationAndPostAdmission(t *testing.T) {
 			t.Fatalf("GET docs with restored tokV1: %d %s", resp.Code, resp.Body.String())
 		}
 
-		// 2) Update from library to v2 immediately invalidates tokV1 (and approving v2 yields a distinct tokV2).
+		// 2) Replacing with v2 from the library immediately invalidates tokV1 (and approving v2 yields a distinct tokV2).
 		zipV2 := buildExtensionZip(t, map[string]string{
 			"manifest.json": `{"id":"tfkr/inv","name":"Inv","version":"2.0.0","permissions":["hooks:read","traffic:read"]}`,
 			"index.json":    `{"hooks":["request"],"routes":{}}`,
@@ -643,9 +639,9 @@ func TestExtensionTokenInvalidationAndPostAdmission(t *testing.T) {
 		if resp := requestControlAPIBytes(server, http.MethodPost, "/extensions/library", zipV2, map[string]string{"Content-Type": "application/zip"}); resp.Code != http.StatusOK {
 			t.Fatalf("library install v2: %d %s", resp.Code, resp.Body.String())
 		}
-		updResp := requestControlAPIWithHeaders(server, http.MethodPost, extPath+"/update-from-library", `{}`, hdrV1)
+		updResp := requestControlAPI(server, http.MethodPost, "/extensions", `{"package_id":"tfkr/inv","replace":true}`)
 		if updResp.Code != http.StatusOK {
-			t.Fatalf("update-from-library v2: %d %s", updResp.Code, updResp.Body.String())
+			t.Fatalf("replace with v2: %d %s", updResp.Code, updResp.Body.String())
 		}
 		assertExtensionChanged(t, requestControlAPIWithHeaders(server, http.MethodGet, extPath, "", hdrV1))
 		assertExtensionChanged(t, requestControlAPIWithHeaders(server, http.MethodGet, docPath, "", hdrV1))
