@@ -12,6 +12,8 @@ Users inspect, install, approve, call, enable, disable, and remove packaged Lua 
 - Read the bounded in-memory log ring buffer (print output and hook/route Lua runtime errors) with `extension logs UUID` (`GET /extensions/{id}/logs`).
 - Follow live-only `extension.log` and `extension.event` notifications with `events`.
 - Invoke an exported `routes.lua` handler with `extension call UUID ROUTE` (`POST /extensions/{id}/fn/{route}`), passing JSON via `--input`, `--file`, or piped stdin (default `{}`).
+- Run an action from the manifest with `extension run UUID ACTION [ID...]` (`GET /extensions/{id}`, then `POST /extensions/{id}/fn/{route}`): it prints the message and an `open:` line on stdout.
+- Receive a `notify` event, whose payload is exactly `{"message","open"?}`, with `events`.
 - Change each message of a streamed pair, such as a gRPC call, from a `hooks.lua` `stream_message` hook (requiring `hooks:write`); its recipe is in [streamed pair](streamed-pair.md).
 - Enable or disable a trusted extension with `extension enable UUID` and `extension disable UUID` (`POST /extensions/{id}/enable`).
 - Uninstall an extension and its owned scope rules with `extension remove UUID` (`DELETE /extensions/{id}`), preserving owned documents in a dormant record unless `--delete-data` is passed.
@@ -31,6 +33,8 @@ POST `{"digest":"<64 zeros>"}` to `/extensions/$EXT_ID/approve` on the control s
 
 Run `extension disable "$EXT_ID"` and require `extension call "$EXT_ID" echo --json` to fail with `extension_disabled`. Run `extension enable "$EXT_ID"` and require `extension call "$EXT_ID" echo --input '{"msg":"back"}'` to succeed. Run `extension remove "$EXT_ID" --delete-data` and require `extension get "$EXT_ID" --json` to fail with `not_found`.
 
+For actions, `extension pack examples/extensions/auto-highlighter --output "$PKG"`, install and approve it, then run `extension run tfkr/auto-highlighter highlight "$PAIR_ID"` and require `Highlighted 1 request`, and `extension run tfkr/auto-highlighter show-highlighted` and require `open: query highlight = 3`. Require the first without an id, and the second with one, to fail without a route call.
+
 For the reference, run `extension api` with no service and require the `HOOKS`, `LIBRARIES`, and `TYPES` headings plus `marasi.regex`, `documents`, `state`, `traffic`, `logbook`, and `launchpad`. Run `extension api marasi.strings.upper --json` and require `kind` `"function"`, `name` `"marasi.strings:upper"`, `vm` `"both"`, and `effect` `"pure"`.
 
 ## Gotchas
@@ -39,6 +43,7 @@ For the reference, run `extension api` with no service and require the `HOOKS`, 
 - Newly installed packages start `untrusted` with zero Lua VMs allocated until `extension approve UUID` trusts their canonical digest and declared permissions on the instance machine.
 - A package whose `index.json` does not match its evaluated `hooks.lua`/`routes.lua` exports is quarantined on approve into `status: "error"` (`error_code: "index_mismatch"`) with zero Lua VMs.
 - `extension call` sends a single JSON value (default `{}`) to `POST /extensions/{id}/fn/{route}` and writes the route's JSON return value directly to stdout in both human and `--json` modes. A missing route returns `function_not_found`.
+- `extension run` needs `--yes` for an action with `confirm`, and at most 1,000 ids. An `open` in an undocumented form is ignored.
 - `extension logs` reads the bounded 500-entry ring buffer (`{time, level, source, text}`) capturing `print`, hook errors, and route errors.
 - `extension.log` and `extension.event` are live-only (no SSE `id:`, never stored in the core replay buffer).
 - `extension remove` preserves owned project documents under a dormant `removed` record by default; pass `--delete-data` to delete owned documents and attachments permanently.

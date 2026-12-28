@@ -60,7 +60,7 @@ func registerMarasiLibrary(extension *Runtime, proxy ProxyService) {
 			lua.SetMetaTableNamed(l, "launchpad")
 			return 1
 		}},
-		{Name: "emit", Signature: "(event: string, payload?: any)", Summary: "Emits a live-only extension event with an optional JSON-compatible payload (capped at 64 KiB encoded).", VM: VMBoth, Effect: EffectEmit, Function: func(l *lua.State) int {
+		{Name: "emit", Signature: "(event: string, payload?: any)", Summary: "Emits a live-only extension event with an optional JSON-compatible payload (capped at 64 KiB encoded). The event name notify is reserved for notifications and raises an error without a message; see marasi extension api notify.", VM: VMBoth, Effect: EffectEmit, Function: func(l *lua.State) int {
 			base := 1
 			if isMarasiSelf(l, 1) {
 				base = 2
@@ -87,6 +87,14 @@ func registerMarasiLibrary(extension *Runtime, proxy ProxyService) {
 			if len(encoded) > MaxExtensionEmitBytes {
 				lua.ArgumentError(l, base+1, fmt.Sprintf("payload exceeds maximum size of %d bytes", MaxExtensionEmitBytes))
 				return 0
+			}
+			if eventName == domain.ExtensionEventNotify {
+				notification := domain.ParseExtensionActionResult(encoded)
+				if notification.Message == "" {
+					lua.ArgumentError(l, base+1, "notify needs a message")
+					return 0
+				}
+				payload = notification
 			}
 			if onEmit := extension.emitHandler(); onEmit != nil {
 				if err := onEmit(eventName, payload); err != nil {

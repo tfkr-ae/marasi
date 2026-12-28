@@ -371,8 +371,45 @@ func TestExampleExtension(t *testing.T) {
 			got[item.Path] = item.Highlight
 		}
 		if maps.Equal(got, want) {
-			return
+			break
 		}
 	}
-	t.Fatalf("\nwanted:\nhighlights %v\ngot:\n%v", want, got)
+	if !maps.Equal(got, want) {
+		t.Fatalf("\nwanted:\nhighlights %v\ngot:\n%v", want, got)
+	}
+
+	var plain struct {
+		Items []struct {
+			ID string `json:"id"`
+		} `json:"items"`
+	}
+	decode(t, work(t, "traffic", "list", "--query", `path = "/plain"`), &plain)
+	if len(plain.Items) != 1 {
+		t.Fatalf("\nwanted:\none /plain pair\ngot:\n%+v", plain.Items)
+	}
+	var result struct {
+		Message string            `json:"message"`
+		Open    map[string]string `json:"open"`
+	}
+	decode(t, work(t, "extension", "run", "tfkr/auto-highlighter", "highlight", plain.Items[0].ID), &result)
+	if result.Message != "Highlighted 1 request" {
+		t.Errorf("\nwanted:\nHighlighted 1 request\ngot:\n%q", result.Message)
+	}
+	decode(t, work(t, "extension", "run", "tfkr/auto-highlighter", "show-highlighted"), &result)
+	if result.Open["type"] != "query" {
+		t.Fatalf("\nwanted:\nan open query\ngot:\n%v", result.Open)
+	}
+	var highlighted struct {
+		Items []struct {
+			Path string `json:"path"`
+		} `json:"items"`
+	}
+	decode(t, work(t, "traffic", "list", "--query", result.Open["query"]), &highlighted)
+	paths := map[string]bool{}
+	for _, item := range highlighted.Items {
+		paths[item.Path] = true
+	}
+	if want := map[string]bool{"/plain": true, "/other-header": true}; !maps.Equal(paths, want) {
+		t.Fatalf("\nwanted:\n%v\ngot:\n%v", want, paths)
+	}
 }

@@ -166,6 +166,55 @@ func TestExtensionContractRoute(t *testing.T) {
 		}
 	})
 
+	t.Run("should describe action input, action results and the notify event", func(t *testing.T) {
+		response := requestControlAPI(server, http.MethodGet, "/extensions/contract", "")
+		type schema struct {
+			Required   []string `json:"required"`
+			Properties map[string]struct {
+				Const    string   `json:"const"`
+				Enum     []string `json:"enum"`
+				MaxItems int      `json:"maxItems"`
+				OneOf    []struct {
+					Properties map[string]struct {
+						Const string   `json:"const"`
+						Enum  []string `json:"enum"`
+					} `json:"properties"`
+				} `json:"oneOf"`
+			} `json:"properties"`
+		}
+		var contract struct {
+			Input struct {
+				OneOf []schema `json:"oneOf"`
+			} `json:"action_input_schema"`
+			Result schema `json:"action_result_schema"`
+			Events []struct {
+				Name    string `json:"name"`
+				Payload schema `json:"payload_schema"`
+			} `json:"reserved_events"`
+		}
+		decodeResponse(t, response, &contract)
+
+		if len(contract.Input.OneOf) != 2 {
+			t.Fatalf("\nwanted:\nan input with ids and one for the project\ngot:\n%+v", contract.Input)
+		}
+		withIDs, project := contract.Input.OneOf[0].Properties, contract.Input.OneOf[1].Properties
+		if !slices.Equal(withIDs["type"].Enum, []string{"pair", "finding", "test_case"}) || withIDs["ids"].MaxItems != 1000 || project["type"].Const != "project" {
+			t.Errorf("\nwanted:\nup to 1000 ids of a pair, finding or test_case, or the project\ngot:\n%+v", contract.Input)
+		}
+		if len(contract.Events) != 1 || contract.Events[0].Name != "notify" || !slices.Equal(contract.Events[0].Payload.Required, []string{"message"}) {
+			t.Fatalf("\nwanted:\nnotify with a required message\ngot:\n%+v", contract.Events)
+		}
+		if len(contract.Result.Required) != 0 {
+			t.Errorf("\nwanted:\na result with nothing required\ngot:\n%v", contract.Result.Required)
+		}
+		for name, described := range map[string]schema{"action result": contract.Result, "notify": contract.Events[0].Payload} {
+			open := described.Properties["open"].OneOf
+			if len(open) != 2 || !slices.Equal(open[0].Properties["type"].Enum, []string{"pair", "finding", "test_case", "launchpad"}) || open[1].Properties["type"].Const != "query" {
+				t.Errorf("%s\nwanted:\nopen with an entity by id, or a query\ngot:\n%+v", name, open)
+			}
+		}
+	})
+
 	t.Run("should work even when server has no project lifecycle", func(t *testing.T) {
 		bare := NewServer(nil, nil, nil, func() {}, "test", "inst", "")
 		defer bare.Close()

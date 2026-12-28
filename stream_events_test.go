@@ -121,6 +121,7 @@ func TestStreamedPairEvents(t *testing.T) {
 		call := startGRPCCall(t, events.install(t))
 		call.upstream.headers(call.id, false, ":status", "200", "content-type", "application/grpc")
 		message := grpcEnvelope(0, strings.Repeat("x", 100<<10))
+		sending := time.Now()
 		for rest := message; len(rest) > 0; {
 			n := min(len(rest), 4<<10)
 			call.upstream.data(call.id, false, rest[:n])
@@ -128,6 +129,7 @@ func TestStreamedPairEvents(t *testing.T) {
 			time.Sleep(20 * time.Millisecond)
 		}
 		events.await(t, "the message", func(event any) bool { _, ok := event.(domain.StreamMessage); return ok })
+		arriving := time.Since(sending)
 
 		events.mu.Lock()
 		defer events.mu.Unlock()
@@ -144,9 +146,10 @@ func TestStreamedPairEvents(t *testing.T) {
 				}
 			}
 		}
-		// 25 chunks 20ms apart: about 500ms of arriving.
-		if len(progress) < 2 || len(progress) > 6 {
-			t.Fatalf("progress announcements\nwanted:\n2 to 6\ngot:\n%d: %+v", len(progress), progress)
+		// 25 chunks 20ms apart: about 500ms of arriving, or longer on a busy machine.
+		most := int(arriving/(100*time.Millisecond)) + 1
+		if len(progress) < 2 || len(progress) > most {
+			t.Fatalf("progress announcements\nwanted:\n2 to %d in %s\ngot:\n%d: %+v", most, arriving, len(progress), progress)
 		}
 		for i, p := range progress {
 			if p.Direction != domain.StreamDirectionResponse || p.Framing != "grpc" || p.Bytes <= 0 || p.Bytes >= int64(len(message)) {
