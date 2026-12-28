@@ -62,6 +62,16 @@ func TestExtensionArgument(t *testing.T) {
 		}
 	})
 
+	t.Run("should add an installed extension to the library by package id", func(t *testing.T) {
+		configDir := serviceConfigDir(t)
+		sent := startExtensionListAPI(t, configDir, installed)
+		_, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "library", "add", "tfkr/alpha")
+		got := sent.snapshot()
+		if want := `{"installation_uuid":"` + argumentInstalledID + `"}`; err != nil || got.Path != "/extensions/library" || got.Body != want {
+			t.Fatalf("\nwanted:\nPOST /extensions/library %s\ngot:\n%s %s %s stderr %q err %v", want, got.Method, got.Path, got.Body, stderr, err)
+		}
+	})
+
 	t.Run("should name the extension as it was given in a confirmation", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
 		startExtensionListAPI(t, configDir, installed)
