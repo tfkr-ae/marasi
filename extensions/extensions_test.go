@@ -106,7 +106,6 @@ func (m *mockExtensionRepo) ComputeExtensionDataFingerprint(ctx context.Context,
 func (m *mockExtensionRepo) GetExtensionImportedDataSummary(ctx context.Context, id uuid.UUID) (domain.ExtensionImportedDataSummary, error) {
 	return domain.ExtensionImportedDataSummary{Kinds: []string{}}, nil
 }
-func (m *mockExtensionRepo) ClearExtensionData(id uuid.UUID) error { return nil }
 func (m *mockExtensionRepo) MarkExtensionRemoved(id uuid.UUID, removedAt time.Time) (*domain.Extension, error) {
 	return nil, nil
 }

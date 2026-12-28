@@ -101,10 +101,6 @@ type extensionInstallJSONRequest struct {
 	ReattachFrom string `json:"reattach_from"`
 }
 
-type extensionActivateRequest struct {
-	ClearData bool `json:"clear_data"`
-}
-
 // addExtensionPackageRoutes registers the project-scoped plural /extensions/*
 // routes (admitted, enforcing X-Marasi-Project-Token).
 func addExtensionPackageRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycle, runID func() string, proxy *marasi.Proxy, events *eventBroadcaster) {
@@ -133,7 +129,7 @@ func addExtensionPackageRoutes(mux routeMux, raw *http.ServeMux, projects *Proje
 		writeJSON(w, r, http.StatusOK, detail)
 	})
 
-	// Installing, approving, activating, enabling, and updating from library
+	// Installing, approving, enabling, and updating from library
 	// can start or stop Lua VMs (which may send through the proxy), so they
 	// take explicit project admission on raw like POST /extension.
 	raw.HandleFunc("POST /extensions", func(w http.ResponseWriter, r *http.Request) {
@@ -181,45 +177,12 @@ func addExtensionPackageRoutes(mux routeMux, raw *http.ServeMux, projects *Proje
 		if !ok {
 			return
 		}
-		if err := decodeOptionalEmptyJSONObject(r); err != nil {
-			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
-			return
-		}
-		stored, state, err := projects.approveExtension(r.Context(), id)
+		approval, err := decodeExtensionApproval(w, r)
 		if err != nil {
 			writeExtensionError(w, r, err)
 			return
 		}
-		libMap := readLibraryPackageMap(r.Context(), projects)
-		detail, err := buildExtensionInstallationDetailWithData(r.Context(), proxy, stored, state, libMap)
-		if err != nil {
-			writeExtensionError(w, r, err)
-			return
-		}
-		events.publish("extension.updated", detail.extensionInstallationSummary)
-		writeJSON(w, r, http.StatusOK, detail)
-	})
-
-	raw.HandleFunc("POST /extensions/{id}/activate", func(w http.ResponseWriter, r *http.Request) {
-		if projects == nil {
-			writeErrorCode(w, r, http.StatusNotFound, "not_found")
-			return
-		}
-		release, admitted := admitProjectWork(projects, runID, w, r)
-		if !admitted {
-			return
-		}
-		defer release()
-		id, ok := parsePathID(w, r, "id")
-		if !ok {
-			return
-		}
-		clearData, err := decodeExtensionActivateRequest(r)
-		if err != nil {
-			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
-			return
-		}
-		stored, state, err := projects.activateExtension(r.Context(), id, clearData)
+		stored, state, err := projects.approveExtension(r.Context(), id, approval)
 		if err != nil {
 			writeExtensionError(w, r, err)
 			return
@@ -544,12 +507,15 @@ func parseProjectInstallJSON(w http.ResponseWriter, r *http.Request, projects *P
 	return pkg, reattachFrom, err
 }
 
-func decodeExtensionActivateRequest(r *http.Request) (bool, error) {
-	var req extensionActivateRequest
-	if _, err := decodeOptionalStrictBoundedJSON(r, extensionLibraryJSONMaxBytes, &req); err != nil {
-		return false, err
+func decodeExtensionApproval(w http.ResponseWriter, r *http.Request) (extensionApproval, error) {
+	var approval extensionApproval
+	if err := decodeStrictBoundedJSON(w, r, extensionLibraryJSONMaxBytes, &approval); err != nil {
+		return extensionApproval{}, errInvalidExtensionRequest
 	}
-	return req.ClearData, nil
+	if err := domain.ValidatePackageDigest(approval.Digest); err != nil {
+		return extensionApproval{}, err
+	}
+	return approval, nil
 }
 
 func listExtensionInstallations(ctx context.Context, projects *ProjectLifecycle, proxy *marasi.Proxy) ([]extensionInstallationSummary, error) {

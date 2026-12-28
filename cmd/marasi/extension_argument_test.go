@@ -14,7 +14,7 @@ const (
 )
 
 // startExtensionListAPI answers GET /extensions with items and every other
-// request with an empty object.
+// request with an object that has only the package digest approving needs.
 func startExtensionListAPI(t *testing.T, configDir, items string) *cannedControlRequest {
 	t.Helper()
 	return startCannedControlAPIHandler(t, configDir, "work", func(w http.ResponseWriter, r *http.Request) {
@@ -23,7 +23,7 @@ func startExtensionListAPI(t *testing.T, configDir, items string) *cannedControl
 			io.WriteString(w, `{"items":[`+items+`]}`)
 			return
 		}
-		io.WriteString(w, `{}`)
+		io.WriteString(w, `{"digest":"sha256:`+strings.Repeat("a", 64)+`"}`)
 	})
 }
 

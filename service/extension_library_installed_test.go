@@ -145,7 +145,7 @@ func TestExtensionLibraryAddInstalled(t *testing.T) {
 	t.Run("should leave the project's copy installed and running when the library's copy is removed", func(t *testing.T) {
 		server, _, _, _ := newProjectOpenServer(t)
 		installed := installArchive(t, server, buildExtensionZip(t, toolkitPackageFiles("1.0.0")))
-		if resp := requestControlAPI(server, http.MethodPost, "/extensions/"+installed.ID.String()+"/approve", `{}`); resp.Code != http.StatusOK {
+		if resp := approveInstalledExtension(server, installed.ID.String()); resp.Code != http.StatusOK {
 			t.Fatalf("approving: %d %s", resp.Code, resp.Body.String())
 		}
 		if resp := addInstalled(server, installed.ID, nil); resp.Code != http.StatusOK {

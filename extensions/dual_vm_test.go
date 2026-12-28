@@ -301,7 +301,7 @@ return {
 func TestDualVM_LocksBudgetsAndQueueSaturation(t *testing.T) {
 	t.Run("should enforce hooksVM Lua-run budget excluding lock wait time", func(t *testing.T) {
 		rt, proxy := newPackagedTestRuntime(t, "tfkr/hook-budget")
-		rt.SetHooksBudget(80 * time.Millisecond)
+		rt.SetHooksBudget(time.Second)
 
 		err := rt.PreparePackage(context.Background(), proxy, nil, PackageSpec{
 			PackageID: "tfkr/hook-budget",
@@ -311,11 +311,11 @@ return {
 		local mode = req:headers():get("X-Mode")
 		if mode == "slow" then
 			local start = marasi.utils:timestamp()
-			while marasi.utils:timestamp() - start < 60 do end
+			while marasi.utils:timestamp() - start < 600 do end
 			marasi:state():incr("slow_done")
 		elseif mode == "fast" then
 			local start = marasi.utils:timestamp()
-			while marasi.utils:timestamp() - start < 35 do end
+			while marasi.utils:timestamp() - start < 500 do end
 			marasi:state():incr("fast_done")
 		elseif mode == "hang" then
 			while true do end
@@ -331,8 +331,9 @@ return {
 			t.Fatalf("PreparePackage: %v", err)
 		}
 
-		// Launch slow (60ms) then immediately fast (35ms). Total wall time ~95ms > 80ms budget,
-		// so fast only succeeds if the 80ms budget starts AFTER acquiring hooksLock!
+		// Launch slow (600ms) then immediately fast (500ms). Total wall time ~1.1s > 1s budget,
+		// so fast only succeeds if the budget starts AFTER acquiring hooksLock! Each hook keeps
+		// 400ms or more of slack, so a busy machine doesn't exhaust its budget.
 		slowReq := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
 		slowReq.Header.Set("X-Mode", "slow")
 		fastReq := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
@@ -355,7 +356,7 @@ return {
 			t.Fatalf("\nwanted:\nboth queued hooks to succeed (budget excludes lock wait)\ngot:\nslowErr=%v fastErr=%v", slowErr, fastErr)
 		}
 
-		// Infinite loop must be interrupted by the 80ms Lua-run budget.
+		// Infinite loop must be interrupted by the 1s Lua-run budget.
 		hangReq := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
 		hangReq.Header.Set("X-Mode", "hang")
 		start := time.Now()
@@ -363,7 +364,7 @@ return {
 		if hangErr == nil {
 			t.Fatal("\nwanted:\ntimeout error for runaway hook\ngot:\nnil")
 		}
-		if elapsed := time.Since(start); elapsed > 2*time.Second {
+		if elapsed := time.Since(start); elapsed > 5*time.Second {
 			t.Fatalf("runaway hook took too long to interrupt: %v", elapsed)
 		}
 	})

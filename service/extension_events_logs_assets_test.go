@@ -650,7 +650,7 @@ func TestExtensionAssetsRoute_HardenedServingAndGating(t *testing.T) {
 		}
 
 		// 2. Approve package -> enabled.
-		appResp := requestControlAPI(server, http.MethodPost, "/extensions/"+installed.ID.String()+"/approve", `{}`)
+		appResp := approveInstalledExtension(server, installed.ID.String())
 		if appResp.Code != http.StatusOK {
 			t.Fatalf("approve: %d %s", appResp.Code, appResp.Body.String())
 		}

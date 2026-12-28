@@ -89,7 +89,7 @@ func TestExtensionTokenExposure(t *testing.T) {
 
 		// Approve -> enabled: token must match exact formula in response, GET reads, and SSE event.
 		wantToken := expectedExtensionToken(digest, "hooks:read,traffic:read")
-		approveResp := requestControlAPI(server, http.MethodPost, "/extensions/"+extID+"/approve", `{}`)
+		approveResp := approveInstalledExtension(server, extID)
 		if approveResp.Code != http.StatusOK {
 			t.Fatalf("approve: %d %s", approveResp.Code, approveResp.Body.String())
 		}
@@ -295,7 +295,7 @@ func TestExtensionTokenOnExtensionRoutes(t *testing.T) {
 		decodeResponse(t, installResp, &installed)
 
 		// While untrusted (token is empty), any X-Marasi-Extension-Token must fail 409 extension_changed
-		// on GET, approve, activate, enable, and update-from-library.
+		// on GET, approve, enable, and update-from-library.
 		for _, tc := range []struct {
 			name   string
 			method string
@@ -304,7 +304,6 @@ func TestExtensionTokenOnExtensionRoutes(t *testing.T) {
 		}{
 			{"GET untrusted", http.MethodGet, "/extensions/" + installed.ID.String(), ""},
 			{"approve untrusted", http.MethodPost, "/extensions/" + installed.ID.String() + "/approve", `{}`},
-			{"activate untrusted", http.MethodPost, "/extensions/" + installed.ID.String() + "/activate", `{}`},
 			{"enable untrusted", http.MethodPost, "/extensions/" + installed.ID.String() + "/enable", `{"enabled":true}`},
 			{"update-from-library untrusted", http.MethodPost, "/extensions/" + installed.ID.String() + "/update-from-library", `{}`},
 		} {
@@ -317,7 +316,7 @@ func TestExtensionTokenOnExtensionRoutes(t *testing.T) {
 		}
 
 		// Approve without X-Marasi-Extension-Token succeeds unchanged.
-		approveResp := requestControlAPI(server, http.MethodPost, "/extensions/"+installed.ID.String()+"/approve", `{}`)
+		approveResp := approveInstalledExtension(server, installed.ID.String())
 		if approveResp.Code != http.StatusOK {
 			t.Fatalf("approve: %d %s", approveResp.Code, approveResp.Body.String())
 		}
@@ -418,7 +417,7 @@ func TestExtensionTokenOnExtensionDocuments(t *testing.T) {
 		}
 		decodeResponse(t, installResp, &installed)
 
-		approveResp := requestControlAPI(server, http.MethodPost, "/extensions/"+installed.ID.String()+"/approve", `{}`)
+		approveResp := approveInstalledExtension(server, installed.ID.String())
 		if approveResp.Code != http.StatusOK {
 			t.Fatalf("approve: %d %s", approveResp.Code, approveResp.Body.String())
 		}
@@ -600,7 +599,7 @@ func TestExtensionTokenInvalidationAndPostAdmission(t *testing.T) {
 		extPath := "/extensions/" + extID
 		docPath := "/documents/extension/" + extID
 
-		approveResp := requestControlAPI(server, http.MethodPost, extPath+"/approve", `{}`)
+		approveResp := approveInstalledExtension(server, extID)
 		if approveResp.Code != http.StatusOK {
 			t.Fatalf("approve v1: %d %s", approveResp.Code, approveResp.Body.String())
 		}
@@ -652,7 +651,7 @@ func TestExtensionTokenInvalidationAndPostAdmission(t *testing.T) {
 		assertExtensionChanged(t, requestControlAPIWithHeaders(server, http.MethodGet, docPath, "", hdrV1))
 
 		// Approve v2 -> new token tokV2 works, old tokV1 still fails 409 extension_changed.
-		approveV2Resp := requestControlAPI(server, http.MethodPost, extPath+"/approve", `{}`)
+		approveV2Resp := approveInstalledExtension(server, extID)
 		if approveV2Resp.Code != http.StatusOK {
 			t.Fatalf("approve v2: %d %s", approveV2Resp.Code, approveV2Resp.Body.String())
 		}
@@ -702,16 +701,16 @@ func TestExtensionTokenInvalidationAndPostAdmission(t *testing.T) {
 		}
 		_ = store.Close()
 
-		// Activate after re-approving with different permissions.
-		actResp := requestControlAPI(server, http.MethodPost, extPath+"/activate", `{}`)
-		if actResp.Code != http.StatusOK {
-			t.Fatalf("activate with changed permissions: %d %s", actResp.Code, actResp.Body.String())
+		// Enabling re-reads the trust registry, so it picks up the narrower grant.
+		enableResp := requestControlAPI(server, http.MethodPost, extPath+"/enable", `{"enabled":true}`)
+		if enableResp.Code != http.StatusOK {
+			t.Fatalf("enable with changed permissions: %d %s", enableResp.Code, enableResp.Body.String())
 		}
-		var activated struct {
+		var enabled struct {
 			ExtensionToken string `json:"extension_token"`
 		}
-		decodeResponse(t, actResp, &activated)
-		tokV2Subset := activated.ExtensionToken
+		decodeResponse(t, enableResp, &enabled)
+		tokV2Subset := enabled.ExtensionToken
 		wantSubset := expectedExtensionToken(approvedV2.Digest, "hooks:read")
 		if tokV2Subset != wantSubset || tokV2Subset == tokV2 {
 			t.Fatalf("\nwanted:\nchanged token %q for changed permissions\ngot:\n%q", wantSubset, tokV2Subset)
@@ -752,7 +751,7 @@ func TestExtensionTokenInvalidationAndPostAdmission(t *testing.T) {
 			ID uuid.UUID `json:"id"`
 		}
 		decodeResponse(t, installResp, &installed)
-		approveResp := requestControlAPI(server, http.MethodPost, "/extensions/"+installed.ID.String()+"/approve", `{}`)
+		approveResp := approveInstalledExtension(server, installed.ID.String())
 		if approveResp.Code != http.StatusOK {
 			t.Fatalf("approve: %d %s", approveResp.Code, approveResp.Body.String())
 		}

@@ -306,7 +306,7 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 		Index    *domain.ExtensionIndex    `json:"index"`
 	}
 
-	t.Run("should install from library and archive approve activate enable disable and update from library preserving documents", func(t *testing.T) {
+	t.Run("should install from library and archive approve enable disable and update from library preserving documents", func(t *testing.T) {
 		server, lifecycle, configDir, _ := newProjectOpenServer(t)
 
 		// Install v1 into library.
@@ -356,14 +356,8 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 			t.Fatalf("\nwanted:\n409 when enabling untrusted extension\ngot:\n%d %s", enRefused.Code, enRefused.Body.String())
 		}
 
-		// Activating an unapproved digest must be refused with 409 extension_untrusted.
-		actRefused := requestControlAPI(server, http.MethodPost, "/extensions/"+installed.ID.String()+"/activate", `{}`)
-		if actRefused.Code != http.StatusConflict {
-			t.Fatalf("\nwanted:\n409 when activating unapproved digest\ngot:\n%d %s", actRefused.Code, actRefused.Body.String())
-		}
-
 		// Approve grants permissions, activates project, and starts VM.
-		approveResp := requestControlAPI(server, http.MethodPost, "/extensions/"+installed.ID.String()+"/approve", `{}`)
+		approveResp := approveInstalledExtension(server, installed.ID.String())
 		if approveResp.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200 on approve\ngot:\n%d %s", approveResp.Code, approveResp.Body.String())
 		}
@@ -484,7 +478,7 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 		}
 	})
 
-	t.Run("should activate an already-trusted package in a foreign project and migrate activation on rename", func(t *testing.T) {
+	t.Run("should approve an already-trusted package in a foreign project and migrate activation on rename", func(t *testing.T) {
 		server, lifecycle, projectsDir, _ := newProjectManageServer(t)
 
 		// Build a package, install & approve it in project A so its digest is trusted.
@@ -503,7 +497,7 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 		}
 		var extA extDetailDTO
 		decodeResponse(t, installA, &extA)
-		approveA := requestControlAPI(server, http.MethodPost, "/extensions/"+extA.ID.String()+"/approve", `{}`)
+		approveA := approveInstalledExtension(server, extA.ID.String())
 		if approveA.Code != http.StatusOK {
 			t.Fatalf("approveA: %d %s", approveA.Code, approveA.Body.String())
 		}
@@ -541,15 +535,15 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 			t.Fatal("\nwanted:\nzero VM for unactivated_project")
 		}
 
-		// Activate alpha's installation -> transitions to enabled with live VM.
-		actResp := requestControlAPI(server, http.MethodPost, "/extensions/"+alphaInstallID.String()+"/activate", `{}`)
+		// Approve alpha's installation -> transitions to enabled with live VM.
+		actResp := approveInstalledExtension(server, alphaInstallID.String())
 		if actResp.Code != http.StatusOK {
-			t.Fatalf("activating alpha: %d %s", actResp.Code, actResp.Body.String())
+			t.Fatalf("approving alpha: %d %s", actResp.Code, actResp.Body.String())
 		}
 		var activated extDetailDTO
 		decodeResponse(t, actResp, &activated)
 		if activated.Status != domain.ExtensionStatusEnabled {
-			t.Fatalf("\nwanted:\nenabled after activate\ngot:\n%+v", activated)
+			t.Fatalf("\nwanted:\nenabled after approve\ngot:\n%+v", activated)
 		}
 
 		// Switch away from alpha so we can rename alpha -> beta via POST /project/rename.
@@ -609,7 +603,7 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 		}
 		var ext1 extDetailDTO
 		decodeResponse(t, inst1Resp, &ext1)
-		if resp := requestControlAPI(server1, http.MethodPost, "/extensions/"+ext1.ID.String()+"/approve", `{}`); resp.Code != http.StatusOK {
+		if resp := approveInstalledExtension(server1, ext1.ID.String()); resp.Code != http.StatusOK {
 			t.Fatalf("inst1 approve: %d %s", resp.Code, resp.Body.String())
 		}
 
@@ -708,7 +702,7 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 		}
 		var installed extDetailDTO
 		decodeResponse(t, instResp, &installed)
-		if resp := requestControlAPI(server, http.MethodPost, "/extensions/"+installed.ID.String()+"/approve", `{}`); resp.Code != http.StatusOK {
+		if resp := approveInstalledExtension(server, installed.ID.String()); resp.Code != http.StatusOK {
 			t.Fatalf("approving packaged extension: %d %s", resp.Code, resp.Body.String())
 		}
 

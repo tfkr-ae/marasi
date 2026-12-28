@@ -113,7 +113,10 @@ func TestBuildExtensionPackage(t *testing.T) {
 func TestInstanceInstallExtension(t *testing.T) {
 	t.Parallel()
 
-	const extID = "01937d13-9632-7f84-add5-14ec2c2c7f43"
+	const (
+		extID  = "01937d13-9632-7f84-add5-14ec2c2c7f43"
+		digest = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+	)
 
 	t.Run("should install via POST /extensions and approve via POST /extensions/{id}/approve with zero /extension/* calls", func(t *testing.T) {
 		type recordedReq struct {
@@ -136,6 +139,7 @@ func TestInstanceInstallExtension(t *testing.T) {
 			case r.Method == http.MethodPost && r.URL.Path == "/extensions":
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"id":     extID,
+					"digest": digest,
 					"status": "untrusted",
 				})
 			case r.Method == http.MethodPost && r.URL.Path == "/extensions/"+extID+"/approve":
@@ -169,6 +173,9 @@ func TestInstanceInstallExtension(t *testing.T) {
 		if reqs[1].method != http.MethodPost || reqs[1].path != "/extensions/"+extID+"/approve" {
 			t.Fatalf("\nwanted:\nPOST /extensions/%s/approve\ngot:\n%s %s", extID, reqs[1].method, reqs[1].path)
 		}
+		if want := `{"digest":"` + digest + `"}`; string(reqs[1].body) != want {
+			t.Fatalf("\nwanted:\napprove body %s\ngot:\n%s", want, reqs[1].body)
+		}
 	})
 
 	t.Run("should fail if approval quarantines the extension into error status", func(t *testing.T) {
@@ -176,7 +183,7 @@ func TestInstanceInstallExtension(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			switch r.URL.Path {
 			case "/extensions":
-				_ = json.NewEncoder(w).Encode(map[string]any{"id": extID, "status": "untrusted"})
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": extID, "digest": digest, "status": "untrusted"})
 			case "/extensions/" + extID + "/approve":
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"id":            extID,

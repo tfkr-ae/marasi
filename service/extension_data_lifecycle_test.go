@@ -53,7 +53,7 @@ func installAndApproveTestPackage(t *testing.T, server *Server, files map[string
 	var installed extLifecycleDetailDTO
 	decodeResponse(t, instResp, &installed)
 
-	appResp := requestControlAPI(server, http.MethodPost, "/extensions/"+installed.ID.String()+"/approve", `{}`)
+	appResp := approveInstalledExtension(server, installed.ID.String())
 	if appResp.Code != http.StatusOK {
 		t.Fatalf("POST /extensions/{id}/approve: %d %s", appResp.Code, appResp.Body.String())
 	}
@@ -95,7 +95,7 @@ func TestExtensionDataFingerprintTamperingCloneAndSwap(t *testing.T) {
 
 		// Approve again to seal the document + attachment state before we tamper
 		// (Slice 2 will test automatic local refresh without re-approving).
-		if resp := requestControlAPI(server, http.MethodPost, "/extensions/"+ext.ID.String()+"/approve", `{}`); resp.Code != http.StatusOK {
+		if resp := approveInstalledExtension(server, ext.ID.String()); resp.Code != http.StatusOK {
 			t.Fatalf("re-approving: %d %s", resp.Code, resp.Body.String())
 		}
 
@@ -135,9 +135,9 @@ func TestExtensionDataFingerprintTamperingCloneAndSwap(t *testing.T) {
 			t.Fatalf("\nwanted:\n409 when enabling imported_data_changed extension\ngot:\n%d %s", enResp.Code, enResp.Body.String())
 		}
 
-		// Activate to accept current state, then tamper with attachment bytes out-of-band.
-		if actResp := requestControlAPI(server, http.MethodPost, "/extensions/"+ext.ID.String()+"/activate", `{}`); actResp.Code != http.StatusOK {
-			t.Fatalf("activating after review: %d %s", actResp.Code, actResp.Body.String())
+		// Approve to accept current state, then tamper with attachment bytes out-of-band.
+		if actResp := approveInstalledExtension(server, ext.ID.String()); actResp.Code != http.StatusOK {
+			t.Fatalf("approving after review: %d %s", actResp.Code, actResp.Body.String())
 		}
 		if err := lifecycle.Open(context.Background(), other); err != nil {
 			t.Fatal(err)
@@ -172,7 +172,7 @@ func TestExtensionDataFingerprintTamperingCloneAndSwap(t *testing.T) {
 		if resp := requestControlAPI(server, http.MethodPost, "/documents/extension/"+ext.ID.String(), `{"kind":"note","name":"n1","body":{"ok":true}}`); resp.Code != http.StatusOK {
 			t.Fatalf("creating doc: %d %s", resp.Code, resp.Body.String())
 		}
-		if resp := requestControlAPI(server, http.MethodPost, "/extensions/"+ext.ID.String()+"/approve", `{}`); resp.Code != http.StatusOK {
+		if resp := approveInstalledExtension(server, ext.ID.String()); resp.Code != http.StatusOK {
 			t.Fatalf("sealing: %d %s", resp.Code, resp.Body.String())
 		}
 
@@ -527,132 +527,6 @@ func TestExtensionImportedDataSummary(t *testing.T) {
 	})
 }
 
-func TestExtensionActivateClearData(t *testing.T) {
-	t.Parallel()
-
-	t.Run("should clear owned documents and attachments before sealing empty fingerprint without affecting other extensions", func(t *testing.T) {
-		server, lifecycle, projectsDir, _ := newProjectManageServer(t)
-
-		extA := installAndApproveTestPackage(t, server, map[string]string{
-			"manifest.json": `{"id":"tfkr/clear-me","name":"Clear Me","version":"1.0.0","permissions":["hooks:read"]}`,
-			"index.json":    `{"hooks":["request"],"routes":{}}`,
-			"hooks.lua":     `return { request = function(req) end }`,
-		})
-		extB := installAndApproveTestPackage(t, server, map[string]string{
-			"manifest.json": `{"id":"tfkr/keep-me","name":"Keep Me","version":"1.0.0","permissions":["hooks:read"]}`,
-			"index.json":    `{"hooks":["request"],"routes":{}}`,
-			"hooks.lua":     `return { request = function(req) end }`,
-		})
-
-		// Seed documents + attachment on extA, and a document on extB.
-		docAResp := requestControlAPI(server, http.MethodPost, "/documents/extension/"+extA.ID.String(), `{"kind":"cfg","name":"poison","body":{"evil":true}}`)
-		if docAResp.Code != http.StatusOK {
-			t.Fatalf("create docA: %d %s", docAResp.Code, docAResp.Body.String())
-		}
-		var docA domain.Document
-		decodeResponse(t, docAResp, &docA)
-		if attResp := requestControlAPIBytes(server, http.MethodPost,
-			"/documents/extension/"+extA.ID.String()+"/"+docA.ID.String()+"/attachments?filename=evil.bin",
-			[]byte("evil-bytes"),
-			map[string]string{"Content-Type": "application/octet-stream"},
-		); attResp.Code != http.StatusOK {
-			t.Fatalf("create attA: %d %s", attResp.Code, attResp.Body.String())
-		}
-		if docBResp := requestControlAPI(server, http.MethodPost, "/documents/extension/"+extB.ID.String(), `{"kind":"cfg","name":"safe","body":{"ok":true}}`); docBResp.Code != http.StatusOK {
-			t.Fatalf("create docB: %d %s", docBResp.Code, docBResp.Body.String())
-		}
-
-		// Export to a new path so extA opens as unactivated_project with imported_data.
-		exportResp := requestControlAPI(server, http.MethodGet, "/project/export", "")
-		if exportResp.Code != http.StatusOK {
-			t.Fatalf("export: %d %s", exportResp.Code, exportResp.Body.String())
-		}
-		exportedPath := canonicalProjectPath(t, filepath.Join(projectsDir, "clear-test.marasi"))
-		if err := os.WriteFile(exportedPath, exportResp.Body.Bytes(), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := lifecycle.Open(context.Background(), exportedPath); err != nil {
-			t.Fatal(err)
-		}
-
-		// Reject malformed clear_data payload.
-		if badResp := requestControlAPI(server, http.MethodPost, "/extensions/"+extA.ID.String()+"/activate", `{"clear_data":"yes"}`); badResp.Code != http.StatusBadRequest {
-			t.Fatalf("\nwanted:\n400 on bad clear_data\ngot:\n%d %s", badResp.Code, badResp.Body.String())
-		}
-
-		// Activate extA with clear_data: true.
-		actResp := requestControlAPI(server, http.MethodPost, "/extensions/"+extA.ID.String()+"/activate", `{"clear_data":true}`)
-		if actResp.Code != http.StatusOK {
-			t.Fatalf("activate with clear_data: %d %s", actResp.Code, actResp.Body.String())
-		}
-		var activated extLifecycleDetailDTO
-		decodeResponse(t, actResp, &activated)
-		if activated.Status != domain.ExtensionStatusEnabled || activated.TrustReason != "" || activated.ImportedData != nil {
-			t.Fatalf("\nwanted:\nenabled with no imported_data after clear_data\ngot:\n%+v", activated)
-		}
-		if rt := findExtensionRuntime(lifecycle.proxy, extA.ID); rt == nil || !rt.HasVM() {
-			t.Fatal("\nwanted:\nlive VM after activate with clear_data")
-		}
-
-		// Verify extA documents are gone, while extB's document is untouched.
-		docsAResp := requestControlAPI(server, http.MethodGet, "/documents/extension/"+extA.ID.String(), "")
-		var docsA domain.DocumentListPage
-		decodeResponse(t, docsAResp, &docsA)
-		if len(docsA.Items) != 0 {
-			t.Fatalf("\nwanted:\n0 documents for extA after clear_data\ngot:\n%d", len(docsA.Items))
-		}
-
-		docsBResp := requestControlAPI(server, http.MethodGet, "/documents/extension/"+extB.ID.String(), "")
-		var docsB domain.DocumentListPage
-		decodeResponse(t, docsBResp, &docsB)
-		if len(docsB.Items) != 1 {
-			t.Fatalf("\nwanted:\nextB document preserved\ngot:\n%d", len(docsB.Items))
-		}
-
-		// Reopen exportedPath -> extA must remain enabled (empty fingerprint sealed).
-		other := canonicalProjectPath(t, filepath.Join(projectsDir, "other-clear.marasi"))
-		if err := lifecycle.Open(context.Background(), other); err != nil {
-			t.Fatal(err)
-		}
-		if err := lifecycle.Open(context.Background(), exportedPath); err != nil {
-			t.Fatal(err)
-		}
-		if rt := findExtensionRuntime(lifecycle.proxy, extA.ID); rt == nil || !rt.HasVM() {
-			t.Fatal("\nwanted:\nextA enabled after reopen following clear_data")
-		}
-	})
-
-	t.Run("should not delete data when activate clear_data is refused for an untrusted digest", func(t *testing.T) {
-		server, _, _, _ := newProjectOpenServer(t)
-
-		untrustedZip := buildExtensionZip(t, map[string]string{
-			"manifest.json": `{"id":"tfkr/untrusted-clear","name":"Untrusted Clear","version":"1.0.0"}`,
-		})
-		instResp := requestControlAPIBytes(server, http.MethodPost, "/extensions", untrustedZip, map[string]string{"Content-Type": "application/zip"})
-		if instResp.Code != http.StatusOK {
-			t.Fatalf("install: %d %s", instResp.Code, instResp.Body.String())
-		}
-		var ext extLifecycleDetailDTO
-		decodeResponse(t, instResp, &ext)
-
-		if docResp := requestControlAPI(server, http.MethodPost, "/documents/extension/"+ext.ID.String(), `{"kind":"note","name":"keep","body":{"v":1}}`); docResp.Code != http.StatusOK {
-			t.Fatalf("create doc: %d %s", docResp.Code, docResp.Body.String())
-		}
-
-		actResp := requestControlAPI(server, http.MethodPost, "/extensions/"+ext.ID.String()+"/activate", `{"clear_data":true}`)
-		if actResp.Code != http.StatusConflict {
-			t.Fatalf("\nwanted:\n409 extension_untrusted\ngot:\n%d %s", actResp.Code, actResp.Body.String())
-		}
-
-		docsResp := requestControlAPI(server, http.MethodGet, "/documents/extension/"+ext.ID.String(), "")
-		var docs domain.DocumentListPage
-		decodeResponse(t, docsResp, &docs)
-		if len(docs.Items) != 1 {
-			t.Fatalf("\nwanted:\ndocument preserved when activate clear_data refused\ngot:\n%d", len(docs.Items))
-		}
-	})
-}
-
 func TestExtensionDormantUninstall(t *testing.T) {
 	t.Parallel()
 
@@ -820,7 +694,7 @@ func TestExtensionFreshReinstallAndReattachFrom(t *testing.T) {
 		}
 		var ext1 extLifecycleDetailDTO
 		decodeResponse(t, inst1Resp, &ext1)
-		if appResp := requestControlAPI(server, http.MethodPost, "/extensions/"+ext1.ID.String()+"/approve", `{}`); appResp.Code != http.StatusOK {
+		if appResp := approveInstalledExtension(server, ext1.ID.String()); appResp.Code != http.StatusOK {
 			t.Fatalf("approve #1: %d %s", appResp.Code, appResp.Body.String())
 		}
 
@@ -900,10 +774,10 @@ func TestExtensionFreshReinstallAndReattachFrom(t *testing.T) {
 			t.Fatalf("\nwanted:\nzero VM after reattach_from before activation\ngot:\nrt=%v hasVM=%v", rt != nil, rt != nil && rt.HasVM())
 		}
 
-		// Activate reattached installation -> enables with preserved document intact!
-		actResp := requestControlAPI(server, http.MethodPost, "/extensions/"+ext1.ID.String()+"/activate", `{}`)
+		// Approve reattached installation -> enables with preserved document intact!
+		actResp := approveInstalledExtension(server, ext1.ID.String())
 		if actResp.Code != http.StatusOK {
-			t.Fatalf("activate reattached: %d %s", actResp.Code, actResp.Body.String())
+			t.Fatalf("approve reattached: %d %s", actResp.Code, actResp.Body.String())
 		}
 		var activated extLifecycleDetailDTO
 		decodeResponse(t, actResp, &activated)

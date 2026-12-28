@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
@@ -57,7 +59,7 @@ var extensionCmd = &cobra.Command{
 	Long: `Manage packaged extensions installed in the open project.
 
 An extension package is installed in untrusted state with "extension install"
-and activated locally with "extension approve". Exported routes in routes.lua
+and started with "extension approve". Exported routes in routes.lua
 are invoked with "extension call". Keep packages for other projects with
 "extension library".
 
@@ -212,17 +214,41 @@ status on stderr; --json prints the full installation detail.`,
 
 var extensionApproveCmd = &cobra.Command{
 	Use:   "approve EXTENSION",
-	Short: "Approve and activate an installed extension",
-	Long: `Trust the extension's package digest and declared permissions on this
-instance machine, activate it for the open project, and load its Lua VMs
-(POST /extensions/{uuid}/approve).`,
+	Short: "Show what an extension can do, then approve and start it",
+	Long: `Read the installed extension (GET /extensions/{uuid}), show its version, package
+digest and permissions on stderr, with a warning if it can send project data
+outside Marasi, then approve that digest (POST /extensions/{uuid}/approve).
+
+There is no confirmation step: to review without approving, use
+"extension get EXTENSION". Approving trusts the digest and its permissions on this
+instance machine, accepts the saved data the project has for the extension, and
+starts it if it is enabled. It never deletes saved data.
+
+If the installed package changes in between, the approval is refused with
+extension_changed (409) and nothing is approved. With --json, only the approved
+installation is printed, including its digest and permissions.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		path, err := extensionPath(cmd, args[0], "/approve")
+		path, err := extensionPath(cmd, args[0], "")
 		if err != nil {
 			return err
 		}
-		body, err := runControlRequest(cmd, http.MethodPost, path, "approving extension", []byte("{}"))
+		review, err := readExtensionReview(cmd, path)
+		if err != nil {
+			return err
+		}
+		if !jsonOutput {
+			if err := review.write(cmd.ErrOrStderr()); err != nil {
+				return err
+			}
+		}
+		payload, err := json.Marshal(struct {
+			Digest string `json:"digest"`
+		}{Digest: review.Digest})
+		if err != nil {
+			return fmt.Errorf("encoding extension approval: %w", err)
+		}
+		body, err := runControlRequest(cmd, http.MethodPost, path+"/approve", "approving extension", payload)
 		if err != nil {
 			return err
 		}
@@ -240,6 +266,68 @@ instance machine, activate it for the open project, and load its Lua VMs
 		_, err = fmt.Fprintf(cmd.ErrOrStderr(), "extension %s approved\n", args[0])
 		return err
 	},
+}
+
+// extensionReview is what someone approving an installed extension is shown.
+type extensionReview struct {
+	PackageID   string                       `json:"package_id"`
+	Version     string                       `json:"version"`
+	Digest      string                       `json:"digest"`
+	Permissions []domain.ExtensionPermission `json:"permissions"`
+}
+
+// readExtensionReview reads the installation at path, refusing one that has no
+// package digest to approve.
+func readExtensionReview(cmd *cobra.Command, path string) (extensionReview, error) {
+	body, err := runControlRequest(cmd, http.MethodGet, path, "getting extension", nil)
+	if err != nil {
+		return extensionReview{}, err
+	}
+	var installed struct {
+		extensionReview
+		Status    string `json:"status"`
+		ErrorCode string `json:"error_code"`
+	}
+	if err := json.Unmarshal(body, &installed); err != nil {
+		return extensionReview{}, fmt.Errorf("decoding extension: %w", err)
+	}
+	if installed.Digest == "" {
+		return extensionReview{}, fmt.Errorf("approving extension: no package to approve (%s)", cmp.Or(installed.ErrorCode, installed.Status, "no digest"))
+	}
+	return installed.extensionReview, nil
+}
+
+// write writes the review. The version comes from a package nobody has approved
+// yet, so its unprintable characters are replaced: a terminal escape in it could
+// otherwise hide the permissions.
+func (review extensionReview) write(w io.Writer) error {
+	var b strings.Builder
+	version := strings.Map(func(r rune) rune {
+		if !unicode.IsPrint(r) {
+			return unicode.ReplacementChar
+		}
+		return r
+	}, review.Version)
+	fmt.Fprintf(&b, "%s %s\ndigest: %s\n", review.PackageID, version, review.Digest)
+	if len(review.Permissions) == 0 {
+		b.WriteString("permissions: none\n")
+	} else {
+		b.WriteString("permissions:\n")
+	}
+	canSendData := false
+	for _, permission := range review.Permissions {
+		info, known := domain.LookupExtensionPermission(permission)
+		if !known {
+			info.Description = "Not known to this version of marasi."
+		}
+		canSendData = canSendData || info.ExfiltrationWarning
+		fmt.Fprintf(&b, "  %s: %s\n", permission, info.Description)
+	}
+	if canSendData {
+		b.WriteString("warning: can send project data outside Marasi\n")
+	}
+	_, err := io.WriteString(w, b.String())
+	return err
 }
 
 var extensionRemoveCmd = &cobra.Command{
