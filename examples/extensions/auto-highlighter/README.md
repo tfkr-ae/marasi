@@ -16,4 +16,11 @@ Then find the highlighted pairs:
 marasi traffic list --query 'highlight = 3'
 ```
 
+It also has two actions. One highlights the requests you choose, and one names the query above for a client to open:
+
+```sh
+marasi extension run tfkr/auto-highlighter highlight REQUEST_ID
+marasi extension run tfkr/auto-highlighter show-highlighted
+```
+
 There is no `index.json` here because `extension pack` generates it. This README is left out of the package.
