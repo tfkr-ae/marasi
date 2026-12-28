@@ -865,6 +865,12 @@ func (h *h2Conn) endStream(st *h2Stream, clientCode, originCode *http2.ErrCode) 
 		return
 	}
 	st.gone = true
+	// A body's goroutine can end a stream before rstStream does. The client's
+	// reset is still not answered with another (RFC 9113 §5.4.2), and the
+	// origin still gets the client's code.
+	if st.clientReset != nil {
+		clientCode, originCode = nil, st.clientReset
+	}
 	delete(h.streams, st.id)
 	h.closed.add(st.id)
 	h.sentMu.Lock()

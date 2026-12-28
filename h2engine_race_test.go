@@ -559,3 +559,32 @@ func (c *halfCloseRecorder) bytes() []byte {
 	defer c.mu.Unlock()
 	return bytes.Clone(c.buf.Bytes())
 }
+
+func TestH2Conn_ClientResetRace(t *testing.T) {
+	t.Parallel()
+
+	t.Run("should not answer a client's reset with a reset when a body's goroutine ends the stream first (RFC 9113 §5.4.2)", func(t *testing.T) {
+		for _, test := range []struct {
+			name        string
+			clientReset *http2.ErrCode
+			want        string
+		}{
+			{"the client reset it", new(http2.ErrCodeCancel), ""},
+			{"the client did not", nil, "CANCEL"},
+		} {
+			var sent bytes.Buffer
+			bw := bufio.NewWriter(&sent)
+			st := &h2Stream{id: 1, cancel: func() {}, clientReset: test.clientReset}
+			h := &h2Conn{flow: newH2Flow(), w: newH2Writer(bw, http2.NewFramer(bw, nil)), streams: map[uint32]*h2Stream{1: st}}
+			h.reset(st, http2.ErrCodeCancel)
+
+			got := ""
+			if frame, err := http2.NewFramer(nil, &sent).ReadFrame(); err == nil {
+				got = frame.(*http2.RSTStreamFrame).ErrCode.String()
+			}
+			if got != test.want {
+				t.Fatalf("%s: RST_STREAM sent\nwanted:\n%q\ngot:\n%q", test.name, test.want, got)
+			}
+		}
+	})
+}
