@@ -82,7 +82,10 @@ var extensionListCmd = &cobra.Command{
 	Use:   "list",
 	Short: "List extensions installed in the open project",
 	Long: `List extensions installed in the open project (GET /extensions), including
-untrusted, disabled, errored, and dormant removed records.`,
+untrusted, disabled, errored, and dormant removed records.
+
+DEVELOPMENT is true when the current version came from "extension push --watch".
+In --json, development is left out when it is false.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		body, err := runControlRequest(cmd, http.MethodGet, "/extensions", "listing extensions", nil)
@@ -108,7 +111,10 @@ library_digest name the library's. --json also has the current value of every
 setting; "extension settings get" prints them.
 
 After a replacement, replaced_permissions lists what the last approved version
-that was replaced could do. It is absent when there is none.`,
+that was replaced could do. It is absent when there is none.
+
+development is true when the current version came from "extension push --watch".
+It is absent otherwise.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		path, err := extensionPath(cmd, args[0], "")
@@ -550,18 +556,19 @@ func readExtensionCallInput(cmd *cobra.Command) ([]byte, error) {
 func writeExtensionList(body []byte, stdout io.Writer) error {
 	var response struct {
 		Items []struct {
-			ID        string `json:"id"`
-			PackageID string `json:"package_id"`
-			Name      string `json:"name"`
-			Version   string `json:"version"`
-			Status    string `json:"status"`
-			Enabled   bool   `json:"enabled"`
+			ID          string `json:"id"`
+			PackageID   string `json:"package_id"`
+			Name        string `json:"name"`
+			Version     string `json:"version"`
+			Status      string `json:"status"`
+			Enabled     bool   `json:"enabled"`
+			Development bool   `json:"development"`
 		} `json:"items"`
 	}
 	if err := json.Unmarshal(body, &response); err != nil {
 		return fmt.Errorf("decoding extension list: %w", err)
 	}
-	table := newListTable(stdout, "ID", "PACKAGE", "NAME", "VERSION", "STATUS")
+	table := newListTable(stdout, "ID", "PACKAGE", "NAME", "VERSION", "STATUS", "DEVELOPMENT")
 	for _, item := range response.Items {
 		status := item.Status
 		if status == "" {
@@ -579,7 +586,7 @@ func writeExtensionList(body []byte, stdout io.Writer) error {
 		if version == "" {
 			version = "-"
 		}
-		table.row(item.ID, pkg, item.Name, version, status)
+		table.row(item.ID, pkg, item.Name, version, status, strconv.FormatBool(item.Development))
 	}
 	return table.flush()
 }
@@ -599,6 +606,7 @@ func writeExtensionGet(body []byte, stdout io.Writer) error {
 		Permissions         []string  `json:"permissions"`
 		GrantedPermissions  []string  `json:"granted_permissions"`
 		ReplacedPermissions *[]string `json:"replaced_permissions"`
+		Development         bool      `json:"development"`
 		ErrorCode           string    `json:"error_code"`
 		ErrorMessage        string    `json:"error_message"`
 		DiffersFromLibrary  bool      `json:"differs_from_library"`
@@ -635,6 +643,9 @@ func writeExtensionGet(body []byte, stdout io.Writer) error {
 	writeField("status", status)
 	writeField("trust_reason", detail.TrustReason)
 	writeField("digest", detail.Digest)
+	if detail.Development {
+		writeField("development", "true")
+	}
 	if detail.LibraryDigest != "" {
 		writeField("differs_from_library", strconv.FormatBool(detail.DiffersFromLibrary))
 		writeField("library_version", detail.LibraryVersion)

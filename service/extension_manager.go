@@ -44,12 +44,14 @@ type extensionEvalState struct {
 	// ReplacedPermissions are the permissions of the last approved version that
 	// was replaced here. Nil means none was, and empty that it had none.
 	ReplacedPermissions []domain.ExtensionPermission
-	ExtensionToken      string
-	ErrorCode           string
-	ErrorMessage        string
-	ValidationErr       error
-	HasHooksLua         bool
-	HasRoutesLua        bool
+	// Development means a development push put the current version here.
+	Development    bool
+	ExtensionToken string
+	ErrorCode      string
+	ErrorMessage   string
+	ValidationErr  error
+	HasHooksLua    bool
+	HasRoutesLua   bool
 }
 
 func (s *extensionEvalState) clone() extensionEvalState {
@@ -305,6 +307,13 @@ func (lifecycle *ProjectLifecycle) evaluateAndLoadExtension(
 	st.Permissions = ident.permissions
 	st.HasHooksLua = ident.hasHooksLua
 	st.HasRoutesLua = ident.hasRoutesLua
+	if store != nil && st.Digest != "" {
+		development, err := store.IsDevelopmentDigest(ctx, projectPath, projectID.String(), ext.ID.String(), st.Digest)
+		if err != nil {
+			return nil, fmt.Errorf("extension %s: %w", ext.ID, err)
+		}
+		st.Development = development
+	}
 	if err != nil {
 		if ctx != nil && ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -577,8 +586,9 @@ type extensionInstall struct {
 	reattachFrom uuid.UUID
 	// replace puts pkg over the installed copy with the same package ID.
 	replace bool
-	// approve approves pkg and starts it, once it is known to load. It is never
-	// set for a library package or together with reattachFrom.
+	// approve approves pkg and starts it, once it is known to load, and marks it
+	// as a development version. It is never set for a library package or
+	// together with reattachFrom.
 	approve bool
 	// awaitApproval keeps pkg waiting for approval even when its digest is
 	// already approved and there is no saved data. It is never set together
@@ -619,7 +629,7 @@ func (lifecycle *ProjectLifecycle) installExtension(ctx context.Context, install
 		}
 		if installed != nil {
 			if st, ok := lifecycle.extensionState(installed.ID); ok && st.Digest == install.pkg.Digest {
-				return installed, st, "", nil
+				return lifecycle.markInstalledVersion(ctx, project, store, installed, st, false)
 			}
 			stored, st, err := lifecycle.replaceExtensionPackage(ctx, project, store, installed, install)
 			return stored, st, eventExtensionUpdated, err
@@ -627,6 +637,27 @@ func (lifecycle *ProjectLifecycle) installExtension(ctx context.Context, install
 	}
 	stored, st, err := lifecycle.addExtensionPackage(ctx, project, store, install)
 	return stored, st, eventExtensionAdded, err
+}
+
+// markInstalledVersion records whether the version that is already installed
+// was now put there by a development push, and changes nothing else. st is the
+// state of installed. The event to publish is empty when the mark was already
+// right. The caller holds project.packageMu.
+func (lifecycle *ProjectLifecycle) markInstalledVersion(ctx context.Context, project *openProject, store *localstore.Store, installed *domain.Extension, st extensionEvalState, development bool) (*domain.Extension, extensionEvalState, string, error) {
+	if store == nil || st.Development == development {
+		return installed, st, "", nil
+	}
+	digest := ""
+	if development {
+		digest = st.Digest
+	}
+	if err := store.SetDevelopmentDigest(ctx, project.path, project.projectID.String(), installed.ID.String(), digest); err != nil {
+		return nil, extensionEvalState{}, "", err
+	}
+	marked := st.clone()
+	marked.Development = development
+	lifecycle.setExtensionState(project, &marked)
+	return installed, marked.clone(), eventExtensionUpdated, nil
 }
 
 // findInstalledPackage returns the installed copy of packageID, or nil when
@@ -799,7 +830,7 @@ func (lifecycle *ProjectLifecycle) installApprovedExtension(ctx context.Context,
 		event = eventExtensionUpdated
 		old, _ := lifecycle.extensionState(installed.ID)
 		if old.Digest == pkg.Digest && (old.Status == domain.ExtensionStatusEnabled || old.Status == domain.ExtensionStatusDisabled) {
-			return installed, old, "", nil
+			return lifecycle.markInstalledVersion(ctx, project, store, installed, old, true)
 		}
 		replaced = old.ReplacedPermissions
 		if old.Digest != pkg.Digest {
@@ -848,6 +879,7 @@ func (lifecycle *ProjectLifecycle) installApprovedExtension(ctx context.Context,
 		}
 		change := newPackageChange(project, stored.ID)
 		change.Replaced, change.ReplacedPermissions = installed != nil, approved
+		change.Development = true
 		return lifecycle.recordExtensionApproval(ctx, project, store, stored.ID, change, evaluatedExtensionIdentity{
 			digest:      pkg.Digest,
 			packageID:   pkg.Manifest.ID,
@@ -876,6 +908,7 @@ func (lifecycle *ProjectLifecycle) installApprovedExtension(ctx context.Context,
 			swapped = false
 			return err
 		}
+		st.Development = true
 		runtime.SetSavedSettings(savedSettings)
 		return nil
 	}

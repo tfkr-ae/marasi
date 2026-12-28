@@ -54,9 +54,9 @@ func TestExtensionCommands(t *testing.T) {
 		}
 	})
 
-	t.Run("should list extensions from /extensions in an id package name version status table", func(t *testing.T) {
+	t.Run("should list extensions from /extensions in an id package name version status development table", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
-		response := `{"items":[{"id":"` + extID + `","package_id":"tfkr/alpha","name":"Alpha","version":"1.2.0","status":"enabled","enabled":true},{"id":"` + otherID + `","package_id":"tfkr/beta","name":"Beta","version":"0.1.0","status":"untrusted","enabled":false}]}` + "\n"
+		response := `{"items":[{"id":"` + extID + `","package_id":"tfkr/alpha","name":"Alpha","version":"1.2.0","status":"enabled","enabled":true,"development":true},{"id":"` + otherID + `","package_id":"tfkr/beta","name":"Beta","version":"0.1.0","status":"untrusted","enabled":false}]}` + "\n"
 		sent := startCannedControlAPI(t, configDir, "list", http.StatusOK, response)
 
 		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "list", "extension", "list")
@@ -67,10 +67,10 @@ func TestExtensionCommands(t *testing.T) {
 		if got.Method != http.MethodGet || got.Path != "/extensions" || got.Body != "" {
 			t.Fatalf("\nwanted:\nGET /extensions empty body\ngot:\n%s %s body %q", got.Method, got.Path, got.Body)
 		}
-		header := "ID                                    PACKAGE     NAME   VERSION  STATUS\n"
+		header := "ID                                    PACKAGE     NAME   VERSION  STATUS     DEVELOPMENT\n"
 		wantStdout := header +
-			extID + "  tfkr/alpha  Alpha  1.2.0    enabled\n" +
-			otherID + "  tfkr/beta   Beta   0.1.0    untrusted\n" +
+			extID + "  tfkr/alpha  Alpha  1.2.0    enabled    true\n" +
+			otherID + "  tfkr/beta   Beta   0.1.0    untrusted  false\n" +
 			header
 		if stdout != wantStdout || stderr != "" {
 			t.Fatalf("\nwanted:\nstdout %q, empty stderr\ngot:\nstdout %q, stderr %q", wantStdout, stdout, stderr)

@@ -324,9 +324,9 @@ func (s *Store) UpdateProjectActivationFingerprint(ctx context.Context, canonica
 	})
 }
 
-// DeleteProjectActivation removes the local activation for one installation,
-// and the permissions kept from the version it replaced. Removing an
-// already-absent activation succeeds without error.
+// DeleteProjectActivation removes everything kept for one installation: its
+// activation, the permissions of the version it replaced and its development
+// mark. Removing an already-absent activation succeeds without error.
 func (s *Store) DeleteProjectActivation(ctx context.Context, canonicalPath, projectID, installationUUID string) error {
 	return s.inTxContext(ctx, func(tx *sqlx.Tx) error {
 		if _, err := tx.ExecContext(ctx, `
@@ -341,7 +341,7 @@ func (s *Store) DeleteProjectActivation(ctx context.Context, canonicalPath, proj
 		`, canonicalPath, projectID, installationUUID); err != nil {
 			return fmt.Errorf("deleting replaced extension permissions: %w", err)
 		}
-		return nil
+		return setDevelopmentDigestTx(ctx, tx, canonicalPath, projectID, installationUUID, "")
 	})
 }
 
@@ -351,7 +351,8 @@ type PackageChange struct {
 	CanonicalPath    string
 	ProjectID        string
 	InstallationUUID string
-	// Replaced removes the activation of the version that was replaced.
+	// Replaced removes the activation and the development mark of the version
+	// that was replaced.
 	Replaced bool
 	// ReplacedPermissions are what was approved for the replaced version. Nil
 	// means it was never approved, and keeps those of the last approved one.
@@ -359,6 +360,8 @@ type PackageChange struct {
 	// Digest is the package digest to activate with DataFingerprint.
 	Digest          string
 	DataFingerprint string
+	// Development marks Digest as installed by a development push.
+	Development bool
 	// Approval also trusts Digest on this instance machine.
 	Approval *PackageApproval
 }
@@ -370,7 +373,8 @@ type PackageApproval struct {
 }
 
 // ApplyPackageChange stores change in one transaction, so a failure leaves the
-// activation, the replaced permissions and the trust as they were.
+// activation, the replaced permissions, the development mark and the trust as
+// they were.
 func (s *Store) ApplyPackageChange(ctx context.Context, change PackageChange) error {
 	return s.inTxContext(ctx, func(tx *sqlx.Tx) error {
 		if change.Replaced {
@@ -390,6 +394,11 @@ func (s *Store) ApplyPackageChange(ctx context.Context, change PackageChange) er
 		}); err != nil {
 			return err
 		}
+		if change.Development {
+			if err := setDevelopmentDigestTx(ctx, tx, change.CanonicalPath, change.ProjectID, change.InstallationUUID, change.Digest); err != nil {
+				return err
+			}
+		}
 		if change.Approval == nil {
 			return nil
 		}
@@ -404,6 +413,9 @@ func replaceProjectActivationTx(ctx context.Context, tx *sqlx.Tx, change Package
 		WHERE canonical_path = ? AND project_id = ? AND installation_uuid = ?
 	`, change.CanonicalPath, change.ProjectID, change.InstallationUUID); err != nil {
 		return fmt.Errorf("deleting project activation: %w", err)
+	}
+	if err := setDevelopmentDigestTx(ctx, tx, change.CanonicalPath, change.ProjectID, change.InstallationUUID, ""); err != nil {
+		return err
 	}
 	if change.ReplacedPermissions == nil {
 		return nil
@@ -445,6 +457,50 @@ func (s *Store) GetReplacedPermissions(ctx context.Context, canonicalPath, proje
 	return permissions, nil
 }
 
+// SetDevelopmentDigest marks digest as the version a development push put into
+// an installation. An empty digest removes the mark.
+func (s *Store) SetDevelopmentDigest(ctx context.Context, canonicalPath, projectID, installationUUID, digest string) error {
+	return s.inTxContext(ctx, func(tx *sqlx.Tx) error {
+		return setDevelopmentDigestTx(ctx, tx, canonicalPath, projectID, installationUUID, digest)
+	})
+}
+
+func setDevelopmentDigestTx(ctx context.Context, tx *sqlx.Tx, canonicalPath, projectID, installationUUID, digest string) error {
+	if digest == "" {
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM development_installations
+			WHERE canonical_path = ? AND project_id = ? AND installation_uuid = ?
+		`, canonicalPath, projectID, installationUUID); err != nil {
+			return fmt.Errorf("deleting development mark: %w", err)
+		}
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO development_installations (canonical_path, project_id, installation_uuid, digest)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(canonical_path, project_id, installation_uuid) DO UPDATE SET digest = excluded.digest
+	`, canonicalPath, projectID, installationUUID, digest); err != nil {
+		return fmt.Errorf("saving development mark: %w", err)
+	}
+	return nil
+}
+
+// IsDevelopmentDigest reports whether a development push put digest into an
+// installation. It is false for any other digest, such as one that a project
+// file changed outside Marasi holds.
+func (s *Store) IsDevelopmentDigest(ctx context.Context, canonicalPath, projectID, installationUUID, digest string) (bool, error) {
+	var found bool
+	if err := s.reader.GetContext(ctx, &found, `
+		SELECT EXISTS (
+			SELECT 1 FROM development_installations
+			WHERE canonical_path = ? AND project_id = ? AND installation_uuid = ? AND digest = ?
+		)
+	`, canonicalPath, projectID, installationUUID, digest); err != nil {
+		return false, fmt.Errorf("reading development mark: %w", err)
+	}
+	return found, nil
+}
+
 // MigrateProjectActivationPath rekeys everything kept per installation for
 // (oldCanonicalPath, projectID) to newCanonicalPath when a project file is
 // renamed.
@@ -466,6 +522,13 @@ func (s *Store) MigrateProjectActivationPath(ctx context.Context, oldCanonicalPa
 			WHERE canonical_path = ? AND project_id = ?
 		`, newCanonicalPath, oldCanonicalPath, projectID); err != nil {
 			return fmt.Errorf("migrating replaced extension permissions path: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE OR REPLACE development_installations
+			SET canonical_path = ?
+			WHERE canonical_path = ? AND project_id = ?
+		`, newCanonicalPath, oldCanonicalPath, projectID); err != nil {
+			return fmt.Errorf("migrating development mark path: %w", err)
 		}
 		return nil
 	})
