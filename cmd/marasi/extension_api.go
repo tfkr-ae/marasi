@@ -20,12 +20,12 @@ var extensionAPICmd = &cobra.Command{
 	Short: "Show the Lua API available to extensions",
 	Long: `Show the Lua API available to extensions in this version of marasi.
 
-Without NAME, list the hooks, actions, events, globals, libraries, types, and standard Lua
-functions. NAME is "hooks", a hook, "actions" for the input and result of
-extension actions, "events" for the reserved event names, an event, a library such as marasi.crypto.aes or
-marasi.regex, a function such as marasi.strings:upper, a type such as req or
-traffic, or a method such as traffic:set_metadata. A function or method name
-may use . or :.`,
+Without NAME, list the hooks, actions, events, globals, libraries, types, and
+standard Lua functions. NAME is "hooks", a hook, "actions" for the input and
+result of extension actions, "events" for the reserved event names, an event
+such as notify, a library such as marasi.crypto.aes or marasi.regex, a function
+such as marasi.strings:upper, a type such as req or traffic, or a method such as
+traffic:set_metadata. A function or method name may use . or :.`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ref := extensions.Reference()
