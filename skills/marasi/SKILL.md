@@ -164,7 +164,18 @@ Read the group's `--help`, then the subcommand's.
 
 ## Extensions
 
-Extensions are packaged bundles (`.marasi-ext` archives with `manifest.json`, optional `hooks.lua`, `routes.lua`, `lib/`, and matching `index.json`) installed into the open project. Install a package with `extension install --file F` (or `--package-id ID` from the local library), approve it locally with `extension approve UUID` before it can run, invoke exported routes with `extension call UUID ROUTE`, and uninstall with `extension remove UUID` (`--delete-data` to drop owned documents). Inspect metadata, status, and permissions with `extension get UUID`. Read the Lua API for the installed version before writing hooks or routes:
+Extensions are Lua packages installed into the open project. None of an extension's code runs until it is approved.
+
+**Installed for the user** (`extension install`, a one-off `extension push`, `extension update`, or a project someone shared): leave the approval to the user, unless they said otherwise. `extension approve` grants every permission at once and asks for no confirmation. Show them the permissions and settings from `extension get EXTENSION --json`, then give them the `approve` command to run.
+
+**Written by you**, develop it in a folder:
+
+1. Write `manifest.json` and any of `hooks.lua`, `routes.lua` and `lib/`. Packing generates `index.json`. A complete example to copy is `examples/extensions/auto-highlighter` in the `tfkr-ae/marasi` repository.
+2. Run `extension push DIR --watch` in the background. Starting it approves every save, with any permission it adds, so keep only code you have read in the folder.
+3. After each save, read the watch's output until it reports that save. `pushed as` means the new version is in the project; an error means the previous one is still there. Then exercise the change with `extension call`, `extension run` or proxied traffic, and read `extension logs`.
+4. Interrupt the watch when the extension works. It also ends by itself when the open project changes: open the right project before you start it again.
+
+Read the Lua API for the installed version before writing hooks or routes:
 
 ```sh
 marasi extension api
@@ -175,7 +186,7 @@ marasi extension api req
 
 - Call library functions and object methods with `:`, as in `marasi.strings:upper(s)` and `request:method()`. A call with `.` passes the wrong arguments.
 - The sandbox has no `string`, `io` or `os`; use `marasi.strings`, `marasi.regex`, and the other `marasi.*` libraries.
-- `hooks.lua` returns a table with any of `request`, `response`, `ws_message`, and `stream_message` (requires `hooks:read` to observe/annotate or `hooks:write` to mutate/drop/skip). `routes.lua` returns named JSON-in/JSON-out handlers invoked via `extension call`. Store persistent extension data in project `document`s (`marasi:documents()` in `routes.lua`), not settings.
+- `hooks.lua` returns a table with any of `request`, `response`, `ws_message`, and `stream_message` (requires `hooks:read` to observe/annotate or `hooks:write` to mutate/drop/skip). `routes.lua` returns named JSON-in/JSON-out handlers invoked via `extension call`. Declare configuration the researcher chooses as `settings` in the manifest, which Lua can only read (`marasi:settings()`). Store the extension's own data in project `document`s (`marasi:documents()` in `routes.lua`).
 - A Lua error in a hook is logged to `extension logs` and the item continues. A timed-out or interrupted hook fails open under `hooks:read` and drops the item under `hooks:write`.
 - Scope rules an extension adds with `marasi:scope():add_rule{…}` (requires `scope:write`) belong to it: `scope rule update` can only enable or disable them, `scope rule remove` is refused, and `extension remove` deletes them.
 
