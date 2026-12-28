@@ -55,19 +55,19 @@ func init() {
 
 var extensionCmd = &cobra.Command{
 	Use:   "extension",
-	Short: "Manage extensions, their secrets and approvals, and the extension library",
+	Short: "Pack and manage extensions, their secrets and approvals, and the extension library",
 	Long: `Manage packaged extensions installed in the open project.
 
-An extension package is installed in untrusted state with "extension install"
-and started with "extension approve". Exported routes in routes.lua
-are invoked with "extension call". Keep packages for other projects with
-"extension library".
+Build an extension package from a folder with "extension pack". A package is
+installed in untrusted state with "extension install" and started with
+"extension approve". Exported routes in routes.lua are invoked with
+"extension call". Keep packages for other projects with "extension library".
 
 EXTENSION is an installation UUID or the package ID of an installed extension,
 such as tfkr/archive. Name a removed copy by its UUID.
 
-Use "extension api" to inspect the Lua API available to extensions
-without a running service.`,
+Use "extension api" to inspect the Lua API available to extensions.
+"extension pack" and "extension api" need no running service.`,
 	Args: cobra.NoArgs,
 	RunE: showSubcommandHelp,
 }
