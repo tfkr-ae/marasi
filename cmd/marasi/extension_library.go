@@ -34,8 +34,8 @@ extension packages, shared by all its projects. It holds one version of each
 package, and never documents, settings, or secrets.
 
 Install a library package into the open project with "extension install
---package-id". "extension get" shows whether the project's copy differs from
-the library's.`,
+--package-id", or replace the project's copy with "extension update".
+"extension get" shows whether the project's copy differs from the library's.`,
 	Args: cobra.NoArgs,
 	RunE: showSubcommandHelp,
 }

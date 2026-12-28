@@ -45,7 +45,6 @@ func TestExtensionCommands(t *testing.T) {
 			{"extension", "settings", "get", extID},
 			{"extension", "settings", "set", extID},
 			{"extension", "add", "recon"},
-			{"extension", "update", extID},
 		} {
 			configDir := serviceConfigDir(t)
 			sent := startCannedControlAPI(t, configDir, "legacy", http.StatusOK, `{}`)
@@ -371,12 +370,12 @@ func TestExtensionCommands(t *testing.T) {
 		if err != nil {
 			t.Fatalf("extension --help: %v", err)
 		}
-		for _, want := range []string{"install", "approve", "call", "list", "get", "logs", "enable", "disable", "remove", "api"} {
+		for _, want := range []string{"install", "approve", "call", "list", "get", "logs", "enable", "disable", "remove", "push", "update", "api"} {
 			if !strings.Contains(stdout, want) {
 				t.Errorf("\nwanted:\nextension --help to mention %q\ngot:\n%s", want, stdout)
 			}
 		}
-		for _, unwanted := range []string{"\n  add ", "\n  update ", "\n  settings ", "\n  ui "} {
+		for _, unwanted := range []string{"\n  add ", "\n  settings ", "\n  ui "} {
 			if strings.Contains(stdout, unwanted) {
 				t.Errorf("\nwanted:\nextension --help not to list removed command %q\ngot:\n%s", unwanted, stdout)
 			}

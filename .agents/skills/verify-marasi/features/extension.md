@@ -6,6 +6,7 @@ Users inspect, install, approve, call, enable, disable, and remove packaged Lua 
 
 - List installed extensions with `extension list` (`GET /extensions`).
 - Install a packaged extension (`.marasi-ext` zip archive via `--file` or piped stdin, or from the local library via `--package-id`) with `extension install` (`POST /extensions`), optionally reattaching dormant data with `--reattach-from`.
+- Pack a folder and put it over the installed copy with `extension push [DIR]` (`POST /extensions?replace=true`), or replace the project's copy with the library's with `extension update EXTENSION`. Both keep the UUID, documents and enabled state, and leave changed bytes `untrusted`.
 - Review and approve an installed extension with `extension approve UUID`: it prints the version, digest, permissions and any data warning on stderr, then sends that digest (`POST /extensions/{id}/approve`).
 - Read one extension's metadata, trust status, permissions, manifest, and index with `extension get UUID` (`GET /extensions/{id}`).
 - Read the bounded in-memory log ring buffer (print output and hook/route Lua runtime errors) with `extension logs UUID` (`GET /extensions/{id}/logs`).
