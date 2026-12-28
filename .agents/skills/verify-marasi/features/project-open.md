@@ -9,6 +9,8 @@ Users switch a running instance to another project without stopping the service 
 - Use `project switch` as an alias for `project open`.
 - List named projects with `project list`, each with its size on disk and pair count.
 - Rename, duplicate and delete a project that is not open with `project rename`, `project duplicate` and `project delete`, by `--name` or `--path`.
+- Export a consistent snapshot of the open project to a `.marasi` file with `project export OUTPUT_PATH`, without closing it.
+- Guard project-scoped commands against a project switch or restart with the global `--project-token TOKEN` or `MARASI_PROJECT_TOKEN`.
 - Choose human-readable or `--json` output.
 
 ## How to get to it (user POV)
@@ -31,12 +33,18 @@ Run `checkpoint intercept on`. Start a background curl to `/held.txt` and retry 
 
 Run these against a project the instance does not have open: open `$OTHER_PROJECT`, then act on `$VERIFY_PROJECT` (after at least one proxied request, so it holds a pair). `project rename --name "$VERIFY_PROJECT" --new-name "ren-$$" --json` must print `{"name":"ren-$$","project":"<configDir>/projects/ren-$$.marasi"}` and the old file and its `-wal` and `-shm` must be gone from `$VERIFY_CONFIG_DIR/projects`; human output is `name:` and `project:` lines. `project duplicate --name "ren-$$" --new-name "dup-$$"` must leave both projects, and `project list --json` must give both the same `pairs`. `project delete --name "dup-$$"` prints `name:` and `project:` for the deleted project and asks no confirmation; `project delete --path "$VERIFY_CONFIG_DIR/projects/ren-$$.marasi"` does the same by path (`--path` is made absolute by the CLI). Then `project list` must show only `$OTHER_PROJECT`. Refusals, each exit 1 with the error code first: the open project is `project_is_open`, a missing one `project_not_found`, a `--new-name` that matches an existing project ignoring case (`DUP-$$` for `dup-$$`) `project_name_taken`, and a name with a path separator fails in the CLI as `invalid project name: path separators are not allowed`. `--name` and `--path` are mutually exclusive and one is required, and `--new-name` is required on rename and duplicate.
 
+### Export and project token
+
+After capturing at least one proxied request, run `project export "$EXPORT_PATH" --json` with a new `$EXPORT_PATH` ending in `.marasi`. Require `{"path":"$EXPORT_PATH"}` and `service status --json` to still show the same open project. Run the same export again and require exit 1 with `output file already exists (pass --force to overwrite)`; add `--force` and require success. Human export prints the written path.
+
+Save `project_token` from `service status --json` as `$PROJECT_TOKEN`. Run `--project-token "$PROJECT_TOKEN" traffic list --json` and require success. Open `$OTHER_PROJECT`, then run `--project-token "$PROJECT_TOKEN" settings set verify stale 1 --json </dev/null` and require exit 1 with `project_changed`; `settings get verify stale --json` must report `not_found`. Run `project open --path "$EXPORT_PATH" --json` and require `traffic get` of the captured id to return that pair. Then reopen the original project.
+
 ## Gotchas
 
 - A switch closes every upgraded connection of the old project: in-scope and out of scope WebSockets, and other upgrades such as h2c. To prove it, hold one of each open through `proxy_listener` with a client and origin that keep the socket, run `project open`, and require it to return and both ends to see the socket close. An out of scope WebSocket gets no close frame.
 - `--name` and `--path` are mutually exclusive and one is required.
 - `--name` uses `$configDir/projects/<name>.marasi`, same as `service start --project-name`. The name is trimmed, and one trailing `.marasi` suffix is stripped. `--path` must end in `.marasi`.
-- Opening the path that is already open succeeds, does not clear traffic, and publishes nothing. A switch to a different project publishes `project.opening`, its `project.upgrading` progress, and `project.opened` with `{"project":...}`, or `project.opening_failed` when it fails ([events](events.md)).
+- Opening the path that is already open succeeds, does not clear traffic, and publishes nothing. A switch to a different project publishes `project.opening`, its `project.upgrading` progress, and `project.opened` with `{"project":...,"project_token":...}`, or `project.opening_failed` when it fails ([events](events.md)).
 - `--path` to a missing `.marasi` file in an existing directory creates a new project. A missing parent directory fails before the service is asked, with an error naming the path and `resolving project parent directory`.
 - Opening a different project starts a background build of the traffic index for pairs missing from it; a same-path no-op does not restart the build. To prove it, open a second project, send one request with a distinctive body, and switch back. With no service instance controlling the second project, empty its index and mark the saved `traffic_index` job incomplete, since a fresh open reads completeness from the saved state rather than scanning: `python3 -I -c 'import sqlite3,sys;c=sqlite3.connect(sys.argv[1]);c.execute("delete from traffic_index");c.execute("update background_job set complete = 0 where name = ?", ("traffic_index",));c.commit()' "$OTHER_PATH"`. Reopen it with `events` attached. Require one `traffic.index_complete` with that project path, then a `response_body:` query for the body finds the row with `index.complete` `true`. Never do this to a project the run did not create.
 - A project has an exclusive lock. Opening a project another instance already holds fails. With `--json` the error is `opening project: project_already_open`.
