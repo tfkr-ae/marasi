@@ -100,7 +100,8 @@ var documentCmd = &cobra.Command{
 
 A document is a named, revisioned JSON record scoped to an explicit owner:
 OWNER_TYPE is "client" (with a client name such as marasi-app; "marasi" is
-reserved and cannot be written) or "extension" (with an installation UUID).
+reserved and cannot be written) or "extension" (with an installation UUID, or
+the package ID of an installed extension).
 Every operation enforces owner isolation and returns not_found for IDs
 belonging to another owner.
 
@@ -128,7 +129,7 @@ exist, next_cursor=<token> is written to stderr. An empty list prints nothing.
 --json prints {"items": [...], "next_cursor": ...} on stdout.`,
 	Args: cobra.ExactArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		ownerPath, err := documentOwnerPath(args[0], args[1])
+		ownerPath, err := documentOwnerPath(cmd, args[0], args[1])
 		if err != nil {
 			return err
 		}
@@ -181,7 +182,7 @@ ATTACHMENTS, UPDATED AT, and shortened BODY. An empty result prints nothing.
 --json prints {"items": [...]} on stdout.`,
 	Args: cobra.MinimumNArgs(3),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		ownerPath, err := documentOwnerPath(args[0], args[1])
+		ownerPath, err := documentOwnerPath(cmd, args[0], args[1])
 		if err != nil {
 			return err
 		}
@@ -269,7 +270,7 @@ stderr. --json prints the created document object on stdout.`,
   jq -c . scene.json | marasi document create client marasi-app --kind drawing --name "Threat Model"`,
 	Args: cobra.RangeArgs(2, 3),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		ownerPath, err := documentOwnerPath(args[0], args[1])
+		ownerPath, err := documentOwnerPath(cmd, args[0], args[1])
 		if err != nil {
 			return err
 		}
@@ -331,7 +332,7 @@ data_version, body_size, attachments, created_at, updated_at) followed by the
 compact JSON body. --json prints the full document object on stdout.`,
 	Args: cobra.ExactArgs(3),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		itemPath, _, err := documentItemPath(args[0], args[1], args[2])
+		itemPath, _, err := documentItemPath(cmd, args[0], args[1], args[2])
 		if err != nil {
 			return err
 		}
@@ -376,7 +377,7 @@ Text output prints a confirmation line with the updated revision on stderr.
   marasi document update client marasi-app "$DOC_ID" --name "Auth Flow v2" --data-version 2 --file scene.json`,
 	Args: cobra.RangeArgs(3, 4),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		itemPath, _, err := documentItemPath(args[0], args[1], args[2])
+		itemPath, _, err := documentItemPath(cmd, args[0], args[1], args[2])
 		if err != nil {
 			return err
 		}
@@ -446,7 +447,7 @@ Text output prints a confirmation line with the new revision on stderr.
 --json prints the updated document metadata object on stdout.`,
 	Args: cobra.ExactArgs(3),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		itemPath, _, err := documentItemPath(args[0], args[1], args[2])
+		itemPath, _, err := documentItemPath(cmd, args[0], args[1], args[2])
 		if err != nil {
 			return err
 		}
@@ -489,7 +490,7 @@ Text output prints a confirmation line on stderr. --json prints {"id": "..."}
 on stdout.`,
 	Args: cobra.ExactArgs(3),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		itemPath, id, err := documentItemPath(args[0], args[1], args[2])
+		itemPath, id, err := documentItemPath(cmd, args[0], args[1], args[2])
 		if err != nil {
 			return err
 		}
@@ -501,7 +502,9 @@ on stdout.`,
 	},
 }
 
-func documentOwnerPath(ownerType, ownerID string) (string, error) {
+// documentOwnerPath returns the path of an owner's documents. An extension
+// owner is an installation UUID or a package ID.
+func documentOwnerPath(cmd *cobra.Command, ownerType, ownerID string) (string, error) {
 	typed := domain.DocumentOwnerType(ownerType)
 	if typed != domain.DocumentOwnerClient && typed != domain.DocumentOwnerExtension {
 		return "", fmt.Errorf("invalid owner type %q: must be %s or %s", ownerType, domain.DocumentOwnerClient, domain.DocumentOwnerExtension)
@@ -509,15 +512,21 @@ func documentOwnerPath(ownerType, ownerID string) (string, error) {
 	if strings.TrimSpace(ownerID) == "" {
 		return "", errors.New("owner id cannot be empty")
 	}
+	if typed == domain.DocumentOwnerExtension {
+		var err error
+		if ownerID, err = resolveExtensionID(cmd, ownerID); err != nil {
+			return "", err
+		}
+	}
 	return "/documents/" + url.PathEscape(string(typed)) + "/" + url.PathEscape(ownerID), nil
 }
 
-func documentItemPath(ownerType, ownerID, rawID string) (string, string, error) {
-	ownerPath, err := documentOwnerPath(ownerType, ownerID)
+func documentItemPath(cmd *cobra.Command, ownerType, ownerID, rawID string) (string, string, error) {
+	id, err := parseServiceID(rawID)
 	if err != nil {
 		return "", "", err
 	}
-	id, err := parseServiceID(rawID)
+	ownerPath, err := documentOwnerPath(cmd, ownerType, ownerID)
 	if err != nil {
 		return "", "", err
 	}
