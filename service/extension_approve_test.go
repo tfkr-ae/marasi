@@ -90,7 +90,7 @@ func TestExtensionApproveReviewedDigest(t *testing.T) {
 		id := reviewed.ID.String()
 
 		installTestLibraryPackage(t, server, reviewedPackage("tfkr/reviewed", "2.0.0"))
-		if resp := requestControlAPI(server, http.MethodPost, "/extensions/"+id+"/update-from-library", `{}`); resp.Code != http.StatusOK {
+		if resp := requestControlAPI(server, http.MethodPost, "/extensions", `{"package_id":"tfkr/reviewed","replace":true}`); resp.Code != http.StatusOK {
 			t.Fatalf("update: %d %s", resp.Code, resp.Body.String())
 		}
 
@@ -181,7 +181,7 @@ func TestExtensionApproveReviewedDigest(t *testing.T) {
 			var wg sync.WaitGroup
 			wg.Go(func() { approveExtensionDigest(server, id, reviewed.Digest) })
 			wg.Go(func() {
-				requestControlAPI(server, http.MethodPost, "/extensions/"+id+"/update-from-library", `{}`)
+				requestControlAPI(server, http.MethodPost, "/extensions", `{"package_id":"`+packageID+`","replace":true}`)
 			})
 			wg.Wait()
 

@@ -17,4 +17,6 @@ Every other approval names the digest that was reviewed. If the package changed 
 - Approval protects against code that arrives from elsewhere, not against a client that can already reach the control listener: such a client could always approve an extension. An agent running `--watch` can give its own extension `network`.
 - `--watch` runs whatever lands in the folder, including code from a `git pull`.
 - A save that fails to load leaves the previous version running.
+- A replacement (`replace=true`) reports the permissions of the last approved version it replaced as `replaced_permissions`, so a client can mark new ones. They are kept on the instance machine, never in the project, where a shared file could forge them.
+- `POST /extensions/{id}/update-from-library` is removed, since installing a library package with `replace` does the same.
 - `POST /extensions/{id}/activate` is removed, since approving already activates, along with its option to clear saved data. Saved data stays with the project, and uninstalling is where it can be deleted.
