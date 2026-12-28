@@ -184,12 +184,12 @@ func (watch *extensionWatch) push(ctx context.Context, packed *extensions.Packed
 	if err := writeReplacement(watch.cmd, response.Body, "pushed"); err != nil {
 		return true, err
 	}
-	return true, watch.writeNewPermissions(response.Body)
+	return true, watch.writePermissions(response.Body)
 }
 
-// writeNewPermissions names the permissions that the version before the one in
-// body did not have.
-func (watch *extensionWatch) writeNewPermissions(body []byte) error {
+// writePermissions names what the version in body can do: all of it on the
+// watch's first push, then only what the version before it could not.
+func (watch *extensionWatch) writePermissions(body []byte) error {
 	var installed struct {
 		Digest              string                       `json:"digest"`
 		Permissions         []domain.ExtensionPermission `json:"permissions"`
@@ -201,6 +201,10 @@ func (watch *extensionWatch) writeNewPermissions(body []byte) error {
 	if installed.Digest == watch.pushed {
 		return nil
 	}
+	label := "new permission"
+	if watch.pushed == "" {
+		label, installed.ReplacedPermissions = "permission", nil
+	}
 	watch.pushed = installed.Digest
 	if jsonOutput {
 		return nil
@@ -209,7 +213,7 @@ func (watch *extensionWatch) writeNewPermissions(body []byte) error {
 		if slices.Contains(installed.ReplacedPermissions, permission) {
 			continue
 		}
-		if _, err := fmt.Fprintf(watch.cmd.ErrOrStderr(), "new permission: %s\n", permission); err != nil {
+		if _, err := fmt.Fprintf(watch.cmd.ErrOrStderr(), "%s: %s\n", label, permission); err != nil {
 			return err
 		}
 	}

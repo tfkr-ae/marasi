@@ -392,8 +392,9 @@ func testExtensionHotReload(t *testing.T) {
 	folder := writeExtensionFolder(t, exampleVersion(t, "1.0.0", "hooks:read", "traffic:write"))
 	watch := startExtensionWatch(t, instance.client("extension", "push", folder, "--watch"))
 	watch.waitFor(exampleExtensionID + " 1.0.0 pushed as")
-	watch.waitFor("new permission: hooks:read")
-	watch.waitFor("new permission: traffic:write")
+	if got := watch.waitFor("permission: hooks:read") + watch.waitFor("permission: traffic:write"); strings.Contains(got, "new permission") {
+		t.Fatalf("\nwanted:\nthe permissions it starts with, none called new\ngot:\n%s", got)
+	}
 	running("1.0.0")
 	instance.run("extension", "settings", "set", exampleExtensionID, "highlight=5")
 

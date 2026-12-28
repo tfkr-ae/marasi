@@ -49,8 +49,9 @@ Text output writes the installation UUID, the status, and any packing warnings
 on stderr. --json prints the full installation detail without the warnings,
 which "extension pack --json" reports. replaced_permissions lists what the last
 approved version that was replaced could do; it is absent when there is none.
---watch also prints each new permission. With --json it writes one line per
-save: the installation, or an object with error when the save was not loaded.`,
+--watch also prints the permissions it starts with, then each new one. With
+--json it writes one line per save: the installation, or an object with error
+when the save was not loaded.`,
 	Example: `  marasi extension push ./my-extension
   marasi extension approve tfkr/my-extension
   marasi extension push ./my-extension --watch`,
