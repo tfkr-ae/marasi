@@ -84,7 +84,7 @@ projects that use the package are not changed.`,
 				return err
 			}
 			payload, err := json.Marshal(struct {
-				InstallationUUID string `json:"installation_uuid"`
+				InstallationUUID string `json:"installation_id"`
 			}{InstallationUUID: id})
 			if err != nil {
 				return fmt.Errorf("encoding extension library add: %w", err)

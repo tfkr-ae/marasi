@@ -61,7 +61,7 @@ func TestExtensionLibraryAddInstalled(t *testing.T) {
 		for name, value := range headers {
 			all[name] = value
 		}
-		return requestControlAPIWithHeaders(server, http.MethodPost, "/extensions/library", fmt.Sprintf(`{"installation_uuid":%q}`, id), all)
+		return requestControlAPIWithHeaders(server, http.MethodPost, "/extensions/library", fmt.Sprintf(`{"installation_id":%q}`, id), all)
 	}
 
 	t.Run("should copy an installation's package without its documents or secrets", func(t *testing.T) {
@@ -173,8 +173,8 @@ func TestExtensionLibraryAddInstalled(t *testing.T) {
 		assertControlRefusal(t, addInstalled(server, installed.ID, map[string]string{extensionTokenHeader: "stale"}), http.StatusConflict, "extension_changed")
 		for _, request := range []string{
 			`{}`,
-			`{"installation_uuid":"nope"}`,
-			fmt.Sprintf(`{"installation_uuid":%q,"path":"/tmp/x"}`, installed.ID),
+			`{"installation_id":"nope"}`,
+			fmt.Sprintf(`{"installation_id":%q,"path":"/tmp/x"}`, installed.ID),
 		} {
 			resp := requestControlAPIWithHeaders(server, http.MethodPost, "/extensions/library", request, map[string]string{"Content-Type": "application/json"})
 			assertControlAPIError(t, resp, http.StatusBadRequest, "bad_request")
