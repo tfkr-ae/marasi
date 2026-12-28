@@ -3,13 +3,36 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"math/rand/v2"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
+
+// freePortOutsideEphemeralRange returns a free TCP port on host below the
+// ephemeral ranges of Linux (32768-60999) and macOS (49152-65535). A port 0
+// binding or an outgoing connection elsewhere on the host never takes it, so a
+// test can release it and bind it again.
+func freePortOutsideEphemeralRange(t *testing.T, host string) string {
+	t.Helper()
+	const low, span = 20000, 10000
+	start := rand.IntN(span)
+	for i := range span {
+		port := strconv.Itoa(low + (start+i)%span)
+		listener, err := net.Listen("tcp", net.JoinHostPort(host, port))
+		if err == nil {
+			listener.Close()
+			return port
+		}
+	}
+	t.Fatalf("no free port on %s from %d to %d", host, low, low+span-1)
+	return ""
+}
 
 // buildMarasiVersion returns a copy, owned by the test, of the marasi command
 // built with version set to v. Each version is built once per test process;
@@ -288,7 +311,12 @@ func TestServiceRestart(t *testing.T) {
 		cli := copyBuild(t, binary)
 		configDir := serviceConfigDir(t)
 		t.Cleanup(func() { runMarasi(cli, "--config-dir", configDir, "--instance", "work", "service", "stop") })
-		startControlAddressInstance(t, binary, configDir, "work", "127.0.0.1:0")
+		// The fallback frees both addresses before the successor binds them
+		// again, so a port the kernel picked could go to another socket on
+		// the host in between.
+		controlPort := freePortOutsideEphemeralRange(t, "127.0.0.1")
+		startControlAddressInstanceWith(t, binary, configDir, "work", net.JoinHostPort("127.0.0.1", controlPort),
+			[]string{"MARASI_PASSWORD=" + testControlPassword}, "--address", "127.0.0.1", "--port", freePortOutsideEphemeralRange(t, "127.0.0.1"))
 		socketPath := filepath.Join(configDir, "instances", "work.sock")
 		before := readInstanceStatus(t, socketPath)
 		controlAddress := *controlAddressOf(t, cli, configDir, "work")
