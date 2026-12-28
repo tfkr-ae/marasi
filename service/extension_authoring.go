@@ -20,7 +20,18 @@ type extensionContractResponse struct {
 	Hooks          []domain.ExtensionHook           `json:"hooks"`
 	ManifestSchema map[string]any                   `json:"manifest_schema"`
 	IndexSchema    map[string]any                   `json:"index_schema"`
-	LuaAPI         extensions.APIReference          `json:"lua_api"`
+	// ActionInputSchema is what a client sends to an action's Extension route, and
+	// ActionResultSchema the parts of its return value a client reads.
+	ActionInputSchema  map[string]any           `json:"action_input_schema"`
+	ActionResultSchema map[string]any           `json:"action_result_schema"`
+	ReservedEvents     []reservedExtensionEvent `json:"reserved_events"`
+	LuaAPI             extensions.APIReference  `json:"lua_api"`
+}
+
+// reservedExtensionEvent describes an Extension event name with a fixed payload.
+type reservedExtensionEvent struct {
+	Name          string         `json:"name"`
+	PayloadSchema map[string]any `json:"payload_schema"`
 }
 
 type extensionValidateJSONRequest struct {
@@ -32,13 +43,18 @@ type extensionValidateJSONRequest struct {
 func addExtensionAuthoringRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /extensions/contract", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, r, http.StatusOK, extensionContractResponse{
-			APILevel:       APILevel,
-			Permissions:    domain.ExtensionPermissionCatalog(),
-			ActionTargets:  domain.ExtensionActionTargets(),
-			Hooks:          domain.CanonicalExtensionHooks(),
-			ManifestSchema: domain.ExtensionManifestSchema(),
-			IndexSchema:    domain.ExtensionIndexSchema(),
-			LuaAPI:         extensions.Reference(),
+			APILevel:           APILevel,
+			Permissions:        domain.ExtensionPermissionCatalog(),
+			ActionTargets:      domain.ExtensionActionTargets(),
+			Hooks:              domain.CanonicalExtensionHooks(),
+			ManifestSchema:     domain.ExtensionManifestSchema(),
+			IndexSchema:        domain.ExtensionIndexSchema(),
+			ActionInputSchema:  domain.ExtensionActionInputSchema(),
+			ActionResultSchema: domain.ExtensionActionResultSchema(),
+			ReservedEvents: []reservedExtensionEvent{
+				{Name: domain.ExtensionEventNotify, PayloadSchema: domain.ExtensionNotifySchema()},
+			},
+			LuaAPI: extensions.Reference(),
 		})
 	})
 
