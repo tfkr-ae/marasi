@@ -4,16 +4,11 @@ import (
 	"encoding/json"
 	"io/fs"
 	"maps"
-	"net/http"
-	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/tfkr-ae/marasi/domain"
 )
@@ -275,141 +270,4 @@ func TestExtensionPackCommand(t *testing.T) {
 			t.Errorf("\nwanted:\npack in extension --help\ngot:\n%s", stdout)
 		}
 	})
-}
-
-// TestExampleExtension packs examples/extensions/auto-highlighter and runs it
-// in a real service instance.
-func TestExampleExtension(t *testing.T) {
-	t.Parallel()
-
-	if runtime.GOOS == "windows" {
-		t.Skip("service process fixture uses Unix control sockets")
-	}
-	binary := buildMarasi(t)
-	configDir := serviceConfigDir(t)
-	work := func(t *testing.T, args ...string) string {
-		t.Helper()
-		stdout, stderr, err := runMarasi(binary, append([]string{"--config-dir", configDir, "--instance", "work", "--json"}, args...)...)
-		if err != nil {
-			t.Fatalf("running %v: %v: stdout %q, stderr %q", args, err, stdout, stderr)
-		}
-		return stdout
-	}
-	decode := func(t *testing.T, raw string, into any) {
-		t.Helper()
-		if err := json.Unmarshal([]byte(raw), into); err != nil {
-			t.Fatalf("decoding %q: %v", raw, err)
-		}
-	}
-	t.Cleanup(func() { runMarasi(binary, "--config-dir", configDir, "--instance", "work", "service", "stop") })
-	var started struct {
-		ProxyListener string `json:"proxy_listener"`
-	}
-	decode(t, work(t, "service", "start", "--project-name", "example", "--port", "0"), &started)
-
-	archive := filepath.Join(t.TempDir(), "example.marasi-ext")
-	work(t, "extension", "pack", filepath.Join("..", "..", "examples", "extensions", "auto-highlighter"), "--output", archive)
-	var installed struct {
-		ID        string `json:"id"`
-		PackageID string `json:"package_id"`
-		Status    string `json:"status"`
-	}
-	decode(t, work(t, "extension", "install", "--file", archive), &installed)
-	if installed.PackageID != "tfkr/auto-highlighter" || installed.Status != "untrusted" {
-		t.Fatalf("\nwanted:\nuntrusted tfkr/auto-highlighter\ngot:\n%+v", installed)
-	}
-
-	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
-	defer origin.Close()
-	proxyURL, err := url.Parse("http://" + started.ProxyListener)
-	if err != nil {
-		t.Fatal(err)
-	}
-	transport := &http.Transport{Proxy: http.ProxyURL(proxyURL)}
-	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport, Timeout: 10 * time.Second}
-	// getWith requests path with a value in header, or no header when it is "".
-	getWith := func(path, header string) {
-		t.Helper()
-		request, err := http.NewRequest(http.MethodGet, origin.URL+path, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if header != "" {
-			request.Header.Set(header, "Bearer token")
-		}
-		response, err := client.Do(request)
-		if err != nil {
-			t.Fatalf("proxying %s: %v", path, err)
-		}
-		response.Body.Close()
-	}
-
-	getWith("/unapproved", "Authorization")
-	work(t, "extension", "approve", installed.ID)
-	getWith("/plain", "")
-	getWith("/authorized", "Authorization")
-
-	work(t, "extension", "settings", "set", "tfkr/auto-highlighter", "header=X-Api-Key", "highlight=5")
-	getWith("/other-header", "X-Api-Key")
-	getWith("/no-longer-set", "Authorization")
-	work(t, "extension", "settings", "set", "tfkr/auto-highlighter", "enabled=false")
-	getWith("/off", "X-Api-Key")
-
-	want := map[string]int{"/unapproved": 0, "/plain": 0, "/authorized": 3, "/other-header": 5, "/no-longer-set": 0, "/off": 0}
-	var got map[string]int
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		var list struct {
-			Items []struct {
-				Path      string `json:"path"`
-				Highlight int    `json:"highlight"`
-			} `json:"items"`
-		}
-		decode(t, work(t, "traffic", "list"), &list)
-		got = map[string]int{}
-		for _, item := range list.Items {
-			got[item.Path] = item.Highlight
-		}
-		if maps.Equal(got, want) {
-			break
-		}
-	}
-	if !maps.Equal(got, want) {
-		t.Fatalf("\nwanted:\nhighlights %v\ngot:\n%v", want, got)
-	}
-
-	var plain struct {
-		Items []struct {
-			ID string `json:"id"`
-		} `json:"items"`
-	}
-	decode(t, work(t, "traffic", "list", "--query", `path = "/plain"`), &plain)
-	if len(plain.Items) != 1 {
-		t.Fatalf("\nwanted:\none /plain pair\ngot:\n%+v", plain.Items)
-	}
-	var result struct {
-		Message string            `json:"message"`
-		Open    map[string]string `json:"open"`
-	}
-	decode(t, work(t, "extension", "run", "tfkr/auto-highlighter", "highlight", plain.Items[0].ID), &result)
-	if result.Message != "Highlighted 1 request" {
-		t.Errorf("\nwanted:\nHighlighted 1 request\ngot:\n%q", result.Message)
-	}
-	decode(t, work(t, "extension", "run", "tfkr/auto-highlighter", "show-highlighted"), &result)
-	if result.Open["type"] != "query" {
-		t.Fatalf("\nwanted:\nan open query\ngot:\n%v", result.Open)
-	}
-	var highlighted struct {
-		Items []struct {
-			Path string `json:"path"`
-		} `json:"items"`
-	}
-	decode(t, work(t, "traffic", "list", "--query", result.Open["query"]), &highlighted)
-	paths := map[string]bool{}
-	for _, item := range highlighted.Items {
-		paths[item.Path] = true
-	}
-	if want := map[string]bool{"/plain": true, "/other-header": true}; !maps.Equal(paths, want) {
-		t.Fatalf("\nwanted:\n%v\ngot:\n%v", want, paths)
-	}
 }

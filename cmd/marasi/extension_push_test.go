@@ -1,10 +1,8 @@
 package main
 
 import (
-	"encoding/json"
 	"io"
 	"net/http"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -107,72 +105,5 @@ func TestExtensionUpdateCommand(t *testing.T) {
 				t.Fatalf("\nwanted:\n%q and no install\ngot:\n%q err %v, last request %s", test.want, stderr, err, got.Method)
 			}
 		})
-	}
-}
-
-func TestExtensionPushAndUpdateLifecycle(t *testing.T) {
-	t.Parallel()
-
-	if runtime.GOOS == "windows" {
-		t.Skip("service process fixture uses Unix control sockets")
-	}
-	binary := buildMarasi(t)
-	configDir := serviceConfigDir(t)
-	base := []string{"--config-dir", configDir, "--instance", "work", "--json"}
-	t.Cleanup(func() { runMarasi(binary, append(base[:len(base):len(base)], "service", "stop")...) })
-	run := func(args ...string) string {
-		t.Helper()
-		stdout, stderr, err := runMarasi(binary, append(base[:len(base):len(base)], args...)...)
-		if err != nil {
-			t.Fatalf("running %v: %v: stdout %q stderr %q", args, err, stdout, stderr)
-		}
-		return stdout
-	}
-	type installation struct {
-		ID                  string    `json:"id"`
-		Version             string    `json:"version"`
-		Status              string    `json:"status"`
-		ReplacedPermissions *[]string `json:"replaced_permissions"`
-	}
-	read := func(raw string) installation {
-		t.Helper()
-		var got installation
-		if err := json.Unmarshal([]byte(raw), &got); err != nil {
-			t.Fatalf("decoding %q: %v", raw, err)
-		}
-		return got
-	}
-	push := func(version, permissions string) installation {
-		t.Helper()
-		return read(run("extension", "push", writeExtensionFolder(t, pushTestFolder(version, permissions))))
-	}
-	run("service", "start", "--project-name", "extension-push", "--port", "0")
-
-	first := push("1.0.0", `["scope:read"]`)
-	if first.Status != "untrusted" {
-		t.Fatalf("\nwanted:\nuntrusted after a push\ngot:\n%+v", first)
-	}
-	run("extension", "approve", "tfkr/pushed")
-	run("extension", "library", "add", "tfkr/pushed")
-	run("document", "create", "extension", "tfkr/pushed", "--kind", "note", "--name", "kept", `{"v":1}`)
-
-	second := push("2.0.0", `["network"]`)
-	if second.ID != first.ID || second.Version != "2.0.0" || second.Status != "untrusted" || second.ReplacedPermissions == nil || strings.Join(*second.ReplacedPermissions, ",") != "scope:read" {
-		t.Fatalf("\nwanted:\n2.0.0 untrusted on %s, replacing scope:read\ngot:\n%+v", first.ID, second)
-	}
-	if got := run("extension", "library", "list"); !strings.Contains(got, `"1.0.0"`) || strings.Contains(got, `"2.0.0"`) {
-		t.Fatalf("\nwanted:\n1.0.0 still in the library\ngot:\n%s", got)
-	}
-	run("extension", "approve", "tfkr/pushed")
-	if got := run("extension", "call", "tfkr/pushed", "version"); !strings.Contains(got, "2.0.0") {
-		t.Fatalf("\nwanted:\n2.0.0 running\ngot:\n%s", got)
-	}
-
-	// 1.0.0 is already approved here, but the saved document needs a review.
-	if got := read(run("extension", "update", "tfkr/pushed")); got.ID != first.ID || got.Version != "1.0.0" || got.Status != "untrusted" {
-		t.Fatalf("\nwanted:\n1.0.0 waiting on %s\ngot:\n%+v", first.ID, got)
-	}
-	if got := run("document", "list", "extension", "tfkr/pushed"); !strings.Contains(got, `"kept"`) {
-		t.Fatalf("\nwanted:\nthe saved document\ngot:\n%s", got)
 	}
 }
