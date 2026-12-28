@@ -445,13 +445,18 @@ func (extension *Runtime) PreparePackage(ctx context.Context, proxy ProxyService
 // and state atomically. If module evaluation, parity checks, or commit fails,
 // the previous working VM generation and state remain untouched.
 func (extension *Runtime) ReloadPackage(ctx context.Context, spec PackageSpec, commit func() error) error {
-	extension.reloadMu.Lock()
-	defer extension.reloadMu.Unlock()
-
 	extension.Mu.Lock()
 	proxy := extension.service
 	options := extension.options
 	extension.Mu.Unlock()
+	return extension.SwapPackage(ctx, proxy, options, spec, commit)
+}
+
+// SwapPackage is ReloadPackage with the proxy and options to build the new
+// generation with. The runtime may have no generation loaded yet.
+func (extension *Runtime) SwapPackage(ctx context.Context, proxy ProxyService, options []func(*Runtime) error, spec PackageSpec, commit func() error) error {
+	extension.reloadMu.Lock()
+	defer extension.reloadMu.Unlock()
 
 	nextGen, err := extension.buildPackageGenerationLocked(ctx, proxy, spec)
 	if err != nil {
@@ -465,6 +470,8 @@ func (extension *Runtime) ReloadPackage(ctx context.Context, spec PackageSpec, c
 	}
 
 	extension.Mu.Lock()
+	extension.service = proxy
+	extension.options = options
 	extension.logsMu.Lock()
 	prevOnLog, prevOnEmit := extension.OnLog, extension.OnEmit
 	extension.OnLog = nil

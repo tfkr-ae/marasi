@@ -400,8 +400,15 @@ func parseExtensionInstall(w http.ResponseWriter, r *http.Request, projects *Pro
 	if install.replace, err = parseBoolQuery(r, "replace"); err != nil {
 		return extensionInstall{}, err
 	}
+	if install.approve, err = parseBoolQuery(r, "approve"); err != nil {
+		return extensionInstall{}, err
+	}
 	if err := readInstallPackage(w, r, projects, &install); err != nil {
 		return extensionInstall{}, err
+	}
+	// Saved data that is brought back always waits for a review.
+	if install.approve && install.reattachFrom != uuid.Nil {
+		return extensionInstall{}, errInvalidExtensionRequest
 	}
 	// Replacing keeps the installed copy's data, so there is nothing to reattach.
 	if install.replace && install.reattachFrom != uuid.Nil {
@@ -462,6 +469,10 @@ func parseReattachFromQuery(r *http.Request) (uuid.UUID, error) {
 }
 
 func readLibraryInstallPackage(w http.ResponseWriter, r *http.Request, projects *ProjectLifecycle, install *extensionInstall) error {
+	// Only an uploaded package can carry its own approval.
+	if install.approve {
+		return errInvalidExtensionRequest
+	}
 	var req extensionInstallJSONRequest
 	if err := decodeStrictBoundedJSON(w, r, extensionLibraryJSONMaxBytes, &req); err != nil {
 		return errInvalidExtensionLibraryRequest

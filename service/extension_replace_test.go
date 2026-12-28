@@ -18,6 +18,7 @@ type replacedExtensionDTO struct {
 	extLifecycleDetailDTO
 	// ReplacedPermissions is nil when the field is absent.
 	ReplacedPermissions *[]string `json:"replaced_permissions"`
+	GrantedPermissions  []string  `json:"granted_permissions"`
 }
 
 func uploadReplacement(t *testing.T, server *Server, files map[string]string) *httptest.ResponseRecorder {
