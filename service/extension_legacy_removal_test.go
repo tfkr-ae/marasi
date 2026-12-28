@@ -86,7 +86,7 @@ func TestLegacyExtensionRoutesReturn404AndAPILevelStays1(t *testing.T) {
 		}
 		var installed extensionInstallationDetail
 		decodeResponse(t, inst, &installed)
-		if app := requestControlAPI(server, http.MethodPost, "/extensions/"+installed.ID.String()+"/approve", `{}`); app.Code != http.StatusOK {
+		if app := approveInstalledExtension(server, installed.ID.String()); app.Code != http.StatusOK {
 			t.Fatalf("approve probe: %d %s", app.Code, app.Body.String())
 		}
 

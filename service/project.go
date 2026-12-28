@@ -48,6 +48,10 @@ type openProject struct {
 	path      string
 	projectID uuid.UUID
 	resources marasi.ProjectResources
+	// packageMu serializes installing, approving, enabling, replacing and
+	// uninstalling extension packages, so the digest an approval checks is the
+	// one it records and loads. Take it before extensionsMu and fingerprintMu.
+	packageMu sync.Mutex
 	// extensionsMu guards resources.Extensions and extStates, which change when
 	// an extension is added, updated, approved, revoked, or removed.
 	extensionsMu sync.Mutex

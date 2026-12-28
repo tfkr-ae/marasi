@@ -62,10 +62,6 @@ type ExtensionRepository interface {
 	// installation id.
 	GetExtensionImportedDataSummary(ctx context.Context, id uuid.UUID) (ExtensionImportedDataSummary, error)
 
-	// ClearExtensionData atomically deletes all Documents (cascading
-	// attachments) owned by ('extension', id) for installation id.
-	ClearExtensionData(id uuid.UUID) error
-
 	// MarkExtensionRemoved atomically removes all extension_files, clears
 	// package code/manifest/index, disables the row, and marks state = 'removed'
 	// while preserving id, package_id, name, and owned Documents.

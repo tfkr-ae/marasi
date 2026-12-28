@@ -252,7 +252,7 @@ func TestPhase2ReviewRegressions(t *testing.T) {
 		}
 		var installed extensionInstallationDetail
 		decodeResponse(t, instRes, &installed)
-		if resp := requestControlAPI(server, http.MethodPost, "/extensions/"+installed.ID.String()+"/approve", `{}`); resp.Code != http.StatusOK {
+		if resp := approveInstalledExtension(server, installed.ID.String()); resp.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200 approve\ngot:\n%d %s", resp.Code, resp.Body.String())
 		}
 
@@ -276,7 +276,7 @@ func TestPhase2ReviewRegressions(t *testing.T) {
 				}
 				_ = requestControlAPIBytes(server, http.MethodPost, "/extensions/library", z, map[string]string{"Content-Type": "application/zip"})
 				_ = requestControlAPI(server, http.MethodPost, "/extensions/"+installed.ID.String()+"/update-from-library", `{}`)
-				_ = requestControlAPI(server, http.MethodPost, "/extensions/"+installed.ID.String()+"/approve", `{}`)
+				_ = approveInstalledExtension(server, installed.ID.String())
 			}
 			close(stop)
 		}()
