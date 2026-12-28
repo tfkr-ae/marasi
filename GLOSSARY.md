@@ -24,7 +24,7 @@ A JSON value that a client stores in a project under its own client name and a k
 _Avoid_: preference, config, app settings
 
 **Document**:
-A named, revisioned JSON record stored in the open project under an owner (a client or an extension) and an immutable kind, with optional document attachments. Marasi keeps it without reading its body.
+A named, revisioned JSON record stored in the open project under an owner (a client or an extension) and an immutable kind, with optional document attachments. Marasi keeps it without reading its body, except for the one that holds an extension's Extension settings.
 _Avoid_: tool document, client setting (which is an unversioned key-value setting with no events)
 
 **Document attachment**:

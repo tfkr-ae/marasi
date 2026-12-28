@@ -365,6 +365,14 @@ func (lifecycle *ProjectLifecycle) evaluateAndLoadExtension(
 		return st, nil
 	}
 
+	if runtime != nil && st.Manifest != nil && len(st.Manifest.Settings) > 0 {
+		_, saved, err := readExtensionSettings(ctx, repo, ext.ID)
+		if err != nil {
+			return nil, err
+		}
+		runtime.SetSavedSettings(saved)
+	}
+
 	// Step 6: Load Dual-VM(s) for enabled packaged extensions.
 	if runtime != nil && !runtime.HasPackageGeneration() {
 		var libFiles map[string][]byte
@@ -384,6 +392,10 @@ func (lifecycle *ProjectLifecycle) evaluateAndLoadExtension(
 		if pkgID == "" && ext.PackageID != nil {
 			pkgID = *ext.PackageID
 		}
+		var declaredSettings domain.ExtensionSettings
+		if st.Manifest != nil {
+			declaredSettings = st.Manifest.Settings
+		}
 		var declaredSecrets []string
 		if st.Manifest != nil && len(st.Manifest.Secrets) > 0 {
 			declaredSecrets = make([]string, len(st.Manifest.Secrets))
@@ -400,6 +412,7 @@ func (lifecycle *ProjectLifecycle) evaluateAndLoadExtension(
 			Permissions:        st.Permissions,
 			GrantedPermissions: st.GrantedPermissions,
 			DeclaredSecrets:    declaredSecrets,
+			Settings:           declaredSettings,
 		}
 		runtime.SetParentExecutionContext(lifecycle.executionContext)
 		stop := context.AfterFunc(ctx, runtime.Cancel)
@@ -609,13 +622,18 @@ func (lifecycle *ProjectLifecycle) installPackageIntoProject(ctx context.Context
 type extensionApproval struct {
 	// Digest is the reviewed package digest.
 	Digest string `json:"digest"`
+	// Settings are Extension setting values to save over the ones already
+	// saved. The extension reads them from its first run.
+	Settings map[string]any `json:"settings"`
 }
 
 // approveExtension approves installation id for the open project and loads its
 // VM when enabled. It covers a digest new to this instance machine, one trusted
 // elsewhere but not activated here, and project data that changed outside
 // Marasi. It refuses with errExtensionPackageChanged, approving nothing, when
-// the installed package is not the reviewed one. It never changes project data.
+// the installed package is not the reviewed one, and with
+// domain.ErrInvalidExtensionSettings when a setting value is not valid. It
+// changes no project data except the settings it is given.
 // The caller holds project admission.
 func (lifecycle *ProjectLifecycle) approveExtension(ctx context.Context, id uuid.UUID, approval extensionApproval) (*domain.Extension, extensionEvalState, error) {
 	project := lifecycle.openProject()
@@ -646,6 +664,9 @@ func (lifecycle *ProjectLifecycle) approveExtension(ctx context.Context, id uuid
 
 	store, err := lifecycle.localStore.get(ctx)
 	if err != nil {
+		return nil, extensionEvalState{}, err
+	}
+	if err := lifecycle.saveApprovedSettings(ctx, project, id, ident.manifest.Settings, approval.Settings); err != nil {
 		return nil, extensionEvalState{}, err
 	}
 	if err := lifecycle.recordExtensionApproval(ctx, project, store, id, ident); err != nil {
@@ -1049,6 +1070,10 @@ func writeExtensionError(w http.ResponseWriter, r *http.Request, err error) {
 		writeRefusal(w, r, http.StatusBadRequest, "invalid_package_digest", err.Error())
 	case errors.Is(err, domain.ErrInvalidPackageID):
 		writeRefusal(w, r, http.StatusBadRequest, "invalid_package_id", err.Error())
+	case errors.Is(err, domain.ErrInvalidExtensionSettings):
+		writeRefusal(w, r, http.StatusBadRequest, "invalid_extension_settings", err.Error())
+	case errors.Is(err, domain.ErrDocumentTooLarge):
+		writeRefusal(w, r, http.StatusRequestEntityTooLarge, "document_too_large", err.Error())
 	case errors.Is(err, domain.ErrInvalidSecretKey):
 		writeRefusal(w, r, http.StatusBadRequest, "invalid_secret_key", err.Error())
 	case errors.Is(err, localstore.ErrInvalidSecretValue):

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -27,6 +28,7 @@ var (
 	extensionRemoveDeleteData    bool
 	extensionCallInput           string
 	extensionCallFile            string
+	extensionApproveSet          []string
 )
 
 func init() {
@@ -35,6 +37,8 @@ func init() {
 	extensionInstallCmd.Flags().StringVar(&extensionInstallReattachFrom, "reattach-from", "", "Installation UUID of the removed copy whose owned documents to reattach. A package ID is not accepted, because several removed copies can share one")
 
 	extensionRemoveCmd.Flags().BoolVar(&extensionRemoveDeleteData, "delete-data", false, "Also delete owned project documents and attachments instead of keeping a dormant record")
+
+	extensionApproveCmd.Flags().StringArrayVar(&extensionApproveSet, "set", nil, "Save the setting KEY=VALUE before the extension starts. Repeat it for more settings")
 
 	extensionCallCmd.Flags().StringVar(&extensionCallInput, "input", "", "JSON input value passed to ROUTE (defaults to {})")
 	extensionCallCmd.Flags().StringVar(&extensionCallFile, "file", "", "Read the JSON input value from a file")
@@ -98,7 +102,8 @@ extension installation (GET /extensions/{uuid}).
 
 When the extension library has the same package, differs_from_library says
 whether its bytes differ from the project's copy, and library_version and
-library_digest name the library's.`,
+library_digest name the library's. --json also has the current value of every
+setting; "extension settings get" prints them.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		path, err := extensionPath(cmd, args[0], "")
@@ -216,13 +221,18 @@ var extensionApproveCmd = &cobra.Command{
 	Use:   "approve EXTENSION",
 	Short: "Show what an extension can do, then approve and start it",
 	Long: `Read the installed extension (GET /extensions/{uuid}), show its version, package
-digest and permissions on stderr, with a warning if it can send project data
-outside Marasi, then approve that digest (POST /extensions/{uuid}/approve).
+digest, permissions and settings on stderr, with a warning if it can send project
+data outside Marasi, then approve that digest (POST /extensions/{uuid}/approve).
 
 There is no confirmation step: to review without approving, use
 "extension get EXTENSION". Approving trusts the digest and its permissions on this
 instance machine, accepts the saved data the project has for the extension, and
 starts it if it is enabled. It never deletes saved data.
+
+Settings are shown with the values the extension will start with, and the
+default beside each one that differs, since values can come with a shared
+project. --set KEY=VALUE changes one in the same request. If a value does not
+fit the setting, nothing is saved or approved.
 
 If the installed package changes in between, the approval is refused with
 extension_changed (409) and nothing is approved. With --json, only the approved
@@ -237,14 +247,20 @@ installation is printed, including its digest and permissions.`,
 		if err != nil {
 			return err
 		}
+		values, err := review.settings.parse(extensionApproveSet)
+		if err != nil {
+			return err
+		}
+		maps.Copy(review.settings.Current, values)
 		if !jsonOutput {
 			if err := review.write(cmd.ErrOrStderr()); err != nil {
 				return err
 			}
 		}
 		payload, err := json.Marshal(struct {
-			Digest string `json:"digest"`
-		}{Digest: review.Digest})
+			Digest   string         `json:"digest"`
+			Settings map[string]any `json:"settings,omitempty"`
+		}{Digest: review.Digest, Settings: values})
 		if err != nil {
 			return fmt.Errorf("encoding extension approval: %w", err)
 		}
@@ -274,6 +290,7 @@ type extensionReview struct {
 	Version     string                       `json:"version"`
 	Digest      string                       `json:"digest"`
 	Permissions []domain.ExtensionPermission `json:"permissions"`
+	settings    installedSettings
 }
 
 // readExtensionReview reads the installation at path, refusing one that has no
@@ -294,6 +311,11 @@ func readExtensionReview(cmd *cobra.Command, path string) (extensionReview, erro
 	if installed.Digest == "" {
 		return extensionReview{}, fmt.Errorf("approving extension: no package to approve (%s)", cmp.Or(installed.ErrorCode, installed.Status, "no digest"))
 	}
+	settings, err := decodeInstalledSettings(body)
+	if err != nil {
+		return extensionReview{}, err
+	}
+	installed.settings = settings
 	return installed.extensionReview, nil
 }
 
@@ -325,6 +347,17 @@ func (review extensionReview) write(w io.Writer) error {
 	}
 	if canSendData {
 		b.WriteString("warning: can send project data outside Marasi\n")
+	}
+	if len(review.settings.Declared) > 0 {
+		b.WriteString("settings:\n")
+	}
+	for _, setting := range review.settings.Declared {
+		value := review.settings.Current[setting.Key]
+		fmt.Fprintf(&b, "  %s: %s", setting.Key, formatSettingValue(value))
+		if value != setting.Default {
+			fmt.Fprintf(&b, " (default %s)", formatSettingValue(setting.Default))
+		}
+		b.WriteString("\n")
 	}
 	_, err := io.WriteString(w, b.String())
 	return err

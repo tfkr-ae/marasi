@@ -112,6 +112,7 @@ type PackageSpec struct {
 	Permissions        []domain.ExtensionPermission
 	GrantedPermissions []domain.ExtensionPermission
 	DeclaredSecrets    []string
+	Settings           domain.ExtensionSettings
 }
 
 // ExecutionContext holds the Go-owned identity, permissions, VM kind, and
@@ -266,6 +267,7 @@ type vmGeneration struct {
 	packageID       string
 	grantedPerms    map[domain.ExtensionPermission]bool
 	declaredSecrets map[string]bool
+	settings        domain.ExtensionSettings
 	ctx             context.Context
 	cancel          context.CancelFunc
 	hooksVM         *vmInstance
@@ -635,6 +637,7 @@ func (extension *Runtime) buildPackageGenerationLocked(ctx context.Context, prox
 		packageID:       pkgID,
 		grantedPerms:    granted,
 		declaredSecrets: declaredSecrets,
+		settings:        spec.Settings,
 		ctx:             genCtx,
 		cancel:          genCancel,
 		hooksExports:    hooksExports,

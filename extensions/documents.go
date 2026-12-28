@@ -389,6 +389,7 @@ func RegisterDocumentsType(extension *Runtime, proxy ProxyService) {
 				provider, repo := resolveDocumentProvider(l, handle.proxy)
 				owner := currentDocumentOwner(l, extension)
 				kind := lua.CheckString(l, 2)
+				refuseSettingsKind(l, kind)
 				lua.CheckType(l, 3, lua.TypeTable)
 
 				var (
@@ -470,6 +471,7 @@ func RegisterDocumentsType(extension *Runtime, proxy ProxyService) {
 				provider, repo := resolveDocumentProvider(l, handle.proxy)
 				owner := currentDocumentOwner(l, extension)
 				id := parseLuaUUIDArg(l, 2, "document")
+				refuseSettingsDocument(l, extension, repo, owner, id)
 				lua.CheckType(l, 3, lua.TypeTable)
 
 				var (
@@ -550,6 +552,7 @@ func RegisterDocumentsType(extension *Runtime, proxy ProxyService) {
 				provider, repo := resolveDocumentProvider(l, handle.proxy)
 				owner := currentDocumentOwner(l, extension)
 				id := parseLuaUUIDArg(l, 2, "document")
+				refuseSettingsDocument(l, extension, repo, owner, id)
 				name := lua.CheckString(l, 3)
 
 				var ifMatch *int64
@@ -611,6 +614,7 @@ func RegisterDocumentsType(extension *Runtime, proxy ProxyService) {
 				provider, repo := resolveDocumentProvider(l, handle.proxy)
 				owner := currentDocumentOwner(l, extension)
 				id := parseLuaUUIDArg(l, 2, "document")
+				refuseSettingsDocument(l, extension, repo, owner, id)
 
 				meta, err := repo.DeleteDocument(owner, id)
 				if err != nil {
@@ -687,6 +691,7 @@ func RegisterDocumentsType(extension *Runtime, proxy ProxyService) {
 				provider, repo := resolveDocumentProvider(l, handle.proxy)
 				owner := currentDocumentOwner(l, extension)
 				docID := parseLuaUUIDArg(l, 2, "document")
+				refuseSettingsDocument(l, extension, repo, owner, docID)
 				lua.CheckType(l, 3, lua.TypeTable)
 
 				var (
@@ -774,6 +779,7 @@ func RegisterDocumentsType(extension *Runtime, proxy ProxyService) {
 				provider, repo := resolveDocumentProvider(l, handle.proxy)
 				owner := currentDocumentOwner(l, extension)
 				docID := parseLuaUUIDArg(l, 2, "document")
+				refuseSettingsDocument(l, extension, repo, owner, docID)
 				attID := parseLuaUUIDArg(l, 3, "attachment")
 
 				deleted, err := repo.DeleteDocumentAttachment(owner, docID, attID)

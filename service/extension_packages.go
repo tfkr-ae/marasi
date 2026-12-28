@@ -85,6 +85,8 @@ type extensionInstallationDetail struct {
 	Manifest     *domain.ExtensionManifest            `json:"manifest,omitempty"`
 	Index        *domain.ExtensionIndex               `json:"index,omitempty"`
 	ImportedData *domain.ExtensionImportedDataSummary `json:"imported_data,omitempty"`
+	// Settings is the current value of every declared Extension setting.
+	Settings map[string]any `json:"settings,omitempty"`
 }
 
 type extensionTrustListResponse struct {
@@ -177,7 +179,7 @@ func addExtensionPackageRoutes(mux routeMux, raw *http.ServeMux, projects *Proje
 		if !ok {
 			return
 		}
-		approval, err := decodeExtensionApproval(w, r)
+		approval, err := decodeExtensionApproval(w, r, documentRequestMaxBytes(proxy.DocumentLimits().MaxBodyBytes))
 		if err != nil {
 			writeExtensionError(w, r, err)
 			return
@@ -507,9 +509,11 @@ func parseProjectInstallJSON(w http.ResponseWriter, r *http.Request, projects *P
 	return pkg, reattachFrom, err
 }
 
-func decodeExtensionApproval(w http.ResponseWriter, r *http.Request) (extensionApproval, error) {
+// decodeExtensionApproval reads an approval of at most maxBytes, which has to
+// leave room for text settings.
+func decodeExtensionApproval(w http.ResponseWriter, r *http.Request, maxBytes int64) (extensionApproval, error) {
 	var approval extensionApproval
-	if err := decodeStrictBoundedJSON(w, r, extensionLibraryJSONMaxBytes, &approval); err != nil {
+	if err := decodeStrictBoundedJSON(w, r, maxBytes, &approval); err != nil {
 		return extensionApproval{}, errInvalidExtensionRequest
 	}
 	if err := domain.ValidatePackageDigest(approval.Digest); err != nil {
@@ -587,6 +591,15 @@ func buildExtensionInstallationDetailWithData(ctx context.Context, proxy *marasi
 			}
 			detail.ImportedData = &summary
 		}
+	}
+	if detail.Manifest != nil && len(detail.Manifest.Settings) > 0 && proxy != nil {
+		var saved map[string]any
+		if repo, err := proxy.GetDocumentRepo(); err == nil {
+			if _, saved, err = readExtensionSettings(ctx, repo, ext.ID); err != nil {
+				return extensionInstallationDetail{}, err
+			}
+		}
+		detail.Settings = detail.Manifest.Settings.Current(saved)
 	}
 	return detail, nil
 }

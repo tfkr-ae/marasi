@@ -6,8 +6,9 @@ Users inspect, install, approve, call, enable, disable, and remove packaged Lua 
 
 - List installed extensions with `extension list` (`GET /extensions`).
 - Install a packaged extension (`.marasi-ext` zip archive via `--file` or piped stdin, or from the local library via `--package-id`) with `extension install` (`POST /extensions`), optionally reattaching dormant data with `--reattach-from`.
-- Review and approve an installed extension with `extension approve UUID`: it prints the version, digest, permissions and any data warning on stderr, then sends that digest (`POST /extensions/{id}/approve`).
+- Review and approve an installed extension with `extension approve UUID`: it prints the version, digest, permissions, any data warning and settings on stderr, then sends that digest and any `--set KEY=VALUE` (`POST /extensions/{id}/approve`).
 - Read one extension's metadata, trust status, permissions, manifest, and index with `extension get UUID` (`GET /extensions/{id}`).
+- Read and change the settings an extension declares with `extension settings get EXTENSION [KEY]` and `extension settings set EXTENSION [KEY=VALUE...] [--reset KEY]`. They live in one `marasi.settings` document, and a running extension reads a change without a reload.
 - Read the bounded in-memory log ring buffer (print output and hook/route Lua runtime errors) with `extension logs UUID` (`GET /extensions/{id}/logs`).
 - Follow live-only `extension.log` and `extension.event` notifications with `events`.
 - Invoke an exported `routes.lua` handler with `extension call UUID ROUTE` (`POST /extensions/{id}/fn/{route}`), passing JSON via `--input`, `--file`, or piped stdin (default `{}`).

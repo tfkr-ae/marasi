@@ -27,6 +27,7 @@ func TestExtensionAPICommand(t *testing.T) {
 			"documents",
 			"state",
 			"secrets",
+			"settings",
 			"traffic",
 			"logbook",
 			"launchpad",
