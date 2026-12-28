@@ -271,7 +271,7 @@ func openProjectToken(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("decoding service status: %w", err)
 	}
 	if status.ProjectToken == "" {
-		return "", errors.New("the instance reports no project token; update it to use --watch")
+		return "", errors.New("the instance reports no project token; update marasi on the instance machine")
 	}
 	return status.ProjectToken, nil
 }

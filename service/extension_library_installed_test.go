@@ -39,9 +39,7 @@ func TestExtensionLibraryAddInstalled(t *testing.T) {
 	installArchive := func(t *testing.T, server *Server, archive []byte) installation {
 		t.Helper()
 		resp := requestControlAPIBytes(server, http.MethodPost, "/extensions", archive, map[string]string{"Content-Type": "application/zip"})
-		if resp.Code != http.StatusOK {
-			t.Fatalf("installing extension: %d %s", resp.Code, resp.Body.String())
-		}
+		requireStatus(t, resp, http.StatusOK)
 		var installed installation
 		decodeResponse(t, resp, &installed)
 		return installed
@@ -49,9 +47,7 @@ func TestExtensionLibraryAddInstalled(t *testing.T) {
 	getInstallation := func(t *testing.T, server *Server, id uuid.UUID) installation {
 		t.Helper()
 		resp := requestControlAPI(server, http.MethodGet, "/extensions/"+id.String(), "")
-		if resp.Code != http.StatusOK {
-			t.Fatalf("getting extension: %d %s", resp.Code, resp.Body.String())
-		}
+		requireStatus(t, resp, http.StatusOK)
 		var got installation
 		decodeResponse(t, resp, &got)
 		return got
@@ -67,9 +63,7 @@ func TestExtensionLibraryAddInstalled(t *testing.T) {
 	t.Run("should copy an installation's package without its documents or secrets", func(t *testing.T) {
 		server, lifecycle, configDir, _ := newProjectOpenServer(t)
 		installed := installArchive(t, server, buildExtensionZip(t, toolkitPackageFiles("1.0.0")))
-		if resp := requestControlAPI(server, http.MethodPost, "/documents/extension/"+installed.ID.String(), `{"kind":"note","name":"client-data","body":{"v":1}}`); resp.Code != http.StatusOK {
-			t.Fatalf("creating document: %d %s", resp.Code, resp.Body.String())
-		}
+		requireStatus(t, requestControlAPI(server, http.MethodPost, "/documents/extension/"+installed.ID.String(), `{"kind":"note","name":"client-data","body":{"v":1}}`), http.StatusOK)
 
 		if resp := addInstalled(server, installed.ID, nil); resp.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", resp.Code, resp.Body.String())
@@ -104,9 +98,7 @@ func TestExtensionLibraryAddInstalled(t *testing.T) {
 			t.Fatal(err)
 		}
 		resp := requestControlAPI(server, http.MethodPost, "/extensions", `{"package_id":"tfkr/toolkit"}`)
-		if resp.Code != http.StatusOK {
-			t.Fatalf("installing from library: %d %s", resp.Code, resp.Body.String())
-		}
+		requireStatus(t, resp, http.StatusOK)
 		var copied extensionInstallationDetail
 		decodeResponse(t, resp, &copied)
 		if copied.Digest != installed.Digest || copied.ImportedData == nil || copied.ImportedData.DocumentCount != 0 {
@@ -122,9 +114,7 @@ func TestExtensionLibraryAddInstalled(t *testing.T) {
 		}
 		for _, version := range []string{"1.0.0", "3.0.0"} {
 			resp := requestControlAPIBytes(server, http.MethodPost, "/extensions/library", buildExtensionZip(t, toolkitPackageFiles(version)), nil)
-			if resp.Code != http.StatusOK {
-				t.Fatalf("adding %s: %d %s", version, resp.Code, resp.Body.String())
-			}
+			requireStatus(t, resp, http.StatusOK)
 			var entry localstore.LibraryPackage
 			decodeResponse(t, resp, &entry)
 			got := getInstallation(t, server, installed.ID)
@@ -145,15 +135,11 @@ func TestExtensionLibraryAddInstalled(t *testing.T) {
 	t.Run("should leave the project's copy installed and running when the library's copy is removed", func(t *testing.T) {
 		server, _, _, _ := newProjectOpenServer(t)
 		installed := installArchive(t, server, buildExtensionZip(t, toolkitPackageFiles("1.0.0")))
-		if resp := approveInstalledExtension(server, installed.ID.String()); resp.Code != http.StatusOK {
-			t.Fatalf("approving: %d %s", resp.Code, resp.Body.String())
-		}
+		requireStatus(t, approveInstalledExtension(server, installed.ID.String()), http.StatusOK)
 		if resp := addInstalled(server, installed.ID, nil); resp.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", resp.Code, resp.Body.String())
 		}
-		if resp := requestControlAPI(server, http.MethodDelete, "/extensions/library/tfkr/toolkit", ""); resp.Code != http.StatusOK {
-			t.Fatalf("removing from library: %d %s", resp.Code, resp.Body.String())
-		}
+		requireStatus(t, requestControlAPI(server, http.MethodDelete, "/extensions/library/tfkr/toolkit", ""), http.StatusOK)
 		got := getInstallation(t, server, installed.ID)
 		if got.Status != domain.ExtensionStatusEnabled || got.Digest != installed.Digest || got.LibraryDigest != "" {
 			t.Fatalf("\nwanted:\nenabled with digest %s and no library copy\ngot:\n%+v", installed.Digest, got)
@@ -180,9 +166,7 @@ func TestExtensionLibraryAddInstalled(t *testing.T) {
 			assertControlAPIError(t, resp, http.StatusBadRequest, "bad_request")
 		}
 
-		if resp := requestControlAPI(server, http.MethodDelete, "/extensions/"+installed.ID.String(), ""); resp.Code != http.StatusOK {
-			t.Fatalf("uninstalling: %d %s", resp.Code, resp.Body.String())
-		}
+		requireStatus(t, requestControlAPI(server, http.MethodDelete, "/extensions/"+installed.ID.String(), ""), http.StatusOK)
 		assertControlAPIError(t, addInstalled(server, installed.ID, nil), http.StatusConflict, "extension_removed")
 
 		if resp := requestControlAPI(server, http.MethodGet, "/extensions/library", ""); resp.Body.String() != "{\"items\":[]}\n" {

@@ -118,7 +118,7 @@ func TestExtensionSettingsCommands(t *testing.T) {
 			{[]string{"settings", "set", settingsExtID, "header=x", "header=y"}, "more than once"},
 			{[]string{"settings", "set", settingsExtID, "header=x", "--reset", "header"}, "more than once"},
 			{[]string{"settings", "set", settingsExtID}, "KEY=VALUE"},
-			{[]string{"approve", settingsExtID, "--set", "highlight=9"}, "must be at most 8"},
+			{[]string{"approve", settingsExtID, "--project-token", "p", "--set", "highlight=9"}, "must be at most 8"},
 		} {
 			_, stderr, err := run(configDir, tc.args...)
 			if err == nil || !strings.Contains(stderr, tc.want) {
@@ -135,7 +135,7 @@ func TestExtensionSettingsCommands(t *testing.T) {
 	t.Run("should show the settings an approval starts with and send the ones it sets", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
 		sent := startSettingsAPI(t, configDir, settingsDocuments)
-		_, stderr, err := run(configDir, "approve", settingsExtID, "--set", "highlight=5")
+		_, stderr, err := run(configDir, "approve", settingsExtID, "--project-token", "p", "--set", "highlight=5")
 		want := "tfkr/tuned 1.0.0\ndigest: " + settingsDigest + "\npermissions: none\nsettings:\n" +
 			`  header: "X-\x1b[2JKey" (default "Authorization")` + "\n" +
 			"  highlight: 5 (default 3)\n  enabled: true\nextension " + settingsExtID + " approved\n"

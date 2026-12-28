@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -87,8 +88,22 @@ func (s ExtensionSetting) CheckValue(value any) error {
 	return nil
 }
 
+// ParseText reads raw, as a person types it, as a value of the setting. A
+// number and a boolean are written as in JSON, and text and choices as they are.
+func (s ExtensionSetting) ParseText(raw string) (any, error) {
+	var value any = raw
+	if s.Type == ExtensionSettingNumber || s.Type == ExtensionSettingBoolean {
+		// Anything that is not JSON stays text, which the check refuses.
+		var decoded any
+		if json.Unmarshal([]byte(raw), &decoded) == nil {
+			value = decoded
+		}
+	}
+	return value, s.CheckValue(value)
+}
+
 func (s ExtensionSetting) validate() error {
-	if !secretKeyPattern.MatchString(s.Key) {
+	if !manifestKeyPattern.MatchString(s.Key) {
 		return fmt.Errorf("invalid setting key %q", s.Key)
 	}
 	if strings.TrimSpace(s.Label) == "" {
@@ -154,7 +169,8 @@ func (s ExtensionSettings) Lookup(key string) (ExtensionSetting, bool) {
 // Check refuses values with ErrInvalidExtensionSettings when one is undeclared
 // or does not fit its declaration.
 func (s ExtensionSettings) Check(values map[string]any) error {
-	for key, value := range values {
+	for _, key := range slices.Sorted(maps.Keys(values)) {
+		value := values[key]
 		setting, ok := s.Lookup(key)
 		if !ok {
 			return fmt.Errorf("%w: %q is not declared by the extension", ErrInvalidExtensionSettings, key)
@@ -234,7 +250,7 @@ func extensionSettingsSchema() map[string]any {
 			"additionalProperties": false,
 			"required":             []string{"key", "label", "type", "default"},
 			"properties": map[string]any{
-				"key":     map[string]any{"type": "string", "pattern": secretKeyPattern.String()},
+				"key":     map[string]any{"type": "string", "pattern": manifestKeyPattern.String()},
 				"label":   map[string]any{"type": "string", "minLength": 1, "pattern": `.*\S.*`},
 				"type":    map[string]any{"type": "string", "enum": typeEnum},
 				"default": map[string]any{"type": []string{"string", "number", "boolean"}},

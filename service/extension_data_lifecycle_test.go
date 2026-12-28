@@ -95,9 +95,7 @@ func TestExtensionDataFingerprintTamperingCloneAndSwap(t *testing.T) {
 
 		// Approve again to seal the document + attachment state before we tamper
 		// (Slice 2 will test automatic local refresh without re-approving).
-		if resp := approveInstalledExtension(server, ext.ID.String()); resp.Code != http.StatusOK {
-			t.Fatalf("re-approving: %d %s", resp.Code, resp.Body.String())
-		}
+		requireStatus(t, approveInstalledExtension(server, ext.ID.String()), http.StatusOK)
 
 		// Close current project by switching away.
 		other := canonicalProjectPath(t, filepath.Join(configDir, "other.marasi"))
@@ -136,9 +134,7 @@ func TestExtensionDataFingerprintTamperingCloneAndSwap(t *testing.T) {
 		}
 
 		// Approve to accept current state, then tamper with attachment bytes out-of-band.
-		if actResp := approveInstalledExtension(server, ext.ID.String()); actResp.Code != http.StatusOK {
-			t.Fatalf("approving after review: %d %s", actResp.Code, actResp.Body.String())
-		}
+		requireStatus(t, approveInstalledExtension(server, ext.ID.String()), http.StatusOK)
 		if err := lifecycle.Open(context.Background(), other); err != nil {
 			t.Fatal(err)
 		}
@@ -172,9 +168,7 @@ func TestExtensionDataFingerprintTamperingCloneAndSwap(t *testing.T) {
 		if resp := requestControlAPI(server, http.MethodPost, "/documents/extension/"+ext.ID.String(), `{"kind":"note","name":"n1","body":{"ok":true}}`); resp.Code != http.StatusOK {
 			t.Fatalf("creating doc: %d %s", resp.Code, resp.Body.String())
 		}
-		if resp := approveInstalledExtension(server, ext.ID.String()); resp.Code != http.StatusOK {
-			t.Fatalf("sealing: %d %s", resp.Code, resp.Body.String())
-		}
+		requireStatus(t, approveInstalledExtension(server, ext.ID.String()), http.StatusOK)
 
 		// Export open project via GET /project/export.
 		exportResp := requestControlAPI(server, http.MethodGet, "/project/export", "")
@@ -694,9 +688,7 @@ func TestExtensionFreshReinstallAndReattachFrom(t *testing.T) {
 		}
 		var ext1 extLifecycleDetailDTO
 		decodeResponse(t, inst1Resp, &ext1)
-		if appResp := approveInstalledExtension(server, ext1.ID.String()); appResp.Code != http.StatusOK {
-			t.Fatalf("approve #1: %d %s", appResp.Code, appResp.Body.String())
-		}
+		requireStatus(t, approveInstalledExtension(server, ext1.ID.String()), http.StatusOK)
 
 		// Create a preserved Document on installation #1.
 		if docResp := requestControlAPI(server, http.MethodPost, "/documents/extension/"+ext1.ID.String(), `{"kind":"history","name":"saved-work","body":{"items":[1,2,3]}}`); docResp.Code != http.StatusOK {
@@ -776,9 +768,7 @@ func TestExtensionFreshReinstallAndReattachFrom(t *testing.T) {
 
 		// Approve reattached installation -> enables with preserved document intact!
 		actResp := approveInstalledExtension(server, ext1.ID.String())
-		if actResp.Code != http.StatusOK {
-			t.Fatalf("approve reattached: %d %s", actResp.Code, actResp.Body.String())
-		}
+		requireStatus(t, actResp, http.StatusOK)
 		var activated extLifecycleDetailDTO
 		decodeResponse(t, actResp, &activated)
 		if activated.Status != domain.ExtensionStatusEnabled {

@@ -158,9 +158,7 @@ func TestExtensionInstallApprove(t *testing.T) {
 
 		decodeReplacement(t, pushApproved(t, server, version("1.0.0", "colour", `[`+colour+`]`)))
 		assertExtensionRoute(t, server, id, http.StatusOK, `"red"`)
-		if resp := requestControlAPI(server, http.MethodPost, "/documents/extension/"+id, `{"kind":"`+domain.ExtensionSettingsDocumentKind+`","name":"settings","body":{"colour":"blue"}}`); resp.Code != http.StatusOK {
-			t.Fatalf("saving settings: %d %s", resp.Code, resp.Body.String())
-		}
+		requireStatus(t, requestControlAPI(server, http.MethodPost, "/documents/extension/"+id, `{"kind":"`+domain.ExtensionSettingsDocumentKind+`","name":"settings","body":{"colour":"blue"}}`), http.StatusOK)
 		assertExtensionRoute(t, server, id, http.StatusOK, `"blue"`)
 
 		broken := version("2.0.0", "shape", `[`+shape+`]`)

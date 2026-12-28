@@ -44,7 +44,7 @@ func TestExtensionArgument(t *testing.T) {
 			want string
 		}{
 			{[]string{"extension", "get", "tfkr/alpha"}, "GET /extensions/" + argumentInstalledID},
-			{[]string{"extension", "approve", "tfkr/alpha"}, "POST /extensions/" + argumentInstalledID + "/approve"},
+			{[]string{"extension", "approve", "tfkr/alpha", "--project-token", "p"}, "POST /extensions/" + argumentInstalledID + "/approve"},
 			{[]string{"extension", "enable", "tfkr/alpha"}, "POST /extensions/" + argumentInstalledID + "/enable"},
 			{[]string{"extension", "disable", "tfkr/alpha"}, "POST /extensions/" + argumentInstalledID + "/enable"},
 			{[]string{"extension", "logs", "tfkr/alpha"}, "GET /extensions/" + argumentInstalledID + "/logs"},

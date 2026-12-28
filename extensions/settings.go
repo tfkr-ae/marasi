@@ -38,7 +38,8 @@ func (extension *Runtime) currentSetting(vm *vmInstance, key string) (any, bool)
 }
 
 // RegisterSettingsType registers the "settings" userdata type returned by
-// marasi:settings(). It has no write method: only the researcher sets a value.
+// marasi:settings(). It has no write method: only the researcher sets a value
+// (docs/adr/2026-12-28-extension-settings-are-declared-and-read-only-from-lua.md).
 func RegisterSettingsType(extension *Runtime) {
 	methods := []APIFunction{
 		{

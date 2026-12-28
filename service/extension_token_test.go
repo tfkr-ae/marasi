@@ -640,9 +640,7 @@ func TestExtensionTokenInvalidationAndPostAdmission(t *testing.T) {
 			t.Fatalf("library install v2: %d %s", resp.Code, resp.Body.String())
 		}
 		updResp := requestControlAPI(server, http.MethodPost, "/extensions", `{"package_id":"tfkr/inv","replace":true}`)
-		if updResp.Code != http.StatusOK {
-			t.Fatalf("replace with v2: %d %s", updResp.Code, updResp.Body.String())
-		}
+		requireStatus(t, updResp, http.StatusOK)
 		assertExtensionChanged(t, requestControlAPIWithHeaders(server, http.MethodGet, extPath, "", hdrV1))
 		assertExtensionChanged(t, requestControlAPIWithHeaders(server, http.MethodGet, docPath, "", hdrV1))
 
@@ -699,9 +697,7 @@ func TestExtensionTokenInvalidationAndPostAdmission(t *testing.T) {
 
 		// Enabling re-reads the trust registry, so it picks up the narrower grant.
 		enableResp := requestControlAPI(server, http.MethodPost, extPath+"/enable", `{"enabled":true}`)
-		if enableResp.Code != http.StatusOK {
-			t.Fatalf("enable with changed permissions: %d %s", enableResp.Code, enableResp.Body.String())
-		}
+		requireStatus(t, enableResp, http.StatusOK)
 		var enabled struct {
 			ExtensionToken string `json:"extension_token"`
 		}

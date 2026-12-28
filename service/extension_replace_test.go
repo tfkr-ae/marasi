@@ -46,9 +46,7 @@ func permittedPackage(id, version, permissions string) map[string]string {
 func saveExtensionDocument(t *testing.T, server *Server, id string) {
 	t.Helper()
 	resp := requestControlAPI(server, http.MethodPost, "/documents/extension/"+id, `{"kind":"note","name":"evidence","body":{"v":1}}`)
-	if resp.Code != http.StatusOK {
-		t.Fatalf("creating document: %d %s", resp.Code, resp.Body.String())
-	}
+	requireStatus(t, resp, http.StatusOK)
 }
 
 func assertExtensionRoute(t *testing.T, server *Server, id string, status int, want string) {
@@ -71,7 +69,7 @@ func TestExtensionInstallReplace(t *testing.T) {
 
 	t.Run("should replace the installed copy from an upload or the library and wait for approval", func(t *testing.T) {
 		for _, source := range []string{"upload", "library"} {
-			t.Run(source, func(t *testing.T) {
+			t.Run("should replace from the "+source, func(t *testing.T) {
 				server, _, _, _ := newProjectOpenServer(t)
 				first := installAndApproveTestPackage(t, server, reviewedPackage("tfkr/replaced", "1.0.0"))
 				id := first.ID.String()
@@ -99,9 +97,7 @@ func TestExtensionInstallReplace(t *testing.T) {
 					t.Fatalf("\nwanted:\nextension.updated for %s\ngot:\n%s %s", id, event.name, event.data)
 				}
 
-				if resp := approveInstalledExtension(server, id); resp.Code != http.StatusOK {
-					t.Fatalf("approve: %d %s", resp.Code, resp.Body.String())
-				}
+				requireStatus(t, approveInstalledExtension(server, id), http.StatusOK)
 				assertExtensionRoute(t, server, id, http.StatusOK, "2.0.0")
 			})
 		}
@@ -118,9 +114,7 @@ func TestExtensionInstallReplace(t *testing.T) {
 			t.Fatalf("\nwanted:\nextension.added\ngot:\n%s", event.name)
 		}
 		saveExtensionDocument(t, server, first.ID.String())
-		if resp := requestControlAPI(server, http.MethodDelete, "/extensions/"+first.ID.String(), ""); resp.Code != http.StatusOK {
-			t.Fatalf("remove: %d %s", resp.Code, resp.Body.String())
-		}
+		requireStatus(t, requestControlAPI(server, http.MethodDelete, "/extensions/"+first.ID.String(), ""), http.StatusOK)
 		second := decodeReplacement(t, uploadReplacement(t, server, reviewedPackage("tfkr/fresh", "2.0.0")))
 		if second.ID == first.ID {
 			t.Fatalf("\nwanted:\na new installation beside the removed one\ngot:\n%s", second.ID)
@@ -211,9 +205,7 @@ func TestExtensionInstallReplace(t *testing.T) {
 		// 2.0.0 was never approved, so 3.0.0 still compares with 1.0.0.
 		got = decodeReplacement(t, uploadReplacement(t, server, permittedPackage("tfkr/perms", "3.0.0", `[]`)))
 		assertReplacedPermissions(t, got.ReplacedPermissions, "hooks:read", "traffic:read")
-		if resp := approveInstalledExtension(server, id); resp.Code != http.StatusOK {
-			t.Fatalf("approve: %d %s", resp.Code, resp.Body.String())
-		}
+		requireStatus(t, approveInstalledExtension(server, id), http.StatusOK)
 		reopen()
 		assertReplacedPermissions(t, read(), "hooks:read", "traffic:read")
 

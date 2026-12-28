@@ -1,7 +1,6 @@
 package conformance
 
 import (
-	"archive/zip"
 	"bufio"
 	"bytes"
 	"context"
@@ -206,28 +205,15 @@ func BuildExtensionPackage(packageID, hooksLua string) ([]byte, error) {
 		return nil, fmt.Errorf("encoding conformance index.json: %w", err)
 	}
 
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
-	for _, entry := range []struct {
-		name string
-		data []byte
-	}{
-		{name: "manifest.json", data: manifestBytes},
-		{name: "index.json", data: indexBytes},
-		{name: "hooks.lua", data: []byte(hooksLua)},
-	} {
-		w, err := zw.Create(entry.name)
-		if err != nil {
-			return nil, fmt.Errorf("creating %s in conformance extension archive: %w", entry.name, err)
-		}
-		if _, err := w.Write(entry.data); err != nil {
-			return nil, fmt.Errorf("writing %s in conformance extension archive: %w", entry.name, err)
-		}
+	archive, err := domain.BuildExtensionArchive(map[string][]byte{
+		"manifest.json": manifestBytes,
+		"index.json":    indexBytes,
+		"hooks.lua":     []byte(hooksLua),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("building conformance extension archive: %w", err)
 	}
-	if err := zw.Close(); err != nil {
-		return nil, fmt.Errorf("closing conformance extension archive: %w", err)
-	}
-	return buf.Bytes(), nil
+	return archive, nil
 }
 
 // InstallExtension builds a minimal packaged extension from hooksLua, installs

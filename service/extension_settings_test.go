@@ -70,9 +70,7 @@ func runTestRequestHook(t *testing.T, lifecycle *ProjectLifecycle, id string) {
 func readSetting(t *testing.T, server *Server, id, key string) any {
 	t.Helper()
 	resp := callExtensionFn(t, server, id, "read", fmt.Sprintf(`{"key":%q}`, key))
-	if resp.Code != http.StatusOK {
-		t.Fatalf("reading setting %s: %d %s", key, resp.Code, resp.Body.String())
-	}
+	requireStatus(t, resp, http.StatusOK)
 	var got struct {
 		Value any `json:"value"`
 	}
@@ -83,9 +81,7 @@ func readSetting(t *testing.T, server *Server, id, key string) any {
 func currentSettings(t *testing.T, server *Server, id string) map[string]any {
 	t.Helper()
 	resp := requestControlAPI(server, http.MethodGet, "/extensions/"+id, "")
-	if resp.Code != http.StatusOK {
-		t.Fatalf("GET /extensions/%s: %d %s", id, resp.Code, resp.Body.String())
-	}
+	requireStatus(t, resp, http.StatusOK)
 	var got struct {
 		Settings map[string]any `json:"settings"`
 	}
@@ -100,9 +96,7 @@ func createSettings(server *Server, id, values string) *httptest.ResponseRecorde
 func saveSettings(t *testing.T, server *Server, id, values string) string {
 	t.Helper()
 	resp := createSettings(server, id, values)
-	if resp.Code != http.StatusOK {
-		t.Fatalf("saving settings %s: %d %s", values, resp.Code, resp.Body.String())
-	}
+	requireStatus(t, resp, http.StatusOK)
 	var doc domain.Document
 	decodeResponse(t, resp, &doc)
 	return doc.ID.String()
@@ -211,9 +205,7 @@ func TestExtensionSettings(t *testing.T) {
 		id := installAndApproveTestPackage(t, server, tunedPackage("1.0.0", tunedSettings)).ID.String()
 		lifecycle.proxy.Config.Documents.ExtensionMaxCount = 1
 		note := `{"kind":"note","name":"n","body":{}}`
-		if resp := requestControlAPI(server, http.MethodPost, "/documents/extension/"+id, note); resp.Code != http.StatusOK {
-			t.Fatalf("filling the quota: %d %s", resp.Code, resp.Body.String())
-		}
+		requireStatus(t, requestControlAPI(server, http.MethodPost, "/documents/extension/"+id, note), http.StatusOK)
 		assertExtensionRefusal(t, requestControlAPI(server, http.MethodPost, "/documents/extension/"+id, note), http.StatusRequestEntityTooLarge, "quota_exceeded", "")
 		saveSettings(t, server, id, `{"highlight":4}`)
 	})
@@ -303,16 +295,12 @@ func TestExtensionSettings(t *testing.T) {
 			{"key":"enabled","label":"Enabled","type":"boolean","default":true},
 			{"key":"added","label":"Added","type":"text","default":"new"}
 		]`))
-		if resp := requestControlAPI(server, http.MethodPost, "/extensions?replace=true", `{"package_id":"tfkr/tuned"}`); resp.Code != http.StatusOK {
-			t.Fatalf("update: %d %s", resp.Code, resp.Body.String())
-		}
+		requireStatus(t, requestControlAPI(server, http.MethodPost, "/extensions?replace=true", `{"package_id":"tfkr/tuned"}`), http.StatusOK)
 		want := map[string]any{"header": "X-Key", "highlight": 1.0, "mode": true, "enabled": false, "added": "new"}
 		if got := currentSettings(t, server, id); !maps.Equal(got, want) {
 			t.Fatalf("\nwanted:\n%v\ngot:\n%v", want, got)
 		}
-		if resp := approveInstalledExtension(server, id); resp.Code != http.StatusOK {
-			t.Fatalf("approve: %d %s", resp.Code, resp.Body.String())
-		}
+		requireStatus(t, approveInstalledExtension(server, id), http.StatusOK)
 		for key, value := range want {
 			if got := readSetting(t, server, id, key); got != value {
 				t.Errorf("\nwanted:\n%s = %v\ngot:\n%v", key, value, got)
@@ -320,9 +308,7 @@ func TestExtensionSettings(t *testing.T) {
 		}
 
 		installTestLibraryPackage(t, server, tunedPackage("1.0.0", tunedSettings))
-		if resp := requestControlAPI(server, http.MethodPost, "/extensions?replace=true", `{"package_id":"tfkr/tuned"}`); resp.Code != http.StatusOK {
-			t.Fatalf("replacing with the approved version: %d %s", resp.Code, resp.Body.String())
-		}
+		requireStatus(t, requestControlAPI(server, http.MethodPost, "/extensions?replace=true", `{"package_id":"tfkr/tuned"}`), http.StatusOK)
 		want = map[string]any{"header": "X-Key", "highlight": 7.0, "enabled": false, "mode": "slow"}
 		if got := readTestExtension(t, server, id); got.Status != domain.ExtensionStatusUntrusted || !maps.Equal(currentSettings(t, server, id), want) {
 			t.Fatalf("\nwanted:\nan approved version with saved settings waiting for approval, with %v\ngot:\n%+v %v", want, got, currentSettings(t, server, id))

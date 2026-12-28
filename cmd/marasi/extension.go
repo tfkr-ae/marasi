@@ -243,10 +243,21 @@ project. --set KEY=VALUE changes one in the same request. If a value does not
 fit the setting, nothing is saved or approved.
 
 If the installed package changes in between, the approval is refused with
-extension_changed (409) and nothing is approved. With --json, only the approved
+extension_changed (409), and if another project opens, with project_changed
+(409). Nothing is approved then. A setting that another client changes in
+between is not refused, and the extension starts with the new value. With --json, only the approved
 installation is printed, including its digest and permissions.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		// A clone of the project holds the same installation and digest with
+		// settings that were never shown, so review and approve in one project.
+		if projectToken == "" {
+			token, err := openProjectToken(cmd.Context())
+			if err != nil {
+				return fmt.Errorf("approving extension: %w", err)
+			}
+			projectToken = token
+		}
 		path, err := extensionPath(cmd, args[0], "")
 		if err != nil {
 			return err

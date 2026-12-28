@@ -189,15 +189,8 @@ func (settings installedSettings) parse(arguments []string) (map[string]any, err
 		if _, ok := values[key]; ok {
 			return nil, fmt.Errorf("setting %q is given more than once", key)
 		}
-		var value any = raw
-		if setting.Type == domain.ExtensionSettingNumber || setting.Type == domain.ExtensionSettingBoolean {
-			// Anything that is not JSON stays text, which the check refuses.
-			var decoded any
-			if json.Unmarshal([]byte(raw), &decoded) == nil {
-				value = decoded
-			}
-		}
-		if err := setting.CheckValue(value); err != nil {
+		value, err := setting.ParseText(raw)
+		if err != nil {
 			return nil, fmt.Errorf("setting %q: %w", key, err)
 		}
 		values[key] = value

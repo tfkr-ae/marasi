@@ -47,18 +47,14 @@ func approveExtensionDigest(server *Server, id, digest string) *httptest.Respons
 func installTestLibraryPackage(t *testing.T, server *Server, files map[string]string) {
 	t.Helper()
 	resp := requestControlAPIBytes(server, http.MethodPost, "/extensions/library", buildExtensionZip(t, files), map[string]string{"Content-Type": "application/zip"})
-	if resp.Code != http.StatusOK {
-		t.Fatalf("library install: %d %s", resp.Code, resp.Body.String())
-	}
+	requireStatus(t, resp, http.StatusOK)
 }
 
 // installTestArchive uploads files as a package and returns the installation.
 func installTestArchive(t *testing.T, server *Server, files map[string]string) extLifecycleDetailDTO {
 	t.Helper()
 	resp := requestControlAPIBytes(server, http.MethodPost, "/extensions", buildExtensionZip(t, files), map[string]string{"Content-Type": "application/zip"})
-	if resp.Code != http.StatusOK {
-		t.Fatalf("install: %d %s", resp.Code, resp.Body.String())
-	}
+	requireStatus(t, resp, http.StatusOK)
 	var installed extLifecycleDetailDTO
 	decodeResponse(t, resp, &installed)
 	return installed
@@ -67,9 +63,7 @@ func installTestArchive(t *testing.T, server *Server, files map[string]string) e
 func readTestExtension(t *testing.T, server *Server, id string) extLifecycleDetailDTO {
 	t.Helper()
 	resp := requestControlAPI(server, http.MethodGet, "/extensions/"+id, "")
-	if resp.Code != http.StatusOK {
-		t.Fatalf("GET /extensions/%s: %d %s", id, resp.Code, resp.Body.String())
-	}
+	requireStatus(t, resp, http.StatusOK)
 	var detail extLifecycleDetailDTO
 	decodeResponse(t, resp, &detail)
 	return detail
@@ -90,17 +84,13 @@ func TestExtensionApproveReviewedDigest(t *testing.T) {
 		server, _, _, _ := newProjectOpenServer(t)
 		installTestLibraryPackage(t, server, reviewedPackage("tfkr/reviewed", "1.0.0"))
 		installResp := requestControlAPI(server, http.MethodPost, "/extensions", `{"package_id":"tfkr/reviewed"}`)
-		if installResp.Code != http.StatusOK {
-			t.Fatalf("install: %d %s", installResp.Code, installResp.Body.String())
-		}
+		requireStatus(t, installResp, http.StatusOK)
 		var reviewed extLifecycleDetailDTO
 		decodeResponse(t, installResp, &reviewed)
 		id := reviewed.ID.String()
 
 		installTestLibraryPackage(t, server, reviewedPackage("tfkr/reviewed", "2.0.0"))
-		if resp := requestControlAPI(server, http.MethodPost, "/extensions", `{"package_id":"tfkr/reviewed","replace":true}`); resp.Code != http.StatusOK {
-			t.Fatalf("update: %d %s", resp.Code, resp.Body.String())
-		}
+		requireStatus(t, requestControlAPI(server, http.MethodPost, "/extensions", `{"package_id":"tfkr/reviewed","replace":true}`), http.StatusOK)
 
 		resp := approveExtensionDigest(server, id, reviewed.Digest)
 		if resp.Code != http.StatusConflict || !strings.Contains(resp.Body.String(), `"extension_changed"`) {
@@ -145,13 +135,9 @@ func TestExtensionApproveReviewedDigest(t *testing.T) {
 		server, lifecycle, projectsDir, _ := newProjectManageServer(t)
 		id := installAndApproveTestPackage(t, server, reviewedPackage("tfkr/shared", "1.0.0")).ID.String()
 		docResp := requestControlAPI(server, http.MethodPost, "/documents/extension/"+id, `{"kind":"note","name":"evidence","body":{"v":1}}`)
-		if docResp.Code != http.StatusOK {
-			t.Fatalf("creating document: %d %s", docResp.Code, docResp.Body.String())
-		}
+		requireStatus(t, docResp, http.StatusOK)
 		exported := requestControlAPI(server, http.MethodGet, "/project/export", "")
-		if exported.Code != http.StatusOK {
-			t.Fatalf("export: %d %s", exported.Code, exported.Body.String())
-		}
+		requireStatus(t, exported, http.StatusOK)
 		sharedPath := canonicalProjectPath(t, filepath.Join(projectsDir, "shared.marasi"))
 		if err := os.WriteFile(sharedPath, exported.Body.Bytes(), 0o600); err != nil {
 			t.Fatal(err)

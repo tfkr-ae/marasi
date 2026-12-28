@@ -175,20 +175,22 @@ func addExtensionPackageRoutes(mux routeMux, raw *http.ServeMux, projects *Proje
 			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
-		release, admitted := admitProjectWork(projects, runID, w, r)
-		if !admitted {
-			return
-		}
-		defer release()
 		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
 		}
+		// Read the body before admission, so a slow client cannot hold up a
+		// project switch.
 		approval, err := decodeExtensionApproval(w, r, documentRequestMaxBytes(proxy.DocumentLimits().MaxBodyBytes))
 		if err != nil {
 			writeExtensionError(w, r, err)
 			return
 		}
+		release, admitted := admitProjectWork(projects, runID, w, r)
+		if !admitted {
+			return
+		}
+		defer release()
 		stored, state, err := projects.approveExtension(r.Context(), id, approval)
 		if err != nil {
 			writeExtensionError(w, r, err)
@@ -200,7 +202,7 @@ func addExtensionPackageRoutes(mux routeMux, raw *http.ServeMux, projects *Proje
 			writeExtensionError(w, r, err)
 			return
 		}
-		events.publish("extension.updated", detail.extensionInstallationSummary)
+		events.publish(eventExtensionUpdated, detail.extensionInstallationSummary)
 		writeJSON(w, r, http.StatusOK, detail)
 	})
 
@@ -234,7 +236,7 @@ func addExtensionPackageRoutes(mux routeMux, raw *http.ServeMux, projects *Proje
 			writeExtensionError(w, r, err)
 			return
 		}
-		events.publish("extension.enabled", detail.extensionInstallationSummary)
+		events.publish(eventExtensionEnabled, detail.extensionInstallationSummary)
 		writeJSON(w, r, http.StatusOK, detail)
 	})
 
@@ -268,7 +270,7 @@ func addExtensionPackageRoutes(mux routeMux, raw *http.ServeMux, projects *Proje
 		}
 		libMap := readLibraryPackageMap(r.Context(), projects)
 		summary := buildExtensionInstallationSummary(stored, state, libMap)
-		events.publish("extension.removed", summary)
+		events.publish(eventExtensionRemoved, summary)
 		writeJSON(w, r, http.StatusOK, summary)
 	})
 
@@ -375,7 +377,7 @@ func addExtensionTrustRoutes(mux *http.ServeMux, storeHandle *localStoreHandle, 
 				for _, m := range matches {
 					data := m.data
 					summary := buildExtensionInstallationSummary(&data, m.state, libMap)
-					events.publish("extension.updated", summary)
+					events.publish(eventExtensionUpdated, summary)
 				}
 			}
 			if cpErr == nil {
@@ -407,7 +409,8 @@ func parseExtensionInstall(w http.ResponseWriter, r *http.Request, projects *Pro
 	if err := readInstallPackage(w, r, projects, &install); err != nil {
 		return extensionInstall{}, err
 	}
-	// Saved data that is brought back always waits for a review.
+	// Saved data that is brought back always waits for a review
+	// (docs/adr/2026-12-28-development-pushes-skip-approval.md).
 	if install.approve && install.reattachFrom != uuid.Nil {
 		return extensionInstall{}, errInvalidExtensionRequest
 	}
@@ -470,7 +473,8 @@ func parseReattachFromQuery(r *http.Request) (uuid.UUID, error) {
 }
 
 func readLibraryInstallPackage(w http.ResponseWriter, r *http.Request, projects *ProjectLifecycle, install *extensionInstall) error {
-	// Only an uploaded package can carry its own approval.
+	// Only an uploaded package can carry its own approval
+	// (docs/adr/2026-12-28-development-pushes-skip-approval.md).
 	if install.approve {
 		return errInvalidExtensionRequest
 	}

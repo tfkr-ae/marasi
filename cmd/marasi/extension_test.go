@@ -202,12 +202,12 @@ func TestExtensionCommands(t *testing.T) {
 					"permissions: none\n",
 			},
 		} {
-			t.Run(tc.name, func(t *testing.T) {
+			t.Run("should show "+tc.name, func(t *testing.T) {
 				configDir := serviceConfigDir(t)
 				sent := startCannedControlAPI(t, configDir, "approve", http.StatusOK,
 					`{"id":"`+extID+`","package_id":"tfkr/alpha","version":"`+tc.version+`","status":"enabled","digest":"`+digest+`","permissions":`+tc.permissions+`}`)
 
-				stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "approve", "extension", "approve", extID)
+				stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "approve", "--project-token", "p", "extension", "approve", extID)
 				if want := tc.wantReview + "extension " + extID + " approved\n"; err != nil || stdout != "" || stderr != want {
 					t.Fatalf("\nwanted:\nempty stdout, stderr %q\ngot:\nstdout %q stderr %q err %v", want, stdout, stderr, err)
 				}
@@ -222,7 +222,7 @@ func TestExtensionCommands(t *testing.T) {
 		body := " {\n  \"digest\": \"" + digest + "\"\n} "
 		sent := startCannedControlAPI(t, configDir, "approve", http.StatusOK, body)
 
-		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "approve", "extension", "approve", extID, "--json")
+		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "approve", "--project-token", "p", "extension", "approve", extID, "--json")
 		if err != nil || stdout != body || stderr != "" {
 			t.Fatalf("\nwanted:\nstdout %q, empty stderr\ngot:\nstdout %q stderr %q err %v", body, stdout, stderr, err)
 		}
@@ -233,7 +233,7 @@ func TestExtensionCommands(t *testing.T) {
 		configDir := serviceConfigDir(t)
 		sent := startCannedControlAPI(t, configDir, "approve", http.StatusOK, `{"id":"`+extID+`","status":"error","error_code":"invalid_extension_manifest"}`)
 
-		_, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "approve", "extension", "approve", extID)
+		_, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "approve", "--project-token", "p", "extension", "approve", extID)
 		if err == nil || !strings.Contains(stderr, "approving extension: no package to approve (invalid_extension_manifest)") {
 			t.Fatalf("\nwanted:\nno package to approve\ngot:\nstderr %q err %v", stderr, err)
 		}

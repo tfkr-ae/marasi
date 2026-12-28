@@ -427,9 +427,7 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 
 		// Replace from library: updates snapshot, preserves documents, tears down VM, resets to untrusted.
 		updResp := requestControlAPI(server, http.MethodPost, "/extensions", `{"package_id":"tfkr/helper","replace":true}`)
-		if updResp.Code != http.StatusOK {
-			t.Fatalf("replace from library: %d %s", updResp.Code, updResp.Body.String())
-		}
+		requireStatus(t, updResp, http.StatusOK)
 		var updated extDetailDTO
 		decodeResponse(t, updResp, &updated)
 		if updated.Version != "2.0.0" || updated.Digest != libV2.Digest || updated.Status != domain.ExtensionStatusUntrusted || updated.TrustReason != domain.TrustReasonUntrustedDigest || updated.DiffersFromLibrary {
@@ -537,9 +535,7 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 
 		// Approve alpha's installation -> transitions to enabled with live VM.
 		actResp := approveInstalledExtension(server, alphaInstallID.String())
-		if actResp.Code != http.StatusOK {
-			t.Fatalf("approving alpha: %d %s", actResp.Code, actResp.Body.String())
-		}
+		requireStatus(t, actResp, http.StatusOK)
 		var activated extDetailDTO
 		decodeResponse(t, actResp, &activated)
 		if activated.Status != domain.ExtensionStatusEnabled {
@@ -603,9 +599,7 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 		}
 		var ext1 extDetailDTO
 		decodeResponse(t, inst1Resp, &ext1)
-		if resp := approveInstalledExtension(server1, ext1.ID.String()); resp.Code != http.StatusOK {
-			t.Fatalf("inst1 approve: %d %s", resp.Code, resp.Body.String())
-		}
+		requireStatus(t, approveInstalledExtension(server1, ext1.ID.String()), http.StatusOK)
 
 		// Instance 2 sharing the same configDir opens proj2 with the same package.
 		lc2, proxy2, _ := newTestProjectLifecycleIn(t, configDir)
@@ -702,9 +696,7 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 		}
 		var installed extDetailDTO
 		decodeResponse(t, instResp, &installed)
-		if resp := approveInstalledExtension(server, installed.ID.String()); resp.Code != http.StatusOK {
-			t.Fatalf("approving packaged extension: %d %s", resp.Code, resp.Body.String())
-		}
+		requireStatus(t, approveInstalledExtension(server, installed.ID.String()), http.StatusOK)
 
 		// Reopen project: enabled packaged extension must remain enabled with live VM.
 		other := canonicalProjectPath(t, filepath.Join(configDir, "other.marasi"))

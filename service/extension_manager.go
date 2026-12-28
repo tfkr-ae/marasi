@@ -394,12 +394,7 @@ func (lifecycle *ProjectLifecycle) evaluateAndLoadExtension(
 			if fileErr != nil {
 				return nil, fmt.Errorf("loading lib files for extension %s: %w", ext.ID, fileErr)
 			}
-			libFiles = make(map[string][]byte)
-			for _, f := range storedFiles {
-				if f.Kind == domain.ExtensionFileKindLib {
-					libFiles[f.Path] = f.Content
-				}
-			}
+			libFiles = libModules(storedFiles)
 		}
 		spec := newPackageSpec(st, ext, libFiles)
 		runtime.SetParentExecutionContext(lifecycle.executionContext)
@@ -422,6 +417,33 @@ func (lifecycle *ProjectLifecycle) evaluateAndLoadExtension(
 	st.Status = domain.ExtensionStatusEnabled
 	st.ExtensionToken = domain.ComputeExtensionToken(st.Digest, st.GrantedPermissions)
 	return st, nil
+}
+
+// newPackageState returns the state of installation id holding pkg, without a
+// status.
+func newPackageState(id uuid.UUID, pkg *domain.ExtensionPackage) *extensionEvalState {
+	manifest := pkg.Manifest
+	return &extensionEvalState{
+		ID:           id,
+		State:        domain.ExtensionStateInstalled,
+		Digest:       pkg.Digest,
+		Manifest:     &manifest,
+		Index:        pkg.Index,
+		Permissions:  manifest.SortedPermissions(),
+		HasHooksLua:  pkg.HasHooksLua,
+		HasRoutesLua: pkg.HasRoutesLua,
+	}
+}
+
+// libModules returns the lib modules among files by path.
+func libModules(files []domain.ExtensionFile) map[string][]byte {
+	modules := make(map[string][]byte)
+	for _, file := range files {
+		if file.Kind == domain.ExtensionFileKindLib {
+			modules[file.Path] = file.Content
+		}
+	}
+	return modules
 }
 
 // newPackageSpec is what a runtime loads ext from. st describes ext's package,
@@ -596,11 +618,11 @@ func (lifecycle *ProjectLifecycle) installExtension(ctx context.Context, install
 				return installed, st, "", nil
 			}
 			stored, st, err := lifecycle.replaceExtensionPackage(ctx, project, store, installed, install.pkg)
-			return stored, st, "extension.updated", err
+			return stored, st, eventExtensionUpdated, err
 		}
 	}
 	stored, st, err := lifecycle.addExtensionPackage(ctx, project, store, install.pkg, install.reattachFrom)
-	return stored, st, "extension.added", err
+	return stored, st, eventExtensionAdded, err
 }
 
 // findInstalledPackage returns the installed copy of packageID, or nil when
@@ -703,19 +725,10 @@ func (lifecycle *ProjectLifecycle) replaceExtensionPackage(ctx context.Context, 
 	}
 	// The project now holds pkg, so its state must say so even if a step below
 	// fails or the client leaves.
-	manifest := pkg.Manifest
-	lifecycle.setExtensionState(project, &extensionEvalState{
-		ID:           id,
-		State:        domain.ExtensionStateInstalled,
-		Status:       domain.ExtensionStatusUntrusted,
-		TrustReason:  domain.TrustReasonUntrustedDigest,
-		Digest:       pkg.Digest,
-		Manifest:     &manifest,
-		Index:        pkg.Index,
-		Permissions:  manifest.SortedPermissions(),
-		HasHooksLua:  pkg.HasHooksLua,
-		HasRoutesLua: pkg.HasRoutesLua,
-	})
+	waiting := newPackageState(id, pkg)
+	waiting.Status = domain.ExtensionStatusUntrusted
+	waiting.TrustReason = domain.TrustReasonUntrustedDigest
+	lifecycle.setExtensionState(project, waiting)
 
 	if store != nil {
 		change := newPackageChange(project, id)
@@ -746,6 +759,7 @@ func (lifecycle *ProjectLifecycle) replaceExtensionPackage(ctx context.Context, 
 // *extensionLoadError. Then, and when the approval cannot be stored, the
 // installed copy keeps running unchanged. A
 // disabled copy stays disabled. The caller holds project.packageMu.
+// docs/adr/2026-12-28-development-pushes-skip-approval.md says who may ask for it.
 func (lifecycle *ProjectLifecycle) installApprovedExtension(ctx context.Context, project *openProject, install extensionInstall) (*domain.Extension, extensionEvalState, string, error) {
 	fail := func(err error) (*domain.Extension, extensionEvalState, string, error) {
 		return nil, extensionEvalState{}, "", err
@@ -768,7 +782,7 @@ func (lifecycle *ProjectLifecycle) installApprovedExtension(ctx context.Context,
 	var files []domain.ExtensionFile
 	var runtime *extensions.Runtime
 	var approved, replaced []domain.ExtensionPermission
-	event := "extension.added"
+	event := eventExtensionAdded
 	if installed == nil {
 		id, err := uuid.NewV7()
 		if err != nil {
@@ -777,7 +791,7 @@ func (lifecycle *ProjectLifecycle) installApprovedExtension(ctx context.Context,
 		stored, files = domain.NewStoredPackageExtension(id, pkg, true, now)
 		runtime = lifecycle.newExtensionRuntime(stored)
 	} else {
-		event = "extension.updated"
+		event = eventExtensionUpdated
 		old, _ := lifecycle.extensionState(installed.ID)
 		if old.Digest == pkg.Digest && (old.Status == domain.ExtensionStatusEnabled || old.Status == domain.ExtensionStatusDisabled) {
 			return installed, old, "", nil
@@ -798,21 +812,10 @@ func (lifecycle *ProjectLifecycle) installApprovedExtension(ctx context.Context,
 		}
 	}
 
-	manifest := pkg.Manifest
-	permissions := manifest.SortedPermissions()
-	st := &extensionEvalState{
-		ID:                  stored.ID,
-		State:               domain.ExtensionStateInstalled,
-		Status:              domain.ExtensionStatusDisabled,
-		Digest:              pkg.Digest,
-		Manifest:            &manifest,
-		Index:               pkg.Index,
-		Permissions:         permissions,
-		GrantedPermissions:  permissions,
-		ReplacedPermissions: replaced,
-		HasHooksLua:         pkg.HasHooksLua,
-		HasRoutesLua:        pkg.HasRoutesLua,
-	}
+	st := newPackageState(stored.ID, pkg)
+	st.Status = domain.ExtensionStatusDisabled
+	st.GrantedPermissions = st.Permissions
+	st.ReplacedPermissions = replaced
 
 	// The runtime may not hold the saved settings yet: it reads them only for a
 	// version that declares some.
@@ -842,8 +845,8 @@ func (lifecycle *ProjectLifecycle) installApprovedExtension(ctx context.Context,
 		change.Replaced, change.ReplacedPermissions = installed != nil, approved
 		return lifecycle.recordExtensionApproval(ctx, project, store, stored.ID, change, evaluatedExtensionIdentity{
 			digest:      pkg.Digest,
-			packageID:   manifest.ID,
-			permissions: permissions,
+			packageID:   pkg.Manifest.ID,
+			permissions: st.Permissions,
 		})
 	}
 
@@ -872,13 +875,7 @@ func (lifecycle *ProjectLifecycle) installApprovedExtension(ctx context.Context,
 		return nil
 	}
 
-	libFiles := make(map[string][]byte)
-	for _, file := range files {
-		if file.Kind == domain.ExtensionFileKindLib {
-			libFiles[file.Path] = file.Content
-		}
-	}
-	spec := newPackageSpec(st, stored, libFiles)
+	spec := newPackageSpec(st, stored, libModules(files))
 	service := lifecycle.openExtensionService(project)
 	if stored.Enabled {
 		if !runtime.HasPackageGeneration() {

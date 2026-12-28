@@ -102,10 +102,8 @@ digest, and warnings.`,
 				Warnings  []domain.ExtensionValidationDiagnostic `json:"warnings"`
 			}{output, manifest.ID, manifest.Version, packed.Package.Digest, packed.Warnings})
 		}
-		for _, warning := range packed.Warnings {
-			if _, err := fmt.Fprintln(cmd.ErrOrStderr(), extensions.FormatDiagnostic("warning", warning)); err != nil {
-				return err
-			}
+		if err := writePackWarnings(cmd, packed); err != nil {
+			return err
 		}
 		if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "packed %s %s (digest %s)\n", manifest.ID, manifest.Version, packed.Package.Digest); err != nil {
 			return err
