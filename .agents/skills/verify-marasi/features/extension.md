@@ -6,7 +6,7 @@ Users inspect, install, approve, call, enable, disable, and remove packaged Lua 
 
 - List installed extensions with `extension list` (`GET /extensions`).
 - Install a packaged extension (`.marasi-ext` zip archive via `--file` or piped stdin, or from the local library via `--package-id`) with `extension install` (`POST /extensions`), optionally reattaching dormant data with `--reattach-from`.
-- Approve and activate an installed extension locally with `extension approve UUID` (`POST /extensions/{id}/approve`).
+- Review and approve an installed extension with `extension approve UUID`: it prints the version, digest, permissions and any data warning on stderr, then sends that digest (`POST /extensions/{id}/approve`).
 - Read one extension's metadata, trust status, permissions, manifest, and index with `extension get UUID` (`GET /extensions/{id}`).
 - Read the bounded in-memory log ring buffer (print output and hook/route Lua runtime errors) with `extension logs UUID` (`GET /extensions/{id}/logs`).
 - Follow live-only `extension.log` and `extension.event` notifications with `events`.
@@ -26,7 +26,7 @@ Build a `.marasi-ext` archive with `manifest.json` (`id`, `name`, `version`, `pe
 
 Run `extension install --file "$PKG" --json` and require `status` `"untrusted"` and an installation `id`. Run `extension list --json` and require that `id` with `status` `"untrusted"`. Run `extension call "$EXT_ID" echo --input '{"msg":"nope"}' --json` and require refusal `extension_untrusted`.
 
-Run `extension approve "$EXT_ID" --json` and require `status` `"enabled"`. Run `extension get "$EXT_ID"` and require `status: enabled` and `routes: echo`. Start `events --json` in the background, then run `extension call "$EXT_ID" echo --input '{"msg":"verify"}'` and require `{"echo":"verify"}` on stdout and live `extension.log` + `extension.event` frames (with no SSE `id:`) on the event stream. Run `extension logs "$EXT_ID"` and require `info [print] called:verify`.
+POST `{"digest":"<64 zeros>"}` to `/extensions/$EXT_ID/approve` on the control socket and require 409 `extension_changed` with the extension still `untrusted`. Run `extension approve "$EXT_ID"` and require `hooks:read` and `scope:write` with descriptions on stderr, no data warning (it appears only for `hooks:write` or `network`), then `extension <id> approved`; require `status` `"enabled"` from `extension get "$EXT_ID" --json`. Run `extension get "$EXT_ID"` and require `status: enabled` and `routes: echo`. Start `events --json` in the background, then run `extension call "$EXT_ID" echo --input '{"msg":"verify"}'` and require `{"echo":"verify"}` on stdout and live `extension.log` + `extension.event` frames (with no SSE `id:`) on the event stream. Run `extension logs "$EXT_ID"` and require `info [print] called:verify`.
 
 Run `extension disable "$EXT_ID"` and require `extension call "$EXT_ID" echo --json` to fail with `extension_disabled`. Run `extension enable "$EXT_ID"` and require `extension call "$EXT_ID" echo --input '{"msg":"back"}'` to succeed. Run `extension remove "$EXT_ID" --delete-data` and require `extension get "$EXT_ID" --json` to fail with `not_found`.
 
