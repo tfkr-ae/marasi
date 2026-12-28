@@ -270,6 +270,9 @@ func TestExtensionValidateRoute(t *testing.T) {
 		if res.Digest == "" || domain.ValidatePackageDigest(res.Digest) != nil {
 			t.Fatalf("\nwanted:\nvalid digest\ngot:\n%q", res.Digest)
 		}
+		if res.Manifest == nil || res.Manifest.ID != "tfkr/authoring-demo" {
+			t.Fatalf("\nwanted:\nthe manifest of tfkr/authoring-demo\ngot:\n%+v", res.Manifest)
+		}
 		if res.Index == nil || !slices.Equal(res.Index.Hooks, []domain.ExtensionHook{domain.ExtensionHookRequest}) {
 			t.Fatalf("\nwanted:\ncomputed index with hook request\ngot:\n%+v", res.Index)
 		}

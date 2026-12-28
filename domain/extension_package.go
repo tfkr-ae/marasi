@@ -362,9 +362,12 @@ type ExtensionValidationDiagnostic struct {
 // ExtensionValidationResult is the structured outcome of dry-run validating
 // an extension package.
 type ExtensionValidationResult struct {
-	Valid    bool                            `json:"valid"`
-	Digest   string                          `json:"digest,omitempty"`
-	Index    *ExtensionIndex                 `json:"index,omitempty"`
+	Valid  bool            `json:"valid"`
+	Digest string          `json:"digest,omitempty"`
+	Index  *ExtensionIndex `json:"index,omitempty"`
+	// Manifest is the parsed manifest.json, or nil when it is not valid. It
+	// tells a client which package an upload is before installing it.
+	Manifest *ExtensionManifest              `json:"manifest,omitempty"`
 	Errors   []ExtensionValidationDiagnostic `json:"errors"`
 	Warnings []ExtensionValidationDiagnostic `json:"warnings"`
 }

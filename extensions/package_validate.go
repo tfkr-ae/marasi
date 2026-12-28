@@ -154,6 +154,7 @@ func ValidateExtensionPackage(ctx context.Context, files map[string][]byte, apiL
 		} else {
 			manifest = parsed
 			hasValidMF = true
+			res.Manifest = &manifest
 			if apiLevel > 0 && !manifest.CompatibleWithAPILevel(apiLevel) {
 				res.Errors = append(res.Errors, domain.ExtensionValidationDiagnostic{
 					File:    "manifest.json",

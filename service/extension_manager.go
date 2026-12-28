@@ -580,13 +580,17 @@ type extensionInstall struct {
 	// approve approves pkg and starts it, once it is known to load. It is never
 	// set for a library package or together with reattachFrom.
 	approve bool
+	// awaitApproval keeps pkg waiting for approval even when its digest is
+	// already approved and there is no saved data. It is never set together
+	// with approve.
+	awaitApproval bool
 }
 
 // installExtension puts install.pkg into the open project and returns the
 // installation with the name of the event to publish, which is empty when
 // nothing changed. A package starts at once only when its digest is already
-// approved on this instance machine and there is no saved data to review, or
-// when install.approve is set. The caller holds project work admission.
+// approved on this instance machine, there is no saved data to review and
+// install.awaitApproval is not set, or when install.approve is set. The caller holds project work admission.
 func (lifecycle *ProjectLifecycle) installExtension(ctx context.Context, install extensionInstall) (*domain.Extension, extensionEvalState, string, error) {
 	project := lifecycle.openProject()
 	if project == nil {
@@ -617,11 +621,11 @@ func (lifecycle *ProjectLifecycle) installExtension(ctx context.Context, install
 			if st, ok := lifecycle.extensionState(installed.ID); ok && st.Digest == install.pkg.Digest {
 				return installed, st, "", nil
 			}
-			stored, st, err := lifecycle.replaceExtensionPackage(ctx, project, store, installed, install.pkg)
+			stored, st, err := lifecycle.replaceExtensionPackage(ctx, project, store, installed, install)
 			return stored, st, eventExtensionUpdated, err
 		}
 	}
-	stored, st, err := lifecycle.addExtensionPackage(ctx, project, store, install.pkg, install.reattachFrom)
+	stored, st, err := lifecycle.addExtensionPackage(ctx, project, store, install)
 	return stored, st, eventExtensionAdded, err
 }
 
@@ -646,10 +650,11 @@ func findInstalledPackage(repo marasi.RepositoryProvider, packageID string) (*do
 	return found, nil
 }
 
-// addExtensionPackage adds pkg to project as a new installation, or onto the
-// removed installation reattachFrom, whose saved data then always waits for
+// addExtensionPackage adds install.pkg to project as a new installation, or onto
+// the removed installation install.reattachFrom, whose saved data then always waits for
 // approval. The caller holds project.packageMu.
-func (lifecycle *ProjectLifecycle) addExtensionPackage(ctx context.Context, project *openProject, store *localstore.Store, pkg *domain.ExtensionPackage, reattachFrom uuid.UUID) (*domain.Extension, extensionEvalState, error) {
+func (lifecycle *ProjectLifecycle) addExtensionPackage(ctx context.Context, project *openProject, store *localstore.Store, install extensionInstall) (*domain.Extension, extensionEvalState, error) {
+	pkg, reattachFrom := install.pkg, install.reattachFrom
 	now := time.Now().UTC().Truncate(time.Second)
 	var stored *domain.Extension
 	if reattachFrom != uuid.Nil {
@@ -678,7 +683,7 @@ func (lifecycle *ProjectLifecycle) addExtensionPackage(ctx context.Context, proj
 			if err := store.DeleteProjectActivation(ctx, project.path, project.projectID.String(), stored.ID.String()); err != nil {
 				return nil, extensionEvalState{}, err
 			}
-		} else if err := lifecycle.activateApprovedPackage(ctx, project, store, stored.ID, newPackageChange(project, stored.ID), pkg.Digest); err != nil {
+		} else if err := lifecycle.activateApprovedPackage(ctx, project, store, stored.ID, newPackageChange(project, stored.ID), install); err != nil {
 			return nil, extensionEvalState{}, err
 		}
 	}
@@ -702,11 +707,11 @@ func (lifecycle *ProjectLifecycle) addExtensionPackage(ctx context.Context, proj
 	return stored, st.clone(), nil
 }
 
-// replaceExtensionPackage puts pkg, whose digest differs, over installed. It
+// replaceExtensionPackage puts install.pkg, whose digest differs, over installed. It
 // keeps the installation UUID, Documents, logs and enabled state, and stops the
 // old version. The caller holds project.packageMu.
-func (lifecycle *ProjectLifecycle) replaceExtensionPackage(ctx context.Context, project *openProject, store *localstore.Store, installed *domain.Extension, pkg *domain.ExtensionPackage) (*domain.Extension, extensionEvalState, error) {
-	id := installed.ID
+func (lifecycle *ProjectLifecycle) replaceExtensionPackage(ctx context.Context, project *openProject, store *localstore.Store, installed *domain.Extension, install extensionInstall) (*domain.Extension, extensionEvalState, error) {
+	id, pkg := installed.ID, install.pkg
 	old, _ := lifecycle.extensionState(id)
 	approved, err := approvedPermissions(ctx, store, old.Digest)
 	if err != nil {
@@ -733,7 +738,7 @@ func (lifecycle *ProjectLifecycle) replaceExtensionPackage(ctx context.Context, 
 	if store != nil {
 		change := newPackageChange(project, id)
 		change.Replaced, change.ReplacedPermissions = true, approved
-		if err := lifecycle.activateApprovedPackage(ctx, project, store, id, change, pkg.Digest); err != nil {
+		if err := lifecycle.activateApprovedPackage(ctx, project, store, id, change, install); err != nil {
 			return nil, extensionEvalState{}, err
 		}
 	}
@@ -962,10 +967,15 @@ func newPackageChange(project *openProject, id uuid.UUID) localstore.PackageChan
 }
 
 // activateApprovedPackage stores change for installation id, and with it
-// activates digest when digest is already approved on this instance machine and the installation has
-// no saved data. Otherwise the installation waits for approval. The caller
+// activates install.pkg when its digest is already approved on this instance
+// machine, the installation has no saved data and install.awaitApproval is not
+// set. Otherwise the installation waits for approval. The caller
 // holds project.packageMu.
-func (lifecycle *ProjectLifecycle) activateApprovedPackage(ctx context.Context, project *openProject, store *localstore.Store, id uuid.UUID, change localstore.PackageChange, digest string) error {
+func (lifecycle *ProjectLifecycle) activateApprovedPackage(ctx context.Context, project *openProject, store *localstore.Store, id uuid.UUID, change localstore.PackageChange, install extensionInstall) error {
+	if install.awaitApproval {
+		return store.ApplyPackageChange(ctx, change)
+	}
+	digest := install.pkg.Digest
 	project.fingerprintMu.Lock()
 	defer project.fingerprintMu.Unlock()
 	_, err := store.GetTrustedPackage(ctx, digest)
