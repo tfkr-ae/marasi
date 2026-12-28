@@ -112,6 +112,7 @@ type PackageSpec struct {
 	Permissions        []domain.ExtensionPermission
 	GrantedPermissions []domain.ExtensionPermission
 	DeclaredSecrets    []string
+	Settings           domain.ExtensionSettings
 }
 
 // ExecutionContext holds the Go-owned identity, permissions, VM kind, and
@@ -266,6 +267,7 @@ type vmGeneration struct {
 	packageID       string
 	grantedPerms    map[domain.ExtensionPermission]bool
 	declaredSecrets map[string]bool
+	settings        domain.ExtensionSettings
 	ctx             context.Context
 	cancel          context.CancelFunc
 	hooksVM         *vmInstance
@@ -445,13 +447,18 @@ func (extension *Runtime) PreparePackage(ctx context.Context, proxy ProxyService
 // and state atomically. If module evaluation, parity checks, or commit fails,
 // the previous working VM generation and state remain untouched.
 func (extension *Runtime) ReloadPackage(ctx context.Context, spec PackageSpec, commit func() error) error {
-	extension.reloadMu.Lock()
-	defer extension.reloadMu.Unlock()
-
 	extension.Mu.Lock()
 	proxy := extension.service
 	options := extension.options
 	extension.Mu.Unlock()
+	return extension.SwapPackage(ctx, proxy, options, spec, commit)
+}
+
+// SwapPackage is ReloadPackage with the proxy and options to build the new
+// generation with. The runtime may have no generation loaded yet.
+func (extension *Runtime) SwapPackage(ctx context.Context, proxy ProxyService, options []func(*Runtime) error, spec PackageSpec, commit func() error) error {
+	extension.reloadMu.Lock()
+	defer extension.reloadMu.Unlock()
 
 	nextGen, err := extension.buildPackageGenerationLocked(ctx, proxy, spec)
 	if err != nil {
@@ -465,6 +472,8 @@ func (extension *Runtime) ReloadPackage(ctx context.Context, spec PackageSpec, c
 	}
 
 	extension.Mu.Lock()
+	extension.service = proxy
+	extension.options = options
 	extension.logsMu.Lock()
 	prevOnLog, prevOnEmit := extension.OnLog, extension.OnEmit
 	extension.OnLog = nil
@@ -635,6 +644,7 @@ func (extension *Runtime) buildPackageGenerationLocked(ctx context.Context, prox
 		packageID:       pkgID,
 		grantedPerms:    granted,
 		declaredSecrets: declaredSecrets,
+		settings:        spec.Settings,
 		ctx:             genCtx,
 		cancel:          genCancel,
 		hooksExports:    hooksExports,

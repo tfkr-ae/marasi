@@ -26,7 +26,7 @@ func installAndApprovePackage(t *testing.T, server *Server, files map[string]str
 	var installed extensionInstallationDetail
 	decodeResponse(t, instResp, &installed)
 
-	appResp := requestControlAPI(server, http.MethodPost, "/extensions/"+installed.ID.String()+"/approve", `{}`)
+	appResp := approveInstalledExtension(server, installed.ID.String())
 	if appResp.Code != http.StatusOK {
 		t.Fatalf("approve package: %d %s", appResp.Code, appResp.Body.String())
 	}

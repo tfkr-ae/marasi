@@ -289,9 +289,10 @@ var (
 
 var (
 	packageIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}/[a-z0-9][a-z0-9._-]{0,63}$`)
-	secretKeyPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
-	routeNamePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
-	digestPattern    = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	// manifestKeyPattern is for the secret and setting keys a manifest declares.
+	manifestKeyPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	routeNamePattern   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
+	digestPattern      = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 // ValidatePackageID validates an author-qualified extension package ID.
@@ -333,7 +334,7 @@ func ValidatePackageDigest(digest string) error {
 
 // ValidateSecretKey validates an extension secret key name.
 func ValidateSecretKey(key string) error {
-	if !secretKeyPattern.MatchString(key) {
+	if !manifestKeyPattern.MatchString(key) {
 		return fmt.Errorf("%w: %q", ErrInvalidSecretKey, key)
 	}
 	return nil
@@ -395,6 +396,7 @@ type ExtensionManifest struct {
 	Permissions []ExtensionPermission `json:"permissions,omitempty"`
 	Actions     []ExtensionAction     `json:"actions,omitempty"`
 	Secrets     []ExtensionSecretSpec `json:"secrets,omitempty"`
+	Settings    ExtensionSettings     `json:"settings,omitempty"`
 	Clients     json.RawMessage       `json:"clients,omitempty"`
 	MinAPILevel *int                  `json:"min_api_level,omitempty"`
 }
@@ -450,7 +452,7 @@ func ExtensionManifestSchema() map[string]any {
 		targetEnum[i] = string(t)
 	}
 	return map[string]any{
-		"$schema":              "https://json-schema.org/draft/2020-12/schema",
+		"$schema":              jsonSchemaDraft,
 		"$id":                  "https://marasi.app/schemas/extension-manifest.schema.json",
 		"title":                "Marasi Extension Manifest",
 		"type":                 "object",
@@ -532,7 +534,7 @@ func ExtensionManifestSchema() map[string]any {
 					"properties": map[string]any{
 						"key": map[string]any{
 							"type":    "string",
-							"pattern": secretKeyPattern.String(),
+							"pattern": manifestKeyPattern.String(),
 						},
 						"label": map[string]any{
 							"type":      "string",
@@ -548,6 +550,7 @@ func ExtensionManifestSchema() map[string]any {
 					},
 				},
 			},
+			"settings": extensionSettingsSchema(),
 			"clients": map[string]any{
 				"type":                 "object",
 				"additionalProperties": true,
@@ -571,7 +574,7 @@ func ExtensionIndexSchema() map[string]any {
 		hookEnum[i] = string(h)
 	}
 	return map[string]any{
-		"$schema":              "https://json-schema.org/draft/2020-12/schema",
+		"$schema":              jsonSchemaDraft,
 		"$id":                  "https://marasi.app/schemas/extension-index.schema.json",
 		"title":                "Marasi Extension Index",
 		"type":                 "object",
@@ -884,6 +887,10 @@ func ValidateExtensionManifest(manifest ExtensionManifest) error {
 		if strings.TrimSpace(sec.Label) == "" {
 			return fmt.Errorf("%w: secret %q label must be non-empty", ErrInvalidExtensionManifest, sec.Key)
 		}
+	}
+
+	if err := manifest.Settings.validate(); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidExtensionManifest, err)
 	}
 
 	if len(manifest.Clients) > 0 {

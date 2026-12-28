@@ -94,6 +94,9 @@ func (m *mockExtensionRepo) GetExtensionFile(extensionID uuid.UUID, path string)
 func (m *mockExtensionRepo) HasExtensionFiles(extensionID uuid.UUID) (bool, error) {
 	return false, nil
 }
+func (m *mockExtensionRepo) GetExtensionSnapshot(ctx context.Context, id uuid.UUID) (*domain.Extension, []domain.ExtensionFile, error) {
+	return nil, nil, nil
+}
 func (m *mockExtensionRepo) EvaluateStoredPackage(ctx context.Context, extension *domain.Extension) (*domain.EvaluatedExtensionPackage, error) {
 	return nil, nil
 }
@@ -103,7 +106,6 @@ func (m *mockExtensionRepo) ComputeExtensionDataFingerprint(ctx context.Context,
 func (m *mockExtensionRepo) GetExtensionImportedDataSummary(ctx context.Context, id uuid.UUID) (domain.ExtensionImportedDataSummary, error) {
 	return domain.ExtensionImportedDataSummary{Kinds: []string{}}, nil
 }
-func (m *mockExtensionRepo) ClearExtensionData(id uuid.UUID) error { return nil }
 func (m *mockExtensionRepo) MarkExtensionRemoved(id uuid.UUID, removedAt time.Time) (*domain.Extension, error) {
 	return nil, nil
 }

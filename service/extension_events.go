@@ -7,6 +7,14 @@ import (
 	"github.com/tfkr-ae/marasi/extensions"
 )
 
+// Names of the events that announce a change to an installation.
+const (
+	eventExtensionAdded   = "extension.added"
+	eventExtensionUpdated = "extension.updated"
+	eventExtensionEnabled = "extension.enabled"
+	eventExtensionRemoved = "extension.removed"
+)
+
 // extensionEvent is the JSON body of a live-only extension.event SSE frame.
 type extensionEvent struct {
 	ID        uuid.UUID `json:"id"`

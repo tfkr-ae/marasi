@@ -251,6 +251,65 @@ func TestLocalStoreTrustActivationsCheckpointAndSecrets(t *testing.T) {
 		}
 	})
 
+	t.Run("should keep replaced permissions across a rename and drop them with the activation", func(t *testing.T) {
+		oldPath, newPath := "/work/replaced.marasi", "/work/replaced-renamed.marasi"
+		projectID := "01950000-0000-7000-8000-000000000011"
+		installUUID := "01950000-0000-7000-8000-000000000012"
+		read := func(path string) ([]domain.ExtensionPermission, error) {
+			return store.GetReplacedPermissions(ctx, path, projectID, installUUID)
+		}
+
+		if err := store.ApplyPackageChange(ctx, localstore.PackageChange{CanonicalPath: oldPath, ProjectID: projectID, InstallationUUID: installUUID, Replaced: true}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := read(oldPath); !errors.Is(err, localstore.ErrNotFound) {
+			t.Fatalf("\nwanted:\nErrNotFound when no version was approved\ngot:\n%v", err)
+		}
+		if err := store.ApplyPackageChange(ctx, localstore.PackageChange{CanonicalPath: oldPath, ProjectID: projectID, InstallationUUID: installUUID, Replaced: true, ReplacedPermissions: []domain.ExtensionPermission{"network"}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.MigrateProjectActivationPath(ctx, oldPath, newPath, projectID); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := read(newPath); err != nil || !slices.Equal(got, []domain.ExtensionPermission{"network"}) {
+			t.Fatalf("\nwanted:\n[network] at the new path\ngot:\n%v (err=%v)", got, err)
+		}
+		if err := store.DeleteProjectActivation(ctx, newPath, projectID, installUUID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := read(newPath); !errors.Is(err, localstore.ErrNotFound) {
+			t.Fatalf("\nwanted:\nErrNotFound after the activation is deleted\ngot:\n%v", err)
+		}
+	})
+
+	t.Run("should change nothing when part of a package change is refused", func(t *testing.T) {
+		change := localstore.PackageChange{
+			CanonicalPath:    "/work/atomic.marasi",
+			ProjectID:        "01950000-0000-7000-8000-000000000021",
+			InstallationUUID: "01950000-0000-7000-8000-000000000022",
+			Digest:           sha256Hex("atomic-v1"),
+			DataFingerprint:  sha256Hex("atomic-fp"),
+			Approval:         &localstore.PackageApproval{PackageID: "tfkr/atomic"},
+		}
+		if err := store.ApplyPackageChange(ctx, change); err != nil {
+			t.Fatal(err)
+		}
+		next := change
+		next.Replaced, next.ReplacedPermissions = true, []domain.ExtensionPermission{"network"}
+		next.Digest = sha256Hex("atomic-v2")
+		next.Approval = &localstore.PackageApproval{PackageID: "tfkr/atomic", Permissions: []domain.ExtensionPermission{"unknown"}}
+		if err := store.ApplyPackageChange(ctx, next); !errors.Is(err, domain.ErrInvalidExtensionManifest) {
+			t.Fatalf("\nwanted:\n%v\ngot:\n%v", domain.ErrInvalidExtensionManifest, err)
+		}
+		act, err := store.GetProjectActivation(ctx, change.CanonicalPath, change.ProjectID, change.InstallationUUID)
+		if err != nil || act.Digest != change.Digest {
+			t.Fatalf("\nwanted:\nthe activation of %s\ngot:\n%+v (err=%v)", change.Digest, act, err)
+		}
+		if got, err := store.GetReplacedPermissions(ctx, change.CanonicalPath, change.ProjectID, change.InstallationUUID); !errors.Is(err, localstore.ErrNotFound) {
+			t.Fatalf("\nwanted:\nno replaced permissions\ngot:\n%v (err=%v)", got, err)
+		}
+	})
+
 	t.Run("should manage trusted checkpoint scripts", func(t *testing.T) {
 		digest := sha256Hex("function interceptRequest() return true end")
 		trusted, err := store.IsCheckpointScriptTrusted(ctx, digest)

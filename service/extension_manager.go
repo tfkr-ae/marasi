@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"slices"
@@ -23,6 +24,9 @@ var (
 	errExtensionNotFound  = errors.New("extension not found")
 	errExtensionRemoved   = errors.New("extension is removed")
 	errExtensionUntrusted = errors.New("extension is untrusted")
+	// errExtensionPackageChanged means an approval named a package digest that
+	// is not the installed one.
+	errExtensionPackageChanged = errors.New("the installed package is not the one that was reviewed")
 )
 
 // extensionEvalState holds the service's evaluated trust, validation, digest,
@@ -37,12 +41,15 @@ type extensionEvalState struct {
 	Index              *domain.ExtensionIndex
 	Permissions        []domain.ExtensionPermission
 	GrantedPermissions []domain.ExtensionPermission
-	ExtensionToken     string
-	ErrorCode          string
-	ErrorMessage       string
-	ValidationErr      error
-	HasHooksLua        bool
-	HasRoutesLua       bool
+	// ReplacedPermissions are the permissions of the last approved version that
+	// was replaced here. Nil means none was, and empty that it had none.
+	ReplacedPermissions []domain.ExtensionPermission
+	ExtensionToken      string
+	ErrorCode           string
+	ErrorMessage        string
+	ValidationErr       error
+	HasHooksLua         bool
+	HasRoutesLua        bool
 }
 
 func (s *extensionEvalState) clone() extensionEvalState {
@@ -55,6 +62,7 @@ func (s *extensionEvalState) clone() extensionEvalState {
 		m.Permissions = slices.Clone(s.Manifest.Permissions)
 		m.Actions = slices.Clone(s.Manifest.Actions)
 		m.Secrets = slices.Clone(s.Manifest.Secrets)
+		m.Settings = slices.Clone(s.Manifest.Settings)
 		m.Clients = slices.Clone(s.Manifest.Clients)
 		out.Manifest = &m
 	}
@@ -71,6 +79,7 @@ func (s *extensionEvalState) clone() extensionEvalState {
 	}
 	out.Permissions = slices.Clone(s.Permissions)
 	out.GrantedPermissions = slices.Clone(s.GrantedPermissions)
+	out.ReplacedPermissions = slices.Clone(s.ReplacedPermissions)
 	return out
 }
 
@@ -280,6 +289,14 @@ func (lifecycle *ProjectLifecycle) evaluateAndLoadExtension(
 		State: domain.ExtensionStateInstalled,
 	}
 
+	if store != nil {
+		replaced, err := store.GetReplacedPermissions(ctx, projectPath, projectID.String(), ext.ID.String())
+		if err != nil && !errors.Is(err, localstore.ErrNotFound) {
+			return nil, fmt.Errorf("reading replaced permissions for %s: %w", ext.ID, err)
+		}
+		st.ReplacedPermissions = replaced
+	}
+
 	// Step 1: Recompute canonical digest and validate package manifest/index/min_api_level.
 	ident, err := evaluateStoredExtensionIdentity(ctx, repo, ext)
 	st.Digest = ident.digest
@@ -361,6 +378,14 @@ func (lifecycle *ProjectLifecycle) evaluateAndLoadExtension(
 		return st, nil
 	}
 
+	if runtime != nil && st.Manifest != nil && len(st.Manifest.Settings) > 0 {
+		_, saved, err := readExtensionSettings(ctx, repo, ext.ID)
+		if err != nil {
+			return nil, err
+		}
+		runtime.SetSavedSettings(saved)
+	}
+
 	// Step 6: Load Dual-VM(s) for enabled packaged extensions.
 	if runtime != nil && !runtime.HasPackageGeneration() {
 		var libFiles map[string][]byte
@@ -369,34 +394,9 @@ func (lifecycle *ProjectLifecycle) evaluateAndLoadExtension(
 			if fileErr != nil {
 				return nil, fmt.Errorf("loading lib files for extension %s: %w", ext.ID, fileErr)
 			}
-			libFiles = make(map[string][]byte)
-			for _, f := range storedFiles {
-				if f.Kind == domain.ExtensionFileKindLib {
-					libFiles[f.Path] = f.Content
-				}
-			}
+			libFiles = libModules(storedFiles)
 		}
-		pkgID := ident.packageID
-		if pkgID == "" && ext.PackageID != nil {
-			pkgID = *ext.PackageID
-		}
-		var declaredSecrets []string
-		if st.Manifest != nil && len(st.Manifest.Secrets) > 0 {
-			declaredSecrets = make([]string, len(st.Manifest.Secrets))
-			for i, s := range st.Manifest.Secrets {
-				declaredSecrets[i] = s.Key
-			}
-		}
-		spec := extensions.PackageSpec{
-			PackageID:          pkgID,
-			HooksLua:           ext.HooksLua,
-			RoutesLua:          ext.RoutesLua,
-			LibFiles:           libFiles,
-			Index:              st.Index,
-			Permissions:        st.Permissions,
-			GrantedPermissions: st.GrantedPermissions,
-			DeclaredSecrets:    declaredSecrets,
-		}
+		spec := newPackageSpec(st, ext, libFiles)
 		runtime.SetParentExecutionContext(lifecycle.executionContext)
 		stop := context.AfterFunc(ctx, runtime.Cancel)
 		err := runtime.PreparePackage(ctx, extService, lifecycle.extensionOptions, spec)
@@ -406,14 +406,7 @@ func (lifecycle *ProjectLifecycle) evaluateAndLoadExtension(
 				return nil, ctx.Err()
 			}
 			st.Status = domain.ExtensionStatusError
-			switch {
-			case errors.Is(err, extensions.ErrIndexMismatch):
-				st.ErrorCode = "index_mismatch"
-			case errors.Is(err, extensions.ErrMissingHookPermission):
-				st.ErrorCode = "missing_hook_permission"
-			default:
-				st.ErrorCode = "lua_error"
-			}
+			st.ErrorCode = extensionLoadErrorCode(err)
 			st.ErrorMessage = err.Error()
 			runtime.UnloadVM()
 			lifecycle.logExtensionQuarantine(repo, projectPath, ext, err.Error())
@@ -425,6 +418,77 @@ func (lifecycle *ProjectLifecycle) evaluateAndLoadExtension(
 	st.ExtensionToken = domain.ComputeExtensionToken(st.Digest, st.GrantedPermissions)
 	return st, nil
 }
+
+// newPackageState returns the state of installation id holding pkg, without a
+// status.
+func newPackageState(id uuid.UUID, pkg *domain.ExtensionPackage) *extensionEvalState {
+	manifest := pkg.Manifest
+	return &extensionEvalState{
+		ID:           id,
+		State:        domain.ExtensionStateInstalled,
+		Digest:       pkg.Digest,
+		Manifest:     &manifest,
+		Index:        pkg.Index,
+		Permissions:  manifest.SortedPermissions(),
+		HasHooksLua:  pkg.HasHooksLua,
+		HasRoutesLua: pkg.HasRoutesLua,
+	}
+}
+
+// libModules returns the lib modules among files by path.
+func libModules(files []domain.ExtensionFile) map[string][]byte {
+	modules := make(map[string][]byte)
+	for _, file := range files {
+		if file.Kind == domain.ExtensionFileKindLib {
+			modules[file.Path] = file.Content
+		}
+	}
+	return modules
+}
+
+// newPackageSpec is what a runtime loads ext from. st describes ext's package,
+// and libFiles are its lib modules by path.
+func newPackageSpec(st *extensionEvalState, ext *domain.Extension, libFiles map[string][]byte) extensions.PackageSpec {
+	spec := extensions.PackageSpec{
+		HooksLua:           ext.HooksLua,
+		RoutesLua:          ext.RoutesLua,
+		LibFiles:           libFiles,
+		Index:              st.Index,
+		Permissions:        st.Permissions,
+		GrantedPermissions: st.GrantedPermissions,
+	}
+	if st.Manifest != nil {
+		spec.PackageID = st.Manifest.ID
+		spec.Settings = st.Manifest.Settings
+		for _, secret := range st.Manifest.Secrets {
+			spec.DeclaredSecrets = append(spec.DeclaredSecrets, secret.Key)
+		}
+	}
+	if spec.PackageID == "" && ext.PackageID != nil {
+		spec.PackageID = *ext.PackageID
+	}
+	return spec
+}
+
+// extensionLoadErrorCode names why a package's Lua did not load.
+func extensionLoadErrorCode(err error) string {
+	switch {
+	case errors.Is(err, extensions.ErrIndexMismatch):
+		return "index_mismatch"
+	case errors.Is(err, extensions.ErrMissingHookPermission):
+		return "missing_hook_permission"
+	default:
+		return "lua_error"
+	}
+}
+
+// extensionLoadError means a package installed with its approval did not load,
+// so nothing was changed.
+type extensionLoadError struct{ err error }
+
+func (e *extensionLoadError) Error() string { return e.err.Error() }
+
+func (e *extensionLoadError) Unwrap() error { return e.err }
 
 // snapshotAutoIncludePackages copies every Extension library package marked
 // auto_include = true into a brand-new project. Packages whose digest is
@@ -504,23 +568,88 @@ func (lifecycle *ProjectLifecycle) openExtensionService(project *openProject) st
 	return lifecycle.newStagedExtensionService(project.resources.Repository, project.resources.Scope)
 }
 
-// installPackageIntoProject embeds pkg into the open project, evaluates it
-// against the local trust registry, and attaches its runtime to the proxy.
-// For fresh installs (reattachFrom == uuid.Nil), an already-trusted digest is
-// activated immediately with the empty data fingerprint. When reattachFrom is
-// set, the dormant installation UUID and its preserved Documents are reused and
-// never auto-activated so the caller explicitly reviews and activates them.
-// The caller holds project work admission.
-func (lifecycle *ProjectLifecycle) installPackageIntoProject(ctx context.Context, pkg *domain.ExtensionPackage, reattachFrom uuid.UUID) (*domain.Extension, extensionEvalState, error) {
+// extensionInstall is what a client asked to put into the open project with
+// POST /extensions.
+type extensionInstall struct {
+	pkg *domain.ExtensionPackage
+	// reattachFrom names the removed installation whose UUID and Documents to
+	// reuse, or is uuid.Nil. It is never set together with replace.
+	reattachFrom uuid.UUID
+	// replace puts pkg over the installed copy with the same package ID.
+	replace bool
+	// approve approves pkg and starts it, once it is known to load. It is never
+	// set for a library package or together with reattachFrom.
+	approve bool
+}
+
+// installExtension puts install.pkg into the open project and returns the
+// installation with the name of the event to publish, which is empty when
+// nothing changed. A package starts at once only when its digest is already
+// approved on this instance machine and there is no saved data to review, or
+// when install.approve is set. The caller holds project work admission.
+func (lifecycle *ProjectLifecycle) installExtension(ctx context.Context, install extensionInstall) (*domain.Extension, extensionEvalState, string, error) {
 	project := lifecycle.openProject()
 	if project == nil {
-		return nil, extensionEvalState{}, errNoOpenProject
+		return nil, extensionEvalState{}, "", errNoOpenProject
 	}
-	if !pkg.Manifest.CompatibleWithAPILevel(APILevel) {
-		return nil, extensionEvalState{}, fmt.Errorf("%w: package %s requires API level %d (instance API level %d)",
-			domain.ErrIncompatibleAPILevel, pkg.Manifest.ID, *pkg.Manifest.MinAPILevel, APILevel)
+	project.packageMu.Lock()
+	defer project.packageMu.Unlock()
+
+	manifest := install.pkg.Manifest
+	if !manifest.CompatibleWithAPILevel(APILevel) {
+		return nil, extensionEvalState{}, "", fmt.Errorf("%w: package %s requires API level %d (instance API level %d)",
+			domain.ErrIncompatibleAPILevel, manifest.ID, *manifest.MinAPILevel, APILevel)
+	}
+	store, err := lifecycle.localStore.getIfExists(ctx)
+	if err != nil && !errors.Is(err, errLocalStoreUnavailable) {
+		return nil, extensionEvalState{}, "", err
 	}
 
+	if install.approve {
+		return lifecycle.installApprovedExtension(ctx, project, install)
+	}
+	if install.replace {
+		installed, err := findInstalledPackage(project.resources.Repository, manifest.ID)
+		if err != nil {
+			return nil, extensionEvalState{}, "", err
+		}
+		if installed != nil {
+			if st, ok := lifecycle.extensionState(installed.ID); ok && st.Digest == install.pkg.Digest {
+				return installed, st, "", nil
+			}
+			stored, st, err := lifecycle.replaceExtensionPackage(ctx, project, store, installed, install.pkg)
+			return stored, st, eventExtensionUpdated, err
+		}
+	}
+	stored, st, err := lifecycle.addExtensionPackage(ctx, project, store, install.pkg, install.reattachFrom)
+	return stored, st, eventExtensionAdded, err
+}
+
+// findInstalledPackage returns the installed copy of packageID, or nil when
+// there is none. A project file from elsewhere can hold two, so it refuses
+// instead of guessing.
+func findInstalledPackage(repo marasi.RepositoryProvider, packageID string) (*domain.Extension, error) {
+	all, err := repo.GetExtensions()
+	if err != nil {
+		return nil, err
+	}
+	var found *domain.Extension
+	for _, ext := range all {
+		if ext.State == domain.ExtensionStateRemoved || ext.PackageID == nil || *ext.PackageID != packageID {
+			continue
+		}
+		if found != nil {
+			return nil, fmt.Errorf("more than one copy of %s: %w", packageID, domain.ErrExtensionPackageInstalled)
+		}
+		found = ext
+	}
+	return found, nil
+}
+
+// addExtensionPackage adds pkg to project as a new installation, or onto the
+// removed installation reattachFrom, whose saved data then always waits for
+// approval. The caller holds project.packageMu.
+func (lifecycle *ProjectLifecycle) addExtensionPackage(ctx context.Context, project *openProject, store *localstore.Store, pkg *domain.ExtensionPackage, reattachFrom uuid.UUID) (*domain.Extension, extensionEvalState, error) {
 	now := time.Now().UTC().Truncate(time.Second)
 	var stored *domain.Extension
 	if reattachFrom != uuid.Nil {
@@ -542,10 +671,6 @@ func (lifecycle *ProjectLifecycle) installPackageIntoProject(ctx context.Context
 		stored = candidate
 	}
 
-	store, err := lifecycle.localStore.getIfExists(ctx)
-	if err != nil && !errors.Is(err, errLocalStoreUnavailable) {
-		return nil, extensionEvalState{}, err
-	}
 	if store != nil {
 		if reattachFrom != uuid.Nil {
 			// Ensure reattached installations always start unactivated for explicit
@@ -553,20 +678,8 @@ func (lifecycle *ProjectLifecycle) installPackageIntoProject(ctx context.Context
 			if err := store.DeleteProjectActivation(ctx, project.path, project.projectID.String(), stored.ID.String()); err != nil {
 				return nil, extensionEvalState{}, err
 			}
-		} else if _, trustErr := store.GetTrustedPackage(ctx, pkg.Digest); trustErr == nil {
-			// If the package digest is already locally trusted, activate this fresh
-			// installation (with empty data fingerprint) immediately.
-			if _, actErr := store.UpsertProjectActivation(ctx, localstore.ProjectActivation{
-				CanonicalPath:    project.path,
-				ProjectID:        project.projectID.String(),
-				InstallationUUID: stored.ID.String(),
-				Digest:           pkg.Digest,
-				DataFingerprint:  domain.EmptyExtensionDataFingerprint(),
-			}); actErr != nil {
-				return nil, extensionEvalState{}, actErr
-			}
-		} else if !errors.Is(trustErr, localstore.ErrNotFound) {
-			return nil, extensionEvalState{}, trustErr
+		} else if err := lifecycle.activateApprovedPackage(ctx, project, store, stored.ID, newPackageChange(project, stored.ID), pkg.Digest); err != nil {
+			return nil, extensionEvalState{}, err
 		}
 	}
 
@@ -585,26 +698,318 @@ func (lifecycle *ProjectLifecycle) installPackageIntoProject(ctx context.Context
 		return nil, extensionEvalState{}, err
 	}
 
-	project.extensionsMu.Lock()
-	project.resources.Extensions = append(slices.Clip(project.resources.Extensions), runtime)
-	if project.extStates == nil {
-		project.extStates = make(map[uuid.UUID]*extensionEvalState)
-	}
-	copied := st.clone()
-	project.extStates[stored.ID] = &copied
-	project.extensionsMu.Unlock()
-	lifecycle.proxy.AddExtension(runtime)
-	return stored, copied, nil
+	lifecycle.publishExtensionRuntime(project, runtime, st)
+	return stored, st.clone(), nil
 }
 
-// approveExtension approves id's canonical digest and declared permissions in
-// marasi.db, activates id for the open project with its current data
-// fingerprint, and loads its VM when enabled. The caller holds project admission.
-func (lifecycle *ProjectLifecycle) approveExtension(ctx context.Context, id uuid.UUID) (*domain.Extension, extensionEvalState, error) {
+// replaceExtensionPackage puts pkg, whose digest differs, over installed. It
+// keeps the installation UUID, Documents, logs and enabled state, and stops the
+// old version. The caller holds project.packageMu.
+func (lifecycle *ProjectLifecycle) replaceExtensionPackage(ctx context.Context, project *openProject, store *localstore.Store, installed *domain.Extension, pkg *domain.ExtensionPackage) (*domain.Extension, extensionEvalState, error) {
+	id := installed.ID
+	old, _ := lifecycle.extensionState(id)
+	approved, err := approvedPermissions(ctx, store, old.Digest)
+	if err != nil {
+		return nil, extensionEvalState{}, err
+	}
+
+	replacement, files := domain.NewStoredPackageExtension(id, pkg, installed.Enabled, time.Now().UTC().Truncate(time.Second))
+	replacement.InstalledAt = installed.InstalledAt
+	if err := project.resources.Repository.ReplacePackageExtension(replacement, files); err != nil {
+		return nil, extensionEvalState{}, err
+	}
+	runtime := findExtensionRuntime(lifecycle.proxy, id)
+	if runtime != nil {
+		runtime.UnloadVM()
+		runtime.UpdatePackageMetadata(replacement)
+	}
+	// The project now holds pkg, so its state must say so even if a step below
+	// fails or the client leaves.
+	waiting := newPackageState(id, pkg)
+	waiting.Status = domain.ExtensionStatusUntrusted
+	waiting.TrustReason = domain.TrustReasonUntrustedDigest
+	lifecycle.setExtensionState(project, waiting)
+
+	if store != nil {
+		change := newPackageChange(project, id)
+		change.Replaced, change.ReplacedPermissions = true, approved
+		if err := lifecycle.activateApprovedPackage(ctx, project, store, id, change, pkg.Digest); err != nil {
+			return nil, extensionEvalState{}, err
+		}
+	}
+	st, err := lifecycle.evaluateAndLoadExtension(
+		ctx,
+		project.path,
+		project.projectID,
+		project.resources.Repository,
+		lifecycle.openExtensionService(project),
+		store,
+		replacement,
+		runtime,
+	)
+	if err != nil {
+		return nil, extensionEvalState{}, err
+	}
+	lifecycle.setExtensionState(project, st)
+	return replacement, st.clone(), nil
+}
+
+// installApprovedExtension puts install.pkg into project and approves it in one
+// step. The package is loaded first: when that fails, it returns an
+// *extensionLoadError. Then, and when the approval cannot be stored, the
+// installed copy keeps running unchanged. A
+// disabled copy stays disabled. The caller holds project.packageMu.
+// docs/adr/2026-12-28-development-pushes-skip-approval.md says who may ask for it.
+func (lifecycle *ProjectLifecycle) installApprovedExtension(ctx context.Context, project *openProject, install extensionInstall) (*domain.Extension, extensionEvalState, string, error) {
+	fail := func(err error) (*domain.Extension, extensionEvalState, string, error) {
+		return nil, extensionEvalState{}, "", err
+	}
+	store, err := lifecycle.localStore.get(ctx)
+	if err != nil {
+		return fail(err)
+	}
+	pkg := install.pkg
+	repo := project.resources.Repository
+	var installed *domain.Extension
+	if install.replace {
+		if installed, err = findInstalledPackage(repo, pkg.Manifest.ID); err != nil {
+			return fail(err)
+		}
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	var stored *domain.Extension
+	var files []domain.ExtensionFile
+	var runtime *extensions.Runtime
+	var approved, replaced []domain.ExtensionPermission
+	event := eventExtensionAdded
+	if installed == nil {
+		id, err := uuid.NewV7()
+		if err != nil {
+			return fail(fmt.Errorf("generating installation uuid: %w", err))
+		}
+		stored, files = domain.NewStoredPackageExtension(id, pkg, true, now)
+		runtime = lifecycle.newExtensionRuntime(stored)
+	} else {
+		event = eventExtensionUpdated
+		old, _ := lifecycle.extensionState(installed.ID)
+		if old.Digest == pkg.Digest && (old.Status == domain.ExtensionStatusEnabled || old.Status == domain.ExtensionStatusDisabled) {
+			return installed, old, "", nil
+		}
+		replaced = old.ReplacedPermissions
+		if old.Digest != pkg.Digest {
+			if approved, err = approvedPermissions(ctx, store, old.Digest); err != nil {
+				return fail(err)
+			}
+		}
+		if approved != nil {
+			replaced = approved
+		}
+		stored, files = domain.NewStoredPackageExtension(installed.ID, pkg, installed.Enabled, now)
+		stored.InstalledAt = installed.InstalledAt
+		if runtime = findExtensionRuntime(lifecycle.proxy, installed.ID); runtime == nil {
+			return fail(errExtensionNotFound)
+		}
+	}
+
+	st := newPackageState(stored.ID, pkg)
+	st.Status = domain.ExtensionStatusDisabled
+	st.GrantedPermissions = st.Permissions
+	st.ReplacedPermissions = replaced
+
+	// The runtime may not hold the saved settings yet: it reads them only for a
+	// version that declares some.
+	_, savedSettings, err := readExtensionSettings(ctx, repo, stored.ID)
+	if err != nil {
+		return fail(err)
+	}
+
+	var oldFiles []domain.ExtensionFile
+	if installed != nil {
+		if oldFiles, err = repo.GetExtensionFiles(installed.ID); err != nil {
+			return fail(err)
+		}
+	}
+	// undo takes pkg out of the project again after an approval that failed.
+	undo := func() error {
+		if installed == nil {
+			return repo.DeleteExtensionByUUID(stored.ID)
+		}
+		return repo.ReplacePackageExtension(installed, oldFiles)
+	}
+	approve := func(ctx context.Context) error {
+		if err := lifecycle.keepCurrentSettings(ctx, project, stored.ID); err != nil {
+			return err
+		}
+		change := newPackageChange(project, stored.ID)
+		change.Replaced, change.ReplacedPermissions = installed != nil, approved
+		return lifecycle.recordExtensionApproval(ctx, project, store, stored.ID, change, evaluatedExtensionIdentity{
+			digest:      pkg.Digest,
+			packageID:   pkg.Manifest.ID,
+			permissions: st.Permissions,
+		})
+	}
+
+	// loaded means pkg's Lua loaded, and swapped that the project holds pkg.
+	loaded, swapped := false, false
+	commit := func() error {
+		loaded = true
+		// A client that leaves now must not stop the swap halfway.
+		ctx := context.WithoutCancel(ctx)
+		if installed == nil {
+			if err := repo.InsertPackageExtension(stored, files); err != nil {
+				return err
+			}
+		} else if err := repo.ReplacePackageExtension(stored, files); err != nil {
+			return err
+		}
+		swapped = true
+		if err := approve(ctx); err != nil {
+			if undoErr := undo(); undoErr != nil {
+				return errors.Join(err, fmt.Errorf("restoring the previous version: %w", undoErr))
+			}
+			swapped = false
+			return err
+		}
+		runtime.SetSavedSettings(savedSettings)
+		return nil
+	}
+
+	spec := newPackageSpec(st, stored, libModules(files))
+	service := lifecycle.openExtensionService(project)
+	if stored.Enabled {
+		if !runtime.HasPackageGeneration() {
+			runtime.SetParentExecutionContext(lifecycle.executionContext)
+		}
+		err = runtime.SwapPackage(ctx, service, lifecycle.extensionOptions, spec, commit)
+	} else {
+		// Load it aside, only to know that it does.
+		probe := lifecycle.newExtensionRuntime(stored)
+		err = probe.SwapPackage(ctx, service, nil, spec, commit)
+		probe.UnloadVM()
+	}
+	if !swapped && installed == nil {
+		runtime.Cancel()
+	}
+	switch {
+	case err == nil:
+	case ctx.Err() != nil && !swapped:
+		return fail(ctx.Err())
+	case !loaded:
+		return fail(&extensionLoadError{err})
+	case !swapped:
+		return fail(err)
+	default:
+		// The project holds pkg, but it could not be started or taken out
+		// again. It waits for approval like any other package.
+		runtime.UnloadVM()
+		st.Status = domain.ExtensionStatusUntrusted
+		st.TrustReason = domain.TrustReasonUnactivatedProject
+		st.GrantedPermissions = nil
+	}
+
+	if err == nil && stored.Enabled {
+		st.Status = domain.ExtensionStatusEnabled
+		st.ExtensionToken = domain.ComputeExtensionToken(st.Digest, st.GrantedPermissions)
+	}
+	if installed == nil {
+		lifecycle.publishExtensionRuntime(project, runtime, st)
+	} else {
+		runtime.UpdatePackageMetadata(stored)
+		lifecycle.setExtensionState(project, st)
+	}
+	if err != nil {
+		return fail(err)
+	}
+	// The old version ran until the swap, so it can have saved data after the
+	// approval was recorded.
+	if err := lifecycle.refreshProjectExtensionDataFingerprint(context.WithoutCancel(ctx), project, stored.ID); err != nil {
+		return fail(err)
+	}
+	return stored, st.clone(), event, nil
+}
+
+// approvedPermissions returns the permissions approved for digest on this
+// instance machine, or nil when it is not approved.
+func approvedPermissions(ctx context.Context, store *localstore.Store, digest string) ([]domain.ExtensionPermission, error) {
+	if store == nil || digest == "" {
+		return nil, nil
+	}
+	trusted, err := store.GetTrustedPackage(ctx, digest)
+	if errors.Is(err, localstore.ErrNotFound) {
+		return nil, nil
+	}
+	return trusted.GrantedPermissions, err
+}
+
+// publishExtensionRuntime makes a new installation's runtime and state part of
+// project. The caller holds project.packageMu.
+func (lifecycle *ProjectLifecycle) publishExtensionRuntime(project *openProject, runtime *extensions.Runtime, st *extensionEvalState) {
+	lifecycle.setExtensionState(project, st)
+	project.extensionsMu.Lock()
+	project.resources.Extensions = append(slices.Clip(project.resources.Extensions), runtime)
+	project.extensionsMu.Unlock()
+	lifecycle.proxy.AddExtension(runtime)
+}
+
+// newPackageChange returns an empty change to installation id of project.
+func newPackageChange(project *openProject, id uuid.UUID) localstore.PackageChange {
+	return localstore.PackageChange{
+		CanonicalPath:    project.path,
+		ProjectID:        project.projectID.String(),
+		InstallationUUID: id.String(),
+	}
+}
+
+// activateApprovedPackage stores change for installation id, and with it
+// activates digest when digest is already approved on this instance machine and the installation has
+// no saved data. Otherwise the installation waits for approval. The caller
+// holds project.packageMu.
+func (lifecycle *ProjectLifecycle) activateApprovedPackage(ctx context.Context, project *openProject, store *localstore.Store, id uuid.UUID, change localstore.PackageChange, digest string) error {
+	project.fingerprintMu.Lock()
+	defer project.fingerprintMu.Unlock()
+	_, err := store.GetTrustedPackage(ctx, digest)
+	if err != nil && !errors.Is(err, localstore.ErrNotFound) {
+		return err
+	}
+	if err == nil {
+		fingerprint, err := lifecycle.computeExtensionDataFingerprint(ctx, project.resources.Repository, id)
+		if err != nil {
+			return err
+		}
+		if fingerprint == domain.EmptyExtensionDataFingerprint() {
+			change.Digest, change.DataFingerprint = digest, fingerprint
+		}
+	}
+	return store.ApplyPackageChange(ctx, change)
+}
+
+// extensionApproval is what a client reviewed and approves, and the body of
+// POST /extensions/{id}/approve.
+type extensionApproval struct {
+	// Digest is the reviewed package digest.
+	Digest string `json:"digest"`
+	// Settings are Extension setting values to save over the ones already
+	// saved. The extension reads them from its first run.
+	Settings map[string]any `json:"settings"`
+}
+
+// approveExtension approves installation id for the open project and loads its
+// VM when enabled. It covers a digest new to this instance machine, one trusted
+// elsewhere but not activated here, and project data that changed outside
+// Marasi. It refuses with errExtensionPackageChanged, approving nothing, when
+// the installed package is not the reviewed one, and with
+// domain.ErrInvalidExtensionSettings when a setting value is not valid. It
+// changes no project data except the settings it is given.
+// The caller holds project admission.
+func (lifecycle *ProjectLifecycle) approveExtension(ctx context.Context, id uuid.UUID, approval extensionApproval) (*domain.Extension, extensionEvalState, error) {
 	project := lifecycle.openProject()
 	if project == nil {
 		return nil, extensionEvalState{}, errNoOpenProject
 	}
+	project.packageMu.Lock()
+	defer project.packageMu.Unlock()
+
 	stored, err := project.resources.Repository.GetExtensionByUUID(id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, extensionEvalState{}, errExtensionNotFound
@@ -619,32 +1024,21 @@ func (lifecycle *ProjectLifecycle) approveExtension(ctx context.Context, id uuid
 	ident, err := evaluateStoredExtensionIdentity(ctx, project.resources.Repository, stored)
 	if err != nil {
 		return nil, extensionEvalState{}, err
+	}
+	if ident.digest != approval.Digest {
+		return nil, extensionEvalState{}, errExtensionPackageChanged
 	}
 
 	store, err := lifecycle.localStore.get(ctx)
 	if err != nil {
 		return nil, extensionEvalState{}, err
 	}
-	if _, err := store.ApprovePackageDigest(ctx, ident.digest, ident.packageID, ident.permissions); err != nil {
+	if err := lifecycle.saveApprovedSettings(ctx, project, id, ident.manifest.Settings, approval.Settings); err != nil {
 		return nil, extensionEvalState{}, err
 	}
-	project.fingerprintMu.Lock()
-	fingerprint, err := lifecycle.computeExtensionDataFingerprint(ctx, project.resources.Repository, id)
-	if err != nil {
-		project.fingerprintMu.Unlock()
+	if err := lifecycle.recordExtensionApproval(ctx, project, store, id, newPackageChange(project, id), ident); err != nil {
 		return nil, extensionEvalState{}, err
 	}
-	if _, err := store.UpsertProjectActivation(ctx, localstore.ProjectActivation{
-		CanonicalPath:    project.path,
-		ProjectID:        project.projectID.String(),
-		InstallationUUID: id.String(),
-		Digest:           ident.digest,
-		DataFingerprint:  fingerprint,
-	}); err != nil {
-		project.fingerprintMu.Unlock()
-		return nil, extensionEvalState{}, err
-	}
-	project.fingerprintMu.Unlock()
 
 	runtime := findExtensionRuntime(lifecycle.proxy, id)
 	st, err := lifecycle.evaluateAndLoadExtension(
@@ -664,86 +1058,20 @@ func (lifecycle *ProjectLifecycle) approveExtension(ctx context.Context, id uuid
 	return stored, st.clone(), nil
 }
 
-// activateExtension activates an already-trusted digest for the open project
-// and seals its current data fingerprint (optionally clearing all owned
-// Documents, attachments, and legacy settings first when clearData is true).
-// Refuses with errExtensionUntrusted if the digest has not been approved in
-// marasi.db. The caller holds project admission.
-func (lifecycle *ProjectLifecycle) activateExtension(ctx context.Context, id uuid.UUID, clearData bool) (*domain.Extension, extensionEvalState, error) {
-	project := lifecycle.openProject()
-	if project == nil {
-		return nil, extensionEvalState{}, errNoOpenProject
-	}
-	stored, err := project.resources.Repository.GetExtensionByUUID(id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, extensionEvalState{}, errExtensionNotFound
-	}
-	if err != nil {
-		return nil, extensionEvalState{}, err
-	}
-	if stored.State == domain.ExtensionStateRemoved {
-		return nil, extensionEvalState{}, errExtensionRemoved
-	}
-
-	ident, err := evaluateStoredExtensionIdentity(ctx, project.resources.Repository, stored)
-	if err != nil {
-		return nil, extensionEvalState{}, err
-	}
-	digest := ident.digest
-
-	store, err := lifecycle.localStore.getIfExists(ctx)
-	if err != nil {
-		return nil, extensionEvalState{}, err
-	}
-	if store == nil {
-		return nil, extensionEvalState{}, errExtensionUntrusted
-	}
-	if _, err := store.GetTrustedPackage(ctx, digest); errors.Is(err, localstore.ErrNotFound) {
-		return nil, extensionEvalState{}, errExtensionUntrusted
-	} else if err != nil {
-		return nil, extensionEvalState{}, err
-	}
-
+// recordExtensionApproval stores change for installation id, and with it
+// activates ident's digest with the current data fingerprint and trusts that
+// digest and its declared permissions on this instance machine. The caller
+// holds project.packageMu and has checked that ident is what was approved.
+func (lifecycle *ProjectLifecycle) recordExtensionApproval(ctx context.Context, project *openProject, store *localstore.Store, id uuid.UUID, change localstore.PackageChange, ident evaluatedExtensionIdentity) error {
 	project.fingerprintMu.Lock()
-	if clearData {
-		if err := project.resources.Repository.ClearExtensionData(id); err != nil {
-			project.fingerprintMu.Unlock()
-			return nil, extensionEvalState{}, err
-		}
-	}
+	defer project.fingerprintMu.Unlock()
 	fingerprint, err := lifecycle.computeExtensionDataFingerprint(ctx, project.resources.Repository, id)
 	if err != nil {
-		project.fingerprintMu.Unlock()
-		return nil, extensionEvalState{}, err
+		return err
 	}
-	if _, err := store.UpsertProjectActivation(ctx, localstore.ProjectActivation{
-		CanonicalPath:    project.path,
-		ProjectID:        project.projectID.String(),
-		InstallationUUID: id.String(),
-		Digest:           digest,
-		DataFingerprint:  fingerprint,
-	}); err != nil {
-		project.fingerprintMu.Unlock()
-		return nil, extensionEvalState{}, err
-	}
-	project.fingerprintMu.Unlock()
-
-	runtime := findExtensionRuntime(lifecycle.proxy, id)
-	st, err := lifecycle.evaluateAndLoadExtension(
-		ctx,
-		project.path,
-		project.projectID,
-		project.resources.Repository,
-		lifecycle.openExtensionService(project),
-		store,
-		stored,
-		runtime,
-	)
-	if err != nil {
-		return nil, extensionEvalState{}, err
-	}
-	lifecycle.setExtensionState(project, st)
-	return stored, st.clone(), nil
+	change.Digest, change.DataFingerprint = ident.digest, fingerprint
+	change.Approval = &localstore.PackageApproval{PackageID: ident.packageID, Permissions: ident.permissions}
+	return store.ApplyPackageChange(ctx, change)
 }
 
 // setExtensionEnabled enables or disables an installation. Enabling refuses
@@ -754,6 +1082,9 @@ func (lifecycle *ProjectLifecycle) setExtensionEnabled(ctx context.Context, id u
 	if project == nil {
 		return nil, extensionEvalState{}, errNoOpenProject
 	}
+	project.packageMu.Lock()
+	defer project.packageMu.Unlock()
+
 	stored, err := project.resources.Repository.GetExtensionByUUID(id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, extensionEvalState{}, errExtensionNotFound
@@ -825,105 +1156,6 @@ func (lifecycle *ProjectLifecycle) setExtensionEnabled(ctx context.Context, id u
 	return stored, st.clone(), nil
 }
 
-// updateExtensionFromLibrary replaces installation id's embedded package
-// snapshot with the current version in the Extension library, preserving id,
-// settings, logs, and owned documents. Any digest change tears down the VM,
-// drops local project activation, and resets status to untrusted.
-// The caller holds project admission.
-func (lifecycle *ProjectLifecycle) updateExtensionFromLibrary(ctx context.Context, id uuid.UUID) (*domain.Extension, extensionEvalState, error) {
-	project := lifecycle.openProject()
-	if project == nil {
-		return nil, extensionEvalState{}, errNoOpenProject
-	}
-	stored, err := project.resources.Repository.GetExtensionByUUID(id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, extensionEvalState{}, errExtensionNotFound
-	}
-	if err != nil {
-		return nil, extensionEvalState{}, err
-	}
-	if stored.State == domain.ExtensionStateRemoved {
-		return nil, extensionEvalState{}, errExtensionRemoved
-	}
-	if stored.PackageID == nil || *stored.PackageID == "" {
-		return nil, extensionEvalState{}, fmt.Errorf("%w: installation missing package_id", domain.ErrInvalidExtensionManifest)
-	}
-	packageID := *stored.PackageID
-
-	store, err := lifecycle.localStore.getIfExists(ctx)
-	if err != nil {
-		return nil, extensionEvalState{}, err
-	}
-	if store == nil {
-		return nil, extensionEvalState{}, localstore.ErrNotFound
-	}
-	raw, _, err := store.ReadLibraryArchive(ctx, packageID)
-	if err != nil {
-		return nil, extensionEvalState{}, err
-	}
-	pkg, err := domain.ParseExtensionArchive(raw)
-	if err != nil {
-		return nil, extensionEvalState{}, err
-	}
-	if pkg.Manifest.ID != packageID {
-		return nil, extensionEvalState{}, fmt.Errorf("%w: library archive id %q does not match installation package_id %q", domain.ErrInvalidExtensionManifest, pkg.Manifest.ID, packageID)
-	}
-	if !pkg.Manifest.CompatibleWithAPILevel(APILevel) {
-		return nil, extensionEvalState{}, fmt.Errorf("%w: package %s requires API level %d (instance API level %d)",
-			domain.ErrIncompatibleAPILevel, pkg.Manifest.ID, *pkg.Manifest.MinAPILevel, APILevel)
-	}
-
-	var oldDigest string
-	if prevState, ok := lifecycle.extensionState(id); ok {
-		oldDigest = prevState.Digest
-	}
-	runtime := findExtensionRuntime(lifecycle.proxy, id)
-
-	if oldDigest != "" && oldDigest == pkg.Digest {
-		// Same canonical digest — no change required; return current evaluated state.
-		st, ok := lifecycle.extensionState(id)
-		if ok {
-			return stored, st, nil
-		}
-	}
-
-	// Tear down any running VM before swapping the stored snapshot.
-	if runtime != nil {
-		runtime.UnloadVM()
-	}
-
-	now := time.Now().UTC().Truncate(time.Second)
-	replacement, files := domain.NewStoredPackageExtension(id, pkg, stored.Enabled, now)
-	replacement.InstalledAt = stored.InstalledAt
-	if err := project.resources.Repository.ReplacePackageExtension(replacement, files); err != nil {
-		return nil, extensionEvalState{}, err
-	}
-	if runtime != nil {
-		runtime.UpdatePackageMetadata(replacement)
-	}
-
-	// Reset local activation so ANY digest change returns the installation to untrusted.
-	if err := store.DeleteProjectActivation(ctx, project.path, project.projectID.String(), id.String()); err != nil {
-		return nil, extensionEvalState{}, err
-	}
-
-	st, err := lifecycle.evaluateAndLoadExtension(
-		ctx,
-		project.path,
-		project.projectID,
-		project.resources.Repository,
-		lifecycle.openExtensionService(project),
-		store,
-		replacement,
-		runtime,
-	)
-	if err != nil {
-		return nil, extensionEvalState{}, err
-	}
-	lifecycle.setExtensionState(project, st)
-	return replacement, st.clone(), nil
-}
-
 // uninstallExtension uninstalls id from the open project.
 // When deleteData is false (default), it tears down any VM, removes
 // extension-owned scope rules, revokes local activation, strips extension_files
@@ -935,6 +1167,9 @@ func (lifecycle *ProjectLifecycle) uninstallExtension(ctx context.Context, id uu
 	if project == nil {
 		return nil, extensionEvalState{}, errNoOpenProject
 	}
+	project.packageMu.Lock()
+	defer project.packageMu.Unlock()
+
 	stored, err := project.resources.Repository.GetExtensionByUUID(id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, extensionEvalState{}, errExtensionNotFound
@@ -999,15 +1234,71 @@ func (lifecycle *ProjectLifecycle) uninstallExtension(ctx context.Context, id uu
 	return updated, dormantState.clone(), nil
 }
 
-// handleTrustRevoked immediately tears down any running extension VM in the
-// handling instance's open project whose canonical digest matches digest,
-// transitions it to untrusted (untrusted_digest), and returns the affected
-// installations so the caller can publish SSE events.
-func (lifecycle *ProjectLifecycle) handleTrustRevoked(digest string) []revokedExtensionMatch {
+// revokePackageTrust removes digest from store and stops the extensions of the
+// open project that run it. It returns them, so the caller can publish events.
+// It holds packageMu throughout, so an extension that is loading digest is
+// stopped once it has loaded.
+func (lifecycle *ProjectLifecycle) revokePackageTrust(ctx context.Context, store *localstore.Store, digest string) ([]revokedExtensionMatch, error) {
 	if lifecycle == nil {
-		return nil
+		return nil, store.RevokePackageDigest(ctx, digest)
 	}
 	project := lifecycle.openProject()
+	if project != nil {
+		project.packageMu.Lock()
+		defer project.packageMu.Unlock()
+	}
+	if err := store.RevokePackageDigest(ctx, digest); err != nil {
+		return nil, err
+	}
+	// Another project can have opened since, after stopUntrustedExtensions
+	// still found digest approved.
+	if current := lifecycle.openProject(); current != project && current != nil {
+		current.packageMu.Lock()
+		defer current.packageMu.Unlock()
+		project = current
+	}
+	return stopRevokedExtensions(project, digest), nil
+}
+
+// stopUntrustedExtensions stops the extensions of project whose approval was
+// revoked after they were loaded for opening it. Call it once project is the
+// open one and before its work is admitted: a later revocation finds the
+// project itself.
+func (lifecycle *ProjectLifecycle) stopUntrustedExtensions(ctx context.Context, project *openProject) {
+	project.packageMu.Lock()
+	defer project.packageMu.Unlock()
+	digests := make(map[string]bool)
+	project.extensionsMu.Lock()
+	for _, st := range project.extStates {
+		if st.Status == domain.ExtensionStatusEnabled || st.Status == domain.ExtensionStatusDisabled {
+			digests[st.Digest] = true
+		}
+	}
+	project.extensionsMu.Unlock()
+	if len(digests) == 0 {
+		return
+	}
+	// The project is open now, so a caller that left must not skip the check.
+	ctx = context.WithoutCancel(ctx)
+	store, storeErr := lifecycle.localStore.getIfExists(ctx)
+	for _, digest := range slices.Sorted(maps.Keys(digests)) {
+		err := storeErr
+		if err == nil && store != nil {
+			if _, err = store.GetTrustedPackage(ctx, digest); err == nil {
+				continue
+			}
+		}
+		if err != nil && !errors.Is(err, localstore.ErrNotFound) {
+			lifecycle.logError("Failed to check an extension's approval, so it was stopped", project.path, err)
+		}
+		stopRevokedExtensions(project, digest)
+	}
+}
+
+// stopRevokedExtensions tears down the VMs of project's extensions whose
+// package digest is digest, sets them to untrusted (untrusted_digest), and
+// returns them. The caller holds project.packageMu.
+func stopRevokedExtensions(project *openProject, digest string) []revokedExtensionMatch {
 	if project == nil {
 		return nil
 	}
@@ -1068,6 +1359,10 @@ type revokedExtensionMatch struct {
 }
 
 func writeExtensionError(w http.ResponseWriter, r *http.Request, err error) {
+	if loadErr, ok := errors.AsType[*extensionLoadError](err); ok {
+		writeRefusal(w, r, http.StatusBadRequest, extensionLoadErrorCode(loadErr), loadErr.Error())
+		return
+	}
 	switch {
 	case errors.Is(err, errNoOpenProject),
 		errors.Is(err, errLocalStoreUnavailable),
@@ -1078,6 +1373,8 @@ func writeExtensionError(w http.ResponseWriter, r *http.Request, err error) {
 		writeErrorCode(w, r, http.StatusNotFound, "not_found")
 	case errors.Is(err, errExtensionRemoved):
 		writeErrorCode(w, r, http.StatusConflict, "extension_removed")
+	case errors.Is(err, errExtensionPackageChanged):
+		writeRefusal(w, r, http.StatusConflict, "extension_changed", err.Error())
 	case errors.Is(err, errExtensionUntrusted):
 		writeErrorCode(w, r, http.StatusConflict, "extension_untrusted")
 	case errors.Is(err, domain.ErrExtensionPackageInstalled):
@@ -1090,6 +1387,10 @@ func writeExtensionError(w http.ResponseWriter, r *http.Request, err error) {
 		writeRefusal(w, r, http.StatusBadRequest, "invalid_package_digest", err.Error())
 	case errors.Is(err, domain.ErrInvalidPackageID):
 		writeRefusal(w, r, http.StatusBadRequest, "invalid_package_id", err.Error())
+	case errors.Is(err, domain.ErrInvalidExtensionSettings):
+		writeRefusal(w, r, http.StatusBadRequest, "invalid_extension_settings", err.Error())
+	case errors.Is(err, domain.ErrDocumentTooLarge):
+		writeRefusal(w, r, http.StatusRequestEntityTooLarge, "document_too_large", err.Error())
 	case errors.Is(err, domain.ErrInvalidSecretKey):
 		writeRefusal(w, r, http.StatusBadRequest, "invalid_secret_key", err.Error())
 	case errors.Is(err, localstore.ErrInvalidSecretValue):

@@ -225,7 +225,7 @@ func TestPhase2ReviewRegressions(t *testing.T) {
 		}
 	})
 
-	t.Run("should stay race-free across concurrent update-from-library trust revocation and proxy reads", func(t *testing.T) {
+	t.Run("should stay race-free across concurrent replacement trust revocation and proxy reads", func(t *testing.T) {
 		server, lifecycle, _, _ := newProjectOpenServer(t)
 
 		zipV1 := buildExtensionZip(t, map[string]string{
@@ -252,7 +252,7 @@ func TestPhase2ReviewRegressions(t *testing.T) {
 		}
 		var installed extensionInstallationDetail
 		decodeResponse(t, instRes, &installed)
-		if resp := requestControlAPI(server, http.MethodPost, "/extensions/"+installed.ID.String()+"/approve", `{}`); resp.Code != http.StatusOK {
+		if resp := approveInstalledExtension(server, installed.ID.String()); resp.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200 approve\ngot:\n%d %s", resp.Code, resp.Body.String())
 		}
 
@@ -265,7 +265,7 @@ func TestPhase2ReviewRegressions(t *testing.T) {
 		stop := make(chan struct{})
 		var wg sync.WaitGroup
 
-		// Goroutine 1: repeatedly alternate library v1/v2 + update-from-library + approve.
+		// Goroutine 1: repeatedly alternate library v1/v2 + replace + approve.
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -275,8 +275,8 @@ func TestPhase2ReviewRegressions(t *testing.T) {
 					z = zipV1
 				}
 				_ = requestControlAPIBytes(server, http.MethodPost, "/extensions/library", z, map[string]string{"Content-Type": "application/zip"})
-				_ = requestControlAPI(server, http.MethodPost, "/extensions/"+installed.ID.String()+"/update-from-library", `{}`)
-				_ = requestControlAPI(server, http.MethodPost, "/extensions/"+installed.ID.String()+"/approve", `{}`)
+				_ = requestControlAPI(server, http.MethodPost, "/extensions", `{"package_id":"tfkr/racy","replace":true}`)
+				_ = approveInstalledExtension(server, installed.ID.String())
 			}
 			close(stop)
 		}()

@@ -230,16 +230,6 @@ func TestPackageOnlyExtensionsMigration(t *testing.T) {
 		if fpWithDocs == domain.EmptyExtensionDataFingerprint() {
 			t.Fatal("\nwanted:\nnon-empty fingerprint while documents exist\ngot:\nempty fingerprint")
 		}
-		if err := repo.ClearExtensionData(activeID); err != nil {
-			t.Fatalf("clearing extension data: %v", err)
-		}
-		fpAfterClear, err := repo.ComputeExtensionDataFingerprint(context.Background(), activeID)
-		if err != nil {
-			t.Fatalf("computing cleared fingerprint: %v", err)
-		}
-		if fpAfterClear != domain.EmptyExtensionDataFingerprint() {
-			t.Fatalf("\nwanted:\nempty fingerprint %s after clearing documents\ngot:\n%s", domain.EmptyExtensionDataFingerprint(), fpAfterClear)
-		}
 	})
 
 	t.Run("should seed zero workshop or legacy extension rows on a fresh project", func(t *testing.T) {

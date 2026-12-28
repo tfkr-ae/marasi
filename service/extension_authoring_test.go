@@ -93,6 +93,7 @@ func TestExtensionContractRoute(t *testing.T) {
 			APILevel       int                              `json:"api_level"`
 			Permissions    []domain.ExtensionPermissionInfo `json:"permissions"`
 			ActionTargets  []domain.ExtensionActionTarget   `json:"action_targets"`
+			SettingTypes   []string                         `json:"setting_types"`
 			Hooks          []string                         `json:"hooks"`
 			ManifestSchema map[string]any                   `json:"manifest_schema"`
 			IndexSchema    map[string]any                   `json:"index_schema"`
@@ -124,6 +125,13 @@ func TestExtensionContractRoute(t *testing.T) {
 		if !slices.Equal(contract.ActionTargets, wantTargets) {
 			t.Fatalf("\nwanted:\naction_targets %v\ngot:\n%v", wantTargets, contract.ActionTargets)
 		}
+		if want := []string{"text", "number", "boolean", "choice"}; !slices.Equal(contract.SettingTypes, want) {
+			t.Fatalf("\nwanted:\nsetting_types %v\ngot:\n%v", want, contract.SettingTypes)
+		}
+		properties, _ := contract.ManifestSchema["properties"].(map[string]any)
+		if settings, _ := properties["settings"].(map[string]any); settings["type"] != "array" {
+			t.Fatalf("\nwanted:\na settings array in manifest_schema\ngot:\n%v", properties["settings"])
+		}
 		wantHooks := []string{"request", "response", "ws_message", "stream_message"}
 		if !slices.Equal(contract.Hooks, wantHooks) {
 			t.Fatalf("\nwanted:\nhooks %v\ngot:\n%v", wantHooks, contract.Hooks)
@@ -154,6 +162,55 @@ func TestExtensionContractRoute(t *testing.T) {
 				if m.VM == "" || m.Effect == "" {
 					t.Errorf("lua_api %s:%s missing vm/effect annotation: %+v", typ.Name, m.Name, m)
 				}
+			}
+		}
+	})
+
+	t.Run("should describe action input, action results and the notify event", func(t *testing.T) {
+		response := requestControlAPI(server, http.MethodGet, "/extensions/contract", "")
+		type schema struct {
+			Required   []string `json:"required"`
+			Properties map[string]struct {
+				Const    string   `json:"const"`
+				Enum     []string `json:"enum"`
+				MaxItems int      `json:"maxItems"`
+				OneOf    []struct {
+					Properties map[string]struct {
+						Const string   `json:"const"`
+						Enum  []string `json:"enum"`
+					} `json:"properties"`
+				} `json:"oneOf"`
+			} `json:"properties"`
+		}
+		var contract struct {
+			Input struct {
+				OneOf []schema `json:"oneOf"`
+			} `json:"action_input_schema"`
+			Result schema `json:"action_result_schema"`
+			Events []struct {
+				Name    string `json:"name"`
+				Payload schema `json:"payload_schema"`
+			} `json:"reserved_events"`
+		}
+		decodeResponse(t, response, &contract)
+
+		if len(contract.Input.OneOf) != 2 {
+			t.Fatalf("\nwanted:\nan input with ids and one for the project\ngot:\n%+v", contract.Input)
+		}
+		withIDs, project := contract.Input.OneOf[0].Properties, contract.Input.OneOf[1].Properties
+		if !slices.Equal(withIDs["type"].Enum, []string{"pair", "finding", "test_case"}) || withIDs["ids"].MaxItems != 1000 || project["type"].Const != "project" {
+			t.Errorf("\nwanted:\nup to 1000 ids of a pair, finding or test_case, or the project\ngot:\n%+v", contract.Input)
+		}
+		if len(contract.Events) != 1 || contract.Events[0].Name != "notify" || !slices.Equal(contract.Events[0].Payload.Required, []string{"message"}) {
+			t.Fatalf("\nwanted:\nnotify with a required message\ngot:\n%+v", contract.Events)
+		}
+		if len(contract.Result.Required) != 0 {
+			t.Errorf("\nwanted:\na result with nothing required\ngot:\n%v", contract.Result.Required)
+		}
+		for name, described := range map[string]schema{"action result": contract.Result, "notify": contract.Events[0].Payload} {
+			open := described.Properties["open"].OneOf
+			if len(open) != 2 || !slices.Equal(open[0].Properties["type"].Enum, []string{"pair", "finding", "test_case", "launchpad"}) || open[1].Properties["type"].Const != "query" {
+				t.Errorf("%s\nwanted:\nopen with an entity by id, or a query\ngot:\n%+v", name, open)
 			}
 		}
 	})

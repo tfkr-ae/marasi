@@ -48,6 +48,10 @@ type openProject struct {
 	path      string
 	projectID uuid.UUID
 	resources marasi.ProjectResources
+	// packageMu serializes installing, approving, enabling, replacing and
+	// uninstalling extension packages, so the digest an approval checks is the
+	// one it records and loads. Take it before extensionsMu and fingerprintMu.
+	packageMu sync.Mutex
 	// extensionsMu guards resources.Extensions and extStates, which change when
 	// an extension is added, updated, approved, revoked, or removed.
 	extensionsMu sync.Mutex
@@ -252,6 +256,7 @@ func (lifecycle *ProjectLifecycle) Open(ctx context.Context, target string) (err
 	lifecycle.proxy.SetProjectResources(resources)
 	generation := lifecycle.gate.publish()
 	lifecycle.setOpen(targetProject)
+	lifecycle.stopUntrustedExtensions(ctx, targetProject)
 	if old != nil && lifecycle.opened != nil {
 		lifecycle.opened(path, generation)
 	}
@@ -541,6 +546,7 @@ func (lifecycle *ProjectLifecycle) release(ctx context.Context, dropHeld func() 
 		lifecycle.proxy.SetProjectResources(resources)
 		lifecycle.gate.publish()
 		lifecycle.setOpen(target)
+		lifecycle.stopUntrustedExtensions(ctx, target)
 		if repository, ok := resources.Repository.(*eventLogRepository); ok {
 			repository.startPublishing()
 		}
@@ -852,12 +858,7 @@ func (service stagedExtensionService) OnDocumentDeleted(ctx context.Context, met
 		}
 	}
 	if service.publishEvent != nil {
-		service.publishEvent("document.deleted", documentDeletedEvent{
-			ID:        meta.ID,
-			OwnerType: meta.OwnerType,
-			OwnerID:   meta.OwnerID,
-			Kind:      meta.Kind,
-		})
+		service.publishEvent("document.deleted", newDocumentDeletedEvent(meta))
 	}
 	return nil
 }

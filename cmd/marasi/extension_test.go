@@ -42,10 +42,7 @@ func TestExtensionCommands(t *testing.T) {
 	t.Run("should reject removed legacy subcommands before sending a request", func(t *testing.T) {
 		for _, legacy := range [][]string{
 			{"extension", "ui", extID},
-			{"extension", "settings", "get", extID},
-			{"extension", "settings", "set", extID},
 			{"extension", "add", "recon"},
-			{"extension", "update", extID},
 		} {
 			configDir := serviceConfigDir(t)
 			sent := startCannedControlAPI(t, configDir, "legacy", http.StatusOK, `{}`)
@@ -177,17 +174,71 @@ func TestExtensionCommands(t *testing.T) {
 		}
 	})
 
-	t.Run("should approve an extension via POST /extensions/{id}/approve", func(t *testing.T) {
-		configDir := serviceConfigDir(t)
-		response := `{"id":"` + extID + `","package_id":"tfkr/alpha","name":"Alpha","status":"enabled","enabled":true}` + "\n"
-		sent := startCannedControlAPI(t, configDir, "approve", http.StatusOK, response)
+	t.Run("should show what an extension can do, then approve the digest it showed", func(t *testing.T) {
+		const digest = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+		for _, tc := range []struct {
+			name, version, permissions, wantReview string
+		}{
+			{
+				name: "sends-data", version: "1.2.0", permissions: `["hooks:read","network"]`,
+				wantReview: "tfkr/alpha 1.2.0\n" +
+					"digest: " + digest + "\n" +
+					"permissions:\n" +
+					"  hooks:read: Observe in-scope traffic in hooks and attach extension-scoped metadata and highlights.\n" +
+					"  network: Send outbound network requests and trigger live launches (excluding the control listener).\n" +
+					"warning: can send project data outside Marasi\n",
+			},
+			{
+				name: "stays-local", version: "1.2.0", permissions: `["scope:read"]`,
+				wantReview: "tfkr/alpha 1.2.0\n" +
+					"digest: " + digest + "\n" +
+					"permissions:\n" +
+					"  scope:read: Inspect scope rules, default policy, and check whether URLs are in scope.\n",
+			},
+			{
+				name: "no-permissions", version: `1\u001b[2J`, permissions: `[]`,
+				wantReview: "tfkr/alpha 1\ufffd[2J\n" +
+					"digest: " + digest + "\n" +
+					"permissions: none\n",
+			},
+		} {
+			t.Run("should show "+tc.name, func(t *testing.T) {
+				configDir := serviceConfigDir(t)
+				sent := startCannedControlAPI(t, configDir, "approve", http.StatusOK,
+					`{"id":"`+extID+`","package_id":"tfkr/alpha","version":"`+tc.version+`","status":"enabled","digest":"`+digest+`","permissions":`+tc.permissions+`}`)
 
-		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "approve", "extension", "approve", extID)
-		got := sent.snapshot()
-		if err != nil || stdout != "" || stderr != "extension "+extID+" approved\n" ||
-			got.Method != http.MethodPost || got.Path != "/extensions/"+extID+"/approve" || got.Body != "{}" {
-			t.Fatalf("\nwanted:\nPOST /extensions/%s/approve body {}, confirmation on stderr\ngot:\n%s %s body %q stdout %q stderr %q err %v",
-				extID, got.Method, got.Path, got.Body, stdout, stderr, err)
+				stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "approve", "--project-token", "p", "extension", "approve", extID)
+				if want := tc.wantReview + "extension " + extID + " approved\n"; err != nil || stdout != "" || stderr != want {
+					t.Fatalf("\nwanted:\nempty stdout, stderr %q\ngot:\nstdout %q stderr %q err %v", want, stdout, stderr, err)
+				}
+				assertApprovedDigest(t, sent.requests(), extID, digest)
+			})
+		}
+	})
+
+	t.Run("should write only the approved installation in JSON mode", func(t *testing.T) {
+		const digest = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+		configDir := serviceConfigDir(t)
+		body := " {\n  \"digest\": \"" + digest + "\"\n} "
+		sent := startCannedControlAPI(t, configDir, "approve", http.StatusOK, body)
+
+		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "approve", "--project-token", "p", "extension", "approve", extID, "--json")
+		if err != nil || stdout != body || stderr != "" {
+			t.Fatalf("\nwanted:\nstdout %q, empty stderr\ngot:\nstdout %q stderr %q err %v", body, stdout, stderr, err)
+		}
+		assertApprovedDigest(t, sent.requests(), extID, digest)
+	})
+
+	t.Run("should send no approval for an installation without a readable package", func(t *testing.T) {
+		configDir := serviceConfigDir(t)
+		sent := startCannedControlAPI(t, configDir, "approve", http.StatusOK, `{"id":"`+extID+`","status":"error","error_code":"invalid_extension_manifest"}`)
+
+		_, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "approve", "--project-token", "p", "extension", "approve", extID)
+		if err == nil || !strings.Contains(stderr, "approving extension: no package to approve (invalid_extension_manifest)") {
+			t.Fatalf("\nwanted:\nno package to approve\ngot:\nstderr %q err %v", stderr, err)
+		}
+		if got := sent.requests(); len(got) != 1 || got[0].Method != http.MethodGet {
+			t.Fatalf("\nwanted:\nonly the read\ngot:\n%+v", got)
 		}
 	})
 
@@ -317,12 +368,12 @@ func TestExtensionCommands(t *testing.T) {
 		if err != nil {
 			t.Fatalf("extension --help: %v", err)
 		}
-		for _, want := range []string{"install", "approve", "call", "list", "get", "logs", "enable", "disable", "remove", "api"} {
+		for _, want := range []string{"install", "approve", "call", "list", "get", "logs", "enable", "disable", "remove", "push", "update", "settings", "api"} {
 			if !strings.Contains(stdout, want) {
 				t.Errorf("\nwanted:\nextension --help to mention %q\ngot:\n%s", want, stdout)
 			}
 		}
-		for _, unwanted := range []string{"\n  add ", "\n  update ", "\n  settings ", "\n  ui "} {
+		for _, unwanted := range []string{"\n  add ", "\n  ui "} {
 			if strings.Contains(stdout, unwanted) {
 				t.Errorf("\nwanted:\nextension --help not to list removed command %q\ngot:\n%s", unwanted, stdout)
 			}
@@ -341,7 +392,6 @@ func TestExtensionCommands(t *testing.T) {
 			[]string{"extension", "get", extID},
 			[]string{"extension", "install", "--file", pkgFile},
 			[]string{"extension", "install", "--package-id", "tfkr/alpha"},
-			[]string{"extension", "approve", extID},
 			[]string{"extension", "logs", extID},
 			[]string{"extension", "call", extID, "ping"},
 			[]string{"extension", "enable", extID},
@@ -368,6 +418,16 @@ func TestExtensionCommands(t *testing.T) {
 		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "call-api", "extension", "call", extID, "poke", "--json")
 		assertJSONCommandError(t, stdout, stderr, err, "calling extension: function_not_found")
 	})
+}
+
+// assertApprovedDigest requires a read of installation id, then its approval by
+// digest.
+func assertApprovedDigest(t *testing.T, got []controlRequest, id, digest string) {
+	t.Helper()
+	if len(got) != 2 || got[0].Method != http.MethodGet || got[0].Path != "/extensions/"+id ||
+		got[1].Method != http.MethodPost || got[1].Path != "/extensions/"+id+"/approve" || got[1].Body != `{"digest":"`+digest+`"}` {
+		t.Fatalf("\nwanted:\nGET /extensions/%s, then its approve with digest %s\ngot:\n%+v", id, digest, got)
+	}
 }
 
 func TestExtensionCommandLifecycle(t *testing.T) {
@@ -426,8 +486,8 @@ func TestExtensionCommandLifecycle(t *testing.T) {
 	assertJSONCommandError(t, stdout, stderr, err, "calling extension: extension_untrusted")
 
 	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "approve", extID)
-	if err != nil || stdout != "" || stderr != "extension "+extID+" approved\n" {
-		t.Fatalf("\nwanted:\nempty stdout, stderr %q, nil err\ngot:\nstdout=%q stderr=%q err=%v", "extension "+extID+" approved\n", stdout, stderr, err)
+	if err != nil || stdout != "" || !strings.HasPrefix(stderr, "tfkr/cli-test 1.0.0\n") || !strings.Contains(stderr, "  hooks:read: ") || !strings.HasSuffix(stderr, "extension "+extID+" approved\n") {
+		t.Fatalf("\nwanted:\nempty stdout, the review then the approval on stderr\ngot:\nstdout=%q stderr=%q err=%v", stdout, stderr, err)
 	}
 
 	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "get", extID)

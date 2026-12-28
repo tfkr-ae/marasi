@@ -145,6 +145,10 @@ type Type struct {
 type APIReference struct {
 	// Hooks are the functions exported from hooks.lua that the proxy calls on in-scope traffic.
 	Hooks []Entry `json:"hooks"`
+	// Actions are the input, result and open shapes of Extension actions.
+	Actions []Entry `json:"actions"`
+	// Events are the Extension event names Marasi reserves.
+	Events []Entry `json:"events"`
 	// Globals are the non-library globals Marasi adds.
 	Globals []Entry `json:"globals"`
 	// Libraries are the tables under the marasi global.
@@ -159,7 +163,7 @@ type APIReference struct {
 // Reference returns the Lua API reference. It records what a new packaged
 // extension runtime registers, so it matches the running code.
 var Reference = sync.OnceValue(func() APIReference {
-	ref := APIReference{Hooks: hooks}
+	ref := APIReference{Hooks: hooks, Actions: actionShapes, Events: reservedEvents}
 
 	// Registration only stores the proxy in closures, so a nil proxy is safe
 	// in a runtime that never runs Lua.
@@ -213,6 +217,7 @@ func registerPackagedAPI(extension *Runtime, proxy ProxyService) {
 	RegisterScopeType(extension)
 	RegisterStateType(extension)
 	RegisterSecretsType(extension, proxy)
+	RegisterSettingsType(extension)
 	RegisterDocumentsType(extension, proxy)
 	RegisterTrafficType(extension, proxy)
 	RegisterLogbookType(extension, proxy)

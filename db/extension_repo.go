@@ -313,8 +313,12 @@ func isSQLiteConstraintError(err error) bool {
 
 // GetExtensionFiles implements domain.ExtensionRepository.
 func (repo *Repository) GetExtensionFiles(extensionID uuid.UUID) ([]domain.ExtensionFile, error) {
+	return selectExtensionFiles(context.Background(), repo.reader, extensionID)
+}
+
+func selectExtensionFiles(ctx context.Context, reader sqlx.QueryerContext, extensionID uuid.UUID) ([]domain.ExtensionFile, error) {
 	var rows []dbExtensionFile
-	if err := repo.reader.Select(&rows, `SELECT extension_id, path, kind, content, mime_type, size_bytes
+	if err := sqlx.SelectContext(ctx, reader, &rows, `SELECT extension_id, path, kind, content, mime_type, size_bytes
 		FROM extension_files WHERE extension_id = ? ORDER BY path ASC`, extensionID); err != nil {
 		return nil, fmt.Errorf("fetching extension files for %s: %w", extensionID, err)
 	}
@@ -323,6 +327,26 @@ func (repo *Repository) GetExtensionFiles(extensionID uuid.UUID) ([]domain.Exten
 		files[i] = toDomainExtensionFile(row)
 	}
 	return files, nil
+}
+
+// GetExtensionSnapshot implements domain.ExtensionRepository.
+func (repo *Repository) GetExtensionSnapshot(ctx context.Context, id uuid.UUID) (*domain.Extension, []domain.ExtensionFile, error) {
+	var (
+		row   dbExtension
+		files []domain.ExtensionFile
+	)
+	err := repo.inReadTxContext(ctx, func(tx *sqlx.Tx) error {
+		if err := tx.GetContext(ctx, &row, `SELECT `+extensionSelectColumns+` FROM extensions WHERE id = ?`, id); err != nil {
+			return fmt.Errorf("fetching extension %s: %w", id, err)
+		}
+		var err error
+		files, err = selectExtensionFiles(ctx, tx, id)
+		return err
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return toDomainExtension(&row), files, nil
 }
 
 // GetExtensionFile implements domain.ExtensionRepository.
@@ -542,22 +566,6 @@ func (repo *Repository) GetExtensionImportedDataSummary(ctx context.Context, id 
 		return domain.ExtensionImportedDataSummary{}, err
 	}
 	return summary, nil
-}
-
-// ClearExtensionData implements domain.ExtensionRepository, atomically deleting
-// all project Documents (cascading document_attachments) owned by ('extension', id).
-func (repo *Repository) ClearExtensionData(id uuid.UUID) error {
-	return repo.inTx(func(tx *sqlx.Tx) error {
-		var exists int
-		if err := tx.Get(&exists, `SELECT 1 FROM extensions WHERE id = ?`, id); err != nil {
-			return fmt.Errorf("clearing data for extension %s: %w", id, err)
-		}
-		if _, err := tx.Exec(`DELETE FROM documents WHERE owner_type = ? AND owner_id = ?`,
-			domain.DocumentOwnerExtension, id.String()); err != nil {
-			return fmt.Errorf("clearing documents for extension %s: %w", id, err)
-		}
-		return nil
-	})
 }
 
 // MarkExtensionRemoved implements domain.ExtensionRepository, atomically

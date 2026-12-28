@@ -66,6 +66,10 @@ type documentDeletedEvent struct {
 	Kind      string                   `json:"kind"`
 }
 
+func newDocumentDeletedEvent(meta domain.DocumentMetadata) documentDeletedEvent {
+	return documentDeletedEvent{ID: meta.ID, OwnerType: meta.OwnerType, OwnerID: meta.OwnerID, Kind: meta.Kind}
+}
+
 type documentRevisionConflictResponse struct {
 	Error    string `json:"error"`
 	Message  string `json:"message"`
@@ -109,13 +113,19 @@ func addDocumentRoutes(mux routeMux, projects *ProjectLifecycle, proxy *marasi.P
 			writeDocumentError(w, r, err)
 			return
 		}
-		doc, err := repo.CreateDocument(owner, domain.DocumentCreate{
+		input := domain.DocumentCreate{
 			Kind:        req.Kind,
 			Name:        req.Name,
 			Body:        req.Body,
 			DataVersion: dataVersion,
 			Limits:      limits,
-		})
+		}
+		var doc domain.Document
+		if req.Kind == domain.ExtensionSettingsDocumentKind {
+			doc, err = projects.createExtensionSettings(r.Context(), owner, input)
+		} else {
+			doc, err = repo.CreateDocument(owner, input)
+		}
 		if err != nil {
 			writeDocumentError(w, r, err)
 			return
@@ -203,13 +213,24 @@ func addDocumentRoutes(mux routeMux, projects *ProjectLifecycle, proxy *marasi.P
 			writeDocumentError(w, r, err)
 			return
 		}
-		doc, err := repo.UpdateDocument(owner, id, domain.DocumentUpdate{
+		input := domain.DocumentUpdate{
 			Name:             name,
 			Body:             req.Body,
 			DataVersion:      dataVersion,
 			ExpectedRevision: expectedRevision,
 			Limits:           limits,
-		})
+		}
+		isSettings, err := isSettingsDocument(r.Context(), repo, owner, id)
+		if err != nil {
+			writeDocumentError(w, r, err)
+			return
+		}
+		var doc domain.Document
+		if isSettings {
+			doc, err = projects.updateExtensionSettings(r.Context(), owner, id, input)
+		} else {
+			doc, err = repo.UpdateDocument(owner, id, input)
+		}
 		if err != nil {
 			writeDocumentError(w, r, err)
 			return
@@ -238,10 +259,18 @@ func addDocumentRoutes(mux routeMux, projects *ProjectLifecycle, proxy *marasi.P
 			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
 			return
 		}
-		meta, err := repo.RenameDocument(owner, id, domain.DocumentRename{
-			Name:             req.Name,
-			ExpectedRevision: expectedRevision,
-		})
+		input := domain.DocumentRename{Name: req.Name, ExpectedRevision: expectedRevision}
+		isSettings, err := isSettingsDocument(r.Context(), repo, owner, id)
+		if err != nil {
+			writeDocumentError(w, r, err)
+			return
+		}
+		var meta domain.DocumentMetadata
+		if isSettings {
+			meta, err = projects.renameExtensionSettings(r.Context(), owner, id, input)
+		} else {
+			meta, err = repo.RenameDocument(owner, id, input)
+		}
 		if err != nil {
 			writeDocumentError(w, r, err)
 			return
@@ -260,7 +289,17 @@ func addDocumentRoutes(mux routeMux, projects *ProjectLifecycle, proxy *marasi.P
 		if !ok {
 			return
 		}
-		meta, err := repo.DeleteDocument(owner, id)
+		isSettings, err := isSettingsDocument(r.Context(), repo, owner, id)
+		if err != nil {
+			writeDocumentError(w, r, err)
+			return
+		}
+		var meta domain.DocumentMetadata
+		if isSettings {
+			meta, err = projects.deleteExtensionSettings(r.Context(), owner, id)
+		} else {
+			meta, err = repo.DeleteDocument(owner, id)
+		}
 		if err != nil {
 			writeDocumentError(w, r, err)
 			return
@@ -269,12 +308,7 @@ func addDocumentRoutes(mux routeMux, projects *ProjectLifecycle, proxy *marasi.P
 			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
-		publishDocumentEvent(events, "document.deleted", documentDeletedEvent{
-			ID:        meta.ID,
-			OwnerType: meta.OwnerType,
-			OwnerID:   meta.OwnerID,
-			Kind:      meta.Kind,
-		})
+		publishDocumentEvent(events, "document.deleted", newDocumentDeletedEvent(meta))
 		writeJSON(w, r, http.StatusOK, documentDeletedResponse{ID: meta.ID})
 	})
 }
@@ -487,6 +521,10 @@ func writeDocumentError(w http.ResponseWriter, r *http.Request, err error) {
 		writeErrorCode(w, r, http.StatusBadRequest, "reserved_client")
 	case errors.Is(err, domain.ErrInvalidCursor):
 		writeErrorCode(w, r, http.StatusBadRequest, "invalid_cursor")
+	case errors.Is(err, domain.ErrInvalidExtensionSettings):
+		writeRefusal(w, r, http.StatusBadRequest, "invalid_extension_settings", err.Error())
+	case errors.Is(err, domain.ErrExtensionSettingsExist):
+		writeRefusal(w, r, http.StatusConflict, "extension_settings_exist", err.Error())
 	case errors.Is(err, domain.ErrInvalidDocument):
 		writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
 	case errors.Is(err, domain.ErrDocumentNotFound):

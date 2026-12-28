@@ -142,6 +142,8 @@ type Runtime struct {
 	OnEmit func(event string, payload any) error `json:"-"`
 	// Mu serializes runtime option setup and teardown barriers.
 	Mu sync.Mutex
+	// savedSettings are the researcher's saved Extension setting values.
+	savedSettings atomic.Pointer[map[string]any]
 	// logs is a bounded 500-entry ring buffer; live reads use LogSnapshot and
 	// writes use RecordLog.
 	logs *extensionLogRing

@@ -27,6 +27,7 @@ func TestExtensionAPICommand(t *testing.T) {
 			"documents",
 			"state",
 			"secrets",
+			"settings",
 			"traffic",
 			"logbook",
 			"launchpad",
@@ -149,6 +150,28 @@ func TestExtensionAPICommand(t *testing.T) {
 		}
 		if strings.TrimSpace(stdout) == "" {
 			t.Fatalf("\nwanted:\nnon-empty hooks listing\ngot:\n%q", stdout)
+		}
+	})
+
+	t.Run("should describe actions and the notify event", func(t *testing.T) {
+		for _, test := range []struct {
+			args []string
+			want []string
+		}{
+			{nil, []string{"\nACTIONS\n", "\nEVENTS\n  notify"}},
+			{[]string{"actions"}, []string{"input: {type:", "result: {message?: string, open?: open}", "open: {type:", "1000", `"launchpad"`}},
+			{[]string{"events"}, []string{"notify", "message: string"}},
+			{[]string{"notify"}, []string{"message: string", "vm: both", "effect: emit"}},
+		} {
+			stdout, _, err := run(test.args...)
+			if err != nil {
+				t.Fatalf("%v: %v", test.args, err)
+			}
+			for _, want := range test.want {
+				if !strings.Contains(stdout, want) {
+					t.Errorf("%v\nwanted:\n%q\ngot:\n%s", test.args, want, stdout)
+				}
+			}
 		}
 	})
 

@@ -41,7 +41,7 @@ func executeCommand(args []string) error {
 	serviceChild = false
 	jsonOutput = recognizedJSONMode(args)
 	command, _, _ := rootCmd.Find(args)
-	streamingJSON := jsonOutput && (command == eventsCmd || command == updateInstallCmd || command == updateReinstallCmd)
+	streamingJSON := jsonOutput && (command == eventsCmd || command == extensionPushCmd || command == updateInstallCmd || command == updateReinstallCmd)
 	rootCmd.SilenceErrors = jsonOutput
 	stdout := rootCmd.OutOrStdout()
 	var output bytes.Buffer
@@ -180,7 +180,7 @@ func prepareInstancePath(cmd *cobra.Command, _ []string) error {
 	if err := applyEnv(cmd); err != nil {
 		return err
 	}
-	if cmd == skillCmd || cmd == extensionAPICmd {
+	if cmd == skillCmd || cmd == extensionAPICmd || cmd == extensionPackCmd {
 		return nil
 	}
 	if configDir == "" {

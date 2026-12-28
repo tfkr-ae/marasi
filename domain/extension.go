@@ -40,6 +40,11 @@ type ExtensionRepository interface {
 	// GetExtensionFiles returns all lib/asset files for extensionID ordered by path.
 	GetExtensionFiles(extensionID uuid.UUID) ([]ExtensionFile, error)
 
+	// GetExtensionSnapshot returns the extension row of id and all its lib/asset
+	// files as they stood at one moment, so a concurrent replacement cannot mix
+	// two versions. It fails with sql.ErrNoRows when there is none.
+	GetExtensionSnapshot(ctx context.Context, id uuid.UUID) (*Extension, []ExtensionFile, error)
+
 	// GetExtensionFile returns a single stored lib/asset file for extensionID by
 	// normalized package path (e.g. "assets/index.html"), or sql.ErrNoRows if absent.
 	GetExtensionFile(extensionID uuid.UUID, path string) (*ExtensionFile, error)
@@ -61,10 +66,6 @@ type ExtensionRepository interface {
 	// project documents, attachment bytes, and distinct kinds owned by
 	// installation id.
 	GetExtensionImportedDataSummary(ctx context.Context, id uuid.UUID) (ExtensionImportedDataSummary, error)
-
-	// ClearExtensionData atomically deletes all Documents (cascading
-	// attachments) owned by ('extension', id) for installation id.
-	ClearExtensionData(id uuid.UUID) error
 
 	// MarkExtensionRemoved atomically removes all extension_files, clears
 	// package code/manifest/index, disables the row, and marks state = 'removed'
