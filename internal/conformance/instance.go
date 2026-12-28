@@ -231,7 +231,8 @@ func BuildExtensionPackage(packageID, hooksLua string) ([]byte, error) {
 }
 
 // InstallExtension builds a minimal packaged extension from hooksLua, installs
-// it via POST /extensions, and approves it via POST /extensions/{id}/approve.
+// it via POST /extensions, and approves the installed digest via POST
+// /extensions/{id}/approve.
 func (i *Instance) InstallExtension(ctx context.Context, hooksLua string) error {
 	archive, err := BuildExtensionPackage("conformance/harness", hooksLua)
 	if err != nil {
@@ -258,7 +259,8 @@ func (i *Instance) InstallExtension(ctx context.Context, hooksLua string) error 
 		return fmt.Errorf("installing conformance extension: %s %s", installResp.Status, bytes.TrimSpace(reason))
 	}
 	var installed struct {
-		ID string `json:"id"`
+		ID     string `json:"id"`
+		Digest string `json:"digest"`
 	}
 	if err := json.NewDecoder(installResp.Body).Decode(&installed); err != nil {
 		return fmt.Errorf("decoding installed conformance extension: %w", err)
@@ -267,7 +269,11 @@ func (i *Instance) InstallExtension(ctx context.Context, hooksLua string) error 
 		return errors.New("installing conformance extension: response missing id")
 	}
 
-	approveReq, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://marasi/extensions/"+installed.ID+"/approve", strings.NewReader("{}"))
+	approval, err := json.Marshal(map[string]string{"digest": installed.Digest})
+	if err != nil {
+		return fmt.Errorf("encoding extension approval: %w", err)
+	}
+	approveReq, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://marasi/extensions/"+installed.ID+"/approve", bytes.NewReader(approval))
 	if err != nil {
 		return fmt.Errorf("creating extension approve request: %w", err)
 	}
