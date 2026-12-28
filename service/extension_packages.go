@@ -175,22 +175,22 @@ func addExtensionPackageRoutes(mux routeMux, raw *http.ServeMux, projects *Proje
 			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
-		id, ok := parsePathID(w, r, "id")
-		if !ok {
-			return
-		}
 		// Read the body before admission, so a slow client cannot hold up a
-		// project switch.
-		approval, err := decodeExtensionApproval(w, r, documentRequestMaxBytes(proxy.DocumentLimits().MaxBodyBytes))
-		if err != nil {
-			writeExtensionError(w, r, err)
-			return
-		}
+		// project switch. A stale token is still refused before a bad body.
+		approval, approvalErr := decodeExtensionApproval(w, r, documentRequestMaxBytes(proxy.DocumentLimits().MaxBodyBytes))
 		release, admitted := admitProjectWork(projects, runID, w, r)
 		if !admitted {
 			return
 		}
 		defer release()
+		id, ok := parsePathID(w, r, "id")
+		if !ok {
+			return
+		}
+		if approvalErr != nil {
+			writeExtensionError(w, r, approvalErr)
+			return
+		}
 		stored, state, err := projects.approveExtension(r.Context(), id, approval)
 		if err != nil {
 			writeExtensionError(w, r, err)
