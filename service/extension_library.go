@@ -2,6 +2,8 @@ package service
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +11,8 @@ import (
 	"mime"
 	"net/http"
 
+	"github.com/google/uuid"
+	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/localstore"
 )
@@ -25,6 +29,10 @@ type extensionLibraryListResponse struct {
 
 type extensionLibraryDeletedResponse struct {
 	PackageID string `json:"package_id"`
+}
+
+type extensionLibraryAddInstalledRequest struct {
+	InstallationUUID string `json:"installation_uuid"`
 }
 
 type extensionAutoIncludeRequest struct {
@@ -47,8 +55,10 @@ type extensionSecretDeletedResponse struct {
 var errInvalidExtensionLibraryRequest = errors.New("invalid extension library request")
 
 // addExtensionLibraryRoutes registers the machine-local Extension library and
-// write-only Extension secrets routes on the unadmitted mux.
-func addExtensionLibraryRoutes(mux *http.ServeMux, storeHandle *localStoreHandle) {
+// write-only Extension secrets routes on the unadmitted mux. Only copying an
+// installation's package into the library reads the open project, so only that
+// request takes project admission.
+func addExtensionLibraryRoutes(mux *http.ServeMux, storeHandle *localStoreHandle, projects *ProjectLifecycle, runID func() string, proxy *marasi.Proxy) {
 	mux.HandleFunc("GET /extensions/library", func(w http.ResponseWriter, r *http.Request) {
 		store, ok := resolveExistingLocalStore(w, r, storeHandle)
 		if !ok {
@@ -74,8 +84,12 @@ func addExtensionLibraryRoutes(mux *http.ServeMux, storeHandle *localStoreHandle
 		if !ok {
 			return
 		}
-		archiveBytes, err := readExtensionArchiveUpload(w, r)
-		if err != nil {
+		var archiveBytes []byte
+		if mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err == nil && mediaType == "application/json" {
+			if archiveBytes, ok = readInstalledExtensionArchive(w, r, projects, runID, proxy); !ok {
+				return
+			}
+		} else if archiveBytes, err = readExtensionArchiveUpload(w, r); err != nil {
 			writeExtensionError(w, r, err)
 			return
 		}
@@ -249,6 +263,64 @@ func addExtensionLibraryRoutes(mux *http.ServeMux, storeHandle *localStoreHandle
 			Key:       key,
 		})
 	})
+}
+
+// readInstalledExtensionArchive answers a JSON add request with an archive of
+// the named installation's package: its code and assets, never its Documents,
+// settings or secrets. It writes the refusal and reports false when it cannot.
+func readInstalledExtensionArchive(w http.ResponseWriter, r *http.Request, projects *ProjectLifecycle, runID func() string, proxy *marasi.Proxy) ([]byte, bool) {
+	var req extensionLibraryAddInstalledRequest
+	if err := decodeStrictBoundedJSON(w, r, extensionLibraryJSONMaxBytes, &req); err != nil {
+		writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
+		return nil, false
+	}
+	id, err := uuid.Parse(req.InstallationUUID)
+	if err != nil {
+		writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
+		return nil, false
+	}
+	if projects == nil {
+		writeErrorCode(w, r, http.StatusNotFound, "not_found")
+		return nil, false
+	}
+	release, admitted := admitProjectWork(projects, runID, w, r)
+	if !admitted {
+		return nil, false
+	}
+	defer release()
+	if !checkRequestExtensionToken(projects, proxy, id, w, r) {
+		return nil, false
+	}
+	archive, err := projects.archiveInstalledExtension(r.Context(), id)
+	if err != nil {
+		writeExtensionError(w, r, err)
+		return nil, false
+	}
+	return archive, true
+}
+
+// archiveInstalledExtension packs the package of installation id in the open
+// project as a .marasi-ext archive. The caller holds project admission.
+func (lifecycle *ProjectLifecycle) archiveInstalledExtension(ctx context.Context, id uuid.UUID) ([]byte, error) {
+	project := lifecycle.openProject()
+	if project == nil {
+		return nil, errNoOpenProject
+	}
+	stored, files, err := project.resources.Repository.GetExtensionSnapshot(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, errExtensionNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if stored.State == domain.ExtensionStateRemoved {
+		return nil, errExtensionRemoved
+	}
+	packageFiles, err := domain.StoredExtensionPackageFiles(stored, files)
+	if err != nil {
+		return nil, err
+	}
+	return domain.BuildExtensionArchive(packageFiles)
 }
 
 func resolveLocalStore(w http.ResponseWriter, r *http.Request, handle *localStoreHandle) (*localstore.Store, bool) {
