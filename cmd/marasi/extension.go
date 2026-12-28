@@ -52,13 +52,14 @@ func init() {
 
 var extensionCmd = &cobra.Command{
 	Use:   "extension",
-	Short: "List, install, approve, call, enable, disable, and remove extensions",
+	Short: "Pack, list, install, approve, call, enable, disable, and remove extensions",
 	Long: `Manage packaged extensions installed in the open project.
 
-An extension package is installed in untrusted state with "extension install"
-and activated locally with "extension approve". Exported routes in routes.lua
-are invoked with "extension call". Use "extension api" to inspect the Lua API
-available to extensions without a running service.`,
+Build an extension package from a folder with "extension pack". A package is
+installed in untrusted state with "extension install" and activated locally
+with "extension approve". Exported routes in routes.lua are invoked with
+"extension call". Use "extension api" to inspect the Lua API available to
+extensions. "extension pack" and "extension api" need no running service.`,
 	Args: cobra.NoArgs,
 	RunE: showSubcommandHelp,
 }

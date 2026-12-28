@@ -28,3 +28,6 @@ go.work
 .agents/verification-artifacts/
 /marasi
 /cmd/marasi/marasi
+
+# Extension packages written by marasi extension pack
+*.marasi-ext

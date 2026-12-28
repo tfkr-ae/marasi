@@ -180,7 +180,7 @@ func prepareInstancePath(cmd *cobra.Command, _ []string) error {
 	if err := applyEnv(cmd); err != nil {
 		return err
 	}
-	if cmd == skillCmd || cmd == extensionAPICmd {
+	if cmd == skillCmd || cmd == extensionAPICmd || cmd == extensionPackCmd {
 		return nil
 	}
 	if configDir == "" {

@@ -1,0 +1,9 @@
+{
+  "id": "tfkr/auto-highlighter",
+  "name": "Auto Highlighter",
+  "version": "1.0.0",
+  "author": "TFKR",
+  "description": "Highlights requests that carry an Authorization header.",
+  "permissions": ["hooks:read"],
+  "min_api_level": 1
+}
