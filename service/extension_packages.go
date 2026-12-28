@@ -101,9 +101,10 @@ type extensionTrustRevokedResponse struct {
 }
 
 type extensionInstallJSONRequest struct {
-	PackageID    string `json:"package_id"`
-	ReattachFrom string `json:"reattach_from"`
-	Replace      bool   `json:"replace"`
+	PackageID     string `json:"package_id"`
+	ReattachFrom  string `json:"reattach_from"`
+	Replace       bool   `json:"replace"`
+	AwaitApproval bool   `json:"await_approval"`
 }
 
 // addExtensionPackageRoutes registers the project-scoped plural /extensions/*
@@ -406,8 +407,14 @@ func parseExtensionInstall(w http.ResponseWriter, r *http.Request, projects *Pro
 	if install.approve, err = parseBoolQuery(r, "approve"); err != nil {
 		return extensionInstall{}, err
 	}
+	if install.awaitApproval, err = parseBoolQuery(r, "await_approval"); err != nil {
+		return extensionInstall{}, err
+	}
 	if err := readInstallPackage(w, r, projects, &install); err != nil {
 		return extensionInstall{}, err
+	}
+	if install.approve && install.awaitApproval {
+		return extensionInstall{}, errInvalidExtensionRequest
 	}
 	// Saved data that is brought back always waits for a review
 	// (docs/adr/2026-12-28-development-pushes-skip-approval.md).
@@ -483,6 +490,7 @@ func readLibraryInstallPackage(w http.ResponseWriter, r *http.Request, projects 
 		return errInvalidExtensionLibraryRequest
 	}
 	install.replace = install.replace || req.Replace
+	install.awaitApproval = install.awaitApproval || req.AwaitApproval
 	if req.ReattachFrom != "" {
 		parsed, err := uuid.Parse(req.ReattachFrom)
 		if err != nil {
