@@ -254,8 +254,8 @@ return {
 		reqEv3 := awaitTrafficEvent(t, sub, "traffic.request", func(m map[string]any) bool { return m["path"] == "/clear-hl" })
 		pairID3 := reqEv3["id"].(string)
 		resEv3 := awaitTrafficEvent(t, sub, "traffic.response", func(m map[string]any) bool { return m["id"] == pairID3 })
-		if _, present := resEv3["highlight"]; present {
-			t.Fatalf("wanted traffic.response to omit highlight on clear, got %#v", resEv3["highlight"])
+		if got, present := resEv3["highlight"]; !present || got != nil {
+			t.Fatalf("\nwanted:\ntraffic.response with highlight null on clear\ngot:\n%#v (present %v)", got, present)
 		}
 		detail3 := awaitTrafficDetail(t, server, pairID3, func(d map[string]any) bool {
 			resObj, _ := d["response"].(map[string]any)
