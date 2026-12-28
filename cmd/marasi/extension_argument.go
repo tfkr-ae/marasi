@@ -87,3 +87,30 @@ func extensionPath(cmd *cobra.Command, raw, suffix string) (string, error) {
 	}
 	return "/extensions/" + id + suffix, nil
 }
+
+// resolveExtensionPackageID returns the package ID raw names. A package ID is
+// returned without a request, so it can name a package this project does not
+// have.
+func resolveExtensionPackageID(cmd *cobra.Command, raw string) (string, error) {
+	argument, err := parseExtensionArgument(raw)
+	if err != nil {
+		return "", err
+	}
+	if argument.packageID != "" {
+		return argument.packageID, nil
+	}
+	body, err := runControlRequest(cmd, http.MethodGet, "/extensions/"+argument.installationID, "finding extension", nil)
+	if err != nil {
+		return "", err
+	}
+	var detail struct {
+		PackageID string `json:"package_id"`
+	}
+	if err := json.Unmarshal(body, &detail); err != nil {
+		return "", fmt.Errorf("decoding extension: %w", err)
+	}
+	if err := domain.ValidatePackageID(detail.PackageID); err != nil {
+		return "", fmt.Errorf("reading package id of extension %s: %w", argument.installationID, err)
+	}
+	return detail.PackageID, nil
+}

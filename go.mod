@@ -16,6 +16,7 @@ require (
 	github.com/spf13/viper v1.19.0
 	go.einride.tech/aip v0.86.3
 	golang.org/x/net v0.42.0
+	golang.org/x/term v0.35.0
 	google.golang.org/genproto/googleapis/api v0.0.0-20250528174236-200df99c418a
 	google.golang.org/protobuf v1.36.6
 	modernc.org/sqlite v1.38.2

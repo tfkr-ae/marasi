@@ -52,7 +52,7 @@ func init() {
 
 var extensionCmd = &cobra.Command{
 	Use:   "extension",
-	Short: "List, install, approve, call, enable, disable, and remove extensions",
+	Short: "Manage extensions, their secrets, and their approvals",
 	Long: `Manage packaged extensions installed in the open project.
 
 An extension package is installed in untrusted state with "extension install"
