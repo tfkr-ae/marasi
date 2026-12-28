@@ -41,7 +41,7 @@ func executeCommand(args []string) error {
 	serviceChild = false
 	jsonOutput = recognizedJSONMode(args)
 	command, _, _ := rootCmd.Find(args)
-	streamingJSON := jsonOutput && (command == eventsCmd || command == updateInstallCmd || command == updateReinstallCmd)
+	streamingJSON := jsonOutput && (command == eventsCmd || command == extensionPushCmd || command == updateInstallCmd || command == updateReinstallCmd)
 	rootCmd.SilenceErrors = jsonOutput
 	stdout := rootCmd.OutOrStdout()
 	var output bytes.Buffer

@@ -107,7 +107,49 @@ func PackFolder(ctx context.Context, dir string, apiLevel int) (*PackedExtension
 func readPackageFolder(ctx context.Context, folder fs.FS) (map[string][]byte, []domain.ExtensionValidationDiagnostic, error) {
 	files := map[string][]byte{}
 	var unpackable []domain.ExtensionValidationDiagnostic
-	err := fs.WalkDir(folder, ".", func(name string, entry fs.DirEntry, err error) error {
+	err := walkPackageFolder(ctx, folder, func(name string, entry fs.DirEntry) error {
+		if !entry.Type().IsRegular() {
+			unpackable = append(unpackable, domain.ExtensionValidationDiagnostic{
+				File:    name,
+				Code:    "not_a_regular_file",
+				Message: "a package takes only regular files and folders; replace this link or special file with a copy",
+			})
+			return nil
+		}
+		content, err := readPackageFile(folder, name)
+		if err != nil {
+			return err
+		}
+		files[name] = content
+		return nil
+	})
+	return files, unpackable, err
+}
+
+// FolderState identifies the files that PackFolder would read from the folder
+// dir, by name, size and modification time. It changes when one of them is
+// saved, added or removed, and reads no file's content.
+func FolderState(ctx context.Context, dir string) (string, error) {
+	var state strings.Builder
+	err := walkPackageFolder(ctx, os.DirFS(dir), func(name string, entry fs.DirEntry) error {
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(&state, "%q %d %d %s\n", name, info.Size(), info.ModTime().UnixNano(), info.Mode().Type())
+		return nil
+	})
+	if err != nil {
+		return "", fmt.Errorf("reading extension folder %s: %w", dir, err)
+	}
+	return state.String(), nil
+}
+
+// walkPackageFolder calls visit for every file in folder that belongs in a
+// package, apart from index.json, and for every link or other special file
+// where one belongs.
+func walkPackageFolder(ctx context.Context, folder fs.FS, visit func(name string, entry fs.DirEntry) error) error {
+	return fs.WalkDir(folder, ".", func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -130,25 +172,15 @@ func readPackageFolder(ctx context.Context, folder fs.FS) (map[string][]byte, []
 		}
 		if !entry.Type().IsRegular() {
 			if moduleOrAssetFolder || domain.ValidateExtensionPackagePath(name) == nil || linksToFolder(folder, name) {
-				unpackable = append(unpackable, domain.ExtensionValidationDiagnostic{
-					File:    name,
-					Code:    "not_a_regular_file",
-					Message: "a package takes only regular files and folders; replace this link or special file with a copy",
-				})
+				return visit(name, entry)
 			}
 			return nil
 		}
 		if domain.ValidateExtensionPackagePath(name) != nil {
 			return nil
 		}
-		content, err := readPackageFile(folder, name)
-		if err != nil {
-			return err
-		}
-		files[name] = content
-		return nil
+		return visit(name, entry)
 	})
-	return files, unpackable, err
 }
 
 // linksToFolder reports whether name, a link under lib/, leads to a folder,

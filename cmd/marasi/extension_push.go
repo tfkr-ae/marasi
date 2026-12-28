@@ -12,7 +12,10 @@ import (
 	"github.com/tfkr-ae/marasi/service"
 )
 
+var extensionPushWatch bool
+
 func init() {
+	extensionPushCmd.Flags().BoolVar(&extensionPushWatch, "watch", false, "Keep running, and approve and start every save in the open project")
 	extensionCmd.AddCommand(extensionPushCmd, extensionUpdateCmd)
 }
 
@@ -33,28 +36,39 @@ only when the extension has no saved data in the project.
 
 A push never changes the extension library.
 
+--watch pushes the folder and then every save, until you interrupt it. Starting
+it is the approval: each save is approved and running at once, without
+"extension approve", whatever permissions it adds and whatever data is saved.
+It runs whatever lands in the folder, including code from a "git pull". A
+disabled extension is replaced but stays disabled. A save that is not a valid
+package or does not load is reported, the version in the project keeps running,
+and the watch goes on. It stops with an error when the open project changes or
+the instance restarts, and sends nothing to the other project.
+
 Text output writes the installation UUID, the status, and any packing warnings
 on stderr. --json prints the full installation detail without the warnings,
 which "extension pack --json" reports. replaced_permissions lists what the last
-approved version that was replaced could do; it is absent when there is none.`,
+approved version that was replaced could do; it is absent when there is none.
+--watch also prints each new permission. With --json it writes one line per
+save: the installation, or an object with error when the save was not loaded.`,
 	Example: `  marasi extension push ./my-extension
-  marasi extension approve tfkr/my-extension`,
+  marasi extension approve tfkr/my-extension
+  marasi extension push ./my-extension --watch`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		dir := "."
 		if len(args) == 1 {
 			dir = args[0]
 		}
+		if extensionPushWatch {
+			return watchExtension(cmd, dir)
+		}
 		packed, err := extensions.PackFolder(cmd.Context(), dir, service.APILevel)
 		if err != nil {
 			return fmt.Errorf("packing extension: %w", err)
 		}
-		if !jsonOutput {
-			for _, warning := range packed.Warnings {
-				if _, err := fmt.Fprintln(cmd.ErrOrStderr(), extensions.FormatDiagnostic("warning", warning)); err != nil {
-					return err
-				}
-			}
+		if err := writePackWarnings(cmd, packed); err != nil {
+			return err
 		}
 		body, err := sendControlRequest(cmd, http.MethodPost, "/extensions?replace=true", "pushing extension", "application/zip", bytes.NewReader(packed.Archive), http.StatusOK)
 		if err != nil {
@@ -117,6 +131,19 @@ version that was replaced could do.`,
 		}
 		return writeReplacement(cmd, body, "updated from the library")
 	},
+}
+
+// writePackWarnings writes what packing warned about in text output.
+func writePackWarnings(cmd *cobra.Command, packed *extensions.PackedExtension) error {
+	if jsonOutput {
+		return nil
+	}
+	for _, warning := range packed.Warnings {
+		if _, err := fmt.Fprintln(cmd.ErrOrStderr(), extensions.FormatDiagnostic("warning", warning)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // writeReplacement reports the installation in body after action put a package
