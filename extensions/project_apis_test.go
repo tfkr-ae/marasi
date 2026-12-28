@@ -12,7 +12,7 @@ import (
 )
 
 func TestScopeAndPermissions(t *testing.T) {
-	t.Run("should omit legacy marasi.repo and marasi.settings and scope:set_default in packaged extensions", func(t *testing.T) {
+	t.Run("should omit legacy marasi.repo and scope:set_default in packaged extensions", func(t *testing.T) {
 		rt, proxy := newPackagedTestRuntime(t, "tfkr/no-legacy")
 		scopeStore := scope.NewMemory()
 		proxy.GetScopeFunc = func() (*scope.Store, error) { return scopeStore, nil }
@@ -24,7 +24,6 @@ return {
 	inspect = function()
 		return {
 			has_repo = (marasi.repo ~= nil),
-			has_settings = (marasi.settings ~= nil),
 			has_set_default = (marasi:scope().set_default ~= nil),
 		}
 	end,
@@ -46,8 +45,8 @@ return {
 			t.Fatalf("CallRoute inspect: %v", err)
 		}
 		got := res.(map[string]any)
-		if got["has_repo"] != false || got["has_settings"] != false || got["has_set_default"] != false {
-			t.Fatalf("\nwanted:\nhas_repo=false has_settings=false has_set_default=false\ngot:\n%#v", got)
+		if got["has_repo"] != false || got["has_set_default"] != false {
+			t.Fatalf("\nwanted:\nhas_repo=false has_set_default=false\ngot:\n%#v", got)
 		}
 	})
 
@@ -251,6 +250,9 @@ func TestProjectAPIContractAnnotations(t *testing.T) {
 			"delete_attachment": {vm: VMRoutes, effect: EffectWrite},
 		},
 		"secrets": {
+			"get": {vm: VMBoth, effect: EffectRead},
+		},
+		"settings": {
 			"get": {vm: VMBoth, effect: EffectRead},
 		},
 		"traffic": {

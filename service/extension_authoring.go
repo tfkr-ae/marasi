@@ -17,6 +17,7 @@ type extensionContractResponse struct {
 	APILevel       int                              `json:"api_level"`
 	Permissions    []domain.ExtensionPermissionInfo `json:"permissions"`
 	ActionTargets  []domain.ExtensionActionTarget   `json:"action_targets"`
+	SettingTypes   []domain.ExtensionSettingType    `json:"setting_types"`
 	Hooks          []domain.ExtensionHook           `json:"hooks"`
 	ManifestSchema map[string]any                   `json:"manifest_schema"`
 	IndexSchema    map[string]any                   `json:"index_schema"`
@@ -46,6 +47,7 @@ func addExtensionAuthoringRoutes(mux *http.ServeMux) {
 			APILevel:           APILevel,
 			Permissions:        domain.ExtensionPermissionCatalog(),
 			ActionTargets:      domain.ExtensionActionTargets(),
+			SettingTypes:       domain.ExtensionSettingTypes(),
 			Hooks:              domain.CanonicalExtensionHooks(),
 			ManifestSchema:     domain.ExtensionManifestSchema(),
 			IndexSchema:        domain.ExtensionIndexSchema(),

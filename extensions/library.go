@@ -35,6 +35,11 @@ func registerMarasiLibrary(extension *Runtime, proxy ProxyService) {
 			lua.SetMetaTableNamed(l, "secrets")
 			return 1
 		}},
+		{Name: "settings", Signature: "() -> settings", Summary: "Returns the read-only handle for reading Extension settings declared in manifest.json.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
+			l.PushUserData(&settingsHandle{})
+			lua.SetMetaTableNamed(l, "settings")
+			return 1
+		}},
 		{Name: "documents", Signature: "() -> documents", Summary: "Returns this extension's owner-scoped Project Document Store handle (Routes VM only).", VM: VMRoutes, Effect: EffectPure, Function: func(l *lua.State) int {
 			l.PushUserData(&documentsHandle{proxy: proxy})
 			lua.SetMetaTableNamed(l, "documents")

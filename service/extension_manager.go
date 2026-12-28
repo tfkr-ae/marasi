@@ -61,6 +61,7 @@ func (s *extensionEvalState) clone() extensionEvalState {
 		m.Permissions = slices.Clone(s.Manifest.Permissions)
 		m.Actions = slices.Clone(s.Manifest.Actions)
 		m.Secrets = slices.Clone(s.Manifest.Secrets)
+		m.Settings = slices.Clone(s.Manifest.Settings)
 		m.Clients = slices.Clone(s.Manifest.Clients)
 		out.Manifest = &m
 	}
@@ -376,6 +377,14 @@ func (lifecycle *ProjectLifecycle) evaluateAndLoadExtension(
 		return st, nil
 	}
 
+	if runtime != nil && st.Manifest != nil && len(st.Manifest.Settings) > 0 {
+		_, saved, err := readExtensionSettings(ctx, repo, ext.ID)
+		if err != nil {
+			return nil, err
+		}
+		runtime.SetSavedSettings(saved)
+	}
+
 	// Step 6: Load Dual-VM(s) for enabled packaged extensions.
 	if runtime != nil && !runtime.HasPackageGeneration() {
 		var libFiles map[string][]byte
@@ -427,6 +436,7 @@ func newPackageSpec(st *extensionEvalState, ext *domain.Extension, libFiles map[
 	}
 	if st.Manifest != nil {
 		spec.PackageID = st.Manifest.ID
+		spec.Settings = st.Manifest.Settings
 		for _, secret := range st.Manifest.Secrets {
 			spec.DeclaredSecrets = append(spec.DeclaredSecrets, secret.Key)
 		}
@@ -803,6 +813,13 @@ func (lifecycle *ProjectLifecycle) installApprovedExtension(ctx context.Context,
 		HasRoutesLua:        pkg.HasRoutesLua,
 	}
 
+	// The runtime may not hold the saved settings yet: it reads them only for a
+	// version that declares some.
+	_, savedSettings, err := readExtensionSettings(ctx, repo, stored.ID)
+	if err != nil {
+		return fail(err)
+	}
+
 	loaded, swapped := false, false
 	commit := func() error {
 		loaded = true
@@ -816,6 +833,7 @@ func (lifecycle *ProjectLifecycle) installApprovedExtension(ctx context.Context,
 			return err
 		}
 		swapped = true
+		runtime.SetSavedSettings(savedSettings)
 		if installed != nil {
 			if err := store.ReplaceProjectActivation(ctx, project.path, project.projectID.String(), stored.ID.String(), approved); err != nil {
 				return err
@@ -846,6 +864,9 @@ func (lifecycle *ProjectLifecycle) installApprovedExtension(ctx context.Context,
 		probe := lifecycle.newExtensionRuntime(stored)
 		err = probe.SwapPackage(ctx, service, nil, spec, commit)
 		probe.UnloadVM()
+	}
+	if !swapped && installed == nil {
+		runtime.Cancel()
 	}
 	switch {
 	case err == nil:
@@ -942,13 +963,18 @@ func (lifecycle *ProjectLifecycle) activateApprovedPackage(ctx context.Context, 
 type extensionApproval struct {
 	// Digest is the reviewed package digest.
 	Digest string `json:"digest"`
+	// Settings are Extension setting values to save over the ones already
+	// saved. The extension reads them from its first run.
+	Settings map[string]any `json:"settings"`
 }
 
 // approveExtension approves installation id for the open project and loads its
 // VM when enabled. It covers a digest new to this instance machine, one trusted
 // elsewhere but not activated here, and project data that changed outside
 // Marasi. It refuses with errExtensionPackageChanged, approving nothing, when
-// the installed package is not the reviewed one. It never changes project data.
+// the installed package is not the reviewed one, and with
+// domain.ErrInvalidExtensionSettings when a setting value is not valid. It
+// changes no project data except the settings it is given.
 // The caller holds project admission.
 func (lifecycle *ProjectLifecycle) approveExtension(ctx context.Context, id uuid.UUID, approval extensionApproval) (*domain.Extension, extensionEvalState, error) {
 	project := lifecycle.openProject()
@@ -979,6 +1005,9 @@ func (lifecycle *ProjectLifecycle) approveExtension(ctx context.Context, id uuid
 
 	store, err := lifecycle.localStore.get(ctx)
 	if err != nil {
+		return nil, extensionEvalState{}, err
+	}
+	if err := lifecycle.saveApprovedSettings(ctx, project, id, ident.manifest.Settings, approval.Settings); err != nil {
 		return nil, extensionEvalState{}, err
 	}
 	if err := lifecycle.recordExtensionApproval(ctx, project, store, id, ident); err != nil {
@@ -1284,6 +1313,10 @@ func writeExtensionError(w http.ResponseWriter, r *http.Request, err error) {
 		writeRefusal(w, r, http.StatusBadRequest, "invalid_package_digest", err.Error())
 	case errors.Is(err, domain.ErrInvalidPackageID):
 		writeRefusal(w, r, http.StatusBadRequest, "invalid_package_id", err.Error())
+	case errors.Is(err, domain.ErrInvalidExtensionSettings):
+		writeRefusal(w, r, http.StatusBadRequest, "invalid_extension_settings", err.Error())
+	case errors.Is(err, domain.ErrDocumentTooLarge):
+		writeRefusal(w, r, http.StatusRequestEntityTooLarge, "document_too_large", err.Error())
 	case errors.Is(err, domain.ErrInvalidSecretKey):
 		writeRefusal(w, r, http.StatusBadRequest, "invalid_secret_key", err.Error())
 	case errors.Is(err, localstore.ErrInvalidSecretValue):

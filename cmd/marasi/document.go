@@ -108,7 +108,11 @@ belonging to another owner.
 Document updates and renames support optimistic concurrency through --if-match
 (sending the HTTP If-Match header). A stale revision fails with
 revision_conflict and reports the current revision. Document attachments store
-immutable binary files owned by one document without changing its revision.`,
+immutable binary files owned by one document without changing its revision.
+
+An extension's settings are its one document of kind marasi.settings. Writes to
+it are checked against the extension's manifest, and "extension settings set" is
+the easier way to change it.`,
 	Args: cobra.NoArgs,
 	RunE: showSubcommandHelp,
 }

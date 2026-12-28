@@ -3,8 +3,13 @@
   "name": "Auto Highlighter",
   "version": "1.0.0",
   "author": "TFKR",
-  "description": "Highlights requests that carry an Authorization header, or that you choose.",
+  "description": "Highlights requests that carry a chosen header, or that you choose.",
   "permissions": ["hooks:read", "traffic:write"],
+  "settings": [
+    { "key": "enabled", "label": "Highlight requests", "type": "boolean", "default": true },
+    { "key": "header", "label": "Header", "type": "text", "default": "Authorization" },
+    { "key": "highlight", "label": "Colour", "type": "number", "default": 3, "min": 1, "max": 8 }
+  ],
   "actions": [
     { "id": "highlight", "label": "Highlight", "on": "pair", "route": "highlight" },
     { "id": "show-highlighted", "label": "Show highlighted requests", "on": "project", "route": "show_highlighted" }

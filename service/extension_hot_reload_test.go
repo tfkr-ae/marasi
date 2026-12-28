@@ -143,6 +143,47 @@ func TestExtensionInstallApprove(t *testing.T) {
 		}
 	})
 
+	t.Run("should give each version the settings it declares and keep the saved values", func(t *testing.T) {
+		server, _, _, _ := newProjectOpenServer(t)
+		version := func(version, key, settings string) map[string]string {
+			files := reviewedPackage("tfkr/live", version)
+			files["manifest.json"] = strings.Replace(files["manifest.json"], `"name"`, `"settings":`+settings+`,"name"`, 1)
+			files["routes.lua"] = `return { version = { readonly = true, handler = function() return marasi:settings():get("` + key + `") end } }`
+			return files
+		}
+		const colour = `{"key":"colour","label":"Colour","type":"text","default":"red"}`
+		const shape = `{"key":"shape","label":"Shape","type":"text","default":"round"}`
+		plain := reviewedPackage("tfkr/live", "0.1.0")
+		id := decodeReplacement(t, pushApproved(t, server, plain)).ID.String()
+
+		decodeReplacement(t, pushApproved(t, server, version("1.0.0", "colour", `[`+colour+`]`)))
+		assertExtensionRoute(t, server, id, http.StatusOK, `"red"`)
+		if resp := requestControlAPI(server, http.MethodPost, "/documents/extension/"+id, `{"kind":"`+domain.ExtensionSettingsDocumentKind+`","name":"settings","body":{"colour":"blue"}}`); resp.Code != http.StatusOK {
+			t.Fatalf("saving settings: %d %s", resp.Code, resp.Body.String())
+		}
+		assertExtensionRoute(t, server, id, http.StatusOK, `"blue"`)
+
+		broken := version("2.0.0", "shape", `[`+shape+`]`)
+		broken["routes.lua"] = `error("boom")`
+		if resp := pushApproved(t, server, broken); resp.Code != http.StatusBadRequest {
+			t.Fatalf("\nwanted:\n400\ngot:\n%d %s", resp.Code, resp.Body.String())
+		}
+		assertExtensionRoute(t, server, id, http.StatusOK, `"blue"`)
+
+		decodeReplacement(t, pushApproved(t, server, version("2.0.0", "shape", `[`+shape+`]`)))
+		assertExtensionRoute(t, server, id, http.StatusOK, `"round"`)
+
+		// A version without settings in between does not lose the saved value.
+		decodeReplacement(t, pushApproved(t, server, plain))
+		decodeReplacement(t, pushApproved(t, server, version("3.0.0", "colour", `[`+colour+`,`+shape+`]`)))
+		assertExtensionRoute(t, server, id, http.StatusOK, `"blue"`)
+
+		// Nor does an unapproved one, whose saved settings were never loaded.
+		decodeReplacement(t, uploadReplacement(t, server, version("4.0.0", "colour", `[`+colour+`]`)))
+		decodeReplacement(t, pushApproved(t, server, version("4.0.0", "colour", `[`+colour+`]`)))
+		assertExtensionRoute(t, server, id, http.StatusOK, `"blue"`)
+	})
+
 	t.Run("should install nothing when a first version does not load", func(t *testing.T) {
 		server, _, _, _ := newProjectOpenServer(t)
 		files := reviewedPackage("tfkr/live", "1.0.0")

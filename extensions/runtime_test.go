@@ -263,7 +263,6 @@ func TestRuntime_MarasiModules(t *testing.T) {
 	removed := []string{
 		"marasi.config",
 		"marasi.builder",
-		"marasi.settings",
 		"marasi.repo",
 		"marasi.gui",
 	}

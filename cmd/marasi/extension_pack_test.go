@@ -328,14 +328,15 @@ func TestExampleExtension(t *testing.T) {
 	transport := &http.Transport{Proxy: http.ProxyURL(proxyURL)}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, Timeout: 10 * time.Second}
-	get := func(path, authorization string) {
+	// getWith requests path with a value in header, or no header when it is "".
+	getWith := func(path, header string) {
 		t.Helper()
 		request, err := http.NewRequest(http.MethodGet, origin.URL+path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if authorization != "" {
-			request.Header.Set("Authorization", authorization)
+		if header != "" {
+			request.Header.Set(header, "Bearer token")
 		}
 		response, err := client.Do(request)
 		if err != nil {
@@ -344,12 +345,18 @@ func TestExampleExtension(t *testing.T) {
 		response.Body.Close()
 	}
 
-	get("/unapproved", "Bearer token")
+	getWith("/unapproved", "Authorization")
 	work(t, "extension", "approve", installed.ID)
-	get("/plain", "")
-	get("/authorized", "Bearer token")
+	getWith("/plain", "")
+	getWith("/authorized", "Authorization")
 
-	want := map[string]int{"/unapproved": 0, "/plain": 0, "/authorized": 3}
+	work(t, "extension", "settings", "set", "tfkr/auto-highlighter", "header=X-Api-Key", "highlight=5")
+	getWith("/other-header", "X-Api-Key")
+	getWith("/no-longer-set", "Authorization")
+	work(t, "extension", "settings", "set", "tfkr/auto-highlighter", "enabled=false")
+	getWith("/off", "X-Api-Key")
+
+	want := map[string]int{"/unapproved": 0, "/plain": 0, "/authorized": 3, "/other-header": 5, "/no-longer-set": 0, "/off": 0}
 	var got map[string]int
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 		var list struct {
@@ -402,7 +409,7 @@ func TestExampleExtension(t *testing.T) {
 	for _, item := range highlighted.Items {
 		paths[item.Path] = true
 	}
-	if want := map[string]bool{"/plain": true, "/authorized": true}; !maps.Equal(paths, want) {
+	if want := map[string]bool{"/plain": true, "/other-header": true}; !maps.Equal(paths, want) {
 		t.Fatalf("\nwanted:\n%v\ngot:\n%v", want, paths)
 	}
 }

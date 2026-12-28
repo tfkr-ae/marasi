@@ -42,8 +42,6 @@ func TestExtensionCommands(t *testing.T) {
 	t.Run("should reject removed legacy subcommands before sending a request", func(t *testing.T) {
 		for _, legacy := range [][]string{
 			{"extension", "ui", extID},
-			{"extension", "settings", "get", extID},
-			{"extension", "settings", "set", extID},
 			{"extension", "add", "recon"},
 		} {
 			configDir := serviceConfigDir(t)
@@ -370,12 +368,12 @@ func TestExtensionCommands(t *testing.T) {
 		if err != nil {
 			t.Fatalf("extension --help: %v", err)
 		}
-		for _, want := range []string{"install", "approve", "call", "list", "get", "logs", "enable", "disable", "remove", "push", "update", "api"} {
+		for _, want := range []string{"install", "approve", "call", "list", "get", "logs", "enable", "disable", "remove", "push", "update", "settings", "api"} {
 			if !strings.Contains(stdout, want) {
 				t.Errorf("\nwanted:\nextension --help to mention %q\ngot:\n%s", want, stdout)
 			}
 		}
-		for _, unwanted := range []string{"\n  add ", "\n  settings ", "\n  ui "} {
+		for _, unwanted := range []string{"\n  add ", "\n  ui "} {
 			if strings.Contains(stdout, unwanted) {
 				t.Errorf("\nwanted:\nextension --help not to list removed command %q\ngot:\n%s", unwanted, stdout)
 			}

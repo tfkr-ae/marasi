@@ -1,6 +1,6 @@
 # Auto Highlighter
 
-An example extension to copy. Its `request` hook highlights each in-scope request that carries an `Authorization` header.
+An example extension to copy. Its `request` hook highlights each in-scope request that carries a header, `Authorization` by default.
 
 From the root of this repository, with a service instance running:
 
@@ -16,7 +16,14 @@ Then find the highlighted pairs:
 marasi traffic list --query 'highlight = 3'
 ```
 
-It also has two actions. One highlights the requests you choose, and one names the query above for a client to open:
+The header, the highlight (1 to 8) and an on/off switch are settings, declared in `manifest.json`. A change applies to the next request:
+
+```sh
+marasi extension settings set tfkr/auto-highlighter header=X-Api-Key highlight=5
+marasi extension settings set tfkr/auto-highlighter enabled=false
+```
+
+It also has two actions. One highlights the requests you choose in the same colour, and one names a query for that colour, for a client to open:
 
 ```sh
 marasi extension run tfkr/auto-highlighter highlight REQUEST_ID

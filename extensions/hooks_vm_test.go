@@ -58,7 +58,6 @@ end
 return {
 	request = function(req)
 		assert(marasi.repo == nil)
-		assert(marasi.settings == nil)
 		expect_err("sleep_dot", function() marasi.utils.sleep(10) end)
 		expect_err("sleep_colon", function() marasi.utils:sleep(10) end)
 		expect_err("documents", function() marasi:documents() end)
