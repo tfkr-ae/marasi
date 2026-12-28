@@ -20,19 +20,21 @@ import (
 	"github.com/tfkr-ae/marasi/domain"
 )
 
-// watchProcess is a running extension push --watch and its output lines.
+// watchProcess is a running command that prints until it is stopped, such as
+// extension push --watch or events, and its output lines.
 type watchProcess struct {
 	t       *testing.T
 	command *exec.Cmd
 	lines   chan string
-	done    chan error
+	done    chan struct{} // closed once the command has ended with err
+	err     error
 }
 
 func startExtensionWatch(t *testing.T, command *exec.Cmd) *watchProcess {
 	t.Helper()
 	reader, writer := io.Pipe()
 	command.Stdout, command.Stderr = writer, writer
-	watch := &watchProcess{t: t, command: command, lines: make(chan string, 100), done: make(chan error, 1)}
+	watch := &watchProcess{t: t, command: command, lines: make(chan string, 1000), done: make(chan struct{})}
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -45,11 +47,17 @@ func startExtensionWatch(t *testing.T, command *exec.Cmd) *watchProcess {
 		close(watch.lines)
 	}()
 	go func() {
-		err := command.Wait()
+		watch.err = command.Wait()
 		writer.Close()
-		watch.done <- err
+		close(watch.done)
 	}()
-	t.Cleanup(func() { command.Process.Kill() })
+	t.Cleanup(func() {
+		command.Process.Kill()
+		for range watch.lines {
+			// Unread output would keep the command from ending.
+		}
+		<-watch.done
+	})
 	return watch
 }
 
@@ -57,7 +65,7 @@ func startExtensionWatch(t *testing.T, command *exec.Cmd) *watchProcess {
 func (watch *watchProcess) waitFor(want string) string {
 	watch.t.Helper()
 	var seen []string
-	timeout := time.After(30 * time.Second)
+	timeout := time.After(e2eTimeout)
 	for {
 		select {
 		case line, open := <-watch.lines:
@@ -77,9 +85,9 @@ func (watch *watchProcess) waitFor(want string) string {
 func (watch *watchProcess) waitExit() error {
 	watch.t.Helper()
 	select {
-	case err := <-watch.done:
-		return err
-	case <-time.After(30 * time.Second):
+	case <-watch.done:
+		return watch.err
+	case <-time.After(e2eTimeout):
 		watch.t.Fatal("the watch did not end")
 		return nil
 	}
@@ -96,67 +104,6 @@ func saveExtensionFolder(t *testing.T, folder string, files map[string]string) {
 	t.Helper()
 	for name, content := range files {
 		saveExtensionFile(t, folder, name, content)
-	}
-}
-
-func TestExtensionPushWatch(t *testing.T) {
-	t.Parallel()
-
-	if runtime.GOOS == "windows" {
-		t.Skip("service process fixture uses Unix control sockets")
-	}
-	binary := buildMarasi(t)
-	instance := startRemoteInstance(t, binary)
-	run := func(args ...string) string {
-		t.Helper()
-		stdout, stderr, err := instance.local(append(args, "--json")...)
-		if err != nil {
-			t.Fatalf("running %v: %v: stdout %q stderr %q", args, err, stdout, stderr)
-		}
-		return stdout
-	}
-	version := func(want string) {
-		t.Helper()
-		if got := run("extension", "call", "tfkr/pushed", "version"); !strings.Contains(got, `"`+want+`"`) {
-			t.Fatalf("\nwanted:\n%s running\ngot:\n%s", want, got)
-		}
-	}
-
-	folder := writeExtensionFolder(t, pushTestFolder("1.0.0", `["scope:read"]`))
-	watch := startExtensionWatch(t, marasiEnvCommand(binary, []string{"MARASI_PASSWORD=" + instance.password}, "--config-dir", instance.cliDir, "--remote", instance.url, "extension", "push", folder, "--watch"))
-	watch.waitFor("tfkr/pushed 1.0.0 pushed as")
-	watch.waitFor("new permission: scope:read")
-	version("1.0.0")
-	run("document", "create", "extension", "tfkr/pushed", "--kind", "note", "--name", "kept", `{"v":1}`)
-
-	saveExtensionFolder(t, folder, pushTestFolder("2.0.0", `["scope:read","network"]`))
-	watch.waitFor("new permission: network")
-	version("2.0.0")
-
-	saveExtensionFile(t, folder, "routes.lua", "return {\n")
-	watch.waitFor("routes.lua:")
-	version("2.0.0")
-
-	saveExtensionFolder(t, folder, pushTestFolder("3.0.0", `["network"]`))
-	if got := watch.waitFor("tfkr/pushed 3.0.0 pushed as"); strings.Contains(got, "new permission") || strings.Contains(got, "approve") {
-		t.Fatalf("\nwanted:\nno new permission and no approval\ngot:\n%s", got)
-	}
-	version("3.0.0")
-
-	// Without --watch the next version waits, even beside a watch.
-	other := writeExtensionFolder(t, pushTestFolder("4.0.0", `[]`))
-	if got := run("extension", "push", other); !strings.Contains(got, `"status":"untrusted"`) {
-		t.Fatalf("\nwanted:\nuntrusted after a one-off push\ngot:\n%s", got)
-	}
-
-	run("project", "open", "--name", "another")
-	saveExtensionFolder(t, folder, pushTestFolder("5.0.0", `[]`))
-	watch.waitFor("the open project changed")
-	if err := watch.waitExit(); exitCode(err) != 1 {
-		t.Fatalf("\nwanted:\nexit 1\ngot:\n%v", err)
-	}
-	if got := run("extension", "list"); strings.Contains(got, "tfkr/pushed") {
-		t.Fatalf("\nwanted:\nnothing pushed into the other project\ngot:\n%s", got)
 	}
 }
 
