@@ -93,6 +93,7 @@ func TestExtensionContractRoute(t *testing.T) {
 			APILevel       int                              `json:"api_level"`
 			Permissions    []domain.ExtensionPermissionInfo `json:"permissions"`
 			ActionTargets  []domain.ExtensionActionTarget   `json:"action_targets"`
+			SettingTypes   []string                         `json:"setting_types"`
 			Hooks          []string                         `json:"hooks"`
 			ManifestSchema map[string]any                   `json:"manifest_schema"`
 			IndexSchema    map[string]any                   `json:"index_schema"`
@@ -123,6 +124,13 @@ func TestExtensionContractRoute(t *testing.T) {
 		wantTargets := []domain.ExtensionActionTarget{"pair", "finding", "test_case", "project"}
 		if !slices.Equal(contract.ActionTargets, wantTargets) {
 			t.Fatalf("\nwanted:\naction_targets %v\ngot:\n%v", wantTargets, contract.ActionTargets)
+		}
+		if want := []string{"text", "number", "boolean", "choice"}; !slices.Equal(contract.SettingTypes, want) {
+			t.Fatalf("\nwanted:\nsetting_types %v\ngot:\n%v", want, contract.SettingTypes)
+		}
+		properties, _ := contract.ManifestSchema["properties"].(map[string]any)
+		if settings, _ := properties["settings"].(map[string]any); settings["type"] != "array" {
+			t.Fatalf("\nwanted:\na settings array in manifest_schema\ngot:\n%v", properties["settings"])
 		}
 		wantHooks := []string{"request", "response", "ws_message", "stream_message"}
 		if !slices.Equal(contract.Hooks, wantHooks) {

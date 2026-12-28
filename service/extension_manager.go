@@ -58,6 +58,7 @@ func (s *extensionEvalState) clone() extensionEvalState {
 		m.Permissions = slices.Clone(s.Manifest.Permissions)
 		m.Actions = slices.Clone(s.Manifest.Actions)
 		m.Secrets = slices.Clone(s.Manifest.Secrets)
+		m.Settings = slices.Clone(s.Manifest.Settings)
 		m.Clients = slices.Clone(s.Manifest.Clients)
 		out.Manifest = &m
 	}

@@ -395,6 +395,7 @@ type ExtensionManifest struct {
 	Permissions []ExtensionPermission `json:"permissions,omitempty"`
 	Actions     []ExtensionAction     `json:"actions,omitempty"`
 	Secrets     []ExtensionSecretSpec `json:"secrets,omitempty"`
+	Settings    ExtensionSettings     `json:"settings,omitempty"`
 	Clients     json.RawMessage       `json:"clients,omitempty"`
 	MinAPILevel *int                  `json:"min_api_level,omitempty"`
 }
@@ -548,6 +549,7 @@ func ExtensionManifestSchema() map[string]any {
 					},
 				},
 			},
+			"settings": extensionSettingsSchema(),
 			"clients": map[string]any{
 				"type":                 "object",
 				"additionalProperties": true,
@@ -884,6 +886,10 @@ func ValidateExtensionManifest(manifest ExtensionManifest) error {
 		if strings.TrimSpace(sec.Label) == "" {
 			return fmt.Errorf("%w: secret %q label must be non-empty", ErrInvalidExtensionManifest, sec.Key)
 		}
+	}
+
+	if err := manifest.Settings.validate(); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidExtensionManifest, err)
 	}
 
 	if len(manifest.Clients) > 0 {
