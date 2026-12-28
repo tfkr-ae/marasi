@@ -282,6 +282,59 @@ func TestLocalStoreTrustActivationsCheckpointAndSecrets(t *testing.T) {
 		}
 	})
 
+	t.Run("should keep a development mark for its digest until a replacement or removal", func(t *testing.T) {
+		change := localstore.PackageChange{
+			CanonicalPath:    "/work/dev.marasi",
+			ProjectID:        "01950000-0000-7000-8000-000000000031",
+			InstallationUUID: "01950000-0000-7000-8000-000000000032",
+			Digest:           sha256Hex("dev-v1"),
+			DataFingerprint:  sha256Hex("dev-fp"),
+			Development:      true,
+		}
+		apply := func(change localstore.PackageChange) {
+			t.Helper()
+			if err := store.ApplyPackageChange(ctx, change); err != nil {
+				t.Fatal(err)
+			}
+		}
+		assert := func(path, digest string, want bool) {
+			t.Helper()
+			got, err := store.IsDevelopmentDigest(ctx, path, change.ProjectID, change.InstallationUUID, digest)
+			if err != nil || got != want {
+				t.Fatalf("\nwanted:\n%v\ngot:\n%v (err=%v)", want, got, err)
+			}
+		}
+
+		apply(change)
+		assert(change.CanonicalPath, change.Digest, true)
+		assert(change.CanonicalPath, sha256Hex("dev-other"), false)
+
+		// Approving the same version again is not a replacement.
+		approved := change
+		approved.Development = false
+		apply(approved)
+		assert(change.CanonicalPath, change.Digest, true)
+
+		renamed := "/work/dev-renamed.marasi"
+		if err := store.MigrateProjectActivationPath(ctx, change.CanonicalPath, renamed, change.ProjectID); err != nil {
+			t.Fatal(err)
+		}
+		assert(change.CanonicalPath, change.Digest, false)
+		assert(renamed, change.Digest, true)
+
+		change.CanonicalPath = renamed
+		replacement := change
+		replacement.Replaced, replacement.Development = true, false
+		apply(replacement)
+		assert(renamed, change.Digest, false)
+
+		apply(change)
+		if err := store.DeleteProjectActivation(ctx, renamed, change.ProjectID, change.InstallationUUID); err != nil {
+			t.Fatal(err)
+		}
+		assert(renamed, change.Digest, false)
+	})
+
 	t.Run("should change nothing when part of a package change is refused", func(t *testing.T) {
 		change := localstore.PackageChange{
 			CanonicalPath:    "/work/atomic.marasi",

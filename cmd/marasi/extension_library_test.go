@@ -117,6 +117,7 @@ func TestExtensionLibraryCommands(t *testing.T) {
 			{`"differs_from_library":false,"library_version":"2.0.0","library_digest":"abc"`, "version: 2.0.0\nstatus: enabled\ndigest: abc\ndiffers_from_library: false\nlibrary_version: 2.0.0\nlibrary_digest: abc\n"},
 			{`"differs_from_library":false`, "version: 2.0.0\nstatus: enabled\ndigest: abc\n"},
 			{`"replaced_permissions":["network","scope:read"]`, "version: 2.0.0\nstatus: enabled\ndigest: abc\nreplaced_permissions: network, scope:read\n"},
+			{`"development":true`, "version: 2.0.0\nstatus: enabled\ndigest: abc\ndevelopment: true\n"},
 			{`"replaced_permissions":[]`, "version: 2.0.0\nstatus: enabled\ndigest: abc\nreplaced_permissions: none\n"},
 		} {
 			configDir := serviceConfigDir(t)

@@ -66,6 +66,82 @@ func TestExtensionInstallApprove(t *testing.T) {
 		assertExtensionRoute(t, server, id, http.StatusOK, "2.0.0")
 	})
 
+	t.Run("should mark a version as development until it is installed any other way", func(t *testing.T) {
+		server, lifecycle, dir, _ := newProjectOpenServer(t)
+		path := canonicalProjectPath(t, filepath.Join(dir, "live.marasi"))
+		if err := lifecycle.Open(context.Background(), path); err != nil {
+			t.Fatal(err)
+		}
+		v1, v2 := reviewedPackage("tfkr/live", "1.0.0"), reviewedPackage("tfkr/live", "2.0.0")
+		installTestLibraryPackage(t, server, v2)
+		id := decodeReplacement(t, pushApproved(t, server, v1)).ID.String()
+		assertMarked := func(want bool) {
+			t.Helper()
+			detail := requestControlAPI(server, http.MethodGet, "/extensions/"+id, "").Body.String()
+			list := requestControlAPI(server, http.MethodGet, "/extensions", "").Body.String()
+			for _, body := range []string{detail, list} {
+				if strings.Contains(body, `"development":true`) != want || strings.Contains(body, `"development"`) != want {
+					t.Fatalf("\nwanted:\ndevelopment %v, and absent when false\ngot:\n%s", want, body)
+				}
+			}
+		}
+		assertMarked(true)
+		fromLibrary := func() *httptest.ResponseRecorder {
+			return requestControlAPI(server, http.MethodPost, "/extensions", `{"package_id":"tfkr/live","replace":true}`)
+		}
+
+		for _, step := range []struct {
+			name  string
+			send  func() *httptest.ResponseRecorder
+			want  bool
+			event bool
+		}{
+			{"another watched push", func() *httptest.ResponseRecorder { return pushApproved(t, server, v2) }, true, true},
+			{"the same watched push", func() *httptest.ResponseRecorder { return pushApproved(t, server, v2) }, true, false},
+			{"the same bytes from the library", fromLibrary, false, true},
+			{"the same bytes from the library again", fromLibrary, false, false},
+			{"the same bytes from a watch", func() *httptest.ResponseRecorder { return pushApproved(t, server, v2) }, true, true},
+			{"a one-off push", func() *httptest.ResponseRecorder { return uploadReplacement(t, server, v1) }, false, true},
+			{"a watched push", func() *httptest.ResponseRecorder { return pushApproved(t, server, v1) }, true, true},
+			{"a library update", fromLibrary, false, true},
+			{"a last watched push", func() *httptest.ResponseRecorder { return pushApproved(t, server, v1) }, true, true},
+		} {
+			events := connectServiceEvents(t, server)
+			if got := decodeReplacement(t, step.send()); got.Development != step.want {
+				t.Fatalf("\n%s wanted:\ndevelopment %v\ngot:\n%+v", step.name, step.want, got)
+			}
+			assertMarked(step.want)
+			// Turning it off sends an event of its own, so a missing one shows.
+			requestControlAPI(server, http.MethodPost, "/extensions/"+id+"/enable", `{"enabled":false}`)
+			event := nextHTTPServiceEvent(t, events)
+			if (event.name == "extension.updated") != step.event || strings.Contains(string(event.data), `"development":true`) != step.want {
+				t.Fatalf("\n%s wanted:\nextension.updated %v with development %v\ngot:\n%s %s", step.name, step.event, step.want, event.name, event.data)
+			}
+			requestControlAPI(server, http.MethodPost, "/extensions/"+id+"/enable", `{"enabled":true}`)
+		}
+
+		for _, next := range []string{canonicalProjectPath(t, filepath.Join(dir, "other.marasi")), path} {
+			if err := lifecycle.Open(context.Background(), next); err != nil {
+				t.Fatal(err)
+			}
+		}
+		assertMarked(true)
+
+		requireStatus(t, requestControlAPI(server, http.MethodDelete, "/extensions/"+id, ""), http.StatusOK)
+		assertMarked(false)
+	})
+
+	t.Run("should keep the mark of the running version when a push does not load", func(t *testing.T) {
+		server, _, _, _ := newProjectOpenServer(t)
+		id := installAndApproveTestPackage(t, server, reviewedPackage("tfkr/live", "1.0.0")).ID.String()
+		broken := reviewedPackage("tfkr/live", "2.0.0")
+		broken["routes.lua"] = `error("boom")`
+		requireStatus(t, pushApproved(t, server, broken), http.StatusBadRequest)
+		if got := decodeReplacement(t, requestControlAPI(server, http.MethodGet, "/extensions/"+id, "")); got.Development {
+			t.Fatalf("\nwanted:\nno development mark\ngot:\n%+v", got)
+		}
+	})
+
 	t.Run("should start an installed digest that still waits for approval", func(t *testing.T) {
 		server, _, _, _ := newProjectOpenServer(t)
 		id := installAndApproveTestPackage(t, server, permittedPackage("tfkr/live", "1.0.0", `["scope:read"]`)).ID.String()

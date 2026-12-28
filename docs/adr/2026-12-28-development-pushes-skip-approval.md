@@ -18,6 +18,7 @@ Every other approval names the digest that was reviewed. If the package changed 
 - `--watch` runs whatever lands in the folder, including code from a `git pull`.
 - A save that fails to load leaves the previous version running.
 - A replacement (`replace=true`) reports the permissions of the last approved version it replaced as `replaced_permissions`, so a client can mark new ones. They are kept on the instance machine, never in the project, where a shared file could forge them.
+- A version that came with `approve=true` is marked `development: true`, so a client can tell a watched push from any other install. Any other install, update or replacement clears the mark, even one with the same bytes. It is kept on the instance machine with the digest it was set for, never in the project, where a shared file could forge it.
 - An install can ask to wait for approval (`await_approval=true`) even when the digest is already approved and there is no saved data, so a client can offer **Not now**, or settings to review, before anything starts. It can only make Marasi ask more often, and it can't be combined with `approve`.
 - `POST /extensions/{id}/update-from-library` is removed, since installing a library package with `replace` does the same.
 - `POST /extensions/{id}/activate` is removed, since approving already activates, along with its option to clear saved data. Saved data stays with the project, and uninstalling is where it can be deleted.

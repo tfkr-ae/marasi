@@ -69,6 +69,7 @@ type extensionInstallationSummary struct {
 	Permissions         []domain.ExtensionPermission `json:"permissions,omitempty"`
 	GrantedPermissions  []domain.ExtensionPermission `json:"granted_permissions,omitempty"`
 	ReplacedPermissions []domain.ExtensionPermission `json:"replaced_permissions,omitzero"`
+	Development         bool                         `json:"development,omitempty"`
 	ErrorCode           string                       `json:"error_code,omitempty"`
 	ErrorMessage        string                       `json:"error_message,omitempty"`
 	DiffersFromLibrary  bool                         `json:"differs_from_library"`
@@ -716,6 +717,7 @@ func buildExtensionInstallationSummary(ext *domain.Extension, st extensionEvalSt
 		Permissions:         st.Permissions,
 		GrantedPermissions:  st.GrantedPermissions,
 		ReplacedPermissions: st.ReplacedPermissions,
+		Development:         st.Development,
 		ErrorCode:           st.ErrorCode,
 		ErrorMessage:        st.ErrorMessage,
 		InstalledAt:         ext.InstalledAt,

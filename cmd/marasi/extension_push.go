@@ -28,7 +28,8 @@ the open project (POST /extensions?replace=true). The folder is packed as
 
 Over an installed copy with the same package ID, it keeps the installation UUID,
 documents, and enabled state. The old version stops, and the new one waits for
-"extension approve". Pushing the installed package digest again changes nothing.
+"extension approve". Pushing the installed package digest again changes at most
+its development mark.
 Without an installed copy, it installs the package.
 
 A package digest already approved on this instance machine starts at once, but
@@ -44,6 +45,9 @@ disabled extension is replaced but stays disabled. A save that is not a valid
 package or does not load is reported, the version in the project keeps running,
 and the watch goes on. It stops with an error when the open project changes or
 the instance restarts, and sends nothing to the other project.
+
+The installation has development set to true while its version came from --watch.
+Any other install, push, or update clears it.
 
 Text output writes the installation UUID, the status, and any packing warnings
 on stderr. --json prints the full installation detail without the warnings,
@@ -89,7 +93,8 @@ whether the two differ.
 It keeps the installation UUID, documents, and enabled state. The old version
 stops, and the new one waits for "extension approve", unless its package digest
 is already approved on this instance machine and the extension has no saved data
-in the project. Nothing changes when the copies are the same.
+in the project. When the copies are the same, only the development mark of
+"extension push --watch" is cleared.
 
 Text output writes the installation UUID and status on stderr. --json prints the
 full installation detail, where replaced_permissions lists what the last approved
