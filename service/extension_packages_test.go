@@ -282,23 +282,23 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 	t.Parallel()
 
 	type extSummaryDTO struct {
-		ID                     uuid.UUID                    `json:"id"`
-		Name                   string                       `json:"name"`
-		PackageID              string                       `json:"package_id"`
-		Version                string                       `json:"version"`
-		State                  domain.ExtensionState        `json:"state"`
-		Status                 domain.ExtensionStatus       `json:"status"`
-		TrustReason            domain.ExtensionTrustReason  `json:"trust_reason"`
-		Enabled                bool                         `json:"enabled"`
-		Digest                 string                       `json:"digest"`
-		ExtensionToken         string                       `json:"extension_token"`
-		Permissions            []domain.ExtensionPermission `json:"permissions"`
-		GrantedPermissions     []domain.ExtensionPermission `json:"granted_permissions"`
-		ErrorCode              string                       `json:"error_code"`
-		ErrorMessage           string                       `json:"error_message"`
-		LibraryUpdateAvailable bool                         `json:"library_update_available"`
-		LibraryVersion         string                       `json:"library_version"`
-		LibraryDigest          string                       `json:"library_digest"`
+		ID                 uuid.UUID                    `json:"id"`
+		Name               string                       `json:"name"`
+		PackageID          string                       `json:"package_id"`
+		Version            string                       `json:"version"`
+		State              domain.ExtensionState        `json:"state"`
+		Status             domain.ExtensionStatus       `json:"status"`
+		TrustReason        domain.ExtensionTrustReason  `json:"trust_reason"`
+		Enabled            bool                         `json:"enabled"`
+		Digest             string                       `json:"digest"`
+		ExtensionToken     string                       `json:"extension_token"`
+		Permissions        []domain.ExtensionPermission `json:"permissions"`
+		GrantedPermissions []domain.ExtensionPermission `json:"granted_permissions"`
+		ErrorCode          string                       `json:"error_code"`
+		ErrorMessage       string                       `json:"error_message"`
+		DiffersFromLibrary bool                         `json:"differs_from_library"`
+		LibraryVersion     string                       `json:"library_version"`
+		LibraryDigest      string                       `json:"library_digest"`
 	}
 	type extDetailDTO struct {
 		extSummaryDTO
@@ -420,15 +420,15 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 		var libV2 localstore.LibraryPackage
 		decodeResponse(t, libV2Resp, &libV2)
 
-		// GET /extensions must report library_update_available = true.
+		// GET /extensions must report differs_from_library = true.
 		getResp := requestControlAPI(server, http.MethodGet, "/extensions/"+installed.ID.String(), "")
 		if getResp.Code != http.StatusOK {
 			t.Fatalf("GET /extensions/{id}: %d %s", getResp.Code, getResp.Body.String())
 		}
 		var beforeUpdate extDetailDTO
 		decodeResponse(t, getResp, &beforeUpdate)
-		if !beforeUpdate.LibraryUpdateAvailable || beforeUpdate.LibraryVersion != "2.0.0" || beforeUpdate.LibraryDigest != libV2.Digest {
-			t.Fatalf("\nwanted:\nlibrary_update_available=true v2.0.0\ngot:\n%+v", beforeUpdate)
+		if !beforeUpdate.DiffersFromLibrary || beforeUpdate.LibraryVersion != "2.0.0" || beforeUpdate.LibraryDigest != libV2.Digest {
+			t.Fatalf("\nwanted:\ndiffers_from_library=true v2.0.0\ngot:\n%+v", beforeUpdate)
 		}
 
 		// Update from library: updates snapshot, preserves documents, tears down VM, resets to untrusted.
@@ -438,8 +438,8 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 		}
 		var updated extDetailDTO
 		decodeResponse(t, updResp, &updated)
-		if updated.Version != "2.0.0" || updated.Digest != libV2.Digest || updated.Status != domain.ExtensionStatusUntrusted || updated.TrustReason != domain.TrustReasonUntrustedDigest || updated.LibraryUpdateAvailable {
-			t.Fatalf("\nwanted:\nv2 untrusted_digest library_update_available=false\ngot:\n%+v", updated)
+		if updated.Version != "2.0.0" || updated.Digest != libV2.Digest || updated.Status != domain.ExtensionStatusUntrusted || updated.TrustReason != domain.TrustReasonUntrustedDigest || updated.DiffersFromLibrary {
+			t.Fatalf("\nwanted:\nv2 untrusted_digest differs_from_library=false\ngot:\n%+v", updated)
 		}
 		if rt.HasVM() {
 			t.Fatal("\nwanted:\nVM torn down after digest-changing update-from-library\ngot:\nHasVM() == true")

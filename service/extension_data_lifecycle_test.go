@@ -17,20 +17,20 @@ import (
 )
 
 type extLifecycleDetailDTO struct {
-	ID                     uuid.UUID                            `json:"id"`
-	Name                   string                               `json:"name"`
-	PackageID              string                               `json:"package_id"`
-	Version                string                               `json:"version"`
-	State                  domain.ExtensionState                `json:"state"`
-	Status                 domain.ExtensionStatus               `json:"status"`
-	TrustReason            domain.ExtensionTrustReason          `json:"trust_reason"`
-	Enabled                bool                                 `json:"enabled"`
-	Digest                 string                               `json:"digest"`
-	ExtensionToken         string                               `json:"extension_token"`
-	Manifest               *domain.ExtensionManifest            `json:"manifest"`
-	Index                  *domain.ExtensionIndex               `json:"index"`
-	ImportedData           *domain.ExtensionImportedDataSummary `json:"imported_data"`
-	LibraryUpdateAvailable bool                                 `json:"library_update_available"`
+	ID                 uuid.UUID                            `json:"id"`
+	Name               string                               `json:"name"`
+	PackageID          string                               `json:"package_id"`
+	Version            string                               `json:"version"`
+	State              domain.ExtensionState                `json:"state"`
+	Status             domain.ExtensionStatus               `json:"status"`
+	TrustReason        domain.ExtensionTrustReason          `json:"trust_reason"`
+	Enabled            bool                                 `json:"enabled"`
+	Digest             string                               `json:"digest"`
+	ExtensionToken     string                               `json:"extension_token"`
+	Manifest           *domain.ExtensionManifest            `json:"manifest"`
+	Index              *domain.ExtensionIndex               `json:"index"`
+	ImportedData       *domain.ExtensionImportedDataSummary `json:"imported_data"`
+	DiffersFromLibrary bool                                 `json:"differs_from_library"`
 }
 
 func openRawProjectSQLite(t *testing.T, projectPath string) *sqlx.DB {
@@ -781,7 +781,7 @@ func TestExtensionDormantUninstall(t *testing.T) {
 		}
 		var detail extLifecycleDetailDTO
 		decodeResponse(t, getResp, &detail)
-		if detail.State != domain.ExtensionStateRemoved || detail.Status != domain.ExtensionStatusRemoved || detail.Manifest != nil || detail.Index != nil || detail.LibraryUpdateAvailable {
+		if detail.State != domain.ExtensionStateRemoved || detail.Status != domain.ExtensionStatusRemoved || detail.Manifest != nil || detail.Index != nil || detail.DiffersFromLibrary {
 			t.Fatalf("\nwanted:\nclean dormant detail after reopen\ngot:\n%+v", detail)
 		}
 		listResp := requestControlAPI(server, http.MethodGet, "/extensions", "")

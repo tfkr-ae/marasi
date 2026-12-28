@@ -1,17 +1,13 @@
 package extensions
 
 import (
-	"archive/zip"
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
-	"maps"
 	"os"
 	"path"
-	"slices"
 	"strings"
 
 	"github.com/tfkr-ae/marasi/domain"
@@ -96,7 +92,7 @@ func PackFolder(ctx context.Context, dir string, apiLevel int) (*PackedExtension
 	if err != nil {
 		return nil, err
 	}
-	archive, err := writeExtensionArchive(files)
+	archive, err := domain.BuildExtensionArchive(files)
 	if err != nil {
 		return nil, err
 	}
@@ -174,24 +170,4 @@ func readPackageFile(folder fs.FS, name string) ([]byte, error) {
 	}
 	defer file.Close()
 	return io.ReadAll(io.LimitReader(file, domain.MaxExtensionArchiveFileBytes+1))
-}
-
-// writeExtensionArchive zips files in path order and without timestamps, so
-// the same files give the same bytes.
-func writeExtensionArchive(files map[string][]byte) ([]byte, error) {
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
-	for _, name := range slices.Sorted(maps.Keys(files)) {
-		w, err := zw.Create(name)
-		if err != nil {
-			return nil, fmt.Errorf("adding %s to the package: %w", name, err)
-		}
-		if _, err := w.Write(files[name]); err != nil {
-			return nil, fmt.Errorf("adding %s to the package: %w", name, err)
-		}
-	}
-	if err := zw.Close(); err != nil {
-		return nil, fmt.Errorf("closing the package: %w", err)
-	}
-	return buf.Bytes(), nil
 }

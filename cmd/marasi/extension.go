@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -52,14 +53,15 @@ func init() {
 
 var extensionCmd = &cobra.Command{
 	Use:   "extension",
-	Short: "Pack, list, install, approve, call, enable, disable, and remove extensions",
+	Short: "Pack, list, install, approve, call, enable, disable, and remove extensions, and manage the extension library",
 	Long: `Manage packaged extensions installed in the open project.
 
 Build an extension package from a folder with "extension pack". A package is
 installed in untrusted state with "extension install" and activated locally
 with "extension approve". Exported routes in routes.lua are invoked with
-"extension call". Use "extension api" to inspect the Lua API available to
-extensions. "extension pack" and "extension api" need no running service.`,
+"extension call". Keep packages for other projects with "extension library".
+Use "extension api" to inspect the Lua API available to extensions.
+"extension pack" and "extension api" need no running service.`,
 	Args: cobra.NoArgs,
 	RunE: showSubcommandHelp,
 }
@@ -86,7 +88,11 @@ var extensionGetCmd = &cobra.Command{
 	Use:   "get UUID",
 	Short: "Get one extension installation",
 	Long: `Get metadata, trust status, permissions, manifest, and index for one
-extension installation (GET /extensions/{uuid}).`,
+extension installation (GET /extensions/{uuid}).
+
+When the extension library has the same package, differs_from_library says
+whether its bytes differ from the project's copy, and library_version and
+library_digest name the library's.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		path, err := serviceIDPath("/extensions/", args[0], "")
@@ -450,6 +456,9 @@ func writeExtensionGet(body []byte, stdout io.Writer) error {
 		GrantedPermissions []string `json:"granted_permissions"`
 		ErrorCode          string   `json:"error_code"`
 		ErrorMessage       string   `json:"error_message"`
+		DiffersFromLibrary bool     `json:"differs_from_library"`
+		LibraryVersion     string   `json:"library_version"`
+		LibraryDigest      string   `json:"library_digest"`
 		Index              *struct {
 			Hooks  []string       `json:"hooks"`
 			Routes map[string]any `json:"routes"`
@@ -481,6 +490,11 @@ func writeExtensionGet(body []byte, stdout io.Writer) error {
 	writeField("status", status)
 	writeField("trust_reason", detail.TrustReason)
 	writeField("digest", detail.Digest)
+	if detail.LibraryDigest != "" {
+		writeField("differs_from_library", strconv.FormatBool(detail.DiffersFromLibrary))
+		writeField("library_version", detail.LibraryVersion)
+		writeField("library_digest", detail.LibraryDigest)
+	}
 	if len(detail.Permissions) > 0 {
 		writeField("permissions", strings.Join(detail.Permissions, ", "))
 	}
