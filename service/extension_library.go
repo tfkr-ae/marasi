@@ -32,7 +32,7 @@ type extensionLibraryDeletedResponse struct {
 }
 
 type extensionLibraryAddInstalledRequest struct {
-	InstallationUUID string `json:"installation_uuid"`
+	InstallationUUID string `json:"installation_id"`
 }
 
 type extensionAutoIncludeRequest struct {

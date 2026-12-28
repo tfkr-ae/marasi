@@ -44,10 +44,10 @@ func TestExtensionLibraryCommands(t *testing.T) {
 		}{
 			{[]string{"--file", file}, "", "application/zip", archive},
 			{nil, archive, "application/zip", archive},
-			{[]string{extID}, "", "application/json", `{"installation_uuid":"` + extID + `"}`},
+			{[]string{extID}, "", "application/json", `{"installation_id":"` + extID + `"}`},
 			// An agent's stdin is often an open pipe, which must not compete
 			// with a named installation.
-			{[]string{extID}, "ignored", "application/json", `{"installation_uuid":"` + extID + `"}`},
+			{[]string{extID}, "ignored", "application/json", `{"installation_id":"` + extID + `"}`},
 		} {
 			configDir := serviceConfigDir(t)
 			sent := startCannedControlAPI(t, configDir, "add", http.StatusOK, entry)
