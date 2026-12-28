@@ -101,11 +101,6 @@ type extensionInstallJSONRequest struct {
 	ReattachFrom string `json:"reattach_from"`
 }
 
-type extensionApproveRequest struct {
-	// Digest is the package digest that was reviewed.
-	Digest string `json:"digest"`
-}
-
 // addExtensionPackageRoutes registers the project-scoped plural /extensions/*
 // routes (admitted, enforcing X-Marasi-Project-Token).
 func addExtensionPackageRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycle, runID func() string, proxy *marasi.Proxy, events *eventBroadcaster) {
@@ -513,14 +508,14 @@ func parseProjectInstallJSON(w http.ResponseWriter, r *http.Request, projects *P
 }
 
 func decodeExtensionApproval(w http.ResponseWriter, r *http.Request) (extensionApproval, error) {
-	var req extensionApproveRequest
-	if err := decodeStrictBoundedJSON(w, r, extensionLibraryJSONMaxBytes, &req); err != nil {
+	var approval extensionApproval
+	if err := decodeStrictBoundedJSON(w, r, extensionLibraryJSONMaxBytes, &approval); err != nil {
 		return extensionApproval{}, errInvalidExtensionRequest
 	}
-	if err := domain.ValidatePackageDigest(req.Digest); err != nil {
+	if err := domain.ValidatePackageDigest(approval.Digest); err != nil {
 		return extensionApproval{}, err
 	}
-	return extensionApproval{Digest: req.Digest}, nil
+	return approval, nil
 }
 
 func listExtensionInstallations(ctx context.Context, projects *ProjectLifecycle, proxy *marasi.Proxy) ([]extensionInstallationSummary, error) {

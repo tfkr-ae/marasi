@@ -603,10 +603,11 @@ func (lifecycle *ProjectLifecycle) installPackageIntoProject(ctx context.Context
 	return stored, copied, nil
 }
 
-// extensionApproval is what a client reviewed and approves.
+// extensionApproval is what a client reviewed and approves, and the body of
+// POST /extensions/{id}/approve.
 type extensionApproval struct {
 	// Digest is the reviewed package digest.
-	Digest string
+	Digest string `json:"digest"`
 }
 
 // approveExtension approves installation id for the open project and loads its
