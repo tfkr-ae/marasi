@@ -208,8 +208,10 @@ type trafficResponseEvent struct {
 	// GRPCStatus is the grpc-status a gRPC or gRPC-Web pair's response
 	// ended with, as pair reads show it; left out for any other pair.
 	GRPCStatus *int `json:"grpc_status,omitempty"`
-	// Highlight is an optional highlight (1..8) set by a response hook during capture.
-	Highlight *int `json:"highlight,omitempty"`
+	// Highlight is the highlight (1..8) a response hook set during capture,
+	// or null when the hook cleared the one the pair had. It is left out when
+	// no response hook changed it: the request's stands.
+	Highlight any `json:"highlight,omitzero"`
 }
 
 // newEventBroadcaster returns an empty broadcaster.
@@ -324,6 +326,10 @@ func (b *eventBroadcaster) publishSitemapChanged(reason string) {
 
 // publishResponse publishes a traffic.response event.
 func (b *eventBroadcaster) publishResponse(response domain.ProxyResponse) {
+	var highlight any
+	if response.HighlightSet || response.Highlight != nil {
+		highlight = response.Highlight // a nil *int in an any encodes as null
+	}
 	b.publish("traffic.response", trafficResponseEvent{
 		ID:             response.ID,
 		Status:         response.Status,
@@ -336,7 +342,7 @@ func (b *eventBroadcaster) publishResponse(response domain.ProxyResponse) {
 		OriginProtocol: response.OriginProtocol,
 		Streamed:       streamedStateFromDomain(response.Streamed),
 		GRPCStatus:     response.GRPCStatus,
-		Highlight:      response.Highlight,
+		Highlight:      highlight,
 	})
 }
 

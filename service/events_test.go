@@ -679,7 +679,7 @@ func TestEventBroadcaster(t *testing.T) {
 		}
 	})
 
-	t.Run("should carry optional highlight on traffic.request and traffic.response and omit it when nil", func(t *testing.T) {
+	t.Run("should carry a highlight on traffic.request and traffic.response, null when a response hook cleared it, and omit it when unchanged", func(t *testing.T) {
 		broadcaster := newEventBroadcaster()
 		subscriber := broadcaster.subscribe()
 		defer broadcaster.unsubscribe(subscriber)
@@ -689,6 +689,7 @@ func TestEventBroadcaster(t *testing.T) {
 		broadcaster.publishRequest(domain.ProxyRequest{Path: "/b"})
 		broadcaster.publishResponse(domain.ProxyResponse{StatusCode: 200, Highlight: &h6})
 		broadcaster.publishResponse(domain.ProxyResponse{StatusCode: 200})
+		broadcaster.publishResponse(domain.ProxyResponse{StatusCode: 200, HighlightSet: true})
 
 		if got := string((<-subscriber.events).data); !strings.Contains(got, `"highlight":3`) {
 			t.Fatalf("\nwanted:\n\"highlight\":3\ngot:\n%s", got)
@@ -701,6 +702,9 @@ func TestEventBroadcaster(t *testing.T) {
 		}
 		if got := string((<-subscriber.events).data); strings.Contains(got, `"highlight"`) {
 			t.Fatalf("\nwanted:\nno highlight\ngot:\n%s", got)
+		}
+		if got := string((<-subscriber.events).data); !strings.Contains(got, `"highlight":null`) {
+			t.Fatalf("\nwanted:\n\"highlight\":null\ngot:\n%s", got)
 		}
 	})
 
