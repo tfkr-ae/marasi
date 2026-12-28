@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
@@ -60,8 +59,9 @@ var extensionCmd = &cobra.Command{
 
 Build an extension package from a folder with "extension pack". A package is
 installed in untrusted state with "extension install" and started with
-"extension approve". Exported routes in routes.lua are invoked with
-"extension call". Keep packages for other projects with "extension library".
+"extension approve". Actions an extension declares are run with "extension run",
+and any exported route in routes.lua is invoked with "extension call". Keep
+packages for other projects with "extension library".
 
 EXTENSION is an installation UUID or the package ID of an installed extension,
 such as tfkr/archive. Name a removed copy by its UUID.
@@ -302,13 +302,7 @@ func readExtensionReview(cmd *cobra.Command, path string) (extensionReview, erro
 // otherwise hide the permissions.
 func (review extensionReview) write(w io.Writer) error {
 	var b strings.Builder
-	version := strings.Map(func(r rune) rune {
-		if !unicode.IsPrint(r) {
-			return unicode.ReplacementChar
-		}
-		return r
-	}, review.Version)
-	fmt.Fprintf(&b, "%s %s\ndigest: %s\n", review.PackageID, version, review.Digest)
+	fmt.Fprintf(&b, "%s %s\ndigest: %s\n", review.PackageID, printableText(review.Version), review.Digest)
 	if len(review.Permissions) == 0 {
 		b.WriteString("permissions: none\n")
 	} else {

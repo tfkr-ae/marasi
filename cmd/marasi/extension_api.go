@@ -20,8 +20,9 @@ var extensionAPICmd = &cobra.Command{
 	Short: "Show the Lua API available to extensions",
 	Long: `Show the Lua API available to extensions in this version of marasi.
 
-Without NAME, list the hooks, globals, libraries, types, and standard Lua
-functions. NAME is "hooks", a hook, a library such as marasi.crypto.aes or
+Without NAME, list the hooks, actions, events, globals, libraries, types, and standard Lua
+functions. NAME is "hooks", a hook, "actions" for the input and result of
+extension actions, "events" for the reserved event names, an event, a library such as marasi.crypto.aes or
 marasi.regex, a function such as marasi.strings:upper, a type such as req or
 traffic, or a method such as traffic:set_metadata. A function or method name
 may use . or :.`,
@@ -50,6 +51,9 @@ may use . or :.`,
 const (
 	apiKindHooks    = "hooks"
 	apiKindHook     = "hook"
+	apiKindActions  = "actions"
+	apiKindEvents   = "events"
+	apiKindEvent    = "event"
 	apiKindGlobal   = "global"
 	apiKindLibrary  = "library"
 	apiKindFunction = "function"
@@ -93,6 +97,15 @@ func findAPIItem(ref extensions.APIReference, name string) (apiItem, bool) {
 		if hook.Name == name {
 			return apiItemFromEntry(apiKindHook, hook.Name, hook), true
 		}
+	}
+	if name == "actions" {
+		return apiItem{Kind: apiKindActions, Name: name, Entries: ref.Actions}, true
+	}
+	if name == "events" {
+		return apiItem{Kind: apiKindEvents, Name: name, Entries: ref.Events}, true
+	}
+	if event, ok := findEntry(ref.Events, name); ok {
+		return apiItemFromEntry(apiKindEvent, event.Name, event), true
 	}
 	for _, global := range ref.Globals {
 		if global.Name == name {
@@ -179,6 +192,14 @@ HOOKS
 	for _, hook := range ref.Hooks {
 		fmt.Fprintf(&b, "  %s%s\n", hook.Name, hook.Signature)
 	}
+	b.WriteString("\nACTIONS\n")
+	for _, shape := range ref.Actions {
+		fmt.Fprintf(&b, "  %s: %s\n", shape.Name, shape.Signature)
+	}
+	b.WriteString("\nEVENTS\n")
+	for _, event := range ref.Events {
+		fmt.Fprintf(&b, "  %s%s\n", event.Name, event.Signature)
+	}
 	b.WriteString("\nGLOBALS\n")
 	for _, global := range ref.Globals {
 		fmt.Fprintf(&b, "  %s%s\n", global.Name, global.Signature)
@@ -195,7 +216,7 @@ HOOKS
 	if err := writeAPINameTable(&b, ref.Standard); err != nil {
 		return err
 	}
-	b.WriteString("\nRun marasi extension api NAME for one hook, library, function, type, or method.\n")
+	b.WriteString("\nRun marasi extension api NAME for one hook, event, library, function, type, or method.\n")
 	_, err := io.WriteString(w, b.String())
 	return err
 }
@@ -212,9 +233,13 @@ func writeAPINameTable(w io.Writer, libraries []extensions.Library) error {
 func writeAPIItem(w io.Writer, item apiItem) error {
 	var b strings.Builder
 	switch item.Kind {
-	case apiKindHooks:
-		for _, hook := range item.Entries {
-			writeAPIEntry(&b, hook.Name, hook)
+	case apiKindHooks, apiKindEvents:
+		for _, entry := range item.Entries {
+			writeAPIEntry(&b, entry.Name, entry)
+		}
+	case apiKindActions:
+		for _, shape := range item.Entries {
+			writeAPIEntry(&b, shape.Name+": ", shape)
 		}
 	case apiKindLibrary:
 		for _, function := range item.Entries {
