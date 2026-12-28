@@ -30,7 +30,7 @@ var (
 func init() {
 	extensionInstallCmd.Flags().StringVar(&extensionInstallFile, "file", "", "Read a .marasi-ext package archive from a file. If omitted with no --package-id, read archive bytes from stdin")
 	extensionInstallCmd.Flags().StringVar(&extensionInstallPackageID, "package-id", "", "Install a package by author-qualified package ID from the instance machine's extension library")
-	extensionInstallCmd.Flags().StringVar(&extensionInstallReattachFrom, "reattach-from", "", "Dormant removed installation UUID whose owned documents to reattach")
+	extensionInstallCmd.Flags().StringVar(&extensionInstallReattachFrom, "reattach-from", "", "Installation UUID of the removed copy whose owned documents to reattach. A package ID is not accepted, because several removed copies can share one")
 
 	extensionRemoveCmd.Flags().BoolVar(&extensionRemoveDeleteData, "delete-data", false, "Also delete owned project documents and attachments instead of keeping a dormant record")
 
@@ -53,13 +53,17 @@ func init() {
 
 var extensionCmd = &cobra.Command{
 	Use:   "extension",
-	Short: "Pack, list, install, approve, call, enable, disable, and remove extensions, and manage the extension library",
+	Short: "Pack and manage extensions, their secrets and approvals, and the extension library",
 	Long: `Manage packaged extensions installed in the open project.
 
 Build an extension package from a folder with "extension pack". A package is
 installed in untrusted state with "extension install" and activated locally
 with "extension approve". Exported routes in routes.lua are invoked with
 "extension call". Keep packages for other projects with "extension library".
+
+EXTENSION is an installation UUID or the package ID of an installed extension,
+such as tfkr/archive. Name a removed copy by its UUID.
+
 Use "extension api" to inspect the Lua API available to extensions.
 "extension pack" and "extension api" need no running service.`,
 	Args: cobra.NoArgs,
@@ -85,7 +89,7 @@ untrusted, disabled, errored, and dormant removed records.`,
 }
 
 var extensionGetCmd = &cobra.Command{
-	Use:   "get UUID",
+	Use:   "get EXTENSION",
 	Short: "Get one extension installation",
 	Long: `Get metadata, trust status, permissions, manifest, and index for one
 extension installation (GET /extensions/{uuid}).
@@ -95,7 +99,7 @@ whether its bytes differ from the project's copy, and library_version and
 library_digest name the library's.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		path, err := serviceIDPath("/extensions/", args[0], "")
+		path, err := extensionPath(cmd, args[0], "")
 		if err != nil {
 			return err
 		}
@@ -118,7 +122,7 @@ var extensionInstallCmd = &cobra.Command{
 via --package-id.
 
 Newly installed packages start untrusted (no Lua VM allocated) until approved
-with "extension approve UUID". Text output writes the installation UUID and
+with "extension approve EXTENSION". Text output writes the installation UUID and
 status on stderr; --json prints the full installation detail.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
@@ -132,6 +136,9 @@ status on stderr; --json prints the full installation detail.`,
 		if cmd.Flags().Changed("reattach-from") {
 			parsed, err := uuid.Parse(strings.TrimSpace(extensionInstallReattachFrom))
 			if err != nil {
+				if domain.ValidatePackageID(strings.TrimSpace(extensionInstallReattachFrom)) == nil {
+					return errors.New("--reattach-from takes an installation UUID, not a package ID, because several removed copies can share one; run marasi extension list to find it")
+				}
 				return fmt.Errorf("invalid uuid %q", extensionInstallReattachFrom)
 			}
 			reattachID = parsed.String()
@@ -204,14 +211,14 @@ status on stderr; --json prints the full installation detail.`,
 }
 
 var extensionApproveCmd = &cobra.Command{
-	Use:   "approve UUID",
+	Use:   "approve EXTENSION",
 	Short: "Approve and activate an installed extension",
 	Long: `Trust the extension's package digest and declared permissions on this
 instance machine, activate it for the open project, and load its Lua VMs
 (POST /extensions/{uuid}/approve).`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		path, err := serviceIDPath("/extensions/", args[0], "/approve")
+		path, err := extensionPath(cmd, args[0], "/approve")
 		if err != nil {
 			return err
 		}
@@ -236,7 +243,7 @@ instance machine, activate it for the open project, and load its Lua VMs
 }
 
 var extensionRemoveCmd = &cobra.Command{
-	Use:   "remove UUID",
+	Use:   "remove EXTENSION",
 	Short: "Remove an extension and the scope rules it owns",
 	Long: `Remove an extension from the open project (DELETE /extensions/{uuid}): its
 Lua VMs stop, and the scope rules it owns are deleted.
@@ -246,7 +253,7 @@ record so a future install can pass --reattach-from. Pass --delete-data to
 permanently delete owned documents and attachments as well.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		path, err := serviceIDPath("/extensions/", args[0], "")
+		path, err := extensionPath(cmd, args[0], "")
 		if err != nil {
 			return err
 		}
@@ -262,13 +269,13 @@ permanently delete owned documents and attachments as well.`,
 }
 
 var extensionLogsCmd = &cobra.Command{
-	Use:   "logs UUID",
+	Use:   "logs EXTENSION",
 	Short: "List extension logs",
 	Long: `List the bounded in-memory log ring buffer (print lines and Lua hook/route
 runtime errors) for an extension installation (GET /extensions/{uuid}/logs).`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		path, err := serviceIDPath("/extensions/", args[0], "/logs")
+		path, err := extensionPath(cmd, args[0], "/logs")
 		if err != nil {
 			return err
 		}
@@ -284,7 +291,7 @@ runtime errors) for an extension installation (GET /extensions/{uuid}/logs).`,
 }
 
 var extensionCallCmd = &cobra.Command{
-	Use:   "call UUID ROUTE",
+	Use:   "call EXTENSION ROUTE",
 	Short: "Call an exported extension route",
 	Long: `Invoke an exported route in an enabled extension's routes.lua
 (POST /extensions/{uuid}/fn/{route}) with a JSON input value and print its
@@ -302,11 +309,14 @@ extension_error / extension_removed (409), extension_busy (503), lua_error
 		if err := domain.ValidateExtensionRouteName(route); err != nil {
 			return fmt.Errorf("validating route name %q: %w", route, err)
 		}
-		path, err := serviceIDPath("/extensions/", args[0], "/fn/"+route)
-		if err != nil {
+		if _, err := parseExtensionArgument(args[0]); err != nil {
 			return err
 		}
 		payload, err := readExtensionCallInput(cmd)
+		if err != nil {
+			return err
+		}
+		path, err := extensionPath(cmd, args[0], "/fn/"+route)
 		if err != nil {
 			return err
 		}
@@ -323,7 +333,7 @@ extension_error / extension_removed (409), extension_busy (503), lua_error
 }
 
 var extensionEnableCmd = &cobra.Command{
-	Use:   "enable UUID",
+	Use:   "enable EXTENSION",
 	Short: "Enable an extension",
 	Long:  "Enable a trusted extension installation in the open project (POST /extensions/{uuid}/enable).",
 	Args:  cobra.ExactArgs(1),
@@ -333,7 +343,7 @@ var extensionEnableCmd = &cobra.Command{
 }
 
 var extensionDisableCmd = &cobra.Command{
-	Use:   "disable UUID",
+	Use:   "disable EXTENSION",
 	Short: "Disable an extension",
 	Long:  "Disable an extension installation in the open project and unload its Lua VMs (POST /extensions/{uuid}/enable).",
 	Args:  cobra.ExactArgs(1),
@@ -349,7 +359,7 @@ func runExtensionEnableDisable(cmd *cobra.Command, id string, enabled bool, oper
 	if err != nil {
 		return fmt.Errorf("encoding extension %s: %w", state, err)
 	}
-	path, err := serviceIDPath("/extensions/", id, "/enable")
+	path, err := extensionPath(cmd, id, "/enable")
 	if err != nil {
 		return err
 	}

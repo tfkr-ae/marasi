@@ -68,7 +68,7 @@ Text output prints a table with ID, FILENAME, MIME TYPE, SIZE, and CREATED AT.
 An empty list prints nothing. --json prints {"items": [...]} on stdout.`,
 	Args: cobra.ExactArgs(3),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		itemPath, _, err := documentItemPath(args[0], args[1], args[2])
+		itemPath, _, err := documentItemPath(cmd, args[0], args[1], args[2])
 		if err != nil {
 			return err
 		}
@@ -108,7 +108,7 @@ Text output prints a confirmation line with the new attachment UUID on stderr.
 --json prints the attachment metadata object on stdout.`,
 	Args: cobra.ExactArgs(3),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		itemPath, _, err := documentItemPath(args[0], args[1], args[2])
+		itemPath, _, err := documentItemPath(cmd, args[0], args[1], args[2])
 		if err != nil {
 			return err
 		}
@@ -161,7 +161,7 @@ Text output prints id, document_id, filename, mime_type, size, and created_at
 lines on stdout. --json prints the metadata object on stdout.`,
 	Args: cobra.ExactArgs(4),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		attPath, _, err := documentAttachmentPath(args[0], args[1], args[2], args[3])
+		attPath, _, err := documentAttachmentPath(cmd, args[0], args[1], args[2], args[3])
 		if err != nil {
 			return err
 		}
@@ -197,7 +197,7 @@ Prints the written file path on stdout. Does not support --json.`,
 		if jsonOutput {
 			return errors.New("document attachment download does not support --json")
 		}
-		attPath, _, err := documentAttachmentPath(args[0], args[1], args[2], args[3])
+		attPath, _, err := documentAttachmentPath(cmd, args[0], args[1], args[2], args[3])
 		if err != nil {
 			return err
 		}
@@ -235,7 +235,7 @@ Text output prints a confirmation line on stderr. --json prints
 {"id": "...", "document_id": "..."} on stdout.`,
 	Args: cobra.ExactArgs(4),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		attPath, attID, err := documentAttachmentPath(args[0], args[1], args[2], args[3])
+		attPath, attID, err := documentAttachmentPath(cmd, args[0], args[1], args[2], args[3])
 		if err != nil {
 			return err
 		}
@@ -247,12 +247,12 @@ Text output prints a confirmation line on stderr. --json prints
 	},
 }
 
-func documentAttachmentPath(ownerType, ownerID, rawDocID, rawAttID string) (string, string, error) {
-	itemPath, _, err := documentItemPath(ownerType, ownerID, rawDocID)
+func documentAttachmentPath(cmd *cobra.Command, ownerType, ownerID, rawDocID, rawAttID string) (string, string, error) {
+	attID, err := parseServiceID(rawAttID)
 	if err != nil {
 		return "", "", err
 	}
-	attID, err := parseServiceID(rawAttID)
+	itemPath, _, err := documentItemPath(cmd, ownerType, ownerID, rawDocID)
 	if err != nil {
 		return "", "", err
 	}

@@ -15,7 +15,7 @@ import (
 var extensionLibraryAddFile string
 
 func init() {
-	extensionLibraryAddCmd.Flags().StringVar(&extensionLibraryAddFile, "file", "", "Read a .marasi-ext package archive from a file. If omitted with no UUID, read archive bytes from stdin")
+	extensionLibraryAddCmd.Flags().StringVar(&extensionLibraryAddFile, "file", "", "Read a .marasi-ext package archive from a file. If omitted with no EXTENSION, read archive bytes from stdin")
 
 	extensionLibraryCmd.AddCommand(
 		extensionLibraryListCmd,
@@ -59,10 +59,11 @@ whether each is added to new projects.`,
 }
 
 var extensionLibraryAddCmd = &cobra.Command{
-	Use:   "add [UUID]",
+	Use:   "add [EXTENSION]",
 	Short: "Add a package to the extension library from a file or the open project",
 	Long: `Add a package to the extension library (POST /extensions/library) from
---file, piped stdin, or the extension installed in the open project as UUID.
+--file, piped stdin, or the extension installed in the open project as
+EXTENSION (an installation UUID or a package ID).
 
 Adding an installed extension copies its package only: its documents, settings,
 and secrets stay behind. Adding a file does not install it, and leaves the file
@@ -77,9 +78,9 @@ projects that use the package are not changed.`,
 		var body []byte
 		if len(args) == 1 {
 			if cmd.Flags().Changed("file") {
-				return errors.New("extension library add accepts UUID or --file, not both")
+				return errors.New("extension library add accepts EXTENSION or --file, not both")
 			}
-			id, err := parseServiceID(args[0])
+			id, err := resolveExtensionID(cmd, args[0])
 			if err != nil {
 				return err
 			}
@@ -98,7 +99,7 @@ projects that use the package are not changed.`,
 				return err
 			}
 			if len(archive) == 0 {
-				return errors.New("extension library add requires UUID, --file, or piped stdin")
+				return errors.New("extension library add requires EXTENSION, --file, or piped stdin")
 			}
 			if body, err = sendControlRequest(cmd, http.MethodPost, "/extensions/library", operation, "application/zip", bytes.NewReader(archive), http.StatusOK); err != nil {
 				return err

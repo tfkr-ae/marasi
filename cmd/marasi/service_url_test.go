@@ -32,7 +32,7 @@ func TestServiceURLParsing(t *testing.T) {
 			{[]string{"websocket", "messages", "not-a-uuid"}, `invalid uuid "not-a-uuid"`},
 			{[]string{"websocket", "close", "not-a-uuid"}, `invalid uuid "not-a-uuid"`},
 			{[]string{"traffic", "websocket", "not-a-uuid"}, `invalid uuid "not-a-uuid"`},
-			{[]string{"extension", "get", "not-a-uuid"}, `invalid uuid "not-a-uuid"`},
+			{[]string{"extension", "get", "not-a-uuid"}, `invalid extension "not-a-uuid"`},
 			{[]string{"finding", "get", "not-a-uuid"}, `invalid uuid "not-a-uuid"`},
 			{[]string{"finding", "unlink", id, "--request", "not-a-uuid"}, `invalid uuid "not-a-uuid"`},
 			{[]string{"test-case", "get", "not-a-uuid"}, `invalid uuid "not-a-uuid"`},

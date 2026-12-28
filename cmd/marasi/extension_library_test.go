@@ -103,7 +103,7 @@ func TestExtensionLibraryCommands(t *testing.T) {
 	t.Run("should reject invalid inputs before sending a request", func(t *testing.T) {
 		assertUsageErrorsBeforeRequest(t, binary, []usageCase{
 			{args: []string{"extension", "library", "add"}, want: "requires"},
-			{args: []string{"extension", "library", "add", "not-a-uuid"}, want: "invalid uuid"},
+			{args: []string{"extension", "library", "add", "not-a-uuid"}, want: "invalid extension"},
 			{args: []string{"extension", "library", "add", extID, "--file", "x"}, want: "not both"},
 			{args: []string{"extension", "library", "remove", "../bad"}, want: "package id"},
 			{args: []string{"extension", "library", "auto-include", "tfkr/alpha"}, want: "accepts 2 arg"},

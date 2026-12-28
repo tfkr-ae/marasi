@@ -7,10 +7,10 @@ From the root of this repository, with a service instance running:
 ```sh
 marasi extension pack examples/extensions/auto-highlighter
 marasi extension install --file examples/extensions/tfkr-auto-highlighter.marasi-ext
-marasi extension approve UUID
+marasi extension approve tfkr/auto-highlighter
 ```
 
-`install` prints the UUID. Then find the highlighted pairs:
+Then find the highlighted pairs:
 
 ```sh
 marasi traffic list --query 'highlight = 3'
