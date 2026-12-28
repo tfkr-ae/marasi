@@ -67,7 +67,7 @@ func TestExtensionArgument(t *testing.T) {
 		sent := startExtensionListAPI(t, configDir, installed)
 		_, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "library", "add", "tfkr/alpha")
 		got := sent.snapshot()
-		if want := `{"installation_uuid":"` + argumentInstalledID + `"}`; err != nil || got.Path != "/extensions/library" || got.Body != want {
+		if want := `{"installation_id":"` + argumentInstalledID + `"}`; err != nil || got.Path != "/extensions/library" || got.Body != want {
 			t.Fatalf("\nwanted:\nPOST /extensions/library %s\ngot:\n%s %s %s stderr %q err %v", want, got.Method, got.Path, got.Body, stderr, err)
 		}
 	})
