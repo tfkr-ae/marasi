@@ -15,6 +15,14 @@ import (
 	"github.com/tfkr-ae/marasi/domain"
 )
 
+// requireStatus fails the test unless resp has the status want.
+func requireStatus(t *testing.T, resp *httptest.ResponseRecorder, want int) {
+	t.Helper()
+	if resp.Code != want {
+		t.Fatalf("\nwanted:\n%d\ngot:\n%d %s", want, resp.Code, resp.Body.String())
+	}
+}
+
 // approveInstalledExtension approves id as a client does: it reads the
 // installed package, then approves the digest it read.
 func approveInstalledExtension(server *Server, id string) *httptest.ResponseRecorder {

@@ -355,7 +355,7 @@ func addExtensionTrustRoutes(mux *http.ServeMux, storeHandle *localStoreHandle, 
 			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
-		pkgErr := store.RevokePackageDigest(r.Context(), digest)
+		matches, pkgErr := projects.revokePackageTrust(r.Context(), store, digest)
 		if pkgErr != nil && !errors.Is(pkgErr, localstore.ErrNotFound) {
 			writeExtensionError(w, r, pkgErr)
 			return
@@ -371,7 +371,6 @@ func addExtensionTrustRoutes(mux *http.ServeMux, storeHandle *localStoreHandle, 
 		}
 		if projects != nil {
 			if pkgErr == nil {
-				matches := projects.handleTrustRevoked(digest)
 				libMap := readLibraryPackageMap(r.Context(), projects)
 				for _, m := range matches {
 					data := m.data

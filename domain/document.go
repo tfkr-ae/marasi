@@ -61,6 +61,9 @@ var (
 	// ErrDocumentRevisionConflict is returned when an update or rename
 	// precondition does not match the document's current revision.
 	ErrDocumentRevisionConflict = errors.New("document revision conflict")
+	// ErrDocumentKindExists is returned when creating a document that must be
+	// the only one of its kind and its owner already has one.
+	ErrDocumentKindExists = errors.New("the owner already has a document of this kind")
 )
 
 // DocumentLimits holds the effective per-item size limits and per-owner
@@ -183,7 +186,10 @@ type DocumentCreate struct {
 	Name        string
 	Body        json.RawMessage
 	DataVersion *int64
-	Limits      DocumentLimits
+	// OnlyOfKind refuses the create with ErrDocumentKindExists when the owner
+	// already has a document of Kind.
+	OnlyOfKind bool
+	Limits     DocumentLimits
 }
 
 // DocumentUpdate describes an update to an existing document. Body is required;
@@ -365,6 +371,9 @@ type DocumentRepository interface {
 	UpdateDocument(owner DocumentOwner, id uuid.UUID, input DocumentUpdate) (Document, error)
 	RenameDocument(owner DocumentOwner, id uuid.UUID, input DocumentRename) (DocumentMetadata, error)
 	DeleteDocument(owner DocumentOwner, id uuid.UUID) (DocumentMetadata, error)
+	// KeepNewestDocument deletes every document of kind that owner has except
+	// the one ListDocuments returns first, and returns the deleted ones.
+	KeepNewestDocument(ctx context.Context, owner DocumentOwner, kind string) ([]DocumentMetadata, error)
 	ListDocumentAttachments(owner DocumentOwner, documentID uuid.UUID) ([]DocumentAttachmentMetadata, error)
 	ListDocumentAttachmentsContext(ctx context.Context, owner DocumentOwner, documentID uuid.UUID) ([]DocumentAttachmentMetadata, error)
 	CreateDocumentAttachment(owner DocumentOwner, documentID uuid.UUID, input DocumentAttachmentCreate) (DocumentAttachmentChange, error)

@@ -140,6 +140,18 @@ func (repo *Repository) CreateDocument(owner domain.DocumentOwner, input domain.
 	bodySize := int64(len(input.Body))
 
 	err = repo.inTx(func(tx *sqlx.Tx) error {
+		if input.OnlyOfKind {
+			var exists bool
+			if err := tx.Get(&exists, `
+				SELECT EXISTS (SELECT 1 FROM documents WHERE owner_type = ? AND owner_id = ? AND kind = ?)`,
+				canonicalOwner.Type, canonicalOwner.ID, input.Kind,
+			); err != nil {
+				return err
+			}
+			if exists {
+				return domain.ErrDocumentKindExists
+			}
+		}
 		if err := checkOwnerDocumentQuota(tx, canonicalOwner, limits, 1, bodySize); err != nil {
 			return err
 		}
@@ -696,6 +708,44 @@ func (repo *Repository) DeleteDocument(owner domain.DocumentOwner, id uuid.UUID)
 	return row.metadata(), nil
 }
 
+// KeepNewestDocument deletes every document of kind owned by owner except the
+// newest, in the order of ListDocuments, and returns the deleted ones.
+func (repo *Repository) KeepNewestDocument(ctx context.Context, owner domain.DocumentOwner, kind string) ([]domain.DocumentMetadata, error) {
+	canonicalOwner, err := domain.ValidateWritableDocumentOwner(owner)
+	if err != nil {
+		return nil, err
+	}
+	if err := domain.ValidateDocumentKind(kind); err != nil {
+		return nil, err
+	}
+	var rows []documentMetadataRow
+	err = repo.inTxContext(ctx, func(tx *sqlx.Tx) error {
+		if err := tx.SelectContext(ctx, &rows, `
+			SELECT `+selectDocumentMetadataColumns+`
+			FROM documents d
+			WHERE d.owner_type = ? AND d.owner_id = ? AND d.kind = ?
+			ORDER BY d.updated_at DESC, d.id DESC LIMIT -1 OFFSET 1`,
+			canonicalOwner.Type, canonicalOwner.ID, kind,
+		); err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM documents WHERE id = ?`, row.ID.String()); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("deleting older %s documents: %w", kind, err)
+	}
+	deleted := make([]domain.DocumentMetadata, len(rows))
+	for i, row := range rows {
+		deleted[i] = row.metadata()
+	}
+	return deleted, nil
+}
+
 func checkDocumentUpdateRows(tx *sqlx.Tx, result sql.Result, owner domain.DocumentOwner, id uuid.UUID, expectedRevision *int64) error {
 	affected, err := result.RowsAffected()
 	if err != nil {
@@ -780,5 +830,6 @@ func isDomainDocumentError(err error) bool {
 		errors.Is(err, domain.ErrDocumentTooLarge) ||
 		errors.Is(err, domain.ErrDocumentQuotaExceeded) ||
 		errors.Is(err, domain.ErrDocumentResponseTooLarge) ||
-		errors.Is(err, domain.ErrDocumentRevisionConflict)
+		errors.Is(err, domain.ErrDocumentRevisionConflict) ||
+		errors.Is(err, domain.ErrDocumentKindExists)
 }

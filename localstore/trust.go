@@ -96,6 +96,19 @@ func (s *Store) GetTrustedPackage(ctx context.Context, digest string) (TrustedPa
 // deduplicated permission grant. packageID may be empty for legacy single-file
 // extensions.
 func (s *Store) ApprovePackageDigest(ctx context.Context, digest, packageID string, permissions []domain.ExtensionPermission) (TrustedPackage, error) {
+	var trusted TrustedPackage
+	err := s.inTxContext(ctx, func(tx *sqlx.Tx) error {
+		var err error
+		trusted, err = approvePackageDigestTx(ctx, tx, digest, packageID, permissions)
+		return err
+	})
+	if err != nil {
+		return TrustedPackage{}, err
+	}
+	return trusted, nil
+}
+
+func approvePackageDigestTx(ctx context.Context, tx *sqlx.Tx, digest, packageID string, permissions []domain.ExtensionPermission) (TrustedPackage, error) {
 	if err := domain.ValidatePackageDigest(digest); err != nil {
 		return TrustedPackage{}, err
 	}
@@ -114,24 +127,16 @@ func (s *Store) ApprovePackageDigest(ctx context.Context, digest, packageID stri
 	if err != nil {
 		return TrustedPackage{}, fmt.Errorf("encoding granted permissions: %w", err)
 	}
-
 	now := time.Now().UTC()
-	nowStr := formatTimestamp(now)
-	err = s.inTxContext(ctx, func(tx *sqlx.Tx) error {
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO trusted_packages (digest, package_id, granted_permissions, approved_at)
-			VALUES (?, ?, ?, ?)
-			ON CONFLICT(digest) DO UPDATE SET
-				package_id = excluded.package_id,
-				granted_permissions = excluded.granted_permissions,
-				approved_at = excluded.approved_at
-		`, digest, packageID, string(permsJSON), nowStr); err != nil {
-			return fmt.Errorf("approving package digest %s: %w", digest, err)
-		}
-		return nil
-	})
-	if err != nil {
-		return TrustedPackage{}, err
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO trusted_packages (digest, package_id, granted_permissions, approved_at)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(digest) DO UPDATE SET
+			package_id = excluded.package_id,
+			granted_permissions = excluded.granted_permissions,
+			approved_at = excluded.approved_at
+	`, digest, packageID, string(permsJSON), formatTimestamp(now)); err != nil {
+		return TrustedPackage{}, fmt.Errorf("approving package digest %s: %w", digest, err)
 	}
 	return TrustedPackage{
 		Digest:             digest,
@@ -251,6 +256,18 @@ func (s *Store) ListProjectActivations(ctx context.Context, canonicalPath, proje
 
 // UpsertProjectActivation stores or updates a per-project extension activation.
 func (s *Store) UpsertProjectActivation(ctx context.Context, activation ProjectActivation) (ProjectActivation, error) {
+	err := s.inTxContext(ctx, func(tx *sqlx.Tx) error {
+		var err error
+		activation, err = upsertProjectActivationTx(ctx, tx, activation)
+		return err
+	})
+	if err != nil {
+		return ProjectActivation{}, err
+	}
+	return activation, nil
+}
+
+func upsertProjectActivationTx(ctx context.Context, tx *sqlx.Tx, activation ProjectActivation) (ProjectActivation, error) {
 	if strings.TrimSpace(activation.CanonicalPath) == "" ||
 		strings.TrimSpace(activation.ProjectID) == "" ||
 		strings.TrimSpace(activation.InstallationUUID) == "" {
@@ -263,23 +280,16 @@ func (s *Store) UpsertProjectActivation(ctx context.Context, activation ProjectA
 		return ProjectActivation{}, fmt.Errorf("validating data fingerprint: %w", err)
 	}
 	now := time.Now().UTC()
-	nowStr := formatTimestamp(now)
-	err := s.inTxContext(ctx, func(tx *sqlx.Tx) error {
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO project_activations (
-				canonical_path, project_id, installation_uuid, digest, data_fingerprint, activated_at
-			) VALUES (?, ?, ?, ?, ?, ?)
-			ON CONFLICT(canonical_path, project_id, installation_uuid) DO UPDATE SET
-				digest = excluded.digest,
-				data_fingerprint = excluded.data_fingerprint,
-				activated_at = excluded.activated_at
-		`, activation.CanonicalPath, activation.ProjectID, activation.InstallationUUID, activation.Digest, activation.DataFingerprint, nowStr); err != nil {
-			return fmt.Errorf("upserting project activation: %w", err)
-		}
-		return nil
-	})
-	if err != nil {
-		return ProjectActivation{}, err
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO project_activations (
+			canonical_path, project_id, installation_uuid, digest, data_fingerprint, activated_at
+		) VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(canonical_path, project_id, installation_uuid) DO UPDATE SET
+			digest = excluded.digest,
+			data_fingerprint = excluded.data_fingerprint,
+			activated_at = excluded.activated_at
+	`, activation.CanonicalPath, activation.ProjectID, activation.InstallationUUID, activation.Digest, activation.DataFingerprint, formatTimestamp(now)); err != nil {
+		return ProjectActivation{}, fmt.Errorf("upserting project activation: %w", err)
 	}
 	activation.ActivatedAt = now
 	return activation, nil
@@ -335,34 +345,81 @@ func (s *Store) DeleteProjectActivation(ctx context.Context, canonicalPath, proj
 	})
 }
 
-// ReplaceProjectActivation removes the local activation of an installation
-// whose package was replaced, and keeps approved, the permissions approved for
-// the replaced version. A nil approved means that version was never approved,
-// and leaves the permissions of the last approved one in place.
-func (s *Store) ReplaceProjectActivation(ctx context.Context, canonicalPath, projectID, installationUUID string, approved []domain.ExtensionPermission) error {
+// PackageChange is what one install, replacement or approval changes for one
+// installation. Zero fields change nothing.
+type PackageChange struct {
+	CanonicalPath    string
+	ProjectID        string
+	InstallationUUID string
+	// Replaced removes the activation of the version that was replaced.
+	Replaced bool
+	// ReplacedPermissions are what was approved for the replaced version. Nil
+	// means it was never approved, and keeps those of the last approved one.
+	ReplacedPermissions []domain.ExtensionPermission
+	// Digest is the package digest to activate with DataFingerprint.
+	Digest          string
+	DataFingerprint string
+	// Approval also trusts Digest on this instance machine.
+	Approval *PackageApproval
+}
+
+// PackageApproval is what is trusted along with a package digest.
+type PackageApproval struct {
+	PackageID   string
+	Permissions []domain.ExtensionPermission
+}
+
+// ApplyPackageChange stores change in one transaction, so a failure leaves the
+// activation, the replaced permissions and the trust as they were.
+func (s *Store) ApplyPackageChange(ctx context.Context, change PackageChange) error {
 	return s.inTxContext(ctx, func(tx *sqlx.Tx) error {
-		if _, err := tx.ExecContext(ctx, `
-			DELETE FROM project_activations
-			WHERE canonical_path = ? AND project_id = ? AND installation_uuid = ?
-		`, canonicalPath, projectID, installationUUID); err != nil {
-			return fmt.Errorf("deleting project activation: %w", err)
+		if change.Replaced {
+			if err := replaceProjectActivationTx(ctx, tx, change); err != nil {
+				return err
+			}
 		}
-		if approved == nil {
+		if change.Digest == "" {
 			return nil
 		}
-		encoded, err := json.Marshal(normalizePermissions(approved))
-		if err != nil {
-			return fmt.Errorf("encoding replaced extension permissions: %w", err)
+		if _, err := upsertProjectActivationTx(ctx, tx, ProjectActivation{
+			CanonicalPath:    change.CanonicalPath,
+			ProjectID:        change.ProjectID,
+			InstallationUUID: change.InstallationUUID,
+			Digest:           change.Digest,
+			DataFingerprint:  change.DataFingerprint,
+		}); err != nil {
+			return err
 		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO replaced_extension_permissions (canonical_path, project_id, installation_uuid, permissions)
-			VALUES (?, ?, ?, ?)
-			ON CONFLICT(canonical_path, project_id, installation_uuid) DO UPDATE SET permissions = excluded.permissions
-		`, canonicalPath, projectID, installationUUID, string(encoded)); err != nil {
-			return fmt.Errorf("saving replaced extension permissions: %w", err)
+		if change.Approval == nil {
+			return nil
 		}
-		return nil
+		_, err := approvePackageDigestTx(ctx, tx, change.Digest, change.Approval.PackageID, change.Approval.Permissions)
+		return err
 	})
+}
+
+func replaceProjectActivationTx(ctx context.Context, tx *sqlx.Tx, change PackageChange) error {
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM project_activations
+		WHERE canonical_path = ? AND project_id = ? AND installation_uuid = ?
+	`, change.CanonicalPath, change.ProjectID, change.InstallationUUID); err != nil {
+		return fmt.Errorf("deleting project activation: %w", err)
+	}
+	if change.ReplacedPermissions == nil {
+		return nil
+	}
+	encoded, err := json.Marshal(normalizePermissions(change.ReplacedPermissions))
+	if err != nil {
+		return fmt.Errorf("encoding replaced extension permissions: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO replaced_extension_permissions (canonical_path, project_id, installation_uuid, permissions)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(canonical_path, project_id, installation_uuid) DO UPDATE SET permissions = excluded.permissions
+	`, change.CanonicalPath, change.ProjectID, change.InstallationUUID, string(encoded)); err != nil {
+		return fmt.Errorf("saving replaced extension permissions: %w", err)
+	}
+	return nil
 }
 
 // GetReplacedPermissions returns the permissions of the last approved version

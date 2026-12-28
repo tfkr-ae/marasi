@@ -17,7 +17,9 @@ func extensionDocumentOwner(id uuid.UUID) domain.DocumentOwner {
 }
 
 // readExtensionSettings returns installation id's settings document and its
-// values, or nil for both when nothing is saved. Values that are not a JSON
+// values, or nil for both when nothing is saved. A project from elsewhere can
+// hold several, and the newest is the one that counts: a review shows it, the
+// extension reads it, and keepCurrentSettings keeps it. Values that are not a JSON
 // object, which only a project edited outside Marasi can hold, read as none.
 func readExtensionSettings(ctx context.Context, repo domain.DocumentRepository, id uuid.UUID) (*domain.DocumentMetadata, map[string]any, error) {
 	page, err := repo.ListDocumentsContext(ctx, extensionDocumentOwner(id), domain.DocumentListQuery{
@@ -33,6 +35,25 @@ func readExtensionSettings(ctx context.Context, repo domain.DocumentRepository, 
 	}
 	values, _ := domain.ParseExtensionSettingValues(page.Items[0].Body)
 	return &page.Items[0].DocumentMetadata, values, nil
+}
+
+// keepCurrentSettings deletes every settings document of installation id except
+// the one readExtensionSettings returns, so that no write can make another one
+// current. The caller holds project.packageMu.
+func (lifecycle *ProjectLifecycle) keepCurrentSettings(ctx context.Context, project *openProject, id uuid.UUID) error {
+	deleted, err := project.resources.Repository.KeepNewestDocument(ctx, extensionDocumentOwner(id), domain.ExtensionSettingsDocumentKind)
+	if err != nil {
+		return fmt.Errorf("keeping one settings document of extension %s: %w", id, err)
+	}
+	if len(deleted) == 0 {
+		return nil
+	}
+	if lifecycle.publishEvent != nil {
+		for _, meta := range deleted {
+			lifecycle.publishEvent("document.deleted", newDocumentDeletedEvent(meta))
+		}
+	}
+	return lifecycle.refreshProjectExtensionDataFingerprint(ctx, project, id)
 }
 
 // isSettingsDocument reports whether id holds an extension's settings. A
@@ -53,11 +74,11 @@ func settingsLimits(limits domain.DocumentLimits) domain.DocumentLimits {
 	return limits
 }
 
-// changeExtensionSettings runs change with the settings that owner's installed
-// package declares, then makes the running extension read the result. Package
+// changeExtensionSettings leaves owner at most its current settings document,
+// runs change with the settings its installed package declares, then makes the running extension read the result. Package
 // changes and approvals wait until it returns. The caller holds project
 // admission.
-func (lifecycle *ProjectLifecycle) changeExtensionSettings(ctx context.Context, owner domain.DocumentOwner, change func(repo domain.DocumentRepository, id uuid.UUID, declared domain.ExtensionSettings) error) error {
+func (lifecycle *ProjectLifecycle) changeExtensionSettings(ctx context.Context, owner domain.DocumentOwner, change func(repo domain.DocumentRepository, declared domain.ExtensionSettings) error) error {
 	id, err := uuid.Parse(owner.ID)
 	if err != nil || owner.Type != domain.DocumentOwnerExtension {
 		return fmt.Errorf("%w: only an extension has them", domain.ErrInvalidExtensionSettings)
@@ -77,7 +98,10 @@ func (lifecycle *ProjectLifecycle) changeExtensionSettings(ctx context.Context, 
 		declared = st.Manifest.Settings
 	}
 	repo := project.resources.Repository
-	if err := change(repo, id, declared); err != nil {
+	if err := lifecycle.keepCurrentSettings(ctx, project, id); err != nil {
+		return err
+	}
+	if err := change(repo, declared); err != nil {
 		return err
 	}
 	runtime := findExtensionRuntime(lifecycle.proxy, id)
@@ -101,26 +125,24 @@ func checkSettingsBody(declared domain.ExtensionSettings, body json.RawMessage) 
 }
 
 func (lifecycle *ProjectLifecycle) createExtensionSettings(ctx context.Context, owner domain.DocumentOwner, input domain.DocumentCreate) (doc domain.Document, err error) {
-	err = lifecycle.changeExtensionSettings(ctx, owner, func(repo domain.DocumentRepository, id uuid.UUID, declared domain.ExtensionSettings) error {
+	err = lifecycle.changeExtensionSettings(ctx, owner, func(repo domain.DocumentRepository, declared domain.ExtensionSettings) error {
 		if err := checkSettingsBody(declared, input.Body); err != nil {
 			return err
 		}
-		existing, _, err := readExtensionSettings(ctx, repo, id)
-		if err != nil {
-			return err
-		}
-		if existing != nil {
+		input.Limits = settingsLimits(input.Limits)
+		input.OnlyOfKind = true
+		var err error
+		doc, err = repo.CreateDocument(owner, input)
+		if errors.Is(err, domain.ErrDocumentKindExists) {
 			return domain.ErrExtensionSettingsExist
 		}
-		input.Limits = settingsLimits(input.Limits)
-		doc, err = repo.CreateDocument(owner, input)
 		return err
 	})
 	return doc, err
 }
 
 func (lifecycle *ProjectLifecycle) updateExtensionSettings(ctx context.Context, owner domain.DocumentOwner, docID uuid.UUID, input domain.DocumentUpdate) (doc domain.Document, err error) {
-	err = lifecycle.changeExtensionSettings(ctx, owner, func(repo domain.DocumentRepository, _ uuid.UUID, declared domain.ExtensionSettings) error {
+	err = lifecycle.changeExtensionSettings(ctx, owner, func(repo domain.DocumentRepository, declared domain.ExtensionSettings) error {
 		if err := checkSettingsBody(declared, input.Body); err != nil {
 			return err
 		}
@@ -132,10 +154,19 @@ func (lifecycle *ProjectLifecycle) updateExtensionSettings(ctx context.Context, 
 	return doc, err
 }
 
+func (lifecycle *ProjectLifecycle) renameExtensionSettings(ctx context.Context, owner domain.DocumentOwner, docID uuid.UUID, input domain.DocumentRename) (meta domain.DocumentMetadata, err error) {
+	err = lifecycle.changeExtensionSettings(ctx, owner, func(repo domain.DocumentRepository, _ domain.ExtensionSettings) error {
+		var err error
+		meta, err = repo.RenameDocument(owner, docID, input)
+		return err
+	})
+	return meta, err
+}
+
 // deleteExtensionSettings deletes the settings document, which resets every
 // setting to its default.
 func (lifecycle *ProjectLifecycle) deleteExtensionSettings(ctx context.Context, owner domain.DocumentOwner, docID uuid.UUID) (meta domain.DocumentMetadata, err error) {
-	err = lifecycle.changeExtensionSettings(ctx, owner, func(repo domain.DocumentRepository, _ uuid.UUID, _ domain.ExtensionSettings) error {
+	err = lifecycle.changeExtensionSettings(ctx, owner, func(repo domain.DocumentRepository, _ domain.ExtensionSettings) error {
 		var err error
 		meta, err = repo.DeleteDocument(owner, docID)
 		return err
@@ -143,15 +174,19 @@ func (lifecycle *ProjectLifecycle) deleteExtensionSettings(ctx context.Context, 
 	return meta, err
 }
 
-// saveApprovedSettings checks values against declared and saves them over
-// installation id's usable saved ones. The caller holds project.packageMu, and
-// loads the extension afterwards.
+// saveApprovedSettings checks values against declared, leaves installation id
+// at most its current settings document, and saves values over the usable ones
+// in it. The caller holds project.packageMu, and records the approval and loads
+// the extension afterwards.
 func (lifecycle *ProjectLifecycle) saveApprovedSettings(ctx context.Context, project *openProject, id uuid.UUID, declared domain.ExtensionSettings, values map[string]any) error {
-	if len(values) == 0 {
-		return nil
-	}
 	if err := declared.Check(values); err != nil {
 		return err
+	}
+	if err := lifecycle.keepCurrentSettings(ctx, project, id); err != nil {
+		return err
+	}
+	if len(values) == 0 {
+		return nil
 	}
 	repo := project.resources.Repository
 	existing, saved, err := readExtensionSettings(ctx, repo, id)
@@ -170,14 +205,15 @@ func (lifecycle *ProjectLifecycle) saveApprovedSettings(ctx context.Context, pro
 	var doc domain.Document
 	if existing == nil {
 		doc, err = repo.CreateDocument(extensionDocumentOwner(id), domain.DocumentCreate{
-			Kind:   domain.ExtensionSettingsDocumentKind,
-			Name:   domain.ExtensionSettingsDocumentName,
-			Body:   body,
-			Limits: limits,
+			Kind:       domain.ExtensionSettingsDocumentKind,
+			Name:       domain.ExtensionSettingsDocumentName,
+			Body:       body,
+			OnlyOfKind: true,
+			Limits:     limits,
 		})
 	} else {
 		event = "document.updated"
-		doc, err = repo.UpdateDocument(extensionDocumentOwner(id), existing.ID, domain.DocumentUpdate{Body: body, Limits: limits})
+		doc, err = repo.UpdateDocument(extensionDocumentOwner(id), existing.ID, domain.DocumentUpdate{Body: body, ExpectedRevision: &existing.Revision, Limits: limits})
 	}
 	if err != nil {
 		return fmt.Errorf("saving settings of extension %s: %w", id, err)

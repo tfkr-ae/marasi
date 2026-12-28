@@ -279,3 +279,56 @@ func tableExists(t *testing.T, repo *Repository, name string) bool {
 	}
 	return count == 1
 }
+
+func TestDocumentsOfOneKind(t *testing.T) {
+	t.Parallel()
+
+	repo := setupTestDB(t)
+	owner := domain.DocumentOwner{Type: domain.DocumentOwnerExtension, ID: uuid.Must(uuid.NewV7()).String()}
+	create := func(kind string, only bool) (domain.Document, error) {
+		return repo.CreateDocument(owner, domain.DocumentCreate{Kind: kind, Name: "n", Body: json.RawMessage(`{}`), OnlyOfKind: only})
+	}
+
+	t.Run("should create only one document of a kind when many ask at once", func(t *testing.T) {
+		var wg sync.WaitGroup
+		errs := make([]error, 8)
+		for i := range errs {
+			wg.Go(func() { _, errs[i] = create("only", true) })
+		}
+		wg.Wait()
+		created := 0
+		for _, err := range errs {
+			if err == nil {
+				created++
+			} else if !errors.Is(err, domain.ErrDocumentKindExists) {
+				t.Errorf("\nwanted:\n%v\ngot:\n%v", domain.ErrDocumentKindExists, err)
+			}
+		}
+		if created != 1 {
+			t.Fatalf("\nwanted:\n1 created\ngot:\n%d", created)
+		}
+	})
+
+	t.Run("should keep the document that a list returns first and other kinds", func(t *testing.T) {
+		for range 3 {
+			if _, err := create("many", false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before, err := repo.ListDocuments(owner, domain.DocumentListQuery{Kind: "many"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		deleted, err := repo.KeepNewestDocument(context.Background(), owner, "many")
+		if err != nil || len(deleted) != 2 {
+			t.Fatalf("\nwanted:\n2 deleted\ngot:\n%+v (err=%v)", deleted, err)
+		}
+		after, err := repo.ListDocuments(owner, domain.DocumentListQuery{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(after.Items) != 2 || after.Items[0].ID != before.Items[0].ID || after.Items[1].Kind != "only" {
+			t.Fatalf("\nwanted:\n%s and the other kind\ngot:\n%+v", before.Items[0].ID, after.Items)
+		}
+	})
+}

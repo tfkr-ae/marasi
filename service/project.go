@@ -256,6 +256,7 @@ func (lifecycle *ProjectLifecycle) Open(ctx context.Context, target string) (err
 	lifecycle.proxy.SetProjectResources(resources)
 	generation := lifecycle.gate.publish()
 	lifecycle.setOpen(targetProject)
+	lifecycle.stopUntrustedExtensions(ctx, targetProject)
 	if old != nil && lifecycle.opened != nil {
 		lifecycle.opened(path, generation)
 	}
@@ -545,6 +546,7 @@ func (lifecycle *ProjectLifecycle) release(ctx context.Context, dropHeld func() 
 		lifecycle.proxy.SetProjectResources(resources)
 		lifecycle.gate.publish()
 		lifecycle.setOpen(target)
+		lifecycle.stopUntrustedExtensions(ctx, target)
 		if repository, ok := resources.Repository.(*eventLogRepository); ok {
 			repository.startPublishing()
 		}
@@ -856,12 +858,7 @@ func (service stagedExtensionService) OnDocumentDeleted(ctx context.Context, met
 		}
 	}
 	if service.publishEvent != nil {
-		service.publishEvent("document.deleted", documentDeletedEvent{
-			ID:        meta.ID,
-			OwnerType: meta.OwnerType,
-			OwnerID:   meta.OwnerID,
-			Kind:      meta.Kind,
-		})
+		service.publishEvent("document.deleted", newDocumentDeletedEvent(meta))
 	}
 	return nil
 }
