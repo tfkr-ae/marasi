@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/protoschema"
@@ -78,9 +79,74 @@ type protoSchemaAddRequest struct {
 // protoFileBody is an uploaded .proto file: the relative path imports name
 // it by, and its contents.
 type protoFileBody struct {
-	Path    string `json:"path"`
-	Content string `json:"content"`
+	Path    string `json:"path" jsonschema:"relative path that import lines name the file by, such as acme/user.proto"`
+	Content string `json:"content" jsonschema:"the file's text"`
 }
+
+var _ = typeSchema[marasi.ProtoSchemaChange](&jsonschema.Schema{
+	Type: "string",
+	Enum: []any{string(marasi.ProtoSchemaAdded), string(marasi.ProtoSchemaReplaced), string(marasi.ProtoSchemaRemoved)},
+})
+
+// protoListInput is the query of GET /proto/schema.
+type protoListInput struct {
+	optionalProjectToken
+}
+
+var _ = declareTool(routeTool[protoListInput, protoSchemaList](toolSpec{
+	name:   "proto_list",
+	route:  "GET /proto/schema",
+	effect: toolReads,
+	description: `List the open project's protobuf schemas, which decode gRPC, gRPC-Web and Connect messages by field name, with their source and method count. ` +
+		`Read a schema's services and methods with proto_get.`,
+}))
+
+// protoGetInput is the path of GET /proto/schema/{name}.
+type protoGetInput struct {
+	Name string `json:"name" jsonschema:"name of the schema, from proto_list"`
+	optionalProjectToken
+}
+
+var _ = declareTool(routeTool[protoGetInput, protoSchemaDetail](toolSpec{
+	name:   "proto_get",
+	route:  "GET /proto/schema/{name}",
+	effect: toolReads,
+	description: `Read a protobuf schema's gRPC services, methods and message type names. ` +
+		`Each method's path is the request path a call to it has in traffic, so compare them with traffic to find methods nothing has called yet. It does not list the fields of a message type.`,
+}))
+
+// protoAddInput is the body of POST /proto/schema.
+type protoAddInput struct {
+	Name          string          `json:"name" jsonschema:"name for the schema; one of the same name is replaced"`
+	Files         []protoFileBody `json:"files,omitempty" jsonschema:"the .proto files, compiled together. Give either files or descriptor_set"`
+	DescriptorSet *string         `json:"descriptor_set,omitempty" jsonschema:"base64 of a serialized FileDescriptorSet, from protoc --include_imports -o or buf build -o. Give either files or descriptor_set"`
+	requiredProjectToken
+}
+
+var _ = declareTool(routeTool[protoAddInput, protoSchemaAdded](toolSpec{
+	name:  "proto_add",
+	route: "POST /proto/schema",
+	// It replaces a schema of the same name.
+	effect: toolDestroys,
+	description: `Add a protobuf schema from .proto files or a descriptor set, so gRPC, gRPC-Web and Connect messages read and edit by field name, including those captured before. ` +
+		`It takes the files' contents, not paths. Give every file they import too, except the google/protobuf ones, each under the path its import line uses; a compile error names the file and line. ` +
+		`A schema of the same name is replaced, and change says so. A method another schema already defines is refused with proto_schema_clash. ` +
+		`If the origin serves gRPC reflection, proto_fetch needs no files.`,
+}))
+
+// protoRemoveInput is the path of DELETE /proto/schema/{name}.
+type protoRemoveInput struct {
+	Name string `json:"name" jsonschema:"name of the schema, from proto_list"`
+	requiredProjectToken
+}
+
+var _ = declareTool(routeTool[protoRemoveInput, protoSchemaChangedEvent](toolSpec{
+	name:   "proto_remove",
+	route:  "DELETE /proto/schema/{name}",
+	effect: toolDestroys,
+	description: `Remove a protobuf schema from the open project. Captured messages stay, but the methods it defined read as protoscope, without field names, from then on. ` +
+		`To replace a schema, call proto_add with the same name instead.`,
+}))
 
 func addProtoSchemaRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster) {
 	mux.HandleFunc("GET /proto/schema", func(w http.ResponseWriter, r *http.Request) {
