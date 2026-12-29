@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -44,6 +45,83 @@ type reservedExtensionEvent struct {
 
 type extensionValidateJSONRequest struct {
 	Files map[string]json.RawMessage `json:"files"`
+}
+
+var _ = declareTool(routeTool[noInput, extensionContractResponse](toolSpec{
+	name:   "rig_contract",
+	route:  "GET /rigs/contract",
+	effect: toolReads,
+	description: `Read the whole contract for building rigs: the permissions, the JSON Schemas of manifest.json, index.json and of an action's input and result, the hooks, setting types and reserved events, and the full Lua API. ` +
+		`It is very large, most of it lua_api. For Lua functions use rig_api, and take only the parts you need from this result.`,
+}))
+
+type rigAPIInput struct {
+	Name string `json:"name,omitempty" in:"tool" jsonschema:"hooks, actions, events, or one hook, event, global, library, function, type or method, such as marasi.strings, marasi.strings:upper, req or traffic:set_metadata; leave out to list the names"`
+}
+
+// rigAPIResult holds Names when no name was asked for, and otherwise Entry.
+type rigAPIResult struct {
+	Names *rigAPINames        `json:"names,omitempty" jsonschema:"every name, when none was asked for"`
+	Entry *extensions.APIItem `json:"entry,omitempty" jsonschema:"what was asked for"`
+}
+
+// rigAPINames holds the names in an extensions.APIReference.
+type rigAPINames struct {
+	Hooks     []string            `json:"hooks"`
+	Actions   []string            `json:"actions" jsonschema:"shapes of an action's input and result; read them all with the name actions"`
+	Events    []string            `json:"events"`
+	Globals   []string            `json:"globals"`
+	Libraries map[string][]string `json:"libraries" jsonschema:"functions by library; name one as library:function"`
+	Types     map[string][]string `json:"types" jsonschema:"methods by type; name one as type:method"`
+	Standard  map[string][]string `json:"standard" jsonschema:"what is left of the Lua standard library, which has no entries of its own; base holds the globals"`
+}
+
+var _ = declareTool(customTool(toolSpec{
+	name:   "rig_api",
+	route:  "GET /rigs/contract",
+	effect: toolReads,
+	description: `Look up the Lua API for rigs: a hook, library, function, type or method, with its signature, summary, the permission it needs and whether it works in hooks or routes. Without name, list all names. ` +
+		`Call functions and methods with a colon, as in marasi.strings:upper(s) and request:method(). There is no string library: use marasi.strings and marasi.regex.`,
+}, func(_ context.Context, _ *toolCall, input rigAPIInput) (rigAPIResult, error) {
+	reference := extensions.Reference()
+	if input.Name == "" {
+		return rigAPIResult{Names: newRigAPINames(reference)}, nil
+	}
+	item, ok := reference.Find(input.Name)
+	if !ok {
+		return rigAPIResult{}, refuseTool("not_found", fmt.Sprintf("no Lua API entry named %q; call rig_api without name to list the names", input.Name))
+	}
+	return rigAPIResult{Entry: &item}, nil
+}))
+
+func newRigAPINames(reference extensions.APIReference) *rigAPINames {
+	names := func(entries []extensions.Entry) []string {
+		names := make([]string, len(entries))
+		for i, entry := range entries {
+			names[i] = entry.Name
+		}
+		return names
+	}
+	libraries := func(libraries []extensions.Library) map[string][]string {
+		byName := make(map[string][]string, len(libraries))
+		for _, library := range libraries {
+			byName[library.Name] = names(library.Functions)
+		}
+		return byName
+	}
+	types := make(map[string][]string, len(reference.Types))
+	for _, typ := range reference.Types {
+		types[typ.Name] = names(typ.Methods)
+	}
+	return &rigAPINames{
+		Hooks:     names(reference.Hooks),
+		Actions:   names(reference.Actions),
+		Events:    names(reference.Events),
+		Globals:   names(reference.Globals),
+		Libraries: libraries(reference.Libraries),
+		Types:     types,
+		Standard:  libraries(reference.Standard),
+	}
 }
 
 // addExtensionAuthoringRoutes registers the unadmitted authoring and discovery

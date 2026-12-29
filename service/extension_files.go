@@ -42,9 +42,29 @@ type extensionFilesResponse struct {
 	Status         domain.ExtensionStatus `json:"status"`
 	Digest         string                 `json:"digest,omitempty"`
 	ExtensionToken string                 `json:"rig_token,omitempty"`
-	Files          map[string]any         `json:"files"`
+	Files          map[string]packageFile `json:"files"`
 	ReadOnlyFiles  []string               `json:"readonly_files"`
 }
+
+var _ = declareTool(routeTool[rigReadInput, extensionFilesResponse](toolSpec{
+	name:   "rig_files",
+	route:  "GET /rigs/{id}/files",
+	effect: toolReads,
+	description: `Read the source code of an installed rig: every file of its package by path, such as manifest.json, hooks.lua and routes.lua. It works before approval, so use it to review a rig before rig_approve. ` +
+		`Text files are strings, and binaries are objects with base64 content. To change a rig, edit these files and pass all of them to rig_install as files with replace; index.json is generated again.`,
+}))
+
+type rigArchiveDownloadInput struct {
+	rigReadInput
+	saveToInput
+}
+
+var _ = declareTool(downloadTool[rigArchiveDownloadInput](toolSpec{
+	name:  "rig_archive_download",
+	route: "GET /rigs/{id}/archive",
+	description: `Export an installed rig as a .marasi-rig package archive, to share it or install it elsewhere. It holds the rig's code and assets, never its documents, settings or secrets. ` +
+		`Returns the archive in base64, or with save_to writes it to a path on the instance machine.`,
+}, "rig.marasi-rig"))
 
 func addExtensionSourceAndArchiveRoutes(mux routeMux, projects *ProjectLifecycle, proxy *marasi.Proxy) {
 	mux.HandleFunc("GET /rigs/{id}/files", func(w http.ResponseWriter, r *http.Request) {
@@ -53,7 +73,7 @@ func addExtensionSourceAndArchiveRoutes(mux routeMux, projects *ProjectLifecycle
 			return
 		}
 
-		files := make(map[string]any, len(storedFiles)+4)
+		files := make(map[string]packageFile, len(storedFiles)+4)
 		if ext.ManifestJSON != nil {
 			files["manifest.json"] = *ext.ManifestJSON
 		}

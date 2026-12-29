@@ -23,6 +23,28 @@ const (
 	maxExtensionFnResponseBytes = 16 << 20 // 16 MiB response cap
 )
 
+type rigCallInput struct {
+	rigInput
+	Name  string `json:"name" jsonschema:"name of the exported route, from index.routes in rig_get, or an action's route from manifest.actions"`
+	Input any    `json:"input,omitempty" in:"whole-body" jsonschema:"any JSON value to pass to the route; {} when left out"`
+	requiredProjectToken
+}
+
+type rigCallOutput struct {
+	Result json.RawMessage `json:"result"`
+}
+
+var _ = declareTool(routeTool[rigCallInput, rigCallOutput](toolSpec{
+	name:        "rig_call",
+	route:       "POST /rigs/{id}/fn/{name}",
+	effect:      toolDestroys, // a route does whatever its rig was allowed to
+	resultField: "result",
+	description: `Call a route (function) that an enabled rig exports from routes.lua, or run one of its actions, and return what it returned in result. ` +
+		`For an action, take its route and the rig_token from rig_get, and pass the input that rig_api describes under actions, such as ids for an action on pairs. If the action has confirm set, ask the user first. ` +
+		`The route can do anything the rig's permissions allow, such as change the project or send requests; index.routes says which are readonly. ` +
+		`An error in its Lua is refused with lua_error and the message Lua raised. A rig can also refuse with codes of its own.`,
+}))
+
 // addExtensionFnRoutes registers admitted POST /rigs/{id}/fn/{name} for
 // invoking exported routes in an enabled packaged rig's Routes VM.
 func addExtensionFnRoutes(raw *http.ServeMux, projects *ProjectLifecycle, runID func() string, proxy *marasi.Proxy) {

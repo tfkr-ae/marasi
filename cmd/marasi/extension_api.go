@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/extensions"
 )
 
@@ -36,7 +35,7 @@ traffic:set_metadata. A function or method name may use . or :.`,
 			}
 			return writeAPIOverview(stdout, ref)
 		}
-		item, ok := findAPIItem(ref, args[0])
+		item, ok := ref.Find(args[0])
 		if !ok {
 			return fmt.Errorf("no Lua API entry named %q; run marasi rig api to list names", args[0])
 		}
@@ -45,139 +44,6 @@ traffic:set_metadata. A function or method name may use . or :.`,
 		}
 		return writeAPIItem(stdout, item)
 	},
-}
-
-// Kinds of apiItem. They are the kind values in --json output.
-const (
-	apiKindHooks    = "hooks"
-	apiKindHook     = "hook"
-	apiKindActions  = "actions"
-	apiKindEvents   = "events"
-	apiKindEvent    = "event"
-	apiKindGlobal   = "global"
-	apiKindLibrary  = "library"
-	apiKindFunction = "function"
-	apiKindType     = "type"
-	apiKindMethod   = "method"
-)
-
-// apiItem is one named part of the reference.
-type apiItem struct {
-	Kind        string                       `json:"kind"`
-	Name        string                       `json:"name"`
-	Signature   string                       `json:"signature,omitempty"`
-	Summary     string                       `json:"summary,omitempty"`
-	VM          extensions.VMScope           `json:"vm,omitempty"`
-	Permission  domain.ExtensionPermission   `json:"permission,omitempty"`
-	Permissions []domain.ExtensionPermission `json:"permissions,omitempty"`
-	Effect      extensions.Effect            `json:"effect,omitempty"`
-	Entries     []extensions.Entry           `json:"entries,omitempty"`
-	// Libraries names the sub-libraries of a library.
-	Libraries []string `json:"libraries,omitempty"`
-}
-
-func apiItemFromEntry(kind, name string, entry extensions.Entry) apiItem {
-	return apiItem{
-		Kind:        kind,
-		Name:        name,
-		Signature:   entry.Signature,
-		Summary:     entry.Summary,
-		VM:          entry.VM,
-		Permission:  entry.Permission,
-		Permissions: entry.Permissions,
-		Effect:      entry.Effect,
-	}
-}
-
-func findAPIItem(ref extensions.APIReference, name string) (apiItem, bool) {
-	if name == "hooks" {
-		return apiItem{Kind: apiKindHooks, Name: name, Entries: ref.Hooks}, true
-	}
-	for _, hook := range ref.Hooks {
-		if hook.Name == name {
-			return apiItemFromEntry(apiKindHook, hook.Name, hook), true
-		}
-	}
-	if name == "actions" {
-		return apiItem{Kind: apiKindActions, Name: name, Entries: ref.Actions}, true
-	}
-	if name == "events" {
-		return apiItem{Kind: apiKindEvents, Name: name, Entries: ref.Events}, true
-	}
-	if event, ok := findEntry(ref.Events, name); ok {
-		return apiItemFromEntry(apiKindEvent, event.Name, event), true
-	}
-	for _, global := range ref.Globals {
-		if global.Name == name {
-			return apiItemFromEntry(apiKindGlobal, global.Name, global), true
-		}
-	}
-	for _, library := range ref.Libraries {
-		if library.Name == name {
-			return apiItem{Kind: apiKindLibrary, Name: library.Name, Entries: library.Functions, Libraries: subLibraries(ref, library.Name)}, true
-		}
-	}
-	if libraries := subLibraries(ref, name); len(libraries) > 0 {
-		return apiItem{Kind: apiKindLibrary, Name: name, Libraries: libraries}, true
-	}
-	for _, typ := range ref.Types {
-		if typ.Name == name {
-			return apiItem{Kind: apiKindType, Name: typ.Name, Summary: typ.Summary, Entries: typ.Methods}, true
-		}
-	}
-	// A function or method name splits at its last . or :.
-	cut := strings.LastIndexAny(name, ".:")
-	if cut <= 0 {
-		return apiItem{}, false
-	}
-	owner, member := name[:cut], name[cut+1:]
-	for _, library := range ref.Libraries {
-		if library.Name == owner {
-			if entry, ok := findEntry(library.Functions, member); ok {
-				sep := ":"
-				if entry.Signature == "" {
-					sep = "."
-				}
-				return apiItemFromEntry(apiKindFunction, owner+sep+entry.Name, entry), true
-			}
-		}
-	}
-	for _, typ := range ref.Types {
-		if typ.Name == owner {
-			if entry, ok := findEntry(typ.Methods, member); ok {
-				return apiItemFromEntry(apiKindMethod, owner+":"+entry.Name, entry), true
-			}
-		}
-	}
-	return apiItem{}, false
-}
-
-func findEntry(entries []extensions.Entry, name string) (extensions.Entry, bool) {
-	for _, entry := range entries {
-		if entry.Name == name {
-			return entry, true
-		}
-	}
-	return extensions.Entry{}, false
-}
-
-// subLibraries returns the libraries one level below name, including tables
-// such as marasi.encoding that hold only libraries.
-func subLibraries(ref extensions.APIReference, name string) []string {
-	var names []string
-	seen := map[string]bool{}
-	for _, library := range ref.Libraries {
-		rest, ok := strings.CutPrefix(library.Name, name+".")
-		if !ok {
-			continue
-		}
-		child, _, _ := strings.Cut(rest, ".")
-		if !seen[child] {
-			seen[child] = true
-			names = append(names, name+"."+child)
-		}
-	}
-	return names
 }
 
 func writeAPIOverview(w io.Writer, ref extensions.APIReference) error {
@@ -230,18 +96,18 @@ func writeAPINameTable(w io.Writer, libraries []extensions.Library) error {
 	return table.Flush()
 }
 
-func writeAPIItem(w io.Writer, item apiItem) error {
+func writeAPIItem(w io.Writer, item extensions.APIItem) error {
 	var b strings.Builder
 	switch item.Kind {
-	case apiKindHooks, apiKindEvents:
+	case extensions.APIKindHooks, extensions.APIKindEvents:
 		for _, entry := range item.Entries {
 			writeAPIEntry(&b, entry.Name, entry)
 		}
-	case apiKindActions:
+	case extensions.APIKindActions:
 		for _, shape := range item.Entries {
 			writeAPIEntry(&b, shape.Name+": ", shape)
 		}
-	case apiKindLibrary:
+	case extensions.APIKindLibrary:
 		for _, function := range item.Entries {
 			sep := ":"
 			if function.Signature == "" {
@@ -255,7 +121,7 @@ func writeAPIItem(w io.Writer, item apiItem) error {
 				fmt.Fprintf(&b, "  %s\n", library)
 			}
 		}
-	case apiKindType:
+	case extensions.APIKindType:
 		fmt.Fprintf(&b, "%s\n    %s\n\n", item.Name, item.Summary)
 		for _, method := range item.Entries {
 			writeAPIEntry(&b, item.Name+":"+method.Name, method)

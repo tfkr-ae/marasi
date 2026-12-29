@@ -60,29 +60,6 @@ var pendingToolRoutes = []string{
 	// Ticket 09: Armory and wordlists.
 
 	// Ticket 10: rigs.
-	"GET /rigs",
-	"POST /rigs",
-	"GET /rigs/contract",
-	"GET /rigs/library",
-	"POST /rigs/library",
-	"DELETE /rigs/library/{author}/{slug}",
-	"GET /rigs/library/{author}/{slug}",
-	"POST /rigs/library/{author}/{slug}/auto-include",
-	"GET /rigs/library/{author}/{slug}/secrets",
-	"DELETE /rigs/library/{author}/{slug}/secrets/{key}",
-	"PUT /rigs/library/{author}/{slug}/secrets/{key}",
-	"GET /rigs/trust",
-	"DELETE /rigs/trust/{digest}",
-	"POST /rigs/validate",
-	"DELETE /rigs/{id}",
-	"GET /rigs/{id}",
-	"POST /rigs/{id}/approve",
-	"GET /rigs/{id}/archive",
-	"GET /rigs/{id}/assets/{path...}",
-	"POST /rigs/{id}/enable",
-	"GET /rigs/{id}/files",
-	"POST /rigs/{id}/fn/{name}",
-	"GET /rigs/{id}/logs",
 
 	// Ticket 11: Workshop, documents and client settings.
 
