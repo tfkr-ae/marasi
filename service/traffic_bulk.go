@@ -256,6 +256,97 @@ func (b *bulkMetadataBody) apply(repo domain.TrafficRepository, sel domain.Selec
 	return repo.SetMetadataKey(sel, *b.Key, b.Value)
 }
 
+// selectionInput is a domain.Selection as a tool takes it.
+type selectionInput struct {
+	IDs       []uuid.UUID `json:"ids,omitempty" jsonschema:"ids of the pairs, 1 to 100,000; give either ids or query, not both. Ids that do not exist are ignored"`
+	Query     *string     `json:"query,omitempty" jsonschema:"select every pair that matches this AIP-160 query, as traffic_list takes it; needs as_of. An empty query matches every pair"`
+	AsOf      *uuid.UUID  `json:"as_of,omitempty" jsonschema:"only with query: leave out pairs with an id above this one; pass the as_of of the traffic_list page you looked at"`
+	Exclusion []string    `json:"exclusion,omitempty" jsonschema:"only with query: content types to leave out, each exact (text/html) or a whole major type (image/*)"`
+}
+
+// bulkSelectionInput is embedded in the input of every bulk tool.
+type bulkSelectionInput struct {
+	Selection selectionInput `json:"selection" jsonschema:"the pairs to change: either {ids}, or {query, as_of}"`
+}
+
+// bulkSelectionNote ends the description of every bulk tool.
+const bulkSelectionNote = "\n" + `Select the pairs with selection.ids, or with selection.query and as_of; check a query with traffic_count and the same as_of first. ` +
+	`count is how many pairs changed, not how many were selected. selection_incomplete means a background job the query depends on has not finished, so it could miss pairs; try again later or select by ids.`
+
+// bulkDeleteInput is the body of POST /traffic/bulk/delete.
+type bulkDeleteInput struct {
+	bulkSelectionInput
+	requiredProjectToken
+}
+
+var _ = declareTool(routeTool[bulkDeleteInput, bulkResult](toolSpec{
+	name:   "traffic_bulk_delete",
+	route:  "POST /traffic/bulk/delete",
+	effect: toolDestroys,
+	description: `Delete captured traffic for good: request/response pairs and everything they own, which is notes, highlights, WebSocket connections and messages, proxy logs, and links to launchpads, findings, test cases and Armory runs. ` +
+		`It cannot be undone and does not ask first. Pairs that are evidence for a finding are deleted too, so leave those out with q AND NOT finding:*. ` +
+		`launch_pending means a selected pair is a launch that has not finished, and nothing was deleted.` + bulkSelectionNote,
+}))
+
+// bulkHighlightInput is the body of POST /traffic/bulk/highlight.
+type bulkHighlightInput struct {
+	bulkSelectionInput
+	Highlight *int `json:"highlight" jsonschema:"highlight color from 1 to 8, or null to clear it"`
+	requiredProjectToken
+}
+
+var _ = declareTool(routeTool[bulkHighlightInput, bulkResult](toolSpec{
+	name:   "traffic_bulk_highlight",
+	route:  "POST /traffic/bulk/highlight",
+	effect: toolDestroys,
+	description: `Highlight (color, mark) captured pairs so they stand out in the traffic list, or clear their highlight. Use it for one pair or many. ` +
+		`It replaces the highlight a pair already has.` + bulkSelectionNote,
+}))
+
+// bulkLinkInput is the body of POST /traffic/bulk/link and /unlink.
+type bulkLinkInput struct {
+	bulkSelectionInput
+	LaunchpadID *uuid.UUID `json:"launchpad_id,omitempty" jsonschema:"id of the launchpad, from launchpad_list"`
+	FindingID   *uuid.UUID `json:"finding_id,omitempty" jsonschema:"id of the finding, from finding_list"`
+	TestCaseID  *uuid.UUID `json:"test_case_id,omitempty" jsonschema:"id of the test case, from test_case_list"`
+	requiredProjectToken
+}
+
+var _ = declareTool(routeTool[bulkLinkInput, bulkResult](toolSpec{
+	name:   "traffic_bulk_link",
+	route:  "POST /traffic/bulk/link",
+	effect: toolChanges,
+	description: `Link many captured pairs at once to a launchpad, or to a finding or test case as evidence. ` +
+		`Give exactly one of launchpad_id, finding_id and test_case_id, or it fails with invalid_bulk_request. Pairs already linked are left as they are and not counted.` + bulkSelectionNote,
+}))
+
+var _ = declareTool(routeTool[bulkLinkInput, bulkResult](toolSpec{
+	name:   "traffic_bulk_unlink",
+	route:  "POST /traffic/bulk/unlink",
+	effect: toolDestroys,
+	description: `Unlink many captured pairs at once from a launchpad, finding or test case. The pairs stay in the project. ` +
+		`Give exactly one of launchpad_id, finding_id and test_case_id, or it fails with invalid_bulk_request. ` +
+		`launch_pending means a selected pair is a launch of that launchpad that has not finished, and nothing was unlinked.` + bulkSelectionNote,
+}))
+
+// bulkMetadataInput is the body of POST /traffic/bulk/metadata.
+type bulkMetadataInput struct {
+	bulkSelectionInput
+	Key   string          `json:"key" jsonschema:"dotted path of the key, such as triage.state"`
+	Value json.RawMessage `json:"value,omitempty" jsonschema:"any JSON value to set, null included; give either value or clear"`
+	Clear bool            `json:"clear,omitempty" jsonschema:"true removes the key; give either value or clear"`
+	requiredProjectToken
+}
+
+var _ = declareTool(routeTool[bulkMetadataInput, bulkResult](toolSpec{
+	name:   "traffic_bulk_metadata",
+	route:  "POST /traffic/bulk/metadata",
+	effect: toolDestroys,
+	description: `Set or remove one metadata key on captured pairs, one or many, and leave the rest of their metadata alone. ` +
+		`Use it to tag or triage traffic; find the pairs again with traffic_list and q metadata.triage.state = "seen". ` +
+		`The value replaces whatever is at that path. has_note is written only by Marasi and is refused.` + bulkSelectionNote,
+}))
+
 func addTrafficBulkRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster) {
 	mux.HandleFunc("POST /traffic/bulk/metadata", func(w http.ResponseWriter, r *http.Request) {
 		var body bulkMetadataBody
