@@ -7,7 +7,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
@@ -15,8 +14,6 @@ import (
 	"time"
 
 	"github.com/tfkr-ae/marasi/internal/upstreamtest"
-	"golang.org/x/net/http2"
-	"golang.org/x/net/http2/h2c"
 	"google.golang.org/protobuf/encoding/prototext"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
@@ -66,7 +63,7 @@ func newReflectionOrigin(t *testing.T, versions ...string) *reflectionOrigin {
 		served["/grpc.reflection."+version+".ServerReflection/ServerReflectionInfo"] = true
 	}
 	o := &reflectionOrigin{}
-	server := httptest.NewServer(h2c.NewHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newH2CServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		o.mu.Lock()
 		o.headers = append(o.headers, r.Header.Clone())
 		o.mu.Unlock()
@@ -92,8 +89,7 @@ func newReflectionOrigin(t *testing.T, versions ...string) *reflectionOrigin {
 			w.(http.Flusher).Flush()
 		}
 		w.Header().Set("Grpc-Status", "0")
-	}), &http2.Server{}))
-	t.Cleanup(server.Close)
+	}))
 	o.URL = server.URL
 	return o
 }
@@ -308,11 +304,10 @@ func TestProtoSchemaFetch_MessageOverTheLimit(t *testing.T) {
 		t.Run("should refuse a "+contentType+" message declared over the limit without reading it", func(t *testing.T) {
 			t.Parallel()
 			f := newStreamCheckpointFixture(t)
-			origin := httptest.NewServer(h2c.NewHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			origin := newH2CServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", contentType)
 				_, _ = w.Write([]byte("\x00\xff\xff\xff\xff"))
-			}), &http2.Server{}))
-			t.Cleanup(origin.Close)
+			}))
 			status, body := f.post(t, "/proto/schema/fetch", fmt.Sprintf(`{"origin":%q}`, origin.URL))
 			if status != http.StatusBadGateway || !strings.Contains(body, "4294967295 bytes, over the limit") {
 				t.Fatalf("\nwanted:\n502, over the limit\ngot:\n%d %s", status, body)
