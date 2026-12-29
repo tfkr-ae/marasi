@@ -77,6 +77,113 @@ type webSocketMessageList struct {
 	Index      trafficIndex               `json:"index"`
 }
 
+// webSocketListInput is the query of GET /websocket.
+type webSocketListInput struct {
+	Limit  int        `json:"limit,omitempty" jsonschema:"connections per page, 1 to 500; default 200"`
+	Cursor *uuid.UUID `json:"cursor,omitempty" jsonschema:"next_cursor of the page before; leave out or null for the first page"`
+	optionalProjectToken
+}
+
+var _ = declareTool(routeTool[webSocketListInput, webSocketConnectionList](toolSpec{
+	name:   "websocket_list",
+	route:  "GET /websocket",
+	effect: toolReads,
+	description: `List captured WebSocket connections, newest first, with host, path, state, close code and compression, but no messages; read those with websocket_messages. ` +
+		`Only a connection whose state is open can be injected into or closed. ` +
+		`request_id is the traffic pair that opened it. To go from a pair to its connection, call traffic_websocket.`,
+}))
+
+// webSocketGetInput is the path of GET /websocket/{connection_id}.
+type webSocketGetInput struct {
+	ConnectionID uuid.UUID `json:"connection_id" jsonschema:"id of the connection, from websocket_list or traffic_websocket"`
+	optionalProjectToken
+}
+
+var _ = declareTool(routeTool[webSocketGetInput, webSocketConnectionResponse](toolSpec{
+	name:   "websocket_get",
+	route:  "GET /websocket/{connection_id}",
+	effect: toolReads,
+	description: `Read one WebSocket connection: state (open, closed or error), host, path, close code and reason, and negotiated compression. ` +
+		`It takes the connection's id, not the pair's; for a pair, call traffic_websocket.`,
+}))
+
+// trafficWebSocketInput is the path of GET /traffic/{request_id}/websocket.
+type trafficWebSocketInput struct {
+	RequestID uuid.UUID `json:"request_id" jsonschema:"id of the traffic pair that upgraded to a WebSocket, from traffic_list"`
+	optionalProjectToken
+}
+
+var _ = declareTool(routeTool[trafficWebSocketInput, webSocketConnectionResponse](toolSpec{
+	name:   "traffic_websocket",
+	route:  "GET /traffic/{request_id}/websocket",
+	effect: toolReads,
+	description: `Find the WebSocket connection a traffic pair opened. The result's id is the connection_id that websocket_messages, websocket_inject and websocket_close take. ` +
+		`A pair that opened no connection, such as a failed upgrade, is refused with not_found.`,
+}))
+
+// webSocketMessagesInput is the path and query of
+// GET /websocket/{connection_id}/message.
+type webSocketMessagesInput struct {
+	ConnectionID uuid.UUID  `json:"connection_id" jsonschema:"id of the connection, from websocket_list or traffic_websocket"`
+	Query        string     `json:"q,omitempty" jsonschema:"AIP-160 query over the connection's messages; leave out for all of them"`
+	Limit        int        `json:"limit,omitempty" jsonschema:"messages per page, 1 to 500; default 200"`
+	Cursor       *uuid.UUID `json:"cursor,omitempty" jsonschema:"next_cursor of the page before, for older messages; leave out or null for the newest page"`
+	optionalProjectToken
+}
+
+var _ = declareTool(routeTool[webSocketMessagesInput, webSocketMessageList](toolSpec{
+	name:   "websocket_messages",
+	route:  "GET /websocket/{connection_id}/message",
+	effect: toolReads,
+	description: `Search and list the messages of one WebSocket connection, sent by the client and by the server, newest first. ` +
+		"Narrow it with q, for example:\n" +
+		`direction = "client" AND opcode = "text"` + "\n" +
+		`payload:"token" AND length > 100` + "\n" +
+		`regex(payload, "id=\\d+")` + "\n" +
+		`Fields: payload, metadata, direction (client or server), opcode (a number, or text, binary, close, ping, pong), frame_count, length, compressed, is_binary, created_at. Text search needs at least 3 characters. ` +
+		`payload is base64 even for text messages, and is decompressed. ` +
+		`metadata.too_large marks a message that was not kept whole, and metadata.dropped one that was not sent. While index.complete is false, text conditions can miss messages.`,
+}))
+
+// webSocketInjectInput is the path and body of
+// POST /websocket/{connection_id}/inject.
+type webSocketInjectInput struct {
+	ConnectionID uuid.UUID `json:"connection_id" jsonschema:"id of an open connection, from websocket_list or traffic_websocket"`
+	Direction    string    `json:"direction" enum:"client,server" jsonschema:"who the message appears to come from: client sends it to the server, server sends it to the client"`
+	Opcode       int       `json:"opcode" jsonschema:"message type, 0 to 15: 1 text, 2 binary, 8 close, 9 ping, 10 pong"`
+	Payload      string    `json:"payload,omitempty" jsonschema:"base64 of the message, for text too; leave out for an empty message"`
+	Compress     string    `json:"compress,omitempty" enum:"auto,never" jsonschema:"auto (default) compresses text and binary messages when the connection negotiated it, never sends them uncompressed"`
+	requiredProjectToken
+}
+
+var _ = declareTool(routeTool[webSocketInjectInput, webSocketMessageResponse](toolSpec{
+	name:  "websocket_inject",
+	route: "POST /websocket/{connection_id}/inject",
+	// Opcode 8 ends the connection.
+	effect: toolDestroys,
+	description: `Inject a message into an open WebSocket connection, as the client or as the server, and return it as stored. ` +
+		`A connection that is not open is refused with websocket_not_open. Opcode 8 ends the connection; websocket_close does that properly. ` +
+		`The answer to an injected message is a separate message: read it with websocket_messages. ` +
+		`Rigs and Checkpoint see the message like any other. While Checkpoint holds it, this call waits, so a script that also resolves it must not wait for this call first. metadata.dropped is true if it was dropped and not sent.`,
+}))
+
+// webSocketCloseInput is the path and body of
+// POST /websocket/{connection_id}/close.
+type webSocketCloseInput struct {
+	ConnectionID uuid.UUID `json:"connection_id" jsonschema:"id of an open connection, from websocket_list or traffic_websocket"`
+	Code         int       `json:"code,omitempty" jsonschema:"close status code: 1000 to 1003, 1007 to 1014, or 3000 to 4999; default 1000, a normal closure"`
+	Reason       string    `json:"reason,omitempty" jsonschema:"close reason, at most 123 bytes"`
+	requiredProjectToken
+}
+
+var _ = declareTool(routeTool[webSocketCloseInput, webSocketConnectionResponse](toolSpec{
+	name:   "websocket_close",
+	route:  "POST /websocket/{connection_id}/close",
+	effect: toolDestroys,
+	description: `Close an open WebSocket connection on both the client's and the server's side, and return it closed. ` +
+		`Its stored messages stay. A connection that is not open is refused with websocket_not_open.`,
+}))
+
 func addWebSocketRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycle, runID func() string, proxy *marasi.Proxy) {
 	mux.HandleFunc("POST /websocket/{connection_id}/close", func(w http.ResponseWriter, r *http.Request) {
 		id, valid := parsePathID(w, r, "connection_id")

@@ -65,6 +65,84 @@ func streamMessageFromDomain(message domain.StreamMessage) streamMessageResponse
 	}
 }
 
+// streamMessagesInput is the path and query of GET /stream/{pair_id}/message.
+type streamMessagesInput struct {
+	PairID uuid.UUID  `json:"pair_id" jsonschema:"id of the streamed pair, from traffic_list"`
+	Query  string     `json:"q,omitempty" jsonschema:"AIP-160 query over the pair's messages; leave out for all of them"`
+	Limit  int        `json:"limit,omitempty" jsonschema:"messages per page, 1 to 500; default 200"`
+	Cursor *uuid.UUID `json:"cursor,omitempty" jsonschema:"next_cursor of the page before; leave out or null for the first page"`
+	optionalProjectToken
+}
+
+var _ = declareTool(routeTool[streamMessagesInput, streamMessageList](toolSpec{
+	name:   "stream_messages",
+	route:  "GET /stream/{pair_id}/message",
+	effect: toolReads,
+	description: `Search and list the stream messages of one streamed pair, a gRPC, gRPC-Web, Connect, server-sent events (SSE) or NDJSON call: both directions together, oldest first. ` +
+		`A streamed pair is one whose streamed is not null in traffic_list; its raw bodies are empty, so its content is only here. ` +
+		"Narrow it with q, for example:\n" +
+		`direction = "response" AND payload:"token"` + "\n" +
+		`flags:* AND length > 1000` + "\n" +
+		`regex(payload, "id=\\d+")` + "\n" +
+		`Fields: payload, metadata, direction (request or response), framing (grpc, grpc-web, connect, sse, ndjson), flags, length, compressed, created_at. Text search needs at least 3 characters. ` +
+		`payload is base64 of the message, decompressed and without its envelope. To read protobuf as text, call stream_get for the message. ` +
+		`metadata.too_large marks a message that was not kept. While index.complete is false, text conditions can miss messages.`,
+}))
+
+// streamGetInput is the path and query of GET /stream/{pair_id}/message/{id}.
+type streamGetInput struct {
+	PairID uuid.UUID `json:"pair_id" jsonschema:"id of the streamed pair, from traffic_list"`
+	ID     uuid.UUID `json:"id" jsonschema:"id of the message, from stream_messages"`
+	Form   string    `json:"form,omitempty" enum:"named,protoscope" jsonschema:"form of a protobuf message's text: named has field names and needs a matching protobuf schema, protoscope has field numbers; default named when a schema matches, protoscope otherwise"`
+	optionalProjectToken
+}
+
+var _ = declareTool(routeTool[streamGetInput, streamMessageWithText](toolSpec{
+	name:   "stream_get",
+	route:  "GET /stream/{pair_id}/message/{id}",
+	effect: toolReads,
+	description: `Read one stream message, such as a gRPC message, with its protobuf payload decoded to text. ` +
+		`text is the named form (name: "hi") when a protobuf schema defines the call's method, protoscope (1:LEN {"hi"}) otherwise, and plain JSON for a JSON codec; form says which, and is null for JSON. ` +
+		`text is null for server-sent events, NDJSON and messages Marasi could not decompress: decode payload, which is base64, instead. ` +
+		`Asking for named with no matching schema is refused with no_protobuf_schema; add one with proto_add or proto_fetch.`,
+}))
+
+// streamInjectInput is the path and body of POST /stream/{pair_id}/inject.
+type streamInjectInput struct {
+	PairID    uuid.UUID `json:"pair_id" jsonschema:"id of a streamed pair that is still running, from traffic_list"`
+	Direction string    `json:"direction" enum:"request,response" jsonschema:"request sends toward the origin, response toward the client"`
+	Payload   *string   `json:"payload,omitempty" jsonschema:"base64 of the message without its envelope; an empty string sends an empty message. Give either payload or text"`
+	Text      *string   `json:"text,omitempty" jsonschema:"the message as text, which Marasi encodes: protobuf text, or JSON for a JSON codec. Give either payload or text"`
+	Form      *string   `json:"form,omitempty" enum:"named,protoscope" jsonschema:"form text is written in, only with text; default named when a protobuf schema matches the method, protoscope otherwise"`
+	Compress  *string   `json:"compress,omitempty" enum:"auto,never" jsonschema:"auto (default) compresses the message as its direction does, never sends it uncompressed"`
+	requiredProjectToken
+}
+
+var _ = declareTool(routeTool[streamInjectInput, streamMessageResponse](toolSpec{
+	name:   "stream_inject",
+	route:  "POST /stream/{pair_id}/inject",
+	effect: toolChanges,
+	description: `Inject a new message into a running gRPC, gRPC-Web, Connect, server-sent events or NDJSON stream, toward the origin or the client, and return it as stored. ` +
+		`It works only while the call is open; an ended one is refused with stream_not_open. To replay a finished call, launch it from a launchpad instead. ` +
+		`Set form to protoscope whenever text is protoscope: once a schema matches, text without a form is read as named and refused. ` +
+		`End a server-sent event with a blank line, and an NDJSON message with a newline. ` +
+		`Rigs and Checkpoint see the message like any other. While Checkpoint holds it, this call waits, so a script that also resolves it must not wait for this call first. metadata.dropped is true if it was dropped and not sent.`,
+}))
+
+// streamCancelInput is the path of POST /stream/{pair_id}/cancel.
+type streamCancelInput struct {
+	PairID uuid.UUID `json:"pair_id" jsonschema:"id of a streamed pair that is still running, from traffic_list"`
+	requiredProjectToken
+}
+
+var _ = declareTool(routeTool[streamCancelInput, streamCancelResponse](toolSpec{
+	name:   "stream_cancel",
+	route:  "POST /stream/{pair_id}/cancel",
+	effect: toolDestroys,
+	description: `Cancel a running gRPC, server-sent events or other streamed call, on both the client's and the origin's side. ` +
+		`Messages Checkpoint holds for it are abandoned; stored messages stay. A call that is not running is refused with stream_not_open.`,
+}))
+
 func addStreamRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycle, runID func() string, proxy *marasi.Proxy) {
 	// Inject runs the hooks and may be held in Checkpoint, which a project
 	// switch waits for, so the project's admission is released first, as

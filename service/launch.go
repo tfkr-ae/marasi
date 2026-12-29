@@ -27,6 +27,49 @@ type launchStarted struct {
 	Status   string    `json:"status"`
 }
 
+// launchpadPendingInput is the input of launchpad_pending.
+type launchpadPendingInput struct {
+	optionalProjectToken
+}
+
+var _ = declareTool(routeTool[launchpadPendingInput, launchList](toolSpec{
+	name:   "launchpad_pending",
+	route:  "GET /launch",
+	effect: toolReads,
+	description: `List pending launches, the launched requests still in flight, oldest first, from every launchpad and client. ` +
+		`A finished launch is not listed; read it with launchpad_status. A launch can stay pending because Checkpoint holds it.`,
+}))
+
+// launchpadStatusInput is the path of GET /launch/{id}.
+type launchpadStatusInput struct {
+	ID uuid.UUID `json:"id" jsonschema:"launch_id from launchpad_launch or launchpad_pending"`
+	optionalProjectToken
+}
+
+var _ = declareTool(routeTool[launchpadStatusInput, launchRecord](toolSpec{
+	name:   "launchpad_status",
+	route:  "GET /launch/{id}",
+	effect: toolReads,
+	description: `Status of one launch: pending, completed, cancelled or failed. ` +
+		`reason says why a failed one failed: upstream_error (the origin could not be reached or did not answer), network_error (the launch could not go through the proxy, for example because the proxy listener is stopped), ` +
+		`dropped (by a rig or Checkpoint), interrupted (a project switch or service stop) or duplicate_id. ` +
+		`completed says that a response arrived, not that it was a success; read its status code and body with traffic_get and the same id.`,
+}))
+
+// launchpadCancelInput is the path of POST /launch/{id}/cancel.
+type launchpadCancelInput struct {
+	ID uuid.UUID `json:"id" jsonschema:"launch_id from launchpad_launch or launchpad_pending"`
+	requiredProjectToken
+}
+
+var _ = declareTool(routeTool[launchpadCancelInput, launchRecord](toolSpec{
+	name:   "launchpad_cancel",
+	route:  "POST /launch/{id}/cancel",
+	effect: toolDestroys,
+	description: `Cancel a pending launch, whoever started it. The origin may already have received the request. ` +
+		`Its pair stays, marked cancelled, and a launch connection it was using closes. A launch that has already ended is refused with launch_finished, and the refusal holds its final status.`,
+}))
+
 // addLaunchRoutes registers launch reads and cancel. The registry lives in memory on the
 // proxy, so these routes need no project admission.
 func addLaunchRoutes(raw *http.ServeMux, projects *ProjectLifecycle, runID func() string, proxy *marasi.Proxy) {
