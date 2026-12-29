@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/domain"
@@ -75,6 +76,135 @@ type documentRevisionConflictResponse struct {
 	Message  string `json:"message"`
 	Revision int64  `json:"revision"`
 }
+
+// documentOwnerInput is the path of an owner's documents.
+type documentOwnerInput struct {
+	OwnerType domain.DocumentOwnerType `json:"owner_type" jsonschema:"client for a client's documents, rig for an installed rig's"`
+	OwnerID   string                   `json:"owner_id" jsonschema:"client name such as marasi-app, or the rig's installation UUID, not its package ID"`
+	RigToken  string                   `json:"rig_token,omitempty" jsonschema:"rig_token of the owning rig from rig_get; fails with rig_changed if the rig has changed since"`
+}
+
+// documentItemInput is the path of one document.
+type documentItemInput struct {
+	documentOwnerInput
+	ID uuid.UUID `json:"id" jsonschema:"id of the document, from document_list"`
+}
+
+type documentListInput struct {
+	documentOwnerInput
+	Kind        string `json:"kind,omitempty" jsonschema:"list only documents of this kind"`
+	Limit       int    `json:"limit,omitempty" jsonschema:"documents per page: 1 to 500, 200 by default; at most and by default 100 with include_body"`
+	Cursor      string `json:"cursor,omitempty" jsonschema:"next_cursor of the previous page"`
+	IncludeBody bool   `json:"include_body,omitempty" jsonschema:"include each document's JSON body"`
+	optionalProjectToken
+}
+
+type documentCreateInput struct {
+	documentOwnerInput
+	Kind        string          `json:"kind" jsonschema:"what the document is, such as drawing or recipe; it cannot change later"`
+	Name        string          `json:"name" jsonschema:"display name, at most 256 bytes"`
+	Body        json.RawMessage `json:"body" jsonschema:"any JSON value, at most 5 MiB by default"`
+	DataVersion int64           `json:"data_version,omitempty" jsonschema:"your own version of the body's format, 1 or more; 1 by default"`
+	requiredProjectToken
+}
+
+type documentBatchGetInput struct {
+	documentOwnerInput
+	IDs []uuid.UUID `json:"ids" jsonschema:"ids of up to 50 documents"`
+	optionalProjectToken
+}
+
+type documentGetInput struct {
+	documentItemInput
+	optionalProjectToken
+}
+
+type documentUpdateInput struct {
+	documentItemInput
+	Body        json.RawMessage `json:"body" jsonschema:"the whole new body, any JSON value"`
+	Name        string          `json:"name,omitempty" jsonschema:"new name; leave out to keep it"`
+	DataVersion int64           `json:"data_version,omitempty" jsonschema:"new version of the body's format, 1 or more; leave out to keep it"`
+	IfMatch     int64           `json:"if_match,omitempty" jsonschema:"revision you read; the update fails with revision_conflict if the document has changed since"`
+	requiredProjectToken
+}
+
+type documentRenameInput struct {
+	documentItemInput
+	Name    string `json:"name" jsonschema:"new name, at most 256 bytes"`
+	IfMatch int64  `json:"if_match,omitempty" jsonschema:"revision you read; the rename fails with revision_conflict if the document has changed since"`
+	requiredProjectToken
+}
+
+type documentDeleteInput struct {
+	documentItemInput
+	requiredProjectToken
+}
+
+var _ = typeSchema[domain.DocumentOwnerType](&jsonschema.Schema{Type: "string", Enum: []any{
+	string(domain.DocumentOwnerClient), string(domain.DocumentOwnerExtension),
+}})
+
+var _ = declareTool(routeTool[documentListInput, domain.DocumentListPage](toolSpec{
+	name:   "document_list",
+	route:  "GET /documents/{owner_type}/{owner_id}",
+	effect: toolReads,
+	description: `List project documents: the named, revisioned JSON records a client or a rig keeps in the open project, newest update first. ` +
+		`Bodies are left out unless include_body is true; read chosen ones with document_get or document_batch_get. ` +
+		`For the next page pass next_cursor as cursor, with the same kind and include_body, until it is null. A page can be short of limit when bodies are large. ` +
+		`A rig's settings are its one document of kind marasi.settings.`,
+}))
+
+var _ = declareTool(routeTool[documentCreateInput, domain.Document](toolSpec{
+	name:   "document_create",
+	route:  "POST /documents/{owner_type}/{owner_id}",
+	effect: toolChanges,
+	description: `Create a project document: a named JSON record stored in the open project under a client name or a rig, starting at revision 1. ` +
+		`Names need not be unique, so calling it twice makes two documents. The client name marasi is reserved. ` +
+		`A rig has one document of kind marasi.settings, which is checked against its manifest; a second one fails with rig_settings_exist. ` +
+		`For a small key and value use settings_set.`,
+}))
+
+var _ = declareTool(routeTool[documentBatchGetInput, batchGetDocumentsResponse](toolSpec{
+	name:   "document_batch_get",
+	route:  "POST /documents/{owner_type}/{owner_id}/batch-get",
+	effect: toolReads,
+	description: `Read up to 50 project documents of one owner at once, bodies included, in the order of ids. ` +
+		`Missing ids and those of another owner are left out without an error, so compare the ids you got. ` +
+		`Bodies over 16 MiB together fail with response_too_large; ask for fewer.`,
+}))
+
+var _ = declareTool(routeTool[documentGetInput, domain.Document](toolSpec{
+	name:   "document_get",
+	route:  "GET /documents/{owner_type}/{owner_id}/{id}",
+	effect: toolReads,
+	description: `Read one project document in full: its JSON body, name, kind and revision. ` +
+		`Pass revision as if_match when you update or rename it. A document of another owner fails with not_found.`,
+}))
+
+var _ = declareTool(routeTool[documentUpdateInput, domain.Document](toolSpec{
+	name:   "document_update",
+	route:  "PUT /documents/{owner_type}/{owner_id}/{id}",
+	effect: toolDestroys,
+	description: `Replace a project document's JSON body, and optionally its name or data version. ` +
+		`The body is replaced whole and the old one is not kept, so to change part of it read it with document_get, edit it and send all of it with if_match. ` +
+		`After revision_conflict, whose revision is the current one, read the document again and redo the edit. Without if_match the last writer wins. ` +
+		`The body of a rig's marasi.settings document must fit the settings in its manifest.`,
+}))
+
+var _ = declareTool(routeTool[documentRenameInput, domain.DocumentMetadata](toolSpec{
+	name:        "document_rename",
+	route:       "POST /documents/{owner_type}/{owner_id}/{id}/rename",
+	effect:      toolDestroys,
+	description: `Rename a project document without sending its body again. It raises the revision, so use the returned one as the next if_match.`,
+}))
+
+var _ = declareTool(routeTool[documentDeleteInput, documentDeletedResponse](toolSpec{
+	name:   "document_delete",
+	route:  "DELETE /documents/{owner_type}/{owner_id}/{id}",
+	effect: toolDestroys,
+	description: `Delete a project document and all of its attachments. It cannot be undone. ` +
+		`Deleting a rig's marasi.settings document puts the rig back on its default settings.`,
+}))
 
 // addDocumentRoutes registers the owner-scoped project document lifecycle routes
 // (docs/adr/2026-12-27-documents-are-owner-scoped-in-path-and-sql.md).

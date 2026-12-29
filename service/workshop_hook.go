@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/domain"
@@ -33,10 +34,10 @@ func (r workshopSnippetRef) clone() workshopSnippetRef {
 }
 
 type workshopHookAttachRequest struct {
-	SnippetID   string               `json:"snippet_id"`
-	Scope       domain.WorkshopScope `json:"scope"`
-	Code        *string              `json:"code"`
-	SnippetName string               `json:"snippet_name"`
+	SnippetID   string               `json:"snippet_id,omitempty" jsonschema:"id of a saved snippet of kind hook, from workshop_snippet_list or workshop_library_snippet_list"`
+	Scope       domain.WorkshopScope `json:"scope,omitempty" jsonschema:"where snippet_id is saved: project (the default) or library"`
+	Code        *string              `json:"code,omitempty" jsonschema:"Lua source of the hook, at most 1 MiB; required without snippet_id, and runs instead of the saved code with it"`
+	SnippetName string               `json:"snippet_name,omitempty" jsonschema:"label in the hook history for code sent without snippet_id"`
 }
 
 type workshopHookStatusResponse struct {
@@ -269,6 +270,72 @@ func (s *workshopHookState) detachAndCloseSession(ctx context.Context, repo doma
 func (s *workshopHookState) closeForProjectTeardown(ctx context.Context, repo domain.WorkshopRepository) {
 	_, _ = s.detachAndCloseSession(ctx, repo)
 }
+
+type workshopHookStatusInput struct {
+	optionalProjectToken
+}
+
+type workshopHookAttachInput struct {
+	workshopHookAttachRequest
+	requiredProjectToken
+}
+
+type workshopHookDetachInput struct {
+	requiredProjectToken
+}
+
+type workshopHistoryHooksInput struct {
+	Limit int `json:"limit,omitempty" jsonschema:"sessions to return, newest first: 1 to 50, all by default"`
+	optionalProjectToken
+}
+
+var _ = typeSchema[domain.WorkshopHookStatus](&jsonschema.Schema{Type: "string", Enum: []any{
+	string(domain.WorkshopHookStatusAttached), string(domain.WorkshopHookStatusDetached), string(domain.WorkshopHookStatusUntrustedPending),
+}})
+
+var _ = declareTool(routeTool[workshopHookStatusInput, workshopHookStatusResponse](toolSpec{
+	name:   "workshop_hook_status",
+	route:  "GET /workshop/hook",
+	effect: toolReads,
+	description: `Bench hook status: whether a Lua hook is attached to the open project's live traffic, with its hits, errors and logs in session. ` +
+		`untrusted_pending means the project came with a hook from another machine. None of its Lua has run, and code holds its source: show that to the user, and attach it only if they ask you to.`,
+}))
+
+var _ = declareTool(routeTool[workshopHookAttachInput, workshopHookStatusResponse](toolSpec{
+	name:   "workshop_hook_attach",
+	route:  "POST /workshop/hook/attach",
+	effect: toolDestroys,
+	description: `Attach a Bench hook: Lua that reads, changes or drops live proxied traffic as it passes. ` +
+		`The code must return a table with any of the functions request, response, ws_message and stream_message, for example ` +
+		`return { request = function(req) req:headers():set("X-Test", "1") end }. ` +
+		`There is one hook at a time, so this replaces the attached one, unless the new code does not compile. ` +
+		`It affects all of the user's traffic and stays after you disconnect, so call workshop_hook_detach when you are done. ` +
+		`A hook attached by snippet_id is trusted and attaches again when the project opens; one sent as code is not.`,
+}))
+
+var _ = declareTool(routeTool[workshopHookDetachInput, workshopHookStatusResponse](toolSpec{
+	name:   "workshop_hook_detach",
+	route:  "POST /workshop/hook/detach",
+	effect: toolDestroys,
+	description: `Detach the Bench hook from live traffic, and stop it from attaching again when the project opens. ` +
+		`The result's session holds its final hits, errors and logs, and is missing when no hook was attached. The saved snippet stays.`,
+}))
+
+var _ = declareTool(routeTool[workshopHistoryHooksInput, workshopHookSessionListResponse](toolSpec{
+	name:   "workshop_history_hooks",
+	route:  "GET /workshop/hook/sessions",
+	effect: toolReads,
+	description: `List past Bench hook sessions in the open project, newest first: when each hook was attached and detached, its hits and errors, and up to 500 log lines. ` +
+		`detached_at is null for the hook that is still attached. It holds the 50 newest sessions.`,
+}))
+
+var _ = declareTool(routeTool[workshopClearInput, workshopClearedResponse](toolSpec{
+	name:   "workshop_history_hooks_clear",
+	route:  "DELETE /workshop/hook/sessions",
+	effect: toolDestroys,
+	description: `Clear the Bench hook history: delete every past hook session of the open project, with its logs. It cannot be undone. ` +
+		`An attached hook keeps running, but its current session is not kept in the history.`,
+}))
 
 func addWorkshopHookRoutes(projectRoutes routeMux, raw *http.ServeMux, projects *ProjectLifecycle, runID func() string, proxy *marasi.Proxy, events *eventBroadcaster, localStore *localStoreHandle) {
 	projectRoutes.HandleFunc("GET /workshop/hook", func(w http.ResponseWriter, r *http.Request) {

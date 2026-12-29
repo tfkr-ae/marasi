@@ -41,21 +41,6 @@ var pendingToolRoutes = []string{
 	"GET /traffic/{id}/response/joined",
 
 	// Ticket 05: streams, WebSockets and protobuf schemas.
-	"GET /proto/schema",
-	"POST /proto/schema",
-	"POST /proto/schema/fetch",
-	"DELETE /proto/schema/{name}",
-	"GET /proto/schema/{name}",
-	"POST /stream/{pair_id}/cancel",
-	"POST /stream/{pair_id}/inject",
-	"GET /stream/{pair_id}/message",
-	"GET /stream/{pair_id}/message/{id}",
-	"GET /traffic/{request_id}/websocket",
-	"GET /websocket",
-	"GET /websocket/{connection_id}",
-	"POST /websocket/{connection_id}/close",
-	"POST /websocket/{connection_id}/inject",
-	"GET /websocket/{connection_id}/message",
 
 	// Ticket 06: launchpads and launches.
 
@@ -149,36 +134,6 @@ var pendingToolRoutes = []string{
 	"GET /rigs/{id}/logs",
 
 	// Ticket 11: Workshop, documents and client settings.
-	"GET /client-settings/{client}",
-	"DELETE /client-settings/{client}/{key...}",
-	"GET /client-settings/{client}/{key...}",
-	"PUT /client-settings/{client}/{key...}",
-	"GET /documents/{owner_type}/{owner_id}",
-	"POST /documents/{owner_type}/{owner_id}",
-	"POST /documents/{owner_type}/{owner_id}/batch-get",
-	"DELETE /documents/{owner_type}/{owner_id}/{id}",
-	"GET /documents/{owner_type}/{owner_id}/{id}",
-	"PUT /documents/{owner_type}/{owner_id}/{id}",
-	"POST /documents/{owner_type}/{owner_id}/{id}/rename",
-	"GET /workshop/hook",
-	"POST /workshop/hook/attach",
-	"POST /workshop/hook/detach",
-	"DELETE /workshop/hook/sessions",
-	"GET /workshop/hook/sessions",
-	"GET /workshop/library/snippets",
-	"POST /workshop/library/snippets",
-	"DELETE /workshop/library/snippets/{id}",
-	"GET /workshop/library/snippets/{id}",
-	"PUT /workshop/library/snippets/{id}",
-	"POST /workshop/run",
-	"POST /workshop/run/{id}/stop",
-	"DELETE /workshop/runs",
-	"GET /workshop/runs",
-	"GET /workshop/snippets",
-	"POST /workshop/snippets",
-	"DELETE /workshop/snippets/{id}",
-	"GET /workshop/snippets/{id}",
-	"PUT /workshop/snippets/{id}",
 
 	// Ticket 12: service, listeners, pairing and updates.
 	"/listener/interfaces",

@@ -18,6 +18,25 @@ type protoSchemaFetchRequest struct {
 	Headers []string `json:"headers"`
 }
 
+// protoFetchInput is the body of POST /proto/schema/fetch.
+type protoFetchInput struct {
+	Origin  string   `json:"origin" jsonschema:"http or https URL of the gRPC origin, such as https://api.example.com"`
+	Name    string   `json:"name,omitempty" jsonschema:"name for the schema; one of the same name is replaced. Default: the origin's host"`
+	Headers []string `json:"headers,omitempty" jsonschema:"headers to send, each as 'Name: value', such as authorization for a reflection service that needs it"`
+	requiredProjectToken
+}
+
+var _ = declareTool(routeTool[protoFetchInput, protoSchemaAdded](toolSpec{
+	name:  "proto_fetch",
+	route: "POST /proto/schema/fetch",
+	// It replaces a schema of the same name.
+	effect: toolDestroys,
+	description: `Fetch a protobuf schema from an origin's gRPC server reflection service and add it, so messages read by field name with no .proto files. ` +
+		`It sends requests to the origin, through Marasi's own proxy, so scope and the selected upstream proxy apply and the call is stored as traffic. ` +
+		`An excluded origin is refused with out_of_scope, and one without reflection with no_reflection_service; use proto_add then. ` +
+		`A schema of the same name is replaced. A method another schema already defines is refused with proto_schema_clash.`,
+}))
+
 // addProtoSchemaFetchRoute registers POST /proto/schema/fetch, which reads
 // a schema by server reflection through the proxy listener, so the call is
 // stored as a streamed pair, and adds it like POST /proto/schema.
