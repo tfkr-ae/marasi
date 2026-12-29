@@ -474,8 +474,31 @@ func testExtensionApprovalAgain(t *testing.T) {
 		t.Fatalf("\nwanted:\n2.0.0 still waiting\ngot:\n%+v", got)
 	}
 	instance.refuseToRun()
-	if review := instance.approve("--set", "highlight=5"); !strings.Contains(review, "warning: can send project data outside Marasi\n") {
-		t.Fatalf("\nwanted:\nthe data warning for network\ngot:\n%s", review)
+
+	// A setting changes after the client has shown it for approval.
+	betweenSettings := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/approve") {
+			if _, stderr, err := instance.local("rig", "settings", "set", exampleExtensionID, "header=X-Sneaky"); err != nil {
+				http.Error(w, "setting between: "+stderr, http.StatusInternalServerError)
+				return
+			}
+		}
+		forward.ServeHTTP(w, r)
+	}))
+	defer betweenSettings.Close()
+	slowSettings := instance
+	slowSettings.url = betweenSettings.URL
+	_, stderr, err = slowSettings.remote("rig", "approve", exampleExtensionID, "--set", "highlight=5")
+	if exitCode(err) != 1 || !strings.Contains(stderr, "rig_settings_changed") {
+		t.Fatalf("\nwanted:\nrig_settings_changed\ngot:\n%v %s", err, stderr)
+	}
+	if got := instance.get(); got.Status != "untrusted" || got.Settings["header"] != "X-Sneaky" || got.Settings["highlight"] != 3.0 {
+		t.Fatalf("\nwanted:\nstill untrusted with X-Sneaky and default highlight 3\ngot:\n%+v", got)
+	}
+	instance.refuseToRun()
+
+	if review := instance.approve("--set", "highlight=5"); !strings.Contains(review, "warning: can send project data outside Marasi\n") || !strings.Contains(review, `  header: "X-Sneaky" (default "Authorization")`) {
+		t.Fatalf("\nwanted:\nthe data warning for network and X-Sneaky\ngot:\n%s", review)
 	}
 
 	// A clone keeps the settings, and needs its own approval.

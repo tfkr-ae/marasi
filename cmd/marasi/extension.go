@@ -108,7 +108,8 @@ rig installation (GET /rigs/{uuid}).
 When the rig library has the same package, differs_from_library says
 whether its bytes differ from the project's copy, and library_version and
 library_digest name the library's. --json also has the current value of every
-setting; "rig settings get" prints them.
+setting and its settings_token precondition; "rig settings get" prints the
+settings.
 
 After a replacement, replaced_permissions lists what the last approved version
 that was replaced could do. It is absent when there is none.
@@ -249,10 +250,10 @@ project. --set KEY=VALUE changes one in the same request. If a value does not
 fit the setting, nothing is saved or approved.
 
 If the installed package changes in between, the approval is refused with
-rig_changed (409), and if another project opens, with project_changed
-(409). Nothing is approved then. A setting that another client changes in
-between is not refused, and the rig starts with the new value. With --json, only the approved
-installation is printed, including its digest and permissions.`,
+rig_changed (409), if a saved setting changes, with rig_settings_changed
+(409), and if another project opens, with project_changed (409). Nothing is
+approved or saved then. With --json, only the approved installation is printed,
+including its digest and permissions.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		// A clone of the project holds the same installation and digest with
@@ -283,9 +284,10 @@ installation is printed, including its digest and permissions.`,
 			}
 		}
 		payload, err := json.Marshal(struct {
-			Digest   string         `json:"digest"`
-			Settings map[string]any `json:"settings,omitempty"`
-		}{Digest: review.Digest, Settings: values})
+			Digest        string         `json:"digest"`
+			SettingsToken string         `json:"settings_token,omitempty"`
+			Settings      map[string]any `json:"settings,omitempty"`
+		}{Digest: review.Digest, SettingsToken: review.SettingsToken, Settings: values})
 		if err != nil {
 			return fmt.Errorf("encoding rig approval: %w", err)
 		}
@@ -311,11 +313,12 @@ installation is printed, including its digest and permissions.`,
 
 // extensionReview is what someone approving an installed rig is shown.
 type extensionReview struct {
-	PackageID   string                       `json:"package_id"`
-	Version     string                       `json:"version"`
-	Digest      string                       `json:"digest"`
-	Permissions []domain.ExtensionPermission `json:"permissions"`
-	settings    installedSettings
+	PackageID     string                       `json:"package_id"`
+	Version       string                       `json:"version"`
+	Digest        string                       `json:"digest"`
+	SettingsToken string                       `json:"settings_token"`
+	Permissions   []domain.ExtensionPermission `json:"permissions"`
+	settings      installedSettings
 }
 
 // readExtensionReview reads the installation at path, refusing one that has no
