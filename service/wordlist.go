@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"net/http"
@@ -27,6 +28,55 @@ type wordlistPreview struct {
 	Name  string   `json:"name"`
 	Items []string `json:"items"`
 }
+
+const wordlistsOnly = "changes only the machine's wordlists"
+
+var _ = declareTool(routeTool[noInput, wordlistList](toolSpec{
+	name:   "wordlist_list",
+	route:  "GET /wordlist",
+	effect: toolReads,
+	description: `List the wordlists Armory runs take payloads from, with each one's size in bytes. ` +
+		`Wordlists belong to the instance machine, not to the project, and a run refers to them by these names.`,
+}))
+
+var _ = declareTool(pathOrContentTool[wordlistList](toolSpec{
+	name:           "wordlist_add",
+	route:          "POST /wordlist",
+	effect:         toolDestroys, // path takes the file away from where it was
+	noProjectToken: wordlistsOnly,
+	description: `Add a wordlist of payloads for Armory runs, one payload per line, and return every wordlist. ` +
+		`Pass either path or name and content. path moves the file: it is gone from where it was, so copy it first if the original must stay, and the wordlist takes its file name. ` +
+		`content can be about 27 MiB at most, since the whole call is limited to that; for a larger file use path. ` +
+		`An existing wordlist is never replaced; remove it first with wordlist_remove.`,
+}))
+
+// wordlistRemoveInput is the path of DELETE /wordlist/{name}.
+type wordlistRemoveInput struct {
+	Name string `json:"name" jsonschema:"name of the wordlist, from wordlist_list"`
+}
+
+var _ = declareTool(routeTool[wordlistRemoveInput, wordlistList](toolSpec{
+	name:           "wordlist_remove",
+	route:          "DELETE /wordlist/{name}",
+	effect:         toolDestroys,
+	noProjectToken: wordlistsOnly,
+	description: `Delete a wordlist file from the instance machine for good, and return the wordlists that are left. ` +
+		`Every project on the machine shares it, and an Armory run that names it fails when started.`,
+}))
+
+// wordlistPreviewInput is the path and query of GET /wordlist/{name}.
+type wordlistPreviewInput struct {
+	Name  string `json:"name" jsonschema:"name of the wordlist, from wordlist_list"`
+	Limit int    `json:"limit,omitempty" jsonschema:"entries to return, 1 to 100; default 20"`
+}
+
+var _ = declareTool(routeTool[wordlistPreviewInput, wordlistPreview](toolSpec{
+	name:   "wordlist_preview",
+	route:  "GET /wordlist/{name}",
+	effect: toolReads,
+	description: `Read the first entries of a wordlist, to check that it holds the payloads you expect before an Armory run uses it. ` +
+		`It cannot read past the first 100.`,
+}))
 
 func addWordlistRoutes(mux *http.ServeMux, proxy *marasi.Proxy, events *eventBroadcaster) {
 	mux.HandleFunc("GET /wordlist", func(w http.ResponseWriter, r *http.Request) {
@@ -196,6 +246,39 @@ func parseAddRequest(r *http.Request) (path, name string, ok bool) {
 		return "", "", false
 	}
 	return request.Path, "", true
+}
+
+// pathOrContent is the input of a tool whose route reads its request with
+// parseAddRequest.
+type pathOrContent struct {
+	Path    string `json:"path,omitempty" jsonschema:"absolute path of a file on the instance machine, which is moved, not copied; leave out name and content"`
+	Name    string `json:"name,omitempty" in:"query" jsonschema:"file name to store content under, with no folder; needs content"`
+	Content []byte `json:"content,omitempty" in:"tool" jsonschema:"the file's bytes in base64, never plain text; needs name"`
+}
+
+// pathOrContentTool returns a tool that adds a file through a route that
+// reads its request with parseAddRequest: a path in a JSON body, or a name in
+// the query with the contents as the raw body. Out is the type the route
+// answers with.
+func pathOrContentTool[Out any](spec toolSpec) *mcpTool {
+	return customTool(spec, func(ctx context.Context, call *toolCall, in pathOrContent) (Out, error) {
+		var none Out
+		_, hasPath := call.arguments["path"]
+		_, hasName := call.arguments["name"]
+		hasContent := in.Content != nil // an empty file is content, null is not
+		if hasPath == hasName || hasName != hasContent {
+			return none, refuseTool("invalid_arguments", "pass either path, or both name and content")
+		}
+		request, err := call.request()
+		if err != nil {
+			return none, err
+		}
+		if hasContent {
+			request.body = in.Content
+			request.header.Set("Content-Type", "application/octet-stream")
+		}
+		return sendToolRequest[Out](ctx, call, request)
+	})
 }
 
 func wordlistProvider(proxy *marasi.Proxy) (wordlist.Provider, bool) {

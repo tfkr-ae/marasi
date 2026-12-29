@@ -23,6 +23,15 @@ type dashboardCounts struct {
 	ProjectBytes *int64 `json:"project_bytes"`
 }
 
+var _ = declareTool(routeTool[struct{ optionalProjectToken }, dashboardCounts](toolSpec{
+	name:   "dashboard",
+	route:  "GET /dashboard",
+	effect: toolReads,
+	description: `Count what the open project holds: captured pairs, notes, launchpads and intercepted pairs, and its size on disk in bytes. ` +
+		`It scans no traffic, so it is cheap to repeat. ` +
+		`While intercepted_count.complete is false, intercepted leaves out older pairs (see jobs_list). project_bytes is null when the size cannot be read.`,
+}))
+
 // projectFileSuffixes are the files one SQLite project takes on disk: the
 // project file, then its write-ahead log and shared-memory index.
 var projectFileSuffixes = []string{"", "-wal", "-shm"}

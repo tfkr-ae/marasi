@@ -757,6 +757,7 @@ func startServiceInstance(ctx context.Context, options serviceOptions, ready fun
 	// Drain proxy traffic alongside control requests, using the same grace period.
 	// Deferred cleanup joins this callback before closing the project database.
 	server.RegisterOnShutdown(func() { _ = closeProxy() })
+	server.RegisterOnShutdown(serviceServer.EndEventWaits)
 	updatesDone := make(chan struct{})
 	go func() {
 		defer close(updatesDone)

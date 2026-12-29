@@ -43,6 +43,67 @@ type launchConnectionClosed struct {
 
 var errInvalidLaunchConnectionRequest = errors.New("invalid launch connection request")
 
+// launchpadConnectionOpenInput is the body of POST /launch/connection.
+type launchpadConnectionOpenInput struct {
+	launchTargetRequest
+	Protocol string `json:"protocol,omitempty" enum:"h2" jsonschema:"h2 negotiates HTTP/2 now, for normal HTTP/2 launches only; leave out for a plain TCP or TLS connection. Cannot be combined with alpn"`
+	Name     string `json:"name,omitempty" jsonschema:"name to recognise the connection by; default is its id"`
+	requiredProjectToken
+}
+
+var _ = declareTool(routeTool[launchpadConnectionOpenInput, launchConnectionRecord](toolSpec{
+	name:   "launchpad_connection_open",
+	route:  "POST /launch/connection",
+	effect: toolChanges,
+	description: `Open a launch connection: a live TCP, TLS or HTTP/2 connection to an origin that several launches reuse, for bugs that depend on one connection, such as request smuggling or connection state. ` +
+		`It connects now, through waypoints and the selected upstream proxy. Then pass its id as connection_id to launchpad_launch, from any launchpad. ` +
+		`It carries one launch at a time (connection_busy), never reconnects once closed (connection_closed), and closes when a launch on it is cancelled, the upstream proxy changes or another project opens. ` +
+		`Without protocol it takes raw launches and normal HTTP/1.1 ones; if you gave alpn and the origin chose anything but HTTP/1.x, only raw ones. ` +
+		`For hand-written HTTP/2 frames give alpn ['h2'], not protocol h2, which writes the frames itself and refuses raw launches. negotiated_alpn is what the origin chose from alpn, empty for none. Close it with launchpad_connection_close when you are done.`,
+}))
+
+// launchpadConnectionListInput is the input of launchpad_connection_list.
+type launchpadConnectionListInput struct {
+	optionalProjectToken
+}
+
+var _ = declareTool(routeTool[launchpadConnectionListInput, launchConnectionList](toolSpec{
+	name:   "launchpad_connection_list",
+	route:  "GET /launch/connection",
+	effect: toolReads,
+	description: `List open launch connections, the live origin connections that launches can reuse, oldest first. ` +
+		`They belong to the open project and not to one launchpad. Closed ones are left out; read those with launchpad_connection_get.`,
+}))
+
+// launchpadConnectionGetInput is the path of GET /launch/connection/{id}.
+type launchpadConnectionGetInput struct {
+	ID uuid.UUID `json:"id" jsonschema:"id of the launch connection, from launchpad_connection_open or launchpad_connection_list"`
+	optionalProjectToken
+}
+
+var _ = declareTool(routeTool[launchpadConnectionGetInput, launchConnectionRecord](toolSpec{
+	name:   "launchpad_connection_get",
+	route:  "GET /launch/connection/{id}",
+	effect: toolReads,
+	description: `Read one launch connection, open or recently closed, for example to see whether the origin closed it after a launch. ` +
+		`When state is closed, reason is user, origin_closed, route_swapped (the upstream proxy changed), cancelled (a launch on it was cancelled) or interrupted (a project switch or service stop).`,
+}))
+
+// launchpadConnectionCloseInput is the path of
+// POST /launch/connection/{id}/close.
+type launchpadConnectionCloseInput struct {
+	ID uuid.UUID `json:"id" jsonschema:"id of the launch connection, from launchpad_connection_open or launchpad_connection_list"`
+	requiredProjectToken
+}
+
+var _ = declareTool(routeTool[launchpadConnectionCloseInput, launchConnectionRecord](toolSpec{
+	name:   "launchpad_connection_close",
+	route:  "POST /launch/connection/{id}/close",
+	effect: toolDestroys,
+	description: `Close an open launch connection. It cannot be reopened, so open another to continue. ` +
+		`One that is already closed is refused with connection_closed, and the refusal holds its record.`,
+}))
+
 func addLaunchConnectionRoutes(raw *http.ServeMux, projects *ProjectLifecycle, runID func() string, proxy *marasi.Proxy) {
 	raw.HandleFunc("POST /launch/connection", func(w http.ResponseWriter, r *http.Request) {
 		if !checkOpenProjectToken(projects, runID, w, r) {

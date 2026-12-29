@@ -52,6 +52,119 @@ type extensionSecretDeletedResponse struct {
 	Key       string `json:"key"`
 }
 
+// rigPackageInput is the path of a route about one package ID.
+type rigPackageInput struct {
+	Author string `json:"author" jsonschema:"the part of the package ID before the slash: tfkr in tfkr/archive"`
+	Slug   string `json:"slug" jsonschema:"the part of the package ID after the slash: archive in tfkr/archive"`
+}
+
+const machineLibraryOnly = "changes only the machine's rig library"
+
+var _ = declareTool(routeTool[noInput, extensionLibraryListResponse](toolSpec{
+	name:   "rig_library_list",
+	route:  "GET /rigs/library",
+	effect: toolReads,
+	description: `List the rig library: the rig packages kept on the instance machine for all its projects, and whether each is added to new projects. ` +
+		`Install one into the open project with rig_install and its package_id. For the rigs in the open project use rig_list.`,
+}))
+
+type rigLibraryAddInput struct {
+	Archive        base64Content `json:"archive,omitempty" in:"tool" jsonschema:"a .marasi-rig package archive in base64"`
+	InstallationID *uuid.UUID    `json:"installation_id,omitempty" jsonschema:"installation id of a rig in the open project to copy, from rig_list"`
+	RigToken       string        `json:"rig_token,omitempty" jsonschema:"with installation_id: rig_token from rig_get; fails with rig_changed if the rig has changed since"`
+	ProjectToken   string        `json:"project_token,omitempty" jsonschema:"with installation_id: project_token from service_status; fails with project_changed if another project is open"`
+}
+
+var _ = declareTool(customTool(toolSpec{
+	name:           "rig_library_add",
+	route:          "POST /rigs/library",
+	effect:         toolDestroys, // it replaces the version that was there
+	noProjectToken: machineLibraryOnly,
+	description: `Add a package to the rig library on the instance machine, from an archive or from a rig installed in the open project. Pass either archive or installation_id. ` +
+		`Only the package is copied, never the rig's documents, settings or secrets. The library holds one version of each package, so this replaces the one there, even a higher one. ` +
+		`It installs nothing, and projects that use the package keep their copy.`,
+}, func(ctx context.Context, call *toolCall, input rigLibraryAddInput) (localstore.LibraryPackage, error) {
+	if (input.Archive == nil) == (input.InstallationID == nil) {
+		return localstore.LibraryPackage{}, refuseTool("invalid_arguments", "pass either archive or installation_id")
+	}
+	request, err := call.request()
+	if err != nil {
+		return localstore.LibraryPackage{}, err
+	}
+	if input.Archive != nil {
+		request.body = input.Archive
+		request.header.Set("Content-Type", "application/zip")
+	}
+	return sendToolRequest[localstore.LibraryPackage](ctx, call, request)
+}))
+
+var _ = declareTool(routeTool[rigPackageInput, localstore.LibraryPackage](toolSpec{
+	name:        "rig_library_get",
+	route:       "GET /rigs/library/{author}/{slug}",
+	effect:      toolReads,
+	description: `Read one package in the rig library: its version, digest, manifest with permissions and settings, exported hooks and routes, and whether new projects get it.`,
+}))
+
+var _ = declareTool(routeTool[rigPackageInput, extensionLibraryDeletedResponse](toolSpec{
+	name:           "rig_library_remove",
+	route:          "DELETE /rigs/library/{author}/{slug}",
+	effect:         toolDestroys,
+	noProjectToken: machineLibraryOnly,
+	description: `Remove a package from the rig library on the instance machine. New projects no longer get it, and projects that use it keep their own copy. ` +
+		`To uninstall a rig from the open project use rig_remove.`,
+}))
+
+type rigLibraryAutoIncludeInput struct {
+	rigPackageInput
+	AutoInclude bool `json:"auto_include" jsonschema:"true installs the package in every new project; false stops that"`
+}
+
+var _ = declareTool(routeTool[rigLibraryAutoIncludeInput, localstore.LibraryPackage](toolSpec{
+	name:           "rig_library_auto_include",
+	route:          "POST /rigs/library/{author}/{slug}/auto-include",
+	effect:         toolChanges,
+	noProjectToken: machineLibraryOnly,
+	description: `Set whether every new project starts with a rig library package installed. Existing projects do not change. ` +
+		`In a new project it runs at once when this version is already approved on the machine, and otherwise waits for rig_approve.`,
+}))
+
+var _ = declareTool(routeTool[rigPackageInput, extensionSecretListResponse](toolSpec{
+	name:   "rig_secret_list",
+	route:  "GET /rigs/library/{author}/{slug}/secrets",
+	effect: toolReads,
+	description: `List the keys of a rig's stored secrets, such as API keys, and when each was set. Values are never returned. ` +
+		`The keys a rig expects are in manifest.secrets of rig_get.`,
+}))
+
+type rigSecretInput struct {
+	rigPackageInput
+	Key string `json:"key" jsonschema:"key of the secret, such as API_KEY"`
+}
+
+type rigSecretSetInput struct {
+	rigSecretInput
+	Value string `json:"value" jsonschema:"the secret, 1 byte to 64 KiB; it cannot be read back"`
+}
+
+const machineSecretsOnly = "changes only the machine's rig secrets"
+
+var _ = declareTool(routeTool[rigSecretSetInput, localstore.ExtensionSecretMetadata](toolSpec{
+	name:           "rig_secret_set",
+	route:          "PUT /rigs/library/{author}/{slug}/secrets/{key}",
+	effect:         toolDestroys, // it replaces the value that was there
+	noProjectToken: machineSecretsOnly,
+	description: `Set or replace a rig's secret, such as an API key. It is stored on the instance machine under the package ID, so every project there that uses the rig shares it, and never in a project file. ` +
+		`The value passes through this conversation: for one you were not given, let the user run marasi rig secret set, which prompts for it. The package ID is not checked against the installed rigs or the library, so a misspelt one is stored where no rig reads it.`,
+}))
+
+var _ = declareTool(routeTool[rigSecretInput, extensionSecretDeletedResponse](toolSpec{
+	name:           "rig_secret_remove",
+	route:          "DELETE /rigs/library/{author}/{slug}/secrets/{key}",
+	effect:         toolDestroys,
+	noProjectToken: machineSecretsOnly,
+	description:    `Delete a rig's secret from the instance machine, for every project that uses the rig. It works even after the rig is uninstalled.`,
+}))
+
 var errInvalidExtensionLibraryRequest = errors.New("invalid extension library request")
 
 // addExtensionLibraryRoutes registers the machine-local Extension library and

@@ -69,7 +69,12 @@ type checkpointTrailerItem struct {
 }
 
 type checkpointList struct {
-	Items              []any                         `json:"items"`
+	Items []any `json:"items"`
+	checkpointState
+}
+
+// checkpointState is the switches and the script's state in a Checkpoint list.
+type checkpointState struct {
 	Intercept          bool                          `json:"intercept"`
 	WebsocketIntercept bool                          `json:"websocket_intercept"`
 	StreamIntercept    bool                          `json:"stream_intercept"`
@@ -125,6 +130,213 @@ type checkpointFlags struct {
 }
 
 var errInvalidCheckpointRequest = errors.New("invalid checkpoint request")
+
+var _ = typeSchema[domain.CheckpointScriptStatus](enumSchema(
+	domain.CheckpointScriptStatusReady, domain.CheckpointScriptStatusUntrusted, domain.CheckpointScriptStatusError,
+))
+
+// checkpointItemOutput is any of the held items, for a tool's output schema:
+// one object whose type says which of the optional fields it has. A union of
+// the item types would say more, but many clients render one as unknown.
+type checkpointItemOutput struct {
+	ID            uuid.UUID      `json:"id"`
+	Type          string         `json:"type" jsonschema:"request, response, websocket, stream or trailer"`
+	InterceptedAt time.Time      `json:"intercepted_at"`
+	Raw           []byte         `json:"raw,omitempty" jsonschema:"request, response and trailer: the whole message or trailer block, base64"`
+	Payload       []byte         `json:"payload,omitempty" jsonschema:"websocket and stream: the message, base64"`
+	Direction     string         `json:"direction,omitempty" jsonschema:"websocket, stream and trailer: which way it travels"`
+	Metadata      map[string]any `json:"metadata,omitempty" jsonschema:"websocket, stream and trailer"`
+	Compressed    bool           `json:"compressed,omitempty" jsonschema:"websocket and stream: whether it was compressed on the wire; payload is decompressed"`
+	Opcode        int            `json:"opcode,omitempty" jsonschema:"websocket: 1 is text, 2 is binary"`
+	FrameCount    int            `json:"frame_count,omitempty" jsonschema:"websocket"`
+	ConnectionID  uuid.UUID      `json:"connection_id,omitempty" jsonschema:"websocket"`
+	RequestID     uuid.UUID      `json:"request_id,omitempty" jsonschema:"websocket: id of the upgrade request's pair"`
+	PairID        uuid.UUID      `json:"pair_id,omitempty" jsonschema:"stream and trailer: id of the streamed pair"`
+	Framing       string         `json:"framing,omitempty" jsonschema:"stream and trailer: such as grpc or sse"`
+	Text          *string        `json:"text,omitempty" jsonschema:"stream: the message as editable text; null when it has no text form"`
+	Form          *string        `json:"form,omitempty" jsonschema:"stream: form of a protobuf message's text, named or protoscope; null for other text"`
+	Flags         *uint8         `json:"flags,omitempty" jsonschema:"stream: flags of the message's envelope; null when it has none"`
+}
+
+// checkpointListOutput is checkpointList for a tool's output schema.
+type checkpointListOutput struct {
+	Items []checkpointItemOutput `json:"items"`
+	checkpointState
+}
+
+type checkpointListInput struct {
+	Kind string `json:"kind,omitempty" enum:"http,websocket,stream,trailer" jsonschema:"list only these items; http is requests and responses"`
+	optionalProjectToken
+}
+
+type checkpointGetInput struct {
+	ID   uuid.UUID `json:"id" jsonschema:"id of the held item, from checkpoint_list"`
+	Form string    `json:"form,omitempty" enum:"named,protoscope" jsonschema:"form of a protobuf stream message's text; default named when a schema matches, otherwise protoscope"`
+	optionalProjectToken
+}
+
+type checkpointForwardInput struct {
+	ID                uuid.UUID `json:"id" jsonschema:"id of the held item, from checkpoint_list"`
+	Raw               string    `json:"raw,omitempty" jsonschema:"request, response or trailer item: the edited whole message or trailer block, base64"`
+	InterceptResponse bool      `json:"intercept_response,omitempty" jsonschema:"request item: true also holds its response"`
+	Payload           string    `json:"payload,omitempty" jsonschema:"websocket or stream item: the edited message, base64"`
+	Opcode            int       `json:"opcode,omitempty" jsonschema:"websocket item: new opcode, 0 to 15; 1 is text, 2 is binary"`
+	Text              string    `json:"text,omitempty" jsonschema:"stream item: the edited text, in the form checkpoint_get shows; not together with payload"`
+	Form              string    `json:"form,omitempty" enum:"named,protoscope" jsonschema:"stream item: the form text is in, when it is not the one checkpoint_get shows by default; needs text"`
+	requiredProjectToken
+}
+
+type checkpointDropInput struct {
+	ID uuid.UUID `json:"id" jsonschema:"id of the held item, from checkpoint_list"`
+	requiredProjectToken
+}
+
+type checkpointBulkInput struct {
+	IDs []uuid.UUID `json:"ids" jsonschema:"ids of held items, from checkpoint_list; at least one"`
+	requiredProjectToken
+}
+
+type checkpointInterceptInput struct {
+	Intercept bool `json:"intercept" jsonschema:"true holds every in-scope request and response; false stops holding new ones"`
+	requiredProjectToken
+}
+
+type checkpointWebSocketInterceptInput struct {
+	WebsocketIntercept bool `json:"websocket_intercept" jsonschema:"true holds every in-scope WebSocket message; false stops holding new ones"`
+	requiredProjectToken
+}
+
+type checkpointStreamInterceptInput struct {
+	StreamIntercept bool `json:"stream_intercept" jsonschema:"true holds every in-scope stream message and trailer block; false stops holding new ones"`
+	requiredProjectToken
+}
+
+type checkpointScriptUpdateInput struct {
+	LuaContent string `json:"lua_content" jsonschema:"the whole new Lua script"`
+	requiredProjectToken
+}
+
+type checkpointEnableInput struct {
+	Enabled bool `json:"enabled" jsonschema:"true lets Checkpoint hold traffic; false makes it hold nothing"`
+	requiredProjectToken
+}
+
+// checkpointHoldHelp is the safety rule of every tool that starts holding
+// traffic.
+const checkpointHoldHelp = `A held item blocks its client until you resolve it with checkpoint_forward or checkpoint_drop, so resolve every item you hold, and restore the switch when you are done. Switching off leaves held items held. The switch holds nothing while enabled is false, see checkpoint_enable.`
+
+var _ = declareTool(routeTool[checkpointListInput, checkpointListOutput](toolSpec{
+	name:   "checkpoint_list",
+	route:  "GET /checkpoint",
+	effect: toolReads,
+	description: `List the traffic held in Checkpoint: intercepted requests, responses, WebSocket messages, stream messages and trailers that wait to be forwarded or dropped, with their content, and which intercept switches are on. ` +
+		`Every held item blocks its client, and a project switch waits for it.`,
+}))
+
+var _ = declareTool(routeTool[checkpointGetInput, checkpointItemOutput](toolSpec{
+	name:   "checkpoint_get",
+	route:  "GET /checkpoint/{id}",
+	effect: toolReads,
+	description: `Read one item held in Checkpoint, to inspect or edit it before checkpoint_forward. type says which fields it has. ` +
+		`raw is the whole HTTP message, base64; a streamed pair's request and response are held with an empty body, and its messages as items of their own. form named fails with no_protobuf_schema when no schema matches.`,
+}))
+
+var _ = declareTool(routeTool[checkpointForwardInput, checkpointListOutput](toolSpec{
+	name:   "checkpoint_forward",
+	route:  "POST /checkpoint/{id}/forward",
+	effect: toolDestroys, // the item is gone, and its traffic sent
+	description: `Forward one item held in Checkpoint to where it was going, edited or not. With no edit the original bytes are sent. ` +
+		`An edit replaces the whole message: decode raw from checkpoint_get, change it, and send all of it back as base64. Give only the fields for the item's type; any other is refused with invalid_checkpoint_request. ` +
+		`For a stream message prefer text, which Marasi encodes and frames for you. Returns the items still held. For several unedited items use checkpoint_bulk_forward.`,
+}))
+
+var _ = declareTool(routeTool[checkpointDropInput, checkpointListOutput](toolSpec{
+	name:   "checkpoint_drop",
+	route:  "POST /checkpoint/{id}/drop",
+	effect: toolDestroys,
+	description: `Drop one item held in Checkpoint, so it never reaches its destination. This cannot be undone. ` +
+		`A stream message whose direction declared a length cannot be dropped. Returns the items still held. For several use checkpoint_bulk_drop.`,
+}))
+
+var _ = declareTool(routeTool[checkpointBulkInput, checkpointBulkResult](toolSpec{
+	name:   "checkpoint_bulk_forward",
+	route:  "POST /checkpoint/forward",
+	effect: toolDestroys,
+	description: `Forward several items held in Checkpoint in one call, in the order given and unedited. ` +
+		`It succeeds even when some items do not: done counts those forwarded, gone those no longer held, and failed the rest, which are still held.`,
+}))
+
+var _ = declareTool(routeTool[checkpointBulkInput, checkpointBulkResult](toolSpec{
+	name:   "checkpoint_bulk_drop",
+	route:  "POST /checkpoint/drop",
+	effect: toolDestroys,
+	description: `Drop several items held in Checkpoint in one call, so none reaches its destination. This cannot be undone. ` +
+		`It succeeds even when some items do not: done counts those dropped, gone those no longer held, and failed the rest, which are still held.`,
+}))
+
+var _ = declareTool(routeTool[checkpointInterceptInput, checkpointListOutput](toolSpec{
+	name:   "checkpoint_intercept",
+	route:  "POST /checkpoint/intercept",
+	effect: toolChanges,
+	description: `Intercept HTTP traffic: switch on or off holding every request and response in Checkpoint, to inspect, edit or drop them in flight. ` +
+		checkpointHoldHelp + ` To hold only the response to one request, forward that request with intercept_response.`,
+}))
+
+var _ = declareTool(routeTool[checkpointWebSocketInterceptInput, checkpointListOutput](toolSpec{
+	name:        "checkpoint_websocket_intercept",
+	route:       "POST /checkpoint/websocket-intercept",
+	effect:      toolChanges,
+	description: `Intercept WebSocket messages: switch on or off holding every message in Checkpoint, in both directions, to inspect, edit or drop it in flight. ` + checkpointHoldHelp,
+}))
+
+var _ = declareTool(routeTool[checkpointStreamInterceptInput, checkpointListOutput](toolSpec{
+	name:   "checkpoint_stream_intercept",
+	route:  "POST /checkpoint/stream-intercept",
+	effect: toolChanges,
+	description: `Intercept gRPC, SSE and other stream messages: switch on or off holding each message and trailer block of a streamed pair in Checkpoint. ` +
+		`While a message is held, the sender's later messages wait behind it, and the other direction keeps flowing. ` + checkpointHoldHelp,
+}))
+
+var _ = declareTool(routeTool[struct{ optionalProjectToken }, checkpointScriptResponse](toolSpec{
+	name:   "checkpoint_script_get",
+	route:  "GET /checkpoint/script",
+	effect: toolReads,
+	description: `Read the Checkpoint script of the open project: Lua that decides which traffic Checkpoint holds while the intercept switches are off, such as only POSTs to one path. ` +
+		`script_status is ready, untrusted_script (it came with the project and nobody approved it on this machine, so it does not run) or script_error, with the reason in script_error.`,
+}))
+
+var _ = declareTool(routeTool[checkpointScriptUpdateInput, checkpointScriptResponse](toolSpec{
+	name:   "checkpoint_script_update",
+	route:  "PUT /checkpoint/script",
+	effect: toolDestroys,
+	description: `Replace the Checkpoint script of the open project, to hold only traffic that matches a condition instead of all of it. ` +
+		`Send the whole script; start from checkpoint_script_get. It defines interceptRequest(request), interceptResponse(response), interceptWebSocketMessage(message) and interceptStreamMessage(message), and each returns true to hold. ` +
+		`It can only read the traffic. The script is trusted on this machine and runs at once; one that does not load is refused with lua_error, and the old one stays. ` +
+		`Resolve every item it holds with checkpoint_forward or checkpoint_drop.`,
+}))
+
+var _ = declareTool(routeTool[struct{ requiredProjectToken }, checkpointScriptResponse](toolSpec{
+	name:   "checkpoint_script_approve",
+	route:  "POST /checkpoint/script/approve",
+	effect: toolChanges,
+	description: `Approve the Checkpoint script that came with the open project, so it runs on this machine. Needed only while script_status is untrusted_script. ` +
+		`Read it with checkpoint_script_get first, and approve only a script you understand. If it does not load, the call still succeeds with script_status script_error.`,
+}))
+
+var _ = declareTool(routeTool[struct{ requiredProjectToken }, checkpointScriptResponse](toolSpec{
+	name:        "checkpoint_script_reset",
+	route:       "POST /checkpoint/script/reset",
+	effect:      toolDestroys,
+	description: `Reset the Checkpoint script of the open project to the default, which holds nothing. The current script is lost; read it with checkpoint_script_get first to keep it.`,
+}))
+
+var _ = declareTool(routeTool[checkpointEnableInput, checkpointScriptResponse](toolSpec{
+	name:   "checkpoint_enable",
+	route:  "POST /checkpoint/enable",
+	effect: toolChanges,
+	description: `Switch Checkpoint on or off for the open project. While it is off, nothing new is held: neither the script nor the intercept switches take effect, though both are kept. ` +
+		`On by default, and on alone it holds only what the script asks for; to hold all traffic use checkpoint_intercept, checkpoint_websocket_intercept or checkpoint_stream_intercept. Items already held stay held.`,
+}))
 
 func addCheckpointRoutes(mux routeMux, projectRoutes routeMux, projects *ProjectLifecycle, runID func() string, proxy *marasi.Proxy, events *eventBroadcaster, localStore *localStoreHandle) {
 	handle := func(pattern string, handler func(http.ResponseWriter, *http.Request)) {
@@ -540,15 +752,14 @@ func getCheckpointList(proxy *marasi.Proxy, kind string) checkpointList {
 		scriptStatus = snap.ScriptStatus
 		scriptError = snap.ScriptError
 	}
-	return checkpointList{
-		Items:              items,
+	return checkpointList{Items: items, checkpointState: checkpointState{
 		Intercept:          proxy.GetIntercept(),
 		WebsocketIntercept: proxy.GetWebSocketIntercept(),
 		StreamIntercept:    proxy.GetStreamIntercept(),
 		Enabled:            enabled,
 		ScriptStatus:       scriptStatus,
 		ScriptError:        scriptError,
-	}
+	}}
 }
 
 func checkpointItemFromDomain(item domain.CheckpointItem) any {

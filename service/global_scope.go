@@ -27,6 +27,8 @@ var errGlobalScopeRuleNotFound = errors.New("global scope rule not found")
 // other needs (CODING_STANDARDS.md "Release before waiting"): the config is
 // written under the config lock, which is then released, and the open
 // project's copies are brought up to date as admitted project work (apply).
+// A tool's change is one step, so that a project switch cannot land inside it
+// (toolAdmission).
 type globalScope struct {
 	configDir string
 	// rules are the globals as last read, which decide whether a copy is
@@ -56,6 +58,66 @@ func (g *globalScope) withConfig(ctx context.Context, operation func(*marasi.Con
 		g.remember(cfg.GlobalScopeRules)
 		return operation(cfg)
 	})
+}
+
+// change is withConfig for a change of the globals. A tool's is admitted as
+// project work once it holds the config, and stays so until the caller
+// releases admission. It never waits for one while holding the other: when a
+// project switch is under way it gives up the config until the switch ends.
+func (g *globalScope) change(ctx context.Context, admission *toolAdmission, operation func(*marasi.Config) error) error {
+	for {
+		var switching <-chan struct{}
+		err := g.withConfig(ctx, func(cfg *marasi.Config) error {
+			var err error
+			if switching, err = admission.try(); switching != nil || err != nil {
+				return err
+			}
+			return operation(cfg)
+		})
+		if switching == nil || err != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-switching:
+		}
+	}
+}
+
+// toolAdmission admits one tool call's change of the globals and checks its
+// project token under the same admission. It is nil for any other client,
+// whose token these routes have never read.
+type toolAdmission struct {
+	projects *ProjectLifecycle
+	runID    func() string
+	request  *http.Request
+	release  func() // nil until admitted
+}
+
+// try admits the call, unless a project switch is under way: then it returns
+// a channel that closes when that may have changed.
+func (a *toolAdmission) try() (switching <-chan struct{}, err error) {
+	if a == nil {
+		return nil, nil
+	}
+	release, generation, switching, err := a.projects.gate.tryAdmit(false)
+	if release == nil {
+		return switching, err
+	}
+	if !checkProjectToken(a.request, resolveRunID(a.runID), generation) {
+		release()
+		return nil, errProjectTokenChanged
+	}
+	a.release = release
+	return nil, nil
+}
+
+// end releases the admission, if there is one.
+func (a *toolAdmission) end() {
+	if a != nil && a.release != nil {
+		a.release()
+	}
 }
 
 // save writes rules to cfg and remembers them, so the scope.updated that
@@ -157,22 +219,22 @@ func (g *globalScope) List(ctx context.Context) ([]marasi.GlobalScopeRuleConfig,
 }
 
 // Add stores rule as a new global with a random id.
-func (g *globalScope) Add(ctx context.Context, rule domain.ScopeRule) (marasi.GlobalScopeRuleConfig, error) {
+func (g *globalScope) Add(ctx context.Context, admission *toolAdmission, rule domain.ScopeRule) (marasi.GlobalScopeRuleConfig, error) {
 	rule.Owner, rule.OwnerID = domain.ScopeOwnedByGlobal, uuid.NewString()
 	if err := scope.Validate(rule); err != nil {
 		return marasi.GlobalScopeRuleConfig{}, err
 	}
 	entry := marasi.GlobalScopeRuleFromRule(rule)
-	err := g.withConfig(ctx, func(cfg *marasi.Config) error {
+	err := g.change(ctx, admission, func(cfg *marasi.Config) error {
 		return g.save(cfg, append(slices.Clone(cfg.GlobalScopeRules), entry))
 	})
 	return entry, err
 }
 
 // Update changes the global of id.
-func (g *globalScope) Update(ctx context.Context, id string, change scope.RuleChange) (marasi.GlobalScopeRuleConfig, error) {
+func (g *globalScope) Update(ctx context.Context, admission *toolAdmission, id string, change scope.RuleChange) (marasi.GlobalScopeRuleConfig, error) {
 	var entry marasi.GlobalScopeRuleConfig
-	err := g.withConfig(ctx, func(cfg *marasi.Config) error {
+	err := g.change(ctx, admission, func(cfg *marasi.Config) error {
 		i := marasi.GlobalScopeRuleIndex(cfg.GlobalScopeRules, id)
 		if i < 0 {
 			return errGlobalScopeRuleNotFound
@@ -191,9 +253,9 @@ func (g *globalScope) Update(ctx context.Context, id string, change scope.RuleCh
 
 // Remove deletes the global of id. Copies in other projects stay, and are
 // orphaned there.
-func (g *globalScope) Remove(ctx context.Context, id string) (marasi.GlobalScopeRuleConfig, error) {
+func (g *globalScope) Remove(ctx context.Context, admission *toolAdmission, id string) (marasi.GlobalScopeRuleConfig, error) {
 	var entry marasi.GlobalScopeRuleConfig
-	err := g.withConfig(ctx, func(cfg *marasi.Config) error {
+	err := g.change(ctx, admission, func(cfg *marasi.Config) error {
 		i := marasi.GlobalScopeRuleIndex(cfg.GlobalScopeRules, id)
 		if i < 0 {
 			return errGlobalScopeRuleNotFound
@@ -207,9 +269,9 @@ func (g *globalScope) Remove(ctx context.Context, id string) (marasi.GlobalScope
 // Reset restores every built-in to its shipped state and adds back the ones
 // deleted. The tester's own globals are left alone. It returns the globals
 // after the reset.
-func (g *globalScope) Reset(ctx context.Context) ([]marasi.GlobalScopeRuleConfig, error) {
+func (g *globalScope) Reset(ctx context.Context, admission *toolAdmission) ([]marasi.GlobalScopeRuleConfig, error) {
 	var rules []marasi.GlobalScopeRuleConfig
-	err := g.withConfig(ctx, func(cfg *marasi.Config) error {
+	err := g.change(ctx, admission, func(cfg *marasi.Config) error {
 		var given []string
 		rules, given = marasi.ResetBuiltinScopeRules(cfg.GlobalScopeRules, cfg.GivenBuiltinScopeRules)
 		if err := cfg.SaveBuiltinScopeRules(rules, given); err != nil {
@@ -242,12 +304,65 @@ func globalScopeRuleBodyFromConfig(entry marasi.GlobalScopeRuleConfig) globalSco
 	}
 }
 
+type globalScopeUpdateInput struct {
+	ID string `json:"id" jsonschema:"id of the global, from scope_global_list, or owner_id of its copy in scope_list"`
+	scopeRuleChangeInputs
+}
+
+type globalScopeRemoveInput struct {
+	ID string `json:"id" jsonschema:"id of the global, from scope_global_list, or owner_id of its copy in scope_list"`
+	requiredProjectToken
+}
+
+var _ = declareTool(routeTool[noInput, globalScopeListBody](toolSpec{
+	name:   "scope_global_list",
+	route:  "GET /scope/globals",
+	effect: toolReads,
+	description: `List the global scope rules of this machine, which every project opened here gets a copy of. builtin marks those Marasi ships, excludes for Chrome's background traffic. ` +
+		`Whether a copy is enabled is up to each project; scope_list shows the open project's copies.`,
+}))
+
+var _ = declareTool(routeTool[scopeRuleAddInput, globalScopeRuleBody](toolSpec{
+	name:   "scope_global_add",
+	route:  "POST /scope/globals",
+	effect: toolChanges,
+	description: `Add a global scope rule: a machine-wide include or exclude, such as for tracking noise, that every project gets. For the open project alone use scope_rule_add. ` +
+		scopePatternHelp +
+		`The open project gets its copy at once, and any other when it next opens.`,
+}))
+
+var _ = declareTool(routeTool[globalScopeUpdateInput, globalScopeRuleBody](toolSpec{
+	name:   "scope_global_update",
+	route:  "POST /scope/globals/{id}",
+	effect: toolDestroys,
+	description: `Change a global scope rule of this machine, for every project. Only the fields you give change; an empty pattern matches anything. ` +
+		scopePatternHelp +
+		`enabled only decides how a project that lacks the global first gets its copy: to enable or disable the open project's copy, use scope_rule_update.`,
+}))
+
+var _ = declareTool(routeTool[globalScopeRemoveInput, globalScopeRuleBody](toolSpec{
+	name:   "scope_global_remove",
+	route:  "DELETE /scope/globals/{id}",
+	effect: toolDestroys,
+	description: `Remove a global scope rule from this machine, and its copy from the open project. Returns the removed global. ` +
+		`Copies in other projects stay and show as orphaned there, where scope_rule_remove removes them. A built-in stays removed until scope_global_reset.`,
+}))
+
+var _ = declareTool(routeTool[struct{ requiredProjectToken }, globalScopeListBody](toolSpec{
+	name:   "scope_global_reset",
+	route:  "POST /scope/globals/reset",
+	effect: toolDestroys,
+	description: `Reset the built-in global scope rules of this machine to how Marasi ships them, and add back any that were removed. Globals someone added are left alone. ` +
+		`It undoes every change made to a built-in. The open project's copies keep their enabled state. Returns all globals.`,
+}))
+
 // addGlobalScopeRoutes registers the machine's global scope rules on mux,
 // unadmitted: a read or write of the config is not project work, and the
 // config lock may wait on another instance. A write then brings the open
 // project's copies up to date as admitted project work, after the lock is
-// released, so it never lands while a project is switching.
-func addGlobalScopeRoutes(mux *http.ServeMux, proxy *marasi.Proxy, projects *ProjectLifecycle) {
+// released, so it never lands while a project is switching. A tool's write is
+// admitted from the write of the config on (toolAdmission).
+func addGlobalScopeRoutes(mux *http.ServeMux, proxy *marasi.Proxy, projects *ProjectLifecycle, runID func() string) {
 	globals := func(w http.ResponseWriter, r *http.Request) (*globalScope, bool) {
 		if projects == nil || projects.globalScope == nil || projects.globalScope.configDir == "" {
 			writeScopeError(w, r, http.StatusNotFound, "not_found", "")
@@ -255,13 +370,27 @@ func addGlobalScopeRoutes(mux *http.ServeMux, proxy *marasi.Proxy, projects *Pro
 		}
 		return projects.globalScope, true
 	}
-	// apply brings the open project's copies of ids up to date.
-	apply := func(r *http.Request, g *globalScope, ids ...string) error {
-		release, _, err := projects.Admit(r.Context())
-		if err != nil {
-			return err
+	// changing is globals for a write. The caller ends the admission. A token
+	// that is already stale is refused here, before the wait for the config.
+	changing := func(w http.ResponseWriter, r *http.Request) (*globalScope, *toolAdmission, bool) {
+		g, ok := globals(w, r)
+		if !ok || !fromTool(r) {
+			return g, nil, ok
 		}
-		defer release()
+		if !checkOpenProjectToken(projects, runID, w, r) {
+			return nil, nil, false
+		}
+		return g, &toolAdmission{projects: projects, runID: runID, request: r}, true
+	}
+	// apply brings the open project's copies of ids up to date.
+	apply := func(r *http.Request, g *globalScope, admission *toolAdmission, ids ...string) error {
+		if admission == nil {
+			release, _, err := projects.Admit(r.Context())
+			if err != nil {
+				return err
+			}
+			defer release()
+		}
 		var open *scope.Store
 		if proxy != nil {
 			open = proxy.Scope
@@ -288,13 +417,14 @@ func addGlobalScopeRoutes(mux *http.ServeMux, proxy *marasi.Proxy, projects *Pro
 			writeScopeError(w, r, http.StatusBadRequest, "invalid_scope_request", "")
 			return
 		}
-		g, ok := globals(w, r)
+		g, admission, ok := changing(w, r)
 		if !ok {
 			return
 		}
-		entry, err := g.Add(r.Context(), fields.draft())
+		defer admission.end()
+		entry, err := g.Add(r.Context(), admission, fields.draft())
 		if err == nil {
-			err = apply(r, g, entry.ID)
+			err = apply(r, g, admission, entry.ID)
 		}
 		if err != nil {
 			writeGlobalScopeError(w, r, err)
@@ -308,17 +438,18 @@ func addGlobalScopeRoutes(mux *http.ServeMux, proxy *marasi.Proxy, projects *Pro
 			writeScopeError(w, r, http.StatusBadRequest, "invalid_scope_request", "")
 			return
 		}
-		g, ok := globals(w, r)
+		g, admission, ok := changing(w, r)
 		if !ok {
 			return
 		}
-		rules, err := g.Reset(r.Context())
+		defer admission.end()
+		rules, err := g.Reset(r.Context(), admission)
 		if err == nil {
 			var ids []string
 			for _, builtin := range marasi.BuiltinScopeRules() {
 				ids = append(ids, builtin.ID)
 			}
-			err = apply(r, g, ids...)
+			err = apply(r, g, admission, ids...)
 		}
 		if err != nil {
 			writeGlobalScopeError(w, r, err)
@@ -333,13 +464,14 @@ func addGlobalScopeRoutes(mux *http.ServeMux, proxy *marasi.Proxy, projects *Pro
 			writeScopeError(w, r, http.StatusBadRequest, "invalid_scope_request", "")
 			return
 		}
-		g, ok := globals(w, r)
+		g, admission, ok := changing(w, r)
 		if !ok {
 			return
 		}
-		entry, err := g.Update(r.Context(), r.PathValue("id"), fields.change())
+		defer admission.end()
+		entry, err := g.Update(r.Context(), admission, r.PathValue("id"), fields.change())
 		if err == nil {
-			err = apply(r, g, entry.ID)
+			err = apply(r, g, admission, entry.ID)
 		}
 		if err != nil {
 			writeGlobalScopeError(w, r, err)
@@ -353,13 +485,14 @@ func addGlobalScopeRoutes(mux *http.ServeMux, proxy *marasi.Proxy, projects *Pro
 			writeScopeError(w, r, http.StatusBadRequest, "invalid_scope_request", "")
 			return
 		}
-		g, ok := globals(w, r)
+		g, admission, ok := changing(w, r)
 		if !ok {
 			return
 		}
-		entry, err := g.Remove(r.Context(), r.PathValue("id"))
+		defer admission.end()
+		entry, err := g.Remove(r.Context(), admission, r.PathValue("id"))
 		if err == nil {
-			err = apply(r, g, entry.ID)
+			err = apply(r, g, admission, entry.ID)
 		}
 		if err != nil {
 			writeGlobalScopeError(w, r, err)
@@ -388,6 +521,10 @@ func writeGlobalScopeRuleList(w http.ResponseWriter, r *http.Request, rules []ma
 }
 
 func writeGlobalScopeError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, errProjectTokenChanged) {
+		writeProjectChanged(w, r)
+		return
+	}
 	if errors.Is(err, errGlobalScopeRuleNotFound) {
 		writeScopeError(w, r, http.StatusNotFound, "global_scope_rule_not_found", "")
 		return

@@ -16,21 +16,27 @@ The template is a Go template, so these characters are escaped: `\` as `\\`, `@`
 
 A payload position is `@@fallback@@`, optionally followed by functions applied in order: `@@x@@.urlencode()`. The functions are `upper`, `lower`, `reverse`, `trim`, `base64`, `hex`, `sha256`, `urlencode`, `pathescape` and `raw`.
 
-A template whose request line ends `HTTP/2` is sent over HTTP/2. On HTTP/1.1 every request's `Content-Length` is set to its body's length. On HTTP/2 a template whose fallback has a single `content-length` equal to its body's byte length (with no `transfer-encoding` and no payload position on that line) updates that value in place for each request; any other HTTP/2 head is sent as typed.
+A template whose request line ends `HTTP/2` is sent over HTTP/2.
+
+<!-- shared: armory-length -->
+On HTTP/1.1 every request's `Content-Length` is set to its body's length. On HTTP/2 a template whose fallback has a single `content-length` equal to its body's byte length (with no `transfer-encoding` and no payload position on that line) updates that value in place for each request; any other HTTP/2 head is sent as typed.
+<!-- /shared -->
 
 ## Fuzz a gRPC, gRPC-Web or Connect call
 
-`template create --from-pair` on a captured call builds a **message-form body** with the call's framing. To write one by hand, pass `--framing grpc`, `grpc-web` or `connect`. The body is each request message under a separator line:
+`template create --from-pair` on a captured call builds a **message-form body** with the call's framing. To write one by hand, pass `--framing grpc`, `grpc-web` or `connect`. For byte-level fuzzing, add `--form protoscope` to `--from-pair`. `marasi skill streams` says how to add the schema the named form needs. The body is each request message under a separator line:
 
-- `--- message named ---` then the message in protobuf named form, such as `name: "@@x@@"`. It is encoded against the schema for the method in each request's rendered path, so a request whose method no schema defines fails (see `marasi skill streams` to add one).
-- `--- message ---` then the message in protoscope text, such as `1:LEN {"@@x@@"}`. Use `--form protoscope` with `--from-pair` for byte-level fuzzing.
+<!-- shared: message-form -->
+- `--- message named ---` then the message in protobuf named form, such as `name: "@@x@@"`. It is encoded against the schema for the method in each request's rendered path, so a request whose method no schema defines fails.
+- `--- message ---` then the message in protoscope text, such as `1:LEN {"@@x@@"}`.
 - `compressed` in the separator (`--- message compressed ---`) compresses that message with the head's `grpc-encoding`, gzip or deflate.
 
-Every request re-encodes each message and builds a fresh envelope, so a payload of any length stays well formed. The head must name the framing: `content-type: application/grpc` on an `HTTP/2` head for gRPC; `application/grpc-web` (or `-text`, base64 encoded) on HTTP/1.1 for gRPC-Web; `application/connect+proto` for Connect streaming; `application/proto` or `application/json` with exactly one separator for Connect unary.
+Every request re-encodes each message and builds a fresh envelope, so a payload of any length stays well formed. The head must name the framing: `content-type: application/grpc` on an `HTTP/2` head for gRPC; `application/grpc-web` (or `application/grpc-web-text`, base64 encoded) on HTTP/1.1 for gRPC-Web; `application/connect+proto` for Connect streaming; `application/proto` or `application/json` with exactly one separator for Connect unary.
 
 A position inside a quoted string is escaped as that string's syntax, so quotes, backslashes and any bytes arrive as exactly the payload. End its functions with `raw` (`@@x@@.raw()`) to insert the payload as written, for example to add a field. A position elsewhere, such as a bare number, goes in as written.
 
 Saving refuses a template whose content type does not name its framing, a position that opens inside a string and closes outside it, or a message that does not encode with its fallback payloads; the error names the line and column.
+<!-- /shared -->
 
 ## Run it
 

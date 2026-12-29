@@ -133,6 +133,24 @@ func parseAllQuery(r *http.Request) (all, ok bool) {
 	return all, err == nil
 }
 
+// listenerInterfacesInput is the query of GET /listener/interfaces.
+type listenerInterfacesInput struct {
+	All bool `json:"all,omitempty" jsonschema:"true also lists link-local, multicast and unspecified addresses, and interfaces that are down"`
+}
+
+// listenerInterfaceList is the GET /listener/interfaces response.
+type listenerInterfaceList struct {
+	Items []ListenerInterface `json:"items"`
+}
+
+var _ = declareTool(routeTool[listenerInterfacesInput, listenerInterfaceList](toolSpec{
+	name:   "listener_interfaces",
+	route:  "GET /listener/interfaces",
+	effect: toolReads,
+	description: `List the IP addresses and network interfaces of the machine Marasi runs on, to choose the address of listener_start, listener_update or service_control_start, or to find its VPN or LAN IP. ` +
+		`On a remote instance they are that machine's, not yours. 0.0.0.0, which binds every IPv4 interface, is not listed.`,
+}))
+
 func (s *Server) serveListenerInterfaces(w http.ResponseWriter, r *http.Request) {
 	if !allowMethod(w, r, http.MethodGet) {
 		return
@@ -148,7 +166,5 @@ func (s *Server) serveListenerInterfaces(w http.ResponseWriter, r *http.Request)
 		writeListenerError(w, r, err)
 		return
 	}
-	writeJSON(w, r, http.StatusOK, struct {
-		Items []ListenerInterface `json:"items"`
-	}{Items: listenerInterfaces(hosts, all)})
+	writeJSON(w, r, http.StatusOK, listenerInterfaceList{Items: listenerInterfaces(hosts, all)})
 }

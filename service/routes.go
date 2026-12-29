@@ -56,6 +56,17 @@ func admitProjectWork(projects *ProjectLifecycle, runID func() string, w http.Re
 	return release, true
 }
 
+// admitToolWork is admitProjectWork for a tool call, and does nothing for any
+// other client. A route of the machine's own data that can also change the
+// open project uses it: such a route has never read the project token, and
+// other clients may send one and still count on that.
+func admitToolWork(projects *ProjectLifecycle, runID func() string, w http.ResponseWriter, r *http.Request) (func(), bool) {
+	if !fromTool(r) {
+		return func() {}, true
+	}
+	return admitProjectWork(projects, runID, w, r)
+}
+
 func (m admittingMux) HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request)) {
 	m.ServeMux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 		release, admitted := admitProjectWork(m.projects, m.runID, w, r)
@@ -68,13 +79,10 @@ func (m admittingMux) HandleFunc(pattern string, handler func(http.ResponseWrite
 }
 
 // addRoutes registers control and traffic routes on mux.
-func addRoutes(mux *http.ServeMux, projects *ProjectLifecycle, runID func() string, proxy *marasi.Proxy, chrome *Chrome, events *eventBroadcaster, localStore *localStoreHandle, status, restart http.HandlerFunc, stop func()) {
-	serviceMux := http.NewServeMux()
-	addServiceRoutes(serviceMux, status, restart, stop)
-	mux.Handle("/service/", http.StripPrefix("/service", serviceMux))
+func addRoutes(mux *http.ServeMux, projects *ProjectLifecycle, runID func() string, proxy *marasi.Proxy, chrome *Chrome, events *eventBroadcaster, localStore *localStoreHandle) {
 	projectRoutes := admittingMux{ServeMux: mux, projects: projects, runID: runID}
 	addScopeRoutes(projectRoutes, proxy)
-	addGlobalScopeRoutes(mux, proxy, projects)
+	addGlobalScopeRoutes(mux, proxy, projects, runID)
 	addCertificateRoutes(mux, proxy)
 	addTrafficRoutes(projectRoutes, proxy, events)
 	addTrafficBulkRoutes(projectRoutes, proxy, events)
@@ -112,6 +120,22 @@ func addRoutes(mux *http.ServeMux, projects *ProjectLifecycle, runID func() stri
 	addJobRoutes(projectRoutes, mux, projects, runID, events)
 }
 
+// serviceStopResponse is the POST /service/stop response.
+type serviceStopResponse struct {
+	Status string `json:"status" jsonschema:"shutdown_in_progress"`
+}
+
+var _ = declareTool(routeTool[noInput, serviceStopResponse](toolSpec{
+	name:           "service_stop",
+	route:          "POST /service/stop",
+	effect:         toolDestroys,
+	noProjectToken: instanceOnly,
+	description: `Stop this Marasi service instance: it closes the project, the proxy listener and the control listener, and the process ends. The project file stays on disk. ` +
+		`No tool can start it again: that takes marasi service start on the instance machine. Use it only when the user asks. ` +
+		`Items held in Checkpoint are dropped, running launches and Armory runs end, and the network address and control password are forgotten. ` +
+		`To run a newly installed update use service_restart; to stop only the capture of traffic use listener_stop.`,
+}))
+
 // addServiceRoutes registers the service status, restart, and stop routes.
 // They are not admitted: a restart releases the project itself (docs/adr/2026-10-18-restart-hands-over-and-rolls-back.md).
 func addServiceRoutes(mux *http.ServeMux, status, restart http.HandlerFunc, stop func()) {
@@ -120,7 +144,7 @@ func addServiceRoutes(mux *http.ServeMux, status, restart http.HandlerFunc, stop
 	mux.HandleFunc("POST /restart", restart)
 	mux.HandleFunc("POST /stop", func(w http.ResponseWriter, r *http.Request) {
 		stopOnce.Do(stop)
-		writeJSON(w, r, http.StatusAccepted, map[string]string{"status": "shutdown_in_progress"})
+		writeJSON(w, r, http.StatusAccepted, serviceStopResponse{Status: "shutdown_in_progress"})
 	})
 }
 

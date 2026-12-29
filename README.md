@@ -19,6 +19,7 @@ Marasi is an application security testing proxy for HTTP/1.1, HTTP/2, WebSockets
 - **Scope**: Include and exclude rules stored in the project, with a default policy and a switch (`scope`). Out-of-scope traffic reaches the origin untouched and is not stored.
 - **Routing and Chrome**: Scope checks (`scope`), host:port overrides (`waypoint`), HTTP/HTTPS/SOCKS5 upstream proxies (`upstream`), and managed Chrome profiles with optional CDP (`chrome`).
 - **Assessment and reporting**: Test cases, CVSS 3.1 findings, file artifacts, and template-based reports (`test-case`, `finding`, `artifact`, `report`).
+- **MCP server**: Every operation as a typed tool for coding agents, over stdio or HTTP (`mcp`).
 - **SQLite projects**: Self-contained `.marasi` files holding traffic and assessment data.
 
 ## Install
@@ -70,6 +71,8 @@ To let a coding agent use Marasi, export the skill file matching your installed 
 marasi skill > ~/.agents/skills/marasi/SKILL.md
 ```
 
+An agent can also connect over MCP, with or without a shell: see [MCP server](#mcp-server).
+
 ## Service instances and remote control
 
 `marasi service start` launches a background service instance that owns one open `.marasi` project. Use `--instance NAME` to run multiple instances against different projects, `marasi project open` to switch projects without restarting the proxy listener, and `marasi listener stop` to pause capture while keeping the instance available for inspection.
@@ -77,6 +80,47 @@ marasi skill > ~/.agents/skills/marasi/SKILL.md
 Locally, the CLI talks to an instance over a Unix-domain socket. To control an instance over the network or connect a GUI from another machine, expose the control listener with `--control-address HOST:PORT` (or `marasi service control start`), set a control password via `MARASI_PASSWORD`, and point the CLI at it with `--remote http://HOST:PORT`. Run `marasi service control pair` to print a QR code for pairing another device.
 
 Use `marasi events` to watch live activity from an instance (pass `--last-event-id` to replay recent events after a disconnect). Any client routed through the proxy can also open `http://marasi/cert` to download the CA certificate in DER format, or `http://marasi/view/<pair-id>` for a browser view of a stored response at its original URL without contacting the origin.
+
+## MCP server
+
+Every service instance serves MCP at `/mcp` on its control listener, with a tool for every operation, so an agent can use Marasi without a shell or the skill. Start an instance first; the server never starts one, because that means choosing a project.
+
+### On the same machine
+
+`marasi mcp` connects an agent to an instance over stdio. It needs no password:
+
+```sh
+claude mcp add marasi -- marasi mcp --instance default
+codex mcp add marasi -- marasi mcp --instance default
+```
+
+`claude mcp add` covers the current folder only; add `--scope user` for every project. The agent stays connected while the instance stops and starts. `claude mcp list` therefore shows the server as connected even when no instance runs; ask the agent for the service status to check the whole path.
+
+### Over the network
+
+Give the instance a fixed network address and a control password in the environment. Stopping an instance forgets both, so with these variables set, each `service start` brings back the address and password the agent has saved:
+
+```sh
+export MARASI_CONTROL_ADDRESS=127.0.0.1:9090   # or an address the agent's machine can reach
+export MARASI_PASSWORD='choose-a-password'
+marasi service start --project-name assessment
+```
+
+The address is plain HTTP, so keep it on loopback or a trusted network, or put a TLS reverse proxy in front.
+
+An agent can connect to the address directly. When a control password is set, every request needs it as an `Authorization: Bearer` header. Both commands below read it from `MARASI_PASSWORD` in the environment the agent starts in, so it is not saved in the agent's settings:
+
+```sh
+claude mcp add --transport http marasi http://127.0.0.1:9090/mcp --header 'Authorization: Bearer ${MARASI_PASSWORD}'
+codex mcp add marasi --url http://127.0.0.1:9090/mcp --bearer-token-env-var MARASI_PASSWORD
+```
+
+Or it can go through `marasi mcp --remote`, which reads the password from `MARASI_PASSWORD`. These commands save it in the agent's settings:
+
+```sh
+claude mcp add marasi -e MARASI_PASSWORD="$MARASI_PASSWORD" -- marasi mcp --remote http://127.0.0.1:9090
+codex mcp add marasi --env MARASI_PASSWORD="$MARASI_PASSWORD" -- marasi mcp --remote http://127.0.0.1:9090
+```
 
 ## Configuration
 

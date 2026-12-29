@@ -116,6 +116,127 @@ type extensionInstallJSONRequest struct {
 	AwaitApproval bool                       `json:"await_approval"`
 }
 
+var _ = typeSchema[domain.ExtensionStatus](enumSchema(
+	domain.ExtensionStatusUntrusted, domain.ExtensionStatusDisabled, domain.ExtensionStatusEnabled,
+	domain.ExtensionStatusError, domain.ExtensionStatusRemoved,
+))
+
+// optionalRigToken is embedded in the input of a tool about one installed rig.
+type optionalRigToken struct {
+	RigToken string `json:"rig_token,omitempty" jsonschema:"rig_token from rig_get, which only an enabled rig has; fails with rig_changed if the rig has changed since"`
+}
+
+// rigInput is the path of a route about one installed rig.
+type rigInput struct {
+	ID uuid.UUID `json:"id" jsonschema:"installation id of the rig, from rig_list; not its package ID"`
+	optionalRigToken
+}
+
+// rigReadInput is the input of a tool that reads one installed rig.
+type rigReadInput struct {
+	rigInput
+	optionalProjectToken
+}
+
+type rigListInput struct{ optionalProjectToken }
+
+var _ = declareTool(routeTool[rigListInput, extensionInstallationList](toolSpec{
+	name:   "rig_list",
+	route:  "GET /rigs",
+	effect: toolReads,
+	description: `List the rigs (extensions, plugins) installed in the open project, with their installation id, package ID, status and permissions. ` +
+		`It includes rigs that wait for approval (untrusted), failed to load (error) or were removed but kept their documents (removed). For packages kept on the machine use rig_library_list.`,
+}))
+
+var _ = declareTool(routeTool[rigReadInput, extensionInstallationDetail](toolSpec{
+	name:   "rig_get",
+	route:  "GET /rigs/{id}",
+	effect: toolReads,
+	description: `Read one installed rig: status, permissions, manifest with its actions and declared settings, exported hooks and routes, the current value of each setting, and rig_token. ` +
+		`Read it before rig_approve, which needs its digest and settings_token: permissions says what the rig can do, and imported_data what the project already holds for it. ` +
+		`error_code and error_message say why a rig did not load. To run an action from manifest.actions, pass its route and the rig_token to rig_call. ` +
+		`differs_from_library says whether the rig library holds other bytes for the package.`,
+}))
+
+type rigApproveInput struct {
+	rigInput
+	Digest        string         `json:"digest" jsonschema:"digest of the version you reviewed, from rig_get; fails with rig_changed if another version is installed by now"`
+	SettingsToken string         `json:"settings_token,omitempty" jsonschema:"settings_token from the rig_get you reviewed; fails with rig_settings_changed if the saved settings changed since. A rig that declares no settings has none"`
+	Settings      map[string]any `json:"settings,omitempty" jsonschema:"setting values to save before the rig starts, by key; the others keep their values"`
+	requiredProjectToken
+}
+
+var _ = declareTool(routeTool[rigApproveInput, extensionInstallationDetail](toolSpec{
+	name:   "rig_approve",
+	route:  "POST /rigs/{id}/approve",
+	effect: toolDestroys, // settings overwrite the saved ones
+	description: `Approve an installed rig and start it. This grants every permission in its manifest at once, trusts this exact package on the whole machine, and accepts the documents and settings the project already holds for it. ` +
+		`Show the user the permissions and settings from rig_get and leave the decision to them, unless you wrote the rig or were told to approve it. ` +
+		`Pass the settings_token you reviewed, so that settings changed since then are not approved unseen. A rig that is disabled is approved but not started. A setting value that does not fit is refused, and then nothing is approved.`,
+}))
+
+type rigChangeInput struct {
+	rigInput
+	requiredProjectToken
+}
+
+var _ = declareTool(customTool(toolSpec{
+	name:        "rig_enable",
+	route:       "POST /rigs/{id}/enable",
+	effect:      toolChanges,
+	description: `Enable an installed rig that was disabled, so its hooks and routes run again. It does not approve: an untrusted rig still waits for rig_approve.`,
+}, rigEnableTool(true)))
+
+var _ = declareTool(customTool(toolSpec{
+	name:   "rig_disable",
+	route:  "POST /rigs/{id}/enable",
+	effect: toolDestroys, // it ends the rig's Lua VMs and their state
+	description: `Disable an installed rig: its Lua stops at once, and what it held in memory is lost. Its documents, settings, scope rules and approval stay. ` +
+		`Start it again with rig_enable.`,
+}, rigEnableTool(false)))
+
+// rigEnableTool sets whether a rig is enabled.
+func rigEnableTool(enabled bool) customToolFunc[rigChangeInput, extensionInstallationDetail] {
+	return func(ctx context.Context, call *toolCall, _ rigChangeInput) (extensionInstallationDetail, error) {
+		return sendToolBody[extensionInstallationDetail](ctx, call, extensionEnableRequest{Enabled: &enabled})
+	}
+}
+
+type rigRemoveInput struct {
+	rigInput
+	DeleteData bool `json:"delete_data,omitempty" jsonschema:"also delete the rig's documents, settings and attachments for good"`
+	requiredProjectToken
+}
+
+var _ = declareTool(routeTool[rigRemoveInput, extensionInstallationSummary](toolSpec{
+	name:   "rig_remove",
+	route:  "DELETE /rigs/{id}",
+	effect: toolDestroys,
+	description: `Remove (uninstall) a rig from the open project: its Lua stops, and the scope rules it owns are deleted. ` +
+		`Its documents and settings stay under a removed record, which rig_install can take over with reattach_from, unless delete_data is true. The rig library, the approval and secrets are not touched.`,
+}))
+
+var _ = declareTool(routeTool[noInput, extensionTrustListResponse](toolSpec{
+	name:   "rig_trust_list",
+	route:  "GET /rigs/trust",
+	effect: toolReads,
+	description: `List the approvals on the instance machine: the digest of every approved rig package version with its permissions, and of every approved Checkpoint script. ` +
+		`They apply to all projects opened on the machine. A package has one entry for each approved version.`,
+}))
+
+type rigTrustRevokeInput struct {
+	Digest string `json:"digest" jsonschema:"digest of the approved package version or Checkpoint script, from rig_trust_list"`
+	requiredProjectToken
+}
+
+var _ = declareTool(routeTool[rigTrustRevokeInput, extensionTrustRevokedResponse](toolSpec{
+	name:   "rig_trust_revoke",
+	route:  "DELETE /rigs/trust/{digest}",
+	effect: toolDestroys,
+	description: `Revoke the approval of one rig package version or Checkpoint script on the instance machine. ` +
+		`A rig in the open project that runs this version stops at once and waits for rig_approve; its saved data stays. Other approved versions of the package stay approved.`,
+}))
+
 // addExtensionPackageRoutes registers the project-scoped plural /extensions/*
 // routes (admitted, enforcing X-Marasi-Project-Token).
 func addExtensionPackageRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycle, runID func() string, proxy *marasi.Proxy, events *eventBroadcaster) {
@@ -315,9 +436,10 @@ func parseBoolQuery(r *http.Request, name string) (bool, error) {
 	}
 }
 
-// addExtensionTrustRoutes registers the unadmitted machine-local Trust registry
-// routes (/rigs/trust and /rigs/trust/{digest}).
-func addExtensionTrustRoutes(mux *http.ServeMux, storeHandle *localStoreHandle, projects *ProjectLifecycle, events *eventBroadcaster) {
+// addExtensionTrustRoutes registers the machine-local Trust registry routes
+// (/rigs/trust and /rigs/trust/{digest}), unadmitted except for a tool's
+// revocation (admitToolWork).
+func addExtensionTrustRoutes(mux *http.ServeMux, storeHandle *localStoreHandle, projects *ProjectLifecycle, runID func() string, events *eventBroadcaster) {
 	mux.HandleFunc("GET /rigs/trust", func(w http.ResponseWriter, r *http.Request) {
 		store, ok := resolveExistingLocalStore(w, r, storeHandle)
 		if !ok {
@@ -353,6 +475,11 @@ func addExtensionTrustRoutes(mux *http.ServeMux, storeHandle *localStoreHandle, 
 	})
 
 	mux.HandleFunc("DELETE /rigs/trust/{digest}", func(w http.ResponseWriter, r *http.Request) {
+		release, admitted := admitToolWork(projects, runID, w, r)
+		if !admitted {
+			return
+		}
+		defer release()
 		digest := r.PathValue("digest")
 		if err := domain.ValidatePackageDigest(digest); err != nil {
 			writeExtensionError(w, r, err)

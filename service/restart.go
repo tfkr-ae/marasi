@@ -98,6 +98,31 @@ func decodeRestart(r *http.Request) (bool, error) {
 	return force, nil
 }
 
+// restartInput is the body of POST /service/restart.
+type restartInput struct {
+	Force bool `json:"force,omitempty" jsonschema:"true drops the items held in Checkpoint; without it, held items refuse the restart"`
+}
+
+// restartResponse is the POST /service/restart response.
+type restartResponse struct {
+	Instance      string  `json:"instance"`
+	Status        string  `json:"status" jsonschema:"restarted"`
+	Version       string  `json:"version" jsonschema:"version that now runs"`
+	ProxyListener *string `json:"proxy_listener"`
+}
+
+var _ = declareTool(routeTool[restartInput, restartResponse](toolSpec{
+	name:           "service_restart",
+	route:          "POST /service/restart",
+	effect:         toolDestroys,
+	noProjectToken: instanceOnly,
+	description: `Restart this Marasi service instance, to run an update that update_install put in place (restart_required in service_status). ` +
+		`It keeps the project, the proxy listener's address, the control listener's network address and the control password, and returns once the new process serves them. ` +
+		`Read service_status again afterwards: project_token is new. Live WebSocket connections, running launches and Armory runs end. ` +
+		`Fails with checkpoint_items_held while Checkpoint holds traffic: forward or drop the items it lists, or set force. ` +
+		`After restart_failed the old process keeps running, and message says why.`,
+}))
+
 // serveRestart hands this instance over to a successor, or keeps it running
 // on the old build when the successor fails (docs/adr/2026-10-18-restart-hands-over-and-rolls-back.md).
 func (s *Server) serveRestart(w http.ResponseWriter, r *http.Request) {
@@ -222,12 +247,7 @@ func (s *Server) serveRestart(w http.ResponseWriter, r *http.Request) {
 	}
 	release.abandon()
 	s.exit()
-	writeJSON(w, r, http.StatusOK, struct {
-		Instance      string  `json:"instance"`
-		Status        string  `json:"status"`
-		Version       string  `json:"version"`
-		ProxyListener *string `json:"proxy_listener"`
-	}{Instance: s.instance, Status: "restarted", Version: successor.Version, ProxyListener: successor.ProxyListener})
+	writeJSON(w, r, http.StatusOK, restartResponse{Instance: s.instance, Status: "restarted", Version: successor.Version, ProxyListener: successor.ProxyListener})
 }
 
 // rollBackRestart takes the project and listener back after a failed

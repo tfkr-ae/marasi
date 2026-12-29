@@ -24,6 +24,21 @@ type proxyLogResponse struct {
 	ExtensionID *uuid.UUID     `json:"rig_id"`
 }
 
+// logsInput is the query of GET /logs.
+type logsInput struct {
+	Limit  int        `json:"limit,omitempty" jsonschema:"entries to return, 1 to 500; default 200"`
+	Cursor *uuid.UUID `json:"cursor,omitempty" jsonschema:"next_cursor of the page before, for older entries; leave out or null for the newest page"`
+	optionalProjectToken
+}
+
+var _ = declareTool(routeTool[logsInput, proxyLogList](toolSpec{
+	name:   "logs",
+	route:  "GET /logs",
+	effect: toolReads,
+	description: `Read the proxy logs of the open project, newest first: errors, warnings and messages from Marasi and its rigs. Look here when a request failed or was not captured, or a rig misbehaves. ` +
+		`request_id names the pair an entry is about and rig_id the rig; either can be null. These are Marasi's own logs, not captured traffic, which traffic_list searches.`,
+}))
+
 func addLogRoutes(mux routeMux, proxy *marasi.Proxy) {
 	mux.HandleFunc("/logs", func(w http.ResponseWriter, r *http.Request) {
 		if !allowMethod(w, r, http.MethodGet) {

@@ -25,6 +25,27 @@ type extensionPackageLogs struct {
 	Items []extensionPackageLogItem `json:"items"`
 }
 
+var _ = declareTool(routeTool[rigReadInput, extensionPackageLogs](toolSpec{
+	name:   "rig_logs",
+	route:  "GET /rigs/{id}/logs",
+	effect: toolReads,
+	description: `Read a rig's log, oldest first: what its Lua printed, and the errors its hooks and routes raised. Read it after rig_call or proxied traffic, because a Lua error in a hook appears only here while the traffic goes on. ` +
+		`Only the last 500 entries are kept, in memory.`,
+}))
+
+type rigAssetDownloadInput struct {
+	rigReadInput
+	Path string `json:"path" jsonschema:"path of the asset below assets/, such as index.html or img/logo.png"`
+	saveToInput
+}
+
+var _ = declareTool(downloadTool[rigAssetDownloadInput](toolSpec{
+	name:  "rig_asset_download",
+	route: "GET /rigs/{id}/assets/{path...}",
+	description: `Download one asset of an enabled rig, such as a page or image of its interface. ` +
+		`Returns the file in base64, or with save_to writes it to a path on the instance machine. For all files at once, or for a rig that is not enabled, use rig_files.`,
+}, "asset"))
+
 func addExtensionLogRoutes(mux routeMux, projects *ProjectLifecycle, proxy *marasi.Proxy) {
 	mux.HandleFunc("GET /rigs/{id}/logs", func(w http.ResponseWriter, r *http.Request) {
 		id, ok := parsePathID(w, r, "id")
