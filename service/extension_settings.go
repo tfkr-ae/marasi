@@ -12,8 +12,19 @@ import (
 	"github.com/tfkr-ae/marasi/domain"
 )
 
+const noExtensionSettingsToken = "none"
+
 func extensionDocumentOwner(id uuid.UUID) domain.DocumentOwner {
 	return domain.DocumentOwner{Type: domain.DocumentOwnerExtension, ID: id.String()}
+}
+
+// formatExtensionSettingsToken returns the opaque precondition token for the
+// current saved settings document of a rig, or "none" when nothing is saved.
+func formatExtensionSettingsToken(doc *domain.DocumentMetadata) string {
+	if doc == nil {
+		return noExtensionSettingsToken
+	}
+	return fmt.Sprintf("%s.%d", doc.ID, doc.Revision)
 }
 
 // readExtensionSettings returns installation id's settings document and its

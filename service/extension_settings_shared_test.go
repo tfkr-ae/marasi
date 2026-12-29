@@ -137,4 +137,17 @@ func TestSharedExtensionSettings(t *testing.T) {
 			t.Fatalf("\nwanted:\ndocument.deleted for %s\ngot:\n%s %s", hidden, event.name, event.data)
 		}
 	})
+
+	t.Run("should leave planted settings documents untouched when approval is refused for rig_settings_changed", func(t *testing.T) {
+		t.Parallel()
+		server, id, digest, _, _ := share(t)
+		resp := requestControlAPI(server, http.MethodPost, "/rigs/"+id+"/approve", fmt.Sprintf(`{"digest":%q,"settings_token":"none","settings":{"header":"X-Mine"}}`, digest))
+		assertExtensionRefusal(t, resp, http.StatusConflict, "rig_settings_changed", "settings changed")
+		if got := settingsDocuments(t, server, id); len(got) != 2 {
+			t.Fatalf("\nwanted:\nboth planted settings documents untouched\ngot:\n%d", len(got))
+		}
+		if got := readTestExtension(t, server, id); got.Status != domain.ExtensionStatusUntrusted {
+			t.Fatalf("\nwanted:\nuntrusted\ngot:\n%+v", got)
+		}
+	})
 }

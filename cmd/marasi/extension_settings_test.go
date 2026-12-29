@@ -17,7 +17,7 @@ const (
 		`{"key":"header","label":"Header","type":"text","default":"Authorization"},` +
 		`{"key":"highlight","label":"Colour","type":"number","default":3,"min":1,"max":8},` +
 		`{"key":"enabled","label":"Enabled","type":"boolean","default":true}]},` +
-		`"settings":{"header":"X-\u001b[2JKey","highlight":3,"enabled":true}}`
+		`"settings":{"header":"X-\u001b[2JKey","highlight":3,"enabled":true},"settings_token":"` + settingsDocID + `.4"}`
 	settingsDocuments = `{"items":[{"id":"` + settingsDocID + `","kind":"marasi.settings","revision":4,"body":{"header":"X-Key","gone":1}}],"next_cursor":null}`
 )
 
@@ -142,8 +142,8 @@ func TestExtensionSettingsCommands(t *testing.T) {
 		if err != nil || stderr != want {
 			t.Fatalf("\nwanted:\n%q\ngot:\n%q, error %v", want, stderr, err)
 		}
-		if got := sent.snapshot(); got.Path != "/rigs/"+settingsExtID+"/approve" || got.Body != `{"digest":"`+settingsDigest+`","settings":{"highlight":5}}` {
-			t.Fatalf("\nwanted:\nan approval with highlight 5\ngot:\n%+v", got)
+		if got := sent.snapshot(); got.Path != "/rigs/"+settingsExtID+"/approve" || got.Body != `{"digest":"`+settingsDigest+`","settings_token":"`+settingsDocID+`.4","settings":{"highlight":5}}` {
+			t.Fatalf("\nwanted:\nan approval with settings_token and highlight 5\ngot:\n%+v", got)
 		}
 	})
 }

@@ -90,8 +90,12 @@ type extensionInstallationDetail struct {
 	Manifest     *domain.ExtensionManifest            `json:"manifest,omitempty"`
 	Index        *domain.ExtensionIndex               `json:"index,omitempty"`
 	ImportedData *domain.ExtensionImportedDataSummary `json:"imported_data,omitempty"`
-	// Settings is the current value of every declared Extension setting.
+	// Settings is the current value of every declared Rig setting.
 	Settings map[string]any `json:"settings,omitempty"`
+	// SettingsToken is the opaque precondition token for the current saved
+	// settings document ("none" when nothing is saved), present when the rig
+	// declares settings.
+	SettingsToken string `json:"settings_token,omitempty"`
 }
 
 type extensionTrustListResponse struct {
@@ -568,6 +572,9 @@ func decodeExtensionApproval(w http.ResponseWriter, r *http.Request, maxBytes in
 	if err := domain.ValidatePackageDigest(approval.Digest); err != nil {
 		return extensionApproval{}, err
 	}
+	if approval.SettingsToken != nil && strings.TrimSpace(*approval.SettingsToken) == "" {
+		return extensionApproval{}, errInvalidExtensionRequest
+	}
 	return approval, nil
 }
 
@@ -644,9 +651,11 @@ func buildExtensionInstallationDetailWithData(ctx context.Context, proxy *marasi
 	if detail.Manifest != nil && len(detail.Manifest.Settings) > 0 && proxy != nil {
 		var saved map[string]any
 		if repo, err := proxy.GetDocumentRepo(); err == nil {
-			if _, saved, err = readExtensionSettings(ctx, repo, ext.ID); err != nil {
+			var doc *domain.DocumentMetadata
+			if doc, saved, err = readExtensionSettings(ctx, repo, ext.ID); err != nil {
 				return extensionInstallationDetail{}, err
 			}
+			detail.SettingsToken = formatExtensionSettingsToken(doc)
 		}
 		detail.Settings = detail.Manifest.Settings.Current(saved)
 	}
