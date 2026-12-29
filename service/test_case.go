@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -44,6 +45,175 @@ type testCaseTrafficResponse struct {
 	ID         uuid.UUID `json:"id"`
 }
 
+// testCaseList is the body of GET /test-case.
+type testCaseList struct {
+	Items []testCaseSummary `json:"items"`
+}
+
+// testCaseFullList is the body of GET /test-case?full=1.
+type testCaseFullList struct {
+	Items []testCaseDetail `json:"items"`
+}
+
+// testCaseDeletedResponse is the body of DELETE /test-case/{id}.
+type testCaseDeletedResponse struct {
+	ID uuid.UUID `json:"id"`
+}
+
+// testCaseListOutput is the output of test_case_list: a testCaseList, or a
+// testCaseFullList with full.
+type testCaseListOutput struct {
+	Items []testCaseListItem `json:"items"`
+}
+
+type testCaseListItem struct {
+	testCaseSummary
+	Description *string            `json:"description,omitempty" jsonschema:"only with full"`
+	Note        *string            `json:"note,omitempty" jsonschema:"only with full"`
+	Items       []trafficSummary   `json:"items,omitempty" jsonschema:"the linked pairs, oldest first; only with full"`
+	Artifacts   []artifactResponse `json:"artifacts,omitempty" jsonschema:"only with full"`
+}
+
+// testCaseListInput is the query of GET /test-case.
+type testCaseListInput struct {
+	Full bool `json:"full,omitempty" jsonschema:"return every test case as test_case_get does, with its description, note, linked pairs and artifacts"`
+	optionalProjectToken
+}
+
+var _ = declareTool(routeTool[testCaseListInput, testCaseListOutput](toolSpec{
+	name:   "test_case_list",
+	route:  "GET /test-case",
+	effect: toolReads,
+	description: `List test cases, the Logbook's records of what was tested in the open project, newest first. ` +
+		`Each has its title, category and tags; pass full to get the notes, linked pairs and artifacts of all of them in one call. ` +
+		`Check it before you test something, to see whether it was done already. Vulnerabilities are findings: see finding_list.`,
+}))
+
+// testCaseCreateInput is the body of POST /test-case.
+type testCaseCreateInput struct {
+	Title       string      `json:"title" jsonschema:"what is tested; cannot be empty"`
+	Description string      `json:"description,omitempty" jsonschema:"what the test checks and how"`
+	Category    string      `json:"category,omitempty" jsonschema:"free text, such as Authorization"`
+	Tags        []string    `json:"tags,omitempty" jsonschema:"free-text tags"`
+	Note        string      `json:"note,omitempty" jsonschema:"what you did and what you saw"`
+	Requests    []uuid.UUID `json:"requests,omitempty" jsonschema:"ids of the request/response pairs to link as evidence, from traffic_list"`
+	requiredProjectToken
+}
+
+var _ = declareTool(routeTool[testCaseCreateInput, testCaseResponse](toolSpec{
+	name:   "test_case_create",
+	route:  "POST /test-case",
+	effect: toolChanges,
+	description: `Create a test case in the Logbook: a record of one thing you tested, whether or not it was vulnerable. ` +
+		`Put what you did and saw in note, and link the pairs that show it with requests; one unknown pair refuses the whole create. ` +
+		`Record a confirmed vulnerability with finding_create, filed under this test case. test_case_checklist has predefined test cases to start from.`,
+}))
+
+// testCaseGetInput is the path of GET /test-case/{id}.
+type testCaseGetInput struct {
+	ID uuid.UUID `json:"id" jsonschema:"id of the test case, from test_case_list"`
+	optionalProjectToken
+}
+
+var _ = declareTool(routeTool[testCaseGetInput, testCaseDetail](toolSpec{
+	name:   "test_case_get",
+	route:  "GET /test-case/{id}",
+	effect: toolReads,
+	description: `Read one test case: its description, note and tags, the linked request/response pairs (items, oldest first) and the metadata of its artifacts. ` +
+		`Pairs come without headers or bodies; read those with traffic_get. To find the findings filed under it, look for its id in test_case_id in finding_list.`,
+}))
+
+// testCaseUpdateInput is the path and body of POST /test-case/{id}.
+type testCaseUpdateInput struct {
+	ID          uuid.UUID `json:"id" jsonschema:"id of the test case, from test_case_list"`
+	Title       string    `json:"title,omitempty" jsonschema:"new title; cannot be empty; leave out to keep it"`
+	Description string    `json:"description,omitempty" jsonschema:"new description; an empty one clears it; leave out to keep it"`
+	Category    string    `json:"category,omitempty" jsonschema:"new category; an empty one clears it; leave out to keep it"`
+	Tags        []string  `json:"tags,omitempty" jsonschema:"every tag it should have, replacing the old ones; an empty list clears them; leave out to keep them"`
+	Note        string    `json:"note,omitempty" jsonschema:"new note, replacing the whole old one; an empty one clears it; leave out to keep it"`
+	requiredProjectToken
+}
+
+var _ = declareTool(routeTool[testCaseUpdateInput, testCaseResponse](toolSpec{
+	name:   "test_case_update",
+	route:  "POST /test-case/{id}",
+	effect: toolDestroys,
+	description: `Update (edit) a test case's title, description, category, tags or note. Fields you leave out keep their value. ` +
+		`A field you send replaces the old value, so to add to a note, read it with test_case_get and send it back whole. ` +
+		`Linked pairs change through test_case_link and test_case_unlink.`,
+}))
+
+// testCaseDeleteInput is the path of DELETE /test-case/{id}.
+type testCaseDeleteInput struct {
+	ID uuid.UUID `json:"id" jsonschema:"id of the test case, from test_case_list"`
+	requiredProjectToken
+}
+
+var _ = declareTool(routeTool[testCaseDeleteInput, testCaseDeletedResponse](toolSpec{
+	name:   "test_case_delete",
+	route:  "DELETE /test-case/{id}",
+	effect: toolDestroys,
+	description: `Delete a test case for good, with its note and its artifacts. ` +
+		`Its linked pairs stay in the captured traffic, and its findings stay but are no longer filed under a test case.`,
+}))
+
+// testCaseLinkInput is the path and body of POST /test-case/{id}/traffic.
+type testCaseLinkInput struct {
+	ID uuid.UUID `json:"id" jsonschema:"id of the test case, from test_case_list"`
+	trafficLinkInput
+	requiredProjectToken
+}
+
+var _ = declareTool(trafficLinkTool[testCaseLinkInput, testCaseTrafficResponse](toolSpec{
+	name:   "test_case_link",
+	route:  "POST /test-case/{id}/traffic",
+	effect: toolChanges,
+	description: `Link a request/response pair to a test case as evidence of what was tested. In the result, id is the pair's. ` +
+		`A pair can be linked to many test cases and findings, but only once to each: a second time is refused with already_linked. ` +
+		`For a finding use finding_link, and for a file artifact_upload_to_test_case.`,
+}))
+
+// testCaseUnlinkInput is the path of DELETE /test-case/{id}/traffic/{request_id}.
+type testCaseUnlinkInput struct {
+	ID        uuid.UUID `json:"id" jsonschema:"id of the test case, from test_case_list"`
+	RequestID uuid.UUID `json:"request_id" jsonschema:"id of the linked pair, from items in test_case_get"`
+	requiredProjectToken
+}
+
+var _ = declareTool(routeTool[testCaseUnlinkInput, testCaseTrafficResponse](toolSpec{
+	name:        "test_case_unlink",
+	route:       "DELETE /test-case/{id}/traffic/{request_id}",
+	effect:      toolDestroys,
+	description: `Unlink a request/response pair from a test case. The pair stays in the captured traffic. In the result, id is the pair's.`,
+}))
+
+// trafficLinkInput is embedded in the input of a trafficLinkTool. The routes
+// call the pair id, as they call their own record in the path, so the tool
+// names it as the unlink routes do.
+type trafficLinkInput struct {
+	RequestID uuid.UUID `json:"request_id" in:"tool" jsonschema:"id of the request/response pair to link, from traffic_list"`
+}
+
+func (i trafficLinkInput) linkedPair() uuid.UUID { return i.RequestID }
+
+// trafficLinkTool returns a tool whose route reads its body with
+// decodeTrafficLink. In embeds trafficLinkInput.
+func trafficLinkTool[In interface{ linkedPair() uuid.UUID }, Out any](spec toolSpec) *mcpTool {
+	return customTool(spec, func(ctx context.Context, call *toolCall, input In) (Out, error) {
+		var none Out
+		request, err := call.request()
+		if err != nil {
+			return none, err
+		}
+		request.body, err = json.Marshal(map[string]uuid.UUID{"id": input.linkedPair()})
+		if err != nil {
+			return none, err
+		}
+		request.header.Set("Content-Type", "application/json")
+		return sendToolRequest[Out](ctx, call, request)
+	})
+}
+
 func addTestCaseRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster) {
 	addTestCaseChecklistRoute(mux, proxy)
 
@@ -73,9 +243,7 @@ func addTestCaseRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 			for _, testCase := range testCases {
 				items = append(items, testCaseDetailFromDomain(testCase, members[testCase.ID]))
 			}
-			writeJSON(w, r, http.StatusOK, struct {
-				Items []testCaseDetail `json:"items"`
-			}{Items: items})
+			writeJSON(w, r, http.StatusOK, testCaseFullList{Items: items})
 			return
 		}
 		items := make([]testCaseSummary, 0, len(testCases))
@@ -86,9 +254,7 @@ func addTestCaseRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 			}
 			items = append(items, testCaseSummary{ID: testCase.ID, Title: testCase.Title, Category: testCase.Category, Tags: tags, CreatedAt: testCase.CreatedAt})
 		}
-		writeJSON(w, r, http.StatusOK, struct {
-			Items []testCaseSummary `json:"items"`
-		}{Items: items})
+		writeJSON(w, r, http.StatusOK, testCaseList{Items: items})
 	})
 
 	mux.HandleFunc("POST /test-case", func(w http.ResponseWriter, r *http.Request) {
@@ -270,9 +436,7 @@ func addTestCaseRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 			writeRepositoryError(w, r, err)
 			return
 		}
-		response := struct {
-			ID uuid.UUID `json:"id"`
-		}{ID: id}
+		response := testCaseDeletedResponse{ID: id}
 		events.publish("test-case.deleted", response)
 		writeJSON(w, r, http.StatusOK, response)
 	})
