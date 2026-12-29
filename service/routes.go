@@ -109,6 +109,22 @@ func addRoutes(mux *http.ServeMux, projects *ProjectLifecycle, runID func() stri
 	addJobRoutes(projectRoutes, mux, projects, runID, events)
 }
 
+// serviceStopResponse is the POST /service/stop response.
+type serviceStopResponse struct {
+	Status string `json:"status" jsonschema:"shutdown_in_progress"`
+}
+
+var _ = declareTool(routeTool[noInput, serviceStopResponse](toolSpec{
+	name:           "service_stop",
+	route:          "POST /service/stop",
+	effect:         toolDestroys,
+	noProjectToken: instanceOnly,
+	description: `Stop this Marasi service instance: it closes the project, the proxy listener and the control listener, and the process ends. The project file stays on disk. ` +
+		`No tool can start it again: that takes marasi service start on the instance machine. Use it only when the user asks. ` +
+		`Items held in Checkpoint are dropped, running launches and Armory runs end, and the network address and control password are forgotten. ` +
+		`To run a newly installed update use service_restart; to stop only the capture of traffic use listener_stop.`,
+}))
+
 // addServiceRoutes registers the service status, restart, and stop routes.
 // They are not admitted: a restart releases the project itself (docs/adr/2026-10-18-restart-hands-over-and-rolls-back.md).
 func addServiceRoutes(mux *http.ServeMux, status, restart http.HandlerFunc, stop func()) {
@@ -117,7 +133,7 @@ func addServiceRoutes(mux *http.ServeMux, status, restart http.HandlerFunc, stop
 	mux.HandleFunc("POST /restart", restart)
 	mux.HandleFunc("POST /stop", func(w http.ResponseWriter, r *http.Request) {
 		stopOnce.Do(stop)
-		writeJSON(w, r, http.StatusAccepted, map[string]string{"status": "shutdown_in_progress"})
+		writeJSON(w, r, http.StatusAccepted, serviceStopResponse{Status: "shutdown_in_progress"})
 	})
 }
 
