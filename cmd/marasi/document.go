@@ -100,8 +100,8 @@ var documentCmd = &cobra.Command{
 
 A document is a named, revisioned JSON record scoped to an explicit owner:
 OWNER_TYPE is "client" (with a client name such as marasi-app; "marasi" is
-reserved and cannot be written) or "extension" (with an installation UUID, or
-the package ID of an installed extension).
+reserved and cannot be written) or "rig" (with an installation UUID, or
+the package ID of an installed rig).
 Every operation enforces owner isolation and returns not_found for IDs
 belonging to another owner.
 
@@ -110,8 +110,8 @@ Document updates and renames support optimistic concurrency through --if-match
 revision_conflict and reports the current revision. Document attachments store
 immutable binary files owned by one document without changing its revision.
 
-An extension's settings are its one document of kind marasi.settings. Writes to
-it are checked against the extension's manifest, and "extension settings set" is
+A rig's settings are its one document of kind marasi.settings. Writes to
+it are checked against the rig's manifest, and "rig settings set" is
 the easier way to change it.`,
 	Args: cobra.NoArgs,
 	RunE: showSubcommandHelp,
@@ -120,7 +120,7 @@ the easier way to change it.`,
 var documentListCmd = &cobra.Command{
 	Use:   "list OWNER_TYPE OWNER_ID",
 	Short: "List an owner's project documents newest-updated first",
-	Long: `List project documents belonging to OWNER_TYPE ("client" or "extension") and
+	Long: `List project documents belonging to OWNER_TYPE ("client" or "rig") and
 OWNER_ID, ordered newest-updated first (updated_at DESC, id DESC).
 
 Metadata only is returned by default (default limit 200, max 500). Pass
@@ -261,7 +261,7 @@ func writeDocumentListHuman(body []byte, includeBody bool, stdout, stderr io.Wri
 var documentCreateCmd = &cobra.Command{
 	Use:   "create OWNER_TYPE OWNER_ID [JSON]",
 	Short: "Create a project document",
-	Long: `Create a new project document for OWNER_TYPE ("client" or "extension") and
+	Long: `Create a new project document for OWNER_TYPE ("client" or "rig") and
 OWNER_ID with an immutable --kind, a --name, and a validated JSON body.
 
 Pass the JSON body via exactly one of JSON, --file, or piped stdin.

@@ -343,7 +343,7 @@ func RegisterStateType(extension *Runtime) {
 		{
 			Name:      "delete",
 			Signature: "(key: string)",
-			Summary:   "Deletes key from shared extension state if present.",
+			Summary:   "Deletes key from shared rig state if present.",
 			VM:        VMBoth,
 			Effect:    EffectStateWrite,
 			Function: func(l *lua.State) int {
@@ -443,7 +443,7 @@ func RegisterStateType(extension *Runtime) {
 		{
 			Name:      "keys",
 			Signature: "() -> table",
-			Summary:   "Returns a sorted array of all keys currently in shared extension state.",
+			Summary:   "Returns a sorted array of all keys currently in shared rig state.",
 			VM:        VMBoth,
 			Effect:    EffectStateRead,
 			Function: func(l *lua.State) int {
@@ -460,7 +460,7 @@ func RegisterStateType(extension *Runtime) {
 		{
 			Name:      "clear",
 			Signature: "()",
-			Summary:   "Removes all keys from shared extension state atomically.",
+			Summary:   "Removes all keys from shared rig state atomically.",
 			VM:        VMBoth,
 			Effect:    EffectStateWrite,
 			Function: func(l *lua.State) int {
@@ -471,7 +471,7 @@ func RegisterStateType(extension *Runtime) {
 		},
 	}
 
-	RegisterType(extension, "state", "Go-owned ephemeral key-value state shared between an extension's Hooks VM and Routes VM, from marasi:state(). Cleared on reload or unload.", methods, func(l *lua.State) int {
+	RegisterType(extension, "state", "Go-owned ephemeral key-value state shared between a rig's Hooks VM and Routes VM, from marasi:state(). Cleared on reload or unload.", methods, func(l *lua.State) int {
 		st := checkState(l)
 		l.PushString(fmt.Sprintf("ExtensionState { keys: %d }", len(st.Keys())))
 		return 1

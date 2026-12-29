@@ -61,10 +61,10 @@ func TestProjectCommand(t *testing.T) {
 		path := canonicalProjectPath(t, filepath.Join(t.TempDir(), "waiting.marasi"))
 		other := canonicalProjectPath(t, filepath.Join(t.TempDir(), "other.marasi"))
 		posted := make(chan struct{})
-		waiting := fmt.Sprintf(`{"project":%q,"waiting_for":[{"kind":"checkpoint","id":"0193802f-f0e7-73d9-a764-06d21e36780a","type":"request","summary":"GET http://example.com/ HTTP/1.1"},{"kind":"extension","name":"workshop"},{"kind":"work","count":1}]}`, path)
+		waiting := fmt.Sprintf(`{"project":%q,"waiting_for":[{"kind":"checkpoint","id":"0193802f-f0e7-73d9-a764-06d21e36780a","type":"request","summary":"GET http://example.com/ HTTP/1.1"},{"kind":"rig","name":"workshop"},{"kind":"work","count":1}]}`, path)
 		elsewhere := fmt.Sprintf(`{"project":%q,"waiting_for":[{"kind":"work","count":3}]}`, other)
 		wantStderr := "waiting for Checkpoint request 0193802f-f0e7-73d9-a764-06d21e36780a: GET http://example.com/ HTTP/1.1\n" +
-			"waiting for extension workshop\n" +
+			"waiting for rig workshop\n" +
 			"waiting for 1 request or control call in project work\n"
 		stderr := newAwaitedOutput(wantStderr)
 		startCannedControlAPIHandler(t, configDir, "work", func(w http.ResponseWriter, r *http.Request) {

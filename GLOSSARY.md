@@ -24,7 +24,7 @@ A JSON value that a client stores in a project under its own client name and a k
 _Avoid_: preference, config, app settings
 
 **Document**:
-A named, revisioned JSON record stored in the open project under an owner (a client or an extension) and an immutable kind, with optional document attachments. Marasi keeps it without reading its body, except for the one that holds an extension's Extension settings.
+A named, revisioned JSON record stored in the open project under an owner (a client or a rig) and an immutable kind, with optional document attachments. Marasi keeps it without reading its body, except for the one that holds a rig's Rig settings.
 _Avoid_: tool document, client setting (which is an unversioned key-value setting with no events)
 
 **Document attachment**:
@@ -119,31 +119,31 @@ A list of content types, each exact or a whole major type such as `image/*`, tha
 _Avoid_: filter, content type filter, app filters
 
 **Checkpoint**:
-The intercept capability of a service instance. It is not an Extension and has no id.
-_Avoid_: intercept as the product name, checkpoint extension
+The intercept capability of a service instance. It is not a Rig and has no id.
+_Avoid_: intercept as the product name, checkpoint extension, checkpoint rig
 
 **Checkpoint script**:
-The open project's optional Lua predicate script that decides which in-flight traffic Checkpoint holds. Stored separately from Extensions and run in a read-only, pure-helper predicate VM only when default or locally trusted; untrusted or broken scripts leave manual intercept switches working.
-_Avoid_: checkpoint extension, checkpoint rules when referring specifically to the stored Lua script
+The open project's optional Lua predicate script that decides which in-flight traffic Checkpoint holds. Stored separately from Rigs and run in a read-only, pure-helper predicate VM only when default or locally trusted; untrusted or broken scripts leave manual intercept switches working.
+_Avoid_: checkpoint extension, checkpoint rig, checkpoint rules when referring specifically to the stored Lua script
 
 **Checkpoint item**:
 An in-flight request, response, WebSocket message, stream message, or trailer block of a streamed pair held by Checkpoint. Identified by the request/response pair UUID, or by the WebSocket message's, stream message's or trailer block's own UUID. Not stored in the open project.
 _Avoid_: intercepted item, intercept, paused traffic, held flow
 
 **Scope**:
-The open project's scope rules, plus the default policy for traffic that matches no rule. Stored in the project and changed through the control API, or by extensions granted `scope:write` managing only their own extension-owned rules.
+The open project's scope rules, plus the default policy for traffic that matches no rule. Stored in the project and changed through the control API, or by rigs granted `scope:write` managing only their own rig-owned rules.
 _Avoid_: report scope, compass scope, filter
 
 **Compass**:
-The GUI name for the scope view. It is not an Extension and has no Lua of its own.
-_Avoid_: compass extension, using Compass as a synonym for scope
+The GUI name for the scope view. It is not a Rig and has no Lua of its own.
+_Avoid_: compass extension, compass rig, using Compass as a synonym for scope
 
 **Scope status**:
 Whether a stored request/response pair is in scope under the scope as it is now. It is worked out whenever it is asked for, never stamped on the pair, so changing a rule changes the status of pairs already stored.
 _Avoid_: capture-time scope, in-scope flag
 
 **Scope rule**:
-A rule on a scope that either includes or excludes the requests it matches, by patterns on the scheme, host, port and path. Each pattern must match the whole of its part, and the query string is never matched. An exclude match always wins over an include match, and rules have no order. Each rule has one owner (the project, a global scope rule, or an extension) that decides whether it exists, while the project decides whether it is enabled.
+A rule on a scope that either includes or excludes the requests it matches, by patterns on the scheme, host, port and path. Each pattern must match the whole of its part, and the query string is never matched. An exclude match always wins over an include match, and rules have no order. Each rule has one owner (the project, a global scope rule, or a rig) that decides whether it exists, while the project decides whether it is enabled.
 _Avoid_: filter, regex
 
 **Global scope rule**:
@@ -159,7 +159,7 @@ Whether a request that matches no scope rule is in scope or out of scope.
 _Avoid_: default allow, default deny
 
 **Out of scope**:
-What happens to a request the scope rejects: it reaches the origin as if Marasi's hooks were absent, with no extension, no Checkpoint and nothing stored. Launches and Armory runs are never out of scope, because the tester sent them on purpose.
+What happens to a request the scope rejects: it reaches the origin as if Marasi's hooks were absent, with no rig, no Checkpoint and nothing stored. Launches and Armory runs are never out of scope, because the tester sent them on purpose.
 _Avoid_: skipped, filtered, blocked
 
 **Scope check**:
@@ -179,7 +179,7 @@ One protocol unit on the wire that carries all or part of a WebSocket message. I
 _Avoid_: message, packet, chunk
 
 **WebSocket extension**:
-A protocol extension that the client offers and the upstream accepts in the `Sec-WebSocket-Extensions` handshake header. The proxy forwards only permessage-deflate (RFC 7692). It removes any other offer and records the name on the WebSocket connection. Not an Extension.
+A protocol extension that the client offers and the upstream accepts in the `Sec-WebSocket-Extensions` handshake header. The proxy forwards only permessage-deflate (RFC 7692). It removes any other offer and records the name on the WebSocket connection. Not a Rig.
 _Avoid_: extension on its own, plugin
 
 **Streamed pair**:
@@ -318,56 +318,56 @@ _Avoid_: vuln, issue, logbook
 A file attached to either one test case or one finding, never both, identified by UUID.
 _Avoid_: artefact, document attachment, attachment when referring to an Artifact
 
-**Extension**:
-An extension installation embedded in the open project and identified by its installation UUID. It holds a snapshot of an extension package (or a dormant record after uninstalling while keeping data) and runs only when locally trusted, activated for that project, and enabled.
-_Avoid_: plugin, script, special extension, checkpoint
+**Rig**:
+A rig installation embedded in the open project and identified by its installation UUID. It holds a snapshot of a rig package (or a dormant record after uninstalling while keeping data) and runs only when locally trusted, activated for that project, and enabled.
+_Avoid_: extension, plugin, script, special extension, checkpoint
 
-**Extension library**:
-The instance machine's local collection of installed extension packages available to import into projects or auto-include in new projects.
-_Avoid_: extension store, marketplace, global extensions
+**Rig library**:
+The instance machine's local collection of installed rig packages available to import into projects or auto-include in new projects.
+_Avoid_: rig store, extension library, marketplace, global rigs
 
 **Trust registry**:
-The instance machine's local record of approved package digests, granted permissions, per-project extension activations, and trusted Checkpoint scripts. Never stored in a `.marasi` project file.
+The instance machine's local record of approved package digests, granted permissions, per-project rig activations, and trusted Checkpoint scripts. Never stored in a `.marasi` project file.
 _Avoid_: allowlist, approval store, trust table
 
-**Extension package**:
-A portable, self-contained bundle of an extension's manifest, optional Lua modules (`hooks.lua`, `routes.lua`, `lib/`), generated static index, and optional opaque assets, identified by an author-qualified package ID (such as `tfkr/archive`).
-_Avoid_: extension on its own when referring to the distributable bundle rather than a project installation, archive when the logical package is meant
+**Rig package**:
+A portable, self-contained bundle (`.marasi-rig`) of a rig's manifest, optional Lua modules (`hooks.lua`, `routes.lua`, `lib/`), generated static index, and optional opaque assets, identified by an author-qualified package ID (such as `tfkr/archive`).
+_Avoid_: rig on its own when referring to the distributable bundle rather than a project installation, archive when the logical package is meant, extension package
 
-**Package digest**:
-The canonical SHA-256 digest computed by the service over an extension package's normalized file paths and contents. Trust approval and change detection bind to the package digest, never to a version string or stored hash.
+**Rig digest**:
+The canonical SHA-256 digest computed by the service over a rig package's normalized file paths and contents (domain-separated with `marasi-rig-v1\n`). Trust approval and change detection bind to the rig digest, never to a version string or stored hash.
 _Avoid_: archive hash, zip hash, version
 
-**Extension token**:
-An opaque precondition token derived from an extension installation's package digest and granted permissions. A client or bridge passes it on extension-scoped requests so calls made before an update, permission change, or disable are refused.
-_Avoid_: extension generation, digest header
+**Rig token**:
+An opaque precondition token derived from a rig installation's rig digest and granted permissions. A client or bridge passes it on rig-scoped requests (`X-Marasi-Rig-Token`) so calls made before an update, permission change, or disable are refused.
+_Avoid_: rig generation, extension token, digest header
 
-**Extension setting**:
-A named, typed value an extension package declares with a default and the researcher sets per project. The extension can read it but never change it.
-_Avoid_: config, preference, client setting, extension secret (which never enters the project)
+**Rig setting**:
+A named, typed value a rig package declares with a default and the researcher sets per project. The rig can read it but never change it.
+_Avoid_: config, preference, client setting, rig secret (which never enters the project)
 
-**Extension secret**:
+**Rig secret**:
 A non-portable secret (such as an API key or token) stored locally on the instance machine under a package ID and never written to a `.marasi` project file.
-_Avoid_: extension setting, credential, config
+_Avoid_: rig setting, credential, config
 
 **Hook**:
-An exported function in an extension package's `hooks.lua` (`request`, `response`, `ws_message`, or `stream_message`) that the proxy calls on in-scope traffic.
+An exported function in a rig package's `hooks.lua` (`request`, `response`, `ws_message`, or `stream_message`) that the proxy calls on in-scope traffic.
 _Avoid_: callback, handler, global hook
 
-**Extension route**:
-An exported JSON-in/JSON-out handler in an extension package's `routes.lua`, invoked through the control API. Distinct from a route to an origin.
-_Avoid_: route on its own (which means how Marasi reaches an origin), RPC endpoint, action (which is a manifest binding to an extension route)
+**Rig route**:
+An exported JSON-in/JSON-out handler in a rig package's `routes.lua`, invoked through the control API. Distinct from a route to an origin.
+_Avoid_: route on its own (which means how Marasi reaches an origin), RPC endpoint, action (which is a manifest binding to a rig route)
 
-**Extension action**:
-A user-invocable command an extension package declares on a pair, finding, test case or the project, bound to one of its extension routes. Every client offers it in its own way.
+**Rig action**:
+A user-invocable command a rig package declares on a pair, finding, test case or the project, bound to one of its rig routes. Every client offers it in its own way.
 _Avoid_: action on its own (which in a client can mean a menu item or shortcut), domain action, command
 
-**Extension state**:
-Ephemeral in-memory key-value data shared between one extension installation's hooks and extension routes, cleared whenever the extension reloads or unloads. Never persisted in a project.
+**Rig state**:
+Ephemeral in-memory key-value data shared between one rig installation's hooks and rig routes, cleared whenever the rig reloads or unloads. Never persisted in a project.
 _Avoid_: settings, cache, document
 
-**Extension event**:
-A live-only notification emitted by an extension over the event stream. Unlike a core event, it carries no event id, never enters the replay buffer, and is dropped under subscriber backpressure.
+**Rig event**:
+A live-only notification emitted by a rig over the event stream. Unlike a core event, it carries no event id, never enters the replay buffer, and is dropped under subscriber backpressure.
 _Avoid_: event on its own when replay semantics matter, push message
 
 **Logbook**:
@@ -375,8 +375,8 @@ The GUI name for the combined test case and finding list. It is not stored and h
 _Avoid_: using logbook as a control API collection or as a synonym for test case or finding
 
 **Proxy log**:
-A message recorded by the proxy and stored in the open project, identified by UUID. It has a severity and may name a request/response pair or an extension.
-_Avoid_: instance log, extension log, event
+A message recorded by the proxy and stored in the open project, identified by UUID. It has a severity and may name a request/response pair or a rig.
+_Avoid_: instance log, rig log, event
 
 **Proxy error response**:
 A response Marasi makes for the client when it could not get one from the origin, giving the cause. It is never sent upstream, and the request/response pair that holds it is marked as Marasi's, not the origin's. A browser view and Marasi's own pages are deliberate answers, not proxy error responses.
@@ -467,7 +467,7 @@ What the client receives through Marasi is what it receives going direct, down t
 _Avoid_: pass-through, faithful, compliant (compliance is what a leg rule checks)
 
 **Conformance run**:
-One way of putting Marasi in a tester's path, such as plain proxying, a Checkpoint hold that is forwarded, or an extension that edits nothing. Every conformance run is expected to be transparent.
+One way of putting Marasi in a tester's path, such as plain proxying, a Checkpoint hold that is forwarded, or a rig that edits nothing. Every conformance run is expected to be transparent.
 _Avoid_: mode, profile; an Armory run is unrelated
 
 **Client approach**:

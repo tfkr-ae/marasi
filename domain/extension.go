@@ -93,13 +93,13 @@ type ExtensionImportedDataSummary struct {
 }
 
 // ErrExtensionPackageInstalled means another active installation in the project already has the package_id.
-var ErrExtensionPackageInstalled = errors.New("extension package already installed")
+var ErrExtensionPackageInstalled = errors.New("rig package already installed")
 
 // ErrExtensionNotRemoved means reattach_from targeted an installation that is not dormant (state = 'removed').
-var ErrExtensionNotRemoved = errors.New("extension is not removed")
+var ErrExtensionNotRemoved = errors.New("rig is not removed")
 
 // ErrExtensionPackageMismatch means reattach_from targeted a dormant row from a different package_id.
-var ErrExtensionPackageMismatch = errors.New("extension package id mismatch")
+var ErrExtensionPackageMismatch = errors.New("rig package id mismatch")
 
 // ExtensionState is the persistence lifecycle state of an extension row in a project.
 type ExtensionState string

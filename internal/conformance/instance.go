@@ -230,7 +230,7 @@ func (i *Instance) InstallExtension(ctx context.Context, hooksLua string) error 
 	}
 	defer client.Close()
 
-	installReq, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://marasi/extensions", bytes.NewReader(archive))
+	installReq, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://marasi/rigs", bytes.NewReader(archive))
 	if err != nil {
 		return fmt.Errorf("creating extension install request: %w", err)
 	}
@@ -259,7 +259,7 @@ func (i *Instance) InstallExtension(ctx context.Context, hooksLua string) error 
 	if err != nil {
 		return fmt.Errorf("encoding extension approval: %w", err)
 	}
-	approveReq, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://marasi/extensions/"+installed.ID+"/approve", bytes.NewReader(approval))
+	approveReq, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://marasi/rigs/"+installed.ID+"/approve", bytes.NewReader(approval))
 	if err != nil {
 		return fmt.Errorf("creating extension approve request: %w", err)
 	}

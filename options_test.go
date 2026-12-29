@@ -179,7 +179,7 @@ func TestWithConfigDir_Documents(t *testing.T) {
 			{name: "omitted", yaml: ""},
 			{
 				name: "all zero",
-				yaml: "documents:\n  max_body_bytes: 0\n  max_attachment_bytes: 0\n  extension_quota_bytes: 0\n  extension_max_count: 0\n  client_quota_bytes: 0\n",
+				yaml: "documents:\n  max_body_bytes: 0\n  max_attachment_bytes: 0\n  rig_quota_bytes: 0\n  rig_max_count: 0\n  client_quota_bytes: 0\n",
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -217,8 +217,8 @@ func TestWithConfigDir_Documents(t *testing.T) {
 			"documents:",
 			"  max_body_bytes: 10485760",
 			"  max_attachment_bytes: 31457280",
-			"  extension_quota_bytes: 104857600",
-			"  extension_max_count: 250",
+			"  rig_quota_bytes: 104857600",
+			"  rig_max_count: 250",
 			"  client_quota_bytes: 524288000",
 			"",
 		}, "\n")
@@ -251,8 +251,8 @@ func TestWithConfigDir_Documents(t *testing.T) {
 		fields := []string{
 			"max_body_bytes",
 			"max_attachment_bytes",
-			"extension_quota_bytes",
-			"extension_max_count",
+			"rig_quota_bytes",
+			"rig_max_count",
 			"client_quota_bytes",
 		}
 		for _, field := range fields {

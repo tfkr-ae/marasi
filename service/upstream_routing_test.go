@@ -256,7 +256,7 @@ func TestUpstreamProxyRouting(t *testing.T) {
   end
 }`, service.origin.URL+"/lua"),
 		})
-		service.mustCall(t, http.MethodPost, "/extensions/"+luaExt.ID.String()+"/fn/fetch", `{}`)
+		service.mustCall(t, http.MethodPost, "/rigs/"+luaExt.ID.String()+"/fn/fetch", `{}`)
 
 		// WebSocket.
 		if status := service.upgradeAt(t, service.originHost(), "/ws"); status != http.StatusSwitchingProtocols {

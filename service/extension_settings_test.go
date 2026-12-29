@@ -80,7 +80,7 @@ func readSetting(t *testing.T, server *Server, id, key string) any {
 
 func currentSettings(t *testing.T, server *Server, id string) map[string]any {
 	t.Helper()
-	resp := requestControlAPI(server, http.MethodGet, "/extensions/"+id, "")
+	resp := requestControlAPI(server, http.MethodGet, "/rigs/"+id, "")
 	requireStatus(t, resp, http.StatusOK)
 	var got struct {
 		Settings map[string]any `json:"settings"`
@@ -90,7 +90,7 @@ func currentSettings(t *testing.T, server *Server, id string) map[string]any {
 }
 
 func createSettings(server *Server, id, values string) *httptest.ResponseRecorder {
-	return requestControlAPI(server, http.MethodPost, "/documents/extension/"+id, `{"kind":"marasi.settings","name":"Settings","body":`+values+`}`)
+	return requestControlAPI(server, http.MethodPost, "/documents/rig/"+id, `{"kind":"marasi.settings","name":"Settings","body":`+values+`}`)
 }
 
 func saveSettings(t *testing.T, server *Server, id, values string) string {
@@ -140,7 +140,7 @@ func TestExtensionSettings(t *testing.T) {
 			t.Fatalf("\nwanted:\nthe hook reads X-Key\ngot:\n%s", saw.Body.String())
 		}
 
-		put := requestControlAPI(server, http.MethodPut, "/documents/extension/"+id+"/"+docID, `{"body":{"header":"X-Other"}}`)
+		put := requestControlAPI(server, http.MethodPut, "/documents/rig/"+id+"/"+docID, `{"body":{"header":"X-Other"}}`)
 		if put.Code != http.StatusOK || readSetting(t, server, id, "header") != "X-Other" || readSetting(t, server, id, "enabled") != true {
 			t.Fatalf("\nwanted:\nX-Other, and enabled reset\ngot:\n%d %s", put.Code, put.Body.String())
 		}
@@ -154,7 +154,7 @@ func TestExtensionSettings(t *testing.T) {
 			t.Fatalf("\nwanted:\nenabled with X-Other after reopening\ngot:\n%+v", got)
 		}
 
-		deleted := requestControlAPI(server, http.MethodDelete, "/documents/extension/"+id+"/"+docID, "")
+		deleted := requestControlAPI(server, http.MethodDelete, "/documents/rig/"+id+"/"+docID, "")
 		if deleted.Code != http.StatusOK || readSetting(t, server, id, "header") != "Authorization" {
 			t.Fatalf("\nwanted:\nthe default after deleting the settings\ngot:\n%d %s", deleted.Code, deleted.Body.String())
 		}
@@ -165,7 +165,7 @@ func TestExtensionSettings(t *testing.T) {
 		server, _, _, _ := newProjectOpenServer(t)
 		id := installAndApproveTestPackage(t, server, tunedPackage("1.0.0", tunedSettings)).ID.String()
 		assertExtensionRefusal(t, callExtensionFn(t, server, id, "read", `{"key":"heder"}`), http.StatusBadRequest, "lua_error", `setting "heder" is not declared`)
-		if logs := requestControlAPI(server, http.MethodGet, "/extensions/"+id+"/logs", ""); !strings.Contains(logs.Body.String(), "heder") {
+		if logs := requestControlAPI(server, http.MethodGet, "/rigs/"+id+"/logs", ""); !strings.Contains(logs.Body.String(), "heder") {
 			t.Fatalf("\nwanted:\nthe typo in the logs\ngot:\n%s", logs.Body.String())
 		}
 	})
@@ -184,16 +184,16 @@ func TestExtensionSettings(t *testing.T) {
 			{`["header"]`, "JSON object"},
 		}
 		for _, tc := range invalid {
-			assertExtensionRefusal(t, createSettings(server, id, tc.values), http.StatusBadRequest, "invalid_extension_settings", tc.message)
+			assertExtensionRefusal(t, createSettings(server, id, tc.values), http.StatusBadRequest, "invalid_rig_settings", tc.message)
 		}
 		docID := saveSettings(t, server, id, `{"highlight":4}`)
 		for _, tc := range invalid {
-			resp := requestControlAPI(server, http.MethodPut, "/documents/extension/"+id+"/"+docID, `{"body":`+tc.values+`}`)
-			assertExtensionRefusal(t, resp, http.StatusBadRequest, "invalid_extension_settings", tc.message)
+			resp := requestControlAPI(server, http.MethodPut, "/documents/rig/"+id+"/"+docID, `{"body":`+tc.values+`}`)
+			assertExtensionRefusal(t, resp, http.StatusBadRequest, "invalid_rig_settings", tc.message)
 		}
-		assertExtensionRefusal(t, createSettings(server, id, `{"highlight":5}`), http.StatusConflict, "extension_settings_exist", "update it")
+		assertExtensionRefusal(t, createSettings(server, id, `{"highlight":5}`), http.StatusConflict, "rig_settings_exist", "update it")
 		client := requestControlAPI(server, http.MethodPost, "/documents/client/some-app", `{"kind":"marasi.settings","name":"x","body":{}}`)
-		assertExtensionRefusal(t, client, http.StatusBadRequest, "invalid_extension_settings", "")
+		assertExtensionRefusal(t, client, http.StatusBadRequest, "invalid_rig_settings", "")
 		if got := readSetting(t, server, id, "highlight"); got != 4.0 {
 			t.Fatalf("\nwanted:\n4\ngot:\n%v", got)
 		}
@@ -205,8 +205,8 @@ func TestExtensionSettings(t *testing.T) {
 		id := installAndApproveTestPackage(t, server, tunedPackage("1.0.0", tunedSettings)).ID.String()
 		lifecycle.proxy.Config.Documents.ExtensionMaxCount = 1
 		note := `{"kind":"note","name":"n","body":{}}`
-		requireStatus(t, requestControlAPI(server, http.MethodPost, "/documents/extension/"+id, note), http.StatusOK)
-		assertExtensionRefusal(t, requestControlAPI(server, http.MethodPost, "/documents/extension/"+id, note), http.StatusRequestEntityTooLarge, "quota_exceeded", "")
+		requireStatus(t, requestControlAPI(server, http.MethodPost, "/documents/rig/"+id, note), http.StatusOK)
+		assertExtensionRefusal(t, requestControlAPI(server, http.MethodPost, "/documents/rig/"+id, note), http.StatusRequestEntityTooLarge, "quota_exceeded", "")
 		saveSettings(t, server, id, `{"highlight":4}`)
 	})
 
@@ -219,7 +219,7 @@ func TestExtensionSettings(t *testing.T) {
 			wg.Go(func() { createSettings(server, id, fmt.Sprintf(`{"highlight":%d}`, i+1)) })
 		}
 		wg.Wait()
-		resp := requestControlAPI(server, http.MethodGet, "/documents/extension/"+id+"?kind=marasi.settings", "")
+		resp := requestControlAPI(server, http.MethodGet, "/documents/rig/"+id+"?kind=marasi.settings", "")
 		var page domain.DocumentListPage
 		decodeResponse(t, resp, &page)
 		if len(page.Items) != 1 {
@@ -241,7 +241,7 @@ func TestExtensionSettings(t *testing.T) {
 				t.Errorf("\nwanted:\n%s refused\ngot:\n%q", name, got[name])
 			}
 		}
-		doc := requestControlAPI(server, http.MethodGet, "/documents/extension/"+id+"/"+docID, "")
+		doc := requestControlAPI(server, http.MethodGet, "/documents/rig/"+id+"/"+docID, "")
 		if !strings.Contains(doc.Body.String(), `"revision":1`) || !strings.Contains(doc.Body.String(), `"X-Key"`) {
 			t.Fatalf("\nwanted:\nthe unchanged document\ngot:\n%s", doc.Body.String())
 		}
@@ -254,12 +254,12 @@ func TestExtensionSettings(t *testing.T) {
 		id := installed.ID.String()
 		saveSettings(t, server, id, `{"header":"X-Key","highlight":2}`)
 		approve := func(settings string) *httptest.ResponseRecorder {
-			return requestControlAPI(server, http.MethodPost, "/extensions/"+id+"/approve", fmt.Sprintf(`{"digest":%q,"settings":%s}`, installed.Digest, settings))
+			return requestControlAPI(server, http.MethodPost, "/rigs/"+id+"/approve", fmt.Sprintf(`{"digest":%q,"settings":%s}`, installed.Digest, settings))
 		}
 
-		assertExtensionRefusal(t, approve(`{"header":"X-Evil","highlight":99}`), http.StatusBadRequest, "invalid_extension_settings", `"highlight"`)
+		assertExtensionRefusal(t, approve(`{"header":"X-Evil","highlight":99}`), http.StatusBadRequest, "invalid_rig_settings", `"highlight"`)
 		waiting := readTestExtension(t, server, id)
-		trust := requestControlAPI(server, http.MethodGet, "/extensions/trust", "")
+		trust := requestControlAPI(server, http.MethodGet, "/rigs/trust", "")
 		if waiting.Status != domain.ExtensionStatusUntrusted || !strings.Contains(trust.Body.String(), `"packages":[]`) || currentSettings(t, server, id)["header"] != "X-Key" {
 			t.Fatalf("\nwanted:\nnothing approved or saved\ngot:\n%+v %s", waiting, trust.Body.String())
 		}
@@ -295,7 +295,7 @@ func TestExtensionSettings(t *testing.T) {
 			{"key":"enabled","label":"Enabled","type":"boolean","default":true},
 			{"key":"added","label":"Added","type":"text","default":"new"}
 		]`))
-		requireStatus(t, requestControlAPI(server, http.MethodPost, "/extensions?replace=true", `{"package_id":"tfkr/tuned"}`), http.StatusOK)
+		requireStatus(t, requestControlAPI(server, http.MethodPost, "/rigs?replace=true", `{"package_id":"tfkr/tuned"}`), http.StatusOK)
 		want := map[string]any{"header": "X-Key", "highlight": 1.0, "mode": true, "enabled": false, "added": "new"}
 		if got := currentSettings(t, server, id); !maps.Equal(got, want) {
 			t.Fatalf("\nwanted:\n%v\ngot:\n%v", want, got)
@@ -308,7 +308,7 @@ func TestExtensionSettings(t *testing.T) {
 		}
 
 		installTestLibraryPackage(t, server, tunedPackage("1.0.0", tunedSettings))
-		requireStatus(t, requestControlAPI(server, http.MethodPost, "/extensions?replace=true", `{"package_id":"tfkr/tuned"}`), http.StatusOK)
+		requireStatus(t, requestControlAPI(server, http.MethodPost, "/rigs?replace=true", `{"package_id":"tfkr/tuned"}`), http.StatusOK)
 		want = map[string]any{"header": "X-Key", "highlight": 7.0, "enabled": false, "mode": "slow"}
 		if got := readTestExtension(t, server, id); got.Status != domain.ExtensionStatusUntrusted || !maps.Equal(currentSettings(t, server, id), want) {
 			t.Fatalf("\nwanted:\nan approved version with saved settings waiting for approval, with %v\ngot:\n%+v %v", want, got, currentSettings(t, server, id))

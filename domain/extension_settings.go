@@ -15,16 +15,16 @@ const (
 	// of setting keys and values.
 	ExtensionSettingsDocumentKind = "marasi.settings"
 	// ExtensionSettingsDocumentName is the name Marasi gives that Document.
-	ExtensionSettingsDocumentName = "Extension settings"
+	ExtensionSettingsDocumentName = "Rig settings"
 )
 
 var (
 	// ErrInvalidExtensionSettings means a setting value is undeclared or does
 	// not fit its declaration.
-	ErrInvalidExtensionSettings = errors.New("invalid extension settings")
+	ErrInvalidExtensionSettings = errors.New("invalid rig settings")
 	// ErrExtensionSettingsExist means an installation already has its settings
 	// Document, which has to be updated instead.
-	ErrExtensionSettingsExist = errors.New("the extension already has a settings document; update it instead")
+	ErrExtensionSettingsExist = errors.New("the rig already has a settings document; update it instead")
 )
 
 // ExtensionSettingType is the type of an Extension setting's value.
@@ -173,7 +173,7 @@ func (s ExtensionSettings) Check(values map[string]any) error {
 		value := values[key]
 		setting, ok := s.Lookup(key)
 		if !ok {
-			return fmt.Errorf("%w: %q is not declared by the extension", ErrInvalidExtensionSettings, key)
+			return fmt.Errorf("%w: %q is not declared by the rig", ErrInvalidExtensionSettings, key)
 		}
 		if err := setting.CheckValue(value); err != nil {
 			return fmt.Errorf("%w: %q: %w", ErrInvalidExtensionSettings, key, err)
@@ -244,7 +244,7 @@ func extensionSettingsSchema() map[string]any {
 	}
 	return map[string]any{
 		"type":        "array",
-		"description": "Typed values the researcher sets per project and the extension reads with marasi:settings():get(key). Keys are unique, and each default must be valid for its own declaration.",
+		"description": "Typed values the researcher sets per project and the rig reads with marasi:settings():get(key). Keys are unique, and each default must be valid for its own declaration.",
 		"items": map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,

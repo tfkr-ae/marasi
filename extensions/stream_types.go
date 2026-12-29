@@ -86,7 +86,7 @@ func streamMessageReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 			l.PushBoolean(!check(l).ReadOnly)
 			return 1
 		}},
-		{Name: "metadata", Signature: "() -> table", Summary: "Returns the message metadata, keyed by extension name.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+		{Name: "metadata", Signature: "() -> table", Summary: "Returns the message metadata, keyed by rig name.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
 			util.DeepPush(l, check(l).Metadata)
 			return 1
 		}},
@@ -122,7 +122,7 @@ func RegisterStreamMessageType(extension *Runtime) {
 			}
 			return 0
 		}},
-		APIFunction{Name: "set_metadata", Signature: "(metadata: table)", Summary: "Merges a key-value table into this extension's metadata on the message.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectWrite, Function: func(l *lua.State) int {
+		APIFunction{Name: "set_metadata", Signature: "(metadata: table)", Summary: "Merges a key-value table into this rig's metadata on the message.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectWrite, Function: func(l *lua.State) int {
 			message := check(l)
 			message.Metadata = mergeExtensionMetadata(l, extension.metadataKey(l), message.Metadata)
 			return 0
@@ -131,7 +131,7 @@ func RegisterStreamMessageType(extension *Runtime) {
 			check(l).Dropped = true
 			return 0
 		}},
-		APIFunction{Name: "skip", Signature: "()", Summary: "Marks the message to skip later extensions while still forwarding it.", VM: VMHooks, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+		APIFunction{Name: "skip", Signature: "()", Summary: "Marks the message to skip later rigs while still forwarding it.", VM: VMHooks, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
 			check(l).Skipped = true
 			return 0
 		}},

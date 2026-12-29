@@ -32,7 +32,7 @@ type PackError struct {
 // included because they often explain an error.
 func (e *PackError) Error() string {
 	var b strings.Builder
-	b.WriteString("invalid extension package")
+	b.WriteString("invalid rig package")
 	for _, diag := range e.Errors {
 		b.WriteString("\n" + FormatDiagnostic("error", diag))
 	}
@@ -69,7 +69,7 @@ func FormatDiagnostic(severity string, diag domain.ExtensionValidationDiagnostic
 func PackFolder(ctx context.Context, dir string, apiLevel int) (*PackedExtension, error) {
 	files, unpackable, err := readPackageFolder(ctx, os.DirFS(dir))
 	if err != nil {
-		return nil, fmt.Errorf("reading extension folder %s: %w", dir, err)
+		return nil, fmt.Errorf("reading rig folder %s: %w", dir, err)
 	}
 	result := ValidateExtensionPackage(ctx, files, apiLevel)
 	// An abandoned evaluation reports a timeout that is not the author's.
@@ -140,7 +140,7 @@ func FolderState(ctx context.Context, dir string) (string, error) {
 		return nil
 	})
 	if err != nil {
-		return "", fmt.Errorf("reading extension folder %s: %w", dir, err)
+		return "", fmt.Errorf("reading rig folder %s: %w", dir, err)
 	}
 	return state.String(), nil
 }

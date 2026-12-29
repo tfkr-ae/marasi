@@ -51,7 +51,7 @@ var scopeListCmd = &cobra.Command{
 	Long: `List the scope switch, the default policy and every rule by id.
 
 Owner is project, global (a copy of one of this machine's global scope rules,
-see marasi scope global) or extension. A global copy can only be enabled or
+see marasi scope global) or rig. A global copy can only be enabled or
 disabled, unless it is orphaned: this machine has no global with its id. An
 orphaned copy can also be removed.
 
@@ -61,7 +61,7 @@ global and orphaned when orphaned), enabled state, patterns and note. An empty
 pattern prints as -. --json prints the control API body: {"enabled",
 "default", "rules": [{"id", "action", "scheme", "host", "port", "path",
 "enabled", "note", "owner", "owner_id", "orphaned", "builtin"}]}, where
-owner_id names the global or extension and is absent for a project rule, and
+owner_id names the global or rig and is absent for a project rule, and
 "orphaned" and "builtin" are present only on a global copy.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {

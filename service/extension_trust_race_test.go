@@ -35,21 +35,21 @@ func TestExtensionTrustRevokedDuringLoad(t *testing.T) {
 		if got.Status != domain.ExtensionStatusUntrusted || got.TrustReason != domain.TrustReasonUntrustedDigest || got.ExtensionToken != "" {
 			t.Fatalf("\nwanted:\nuntrusted (untrusted_digest)\ngot:\n%+v", got)
 		}
-		assertExtensionRoute(t, server, id, http.StatusConflict, "extension_untrusted")
+		assertExtensionRoute(t, server, id, http.StatusConflict, "rig_untrusted")
 	}
 
 	t.Run("should stop an approved package that is being installed", func(t *testing.T) {
 		t.Parallel()
 		server, lifecycle, _, _ := newProjectOpenServer(t)
 		first := installAndApproveTestPackage(t, server, reviewedPackage("tfkr/live", "1.0.0"))
-		requireStatus(t, requestControlAPI(server, http.MethodDelete, "/extensions/"+first.ID.String(), ""), http.StatusOK)
+		requireStatus(t, requestControlAPI(server, http.MethodDelete, "/rigs/"+first.ID.String(), ""), http.StatusOK)
 
 		revoked := make(chan int, 1)
 		onNextExtensionLoad(lifecycle, func() {
 			finished := make(chan struct{})
 			go func() {
 				defer close(finished)
-				revoked <- requestControlAPI(server, http.MethodDelete, "/extensions/trust/"+first.Digest, "").Code
+				revoked <- requestControlAPI(server, http.MethodDelete, "/rigs/trust/"+first.Digest, "").Code
 			}()
 			// The revocation may have to wait for the install, so do not insist.
 			select {
@@ -73,7 +73,7 @@ func TestExtensionTrustRevokedDuringLoad(t *testing.T) {
 		}
 		status := 0
 		onNextExtensionLoad(lifecycle, func() {
-			status = requestControlAPI(server, http.MethodDelete, "/extensions/trust/"+installed.Digest, "").Code
+			status = requestControlAPI(server, http.MethodDelete, "/rigs/trust/"+installed.Digest, "").Code
 		})
 		if err := lifecycle.Open(context.Background(), current); err != nil {
 			t.Fatal(err)
@@ -120,20 +120,20 @@ func TestExtensionApprovalWriteFailure(t *testing.T) {
 			first["lib/version.lua"] = `return "1.0.0"`
 			id := decodeReplacement(t, pushApproved(t, server, first)).ID.String()
 			if !tc.enabled {
-				requireStatus(t, requestControlAPI(server, http.MethodPost, "/extensions/"+id+"/enable", `{"enabled":false}`), http.StatusOK)
+				requireStatus(t, requestControlAPI(server, http.MethodPost, "/rigs/"+id+"/enable", `{"enabled":false}`), http.StatusOK)
 			}
-			before := requestControlAPI(server, http.MethodGet, "/extensions/"+id, "").Body.String()
-			trusted := requestControlAPI(server, http.MethodGet, "/extensions/trust", "").Body.String()
+			before := requestControlAPI(server, http.MethodGet, "/rigs/"+id, "").Body.String()
+			trusted := requestControlAPI(server, http.MethodGet, "/rigs/trust", "").Body.String()
 			events := connectServiceEvents(t, server)
 
 			restore := failApprovals(t, lifecycle)
 			requireStatus(t, pushApproved(t, server, reviewedPackage("tfkr/live", "2.0.0")), http.StatusInternalServerError)
 			assertUnchanged := func() {
 				t.Helper()
-				if after := requestControlAPI(server, http.MethodGet, "/extensions/"+id, "").Body.String(); after != before {
+				if after := requestControlAPI(server, http.MethodGet, "/rigs/"+id, "").Body.String(); after != before {
 					t.Fatalf("\nwanted:\n%s\ngot:\n%s", before, after)
 				}
-				if after := requestControlAPI(server, http.MethodGet, "/extensions/trust", "").Body.String(); after != trusted {
+				if after := requestControlAPI(server, http.MethodGet, "/rigs/trust", "").Body.String(); after != trusted {
 					t.Fatalf("\nwanted:\n%s\ngot:\n%s", trusted, after)
 				}
 				if tc.enabled {
@@ -152,10 +152,10 @@ func TestExtensionApprovalWriteFailure(t *testing.T) {
 			decodeReplacement(t, pushApproved(t, server, reviewedPackage("tfkr/live", "3.0.0")))
 			for {
 				event := nextHTTPServiceEvent(t, events)
-				if !strings.HasPrefix(event.name, "extension.") {
+				if !strings.HasPrefix(event.name, "rig.") {
 					continue
 				}
-				if event.name != "extension.updated" || !strings.Contains(string(event.data), `"version":"3.0.0"`) {
+				if event.name != "rig.updated" || !strings.Contains(string(event.data), `"version":"3.0.0"`) {
 					t.Fatalf("\nwanted:\nno extension event before 3.0.0\ngot:\n%s %s", event.name, event.data)
 				}
 				break
@@ -168,7 +168,7 @@ func TestExtensionApprovalWriteFailure(t *testing.T) {
 		server, lifecycle, _, _ := newProjectOpenServer(t)
 		restore := failApprovals(t, lifecycle)
 		requireStatus(t, pushApproved(t, server, reviewedPackage("tfkr/live", "1.0.0")), http.StatusInternalServerError)
-		if list := requestControlAPI(server, http.MethodGet, "/extensions", "").Body.String(); strings.Contains(list, "tfkr/live") {
+		if list := requestControlAPI(server, http.MethodGet, "/rigs", "").Body.String(); strings.Contains(list, "tfkr/live") {
 			t.Fatalf("\nwanted:\nnothing installed\ngot:\n%s", list)
 		}
 		restore()

@@ -336,7 +336,7 @@ func (s *Store) DeleteProjectActivation(ctx context.Context, canonicalPath, proj
 			return fmt.Errorf("deleting project activation: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx, `
-			DELETE FROM replaced_extension_permissions
+			DELETE FROM replaced_rig_permissions
 			WHERE canonical_path = ? AND project_id = ? AND installation_uuid = ?
 		`, canonicalPath, projectID, installationUUID); err != nil {
 			return fmt.Errorf("deleting replaced extension permissions: %w", err)
@@ -425,7 +425,7 @@ func replaceProjectActivationTx(ctx context.Context, tx *sqlx.Tx, change Package
 		return fmt.Errorf("encoding replaced extension permissions: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO replaced_extension_permissions (canonical_path, project_id, installation_uuid, permissions)
+		INSERT INTO replaced_rig_permissions (canonical_path, project_id, installation_uuid, permissions)
 		VALUES (?, ?, ?, ?)
 		ON CONFLICT(canonical_path, project_id, installation_uuid) DO UPDATE SET permissions = excluded.permissions
 	`, change.CanonicalPath, change.ProjectID, change.InstallationUUID, string(encoded)); err != nil {
@@ -441,7 +441,7 @@ func (s *Store) GetReplacedPermissions(ctx context.Context, canonicalPath, proje
 	var encoded string
 	err := s.reader.GetContext(ctx, &encoded, `
 		SELECT permissions
-		FROM replaced_extension_permissions
+		FROM replaced_rig_permissions
 		WHERE canonical_path = ? AND project_id = ? AND installation_uuid = ?
 	`, canonicalPath, projectID, installationUUID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -517,7 +517,7 @@ func (s *Store) MigrateProjectActivationPath(ctx context.Context, oldCanonicalPa
 			return fmt.Errorf("migrating project activation path: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx, `
-			UPDATE OR REPLACE replaced_extension_permissions
+			UPDATE OR REPLACE replaced_rig_permissions
 			SET canonical_path = ?
 			WHERE canonical_path = ? AND project_id = ?
 		`, newCanonicalPath, oldCanonicalPath, projectID); err != nil {

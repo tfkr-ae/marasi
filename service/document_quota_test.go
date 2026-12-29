@@ -159,20 +159,20 @@ func TestDocumentQuotaControlAPI(t *testing.T) {
 		assertDocumentRefusal(t, attOver, http.StatusRequestEntityTooLarge, "attachment_too_large")
 	})
 
-	t.Run("should enforce extension_quota_bytes across bodies and attachments with update-delta and delete reclamation", func(t *testing.T) {
+	t.Run("should enforce rig_quota_bytes across bodies and attachments with update-delta and delete reclamation", func(t *testing.T) {
 		server := newDocumentServerWithYAML(t, strings.Join([]string{
 			"documents:",
 			"  max_body_bytes: 100",
 			"  max_attachment_bytes: 100",
-			"  extension_quota_bytes: 100",
-			"  extension_max_count: 10",
+			"  rig_quota_bytes: 100",
+			"  rig_max_count: 10",
 			"",
 		}, "\n"))
 		sub := server.events.subscribe()
 		defer server.events.unsubscribe(sub)
 
-		extA := "/documents/extension/" + uuid.Must(uuid.NewV7()).String()
-		extB := "/documents/extension/" + uuid.Must(uuid.NewV7()).String()
+		extA := "/documents/rig/" + uuid.Must(uuid.NewV7()).String()
+		extB := "/documents/rig/" + uuid.Must(uuid.NewV7()).String()
 
 		// Create 60-byte doc (60/100)
 		res1 := requestControlAPI(server, http.MethodPost, extA, fmt.Sprintf(`{"kind":"note","name":"Doc 1","body":%s}`, jsonStringOfBytes(60)))
@@ -243,17 +243,17 @@ func TestDocumentQuotaControlAPI(t *testing.T) {
 		}
 	})
 
-	t.Run("should enforce extension_max_count and reclaim count on delete without capping clients", func(t *testing.T) {
+	t.Run("should enforce rig_max_count and reclaim count on delete without capping clients", func(t *testing.T) {
 		server := newDocumentServerWithYAML(t, strings.Join([]string{
 			"documents:",
-			"  extension_quota_bytes: 1048576",
-			"  extension_max_count: 2",
+			"  rig_quota_bytes: 1048576",
+			"  rig_max_count: 2",
 			"",
 		}, "\n"))
 		sub := server.events.subscribe()
 		defer server.events.unsubscribe(sub)
 
-		extPath := "/documents/extension/" + uuid.Must(uuid.NewV7()).String()
+		extPath := "/documents/rig/" + uuid.Must(uuid.NewV7()).String()
 
 		r1 := requestControlAPI(server, http.MethodPost, extPath, `{"kind":"note","name":"1","body":{}}`)
 		if r1.Code != http.StatusOK {
@@ -274,7 +274,7 @@ func TestDocumentQuotaControlAPI(t *testing.T) {
 		assertDocumentRefusal(t, r3, http.StatusRequestEntityTooLarge, "quota_exceeded")
 		assertNoPendingEvent(t, sub)
 
-		// Client owner is not bounded by extension_max_count
+		// Client owner is not bounded by rig_max_count
 		for i := range 3 {
 			rc := requestControlAPI(server, http.MethodPost, "/documents/client/marasi-app", fmt.Sprintf(`{"kind":"note","name":"C%d","body":{}}`, i))
 			if rc.Code != http.StatusOK {
@@ -297,8 +297,8 @@ func TestDocumentQuotaControlAPI(t *testing.T) {
 	})
 
 	t.Run("should leave client owners uncapped by default and enforce client_quota_bytes when configured", func(t *testing.T) {
-		// Uncapped by default even when extension_quota_bytes is tiny
-		uncappedServer := newDocumentServerWithYAML(t, "documents:\n  extension_quota_bytes: 10\n")
+		// Uncapped by default even when rig_quota_bytes is tiny
+		uncappedServer := newDocumentServerWithYAML(t, "documents:\n  rig_quota_bytes: 10\n")
 		for i := range 3 {
 			res := requestControlAPI(uncappedServer, http.MethodPost, "/documents/client/marasi-app",
 				fmt.Sprintf(`{"kind":"drawing","name":"D%d","body":%s}`, i, jsonStringOfBytes(50)))
@@ -347,8 +347,8 @@ func TestDocumentQuotaControlAPI(t *testing.T) {
 			"documents:",
 			"  max_body_bytes: 32",
 			"  max_attachment_bytes: 16",
-			"  extension_quota_bytes: 32",
-			"  extension_max_count: 5",
+			"  rig_quota_bytes: 32",
+			"  rig_max_count: 5",
 			"",
 		}, "\n"))
 		socketPath := startUnixControlServer(t, server)

@@ -65,7 +65,7 @@ func TestExtensionLibraryRoutes(t *testing.T) {
 	})
 
 	t.Run("should list install replace auto-include and delete library packages with archive GC", func(t *testing.T) {
-		listResp := requestControlAPI(server, http.MethodGet, "/extensions/library", "")
+		listResp := requestControlAPI(server, http.MethodGet, "/rigs/library", "")
 		if listResp.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200\ngot:\n%d (%s)", listResp.Code, listResp.Body.String())
 		}
@@ -83,7 +83,7 @@ func TestExtensionLibraryRoutes(t *testing.T) {
 			"index.json":    `{"hooks":[],"routes":{"export":{"readonly":true}}}`,
 		})
 
-		installResp := requestControlAPIBytes(server, http.MethodPost, "/extensions/library", zipV1, map[string]string{
+		installResp := requestControlAPIBytes(server, http.MethodPost, "/rigs/library", zipV1, map[string]string{
 			"Content-Type": "application/zip",
 		})
 		if installResp.Code != http.StatusOK {
@@ -98,7 +98,7 @@ func TestExtensionLibraryRoutes(t *testing.T) {
 			t.Fatalf("\nwanted:\nindex with export route\ngot:\n%+v", pkgV1.Index)
 		}
 
-		archiveV1 := filepath.Join(configDir, "extensions", pkgV1.Digest+".marasi-ext")
+		archiveV1 := filepath.Join(configDir, "rigs", pkgV1.Digest+".marasi-rig")
 		if info, err := os.Stat(archiveV1); err != nil {
 			t.Fatalf("\nwanted:\narchive file at %s\ngot:\n%v", archiveV1, err)
 		} else if runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
@@ -106,7 +106,7 @@ func TestExtensionLibraryRoutes(t *testing.T) {
 		}
 
 		// GET single package
-		getResp := requestControlAPI(server, http.MethodGet, "/extensions/library/tfkr/archive", "")
+		getResp := requestControlAPI(server, http.MethodGet, "/rigs/library/tfkr/archive", "")
 		if getResp.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200\ngot:\n%d (%s)", getResp.Code, getResp.Body.String())
 		}
@@ -117,7 +117,7 @@ func TestExtensionLibraryRoutes(t *testing.T) {
 		}
 
 		// Toggle auto_include on
-		autoResp := requestControlAPI(server, http.MethodPost, "/extensions/library/tfkr/archive/auto-include", `{"auto_include":true}`)
+		autoResp := requestControlAPI(server, http.MethodPost, "/rigs/library/tfkr/archive/auto-include", `{"auto_include":true}`)
 		if autoResp.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200\ngot:\n%d (%s)", autoResp.Code, autoResp.Body.String())
 		}
@@ -132,7 +132,7 @@ func TestExtensionLibraryRoutes(t *testing.T) {
 			"manifest.json": `{"id":"tfkr/archive","name":"Archive","version":"2.0.0","permissions":["traffic:read"]}`,
 			"assets/ui.txt": `v2`,
 		})
-		replaceResp := requestControlAPIBytes(server, http.MethodPost, "/extensions/library", zipV2, nil)
+		replaceResp := requestControlAPIBytes(server, http.MethodPost, "/rigs/library", zipV2, nil)
 		if replaceResp.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200\ngot:\n%d (%s)", replaceResp.Code, replaceResp.Body.String())
 		}
@@ -144,13 +144,13 @@ func TestExtensionLibraryRoutes(t *testing.T) {
 		if _, err := os.Stat(archiveV1); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("\nwanted:\nv1 archive garbage-collected\ngot:\nerr=%v", err)
 		}
-		archiveV2 := filepath.Join(configDir, "extensions", pkgV2.Digest+".marasi-ext")
+		archiveV2 := filepath.Join(configDir, "rigs", pkgV2.Digest+".marasi-rig")
 		if _, err := os.Stat(archiveV2); err != nil {
 			t.Fatalf("\nwanted:\nv2 archive on disk\ngot:\n%v", err)
 		}
 
 		// List confirms only one active entry for tfkr/archive.
-		listResp = requestControlAPI(server, http.MethodGet, "/extensions/library", "")
+		listResp = requestControlAPI(server, http.MethodGet, "/rigs/library", "")
 		var listed struct {
 			Items []localstore.LibraryPackage `json:"items"`
 		}
@@ -160,14 +160,14 @@ func TestExtensionLibraryRoutes(t *testing.T) {
 		}
 
 		// Delete package removes entry and archive.
-		delResp := requestControlAPI(server, http.MethodDelete, "/extensions/library/tfkr/archive", "")
+		delResp := requestControlAPI(server, http.MethodDelete, "/rigs/library/tfkr/archive", "")
 		if delResp.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200\ngot:\n%d (%s)", delResp.Code, delResp.Body.String())
 		}
 		if _, err := os.Stat(archiveV2); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("\nwanted:\nv2 archive garbage-collected on delete\ngot:\nerr=%v", err)
 		}
-		missingResp := requestControlAPI(server, http.MethodGet, "/extensions/library/tfkr/archive", "")
+		missingResp := requestControlAPI(server, http.MethodGet, "/rigs/library/tfkr/archive", "")
 		if missingResp.Code != http.StatusNotFound {
 			t.Fatalf("\nwanted:\n404\ngot:\n%d (%s)", missingResp.Code, missingResp.Body.String())
 		}
@@ -177,7 +177,7 @@ func TestExtensionLibraryRoutes(t *testing.T) {
 		badPermZip := buildExtensionZip(t, map[string]string{
 			"manifest.json": `{"id":"tfkr/bad","name":"Bad","version":"1.0.0","permissions":["root:all"]}`,
 		})
-		resp := requestControlAPIBytes(server, http.MethodPost, "/extensions/library", badPermZip, nil)
+		resp := requestControlAPIBytes(server, http.MethodPost, "/rigs/library", badPermZip, nil)
 		if resp.Code != http.StatusBadRequest {
 			t.Fatalf("\nwanted:\n400\ngot:\n%d (%s)", resp.Code, resp.Body.String())
 		}
@@ -185,7 +185,7 @@ func TestExtensionLibraryRoutes(t *testing.T) {
 			Error string `json:"error"`
 		}
 		decodeResponse(t, resp, &errBody)
-		if errBody.Error != "invalid_extension_manifest" {
+		if errBody.Error != "invalid_rig_manifest" {
 			t.Fatalf("\nwanted:\ninvalid_extension_manifest\ngot:\n%s", errBody.Error)
 		}
 
@@ -194,12 +194,12 @@ func TestExtensionLibraryRoutes(t *testing.T) {
 			"hooks.lua":     `return { request = function(req) end }`,
 			"index.json":    `{"hooks":["request"],"routes":{}}`,
 		})
-		resp = requestControlAPIBytes(server, http.MethodPost, "/extensions/library", missingHookPermZip, nil)
+		resp = requestControlAPIBytes(server, http.MethodPost, "/rigs/library", missingHookPermZip, nil)
 		if resp.Code != http.StatusBadRequest {
 			t.Fatalf("\nwanted:\n400\ngot:\n%d (%s)", resp.Code, resp.Body.String())
 		}
 		decodeResponse(t, resp, &errBody)
-		if errBody.Error != "invalid_extension_manifest" {
+		if errBody.Error != "invalid_rig_manifest" {
 			t.Fatalf("\nwanted:\ninvalid_extension_manifest\ngot:\n%s", errBody.Error)
 		}
 
@@ -207,19 +207,19 @@ func TestExtensionLibraryRoutes(t *testing.T) {
 			"manifest.json": `{"id":"tfkr/bad","name":"Bad","version":"1.0.0","permissions":["hooks:read"]}`,
 			"hooks.lua":     `return { request = function(req) end }`,
 		})
-		resp = requestControlAPIBytes(server, http.MethodPost, "/extensions/library", missingIndexZip, nil)
+		resp = requestControlAPIBytes(server, http.MethodPost, "/rigs/library", missingIndexZip, nil)
 		if resp.Code != http.StatusBadRequest {
 			t.Fatalf("\nwanted:\n400\ngot:\n%d (%s)", resp.Code, resp.Body.String())
 		}
 		decodeResponse(t, resp, &errBody)
-		if errBody.Error != "invalid_extension_index" {
+		if errBody.Error != "invalid_rig_index" {
 			t.Fatalf("\nwanted:\ninvalid_extension_index\ngot:\n%s", errBody.Error)
 		}
 
 		futureAPIZip := buildExtensionZip(t, map[string]string{
 			"manifest.json": fmt.Sprintf(`{"id":"tfkr/future","name":"Future","version":"1.0.0","min_api_level":%d}`, APILevel+1),
 		})
-		resp = requestControlAPIBytes(server, http.MethodPost, "/extensions/library", futureAPIZip, nil)
+		resp = requestControlAPIBytes(server, http.MethodPost, "/rigs/library", futureAPIZip, nil)
 		if resp.Code != http.StatusBadRequest {
 			t.Fatalf("\nwanted:\n400\ngot:\n%d (%s)", resp.Code, resp.Body.String())
 		}
@@ -228,12 +228,12 @@ func TestExtensionLibraryRoutes(t *testing.T) {
 			t.Fatalf("\nwanted:\nincompatible_api_level\ngot:\n%s", errBody.Error)
 		}
 
-		badAutoResp := requestControlAPI(server, http.MethodPost, "/extensions/library/tfkr/missing/auto-include", `{}`)
+		badAutoResp := requestControlAPI(server, http.MethodPost, "/rigs/library/tfkr/missing/auto-include", `{}`)
 		if badAutoResp.Code != http.StatusBadRequest {
 			t.Fatalf("\nwanted:\n400 for missing auto_include field\ngot:\n%d (%s)", badAutoResp.Code, badAutoResp.Body.String())
 		}
 
-		invalidIDResp := requestControlAPI(server, http.MethodGet, "/extensions/library/BadAuthor/slug", "")
+		invalidIDResp := requestControlAPI(server, http.MethodGet, "/rigs/library/BadAuthor/slug", "")
 		if invalidIDResp.Code != http.StatusBadRequest {
 			t.Fatalf("\nwanted:\n400 for invalid package id\ngot:\n%d (%s)", invalidIDResp.Code, invalidIDResp.Body.String())
 		}
@@ -242,7 +242,7 @@ func TestExtensionLibraryRoutes(t *testing.T) {
 			"manifest.json":  `{"id":"tfkr/big","name":"Big","version":"1.0.0"}`,
 			"assets/big.bin": strings.Repeat("A", domain.MaxExtensionArchiveFileBytes+1),
 		})
-		bigResp := requestControlAPIBytes(server, http.MethodPost, "/extensions/library", oversizedZip, nil)
+		bigResp := requestControlAPIBytes(server, http.MethodPost, "/rigs/library", oversizedZip, nil)
 		if bigResp.Code != http.StatusRequestEntityTooLarge {
 			t.Fatalf("\nwanted:\n413 for oversized archive\ngot:\n%d (%s)", bigResp.Code, bigResp.Body.String())
 		}
@@ -263,7 +263,7 @@ func TestExtensionLibraryRoutes(t *testing.T) {
 		})
 		var body bytes.Buffer
 		mw := multipart.NewWriter(&body)
-		part, err := mw.CreateFormFile("file", "multipart.marasi-ext")
+		part, err := mw.CreateFormFile("file", "multipart.marasi-rig")
 		if err != nil {
 			t.Fatalf("creating multipart file: %v", err)
 		}
@@ -274,14 +274,14 @@ func TestExtensionLibraryRoutes(t *testing.T) {
 			t.Fatalf("closing multipart writer: %v", err)
 		}
 
-		installResp := requestControlAPIBytes(server, http.MethodPost, "/extensions/library", body.Bytes(), map[string]string{
+		installResp := requestControlAPIBytes(server, http.MethodPost, "/rigs/library", body.Bytes(), map[string]string{
 			"Content-Type": mw.FormDataContentType(),
 		})
 		if installResp.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200 for unadmitted multipart install while gate paused\ngot:\n%d (%s)", installResp.Code, installResp.Body.String())
 		}
 
-		secretResp := requestControlAPI(server, http.MethodPut, "/extensions/library/tfkr/multipart/secrets/key", `{"value":"v1"}`)
+		secretResp := requestControlAPI(server, http.MethodPut, "/rigs/library/tfkr/multipart/secrets/key", `{"value":"v1"}`)
 		if secretResp.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200 for unadmitted secret PUT while gate paused\ngot:\n%d (%s)", secretResp.Code, secretResp.Body.String())
 		}
@@ -298,7 +298,7 @@ func TestExtensionSecretRoutes(t *testing.T) {
 		secretVal2 := "sk-live-secret-token-value-2"
 
 		// Initially empty.
-		listResp := requestControlAPI(server, http.MethodGet, "/extensions/library/tfkr/scanner/secrets", "")
+		listResp := requestControlAPI(server, http.MethodGet, "/rigs/library/tfkr/scanner/secrets", "")
 		if listResp.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200\ngot:\n%d (%s)", listResp.Code, listResp.Body.String())
 		}
@@ -311,7 +311,7 @@ func TestExtensionSecretRoutes(t *testing.T) {
 		}
 
 		// PUT sets secret and never echoes raw value.
-		putResp := requestControlAPI(server, http.MethodPut, "/extensions/library/tfkr/scanner/secrets/api_key", fmt.Sprintf(`{"value":%q}`, secretVal1))
+		putResp := requestControlAPI(server, http.MethodPut, "/rigs/library/tfkr/scanner/secrets/api_key", fmt.Sprintf(`{"value":%q}`, secretVal1))
 		if putResp.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200\ngot:\n%d (%s)", putResp.Code, putResp.Body.String())
 		}
@@ -325,17 +325,17 @@ func TestExtensionSecretRoutes(t *testing.T) {
 		}
 
 		// PUT second key and update first key.
-		putResp2 := requestControlAPI(server, http.MethodPut, "/extensions/library/tfkr/scanner/secrets/api_key", fmt.Sprintf(`{"value":%q}`, secretVal2))
+		putResp2 := requestControlAPI(server, http.MethodPut, "/rigs/library/tfkr/scanner/secrets/api_key", fmt.Sprintf(`{"value":%q}`, secretVal2))
 		if putResp2.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200 on update\ngot:\n%d (%s)", putResp2.Code, putResp2.Body.String())
 		}
-		putOther := requestControlAPI(server, http.MethodPut, "/extensions/library/tfkr/scanner/secrets/webhook_secret", `{"value":"whsec_123"}`)
+		putOther := requestControlAPI(server, http.MethodPut, "/rigs/library/tfkr/scanner/secrets/webhook_secret", `{"value":"whsec_123"}`)
 		if putOther.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200 on second key\ngot:\n%d (%s)", putOther.Code, putOther.Body.String())
 		}
 
 		// GET returns keys and timestamps only, never values.
-		listResp = requestControlAPI(server, http.MethodGet, "/extensions/library/tfkr/scanner/secrets", "")
+		listResp = requestControlAPI(server, http.MethodGet, "/rigs/library/tfkr/scanner/secrets", "")
 		if listResp.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200\ngot:\n%d (%s)", listResp.Code, listResp.Body.String())
 		}
@@ -367,21 +367,21 @@ func TestExtensionSecretRoutes(t *testing.T) {
 		}
 
 		// DELETE removes secret; deleting again returns 404.
-		delResp := requestControlAPI(server, http.MethodDelete, "/extensions/library/tfkr/scanner/secrets/api_key", "")
+		delResp := requestControlAPI(server, http.MethodDelete, "/rigs/library/tfkr/scanner/secrets/api_key", "")
 		if delResp.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200\ngot:\n%d (%s)", delResp.Code, delResp.Body.String())
 		}
-		delAgain := requestControlAPI(server, http.MethodDelete, "/extensions/library/tfkr/scanner/secrets/api_key", "")
+		delAgain := requestControlAPI(server, http.MethodDelete, "/rigs/library/tfkr/scanner/secrets/api_key", "")
 		if delAgain.Code != http.StatusNotFound {
 			t.Fatalf("\nwanted:\n404\ngot:\n%d (%s)", delAgain.Code, delAgain.Body.String())
 		}
 
 		// Invalid requests fail with 400.
-		emptyVal := requestControlAPI(server, http.MethodPut, "/extensions/library/tfkr/scanner/secrets/api_key", `{"value":""}`)
+		emptyVal := requestControlAPI(server, http.MethodPut, "/rigs/library/tfkr/scanner/secrets/api_key", `{"value":""}`)
 		if emptyVal.Code != http.StatusBadRequest {
 			t.Fatalf("\nwanted:\n400 for empty secret value\ngot:\n%d (%s)", emptyVal.Code, emptyVal.Body.String())
 		}
-		badKey := requestControlAPI(server, http.MethodPut, "/extensions/library/tfkr/scanner/secrets/.bad", `{"value":"x"}`)
+		badKey := requestControlAPI(server, http.MethodPut, "/rigs/library/tfkr/scanner/secrets/.bad", `{"value":"x"}`)
 		if badKey.Code != http.StatusBadRequest {
 			t.Fatalf("\nwanted:\n400 for invalid secret key\ngot:\n%d (%s)", badKey.Code, badKey.Body.String())
 		}
@@ -436,23 +436,23 @@ func TestExtensionLibraryAndSecretsMultiInstanceConcurrency(t *testing.T) {
 						"manifest.json": fmt.Sprintf(`{"id":%q,"name":"Worker %d","version":"1.0.%d"}`, id, worker, i),
 						"assets/v.txt":  fmt.Sprintf("iter-%d", i),
 					})
-					if resp := requestControlAPIBytes(server, http.MethodPost, "/extensions/library", archive, nil); resp.Code != http.StatusOK {
+					if resp := requestControlAPIBytes(server, http.MethodPost, "/rigs/library", archive, nil); resp.Code != http.StatusOK {
 						recordErr(fmt.Errorf("worker %d iter %d install: status=%d body=%s", worker, i, resp.Code, resp.Body.String()))
 						return
 					}
-					if resp := requestControlAPI(server, http.MethodPost, fmt.Sprintf("/extensions/library/%s/auto-include", id), fmt.Sprintf(`{"auto_include":%t}`, i%2 == 0)); resp.Code != http.StatusOK {
+					if resp := requestControlAPI(server, http.MethodPost, fmt.Sprintf("/rigs/library/%s/auto-include", id), fmt.Sprintf(`{"auto_include":%t}`, i%2 == 0)); resp.Code != http.StatusOK {
 						recordErr(fmt.Errorf("worker %d iter %d auto-include: status=%d body=%s", worker, i, resp.Code, resp.Body.String()))
 						return
 					}
-					if resp := requestControlAPI(server, http.MethodPut, fmt.Sprintf("/extensions/library/%s/secrets/token", id), fmt.Sprintf(`{"value":"secret-%d-%d"}`, worker, i)); resp.Code != http.StatusOK {
+					if resp := requestControlAPI(server, http.MethodPut, fmt.Sprintf("/rigs/library/%s/secrets/token", id), fmt.Sprintf(`{"value":"secret-%d-%d"}`, worker, i)); resp.Code != http.StatusOK {
 						recordErr(fmt.Errorf("worker %d iter %d secret put: status=%d body=%s", worker, i, resp.Code, resp.Body.String()))
 						return
 					}
-					if resp := requestControlAPI(server, http.MethodGet, fmt.Sprintf("/extensions/library/%s/secrets", id), ""); resp.Code != http.StatusOK {
+					if resp := requestControlAPI(server, http.MethodGet, fmt.Sprintf("/rigs/library/%s/secrets", id), ""); resp.Code != http.StatusOK {
 						recordErr(fmt.Errorf("worker %d iter %d secret get: status=%d body=%s", worker, i, resp.Code, resp.Body.String()))
 						return
 					}
-					if resp := requestControlAPI(server, http.MethodGet, "/extensions/library", ""); resp.Code != http.StatusOK {
+					if resp := requestControlAPI(server, http.MethodGet, "/rigs/library", ""); resp.Code != http.StatusOK {
 						recordErr(fmt.Errorf("worker %d iter %d library list: status=%d body=%s", worker, i, resp.Code, resp.Body.String()))
 						return
 					}
@@ -467,7 +467,7 @@ func TestExtensionLibraryAndSecretsMultiInstanceConcurrency(t *testing.T) {
 
 		// Both instances must observe all 4 final library entries with their last version.
 		for name, srv := range map[string]*Server{"A": serverA, "B": serverB} {
-			resp := requestControlAPI(srv, http.MethodGet, "/extensions/library", "")
+			resp := requestControlAPI(srv, http.MethodGet, "/rigs/library", "")
 			if resp.Code != http.StatusOK {
 				t.Fatalf("\nwanted:\n200 from instance %s\ngot:\n%d", name, resp.Code)
 			}
@@ -489,7 +489,7 @@ func TestExtensionLibraryAndSecretsMultiInstanceConcurrency(t *testing.T) {
 		}
 
 		// Only the 4 live archive files should remain on disk (all superseded archives GC'd).
-		entries, err := os.ReadDir(filepath.Join(configDir, "extensions"))
+		entries, err := os.ReadDir(filepath.Join(configDir, "rigs"))
 		if err != nil {
 			t.Fatalf("reading extensions dir: %v", err)
 		}

@@ -118,7 +118,7 @@ func TestInstanceInstallExtension(t *testing.T) {
 		digest = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
 	)
 
-	t.Run("should install via POST /extensions and approve via POST /extensions/{id}/approve with zero /extension/* calls", func(t *testing.T) {
+	t.Run("should install via POST /rigs and approve via POST /rigs/{id}/approve with zero /extension/* calls", func(t *testing.T) {
 		type recordedReq struct {
 			method      string
 			path        string
@@ -136,13 +136,13 @@ func TestInstanceInstallExtension(t *testing.T) {
 			})
 			w.Header().Set("Content-Type", "application/json")
 			switch {
-			case r.Method == http.MethodPost && r.URL.Path == "/extensions":
+			case r.Method == http.MethodPost && r.URL.Path == "/rigs":
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"id":     extID,
 					"digest": digest,
 					"status": "untrusted",
 				})
-			case r.Method == http.MethodPost && r.URL.Path == "/extensions/"+extID+"/approve":
+			case r.Method == http.MethodPost && r.URL.Path == "/rigs/"+extID+"/approve":
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"id":     extID,
 					"status": "enabled",
@@ -160,8 +160,8 @@ func TestInstanceInstallExtension(t *testing.T) {
 		if len(reqs) != 2 {
 			t.Fatalf("\nwanted:\n2 requests (install + approve)\ngot:\n%d: %+v", len(reqs), reqs)
 		}
-		if reqs[0].method != http.MethodPost || reqs[0].path != "/extensions" || reqs[0].contentType != "application/zip" {
-			t.Fatalf("\nwanted:\nPOST /extensions application/zip\ngot:\n%s %s ct=%q", reqs[0].method, reqs[0].path, reqs[0].contentType)
+		if reqs[0].method != http.MethodPost || reqs[0].path != "/rigs" || reqs[0].contentType != "application/zip" {
+			t.Fatalf("\nwanted:\nPOST /rigs application/zip\ngot:\n%s %s ct=%q", reqs[0].method, reqs[0].path, reqs[0].contentType)
 		}
 		pkg, err := domain.ParseExtensionArchive(reqs[0].body)
 		if err != nil {
@@ -170,8 +170,8 @@ func TestInstanceInstallExtension(t *testing.T) {
 		if !slices.Contains(pkg.Manifest.Permissions, domain.PermissionHooksWrite) {
 			t.Fatalf("uploaded package missing hooks:write permission: %v", pkg.Manifest.Permissions)
 		}
-		if reqs[1].method != http.MethodPost || reqs[1].path != "/extensions/"+extID+"/approve" {
-			t.Fatalf("\nwanted:\nPOST /extensions/%s/approve\ngot:\n%s %s", extID, reqs[1].method, reqs[1].path)
+		if reqs[1].method != http.MethodPost || reqs[1].path != "/rigs/"+extID+"/approve" {
+			t.Fatalf("\nwanted:\nPOST /rigs/%s/approve\ngot:\n%s %s", extID, reqs[1].method, reqs[1].path)
 		}
 		if want := `{"digest":"` + digest + `"}`; string(reqs[1].body) != want {
 			t.Fatalf("\nwanted:\napprove body %s\ngot:\n%s", want, reqs[1].body)
@@ -182,9 +182,9 @@ func TestInstanceInstallExtension(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			switch r.URL.Path {
-			case "/extensions":
+			case "/rigs":
 				_ = json.NewEncoder(w).Encode(map[string]any{"id": extID, "digest": digest, "status": "untrusted"})
-			case "/extensions/" + extID + "/approve":
+			case "/rigs/" + extID + "/approve":
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"id":            extID,
 					"status":        "error",

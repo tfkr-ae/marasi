@@ -90,7 +90,7 @@ func TestExtensionSecretPrompt(t *testing.T) {
 	binary := buildMarasi(t)
 	configDir := serviceConfigDir(t)
 	sent := startSecretAPI(t, configDir)
-	args := []string{"--config-dir", configDir, "--instance", "work", "extension", "secret", "set", "tfkr/alpha", "API_KEY"}
+	args := []string{"--config-dir", configDir, "--instance", "work", "rig", "secret", "set", "tfkr/alpha", "API_KEY"}
 
 	t.Run("should read a typed value without showing it", func(t *testing.T) {
 		shown, echoes, err := promptOnTerminal(t, exec.Command(binary, args...), func(master *os.File) {

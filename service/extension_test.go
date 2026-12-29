@@ -34,7 +34,7 @@ func TestExtensionLogsDuringLuaExecution(t *testing.T) {
 		t.Fatal("log-burst runtime missing")
 	}
 
-	path := "/extensions/" + ext.ID.String() + "/logs"
+	path := "/rigs/" + ext.ID.String() + "/logs"
 	started := make(chan struct{})
 	finish := make(chan struct{})
 	printed := make(chan struct{})
@@ -60,7 +60,7 @@ func TestExtensionLogsDuringLuaExecution(t *testing.T) {
 		}
 	}()
 	go func() {
-		done <- requestControlAPI(server, http.MethodPost, "/extensions/"+ext.ID.String()+"/fn/burst", `{}`)
+		done <- requestControlAPI(server, http.MethodPost, "/rigs/"+ext.ID.String()+"/fn/burst", `{}`)
 	}()
 	<-started
 
@@ -122,7 +122,7 @@ func TestExtensionMetadataDuringControlUpdates(t *testing.T) {
 		if runtime == nil {
 			t.Fatal("holder runtime missing")
 		}
-		path := "/extensions/" + ext.ID.String()
+		path := "/rigs/" + ext.ID.String()
 		entered, release := make(chan struct{}), make(chan struct{})
 		runtime.OnLog = func(entry extensions.ExtensionLog) error {
 			if entry.Text == "holding" {
@@ -164,7 +164,7 @@ func TestExtensionMetadataDuringControlUpdates(t *testing.T) {
 			t.Fatal("Lua did not reach its print barrier")
 		}
 		await(start(http.MethodGet, path, ""))
-		await(start(http.MethodGet, "/extensions", ""))
+		await(start(http.MethodGet, "/rigs", ""))
 		response := await(start(http.MethodPost, path+"/enable", `{"enabled":true}`))
 		var summary extensionInstallationDetail
 		if err := json.Unmarshal(response.Body.Bytes(), &summary); err != nil || !summary.Enabled {
@@ -245,7 +245,7 @@ func TestExtensionExecutionOwnsProject(t *testing.T) {
 }`, holdURL, nestURL),
 				}
 			}, true, func(server *Server, id uuid.UUID) *httptest.ResponseRecorder {
-				return requestControlAPI(server, http.MethodPost, "/extensions/"+id.String()+"/fn/poke", `{}`)
+				return requestControlAPI(server, http.MethodPost, "/rigs/"+id.String()+"/fn/poke", `{}`)
 			})
 		})
 	}
@@ -268,7 +268,7 @@ func TestExtensionExecutionOwnsProject(t *testing.T) {
 }`, holdURL, nestURL),
 			}
 		}, true, func(server *Server, id uuid.UUID) *httptest.ResponseRecorder {
-			return requestControlAPI(server, http.MethodPost, "/extensions/"+id.String()+"/fn/poke", `{}`)
+			return requestControlAPI(server, http.MethodPost, "/rigs/"+id.String()+"/fn/poke", `{}`)
 		})
 	})
 }
@@ -534,7 +534,7 @@ func TestScopeUpdatedEvent(t *testing.T) {
 			"index.json":    `{"hooks":[],"routes":{"mark":{}}}`,
 			"routes.lua":    `return { mark = function() marasi:emit("marker", true) return { ok = true } end }`,
 		})
-		for _, wantName := range []string{"extension.added", "extension.updated"} {
+		for _, wantName := range []string{"rig.added", "rig.updated"} {
 			if ev := nextHTTPServiceEvent(t, reader); ev.name != wantName {
 				t.Fatalf("\nwanted:\n%s\ngot:\n%s", wantName, ev.name)
 			}
@@ -543,10 +543,10 @@ func TestScopeUpdatedEvent(t *testing.T) {
 		if response := requestControlAPI(server, http.MethodPost, "/scope/rules", `{"action":"include","host":"("}`); response.Code != http.StatusBadRequest {
 			t.Fatalf("\nwanted:\n400\ngot:\n%d %s", response.Code, response.Body.String())
 		}
-		if resp := requestControlAPI(server, http.MethodPost, "/extensions/"+ext.ID.String()+"/fn/mark", `{}`); resp.Code != http.StatusOK {
+		if resp := requestControlAPI(server, http.MethodPost, "/rigs/"+ext.ID.String()+"/fn/mark", `{}`); resp.Code != http.StatusOK {
 			t.Fatalf("calling marker route: %d %s", resp.Code, resp.Body.String())
 		}
-		if got := nextHTTPServiceEvent(t, reader); got.name != "extension.event" {
+		if got := nextHTTPServiceEvent(t, reader); got.name != "rig.event" {
 			t.Fatalf("\nwanted:\nextension.event\ngot:\n%s %s", got.name, got.data)
 		}
 	})

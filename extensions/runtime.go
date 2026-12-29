@@ -479,7 +479,7 @@ func RegisterCustomPrint(extension *Runtime) {
 	fn := APIFunction{
 		Name:      "print",
 		Signature: "(...: any)",
-		Summary:   "Write the values, separated by tabs, to this extension's print log. Read the log with marasi extension logs.",
+		Summary:   "Write the values, separated by tabs, to this rig's print log. Read the log with marasi rig logs.",
 		VM:        VMBoth,
 		Effect:    EffectLog,
 		Function: func(l *lua.State) int {

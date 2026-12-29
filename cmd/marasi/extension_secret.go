@@ -22,22 +22,22 @@ func init() {
 
 var extensionSecretCmd = &cobra.Command{
 	Use:   "secret",
-	Short: "List, set and remove an extension's secrets",
-	Long: `Manage extension secrets, such as API keys, on the instance machine.
+	Short: "List, set and remove a rig's secrets",
+	Long: `Manage rig secrets, such as API keys, on the instance machine.
 
-A secret is stored under the extension's package ID, so every project on the
+A secret is stored under the rig's package ID, so every project on the
 machine that uses the package shares it. It is never written to a project file,
-survives uninstalling the extension, and its value is never printed. EXTENSION
+survives uninstalling the rig, and its value is never printed. RIG
 is a package ID or an installation UUID.`,
 	Args: cobra.NoArgs,
 	RunE: showSubcommandHelp,
 }
 
 var extensionSecretListCmd = &cobra.Command{
-	Use:   "list EXTENSION",
-	Short: "List an extension's secret keys",
-	Long: `List the keys of an extension's stored secrets, never their values
-(GET /extensions/library/{author}/{slug}/secrets).
+	Use:   "list RIG",
+	Short: "List a rig's secret keys",
+	Long: `List the keys of a rig's stored secrets, never their values
+(GET /rigs/library/{author}/{slug}/secrets).
 
 Text output prints a table with KEY and UPDATED AT. An empty list prints
 nothing. --json prints {"items": [{"key", "updated_at"}]}.`,
@@ -47,7 +47,7 @@ nothing. --json prints {"items": [{"key", "updated_at"}]}.`,
 		if err != nil {
 			return err
 		}
-		body, err := runControlRequest(cmd, http.MethodGet, extensionSecretsPath(packageID), "listing extension secrets", nil)
+		body, err := runControlRequest(cmd, http.MethodGet, extensionSecretsPath(packageID), "listing rig secrets", nil)
 		if err != nil {
 			return err
 		}
@@ -61,7 +61,7 @@ nothing. --json prints {"items": [{"key", "updated_at"}]}.`,
 			} `json:"items"`
 		}
 		if err := json.Unmarshal(body, &response); err != nil {
-			return fmt.Errorf("decoding extension secrets: %w", err)
+			return fmt.Errorf("decoding rig secrets: %w", err)
 		}
 		table := newListTable(cmd.OutOrStdout(), "KEY", "UPDATED AT")
 		for _, item := range response.Items {
@@ -72,22 +72,22 @@ nothing. --json prints {"items": [{"key", "updated_at"}]}.`,
 }
 
 var extensionSecretSetCmd = &cobra.Command{
-	Use:   "set EXTENSION KEY",
-	Short: "Set an extension secret from a prompt, a file or stdin",
-	Long: `Set or replace one extension secret
-(PUT /extensions/library/{author}/{slug}/secrets/{key}).
+	Use:   "set RIG KEY",
+	Short: "Set a rig secret from a prompt, a file or stdin",
+	Long: `Set or replace one rig secret
+(PUT /rigs/library/{author}/{slug}/secrets/{key}).
 
 The value comes from --file, piped stdin, or a prompt that does not show what
 is typed. It is never taken as an argument, where shell history and process
-lists would keep it. One final line ending is dropped. The extension must be
-installed in the open project or be in the extension library.
+lists would keep it. One final line ending is dropped. The rig must be
+installed in the open project or be in the rig library.
 
 --json prints {"key", "updated_at"}, without the value.`,
-	Example: `  marasi extension secret set tfkr/archive API_KEY
-  pass show archive/key | marasi extension secret set tfkr/archive API_KEY`,
+	Example: `  marasi rig secret set tfkr/archive API_KEY
+  pass show archive/key | marasi rig secret set tfkr/archive API_KEY`,
 	Args: func(cmd *cobra.Command, args []string) error {
 		if len(args) > 2 {
-			return errors.New("extension secret set never takes the value as an argument; use --file, piped stdin, or the prompt")
+			return errors.New("rig secret set never takes the value as an argument; use --file, piped stdin, or the prompt")
 		}
 		return cobra.ExactArgs(2)(cmd, args)
 	},
@@ -111,19 +111,19 @@ installed in the open project or be in the extension library.
 			Value string `json:"value"`
 		}{value})
 		if err != nil {
-			return fmt.Errorf("encoding extension secret: %w", err)
+			return fmt.Errorf("encoding rig secret: %w", err)
 		}
-		return runMutation(cmd, http.MethodPut, extensionSecretsPath(packageID)+"/"+key, "setting extension secret", payload,
-			fmt.Sprintf("extension %s secret %s set", packageID, key))
+		return runMutation(cmd, http.MethodPut, extensionSecretsPath(packageID)+"/"+key, "setting rig secret", payload,
+			fmt.Sprintf("rig %s secret %s set", packageID, key))
 	},
 }
 
 var extensionSecretRemoveCmd = &cobra.Command{
-	Use:   "remove EXTENSION KEY",
-	Short: "Remove an extension secret",
-	Long: `Delete one extension secret from the instance machine
-(DELETE /extensions/library/{author}/{slug}/secrets/{key}). A package ID works
-even after the extension is uninstalled.`,
+	Use:   "remove RIG KEY",
+	Short: "Remove a rig secret",
+	Long: `Delete one rig secret from the instance machine
+(DELETE /rigs/library/{author}/{slug}/secrets/{key}). A package ID works
+even after the rig is uninstalled.`,
 	Args: cobra.ExactArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		key := args[1]
@@ -134,22 +134,22 @@ even after the extension is uninstalled.`,
 		if err != nil {
 			return err
 		}
-		return runMutation(cmd, http.MethodDelete, extensionSecretsPath(packageID)+"/"+key, "removing extension secret", nil,
-			fmt.Sprintf("extension %s secret %s removed", packageID, key))
+		return runMutation(cmd, http.MethodDelete, extensionSecretsPath(packageID)+"/"+key, "removing rig secret", nil,
+			fmt.Sprintf("rig %s secret %s removed", packageID, key))
 	},
 }
 
 // extensionSecretsPath returns the secrets path of a valid package ID, whose
 // author/slug form is two path segments.
 func extensionSecretsPath(packageID string) string {
-	return "/extensions/library/" + packageID + "/secrets"
+	return "/rigs/library/" + packageID + "/secrets"
 }
 
-// requireKnownPackage fails when packageID is neither in the extension library
+// requireKnownPackage fails when packageID is neither in the rig library
 // nor installed. The control API stores a secret under any package ID, so a
 // mistyped one would otherwise look set.
 func requireKnownPackage(cmd *cobra.Command, packageID string) error {
-	body, err := runControlRequest(cmd, http.MethodGet, "/extensions/library", "listing extension library", nil)
+	body, err := runControlRequest(cmd, http.MethodGet, "/rigs/library", "listing rig library", nil)
 	if err != nil {
 		return err
 	}
@@ -159,7 +159,7 @@ func requireKnownPackage(cmd *cobra.Command, packageID string) error {
 		} `json:"items"`
 	}
 	if err := json.Unmarshal(body, &library); err != nil {
-		return fmt.Errorf("decoding extension library: %w", err)
+		return fmt.Errorf("decoding rig library: %w", err)
 	}
 	for _, item := range library.Items {
 		if item.PackageID == packageID {

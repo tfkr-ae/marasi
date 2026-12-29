@@ -19,7 +19,7 @@ import (
 
 func callExtensionFn(t *testing.T, server *Server, extID, route, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	return requestControlAPI(server, http.MethodPost, "/extensions/"+extID+"/fn/"+route, body)
+	return requestControlAPI(server, http.MethodPost, "/rigs/"+extID+"/fn/"+route, body)
 }
 
 func TestExtensionProjectAPI_SecretsLiveAndScoped(t *testing.T) {
@@ -112,7 +112,7 @@ return {
 		}
 
 		// 3. Set secret via Control API -> immediately reflected without reloading!
-		setResp := requestControlAPI(server, http.MethodPut, "/extensions/library/tfkr/secret-reader/secrets/API_KEY", `{"value":"token-v1"}`)
+		setResp := requestControlAPI(server, http.MethodPut, "/rigs/library/tfkr/secret-reader/secrets/API_KEY", `{"value":"token-v1"}`)
 		if setResp.Code != http.StatusOK {
 			t.Fatalf("put secret v1: %d %s", setResp.Code, setResp.Body.String())
 		}
@@ -127,7 +127,7 @@ return {
 		}
 
 		// 4. Rotate secret -> immediately reflected in both Hooks VM and Routes VM without reload!
-		setResp2 := requestControlAPI(server, http.MethodPut, "/extensions/library/tfkr/secret-reader/secrets/API_KEY", `{"value":"token-v2"}`)
+		setResp2 := requestControlAPI(server, http.MethodPut, "/rigs/library/tfkr/secret-reader/secrets/API_KEY", `{"value":"token-v2"}`)
 		if setResp2.Code != http.StatusOK {
 			t.Fatalf("put secret v2: %d %s", setResp2.Code, setResp2.Body.String())
 		}
@@ -151,7 +151,7 @@ return {
 		}
 
 		// 5. Delete secret -> immediately returns nil again!
-		delResp := requestControlAPI(server, http.MethodDelete, "/extensions/library/tfkr/secret-reader/secrets/API_KEY", "")
+		delResp := requestControlAPI(server, http.MethodDelete, "/rigs/library/tfkr/secret-reader/secrets/API_KEY", "")
 		if delResp.Code != http.StatusOK {
 			t.Fatalf("delete secret: %d %s", delResp.Code, delResp.Body.String())
 		}
@@ -1096,7 +1096,7 @@ return {
 			time.Sleep(15 * time.Millisecond)
 		}
 		meta, _ := pairDetail["metadata"].(map[string]any)
-		if meta["marasi_extension_id"] != launcherExt.ID.String() {
+		if meta["marasi_rig_id"] != launcherExt.ID.String() {
 			t.Fatalf("\nwanted:\nmetadata.marasi_extension_id=%s\ngot:\n%#v", launcherExt.ID.String(), meta)
 		}
 

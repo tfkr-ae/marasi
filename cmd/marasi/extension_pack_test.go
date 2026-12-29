@@ -69,7 +69,7 @@ func TestExtensionPackCommand(t *testing.T) {
 	binary := buildMarasi(t)
 	// Packing needs no instance, so an unusable instance name must not stop it.
 	pack := func(t *testing.T, args ...string) (string, string, error) {
-		return runMarasi(binary, append([]string{"--config-dir", t.TempDir(), "--instance", "../bad", "extension", "pack"}, args...)...)
+		return runMarasi(binary, append([]string{"--config-dir", t.TempDir(), "--instance", "../bad", "rig", "pack"}, args...)...)
 	}
 
 	t.Run("should generate the index from the evaluated modules and leave the folder unchanged", func(t *testing.T) {
@@ -83,7 +83,7 @@ func TestExtensionPackCommand(t *testing.T) {
 		folder := writeExtensionFolder(t, source)
 
 		stdout, stderr, err := pack(t, folder)
-		output := filepath.Join(filepath.Dir(folder), "tfkr-pack-test.marasi-ext")
+		output := filepath.Join(filepath.Dir(folder), "tfkr-pack-test.marasi-rig")
 		if err != nil || stdout != output+"\n" {
 			t.Fatalf("\nwanted:\n%q on stdout\ngot:\nstdout %q, stderr %q, error %v", output, stdout, stderr, err)
 		}
@@ -116,7 +116,7 @@ func TestExtensionPackCommand(t *testing.T) {
 			source[name] = "left out"
 		}
 		folder := writeExtensionFolder(t, source)
-		output := filepath.Join(t.TempDir(), "out.marasi-ext")
+		output := filepath.Join(t.TempDir(), "out.marasi-rig")
 
 		if stdout, stderr, err := pack(t, folder, "--output", output); err != nil || stdout != output+"\n" {
 			t.Fatalf("\nwanted:\n%q on stdout\ngot:\nstdout %q, stderr %q, error %v", output, stdout, stderr, err)
@@ -140,8 +140,8 @@ func TestExtensionPackCommand(t *testing.T) {
 		})
 		var archives, digests []string
 		for range 2 {
-			output := filepath.Join(t.TempDir(), "out.marasi-ext")
-			if _, stderr, err := runMarasiInDir(binary, folder, "extension", "pack", "--output", output); err != nil {
+			output := filepath.Join(t.TempDir(), "out.marasi-rig")
+			if _, stderr, err := runMarasiInDir(binary, folder, "rig", "pack", "--output", output); err != nil {
 				t.Fatalf("packing: %v: %s", err, stderr)
 			}
 			raw, err := os.ReadFile(output)
@@ -163,7 +163,7 @@ func TestExtensionPackCommand(t *testing.T) {
 			"routes.lua":    "local n = 1\nerror('boom')\n",
 			"lib/a.lua":     "return function(s)\n  return s:upper()\nend\n",
 		})
-		output := filepath.Join(t.TempDir(), "out.marasi-ext")
+		output := filepath.Join(t.TempDir(), "out.marasi-rig")
 
 		stdout, stderr, err := pack(t, folder, "--output", output)
 		if err == nil || stdout != "" {
@@ -199,7 +199,7 @@ func TestExtensionPackCommand(t *testing.T) {
 		if err != nil || stderr != "" {
 			t.Fatalf("\nwanted:\nempty stderr\ngot:\nstderr %q, error %v", stderr, err)
 		}
-		output := filepath.Join(filepath.Dir(folder), "tfkr-pack-test.marasi-ext")
+		output := filepath.Join(filepath.Dir(folder), "tfkr-pack-test.marasi-rig")
 		quoted, err := json.Marshal(output)
 		if err != nil {
 			t.Fatal(err)
@@ -212,9 +212,9 @@ func TestExtensionPackCommand(t *testing.T) {
 
 	t.Run("should refuse to write the package into the folder", func(t *testing.T) {
 		folder := writeExtensionFolder(t, map[string]string{"manifest.json": packTestManifest, "assets/a.txt": "a"})
-		for _, output := range []string{"manifest.json", "assets/out.marasi-ext"} {
+		for _, output := range []string{"manifest.json", "assets/out.marasi-rig"} {
 			_, stderr, err := pack(t, folder, "--output", filepath.Join(folder, filepath.FromSlash(output)))
-			if err == nil || !strings.Contains(stderr, "inside the extension folder") {
+			if err == nil || !strings.Contains(stderr, "inside the rig folder") {
 				t.Errorf("\nwanted:\na refusal to write %s\ngot:\nstderr %q, error %v", output, stderr, err)
 			}
 		}
@@ -244,8 +244,8 @@ func TestExtensionPackCommand(t *testing.T) {
 	t.Run("should fail for a missing folder, a file and a folder without a manifest", func(t *testing.T) {
 		folder := writeExtensionFolder(t, map[string]string{"README.md": "x"})
 		for _, test := range []struct{ dir, want string }{
-			{filepath.Join(folder, "missing"), "reading extension folder"},
-			{filepath.Join(folder, "README.md"), "reading extension folder"},
+			{filepath.Join(folder, "missing"), "reading rig folder"},
+			{filepath.Join(folder, "README.md"), "reading rig folder"},
 			{folder, "manifest.json: error: "},
 		} {
 			stdout, stderr, err := pack(t, test.dir)
@@ -258,14 +258,14 @@ func TestExtensionPackCommand(t *testing.T) {
 	t.Run("should document packing in help", func(t *testing.T) {
 		stdout, _, err := pack(t, "--help")
 		if err != nil {
-			t.Fatalf("extension pack --help: %v", err)
+			t.Fatalf("rig pack --help: %v", err)
 		}
-		for _, want := range []string{"pack [DIR]", "--output", "index.json", "manifest.json", "hooks.lua", "routes.lua", "lib/", "assets/", "left out", "never bundled or changed", "service instance", "warnings", ".marasi-ext"} {
+		for _, want := range []string{"pack [DIR]", "--output", "index.json", "manifest.json", "hooks.lua", "routes.lua", "lib/", "assets/", "left out", "never bundled or changed", "service instance", "warnings", ".marasi-rig"} {
 			if !strings.Contains(stdout, want) {
 				t.Errorf("\nwanted:\n%q in help\ngot:\n%s", want, stdout)
 			}
 		}
-		stdout, _, err = runMarasi(binary, "extension", "--help")
+		stdout, _, err = runMarasi(binary, "rig", "--help")
 		if err != nil || !strings.Contains(stdout, "\n  pack ") {
 			t.Errorf("\nwanted:\npack in extension --help\ngot:\n%s", stdout)
 		}

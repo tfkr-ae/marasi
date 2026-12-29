@@ -84,7 +84,7 @@ func TestRemoteProjects(t *testing.T) {
 
 	t.Run("should report on stderr what a remote open of a name waits for", func(t *testing.T) {
 		posted := make(chan struct{})
-		stderr := newAwaitedOutput("waiting for extension workshop\n")
+		stderr := newAwaitedOutput("waiting for rig workshop\n")
 		var body string
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
@@ -96,7 +96,7 @@ func TestRemoteProjects(t *testing.T) {
 				io.WriteString(w, ": connected\n\n")
 				w.(http.Flusher).Flush()
 				<-posted
-				io.WriteString(w, "event: project.waiting\ndata: {\"project\":\"/instance/projects/beta.marasi\",\"waiting_for\":[{\"kind\":\"extension\",\"name\":\"workshop\"}]}\n\n")
+				io.WriteString(w, "event: project.waiting\ndata: {\"project\":\"/instance/projects/beta.marasi\",\"waiting_for\":[{\"kind\":\"rig\",\"name\":\"workshop\"}]}\n\n")
 				w.(http.Flusher).Flush()
 				<-r.Context().Done()
 				return

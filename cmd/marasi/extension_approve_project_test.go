@@ -31,14 +31,14 @@ func TestExtensionApproveProject(t *testing.T) {
 					// Another client opened a clone of the project after the review.
 					w.WriteHeader(http.StatusConflict)
 					io.WriteString(w, `{"error":"project_changed","message":"the open project changed"}`)
-				case r.URL.Path == "/extensions":
+				case r.URL.Path == "/rigs":
 					io.WriteString(w, `{"items":[`+settingsDetail+`]}`)
 				default:
 					io.WriteString(w, settingsDetail)
 				}
 			})
 
-			args := append([]string{"--config-dir", configDir, "--instance", "approve", "extension", "approve", "tfkr/tuned"}, tc.args...)
+			args := append([]string{"--config-dir", configDir, "--instance", "approve", "rig", "approve", "tfkr/tuned"}, tc.args...)
 			_, stderr, err := runMarasi(binary, args...)
 			if err == nil || !strings.Contains(stderr, "project_changed") {
 				t.Fatalf("\nwanted:\nproject_changed\ngot:\n%q, error %v", stderr, err)
@@ -50,7 +50,7 @@ func TestExtensionApproveProject(t *testing.T) {
 					tokens = append(tokens, request.Header.Get("X-Marasi-Project-Token"))
 				}
 			}
-			wantPaths := []string{"GET /extensions", "GET /extensions/" + settingsExtID, "POST /extensions/" + settingsExtID + "/approve"}
+			wantPaths := []string{"GET /rigs", "GET /rigs/" + settingsExtID, "POST /rigs/" + settingsExtID + "/approve"}
 			if !slices.Equal(paths, wantPaths) || !slices.Equal(tokens, []string{tc.want, tc.want, tc.want}) {
 				t.Fatalf("\nwanted:\n%v, each for project %s\ngot:\n%v %v", wantPaths, tc.want, paths, tokens)
 			}

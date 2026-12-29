@@ -21,7 +21,7 @@ type proxyLogResponse struct {
 	Message     string         `json:"message"`
 	Context     map[string]any `json:"context"`
 	RequestID   *uuid.UUID     `json:"request_id"`
-	ExtensionID *uuid.UUID     `json:"extension_id"`
+	ExtensionID *uuid.UUID     `json:"rig_id"`
 }
 
 func addLogRoutes(mux routeMux, proxy *marasi.Proxy) {

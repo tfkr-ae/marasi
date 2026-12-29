@@ -87,7 +87,7 @@ func TestControlAddressBrowserAccess(t *testing.T) {
 				"Access-Control-Request-Method: POST",
 				"Access-Control-Request-Headers: authorization, content-type",
 			}})
-			want := "Access-Control-Allow-Origin: null\nAccess-Control-Allow-Methods: GET, POST, PUT, DELETE\nAccess-Control-Allow-Headers: Authorization, Content-Type, If-Match, X-Marasi-Project-Token, X-Marasi-Extension-Token\nAccess-Control-Max-Age: 600\nVary: Origin"
+			want := "Access-Control-Allow-Origin: null\nAccess-Control-Allow-Methods: GET, POST, PUT, DELETE\nAccess-Control-Allow-Headers: Authorization, Content-Type, If-Match, X-Marasi-Project-Token, X-Marasi-Rig-Token\nAccess-Control-Max-Age: 600\nVary: Origin"
 			if response.StatusCode != http.StatusNoContent || corsHeaders(response) != want || body != "" {
 				t.Fatalf("\nwanted:\n204 for %s\n%s\ngot:\n%d\n%s\n%s", path, want, response.StatusCode, corsHeaders(response), body)
 			}

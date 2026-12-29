@@ -223,7 +223,7 @@ func TestDocumentControlAPI(t *testing.T) {
 		extID := uuid.New()
 		upperExtID := strings.ToUpper(extID.String())
 
-		createRes := requestControlAPI(server, http.MethodPost, "/documents/extension/"+upperExtID, `{"kind":"notes","name":"Ext Note","body":{"ok":true}}`)
+		createRes := requestControlAPI(server, http.MethodPost, "/documents/rig/"+upperExtID, `{"kind":"notes","name":"Ext Note","body":{"ok":true}}`)
 		if createRes.Code != http.StatusOK {
 			t.Fatalf("wanted: 200\ngot: %d %s", createRes.Code, createRes.Body)
 		}
@@ -234,7 +234,7 @@ func TestDocumentControlAPI(t *testing.T) {
 		}
 
 		// Same owner via lowercase UUID succeeds
-		getSame := requestControlAPI(server, http.MethodGet, "/documents/extension/"+extID.String()+"/"+doc.ID.String(), "")
+		getSame := requestControlAPI(server, http.MethodGet, "/documents/rig/"+extID.String()+"/"+doc.ID.String(), "")
 		if getSame.Code != http.StatusOK {
 			t.Fatalf("wanted: 200 for canonical extension owner\ngot: %d %s", getSame.Code, getSame.Body)
 		}
@@ -248,10 +248,10 @@ func TestDocumentControlAPI(t *testing.T) {
 			body    string
 			headers map[string]string
 		}{
-			{"other extension GET", http.MethodGet, "/documents/extension/" + otherExt + "/" + doc.ID.String(), "", nil},
-			{"other extension PUT", http.MethodPut, "/documents/extension/" + otherExt + "/" + doc.ID.String(), `{"body":{}}`, map[string]string{"If-Match": `"99"`}},
-			{"other extension rename", http.MethodPost, "/documents/extension/" + otherExt + "/" + doc.ID.String() + "/rename", `{"name":"Hijack"}`, map[string]string{"If-Match": `"99"`}},
-			{"other extension DELETE", http.MethodDelete, "/documents/extension/" + otherExt + "/" + doc.ID.String(), "", nil},
+			{"other extension GET", http.MethodGet, "/documents/rig/" + otherExt + "/" + doc.ID.String(), "", nil},
+			{"other extension PUT", http.MethodPut, "/documents/rig/" + otherExt + "/" + doc.ID.String(), `{"body":{}}`, map[string]string{"If-Match": `"99"`}},
+			{"other extension rename", http.MethodPost, "/documents/rig/" + otherExt + "/" + doc.ID.String() + "/rename", `{"name":"Hijack"}`, map[string]string{"If-Match": `"99"`}},
+			{"other extension DELETE", http.MethodDelete, "/documents/rig/" + otherExt + "/" + doc.ID.String(), "", nil},
 			{"client owner GET", http.MethodGet, "/documents/client/marasi-app/" + doc.ID.String(), "", nil},
 			{"client owner PUT", http.MethodPut, "/documents/client/marasi-app/" + doc.ID.String(), `{"body":{}}`, nil},
 			{"client owner rename", http.MethodPost, "/documents/client/marasi-app/" + doc.ID.String() + "/rename", `{"name":"Hijack"}`, nil},
@@ -357,7 +357,7 @@ func TestDocumentControlAPI(t *testing.T) {
 			{"uppercase client", http.MethodPost, "/documents/client/Marasi-App", `{"kind":"k","name":"n","body":{}}`},
 			{"dash-prefixed client", http.MethodPost, "/documents/client/-app", `{"kind":"k","name":"n","body":{}}`},
 			{"65-char client", http.MethodPost, "/documents/client/a" + strings.Repeat("b", 64), `{"kind":"k","name":"n","body":{}}`},
-			{"non-uuid extension", http.MethodPost, "/documents/extension/not-a-uuid", `{"kind":"k","name":"n","body":{}}`},
+			{"non-uuid extension", http.MethodPost, "/documents/rig/not-a-uuid", `{"kind":"k","name":"n","body":{}}`},
 			{"non-uuid doc id on GET", http.MethodGet, "/documents/client/marasi-app/not-a-uuid", ""},
 			{"non-uuid doc id on PUT", http.MethodPut, "/documents/client/marasi-app/not-a-uuid", `{"body":{}}`},
 			{"non-uuid doc id on rename", http.MethodPost, "/documents/client/marasi-app/not-a-uuid/rename", `{"name":"x"}`},
@@ -474,8 +474,8 @@ func TestDocumentCORSPreconditions(t *testing.T) {
 	if preflightRes.StatusCode != http.StatusNoContent {
 		t.Fatalf("wanted: 204 preflight\ngot: %d", preflightRes.StatusCode)
 	}
-	if got := preflightRes.Header.Get("Access-Control-Allow-Headers"); got != "Authorization, Content-Type, If-Match, X-Marasi-Project-Token, X-Marasi-Extension-Token" {
-		t.Fatalf("wanted: Access-Control-Allow-Headers: Authorization, Content-Type, If-Match, X-Marasi-Project-Token, X-Marasi-Extension-Token\ngot: %q", got)
+	if got := preflightRes.Header.Get("Access-Control-Allow-Headers"); got != "Authorization, Content-Type, If-Match, X-Marasi-Project-Token, X-Marasi-Rig-Token" {
+		t.Fatalf("wanted: Access-Control-Allow-Headers: Authorization, Content-Type, If-Match, X-Marasi-Project-Token, X-Marasi-Rig-Token\ngot: %q", got)
 	}
 
 	// Actual cross-origin create must expose ETag

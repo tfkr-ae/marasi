@@ -23,25 +23,25 @@ func init() {
 
 var extensionSettingsCmd = &cobra.Command{
 	Use:   "settings",
-	Short: "Read and change an extension's settings in the open project",
-	Long: `Read and change the settings an extension declares in its manifest. Values
-belong to the open project, and the extension can read them but never change
-them. EXTENSION is an installation UUID or a package ID.
+	Short: "Read and change a rig's settings in the open project",
+	Long: `Read and change the settings a rig declares in its manifest. Values
+belong to the open project, and the rig can read them but never change
+them. RIG is an installation UUID or a package ID.
 
-A running extension uses a change the next time it reads the setting, without a
+A running rig uses a change the next time it reads the setting, without a
 reload or a new approval. Settings that hold no saved value use their default.`,
 	Args: cobra.NoArgs,
 	RunE: showSubcommandHelp,
 }
 
 var extensionSettingsGetCmd = &cobra.Command{
-	Use:   "get EXTENSION [KEY]",
-	Short: "Show an extension's current settings",
-	Long: `Show the current value of every setting an extension declares
-(GET /extensions/{uuid}), or of the setting KEY alone.
+	Use:   "get RIG [KEY]",
+	Short: "Show a rig's current settings",
+	Long: `Show the current value of every setting a rig declares
+(GET /rigs/{uuid}), or of the setting KEY alone.
 
 Text output prints a table with KEY, TYPE, VALUE and DEFAULT, with text quoted.
-An extension without settings prints nothing. With KEY, only its value is
+A rig without settings prints nothing. With KEY, only its value is
 printed, unquoted. --json prints an object of keys and values, or with KEY the
 one value.`,
 	Args: cobra.RangeArgs(1, 2),
@@ -50,7 +50,7 @@ one value.`,
 		if err != nil {
 			return err
 		}
-		body, err := runControlRequest(cmd, http.MethodGet, path, "getting extension settings", nil)
+		body, err := runControlRequest(cmd, http.MethodGet, path, "getting rig settings", nil)
 		if err != nil {
 			return err
 		}
@@ -81,29 +81,29 @@ one value.`,
 }
 
 var extensionSettingsSetCmd = &cobra.Command{
-	Use:   "set EXTENSION [KEY=VALUE...] [--reset KEY...]",
-	Short: "Change or reset an extension's settings",
-	Long: `Save setting values for an extension in the open project, keeping the other
+	Use:   "set RIG [KEY=VALUE...] [--reset KEY...]",
+	Short: "Change or reset a rig's settings",
+	Long: `Save setting values for a rig in the open project, keeping the other
 saved ones. A number is written as 3 or 0.5, a boolean as true or false, and
 text and choices as they are. --reset KEY goes back to the default.
 
-Values are checked against the extension's manifest, and one that does not fit
-changes nothing. They are saved in the extension's document of kind
-marasi.settings (POST or PUT /documents/extension/{uuid}). If another client
+Values are checked against the rig's manifest, and one that does not fit
+changes nothing. They are saved in the rig's document of kind
+marasi.settings (POST or PUT /documents/rig/{uuid}). If another client
 changes it in between, the command fails with revision_conflict and saves
 nothing. --json prints the saved document.`,
-	Example: `  marasi extension settings set tfkr/auto-highlighter header=X-Api-Key highlight=5
-  marasi extension settings set tfkr/auto-highlighter --reset highlight`,
+	Example: `  marasi rig settings set tfkr/auto-highlighter header=X-Api-Key highlight=5
+  marasi rig settings set tfkr/auto-highlighter --reset highlight`,
 	Args: cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if len(args) == 1 && len(extensionSettingsReset) == 0 {
-			return errors.New("extension settings set requires KEY=VALUE or --reset KEY")
+			return errors.New("rig settings set requires KEY=VALUE or --reset KEY")
 		}
 		id, err := resolveExtensionID(cmd, args[0])
 		if err != nil {
 			return err
 		}
-		body, err := runControlRequest(cmd, http.MethodGet, "/extensions/"+id, "getting extension settings", nil)
+		body, err := runControlRequest(cmd, http.MethodGet, "/rigs/"+id, "getting rig settings", nil)
 		if err != nil {
 			return err
 		}
@@ -138,7 +138,7 @@ nothing. --json prints the saved document.`,
 	},
 }
 
-// installedSettings are the settings an installed extension declares and their
+// installedSettings are the settings an installed rig declares and their
 // current values.
 type installedSettings struct {
 	Declared domain.ExtensionSettings
@@ -154,7 +154,7 @@ func decodeInstalledSettings(body []byte) (installedSettings, error) {
 		Settings map[string]any `json:"settings"`
 	}
 	if err := json.Unmarshal(body, &detail); err != nil {
-		return installedSettings{}, fmt.Errorf("decoding extension settings: %w", err)
+		return installedSettings{}, fmt.Errorf("decoding rig settings: %w", err)
 	}
 	settings := installedSettings{Current: detail.Settings}
 	if settings.Current == nil {
@@ -169,7 +169,7 @@ func decodeInstalledSettings(body []byte) (installedSettings, error) {
 func (settings installedSettings) lookup(key string) (domain.ExtensionSetting, error) {
 	setting, ok := settings.Declared.Lookup(key)
 	if !ok {
-		return setting, fmt.Errorf("setting %q is not declared by the extension", key)
+		return setting, fmt.Errorf("setting %q is not declared by the rig", key)
 	}
 	return setting, nil
 }
@@ -211,7 +211,7 @@ func formatSettingValue(value any) string {
 	return string(raw)
 }
 
-// savedSettings is an extension's settings document. Its id is empty when
+// savedSettings is a rig's settings document. Its id is empty when
 // nothing is saved yet.
 type savedSettings struct {
 	id       string
@@ -220,7 +220,7 @@ type savedSettings struct {
 }
 
 func readSavedSettings(cmd *cobra.Command, ownerPath string) (savedSettings, error) {
-	body, err := runControlRequest(cmd, http.MethodGet, ownerPath+"?include_body=true&limit=1&kind="+domain.ExtensionSettingsDocumentKind, "reading saved extension settings", nil)
+	body, err := runControlRequest(cmd, http.MethodGet, ownerPath+"?include_body=true&limit=1&kind="+domain.ExtensionSettingsDocumentKind, "reading saved rig settings", nil)
 	if err != nil {
 		return savedSettings{}, err
 	}
@@ -232,7 +232,7 @@ func readSavedSettings(cmd *cobra.Command, ownerPath string) (savedSettings, err
 		} `json:"items"`
 	}
 	if err := json.Unmarshal(body, &page); err != nil {
-		return savedSettings{}, fmt.Errorf("decoding saved extension settings: %w", err)
+		return savedSettings{}, fmt.Errorf("decoding saved rig settings: %w", err)
 	}
 	if len(page.Items) == 0 {
 		return savedSettings{}, nil
@@ -259,11 +259,11 @@ func (saved savedSettings) write(cmd *cobra.Command, ownerPath, extensionID stri
 	}
 	payload, err := json.Marshal(input)
 	if err != nil {
-		return fmt.Errorf("encoding extension settings: %w", err)
+		return fmt.Errorf("encoding rig settings: %w", err)
 	}
-	body, err := runControlRequestWithHeaders(cmd, method, path, "saving extension settings", headers, payload)
+	body, err := runControlRequestWithHeaders(cmd, method, path, "saving rig settings", headers, payload)
 	if err != nil {
 		return err
 	}
-	return writeConfirmation(cmd, body, "extension %s settings saved\n", extensionID)
+	return writeConfirmation(cmd, body, "rig %s settings saved\n", extensionID)
 }

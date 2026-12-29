@@ -132,7 +132,7 @@ marasi --config-dir "$CONFIG_DIR" --instance "$INSTANCE" launchpad launch "$LAUN
   --scheme https --raw-file "$REQUEST_FILE" --json
 ```
 
-Normal `launch` parses the HTTP text, recalculates HTTP/1.1 `Content-Length`, runs extensions and Checkpoint, and stores a new pair whose id is the launch id. A request line ending `HTTP/2` goes over HTTP/2 and never falls back to HTTP/1.1. To connect to a different origin or SNI while keeping hooks active, pass `--host` (and `--tls`/`--sni`); to send malformed framing, wrong `Content-Length`, or non-HTTP bytes untouched (skipping extensions and Checkpoint), pass `--raw`. For hand-written HTTP/2 frames over TLS, add `--alpn h2` to the raw launch or to `launchpad connection open`, not `--protocol h2`, which frames requests itself and refuses raw launches; check `metadata.negotiated_alpn`, since the bytes are sent whatever the origin chose. To reuse one live TCP/TLS or HTTP/2 socket across launches (even from different launchpads), open a handle with `launchpad connection open` and pass `--connection` without `--host` or `--scheme`: a connection runs one launch at a time (`connection_busy`), never reconnects once closed (`connection_closed`), and closes if a launch is cancelled. To replay a captured pair, decode its `request.raw` into the file and edit it; for a streamed pair, write the file with `traffic request <pair-id>` instead (see `marasi skill streams`). A launch waits for its result; `--detach` returns at once, and `launchpad cancel` ends it. A failed launch exits non-zero with its id.
+Normal `launch` parses the HTTP text, recalculates HTTP/1.1 `Content-Length`, runs rigs and Checkpoint, and stores a new pair whose id is the launch id. A request line ending `HTTP/2` goes over HTTP/2 and never falls back to HTTP/1.1. To connect to a different origin or SNI while keeping hooks active, pass `--host` (and `--tls`/`--sni`); to send malformed framing, wrong `Content-Length`, or non-HTTP bytes untouched (skipping rigs and Checkpoint), pass `--raw`. For hand-written HTTP/2 frames over TLS, add `--alpn h2` to the raw launch or to `launchpad connection open`, not `--protocol h2`, which frames requests itself and refuses raw launches; check `metadata.negotiated_alpn`, since the bytes are sent whatever the origin chose. To reuse one live TCP/TLS or HTTP/2 socket across launches (even from different launchpads), open a handle with `launchpad connection open` and pass `--connection` without `--host` or `--scheme`: a connection runs one launch at a time (`connection_busy`), never reconnects once closed (`connection_closed`), and closes if a launch is cancelled. To replay a captured pair, decode its `request.raw` into the file and edit it; for a streamed pair, write the file with `traffic request <pair-id>` instead (see `marasi skill streams`). A launch waits for its result; `--detach` returns at once, and `launchpad cancel` ends it. A failed launch exits non-zero with its id.
 
 After a launch, run `traffic get <launch-id>` and check `metadata.launch.status`: `completed`, `cancelled`, or `failed` with `metadata.launch.reason`.
 
@@ -159,36 +159,36 @@ Read the group's `--help`, then the subcommand's.
 | Check background jobs | `jobs` | Reads report incomplete results until their job completes. |
 | Diagnose the proxy | `logs` | Proxy logs, not traffic. |
 | Store client settings | `settings` | The client name `marasi` is reserved. |
-| Store project documents | `document` | Owner is `client` (`marasi` reserved) or `extension` UUID; pass `--if-match` on `update` or `rename` for concurrent writes, and use `document attachment` for binaries. |
+| Store project documents | `document` | Owner is `client` (`marasi` reserved) or `rig` UUID; pass `--if-match` on `update` or `rename` for concurrent writes, and use `document attachment` for binaries. |
 | Update Marasi | `update`, `service restart` | Install only when the user asks. `service restart` ends Armory runs and launches and refuses while Checkpoint items are held. |
 
-## Extensions
+## Rigs
 
-Extensions are Lua packages installed into the open project. None of an extension's code runs until it is approved.
+Rigs are Lua packages (`.marasi-rig`) installed into the open project. None of a rig's code runs until it is approved.
 
-**Installed for the user** (`extension install`, a one-off `extension push`, `extension update`, or a project someone shared): leave the approval to the user, unless they said otherwise. `extension approve` grants every permission at once and asks for no confirmation. Show them the permissions and settings from `extension get EXTENSION --json`, then give them the `approve` command to run.
+**Installed for the user** (`rig install`, a one-off `rig push`, `rig update`, or a project someone shared): leave the approval to the user, unless they said otherwise. `rig approve` grants every permission at once and asks for no confirmation. Show them the permissions and settings from `rig get RIG --json`, then give them the `approve` command to run.
 
 **Written by you**, develop it in a folder:
 
-1. Write `manifest.json` and any of `hooks.lua`, `routes.lua` and `lib/`. Packing generates `index.json`. A complete example to copy is `examples/extensions/auto-highlighter` in the `tfkr-ae/marasi` repository.
-2. Run `extension push DIR --watch` in the background. Starting it approves every save, with any permission it adds, so keep only code you have read in the folder.
-3. After each save, read the watch's output until it reports that save. `pushed as` means the new version is in the project; an error means the previous one is still there. Then exercise the change with `extension call`, `extension run` or proxied traffic, and read `extension logs`.
-4. Interrupt the watch when the extension works. It also ends by itself when the open project changes: open the right project before you start it again.
+1. Write `manifest.json` and any of `hooks.lua`, `routes.lua` and `lib/`. Packing generates `index.json`. A complete example to copy is `examples/rigs/auto-highlighter` in the `tfkr-ae/marasi` repository.
+2. Run `rig push DIR --watch` in the background. Starting it approves every save, with any permission it adds, so keep only code you have read in the folder.
+3. After each save, read the watch's output until it reports that save. `pushed as` means the new version is in the project; an error means the previous one is still there. Then exercise the change with `rig call`, `rig run` or proxied traffic, and read `rig logs`.
+4. Interrupt the watch when the rig works. It also ends by itself when the open project changes: open the right project before you start it again.
 
 Read the Lua API for the installed version before writing hooks or routes:
 
 ```sh
-marasi extension api
-marasi extension api marasi.strings
-marasi extension api traffic
-marasi extension api req
+marasi rig api
+marasi rig api marasi.strings
+marasi rig api traffic
+marasi rig api req
 ```
 
 - Call library functions and object methods with `:`, as in `marasi.strings:upper(s)` and `request:method()`. A call with `.` passes the wrong arguments.
 - The sandbox has no `string`, `io` or `os`; use `marasi.strings`, `marasi.regex`, and the other `marasi.*` libraries.
-- `hooks.lua` returns a table with any of `request`, `response`, `ws_message`, and `stream_message` (requires `hooks:read` to observe/annotate or `hooks:write` to mutate/drop/skip). `routes.lua` returns named JSON-in/JSON-out handlers invoked via `extension call`. Declare configuration the researcher chooses as `settings` in the manifest, which Lua can only read (`marasi:settings()`). Store the extension's own data in project `document`s (`marasi:documents()` in `routes.lua`).
-- A Lua error in a hook is logged to `extension logs` and the item continues. A timed-out or interrupted hook fails open under `hooks:read` and drops the item under `hooks:write`.
-- Scope rules an extension adds with `marasi:scope():add_rule{…}` (requires `scope:write`) belong to it: `scope rule update` can only enable or disable them, `scope rule remove` is refused, and `extension remove` deletes them.
+- `hooks.lua` returns a table with any of `request`, `response`, `ws_message`, and `stream_message` (requires `hooks:read` to observe/annotate or `hooks:write` to mutate/drop/skip). `routes.lua` returns named JSON-in/JSON-out handlers invoked via `rig call`. Declare configuration the researcher chooses as `settings` in the manifest, which Lua can only read (`marasi:settings()`). Store the rig's own data in project `document`s (`marasi:documents()` in `routes.lua`).
+- A Lua error in a hook is logged to `rig logs` and the item continues. A timed-out or interrupted hook fails open under `hooks:read` and drops the item under `hooks:write`.
+- Scope rules a rig adds with `marasi:scope():add_rule{…}` (requires `scope:write`) belong to it: `scope rule update` can only enable or disable them, `scope rule remove` is refused, and `rig remove` deletes them.
 
 ## Verify and finish
 

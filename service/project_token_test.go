@@ -145,7 +145,7 @@ func TestControlAddressCORSAllowsTokenHeaders(t *testing.T) {
 	}
 	req.Header.Set("Origin", "http://localhost:5173")
 	req.Header.Set("Access-Control-Request-Method", http.MethodPost)
-	req.Header.Set("Access-Control-Request-Headers", "X-Marasi-Project-Token, X-Marasi-Extension-Token")
+	req.Header.Set("Access-Control-Request-Headers", "X-Marasi-Project-Token, X-Marasi-Rig-Token")
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -155,7 +155,7 @@ func TestControlAddressCORSAllowsTokenHeaders(t *testing.T) {
 	if res.StatusCode != http.StatusNoContent {
 		t.Fatalf("\nwanted:\n204\ngot:\n%d", res.StatusCode)
 	}
-	const want = "Authorization, Content-Type, If-Match, X-Marasi-Project-Token, X-Marasi-Extension-Token"
+	const want = "Authorization, Content-Type, If-Match, X-Marasi-Project-Token, X-Marasi-Rig-Token"
 	if got := res.Header.Get("Access-Control-Allow-Headers"); got != want {
 		t.Fatalf("\nwanted:\nAccess-Control-Allow-Headers: %s\ngot:\n%q", want, got)
 	}
@@ -199,7 +199,7 @@ func TestProjectTokenAdmittedRoutes(t *testing.T) {
 			"index.json":    `{"hooks":[],"routes":{"foo":{}}}`,
 			"routes.lua":    `return { foo = function() return { ok = true } end }`,
 		})
-		matchingExt := requestControlAPIBytes(server, http.MethodPost, "/extensions", tokZip, map[string]string{
+		matchingExt := requestControlAPIBytes(server, http.MethodPost, "/rigs", tokZip, map[string]string{
 			"Content-Type":           "application/zip",
 			"X-Marasi-Project-Token": token1,
 		})
@@ -246,10 +246,10 @@ func TestProjectTokenAdmittedRoutes(t *testing.T) {
 			{"launchpad create", http.MethodPost, "/launchpad", `{"name":"StalePad"}`},
 			{"upstream proxy selection", http.MethodPut, "/upstream-proxy-selection", `{"name":""}`},
 			{"project export", http.MethodGet, "/project/export", ""},
-			{"manual-admit extension install", http.MethodPost, "/extensions", `{"package_id":"tfkr/stale"}`},
-			{"manual-admit extension approve", http.MethodPost, "/extensions/" + extDetail.ID.String() + "/approve", `{}`},
-			{"manual-admit extension route", http.MethodPost, "/extensions/" + extDetail.ID.String() + "/fn/foo", `{}`},
-			{"manual-admit extension delete", http.MethodDelete, "/extensions/" + extDetail.ID.String(), ""},
+			{"manual-admit extension install", http.MethodPost, "/rigs", `{"package_id":"tfkr/stale"}`},
+			{"manual-admit extension approve", http.MethodPost, "/rigs/" + extDetail.ID.String() + "/approve", `{}`},
+			{"manual-admit extension route", http.MethodPost, "/rigs/" + extDetail.ID.String() + "/fn/foo", `{}`},
+			{"manual-admit extension delete", http.MethodDelete, "/rigs/" + extDetail.ID.String(), ""},
 			{"manual-admit websocket inject", http.MethodPost, "/websocket/" + uuid.NewString() + "/inject", `{"direction":"client_to_server","opcode":1,"payload":""}`},
 			{"manual-admit stream inject", http.MethodPost, "/stream/" + uuid.NewString() + "/inject", `{"direction":"request","payload":""}`},
 			{"jobs rebuild", http.MethodPost, "/jobs/sitemap/rebuild", ""},

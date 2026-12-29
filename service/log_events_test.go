@@ -110,7 +110,7 @@ func TestProxyLogEventsFollowOpenProject(t *testing.T) {
 	if runtime == nil {
 		t.Fatal("installed extension runtime missing")
 	}
-	if resp := requestControlAPI(server, http.MethodPost, "/extensions/"+extensionID.String()+"/fn/print_only", `{}`); resp.Code != http.StatusOK {
+	if resp := requestControlAPI(server, http.MethodPost, "/rigs/"+extensionID.String()+"/fn/print_only", `{}`); resp.Code != http.StatusOK {
 		t.Fatalf("printing extension log: %d %s", resp.Code, resp.Body.String())
 	}
 	if logs := runtime.LogSnapshot(); len(logs) != 1 || logs[0].Text != "extension print" {
@@ -119,7 +119,7 @@ func TestProxyLogEventsFollowOpenProject(t *testing.T) {
 	if !strings.Contains(instanceLog.String(), "instance operational line") {
 		t.Fatalf("instance log line was not written: %q", instanceLog.String())
 	}
-	if resp := requestControlAPI(server, http.MethodPost, "/extensions/"+extensionID.String()+"/fn/store_proxy_log", `{}`); resp.Code != http.StatusOK {
+	if resp := requestControlAPI(server, http.MethodPost, "/rigs/"+extensionID.String()+"/fn/store_proxy_log", `{}`); resp.Code != http.StatusOK {
 		t.Fatalf("storing proxy log from extension: %d %s", resp.Code, resp.Body.String())
 	}
 	var event serviceEvent
@@ -283,13 +283,13 @@ func TestExtensionLogEvents(t *testing.T) {
 			t.Fatal("printer runtime missing")
 		}
 		// Drain extension.added and extension.updated from install + approve.
-		for _, wantName := range []string{"extension.added", "extension.updated"} {
+		for _, wantName := range []string{"rig.added", "rig.updated"} {
 			if ev := nextHTTPServiceEvent(t, reader); ev.name != wantName {
 				t.Fatalf("\nwanted:\n%s\ngot:\n%s", wantName, ev.name)
 			}
 		}
 
-		if resp := requestControlAPI(server, http.MethodPost, "/extensions/"+installed.ID.String()+"/fn/emit", `{}`); resp.Code != http.StatusOK {
+		if resp := requestControlAPI(server, http.MethodPost, "/rigs/"+installed.ID.String()+"/fn/emit", `{}`); resp.Code != http.StatusOK {
 			t.Fatalf("calling emit: %d %s", resp.Code, resp.Body.String())
 		}
 
@@ -312,7 +312,7 @@ func TestExtensionLogEvents(t *testing.T) {
 			if err := json.Unmarshal([]byte(frame.data), &got); err != nil {
 				t.Fatalf("decoding %s: %v", frame.name, err)
 			}
-			if frame.id != "" || frame.name != "extension.log" || !reflect.DeepEqual(got, want) {
+			if frame.id != "" || frame.name != "rig.log" || !reflect.DeepEqual(got, want) {
 				t.Fatalf("\nwanted:\nlive extension.log (no id) %v\ngot:\nid=%q %s %v", want, frame.id, frame.name, got)
 			}
 		}

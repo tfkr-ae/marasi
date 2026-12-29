@@ -1,6 +1,6 @@
 # Project documents
 
-Clients and extensions store named, revisioned JSON records (**Documents**) and immutable binary **Document attachments** in the open project under an explicit `(owner_type, owner_id)` scope. Every route enforces owner isolation in SQL and returns `not_found` for IDs owned by another owner ([Documents are owner-scoped in the path and in SQL](../../../../docs/adr/2026-12-27-documents-are-owner-scoped-in-path-and-sql.md)). Updates and renames support optimistic concurrency via `If-Match` and emit metadata-only SSE events ([Document updates use revision preconditions and metadata-only events](../../../../docs/adr/2026-12-27-document-updates-use-revision-preconditions-and-metadata-events.md)).
+Clients and rigs store named, revisioned JSON records (**Documents**) and immutable binary **Document attachments** in the open project under an explicit `(owner_type, owner_id)` scope. Every route enforces owner isolation in SQL and returns `not_found` for IDs owned by another owner ([Documents are owner-scoped in the path and in SQL](../../../../docs/adr/2026-12-27-documents-are-owner-scoped-in-path-and-sql.md)). Updates and renames support optimistic concurrency via `If-Match` and emit metadata-only SSE events ([Document updates use revision preconditions and metadata-only events](../../../../docs/adr/2026-12-27-document-updates-use-revision-preconditions-and-metadata-events.md)).
 
 ## Sub-features
 
@@ -43,6 +43,6 @@ Start a service, then create and inspect a document:
 ## Gotchas
 
 - `document create` and `document update` read the JSON body from exactly one of the trailing argument, `--file`, or piped stdin. In an agent shell, pass `</dev/null` when using the trailing argument or `--file`.
-- The client name `marasi` is reserved on writes (`reserved_client`), and `extension` owner IDs must be valid UUIDs.
+- The client name `marasi` is reserved on writes (`reserved_client`), and `rig` owner IDs must be valid UUIDs.
 - Uploading or deleting a document attachment leaves the parent document's `revision` unchanged so editors can upload binaries before saving the document body.
 - `document attachment download` rejects `--json` before contacting the instance.

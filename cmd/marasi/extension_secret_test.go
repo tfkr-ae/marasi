@@ -18,11 +18,11 @@ func startSecretAPI(t *testing.T, configDir string) *cannedControlRequest {
 	return startCannedControlAPIHandler(t, configDir, "work", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.URL.Path == "/extensions":
+		case r.URL.Path == "/rigs":
 			io.WriteString(w, `{"items":[{"id":"`+argumentInstalledID+`","package_id":"tfkr/alpha","state":"installed"}]}`)
-		case r.URL.Path == "/extensions/"+argumentInstalledID:
+		case r.URL.Path == "/rigs/"+argumentInstalledID:
 			io.WriteString(w, `{"id":"`+argumentInstalledID+`","package_id":"tfkr/alpha","state":"installed"}`)
-		case r.URL.Path == "/extensions/library":
+		case r.URL.Path == "/rigs/library":
 			io.WriteString(w, `{"items":[{"package_id":"tfkr/library"}]}`)
 		case r.Method == http.MethodGet:
 			io.WriteString(w, `{"items":[{"key":"API_KEY","updated_at":"2026-12-28T10:00:00Z"}]}`)
@@ -36,7 +36,7 @@ func TestExtensionSecretCommands(t *testing.T) {
 	t.Parallel()
 
 	binary := buildMarasi(t)
-	secrets := "/extensions/library/tfkr/alpha/secrets"
+	secrets := "/rigs/library/tfkr/alpha/secrets"
 	valueFile := filepath.Join(t.TempDir(), "key.txt")
 	if err := os.WriteFile(valueFile, []byte(secretTestValue+"\r\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -47,7 +47,7 @@ func TestExtensionSecretCommands(t *testing.T) {
 		sent := startSecretAPI(t, configDir)
 		want := "KEY      UPDATED AT\nAPI_KEY  2026-12-28T10:00:00Z\nKEY      UPDATED AT\n"
 		for _, extension := range []string{"tfkr/alpha", argumentInstalledID} {
-			stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "secret", "list", extension)
+			stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "rig", "secret", "list", extension)
 			got := sent.snapshot()
 			if err != nil || stdout != want || stderr != "" || got.Method != http.MethodGet || got.Path != secrets {
 				t.Fatalf("\nwanted:\nGET %s stdout %q\ngot:\n%s %s stdout %q stderr %q err %v", secrets, want, got.Method, got.Path, stdout, stderr, err)
@@ -67,7 +67,7 @@ func TestExtensionSecretCommands(t *testing.T) {
 			{extension: "tfkr/alpha", flags: []string{"--file", valueFile}},
 			{extension: "tfkr/alpha", flags: []string{"--file", valueFile, "--json"}},
 		} {
-			args := append([]string{"--config-dir", configDir, "--instance", "work", "extension", "secret", "set", test.extension, "API_KEY"}, test.flags...)
+			args := append([]string{"--config-dir", configDir, "--instance", "work", "rig", "secret", "set", test.extension, "API_KEY"}, test.flags...)
 			stdout, stderr, err := runMarasiWithStdin(binary, test.stdin, args...)
 			got := sent.snapshot()
 			if err != nil || got.Method != http.MethodPut || got.Path != secrets+"/API_KEY" || got.Body != `{"value":"`+secretTestValue+`"}` {
@@ -82,8 +82,8 @@ func TestExtensionSecretCommands(t *testing.T) {
 	t.Run("should set a secret for a package that is only in the library", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
 		sent := startSecretAPI(t, configDir)
-		_, stderr, err := runMarasiWithStdin(binary, secretTestValue, "--config-dir", configDir, "--instance", "work", "extension", "secret", "set", "tfkr/library", "API_KEY")
-		if want := "/extensions/library/tfkr/library/secrets/API_KEY"; err != nil || sent.snapshot().Path != want || stderr != "extension tfkr/library secret API_KEY set\n" {
+		_, stderr, err := runMarasiWithStdin(binary, secretTestValue, "--config-dir", configDir, "--instance", "work", "rig", "secret", "set", "tfkr/library", "API_KEY")
+		if want := "/rigs/library/tfkr/library/secrets/API_KEY"; err != nil || sent.snapshot().Path != want || stderr != "rig tfkr/library secret API_KEY set\n" {
 			t.Fatalf("\nwanted:\nPUT %s\ngot:\n%s stderr %q err %v", want, sent.snapshot().Path, stderr, err)
 		}
 	})
@@ -91,8 +91,8 @@ func TestExtensionSecretCommands(t *testing.T) {
 	t.Run("should refuse to set a secret for an unknown package id", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
 		sent := startSecretAPI(t, configDir)
-		_, stderr, err := runMarasiWithStdin(binary, secretTestValue, "--config-dir", configDir, "--instance", "work", "extension", "secret", "set", "tfkr/nope", "API_KEY")
-		if err == nil || !strings.Contains(stderr, `no installed extension has package id "tfkr/nope"`) || sent.snapshot().Method == http.MethodPut {
+		_, stderr, err := runMarasiWithStdin(binary, secretTestValue, "--config-dir", configDir, "--instance", "work", "rig", "secret", "set", "tfkr/nope", "API_KEY")
+		if err == nil || !strings.Contains(stderr, `no installed rig has package id "tfkr/nope"`) || sent.snapshot().Method == http.MethodPut {
 			t.Fatalf("\nwanted:\nunknown package id error and no PUT\ngot:\n%s stderr %q err %v", sent.snapshot().Method, stderr, err)
 		}
 	})
@@ -100,9 +100,9 @@ func TestExtensionSecretCommands(t *testing.T) {
 	t.Run("should remove a secret", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
 		sent := startSecretAPI(t, configDir)
-		_, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "secret", "remove", "tfkr/alpha", "API_KEY")
+		_, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "rig", "secret", "remove", "tfkr/alpha", "API_KEY")
 		got := sent.snapshot()
-		if err != nil || got.Method != http.MethodDelete || got.Path != secrets+"/API_KEY" || stderr != "extension tfkr/alpha secret API_KEY removed\n" {
+		if err != nil || got.Method != http.MethodDelete || got.Path != secrets+"/API_KEY" || stderr != "rig tfkr/alpha secret API_KEY removed\n" {
 			t.Fatalf("\nwanted:\nDELETE %s/API_KEY\ngot:\n%s %s stderr %q err %v", secrets, got.Method, got.Path, stderr, err)
 		}
 	})
@@ -115,7 +115,7 @@ func TestExtensionSecretCommands(t *testing.T) {
 			{"\n", "the secret value is empty"},
 			{"\xff\xfe", "the secret value is not valid UTF-8 text"},
 		} {
-			_, stderr, err := runMarasiWithStdin(binary, test.stdin, "--config-dir", configDir, "--instance", "work", "extension", "secret", "set", "tfkr/alpha", "API_KEY")
+			_, stderr, err := runMarasiWithStdin(binary, test.stdin, "--config-dir", configDir, "--instance", "work", "rig", "secret", "set", "tfkr/alpha", "API_KEY")
 			if err == nil || !strings.Contains(stderr, test.want) || sent.snapshot().Method == http.MethodPut {
 				t.Fatalf("\nwanted:\n%q and no PUT\ngot:\n%s stderr %q err %v", test.want, sent.snapshot().Method, stderr, err)
 			}
@@ -124,14 +124,14 @@ func TestExtensionSecretCommands(t *testing.T) {
 
 	t.Run("should reject invalid arguments before a request without repeating a value", func(t *testing.T) {
 		assertUsageErrorsBeforeRequest(t, binary, []usageCase{
-			{args: []string{"extension", "secret", "list"}},
-			{args: []string{"extension", "secret", "list", "alpha"}, want: `invalid extension "alpha"`},
-			{args: []string{"extension", "secret", "set", "tfkr/alpha", "bad key"}, stdin: "x", want: "invalid secret key"},
-			{args: []string{"extension", "secret", "remove", "tfkr/alpha", "bad key"}, want: "invalid secret key"},
+			{args: []string{"rig", "secret", "list"}},
+			{args: []string{"rig", "secret", "list", "alpha"}, want: `invalid rig "alpha"`},
+			{args: []string{"rig", "secret", "set", "tfkr/alpha", "bad key"}, stdin: "x", want: "invalid secret key"},
+			{args: []string{"rig", "secret", "remove", "tfkr/alpha", "bad key"}, want: "invalid secret key"},
 		})
 		configDir := serviceConfigDir(t)
 		sent := startSecretAPI(t, configDir)
-		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "secret", "set", "tfkr/alpha", "API_KEY", secretTestValue)
+		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "rig", "secret", "set", "tfkr/alpha", "API_KEY", secretTestValue)
 		if err == nil || !strings.Contains(stderr, "never takes the value as an argument") || strings.Contains(stdout+stderr, secretTestValue) || len(sent.requests()) != 0 {
 			t.Fatalf("\nwanted:\nrefusal of a value argument, without printing it\ngot:\nstdout %q stderr %q err %v", stdout, stderr, err)
 		}

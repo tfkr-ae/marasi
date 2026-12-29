@@ -32,7 +32,7 @@ func (s *Store) ListExtensionSecrets(ctx context.Context, packageID string) ([]E
 	var rows []secretMetadataRow
 	if err := s.reader.SelectContext(ctx, &rows, `
 		SELECT secret_key, updated_at
-		FROM extension_secrets
+		FROM rig_secrets
 		WHERE package_id = ?
 		ORDER BY secret_key ASC
 	`, packageID); err != nil {
@@ -69,7 +69,7 @@ func (s *Store) SetExtensionSecret(ctx context.Context, packageID, key, value st
 	nowStr := formatTimestamp(now)
 	err := s.inTxContext(ctx, func(tx *sqlx.Tx) error {
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO extension_secrets (package_id, secret_key, secret_value, updated_at)
+			INSERT INTO rig_secrets (package_id, secret_key, secret_value, updated_at)
 			VALUES (?, ?, ?, ?)
 			ON CONFLICT(package_id, secret_key) DO UPDATE SET
 				secret_value = excluded.secret_value,
@@ -99,7 +99,7 @@ func (s *Store) DeleteExtensionSecret(ctx context.Context, packageID, key string
 	}
 	return s.inTxContext(ctx, func(tx *sqlx.Tx) error {
 		res, err := tx.ExecContext(ctx, `
-			DELETE FROM extension_secrets
+			DELETE FROM rig_secrets
 			WHERE package_id = ? AND secret_key = ?
 		`, packageID, key)
 		if err != nil {
@@ -128,7 +128,7 @@ func (s *Store) GetExtensionSecretValue(ctx context.Context, packageID, key stri
 	var value string
 	err := s.reader.GetContext(ctx, &value, `
 		SELECT secret_value
-		FROM extension_secrets
+		FROM rig_secrets
 		WHERE package_id = ? AND secret_key = ?
 	`, packageID, key)
 	if errors.Is(err, sql.ErrNoRows) {

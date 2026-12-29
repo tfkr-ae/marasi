@@ -10,11 +10,11 @@ import (
 	"github.com/tfkr-ae/marasi/domain"
 )
 
-const extensionTokenHeader = "X-Marasi-Extension-Token"
+const extensionTokenHeader = "X-Marasi-Rig-Token"
 
-// errExtensionTokenChanged means a request's X-Marasi-Extension-Token does not
-// match the extension installation's current token.
-var errExtensionTokenChanged = errors.New("extension state does not match X-Marasi-Extension-Token")
+// errExtensionTokenChanged means a request's X-Marasi-Rig-Token does not
+// match the rig installation's current token.
+var errExtensionTokenChanged = errors.New("rig state does not match X-Marasi-Rig-Token")
 
 // checkExtensionToken validates an optional X-Marasi-Extension-Token header
 // against currentToken. Requests that omit the header pass unchanged. An empty
@@ -36,14 +36,14 @@ func checkExtensionToken(r *http.Request, currentToken string) bool {
 }
 
 func writeExtensionChanged(w http.ResponseWriter, r *http.Request) {
-	writeRefusal(w, r, http.StatusConflict, "extension_changed", errExtensionTokenChanged.Error())
+	writeRefusal(w, r, http.StatusConflict, "rig_changed", errExtensionTokenChanged.Error())
 }
 
 // extensionIDFromRoute extracts the installation UUID from an admitted
-// extension-scoped route (/extensions/{id}/*). Malformed IDs return false so
+// rig-scoped route (/rigs/{id}/*). Malformed IDs return false so
 // the route's own path parser answers 400 bad_request.
 func extensionIDFromRoute(r *http.Request) (uuid.UUID, bool) {
-	if !strings.HasPrefix(r.URL.Path, "/extensions/") {
+	if !strings.HasPrefix(r.URL.Path, "/rigs/") {
 		return uuid.Nil, false
 	}
 	rawID := r.PathValue("id")

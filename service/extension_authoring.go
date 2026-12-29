@@ -40,9 +40,9 @@ type extensionValidateJSONRequest struct {
 }
 
 // addExtensionAuthoringRoutes registers the unadmitted authoring and discovery
-// routes GET /extensions/contract and POST /extensions/validate.
+// routes GET /rigs/contract and POST /rigs/validate.
 func addExtensionAuthoringRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /extensions/contract", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /rigs/contract", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, r, http.StatusOK, extensionContractResponse{
 			APILevel:           APILevel,
 			Permissions:        domain.ExtensionPermissionCatalog(),
@@ -60,7 +60,7 @@ func addExtensionAuthoringRoutes(mux *http.ServeMux) {
 		})
 	})
 
-	mux.HandleFunc("POST /extensions/validate", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /rigs/validate", func(w http.ResponseWriter, r *http.Request) {
 		files, archiveErr, envelopeErr := parseValidatePackageInput(w, r)
 		if envelopeErr != nil {
 			var maxErr *http.MaxBytesError
@@ -72,7 +72,7 @@ func addExtensionAuthoringRoutes(mux *http.ServeMux) {
 			return
 		}
 		if archiveErr != nil {
-			code := "invalid_extension_archive"
+			code := "invalid_rig_archive"
 			if errors.Is(archiveErr, domain.ErrExtensionArchiveTooLarge) {
 				code = "archive_too_large"
 			}

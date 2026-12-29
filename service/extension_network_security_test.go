@@ -312,10 +312,10 @@ return {
 		}
 		extRT.WaitExecution()
 
-		// Check GET /extensions/{id}/logs.
-		logsResp := requestControlAPI(server, http.MethodGet, "/extensions/"+ext.ID.String()+"/logs", "")
+		// Check GET /rigs/{id}/logs.
+		logsResp := requestControlAPI(server, http.MethodGet, "/rigs/"+ext.ID.String()+"/logs", "")
 		if logsResp.Code != http.StatusOK {
-			t.Fatalf("GET /extensions/{id}/logs: %d %s", logsResp.Code, logsResp.Body.String())
+			t.Fatalf("GET /rigs/{id}/logs: %d %s", logsResp.Code, logsResp.Body.String())
 		}
 		logsBody := logsResp.Body.String()
 		if !strings.Contains(logsBody, "e2e_callback_boom") || !strings.Contains(logsBody, "deadline") {

@@ -99,8 +99,8 @@ const jsonSchemaDraft = "https://json-schema.org/draft/2020-12/schema"
 func ExtensionActionInputSchema() map[string]any {
 	return map[string]any{
 		"$schema": jsonSchemaDraft,
-		"$id":     "https://marasi.app/schemas/extension-action-input.schema.json",
-		"title":   "Marasi Extension Action Input",
+		"$id":     "https://marasi.app/schemas/rig-action-input.schema.json",
+		"title":   "Marasi Rig Action Input",
 		"oneOf": []any{
 			map[string]any{
 				"type":                 "object",
@@ -133,8 +133,8 @@ func ExtensionActionInputSchema() map[string]any {
 func ExtensionActionResultSchema() map[string]any {
 	return map[string]any{
 		"$schema":     jsonSchemaDraft,
-		"$id":         "https://marasi.app/schemas/extension-action-result.schema.json",
-		"title":       "Marasi Extension Action Result",
+		"$id":         "https://marasi.app/schemas/rig-action-result.schema.json",
+		"title":       "Marasi Rig Action Result",
 		"description": "What clients read from an action's return value. They ignore everything else, including an open in another form.",
 		"type":        "object",
 		"properties":  extensionActionResultProperties(),
@@ -146,8 +146,8 @@ func ExtensionActionResultSchema() map[string]any {
 func ExtensionNotifySchema() map[string]any {
 	return map[string]any{
 		"$schema":              jsonSchemaDraft,
-		"$id":                  "https://marasi.app/schemas/extension-notify.schema.json",
-		"title":                "Marasi Extension Notification",
+		"$id":                  "https://marasi.app/schemas/rig-notify.schema.json",
+		"title":                "Marasi Rig Notification",
 		"type":                 "object",
 		"additionalProperties": false,
 		"required":             []string{"message"},

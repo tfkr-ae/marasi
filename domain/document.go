@@ -21,7 +21,7 @@ type DocumentOwnerType string
 // Owner types for project documents.
 const (
 	DocumentOwnerClient    DocumentOwnerType = "client"
-	DocumentOwnerExtension DocumentOwnerType = "extension"
+	DocumentOwnerExtension DocumentOwnerType = "rig"
 )
 
 // Default limits for the project document store.
@@ -246,7 +246,7 @@ func ValidateDocumentOwner(owner DocumentOwner) (DocumentOwner, error) {
 	case DocumentOwnerExtension:
 		parsed, err := uuid.Parse(owner.ID)
 		if err != nil {
-			return DocumentOwner{}, fmt.Errorf("%w: extension owner_id %q is not a valid UUID", ErrInvalidDocument, owner.ID)
+			return DocumentOwner{}, fmt.Errorf("%w: rig owner_id %q is not a valid UUID", ErrInvalidDocument, owner.ID)
 		}
 		return DocumentOwner{Type: DocumentOwnerExtension, ID: parsed.String()}, nil
 	default:

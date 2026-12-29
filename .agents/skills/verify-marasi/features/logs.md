@@ -14,7 +14,7 @@ Start a service first. A proxied request does not by itself add a log row. Run `
 
 ## Driving it with shell and curl
 
-After start, `logs --json` must contain an `INFO` item whose `message` is `Marasi Service Started on $PROXY_LISTENER`. Send one proxied request and require that its traffic id is not a `request_id` on that page. `logs --limit 1 --json` on a fresh project is that one startup item and `next_cursor` is null. To page, `listener update --address 127.0.0.1 --port 0`, then `logs --limit 1 --json` is the new startup line and `next_cursor` is set. `logs --cursor "$CURSOR" --limit 1 --json` is the older startup line, not the curl. Human `logs` prints one `timestamp level message` line per entry with optional `request=` and `extension=` suffixes, oldest first within the page, and writes `next_cursor=` to stderr only when another page remains.
+After start, `logs --json` must contain an `INFO` item whose `message` is `Marasi Service Started on $PROXY_LISTENER`. Send one proxied request and require that its traffic id is not a `request_id` on that page. `logs --limit 1 --json` on a fresh project is that one startup item and `next_cursor` is null. To page, `listener update --address 127.0.0.1 --port 0`, then `logs --limit 1 --json` is the new startup line and `next_cursor` is set. `logs --cursor "$CURSOR" --limit 1 --json` is the older startup line, not the curl. Human `logs` prints one `timestamp level message` line per entry with optional `request=` and `rig=` suffixes, oldest first within the page, and writes `next_cursor=` to stderr only when another page remains.
 
 ## Gotchas
 

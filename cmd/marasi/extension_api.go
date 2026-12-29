@@ -17,12 +17,12 @@ func init() {
 
 var extensionAPICmd = &cobra.Command{
 	Use:   "api [NAME]",
-	Short: "Show the Lua API available to extensions",
-	Long: `Show the Lua API available to extensions in this version of marasi.
+	Short: "Show the Lua API available to rigs",
+	Long: `Show the Lua API available to rigs in this version of marasi.
 
 Without NAME, list the hooks, actions, events, globals, libraries, types, and
 standard Lua functions. NAME is "hooks", a hook, "actions" for the input and
-result of extension actions, "events" for the reserved event names, an event
+result of rig actions, "events" for the reserved event names, an event
 such as notify, a library such as marasi.crypto.aes or marasi.regex, a function
 such as marasi.strings:upper, a type such as req or traffic, or a method such as
 traffic:set_metadata. A function or method name may use . or :.`,
@@ -38,7 +38,7 @@ traffic:set_metadata. A function or method name may use . or :.`,
 		}
 		item, ok := findAPIItem(ref, args[0])
 		if !ok {
-			return fmt.Errorf("no Lua API entry named %q; run marasi extension api to list names", args[0])
+			return fmt.Errorf("no Lua API entry named %q; run marasi rig api to list names", args[0])
 		}
 		if jsonOutput {
 			return json.NewEncoder(stdout).Encode(item)
@@ -216,7 +216,7 @@ HOOKS
 	if err := writeAPINameTable(&b, ref.Standard); err != nil {
 		return err
 	}
-	b.WriteString("\nRun marasi extension api NAME for one hook, event, library, function, type, or method.\n")
+	b.WriteString("\nRun marasi rig api NAME for one hook, event, library, function, type, or method.\n")
 	_, err := io.WriteString(w, b.String())
 	return err
 }

@@ -26,7 +26,7 @@ type extensionPackageLogs struct {
 }
 
 func addExtensionLogRoutes(mux routeMux, projects *ProjectLifecycle, proxy *marasi.Proxy) {
-	mux.HandleFunc("GET /extensions/{id}/logs", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /rigs/{id}/logs", func(w http.ResponseWriter, r *http.Request) {
 		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
@@ -62,7 +62,7 @@ func addExtensionLogRoutes(mux routeMux, projects *ProjectLifecycle, proxy *mara
 }
 
 func addExtensionAssetRoutes(mux routeMux, projects *ProjectLifecycle, proxy *marasi.Proxy) {
-	mux.HandleFunc("GET /extensions/{id}/assets/{path...}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /rigs/{id}/assets/{path...}", func(w http.ResponseWriter, r *http.Request) {
 		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
@@ -158,11 +158,11 @@ func validAssetSubpath(subpath string) bool {
 }
 
 // invalidExtensionAssetPath reports whether a GET request targets
-// /extensions/{id}/assets/... with an unclean or encoded traversal path that
+// /rigs/{id}/assets/... with an unclean or encoded traversal path that
 // http.ServeMux would otherwise redirect (301) or normalize before reaching
 // the admitted asset handler.
 func invalidExtensionAssetPath(r *http.Request) bool {
-	const prefix = "/extensions/"
+	const prefix = "/rigs/"
 	if !strings.HasPrefix(r.URL.Path, prefix) {
 		return false
 	}

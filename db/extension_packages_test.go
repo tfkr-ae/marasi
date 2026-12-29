@@ -82,15 +82,15 @@ func TestExtensionPackagesMigration(t *testing.T) {
 		if _, err := provider.DownTo(context.Background(), 47); err != nil {
 			t.Fatalf("rolling back migration %d: %v", extensionPackagesMigrationVersion, err)
 		}
-		var extFilesTable int
-		if err := upgraded.writer.Get(&extFilesTable, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='extension_files'`); err != nil || extFilesTable != 0 {
-			t.Fatalf("\nwanted:\nextension_files dropped after down migration\ngot:\ncount=%d err=%v", extFilesTable, err)
+		var rigFilesTable int
+		if err := upgraded.writer.Get(&rigFilesTable, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='rig_files'`); err != nil || rigFilesTable != 0 {
+			t.Fatalf("\nwanted:\nrig_files dropped after down migration\ngot:\ncount=%d err=%v", rigFilesTable, err)
 		}
 		if _, err := provider.Up(context.Background()); err != nil {
 			t.Fatalf("re-applying migration %d: %v", extensionPackagesMigrationVersion, err)
 		}
-		if err := upgraded.writer.Get(&extFilesTable, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='extension_files'`); err != nil || extFilesTable != 1 {
-			t.Fatalf("\nwanted:\nextension_files restored after up migration\ngot:\ncount=%d err=%v", extFilesTable, err)
+		if err := upgraded.writer.Get(&rigFilesTable, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='rig_files'`); err != nil || rigFilesTable != 1 {
+			t.Fatalf("\nwanted:\nrig_files restored after up migration\ngot:\ncount=%d err=%v", rigFilesTable, err)
 		}
 	})
 }
@@ -202,7 +202,7 @@ func TestExtensionPackageStorageAndDigest(t *testing.T) {
 		}
 
 		// Mark first row dormant directly to verify partial unique index behavior.
-		if _, err := repo.writer.Exec(`UPDATE extensions SET state = 'removed' WHERE id = ?`, firstID); err != nil {
+		if _, err := repo.writer.Exec(`UPDATE rigs SET state = 'removed' WHERE id = ?`, firstID); err != nil {
 			t.Fatalf("marking dormant: %v", err)
 		}
 
@@ -278,7 +278,7 @@ func TestExtensionPackageStorageAndDigest(t *testing.T) {
 		}
 
 		// Tamper with size_bytes so it mismatches content length.
-		if _, err := repo.writer.Exec(`UPDATE extension_files SET size_bytes = 999 WHERE extension_id = ?`, id); err != nil {
+		if _, err := repo.writer.Exec(`UPDATE rig_files SET size_bytes = 999 WHERE rig_id = ?`, id); err != nil {
 			t.Fatal(err)
 		}
 		stored, err := repo.GetExtensionByUUID(id)

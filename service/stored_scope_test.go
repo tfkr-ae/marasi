@@ -466,12 +466,14 @@ func downgradeToCompass(t *testing.T, path string) {
 	}
 	defer conn.Close()
 	for _, statement := range []string{
+		`DROP TABLE IF EXISTS rig_files`,
 		`DROP TABLE IF EXISTS extension_files`,
 		`DROP TABLE IF EXISTS checkpoint_config`,
 		`DROP TABLE IF EXISTS document_attachments`,
 		`DROP TABLE IF EXISTS documents`,
 		`DROP TABLE IF EXISTS scope_rule`,
 		`DROP TABLE IF EXISTS scope_setting`,
+		`DROP TABLE IF EXISTS rigs`,
 		`DROP TABLE IF EXISTS extensions`,
 		`CREATE TABLE extensions (
 			id TEXT PRIMARY KEY,
@@ -484,6 +486,7 @@ func downgradeToCompass(t *testing.T, path string) {
 			description TEXT,
 			settings JSON
 		)`,
+		`ALTER TABLE logs RENAME COLUMN rig_id TO extension_id`,
 		`ALTER TABLE launchpad_request DROP COLUMN name`,
 		`ALTER TABLE app DROP COLUMN project_id`,
 		`INSERT INTO extensions (id, name, source_url, author, lua_content, update_at, enabled, description, settings)
@@ -521,7 +524,7 @@ func TestStoredScopeMigration(t *testing.T) {
 			Items []struct {
 				Name string `json:"name"`
 			} `json:"items"`
-		}](t, service.mustCall(t, http.MethodGet, "/extensions", ""))
+		}](t, service.mustCall(t, http.MethodGet, "/rigs", ""))
 		if len(list.Items) != 0 {
 			t.Fatalf("\nwanted:\nno legacy compass or workshop extensions after migration\ngot:\n%+v", list.Items)
 		}
@@ -534,7 +537,7 @@ func TestStoredScopeMigration(t *testing.T) {
 
 	t.Run("should give a new project no compass extension", func(t *testing.T) {
 		service := newUpstreamProxyService(t)
-		if code, body := service.call(t, http.MethodGet, "/extensions", ""); code != http.StatusOK || strings.Contains(body, `"compass"`) {
+		if code, body := service.call(t, http.MethodGet, "/rigs", ""); code != http.StatusOK || strings.Contains(body, `"compass"`) {
 			t.Fatalf("\nwanted:\nno compass extension\ngot:\n%d %s", code, body)
 		}
 	})

@@ -25,8 +25,8 @@ var embedLocalMigrations embed.FS
 const (
 	localDBFilename    = "marasi.db"
 	localDBLockName    = "marasi.db.lock"
-	extensionsDirName  = "extensions"
-	archiveFileSuffix  = ".marasi-ext"
+	extensionsDirName  = "rigs"
+	archiveFileSuffix  = ".marasi-rig"
 	configDirMode      = 0700
 	extensionsDirMode  = 0700
 	localDBFileMode    = 0600
@@ -45,7 +45,7 @@ var (
 )
 
 // Store manages the instance machine's local SQLite database (configDir/marasi.db)
-// and content-addressed extension package archives (configDir/extensions/<digest>.marasi-ext).
+// and content-addressed rig package archives (configDir/rigs/<digest>.marasi-rig).
 type Store struct {
 	configDir     string
 	dbPath        string
@@ -71,10 +71,10 @@ func Open(ctx context.Context, configDir string) (*Store, error) {
 
 	extDir := filepath.Join(absConfigDir, extensionsDirName)
 	if err := os.MkdirAll(extDir, extensionsDirMode); err != nil {
-		return nil, fmt.Errorf("creating extensions directory: %w", err)
+		return nil, fmt.Errorf("creating rigs directory: %w", err)
 	}
 	if err := os.Chmod(extDir, extensionsDirMode); err != nil {
-		return nil, fmt.Errorf("setting extensions directory permissions: %w", err)
+		return nil, fmt.Errorf("setting rigs directory permissions: %w", err)
 	}
 
 	dbPath := filepath.Join(absConfigDir, localDBFilename)
@@ -156,12 +156,12 @@ func (s *Store) DBPath() string {
 	return s.dbPath
 }
 
-// ExtensionsDir returns the absolute path to configDir/extensions.
+// ExtensionsDir returns the absolute path to configDir/rigs.
 func (s *Store) ExtensionsDir() string {
 	return s.extensionsDir
 }
 
-// ArchivePath returns the content-addressed path for digest under configDir/extensions.
+// ArchivePath returns the content-addressed path for digest under configDir/rigs.
 func (s *Store) ArchivePath(digest string) (string, error) {
 	if err := domain.ValidatePackageDigest(digest); err != nil {
 		return "", err

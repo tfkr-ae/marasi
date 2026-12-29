@@ -155,7 +155,7 @@ func TestExtensionOpenTrustQuarantineAndAutoInclude(t *testing.T) {
 			id   uuid.UUID
 			code string
 		}{
-			{badPermID, "invalid_extension_manifest"},
+			{badPermID, "invalid_rig_manifest"},
 			{futureID, "incompatible_api_level"},
 			{brokenLuaID, "lua_error"},
 		} {
@@ -291,7 +291,7 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 		TrustReason        domain.ExtensionTrustReason  `json:"trust_reason"`
 		Enabled            bool                         `json:"enabled"`
 		Digest             string                       `json:"digest"`
-		ExtensionToken     string                       `json:"extension_token"`
+		ExtensionToken     string                       `json:"rig_token"`
 		Permissions        []domain.ExtensionPermission `json:"permissions"`
 		GrantedPermissions []domain.ExtensionPermission `json:"granted_permissions"`
 		ErrorCode          string                       `json:"error_code"`
@@ -316,7 +316,7 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 			"hooks.lua":     `return { request = function(req) req:headers():set("X-Helper", "v1") end }`,
 			"assets/app.js": `console.log("v1");`,
 		})
-		libResp := requestControlAPIBytes(server, http.MethodPost, "/extensions/library", zipV1, map[string]string{"Content-Type": "application/zip"})
+		libResp := requestControlAPIBytes(server, http.MethodPost, "/rigs/library", zipV1, map[string]string{"Content-Type": "application/zip"})
 		if libResp.Code != http.StatusOK {
 			t.Fatalf("library install v1: %d %s", libResp.Code, libResp.Body.String())
 		}
@@ -324,7 +324,7 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 		decodeResponse(t, libResp, &libV1)
 
 		// Install into open project from library.
-		installResp := requestControlAPI(server, http.MethodPost, "/extensions", `{"package_id":"tfkr/helper"}`)
+		installResp := requestControlAPI(server, http.MethodPost, "/rigs", `{"package_id":"tfkr/helper"}`)
 		if installResp.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", installResp.Code, installResp.Body.String())
 		}
@@ -345,13 +345,13 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 		}
 
 		// Duplicate install of same active package_id must fail 409.
-		dupResp := requestControlAPI(server, http.MethodPost, "/extensions", `{"package_id":"tfkr/helper"}`)
+		dupResp := requestControlAPI(server, http.MethodPost, "/rigs", `{"package_id":"tfkr/helper"}`)
 		if dupResp.Code != http.StatusConflict {
 			t.Fatalf("\nwanted:\n409 on duplicate package install\ngot:\n%d %s", dupResp.Code, dupResp.Body.String())
 		}
 
 		// Enabling while untrusted must be refused with 409 extension_untrusted.
-		enRefused := requestControlAPI(server, http.MethodPost, "/extensions/"+installed.ID.String()+"/enable", `{"enabled":true}`)
+		enRefused := requestControlAPI(server, http.MethodPost, "/rigs/"+installed.ID.String()+"/enable", `{"enabled":true}`)
 		if enRefused.Code != http.StatusConflict {
 			t.Fatalf("\nwanted:\n409 when enabling untrusted extension\ngot:\n%d %s", enRefused.Code, enRefused.Body.String())
 		}
@@ -372,13 +372,13 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 		}
 
 		// Store an extension-owned document to verify a replacement preserves it.
-		docResp := requestControlAPI(server, http.MethodPost, "/documents/extension/"+installed.ID.String(), `{"kind":"note","name":"keep-me","body":{"v":1}}`)
+		docResp := requestControlAPI(server, http.MethodPost, "/documents/rig/"+installed.ID.String(), `{"kind":"note","name":"keep-me","body":{"v":1}}`)
 		if docResp.Code != http.StatusOK {
 			t.Fatalf("creating extension document: %d %s", docResp.Code, docResp.Body.String())
 		}
 
 		// Disable tears down VM immediately.
-		disResp := requestControlAPI(server, http.MethodPost, "/extensions/"+installed.ID.String()+"/enable", `{"enabled":false}`)
+		disResp := requestControlAPI(server, http.MethodPost, "/rigs/"+installed.ID.String()+"/enable", `{"enabled":false}`)
 		if disResp.Code != http.StatusOK {
 			t.Fatalf("disabling: %d %s", disResp.Code, disResp.Body.String())
 		}
@@ -392,7 +392,7 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 		}
 
 		// Re-enable rebuilds VM cleanly.
-		reEnableResp := requestControlAPI(server, http.MethodPost, "/extensions/"+installed.ID.String()+"/enable", `{"enabled":true}`)
+		reEnableResp := requestControlAPI(server, http.MethodPost, "/rigs/"+installed.ID.String()+"/enable", `{"enabled":true}`)
 		if reEnableResp.Code != http.StatusOK {
 			t.Fatalf("re-enabling: %d %s", reEnableResp.Code, reEnableResp.Body.String())
 		}
@@ -407,17 +407,17 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 			"hooks.lua":     `return { request = function(req) req:headers():set("X-Helper", "v2") end }`,
 			"assets/app.js": `console.log("v2");`,
 		})
-		libV2Resp := requestControlAPIBytes(server, http.MethodPost, "/extensions/library", zipV2, map[string]string{"Content-Type": "application/zip"})
+		libV2Resp := requestControlAPIBytes(server, http.MethodPost, "/rigs/library", zipV2, map[string]string{"Content-Type": "application/zip"})
 		if libV2Resp.Code != http.StatusOK {
 			t.Fatalf("library install v2: %d %s", libV2Resp.Code, libV2Resp.Body.String())
 		}
 		var libV2 localstore.LibraryPackage
 		decodeResponse(t, libV2Resp, &libV2)
 
-		// GET /extensions must report differs_from_library = true.
-		getResp := requestControlAPI(server, http.MethodGet, "/extensions/"+installed.ID.String(), "")
+		// GET /rigs must report differs_from_library = true.
+		getResp := requestControlAPI(server, http.MethodGet, "/rigs/"+installed.ID.String(), "")
 		if getResp.Code != http.StatusOK {
-			t.Fatalf("GET /extensions/{id}: %d %s", getResp.Code, getResp.Body.String())
+			t.Fatalf("GET /rigs/{id}: %d %s", getResp.Code, getResp.Body.String())
 		}
 		var beforeUpdate extDetailDTO
 		decodeResponse(t, getResp, &beforeUpdate)
@@ -426,7 +426,7 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 		}
 
 		// Replace from library: updates snapshot, preserves documents, tears down VM, resets to untrusted.
-		updResp := requestControlAPI(server, http.MethodPost, "/extensions", `{"package_id":"tfkr/helper","replace":true}`)
+		updResp := requestControlAPI(server, http.MethodPost, "/rigs", `{"package_id":"tfkr/helper","replace":true}`)
 		requireStatus(t, updResp, http.StatusOK)
 		var updated extDetailDTO
 		decodeResponse(t, updResp, &updated)
@@ -438,7 +438,7 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 		}
 
 		// Owned document must still exist intact.
-		docsResp := requestControlAPI(server, http.MethodGet, "/documents/extension/"+installed.ID.String(), "")
+		docsResp := requestControlAPI(server, http.MethodGet, "/documents/rig/"+installed.ID.String(), "")
 		if docsResp.Code != http.StatusOK {
 			t.Fatalf("listing documents after update: %d %s", docsResp.Code, docsResp.Body.String())
 		}
@@ -452,14 +452,14 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 			t.Fatalf("\nwanted:\npreserved document keep-me\ngot:\n%+v", docs.Items)
 		}
 
-		// Direct archive upload to POST /extensions (using already-trusted v1 digest in a different project).
+		// Direct archive upload to POST /rigs (using already-trusted v1 digest in a different project).
 		secondPath := canonicalProjectPath(t, filepath.Join(configDir, "second.marasi"))
 		if err := lifecycle.Open(context.Background(), secondPath); err != nil {
 			t.Fatalf("opening second project: %v", err)
 		}
-		uploadResp := requestControlAPIBytes(server, http.MethodPost, "/extensions", zipV1, map[string]string{"Content-Type": "application/zip"})
+		uploadResp := requestControlAPIBytes(server, http.MethodPost, "/rigs", zipV1, map[string]string{"Content-Type": "application/zip"})
 		if uploadResp.Code != http.StatusOK {
-			t.Fatalf("uploading archive directly to POST /extensions: %d %s", uploadResp.Code, uploadResp.Body.String())
+			t.Fatalf("uploading archive directly to POST /rigs: %d %s", uploadResp.Code, uploadResp.Body.String())
 		}
 		var uploaded extDetailDTO
 		decodeResponse(t, uploadResp, &uploaded)
@@ -468,7 +468,7 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 		}
 
 		// X-Marasi-Project-Token mismatch must be rejected on /extensions with 409 project_changed.
-		staleResp := requestControlAPIWithHeaders(server, http.MethodGet, "/extensions", "", map[string]string{
+		staleResp := requestControlAPIWithHeaders(server, http.MethodGet, "/rigs", "", map[string]string{
 			"X-Marasi-Project-Token": "wrong.999",
 		})
 		if staleResp.Code != http.StatusConflict {
@@ -489,7 +489,7 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		installA := requestControlAPIBytes(server, http.MethodPost, "/extensions", pkgZip, map[string]string{"Content-Type": "application/zip"})
+		installA := requestControlAPIBytes(server, http.MethodPost, "/rigs", pkgZip, map[string]string{"Content-Type": "application/zip"})
 		if installA.Code != http.StatusOK {
 			t.Fatalf("installA: %d %s", installA.Code, installA.Body.String())
 		}
@@ -520,7 +520,7 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 		if err := lifecycle.Open(context.Background(), alphaPath); err != nil {
 			t.Fatalf("opening alpha: %v", err)
 		}
-		getAlpha := requestControlAPI(server, http.MethodGet, "/extensions/"+alphaInstallID.String(), "")
+		getAlpha := requestControlAPI(server, http.MethodGet, "/rigs/"+alphaInstallID.String(), "")
 		if getAlpha.Code != http.StatusOK {
 			t.Fatalf("GET alpha ext: %d %s", getAlpha.Code, getAlpha.Body.String())
 		}
@@ -564,7 +564,7 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 		if betaProjectID != alphaProjectID {
 			t.Fatalf("\nwanted:\npreserved project_id %s\ngot:\n%s", alphaProjectID, betaProjectID)
 		}
-		getBeta := requestControlAPI(server, http.MethodGet, "/extensions/"+alphaInstallID.String(), "")
+		getBeta := requestControlAPI(server, http.MethodGet, "/rigs/"+alphaInstallID.String(), "")
 		if getBeta.Code != http.StatusOK {
 			t.Fatalf("GET beta ext: %d %s", getBeta.Code, getBeta.Body.String())
 		}
@@ -593,7 +593,7 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 			"index.json":    `{"hooks":["request"],"routes":{}}`,
 			"hooks.lua":     `return { request = function(req) end }`,
 		})
-		inst1Resp := requestControlAPIBytes(server1, http.MethodPost, "/extensions", pkgZip, map[string]string{"Content-Type": "application/zip"})
+		inst1Resp := requestControlAPIBytes(server1, http.MethodPost, "/rigs", pkgZip, map[string]string{"Content-Type": "application/zip"})
 		if inst1Resp.Code != http.StatusOK {
 			t.Fatalf("inst1 install: %d %s", inst1Resp.Code, inst1Resp.Body.String())
 		}
@@ -610,7 +610,7 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 		server2 := NewServer(proxy2, &statusListener{status: ListenerStatus{Status: ListenerInactive}}, lc2, func() {}, "test-version", "inst2", proj2)
 		t.Cleanup(server2.Close)
 
-		inst2Resp := requestControlAPIBytes(server2, http.MethodPost, "/extensions", pkgZip, map[string]string{"Content-Type": "application/zip"})
+		inst2Resp := requestControlAPIBytes(server2, http.MethodPost, "/rigs", pkgZip, map[string]string{"Content-Type": "application/zip"})
 		if inst2Resp.Code != http.StatusOK {
 			t.Fatalf("inst2 install: %d %s", inst2Resp.Code, inst2Resp.Body.String())
 		}
@@ -620,12 +620,12 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 			t.Fatalf("\nwanted:\ninst2 enabled because digest is trusted in shared marasi.db\ngot:\n%+v", ext2)
 		}
 
-		// GET /extensions/trust (unadmitted) lists the trusted digest even with stale project token.
-		trustListResp := requestControlAPIWithHeaders(server1, http.MethodGet, "/extensions/trust", "", map[string]string{
+		// GET /rigs/trust (unadmitted) lists the trusted digest even with stale project token.
+		trustListResp := requestControlAPIWithHeaders(server1, http.MethodGet, "/rigs/trust", "", map[string]string{
 			"X-Marasi-Project-Token": "ignored.999",
 		})
 		if trustListResp.Code != http.StatusOK {
-			t.Fatalf("GET /extensions/trust: %d %s", trustListResp.Code, trustListResp.Body.String())
+			t.Fatalf("GET /rigs/trust: %d %s", trustListResp.Code, trustListResp.Body.String())
 		}
 		var trustList struct {
 			Packages          []localstore.TrustedPackage          `json:"packages"`
@@ -640,9 +640,9 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 		reader1 := connectServiceEvents(t, server1)
 
 		// Revoke digest on Instance 1.
-		revokeResp := requestControlAPI(server1, http.MethodDelete, "/extensions/trust/"+ext1.Digest, "")
+		revokeResp := requestControlAPI(server1, http.MethodDelete, "/rigs/trust/"+ext1.Digest, "")
 		if revokeResp.Code != http.StatusOK {
-			t.Fatalf("DELETE /extensions/trust/{digest}: %d %s", revokeResp.Code, revokeResp.Body.String())
+			t.Fatalf("DELETE /rigs/trust/{digest}: %d %s", revokeResp.Code, revokeResp.Body.String())
 		}
 
 		// Instance 1's running VM must be torn down immediately and emit an extension event.
@@ -651,10 +651,10 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 			t.Fatal("\nwanted:\ninst1 VM torn down immediately on revoke")
 		}
 		ev := nextHTTPServiceEvent(t, reader1)
-		if ev.name != "extension.updated" {
+		if ev.name != "rig.updated" {
 			t.Fatalf("\nwanted:\nextension.updated event on revoke\ngot:\n%s %s", ev.name, ev.data)
 		}
-		getAfter1 := requestControlAPI(server1, http.MethodGet, "/extensions/"+ext1.ID.String(), "")
+		getAfter1 := requestControlAPI(server1, http.MethodGet, "/rigs/"+ext1.ID.String(), "")
 		var after1 extDetailDTO
 		decodeResponse(t, getAfter1, &after1)
 		if after1.Status != domain.ExtensionStatusUntrusted || after1.TrustReason != domain.TrustReasonUntrustedDigest || after1.ExtensionToken != "" {
@@ -673,7 +673,7 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 		if rt2 == nil || rt2.HasVM() {
 			t.Fatal("\nwanted:\ninst2 VM absent after reopen post-revocation")
 		}
-		getAfter2 := requestControlAPI(server2, http.MethodGet, "/extensions/"+ext2.ID.String(), "")
+		getAfter2 := requestControlAPI(server2, http.MethodGet, "/rigs/"+ext2.ID.String(), "")
 		var after2 extDetailDTO
 		decodeResponse(t, getAfter2, &after2)
 		if after2.Status != domain.ExtensionStatusUntrusted || after2.TrustReason != domain.TrustReasonUntrustedDigest {
@@ -690,7 +690,7 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 			"hooks.lua":     `return { request = function(req) end }`,
 			"routes.lua":    `return { ping = function() return { ok = true } end }`,
 		})
-		instResp := requestControlAPIBytes(server, http.MethodPost, "/extensions", pkgZip, map[string]string{"Content-Type": "application/zip"})
+		instResp := requestControlAPIBytes(server, http.MethodPost, "/rigs", pkgZip, map[string]string{"Content-Type": "application/zip"})
 		if instResp.Code != http.StatusOK {
 			t.Fatalf("installing packaged extension: %d %s", instResp.Code, instResp.Body.String())
 		}
@@ -712,7 +712,7 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 		}
 
 		// Disable and reopen: disabled extension must allocate ZERO VM on reopen.
-		if resp := requestControlAPI(server, http.MethodPost, "/extensions/"+installed.ID.String()+"/enable", `{"enabled":false}`); resp.Code != http.StatusOK {
+		if resp := requestControlAPI(server, http.MethodPost, "/rigs/"+installed.ID.String()+"/enable", `{"enabled":false}`); resp.Code != http.StatusOK {
 			t.Fatalf("disabling: %d %s", resp.Code, resp.Body.String())
 		}
 		if err := lifecycle.Open(context.Background(), other); err != nil {
@@ -725,7 +725,7 @@ func TestExtensionPackageAndTrustRoutes(t *testing.T) {
 		if rt == nil || rt.HasVM() {
 			t.Fatal("\nwanted:\nzero VM for disabled extension on project reopen")
 		}
-		getDis := requestControlAPI(server, http.MethodGet, "/extensions/"+installed.ID.String(), "")
+		getDis := requestControlAPI(server, http.MethodGet, "/rigs/"+installed.ID.String(), "")
 		var disDetail extDetailDTO
 		decodeResponse(t, getDis, &disDetail)
 		if disDetail.Status != domain.ExtensionStatusDisabled || disDetail.Enabled {

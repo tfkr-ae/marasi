@@ -66,9 +66,9 @@ func TestLocalStoreFilePermissionsAndLibraryLifecycle(t *testing.T) {
 		if err != nil {
 			t.Fatalf("\nwanted:\nmarasi.db on disk\ngot:\n%v", err)
 		}
-		extInfo, err := os.Stat(filepath.Join(configDir, "extensions"))
+		extInfo, err := os.Stat(filepath.Join(configDir, "rigs"))
 		if err != nil {
-			t.Fatalf("\nwanted:\nextensions dir on disk\ngot:\n%v", err)
+			t.Fatalf("\nwanted:\nrigs dir on disk\ngot:\n%v", err)
 		}
 		if runtime.GOOS != "windows" {
 			if got := dbInfo.Mode().Perm(); got != 0600 {
@@ -94,7 +94,7 @@ func TestLocalStoreFilePermissionsAndLibraryLifecycle(t *testing.T) {
 			t.Fatalf("\nwanted:\ntfkr/demo 1.0.0 auto_include=false\ngot:\n%+v", pkgV1)
 		}
 
-		archiveV1Path := filepath.Join(configDir, "extensions", pkgV1.Digest+".marasi-ext")
+		archiveV1Path := filepath.Join(configDir, "rigs", pkgV1.Digest+".marasi-rig")
 		infoV1, err := os.Stat(archiveV1Path)
 		if err != nil {
 			t.Fatalf("\nwanted:\narchive file on disk\ngot:\n%v", err)
@@ -138,7 +138,7 @@ func TestLocalStoreFilePermissionsAndLibraryLifecycle(t *testing.T) {
 		if _, err := os.Stat(archiveV1Path); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("\nwanted:\nv1 archive garbage-collected\ngot:\nerr=%v", err)
 		}
-		archiveV2Path := filepath.Join(configDir, "extensions", pkgV2.Digest+".marasi-ext")
+		archiveV2Path := filepath.Join(configDir, "rigs", pkgV2.Digest+".marasi-rig")
 		if _, err := os.Stat(archiveV2Path); err != nil {
 			t.Fatalf("\nwanted:\nv2 archive on disk\ngot:\n%v", err)
 		}
@@ -504,11 +504,11 @@ func TestInstallLibraryPackageRollbackGC(t *testing.T) {
 	defer rawDB.Close()
 
 	// Induce an INSERT failure inside the SQLite transaction after os.Rename.
-	if _, err := rawDB.Exec(`CREATE TRIGGER fail_library_insert BEFORE INSERT ON extension_library BEGIN SELECT RAISE(ABORT, 'simulated failure'); END;`); err != nil {
+	if _, err := rawDB.Exec(`CREATE TRIGGER fail_library_insert BEFORE INSERT ON rig_library BEGIN SELECT RAISE(ABORT, 'simulated failure'); END;`); err != nil {
 		t.Fatalf("creating trigger: %v", err)
 	}
 	if _, err := store.InstallLibraryPackage(ctx, zipBytes); err == nil {
-		t.Fatal("\nwanted:\nerror when extension_library insert fails\ngot:\nnil")
+		t.Fatal("\nwanted:\nerror when rig_library insert fails\ngot:\nnil")
 	}
 	if _, err := os.Stat(archivePath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("\nwanted:\nunreferenced archive garbage-collected after rollback\ngot:\nerr=%v", err)
@@ -526,11 +526,11 @@ func TestInstallLibraryPackageRollbackGC(t *testing.T) {
 		t.Fatalf("\nwanted:\ncommitted archive on disk\ngot:\n%v", err)
 	}
 
-	if _, err := rawDB.Exec(`CREATE TRIGGER fail_library_update BEFORE UPDATE ON extension_library BEGIN SELECT RAISE(ABORT, 'simulated update failure'); END;`); err != nil {
+	if _, err := rawDB.Exec(`CREATE TRIGGER fail_library_update BEFORE UPDATE ON rig_library BEGIN SELECT RAISE(ABORT, 'simulated update failure'); END;`); err != nil {
 		t.Fatalf("creating update trigger: %v", err)
 	}
 	if _, err := store.InstallLibraryPackage(ctx, zipBytes); err == nil {
-		t.Fatal("\nwanted:\nerror when extension_library update fails\ngot:\nnil")
+		t.Fatal("\nwanted:\nerror when rig_library update fails\ngot:\nnil")
 	}
 	if _, err := os.Stat(archivePath); err != nil {
 		t.Fatalf("\nwanted:\nreferenced archive preserved after failed update rollback\ngot:\n%v", err)

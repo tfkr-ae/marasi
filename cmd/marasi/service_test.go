@@ -1180,11 +1180,11 @@ func TestStopService(t *testing.T) {
   end,
 }`
 			}
-			pkgPath := filepath.Join(configDir, "hang.marasi-ext")
+			pkgPath := filepath.Join(configDir, "hang.marasi-rig")
 			if err := os.WriteFile(pkgPath, buildTestExtensionZip(t, files), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			installOut, _, err := runMarasi(binary, append(args, "extension", "install", "--file", pkgPath, "--json")...)
+			installOut, _, err := runMarasi(binary, append(args, "rig", "install", "--file", pkgPath, "--json")...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1195,7 +1195,7 @@ func TestStopService(t *testing.T) {
 				t.Fatalf("decoding installed extension %q: %v", installOut, err)
 			}
 			id := installed.ID
-			if _, _, err := runMarasi(binary, append(args, "extension", "approve", id, "--json")...); err != nil {
+			if _, _, err := runMarasi(binary, append(args, "rig", "approve", id, "--json")...); err != nil {
 				t.Fatal(err)
 			}
 
@@ -1241,7 +1241,7 @@ func TestStopService(t *testing.T) {
 			for attempt := 0; attempt < 2; attempt++ {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
-				request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://marasi/extensions/"+id+"/fn/hang", strings.NewReader(`{}`))
+				request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://marasi/rigs/"+id+"/fn/hang", strings.NewReader(`{}`))
 				if err == nil {
 					request.Header.Set("Content-Type", "application/json")
 				}
@@ -1281,7 +1281,7 @@ func TestStopService(t *testing.T) {
 					cancel()
 					pingCtx, pingCancel := context.WithTimeout(context.Background(), 3*time.Second)
 					defer pingCancel()
-					ping, _ := http.NewRequestWithContext(pingCtx, http.MethodPost, "http://marasi/extensions/"+id+"/fn/ping", strings.NewReader(`{}`))
+					ping, _ := http.NewRequestWithContext(pingCtx, http.MethodPost, "http://marasi/rigs/"+id+"/fn/ping", strings.NewReader(`{}`))
 					ping.Header.Set("Content-Type", "application/json")
 					response, err := client.Do(ping)
 					if err != nil {

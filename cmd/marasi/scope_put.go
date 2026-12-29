@@ -36,7 +36,7 @@ the path /, gives a host-only rule. Scheme, port and the query string are not
 part of the rule. An identical disabled project rule is enabled instead of a
 second one being added, and an identical enabled one means nothing changes.
 
-It never edits or deletes a global or extension-owned rule. When one of them
+It never edits or deletes a global or rig-owned rule. When one of them
 still keeps the URL from being %[1]s, the response names it as
 blocked_by; remove or disable it with marasi scope rule update ID --disable.
 

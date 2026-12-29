@@ -13,7 +13,7 @@ import (
 
 func pushApproved(t *testing.T, server *Server, files map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
-	return requestControlAPIBytes(server, http.MethodPost, "/extensions?replace=true&approve=true", buildExtensionZip(t, files), map[string]string{"Content-Type": "application/zip"})
+	return requestControlAPIBytes(server, http.MethodPost, "/rigs?replace=true&approve=true", buildExtensionZip(t, files), map[string]string{"Content-Type": "application/zip"})
 }
 
 func TestExtensionInstallApprove(t *testing.T) {
@@ -33,13 +33,13 @@ func TestExtensionInstallApprove(t *testing.T) {
 		}
 		assertReplacedPermissions(t, second.ReplacedPermissions, "scope:read")
 		assertExtensionRoute(t, server, id, http.StatusOK, "2.0.0")
-		requestControlAPI(server, http.MethodPost, "/extensions/"+id+"/enable", `{"enabled":false}`)
+		requestControlAPI(server, http.MethodPost, "/rigs/"+id+"/enable", `{"enabled":false}`)
 
 		for _, want := range []struct{ name, version, status string }{
-			{"extension.added", "1.0.0", "enabled"},
+			{"rig.added", "1.0.0", "enabled"},
 			{"document.created", "", ""},
-			{"extension.updated", "2.0.0", "enabled"},
-			{"extension.enabled", "2.0.0", "disabled"},
+			{"rig.updated", "2.0.0", "enabled"},
+			{"rig.enabled", "2.0.0", "disabled"},
 		} {
 			event := nextHTTPServiceEvent(t, events)
 			data := string(event.data)
@@ -77,8 +77,8 @@ func TestExtensionInstallApprove(t *testing.T) {
 		id := decodeReplacement(t, pushApproved(t, server, v1)).ID.String()
 		assertMarked := func(want bool) {
 			t.Helper()
-			detail := requestControlAPI(server, http.MethodGet, "/extensions/"+id, "").Body.String()
-			list := requestControlAPI(server, http.MethodGet, "/extensions", "").Body.String()
+			detail := requestControlAPI(server, http.MethodGet, "/rigs/"+id, "").Body.String()
+			list := requestControlAPI(server, http.MethodGet, "/rigs", "").Body.String()
 			for _, body := range []string{detail, list} {
 				if strings.Contains(body, `"development":true`) != want || strings.Contains(body, `"development"`) != want {
 					t.Fatalf("\nwanted:\ndevelopment %v, and absent when false\ngot:\n%s", want, body)
@@ -87,7 +87,7 @@ func TestExtensionInstallApprove(t *testing.T) {
 		}
 		assertMarked(true)
 		fromLibrary := func() *httptest.ResponseRecorder {
-			return requestControlAPI(server, http.MethodPost, "/extensions", `{"package_id":"tfkr/live","replace":true}`)
+			return requestControlAPI(server, http.MethodPost, "/rigs", `{"package_id":"tfkr/live","replace":true}`)
 		}
 
 		for _, step := range []struct {
@@ -112,12 +112,12 @@ func TestExtensionInstallApprove(t *testing.T) {
 			}
 			assertMarked(step.want)
 			// Turning it off sends an event of its own, so a missing one shows.
-			requestControlAPI(server, http.MethodPost, "/extensions/"+id+"/enable", `{"enabled":false}`)
+			requestControlAPI(server, http.MethodPost, "/rigs/"+id+"/enable", `{"enabled":false}`)
 			event := nextHTTPServiceEvent(t, events)
-			if (event.name == "extension.updated") != step.event || strings.Contains(string(event.data), `"development":true`) != step.want {
+			if (event.name == "rig.updated") != step.event || strings.Contains(string(event.data), `"development":true`) != step.want {
 				t.Fatalf("\n%s wanted:\nextension.updated %v with development %v\ngot:\n%s %s", step.name, step.event, step.want, event.name, event.data)
 			}
-			requestControlAPI(server, http.MethodPost, "/extensions/"+id+"/enable", `{"enabled":true}`)
+			requestControlAPI(server, http.MethodPost, "/rigs/"+id+"/enable", `{"enabled":true}`)
 		}
 
 		for _, next := range []string{canonicalProjectPath(t, filepath.Join(dir, "other.marasi")), path} {
@@ -127,7 +127,7 @@ func TestExtensionInstallApprove(t *testing.T) {
 		}
 		assertMarked(true)
 
-		requireStatus(t, requestControlAPI(server, http.MethodDelete, "/extensions/"+id, ""), http.StatusOK)
+		requireStatus(t, requestControlAPI(server, http.MethodDelete, "/rigs/"+id, ""), http.StatusOK)
 		assertMarked(false)
 	})
 
@@ -137,7 +137,7 @@ func TestExtensionInstallApprove(t *testing.T) {
 		broken := reviewedPackage("tfkr/live", "2.0.0")
 		broken["routes.lua"] = `error("boom")`
 		requireStatus(t, pushApproved(t, server, broken), http.StatusBadRequest)
-		if got := decodeReplacement(t, requestControlAPI(server, http.MethodGet, "/extensions/"+id, "")); got.Development {
+		if got := decodeReplacement(t, requestControlAPI(server, http.MethodGet, "/rigs/"+id, "")); got.Development {
 			t.Fatalf("\nwanted:\nno development mark\ngot:\n%+v", got)
 		}
 	})
@@ -160,7 +160,7 @@ func TestExtensionInstallApprove(t *testing.T) {
 	t.Run("should replace a disabled extension without turning it on", func(t *testing.T) {
 		server, _, _, _ := newProjectOpenServer(t)
 		id := installAndApproveTestPackage(t, server, reviewedPackage("tfkr/live", "1.0.0")).ID.String()
-		requestControlAPI(server, http.MethodPost, "/extensions/"+id+"/enable", `{"enabled":false}`)
+		requestControlAPI(server, http.MethodPost, "/rigs/"+id+"/enable", `{"enabled":false}`)
 
 		broken := reviewedPackage("tfkr/live", "2.0.0")
 		broken["routes.lua"] = `error("boom")`
@@ -170,15 +170,15 @@ func TestExtensionInstallApprove(t *testing.T) {
 		if got := decodeReplacement(t, pushApproved(t, server, reviewedPackage("tfkr/live", "2.0.0"))); got.Version != "2.0.0" || got.Status != domain.ExtensionStatusDisabled {
 			t.Fatalf("\nwanted:\n2.0.0 disabled\ngot:\n%+v", got)
 		}
-		requestControlAPI(server, http.MethodPost, "/extensions/"+id+"/enable", `{"enabled":true}`)
+		requestControlAPI(server, http.MethodPost, "/rigs/"+id+"/enable", `{"enabled":true}`)
 		assertExtensionRoute(t, server, id, http.StatusOK, "2.0.0")
 	})
 
 	t.Run("should report a version that does not load and keep the running one", func(t *testing.T) {
 		server, _, _, _ := newProjectOpenServer(t)
 		id := decodeReplacement(t, pushApproved(t, server, reviewedPackage("tfkr/live", "1.0.0"))).ID.String()
-		before := requestControlAPI(server, http.MethodGet, "/extensions/"+id, "").Body.String()
-		trusted := requestControlAPI(server, http.MethodGet, "/extensions/trust", "").Body.String()
+		before := requestControlAPI(server, http.MethodGet, "/rigs/"+id, "").Body.String()
+		trusted := requestControlAPI(server, http.MethodGet, "/rigs/trust", "").Body.String()
 		events := connectServiceEvents(t, server)
 
 		raises := reviewedPackage("tfkr/live", "2.0.0")
@@ -196,8 +196,8 @@ func TestExtensionInstallApprove(t *testing.T) {
 		}{
 			{raises, "lua_error", "boom"},
 			{mismatch, "index_mismatch", "index.json"},
-			{hooks, "invalid_extension_manifest", "hooks:read"},
-			{invalid, "invalid_extension_manifest", "name"},
+			{hooks, "invalid_rig_manifest", "hooks:read"},
+			{invalid, "invalid_rig_manifest", "name"},
 		} {
 			resp := pushApproved(t, server, tc.files)
 			if resp.Code != http.StatusBadRequest || !strings.Contains(resp.Body.String(), `"`+tc.code+`"`) || !strings.Contains(resp.Body.String(), tc.text) {
@@ -205,16 +205,16 @@ func TestExtensionInstallApprove(t *testing.T) {
 			}
 		}
 		assertExtensionRoute(t, server, id, http.StatusOK, "1.0.0")
-		if after := requestControlAPI(server, http.MethodGet, "/extensions/"+id, "").Body.String(); after != before {
+		if after := requestControlAPI(server, http.MethodGet, "/rigs/"+id, "").Body.String(); after != before {
 			t.Errorf("\nwanted:\n%s\ngot:\n%s", before, after)
 		}
-		if after := requestControlAPI(server, http.MethodGet, "/extensions/trust", "").Body.String(); after != trusted {
+		if after := requestControlAPI(server, http.MethodGet, "/rigs/trust", "").Body.String(); after != trusted {
 			t.Errorf("\nwanted:\n%s\ngot:\n%s", trusted, after)
 		}
 
 		decodeReplacement(t, pushApproved(t, server, reviewedPackage("tfkr/live", "3.0.0")))
 		assertExtensionRoute(t, server, id, http.StatusOK, "3.0.0")
-		if event := nextHTTPServiceEvent(t, events); event.name != "extension.updated" || !strings.Contains(string(event.data), `"3.0.0"`) {
+		if event := nextHTTPServiceEvent(t, events); event.name != "rig.updated" || !strings.Contains(string(event.data), `"3.0.0"`) {
 			t.Fatalf("\nwanted:\nno event before 3.0.0\ngot:\n%s %s", event.name, event.data)
 		}
 	})
@@ -234,7 +234,7 @@ func TestExtensionInstallApprove(t *testing.T) {
 
 		decodeReplacement(t, pushApproved(t, server, version("1.0.0", "colour", `[`+colour+`]`)))
 		assertExtensionRoute(t, server, id, http.StatusOK, `"red"`)
-		requireStatus(t, requestControlAPI(server, http.MethodPost, "/documents/extension/"+id, `{"kind":"`+domain.ExtensionSettingsDocumentKind+`","name":"settings","body":{"colour":"blue"}}`), http.StatusOK)
+		requireStatus(t, requestControlAPI(server, http.MethodPost, "/documents/rig/"+id, `{"kind":"`+domain.ExtensionSettingsDocumentKind+`","name":"settings","body":{"colour":"blue"}}`), http.StatusOK)
 		assertExtensionRoute(t, server, id, http.StatusOK, `"blue"`)
 
 		broken := version("2.0.0", "shape", `[`+shape+`]`)
@@ -265,7 +265,7 @@ func TestExtensionInstallApprove(t *testing.T) {
 		if resp := pushApproved(t, server, files); resp.Code != http.StatusBadRequest {
 			t.Fatalf("\nwanted:\n400\ngot:\n%d %s", resp.Code, resp.Body.String())
 		}
-		if list := requestControlAPI(server, http.MethodGet, "/extensions", "").Body.String(); strings.Contains(list, "tfkr/live") {
+		if list := requestControlAPI(server, http.MethodGet, "/rigs", "").Body.String(); strings.Contains(list, "tfkr/live") {
 			t.Fatalf("\nwanted:\nnothing installed\ngot:\n%s", list)
 		}
 	})
@@ -274,16 +274,16 @@ func TestExtensionInstallApprove(t *testing.T) {
 		server, _, _, _ := newProjectOpenServer(t)
 		installTestLibraryPackage(t, server, reviewedPackage("tfkr/live", "1.0.0"))
 		id := installAndApproveTestPackage(t, server, reviewedPackage("tfkr/live", "1.0.0")).ID.String()
-		requestControlAPI(server, http.MethodDelete, "/extensions/"+id, "")
+		requestControlAPI(server, http.MethodDelete, "/rigs/"+id, "")
 		archive := buildExtensionZip(t, reviewedPackage("tfkr/live", "2.0.0"))
 		zipType := map[string]string{"Content-Type": "application/zip"}
 		for name, resp := range map[string]*httptest.ResponseRecorder{
-			"library package":        requestControlAPI(server, http.MethodPost, "/extensions?approve=true", `{"package_id":"tfkr/live"}`),
-			"library replacement":    requestControlAPI(server, http.MethodPost, "/extensions?approve=true", `{"package_id":"tfkr/live","replace":true}`),
-			"approve in the body":    requestControlAPI(server, http.MethodPost, "/extensions", `{"package_id":"tfkr/live","approve":true}`),
-			"without a content type": requestControlAPIBytes(server, http.MethodPost, "/extensions?approve=true", []byte(`{"package_id":"tfkr/live"}`), nil),
-			"saved data to reattach": requestControlAPIBytes(server, http.MethodPost, "/extensions?approve=true&reattach_from="+id, archive, zipType),
-			"approve not a boolean":  requestControlAPIBytes(server, http.MethodPost, "/extensions?approve=yes", archive, zipType),
+			"library package":        requestControlAPI(server, http.MethodPost, "/rigs?approve=true", `{"package_id":"tfkr/live"}`),
+			"library replacement":    requestControlAPI(server, http.MethodPost, "/rigs?approve=true", `{"package_id":"tfkr/live","replace":true}`),
+			"approve in the body":    requestControlAPI(server, http.MethodPost, "/rigs", `{"package_id":"tfkr/live","approve":true}`),
+			"without a content type": requestControlAPIBytes(server, http.MethodPost, "/rigs?approve=true", []byte(`{"package_id":"tfkr/live"}`), nil),
+			"saved data to reattach": requestControlAPIBytes(server, http.MethodPost, "/rigs?approve=true&reattach_from="+id, archive, zipType),
+			"approve not a boolean":  requestControlAPIBytes(server, http.MethodPost, "/rigs?approve=yes", archive, zipType),
 		} {
 			if resp.Code != http.StatusBadRequest {
 				t.Errorf("\n%s wanted:\n400\ngot:\n%d %s", name, resp.Code, resp.Body.String())

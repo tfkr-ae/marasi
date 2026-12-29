@@ -40,7 +40,7 @@ func (proxy *Proxy) startNormalConnectionLaunch(options domain.LaunchOptions) (*
 
 	extraMetadata := lc.launchHeaderMetadata()
 	if options.ExtensionID != uuid.Nil {
-		extraMetadata["marasi_extension_id"] = options.ExtensionID.String()
+		extraMetadata["marasi_rig_id"] = options.ExtensionID.String()
 	}
 	ctx, entry, err := proxy.registerLaunchedRequest(options.LaunchpadID, request, extraMetadata)
 	if err != nil {

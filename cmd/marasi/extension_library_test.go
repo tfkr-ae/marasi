@@ -20,21 +20,21 @@ func TestExtensionLibraryCommands(t *testing.T) {
 	t.Run("should list the library with each package's auto-include setting", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
 		sent := startCannedControlAPI(t, configDir, "list", http.StatusOK, `{"items":[{"package_id":"tfkr/alpha","version":"1.2.0","manifest":{"name":"Alpha"},"auto_include":true},{"package_id":"tfkr/beta","version":"0.1.0","manifest":{"name":"Beta"},"auto_include":false}]}`)
-		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "list", "extension", "library", "list")
+		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "list", "rig", "library", "list")
 		got := sent.snapshot()
 		header := "PACKAGE     NAME   VERSION  AUTO-INCLUDE\n"
 		want := header +
 			"tfkr/alpha  Alpha  1.2.0    on\n" +
 			"tfkr/beta   Beta   0.1.0    off\n" +
 			header
-		if err != nil || stdout != want || stderr != "" || got.Method != http.MethodGet || got.Path != "/extensions/library" {
-			t.Fatalf("\nwanted:\nGET /extensions/library stdout %q\ngot:\n%s %s stdout %q stderr %q err %v", want, got.Method, got.Path, stdout, stderr, err)
+		if err != nil || stdout != want || stderr != "" || got.Method != http.MethodGet || got.Path != "/rigs/library" {
+			t.Fatalf("\nwanted:\nGET /rigs/library stdout %q\ngot:\n%s %s stdout %q stderr %q err %v", want, got.Method, got.Path, stdout, stderr, err)
 		}
 	})
 
 	t.Run("should add a file or an installation and confirm on stderr", func(t *testing.T) {
 		archive := string(buildTestExtensionZip(t, map[string]string{"manifest.json": `{"id":"tfkr/alpha","name":"Alpha","version":"1.2.0"}`}))
-		file := filepath.Join(t.TempDir(), "alpha.marasi-ext")
+		file := filepath.Join(t.TempDir(), "alpha.marasi-rig")
 		if err := os.WriteFile(file, []byte(archive), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -51,7 +51,7 @@ func TestExtensionLibraryCommands(t *testing.T) {
 		} {
 			configDir := serviceConfigDir(t)
 			sent := startCannedControlAPI(t, configDir, "add", http.StatusOK, entry)
-			args := append([]string{"--config-dir", configDir, "--instance", "add", "extension", "library", "add"}, tc.args...)
+			args := append([]string{"--config-dir", configDir, "--instance", "add", "rig", "library", "add"}, tc.args...)
 			var stdout, stderr string
 			var err error
 			if tc.stdin != "" {
@@ -60,9 +60,9 @@ func TestExtensionLibraryCommands(t *testing.T) {
 				stdout, stderr, err = runMarasi(binary, args...)
 			}
 			got := sent.snapshot()
-			if err != nil || stdout != "" || stderr != "extension tfkr/alpha 1.2.0 added to the library\n" ||
-				got.Method != http.MethodPost || got.Path != "/extensions/library" || got.ContentType != tc.contentType || got.Body != tc.wants {
-				t.Fatalf("%v\nwanted:\nPOST /extensions/library %s\ngot:\n%s %s %s body %q stdout %q stderr %q err %v",
+			if err != nil || stdout != "" || stderr != "rig tfkr/alpha 1.2.0 added to the library\n" ||
+				got.Method != http.MethodPost || got.Path != "/rigs/library" || got.ContentType != tc.contentType || got.Body != tc.wants {
+				t.Fatalf("%v\nwanted:\nPOST /rigs/library %s\ngot:\n%s %s %s body %q stdout %q stderr %q err %v",
 					tc.args, tc.contentType, got.Method, got.Path, got.ContentType, got.Body, stdout, stderr, err)
 			}
 		}
@@ -76,13 +76,13 @@ func TestExtensionLibraryCommands(t *testing.T) {
 			args                       []string
 			method, path, body, stderr string
 		}{
-			{[]string{"remove", "tfkr/alpha"}, http.MethodDelete, "/extensions/library/tfkr/alpha", "", "extension tfkr/alpha removed from the library\n"},
-			{[]string{"auto-include", "tfkr/alpha", "on"}, http.MethodPost, "/extensions/library/tfkr/alpha/auto-include", `{"auto_include":true}`, "extension tfkr/alpha auto-include on\n"},
-			{[]string{"auto-include", "tfkr/alpha", "off"}, http.MethodPost, "/extensions/library/tfkr/alpha/auto-include", `{"auto_include":false}`, "extension tfkr/alpha auto-include off\n"},
+			{[]string{"remove", "tfkr/alpha"}, http.MethodDelete, "/rigs/library/tfkr/alpha", "", "rig tfkr/alpha removed from the library\n"},
+			{[]string{"auto-include", "tfkr/alpha", "on"}, http.MethodPost, "/rigs/library/tfkr/alpha/auto-include", `{"auto_include":true}`, "rig tfkr/alpha auto-include on\n"},
+			{[]string{"auto-include", "tfkr/alpha", "off"}, http.MethodPost, "/rigs/library/tfkr/alpha/auto-include", `{"auto_include":false}`, "rig tfkr/alpha auto-include off\n"},
 		} {
 			configDir := serviceConfigDir(t)
 			sent := startCannedControlAPI(t, configDir, "change", http.StatusOK, entry)
-			stdout, stderr, err := runMarasi(binary, append([]string{"--config-dir", configDir, "--instance", "change", "extension", "library"}, tc.args...)...)
+			stdout, stderr, err := runMarasi(binary, append([]string{"--config-dir", configDir, "--instance", "change", "rig", "library"}, tc.args...)...)
 			got := sent.snapshot()
 			if err != nil || stdout != "" || stderr != tc.stderr || got.Method != tc.method || got.Path != tc.path || got.Body != tc.body {
 				t.Fatalf("%v\nwanted:\n%s %s %q stderr %q\ngot:\n%s %s %q stdout %q stderr %q err %v",
@@ -93,21 +93,21 @@ func TestExtensionLibraryCommands(t *testing.T) {
 
 	t.Run("should pass successful responses through byte for byte in JSON mode", func(t *testing.T) {
 		assertJSONPassthrough(t, binary,
-			[]string{"extension", "library", "list"},
-			[]string{"extension", "library", "add", extID},
-			[]string{"extension", "library", "remove", "tfkr/alpha"},
-			[]string{"extension", "library", "auto-include", "tfkr/alpha", "on"},
+			[]string{"rig", "library", "list"},
+			[]string{"rig", "library", "add", extID},
+			[]string{"rig", "library", "remove", "tfkr/alpha"},
+			[]string{"rig", "library", "auto-include", "tfkr/alpha", "on"},
 		)
 	})
 
 	t.Run("should reject invalid inputs before sending a request", func(t *testing.T) {
 		assertUsageErrorsBeforeRequest(t, binary, []usageCase{
-			{args: []string{"extension", "library", "add"}, want: "requires"},
-			{args: []string{"extension", "library", "add", "not-a-uuid"}, want: "invalid extension"},
-			{args: []string{"extension", "library", "add", extID, "--file", "x"}, want: "not both"},
-			{args: []string{"extension", "library", "remove", "../bad"}, want: "package id"},
-			{args: []string{"extension", "library", "auto-include", "tfkr/alpha"}, want: "accepts 2 arg"},
-			{args: []string{"extension", "library", "auto-include", "tfkr/alpha", "yes"}, want: "requires on or off"},
+			{args: []string{"rig", "library", "add"}, want: "requires"},
+			{args: []string{"rig", "library", "add", "not-a-uuid"}, want: "invalid rig"},
+			{args: []string{"rig", "library", "add", extID, "--file", "x"}, want: "not both"},
+			{args: []string{"rig", "library", "remove", "../bad"}, want: "package id"},
+			{args: []string{"rig", "library", "auto-include", "tfkr/alpha"}, want: "accepts 2 arg"},
+			{args: []string{"rig", "library", "auto-include", "tfkr/alpha", "yes"}, want: "requires on or off"},
 		})
 	})
 
@@ -122,7 +122,7 @@ func TestExtensionLibraryCommands(t *testing.T) {
 		} {
 			configDir := serviceConfigDir(t)
 			startCannedControlAPI(t, configDir, "get", http.StatusOK, `{"version":"2.0.0","status":"enabled","digest":"abc",`+tc.fields+`}`)
-			stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "get", "extension", "get", extID)
+			stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "get", "rig", "get", extID)
 			if err != nil || stdout != tc.want || stderr != "" {
 				t.Fatalf("\nwanted:\n%q\ngot:\nstdout %q stderr %q err %v", tc.want, stdout, stderr, err)
 			}
@@ -159,7 +159,7 @@ func TestExtensionLibraryCommandLifecycle(t *testing.T) {
 		var list struct {
 			Items []installation `json:"items"`
 		}
-		if err := json.Unmarshal([]byte(run("extension", "list", "--json")), &list); err != nil {
+		if err := json.Unmarshal([]byte(run("rig", "list", "--json")), &list); err != nil {
 			t.Fatal(err)
 		}
 		byPackage := map[string]installation{}
@@ -170,7 +170,7 @@ func TestExtensionLibraryCommandLifecycle(t *testing.T) {
 	}
 	writePackage := func(slug string) string {
 		t.Helper()
-		file := filepath.Join(t.TempDir(), slug+".marasi-ext")
+		file := filepath.Join(t.TempDir(), slug+".marasi-rig")
 		archive := buildTestExtensionZip(t, map[string]string{
 			"manifest.json": `{"id":"tfkr/` + slug + `","name":"` + slug + `","version":"1.0.0","permissions":["hooks:read"]}`,
 			"index.json":    `{"hooks":["request"],"routes":{}}`,
@@ -186,17 +186,17 @@ func TestExtensionLibraryCommandLifecycle(t *testing.T) {
 
 	// One extension is approved in this project and added from it; the other
 	// goes into the library from a file and has never been approved.
-	run("extension", "install", "--file", writePackage("approved"))
+	run("rig", "install", "--file", writePackage("approved"))
 	approved := installations()["tfkr/approved"]
-	run("extension", "approve", approved.ID)
-	run("document", "create", "extension", approved.ID, "--kind", "note", "--name", "client-data", `{"v":1}`)
-	run("extension", "library", "add", approved.ID)
-	run("extension", "library", "add", "--file", writePackage("unapproved"))
+	run("rig", "approve", approved.ID)
+	run("document", "create", "rig", approved.ID, "--kind", "note", "--name", "client-data", `{"v":1}`)
+	run("rig", "library", "add", approved.ID)
+	run("rig", "library", "add", "--file", writePackage("unapproved"))
 	if got := installations(); len(got) != 1 {
 		t.Fatalf("\nwanted:\nadding a file to the library installs nothing\ngot:\n%+v", got)
 	}
-	run("extension", "library", "auto-include", "tfkr/approved", "on")
-	run("extension", "library", "auto-include", "tfkr/unapproved", "on")
+	run("rig", "library", "auto-include", "tfkr/approved", "on")
+	run("rig", "library", "auto-include", "tfkr/unapproved", "on")
 
 	run("project", "open", "--path", filepath.Join(configDir, "projects", "second.marasi"))
 	second := installations()
@@ -206,12 +206,12 @@ func TestExtensionLibraryCommandLifecycle(t *testing.T) {
 	if got := second["tfkr/unapproved"]; got.Status != "untrusted" {
 		t.Fatalf("\nwanted:\ntfkr/unapproved waiting for approval\ngot:\n%+v", got)
 	}
-	if documents := run("document", "list", "extension", second["tfkr/approved"].ID); strings.TrimSpace(documents) != "" {
+	if documents := run("document", "list", "rig", second["tfkr/approved"].ID); strings.TrimSpace(documents) != "" {
 		t.Fatalf("\nwanted:\nno documents carried into the new project\ngot:\n%s", documents)
 	}
 
-	run("extension", "library", "remove", "tfkr/approved")
-	if library := run("extension", "library", "list"); strings.Contains(library, "tfkr/approved") || !strings.Contains(library, "tfkr/unapproved") {
+	run("rig", "library", "remove", "tfkr/approved")
+	if library := run("rig", "library", "list"); strings.Contains(library, "tfkr/approved") || !strings.Contains(library, "tfkr/unapproved") {
 		t.Fatalf("\nwanted:\nonly tfkr/unapproved in the library\ngot:\n%s", library)
 	}
 	if got := installations()["tfkr/approved"]; got.Status != "enabled" {

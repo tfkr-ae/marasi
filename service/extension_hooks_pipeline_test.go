@@ -266,7 +266,7 @@ return {
 		}
 
 		// Verify route state recorded both denied wire mutations and handle revocation.
-		stResp := requestControlAPI(server, http.MethodPost, "/extensions/"+ext.ID.String()+"/fn/status", `{}`)
+		stResp := requestControlAPI(server, http.MethodPost, "/rigs/"+ext.ID.String()+"/fn/status", `{}`)
 		if stResp.Code != http.StatusOK {
 			t.Fatalf("fn/status: %d %s", stResp.Code, stResp.Body.String())
 		}
@@ -626,7 +626,7 @@ return {
 		}
 
 		// Verify handle revocation & denied mutators via route.
-		stResp := requestControlAPI(server, http.MethodPost, "/extensions/"+ext.ID.String()+"/fn/status", `{}`)
+		stResp := requestControlAPI(server, http.MethodPost, "/rigs/"+ext.ID.String()+"/fn/status", `{}`)
 		var st map[string]any
 		decodeResponse(t, stResp, &st)
 		if st["revoked_ok"] != true || st["denied_ok"] != true {
@@ -781,7 +781,7 @@ return {
 			}
 		}
 
-		stResp := requestControlAPI(server, http.MethodPost, "/extensions/"+ext.ID.String()+"/fn/status", `{}`)
+		stResp := requestControlAPI(server, http.MethodPost, "/rigs/"+ext.ID.String()+"/fn/status", `{}`)
 		var st map[string]any
 		decodeResponse(t, stResp, &st)
 		if st["revoked_ok"] != true || st["denied_ok"] != true {

@@ -23,7 +23,7 @@ func plantSettingsDocument(t *testing.T, projectPath, extensionID, body, updated
 	id := uuid.Must(uuid.NewV7()).String()
 	if _, err := project.Exec(`
 		INSERT INTO documents (id, owner_type, owner_id, kind, name, body, body_size, revision, data_version, created_at, updated_at)
-		VALUES (?, 'extension', ?, ?, 'Extension settings', ?, ?, 1, 1, ?, ?)`,
+		VALUES (?, 'rig', ?, ?, 'Rig settings', ?, ?, 1, 1, ?, ?)`,
 		id, extensionID, domain.ExtensionSettingsDocumentKind, body, len(body), updatedAt, updatedAt); err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +32,7 @@ func plantSettingsDocument(t *testing.T, projectPath, extensionID, body, updated
 
 func settingsDocuments(t *testing.T, server *Server, id string) []domain.DocumentListItem {
 	t.Helper()
-	resp := requestControlAPI(server, http.MethodGet, "/documents/extension/"+id+"?include_body=true&kind="+domain.ExtensionSettingsDocumentKind, "")
+	resp := requestControlAPI(server, http.MethodGet, "/documents/rig/"+id+"?include_body=true&kind="+domain.ExtensionSettingsDocumentKind, "")
 	requireStatus(t, resp, http.StatusOK)
 	var page domain.DocumentListPage
 	decodeResponse(t, resp, &page)
@@ -58,7 +58,7 @@ func TestSharedExtensionSettings(t *testing.T) {
 	}
 	approve := func(t *testing.T, server *Server, id, digest, settings string) {
 		t.Helper()
-		requireStatus(t, requestControlAPI(server, http.MethodPost, "/extensions/"+id+"/approve", fmt.Sprintf(`{"digest":%q,"settings":%s}`, digest, settings)), http.StatusOK)
+		requireStatus(t, requestControlAPI(server, http.MethodPost, "/rigs/"+id+"/approve", fmt.Sprintf(`{"digest":%q,"settings":%s}`, digest, settings)), http.StatusOK)
 	}
 	// assertHeader checks what the extension reads, what a client is shown, and
 	// how many settings documents are left.
@@ -83,7 +83,7 @@ func TestSharedExtensionSettings(t *testing.T) {
 		approve(t, server, id, digest, `{}`)
 		assertHeader(t, server, id, "X-Shown", 1)
 
-		path := "/documents/extension/" + id + "/" + shown
+		path := "/documents/rig/" + id + "/" + shown
 		requireStatus(t, requestControlAPI(server, http.MethodPut, path, `{"body":{"header":"X-Mine"}}`), http.StatusOK)
 		assertHeader(t, server, id, "X-Mine", 1)
 		requireStatus(t, requestControlAPI(server, http.MethodDelete, path, ""), http.StatusOK)
@@ -113,7 +113,7 @@ func TestSharedExtensionSettings(t *testing.T) {
 				if tc.hidden {
 					target = hidden
 				}
-				requireStatus(t, requestControlAPI(server, tc.method, "/documents/extension/"+id+"/"+target+tc.suffix, tc.body), tc.status)
+				requireStatus(t, requestControlAPI(server, tc.method, "/documents/rig/"+id+"/"+target+tc.suffix, tc.body), tc.status)
 				if got := settingsDocuments(t, server, id); len(got) != tc.documents {
 					t.Fatalf("\nwanted:\n%d documents\ngot:\n%+v", tc.documents, got)
 				}
