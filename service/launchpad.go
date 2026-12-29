@@ -270,13 +270,13 @@ var _ = declareTool(routeTool[launchpadLaunchInput, launchStarted](toolSpec{
 	route:  "POST /launchpad/{id}/launch",
 	effect: toolChanges,
 	description: `Launch (send, replay, resend) an edited HTTP request to its origin from a launchpad, and store it as a new request/response pair. ` +
-		`It returns at once with status pending, before there is a response. The launch_id is also the new pair's id. ` +
+		`For a normal launch set scheme to http or https: raw carries the request's Host but not whether to use TLS, so a launch without scheme (and without target or connection_id) is refused. It returns at once with status pending, before there is a response. The launch_id is also the new pair's id.` +
 		`To wait, take events_cursor before you launch, then call events_wait for launch.completed, launch.failed and launch.cancelled and match launch_id; or poll launchpad_status. ` +
 		"Then read the response with traffic_get.\n" +
 		`To replay a captured pair, take request.raw from traffic_get, decode it, edit it, and encode it again. For a streamed pair, such as a gRPC call, that body is empty: use traffic_request instead, and set framing if you edit its message form.` + "\n" +
 		`A normal launch needs the proxy listener running. It goes through rigs and Checkpoint, which can hold or drop it, and recalculates an HTTP/1.1 Content-Length. A request line ending in HTTP/2 goes over HTTP/2 and never falls back. ` +
 		`Use mode raw with a target or connection_id for malformed framing, a wrong Content-Length or bytes that are not HTTP: it skips rigs and Checkpoint. To send hand-written HTTP/2 frames, give target.alpn ['h2'], and check metadata.negotiated_alpn on the pair, since the bytes are sent whatever the origin chose.` + "\n" +
-		`invalid_launchpad_request without a message means the inputs do not go together, or raw is not base64 of a request with a Host.`,
+		`invalid_launchpad_request without a message means the inputs do not go together — most often a normal launch with no scheme and no target or connection_id — or raw is not base64 of a request with a Host.`,
 }))
 
 func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycle, runID func() string, proxy *marasi.Proxy, events *eventBroadcaster) {

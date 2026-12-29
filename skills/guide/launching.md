@@ -3,7 +3,7 @@
 1. Take a launchpad for this line of testing from `launchpad_list`, or create one.
 2. Get the request. For an ordinary pair, decode `request.raw` from `traffic_get`; for a streamed one, use `traffic_request` (topic `streams`). Edit it and encode it again. Launching a captured request repeats its effect on the target, so check what it changes first.
 3. Call `events_cursor`.
-4. Call `launchpad_launch` and keep the `launch_id`.
+4. Call `launchpad_launch` with `scheme` (`http` or `https`, since `raw` carries the Host but not the scheme), and keep the `launch_id`.
 5. Call `events_wait` with that cursor and the types `launch.completed`, `launch.failed` and `launch.cancelled`. Match `launch_id` in each event's data. If yours is not there, wait again with the returned `after`.
 6. Read the pair with `traffic_get`, using the `launch_id` as its id.
 
