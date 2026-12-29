@@ -107,24 +107,6 @@ var pendingToolRoutes = []string{
 	"POST /update/reinstall",
 
 	// Ticket 13: projects, Chrome and diagnostics.
-	"GET /certificate",
-	"DELETE /chrome/path",
-	"GET /chrome/path",
-	"POST /chrome/path",
-	"GET /chrome/profile",
-	"POST /chrome/profile",
-	"DELETE /chrome/profile/{name}",
-	"POST /chrome/start",
-	"GET /dashboard",
-	"GET /jobs",
-	"POST /jobs/{name}/rebuild",
-	"/logs",
-	"/project/delete",
-	"/project/duplicate",
-	"/project/export",
-	"/project/list",
-	"/project/open",
-	"/project/rename",
 
 	// Ticket 14: events.
 }
