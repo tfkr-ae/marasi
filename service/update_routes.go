@@ -115,6 +115,72 @@ func (in *updateInstaller) current() installState {
 	return in.state.snapshot()
 }
 
+// updateMachineOnly is why the update tools take no project_token.
+const updateMachineOnly = "changes the installed build or the update settings, not the open project"
+
+var _ = declareTool(routeTool[noInput, updateBody](toolSpec{
+	name:   "update",
+	route:  "GET /update",
+	effect: toolReads,
+	description: `Update status of Marasi: the installed version, its channel, the update available since the last check, and the progress of an install. It changes nothing and does not contact GitHub; check now with update_check. ` +
+		`restart_required means an update is installed but the old version still runs: use service_restart.`,
+}))
+
+var _ = declareTool(routeTool[noInput, updateBody](toolSpec{
+	name:           "update_check",
+	route:          "POST /update/check",
+	effect:         toolChanges, // it records the check for every instance
+	noProjectToken: updateMachineOnly,
+	description: `Check GitHub for a newer Marasi version on the update channel now, instead of using the last automatic check. It installs nothing. ` +
+		`A check that failed still succeeds as a call: read last_check.error. available is null when the installed build is the latest. A development build is refused with development_build.`,
+}))
+
+var _ = declareTool(routeTool[noInput, installResponse](toolSpec{
+	name:           "update_install",
+	route:          "POST /update/install",
+	effect:         toolDestroys, // it replaces the installed build
+	noProjectToken: updateMachineOnly,
+	description: `Install the available Marasi update: download it, verify its signature and replace the installed build on the instance machine. ` +
+		`It returns when the install starts, not when it ends: wait with events_wait for update.installed or update.failed, or read install in update. Then run it with service_restart. ` +
+		`It checks for the update itself; no_update means the installed build is the latest. joined means an install was already running.`,
+}))
+
+type updateReinstallInput struct {
+	Confirm bool `json:"confirm" jsonschema:"must be true; set it only when the user accepts that an older build may replace the installed one"`
+}
+
+var _ = declareTool(routeTool[updateReinstallInput, installResponse](toolSpec{
+	name:           "update_reinstall",
+	route:          "POST /update/reinstall",
+	effect:         toolDestroys,
+	noProjectToken: updateMachineOnly,
+	description: `Reinstall or downgrade Marasi: install the latest build on the update channel even when it is older than the installed one, such as to go back from nightly to release. ` +
+		`Projects opened in a newer build may not open in an older one, so ask the user first. For a normal update use update_install. ` +
+		`It returns when the install starts: wait with events_wait for update.installed or update.failed, then use service_restart.`,
+}))
+
+var _ = declareTool(routeTool[noInput, cancelResponse](toolSpec{
+	name:           "update_cancel",
+	route:          "DELETE /update/install",
+	effect:         toolDestroys,
+	noProjectToken: updateMachineOnly,
+	description: `Cancel the Marasi update that this instance is installing; the installed build stays as it was. The result shows the install as failed, with the kind cancelled. ` +
+		`Fails with no_install when none runs, and with install_not_cancellable once the new build is being put in place.`,
+}))
+
+type updateChannelInput struct {
+	Channel update.Channel `json:"channel" enum:"release,nightly" jsonschema:"channel to follow"`
+}
+
+var _ = declareTool(routeTool[updateChannelInput, updateBody](toolSpec{
+	name:           "update_channel",
+	route:          "PUT /update/channel",
+	effect:         toolDestroys, // it replaces the earlier choice
+	noProjectToken: updateMachineOnly,
+	description: `Switch the Marasi update channel to release or nightly, for every instance on the same config directory. It installs nothing: use update_install next. ` +
+		`It never offers an older build, so after a switch from nightly to release the nightly stays until a newer release; update_reinstall goes back at once. Read the current channel with update.`,
+}))
+
 // addUpdateRoutes registers the update routes. They do not touch the open
 // project, so they are not admitted and a project switch does not block
 // them.

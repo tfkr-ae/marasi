@@ -30,6 +30,15 @@ type testCaseChecklist struct {
 	Items       []testCaseChecklistItem `json:"items" mapstructure:"test_cases"`
 }
 
+var _ = declareTool(routeTool[noInput, testCaseChecklist](toolSpec{
+	name:   "test_case_checklist",
+	route:  "GET /test-case/checklist",
+	effect: toolReads,
+	description: `Checklist of predefined test cases, each with a title, description and category, to plan a web assessment or start a test case from. ` +
+		`They have no ids and nothing is recorded in the project: copy the fields into test_case_create for each one you test. ` +
+		`The list belongs to the instance machine, where the user can edit it in ` + testCaseChecklistFile + ` in the config directory.`,
+}))
+
 func addTestCaseChecklistRoute(mux routeMux, proxy *marasi.Proxy) {
 	mux.HandleFunc("GET /test-case/checklist", func(w http.ResponseWriter, r *http.Request) {
 		checklist, err := loadTestCaseChecklist(proxy.ConfigDir)

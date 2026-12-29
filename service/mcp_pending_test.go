@@ -34,26 +34,6 @@ var pendingToolRoutes = []string{
 	// Ticket 06: launchpads and launches.
 
 	// Ticket 07: Logbook and reports.
-	"GET /finding",
-	"POST /finding",
-	"DELETE /finding/{id}",
-	"GET /finding/{id}",
-	"POST /finding/{id}",
-	"POST /finding/{id}/traffic",
-	"DELETE /finding/{id}/traffic/{request_id}",
-	"POST /report",
-	"GET /report/template",
-	"POST /report/template",
-	"POST /report/template/restore",
-	"DELETE /report/template/{name}",
-	"GET /test-case",
-	"POST /test-case",
-	"GET /test-case/checklist",
-	"DELETE /test-case/{id}",
-	"GET /test-case/{id}",
-	"POST /test-case/{id}",
-	"POST /test-case/{id}/traffic",
-	"DELETE /test-case/{id}/traffic/{request_id}",
 
 	// Ticket 08: scope, Checkpoint and routing.
 
@@ -64,24 +44,6 @@ var pendingToolRoutes = []string{
 	// Ticket 11: Workshop, documents and client settings.
 
 	// Ticket 12: service, listeners, pairing and updates.
-	"/listener/interfaces",
-	"/listener/start",
-	"/listener/status",
-	"/listener/stop",
-	"/listener/update",
-	"GET /service/control-listener/pairing",
-	"POST /service/control-listener/start",
-	"GET /service/control-listener/status",
-	"POST /service/control-listener/stop",
-	"POST /service/control-listener/update",
-	"POST /service/restart",
-	"POST /service/stop",
-	"GET /update",
-	"PUT /update/channel",
-	"POST /update/check",
-	"DELETE /update/install",
-	"POST /update/install",
-	"POST /update/reinstall",
 
 	// Ticket 13: projects, Chrome and diagnostics.
 	"GET /certificate",
