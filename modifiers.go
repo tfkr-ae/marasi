@@ -294,6 +294,44 @@ func ScopeRequestModifier(proxy *Proxy, pair *Pair) error {
 	return nil
 }
 
+func runRequestHook(proxy *Proxy, pair *Pair, ext *extensions.Runtime, isWorkshop bool) bool {
+	if ext == nil || ext.Data == nil || !ext.MetadataSnapshot().Enabled || pair.hasExtensionInChain(ext.Data.ID) || !ext.HasVM() {
+		return false
+	}
+	hookReq := hookRequest(pair)
+	err := ext.CallRequestHandler(hookReq)
+	if hookReq.HighlightSet {
+		pair.RequestHighlightSet = true
+		if hookReq.Highlight != nil {
+			v := *hookReq.Highlight
+			pair.RequestHighlight = &v
+		} else {
+			pair.RequestHighlight = nil
+		}
+	}
+	pair.OutOfScope = pair.OutOfScope || hookReq.Skip
+	if err != nil {
+		if isWorkshop {
+			proxy.WriteLog("ERROR", fmt.Sprintf("Running workshop request : %s", err.Error()))
+		} else {
+			proxy.WriteLog("ERROR", fmt.Sprintf("Running request : %s", err.Error()), core.LogWithExtensionID(ext.Data.ID))
+		}
+		if hookShouldFailClosed(err) {
+			pair.Drop()
+			return true
+		}
+	}
+	if pair.OutOfScope {
+		pair.Stop()
+		return true
+	}
+	if hookReq.Drop {
+		pair.Drop()
+		return true
+	}
+	return false
+}
+
 // ExtensionsRequestModifier runs the exported `request` hook in hooks.lua for all enabled packaged extensions,
 // but not in the extension that sent the request, which SetupRequestModifier recorded on the pair.
 // After request hooks run, it checks if the request is passed through (nil), stopped (Stop), or dropped (Drop).
@@ -303,39 +341,11 @@ func ExtensionsRequestModifier(proxy *Proxy, pair *Pair) error {
 		defer proxy.keepPassedBody(pair, &req.Body, "request")()
 	}
 	for _, ext := range proxy.LoadedExtensions() {
-		if ext.MetadataSnapshot().Enabled && !pair.hasExtensionInChain(ext.Data.ID) && ext.HasVM() {
-			hookReq := hookRequest(pair)
-			err := ext.CallRequestHandler(hookReq)
-			if hookReq.HighlightSet {
-				pair.RequestHighlightSet = true
-				if hookReq.Highlight != nil {
-					v := *hookReq.Highlight
-					pair.RequestHighlight = &v
-				} else {
-					pair.RequestHighlight = nil
-				}
-			}
-			pair.OutOfScope = pair.OutOfScope || hookReq.Skip
-			if err != nil {
-				proxy.WriteLog("ERROR", fmt.Sprintf("Running request : %s", err.Error()), core.LogWithExtensionID(ext.Data.ID))
-				if hookShouldFailClosed(err) {
-					pair.Drop()
-					return nil
-				}
-				// Continue as a err in Lua should not bring down the proxy
-			}
-
-			if pair.OutOfScope {
-				pair.Stop()
-				return nil
-			}
-
-			if hookReq.Drop {
-				pair.Drop()
-				return nil
-			}
+		if runRequestHook(proxy, pair, ext, false) {
+			return nil
 		}
 	}
+	runRequestHook(proxy, pair, proxy.WorkshopHookRuntime(), true)
 	return nil
 }
 
@@ -560,6 +570,14 @@ func processWebSocketMessageExtensionsChain(ctx context.Context, proxy *Proxy, c
 		}
 		if message.Dropped || message.Skipped {
 			return
+		}
+	}
+	if workshopHook := proxy.WorkshopHookRuntime(); workshopHook != nil && workshopHook.Data != nil && workshopHook.HasVM() && !slices.Contains(chain, workshopHook.Data.ID) {
+		if err := workshopHook.CallWebSocketMessageHandlerContext(ctx, message); err != nil {
+			proxy.WriteLog("ERROR", fmt.Sprintf("Running workshop ws_message : %s", err.Error()))
+			if hookShouldFailClosed(err) {
+				message.Dropped = true
+			}
 		}
 	}
 }
@@ -878,6 +896,33 @@ func callResponseHook(pair *Pair, hook func(*http.Response) error) (responseHook
 	return marks, err
 }
 
+func runResponseHook(proxy *Proxy, pair *Pair, ext *extensions.Runtime, isWorkshop bool) bool {
+	if ext == nil || ext.Data == nil || !ext.MetadataSnapshot().Enabled || pair.hasExtensionInChain(ext.Data.ID) || !ext.HasVM() {
+		return false
+	}
+	marks, err := callResponseHook(pair, ext.CallResponseHandler)
+	if err != nil {
+		if isWorkshop {
+			proxy.WriteLog("ERROR", fmt.Sprintf("Running workshop response : %s", err.Error()))
+		} else {
+			proxy.WriteLog("ERROR", fmt.Sprintf("Running response : %s", err.Error()), core.LogWithExtensionID(ext.Data.ID))
+		}
+		if hookShouldFailClosed(err) {
+			pair.Drop()
+			return true
+		}
+	}
+	if marks.skipped {
+		pair.Stop()
+		return true
+	}
+	if marks.dropped {
+		pair.Drop()
+		return true
+	}
+	return false
+}
+
 // ExtensionsResponseModifier will run the `processResponse` function (if it is defined) for all the loaded extensions.
 // The modifier will check if the extension ID in request context matches the current extension and skip execution if it does.
 // After `processResponse`, it will check if the request is passed through (nil), stopped (Stop), or dropped (Drop).
@@ -890,28 +935,11 @@ func ExtensionsResponseModifier(proxy *Proxy, pair *Pair) error {
 		defer proxy.keepPassedBody(pair, &pair.Response.Body, "response")()
 	}
 	for _, ext := range proxy.LoadedExtensions() {
-		if ext.MetadataSnapshot().Enabled && !pair.hasExtensionInChain(ext.Data.ID) && ext.HasVM() {
-			marks, err := callResponseHook(pair, ext.CallResponseHandler)
-			if err != nil {
-				proxy.WriteLog("ERROR", fmt.Sprintf("Running response : %s", err.Error()), core.LogWithExtensionID(ext.Data.ID))
-				if hookShouldFailClosed(err) {
-					pair.Drop()
-					return nil
-				}
-				// Continue as a err in Lua should not bring down the proxy
-			}
-
-			if marks.skipped {
-				pair.Stop()
-				return nil
-			}
-
-			if marks.dropped {
-				pair.Drop()
-				return nil
-			}
+		if runResponseHook(proxy, pair, ext, false) {
+			return nil
 		}
 	}
+	runResponseHook(proxy, pair, proxy.WorkshopHookRuntime(), true)
 	return nil
 }
 

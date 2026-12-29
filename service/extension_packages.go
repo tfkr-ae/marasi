@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -102,10 +104,12 @@ type extensionTrustRevokedResponse struct {
 }
 
 type extensionInstallJSONRequest struct {
-	PackageID     string `json:"package_id"`
-	ReattachFrom  string `json:"reattach_from"`
-	Replace       bool   `json:"replace"`
-	AwaitApproval bool   `json:"await_approval"`
+	PackageID     string                     `json:"package_id"`
+	Files         map[string]json.RawMessage `json:"files"`
+	ReattachFrom  string                     `json:"reattach_from"`
+	Replace       bool                       `json:"replace"`
+	Approve       bool                       `json:"approve"`
+	AwaitApproval bool                       `json:"await_approval"`
 }
 
 // addExtensionPackageRoutes registers the project-scoped plural /extensions/*
@@ -278,6 +282,7 @@ func addExtensionPackageRoutes(mux routeMux, raw *http.ServeMux, projects *Proje
 
 	addExtensionLogRoutes(mux, projects, proxy)
 	addExtensionAssetRoutes(mux, projects, proxy)
+	addExtensionSourceAndArchiveRoutes(mux, projects, proxy)
 	addExtensionFnRoutes(raw, projects, runID, proxy)
 }
 
@@ -411,6 +416,12 @@ func parseExtensionInstall(w http.ResponseWriter, r *http.Request, projects *Pro
 	if install.awaitApproval, err = parseBoolQuery(r, "await_approval"); err != nil {
 		return extensionInstall{}, err
 	}
+	if values := r.Header.Values(extensionTokenHeader); len(values) > 0 {
+		install.hasRigToken = true
+		if len(values) == 1 {
+			install.rigToken = strings.TrimSpace(values[0])
+		}
+	}
 	if err := readInstallPackage(w, r, projects, &install); err != nil {
 		return extensionInstall{}, err
 	}
@@ -441,18 +452,21 @@ func readInstallPackage(w http.ResponseWriter, r *http.Request, projects *Projec
 		mediaType = parsed
 	}
 	if mediaType == "application/json" {
-		return readLibraryInstallPackage(w, r, projects, install)
+		return readJSONInstallPackage(w, r, projects, install)
 	}
 	var archive []byte
 	var err error
 	if mediaType == "" {
-		archive, err = readBoundedArchiveReader(r.Body, domain.MaxExtensionArchiveUploadBytes)
+		archive, err = readBoundedArchiveReader(r.Body, maxPackageFilesJSONBytes)
 		if err != nil {
 			return err
 		}
 		if trimmed := bytes.TrimSpace(archive); len(trimmed) > 0 && trimmed[0] == '{' {
 			r.Body = io.NopCloser(bytes.NewReader(archive))
-			return readLibraryInstallPackage(w, r, projects, install)
+			return readJSONInstallPackage(w, r, projects, install)
+		}
+		if int64(len(archive)) > domain.MaxExtensionArchiveUploadBytes {
+			return fmt.Errorf("%w: archive upload exceeds %d bytes", domain.ErrExtensionArchiveTooLarge, domain.MaxExtensionArchiveUploadBytes)
 		}
 	} else if archive, err = readExtensionArchiveUpload(w, r); err != nil {
 		return err
@@ -480,17 +494,17 @@ func parseReattachFromQuery(r *http.Request) (uuid.UUID, error) {
 	return parsed, nil
 }
 
-func readLibraryInstallPackage(w http.ResponseWriter, r *http.Request, projects *ProjectLifecycle, install *extensionInstall) error {
-	// Only an uploaded package can carry its own approval
-	// (docs/adr/2026-12-28-development-pushes-skip-approval.md).
-	if install.approve {
-		return errInvalidExtensionRequest
-	}
+func readJSONInstallPackage(w http.ResponseWriter, r *http.Request, projects *ProjectLifecycle, install *extensionInstall) error {
 	var req extensionInstallJSONRequest
-	if err := decodeStrictBoundedJSON(w, r, extensionLibraryJSONMaxBytes, &req); err != nil {
+	if err := decodeStrictBoundedJSON(w, r, maxPackageFilesJSONBytes, &req); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			return fmt.Errorf("%w: JSON package upload exceeds maximum size", domain.ErrExtensionArchiveTooLarge)
+		}
 		return errInvalidExtensionLibraryRequest
 	}
 	install.replace = install.replace || req.Replace
+	install.approve = install.approve || req.Approve
 	install.awaitApproval = install.awaitApproval || req.AwaitApproval
 	if req.ReattachFrom != "" {
 		parsed, err := uuid.Parse(req.ReattachFrom)
@@ -502,8 +516,27 @@ func readLibraryInstallPackage(w http.ResponseWriter, r *http.Request, projects 
 		}
 		install.reattachFrom = parsed
 	}
-	if req.PackageID == "" {
+	hasPackageID := req.PackageID != ""
+	hasFiles := req.Files != nil
+	if hasPackageID == hasFiles {
 		return errInvalidExtensionLibraryRequest
+	}
+	if hasFiles {
+		files, err := decodePackageFilesMap(req.Files)
+		if err != nil {
+			return fmt.Errorf("%w: %v", errInvalidExtensionRequest, err)
+		}
+		packed, err := extensions.PackFiles(r.Context(), files, APILevel)
+		if err != nil {
+			return err
+		}
+		install.pkg = packed.Package
+		return nil
+	}
+	// Only an uploaded package can carry its own approval
+	// (docs/adr/2026-12-28-development-pushes-skip-approval.md).
+	if install.approve {
+		return errInvalidExtensionRequest
 	}
 	if err := domain.ValidatePackageID(req.PackageID); err != nil {
 		return err

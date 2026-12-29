@@ -152,6 +152,10 @@ type Runtime struct {
 	dataMu sync.RWMutex
 	// OnLog is a callback function to handle new log entries.
 	OnLog func(ExtensionLog) error `json:"-"`
+	// OnHookResult is called after a packaged hook executes, with the hook name and error (if any).
+	OnHookResult func(domain.ExtensionHook, error) `json:"-"`
+	// workshop marks an ephemeral Workshop Bench runtime (not a stored rig row).
+	workshop bool
 	// ExecutionContext and CancelExecution belong to the project that loaded this VM.
 	ExecutionContext context.Context
 	CancelExecution  context.CancelFunc
@@ -243,6 +247,10 @@ func (extension *Runtime) Cancel() {
 	if cancel != nil {
 		cancel()
 	}
+}
+
+func (extension *Runtime) isWorkshopRuntime() bool {
+	return extension != nil && extension.workshop
 }
 
 // UnloadVM tears down all Dual-VM Lua states immediately: cancels in-flight

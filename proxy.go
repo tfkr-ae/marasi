@@ -71,6 +71,8 @@ var (
 	ErrProjectRepoNotFound = errors.New("project repo not found")
 	// ErrCheckpointRepoNotFound is returned when the Checkpoint repository is not found.
 	ErrCheckpointRepoNotFound = errors.New("checkpoint repo not found")
+	// ErrWorkshopRepoNotFound is returned when the Workshop repository is not found.
+	ErrWorkshopRepoNotFound = errors.New("workshop repo not found")
 	// ErrStatsRepoNotFound is returned when the stats repository is not found.
 	ErrStatsRepoNotFound = errors.New("stats repo not found")
 	// ErrArmoryNotFound is returned when the Armory service is not found.
@@ -171,6 +173,8 @@ type Proxy struct {
 	checkpoint           *checkpointState
 	checkpointRuntimeMu  sync.RWMutex
 	checkpointRuntime    *extensions.CheckpointRuntime
+	workshopHookMu       sync.RWMutex
+	workshopHookRuntime  *extensions.Runtime
 	httpIntercept        atomic.Bool
 	webSocketIntercept   atomic.Bool
 	streamIntercept      atomic.Bool
@@ -249,7 +253,9 @@ type Proxy struct {
 	ProjectRepo domain.ProjectRepository
 	// CheckpointRepo stores the open project's Checkpoint script and enable switch.
 	CheckpointRepo domain.CheckpointRepository
-	protoSchemas   protoSchemas // the open project's protobuf schemas, indexed
+	// WorkshopRepo stores the open project's Workshop Bench snippets, runs, and hook sessions.
+	WorkshopRepo domain.WorkshopRepository
+	protoSchemas protoSchemas // the open project's protobuf schemas, indexed
 
 	Armory          ArmoryService          // Provides persistence and execution operations for request fuzzing.
 	ReportGenerator domain.ReportGenerator // Generator for report templates and exports.
@@ -264,6 +270,7 @@ type ProjectResources struct {
 	Repository      RepositoryProvider
 	Extensions      []*extensions.Runtime
 	Checkpoint      *extensions.CheckpointRuntime
+	WorkshopHook    *extensions.Runtime
 	Scope           *scope.Store
 	Waypoints       map[string]string
 	Armory          ArmoryService
@@ -401,6 +408,29 @@ func (proxy *Proxy) GetCheckpointRepo() (domain.CheckpointRepository, error) {
 	return proxy.CheckpointRepo, nil
 }
 
+// GetWorkshopRepo returns the Workshop Bench repository.
+// It returns an error if the repository is not set.
+func (proxy *Proxy) GetWorkshopRepo() (domain.WorkshopRepository, error) {
+	if proxy.WorkshopRepo == nil {
+		return nil, ErrWorkshopRepoNotFound
+	}
+	return proxy.WorkshopRepo, nil
+}
+
+// WorkshopHookRuntime returns the open project's active Bench hook runtime, or nil.
+func (proxy *Proxy) WorkshopHookRuntime() *extensions.Runtime {
+	proxy.workshopHookMu.RLock()
+	defer proxy.workshopHookMu.RUnlock()
+	return proxy.workshopHookRuntime
+}
+
+// SetWorkshopHookRuntime replaces the open project's active Bench hook runtime.
+func (proxy *Proxy) SetWorkshopHookRuntime(rt *extensions.Runtime) {
+	proxy.workshopHookMu.Lock()
+	proxy.workshopHookRuntime = rt
+	proxy.workshopHookMu.Unlock()
+}
+
 // CheckpointRuntime returns the open project's isolated Checkpoint predicate
 // runtime, or nil when none is attached.
 func (proxy *Proxy) CheckpointRuntime() *extensions.CheckpointRuntime {
@@ -495,12 +525,14 @@ func (proxy *Proxy) SetProjectResources(resources ProjectResources) {
 	proxy.DocumentRepo = resources.Repository
 	proxy.ProjectRepo = resources.Repository
 	proxy.CheckpointRepo = resources.Repository
+	proxy.WorkshopRepo = resources.Repository
 	proxy.loadProtoSchemas(resources.Repository)
 	proxy.DBCloser = resources.Repository
 	proxy.extensionsMu.Lock()
 	proxy.Extensions = resources.Extensions
 	proxy.extensionsMu.Unlock()
 	proxy.SetCheckpointRuntime(resources.Checkpoint)
+	proxy.SetWorkshopHookRuntime(resources.WorkshopHook)
 	proxy.Scope = resources.Scope
 	proxy.waypointMu.Lock()
 	proxy.Waypoints = maps.Clone(resources.Waypoints)

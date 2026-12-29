@@ -1,6 +1,6 @@
 ---
 name: marasi
-description: Use the Marasi CLI to capture and inspect proxy traffic, launch edited requests, record test cases and findings with their evidence, and export reports.
+description: Use the Marasi CLI to capture and inspect proxy traffic, launch edited requests, build and run rigs (extensions) or Workshop Lua scripts and Bench hooks, record test cases and findings with their evidence, and export reports.
 metadata:
   version: SKILL_VERSION
 ---
@@ -160,11 +160,14 @@ Read the group's `--help`, then the subcommand's.
 | Diagnose the proxy | `logs` | Proxy logs, not traffic. |
 | Store client settings | `settings` | The client name `marasi` is reserved. |
 | Store project documents | `document` | Owner is `client` (`marasi` reserved) or `rig` UUID; pass `--if-match` on `update` or `rename` for concurrent writes, and use `document attachment` for binaries. |
+| Run Workshop scripts and Bench hooks | `workshop` | `workshop run`, `workshop hook status\|attach\|detach`, `workshop snippet list\|get\|save\|delete [--library]`, and `workshop history [runs\|hooks]`. |
 | Update Marasi | `update`, `service restart` | Install only when the user asks. `service restart` ends Armory runs and launches and refuses while Checkpoint items are held. |
 
 ## Rigs
 
-Rigs are Lua packages (`.marasi-rig`) installed into the open project. None of a rig's code runs until it is approved.
+A rig (also called an extension) is a Lua package (`.marasi-rig`) installed into the open project. None of a rig's code runs until it is approved.
+
+Clients and Workshop can also read an installed rig's source files regardless of status (`GET /rigs/{id}/files`), install or replace a rig from a JSON `files` payload (`POST /rigs`), and export an installed rig as a `.marasi-rig` archive (`GET /rigs/{id}/archive`). For building Rig interfaces (HTML/Svelte UIs) in Marasi App, read the `marasi-rig-ui` skill in `tfkr-ae/marasi-app` at `skills/marasi-rig-ui/`.
 
 **Installed for the user** (`rig install`, a one-off `rig push`, `rig update`, or a project someone shared): leave the approval to the user, unless they said otherwise. `rig approve` grants every permission at once and asks for no confirmation. Show them the permissions and settings from `rig get RIG --json`, then give them the `approve` command to run.
 
@@ -190,11 +193,20 @@ marasi rig api req
 - A Lua error in a hook is logged to `rig logs` and the item continues. A timed-out or interrupted hook fails open under `hooks:read` and drops the item under `hooks:write`.
 - Scope rules a rig adds with `marasi:scope():add_rule{…}` (requires `scope:write`) belong to it: `scope rule update` can only enable or disable them, `scope rule remove` is refused, and `rig remove` deletes them.
 
+## Workshop
+
+Use `workshop` for ad-hoc Bench scripts and live Bench hooks without packaging a rig:
+
+- `workshop run` executes a Lua file, stdin (`-`), or saved `--snippet` in a fresh Routes-like VM with full project and network access (30 s default deadline) and records it in bounded Run History (`workshop history runs`).
+- `workshop hook attach` mounts one live Bench hook (`{ request, response, ws_message, stream_message }`) with full `hooks:write` and `network` capabilities; it stays active on the service instance across client disconnects until `workshop hook detach`, project switch, or restart, and saved hooks auto-reattach on trusted project reopen.
+- `workshop snippet` manages saved `script` and `hook` snippets in the open project or (`--library`) the machine-local library, and `workshop history hooks` reads persisted Hook History.
+- **Shared projects:** if `workshop hook status` reports `untrusted_pending`, the project carries a Bench hook from another machine and zero Lua has run — never silently trust and attach it unless the user explicitly asks you to.
+
 ## Verify and finish
 
 After each change, read the affected record or status. After an Armory run, inspect its traffic. After a report export or artifact download, inspect the output file. Report the instance, project, relevant ids and output paths, or the failed command and its error.
 
-Then clean up what this session started: stop event subscribers, cancel detached launches you no longer need, close launch connections you opened, resolve held Checkpoint items, and restore interception settings you changed. Stop only a service this session started:
+Then clean up what this session started: stop event subscribers, cancel detached launches you no longer need, close launch connections you opened, detach any Bench hook you attached (`workshop hook detach`), resolve held Checkpoint items, and restore interception settings you changed. Stop only a service this session started:
 
 ```sh
 marasi --config-dir "$CONFIG_DIR" --instance "$INSTANCE" service stop --json

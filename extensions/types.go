@@ -230,6 +230,10 @@ func (extension *Runtime) logCallbackError(source ExtensionLogSource, err error)
 	if extension.service == nil {
 		return
 	}
+	if extension.isWorkshopRuntime() {
+		_ = extension.service.WriteLog("ERROR", msg)
+		return
+	}
 	_ = extension.service.WriteLog("ERROR", msg, core.LogWithExtensionID(extension.Data.ID))
 }
 
@@ -272,7 +276,12 @@ func RegisterScopeType(extension *Runtime) {
 		}
 		return 2
 	}
-	actor := func() scope.Actor { return scope.ExtensionActor(extension.Data.ID.String()) }
+	actor := func() scope.Actor {
+		if extension.isWorkshopRuntime() {
+			return scope.ProjectActor
+		}
+		return scope.ExtensionActor(extension.Data.ID.String())
+	}
 	// writable refuses a write from Lua that outlives its extension: once
 	// the extension is removed or its project closes, its execution
 	// context is cancelled before its rules are deleted.

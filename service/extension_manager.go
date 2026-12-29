@@ -86,8 +86,9 @@ func (s *extensionEvalState) clone() extensionEvalState {
 }
 
 type preparedProjectMeta struct {
-	projectID uuid.UUID
-	extStates map[uuid.UUID]*extensionEvalState
+	projectID    uuid.UUID
+	extStates    map[uuid.UUID]*extensionEvalState
+	workshopHook *workshopHookState
 }
 
 func extensionValidationErrorCode(err error) string {
@@ -594,6 +595,10 @@ type extensionInstall struct {
 	// already approved and there is no saved data. It is never set together
 	// with approve.
 	awaitApproval bool
+	// hasRigToken and rigToken carry the optional X-Marasi-Rig-Token header so
+	// POST /rigs can reject stale concurrent edits with 409 rig_changed.
+	hasRigToken bool
+	rigToken    string
 }
 
 // installExtension puts install.pkg into the open project and returns the
@@ -613,6 +618,19 @@ func (lifecycle *ProjectLifecycle) installExtension(ctx context.Context, install
 	if !manifest.CompatibleWithAPILevel(APILevel) {
 		return nil, extensionEvalState{}, "", fmt.Errorf("%w: package %s requires API level %d (instance API level %d)",
 			domain.ErrIncompatibleAPILevel, manifest.ID, *manifest.MinAPILevel, APILevel)
+	}
+	if install.hasRigToken {
+		installed, err := findInstalledPackage(project.resources.Repository, manifest.ID)
+		if err != nil {
+			return nil, extensionEvalState{}, "", err
+		}
+		var currentToken string
+		if installed != nil {
+			currentToken = lifecycle.extensionToken(installed.ID)
+		}
+		if install.rigToken == "" || currentToken == "" || install.rigToken != currentToken {
+			return nil, extensionEvalState{}, "", errExtensionTokenChanged
+		}
 	}
 	store, err := lifecycle.localStore.getIfExists(ctx)
 	if err != nil && !errors.Is(err, errLocalStoreUnavailable) {
@@ -1401,9 +1419,43 @@ type revokedExtensionMatch struct {
 	state extensionEvalState
 }
 
+func packErrorHTTPCode(err *extensions.PackError) (int, string) {
+	if err == nil || len(err.Errors) == 0 {
+		return http.StatusBadRequest, "invalid_rig_archive"
+	}
+	for _, diag := range err.Errors {
+		switch diag.Code {
+		case "archive_too_large", "file_too_large":
+			return http.StatusRequestEntityTooLarge, "archive_too_large"
+		}
+	}
+	for _, diag := range err.Errors {
+		switch diag.Code {
+		case "incompatible_api_level":
+			return http.StatusBadRequest, "incompatible_api_level"
+		case "invalid_rig_manifest", "missing_manifest":
+			return http.StatusBadRequest, "invalid_rig_manifest"
+		case "invalid_rig_index", "index_mismatch":
+			return http.StatusBadRequest, "invalid_rig_index"
+		case "missing_hook_permission":
+			return http.StatusBadRequest, "missing_hook_permission"
+		}
+	}
+	code := err.Errors[0].Code
+	if code == "" {
+		code = "invalid_rig_archive"
+	}
+	return http.StatusBadRequest, code
+}
+
 func writeExtensionError(w http.ResponseWriter, r *http.Request, err error) {
 	if loadErr, ok := errors.AsType[*extensionLoadError](err); ok {
 		writeRefusal(w, r, http.StatusBadRequest, extensionLoadErrorCode(loadErr), loadErr.Error())
+		return
+	}
+	if packErr, ok := errors.AsType[*extensions.PackError](err); ok {
+		status, code := packErrorHTTPCode(packErr)
+		writeRefusal(w, r, status, code, packErr.Error())
 		return
 	}
 	switch {
@@ -1416,7 +1468,7 @@ func writeExtensionError(w http.ResponseWriter, r *http.Request, err error) {
 		writeErrorCode(w, r, http.StatusNotFound, "not_found")
 	case errors.Is(err, errExtensionRemoved):
 		writeErrorCode(w, r, http.StatusConflict, "rig_removed")
-	case errors.Is(err, errExtensionPackageChanged):
+	case errors.Is(err, errExtensionPackageChanged), errors.Is(err, errExtensionTokenChanged):
 		writeRefusal(w, r, http.StatusConflict, "rig_changed", err.Error())
 	case errors.Is(err, errExtensionUntrusted):
 		writeErrorCode(w, r, http.StatusConflict, "rig_untrusted")

@@ -50,6 +50,7 @@ type RepositoryProvider interface {
 	domain.DocumentRepository
 	domain.ProjectRepository
 	domain.CheckpointRepository
+	domain.WorkshopRepository
 	io.Closer
 	// RefreshStatisticsIfDue refreshes the planner statistics when captures
 	// have marked them due (docs/adr/2026-10-14-traffic-lists-sort-by-any-ledger-column.md). The database writer calls it when idle.
@@ -553,6 +554,7 @@ func WithDefaultRepositories(repo RepositoryProvider) func(*Proxy) error {
 			WithDocumentRepository(repo),
 			WithProjectRepository(repo),
 			WithCheckpointRepository(repo),
+			WithWorkshopRepository(repo),
 			WithDBCloser(repo),
 		)
 	}
@@ -695,6 +697,14 @@ func WithProjectRepository(repo domain.ProjectRepository) func(*Proxy) error {
 func WithCheckpointRepository(repo domain.CheckpointRepository) func(*Proxy) error {
 	return func(proxy *Proxy) error {
 		proxy.CheckpointRepo = repo
+		return nil
+	}
+}
+
+// WithWorkshopRepository injects the Workshop Bench repository implementation.
+func WithWorkshopRepository(repo domain.WorkshopRepository) func(*Proxy) error {
+	return func(proxy *Proxy) error {
+		proxy.WorkshopRepo = repo
 		return nil
 	}
 }

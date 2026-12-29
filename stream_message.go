@@ -314,6 +314,14 @@ func processStreamMessageExtensionsChain(ctx context.Context, proxy *Proxy, chai
 			return
 		}
 	}
+	if workshopHook := proxy.WorkshopHookRuntime(); workshopHook != nil && workshopHook.Data != nil && workshopHook.HasVM() && !slices.Contains(chain, workshopHook.Data.ID) {
+		if err := workshopHook.CallStreamMessageHandlerContext(ctx, message); err != nil {
+			_ = proxy.WriteLog("ERROR", fmt.Sprintf("Running workshop stream_message : %s", err.Error()))
+			if hookShouldFailClosed(err) {
+				message.Dropped = true
+			}
+		}
+	}
 }
 
 // shouldInterceptTrailers reports whether Checkpoint holds a streamed

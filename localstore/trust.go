@@ -530,6 +530,13 @@ func (s *Store) MigrateProjectActivationPath(ctx context.Context, oldCanonicalPa
 		`, newCanonicalPath, oldCanonicalPath, projectID); err != nil {
 			return fmt.Errorf("migrating development mark path: %w", err)
 		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE OR REPLACE workshop_hook_trust
+			SET canonical_path = ?
+			WHERE canonical_path = ? AND project_id = ?
+		`, newCanonicalPath, oldCanonicalPath, projectID); err != nil {
+			return fmt.Errorf("migrating workshop hook trust path: %w", err)
+		}
 		return nil
 	})
 }
