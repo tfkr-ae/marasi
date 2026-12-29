@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/domain"
@@ -32,15 +33,15 @@ type workshopSnippetListResponse struct {
 }
 
 type workshopSnippetCreateRequest struct {
-	Name string                     `json:"name"`
-	Kind domain.WorkshopSnippetKind `json:"kind"`
-	Code string                     `json:"code"`
+	Name string                     `json:"name" jsonschema:"display name, at most 128 characters"`
+	Kind domain.WorkshopSnippetKind `json:"kind" jsonschema:"script runs once with workshop_run, hook attaches to live traffic with workshop_hook_attach"`
+	Code string                     `json:"code" jsonschema:"Lua source, at most 1 MiB; a hook must return a table of functions"`
 }
 
 type workshopSnippetUpdateRequest struct {
-	Name *string                     `json:"name"`
-	Kind *domain.WorkshopSnippetKind `json:"kind"`
-	Code *string                     `json:"code"`
+	Name *string                     `json:"name,omitempty" jsonschema:"new name; leave out to keep it"`
+	Kind *domain.WorkshopSnippetKind `json:"kind,omitempty" enum:"script,hook" jsonschema:"new kind; leave out to keep it"`
+	Code *string                     `json:"code,omitempty" jsonschema:"the whole new Lua source; leave out to keep it"`
 }
 
 type workshopSnippetEvent struct {
@@ -53,13 +54,17 @@ type workshopSnippetDeletedEvent struct {
 	ID    uuid.UUID            `json:"id"`
 }
 
+type workshopSnippetDeletedResponse struct {
+	ID uuid.UUID `json:"id"`
+}
+
 type workshopRunRequest struct {
-	ID          string               `json:"id"`
-	Code        *string              `json:"code"`
-	SnippetID   string               `json:"snippet_id"`
-	Scope       domain.WorkshopScope `json:"scope"`
-	SnippetName string               `json:"snippet_name"`
-	TimeoutMS   int                  `json:"timeout_ms"`
+	ID          string               `json:"id,omitempty" jsonschema:"new UUID for this run, so workshop_run_stop can end it while it runs; generated when left out"`
+	Code        *string              `json:"code,omitempty" jsonschema:"Lua source to run, at most 1 MiB; required without snippet_id, and runs instead of the saved code with it"`
+	SnippetID   string               `json:"snippet_id,omitempty" jsonschema:"id of a saved snippet of kind script, from workshop_snippet_list or workshop_library_snippet_list"`
+	Scope       domain.WorkshopScope `json:"scope,omitempty" jsonschema:"where snippet_id is saved: project (the default) or library"`
+	SnippetName string               `json:"snippet_name,omitempty" jsonschema:"label for the run in the history"`
+	TimeoutMS   int                  `json:"timeout_ms,omitempty" jsonschema:"time limit in milliseconds, 30000 by default and at most 300000"`
 }
 
 type workshopRunResponse struct {
@@ -131,6 +136,205 @@ func (t *workshopRunsTracker) cancelAll() {
 		cancel()
 	}
 }
+
+type workshopSnippetListInput struct {
+	Kind string `json:"kind,omitempty" enum:"script,hook" jsonschema:"list only snippets of this kind"`
+	optionalProjectToken
+}
+
+type workshopSnippetGetInput struct {
+	ID uuid.UUID `json:"id" jsonschema:"id of the snippet, from workshop_snippet_list"`
+	optionalProjectToken
+}
+
+type workshopSnippetCreateInput struct {
+	workshopSnippetCreateRequest
+	requiredProjectToken
+}
+
+type workshopSnippetUpdateInput struct {
+	ID uuid.UUID `json:"id" jsonschema:"id of the snippet, from workshop_snippet_list"`
+	workshopSnippetUpdateRequest
+	requiredProjectToken
+}
+
+type workshopSnippetDeleteInput struct {
+	ID uuid.UUID `json:"id" jsonschema:"id of the snippet, from workshop_snippet_list"`
+	requiredProjectToken
+}
+
+type workshopLibrarySnippetListInput struct {
+	Kind string `json:"kind,omitempty" enum:"script,hook" jsonschema:"list only snippets of this kind"`
+}
+
+// workshopLibrarySnippetInput names one library snippet.
+type workshopLibrarySnippetInput struct {
+	ID uuid.UUID `json:"id" jsonschema:"id of the library snippet, from workshop_library_snippet_list"`
+}
+
+type workshopLibrarySnippetUpdateInput struct {
+	workshopLibrarySnippetInput
+	workshopSnippetUpdateRequest
+}
+
+type workshopRunInput struct {
+	workshopRunRequest
+	requiredProjectToken
+}
+
+type workshopRunStopInput struct {
+	ID uuid.UUID `json:"id" jsonschema:"id the run was started with"`
+	requiredProjectToken
+}
+
+type workshopHistoryRunsInput struct {
+	Limit int `json:"limit,omitempty" jsonschema:"runs to return, newest first: 1 to 100, all by default"`
+	optionalProjectToken
+}
+
+// workshopClearInput is the input of a tool that clears a Workshop history.
+type workshopClearInput struct {
+	requiredProjectToken
+}
+
+// The values Workshop's responses can hold.
+var (
+	_ = typeSchema[domain.WorkshopSnippetKind](&jsonschema.Schema{Type: "string", Enum: []any{
+		string(domain.WorkshopSnippetKindScript), string(domain.WorkshopSnippetKindHook),
+	}})
+	_ = typeSchema[domain.WorkshopScope](&jsonschema.Schema{Type: "string", Enum: []any{
+		string(domain.WorkshopScopeProject), string(domain.WorkshopScopeLibrary),
+	}})
+	_ = typeSchema[domain.WorkshopRunStatus](&jsonschema.Schema{Type: "string", Enum: []any{
+		string(domain.WorkshopRunStatusOK), string(domain.WorkshopRunStatusError), string(domain.WorkshopRunStatusStopped),
+	}})
+	_ = typeSchema[domain.WorkshopLogLevel](&jsonschema.Schema{Type: "string", Enum: []any{
+		string(domain.WorkshopLogLevelInfo), string(domain.WorkshopLogLevelWarn), string(domain.WorkshopLogLevelError),
+	}})
+	// A script shares the runtime of a rig's routes, whose send_async
+	// callbacks log their errors with the source route.
+	_ = typeSchema[domain.WorkshopLogSource](&jsonschema.Schema{Type: "string", Enum: []any{
+		string(domain.WorkshopLogSourcePrint), string(domain.WorkshopLogSourceHook), string(domain.WorkshopLogSourceScript),
+		string(extensions.ExtensionLogSourceRoute),
+	}})
+)
+
+const libraryNeedsNoToken = "changes only the machine's Workshop library, which every project shares"
+
+var _ = declareTool(routeTool[workshopSnippetListInput, workshopSnippetListResponse](toolSpec{
+	name:   "workshop_snippet_list",
+	route:  "GET /workshop/snippets",
+	effect: toolReads,
+	description: `List Workshop snippets: the Lua scripts and Bench hooks saved in the open project, with their code. ` +
+		`The machine's own snippets, shared by every project, are in workshop_library_snippet_list.`,
+}))
+
+var _ = declareTool(routeTool[workshopSnippetGetInput, domain.WorkshopSnippet](toolSpec{
+	name:        "workshop_snippet_get",
+	route:       "GET /workshop/snippets/{id}",
+	effect:      toolReads,
+	description: `Read one Workshop snippet saved in the open project, with its Lua code.`,
+}))
+
+var _ = declareTool(routeTool[workshopSnippetCreateInput, domain.WorkshopSnippet](toolSpec{
+	name:   "workshop_snippet_create",
+	route:  "POST /workshop/snippets",
+	effect: toolChanges,
+	description: `Save a Workshop snippet, a Lua script or Bench hook, in the open project so it can be run or attached again. ` +
+		`Saving does not run or compile it, so errors in the Lua show only then. To run code once, workshop_run takes it without saving.`,
+}))
+
+var _ = declareTool(routeTool[workshopSnippetUpdateInput, domain.WorkshopSnippet](toolSpec{
+	name:   "workshop_snippet_update",
+	route:  "PUT /workshop/snippets/{id}",
+	effect: toolDestroys,
+	description: `Edit a Workshop snippet saved in the open project: its name, kind or Lua code. Send at least one. ` +
+		`New code replaces all of the old, which is not kept. An attached hook keeps running its old code until you attach it again with workshop_hook_attach, and is detached if you change its kind to script.`,
+}))
+
+var _ = declareTool(routeTool[workshopSnippetDeleteInput, workshopSnippetDeletedResponse](toolSpec{
+	name:        "workshop_snippet_delete",
+	route:       "DELETE /workshop/snippets/{id}",
+	effect:      toolDestroys,
+	description: `Delete a Workshop snippet from the open project. It cannot be undone. If the snippet is the attached Bench hook, the hook is detached too.`,
+}))
+
+var _ = declareTool(routeTool[workshopLibrarySnippetListInput, workshopSnippetListResponse](toolSpec{
+	name:   "workshop_library_snippet_list",
+	route:  "GET /workshop/library/snippets",
+	effect: toolReads,
+	description: `List the Workshop library: the Lua scripts and Bench hooks saved on the instance's machine for use in any project, with their code. ` +
+		`Run or attach one by passing its id as snippet_id with scope library.`,
+}))
+
+var _ = declareTool(routeTool[workshopLibrarySnippetInput, domain.WorkshopSnippet](toolSpec{
+	name:        "workshop_library_snippet_get",
+	route:       "GET /workshop/library/snippets/{id}",
+	effect:      toolReads,
+	description: `Read one snippet of the machine's Workshop library, with its Lua code.`,
+}))
+
+var _ = declareTool(routeTool[workshopSnippetCreateRequest, domain.WorkshopSnippet](toolSpec{
+	name:           "workshop_library_snippet_create",
+	route:          "POST /workshop/library/snippets",
+	effect:         toolChanges,
+	noProjectToken: libraryNeedsNoToken,
+	description: `Save a Lua script or Bench hook to the machine's Workshop library, so any project can use it. ` +
+		`Saving does not run or compile it. Use workshop_snippet_create to keep it with the open project instead.`,
+}))
+
+var _ = declareTool(routeTool[workshopLibrarySnippetUpdateInput, domain.WorkshopSnippet](toolSpec{
+	name:           "workshop_library_snippet_update",
+	route:          "PUT /workshop/library/snippets/{id}",
+	effect:         toolDestroys,
+	noProjectToken: libraryNeedsNoToken,
+	description: `Edit a snippet of the machine's Workshop library: its name, kind or Lua code. Send at least one. ` +
+		`New code replaces all of the old, which is not kept, for every project that uses it. ` +
+		`An attached hook keeps running its old code until you attach it again, and is detached if you change its kind to script.`,
+}))
+
+var _ = declareTool(routeTool[workshopLibrarySnippetInput, workshopSnippetDeletedResponse](toolSpec{
+	name:           "workshop_library_snippet_delete",
+	route:          "DELETE /workshop/library/snippets/{id}",
+	effect:         toolDestroys,
+	noProjectToken: libraryNeedsNoToken,
+	description: `Delete a snippet from the machine's Workshop library, for every project. It cannot be undone. ` +
+		`If it is the Bench hook attached to the open project, the hook is detached too.`,
+}))
+
+var _ = declareTool(routeTool[workshopRunInput, workshopRunResponse](toolSpec{
+	name:   "workshop_run",
+	route:  "POST /workshop/run",
+	effect: toolDestroys,
+	description: `Run a Lua script in Marasi, with full access to the open project and the network, and return its result and logs. ` +
+		`Use it for work that needs Marasi's own Lua API, which rig_api describes, such as reading many pairs or sending requests in a loop without passing each through you. ` +
+		`Send code, or snippet_id for a saved script. The script's return value must be JSON-compatible and comes back in run.result; print and marasi:log lines are in run.logs, up to 500. ` +
+		`A script that fails or times out is not a tool error: check run.status, which is ok, error or stopped, and run.error. ` +
+		`The call waits until the script ends, and cancelling it stops the script; what the script already changed stays. The history keeps the 100 newest runs.`,
+}))
+
+var _ = declareTool(routeTool[workshopRunStopInput, workshopRunStopResponse](toolSpec{
+	name:   "workshop_run_stop",
+	route:  "POST /workshop/run/{id}/stop",
+	effect: toolDestroys,
+	description: `Stop a running Workshop script. It needs the id that was passed to workshop_run, so choose one there if you may want to stop the script. ` +
+		`It answers at once with stopping, and the workshop_run call then returns with status stopped. It does not undo what the script did. Fails with not_found once the script has ended.`,
+}))
+
+var _ = declareTool(routeTool[workshopHistoryRunsInput, workshopRunListResponse](toolSpec{
+	name:   "workshop_history_runs",
+	route:  "GET /workshop/runs",
+	effect: toolReads,
+	description: `List past Workshop script runs in the open project, newest first, each with its code, result, error and logs. ` +
+		`It holds the 100 newest runs. Each can be large, so set limit when you need only the latest.`,
+}))
+
+var _ = declareTool(routeTool[workshopClearInput, workshopClearedResponse](toolSpec{
+	name:        "workshop_history_runs_clear",
+	route:       "DELETE /workshop/runs",
+	effect:      toolDestroys,
+	description: `Clear the Workshop run history: delete every past script run of the open project, with its results and logs. It cannot be undone. Saved snippets stay.`,
+}))
 
 func addWorkshopRoutes(projectRoutes routeMux, raw *http.ServeMux, projects *ProjectLifecycle, runID func() string, proxy *marasi.Proxy, events *eventBroadcaster, localStore *localStoreHandle) {
 	fallbackRuns := newWorkshopRunsTracker()
@@ -307,9 +511,7 @@ func addWorkshopRoutes(projectRoutes routeMux, raw *http.ServeMux, projects *Pro
 			Scope: domain.WorkshopScopeProject,
 			ID:    id,
 		})
-		writeJSON(w, r, http.StatusOK, struct {
-			ID uuid.UUID `json:"id"`
-		}{ID: id})
+		writeJSON(w, r, http.StatusOK, workshopSnippetDeletedResponse{ID: id})
 	})
 
 	// Library snippets (unadmitted, marasi.db).
@@ -487,9 +689,7 @@ func addWorkshopRoutes(projectRoutes routeMux, raw *http.ServeMux, projects *Pro
 			Scope: domain.WorkshopScopeLibrary,
 			ID:    id,
 		})
-		writeJSON(w, r, http.StatusOK, struct {
-			ID uuid.UUID `json:"id"`
-		}{ID: id})
+		writeJSON(w, r, http.StatusOK, workshopSnippetDeletedResponse{ID: id})
 	})
 
 	// Script execution and Run History.
