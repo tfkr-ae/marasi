@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
 	armorymanager "github.com/tfkr-ae/marasi/armory"
@@ -94,6 +95,12 @@ type armoryRunList struct {
 	Items []armoryRun `json:"items"`
 }
 
+// armoryRunValidation is the POST /armory/run/validate response body for a
+// valid run. An invalid one is refused.
+type armoryRunValidation struct {
+	Status string `json:"status"`
+}
+
 type armoryRunMutation struct {
 	TemplateID    *uuid.UUID
 	RawTemplate   *string
@@ -105,6 +112,269 @@ type armoryRunMutation struct {
 }
 
 var errInvalidArmoryRequest = errors.New("invalid armory request")
+
+var _ = typeSchema[domain.ArmoryRunStatus](&jsonschema.Schema{Type: "string", Enum: []any{
+	string(domain.ArmoryRunDraft), string(domain.ArmoryRunInProgress), string(domain.ArmoryRunPaused),
+	string(domain.ArmoryRunCompleted), string(domain.ArmoryRunFailed), string(domain.ArmoryRunCancelled),
+}})
+
+var _ = typeSchema[domain.ArmoryAttackType](&jsonschema.Schema{Type: "string", Enum: []any{
+	string(domain.ArmoryAttackHarpoon), string(domain.ArmoryAttackBroadside),
+	string(domain.ArmoryAttackTandem), string(domain.ArmoryAttackMaelstrom),
+}})
+
+// armoryListInput is the input of a tool that lists project records whole.
+type armoryListInput struct {
+	optionalProjectToken
+}
+
+var _ = declareTool(routeTool[armoryListInput, armoryTemplateList](toolSpec{
+	name:        "armory_template_list",
+	route:       "GET /armory/template",
+	effect:      toolReads,
+	description: `List the project's Armory templates, the raw requests with payload positions that fuzzing and brute-force runs are built from. Raw requests are left out; read one with armory_template_get.`,
+}))
+
+// armoryTemplateCreateInput is the body of POST /armory/template.
+type armoryTemplateCreateInput struct {
+	Name        string `json:"name" jsonschema:"template name, not blank"`
+	Description string `json:"description,omitempty" jsonschema:"what the template is for"`
+	RawTemplate string `json:"raw_template,omitempty" jsonschema:"the whole raw HTTP request as plain text, not base64, with CRLF line endings and a blank line after the headers, and each value to fuzz wrapped in @@"`
+	Framing     string `json:"framing,omitempty" enum:"grpc,grpc-web,connect" jsonschema:"message framing, for a template whose body is a message-form body; leave out for any other request"`
+	requiredProjectToken
+}
+
+var _ = declareTool(routeTool[armoryTemplateCreateInput, armoryTemplate](toolSpec{
+	name:   "armory_template_create",
+	route:  "POST /armory/template",
+	effect: toolChanges,
+	description: `Create an Armory template, to fuzz or brute-force a request you write yourself. To start from a captured request, use armory_template_create_from_pair, which escapes it for you. ` +
+		"A payload position is a fallback value in markers, such as id=@@1@@, optionally with functions applied in order, such as @@x@@.urlencode(): upper, lower, reverse, trim, base64, hex, sha256, urlencode, pathescape and raw.\n" +
+		"The template is a Go template, so elsewhere write \\ as \\\\, @ as \\@ and {{ as {{`{{`}}.\n" +
+		"A request line ending in HTTP/2 is sent over HTTP/2.\n" +
+		"With framing, the body is each message under its own line, --- message --- for protoscope text or --- message named --- for the protobuf named form, and the content type must name the framing. " +
+		`Creating a template sends nothing; next check it with armory_run_validate.`,
+}))
+
+// armoryTemplateFromPairInput is the path and body of
+// POST /armory/template/from-pair/{id}.
+type armoryTemplateFromPairInput struct {
+	ID   uuid.UUID `json:"id" jsonschema:"id of the captured pair, from traffic_list"`
+	Form string    `json:"form,omitempty" enum:"named,protoscope" jsonschema:"form of each protobuf message of a gRPC, gRPC-Web or Connect call: named (default) uses field names where a schema matches the method, protoscope is for byte-level fuzzing"`
+	requiredProjectToken
+}
+
+var _ = declareTool(routeTool[armoryTemplateFromPairInput, armoryTemplate](toolSpec{
+	name:   "armory_template_create_from_pair",
+	route:  "POST /armory/template/from-pair/{id}",
+	effect: toolChanges,
+	description: `Create an Armory template from a captured request, the easiest way to start fuzzing it. The template is named METHOD host path, and its text is already escaped. ` +
+		`It has no payload positions yet, and a run needs at least one: wrap each value to fuzz in raw_template in @@, such as id=@@1@@, and save it with armory_template_update. ` +
+		`A gRPC, gRPC-Web or Connect call becomes a body of editable messages with its framing set. A call whose request is still open is refused with stream_request_open.`,
+}))
+
+// armoryTemplateGetInput is the path of GET /armory/template/{id}.
+type armoryTemplateGetInput struct {
+	ID uuid.UUID `json:"id" jsonschema:"id of the template, from armory_template_list"`
+	optionalProjectToken
+}
+
+var _ = declareTool(routeTool[armoryTemplateGetInput, armoryTemplate](toolSpec{
+	name:        "armory_template_get",
+	route:       "GET /armory/template/{id}",
+	effect:      toolReads,
+	description: `Read one Armory template with its raw request. raw_template is plain text, not base64, with each payload position in @@ markers; edit it and save it with armory_template_update.`,
+}))
+
+// armoryTemplateUpdateInput is the path and body of
+// POST /armory/template/{id}.
+type armoryTemplateUpdateInput struct {
+	ID          uuid.UUID `json:"id" jsonschema:"id of the template, from armory_template_list"`
+	Name        string    `json:"name,omitempty" jsonschema:"new name, not blank"`
+	Description string    `json:"description,omitempty" jsonschema:"new description"`
+	RawTemplate string    `json:"raw_template,omitempty" jsonschema:"the whole new raw request as plain text, which replaces the old one; armory_template_create describes its syntax"`
+	Framing     string    `json:"framing,omitempty" enum:"grpc,grpc-web,connect," jsonschema:"new message framing; an empty string removes it"`
+	requiredProjectToken
+}
+
+var _ = declareTool(routeTool[armoryTemplateUpdateInput, armoryTemplate](toolSpec{
+	name:   "armory_template_update",
+	route:  "POST /armory/template/{id}",
+	effect: toolDestroys,
+	description: `Edit an Armory template, for example to mark payload positions in a request taken from a pair. Fields you leave out keep their value, and the old text of the ones you send is lost. ` +
+		`Runs that already exist keep the text the template had when they were created, so create a new run to use the change.`,
+}))
+
+// armoryTemplateDeleteInput is the path of DELETE /armory/template/{id}.
+type armoryTemplateDeleteInput struct {
+	ID uuid.UUID `json:"id" jsonschema:"id of the template, from armory_template_list"`
+	requiredProjectToken
+}
+
+var _ = declareTool(routeTool[armoryTemplateDeleteInput, armoryID](toolSpec{
+	name:   "armory_template_delete",
+	route:  "DELETE /armory/template/{id}",
+	effect: toolDestroys,
+	description: `Delete an Armory template and every run made from it, with their failed attempts. The requests those runs sent stay in the project's traffic. ` +
+		`Refused with template_has_active_run while one of its runs is in progress or paused.`,
+}))
+
+// armoryTemplateRunListInput is the path of GET /armory/template/{id}/run.
+type armoryTemplateRunListInput struct {
+	ID uuid.UUID `json:"id" jsonschema:"id of the template, from armory_template_list"`
+	optionalProjectToken
+}
+
+var _ = declareTool(routeTool[armoryTemplateRunListInput, armoryRunList](toolSpec{
+	name:        "armory_template_run_list",
+	route:       "GET /armory/template/{id}/run",
+	effect:      toolReads,
+	description: `List the Armory runs made from one template, with their status and progress. For the runs of every template, or only those with a given status, use armory_run_list.`,
+}))
+
+// armoryRunListInput is the query of GET /armory/run.
+type armoryRunListInput struct {
+	Status []domain.ArmoryRunStatus `json:"status,omitempty" jsonschema:"only runs with one of these statuses; leave out for all"`
+	optionalProjectToken
+}
+
+var _ = declareTool(routeTool[armoryRunListInput, armoryRunList](toolSpec{
+	name:   "armory_run_list",
+	route:  "GET /armory/run",
+	effect: toolReads,
+	description: `List the project's Armory runs, oldest first, with their status and progress. ` +
+		`status ["in_progress", "paused"] finds the fuzzing or brute-force attacks that are still active.`,
+}))
+
+// armoryRunCreateInput is the body of POST /armory/run.
+type armoryRunCreateInput struct {
+	TemplateID uuid.UUID `json:"template_id" jsonschema:"id of the template, from armory_template_list"`
+	armoryRunSettings
+	requiredProjectToken
+}
+
+// armoryRunSettings are the body fields that creating and validating a run
+// share.
+type armoryRunSettings struct {
+	AttackType    domain.ArmoryAttackType `json:"attack_type" jsonschema:"harpoon: one wordlist, one position at a time while the others keep their fallback; broadside: one wordlist, the same payload in every position; tandem: one wordlist per position, read in step until the shortest ends; maelstrom: one wordlist per position, every combination"`
+	Wordlists     []string                `json:"wordlists" jsonschema:"names from wordlist_list: exactly one for harpoon and broadside, one per payload position in order for tandem and maelstrom"`
+	UseHTTPS      *bool                   `json:"use_https,omitempty" jsonschema:"false sends over plain HTTP; default true"`
+	MaxConcurrent int                     `json:"max_concurrent,omitempty" jsonschema:"requests in flight at once, 1 to 100; default 10"`
+}
+
+var _ = declareTool(routeTool[armoryRunCreateInput, armoryRun](toolSpec{
+	name:   "armory_run_create",
+	route:  "POST /armory/run",
+	effect: toolChanges,
+	description: `Create an Armory run, a fuzzing or brute-force attack that puts wordlist payloads into a template's positions. It is a draft and sends nothing until armory_run_start. ` +
+		`The run keeps a copy of the template as it is now. ` +
+		`use_https is true unless you say otherwise, whatever the captured request used, so send false for an http:// target. ` +
+		`A wordlist that does not exist is not noticed here: the run fails when it starts.`,
+}))
+
+// armoryRunValidateInput is the body of POST /armory/run/validate.
+type armoryRunValidateInput struct {
+	RawTemplate string `json:"raw_template" jsonschema:"the raw template text to check, such as raw_template from armory_template_get"`
+	Framing     string `json:"framing,omitempty" enum:"grpc,grpc-web,connect," jsonschema:"the template's message framing, if it has one"`
+	armoryRunSettings
+	optionalProjectToken
+}
+
+var _ = declareTool(routeTool[armoryRunValidateInput, armoryRunValidation](toolSpec{
+	name:   "armory_run_validate",
+	route:  "POST /armory/run/validate",
+	effect: toolReads,
+	description: `Check an Armory attack before you create it: that the template parses, has payload positions and makes a valid request, and that the number of wordlists fits the attack type. Nothing is saved or sent. ` +
+		`It takes the template's text, not its id. A problem is refused with invalid_armory_request and a message that says what to fix. ` +
+		`It does not check that the wordlists exist; wordlist_list shows them.`,
+}))
+
+// armoryRunGetInput is the path of a route that reads one Armory run.
+type armoryRunGetInput struct {
+	ID uuid.UUID `json:"id" jsonschema:"id of the run, from armory_run_list or armory_run_create"`
+	optionalProjectToken
+}
+
+var _ = declareTool(routeTool[armoryRunGetInput, armoryRun](toolSpec{
+	name:   "armory_run_get",
+	route:  "GET /armory/run/{id}",
+	effect: toolReads,
+	description: `Read one Armory run: its status, settings, template copy and progress. progress.entries counts requests sent and stored, and progress.failed_attempts those built but not sent. ` +
+		`The run is over once status is complete, failed or cancelled. Pairs are stored in the background, so entries can still rise for a moment after that. complete means that every payload was tried, not that every request got through: one that fails on the network is only logged, and if entries stays at 0 the proxy listener was probably stopped.`,
+}))
+
+// armoryRunTrafficInput is the path and query of
+// GET /armory/run/{id}/traffic.
+type armoryRunTrafficInput struct {
+	ID     uuid.UUID `json:"id" jsonschema:"id of the run, from armory_run_list"`
+	Limit  int       `json:"limit,omitempty" jsonschema:"pairs per page, 1 to 500; default 200"`
+	Cursor string    `json:"cursor,omitempty" jsonschema:"next_cursor of the page before"`
+	optionalProjectToken
+}
+
+var _ = declareTool(routeTool[armoryRunTrafficInput, trafficList](toolSpec{
+	name:   "armory_run_traffic",
+	route:  "GET /armory/run/{id}/traffic",
+	effect: toolReads,
+	description: `List the results of an Armory run: the request/response pairs it sent, oldest first, with status and size to spot the payload that behaved differently. ` +
+		`Read a pair in full with traffic_get. next_cursor is null on the last page. To filter instead, search traffic_list with metadata.armory_run_id = "<run id>" in q. ` +
+		`Requests that were never sent are in armory_run_failed_attempts.`,
+}))
+
+var _ = declareTool(routeTool[armoryRunGetInput, armoryFailedAttemptList](toolSpec{
+	name:   "armory_run_failed_attempts",
+	route:  "GET /armory/run/{id}/failed-attempts",
+	effect: toolReads,
+	description: `List the payloads an Armory run could not send, oldest first, because they left a gRPC, gRPC-Web or Connect message unable to encode, each with the error. ` +
+		`position counts payload positions from 0. Requests that failed on the network are not here.`,
+}))
+
+// armoryRunChangeInput is the path of a route that changes one Armory run.
+type armoryRunChangeInput struct {
+	ID uuid.UUID `json:"id" jsonschema:"id of the run, from armory_run_list or armory_run_create"`
+	requiredProjectToken
+}
+
+var _ = declareTool(routeTool[armoryRunChangeInput, armoryRun](toolSpec{
+	name:   "armory_run_start",
+	route:  "POST /armory/run/{id}/start",
+	effect: toolChanges,
+	description: `Start an Armory run, which sends its requests to the target. Start one only when the user asked for it and the target is in scope: Marasi's own scope rules do not hold a run back. ` +
+		`The proxy listener must be running, or nothing is sent. ` +
+		`It returns as soon as the run is in progress; follow it with armory_run_get, then read armory_run_traffic. ` +
+		`A run starts once, so create a new one to repeat it: one that has already run is refused with not_a_draft.`,
+}))
+
+var _ = declareTool(routeTool[armoryRunChangeInput, armoryRun](toolSpec{
+	name:   "armory_run_pause",
+	route:  "POST /armory/run/{id}/pause",
+	effect: toolChanges,
+	description: `Pause an Armory run in progress, for example when the target struggles or starts to rate limit. No new requests are sent, and those in flight finish. Continue with armory_run_resume. ` +
+		`A pause lasts only while the instance runs: closing the project or stopping the service cancels the run.`,
+}))
+
+var _ = declareTool(routeTool[armoryRunChangeInput, armoryRun](toolSpec{
+	name:        "armory_run_resume",
+	route:       "POST /armory/run/{id}/resume",
+	effect:      toolChanges,
+	description: `Resume a paused Armory run, which sends the requests that are left, with none lost or sent twice. A cancelled or finished run cannot be resumed.`,
+}))
+
+var _ = declareTool(routeTool[armoryRunChangeInput, armoryRun](toolSpec{
+	name:   "armory_run_cancel",
+	route:  "POST /armory/run/{id}/cancel",
+	effect: toolDestroys,
+	description: `Stop an Armory run in progress or paused for good; it cannot be started or resumed again. To stop it for a while, use armory_run_pause. ` +
+		`What it already sent stays in the project. The run ends just after the call, so the returned status can still be in_progress or paused; armory_run_get shows cancelled.`,
+}))
+
+var _ = declareTool(routeTool[armoryRunChangeInput, armoryID](toolSpec{
+	name:   "armory_run_delete",
+	route:  "DELETE /armory/run/{id}",
+	effect: toolDestroys,
+	description: `Delete an Armory run and its failed attempts. The requests it sent stay in the project's traffic, but armory_run_traffic no longer lists them. ` +
+		`An active run is refused with run_active; cancel it first with armory_run_cancel.`,
+}))
 
 func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster) {
 	var runMutationMu sync.Mutex
@@ -412,9 +682,7 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 			writeRefusal(w, r, http.StatusBadRequest, "invalid_armory_request", err.Error())
 			return
 		}
-		writeJSON(w, r, http.StatusOK, struct {
-			Status string `json:"status"`
-		}{Status: "ok"})
+		writeJSON(w, r, http.StatusOK, armoryRunValidation{Status: "ok"})
 	})
 
 	mux.HandleFunc("GET /armory/run/{id}", func(w http.ResponseWriter, r *http.Request) {
