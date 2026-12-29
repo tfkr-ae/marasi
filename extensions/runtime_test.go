@@ -3,6 +3,7 @@ package extensions
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"reflect"
 	"strings"
@@ -213,6 +214,49 @@ func TestRuntime_CallResponseHandler(t *testing.T) {
 			t.Fatalf("\nwanted:\nerror\ngot:\nnil")
 		}
 	})
+}
+
+// The go-lua fork in go.mod fixes this; upstream overwrites live registers when
+// a method is looked up on a Marasi object after a concatenation.
+func TestRuntime_MethodLookupAfterConcatenation(t *testing.T) {
+	tests := []struct {
+		name string
+		lua  string
+		want string
+	}{
+		{
+			name: "should pass a method call's result through nested calls",
+			lua: `local head = response:status() .. "\n"
+				print(pack(pack(head, response:body())))`,
+			want: "200 OK\n|hello",
+		},
+		{
+			name: "should keep the locals assigned beside a method",
+			lua: `local head = response:status() .. "\n"
+				local a, b, method = 1, 2, response.body
+				print(type(a) .. "," .. type(b) .. "," .. type(method))`,
+			want: "number,number,function",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ext, _ := setupPackagedHooksTest(t, `
+				local function pack(a, b) return b and a .. "|" .. b or a end
+				return { response = function(response) `+tt.lua+` end }
+			`, []domain.ExtensionHook{"response"}, []domain.ExtensionPermission{domain.PermissionHooksRead})
+			err := ext.CallResponseHandler(&http.Response{
+				Status: "200 OK",
+				Body:   io.NopCloser(strings.NewReader("hello")),
+			})
+			if err != nil {
+				t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
+			}
+			logs := ext.LogSnapshot()
+			if len(logs) != 1 || logs[0].Text != tt.want {
+				t.Fatalf("\nwanted:\n1 log %q\ngot:\n%+v", tt.want, logs)
+			}
+		})
+	}
 }
 
 func TestRuntime_MarasiModules(t *testing.T) {
