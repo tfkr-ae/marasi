@@ -19,14 +19,14 @@ import (
 // runs the query scoped to its own membership, so a pair maps to every
 // launchpad that holds it, linked originals included (they carry no
 // launchpad_id metadata).
-func searchLaunchpads(launchpads domain.LaunchpadRepository, traffic domain.TrafficRepository, query string) (map[string][]uuid.UUID, error) {
+func searchLaunchpads(launchpads domain.LaunchpadRepository, traffic domain.TrafficRepository, query string) (launchpadMatches, error) {
 	// Validate the text on its own, so positions refer to what the
 	// researcher typed and an unbalanced parenthesis can't pair up with the
 	// ones added around it below.
 	if err := db.ValidateTrafficQuery(query, nil, ""); err != nil {
 		return nil, err
 	}
-	matches := map[string][]uuid.UUID{}
+	matches := launchpadMatches{}
 	members := "launchpad:*"
 	if strings.TrimSpace(query) != "" {
 		members += " AND (" + query + ")"
