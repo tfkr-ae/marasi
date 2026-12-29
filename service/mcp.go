@@ -28,6 +28,29 @@ type mcpExchange struct {
 
 type mcpExchangeKey struct{}
 
+// newMCPServer returns a server of version that lists tools and answers each
+// with its handler.
+func newMCPServer(version string, tools []*mcpTool, handler func(*mcpTool) mcp.ToolHandler) *mcp.Server {
+	server := mcp.NewServer(&mcp.Implementation{Name: "marasi", Title: "Marasi", Version: version}, &mcp.ServerOptions{
+		Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}},
+	})
+	for _, tool := range tools {
+		server.AddTool(tool.published, handler(tool))
+	}
+	return server
+}
+
+// NewMCPBridgeServer returns an MCP server that presents itself as /mcp does
+// and lists this build's tools, but answers every call with call. It needs no
+// instance.
+func NewMCPBridgeServer(version string, call mcp.ToolHandler) (*mcp.Server, error) {
+	tools, err := builtMCPTools()
+	if err != nil {
+		return nil, fmt.Errorf("building MCP tools: %w", err)
+	}
+	return newMCPServer(version, tools, func(*mcpTool) mcp.ToolHandler { return call }), nil
+}
+
 // mcpHandler serves the tools that build returns over MCP. They are built on
 // the first request, so an instance no agent uses does not pay for them.
 //
@@ -39,15 +62,11 @@ func (s *Server) mcpHandler(build func() ([]*mcpTool, error)) http.Handler {
 		if err != nil {
 			return nil, err
 		}
-		server := mcp.NewServer(&mcp.Implementation{Name: "marasi", Title: "Marasi", Version: s.version}, &mcp.ServerOptions{
-			Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}},
-		})
-		for _, tool := range tools {
-			server.AddTool(tool.published, func(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return newMCPServer(s.version, tools, func(tool *mcpTool) mcp.ToolHandler {
+			return func(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 				return s.callMCPTool(ctx, tool, request)
-			})
-		}
-		return server, nil
+			}
+		}), nil
 	})
 	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
 		server, _ := server()
