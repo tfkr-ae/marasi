@@ -369,7 +369,7 @@ func addExtensionTrustRoutes(mux *http.ServeMux, storeHandle *localStoreHandle, 
 			writeExtensionError(w, r, pkgErr)
 			return
 		}
-		cpErr := store.RevokeCheckpointScript(r.Context(), digest)
+		cpErr := projects.revokeCheckpointTrust(r.Context(), store, digest)
 		if cpErr != nil && !errors.Is(cpErr, localstore.ErrNotFound) {
 			writeExtensionError(w, r, cpErr)
 			return
@@ -378,17 +378,12 @@ func addExtensionTrustRoutes(mux *http.ServeMux, storeHandle *localStoreHandle, 
 			writeExtensionError(w, r, localstore.ErrNotFound)
 			return
 		}
-		if projects != nil {
-			if pkgErr == nil {
-				libMap := readLibraryPackageMap(r.Context(), projects)
-				for _, m := range matches {
-					data := m.data
-					summary := buildExtensionInstallationSummary(&data, m.state, libMap)
-					events.publish(eventExtensionUpdated, summary)
-				}
-			}
-			if cpErr == nil {
-				projects.handleCheckpointTrustRevoked(digest)
+		if projects != nil && pkgErr == nil {
+			libMap := readLibraryPackageMap(r.Context(), projects)
+			for _, m := range matches {
+				data := m.data
+				summary := buildExtensionInstallationSummary(&data, m.state, libMap)
+				events.publish(eventExtensionUpdated, summary)
 			}
 		}
 		writeJSON(w, r, http.StatusOK, extensionTrustRevokedResponse{Digest: digest})

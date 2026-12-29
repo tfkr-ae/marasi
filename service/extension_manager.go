@@ -1400,18 +1400,60 @@ func stopRevokedExtensions(project *openProject, digest string) []revokedExtensi
 	return results
 }
 
-// handleCheckpointTrustRevoked tears down the open project's Checkpoint VM and
-// transitions script_status to untrusted_script when its non-default script
-// digest matches digest.
-func (lifecycle *ProjectLifecycle) handleCheckpointTrustRevoked(digest string) bool {
+// revokeCheckpointTrust removes digest from store and stops the open project's
+// Checkpoint script when it runs digest. It holds packageMu throughout, so a
+// project that just finished checking trust is still caught.
+func (lifecycle *ProjectLifecycle) revokeCheckpointTrust(ctx context.Context, store *localstore.Store, digest string) error {
 	if lifecycle == nil {
-		return false
+		return store.RevokeCheckpointScript(ctx, digest)
 	}
 	project := lifecycle.openProject()
-	if project == nil || project.resources.Checkpoint == nil {
-		return false
+	if project != nil {
+		project.packageMu.Lock()
+		defer project.packageMu.Unlock()
 	}
-	return project.resources.Checkpoint.RevokeIfDigest(digest)
+	if err := store.RevokeCheckpointScript(ctx, digest); err != nil {
+		return err
+	}
+	// Another project can have opened since, after stopUntrustedCheckpoint
+	// still found digest trusted.
+	if current := lifecycle.openProject(); current != project && current != nil {
+		current.packageMu.Lock()
+		defer current.packageMu.Unlock()
+		project = current
+	}
+	if project != nil && project.resources.Checkpoint != nil {
+		project.resources.Checkpoint.RevokeIfDigest(digest)
+	}
+	return nil
+}
+
+// stopUntrustedCheckpoint stops the Checkpoint script of project when its trust
+// was revoked after prepareCheckpoint checked it, or when trust cannot be read.
+// Call it once project is the open one and before its work is admitted: a later
+// revocation finds the project itself.
+func (lifecycle *ProjectLifecycle) stopUntrustedCheckpoint(ctx context.Context, project *openProject) {
+	if lifecycle == nil || project == nil || project.resources.Checkpoint == nil {
+		return
+	}
+	project.packageMu.Lock()
+	defer project.packageMu.Unlock()
+
+	cp := project.resources.Checkpoint
+	snap := cp.Snapshot()
+	if snap.IsDefault || snap.ScriptStatus == domain.CheckpointScriptStatusUntrusted {
+		return
+	}
+	// The project is open now, so a caller that left must not skip the check.
+	ctx = context.WithoutCancel(ctx)
+	trusted, err := lifecycle.isCheckpointScriptTrusted(ctx, snap.Digest)
+	if err == nil && trusted {
+		return
+	}
+	if err != nil {
+		lifecycle.logError("Failed to check the Checkpoint script's trust, so it was stopped", project.path, err)
+	}
+	cp.RevokeIfDigest(snap.Digest)
 }
 
 type revokedExtensionMatch struct {
