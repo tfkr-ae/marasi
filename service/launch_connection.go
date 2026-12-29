@@ -45,7 +45,7 @@ var errInvalidLaunchConnectionRequest = errors.New("invalid launch connection re
 
 // launchpadConnectionOpenInput is the body of POST /launch/connection.
 type launchpadConnectionOpenInput struct {
-	launchTargetInput
+	launchTargetRequest
 	Protocol string `json:"protocol,omitempty" enum:"h2" jsonschema:"h2 negotiates HTTP/2 now, for normal HTTP/2 launches only; leave out for a plain TCP or TLS connection. Cannot be combined with alpn"`
 	Name     string `json:"name,omitempty" jsonschema:"name to recognise the connection by; default is its id"`
 	requiredProjectToken

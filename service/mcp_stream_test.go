@@ -46,6 +46,13 @@ func TestMCPStreamReadTools(t *testing.T) {
 	}
 	client := newMCPTestClient(t, server)
 
+	t.Run("should name pair_id to an agent that passes id", func(t *testing.T) {
+		want := "id is not an input of stream_messages, which takes pair_id, q, limit, cursor, project_token; pair_id is required: id of the streamed pair, from traffic_list"
+		if got := client.refuse(t, "stream_messages", map[string]any{"id": uuid.New()}, "invalid_arguments"); got != want {
+			t.Fatalf("\nwanted:\n%s\ngot:\n%s", want, got)
+		}
+	})
+
 	t.Run("should page a pair's messages oldest first, starting from a null cursor", func(t *testing.T) {
 		first := mcpCall[streamMessageList](t, client, "stream_messages", map[string]any{"pair_id": pair, "limit": 2, "cursor": nil})
 		if len(first.Items) != 2 || first.Items[0].ID != ids[0] || first.Items[0].Flags != nil || first.NextCursor == nil {

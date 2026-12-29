@@ -83,24 +83,19 @@ var _ = declareTool(clientSettingTool[clientSettingDeleteInput, clientSettingAdd
 // "..", which would otherwise change the path.
 func clientSettingTool[In, Out any](spec toolSpec) *mcpTool {
 	return customTool(spec, func(ctx context.Context, call *toolCall, _ In) (Out, error) {
-		var output Out
+		var none Out
 		var key string
 		if err := json.Unmarshal(call.arguments["key"], &key); err != nil {
-			return output, err
+			return none, err
 		}
 		call.arguments["key"] = json.RawMessage(`"key"`)
 		request, err := call.request()
 		if err != nil {
-			return output, err
+			return none, err
 		}
 		// PathEscape leaves dots, and the mux resolves "." and "..".
 		request.url = strings.TrimSuffix(request.url, "key") + strings.ReplaceAll(url.PathEscape(key), ".", "%2E")
-		response, err := call.send(ctx, request)
-		if err != nil {
-			return output, err
-		}
-		err = json.Unmarshal(response.body.Bytes(), &output)
-		return output, err
+		return sendToolRequest[Out](ctx, call, request)
 	})
 }
 

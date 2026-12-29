@@ -3,13 +3,26 @@ package service
 import (
 	"context"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/tfkr-ae/marasi/skills"
 )
 
-// guideInput is the input of guide. TestMCPGuide keeps its enum in step with
-// skills.GuideTopics.
+// guideTopicName is the name of a topic in skills.GuideTopics.
+type guideTopicName string
+
+var _ = typeSchema[guideTopicName](guideTopicSchema())
+
+func guideTopicSchema() *jsonschema.Schema {
+	var names []string
+	for _, topic := range skills.GuideTopics {
+		names = append(names, topic.Name)
+	}
+	return enumSchema(names...)
+}
+
+// guideInput is the input of guide.
 type guideInput struct {
-	Topic string `json:"topic,omitempty" in:"tool" enum:"traffic,assessment,launching,streams,armory,remote,rigs,workshop" jsonschema:"topic to read; leave out to list them with when to read each"`
+	Topic guideTopicName `json:"topic,omitempty" in:"tool" jsonschema:"topic to read; leave out to list them with when to read each"`
 }
 
 // guideTopic is one topic in the list guide returns.
@@ -40,9 +53,9 @@ var _ = declareTool(customTool(toolSpec{
 		}
 		return result, nil
 	}
-	text, ok := skills.Guide(input.Topic)
+	text, ok := skills.Guide(string(input.Topic))
 	if !ok {
-		return guideResult{}, refuseTool("not_found", "the guide has no topic "+input.Topic)
+		return guideResult{}, refuseTool("not_found", "the guide has no topic "+string(input.Topic))
 	}
-	return guideResult{Topic: input.Topic, Text: text}, nil
+	return guideResult{Topic: string(input.Topic), Text: text}, nil
 }))

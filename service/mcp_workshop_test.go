@@ -24,45 +24,68 @@ func TestMCPWorkshopSnippetTools(t *testing.T) {
 	client := newMCPTestClient(t, server)
 	token := mcpCall[serviceStatusBody](t, client, "service_status", nil).ProjectToken
 
-	for _, store := range []struct {
-		prefix  string
-		project bool
-	}{{"workshop_snippet", true}, {"workshop_library_snippet", false}} {
-		// change adds the token that only the project's snippets take.
+	for _, prefix := range []string{"workshop_snippet", "workshop_library_snippet"} {
+		// change adds the token, which every change but a new library snippet takes.
 		change := func(fields map[string]any) map[string]any {
-			if store.project {
-				fields["project_token"] = token
-			}
+			fields["project_token"] = token
 			return fields
 		}
+		create := change
+		if prefix == "workshop_library_snippet" {
+			create = func(fields map[string]any) map[string]any { return fields }
+		}
 
-		t.Run("should create, list, read, update and delete with "+store.prefix, func(t *testing.T) {
-			if list := mcpCall[workshopSnippetListResponse](t, client, store.prefix+"_list", nil); len(list.Items) != 0 {
+		t.Run("should create, list, read, update and delete with "+prefix, func(t *testing.T) {
+			if list := mcpCall[workshopSnippetListResponse](t, client, prefix+"_list", nil); len(list.Items) != 0 {
 				t.Fatalf("\nwanted:\nno snippets\ngot:\n%+v", list.Items)
 			}
-			script := mcpCall[domain.WorkshopSnippet](t, client, store.prefix+"_create", change(map[string]any{"name": "Sum", "kind": "script", "code": "return 1 < 2"}))
-			hook := mcpCall[domain.WorkshopSnippet](t, client, store.prefix+"_create", change(map[string]any{"name": "Tag", "kind": "hook", "code": "return {}"}))
-			hooks := mcpCall[workshopSnippetListResponse](t, client, store.prefix+"_list", map[string]any{"kind": "hook"})
+			script := mcpCall[domain.WorkshopSnippet](t, client, prefix+"_create", create(map[string]any{"name": "Sum", "kind": "script", "code": "return 1 < 2"}))
+			hook := mcpCall[domain.WorkshopSnippet](t, client, prefix+"_create", create(map[string]any{"name": "Tag", "kind": "hook", "code": "return {}"}))
+			hooks := mcpCall[workshopSnippetListResponse](t, client, prefix+"_list", map[string]any{"kind": "hook"})
 			if len(hooks.Items) != 1 || hooks.Items[0].ID != hook.ID {
 				t.Fatalf("\nwanted:\nonly %s\ngot:\n%+v", hook.ID, hooks.Items)
 			}
-			updated := mcpCall[domain.WorkshopSnippet](t, client, store.prefix+"_update", change(map[string]any{"id": script.ID, "code": "return 3", "name": nil}))
+			updated := mcpCall[domain.WorkshopSnippet](t, client, prefix+"_update", change(map[string]any{"id": script.ID, "code": "return 3", "name": nil}))
 			if updated.Code != "return 3" || updated.Name != "Sum" || updated.Kind != domain.WorkshopSnippetKindScript {
 				t.Fatalf("\nwanted:\nSum with new code\ngot:\n%+v", updated)
 			}
-			if got := mcpCall[domain.WorkshopSnippet](t, client, store.prefix+"_get", map[string]any{"id": script.ID}); got != updated {
+			if got := mcpCall[domain.WorkshopSnippet](t, client, prefix+"_get", map[string]any{"id": script.ID}); got != updated {
 				t.Fatalf("\nwanted:\n%+v\ngot:\n%+v", updated, got)
 			}
-			deleted := mcpCall[workshopSnippetDeletedResponse](t, client, store.prefix+"_delete", change(map[string]any{"id": script.ID}))
+			deleted := mcpCall[workshopSnippetDeletedResponse](t, client, prefix+"_delete", change(map[string]any{"id": script.ID}))
 			if deleted.ID != script.ID {
 				t.Fatalf("\nwanted:\n%s\ngot:\n%s", script.ID, deleted.ID)
 			}
-			client.refuse(t, store.prefix+"_get", map[string]any{"id": script.ID}, "not_found")
-			client.refuse(t, store.prefix+"_update", change(map[string]any{"id": hook.ID}), "invalid_workshop_request")
-			client.refuse(t, store.prefix+"_create", change(map[string]any{"name": " ", "kind": "script", "code": ""}), "invalid_workshop_request")
-			client.refuse(t, store.prefix+"_create", change(map[string]any{"name": "x", "kind": "macro", "code": ""}), "invalid_arguments")
+			client.refuse(t, prefix+"_get", map[string]any{"id": script.ID}, "not_found")
+			client.refuse(t, prefix+"_update", change(map[string]any{"id": hook.ID}), "invalid_workshop_request")
+			client.refuse(t, prefix+"_create", create(map[string]any{"name": " ", "kind": "script", "code": ""}), "invalid_workshop_request")
+			client.refuse(t, prefix+"_create", create(map[string]any{"name": "x", "kind": "macro", "code": ""}), "invalid_arguments")
 		})
 	}
+
+	t.Run("should require the open project's token to change a library snippet, which can detach its Bench hook", func(t *testing.T) {
+		hook := mcpCall[domain.WorkshopSnippet](t, client, "workshop_library_snippet_create", map[string]any{"name": "Attached", "kind": "hook", "code": "return { request = function(req) end }"})
+		client.call(t, "workshop_hook_attach", map[string]any{"snippet_id": hook.ID, "scope": "library", "project_token": token})
+		for name, fields := range map[string]map[string]any{
+			"workshop_library_snippet_update": {"id": hook.ID, "kind": "script"},
+			"workshop_library_snippet_delete": {"id": hook.ID},
+		} {
+			client.refuse(t, name, fields, "invalid_arguments")
+			fields["project_token"] = "stale.0"
+			client.refuse(t, name, fields, "project_changed")
+		}
+		if got := mcpCall[workshopHookStatusResponse](t, client, "workshop_hook_status", nil); got.Status == domain.WorkshopHookStatusDetached {
+			t.Fatalf("\nwanted:\nthe hook still attached\ngot:\n%+v", got)
+		}
+		stale := map[string]string{projectTokenHeader: "stale.0"}
+		route := "/workshop/library/snippets/" + hook.ID.String()
+		if got := requestControlAPIWithHeaders(server, http.MethodPut, route, `{"name":"Renamed"}`, stale); got.Code != http.StatusOK {
+			t.Fatalf("\nwanted:\nthe route to ignore a client's token\ngot:\n%d %s", got.Code, got.Body)
+		}
+		if got := requestControlAPIWithHeaders(server, http.MethodDelete, route, "", stale); got.Code != http.StatusOK {
+			t.Fatalf("\nwanted:\nthe route to ignore a client's token\ngot:\n%d %s", got.Code, got.Body)
+		}
+	})
 
 	t.Run("should require the open project's token to change its snippets", func(t *testing.T) {
 		for name, fields := range map[string]map[string]any{

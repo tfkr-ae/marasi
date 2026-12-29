@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io/fs"
 	"net/http"
@@ -30,6 +29,8 @@ type wordlistPreview struct {
 	Items []string `json:"items"`
 }
 
+const wordlistsOnly = "changes only the machine's wordlists"
+
 var _ = declareTool(routeTool[noInput, wordlistList](toolSpec{
 	name:   "wordlist_list",
 	route:  "GET /wordlist",
@@ -42,9 +43,10 @@ var _ = declareTool(pathOrContentTool[wordlistList](toolSpec{
 	name:           "wordlist_add",
 	route:          "POST /wordlist",
 	effect:         toolDestroys, // path takes the file away from where it was
-	noProjectToken: "changes only the machine's wordlists",
+	noProjectToken: wordlistsOnly,
 	description: `Add a wordlist of payloads for Armory runs, one payload per line, and return every wordlist. ` +
 		`Pass either path or name and content. path moves the file: it is gone from where it was, so copy it first if the original must stay, and the wordlist takes its file name. ` +
+		`content can be about 27 MiB at most, since the whole call is limited to that; for a larger file use path. ` +
 		`An existing wordlist is never replaced; remove it first with wordlist_remove.`,
 }))
 
@@ -57,7 +59,7 @@ var _ = declareTool(routeTool[wordlistRemoveInput, wordlistList](toolSpec{
 	name:           "wordlist_remove",
 	route:          "DELETE /wordlist/{name}",
 	effect:         toolDestroys,
-	noProjectToken: "changes only the machine's wordlists",
+	noProjectToken: wordlistsOnly,
 	description: `Delete a wordlist file from the instance machine for good, and return the wordlists that are left. ` +
 		`Every project on the machine shares it, and an Armory run that names it fails when started.`,
 }))
@@ -260,27 +262,22 @@ type pathOrContent struct {
 // answers with.
 func pathOrContentTool[Out any](spec toolSpec) *mcpTool {
 	return customTool(spec, func(ctx context.Context, call *toolCall, in pathOrContent) (Out, error) {
-		var output Out
+		var none Out
 		_, hasPath := call.arguments["path"]
 		_, hasName := call.arguments["name"]
 		hasContent := in.Content != nil // an empty file is content, null is not
 		if hasPath == hasName || hasName != hasContent {
-			return output, refuseTool("invalid_arguments", "pass either path, or both name and content")
+			return none, refuseTool("invalid_arguments", "pass either path, or both name and content")
 		}
 		request, err := call.request()
 		if err != nil {
-			return output, err
+			return none, err
 		}
 		if hasContent {
 			request.body = in.Content
 			request.header.Set("Content-Type", "application/octet-stream")
 		}
-		response, err := call.send(ctx, request)
-		if err != nil {
-			return output, err
-		}
-		err = json.Unmarshal(response.body.Bytes(), &output)
-		return output, err
+		return sendToolRequest[Out](ctx, call, request)
 	})
 }
 

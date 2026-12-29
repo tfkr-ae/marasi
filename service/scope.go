@@ -2,13 +2,11 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
 
-	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/scope"
@@ -119,11 +117,11 @@ func scopeBodyFromState(state scope.State) scopeBody {
 }
 
 var (
-	_ = typeSchema[domain.ScopeAction](&jsonschema.Schema{Type: "string", Enum: []any{"include", "exclude"}})
-	_ = typeSchema[domain.ScopePolicy](&jsonschema.Schema{Type: "string", Enum: []any{"in", "out"}})
-	_ = typeSchema[domain.ScopeOwner](&jsonschema.Schema{Type: "string", Enum: []any{"project", "global", "rig"}})
-	_ = typeSchema[scope.Status](&jsonschema.Schema{Type: "string", Enum: []any{"in", "out"}})
-	_ = typeSchema[scope.Part](&jsonschema.Schema{Type: "string", Enum: []any{"scheme", "host", "port", "path"}})
+	_ = typeSchema[domain.ScopeAction](enumSchema(domain.ScopeInclude, domain.ScopeExclude))
+	_ = typeSchema[domain.ScopePolicy](enumSchema(domain.ScopeIn, domain.ScopeOut))
+	_ = typeSchema[domain.ScopeOwner](enumSchema(domain.ScopeOwnedByProject, domain.ScopeOwnedByGlobal, domain.ScopeOwnedByExtension))
+	_ = typeSchema[scope.Status](enumSchema(scope.StatusIn, scope.StatusOut))
+	_ = typeSchema[scope.Part](enumSchema(scope.PartScheme, scope.PartHost, scope.PartPort, scope.PartPath))
 )
 
 // scopePatternInputs are the patterns of a scope rule a tool takes.
@@ -136,7 +134,7 @@ type scopePatternInputs struct {
 
 // scopeRuleAddInput is the body of POST /scope/rules and /scope/globals.
 type scopeRuleAddInput struct {
-	Action string `json:"action" enum:"include,exclude" jsonschema:"include puts a matching request in scope; exclude puts it out, whatever else matches"`
+	Action domain.ScopeAction `json:"action" jsonschema:"include puts a matching request in scope; exclude puts it out, whatever else matches"`
 	scopePatternInputs
 	Enabled *bool  `json:"enabled,omitempty" jsonschema:"false adds the rule disabled; default true"`
 	Note    string `json:"note,omitempty" jsonschema:"why the rule exists"`
@@ -145,7 +143,7 @@ type scopeRuleAddInput struct {
 
 // scopeRuleChangeInputs are the fields of a scope rule an update can change.
 type scopeRuleChangeInputs struct {
-	Action string `json:"action,omitempty" enum:"include,exclude" jsonschema:"new action"`
+	Action domain.ScopeAction `json:"action,omitempty" jsonschema:"new action"`
 	scopePatternInputs
 	Enabled *bool  `json:"enabled,omitempty" jsonschema:"false disables the rule, so it takes no part in matching; true enables it"`
 	Note    string `json:"note,omitempty" jsonschema:"new note"`
@@ -163,14 +161,14 @@ type scopeRuleRemoveInput struct {
 }
 
 type scopeRuleCheckInput struct {
-	Action string `json:"action,omitempty" enum:"include,exclude" jsonschema:"the draft's action; it does not affect the answer"`
+	Action domain.ScopeAction `json:"action,omitempty" jsonschema:"the draft's action; it does not affect the answer"`
 	scopePatternInputs
 	URL string `json:"url,omitempty" jsonschema:"URL to try the draft on; https if it names no scheme"`
 	optionalProjectToken
 }
 
 type scopeDefaultInput struct {
-	Default string `json:"default" enum:"in,out" jsonschema:"in stores every request no exclude matches; out stores only what an include matches"`
+	Default domain.ScopePolicy `json:"default" jsonschema:"in stores every request no exclude matches; out stores only what an include matches"`
 	requiredProjectToken
 }
 
@@ -265,32 +263,6 @@ var _ = declareTool(routeTool[scopeCheckInput, scopeCheckResponse](toolSpec{
 	description: `Check whether a URL is in scope, and which rule decides. It sends no traffic. ` +
 		`rule is null when the default policy decides. The answer is the rules' own even while scope is switched off; scope_enabled says whether it applies to traffic.`,
 }))
-
-// sendToolBody calls the tool's route with body as its JSON body, for a tool
-// whose name stands for a field of it.
-func sendToolBody[Out any](ctx context.Context, call *toolCall, body any) (Out, error) {
-	var none Out
-	request, err := call.request()
-	if err != nil {
-		return none, err
-	}
-	if request.body, err = encodeToolJSON(body); err != nil {
-		return none, err
-	}
-	request.header.Set("Content-Type", "application/json")
-	return sendToolRequest[Out](ctx, call, request)
-}
-
-// sendToolRequest sends request and decodes the answer.
-func sendToolRequest[Out any](ctx context.Context, call *toolCall, request *controlRequest) (Out, error) {
-	var out Out
-	response, err := call.send(ctx, request)
-	if err != nil {
-		return out, err
-	}
-	err = json.Unmarshal(response.body.Bytes(), &out)
-	return out, err
-}
 
 // addScopeRoutes registers the scope routes. Every write goes through the
 // project's scope.Store, which persists it, applies it to the next request

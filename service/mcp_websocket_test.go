@@ -63,7 +63,7 @@ func TestMCPWebSocketTools(t *testing.T) {
 					t.Fatalf("\nwanted:\nthe origin to receive %q\ngot:\n%q", text, frame.Payload)
 				}
 			case <-time.After(5 * time.Second):
-				t.Fatal("the origin did not receive the injected message")
+				t.Fatalf("\nwanted:\nthe origin to receive %q\ngot:\nnothing in 5 s", text)
 			}
 		}
 	})

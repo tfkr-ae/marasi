@@ -241,42 +241,34 @@ var _ = declareTool(routeTool[launchpadMoveInput, launchpadEntriesMoved](toolSpe
 		`the target already holds a pair (already_linked), or a pair moving to another launchpad is a pending launch (launch_pending).`,
 }))
 
-// launchTargetInput is an origin as a tool takes it. The fields are those of
-// launchTargetRequest.
-type launchTargetInput struct {
-	Host string `json:"host" jsonschema:"host name or IP address to connect to, with no scheme or port"`
-	Port *int   `json:"port,omitempty" jsonschema:"1 to 65535; default 443 with tls and 80 without"`
-	TLS  bool   `json:"tls,omitempty" jsonschema:"connect over TLS; default false, even for port 443"`
-	SNI  string `json:"sni,omitempty" jsonschema:"server name to send in the TLS handshake instead of host; needs tls"`
-	// ALPN has a different meaning when it is left out and when it is empty.
-	ALPN []string `json:"alpn,omitempty" jsonschema:"protocols the TLS handshake offers, in order, such as ['h2']; an empty list sends no ALPN extension; leave out (or null) to offer http/1.1. Needs tls"`
-}
+var _ = typeSchema[domain.LaunchMode](enumSchema(domain.LaunchModeNormal, domain.LaunchModeRaw))
 
 // launchpadLaunchInput is the path and body of POST /launchpad/{id}/launch.
 type launchpadLaunchInput struct {
-	ID            uuid.UUID          `json:"id" jsonschema:"id of the launchpad to launch from, from launchpad_list or launchpad_create"`
-	Raw           string             `json:"raw" jsonschema:"base64 of the whole request: start line, headers, blank line and body, with CRLF line ends. Empty is valid only for a raw launch on a connection, where it reads the next response without sending anything"`
-	Scheme        *string            `json:"scheme,omitempty" enum:"http,https" jsonschema:"how to reach the host the request names; required without target or connection_id, must agree with target.tls, and cannot be used with connection_id"`
-	Target        *launchTargetInput `json:"target,omitempty" jsonschema:"origin to connect to, when it differs from the request's Host or :authority; required by a raw launch without connection_id. Its alpn is for raw launches only"`
-	ConnectionID  *uuid.UUID         `json:"connection_id,omitempty" jsonschema:"open launch connection to send on, from launchpad_connection_open; cannot be combined with scheme or target"`
-	Mode          *string            `json:"mode,omitempty" enum:"normal,raw" jsonschema:"normal (default) sends an HTTP request through the proxy; raw sends the exact bytes, unparsed"`
-	ReadTimeoutMS *int               `json:"read_timeout_ms,omitempty" jsonschema:"raw launches only: longest time to read the response, in milliseconds; 0 only writes"`
-	Framing       string             `json:"framing,omitempty" enum:"grpc,grpc-web,connect" jsonschema:"set it when the body in raw is a message-form body, to encode each message for this framing; normal launches only. Leave out to send the bytes as given"`
+	ID            uuid.UUID            `json:"id" jsonschema:"id of the launchpad to launch from, from launchpad_list or launchpad_create"`
+	Raw           string               `json:"raw" jsonschema:"base64 of the whole request: start line, headers, blank line and body, with CRLF line ends. Empty is valid only for a raw launch on a connection, where it reads the next response without sending anything"`
+	Scheme        *string              `json:"scheme,omitempty" enum:"http,https" jsonschema:"how to reach the host the request names; required without target or connection_id, must agree with target.tls, and cannot be used with connection_id"`
+	Target        *launchTargetRequest `json:"target,omitempty" jsonschema:"origin to connect to, when it differs from the request's Host or :authority; required by a raw launch without connection_id. Its alpn is for raw launches only"`
+	ConnectionID  *uuid.UUID           `json:"connection_id,omitempty" jsonschema:"open launch connection to send on, from launchpad_connection_open; cannot be combined with scheme or target"`
+	Mode          *domain.LaunchMode   `json:"mode,omitempty" jsonschema:"normal (default) sends an HTTP request through the proxy; raw sends the exact bytes, unparsed"`
+	ReadTimeoutMS *int                 `json:"read_timeout_ms,omitempty" jsonschema:"raw launches only: longest time to read the response, in milliseconds; 0 only writes"`
+	Framing       string               `json:"framing,omitempty" enum:"grpc,grpc-web,connect" jsonschema:"set it when the body in raw is a message-form body, to encode each message for this framing; normal launches only. Leave out to send the bytes as given"`
 	requiredProjectToken
 }
 
 var _ = declareTool(routeTool[launchpadLaunchInput, launchStarted](toolSpec{
 	name:   "launchpad_launch",
 	route:  "POST /launchpad/{id}/launch",
-	effect: toolChanges,
+	effect: toolDestroys, // what it sends can change the target
 	description: `Launch (send, replay, resend) an edited HTTP request to its origin from a launchpad, and store it as a new request/response pair. ` +
-		`For a normal launch set scheme to http or https: raw carries the request's Host but not whether to use TLS, so a launch without scheme (and without target or connection_id) is refused. It returns at once with status pending, before there is a response. The launch_id is also the new pair's id.` +
+		"A normal launch needs scheme, http or https, unless you give target or connection_id: raw names the host but not whether to use TLS, and Marasi does not guess.\n" +
+		`It returns at once with status pending, before there is a response. The launch_id is also the new pair's id. ` +
 		`To wait, take events_cursor before you launch, then call events_wait for launch.completed, launch.failed and launch.cancelled and match launch_id; or poll launchpad_status. ` +
 		"Then read the response with traffic_get.\n" +
 		`To replay a captured pair, take request.raw from traffic_get, decode it, edit it, and encode it again. For a streamed pair, such as a gRPC call, that body is empty: use traffic_request instead, and set framing if you edit its message form.` + "\n" +
 		`A normal launch needs the proxy listener running. It goes through rigs and Checkpoint, which can hold or drop it, and recalculates an HTTP/1.1 Content-Length. A request line ending in HTTP/2 goes over HTTP/2 and never falls back. ` +
 		`Use mode raw with a target or connection_id for malformed framing, a wrong Content-Length or bytes that are not HTTP: it skips rigs and Checkpoint. To send hand-written HTTP/2 frames, give target.alpn ['h2'], and check metadata.negotiated_alpn on the pair, since the bytes are sent whatever the origin chose.` + "\n" +
-		`invalid_launchpad_request without a message means the inputs do not go together — most often a normal launch with no scheme and no target or connection_id — or raw is not base64 of a request with a Host.`,
+		`invalid_launchpad_request without a message means the inputs do not go together, most often a normal launch with no scheme, target or connection_id, or that raw is not base64 of a request with a Host.`,
 }))
 
 func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycle, runID func() string, proxy *marasi.Proxy, events *eventBroadcaster) {
@@ -721,13 +713,15 @@ func decodeLaunchpadMove(r *http.Request, sourceID uuid.UUID) (domain.LaunchpadM
 	return move, nil
 }
 
+// launchTargetRequest is the origin a launch or a launch connection reaches,
+// as the routes and their tools take it.
 type launchTargetRequest struct {
-	Host string `json:"host"`
-	Port *int   `json:"port"`
-	TLS  bool   `json:"tls"`
-	SNI  string `json:"sni"`
+	Host string `json:"host" jsonschema:"host name or IP address to connect to, with no scheme or port"`
+	Port *int   `json:"port,omitempty" jsonschema:"1 to 65535; default 443 with tls and 80 without"`
+	TLS  bool   `json:"tls,omitempty" jsonschema:"connect over TLS; default false, even for port 443"`
+	SNI  string `json:"sni,omitempty" jsonschema:"server name to send in the TLS handshake instead of host; needs tls"`
 	// ALPN is nil when omitted and empty when the client sends [].
-	ALPN []string `json:"alpn"`
+	ALPN []string `json:"alpn,omitempty" jsonschema:"protocols the TLS handshake offers, in order, such as ['h2']; an empty list sends no ALPN extension; leave out (or null) to offer http/1.1. Needs tls"`
 }
 
 func (req *launchTargetRequest) toDomain() (domain.LaunchTarget, error) {

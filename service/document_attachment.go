@@ -43,17 +43,9 @@ type documentAttachmentDeletedEvent struct {
 	Kind       string                   `json:"kind"`
 }
 
-// attachmentDocumentInput is the document whose attachments a tool works on.
-type attachmentDocumentInput struct {
-	OwnerType string    `json:"owner_type" enum:"client,rig" jsonschema:"who owns the document"`
-	OwnerID   string    `json:"owner_id" jsonschema:"the client's name, or the rig's id"`
-	ID        uuid.UUID `json:"id" jsonschema:"id of the document, from document_list"`
-	RigToken  string    `json:"rig_token,omitempty" jsonschema:"for a rig's document, rig_token from rig_get; fails with rig_changed if the rig has changed since"`
-}
-
 // documentAttachmentListInput is the path of GET .../attachments.
 type documentAttachmentListInput struct {
-	attachmentDocumentInput
+	documentItemInput
 	optionalProjectToken
 }
 
@@ -67,7 +59,7 @@ var _ = declareTool(routeTool[documentAttachmentListInput, documentAttachmentLis
 
 // documentAttachmentAddInput is the path, query and body of POST .../attachments.
 type documentAttachmentAddInput struct {
-	attachmentDocumentInput
+	documentItemInput
 	uploadInput
 	requiredProjectToken
 }
@@ -83,7 +75,7 @@ var _ = declareTool(routeTool[documentAttachmentAddInput, domain.DocumentAttachm
 
 // documentAttachmentGetInput is the path of GET .../attachments/{attachment_id}.
 type documentAttachmentGetInput struct {
-	attachmentDocumentInput
+	documentItemInput
 	AttachmentID uuid.UUID `json:"attachment_id" jsonschema:"id of the attachment, from document_attachment_list"`
 	optionalProjectToken
 }
@@ -112,7 +104,7 @@ var _ = declareTool(downloadTool[documentAttachmentDownloadInput](toolSpec{
 
 // documentAttachmentDeleteInput is the path of DELETE .../attachments/{attachment_id}.
 type documentAttachmentDeleteInput struct {
-	attachmentDocumentInput
+	documentItemInput
 	AttachmentID uuid.UUID `json:"attachment_id" jsonschema:"id of the attachment, from document_attachment_list"`
 	requiredProjectToken
 }

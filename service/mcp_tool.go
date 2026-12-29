@@ -15,7 +15,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// toolEffect is what a tool does to the instance, its project or the machine.
+// toolEffect is what a tool does to the instance, its project, the machine or
+// a target.
 type toolEffect int
 
 const (
@@ -24,7 +25,8 @@ const (
 	toolReads
 	// toolChanges adds or updates, and loses nothing that was there.
 	toolChanges
-	// toolDestroys deletes, overwrites or ends something.
+	// toolDestroys deletes, overwrites or ends something, or sends traffic
+	// that can do so at a target.
 	toolDestroys
 )
 
@@ -137,7 +139,7 @@ func buildMCPTools(tools []*mcpTool) ([]*mcpTool, error) {
 			continue
 		}
 		if err := tool.build(); err != nil {
-			errs = append(errs, fmt.Errorf("tool %s: %w", tool.name, err))
+			errs = append(errs, fmt.Errorf("building tool %s: %w", tool.name, err))
 		}
 	}
 	return tools, errors.Join(errs...)
@@ -167,7 +169,7 @@ func (t *mcpTool) build() error {
 	}
 	var err error
 	if t.input, err = schemaFor(t.inputType); err != nil {
-		return fmt.Errorf("input: %w", err)
+		return fmt.Errorf("building the input schema: %w", err)
 	}
 	if t.input.Type != "object" {
 		return errors.New("the input type must be a struct")
@@ -186,17 +188,17 @@ func (t *mcpTool) build() error {
 		return errors.New("a tool that changes something requires project_token, or says why not in noProjectToken")
 	}
 	if t.checkInput, err = t.input.Resolve(nil); err != nil {
-		return fmt.Errorf("input: %w", err)
+		return fmt.Errorf("resolving the input schema: %w", err)
 	}
 	output, err := schemaFor(t.outputType)
 	if err != nil {
-		return fmt.Errorf("output: %w", err)
+		return fmt.Errorf("building the output schema: %w", err)
 	}
 	if output.Type != "object" {
 		return errors.New("the output type must encode to an object; use resultField for another value")
 	}
 	if t.output, err = output.Resolve(nil); err != nil {
-		return fmt.Errorf("output: %w", err)
+		return fmt.Errorf("resolving the output schema: %w", err)
 	}
 	published := output.CloneSchemas()
 	openObjects(published)

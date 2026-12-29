@@ -40,7 +40,7 @@ type workshopSnippetCreateRequest struct {
 
 type workshopSnippetUpdateRequest struct {
 	Name *string                     `json:"name,omitempty" jsonschema:"new name; leave out to keep it"`
-	Kind *domain.WorkshopSnippetKind `json:"kind,omitempty" enum:"script,hook" jsonschema:"new kind; leave out to keep it"`
+	Kind *domain.WorkshopSnippetKind `json:"kind,omitempty" jsonschema:"new kind; leave out to keep it"`
 	Code *string                     `json:"code,omitempty" jsonschema:"the whole new Lua source; leave out to keep it"`
 }
 
@@ -138,7 +138,7 @@ func (t *workshopRunsTracker) cancelAll() {
 }
 
 type workshopSnippetListInput struct {
-	Kind string `json:"kind,omitempty" enum:"script,hook" jsonschema:"list only snippets of this kind"`
+	Kind domain.WorkshopSnippetKind `json:"kind,omitempty" jsonschema:"list only snippets of this kind"`
 	optionalProjectToken
 }
 
@@ -164,7 +164,7 @@ type workshopSnippetDeleteInput struct {
 }
 
 type workshopLibrarySnippetListInput struct {
-	Kind string `json:"kind,omitempty" enum:"script,hook" jsonschema:"list only snippets of this kind"`
+	Kind domain.WorkshopSnippetKind `json:"kind,omitempty" jsonschema:"list only snippets of this kind"`
 }
 
 // workshopLibrarySnippetInput names one library snippet.
@@ -175,6 +175,12 @@ type workshopLibrarySnippetInput struct {
 type workshopLibrarySnippetUpdateInput struct {
 	workshopLibrarySnippetInput
 	workshopSnippetUpdateRequest
+	requiredProjectToken
+}
+
+type workshopLibrarySnippetDeleteInput struct {
+	workshopLibrarySnippetInput
+	requiredProjectToken
 }
 
 type workshopRunInput struct {
@@ -284,20 +290,18 @@ var _ = declareTool(routeTool[workshopSnippetCreateRequest, domain.WorkshopSnipp
 }))
 
 var _ = declareTool(routeTool[workshopLibrarySnippetUpdateInput, domain.WorkshopSnippet](toolSpec{
-	name:           "workshop_library_snippet_update",
-	route:          "PUT /workshop/library/snippets/{id}",
-	effect:         toolDestroys,
-	noProjectToken: libraryNeedsNoToken,
+	name:   "workshop_library_snippet_update",
+	route:  "PUT /workshop/library/snippets/{id}",
+	effect: toolDestroys,
 	description: `Edit a snippet of the machine's Workshop library: its name, kind or Lua code. Send at least one. ` +
 		`New code replaces all of the old, which is not kept, for every project that uses it. ` +
 		`An attached hook keeps running its old code until you attach it again, and is detached if you change its kind to script.`,
 }))
 
-var _ = declareTool(routeTool[workshopLibrarySnippetInput, workshopSnippetDeletedResponse](toolSpec{
-	name:           "workshop_library_snippet_delete",
-	route:          "DELETE /workshop/library/snippets/{id}",
-	effect:         toolDestroys,
-	noProjectToken: libraryNeedsNoToken,
+var _ = declareTool(routeTool[workshopLibrarySnippetDeleteInput, workshopSnippetDeletedResponse](toolSpec{
+	name:   "workshop_library_snippet_delete",
+	route:  "DELETE /workshop/library/snippets/{id}",
+	effect: toolDestroys,
 	description: `Delete a snippet from the machine's Workshop library, for every project. It cannot be undone. ` +
 		`If it is the Bench hook attached to the open project, the hook is detached too.`,
 }))
@@ -310,7 +314,7 @@ var _ = declareTool(routeTool[workshopRunInput, workshopRunResponse](toolSpec{
 		`Use it for work that needs Marasi's own Lua API, which rig_api describes, such as reading many pairs or sending requests in a loop without passing each through you. ` +
 		`Send code, or snippet_id for a saved script. The script's return value must be JSON-compatible and comes back in run.result; print and marasi:log lines are in run.logs, up to 500. ` +
 		`A script that fails or times out is not a tool error: check run.status, which is ok, error or stopped, and run.error. ` +
-		`The call waits until the script ends, and cancelling it stops the script; what the script already changed stays. The history keeps the 100 newest runs.`,
+		`The call waits until the script ends. Closing its HTTP request stops the script, but a cancel message alone may not: to be sure, choose the id here and call workshop_run_stop. What the script already changed stays. The history keeps the 100 newest runs.`,
 }))
 
 var _ = declareTool(routeTool[workshopRunStopInput, workshopRunStopResponse](toolSpec{
@@ -514,7 +518,8 @@ func addWorkshopRoutes(projectRoutes routeMux, raw *http.ServeMux, projects *Pro
 		writeJSON(w, r, http.StatusOK, workshopSnippetDeletedResponse{ID: id})
 	})
 
-	// Library snippets (unadmitted, marasi.db).
+	// Library snippets (marasi.db), unadmitted except for a tool's change of
+	// one that may be the attached Bench hook (admitToolWork).
 	raw.HandleFunc("GET /workshop/library/snippets", func(w http.ResponseWriter, r *http.Request) {
 		kindFilter, err := parseOptionalSnippetKindQuery(r)
 		if err != nil {
@@ -600,6 +605,11 @@ func addWorkshopRoutes(projectRoutes routeMux, raw *http.ServeMux, projects *Pro
 	})
 
 	raw.HandleFunc("PUT /workshop/library/snippets/{id}", func(w http.ResponseWriter, r *http.Request) {
+		release, admitted := admitToolWork(projects, runID, w, r)
+		if !admitted {
+			return
+		}
+		defer release()
 		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
@@ -660,6 +670,11 @@ func addWorkshopRoutes(projectRoutes routeMux, raw *http.ServeMux, projects *Pro
 	})
 
 	raw.HandleFunc("DELETE /workshop/library/snippets/{id}", func(w http.ResponseWriter, r *http.Request) {
+		release, admitted := admitToolWork(projects, runID, w, r)
+		if !admitted {
+			return
+		}
+		defer release()
 		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return

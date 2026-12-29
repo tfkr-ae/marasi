@@ -295,6 +295,6 @@ func TestMCPArmoryDescriptions(t *testing.T) {
 			}
 			return
 		}
-		t.Fatal("armory_template_create is not declared")
+		t.Fatal("\nwanted:\narmory_template_create declared\ngot:\nno such tool")
 	})
 }

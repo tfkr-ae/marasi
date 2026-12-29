@@ -152,6 +152,15 @@ func typeSchema[T any](schema *jsonschema.Schema) *jsonschema.Schema {
 	return schema
 }
 
+// enumSchema returns the schema of a string type that holds only values.
+func enumSchema[T ~string](values ...T) *jsonschema.Schema {
+	schema := &jsonschema.Schema{Type: "string"}
+	for _, value := range values {
+		schema.Enum = append(schema.Enum, string(value))
+	}
+	return schema
+}
+
 // schemaFor returns the schema of t's JSON encoding. Its objects accept only
 // the fields t has.
 func schemaFor(t reflect.Type) (*jsonschema.Schema, error) {
@@ -166,6 +175,10 @@ func schemaFor(t reflect.Type) (*jsonschema.Schema, error) {
 		// A pointer to any JSON value comes out as null alone.
 		if len(s.Types) == 1 && s.Types[0] == "null" {
 			s.Types = nil
+		}
+		// A pointer to a type with a closed set of values does not list null.
+		if s.Enum != nil && slices.Contains(s.Types, "null") && !slices.Contains(s.Enum, nil) {
+			s.Enum = append(slices.Clone(s.Enum), nil)
 		}
 	})
 	return schema, nil

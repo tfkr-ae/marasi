@@ -47,6 +47,10 @@ type fileContent struct {
 	Path      string        `json:"path,omitempty" jsonschema:"where the file was saved on the instance machine"`
 }
 
+// savesFileOnly is why a tool that changes only a file it writes takes no
+// project_token.
+const savesFileOnly = "changes nothing but a new file at save_to"
+
 // downloadTool returns a tool whose route answers with a file's raw bytes. In
 // embeds saveToInput. filename names the file when the route does not.
 //
@@ -55,7 +59,7 @@ type fileContent struct {
 func downloadTool[In interface{ savePath() string }](spec toolSpec, filename string) *mcpTool {
 	if spec.effect == 0 {
 		spec.effect = toolChanges
-		spec.noProjectToken = "changes nothing but a new file at save_to"
+		spec.noProjectToken = savesFileOnly
 	}
 	return customTool(spec, func(ctx context.Context, call *toolCall, input In) (fileContent, error) {
 		request, err := call.request()

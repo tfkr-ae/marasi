@@ -338,7 +338,7 @@ type armoryRunChangeInput struct {
 var _ = declareTool(routeTool[armoryRunChangeInput, armoryRun](toolSpec{
 	name:   "armory_run_start",
 	route:  "POST /armory/run/{id}/start",
-	effect: toolChanges,
+	effect: toolDestroys, // what it sends can change the target
 	description: `Start an Armory run, which sends its requests to the target. Start one only when the user asked for it and the target is in scope: Marasi's own scope rules do not hold a run back. ` +
 		`The proxy listener must be running, or nothing is sent. ` +
 		`It returns as soon as the run is in progress; follow it with armory_run_get, then read armory_run_traffic. ` +
@@ -356,7 +356,7 @@ var _ = declareTool(routeTool[armoryRunChangeInput, armoryRun](toolSpec{
 var _ = declareTool(routeTool[armoryRunChangeInput, armoryRun](toolSpec{
 	name:        "armory_run_resume",
 	route:       "POST /armory/run/{id}/resume",
-	effect:      toolChanges,
+	effect:      toolDestroys, // what it sends can change the target
 	description: `Resume a paused Armory run, which sends the requests that are left, with none lost or sent twice. A cancelled or finished run cannot be resumed.`,
 }))
 

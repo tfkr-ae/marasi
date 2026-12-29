@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -353,11 +354,20 @@ func TestMCPRigLifecycle(t *testing.T) {
 		if trust := mcpCall[extensionTrustListResponse](t, client, "rig_trust_list", nil); len(trust.Packages) != 1 || trust.Packages[0].Digest != installed.Digest {
 			t.Fatalf("\nwanted:\n%s trusted\ngot:\n%+v", installed.Digest, trust)
 		}
-		client.call(t, "rig_trust_revoke", map[string]any{"digest": installed.Digest})
+		client.refuse(t, "rig_trust_revoke", map[string]any{"digest": installed.Digest}, "invalid_arguments")
+		client.refuse(t, "rig_trust_revoke", map[string]any{"digest": installed.Digest, "project_token": "stale.0"}, "project_changed")
+		if got := mcpCall[extensionInstallationDetail](t, client, "rig_get", with(map[string]any{})); got.Status != domain.ExtensionStatusEnabled {
+			t.Fatalf("\nwanted:\nstill enabled\ngot:\n%s", got.Status)
+		}
+		client.call(t, "rig_trust_revoke", map[string]any{"digest": installed.Digest, "project_token": token})
 		if got := mcpCall[extensionInstallationDetail](t, client, "rig_get", with(map[string]any{})); got.Status != domain.ExtensionStatusUntrusted {
 			t.Fatalf("\nwanted:\nuntrusted\ngot:\n%s", got.Status)
 		}
-		client.refuse(t, "rig_trust_revoke", map[string]any{"digest": "short"}, "invalid_package_digest")
+		client.refuse(t, "rig_trust_revoke", map[string]any{"digest": "short", "project_token": token}, "invalid_package_digest")
+		unknown := "/rigs/trust/" + strings.Repeat("0", 64)
+		if got := requestControlAPIWithHeaders(server, http.MethodDelete, unknown, "", map[string]string{projectTokenHeader: "stale.0"}); got.Code != http.StatusNotFound {
+			t.Fatalf("\nwanted:\nthe route to ignore a client's token and answer 404\ngot:\n%d %s", got.Code, got.Body)
+		}
 		if got := mcpCall[extensionInstallationSummary](t, client, "rig_remove", with(map[string]any{})); got.State != domain.ExtensionStateRemoved {
 			t.Fatalf("\nwanted:\nremoved\ngot:\n%+v", got)
 		}

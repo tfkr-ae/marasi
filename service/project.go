@@ -1454,34 +1454,37 @@ var errProjectGateClosed = errors.New("project handed over to a restart's succes
 // the generation of the open project it runs in.
 func (gate *projectGate) admit(ctx context.Context, internal bool) (func(), uint64, error) {
 	for {
-		gate.mu.Lock()
-		if gate.closed {
-			gate.mu.Unlock()
-			return nil, 0, errProjectGateClosed
+		release, generation, changed, err := gate.tryAdmit(internal)
+		if release != nil || err != nil {
+			return release, generation, err
 		}
-		// Only the self-client can finish nested Lua requests during a handoff.
-		if !gate.sealed && (!gate.blocked || internal && gate.extensionExecutions > 0) {
-			gate.active++
-			generation := gate.generation
-			gate.mu.Unlock()
-			var once sync.Once
-			return func() {
-				once.Do(func() {
-					gate.mu.Lock()
-					gate.active--
-					gate.signal()
-					gate.mu.Unlock()
-				})
-			}, generation, nil
-		}
-		changed := gate.changed
-		gate.mu.Unlock()
 		select {
 		case <-ctx.Done():
 			return nil, 0, ctx.Err()
 		case <-changed:
 		}
 	}
+}
+
+// tryAdmit is admit without the wait: while work may not run, release is nil
+// and changed is closed when that may have changed.
+func (gate *projectGate) tryAdmit(internal bool) (release func(), generation uint64, changed <-chan struct{}, err error) {
+	gate.mu.Lock()
+	defer gate.mu.Unlock()
+	if gate.closed {
+		return nil, 0, nil, errProjectGateClosed
+	}
+	// Only the self-client can finish nested Lua requests during a handoff.
+	if gate.sealed || gate.blocked && (!internal || gate.extensionExecutions == 0) {
+		return nil, 0, gate.changed, nil
+	}
+	gate.active++
+	return sync.OnceFunc(func() {
+		gate.mu.Lock()
+		gate.active--
+		gate.signal()
+		gate.mu.Unlock()
+	}), gate.generation, nil, nil
 }
 
 // block stops new admission and waits for admitted work to finish and, when

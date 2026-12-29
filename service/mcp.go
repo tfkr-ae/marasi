@@ -16,9 +16,10 @@ import (
 // mcpPath is where the control listener serves MCP.
 const mcpPath = "/mcp"
 
-// mcpMaxRequestBytes fits the largest upload the control API takes, the files
-// of a rig in base64, with room for the call around it. An archive or an
-// attachment in base64 is smaller.
+// mcpMaxRequestBytes fits the files of a rig in base64, with room for the call
+// around it, and so any smaller upload, such as an archive, an artifact or an
+// attachment. The control API has no limit for a wordlist or a report
+// template: base64 leaves about 27 MiB for one here, which their tools say.
 const mcpMaxRequestBytes = maxPackageFilesJSONBytes + 1<<20
 
 // mcpExchange is the HTTP request a tool call arrived in.

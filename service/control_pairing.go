@@ -88,7 +88,7 @@ var _ = declareTool(customTool(toolSpec{
 	name:           "service_control_pair",
 	route:          "GET /service/control-listener/pairing",
 	effect:         toolChanges,
-	noProjectToken: "changes nothing but a new file at save_to",
+	noProjectToken: savesFileOnly,
 	description: `Pair another device, such as a phone, with this Marasi instance: returns the control listener's network address, the control password when one is set, and the instance name, and with qr a QR code of them to scan. ` +
 		`Use it only when the user asks to pair a device, because the result shows the password, and the QR code holds it too. ` +
 		`The instance needs a network address (service_control_start), and the device must be able to reach it at the URL: an address on 127.0.0.1 works only on the instance machine, whatever host you give. ` +

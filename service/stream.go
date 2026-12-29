@@ -121,7 +121,7 @@ type streamInjectInput struct {
 var _ = declareTool(routeTool[streamInjectInput, streamMessageResponse](toolSpec{
 	name:   "stream_inject",
 	route:  "POST /stream/{pair_id}/inject",
-	effect: toolChanges,
+	effect: toolDestroys, // what it sends can change the target
 	description: `Inject a new message into a running gRPC, gRPC-Web, Connect, server-sent events or NDJSON stream, toward the origin or the client, and return it as stored. ` +
 		`It works only while the call is open; an ended one is refused with stream_not_open. To replay a finished call, launch it from a launchpad instead. ` +
 		`Set form to protoscope whenever text is protoscope: once a schema matches, text without a form is read as named and refused. ` +

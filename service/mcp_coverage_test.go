@@ -56,7 +56,7 @@ func TestMCPCoverage(t *testing.T) {
 		for _, route := range registered {
 			_, exempt := routesWithoutTools[route]
 			if !covered[route] && !exempt {
-				t.Errorf("route %q has no tool: declare one with declareTool beside its registration", route)
+				t.Errorf("\nwanted:\na tool for %s, declared with declareTool beside its registration\ngot:\nnone", route)
 			}
 		}
 	})
@@ -64,7 +64,7 @@ func TestMCPCoverage(t *testing.T) {
 	t.Run("should exempt only routes that are registered and have no tool", func(t *testing.T) {
 		for route, reason := range routesWithoutTools {
 			if !slices.Contains(registered, route) || slices.ContainsFunc(tools, func(tool *mcpTool) bool { return tool.route == route }) {
-				t.Errorf("%s (%s) is not registered, or has a tool: delete its line", route, reason)
+				t.Errorf("\nwanted:\n%s (%s) registered and without a tool, or its line deleted\ngot:\nnot registered, or a tool", route, reason)
 			}
 		}
 	})
@@ -72,7 +72,7 @@ func TestMCPCoverage(t *testing.T) {
 	t.Run("should mark the tool of a route that changes nothing on GET as read-only", func(t *testing.T) {
 		for _, tool := range tools {
 			if strings.HasPrefix(tool.route, "GET ") && !tool.published.Annotations.ReadOnlyHint && tool.run == nil {
-				t.Errorf("%s calls %s but is not read-only", tool.name, tool.route)
+				t.Errorf("\nwanted:\n%s read-only, since it calls %s\ngot:\nnot read-only", tool.name, tool.route)
 			}
 		}
 	})

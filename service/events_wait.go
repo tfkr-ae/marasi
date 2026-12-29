@@ -7,8 +7,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/google/jsonschema-go/jsonschema"
 )
 
 // How long events_wait waits.
@@ -65,15 +63,7 @@ var eventTypes = []eventType{
 	"workshop.snippet.created", "workshop.snippet.deleted", "workshop.snippet.updated",
 }
 
-var _ = typeSchema[eventType](eventTypeSchema())
-
-func eventTypeSchema() *jsonschema.Schema {
-	schema := &jsonschema.Schema{Type: "string"}
-	for _, name := range eventTypes {
-		schema.Enum = append(schema.Enum, string(name))
-	}
-	return schema
-}
+var _ = typeSchema[eventType](enumSchema(eventTypes...))
 
 // eventsCursorResult is the result of events_cursor.
 type eventsCursorResult struct {

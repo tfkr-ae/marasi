@@ -21,6 +21,8 @@ type reportTemplateList struct {
 	Items []report.TemplateInfo `json:"items"`
 }
 
+const reportTemplatesOnly = "changes only the machine's report templates"
+
 var _ = declareTool(routeTool[noInput, reportTemplateList](toolSpec{
 	name:   "report_template_list",
 	route:  "GET /report/template",
@@ -33,10 +35,11 @@ var _ = declareTool(pathOrContentTool[reportTemplateList](toolSpec{
 	name:           "report_template_add",
 	route:          "POST /report/template",
 	effect:         toolDestroys, // path takes the file away from where it was
-	noProjectToken: "changes only the machine's report templates",
+	noProjectToken: reportTemplatesOnly,
 	description: `Add a report template for report_export, and return every template. ` +
 		`A template is a Go text/template file of any text format, such as Markdown or HTML, that reads .Metadata, .Findings and .TestCases. ` +
 		`Pass either path or name and content. path moves the file: it is gone from where it was, so copy it first if the original must stay, and the template takes its file name. ` +
+		`content can be about 27 MiB at most, since the whole call is limited to that; for a larger file use path. ` +
 		`The extension of the name decides the extension of the report. An existing template is never replaced; remove it first with report_template_remove. ` +
 		`The template is not checked here: a mistake in it is refused by report_export, which says what is wrong.`,
 }))
@@ -50,7 +53,7 @@ var _ = declareTool(routeTool[reportTemplateRemoveInput, reportTemplateList](too
 	name:           "report_template_remove",
 	route:          "DELETE /report/template/{name}",
 	effect:         toolDestroys,
-	noProjectToken: "changes only the machine's report templates",
+	noProjectToken: reportTemplatesOnly,
 	description: `Delete a report template file from the instance machine for good, and return the templates that are left. ` +
 		`Every project on the machine shares it. Only default_template.md can be brought back, with report_template_restore.`,
 }))
@@ -59,7 +62,7 @@ var _ = declareTool(routeTool[noInput, reportTemplateList](toolSpec{
 	name:           "report_template_restore",
 	route:          "POST /report/template/restore",
 	effect:         toolDestroys, // edits to default_template.md are lost
-	noProjectToken: "changes only the machine's report templates",
+	noProjectToken: reportTemplatesOnly,
 	description: `Restore the default report template: write the bundled default_template.md again, and return every template. ` +
 		`Use it when that template was removed or broken. Any edits to it are lost; other templates stay as they are.`,
 }))
@@ -75,7 +78,7 @@ var _ = declareTool(customTool(toolSpec{
 	name:           "report_export",
 	route:          "POST /report",
 	effect:         toolChanges,
-	noProjectToken: "changes nothing but a new file at save_to",
+	noProjectToken: savesFileOnly,
 	description: `Export (generate) the assessment report: render every finding of the open project, and its test cases, with a template. ` +
 		`It is marked as a draft unless is_draft is false. The default template prints the linked requests and responses whole, so set truncate_length when bodies are large. ` +
 		`Returns the file in base64, or with save_to writes it to a path on the instance machine and returns the path and size; prefer save_to, since a report can be large. ` +

@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -127,6 +128,62 @@ func TestMCPToolDeclarations(t *testing.T) {
 			t.Fatalf("\nwanted:\nthe values one and two\ngot:\n%v %v", schema, err)
 		}
 	})
+}
+
+func TestMCPSitemapLevelsInput(t *testing.T) {
+	t.Parallel()
+
+	t.Run("should take every field of the route's body", func(t *testing.T) {
+		tool, route := jsonFields(reflect.TypeFor[trafficSitemapLevelsInput]()), jsonFields(reflect.TypeFor[sitemapLevelsRequest]())
+		tool = slices.DeleteFunc(tool, func(name string) bool { return name == "project_token" })
+		if !slices.Equal(tool, route) {
+			t.Fatalf("\nwanted:\n%v\ngot:\n%v", route, tool)
+		}
+	})
+}
+
+// jsonFields returns the paths of t's JSON fields, with those of the structs
+// in it, sorted.
+func jsonFields(t reflect.Type) []string {
+	var fields []string
+	for _, field := range reflect.VisibleFields(t) {
+		if field.Anonymous {
+			continue
+		}
+		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		fields = append(fields, name)
+		kind := field.Type
+		if kind.Kind() == reflect.Pointer {
+			kind = kind.Elem()
+		}
+		if kind.Kind() == reflect.Struct {
+			for _, inner := range jsonFields(kind) {
+				fields = append(fields, name+"."+inner)
+			}
+		}
+	}
+	slices.Sort(fields)
+	return fields
+}
+
+func TestMCPToolEffects(t *testing.T) {
+	t.Parallel()
+
+	tools, err := builtMCPTools()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"armory_run_start", "armory_run_resume", "launchpad_launch", "stream_inject", "websocket_inject"} {
+		t.Run("should mark "+name+" destructive, since what it sends can change the target", func(t *testing.T) {
+			i := slices.IndexFunc(tools, func(tool *mcpTool) bool { return tool.name == name })
+			if i < 0 {
+				t.Fatalf("\nwanted:\n%s declared\ngot:\nno such tool", name)
+			}
+			if hint := tools[i].published.Annotations.DestructiveHint; hint == nil || !*hint {
+				t.Fatalf("\nwanted:\ndestructive\ngot:\n%+v", tools[i].published.Annotations)
+			}
+		})
+	}
 }
 
 // declaredKind is a string with a closed set of values.

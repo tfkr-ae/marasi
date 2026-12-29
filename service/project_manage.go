@@ -573,6 +573,8 @@ type projectDeleteInput struct {
 	Path string `json:"path,omitempty" jsonschema:"absolute path on the instance machine, ending in .marasi, of a project kept elsewhere"`
 }
 
+const refusesOpenProject = "refuses the open project"
+
 // projectCopyInput is the body of POST /project/rename and
 // POST /project/duplicate.
 type projectCopyInput struct {
@@ -584,7 +586,7 @@ var _ = declareTool(routeTool[projectCopyInput, projectActionResult](toolSpec{
 	name:           "project_rename",
 	route:          "POST /project/rename",
 	effect:         toolDestroys,
-	noProjectToken: "refuses the open project",
+	noProjectToken: refusesOpenProject,
 	description: `Rename a project that is not open. Returns its new name and path. ` +
 		`The open project is refused with project_is_open: open another with project_open first. An existing project is never replaced, and names that differ only in case count as the same.`,
 }))
@@ -593,7 +595,7 @@ var _ = declareTool(routeTool[projectCopyInput, projectActionResult](toolSpec{
 	name:           "project_duplicate",
 	route:          "POST /project/duplicate",
 	effect:         toolChanges,
-	noProjectToken: "refuses the open project",
+	noProjectToken: refusesOpenProject,
 	description: `Copy a project that is not open to a new name in the same folder, for example to keep a backup or a template. Returns the copy's name and path. ` +
 		`The open project is refused with project_is_open; copy that one with project_export and save_to, which does not close it.`,
 }))
@@ -602,7 +604,7 @@ var _ = declareTool(routeTool[projectDeleteInput, projectActionResult](toolSpec{
 	name:           "project_delete",
 	route:          "POST /project/delete",
 	effect:         toolDestroys,
-	noProjectToken: "refuses the open project",
+	noProjectToken: refusesOpenProject,
 	description: `Delete a project that is not open, for good: its captured traffic, findings and everything else in it. There is no undo and no confirmation, so be sure the user wants it gone. ` +
 		`The open project is refused with project_is_open. When the project is a symlink, only the link is deleted.`,
 }))

@@ -282,7 +282,7 @@ func TestMCPTrafficRequestTool(t *testing.T) {
 	frame := grpcFrame([]byte("\x0a\x03a@b"))
 	response := <-f.call(t, bytes.NewReader(frame), int64(len(frame)))
 	if response == nil {
-		t.Fatal("no response")
+		t.Fatal("\nwanted:\na response\ngot:\nnone")
 	}
 	_, _ = io.Copy(io.Discard, response.Body)
 	response.Body.Close()

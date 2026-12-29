@@ -215,7 +215,7 @@ func TestMCPGuideMatchesTools(t *testing.T) {
 	t.Run("should use every listed word", func(t *testing.T) {
 		for word := range guideWordsNotTools {
 			if !used[word] {
-				t.Errorf("%s is not in the guide; delete its line", word)
+				t.Errorf("\nwanted:\n%s in the guide, or its line deleted\ngot:\nnot in the guide", word)
 			}
 		}
 	})

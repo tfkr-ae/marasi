@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/domain"
@@ -132,7 +131,9 @@ type checkpointFlags struct {
 
 var errInvalidCheckpointRequest = errors.New("invalid checkpoint request")
 
-var _ = typeSchema[domain.CheckpointScriptStatus](&jsonschema.Schema{Type: "string", Enum: []any{"ready", "untrusted_script", "script_error"}})
+var _ = typeSchema[domain.CheckpointScriptStatus](enumSchema(
+	domain.CheckpointScriptStatusReady, domain.CheckpointScriptStatusUntrusted, domain.CheckpointScriptStatusError,
+))
 
 // checkpointItemOutput is any of the held items, for a tool's output schema:
 // one object whose type says which of the optional fields it has. A union of

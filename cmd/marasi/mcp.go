@@ -189,15 +189,7 @@ type mcpFailure struct {
 func (f *mcpFailure) Error() string { return string(f.body) }
 
 func newMCPFailure(code, message string) *mcpFailure {
-	var body bytes.Buffer
-	encoder := json.NewEncoder(&body)
-	encoder.SetEscapeHTML(false)
-	// Two strings always encode.
-	_ = encoder.Encode(struct {
-		Error   string `json:"error"`
-		Message string `json:"message"`
-	}{code, message})
-	return &mcpFailure{body: bytes.TrimSpace(body.Bytes())}
+	return &mcpFailure{body: service.EncodeRefusal(code, message)}
 }
 
 // mcpTransport sends one forwarded request's HTTP requests to the instance.

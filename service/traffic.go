@@ -471,12 +471,17 @@ var _ = declareTool(routeTool[trafficCountInput, trafficCount](toolSpec{
 		`For totals per status code use traffic_count_by_field, per endpoint traffic_count_by_path, and per content type traffic_types.`,
 }))
 
-// trafficFieldCountInput is the query of GET /traffic/count/by-field.
-type trafficFieldCountInput struct {
-	Field   string   `json:"field" enum:"grpc_status,length,status_code" jsonschema:"field to count by: grpc_status, length or status_code"`
+// trafficCountSelection chooses the pairs a count by field or path covers.
+type trafficCountSelection struct {
 	Query   string   `json:"q,omitempty" jsonschema:"AIP-160 query, as traffic_list takes it; leave out for all traffic"`
 	Exclude []string `json:"exclude,omitempty" jsonschema:"content types to leave out, each exact (text/html) or a whole major type (image/*)"`
 	AsOf    string   `json:"as_of,omitempty" jsonschema:"count only pairs with an id at or below this one; pass back the as_of of an earlier result to count the same pairs again"`
+}
+
+// trafficFieldCountInput is the query of GET /traffic/count/by-field.
+type trafficFieldCountInput struct {
+	Field string `json:"field" enum:"grpc_status,length,status_code" jsonschema:"field to count by: grpc_status, length or status_code"`
+	trafficCountSelection
 	optionalProjectToken
 }
 
@@ -491,9 +496,7 @@ var _ = declareTool(routeTool[trafficFieldCountInput, trafficFieldCounts](toolSp
 
 // trafficPathCountInput is the query of GET /traffic/count/by-path.
 type trafficPathCountInput struct {
-	Query   string   `json:"q,omitempty" jsonschema:"AIP-160 query, as traffic_list takes it; leave out for all traffic"`
-	Exclude []string `json:"exclude,omitempty" jsonschema:"content types to leave out, each exact (text/html) or a whole major type (image/*)"`
-	AsOf    string   `json:"as_of,omitempty" jsonschema:"count only pairs with an id at or below this one; pass back the as_of of an earlier result to count the same pairs again"`
+	trafficCountSelection
 	optionalProjectToken
 }
 
@@ -549,11 +552,15 @@ type sitemapSelectionInput struct {
 	AsOf      uuid.UUID `json:"as_of" jsonschema:"match only pairs with an id at or below this one, such as a traffic_list page's as_of"`
 }
 
-// trafficSitemapLevelsInput is the body of POST /traffic/sitemap/levels. Its
-// fields are those of sitemapLevelsRequest.
+var _ = typeSchema[domain.SitemapScope](enumSchema(domain.SitemapScopeAll, domain.SitemapScopeMatching))
+
+// trafficSitemapLevelsInput is the body of POST /traffic/sitemap/levels. It
+// does not embed sitemapLevelsRequest, whose as_of can be null so that the
+// route can tell a missing one, which a tool's schema refuses.
+// TestMCPSitemapLevelsInput keeps the fields the same.
 type trafficSitemapLevelsInput struct {
 	Nodes     []string               `json:"nodes" jsonschema:"1 to 64 names of nodes whose children to list, as an earlier result gave them; an empty string is the list of origins"`
-	Scope     string                 `json:"scope,omitempty" enum:"all,matching" jsonschema:"all (default) lists every child; matching lists only children with pairs that selection matches, and needs selection"`
+	Scope     domain.SitemapScope    `json:"scope,omitempty" jsonschema:"all (default) lists every child; matching lists only children with pairs that selection matches, and needs selection"`
 	Selection *sitemapSelectionInput `json:"selection,omitempty" jsonschema:"query whose matching pairs to count beside all traffic, in matching and matching_errors"`
 	Exclusion []string               `json:"exclusion,omitempty" jsonschema:"content types to leave out of the all-traffic counts, pairs and errors"`
 	Cursors   map[string]string      `json:"cursors,omitempty" jsonschema:"next_cursor of each level to continue, by node name; keep the same scope"`

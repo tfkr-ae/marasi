@@ -56,6 +56,17 @@ func admitProjectWork(projects *ProjectLifecycle, runID func() string, w http.Re
 	return release, true
 }
 
+// admitToolWork is admitProjectWork for a tool call, and does nothing for any
+// other client. A route of the machine's own data that can also change the
+// open project uses it: such a route has never read the project token, and
+// other clients may send one and still count on that.
+func admitToolWork(projects *ProjectLifecycle, runID func() string, w http.ResponseWriter, r *http.Request) (func(), bool) {
+	if !fromTool(r) {
+		return func() {}, true
+	}
+	return admitProjectWork(projects, runID, w, r)
+}
+
 func (m admittingMux) HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request)) {
 	m.ServeMux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 		release, admitted := admitProjectWork(m.projects, m.runID, w, r)
@@ -71,7 +82,7 @@ func (m admittingMux) HandleFunc(pattern string, handler func(http.ResponseWrite
 func addRoutes(mux *http.ServeMux, projects *ProjectLifecycle, runID func() string, proxy *marasi.Proxy, chrome *Chrome, events *eventBroadcaster, localStore *localStoreHandle) {
 	projectRoutes := admittingMux{ServeMux: mux, projects: projects, runID: runID}
 	addScopeRoutes(projectRoutes, proxy)
-	addGlobalScopeRoutes(mux, proxy, projects)
+	addGlobalScopeRoutes(mux, proxy, projects, runID)
 	addCertificateRoutes(mux, proxy)
 	addTrafficRoutes(projectRoutes, proxy, events)
 	addTrafficBulkRoutes(projectRoutes, proxy, events)

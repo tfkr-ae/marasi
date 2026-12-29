@@ -1,12 +1,18 @@
 package service
 
 import (
+	"encoding/json"
+	"errors"
+	"net/http"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/tfkr-ae/marasi/domain"
+	"github.com/tfkr-ae/marasi/internal/filelock"
 	"github.com/tfkr-ae/marasi/scope"
 )
 
@@ -158,6 +164,96 @@ func TestMCPGlobalScopeTools(t *testing.T) {
 		reset := mcpCall[globalScopeListBody](t, client, "scope_global_reset", with(map[string]any{}))
 		if !slices.Contains(reset.Items, builtins.Items[0]) {
 			t.Fatalf("\nwanted:\n%+v back\ngot:\n%+v", builtins.Items[0], reset.Items)
+		}
+	})
+}
+
+// TestMCPGlobalScopeSwitch checks a project switch that lands after a tool's
+// token was first read and before its write.
+func TestMCPGlobalScopeSwitch(t *testing.T) {
+	t.Parallel()
+
+	service := newUpstreamProxyServiceIn(t, builtinConfigDir(t))
+	client := newMCPTestClient(t, service.server)
+	global := mcpCall[globalScopeListBody](t, client, "scope_global_list", nil).Items[0].ID
+
+	for name, arguments := range map[string]map[string]any{
+		"scope_global_add":    {"action": "exclude", "host": `late\.test`},
+		"scope_global_update": {"id": global, "note": "late"},
+		"scope_global_remove": {"id": global},
+		"scope_global_reset":  {},
+	} {
+		t.Run("should refuse "+name+" when the project switches while it waits for the config", func(t *testing.T) {
+			before := client.call(t, "scope_global_list", nil)
+			arguments["project_token"] = mcpCall[serviceStatusBody](t, client, "service_status", nil).ProjectToken
+			lock, err := acquireConfigLock(t.Context(), service.configDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := make(chan string, 1)
+			go func() {
+				answer, err := client.session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: arguments})
+				if err != nil {
+					result <- err.Error()
+					return
+				}
+				encoded, _ := json.Marshal(answer.Content)
+				result <- string(encoded)
+			}()
+			select {
+			case got := <-result:
+				t.Fatalf("\nwanted:\n%s waiting for the config\ngot:\n%s", name, got)
+			case <-time.After(200 * time.Millisecond):
+			}
+			service.lifecycle.gate.publish() // as a switch does; a whole one needs the config too
+			if err := errors.Join(filelock.Unlock(lock), lock.Close()); err != nil {
+				t.Fatal(err)
+			}
+			if got := <-result; !strings.Contains(got, "project_changed") {
+				t.Fatalf("\nwanted:\nproject_changed\ngot:\n%s", got)
+			}
+			if after := client.call(t, "scope_global_list", nil); !sameJSON(t, after, before) {
+				t.Fatalf("\nwanted:\n%s\ngot:\n%s", before, after)
+			}
+		})
+	}
+
+	t.Run("should wait for a switch that is under way without holding the config", func(t *testing.T) {
+		token := mcpCall[serviceStatusBody](t, client, "service_status", nil).ProjectToken
+		unblock, err := service.lifecycle.gate.block(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := make(chan error, 1)
+		go func() {
+			answer, err := client.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "scope_global_reset", Arguments: map[string]any{"project_token": token}})
+			if err == nil && answer.IsError {
+				err = errors.New("the reset was refused")
+			}
+			result <- err
+		}()
+		select {
+		case err := <-result:
+			t.Fatalf("\nwanted:\nthe reset waiting for the switch\ngot:\nits end, %v", err)
+		case <-time.After(200 * time.Millisecond):
+		}
+		lock, err := acquireConfigLock(t.Context(), service.configDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(filelock.Unlock(lock), lock.Close()); err != nil {
+			t.Fatal(err)
+		}
+		unblock() // the switch failed, so the project is still the token's
+		if err := <-result; err != nil {
+			t.Fatalf("\nwanted:\nthe reset done\ngot:\n%v", err)
+		}
+	})
+
+	t.Run("should still ignore the token of a client that calls the route itself", func(t *testing.T) {
+		stale := map[string]string{projectTokenHeader: "stale.0"}
+		if got := requestControlAPIWithHeaders(service.server, http.MethodPost, "/scope/globals/reset", "", stale); got.Code != http.StatusOK {
+			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", got.Code, got.Body)
 		}
 	})
 }

@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/google/jsonschema-go/jsonschema"
 	"io"
 	"mime"
 	"net/http"
@@ -113,7 +112,10 @@ type extensionInstallJSONRequest struct {
 	AwaitApproval bool                       `json:"await_approval"`
 }
 
-var _ = typeSchema[domain.ExtensionStatus](&jsonschema.Schema{Type: "string", Enum: []any{"untrusted", "disabled", "enabled", "error", "removed"}})
+var _ = typeSchema[domain.ExtensionStatus](enumSchema(
+	domain.ExtensionStatusUntrusted, domain.ExtensionStatusDisabled, domain.ExtensionStatusEnabled,
+	domain.ExtensionStatusError, domain.ExtensionStatusRemoved,
+))
 
 // optionalRigToken is embedded in the input of a tool about one installed rig.
 type optionalRigToken struct {
@@ -219,13 +221,13 @@ var _ = declareTool(routeTool[noInput, extensionTrustListResponse](toolSpec{
 
 type rigTrustRevokeInput struct {
 	Digest string `json:"digest" jsonschema:"digest of the approved package version or Checkpoint script, from rig_trust_list"`
+	requiredProjectToken
 }
 
 var _ = declareTool(routeTool[rigTrustRevokeInput, extensionTrustRevokedResponse](toolSpec{
-	name:           "rig_trust_revoke",
-	route:          "DELETE /rigs/trust/{digest}",
-	effect:         toolDestroys,
-	noProjectToken: "changes the machine's trust registry, whatever project is open",
+	name:   "rig_trust_revoke",
+	route:  "DELETE /rigs/trust/{digest}",
+	effect: toolDestroys,
 	description: `Revoke the approval of one rig package version or Checkpoint script on the instance machine. ` +
 		`A rig in the open project that runs this version stops at once and waits for rig_approve; its saved data stays. Other approved versions of the package stay approved.`,
 }))
@@ -427,9 +429,10 @@ func parseBoolQuery(r *http.Request, name string) (bool, error) {
 	}
 }
 
-// addExtensionTrustRoutes registers the unadmitted machine-local Trust registry
-// routes (/rigs/trust and /rigs/trust/{digest}).
-func addExtensionTrustRoutes(mux *http.ServeMux, storeHandle *localStoreHandle, projects *ProjectLifecycle, events *eventBroadcaster) {
+// addExtensionTrustRoutes registers the machine-local Trust registry routes
+// (/rigs/trust and /rigs/trust/{digest}), unadmitted except for a tool's
+// revocation (admitToolWork).
+func addExtensionTrustRoutes(mux *http.ServeMux, storeHandle *localStoreHandle, projects *ProjectLifecycle, runID func() string, events *eventBroadcaster) {
 	mux.HandleFunc("GET /rigs/trust", func(w http.ResponseWriter, r *http.Request) {
 		store, ok := resolveExistingLocalStore(w, r, storeHandle)
 		if !ok {
@@ -465,6 +468,11 @@ func addExtensionTrustRoutes(mux *http.ServeMux, storeHandle *localStoreHandle, 
 	})
 
 	mux.HandleFunc("DELETE /rigs/trust/{digest}", func(w http.ResponseWriter, r *http.Request) {
+		release, admitted := admitToolWork(projects, runID, w, r)
+		if !admitted {
+			return
+		}
+		defer release()
 		digest := r.PathValue("digest")
 		if err := domain.ValidatePackageDigest(digest); err != nil {
 			writeExtensionError(w, r, err)

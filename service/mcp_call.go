@@ -7,12 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"runtime/debug"
+	"slices"
 	"strings"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/net/http/httpguts"
 )
@@ -37,11 +40,17 @@ func (r *toolRefusal) Error() string { return string(r.body) }
 // refuseTool returns a refusal in the control API's shape, for a tool that
 // refuses a call itself.
 func refuseTool(code, message string) *toolRefusal {
+	return &toolRefusal{body: EncodeRefusal(code, message)}
+}
+
+// EncodeRefusal returns the control API's error body for code and message.
+// marasi mcp also answers with it, for a call that reached no instance.
+func EncodeRefusal(code, message string) json.RawMessage {
 	body, err := encodeToolJSON(controlRefusalBody{Error: code, Message: message})
 	if err != nil {
-		body = json.RawMessage(`{"error":"internal_server_error"}`)
+		return json.RawMessage(`{"error":"internal_server_error"}`)
 	}
-	return &toolRefusal{body: body}
+	return body
 }
 
 // callMCPTool answers one tools/call. Every failure is a result the agent
@@ -116,24 +125,123 @@ func (s *Server) runMCPTool(ctx context.Context, tool *mcpTool, arguments json.R
 	return tool.routeResult(response)
 }
 
-// validate checks arguments against the tool's input schema. A missing input
-// is named with its description, since that says where to get it.
+// validate checks arguments against the tool's input schema.
 func (t *mcpTool) validate(arguments map[string]json.RawMessage, raw json.RawMessage) error {
-	for _, name := range t.input.Required {
-		if _, ok := arguments[name]; !ok {
-			return refuseTool("invalid_arguments", fmt.Sprintf("%s is required: %s", name, t.input.Properties[name].Description))
-		}
-	}
 	value := any(map[string]any{})
 	if len(arguments) > 0 {
 		if err := json.Unmarshal(raw, &value); err != nil {
 			return refuseTool("invalid_arguments", err.Error())
 		}
 	}
-	if err := t.checkInput.Validate(value); err != nil {
-		return refuseTool("invalid_arguments", err.Error())
+	err := t.checkInput.Validate(value)
+	if err == nil {
+		return nil
 	}
-	return nil
+	if mistake := t.inputMistake("", t.input, value); mistake != "" {
+		return refuseTool("invalid_arguments", mistake)
+	}
+	return refuseTool("invalid_arguments", err.Error())
+}
+
+// inputMistake says what is wrong with value, the input at path, or returns
+// "" when nothing is. The schema package visits an object in map order and
+// names only what it met first; this always gives the same answer, and one
+// that is enough to correct the call: unknown and missing fields come first
+// and together, then the first bad value in declared order.
+func (t *mcpTool) inputMistake(path string, schema *jsonschema.Schema, value any) string {
+	kind := "string"
+	switch value := value.(type) {
+	case map[string]any:
+		kind = "object"
+		if schema.Properties != nil {
+			return t.fieldMistake(path, schema, value)
+		}
+		if schema.AdditionalProperties != nil {
+			for _, name := range slices.Sorted(maps.Keys(value)) {
+				if mistake := t.inputMistake(joinInputPath(path, name), schema.AdditionalProperties, value[name]); mistake != "" {
+					return mistake
+				}
+			}
+		}
+	case []any:
+		kind = "array"
+		if schema.Items != nil {
+			for i, item := range value {
+				if mistake := t.inputMistake(fmt.Sprintf("%s[%d]", path, i), schema.Items, item); mistake != "" {
+					return mistake
+				}
+			}
+		}
+	}
+	for _, option := range schema.AnyOf {
+		if option.Type == kind {
+			return t.inputMistake(path, option, value)
+		}
+	}
+	resolved, err := schema.Resolve(nil)
+	if err == nil {
+		err = resolved.Validate(value)
+	}
+	if err == nil {
+		return ""
+	}
+	return path + ": " + strings.TrimPrefix(err.Error(), "validating root: ")
+}
+
+// fieldMistake is inputMistake for an object with named fields. A missing
+// field is named with its description, since that says where to get it.
+func (t *mcpTool) fieldMistake(path string, schema *jsonschema.Schema, fields map[string]any) string {
+	names := schema.PropertyOrder
+	if len(names) == 0 {
+		names = slices.Sorted(maps.Keys(schema.Properties))
+	}
+	var unknown, mistakes []string
+	for _, name := range slices.Sorted(maps.Keys(fields)) {
+		if schema.Properties[name] == nil && schema.AdditionalProperties != nil {
+			unknown = append(unknown, name)
+		}
+	}
+	if len(unknown) > 0 {
+		owner, one, many := t.name, "is not an input of", "are not inputs of"
+		if path != "" {
+			owner, one, many = path, "is not a field of", "are not fields of"
+		}
+		if len(unknown) > 1 {
+			one = many
+		}
+		takes := strings.Join(names, ", ")
+		if takes == "" {
+			takes = "none"
+		}
+		mistakes = append(mistakes, fmt.Sprintf("%s %s %s, which takes %s", strings.Join(unknown, " and "), one, owner, takes))
+	}
+	for _, name := range schema.Required {
+		if _, ok := fields[name]; !ok {
+			mistake := joinInputPath(path, name) + " is required"
+			if description := schema.Properties[name].Description; description != "" {
+				mistake += ": " + description
+			}
+			mistakes = append(mistakes, mistake)
+		}
+	}
+	if len(mistakes) > 0 {
+		return strings.Join(mistakes, "; ")
+	}
+	for _, name := range names {
+		if value, ok := fields[name]; ok {
+			if mistake := t.inputMistake(joinInputPath(path, name), schema.Properties[name], value); mistake != "" {
+				return mistake
+			}
+		}
+	}
+	return ""
+}
+
+func joinInputPath(path, name string) string {
+	if path == "" {
+		return name
+	}
+	return path + "." + name
 }
 
 // checkOutput reports how result differs from the declared output type. The
@@ -312,6 +420,15 @@ func argumentStrings(raw json.RawMessage) ([]string, error) {
 	return values, nil
 }
 
+// toolRequestKey marks the context of a control API request a tool makes.
+type toolRequestKey struct{}
+
+// fromTool reports whether a tool made r, a control API request.
+func fromTool(r *http.Request) bool {
+	made, _ := r.Context().Value(toolRequestKey{}).(bool)
+	return made
+}
+
 // send serves request from the control API in-process, as this client: ctx
 // carries what a handler uses to tell the socket from the network address.
 // A refusal comes back as a toolRefusal. The response is held in memory.
@@ -327,7 +444,7 @@ func (c *toolCall) stream(ctx context.Context, request *controlRequest, to io.Wr
 	if request.body != nil {
 		body = bytes.NewReader(request.body)
 	}
-	r, err := http.NewRequestWithContext(ctx, request.method, request.url, body)
+	r, err := http.NewRequestWithContext(context.WithValue(ctx, toolRequestKey{}, true), request.method, request.url, body)
 	if err != nil {
 		return nil, err
 	}
@@ -349,6 +466,32 @@ func (c *toolCall) stream(ctx context.Context, request *controlRequest, to io.Wr
 		return nil, response.refusal()
 	}
 	return response, nil
+}
+
+// sendToolBody calls the tool's route with body as its JSON body, for a tool
+// whose name stands for a field of it.
+func sendToolBody[Out any](ctx context.Context, call *toolCall, body any) (Out, error) {
+	var none Out
+	request, err := call.request()
+	if err != nil {
+		return none, err
+	}
+	if request.body, err = encodeToolJSON(body); err != nil {
+		return none, err
+	}
+	request.header.Set("Content-Type", "application/json")
+	return sendToolRequest[Out](ctx, call, request)
+}
+
+// sendToolRequest sends request and decodes the answer.
+func sendToolRequest[Out any](ctx context.Context, call *toolCall, request *controlRequest) (Out, error) {
+	var out Out
+	response, err := call.send(ctx, request)
+	if err != nil {
+		return out, err
+	}
+	err = json.Unmarshal(response.body.Bytes(), &out)
+	return out, err
 }
 
 // controlResponse records a control API response. A successful body goes to

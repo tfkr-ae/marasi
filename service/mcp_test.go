@@ -486,6 +486,35 @@ func TestMCPResults(t *testing.T) {
 		client.refuse(t, "probe", map[string]any{"id": 1}, "invalid_arguments")
 	})
 
+	t.Run("should answer the same mistakes the same way every time", func(t *testing.T) {
+		type target struct {
+			Host string `json:"host" jsonschema:"host"`
+			Port int    `json:"port,omitempty" jsonschema:"port"`
+			TLS  bool   `json:"tls,omitempty" jsonschema:"tls"`
+		}
+		type mistakenInput struct {
+			ID     string            `json:"id" jsonschema:"probe id"`
+			Zone   int               `json:"zone,omitempty" jsonschema:"zone"`
+			Area   int               `json:"area,omitempty" jsonschema:"area"`
+			Target *target           `json:"target,omitempty" jsonschema:"target"`
+			Names  map[string]string `json:"names,omitempty" jsonschema:"names"`
+		}
+		client := connectMCPProbe(t, "GET /probe/{id}", echoRequest, routeTool[mistakenInput, echoedRequest](spec))
+		for _, test := range []struct{ arguments, want string }{
+			{`{"beta":1,"zone":"x","alpha":2,"area":"y"}`, `alpha and beta are not inputs of probe, which takes id, zone, area, target, names; id is required: probe id`},
+			{`{"id":"1","area":"y","zone":"x"}`, `zone: type: x has type "string", want "integer"`},
+			{`{"id":"1","target":{"tls":1,"port":"x","host":2}}`, `target.host: type: 2 has type "integer", want "string"`},
+			{`{"id":"1","target":{"sni":"a","addr":"b"}}`, `addr and sni are not fields of target, which takes host, port, tls; target.host is required: host`},
+			{`{"id":"1","names":{"b":1,"a":2}}`, `names.a: type: 2 has type "integer", want "string"`},
+		} {
+			for range 20 {
+				if message := client.refuse(t, "probe", json.RawMessage(test.arguments), "invalid_arguments"); message != test.want {
+					t.Fatalf("\nwanted:\n%s\ngot:\n%s", test.want, message)
+				}
+			}
+		}
+	})
+
 	t.Run("should let a custom tool change the request, keep inputs to itself and refuse", func(t *testing.T) {
 		type uploadInput struct {
 			ID      string `json:"id" jsonschema:"probe id"`
@@ -515,6 +544,13 @@ func TestMCPResults(t *testing.T) {
 			t.Fatalf("\nwanted:\nthe decoded content and the token\ngot:\n%+v", got)
 		}
 		client.refuse(t, "probe_upload", map[string]any{"id": "1", "project_token": "t", "content": ""}, "empty_content")
+	})
+
+	t.Run("should leave the room for a file that wordlist_add and report_template_add promise", func(t *testing.T) {
+		room := base64.StdEncoding.DecodedLen(mcpMaxRequestBytes)
+		if room < 27<<20 || room >= 28<<20 {
+			t.Fatalf("\nwanted:\nabout 27 MiB, as their descriptions say\ngot:\n%d bytes", room)
+		}
 	})
 
 	t.Run("should accept the largest upload in base64", func(t *testing.T) {

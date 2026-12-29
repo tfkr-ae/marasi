@@ -200,17 +200,7 @@ func (i trafficLinkInput) linkedPair() uuid.UUID { return i.RequestID }
 // decodeTrafficLink. In embeds trafficLinkInput.
 func trafficLinkTool[In interface{ linkedPair() uuid.UUID }, Out any](spec toolSpec) *mcpTool {
 	return customTool(spec, func(ctx context.Context, call *toolCall, input In) (Out, error) {
-		var none Out
-		request, err := call.request()
-		if err != nil {
-			return none, err
-		}
-		request.body, err = json.Marshal(map[string]uuid.UUID{"id": input.linkedPair()})
-		if err != nil {
-			return none, err
-		}
-		request.header.Set("Content-Type", "application/json")
-		return sendToolRequest[Out](ctx, call, request)
+		return sendToolBody[Out](ctx, call, map[string]uuid.UUID{"id": input.linkedPair()})
 	})
 }
 
