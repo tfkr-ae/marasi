@@ -116,6 +116,8 @@ Configure a proxy in Go with `marasi.New` and its option functions. Shared data 
 go get github.com/tfkr-ae/marasi
 ```
 
+Go ignores a dependency's `replace` directives, so copy the `github.com/Shopify/go-lua` one from [`go.mod`](go.mod) into yours. Without it, Lua extensions can read wrong values after a string concatenation (`..`).
+
 See the [Go package reference](https://pkg.go.dev/github.com/tfkr-ae/marasi) and [`cmd/marasi/service.go`](cmd/marasi/service.go) for a full setup example.
 
 ## Development

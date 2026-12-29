@@ -61,3 +61,7 @@ require (
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.11.0 // indirect
 )
+
+// Upstream corrupts live registers when a metamethod runs after a concatenation.
+// The fork is the required commit plus that fix (branch marasi).
+replace github.com/Shopify/go-lua => github.com/tfkr-ae/go-lua v0.0.0-20261229125523-5ed591eb2b2c
