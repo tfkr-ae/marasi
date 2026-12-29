@@ -87,24 +87,6 @@ var pendingToolRoutes = []string{
 	// Ticket 11: Workshop, documents and client settings.
 
 	// Ticket 12: service, listeners, pairing and updates.
-	"/listener/interfaces",
-	"/listener/start",
-	"/listener/status",
-	"/listener/stop",
-	"/listener/update",
-	"GET /service/control-listener/pairing",
-	"POST /service/control-listener/start",
-	"GET /service/control-listener/status",
-	"POST /service/control-listener/stop",
-	"POST /service/control-listener/update",
-	"POST /service/restart",
-	"POST /service/stop",
-	"GET /update",
-	"PUT /update/channel",
-	"POST /update/check",
-	"DELETE /update/install",
-	"POST /update/install",
-	"POST /update/reinstall",
 
 	// Ticket 13: projects, Chrome and diagnostics.
 	"GET /certificate",

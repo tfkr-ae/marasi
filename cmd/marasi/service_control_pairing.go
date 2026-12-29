@@ -6,9 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -19,11 +17,6 @@ import (
 // qrQuietZone is the light border, in modules, around a QR code. The QR
 // specification asks for four so a scanner can find the code's edges.
 const qrQuietZone = 4
-
-// errHostnameWithoutPassword refuses --host with a hostname on an instance
-// with no control password, whose network address refuses a Host that is
-// a hostname, so the URL in the QR code could never connect.
-var errHostnameWithoutPassword = errors.New("the instance has no control password, so its network address accepts only an IP address as the host; pass an IP address to --host or set a control password")
 
 func init() {
 	var host string
@@ -59,20 +52,20 @@ func runPairing(cmd *cobra.Command, host string) error {
 		return err
 	}
 	if host != "" {
-		if pairing.URL, err = replaceURLHost(pairing.URL, host, pairing.Password != ""); err != nil {
+		if pairing, err = replacePairingHost(pairing, host); err != nil {
 			return err
 		}
 	}
-	payload, err := json.Marshal(pairing)
-	if err != nil {
-		return fmt.Errorf("encoding pairing payload: %w", err)
-	}
 	if jsonOutput {
+		payload, err := json.Marshal(pairing)
+		if err != nil {
+			return fmt.Errorf("encoding pairing payload: %w", err)
+		}
 		return writeJSONBody(cmd, append(payload, '\n'))
 	}
-	code, err := qr.Encode(string(payload), qr.M)
+	code, err := pairing.QRCode()
 	if err != nil {
-		return fmt.Errorf("encoding pairing QR code: %w", err)
+		return err
 	}
 	if err := writeQRCode(cmd.OutOrStdout(), code); err != nil {
 		return fmt.Errorf("writing pairing QR code: %w", err)
@@ -143,28 +136,16 @@ func readInstanceJSON(ctx context.Context, path, operation string, value any) er
 	return nil
 }
 
-// replaceURLHost returns rawURL with its host replaced by host and its port
-// kept. A hostname is refused unless the instance has a control password.
-func replaceURLHost(rawURL, host string, passwordSet bool) (string, error) {
-	isIP := net.ParseIP(host) != nil
-	if !isIP && (strings.ContainsAny(host, ":/?#@[]% \t") || strings.TrimSpace(host) == "") {
-		return "", fmt.Errorf("invalid --host %q: want a hostname or IP address without a port", host)
+// replacePairingHost returns pairing with its URL's host replaced by --host.
+func replacePairingHost(pairing service.Pairing, host string) (service.Pairing, error) {
+	replaced, err := pairing.WithHost(host)
+	switch {
+	case errors.Is(err, service.ErrInvalidPairingHost):
+		return service.Pairing{}, fmt.Errorf("invalid --host %q: %w", host, err)
+	case errors.Is(err, service.ErrPairingHostNeedsPassword):
+		return service.Pairing{}, fmt.Errorf("--host %s: %w; pass an IP address to --host or set a control password", host, err)
 	}
-	if !isIP && !passwordSet {
-		return "", fmt.Errorf("--host %s: %w", host, errHostnameWithoutPassword)
-	}
-	parsed, err := url.Parse(rawURL)
-	if err != nil {
-		return "", fmt.Errorf("parsing pairing URL: %w", err)
-	}
-	if port := parsed.Port(); port != "" {
-		parsed.Host = net.JoinHostPort(host, port)
-	} else if strings.Contains(host, ":") {
-		parsed.Host = "[" + host + "]"
-	} else {
-		parsed.Host = host
-	}
-	return parsed.String(), nil
+	return replaced, err
 }
 
 // writeQRCode draws code with Unicode half blocks, two modules per line,
