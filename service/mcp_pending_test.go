@@ -107,28 +107,6 @@ var pendingToolRoutes = []string{
 	"POST /waypoint/update",
 
 	// Ticket 09: Armory and wordlists.
-	"GET /armory/run",
-	"POST /armory/run",
-	"POST /armory/run/validate",
-	"DELETE /armory/run/{id}",
-	"GET /armory/run/{id}",
-	"POST /armory/run/{id}/cancel",
-	"GET /armory/run/{id}/failed-attempts",
-	"POST /armory/run/{id}/pause",
-	"POST /armory/run/{id}/resume",
-	"POST /armory/run/{id}/start",
-	"GET /armory/run/{id}/traffic",
-	"GET /armory/template",
-	"POST /armory/template",
-	"POST /armory/template/from-pair/{id}",
-	"DELETE /armory/template/{id}",
-	"GET /armory/template/{id}",
-	"POST /armory/template/{id}",
-	"GET /armory/template/{id}/run",
-	"GET /wordlist",
-	"POST /wordlist",
-	"DELETE /wordlist/{name}",
-	"GET /wordlist/{name}",
 
 	// Ticket 10: rigs.
 	"GET /rigs",
