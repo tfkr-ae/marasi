@@ -65,7 +65,7 @@ type extensionInstallationSummary struct {
 	TrustReason         domain.ExtensionTrustReason  `json:"trust_reason,omitempty"`
 	Enabled             bool                         `json:"enabled"`
 	Digest              string                       `json:"digest,omitempty"`
-	ExtensionToken      string                       `json:"extension_token,omitempty"`
+	ExtensionToken      string                       `json:"rig_token,omitempty"`
 	Permissions         []domain.ExtensionPermission `json:"permissions,omitempty"`
 	GrantedPermissions  []domain.ExtensionPermission `json:"granted_permissions,omitempty"`
 	ReplacedPermissions []domain.ExtensionPermission `json:"replaced_permissions,omitzero"`
@@ -111,7 +111,7 @@ type extensionInstallJSONRequest struct {
 // addExtensionPackageRoutes registers the project-scoped plural /extensions/*
 // routes (admitted, enforcing X-Marasi-Project-Token).
 func addExtensionPackageRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycle, runID func() string, proxy *marasi.Proxy, events *eventBroadcaster) {
-	mux.HandleFunc("GET /extensions", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /rigs", func(w http.ResponseWriter, r *http.Request) {
 		items, err := listExtensionInstallations(r.Context(), projects, proxy)
 		if err != nil {
 			writeExtensionError(w, r, err)
@@ -120,7 +120,7 @@ func addExtensionPackageRoutes(mux routeMux, raw *http.ServeMux, projects *Proje
 		writeJSON(w, r, http.StatusOK, extensionInstallationList{Items: items})
 	})
 
-	mux.HandleFunc("GET /extensions/{id}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /rigs/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id, ok := parsePathID(w, r, "id")
 		if !ok {
 			return
@@ -139,7 +139,7 @@ func addExtensionPackageRoutes(mux routeMux, raw *http.ServeMux, projects *Proje
 	// Installing, replacing, approving, and enabling can start or stop Lua VMs
 	// (which may send through the proxy), so they take explicit project
 	// admission on raw like POST /extension.
-	raw.HandleFunc("POST /extensions", func(w http.ResponseWriter, r *http.Request) {
+	raw.HandleFunc("POST /rigs", func(w http.ResponseWriter, r *http.Request) {
 		if projects == nil {
 			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
@@ -172,7 +172,7 @@ func addExtensionPackageRoutes(mux routeMux, raw *http.ServeMux, projects *Proje
 		writeJSON(w, r, http.StatusOK, detail)
 	})
 
-	raw.HandleFunc("POST /extensions/{id}/approve", func(w http.ResponseWriter, r *http.Request) {
+	raw.HandleFunc("POST /rigs/{id}/approve", func(w http.ResponseWriter, r *http.Request) {
 		if projects == nil {
 			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
@@ -208,7 +208,7 @@ func addExtensionPackageRoutes(mux routeMux, raw *http.ServeMux, projects *Proje
 		writeJSON(w, r, http.StatusOK, detail)
 	})
 
-	raw.HandleFunc("POST /extensions/{id}/enable", func(w http.ResponseWriter, r *http.Request) {
+	raw.HandleFunc("POST /rigs/{id}/enable", func(w http.ResponseWriter, r *http.Request) {
 		if projects == nil {
 			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
@@ -242,7 +242,7 @@ func addExtensionPackageRoutes(mux routeMux, raw *http.ServeMux, projects *Proje
 		writeJSON(w, r, http.StatusOK, detail)
 	})
 
-	raw.HandleFunc("DELETE /extensions/{id}", func(w http.ResponseWriter, r *http.Request) {
+	raw.HandleFunc("DELETE /rigs/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if projects == nil {
 			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
@@ -305,9 +305,9 @@ func parseBoolQuery(r *http.Request, name string) (bool, error) {
 }
 
 // addExtensionTrustRoutes registers the unadmitted machine-local Trust registry
-// routes (/extensions/trust and /extensions/trust/{digest}).
+// routes (/rigs/trust and /rigs/trust/{digest}).
 func addExtensionTrustRoutes(mux *http.ServeMux, storeHandle *localStoreHandle, projects *ProjectLifecycle, events *eventBroadcaster) {
-	mux.HandleFunc("GET /extensions/trust", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /rigs/trust", func(w http.ResponseWriter, r *http.Request) {
 		store, ok := resolveExistingLocalStore(w, r, storeHandle)
 		if !ok {
 			return
@@ -341,7 +341,7 @@ func addExtensionTrustRoutes(mux *http.ServeMux, storeHandle *localStoreHandle, 
 		})
 	})
 
-	mux.HandleFunc("DELETE /extensions/trust/{digest}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("DELETE /rigs/trust/{digest}", func(w http.ResponseWriter, r *http.Request) {
 		digest := r.PathValue("digest")
 		if err := domain.ValidatePackageDigest(digest); err != nil {
 			writeExtensionError(w, r, err)

@@ -26,12 +26,12 @@ import (
 const (
 	// ExtensionPackageDigestDomain prefixes the canonical SHA-256 package digest
 	// (docs/adr/2026-12-27-extension-trust-binds-digest-project-and-data-fingerprint.md).
-	ExtensionPackageDigestDomain = "marasi-ext-v1\n"
+	ExtensionPackageDigestDomain = "marasi-rig-v1\n"
 	// ExtensionDataFingerprintDomain prefixes the canonical SHA-256 fingerprint
-	// over an extension installation's owned documents and attachments.
-	ExtensionDataFingerprintDomain = "marasi-ext-data-v1\n"
-	// ExtensionTokenDomain prefixes the opaque extension precondition token hash.
-	ExtensionTokenDomain = "marasi-ext-token-v1\n"
+	// over a rig installation's owned documents and attachments.
+	ExtensionDataFingerprintDomain = "marasi-rig-data-v1\n"
+	// ExtensionTokenDomain prefixes the opaque rig precondition token hash.
+	ExtensionTokenDomain = "marasi-rig-token-v1\n"
 
 	// MaxExtensionArchiveFiles is the maximum number of regular files allowed
 	// in one .marasi-ext archive.
@@ -91,7 +91,7 @@ var extensionPermissionCatalog = []ExtensionPermissionInfo{
 	{
 		Key:                 PermissionHooksRead,
 		Category:            "hooks",
-		Description:         "Observe in-scope traffic in hooks and attach extension-scoped metadata and highlights.",
+		Description:         "Observe in-scope traffic in hooks and attach rig-scoped metadata and highlights.",
 		ExfiltrationWarning: false,
 	},
 	{
@@ -145,7 +145,7 @@ var extensionPermissionCatalog = []ExtensionPermissionInfo{
 	{
 		Key:                 PermissionScopeWrite,
 		Category:            "scope",
-		Description:         "Add, update, and remove scope rules owned by this extension.",
+		Description:         "Add, update, and remove scope rules owned by this rig.",
 		ExfiltrationWarning: false,
 	},
 	{
@@ -273,18 +273,18 @@ var (
 	ErrInvalidPackageDigest = errors.New("invalid package digest")
 	// ErrInvalidSecretKey means a secret key violates the key grammar.
 	ErrInvalidSecretKey = errors.New("invalid secret key")
-	// ErrInvalidRouteName means an extension route name violates the route name grammar.
-	ErrInvalidRouteName = errors.New("invalid extension route name")
-	// ErrInvalidExtensionArchive means a .marasi-ext archive is malformed or violates safety rules.
-	ErrInvalidExtensionArchive = errors.New("invalid extension archive")
+	// ErrInvalidRouteName means a rig route name violates the route name grammar.
+	ErrInvalidRouteName = errors.New("invalid rig route name")
+	// ErrInvalidExtensionArchive means a .marasi-rig archive is malformed or violates safety rules.
+	ErrInvalidExtensionArchive = errors.New("invalid rig archive")
 	// ErrExtensionArchiveTooLarge means an archive or one of its files exceeds size limits.
-	ErrExtensionArchiveTooLarge = errors.New("extension archive exceeds size limit")
+	ErrExtensionArchiveTooLarge = errors.New("rig archive exceeds size limit")
 	// ErrInvalidExtensionManifest means manifest.json is missing, malformed, or fails validation.
-	ErrInvalidExtensionManifest = errors.New("invalid extension manifest")
+	ErrInvalidExtensionManifest = errors.New("invalid rig manifest")
 	// ErrInvalidExtensionIndex means index.json is missing when required, malformed, or inconsistent with manifest actions.
-	ErrInvalidExtensionIndex = errors.New("invalid extension index")
+	ErrInvalidExtensionIndex = errors.New("invalid rig index")
 	// ErrIncompatibleAPILevel means a package's min_api_level exceeds the running control API level.
-	ErrIncompatibleAPILevel = errors.New("extension requires a newer API level")
+	ErrIncompatibleAPILevel = errors.New("rig requires a newer API level")
 )
 
 var (
@@ -456,8 +456,8 @@ func ExtensionManifestSchema() map[string]any {
 	}
 	return map[string]any{
 		"$schema":              jsonSchemaDraft,
-		"$id":                  "https://marasi.app/schemas/extension-manifest.schema.json",
-		"title":                "Marasi Extension Manifest",
+		"$id":                  "https://marasi.app/schemas/rig-manifest.schema.json",
+		"title":                "Marasi Rig Manifest",
 		"type":                 "object",
 		"additionalProperties": false,
 		"required":             []string{"id", "name", "version"},
@@ -472,18 +472,18 @@ func ExtensionManifestSchema() map[string]any {
 				"minLength":   1,
 				"maxLength":   MaxExtensionNameRunes,
 				"pattern":     `.*\S.*`,
-				"description": "Human-readable extension name.",
+				"description": "Human-readable rig name.",
 			},
 			"version": map[string]any{
 				"type":        "string",
 				"minLength":   1,
 				"maxLength":   MaxExtensionVersionRunes,
 				"pattern":     `^\S(?:.*\S)?$`,
-				"description": "Trimmed extension version string.",
+				"description": "Trimmed rig version string.",
 			},
 			"description": map[string]any{
 				"type":        "string",
-				"description": "Short summary of what the extension does.",
+				"description": "Short summary of what the rig does.",
 			},
 			"author": map[string]any{
 				"type":        "string",
@@ -562,7 +562,7 @@ func ExtensionManifestSchema() map[string]any {
 			"min_api_level": map[string]any{
 				"type":        "integer",
 				"minimum":     1,
-				"description": "Minimum Marasi control API level required by the extension.",
+				"description": "Minimum Marasi control API level required by the rig.",
 			},
 		},
 	}
@@ -578,8 +578,8 @@ func ExtensionIndexSchema() map[string]any {
 	}
 	return map[string]any{
 		"$schema":              jsonSchemaDraft,
-		"$id":                  "https://marasi.app/schemas/extension-index.schema.json",
-		"title":                "Marasi Extension Index",
+		"$id":                  "https://marasi.app/schemas/rig-index.schema.json",
+		"title":                "Marasi Rig Index",
 		"type":                 "object",
 		"additionalProperties": false,
 		"properties": map[string]any{
@@ -1329,17 +1329,17 @@ func EvaluateStoredExtensionPackage(ext *Extension, streamFiles func(yield func(
 		err := streamFiles(func(f ExtensionFile) error {
 			top, _, hasSlash := strings.Cut(f.Path, "/")
 			if !hasSlash || (top != "lib" && top != "assets") {
-				return fmt.Errorf("%w: invalid extension_files path %q", ErrInvalidExtensionArchive, f.Path)
+				return fmt.Errorf("%w: invalid rig_files path %q", ErrInvalidExtensionArchive, f.Path)
 			}
 			wantKind := ExtensionFileKindAsset
 			if top == "lib" {
 				wantKind = ExtensionFileKindLib
 			}
 			if f.Kind != wantKind {
-				return fmt.Errorf("%w: extension_files kind %q does not match path %q", ErrInvalidExtensionArchive, f.Kind, f.Path)
+				return fmt.Errorf("%w: rig_files kind %q does not match path %q", ErrInvalidExtensionArchive, f.Kind, f.Path)
 			}
 			if f.SizeBytes != int64(len(f.Content)) {
-				return fmt.Errorf("%w: extension_files size_bytes mismatch for %q", ErrInvalidExtensionArchive, f.Path)
+				return fmt.Errorf("%w: rig_files size_bytes mismatch for %q", ErrInvalidExtensionArchive, f.Path)
 			}
 			for topIdx < len(topFiles) && topFiles[topIdx].path < f.Path {
 				if err := builder.add(topFiles[topIdx].path, topFiles[topIdx].content); err != nil {

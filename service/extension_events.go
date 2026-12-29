@@ -9,10 +9,10 @@ import (
 
 // Names of the events that announce a change to an installation.
 const (
-	eventExtensionAdded   = "extension.added"
-	eventExtensionUpdated = "extension.updated"
-	eventExtensionEnabled = "extension.enabled"
-	eventExtensionRemoved = "extension.removed"
+	eventExtensionAdded   = "rig.added"
+	eventExtensionUpdated = "rig.updated"
+	eventExtensionEnabled = "rig.enabled"
+	eventExtensionRemoved = "rig.removed"
 )
 
 // extensionEvent is the JSON body of a live-only extension.event SSE frame.
@@ -48,7 +48,7 @@ func (l *listenerLifecycle) ExtensionEvents(runtime *extensions.Runtime) error {
 			if data.PackageID != nil {
 				packageID = *data.PackageID
 			}
-			l.events.publishExtensionLive(id, "extension.log", extensionLogEvent{
+			l.events.publishExtensionLive(id, "rig.log", extensionLogEvent{
 				ID:        id,
 				PackageID: packageID,
 				Name:      data.Name,
@@ -70,7 +70,7 @@ func (l *listenerLifecycle) ExtensionEvents(runtime *extensions.Runtime) error {
 			if data.PackageID != nil {
 				packageID = *data.PackageID
 			}
-			l.events.publishExtensionLive(id, "extension.event", extensionEvent{
+			l.events.publishExtensionLive(id, "rig.event", extensionEvent{
 				ID:        id,
 				PackageID: packageID,
 				Name:      data.Name,

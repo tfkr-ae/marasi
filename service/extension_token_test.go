@@ -27,14 +27,14 @@ func assertExtensionChanged(t *testing.T, response *httptest.ResponseRecorder) {
 		Message string `json:"message"`
 	}
 	decodeResponse(t, response, &payload)
-	if payload.Error != "extension_changed" {
+	if payload.Error != "rig_changed" {
 		t.Fatalf("\nwanted:\nerror extension_changed\ngot:\n%+v", payload)
 	}
 }
 
 func expectedExtensionToken(digest string, sortedCSVPermissions string) string {
 	h := sha256.New()
-	h.Write([]byte("marasi-ext-token-v1\n"))
+	h.Write([]byte("marasi-rig-token-v1\n"))
 	h.Write([]byte(digest))
 	h.Write([]byte("\n"))
 	h.Write([]byte(sortedCSVPermissions))
@@ -71,7 +71,7 @@ func TestExtensionTokenExposure(t *testing.T) {
 			"index.json":    `{"hooks":["request"],"routes":{}}`,
 			"hooks.lua":     `return { request = function(req) end }`,
 		})
-		installResp := requestControlAPIBytes(server, http.MethodPost, "/extensions", zipV1, map[string]string{"Content-Type": "application/zip"})
+		installResp := requestControlAPIBytes(server, http.MethodPost, "/rigs", zipV1, map[string]string{"Content-Type": "application/zip"})
 		if installResp.Code != http.StatusOK {
 			t.Fatalf("install: %d %s", installResp.Code, installResp.Body.String())
 		}
@@ -79,11 +79,11 @@ func TestExtensionTokenExposure(t *testing.T) {
 		decodeResponse(t, installResp, &installed)
 		extID := installed["id"].(string)
 		digest := installed["digest"].(string)
-		if _, present := installed["extension_token"]; present {
-			t.Fatalf("\nwanted:\nextension_token omitted when untrusted\ngot:\n%v", installed["extension_token"])
+		if _, present := installed["rig_token"]; present {
+			t.Fatalf("\nwanted:\nextension_token omitted when untrusted\ngot:\n%v", installed["rig_token"])
 		}
-		addedEv := drainEvent("extension.added")
-		if _, present := addedEv["extension_token"]; present {
+		addedEv := drainEvent("rig.added")
+		if _, present := addedEv["rig_token"]; present {
 			t.Fatalf("\nwanted:\nextension_token omitted in extension.added when untrusted\ngot:\n%v", addedEv)
 		}
 
@@ -95,28 +95,28 @@ func TestExtensionTokenExposure(t *testing.T) {
 		}
 		var approved map[string]any
 		decodeResponse(t, approveResp, &approved)
-		if approved["extension_token"] != wantToken {
-			t.Fatalf("\nwanted:\nextension_token=%q on approve\ngot:\n%v", wantToken, approved["extension_token"])
+		if approved["rig_token"] != wantToken {
+			t.Fatalf("\nwanted:\nextension_token=%q on approve\ngot:\n%v", wantToken, approved["rig_token"])
 		}
-		approvedEv := drainEvent("extension.updated")
-		if approvedEv["extension_token"] != wantToken {
-			t.Fatalf("\nwanted:\nextension_token=%q on extension.updated after approve\ngot:\n%v", wantToken, approvedEv["extension_token"])
+		approvedEv := drainEvent("rig.updated")
+		if approvedEv["rig_token"] != wantToken {
+			t.Fatalf("\nwanted:\nextension_token=%q on extension.updated after approve\ngot:\n%v", wantToken, approvedEv["rig_token"])
 		}
 
-		// GET /extensions/{id} and GET /extensions must both expose the exact token.
-		getResp := requestControlAPI(server, http.MethodGet, "/extensions/"+extID, "")
+		// GET /rigs/{id} and GET /rigs must both expose the exact token.
+		getResp := requestControlAPI(server, http.MethodGet, "/rigs/"+extID, "")
 		if getResp.Code != http.StatusOK {
-			t.Fatalf("GET /extensions/{id}: %d %s", getResp.Code, getResp.Body.String())
+			t.Fatalf("GET /rigs/{id}: %d %s", getResp.Code, getResp.Body.String())
 		}
 		var detail map[string]any
 		decodeResponse(t, getResp, &detail)
-		if detail["extension_token"] != wantToken {
-			t.Fatalf("\nwanted:\nextension_token=%q on GET detail\ngot:\n%v", wantToken, detail["extension_token"])
+		if detail["rig_token"] != wantToken {
+			t.Fatalf("\nwanted:\nextension_token=%q on GET detail\ngot:\n%v", wantToken, detail["rig_token"])
 		}
 
-		listResp := requestControlAPI(server, http.MethodGet, "/extensions", "")
+		listResp := requestControlAPI(server, http.MethodGet, "/rigs", "")
 		if listResp.Code != http.StatusOK {
-			t.Fatalf("GET /extensions: %d %s", listResp.Code, listResp.Body.String())
+			t.Fatalf("GET /rigs: %d %s", listResp.Code, listResp.Body.String())
 		}
 		var list struct {
 			Items []map[string]any `json:"items"`
@@ -126,43 +126,43 @@ func TestExtensionTokenExposure(t *testing.T) {
 		for _, item := range list.Items {
 			if item["id"] == extID {
 				foundInList = true
-				if item["extension_token"] != wantToken {
-					t.Fatalf("\nwanted:\nextension_token=%q in GET /extensions list\ngot:\n%v", wantToken, item["extension_token"])
+				if item["rig_token"] != wantToken {
+					t.Fatalf("\nwanted:\nextension_token=%q in GET /rigs list\ngot:\n%v", wantToken, item["rig_token"])
 				}
 			}
 		}
 		if !foundInList {
-			t.Fatalf("extension %s not found in GET /extensions", extID)
+			t.Fatalf("extension %s not found in GET /rigs", extID)
 		}
 
 		// Disable -> extension_token must be omitted in response, GET read, and extension.enabled event.
-		disResp := requestControlAPI(server, http.MethodPost, "/extensions/"+extID+"/enable", `{"enabled":false}`)
+		disResp := requestControlAPI(server, http.MethodPost, "/rigs/"+extID+"/enable", `{"enabled":false}`)
 		if disResp.Code != http.StatusOK {
 			t.Fatalf("disable: %d %s", disResp.Code, disResp.Body.String())
 		}
 		var disabled map[string]any
 		decodeResponse(t, disResp, &disabled)
-		if _, present := disabled["extension_token"]; present {
-			t.Fatalf("\nwanted:\nextension_token omitted when disabled\ngot:\n%v", disabled["extension_token"])
+		if _, present := disabled["rig_token"]; present {
+			t.Fatalf("\nwanted:\nextension_token omitted when disabled\ngot:\n%v", disabled["rig_token"])
 		}
-		disEv := drainEvent("extension.enabled")
-		if _, present := disEv["extension_token"]; present {
+		disEv := drainEvent("rig.enabled")
+		if _, present := disEv["rig_token"]; present {
 			t.Fatalf("\nwanted:\nextension_token omitted in extension.enabled when disabled\ngot:\n%v", disEv)
 		}
 
 		// Re-enable -> extension_token restored in response and extension.enabled event.
-		enResp := requestControlAPI(server, http.MethodPost, "/extensions/"+extID+"/enable", `{"enabled":true}`)
+		enResp := requestControlAPI(server, http.MethodPost, "/rigs/"+extID+"/enable", `{"enabled":true}`)
 		if enResp.Code != http.StatusOK {
 			t.Fatalf("re-enable: %d %s", enResp.Code, enResp.Body.String())
 		}
 		var enabled map[string]any
 		decodeResponse(t, enResp, &enabled)
-		if enabled["extension_token"] != wantToken {
-			t.Fatalf("\nwanted:\nextension_token=%q after re-enable\ngot:\n%v", wantToken, enabled["extension_token"])
+		if enabled["rig_token"] != wantToken {
+			t.Fatalf("\nwanted:\nextension_token=%q after re-enable\ngot:\n%v", wantToken, enabled["rig_token"])
 		}
-		enEv := drainEvent("extension.enabled")
-		if enEv["extension_token"] != wantToken {
-			t.Fatalf("\nwanted:\nextension_token=%q in extension.enabled after re-enable\ngot:\n%v", wantToken, enEv["extension_token"])
+		enEv := drainEvent("rig.enabled")
+		if enEv["rig_token"] != wantToken {
+			t.Fatalf("\nwanted:\nextension_token=%q in extension.enabled after re-enable\ngot:\n%v", wantToken, enEv["rig_token"])
 		}
 
 		// Seed a second project containing:
@@ -251,7 +251,7 @@ func TestExtensionTokenExposure(t *testing.T) {
 			{"error", brokenID, string(domain.ExtensionStatusError)},
 			{"dormant removed", removedID, string(domain.ExtensionStatusRemoved)},
 		} {
-			resp := requestControlAPI(server, http.MethodGet, "/extensions/"+tc.id.String(), "")
+			resp := requestControlAPI(server, http.MethodGet, "/rigs/"+tc.id.String(), "")
 			if resp.Code != http.StatusOK {
 				t.Fatalf("GET %s: %d %s", tc.name, resp.Code, resp.Body.String())
 			}
@@ -260,8 +260,8 @@ func TestExtensionTokenExposure(t *testing.T) {
 			if got["status"] != tc.wantStatus {
 				t.Fatalf("\nwanted:\nstatus=%s for %s\ngot:\n%v", tc.wantStatus, tc.name, got["status"])
 			}
-			if _, present := got["extension_token"]; present {
-				t.Fatalf("\nwanted:\nextension_token omitted for %s (%s)\ngot:\n%v", tc.name, tc.wantStatus, got["extension_token"])
+			if _, present := got["rig_token"]; present {
+				t.Fatalf("\nwanted:\nextension_token omitted for %s (%s)\ngot:\n%v", tc.name, tc.wantStatus, got["rig_token"])
 			}
 		}
 	})
@@ -281,10 +281,10 @@ func TestExtensionTokenOnExtensionRoutes(t *testing.T) {
 			"hooks.lua":     `return { request = function(req) end }`,
 			"routes.lua":    `return { ping = function() return { ok = true } end }`,
 		})
-		if resp := requestControlAPIBytes(server, http.MethodPost, "/extensions/library", zipV1, map[string]string{"Content-Type": "application/zip"}); resp.Code != http.StatusOK {
+		if resp := requestControlAPIBytes(server, http.MethodPost, "/rigs/library", zipV1, map[string]string{"Content-Type": "application/zip"}); resp.Code != http.StatusOK {
 			t.Fatalf("library install v1: %d %s", resp.Code, resp.Body.String())
 		}
-		installResp := requestControlAPI(server, http.MethodPost, "/extensions", `{"package_id":"tfkr/tokroute"}`)
+		installResp := requestControlAPI(server, http.MethodPost, "/rigs", `{"package_id":"tfkr/tokroute"}`)
 		if installResp.Code != http.StatusOK {
 			t.Fatalf("project install v1: %d %s", installResp.Code, installResp.Body.String())
 		}
@@ -294,7 +294,7 @@ func TestExtensionTokenOnExtensionRoutes(t *testing.T) {
 		}
 		decodeResponse(t, installResp, &installed)
 
-		// While untrusted (token is empty), any X-Marasi-Extension-Token must fail 409 extension_changed
+		// While untrusted (token is empty), any X-Marasi-Rig-Token must fail 409 extension_changed
 		// on GET, approve, and enable.
 		for _, tc := range []struct {
 			name   string
@@ -302,56 +302,56 @@ func TestExtensionTokenOnExtensionRoutes(t *testing.T) {
 			path   string
 			body   string
 		}{
-			{"GET untrusted", http.MethodGet, "/extensions/" + installed.ID.String(), ""},
-			{"approve untrusted", http.MethodPost, "/extensions/" + installed.ID.String() + "/approve", `{}`},
-			{"enable untrusted", http.MethodPost, "/extensions/" + installed.ID.String() + "/enable", `{"enabled":true}`},
+			{"GET untrusted", http.MethodGet, "/rigs/" + installed.ID.String(), ""},
+			{"approve untrusted", http.MethodPost, "/rigs/" + installed.ID.String() + "/approve", `{}`},
+			{"enable untrusted", http.MethodPost, "/rigs/" + installed.ID.String() + "/enable", `{"enabled":true}`},
 		} {
 			for _, hdr := range []string{"", "   ", "deadbeef"} {
 				res := requestControlAPIWithHeaders(server, tc.method, tc.path, tc.body, map[string]string{
-					"X-Marasi-Extension-Token": hdr,
+					"X-Marasi-Rig-Token": hdr,
 				})
 				assertExtensionChanged(t, res)
 			}
 		}
 
-		// Approve without X-Marasi-Extension-Token succeeds unchanged.
+		// Approve without X-Marasi-Rig-Token succeeds unchanged.
 		approveResp := approveInstalledExtension(server, installed.ID.String())
 		if approveResp.Code != http.StatusOK {
 			t.Fatalf("approve: %d %s", approveResp.Code, approveResp.Body.String())
 		}
 		var approved struct {
-			ExtensionToken string `json:"extension_token"`
+			ExtensionToken string `json:"rig_token"`
 		}
 		decodeResponse(t, approveResp, &approved)
 		if approved.ExtensionToken == "" {
 			t.Fatal("\nwanted:\nnon-empty extension_token after approve\ngot:\nempty")
 		}
 		validHeaders := map[string]string{
-			"X-Marasi-Project-Token":   projectToken,
-			"X-Marasi-Extension-Token": approved.ExtensionToken,
+			"X-Marasi-Project-Token": projectToken,
+			"X-Marasi-Rig-Token":     approved.ExtensionToken,
 		}
 
 		// Matching token succeeds on /extensions/{id}/* and legacy /extension/{id}/call.
-		if resp := requestControlAPIWithHeaders(server, http.MethodGet, "/extensions/"+installed.ID.String(), "", validHeaders); resp.Code != http.StatusOK {
-			t.Fatalf("GET /extensions/{id} with matching token: %d %s", resp.Code, resp.Body.String())
+		if resp := requestControlAPIWithHeaders(server, http.MethodGet, "/rigs/"+installed.ID.String(), "", validHeaders); resp.Code != http.StatusOK {
+			t.Fatalf("GET /rigs/{id} with matching token: %d %s", resp.Code, resp.Body.String())
 		}
-		if resp := requestControlAPIWithHeaders(server, http.MethodPost, "/extensions/"+installed.ID.String()+"/fn/ping", `{}`, validHeaders); resp.Code != http.StatusOK {
-			t.Fatalf("POST /extensions/{id}/fn/ping with matching token: %d %s", resp.Code, resp.Body.String())
+		if resp := requestControlAPIWithHeaders(server, http.MethodPost, "/rigs/"+installed.ID.String()+"/fn/ping", `{}`, validHeaders); resp.Code != http.StatusOK {
+			t.Fatalf("POST /rigs/{id}/fn/ping with matching token: %d %s", resp.Code, resp.Body.String())
 		}
 
 		// Mismatched / malformed / empty / duplicate tokens fail 409 extension_changed BEFORE executing work.
 		for _, bad := range []string{"", "   ", "wrong-token", strings.Repeat("0", 64)} {
-			res := requestControlAPIWithHeaders(server, http.MethodPost, "/extensions/"+installed.ID.String()+"/enable", `{"enabled":false}`, map[string]string{
-				"X-Marasi-Project-Token":   projectToken,
-				"X-Marasi-Extension-Token": bad,
+			res := requestControlAPIWithHeaders(server, http.MethodPost, "/rigs/"+installed.ID.String()+"/enable", `{"enabled":false}`, map[string]string{
+				"X-Marasi-Project-Token": projectToken,
+				"X-Marasi-Rig-Token":     bad,
 			})
 			assertExtensionChanged(t, res)
 		}
 
-		// Duplicate X-Marasi-Extension-Token headers must be rejected with 409 extension_changed.
-		dupReq := httptest.NewRequest(http.MethodPost, "/extensions/"+installed.ID.String()+"/enable", strings.NewReader(`{"enabled":false}`))
-		dupReq.Header.Add("X-Marasi-Extension-Token", approved.ExtensionToken)
-		dupReq.Header.Add("X-Marasi-Extension-Token", approved.ExtensionToken)
+		// Duplicate X-Marasi-Rig-Token headers must be rejected with 409 extension_changed.
+		dupReq := httptest.NewRequest(http.MethodPost, "/rigs/"+installed.ID.String()+"/enable", strings.NewReader(`{"enabled":false}`))
+		dupReq.Header.Add("X-Marasi-Rig-Token", approved.ExtensionToken)
+		dupReq.Header.Add("X-Marasi-Rig-Token", approved.ExtensionToken)
 		dupRec := httptest.NewRecorder()
 		server.ServeHTTP(dupRec, dupReq)
 		assertExtensionChanged(t, dupRec)
@@ -362,32 +362,32 @@ func TestExtensionTokenOnExtensionRoutes(t *testing.T) {
 			t.Fatal("\nwanted:\nextension still enabled with live VM after rejected disable requests")
 		}
 
-		// Unknown installation UUID with X-Marasi-Extension-Token fails 409 extension_changed.
+		// Unknown installation UUID with X-Marasi-Rig-Token fails 409 extension_changed.
 		unknownID := uuid.Must(uuid.NewV7())
-		unknownResp := requestControlAPIWithHeaders(server, http.MethodGet, "/extensions/"+unknownID.String(), "", map[string]string{
-			"X-Marasi-Extension-Token": approved.ExtensionToken,
+		unknownResp := requestControlAPIWithHeaders(server, http.MethodGet, "/rigs/"+unknownID.String(), "", map[string]string{
+			"X-Marasi-Rig-Token": approved.ExtensionToken,
 		})
 		assertExtensionChanged(t, unknownResp)
 
 		// Malformed UUID returns 400 bad_request.
-		badIDResp := requestControlAPIWithHeaders(server, http.MethodGet, "/extensions/not-a-uuid", "", map[string]string{
-			"X-Marasi-Extension-Token": approved.ExtensionToken,
+		badIDResp := requestControlAPIWithHeaders(server, http.MethodGet, "/rigs/not-a-uuid", "", map[string]string{
+			"X-Marasi-Rig-Token": approved.ExtensionToken,
 		})
 		if badIDResp.Code != http.StatusBadRequest {
 			t.Fatalf("\nwanted:\n400 bad_request for invalid extension uuid\ngot:\n%d %s", badIDResp.Code, badIDResp.Body.String())
 		}
 
-		// Ordering: stale X-Marasi-Project-Token + stale X-Marasi-Extension-Token -> 409 project_changed FIRST.
-		bothStale := requestControlAPIWithHeaders(server, http.MethodGet, "/extensions/"+installed.ID.String(), "", map[string]string{
-			"X-Marasi-Project-Token":   "stale.99",
-			"X-Marasi-Extension-Token": "stale-ext-token",
+		// Ordering: stale X-Marasi-Project-Token + stale X-Marasi-Rig-Token -> 409 project_changed FIRST.
+		bothStale := requestControlAPIWithHeaders(server, http.MethodGet, "/rigs/"+installed.ID.String(), "", map[string]string{
+			"X-Marasi-Project-Token": "stale.99",
+			"X-Marasi-Rig-Token":     "stale-ext-token",
 		})
 		assertProjectChanged(t, bothStale)
 
-		// Valid X-Marasi-Project-Token + stale X-Marasi-Extension-Token -> 409 extension_changed SECOND.
-		extStaleOnly := requestControlAPIWithHeaders(server, http.MethodGet, "/extensions/"+installed.ID.String(), "", map[string]string{
-			"X-Marasi-Project-Token":   projectToken,
-			"X-Marasi-Extension-Token": "stale-ext-token",
+		// Valid X-Marasi-Project-Token + stale X-Marasi-Rig-Token -> 409 extension_changed SECOND.
+		extStaleOnly := requestControlAPIWithHeaders(server, http.MethodGet, "/rigs/"+installed.ID.String(), "", map[string]string{
+			"X-Marasi-Project-Token": projectToken,
+			"X-Marasi-Rig-Token":     "stale-ext-token",
 		})
 		assertExtensionChanged(t, extStaleOnly)
 	})
@@ -396,7 +396,7 @@ func TestExtensionTokenOnExtensionRoutes(t *testing.T) {
 func TestExtensionTokenOnExtensionDocuments(t *testing.T) {
 	t.Parallel()
 
-	t.Run("should enforce optional X-Marasi-Extension-Token across all /documents/extension/{id}/* and attachment routes and preserve precedence", func(t *testing.T) {
+	t.Run("should enforce optional X-Marasi-Rig-Token across all /documents/rig/{id}/* and attachment routes and preserve precedence", func(t *testing.T) {
 		server, _, _, _ := newProjectOpenServer(t)
 		projectToken := formatProjectToken(server.RunID(), 1)
 
@@ -404,7 +404,7 @@ func TestExtensionTokenOnExtensionDocuments(t *testing.T) {
 			"manifest.json": `{"id":"tfkr/docowner","name":"DocOwner","version":"1.0.0","permissions":["hooks:read"]}`,
 			"index.json":    `{"hooks":[],"routes":{}}`,
 		})
-		installResp := requestControlAPIBytes(server, http.MethodPost, "/extensions", zipV1, map[string]string{"Content-Type": "application/zip"})
+		installResp := requestControlAPIBytes(server, http.MethodPost, "/rigs", zipV1, map[string]string{"Content-Type": "application/zip"})
 		if installResp.Code != http.StatusOK {
 			t.Fatalf("install: %d %s", installResp.Code, installResp.Body.String())
 		}
@@ -418,27 +418,27 @@ func TestExtensionTokenOnExtensionDocuments(t *testing.T) {
 			t.Fatalf("approve: %d %s", approveResp.Code, approveResp.Body.String())
 		}
 		var approved struct {
-			ExtensionToken string `json:"extension_token"`
+			ExtensionToken string `json:"rig_token"`
 		}
 		decodeResponse(t, approveResp, &approved)
 
-		extBase := "/documents/extension/" + installed.ID.String()
+		extBase := "/documents/rig/" + installed.ID.String()
 		validHeaders := map[string]string{
-			"X-Marasi-Project-Token":   projectToken,
-			"X-Marasi-Extension-Token": approved.ExtensionToken,
+			"X-Marasi-Project-Token": projectToken,
+			"X-Marasi-Rig-Token":     approved.ExtensionToken,
 		}
 		staleExtHeaders := map[string]string{
-			"X-Marasi-Project-Token":   projectToken,
-			"X-Marasi-Extension-Token": "stale-token",
+			"X-Marasi-Project-Token": projectToken,
+			"X-Marasi-Rig-Token":     "stale-token",
 		}
 
-		// Omitting X-Marasi-Extension-Token continues working unchanged.
+		// Omitting X-Marasi-Rig-Token continues working unchanged.
 		omittedCreate := requestControlAPI(server, http.MethodPost, extBase, `{"kind":"note","name":"Omitted","body":{"n":1}}`)
 		if omittedCreate.Code != http.StatusOK {
 			t.Fatalf("create without extension token: %d %s", omittedCreate.Code, omittedCreate.Body.String())
 		}
 
-		// Matching X-Marasi-Extension-Token works across document & attachment CRUD.
+		// Matching X-Marasi-Rig-Token works across document & attachment CRUD.
 		createResp := requestControlAPIWithHeaders(server, http.MethodPost, extBase, `{"kind":"note","name":"WithToken","body":{"n":2}}`, validHeaders)
 		if createResp.Code != http.StatusOK {
 			t.Fatalf("create with matching token: %d %s", createResp.Code, createResp.Body.String())
@@ -451,9 +451,9 @@ func TestExtensionTokenOnExtensionDocuments(t *testing.T) {
 		docPath := extBase + "/" + doc.ID.String()
 
 		attCreateHeaders := map[string]string{
-			"Content-Type":             "text/plain",
-			"X-Marasi-Project-Token":   projectToken,
-			"X-Marasi-Extension-Token": approved.ExtensionToken,
+			"Content-Type":           "text/plain",
+			"X-Marasi-Project-Token": projectToken,
+			"X-Marasi-Rig-Token":     approved.ExtensionToken,
 		}
 		attResp := requestControlAPIBytes(server, http.MethodPost, docPath+"/attachments?filename=notes.txt", []byte("hello"), attCreateHeaders)
 		if attResp.Code != http.StatusOK {
@@ -465,7 +465,7 @@ func TestExtensionTokenOnExtensionDocuments(t *testing.T) {
 		decodeResponse(t, attResp, &att)
 		attPath := docPath + "/attachments/" + att.ID.String()
 
-		// Every extension document and attachment endpoint rejects stale X-Marasi-Extension-Token with 409 extension_changed.
+		// Every extension document and attachment endpoint rejects stale X-Marasi-Rig-Token with 409 extension_changed.
 		for _, tc := range []struct {
 			name    string
 			method  string
@@ -482,9 +482,9 @@ func TestExtensionTokenOnExtensionDocuments(t *testing.T) {
 			{"delete", http.MethodDelete, docPath, "", staleExtHeaders},
 			{"attachments list", http.MethodGet, docPath + "/attachments", "", staleExtHeaders},
 			{"attachment create", http.MethodPost, docPath + "/attachments?filename=bad.txt", "blocked", map[string]string{
-				"Content-Type":             "text/plain",
-				"X-Marasi-Project-Token":   projectToken,
-				"X-Marasi-Extension-Token": "stale-token",
+				"Content-Type":           "text/plain",
+				"X-Marasi-Project-Token": projectToken,
+				"X-Marasi-Rig-Token":     "stale-token",
 			}},
 			{"attachment meta", http.MethodGet, attPath, "", staleExtHeaders},
 			{"attachment content", http.MethodGet, attPath + "/content", "", staleExtHeaders},
@@ -499,25 +499,25 @@ func TestExtensionTokenOnExtensionDocuments(t *testing.T) {
 		// Precedence check on PUT with stale If-Match:
 		// 1) Stale project_token + stale extension_token + stale If-Match -> 409 project_changed.
 		p1 := requestControlAPIWithHeaders(server, http.MethodPut, docPath, `{"body":{"n":3}}`, map[string]string{
-			"X-Marasi-Project-Token":   "stale.99",
-			"X-Marasi-Extension-Token": "stale-token",
-			"If-Match":                 `"999"`,
+			"X-Marasi-Project-Token": "stale.99",
+			"X-Marasi-Rig-Token":     "stale-token",
+			"If-Match":               `"999"`,
 		})
 		assertProjectChanged(t, p1)
 
 		// 2) Valid project_token + stale extension_token + stale If-Match -> 409 extension_changed.
 		p2 := requestControlAPIWithHeaders(server, http.MethodPut, docPath, `{"body":{"n":3}}`, map[string]string{
-			"X-Marasi-Project-Token":   projectToken,
-			"X-Marasi-Extension-Token": "stale-token",
-			"If-Match":                 `"999"`,
+			"X-Marasi-Project-Token": projectToken,
+			"X-Marasi-Rig-Token":     "stale-token",
+			"If-Match":               `"999"`,
 		})
 		assertExtensionChanged(t, p2)
 
 		// 3) Valid project_token + valid extension_token + stale If-Match -> 412 revision_conflict.
 		p3 := requestControlAPIWithHeaders(server, http.MethodPut, docPath, `{"body":{"n":3}}`, map[string]string{
-			"X-Marasi-Project-Token":   projectToken,
-			"X-Marasi-Extension-Token": approved.ExtensionToken,
-			"If-Match":                 `"999"`,
+			"X-Marasi-Project-Token": projectToken,
+			"X-Marasi-Rig-Token":     approved.ExtensionToken,
+			"If-Match":               `"999"`,
 		})
 		if p3.Code != http.StatusPreconditionFailed {
 			t.Fatalf("\nwanted:\n412 revision_conflict\ngot:\n%d %s", p3.Code, p3.Body.String())
@@ -532,9 +532,9 @@ func TestExtensionTokenOnExtensionDocuments(t *testing.T) {
 
 		// Valid tokens + matching If-Match updates cleanly, and matching tokens read/delete attachment and document.
 		okUpdate := requestControlAPIWithHeaders(server, http.MethodPut, docPath, `{"body":{"n":3}}`, map[string]string{
-			"X-Marasi-Project-Token":   projectToken,
-			"X-Marasi-Extension-Token": approved.ExtensionToken,
-			"If-Match":                 `"1"`,
+			"X-Marasi-Project-Token": projectToken,
+			"X-Marasi-Rig-Token":     approved.ExtensionToken,
+			"If-Match":               `"1"`,
 		})
 		if okUpdate.Code != http.StatusOK {
 			t.Fatalf("valid update: %d %s", okUpdate.Code, okUpdate.Body.String())
@@ -549,10 +549,10 @@ func TestExtensionTokenOnExtensionDocuments(t *testing.T) {
 			t.Fatalf("valid document delete: %d %s", res.Code, res.Body.String())
 		}
 
-		// Client-owned documents are not extension-scoped and ignore X-Marasi-Extension-Token.
+		// Client-owned documents are not extension-scoped and ignore X-Marasi-Rig-Token.
 		clientResp := requestControlAPIWithHeaders(server, http.MethodPost, "/documents/client/marasi-app", `{"kind":"note","name":"ClientDoc","body":{}}`, staleExtHeaders)
 		if clientResp.Code != http.StatusOK {
-			t.Fatalf("\nwanted:\n200 on client-owned document regardless of X-Marasi-Extension-Token\ngot:\n%d %s", clientResp.Code, clientResp.Body.String())
+			t.Fatalf("\nwanted:\n200 on client-owned document regardless of X-Marasi-Rig-Token\ngot:\n%d %s", clientResp.Code, clientResp.Body.String())
 		}
 	})
 }
@@ -579,10 +579,10 @@ func TestExtensionTokenInvalidationAndPostAdmission(t *testing.T) {
 			"index.json":    `{"hooks":["request"],"routes":{}}`,
 			"hooks.lua":     `return { request = function(req) end }`,
 		})
-		if resp := requestControlAPIBytes(server, http.MethodPost, "/extensions/library", zipV1, map[string]string{"Content-Type": "application/zip"}); resp.Code != http.StatusOK {
+		if resp := requestControlAPIBytes(server, http.MethodPost, "/rigs/library", zipV1, map[string]string{"Content-Type": "application/zip"}); resp.Code != http.StatusOK {
 			t.Fatalf("library install v1: %d %s", resp.Code, resp.Body.String())
 		}
-		installResp := requestControlAPI(server, http.MethodPost, "/extensions", `{"package_id":"tfkr/inv"}`)
+		installResp := requestControlAPI(server, http.MethodPost, "/rigs", `{"package_id":"tfkr/inv"}`)
 		if installResp.Code != http.StatusOK {
 			t.Fatalf("project install v1: %d %s", installResp.Code, installResp.Body.String())
 		}
@@ -592,21 +592,21 @@ func TestExtensionTokenInvalidationAndPostAdmission(t *testing.T) {
 		}
 		decodeResponse(t, installResp, &installed)
 		extID := installed.ID.String()
-		extPath := "/extensions/" + extID
-		docPath := "/documents/extension/" + extID
+		extPath := "/rigs/" + extID
+		docPath := "/documents/rig/" + extID
 
 		approveResp := approveInstalledExtension(server, extID)
 		if approveResp.Code != http.StatusOK {
 			t.Fatalf("approve v1: %d %s", approveResp.Code, approveResp.Body.String())
 		}
 		var approvedV1 struct {
-			ExtensionToken string `json:"extension_token"`
+			ExtensionToken string `json:"rig_token"`
 		}
 		decodeResponse(t, approveResp, &approvedV1)
 		tokV1 := approvedV1.ExtensionToken
-		hdrV1 := map[string]string{"X-Marasi-Extension-Token": tokV1}
+		hdrV1 := map[string]string{"X-Marasi-Rig-Token": tokV1}
 
-		// Sanity: tokV1 works on both /extensions/{id} and /documents/extension/{id}.
+		// Sanity: tokV1 works on both /extensions/{id} and /documents/rig/{id}.
 		if resp := requestControlAPIWithHeaders(server, http.MethodGet, extPath, "", hdrV1); resp.Code != http.StatusOK {
 			t.Fatalf("GET ext with tokV1: %d %s", resp.Code, resp.Body.String())
 		}
@@ -636,10 +636,10 @@ func TestExtensionTokenInvalidationAndPostAdmission(t *testing.T) {
 			"index.json":    `{"hooks":["request"],"routes":{}}`,
 			"hooks.lua":     `return { request = function(req) req:headers():set("X-V", "2") end }`,
 		})
-		if resp := requestControlAPIBytes(server, http.MethodPost, "/extensions/library", zipV2, map[string]string{"Content-Type": "application/zip"}); resp.Code != http.StatusOK {
+		if resp := requestControlAPIBytes(server, http.MethodPost, "/rigs/library", zipV2, map[string]string{"Content-Type": "application/zip"}); resp.Code != http.StatusOK {
 			t.Fatalf("library install v2: %d %s", resp.Code, resp.Body.String())
 		}
-		updResp := requestControlAPI(server, http.MethodPost, "/extensions", `{"package_id":"tfkr/inv","replace":true}`)
+		updResp := requestControlAPI(server, http.MethodPost, "/rigs", `{"package_id":"tfkr/inv","replace":true}`)
 		requireStatus(t, updResp, http.StatusOK)
 		assertExtensionChanged(t, requestControlAPIWithHeaders(server, http.MethodGet, extPath, "", hdrV1))
 		assertExtensionChanged(t, requestControlAPIWithHeaders(server, http.MethodGet, docPath, "", hdrV1))
@@ -651,14 +651,14 @@ func TestExtensionTokenInvalidationAndPostAdmission(t *testing.T) {
 		}
 		var approvedV2 struct {
 			Digest         string `json:"digest"`
-			ExtensionToken string `json:"extension_token"`
+			ExtensionToken string `json:"rig_token"`
 		}
 		decodeResponse(t, approveV2Resp, &approvedV2)
 		tokV2 := approvedV2.ExtensionToken
 		if tokV2 == "" || tokV2 == tokV1 {
 			t.Fatalf("\nwanted:\ndistinct non-empty tokV2\ngot:\ntokV1=%q tokV2=%q", tokV1, tokV2)
 		}
-		hdrV2 := map[string]string{"X-Marasi-Extension-Token": tokV2}
+		hdrV2 := map[string]string{"X-Marasi-Rig-Token": tokV2}
 		assertExtensionChanged(t, requestControlAPIWithHeaders(server, http.MethodGet, extPath, "", hdrV1))
 		assertExtensionChanged(t, requestControlAPIWithHeaders(server, http.MethodGet, docPath, "", hdrV1))
 		if resp := requestControlAPIWithHeaders(server, http.MethodGet, docPath, "", hdrV2); resp.Code != http.StatusOK {
@@ -667,19 +667,19 @@ func TestExtensionTokenInvalidationAndPostAdmission(t *testing.T) {
 
 		// 3) Trust revocation immediately invalidates tokV2 and emits extension.updated without extension_token.
 		reader := connectServiceEvents(t, server)
-		revokeResp := requestControlAPI(server, http.MethodDelete, "/extensions/trust/"+approvedV2.Digest, "")
+		revokeResp := requestControlAPI(server, http.MethodDelete, "/rigs/trust/"+approvedV2.Digest, "")
 		if revokeResp.Code != http.StatusOK {
 			t.Fatalf("revoke trust: %d %s", revokeResp.Code, revokeResp.Body.String())
 		}
 		revokedEv := nextHTTPServiceEvent(t, reader)
-		if revokedEv.name != "extension.updated" {
+		if revokedEv.name != "rig.updated" {
 			t.Fatalf("\nwanted:\nextension.updated on revoke\ngot:\n%s %s", revokedEv.name, revokedEv.data)
 		}
 		var revokedPayload map[string]any
 		if err := json.Unmarshal([]byte(revokedEv.data), &revokedPayload); err != nil {
 			t.Fatalf("decoding revoke event: %v", err)
 		}
-		if _, present := revokedPayload["extension_token"]; present {
+		if _, present := revokedPayload["rig_token"]; present {
 			t.Fatalf("\nwanted:\nextension_token omitted in revoke SSE event\ngot:\n%v", revokedPayload)
 		}
 		assertExtensionChanged(t, requestControlAPIWithHeaders(server, http.MethodGet, extPath, "", hdrV2))
@@ -699,7 +699,7 @@ func TestExtensionTokenInvalidationAndPostAdmission(t *testing.T) {
 		enableResp := requestControlAPI(server, http.MethodPost, extPath+"/enable", `{"enabled":true}`)
 		requireStatus(t, enableResp, http.StatusOK)
 		var enabled struct {
-			ExtensionToken string `json:"extension_token"`
+			ExtensionToken string `json:"rig_token"`
 		}
 		decodeResponse(t, enableResp, &enabled)
 		tokV2Subset := enabled.ExtensionToken
@@ -708,26 +708,26 @@ func TestExtensionTokenInvalidationAndPostAdmission(t *testing.T) {
 			t.Fatalf("\nwanted:\nchanged token %q for changed permissions\ngot:\n%q", wantSubset, tokV2Subset)
 		}
 		assertExtensionChanged(t, requestControlAPIWithHeaders(server, http.MethodGet, extPath, "", hdrV2))
-		if resp := requestControlAPIWithHeaders(server, http.MethodGet, extPath, "", map[string]string{"X-Marasi-Extension-Token": tokV2Subset}); resp.Code != http.StatusOK {
+		if resp := requestControlAPIWithHeaders(server, http.MethodGet, extPath, "", map[string]string{"X-Marasi-Rig-Token": tokV2Subset}); resp.Code != http.StatusOK {
 			t.Fatalf("GET ext with new permission token: %d %s", resp.Code, resp.Body.String())
 		}
 
 		// 5) Removed legacy DELETE /extension/{id} returns 404,
-		// while DELETE /extensions/{id} immediately invalidates the token.
-		legacyDelResp := requestControlAPIWithHeaders(server, http.MethodDelete, "/extension/"+extID, "", map[string]string{"X-Marasi-Extension-Token": tokV2Subset})
+		// while DELETE /rigs/{id} immediately invalidates the token.
+		legacyDelResp := requestControlAPIWithHeaders(server, http.MethodDelete, "/extension/"+extID, "", map[string]string{"X-Marasi-Rig-Token": tokV2Subset})
 		if legacyDelResp.Code != http.StatusNotFound {
 			t.Fatalf("\nwanted:\n404 on removed legacy DELETE /extension/{id}\ngot:\n%d %s", legacyDelResp.Code, legacyDelResp.Body.String())
 		}
 
-		delResp := requestControlAPIWithHeaders(server, http.MethodDelete, "/extensions/"+extID, "", map[string]string{"X-Marasi-Extension-Token": tokV2Subset})
+		delResp := requestControlAPIWithHeaders(server, http.MethodDelete, "/rigs/"+extID, "", map[string]string{"X-Marasi-Rig-Token": tokV2Subset})
 		if delResp.Code != http.StatusOK {
 			t.Fatalf("uninstall extension: %d %s", delResp.Code, delResp.Body.String())
 		}
-		assertExtensionChanged(t, requestControlAPIWithHeaders(server, http.MethodGet, extPath, "", map[string]string{"X-Marasi-Extension-Token": tokV2Subset}))
-		assertExtensionChanged(t, requestControlAPIWithHeaders(server, http.MethodGet, docPath, "", map[string]string{"X-Marasi-Extension-Token": tokV2Subset}))
+		assertExtensionChanged(t, requestControlAPIWithHeaders(server, http.MethodGet, extPath, "", map[string]string{"X-Marasi-Rig-Token": tokV2Subset}))
+		assertExtensionChanged(t, requestControlAPIWithHeaders(server, http.MethodGet, docPath, "", map[string]string{"X-Marasi-Rig-Token": tokV2Subset}))
 	})
 
-	t.Run("should validate X-Marasi-Extension-Token post-admission across a concurrent project switch", func(t *testing.T) {
+	t.Run("should validate X-Marasi-Rig-Token post-admission across a concurrent project switch", func(t *testing.T) {
 		server, lifecycle, dir, _ := newProjectOpenServer(t)
 		projectToken1 := formatProjectToken(server.RunID(), 1)
 
@@ -735,7 +735,7 @@ func TestExtensionTokenInvalidationAndPostAdmission(t *testing.T) {
 			"manifest.json": `{"id":"tfkr/race","name":"Race","version":"1.0.0"}`,
 			"index.json":    `{"hooks":[],"routes":{}}`,
 		})
-		installResp := requestControlAPIBytes(server, http.MethodPost, "/extensions", zipV1, map[string]string{"Content-Type": "application/zip"})
+		installResp := requestControlAPIBytes(server, http.MethodPost, "/rigs", zipV1, map[string]string{"Content-Type": "application/zip"})
 		if installResp.Code != http.StatusOK {
 			t.Fatalf("install: %d %s", installResp.Code, installResp.Body.String())
 		}
@@ -748,7 +748,7 @@ func TestExtensionTokenInvalidationAndPostAdmission(t *testing.T) {
 			t.Fatalf("approve: %d %s", approveResp.Code, approveResp.Body.String())
 		}
 		var approved struct {
-			ExtensionToken string `json:"extension_token"`
+			ExtensionToken string `json:"rig_token"`
 		}
 		decodeResponse(t, approveResp, &approved)
 
@@ -769,23 +769,23 @@ func TestExtensionTokenInvalidationAndPostAdmission(t *testing.T) {
 		// Request 1: carries old project token + old extension token -> must wait and fail 409 project_changed FIRST.
 		resBoth := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
-			resBoth <- requestControlAPIWithHeaders(server, http.MethodPost, "/documents/extension/"+installed.ID.String(), `{"kind":"note","name":"R1","body":{}}`, map[string]string{
-				"X-Marasi-Project-Token":   projectToken1,
-				"X-Marasi-Extension-Token": approved.ExtensionToken,
+			resBoth <- requestControlAPIWithHeaders(server, http.MethodPost, "/documents/rig/"+installed.ID.String(), `{"kind":"note","name":"R1","body":{}}`, map[string]string{
+				"X-Marasi-Project-Token": projectToken1,
+				"X-Marasi-Rig-Token":     approved.ExtensionToken,
 			})
 		}()
 		// Request 2: carries only old extension token -> must wait and fail post-admission with 409 extension_changed.
 		resExtOnly := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
-			resExtOnly <- requestControlAPIWithHeaders(server, http.MethodPost, "/documents/extension/"+installed.ID.String(), `{"kind":"note","name":"R2","body":{}}`, map[string]string{
-				"X-Marasi-Extension-Token": approved.ExtensionToken,
+			resExtOnly <- requestControlAPIWithHeaders(server, http.MethodPost, "/documents/rig/"+installed.ID.String(), `{"kind":"note","name":"R2","body":{}}`, map[string]string{
+				"X-Marasi-Rig-Token": approved.ExtensionToken,
 			})
 		}()
 		// Request 3: extension route carrying only old extension token -> must wait and fail post-admission with 409 extension_changed.
 		resExtRoute := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
-			resExtRoute <- requestControlAPIWithHeaders(server, http.MethodGet, "/extensions/"+installed.ID.String(), "", map[string]string{
-				"X-Marasi-Extension-Token": approved.ExtensionToken,
+			resExtRoute <- requestControlAPIWithHeaders(server, http.MethodGet, "/rigs/"+installed.ID.String(), "", map[string]string{
+				"X-Marasi-Rig-Token": approved.ExtensionToken,
 			})
 		}()
 
@@ -813,13 +813,13 @@ func TestExtensionTokenInvalidationAndPostAdmission(t *testing.T) {
 		assertExtensionChanged(t, <-resExtRoute)
 	})
 
-	t.Run("should allow X-Marasi-Extension-Token in CORS preflight for extension and document routes", func(t *testing.T) {
+	t.Run("should allow X-Marasi-Rig-Token in CORS preflight for extension and document routes", func(t *testing.T) {
 		server, _, _, _ := newProjectOpenServer(t)
 		_, _, address := startTestControlAddress(t, server)
 
 		for _, path := range []string{
-			"/extensions/" + uuid.NewString(),
-			"/documents/extension/" + uuid.NewString(),
+			"/rigs/" + uuid.NewString(),
+			"/documents/rig/" + uuid.NewString(),
 		} {
 			req, err := http.NewRequest(http.MethodOptions, "http://"+address+path, nil)
 			if err != nil {
@@ -827,7 +827,7 @@ func TestExtensionTokenInvalidationAndPostAdmission(t *testing.T) {
 			}
 			req.Header.Set("Origin", "http://localhost:5173")
 			req.Header.Set("Access-Control-Request-Method", http.MethodPost)
-			req.Header.Set("Access-Control-Request-Headers", "X-Marasi-Project-Token, X-Marasi-Extension-Token, If-Match")
+			req.Header.Set("Access-Control-Request-Headers", "X-Marasi-Project-Token, X-Marasi-Rig-Token, If-Match")
 			res, err := http.DefaultClient.Do(req)
 			if err != nil {
 				t.Fatal(err)
@@ -837,8 +837,8 @@ func TestExtensionTokenInvalidationAndPostAdmission(t *testing.T) {
 				t.Fatalf("\nwanted:\n204 on preflight %s\ngot:\n%d", path, res.StatusCode)
 			}
 			allowed := res.Header.Get("Access-Control-Allow-Headers")
-			if !strings.Contains(allowed, "X-Marasi-Extension-Token") || !strings.Contains(allowed, "X-Marasi-Project-Token") {
-				t.Fatalf("\nwanted:\nX-Marasi-Project-Token and X-Marasi-Extension-Token allowed\ngot:\n%q", allowed)
+			if !strings.Contains(allowed, "X-Marasi-Rig-Token") || !strings.Contains(allowed, "X-Marasi-Project-Token") {
+				t.Fatalf("\nwanted:\nX-Marasi-Project-Token and X-Marasi-Rig-Token allowed\ngot:\n%q", allowed)
 			}
 		}
 	})

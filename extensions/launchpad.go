@@ -570,7 +570,7 @@ func RegisterLaunchpadType(extension *Runtime, proxy ProxyService) {
 		{
 			Name:             "launch",
 			Signature:        "(launchpad_id: string, opts: {raw: string, scheme?: string, use_https?: boolean, mode?: string, target?: table, read_timeout_ms?: integer}) -> table",
-			Summary:          "Launches a raw request from a launchpad through the proxy, tagging the pair with this extension's identity. Requires both launchpad:write and network.",
+			Summary:          "Launches a raw request from a launchpad through the proxy, tagging the pair with this rig's identity. Requires both launchpad:write and network.",
 			VM:               VMRoutes,
 			Permission:       domain.PermissionLaunchpadWrite,
 			ExtraPermissions: []domain.ExtensionPermission{domain.PermissionNetwork},
@@ -722,7 +722,7 @@ func RegisterLaunchpadType(extension *Runtime, proxy ProxyService) {
 		},
 	}
 
-	RegisterType(extension, "launchpad", "Routes-VM-only plain-table access to Launchpads, entries, and extension-tagged launches, from marasi:launchpad().", methods, func(l *lua.State) int {
+	RegisterType(extension, "launchpad", "Routes-VM-only plain-table access to Launchpads, entries, and rig-tagged launches, from marasi:launchpad().", methods, func(l *lua.State) int {
 		_ = lua.CheckUserData(l, 1, "launchpad").(*launchpadHandle)
 		l.PushString("ExtensionLaunchpad")
 		return 1

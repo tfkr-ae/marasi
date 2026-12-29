@@ -54,7 +54,7 @@ func TestDocumentListMetadataAndFiltering(t *testing.T) {
 		// Create documents under other owners (must never leak into marasi-app).
 		_ = createTestDocument(t, server, "client/other-app", `{"kind":"drawing","name":"Other","body":{}}`)
 		extID := uuid.New()
-		extDoc := createTestDocument(t, server, "extension/"+strings.ToUpper(extID.String()), `{"kind":"drawing","name":"Ext","body":{"e":1}}`)
+		extDoc := createTestDocument(t, server, "rig/"+strings.ToUpper(extID.String()), `{"kind":"drawing","name":"Ext","body":{"e":1}}`)
 
 		// Default list returns metadata only (no body key), ordered newest-updated first: C, B, A.
 		res := requestControlAPI(server, http.MethodGet, "/documents/client/marasi-app", "")
@@ -139,7 +139,7 @@ func TestDocumentListMetadataAndFiltering(t *testing.T) {
 		assertControlAPIResponse(t, emptyKind, http.StatusOK, "{\"items\":[],\"next_cursor\":null}\n")
 
 		// Extension owner list normalizes uppercase UUID and returns only its document.
-		extRes := requestControlAPI(server, http.MethodGet, "/documents/extension/"+strings.ToUpper(extID.String()), "")
+		extRes := requestControlAPI(server, http.MethodGet, "/documents/rig/"+strings.ToUpper(extID.String()), "")
 		if extRes.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", extRes.Code, extRes.Body)
 		}
@@ -338,7 +338,7 @@ func TestDocumentListCursorPaginationAndValidation(t *testing.T) {
 			{"malformed query escape", "/documents/client/marasi-app?limit=%ZZ"},
 			{"unknown owner type", "/documents/user/alice"},
 			{"invalid client owner", "/documents/client/Marasi-App"},
-			{"invalid extension owner", "/documents/extension/not-a-uuid"},
+			{"invalid extension owner", "/documents/rig/not-a-uuid"},
 		} {
 			res := requestControlAPI(server, http.MethodGet, tc.path, "")
 			if res.Code != http.StatusBadRequest || res.Body.String() != "{\"error\":\"bad_request\"}\n" {
@@ -576,7 +576,7 @@ func TestDocumentBatchGet(t *testing.T) {
 		docC := createTestDocument(t, server, "client/marasi-app", `{"kind":"drawing","name":"C","body":null}`)
 		otherClientDoc := createTestDocument(t, server, "client/other-app", `{"kind":"drawing","name":"Other","body":{"secret":true}}`)
 		extOwner := uuid.New()
-		extDoc := createTestDocument(t, server, "extension/"+extOwner.String(), `{"kind":"notes","name":"Ext","body":{"ext":true}}`)
+		extDoc := createTestDocument(t, server, "rig/"+extOwner.String(), `{"kind":"notes","name":"Ext","body":{"ext":true}}`)
 		missingID := uuid.New()
 
 		// Empty ids returns empty items array.
@@ -618,7 +618,7 @@ func TestDocumentBatchGet(t *testing.T) {
 
 		// Extension owner normalizes uppercase path UUID and returns only its own document.
 		extPayload, _ := json.Marshal(map[string][]string{"ids": {docA.ID.String(), extDoc.ID.String()}})
-		extRes := requestControlAPI(server, http.MethodPost, "/documents/extension/"+strings.ToUpper(extOwner.String())+"/batch-get", string(extPayload))
+		extRes := requestControlAPI(server, http.MethodPost, "/documents/rig/"+strings.ToUpper(extOwner.String())+"/batch-get", string(extPayload))
 		if extRes.Code != http.StatusOK {
 			t.Fatalf("extension batch-get:\nwanted:\n200\ngot:\n%d %s", extRes.Code, extRes.Body)
 		}
@@ -725,7 +725,7 @@ func TestDocumentBatchGet(t *testing.T) {
 			{"trailing JSON", "/documents/client/marasi-app/batch-get", `{"ids":[]}{}`},
 			{"invalid JSON", "/documents/client/marasi-app/batch-get", `{"ids":[`},
 			{"invalid owner type", "/documents/user/alice/batch-get", `{"ids":[]}`},
-			{"invalid extension owner", "/documents/extension/bad/batch-get", `{"ids":[]}`},
+			{"invalid extension owner", "/documents/rig/bad/batch-get", `{"ids":[]}`},
 		} {
 			res := requestControlAPI(server, http.MethodPost, tc.path, tc.body)
 			if res.Code != http.StatusBadRequest || res.Body.String() != "{\"error\":\"bad_request\"}\n" {

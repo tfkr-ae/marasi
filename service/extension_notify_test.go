@@ -18,13 +18,13 @@ func TestExtensionNotifyEvent(t *testing.T) {
 		"index.json":    `{"hooks":[],"routes":{"send":{}}}`,
 		"routes.lua":    `return { send = function(input) marasi:emit(input.event, input.payload) return { ok = true } end }`,
 	})
-	for _, want := range []string{"extension.added", "extension.updated"} {
+	for _, want := range []string{"rig.added", "rig.updated"} {
 		if got := nextHTTPServiceEvent(t, reader); got.name != want {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%s", want, got.name)
 		}
 	}
 	send := func(body string) (int, string) {
-		response := requestControlAPI(server, http.MethodPost, "/extensions/"+ext.ID.String()+"/fn/send", body)
+		response := requestControlAPI(server, http.MethodPost, "/rigs/"+ext.ID.String()+"/fn/send", body)
 		return response.Code, response.Body.String()
 	}
 	nextExtensionEvent := func(t *testing.T) (name string, payload any) {
@@ -38,7 +38,7 @@ func TestExtensionNotifyEvent(t *testing.T) {
 		if err := json.Unmarshal(got.data, &event); err != nil {
 			t.Fatal(err)
 		}
-		if got.name != "extension.event" || event.PackageID != "tfkr/notifier" {
+		if got.name != "rig.event" || event.PackageID != "tfkr/notifier" {
 			t.Fatalf("\nwanted:\nextension.event from tfkr/notifier\ngot:\n%s %s", got.name, got.data)
 		}
 		return event.Event, event.Payload
@@ -71,7 +71,7 @@ func TestExtensionNotifyEvent(t *testing.T) {
 				t.Errorf("%s\nwanted:\n400 notify needs a message\ngot:\n%d %s", payload, code, body)
 			}
 			// The error reaches the log, and no notification comes before it.
-			if got := nextHTTPServiceEvent(t, reader); got.name == "extension.event" {
+			if got := nextHTTPServiceEvent(t, reader); got.name == "rig.event" {
 				t.Errorf("%s\nwanted:\nno notification\ngot:\n%s", payload, got.data)
 			}
 		}

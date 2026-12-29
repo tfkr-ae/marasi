@@ -38,7 +38,7 @@ func TestExtensionLibraryAddInstalled(t *testing.T) {
 	}
 	installArchive := func(t *testing.T, server *Server, archive []byte) installation {
 		t.Helper()
-		resp := requestControlAPIBytes(server, http.MethodPost, "/extensions", archive, map[string]string{"Content-Type": "application/zip"})
+		resp := requestControlAPIBytes(server, http.MethodPost, "/rigs", archive, map[string]string{"Content-Type": "application/zip"})
 		requireStatus(t, resp, http.StatusOK)
 		var installed installation
 		decodeResponse(t, resp, &installed)
@@ -46,7 +46,7 @@ func TestExtensionLibraryAddInstalled(t *testing.T) {
 	}
 	getInstallation := func(t *testing.T, server *Server, id uuid.UUID) installation {
 		t.Helper()
-		resp := requestControlAPI(server, http.MethodGet, "/extensions/"+id.String(), "")
+		resp := requestControlAPI(server, http.MethodGet, "/rigs/"+id.String(), "")
 		requireStatus(t, resp, http.StatusOK)
 		var got installation
 		decodeResponse(t, resp, &got)
@@ -57,13 +57,13 @@ func TestExtensionLibraryAddInstalled(t *testing.T) {
 		for name, value := range headers {
 			all[name] = value
 		}
-		return requestControlAPIWithHeaders(server, http.MethodPost, "/extensions/library", fmt.Sprintf(`{"installation_id":%q}`, id), all)
+		return requestControlAPIWithHeaders(server, http.MethodPost, "/rigs/library", fmt.Sprintf(`{"installation_id":%q}`, id), all)
 	}
 
 	t.Run("should copy an installation's package without its documents or secrets", func(t *testing.T) {
 		server, lifecycle, configDir, _ := newProjectOpenServer(t)
 		installed := installArchive(t, server, buildExtensionZip(t, toolkitPackageFiles("1.0.0")))
-		requireStatus(t, requestControlAPI(server, http.MethodPost, "/documents/extension/"+installed.ID.String(), `{"kind":"note","name":"client-data","body":{"v":1}}`), http.StatusOK)
+		requireStatus(t, requestControlAPI(server, http.MethodPost, "/documents/rig/"+installed.ID.String(), `{"kind":"note","name":"client-data","body":{"v":1}}`), http.StatusOK)
 
 		if resp := addInstalled(server, installed.ID, nil); resp.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", resp.Code, resp.Body.String())
@@ -97,7 +97,7 @@ func TestExtensionLibraryAddInstalled(t *testing.T) {
 		if err := lifecycle.Open(context.Background(), canonicalProjectPath(t, filepath.Join(configDir, "other.marasi"))); err != nil {
 			t.Fatal(err)
 		}
-		resp := requestControlAPI(server, http.MethodPost, "/extensions", `{"package_id":"tfkr/toolkit"}`)
+		resp := requestControlAPI(server, http.MethodPost, "/rigs", `{"package_id":"tfkr/toolkit"}`)
 		requireStatus(t, resp, http.StatusOK)
 		var copied extensionInstallationDetail
 		decodeResponse(t, resp, &copied)
@@ -113,7 +113,7 @@ func TestExtensionLibraryAddInstalled(t *testing.T) {
 			t.Fatalf("\nwanted:\ndiffers_from_library=false with no library copy\ngot:\n%+v", got)
 		}
 		for _, version := range []string{"1.0.0", "3.0.0"} {
-			resp := requestControlAPIBytes(server, http.MethodPost, "/extensions/library", buildExtensionZip(t, toolkitPackageFiles(version)), nil)
+			resp := requestControlAPIBytes(server, http.MethodPost, "/rigs/library", buildExtensionZip(t, toolkitPackageFiles(version)), nil)
 			requireStatus(t, resp, http.StatusOK)
 			var entry localstore.LibraryPackage
 			decodeResponse(t, resp, &entry)
@@ -139,12 +139,12 @@ func TestExtensionLibraryAddInstalled(t *testing.T) {
 		if resp := addInstalled(server, installed.ID, nil); resp.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", resp.Code, resp.Body.String())
 		}
-		requireStatus(t, requestControlAPI(server, http.MethodDelete, "/extensions/library/tfkr/toolkit", ""), http.StatusOK)
+		requireStatus(t, requestControlAPI(server, http.MethodDelete, "/rigs/library/tfkr/toolkit", ""), http.StatusOK)
 		got := getInstallation(t, server, installed.ID)
 		if got.Status != domain.ExtensionStatusEnabled || got.Digest != installed.Digest || got.LibraryDigest != "" {
 			t.Fatalf("\nwanted:\nenabled with digest %s and no library copy\ngot:\n%+v", installed.Digest, got)
 		}
-		resp := requestControlAPI(server, http.MethodPost, "/extensions/"+installed.ID.String()+"/fn/ping", `{}`)
+		resp := requestControlAPI(server, http.MethodPost, "/rigs/"+installed.ID.String()+"/fn/ping", `{}`)
 		if resp.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\nroute still answers\ngot:\n%d %s", resp.Code, resp.Body.String())
 		}
@@ -156,20 +156,20 @@ func TestExtensionLibraryAddInstalled(t *testing.T) {
 
 		assertControlAPIError(t, addInstalled(server, uuid.Must(uuid.NewV7()), nil), http.StatusNotFound, "not_found")
 		assertControlRefusal(t, addInstalled(server, installed.ID, map[string]string{"X-Marasi-Project-Token": "stale:1"}), http.StatusConflict, "project_changed")
-		assertControlRefusal(t, addInstalled(server, installed.ID, map[string]string{extensionTokenHeader: "stale"}), http.StatusConflict, "extension_changed")
+		assertControlRefusal(t, addInstalled(server, installed.ID, map[string]string{extensionTokenHeader: "stale"}), http.StatusConflict, "rig_changed")
 		for _, request := range []string{
 			`{}`,
 			`{"installation_id":"nope"}`,
 			fmt.Sprintf(`{"installation_id":%q,"path":"/tmp/x"}`, installed.ID),
 		} {
-			resp := requestControlAPIWithHeaders(server, http.MethodPost, "/extensions/library", request, map[string]string{"Content-Type": "application/json"})
+			resp := requestControlAPIWithHeaders(server, http.MethodPost, "/rigs/library", request, map[string]string{"Content-Type": "application/json"})
 			assertControlAPIError(t, resp, http.StatusBadRequest, "bad_request")
 		}
 
-		requireStatus(t, requestControlAPI(server, http.MethodDelete, "/extensions/"+installed.ID.String(), ""), http.StatusOK)
-		assertControlAPIError(t, addInstalled(server, installed.ID, nil), http.StatusConflict, "extension_removed")
+		requireStatus(t, requestControlAPI(server, http.MethodDelete, "/rigs/"+installed.ID.String(), ""), http.StatusOK)
+		assertControlAPIError(t, addInstalled(server, installed.ID, nil), http.StatusConflict, "rig_removed")
 
-		if resp := requestControlAPI(server, http.MethodGet, "/extensions/library", ""); resp.Body.String() != "{\"items\":[]}\n" {
+		if resp := requestControlAPI(server, http.MethodGet, "/rigs/library", ""); resp.Body.String() != "{\"items\":[]}\n" {
 			t.Fatalf("\nwanted:\nan empty library\ngot:\n%s", resp.Body.String())
 		}
 	})

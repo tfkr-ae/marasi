@@ -17,5 +17,5 @@ var actionShapes = []Entry{
 // reservedEvents documents the event names of marasi:emit that Marasi gives a
 // meaning.
 var reservedEvents = []Entry{
-	{Name: domain.ExtensionEventNotify, Signature: "(payload: {message: string, open?: open})", Summary: `Sent with marasi:emit("notify", payload) for a client to show as a notification. message is required, and a payload without one raises an error. For open, see marasi extension api actions; one in another form is left out, as is any other field. Live-only and rate limited like any extension event.`, VM: VMBoth, Effect: EffectEmit},
+	{Name: domain.ExtensionEventNotify, Signature: "(payload: {message: string, open?: open})", Summary: `Sent with marasi:emit("notify", payload) for a client to show as a notification. message is required, and a payload without one raises an error. For open, see marasi rig api actions; one in another form is left out, as is any other field. Live-only and rate limited like any rig event.`, VM: VMBoth, Effect: EffectEmit},
 }

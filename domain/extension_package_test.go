@@ -84,10 +84,10 @@ func TestComputePackageDigest(t *testing.T) {
 		}
 
 		// Independent computation straight from the specification:
-		// "marasi-ext-v1\n" followed by sorted UTF-8 POSIX paths with
+		// "marasi-rig-v1\n" followed by sorted UTF-8 POSIX paths with
 		// uint64_be(len(path)) || path || uint64_be(len(content)) || content.
 		h := sha256.New()
-		h.Write([]byte("marasi-ext-v1\n"))
+		h.Write([]byte("marasi-rig-v1\n"))
 		writeEntry := func(p string, b []byte) {
 			var lenBuf [8]byte
 			binary.BigEndian.PutUint64(lenBuf[:], uint64(len(p)))
@@ -592,9 +592,9 @@ func TestComputeExtensionToken(t *testing.T) {
 		}
 
 		// Independent computation from spec:
-		// sha256("marasi-ext-token-v1\n" || digest || "\n" || sorted_granted_permissions)
+		// sha256("marasi-rig-token-v1\n" || digest || "\n" || sorted_granted_permissions)
 		h := sha256.New()
-		h.Write([]byte("marasi-ext-token-v1\n"))
+		h.Write([]byte("marasi-rig-token-v1\n"))
 		h.Write([]byte(digest))
 		h.Write([]byte("\n"))
 		h.Write([]byte("hooks:read,network,traffic:read"))
@@ -617,7 +617,7 @@ func TestComputeExtensionToken(t *testing.T) {
 
 		// Empty vs nil permissions match identically.
 		hEmpty := sha256.New()
-		hEmpty.Write([]byte("marasi-ext-token-v1\n"))
+		hEmpty.Write([]byte("marasi-rig-token-v1\n"))
 		hEmpty.Write([]byte(digest))
 		hEmpty.Write([]byte("\n"))
 		wantEmpty := hex.EncodeToString(hEmpty.Sum(nil))

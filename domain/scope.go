@@ -38,9 +38,8 @@ const (
 	// ScopeOwnedByGlobal is a project's copy of a global scope rule; its
 	// OwnerID is the global's id.
 	ScopeOwnedByGlobal ScopeOwner = "global"
-	// ScopeOwnedByExtension is a rule an extension added; its OwnerID is
-	// the extension's id.
-	ScopeOwnedByExtension ScopeOwner = "extension"
+	// ScopeOwnedByExtension is a rule a rig added; its OwnerID is the rig's id.
+	ScopeOwnedByExtension ScopeOwner = "rig"
 )
 
 // ScopeRule is a stored scope rule (GLOSSARY). Each pattern is a Go regular

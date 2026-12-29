@@ -26,7 +26,7 @@ type extLifecycleDetailDTO struct {
 	TrustReason        domain.ExtensionTrustReason          `json:"trust_reason"`
 	Enabled            bool                                 `json:"enabled"`
 	Digest             string                               `json:"digest"`
-	ExtensionToken     string                               `json:"extension_token"`
+	ExtensionToken     string                               `json:"rig_token"`
 	Manifest           *domain.ExtensionManifest            `json:"manifest"`
 	Index              *domain.ExtensionIndex               `json:"index"`
 	ImportedData       *domain.ExtensionImportedDataSummary `json:"imported_data"`
@@ -46,16 +46,16 @@ func openRawProjectSQLite(t *testing.T, projectPath string) *sqlx.DB {
 func installAndApproveTestPackage(t *testing.T, server *Server, files map[string]string) extLifecycleDetailDTO {
 	t.Helper()
 	archive := buildExtensionZip(t, files)
-	instResp := requestControlAPIBytes(server, http.MethodPost, "/extensions", archive, map[string]string{"Content-Type": "application/zip"})
+	instResp := requestControlAPIBytes(server, http.MethodPost, "/rigs", archive, map[string]string{"Content-Type": "application/zip"})
 	if instResp.Code != http.StatusOK {
-		t.Fatalf("POST /extensions: %d %s", instResp.Code, instResp.Body.String())
+		t.Fatalf("POST /rigs: %d %s", instResp.Code, instResp.Body.String())
 	}
 	var installed extLifecycleDetailDTO
 	decodeResponse(t, instResp, &installed)
 
 	appResp := approveInstalledExtension(server, installed.ID.String())
 	if appResp.Code != http.StatusOK {
-		t.Fatalf("POST /extensions/{id}/approve: %d %s", appResp.Code, appResp.Body.String())
+		t.Fatalf("POST /rigs/{id}/approve: %d %s", appResp.Code, appResp.Body.String())
 	}
 	var approved extLifecycleDetailDTO
 	decodeResponse(t, appResp, &approved)
@@ -75,7 +75,7 @@ func TestExtensionDataFingerprintTamperingCloneAndSwap(t *testing.T) {
 		})
 
 		// Create a document and an attachment through the control API.
-		docResp := requestControlAPI(server, http.MethodPost, "/documents/extension/"+ext.ID.String(), `{"kind":"config","name":"target","body":{"url":"https://safe.example"}}`)
+		docResp := requestControlAPI(server, http.MethodPost, "/documents/rig/"+ext.ID.String(), `{"kind":"config","name":"target","body":{"url":"https://safe.example"}}`)
 		if docResp.Code != http.StatusOK {
 			t.Fatalf("creating document: %d %s", docResp.Code, docResp.Body.String())
 		}
@@ -83,7 +83,7 @@ func TestExtensionDataFingerprintTamperingCloneAndSwap(t *testing.T) {
 		decodeResponse(t, docResp, &createdDoc)
 
 		attResp := requestControlAPIBytes(server, http.MethodPost,
-			"/documents/extension/"+ext.ID.String()+"/"+createdDoc.ID.String()+"/attachments?filename=cert.pem",
+			"/documents/rig/"+ext.ID.String()+"/"+createdDoc.ID.String()+"/attachments?filename=cert.pem",
 			[]byte("SAFE-CERT"),
 			map[string]string{"Content-Type": "application/octet-stream"},
 		)
@@ -118,9 +118,9 @@ func TestExtensionDataFingerprintTamperingCloneAndSwap(t *testing.T) {
 		if rt == nil || rt.HasVM() {
 			t.Fatalf("\nwanted:\nzero VM after out-of-band document tampering\ngot:\nrt=%v hasVM=%v", rt != nil, rt != nil && rt.HasVM())
 		}
-		getResp := requestControlAPI(server, http.MethodGet, "/extensions/"+ext.ID.String(), "")
+		getResp := requestControlAPI(server, http.MethodGet, "/rigs/"+ext.ID.String(), "")
 		if getResp.Code != http.StatusOK {
-			t.Fatalf("GET /extensions/{id}: %d %s", getResp.Code, getResp.Body.String())
+			t.Fatalf("GET /rigs/{id}: %d %s", getResp.Code, getResp.Body.String())
 		}
 		var detail extLifecycleDetailDTO
 		decodeResponse(t, getResp, &detail)
@@ -129,7 +129,7 @@ func TestExtensionDataFingerprintTamperingCloneAndSwap(t *testing.T) {
 		}
 
 		// Enabling while imported_data_changed must be refused.
-		if enResp := requestControlAPI(server, http.MethodPost, "/extensions/"+ext.ID.String()+"/enable", `{"enabled":true}`); enResp.Code != http.StatusConflict {
+		if enResp := requestControlAPI(server, http.MethodPost, "/rigs/"+ext.ID.String()+"/enable", `{"enabled":true}`); enResp.Code != http.StatusConflict {
 			t.Fatalf("\nwanted:\n409 when enabling imported_data_changed extension\ngot:\n%d %s", enResp.Code, enResp.Body.String())
 		}
 
@@ -150,7 +150,7 @@ func TestExtensionDataFingerprintTamperingCloneAndSwap(t *testing.T) {
 		if rt := findExtensionRuntime(lifecycle.proxy, ext.ID); rt == nil || rt.HasVM() {
 			t.Fatal("\nwanted:\nzero VM after out-of-band attachment byte tampering")
 		}
-		getResp = requestControlAPI(server, http.MethodGet, "/extensions/"+ext.ID.String(), "")
+		getResp = requestControlAPI(server, http.MethodGet, "/rigs/"+ext.ID.String(), "")
 		decodeResponse(t, getResp, &detail)
 		if detail.Status != domain.ExtensionStatusUntrusted || detail.TrustReason != domain.TrustReasonImportedDataChanged {
 			t.Fatalf("\nwanted:\nimported_data_changed after attachment tamper\ngot:\n%+v", detail)
@@ -165,7 +165,7 @@ func TestExtensionDataFingerprintTamperingCloneAndSwap(t *testing.T) {
 			"index.json":    `{"hooks":["request"],"routes":{}}`,
 			"hooks.lua":     `return { request = function(req) end }`,
 		})
-		if resp := requestControlAPI(server, http.MethodPost, "/documents/extension/"+ext.ID.String(), `{"kind":"note","name":"n1","body":{"ok":true}}`); resp.Code != http.StatusOK {
+		if resp := requestControlAPI(server, http.MethodPost, "/documents/rig/"+ext.ID.String(), `{"kind":"note","name":"n1","body":{"ok":true}}`); resp.Code != http.StatusOK {
 			t.Fatalf("creating doc: %d %s", resp.Code, resp.Body.String())
 		}
 		requireStatus(t, approveInstalledExtension(server, ext.ID.String()), http.StatusOK)
@@ -187,7 +187,7 @@ func TestExtensionDataFingerprintTamperingCloneAndSwap(t *testing.T) {
 		if rt := findExtensionRuntime(lifecycle.proxy, ext.ID); rt == nil || rt.HasVM() {
 			t.Fatal("\nwanted:\nzero VM on exported project at new path")
 		}
-		getResp := requestControlAPI(server, http.MethodGet, "/extensions/"+ext.ID.String(), "")
+		getResp := requestControlAPI(server, http.MethodGet, "/rigs/"+ext.ID.String(), "")
 		var detail extLifecycleDetailDTO
 		decodeResponse(t, getResp, &detail)
 		if detail.Status != domain.ExtensionStatusUntrusted || detail.TrustReason != domain.TrustReasonUnactivatedProject {
@@ -196,7 +196,7 @@ func TestExtensionDataFingerprintTamperingCloneAndSwap(t *testing.T) {
 
 		// Modify the exported copy out-of-band, then overwrite the original path (path swap with poisoned data).
 		rawDB := openRawProjectSQLite(t, exportedPath)
-		if _, err := rawDB.Exec(`UPDATE documents SET body = '{"ok":false,"poison":true}' WHERE owner_type = 'extension' AND owner_id = ?`, ext.ID.String()); err != nil {
+		if _, err := rawDB.Exec(`UPDATE documents SET body = '{"ok":false,"poison":true}' WHERE owner_type = 'rig' AND owner_id = ?`, ext.ID.String()); err != nil {
 			t.Fatalf("poisoning exported copy: %v", err)
 		}
 		_ = rawDB.Close()
@@ -223,7 +223,7 @@ func TestExtensionDataFingerprintTamperingCloneAndSwap(t *testing.T) {
 		if rt := findExtensionRuntime(lifecycle.proxy, ext.ID); rt == nil || rt.HasVM() {
 			t.Fatal("\nwanted:\nzero VM after path swap with modified data")
 		}
-		getResp = requestControlAPI(server, http.MethodGet, "/extensions/"+ext.ID.String(), "")
+		getResp = requestControlAPI(server, http.MethodGet, "/rigs/"+ext.ID.String(), "")
 		decodeResponse(t, getResp, &detail)
 		if detail.Status != domain.ExtensionStatusUntrusted || detail.TrustReason != domain.TrustReasonImportedDataChanged {
 			t.Fatalf("\nwanted:\nimported_data_changed after path swap\ngot:\n%+v", detail)
@@ -245,7 +245,7 @@ func TestExtensionDataFingerprintTamperingCloneAndSwap(t *testing.T) {
 		if rt := findExtensionRuntime(lifecycle.proxy, ext.ID); rt == nil || rt.HasVM() {
 			t.Fatal("\nwanted:\nzero VM on duplicated project")
 		}
-		getCloned := requestControlAPI(server, http.MethodGet, "/extensions/"+ext.ID.String(), "")
+		getCloned := requestControlAPI(server, http.MethodGet, "/rigs/"+ext.ID.String(), "")
 		decodeResponse(t, getCloned, &detail)
 		if detail.Status != domain.ExtensionStatusUntrusted || detail.TrustReason != domain.TrustReasonUnactivatedProject {
 			t.Fatalf("\nwanted:\nunactivated_project on duplicated project\ngot:\n%+v", detail)
@@ -272,7 +272,7 @@ func TestExtensionDataFingerprintAutoRefresh(t *testing.T) {
 			if rt == nil || !rt.HasVM() {
 				t.Fatalf("%s:\nwanted:\nenabled with live VM after reopen\ngot:\nrt=%v hasVM=%v", label, rt != nil, rt != nil && rt.HasVM())
 			}
-			getResp := requestControlAPI(server, http.MethodGet, "/extensions/"+extID.String(), "")
+			getResp := requestControlAPI(server, http.MethodGet, "/rigs/"+extID.String(), "")
 			var detail extLifecycleDetailDTO
 			decodeResponse(t, getResp, &detail)
 			if detail.Status != domain.ExtensionStatusEnabled || detail.TrustReason != "" {
@@ -287,7 +287,7 @@ func TestExtensionDataFingerprintAutoRefresh(t *testing.T) {
 		})
 
 		// 1. Create document -> reopen stays enabled.
-		docResp := requestControlAPI(server, http.MethodPost, "/documents/extension/"+ext.ID.String(), `{"kind":"state","name":"s1","body":{"step":1}}`)
+		docResp := requestControlAPI(server, http.MethodPost, "/documents/rig/"+ext.ID.String(), `{"kind":"state","name":"s1","body":{"step":1}}`)
 		if docResp.Code != http.StatusOK {
 			t.Fatalf("create doc: %d %s", docResp.Code, docResp.Body.String())
 		}
@@ -296,14 +296,14 @@ func TestExtensionDataFingerprintAutoRefresh(t *testing.T) {
 		reopenAndAssertEnabled("after create document", ext.ID)
 
 		// 2. Update document -> reopen stays enabled.
-		updResp := requestControlAPI(server, http.MethodPut, "/documents/extension/"+ext.ID.String()+"/"+doc.ID.String(), `{"body":{"step":2}}`)
+		updResp := requestControlAPI(server, http.MethodPut, "/documents/rig/"+ext.ID.String()+"/"+doc.ID.String(), `{"body":{"step":2}}`)
 		if updResp.Code != http.StatusOK {
 			t.Fatalf("update doc: %d %s", updResp.Code, updResp.Body.String())
 		}
 		reopenAndAssertEnabled("after update document", ext.ID)
 
 		// 3. Rename document -> reopen stays enabled.
-		renResp := requestControlAPI(server, http.MethodPost, "/documents/extension/"+ext.ID.String()+"/"+doc.ID.String()+"/rename", `{"name":"s1-renamed"}`)
+		renResp := requestControlAPI(server, http.MethodPost, "/documents/rig/"+ext.ID.String()+"/"+doc.ID.String()+"/rename", `{"name":"s1-renamed"}`)
 		if renResp.Code != http.StatusOK {
 			t.Fatalf("rename doc: %d %s", renResp.Code, renResp.Body.String())
 		}
@@ -311,7 +311,7 @@ func TestExtensionDataFingerprintAutoRefresh(t *testing.T) {
 
 		// 4. Create attachment -> reopen stays enabled.
 		attResp := requestControlAPIBytes(server, http.MethodPost,
-			"/documents/extension/"+ext.ID.String()+"/"+doc.ID.String()+"/attachments?filename=blob.bin",
+			"/documents/rig/"+ext.ID.String()+"/"+doc.ID.String()+"/attachments?filename=blob.bin",
 			[]byte("hello-blob"),
 			map[string]string{"Content-Type": "application/octet-stream"},
 		)
@@ -323,21 +323,21 @@ func TestExtensionDataFingerprintAutoRefresh(t *testing.T) {
 		reopenAndAssertEnabled("after create attachment", ext.ID)
 
 		// 5. Delete attachment -> reopen stays enabled.
-		delAttResp := requestControlAPI(server, http.MethodDelete, "/documents/extension/"+ext.ID.String()+"/"+doc.ID.String()+"/attachments/"+att.ID.String(), "")
+		delAttResp := requestControlAPI(server, http.MethodDelete, "/documents/rig/"+ext.ID.String()+"/"+doc.ID.String()+"/attachments/"+att.ID.String(), "")
 		if delAttResp.Code != http.StatusOK {
 			t.Fatalf("delete attachment: %d %s", delAttResp.Code, delAttResp.Body.String())
 		}
 		reopenAndAssertEnabled("after delete attachment", ext.ID)
 
 		// 6. Delete document -> reopen stays enabled.
-		delDocResp := requestControlAPI(server, http.MethodDelete, "/documents/extension/"+ext.ID.String()+"/"+doc.ID.String(), "")
+		delDocResp := requestControlAPI(server, http.MethodDelete, "/documents/rig/"+ext.ID.String()+"/"+doc.ID.String(), "")
 		if delDocResp.Code != http.StatusOK {
 			t.Fatalf("delete document: %d %s", delDocResp.Code, delDocResp.Body.String())
 		}
 		reopenAndAssertEnabled("after delete document", ext.ID)
 
 		// 7. Create document via Lua marasi:documents():create -> reopen stays enabled.
-		callResp := requestControlAPI(server, http.MethodPost, "/extensions/"+ext.ID.String()+"/fn/save_doc", `{}`)
+		callResp := requestControlAPI(server, http.MethodPost, "/rigs/"+ext.ID.String()+"/fn/save_doc", `{}`)
 		if callResp.Code != http.StatusOK {
 			t.Fatalf("call Lua save_doc: %d %s", callResp.Code, callResp.Body.String())
 		}
@@ -352,17 +352,17 @@ func TestExtensionDataFingerprintAutoRefresh(t *testing.T) {
 		untrustedZip := buildExtensionZip(t, map[string]string{
 			"manifest.json": `{"id":"tfkr/unapproved","name":"Unapproved","version":"1.0.0"}`,
 		})
-		instResp := requestControlAPIBytes(server, http.MethodPost, "/extensions", untrustedZip, map[string]string{"Content-Type": "application/zip"})
+		instResp := requestControlAPIBytes(server, http.MethodPost, "/rigs", untrustedZip, map[string]string{"Content-Type": "application/zip"})
 		if instResp.Code != http.StatusOK {
 			t.Fatalf("install unapproved: %d %s", instResp.Code, instResp.Body.String())
 		}
 		var unapproved extLifecycleDetailDTO
 		decodeResponse(t, instResp, &unapproved)
 
-		if docResp := requestControlAPI(server, http.MethodPost, "/documents/extension/"+unapproved.ID.String(), `{"kind":"note","name":"x","body":{"a":1}}`); docResp.Code != http.StatusOK {
+		if docResp := requestControlAPI(server, http.MethodPost, "/documents/rig/"+unapproved.ID.String(), `{"kind":"note","name":"x","body":{"a":1}}`); docResp.Code != http.StatusOK {
 			t.Fatalf("writing doc to unapproved: %d %s", docResp.Code, docResp.Body.String())
 		}
-		getUnapproved := requestControlAPI(server, http.MethodGet, "/extensions/"+unapproved.ID.String(), "")
+		getUnapproved := requestControlAPI(server, http.MethodGet, "/rigs/"+unapproved.ID.String(), "")
 		decodeResponse(t, getUnapproved, &unapproved)
 		if unapproved.Status != domain.ExtensionStatusUntrusted || unapproved.TrustReason != domain.TrustReasonUntrustedDigest {
 			t.Fatalf("\nwanted:\nstill untrusted_digest after document write\ngot:\n%+v", unapproved)
@@ -374,7 +374,7 @@ func TestExtensionDataFingerprintAutoRefresh(t *testing.T) {
 			"index.json":    `{"hooks":["request"],"routes":{}}`,
 			"hooks.lua":     `return { request = function(req) end }`,
 		})
-		if docResp := requestControlAPI(server, http.MethodPost, "/documents/extension/"+ext.ID.String(), `{"kind":"cfg","name":"c1","body":{"safe":true}}`); docResp.Code != http.StatusOK {
+		if docResp := requestControlAPI(server, http.MethodPost, "/documents/rig/"+ext.ID.String(), `{"kind":"cfg","name":"c1","body":{"safe":true}}`); docResp.Code != http.StatusOK {
 			t.Fatalf("creating safe doc: %d %s", docResp.Code, docResp.Body.String())
 		}
 
@@ -383,7 +383,7 @@ func TestExtensionDataFingerprintAutoRefresh(t *testing.T) {
 			t.Fatal(err)
 		}
 		rawDB := openRawProjectSQLite(t, current)
-		if _, err := rawDB.Exec(`UPDATE documents SET body = '{"safe":false}' WHERE owner_type = 'extension' AND owner_id = ?`, ext.ID.String()); err != nil {
+		if _, err := rawDB.Exec(`UPDATE documents SET body = '{"safe":false}' WHERE owner_type = 'rig' AND owner_id = ?`, ext.ID.String()); err != nil {
 			t.Fatal(err)
 		}
 		_ = rawDB.Close()
@@ -393,7 +393,7 @@ func TestExtensionDataFingerprintAutoRefresh(t *testing.T) {
 		}
 
 		// Unrelated local document write while extension is imported_data_changed.
-		if docResp := requestControlAPI(server, http.MethodPost, "/documents/extension/"+ext.ID.String(), `{"kind":"cfg","name":"c2","body":{"more":1}}`); docResp.Code != http.StatusOK {
+		if docResp := requestControlAPI(server, http.MethodPost, "/documents/rig/"+ext.ID.String(), `{"kind":"cfg","name":"c2","body":{"more":1}}`); docResp.Code != http.StatusOK {
 			t.Fatalf("writing second doc while imported_data_changed: %d %s", docResp.Code, docResp.Body.String())
 		}
 
@@ -407,7 +407,7 @@ func TestExtensionDataFingerprintAutoRefresh(t *testing.T) {
 		if rt := findExtensionRuntime(lifecycle.proxy, ext.ID); rt == nil || rt.HasVM() {
 			t.Fatal("\nwanted:\nzero VM — unrelated write must never silently seal tampered fingerprint")
 		}
-		getTampered := requestControlAPI(server, http.MethodGet, "/extensions/"+ext.ID.String(), "")
+		getTampered := requestControlAPI(server, http.MethodGet, "/rigs/"+ext.ID.String(), "")
 		var detail extLifecycleDetailDTO
 		decodeResponse(t, getTampered, &detail)
 		if detail.Status != domain.ExtensionStatusUntrusted || detail.TrustReason != domain.TrustReasonImportedDataChanged {
@@ -428,8 +428,8 @@ func TestExtensionImportedDataSummary(t *testing.T) {
 			"hooks.lua":     `return { request = function(req) end }`,
 		})
 
-		// When enabled, GET /extensions/{id} must omit imported_data.
-		enabledResp := requestControlAPI(server, http.MethodGet, "/extensions/"+ext.ID.String(), "")
+		// When enabled, GET /rigs/{id} must omit imported_data.
+		enabledResp := requestControlAPI(server, http.MethodGet, "/rigs/"+ext.ID.String(), "")
 		var enabledDetail extLifecycleDetailDTO
 		decodeResponse(t, enabledResp, &enabledDetail)
 		if enabledDetail.ImportedData != nil {
@@ -438,7 +438,7 @@ func TestExtensionImportedDataSummary(t *testing.T) {
 
 		// Create 2 documents of distinct kinds + 1 attachment.
 		body1 := `{"secret_marker":"do-not-inline-in-summary"}`
-		doc1Resp := requestControlAPI(server, http.MethodPost, "/documents/extension/"+ext.ID.String(), `{"kind":"zeta","name":"z1","body":`+body1+`}`)
+		doc1Resp := requestControlAPI(server, http.MethodPost, "/documents/rig/"+ext.ID.String(), `{"kind":"zeta","name":"z1","body":`+body1+`}`)
 		if doc1Resp.Code != http.StatusOK {
 			t.Fatalf("create doc1: %d %s", doc1Resp.Code, doc1Resp.Body.String())
 		}
@@ -446,13 +446,13 @@ func TestExtensionImportedDataSummary(t *testing.T) {
 		decodeResponse(t, doc1Resp, &doc1)
 
 		body2 := `{"n":2}`
-		doc2Resp := requestControlAPI(server, http.MethodPost, "/documents/extension/"+ext.ID.String(), `{"kind":"alpha","name":"a1","body":`+body2+`}`)
+		doc2Resp := requestControlAPI(server, http.MethodPost, "/documents/rig/"+ext.ID.String(), `{"kind":"alpha","name":"a1","body":`+body2+`}`)
 		if doc2Resp.Code != http.StatusOK {
 			t.Fatalf("create doc2: %d %s", doc2Resp.Code, doc2Resp.Body.String())
 		}
 		attPayload := []byte("0123456789") // 10 bytes
 		if attResp := requestControlAPIBytes(server, http.MethodPost,
-			"/documents/extension/"+ext.ID.String()+"/"+doc1.ID.String()+"/attachments?filename=a.bin",
+			"/documents/rig/"+ext.ID.String()+"/"+doc1.ID.String()+"/attachments?filename=a.bin",
 			attPayload,
 			map[string]string{"Content-Type": "application/octet-stream"},
 		); attResp.Code != http.StatusOK {
@@ -472,9 +472,9 @@ func TestExtensionImportedDataSummary(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		getResp := requestControlAPI(server, http.MethodGet, "/extensions/"+ext.ID.String(), "")
+		getResp := requestControlAPI(server, http.MethodGet, "/rigs/"+ext.ID.String(), "")
 		if getResp.Code != http.StatusOK {
-			t.Fatalf("GET /extensions/{id}: %d %s", getResp.Code, getResp.Body.String())
+			t.Fatalf("GET /rigs/{id}: %d %s", getResp.Code, getResp.Body.String())
 		}
 		if bytes.Contains(getResp.Body.Bytes(), []byte("do-not-inline-in-summary")) {
 			t.Fatalf("\nwanted:\nmetadata-only imported_data (no document body content)\ngot:\n%s", getResp.Body.String())
@@ -494,22 +494,22 @@ func TestExtensionImportedDataSummary(t *testing.T) {
 			t.Fatalf("\nwanted:\nimported_data={count:2 bytes:%d kinds:[alpha zeta]}\ngot:\n%+v", wantBytes, detail.ImportedData)
 		}
 
-		// Caller can inspect full document content via /documents/extension/{id}/{doc_id} while unactivated.
-		docRead := requestControlAPI(server, http.MethodGet, "/documents/extension/"+ext.ID.String()+"/"+doc1.ID.String(), "")
+		// Caller can inspect full document content via /documents/rig/{id}/{doc_id} while unactivated.
+		docRead := requestControlAPI(server, http.MethodGet, "/documents/rig/"+ext.ID.String()+"/"+doc1.ID.String(), "")
 		if docRead.Code != http.StatusOK || !bytes.Contains(docRead.Body.Bytes(), []byte("do-not-inline-in-summary")) {
-			t.Fatalf("\nwanted:\nfull document readable via /documents/extension/{id}/{doc_id}\ngot:\n%d %s", docRead.Code, docRead.Body.String())
+			t.Fatalf("\nwanted:\nfull document readable via /documents/rig/{id}/{doc_id}\ngot:\n%d %s", docRead.Code, docRead.Body.String())
 		}
 
 		// Also verify imported_data is present on imported_data_changed.
 		rawDB := openRawProjectSQLite(t, current)
-		if _, err := rawDB.Exec(`UPDATE documents SET body = '{"n":99}' WHERE owner_type = 'extension' AND owner_id = ? AND name = 'a1'`, ext.ID.String()); err != nil {
+		if _, err := rawDB.Exec(`UPDATE documents SET body = '{"n":99}' WHERE owner_type = 'rig' AND owner_id = ? AND name = 'a1'`, ext.ID.String()); err != nil {
 			t.Fatal(err)
 		}
 		_ = rawDB.Close()
 		if err := lifecycle.Open(context.Background(), current); err != nil {
 			t.Fatal(err)
 		}
-		changedResp := requestControlAPI(server, http.MethodGet, "/extensions/"+ext.ID.String(), "")
+		changedResp := requestControlAPI(server, http.MethodGet, "/rigs/"+ext.ID.String(), "")
 		var changedDetail extLifecycleDetailDTO
 		decodeResponse(t, changedResp, &changedDetail)
 		if changedDetail.Status != domain.ExtensionStatusUntrusted || changedDetail.TrustReason != domain.TrustReasonImportedDataChanged {
@@ -524,7 +524,7 @@ func TestExtensionImportedDataSummary(t *testing.T) {
 func TestExtensionDormantUninstall(t *testing.T) {
 	t.Parallel()
 
-	t.Run("should default DELETE /extensions/{id} to delete_data=false marking row dormant while stripping files, code, scope rules, VM, and activation and preserving documents", func(t *testing.T) {
+	t.Run("should default DELETE /rigs/{id} to delete_data=false marking row dormant while stripping files, code, scope rules, VM, and activation and preserving documents", func(t *testing.T) {
 		server, lifecycle, configDir, current := newProjectOpenServer(t)
 
 		ext := installAndApproveTestPackage(t, server, map[string]string{
@@ -534,7 +534,7 @@ func TestExtensionDormantUninstall(t *testing.T) {
 			"lib/util.lua":  `return {}`,
 			"assets/app.js": `console.log("hi");`,
 		})
-		if addRuleResp := requestControlAPI(server, http.MethodPost, "/extensions/"+ext.ID.String()+"/fn/add_rule", `{}`); addRuleResp.Code != http.StatusOK {
+		if addRuleResp := requestControlAPI(server, http.MethodPost, "/rigs/"+ext.ID.String()+"/fn/add_rule", `{}`); addRuleResp.Code != http.StatusOK {
 			t.Fatalf("add_rule: %d %s", addRuleResp.Code, addRuleResp.Body.String())
 		}
 
@@ -549,14 +549,14 @@ func TestExtensionDormantUninstall(t *testing.T) {
 		}
 
 		// Create a document and attachment owned by ext.
-		docResp := requestControlAPI(server, http.MethodPost, "/documents/extension/"+ext.ID.String(), `{"kind":"finding_note","name":"keep-doc","body":{"note":"important"}}`)
+		docResp := requestControlAPI(server, http.MethodPost, "/documents/rig/"+ext.ID.String(), `{"kind":"finding_note","name":"keep-doc","body":{"note":"important"}}`)
 		if docResp.Code != http.StatusOK {
 			t.Fatalf("create doc: %d %s", docResp.Code, docResp.Body.String())
 		}
 		var doc domain.Document
 		decodeResponse(t, docResp, &doc)
 		if attResp := requestControlAPIBytes(server, http.MethodPost,
-			"/documents/extension/"+ext.ID.String()+"/"+doc.ID.String()+"/attachments?filename=proof.txt",
+			"/documents/rig/"+ext.ID.String()+"/"+doc.ID.String()+"/attachments?filename=proof.txt",
 			[]byte("proof-data"),
 			map[string]string{"Content-Type": "text/plain"},
 		); attResp.Code != http.StatusOK {
@@ -564,17 +564,17 @@ func TestExtensionDormantUninstall(t *testing.T) {
 		}
 
 		// Reject invalid delete_data query value.
-		if badResp := requestControlAPI(server, http.MethodDelete, "/extensions/"+ext.ID.String()+"?delete_data=maybe", ""); badResp.Code != http.StatusBadRequest {
+		if badResp := requestControlAPI(server, http.MethodDelete, "/rigs/"+ext.ID.String()+"?delete_data=maybe", ""); badResp.Code != http.StatusBadRequest {
 			t.Fatalf("\nwanted:\n400 on invalid delete_data\ngot:\n%d %s", badResp.Code, badResp.Body.String())
 		}
 
 		// Subscribe to SSE before uninstalling.
 		reader := connectServiceEvents(t, server)
 
-		// Default DELETE /extensions/{id} (delete_data=false).
-		delResp := requestControlAPI(server, http.MethodDelete, "/extensions/"+ext.ID.String(), "")
+		// Default DELETE /rigs/{id} (delete_data=false).
+		delResp := requestControlAPI(server, http.MethodDelete, "/rigs/"+ext.ID.String(), "")
 		if delResp.Code != http.StatusOK {
-			t.Fatalf("DELETE /extensions/{id}: %d %s", delResp.Code, delResp.Body.String())
+			t.Fatalf("DELETE /rigs/{id}: %d %s", delResp.Code, delResp.Body.String())
 		}
 		var removed extLifecycleDetailDTO
 		decodeResponse(t, delResp, &removed)
@@ -585,7 +585,7 @@ func TestExtensionDormantUninstall(t *testing.T) {
 		// Deleting owned scope rules emits scope.updated, followed by extension.removed.
 		ev1 := nextHTTPServiceEvent(t, reader)
 		ev2 := nextHTTPServiceEvent(t, reader)
-		if ev1.name != "scope.updated" || ev2.name != "extension.removed" {
+		if ev1.name != "scope.updated" || ev2.name != "rig.removed" {
 			t.Fatalf("\nwanted:\nscope.updated then extension.removed events\ngot:\n%s then %s", ev1.name, ev2.name)
 		}
 
@@ -628,14 +628,14 @@ func TestExtensionDormantUninstall(t *testing.T) {
 		}
 
 		// Owned documents & attachments remain intact and visible!
-		docsResp := requestControlAPI(server, http.MethodGet, "/documents/extension/"+ext.ID.String(), "")
+		docsResp := requestControlAPI(server, http.MethodGet, "/documents/rig/"+ext.ID.String(), "")
 		var docs domain.DocumentListPage
 		decodeResponse(t, docsResp, &docs)
 		if len(docs.Items) != 1 || docs.Items[0].Name != "keep-doc" || docs.Items[0].AttachmentCount != 1 {
 			t.Fatalf("\nwanted:\npreserved document with 1 attachment\ngot:\n%+v", docs.Items)
 		}
 
-		// GET /extensions and GET /extensions/{id} show dormant row cleanly (even after reopen!).
+		// GET /rigs and GET /rigs/{id} show dormant row cleanly (even after reopen!).
 		other := canonicalProjectPath(t, filepath.Join(configDir, "other-dormant.marasi"))
 		if err := lifecycle.Open(context.Background(), other); err != nil {
 			t.Fatal(err)
@@ -643,7 +643,7 @@ func TestExtensionDormantUninstall(t *testing.T) {
 		if err := lifecycle.Open(context.Background(), current); err != nil {
 			t.Fatal(err)
 		}
-		getResp := requestControlAPI(server, http.MethodGet, "/extensions/"+ext.ID.String(), "")
+		getResp := requestControlAPI(server, http.MethodGet, "/rigs/"+ext.ID.String(), "")
 		if getResp.Code != http.StatusOK {
 			t.Fatalf("GET dormant /extensions/{id}: %d %s", getResp.Code, getResp.Body.String())
 		}
@@ -652,13 +652,13 @@ func TestExtensionDormantUninstall(t *testing.T) {
 		if detail.State != domain.ExtensionStateRemoved || detail.Status != domain.ExtensionStatusRemoved || detail.Manifest != nil || detail.Index != nil || detail.DiffersFromLibrary {
 			t.Fatalf("\nwanted:\nclean dormant detail after reopen\ngot:\n%+v", detail)
 		}
-		listResp := requestControlAPI(server, http.MethodGet, "/extensions", "")
+		listResp := requestControlAPI(server, http.MethodGet, "/rigs", "")
 		if listResp.Code != http.StatusOK || !bytes.Contains(listResp.Body.Bytes(), []byte(ext.ID.String())) {
-			t.Fatalf("\nwanted:\ndormant row present in GET /extensions\ngot:\n%d %s", listResp.Code, listResp.Body.String())
+			t.Fatalf("\nwanted:\ndormant row present in GET /rigs\ngot:\n%d %s", listResp.Code, listResp.Body.String())
 		}
 
 		// Repeating delete_data=false on an already-dormant row returns 409 extension_removed.
-		repeatResp := requestControlAPI(server, http.MethodDelete, "/extensions/"+ext.ID.String()+"?delete_data=false", "")
+		repeatResp := requestControlAPI(server, http.MethodDelete, "/rigs/"+ext.ID.String()+"?delete_data=false", "")
 		if repeatResp.Code != http.StatusConflict {
 			t.Fatalf("\nwanted:\n409 on repeat dormant delete\ngot:\n%d %s", repeatResp.Code, repeatResp.Body.String())
 		}
@@ -677,12 +677,12 @@ func TestExtensionFreshReinstallAndReattachFrom(t *testing.T) {
 			"hooks.lua":     `return { request = function(req) end }`,
 			"lib/a.lua":     `return 1`,
 		})
-		if libResp := requestControlAPIBytes(server, http.MethodPost, "/extensions/library", pkgZip, map[string]string{"Content-Type": "application/zip"}); libResp.Code != http.StatusOK {
+		if libResp := requestControlAPIBytes(server, http.MethodPost, "/rigs/library", pkgZip, map[string]string{"Content-Type": "application/zip"}); libResp.Code != http.StatusOK {
 			t.Fatalf("library install: %d %s", libResp.Code, libResp.Body.String())
 		}
 
 		// Install #1 from library and approve it so its digest is already trusted.
-		inst1Resp := requestControlAPI(server, http.MethodPost, "/extensions", `{"package_id":"tfkr/reattach"}`)
+		inst1Resp := requestControlAPI(server, http.MethodPost, "/rigs", `{"package_id":"tfkr/reattach"}`)
 		if inst1Resp.Code != http.StatusOK {
 			t.Fatalf("install #1: %d %s", inst1Resp.Code, inst1Resp.Body.String())
 		}
@@ -691,17 +691,17 @@ func TestExtensionFreshReinstallAndReattachFrom(t *testing.T) {
 		requireStatus(t, approveInstalledExtension(server, ext1.ID.String()), http.StatusOK)
 
 		// Create a preserved Document on installation #1.
-		if docResp := requestControlAPI(server, http.MethodPost, "/documents/extension/"+ext1.ID.String(), `{"kind":"history","name":"saved-work","body":{"items":[1,2,3]}}`); docResp.Code != http.StatusOK {
+		if docResp := requestControlAPI(server, http.MethodPost, "/documents/rig/"+ext1.ID.String(), `{"kind":"history","name":"saved-work","body":{"items":[1,2,3]}}`); docResp.Code != http.StatusOK {
 			t.Fatalf("create doc #1: %d %s", docResp.Code, docResp.Body.String())
 		}
 
 		// Dormant uninstall #1 (default delete_data=false).
-		if delResp := requestControlAPI(server, http.MethodDelete, "/extensions/"+ext1.ID.String(), ""); delResp.Code != http.StatusOK {
+		if delResp := requestControlAPI(server, http.MethodDelete, "/rigs/"+ext1.ID.String(), ""); delResp.Code != http.StatusOK {
 			t.Fatalf("dormant delete #1: %d %s", delResp.Code, delResp.Body.String())
 		}
 
 		// 1. Fresh reinstall alongside dormant #1 must succeed with a brand-new UUID and zero collision!
-		freshResp := requestControlAPI(server, http.MethodPost, "/extensions", `{"package_id":"tfkr/reattach"}`)
+		freshResp := requestControlAPI(server, http.MethodPost, "/rigs", `{"package_id":"tfkr/reattach"}`)
 		if freshResp.Code != http.StatusOK {
 			t.Fatalf("fresh reinstall alongside dormant row: %d %s", freshResp.Code, freshResp.Body.String())
 		}
@@ -712,13 +712,13 @@ func TestExtensionFreshReinstallAndReattachFrom(t *testing.T) {
 		}
 
 		// Attempting reattach_from while fresh active installation already exists must fail 409 extension_already_installed.
-		conflictReattach := requestControlAPI(server, http.MethodPost, "/extensions", `{"package_id":"tfkr/reattach","reattach_from":"`+ext1.ID.String()+`"}`)
+		conflictReattach := requestControlAPI(server, http.MethodPost, "/rigs", `{"package_id":"tfkr/reattach","reattach_from":"`+ext1.ID.String()+`"}`)
 		if conflictReattach.Code != http.StatusConflict {
 			t.Fatalf("\nwanted:\n409 when active installation already exists\ngot:\n%d %s", conflictReattach.Code, conflictReattach.Body.String())
 		}
 
 		// Attempting reattach_from targeting an active (non-dormant) row must fail 409.
-		nonDormantReattach := requestControlAPI(server, http.MethodPost, "/extensions", `{"package_id":"tfkr/reattach","reattach_from":"`+fresh.ID.String()+`"}`)
+		nonDormantReattach := requestControlAPI(server, http.MethodPost, "/rigs", `{"package_id":"tfkr/reattach","reattach_from":"`+fresh.ID.String()+`"}`)
 		if nonDormantReattach.Code != http.StatusConflict {
 			t.Fatalf("\nwanted:\n409 when reattach_from targets active row\ngot:\n%d %s", nonDormantReattach.Code, nonDormantReattach.Body.String())
 		}
@@ -727,27 +727,27 @@ func TestExtensionFreshReinstallAndReattachFrom(t *testing.T) {
 		otherZip := buildExtensionZip(t, map[string]string{
 			"manifest.json": `{"id":"tfkr/other-pkg","name":"Other","version":"1.0.0"}`,
 		})
-		mismatchResp := requestControlAPIBytes(server, http.MethodPost, "/extensions?reattach_from="+ext1.ID.String(), otherZip, map[string]string{"Content-Type": "application/zip"})
+		mismatchResp := requestControlAPIBytes(server, http.MethodPost, "/rigs?reattach_from="+ext1.ID.String(), otherZip, map[string]string{"Content-Type": "application/zip"})
 		if mismatchResp.Code != http.StatusConflict {
 			t.Fatalf("\nwanted:\n409 on package_id mismatch for reattach_from\ngot:\n%d %s", mismatchResp.Code, mismatchResp.Body.String())
 		}
 
 		// Dormant uninstall fresh installation so we can reattach ext1 cleanly.
-		if delFresh := requestControlAPI(server, http.MethodDelete, "/extensions/"+fresh.ID.String(), ""); delFresh.Code != http.StatusOK {
+		if delFresh := requestControlAPI(server, http.MethodDelete, "/rigs/"+fresh.ID.String(), ""); delFresh.Code != http.StatusOK {
 			t.Fatalf("dormant delete fresh: %d %s", delFresh.Code, delFresh.Body.String())
 		}
 
 		// Bad/missing reattach_from UUIDs.
-		if badUUID := requestControlAPI(server, http.MethodPost, "/extensions", `{"package_id":"tfkr/reattach","reattach_from":"not-a-uuid"}`); badUUID.Code != http.StatusBadRequest {
+		if badUUID := requestControlAPI(server, http.MethodPost, "/rigs", `{"package_id":"tfkr/reattach","reattach_from":"not-a-uuid"}`); badUUID.Code != http.StatusBadRequest {
 			t.Fatalf("\nwanted:\n400 on malformed reattach_from\ngot:\n%d %s", badUUID.Code, badUUID.Body.String())
 		}
-		if missingUUID := requestControlAPI(server, http.MethodPost, "/extensions", `{"package_id":"tfkr/reattach","reattach_from":"`+uuid.Must(uuid.NewV7()).String()+`"}`); missingUUID.Code != http.StatusNotFound {
+		if missingUUID := requestControlAPI(server, http.MethodPost, "/rigs", `{"package_id":"tfkr/reattach","reattach_from":"`+uuid.Must(uuid.NewV7()).String()+`"}`); missingUUID.Code != http.StatusNotFound {
 			t.Fatalf("\nwanted:\n404 on missing reattach_from\ngot:\n%d %s", missingUUID.Code, missingUUID.Body.String())
 		}
 
 		// 2. Reattach from dormant ext1 via JSON: MUST reuse ext1.ID, preserve documents,
 		//    and transition to untrusted (unactivated_project) with ZERO VM and imported_data summary!
-		reattachResp := requestControlAPI(server, http.MethodPost, "/extensions", `{"package_id":"tfkr/reattach","reattach_from":"`+ext1.ID.String()+`"}`)
+		reattachResp := requestControlAPI(server, http.MethodPost, "/rigs", `{"package_id":"tfkr/reattach","reattach_from":"`+ext1.ID.String()+`"}`)
 		if reattachResp.Code != http.StatusOK {
 			t.Fatalf("reattach_from: %d %s", reattachResp.Code, reattachResp.Body.String())
 		}
@@ -777,7 +777,7 @@ func TestExtensionFreshReinstallAndReattachFrom(t *testing.T) {
 		if rt := findExtensionRuntime(lifecycle.proxy, ext1.ID); rt == nil || !rt.HasVM() {
 			t.Fatal("\nwanted:\nlive VM after activating reattached installation")
 		}
-		docsResp := requestControlAPI(server, http.MethodGet, "/documents/extension/"+ext1.ID.String(), "")
+		docsResp := requestControlAPI(server, http.MethodGet, "/documents/rig/"+ext1.ID.String(), "")
 		var docs domain.DocumentListPage
 		decodeResponse(t, docsResp, &docs)
 		if len(docs.Items) != 1 || docs.Items[0].Name != "saved-work" {
@@ -785,10 +785,10 @@ func TestExtensionFreshReinstallAndReattachFrom(t *testing.T) {
 		}
 
 		// 3. Also verify ?reattach_from query parameter works on direct archive upload.
-		if delAgain := requestControlAPI(server, http.MethodDelete, "/extensions/"+ext1.ID.String(), ""); delAgain.Code != http.StatusOK {
+		if delAgain := requestControlAPI(server, http.MethodDelete, "/rigs/"+ext1.ID.String(), ""); delAgain.Code != http.StatusOK {
 			t.Fatalf("dormant delete before upload reattach: %d %s", delAgain.Code, delAgain.Body.String())
 		}
-		uploadReattach := requestControlAPIBytes(server, http.MethodPost, "/extensions?reattach_from="+ext1.ID.String(), pkgZip, map[string]string{"Content-Type": "application/zip"})
+		uploadReattach := requestControlAPIBytes(server, http.MethodPost, "/rigs?reattach_from="+ext1.ID.String(), pkgZip, map[string]string{"Content-Type": "application/zip"})
 		if uploadReattach.Code != http.StatusOK {
 			t.Fatalf("archive upload reattach_from: %d %s", uploadReattach.Code, uploadReattach.Body.String())
 		}
@@ -810,7 +810,7 @@ func TestExtensionFullPurgeDeleteData(t *testing.T) {
 		sibling := installAndApproveTestPackage(t, server, map[string]string{
 			"manifest.json": `{"id":"tfkr/sibling","name":"Sibling","version":"1.0.0"}`,
 		})
-		if resp := requestControlAPI(server, http.MethodPost, "/documents/extension/"+sibling.ID.String(), `{"kind":"note","name":"stay","body":{"keep":true}}`); resp.Code != http.StatusOK {
+		if resp := requestControlAPI(server, http.MethodPost, "/documents/rig/"+sibling.ID.String(), `{"kind":"note","name":"stay","body":{"keep":true}}`); resp.Code != http.StatusOK {
 			t.Fatalf("create sibling doc: %d %s", resp.Code, resp.Body.String())
 		}
 
@@ -827,17 +827,17 @@ func TestExtensionFullPurgeDeleteData(t *testing.T) {
 			}`,
 			"assets/ui.js": `console.log("purge");`,
 		})
-		if setupResp := requestControlAPI(server, http.MethodPost, "/extensions/"+active.ID.String()+"/fn/setup", `{}`); setupResp.Code != http.StatusOK {
+		if setupResp := requestControlAPI(server, http.MethodPost, "/rigs/"+active.ID.String()+"/fn/setup", `{}`); setupResp.Code != http.StatusOK {
 			t.Fatalf("active setup route: %d %s", setupResp.Code, setupResp.Body.String())
 		}
-		docResp := requestControlAPI(server, http.MethodPost, "/documents/extension/"+active.ID.String(), `{"kind":"cache","name":"c1","body":{"k":"v"}}`)
+		docResp := requestControlAPI(server, http.MethodPost, "/documents/rig/"+active.ID.String(), `{"kind":"cache","name":"c1","body":{"k":"v"}}`)
 		if docResp.Code != http.StatusOK {
 			t.Fatalf("create active doc: %d %s", docResp.Code, docResp.Body.String())
 		}
 		var activeDoc domain.Document
 		decodeResponse(t, docResp, &activeDoc)
 		if attResp := requestControlAPIBytes(server, http.MethodPost,
-			"/documents/extension/"+active.ID.String()+"/"+activeDoc.ID.String()+"/attachments?filename=raw.bin",
+			"/documents/rig/"+active.ID.String()+"/"+activeDoc.ID.String()+"/attachments?filename=raw.bin",
 			[]byte("attachment-payload"),
 			map[string]string{"Content-Type": "application/octet-stream"},
 		); attResp.Code != http.StatusOK {
@@ -860,17 +860,17 @@ func TestExtensionFullPurgeDeleteData(t *testing.T) {
 		}
 
 		// Purge active row with ?delete_data=true.
-		purgeActiveResp := requestControlAPI(server, http.MethodDelete, "/extensions/"+active.ID.String()+"?delete_data=true", "")
+		purgeActiveResp := requestControlAPI(server, http.MethodDelete, "/rigs/"+active.ID.String()+"?delete_data=true", "")
 		if purgeActiveResp.Code != http.StatusOK {
 			t.Fatalf("DELETE active ?delete_data=true: %d %s", purgeActiveResp.Code, purgeActiveResp.Body.String())
 		}
 
-		// Row gone from GET /extensions/{id} and GET /extensions.
-		if getGone := requestControlAPI(server, http.MethodGet, "/extensions/"+active.ID.String(), ""); getGone.Code != http.StatusNotFound {
+		// Row gone from GET /rigs/{id} and GET /rigs.
+		if getGone := requestControlAPI(server, http.MethodGet, "/rigs/"+active.ID.String(), ""); getGone.Code != http.StatusNotFound {
 			t.Fatalf("\nwanted:\n404 after purge of active row\ngot:\n%d %s", getGone.Code, getGone.Body.String())
 		}
-		if listResp := requestControlAPI(server, http.MethodGet, "/extensions", ""); bytes.Contains(listResp.Body.Bytes(), []byte(active.ID.String())) {
-			t.Fatalf("\nwanted:\npurged active id absent from GET /extensions\ngot:\n%s", listResp.Body.String())
+		if listResp := requestControlAPI(server, http.MethodGet, "/rigs", ""); bytes.Contains(listResp.Body.Bytes(), []byte(active.ID.String())) {
+			t.Fatalf("\nwanted:\npurged active id absent from GET /rigs\ngot:\n%s", listResp.Body.String())
 		}
 		if rt := findExtensionRuntime(lifecycle.proxy, active.ID); rt != nil {
 			t.Fatal("\nwanted:\nruntime unloaded on purge")
@@ -902,7 +902,7 @@ func TestExtensionFullPurgeDeleteData(t *testing.T) {
 			t.Fatalf("\nwanted:\nlocal activation deleted on purge\ngot:\n%v", err)
 		}
 		// Documents and attachments gone.
-		docsAfterResp := requestControlAPI(server, http.MethodGet, "/documents/extension/"+active.ID.String(), "")
+		docsAfterResp := requestControlAPI(server, http.MethodGet, "/documents/rig/"+active.ID.String(), "")
 		var docsAfter domain.DocumentListPage
 		decodeResponse(t, docsAfterResp, &docsAfter)
 		if len(docsAfter.Items) != 0 {
@@ -919,17 +919,17 @@ func TestExtensionFullPurgeDeleteData(t *testing.T) {
 			"index.json":    `{"hooks":[],"routes":{"setup":{}}}`,
 			"routes.lua":    `return { setup = function() marasi:log("dormant-extension-log", "INFO") return { ok = true } end }`,
 		})
-		if setupResp := requestControlAPI(server, http.MethodPost, "/extensions/"+dormant.ID.String()+"/fn/setup", `{}`); setupResp.Code != http.StatusOK {
+		if setupResp := requestControlAPI(server, http.MethodPost, "/rigs/"+dormant.ID.String()+"/fn/setup", `{}`); setupResp.Code != http.StatusOK {
 			t.Fatalf("dormant setup route: %d %s", setupResp.Code, setupResp.Body.String())
 		}
-		dDocResp := requestControlAPI(server, http.MethodPost, "/documents/extension/"+dormant.ID.String(), `{"kind":"note","name":"d1","body":{"v":1}}`)
+		dDocResp := requestControlAPI(server, http.MethodPost, "/documents/rig/"+dormant.ID.String(), `{"kind":"note","name":"d1","body":{"v":1}}`)
 		if dDocResp.Code != http.StatusOK {
 			t.Fatalf("create dormant doc: %d %s", dDocResp.Code, dDocResp.Body.String())
 		}
 		var dDoc domain.Document
 		decodeResponse(t, dDocResp, &dDoc)
 		if dAttResp := requestControlAPIBytes(server, http.MethodPost,
-			"/documents/extension/"+dormant.ID.String()+"/"+dDoc.ID.String()+"/attachments?filename=d.bin",
+			"/documents/rig/"+dormant.ID.String()+"/"+dDoc.ID.String()+"/attachments?filename=d.bin",
 			[]byte("dormant-att"),
 			map[string]string{"Content-Type": "application/octet-stream"},
 		); dAttResp.Code != http.StatusOK {
@@ -937,18 +937,18 @@ func TestExtensionFullPurgeDeleteData(t *testing.T) {
 		}
 
 		// First uninstall dormant (delete_data=false).
-		if delResp := requestControlAPI(server, http.MethodDelete, "/extensions/"+dormant.ID.String(), ""); delResp.Code != http.StatusOK {
+		if delResp := requestControlAPI(server, http.MethodDelete, "/rigs/"+dormant.ID.String(), ""); delResp.Code != http.StatusOK {
 			t.Fatalf("dormant uninstall: %d %s", delResp.Code, delResp.Body.String())
 		}
 		// Now purge the dormant row with ?delete_data=true.
-		purgeDormantResp := requestControlAPI(server, http.MethodDelete, "/extensions/"+dormant.ID.String()+"?delete_data=true", "")
+		purgeDormantResp := requestControlAPI(server, http.MethodDelete, "/rigs/"+dormant.ID.String()+"?delete_data=true", "")
 		if purgeDormantResp.Code != http.StatusOK {
 			t.Fatalf("DELETE dormant ?delete_data=true: %d %s", purgeDormantResp.Code, purgeDormantResp.Body.String())
 		}
-		if getDormantGone := requestControlAPI(server, http.MethodGet, "/extensions/"+dormant.ID.String(), ""); getDormantGone.Code != http.StatusNotFound {
+		if getDormantGone := requestControlAPI(server, http.MethodGet, "/rigs/"+dormant.ID.String(), ""); getDormantGone.Code != http.StatusNotFound {
 			t.Fatalf("\nwanted:\n404 after purging dormant row\ngot:\n%d %s", getDormantGone.Code, getDormantGone.Body.String())
 		}
-		dDocsAfterResp := requestControlAPI(server, http.MethodGet, "/documents/extension/"+dormant.ID.String(), "")
+		dDocsAfterResp := requestControlAPI(server, http.MethodGet, "/documents/rig/"+dormant.ID.String(), "")
 		var dDocsAfter domain.DocumentListPage
 		decodeResponse(t, dDocsAfterResp, &dDocsAfter)
 		if len(dDocsAfter.Items) != 0 {
@@ -965,7 +965,7 @@ func TestExtensionFullPurgeDeleteData(t *testing.T) {
 		}
 
 		// Verify sibling extension & its document remain completely intact.
-		sibDocsResp := requestControlAPI(server, http.MethodGet, "/documents/extension/"+sibling.ID.String(), "")
+		sibDocsResp := requestControlAPI(server, http.MethodGet, "/documents/rig/"+sibling.ID.String(), "")
 		var sibDocs domain.DocumentListPage
 		decodeResponse(t, sibDocsResp, &sibDocs)
 		if len(sibDocs.Items) != 1 || sibDocs.Items[0].Name != "stay" {

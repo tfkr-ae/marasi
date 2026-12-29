@@ -13,13 +13,13 @@ const (
 	argumentDocumentID  = "01937d13-9632-7a11-8a11-c5129b06fa8c"
 )
 
-// startExtensionListAPI answers GET /extensions with items and every other
+// startExtensionListAPI answers GET /rigs with items and every other
 // request with an object that has only the package digest approving needs.
 func startExtensionListAPI(t *testing.T, configDir, items string) *cannedControlRequest {
 	t.Helper()
 	return startCannedControlAPIHandler(t, configDir, "work", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if r.Method == http.MethodGet && r.URL.Path == "/extensions" {
+		if r.Method == http.MethodGet && r.URL.Path == "/rigs" {
 			io.WriteString(w, `{"items":[`+items+`]}`)
 			return
 		}
@@ -38,21 +38,21 @@ func TestExtensionArgument(t *testing.T) {
 	t.Run("should take a package id wherever an installation uuid is taken", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
 		sent := startExtensionListAPI(t, configDir, removed+","+installed)
-		documents := "/documents/extension/" + argumentInstalledID
+		documents := "/documents/rig/" + argumentInstalledID
 		for _, test := range []struct {
 			args []string
 			want string
 		}{
-			{[]string{"extension", "get", "tfkr/alpha"}, "GET /extensions/" + argumentInstalledID},
-			{[]string{"extension", "approve", "tfkr/alpha", "--project-token", "p"}, "POST /extensions/" + argumentInstalledID + "/approve"},
-			{[]string{"extension", "enable", "tfkr/alpha"}, "POST /extensions/" + argumentInstalledID + "/enable"},
-			{[]string{"extension", "disable", "tfkr/alpha"}, "POST /extensions/" + argumentInstalledID + "/enable"},
-			{[]string{"extension", "logs", "tfkr/alpha"}, "GET /extensions/" + argumentInstalledID + "/logs"},
-			{[]string{"extension", "call", "tfkr/alpha", "ping"}, "POST /extensions/" + argumentInstalledID + "/fn/ping"},
-			{[]string{"extension", "remove", "tfkr/alpha"}, "DELETE /extensions/" + argumentInstalledID},
-			{[]string{"document", "list", "extension", "tfkr/alpha"}, "GET " + documents},
-			{[]string{"document", "get", "extension", "tfkr/alpha", argumentDocumentID}, "GET " + documents + "/" + argumentDocumentID},
-			{[]string{"document", "attachment", "list", "extension", "tfkr/alpha", argumentDocumentID}, "GET " + documents + "/" + argumentDocumentID + "/attachments"},
+			{[]string{"rig", "get", "tfkr/alpha"}, "GET /rigs/" + argumentInstalledID},
+			{[]string{"rig", "approve", "tfkr/alpha", "--project-token", "p"}, "POST /rigs/" + argumentInstalledID + "/approve"},
+			{[]string{"rig", "enable", "tfkr/alpha"}, "POST /rigs/" + argumentInstalledID + "/enable"},
+			{[]string{"rig", "disable", "tfkr/alpha"}, "POST /rigs/" + argumentInstalledID + "/enable"},
+			{[]string{"rig", "logs", "tfkr/alpha"}, "GET /rigs/" + argumentInstalledID + "/logs"},
+			{[]string{"rig", "call", "tfkr/alpha", "ping"}, "POST /rigs/" + argumentInstalledID + "/fn/ping"},
+			{[]string{"rig", "remove", "tfkr/alpha"}, "DELETE /rigs/" + argumentInstalledID},
+			{[]string{"document", "list", "rig", "tfkr/alpha"}, "GET " + documents},
+			{[]string{"document", "get", "rig", "tfkr/alpha", argumentDocumentID}, "GET " + documents + "/" + argumentDocumentID},
+			{[]string{"document", "attachment", "list", "rig", "tfkr/alpha", argumentDocumentID}, "GET " + documents + "/" + argumentDocumentID + "/attachments"},
 		} {
 			_, stderr, err := runMarasi(binary, append([]string{"--config-dir", configDir, "--instance", "work", "--json"}, test.args...)...)
 			got := sent.snapshot()
@@ -65,18 +65,18 @@ func TestExtensionArgument(t *testing.T) {
 	t.Run("should add an installed extension to the library by package id", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
 		sent := startExtensionListAPI(t, configDir, installed)
-		_, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "library", "add", "tfkr/alpha")
+		_, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "rig", "library", "add", "tfkr/alpha")
 		got := sent.snapshot()
-		if want := `{"installation_id":"` + argumentInstalledID + `"}`; err != nil || got.Path != "/extensions/library" || got.Body != want {
-			t.Fatalf("\nwanted:\nPOST /extensions/library %s\ngot:\n%s %s %s stderr %q err %v", want, got.Method, got.Path, got.Body, stderr, err)
+		if want := `{"installation_id":"` + argumentInstalledID + `"}`; err != nil || got.Path != "/rigs/library" || got.Body != want {
+			t.Fatalf("\nwanted:\nPOST /rigs/library %s\ngot:\n%s %s %s stderr %q err %v", want, got.Method, got.Path, got.Body, stderr, err)
 		}
 	})
 
 	t.Run("should name the extension as it was given in a confirmation", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
 		startExtensionListAPI(t, configDir, installed)
-		_, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "disable", "tfkr/alpha")
-		if want := "extension tfkr/alpha disabled\n"; err != nil || stderr != want {
+		_, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "rig", "disable", "tfkr/alpha")
+		if want := "rig tfkr/alpha disabled\n"; err != nil || stderr != want {
 			t.Fatalf("\nwanted:\n%q\ngot:\n%q err %v", want, stderr, err)
 		}
 	})
@@ -84,13 +84,13 @@ func TestExtensionArgument(t *testing.T) {
 	t.Run("should refuse a package id that names no single installed extension", func(t *testing.T) {
 		twin := strings.Replace(installed, argumentInstalledID, argumentDocumentID, 1)
 		for _, test := range []struct{ name, items, arg, want string }{
-			{"unknown", installed, "tfkr/nope", `no installed extension has package id "tfkr/nope"`},
-			{"removed", removedOnly, "tfkr/gone", `extension "tfkr/gone" is not installed; name its removed copy by installation UUID`},
-			{"shared", installed + "," + twin, "tfkr/alpha", `more than one installed extension has package id "tfkr/alpha"`},
+			{"unknown", installed, "tfkr/nope", `no installed rig has package id "tfkr/nope"`},
+			{"removed", removedOnly, "tfkr/gone", `rig "tfkr/gone" is not installed; name its removed copy by installation UUID`},
+			{"shared", installed + "," + twin, "tfkr/alpha", `more than one installed rig has package id "tfkr/alpha"`},
 		} {
 			configDir := serviceConfigDir(t)
 			sent := startExtensionListAPI(t, configDir, test.items)
-			for _, args := range [][]string{{"extension", "remove", test.arg}, {"document", "list", "extension", test.arg}} {
+			for _, args := range [][]string{{"rig", "remove", test.arg}, {"document", "list", "rig", test.arg}} {
 				sent.reset()
 				_, stderr, err := runMarasi(binary, append([]string{"--config-dir", configDir, "--instance", "work"}, args...)...)
 				if err == nil || !strings.Contains(stderr, test.want) || len(sent.requests()) != 1 {
@@ -102,11 +102,11 @@ func TestExtensionArgument(t *testing.T) {
 
 	t.Run("should reject a malformed extension or a package id for restoring kept data before a request", func(t *testing.T) {
 		assertUsageErrorsBeforeRequest(t, binary, []usageCase{
-			{args: []string{"extension", "get", "alpha"}, want: `invalid extension "alpha": expected an installation UUID or a package ID`},
-			{args: []string{"document", "list", "extension", "alpha"}, want: `invalid extension "alpha"`},
-			{args: []string{"document", "get", "extension", "tfkr/alpha", "nope"}, want: `invalid uuid "nope"`},
-			{args: []string{"extension", "call", "tfkr/alpha", "echo", "--input", "{"}, want: "decoding extension input"},
-			{args: []string{"extension", "install", "--package-id", "tfkr/alpha", "--reattach-from", "tfkr/alpha"}, want: "--reattach-from takes an installation UUID, not a package ID, because several removed copies can share one"},
+			{args: []string{"rig", "get", "alpha"}, want: `invalid rig "alpha": expected an installation UUID or a package ID`},
+			{args: []string{"document", "list", "rig", "alpha"}, want: `invalid rig "alpha"`},
+			{args: []string{"document", "get", "rig", "tfkr/alpha", "nope"}, want: `invalid uuid "nope"`},
+			{args: []string{"rig", "call", "tfkr/alpha", "echo", "--input", "{"}, want: "decoding rig input"},
+			{args: []string{"rig", "install", "--package-id", "tfkr/alpha", "--reattach-from", "tfkr/alpha"}, want: "--reattach-from takes an installation UUID, not a package ID, because several removed copies can share one"},
 		})
 	})
 }

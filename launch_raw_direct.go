@@ -102,7 +102,7 @@ func (proxy *Proxy) startRawLaunch(options domain.LaunchOptions) (*launchEntry, 
 		if fallbackExtra == nil {
 			fallbackExtra = make(map[string]any)
 		}
-		fallbackExtra["marasi_extension_id"] = options.ExtensionID.String()
+		fallbackExtra["marasi_rig_id"] = options.ExtensionID.String()
 	}
 
 	payload := bytes.Clone(options.Raw)
@@ -158,7 +158,7 @@ func (proxy *Proxy) runRawLaunch(ctx context.Context, launch domain.Launch, targ
 	metadata["raw"] = true
 	metadata["target"] = target.Metadata()
 	if extensionID != uuid.Nil {
-		metadata["marasi_extension_id"] = extensionID.String()
+		metadata["marasi_rig_id"] = extensionID.String()
 	}
 
 	method, reqPath, host := inspectRawRequestPayload(payload, target)

@@ -30,4 +30,4 @@ go.work
 /cmd/marasi/marasi
 
 # Extension packages written by marasi extension pack
-*.marasi-ext
+*.marasi-rig

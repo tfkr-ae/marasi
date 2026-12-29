@@ -22,7 +22,7 @@ const (
 	e2eTimeout = 60 * time.Second
 )
 
-var exampleExtensionFolder = filepath.Join("..", "..", "examples", "extensions", "auto-highlighter")
+var exampleExtensionFolder = filepath.Join("..", "..", "examples", "rigs", "auto-highlighter")
 
 // TestExtensionEndToEnd is the extension end-to-end test. It takes the example
 // extension through its whole life with the real CLI against real service
@@ -115,13 +115,13 @@ func (instance extensionInstance) installation(args ...string) e2eInstallation {
 
 func (instance extensionInstance) get() e2eInstallation {
 	instance.t.Helper()
-	return instance.installation("extension", "get", exampleExtensionID)
+	return instance.installation("rig", "get", exampleExtensionID)
 }
 
 // approve approves the example and returns the review it showed.
 func (instance extensionInstance) approve(args ...string) string {
 	instance.t.Helper()
-	_, review, err := instance.local(append([]string{"extension", "approve", exampleExtensionID}, args...)...)
+	_, review, err := instance.local(append([]string{"rig", "approve", exampleExtensionID}, args...)...)
 	if err != nil {
 		instance.t.Fatalf("approving: %v: %s", err, review)
 	}
@@ -134,8 +134,8 @@ func (instance extensionInstance) approve(args ...string) string {
 // refuseToRun fails unless the example is waiting for approval and will not run.
 func (instance extensionInstance) refuseToRun() {
 	instance.t.Helper()
-	stdout, stderr, err := instance.local("extension", "call", exampleExtensionID, "show_highlighted", "--json")
-	assertJSONCommandError(instance.t, stdout, stderr, err, "calling extension: extension_untrusted")
+	stdout, stderr, err := instance.local("rig", "call", exampleExtensionID, "show_highlighted", "--json")
+	assertJSONCommandError(instance.t, stdout, stderr, err, "calling rig: rig_untrusted")
 }
 
 // client is the command line of a client on the instance's network address.
@@ -239,10 +239,10 @@ func testExtensionLife(t *testing.T) {
 	remote.waitFor(": connected")
 
 	// The packed file goes to the library, and the folder into the project.
-	archive := filepath.Join(t.TempDir(), "example.marasi-ext")
-	instance.run("extension", "pack", exampleExtensionFolder, "--output", archive)
-	instance.run("extension", "library", "add", "--file", archive)
-	first := instance.installation("extension", "push", exampleExtensionFolder)
+	archive := filepath.Join(t.TempDir(), "example.marasi-rig")
+	instance.run("rig", "pack", exampleExtensionFolder, "--output", archive)
+	instance.run("rig", "library", "add", "--file", archive)
+	first := instance.installation("rig", "push", exampleExtensionFolder)
 	if first.Status != "untrusted" || first.DiffersFromLibrary {
 		t.Fatalf("\nwanted:\nuntrusted, and the same package as the library's\ngot:\n%+v", first)
 	}
@@ -255,10 +255,10 @@ func testExtensionLife(t *testing.T) {
 	// The hook reads its settings on each request.
 	get("/plain", "")
 	get("/authorized", "Authorization")
-	instance.run("extension", "settings", "set", exampleExtensionID, "header=X-Api-Key", "highlight=5")
+	instance.run("rig", "settings", "set", exampleExtensionID, "header=X-Api-Key", "highlight=5")
 	get("/other-header", "X-Api-Key")
 	get("/no-longer-set", "Authorization")
-	instance.run("extension", "settings", "set", exampleExtensionID, "enabled=false")
+	instance.run("rig", "settings", "set", exampleExtensionID, "enabled=false")
 	get("/off", "X-Api-Key")
 	highlights := map[string]int{"/unapproved": 0, "/plain": 0, "/authorized": 3, "/other-header": 5, "/no-longer-set": 0, "/off": 0}
 	pairs := instance.waitHighlights(highlights)
@@ -267,25 +267,25 @@ func testExtensionLife(t *testing.T) {
 		Message string            `json:"message"`
 		Open    map[string]string `json:"open"`
 	}
-	instance.read(&result, "extension", "run", exampleExtensionID, "highlight", pairs["/plain"].ID)
+	instance.read(&result, "rig", "run", exampleExtensionID, "highlight", pairs["/plain"].ID)
 	if result.Message != "Highlighted 1 request" {
 		t.Fatalf("\nwanted:\nHighlighted 1 request\ngot:\n%q", result.Message)
 	}
 	highlights["/plain"] = 5
 	instance.waitHighlights(highlights)
-	instance.read(&result, "extension", "run", exampleExtensionID, "show-highlighted")
+	instance.read(&result, "rig", "run", exampleExtensionID, "show-highlighted")
 	if want := map[string]string{"type": "query", "query": "highlight = 5"}; !maps.Equal(result.Open, want) {
 		t.Fatalf("\nwanted:\n%v\ngot:\n%v", want, result.Open)
 	}
 
 	// Both clients saw the same, up to an event that only this step causes.
-	instance.run("extension", "disable", exampleExtensionID)
+	instance.run("rig", "disable", exampleExtensionID)
 	marker := `"enabled":false`
 	seen, seenRemote := local.waitFor(marker), remote.waitFor(marker)
 	if seen != seenRemote {
 		t.Fatalf("\nwanted:\nthe same events for both clients\ngot:\n%s\nand:\n%s", seen, seenRemote)
 	}
-	assertEventOrder(t, seen, "extension.added", "extension.updated", "traffic.", "document.created", "document.updated", "extension.enabled")
+	assertEventOrder(t, seen, "rig.added", "rig.updated", "traffic.", "document.created", "document.updated", "rig.enabled")
 
 	// One of them misses what comes next.
 	lines := strings.Split(seenRemote, "\n")
@@ -294,16 +294,16 @@ func testExtensionLife(t *testing.T) {
 		t.Fatal(err)
 	}
 	remote.waitExit()
-	instance.run("extension", "enable", exampleExtensionID)
+	instance.run("rig", "enable", exampleExtensionID)
 
 	// A newer version is pushed, then the library's copy is put back.
 	newer := writeExtensionFolder(t, exampleVersion(t, "1.1.0", "hooks:read", "traffic:write", "scope:read"))
-	pushed := instance.installation("extension", "push", newer)
+	pushed := instance.installation("rig", "push", newer)
 	if pushed.ID != first.ID || pushed.Version != "1.1.0" || pushed.Status != "untrusted" || !pushed.DiffersFromLibrary || !slices.Equal(pushed.ReplacedPermissions, []string{"hooks:read", "traffic:write"}) {
 		t.Fatalf("\nwanted:\n1.1.0 waiting on %s, unlike the library's, with the permissions it replaced\ngot:\n%+v", first.ID, pushed)
 	}
 	instance.approve()
-	replaced := instance.installation("extension", "update", exampleExtensionID)
+	replaced := instance.installation("rig", "update", exampleExtensionID)
 	if replaced.ID != first.ID || replaced.Version != "1.0.0" || replaced.Status != "untrusted" || replaced.DiffersFromLibrary {
 		t.Fatalf("\nwanted:\nthe library's 1.0.0 waiting on %s, because settings are saved\ngot:\n%+v", first.ID, replaced)
 	}
@@ -314,16 +314,16 @@ func testExtensionLife(t *testing.T) {
 	}
 
 	// Installed again over kept data, it starts fresh, with no approval.
-	instance.run("extension", "remove", exampleExtensionID)
-	fresh := instance.installation("extension", "install", "--package-id", exampleExtensionID)
+	instance.run("rig", "remove", exampleExtensionID)
+	fresh := instance.installation("rig", "install", "--package-id", exampleExtensionID)
 	defaults := map[string]any{"enabled": true, "header": "Authorization", "highlight": 3.0}
 	if got := instance.get(); fresh.ID == first.ID || fresh.Status != "enabled" || !maps.Equal(got.Settings, defaults) {
 		t.Fatalf("\nwanted:\na new installation running with %v\ngot:\n%+v", defaults, got)
 	}
-	instance.run("extension", "remove", exampleExtensionID, "--delete-data")
+	instance.run("rig", "remove", exampleExtensionID, "--delete-data")
 
 	// Restored, it needs an approval for the data that came back.
-	restored := instance.installation("extension", "install", "--package-id", exampleExtensionID, "--reattach-from", first.ID)
+	restored := instance.installation("rig", "install", "--package-id", exampleExtensionID, "--reattach-from", first.ID)
 	if restored.Status != "untrusted" || !maps.Equal(restored.Settings, saved) {
 		t.Fatalf("\nwanted:\nuntrusted with settings %v\ngot:\n%+v", saved, restored)
 	}
@@ -336,15 +336,15 @@ func testExtensionLife(t *testing.T) {
 	// The client that reconnects is sent what it missed.
 	remote = startExtensionWatch(t, instance.client("events", "--last-event-id", lastID))
 	remote.waitFor(": connected")
-	instance.run("extension", "remove", exampleExtensionID, "--delete-data")
-	instance.run("extension", "library", "remove", exampleExtensionID)
+	instance.run("rig", "remove", exampleExtensionID, "--delete-data")
+	instance.run("rig", "library", "remove", exampleExtensionID)
 	instance.run("project", "open", "--name", "after")
 	marker = "project.opened "
 	missed, resumed := resumableEvents(local.waitFor(marker)), resumableEvents(remote.waitFor(marker))
 	if missed != resumed {
 		t.Fatalf("\nwanted:\nevery event since %s\n%s\ngot:\n%s", lastID, missed, resumed)
 	}
-	assertEventOrder(t, resumed, "extension.enabled", "extension.updated", "extension.removed", "extension.added", "extension.removed", "project.opened")
+	assertEventOrder(t, resumed, "rig.enabled", "rig.updated", "rig.removed", "rig.added", "rig.removed", "project.opened")
 
 	if got := readFolder(t, exampleExtensionFolder); !maps.Equal(got, source) {
 		t.Fatalf("\nwanted:\nthe example's folder unchanged\ngot:\n%v", slices.Sorted(maps.Keys(got)))
@@ -384,19 +384,19 @@ func testExtensionHotReload(t *testing.T) {
 	instance := startExtensionInstance(t)
 	running := func(want string) {
 		t.Helper()
-		if got := instance.run("extension", "call", exampleExtensionID, "version"); got != `{"v":"`+want+`"}`+"\n" {
+		if got := instance.run("rig", "call", exampleExtensionID, "version"); got != `{"v":"`+want+`"}`+"\n" {
 			t.Fatalf("\nwanted:\n%s running\ngot:\n%s", want, got)
 		}
 	}
 
 	folder := writeExtensionFolder(t, exampleVersion(t, "1.0.0", "hooks:read", "traffic:write"))
-	watch := startExtensionWatch(t, instance.client("extension", "push", folder, "--watch"))
+	watch := startExtensionWatch(t, instance.client("rig", "push", folder, "--watch"))
 	watch.waitFor(exampleExtensionID + " 1.0.0 pushed as")
 	if got := watch.waitFor("permission: hooks:read") + watch.waitFor("permission: traffic:write"); strings.Contains(got, "new permission") {
 		t.Fatalf("\nwanted:\nthe permissions it starts with, none called new\ngot:\n%s", got)
 	}
 	running("1.0.0")
-	instance.run("extension", "settings", "set", exampleExtensionID, "highlight=5")
+	instance.run("rig", "settings", "set", exampleExtensionID, "highlight=5")
 
 	saveExtensionFolder(t, folder, exampleVersion(t, "2.0.0", "hooks:read", "traffic:write", "network"))
 	if got := watch.waitFor("new permission: network"); strings.Contains(got, "hooks:read") || strings.Contains(got, "approve") {
@@ -425,7 +425,7 @@ func testExtensionHotReload(t *testing.T) {
 
 	// Without --watch the next version waits, even beside a watch.
 	other := writeExtensionFolder(t, exampleVersion(t, "4.0.0", "hooks:read", "traffic:write"))
-	if got := instance.installation("extension", "push", other); got.Version != "4.0.0" || got.Status != "untrusted" {
+	if got := instance.installation("rig", "push", other); got.Version != "4.0.0" || got.Status != "untrusted" {
 		t.Fatalf("\nwanted:\n4.0.0 untrusted after a one-off push\ngot:\n%+v", got)
 	}
 
@@ -435,7 +435,7 @@ func testExtensionHotReload(t *testing.T) {
 	if err := watch.waitExit(); exitCode(err) != 1 {
 		t.Fatalf("\nwanted:\nexit 1\ngot:\n%v", err)
 	}
-	if got := instance.run("extension", "list"); strings.Contains(got, exampleExtensionID) {
+	if got := instance.run("rig", "list"); strings.Contains(got, exampleExtensionID) {
 		t.Fatalf("\nwanted:\nnothing pushed into the other project\ngot:\n%s", got)
 	}
 }
@@ -447,7 +447,7 @@ func testExtensionApprovalAgain(t *testing.T) {
 	colleague := startExtensionInstance(t)
 
 	// The package changes after the client has shown it for approval.
-	instance.run("extension", "push", exampleExtensionFolder)
+	instance.run("rig", "push", exampleExtensionFolder)
 	newer := writeExtensionFolder(t, exampleVersion(t, "2.0.0", "hooks:read", "traffic:write", "network"))
 	target, err := url.Parse(instance.url)
 	if err != nil {
@@ -456,7 +456,7 @@ func testExtensionApprovalAgain(t *testing.T) {
 	forward := &httputil.ReverseProxy{Rewrite: func(request *httputil.ProxyRequest) { request.SetURL(target) }}
 	between := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/approve") {
-			if _, stderr, err := instance.local("extension", "push", newer); err != nil {
+			if _, stderr, err := instance.local("rig", "push", newer); err != nil {
 				http.Error(w, "pushing between: "+stderr, http.StatusInternalServerError)
 				return
 			}
@@ -466,9 +466,9 @@ func testExtensionApprovalAgain(t *testing.T) {
 	defer between.Close()
 	slow := instance
 	slow.url = between.URL
-	_, stderr, err := slow.remote("extension", "approve", exampleExtensionID)
-	if exitCode(err) != 1 || !strings.Contains(stderr, exampleExtensionID+" 1.0.0\n") || !strings.Contains(stderr, "extension_changed") {
-		t.Fatalf("\nwanted:\n1.0.0 shown, then extension_changed\ngot:\n%v %s", err, stderr)
+	_, stderr, err := slow.remote("rig", "approve", exampleExtensionID)
+	if exitCode(err) != 1 || !strings.Contains(stderr, exampleExtensionID+" 1.0.0\n") || !strings.Contains(stderr, "rig_changed") {
+		t.Fatalf("\nwanted:\n1.0.0 shown, then rig_changed\ngot:\n%v %s", err, stderr)
 	}
 	if got := instance.get(); got.Version != "2.0.0" || got.Status != "untrusted" {
 		t.Fatalf("\nwanted:\n2.0.0 still waiting\ngot:\n%+v", got)

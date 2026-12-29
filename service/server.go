@@ -210,10 +210,10 @@ func NewServer(proxy *marasi.Proxy, listener ListenerLifecycle, projects *Projec
 	mux.HandleFunc("/events", server.serveEvents)
 	addUpdateRoutes(mux, server)
 	addUpstreamProxyRoutes(mux, admittingMux{ServeMux: mux, projects: projects, runID: server.RunID}, upstreamProxies)
-	// Partition /extensions into disjoint sub-muxes so wildcard installation
-	// routes like GET /extensions/{id}/assets/{path...} never conflict in
-	// http.ServeMux with static subtrees (/extensions/library/*, /extensions/trust/*,
-	// /extensions/contract, /extensions/validate).
+	// Partition /rigs into disjoint sub-muxes so wildcard installation
+	// routes like GET /rigs/{id}/assets/{path...} never conflict in
+	// http.ServeMux with static subtrees (/rigs/library/*, /rigs/trust/*,
+	// /rigs/contract, /rigs/validate).
 	extInstallMux := http.NewServeMux()
 	addExtensionPackageRoutes(admittingMux{ServeMux: extInstallMux, projects: projects, runID: server.RunID}, extInstallMux, projects, server.RunID, proxy, events)
 	extLibraryMux := http.NewServeMux()
@@ -222,14 +222,14 @@ func NewServer(proxy *marasi.Proxy, listener ListenerLifecycle, projects *Projec
 	addExtensionTrustRoutes(extTrustMux, localStore, projects, events)
 	extAuthoringMux := http.NewServeMux()
 	addExtensionAuthoringRoutes(extAuthoringMux)
-	mux.Handle("/extensions", extInstallMux)
-	mux.Handle("/extensions/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("/rigs", extInstallMux)
+	mux.Handle("/rigs/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.URL.Path == "/extensions/library" || strings.HasPrefix(r.URL.Path, "/extensions/library/"):
+		case r.URL.Path == "/rigs/library" || strings.HasPrefix(r.URL.Path, "/rigs/library/"):
 			extLibraryMux.ServeHTTP(w, r)
-		case r.URL.Path == "/extensions/trust" || strings.HasPrefix(r.URL.Path, "/extensions/trust/"):
+		case r.URL.Path == "/rigs/trust" || strings.HasPrefix(r.URL.Path, "/rigs/trust/"):
 			extTrustMux.ServeHTTP(w, r)
-		case r.URL.Path == "/extensions/contract" || r.URL.Path == "/extensions/validate":
+		case r.URL.Path == "/rigs/contract" || r.URL.Path == "/rigs/validate":
 			extAuthoringMux.ServeHTTP(w, r)
 		default:
 			extInstallMux.ServeHTTP(w, r)

@@ -80,8 +80,8 @@ type Config struct {
 type DocumentsConfig struct {
 	MaxBodyBytes        int64 `mapstructure:"max_body_bytes"`
 	MaxAttachmentBytes  int64 `mapstructure:"max_attachment_bytes"`
-	ExtensionQuotaBytes int64 `mapstructure:"extension_quota_bytes"`
-	ExtensionMaxCount   int64 `mapstructure:"extension_max_count"`
+	ExtensionQuotaBytes int64 `mapstructure:"rig_quota_bytes"`
+	ExtensionMaxCount   int64 `mapstructure:"rig_max_count"`
 	ClientQuotaBytes    int64 `mapstructure:"client_quota_bytes"`
 }
 
@@ -139,10 +139,10 @@ func (cfg *Config) validate() error {
 		return fmt.Errorf("documents.max_attachment_bytes is %d: use 0 for the 20 MiB default or a positive number of bytes", cfg.Documents.MaxAttachmentBytes)
 	}
 	if cfg.Documents.ExtensionQuotaBytes < 0 {
-		return fmt.Errorf("documents.extension_quota_bytes is %d: use 0 for the 50 MiB default or a positive number of bytes", cfg.Documents.ExtensionQuotaBytes)
+		return fmt.Errorf("documents.rig_quota_bytes is %d: use 0 for the 50 MiB default or a positive number of bytes", cfg.Documents.ExtensionQuotaBytes)
 	}
 	if cfg.Documents.ExtensionMaxCount < 0 {
-		return fmt.Errorf("documents.extension_max_count is %d: use 0 for the 1000 default or a positive count", cfg.Documents.ExtensionMaxCount)
+		return fmt.Errorf("documents.rig_max_count is %d: use 0 for the 1000 default or a positive count", cfg.Documents.ExtensionMaxCount)
 	}
 	if cfg.Documents.ClientQuotaBytes < 0 {
 		return fmt.Errorf("documents.client_quota_bytes is %d: use 0 for unlimited or a positive number of bytes", cfg.Documents.ClientQuotaBytes)

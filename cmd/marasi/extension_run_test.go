@@ -20,7 +20,7 @@ func startExtensionActionAPI(t *testing.T, configDir string, status int, result 
 	return startCannedControlAPIHandler(t, configDir, "work", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method == http.MethodGet {
-			io.WriteString(w, `{"id":"`+runExtensionID+`","package_id":"tfkr/alpha","status":"enabled","extension_token":"token-1","manifest":{"actions":[`+
+			io.WriteString(w, `{"id":"`+runExtensionID+`","package_id":"tfkr/alpha","status":"enabled","rig_token":"token-1","manifest":{"actions":[`+
 				`{"id":"mark","label":"Mark","on":"pair","route":"mark_pairs"},`+
 				`{"id":"retest","label":"Retest","on":"finding","route":"retest"},`+
 				`{"id":"cover","label":"Cover","on":"test_case","route":"cover"},`+
@@ -51,11 +51,11 @@ func TestExtensionRunCommand(t *testing.T) {
 			{[]string{"overview"}, "overview", `{"type":"project"}`},
 			{[]string{"wipe", runFirstID, "--yes"}, "wipe", `{"type":"pair","ids":["` + runFirstID + `"]}`},
 		} {
-			_, stderr, err := runMarasi(binary, append([]string{"--config-dir", configDir, "--instance", "work", "extension", "run", runExtensionID}, test.args...)...)
+			_, stderr, err := runMarasi(binary, append([]string{"--config-dir", configDir, "--instance", "work", "rig", "run", runExtensionID}, test.args...)...)
 			got := sent.snapshot()
-			if err != nil || got.Method != http.MethodPost || got.Path != "/extensions/"+runExtensionID+"/fn/"+test.route || got.Body != test.body || got.Header.Get("X-Marasi-Extension-Token") != "token-1" {
+			if err != nil || got.Method != http.MethodPost || got.Path != "/rigs/"+runExtensionID+"/fn/"+test.route || got.Body != test.body || got.Header.Get("X-Marasi-Rig-Token") != "token-1" {
 				t.Errorf("%v\nwanted:\nPOST fn/%s %s with the extension token\ngot:\n%s %s %s token %q stderr %q err %v",
-					test.args, test.route, test.body, got.Method, got.Path, got.Body, got.Header.Get("X-Marasi-Extension-Token"), stderr, err)
+					test.args, test.route, test.body, got.Method, got.Path, got.Body, got.Header.Get("X-Marasi-Rig-Token"), stderr, err)
 			}
 		}
 	})
@@ -75,7 +75,7 @@ func TestExtensionRunCommand(t *testing.T) {
 			t.Run("should handle "+test.name, func(t *testing.T) {
 				configDir := serviceConfigDir(t)
 				startExtensionActionAPI(t, configDir, http.StatusOK, test.result)
-				args := []string{"--config-dir", configDir, "--instance", "work", "extension", "run", runExtensionID, "mark", runFirstID}
+				args := []string{"--config-dir", configDir, "--instance", "work", "rig", "run", runExtensionID, "mark", runFirstID}
 				stdout, stderr, err := runMarasi(binary, args...)
 				if err != nil || stdout != test.stdout || stderr != test.stderr {
 					t.Errorf("\nwanted:\nstdout %q stderr %q\ngot:\nstdout %q stderr %q err %v", test.stdout, test.stderr, stdout, stderr, err)
@@ -95,7 +95,7 @@ func TestExtensionRunCommand(t *testing.T) {
 			args []string
 			want string
 		}{
-			{[]string{"nope"}, `extension tfkr/alpha has no action "nope"; it has mark, retest, cover, wipe, rebuild, overview`},
+			{[]string{"nope"}, `rig tfkr/alpha has no action "nope"; it has mark, retest, cover, wipe, rebuild, overview`},
 			{[]string{"mark"}, `action "mark" runs on pairs; name at least one pair id`},
 			{[]string{"cover"}, `action "cover" runs on test cases; name at least one test case id`},
 			{[]string{"overview", runFirstID}, `action "overview" runs on the project and takes no ids`},
@@ -103,7 +103,7 @@ func TestExtensionRunCommand(t *testing.T) {
 			{[]string{"rebuild"}, `action "rebuild" asks for confirmation before acting on the project; pass --yes to run it`},
 		} {
 			sent.reset()
-			stdout, stderr, err := runMarasi(binary, append([]string{"--config-dir", configDir, "--instance", "work", "extension", "run", runExtensionID}, test.args...)...)
+			stdout, stderr, err := runMarasi(binary, append([]string{"--config-dir", configDir, "--instance", "work", "rig", "run", runExtensionID}, test.args...)...)
 			if err == nil || stdout != "" || !strings.Contains(stderr, test.want) {
 				t.Errorf("%v\nwanted:\n%q\ngot:\nstdout %q stderr %q err %v", test.args, test.want, stdout, stderr, err)
 			}
@@ -116,14 +116,14 @@ func TestExtensionRunCommand(t *testing.T) {
 	})
 
 	t.Run("should reject bad ids before a request and accept 1,000", func(t *testing.T) {
-		tooMany := []string{"extension", "run", runExtensionID, "mark"}
+		tooMany := []string{"rig", "run", runExtensionID, "mark"}
 		for range 1001 {
 			tooMany = append(tooMany, runFirstID)
 		}
 		assertUsageErrorsBeforeRequest(t, binary, []usageCase{
-			{args: []string{"extension", "run", runExtensionID}, want: "requires at least 2 arg(s)"},
-			{args: []string{"extension", "run", "alpha", "mark"}, want: `invalid extension "alpha"`},
-			{args: []string{"extension", "run", "tfkr/alpha", "mark", "nope"}, want: `invalid uuid "nope"`},
+			{args: []string{"rig", "run", runExtensionID}, want: "requires at least 2 arg(s)"},
+			{args: []string{"rig", "run", "alpha", "mark"}, want: `invalid rig "alpha"`},
+			{args: []string{"rig", "run", "tfkr/alpha", "mark", "nope"}, want: `invalid uuid "nope"`},
 			{args: tooMany, want: "an action runs on at most 1000 ids, not 1001"},
 		})
 		configDir := serviceConfigDir(t)
@@ -137,8 +137,8 @@ func TestExtensionRunCommand(t *testing.T) {
 	t.Run("should report the extension's own error", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
 		startExtensionActionAPI(t, configDir, http.StatusUnprocessableEntity, `{"error":"no_schema","message":"Import a schema first"}`)
-		_, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "extension", "run", runExtensionID, "mark", runFirstID)
-		if err == nil || !strings.Contains(stderr, "running extension action: no_schema: Import a schema first") {
+		_, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "rig", "run", runExtensionID, "mark", runFirstID)
+		if err == nil || !strings.Contains(stderr, "running rig action: no_schema: Import a schema first") {
 			t.Fatalf("\nwanted:\nthe extension's error\ngot:\n%q err %v", stderr, err)
 		}
 	})

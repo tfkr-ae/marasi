@@ -24,7 +24,7 @@ func TestExtensionApproveSlowBody(t *testing.T) {
 		answered := make(chan struct{})
 		go func() {
 			defer close(answered)
-			server.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/extensions/"+installed.ID.String()+"/approve", body))
+			server.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/rigs/"+installed.ID.String()+"/approve", body))
 		}()
 		// The write returns once the handler reads the body.
 		if _, err := io.WriteString(send, `{"digest":`); err != nil {

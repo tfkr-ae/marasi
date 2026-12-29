@@ -21,9 +21,9 @@ import (
 )
 
 var (
-	errExtensionNotFound  = errors.New("extension not found")
-	errExtensionRemoved   = errors.New("extension is removed")
-	errExtensionUntrusted = errors.New("extension is untrusted")
+	errExtensionNotFound  = errors.New("rig not found")
+	errExtensionRemoved   = errors.New("rig is removed")
+	errExtensionUntrusted = errors.New("rig is untrusted")
 	// errExtensionPackageChanged means an approval named a package digest that
 	// is not the installed one.
 	errExtensionPackageChanged = errors.New("the installed package is not the one that was reviewed")
@@ -95,15 +95,15 @@ func extensionValidationErrorCode(err error) string {
 	case errors.Is(err, domain.ErrIncompatibleAPILevel):
 		return "incompatible_api_level"
 	case errors.Is(err, domain.ErrInvalidExtensionManifest):
-		return "invalid_extension_manifest"
+		return "invalid_rig_manifest"
 	case errors.Is(err, domain.ErrInvalidExtensionIndex):
-		return "invalid_extension_index"
+		return "invalid_rig_index"
 	case errors.Is(err, domain.ErrExtensionArchiveTooLarge):
 		return "archive_too_large"
 	case errors.Is(err, domain.ErrInvalidExtensionArchive):
-		return "invalid_extension_archive"
+		return "invalid_rig_archive"
 	default:
-		return "extension_error"
+		return "rig_error"
 	}
 }
 
@@ -208,7 +208,7 @@ func (lifecycle *ProjectLifecycle) logExtensionQuarantine(repo marasi.Repository
 			entry := &domain.Log{
 				ID:        logID,
 				Level:     "ERROR",
-				Message:   fmt.Sprintf("Extension %s quarantined: %s", ext.Name, reason),
+				Message:   fmt.Sprintf("Rig %s quarantined: %s", ext.Name, reason),
 				Timestamp: time.Now().UTC(),
 			}
 			_ = core.LogWithExtensionID(ext.ID)(entry)
@@ -216,7 +216,7 @@ func (lifecycle *ProjectLifecycle) logExtensionQuarantine(repo marasi.Repository
 		}
 	}
 	if lifecycle.logger != nil {
-		lifecycle.logger.Error("Extension quarantined", "path", projectPath, "extension", ext.Name, "id", ext.ID.String(), "error", reason)
+		lifecycle.logger.Error("Rig quarantined", "path", projectPath, "rig", ext.Name, "id", ext.ID.String(), "error", reason)
 	}
 }
 
@@ -1415,15 +1415,15 @@ func writeExtensionError(w http.ResponseWriter, r *http.Request, err error) {
 		errors.Is(err, os.ErrNotExist):
 		writeErrorCode(w, r, http.StatusNotFound, "not_found")
 	case errors.Is(err, errExtensionRemoved):
-		writeErrorCode(w, r, http.StatusConflict, "extension_removed")
+		writeErrorCode(w, r, http.StatusConflict, "rig_removed")
 	case errors.Is(err, errExtensionPackageChanged):
-		writeRefusal(w, r, http.StatusConflict, "extension_changed", err.Error())
+		writeRefusal(w, r, http.StatusConflict, "rig_changed", err.Error())
 	case errors.Is(err, errExtensionUntrusted):
-		writeErrorCode(w, r, http.StatusConflict, "extension_untrusted")
+		writeErrorCode(w, r, http.StatusConflict, "rig_untrusted")
 	case errors.Is(err, domain.ErrExtensionPackageInstalled):
-		writeErrorCode(w, r, http.StatusConflict, "extension_already_installed")
+		writeErrorCode(w, r, http.StatusConflict, "rig_already_installed")
 	case errors.Is(err, domain.ErrExtensionNotRemoved):
-		writeErrorCode(w, r, http.StatusConflict, "extension_not_removed")
+		writeErrorCode(w, r, http.StatusConflict, "rig_not_removed")
 	case errors.Is(err, domain.ErrExtensionPackageMismatch):
 		writeErrorCode(w, r, http.StatusConflict, "package_id_mismatch")
 	case errors.Is(err, domain.ErrInvalidPackageDigest):
@@ -1431,7 +1431,7 @@ func writeExtensionError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, domain.ErrInvalidPackageID):
 		writeRefusal(w, r, http.StatusBadRequest, "invalid_package_id", err.Error())
 	case errors.Is(err, domain.ErrInvalidExtensionSettings):
-		writeRefusal(w, r, http.StatusBadRequest, "invalid_extension_settings", err.Error())
+		writeRefusal(w, r, http.StatusBadRequest, "invalid_rig_settings", err.Error())
 	case errors.Is(err, domain.ErrDocumentTooLarge):
 		writeRefusal(w, r, http.StatusRequestEntityTooLarge, "document_too_large", err.Error())
 	case errors.Is(err, domain.ErrInvalidSecretKey):
@@ -1439,11 +1439,11 @@ func writeExtensionError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, localstore.ErrInvalidSecretValue):
 		writeRefusal(w, r, http.StatusBadRequest, "invalid_secret_value", err.Error())
 	case errors.Is(err, domain.ErrInvalidExtensionArchive):
-		writeRefusal(w, r, http.StatusBadRequest, "invalid_extension_archive", err.Error())
+		writeRefusal(w, r, http.StatusBadRequest, "invalid_rig_archive", err.Error())
 	case errors.Is(err, domain.ErrInvalidExtensionManifest):
-		writeRefusal(w, r, http.StatusBadRequest, "invalid_extension_manifest", err.Error())
+		writeRefusal(w, r, http.StatusBadRequest, "invalid_rig_manifest", err.Error())
 	case errors.Is(err, domain.ErrInvalidExtensionIndex):
-		writeRefusal(w, r, http.StatusBadRequest, "invalid_extension_index", err.Error())
+		writeRefusal(w, r, http.StatusBadRequest, "invalid_rig_index", err.Error())
 	case errors.Is(err, domain.ErrIncompatibleAPILevel):
 		writeRefusal(w, r, http.StatusBadRequest, "incompatible_api_level", err.Error())
 	case errors.Is(err, domain.ErrExtensionArchiveTooLarge):

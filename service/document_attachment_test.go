@@ -304,18 +304,18 @@ func TestDocumentAttachmentControlAPI(t *testing.T) {
 		upperExtID := strings.ToUpper(extID.String())
 
 		// Create two documents under the same extension owner
-		createDocA := requestControlAPI(server, http.MethodPost, "/documents/extension/"+upperExtID, `{"kind":"diagram","name":"Doc A","body":{}}`)
+		createDocA := requestControlAPI(server, http.MethodPost, "/documents/rig/"+upperExtID, `{"kind":"diagram","name":"Doc A","body":{}}`)
 		var docA domain.Document
 		decodeResponse(t, createDocA, &docA)
 		_ = nextDocumentEvent(t, sub)
 
-		createDocB := requestControlAPI(server, http.MethodPost, "/documents/extension/"+extID.String(), `{"kind":"diagram","name":"Doc B","body":{}}`)
+		createDocB := requestControlAPI(server, http.MethodPost, "/documents/rig/"+extID.String(), `{"kind":"diagram","name":"Doc B","body":{}}`)
 		var docB domain.Document
 		decodeResponse(t, createDocB, &docB)
 		_ = nextDocumentEvent(t, sub)
 
 		// Upload attachment to Doc A via uppercase extension UUID; SSE event must normalize owner_id
-		uploadRes := requestControlAPIBytes(server, http.MethodPost, "/documents/extension/"+upperExtID+"/"+docA.ID.String()+"/attachments?filename=a.png", []byte("A-bytes"), map[string]string{"Content-Type": "image/png"})
+		uploadRes := requestControlAPIBytes(server, http.MethodPost, "/documents/rig/"+upperExtID+"/"+docA.ID.String()+"/attachments?filename=a.png", []byte("A-bytes"), map[string]string{"Content-Type": "image/png"})
 		if uploadRes.Code != http.StatusOK {
 			t.Fatalf("wanted: 200\ngot: %d %s", uploadRes.Code, uploadRes.Body)
 		}
@@ -327,7 +327,7 @@ func TestDocumentAttachmentControlAPI(t *testing.T) {
 		if err := json.Unmarshal(createdEv.data, &evMap); err != nil {
 			t.Fatalf("decoding event: %v", err)
 		}
-		if evMap["owner_type"] != "extension" || evMap["owner_id"] != extID.String() {
+		if evMap["owner_type"] != "rig" || evMap["owner_id"] != extID.String() {
 			t.Fatalf("wanted canonical extension owner_id %s\ngot: %s", extID.String(), createdEv.data)
 		}
 
@@ -340,11 +340,11 @@ func TestDocumentAttachmentControlAPI(t *testing.T) {
 			method string
 			path   string
 		}{
-			{"other ext list", http.MethodGet, "/documents/extension/" + otherExt + "/" + docA.ID.String() + "/attachments"},
-			{"other ext upload", http.MethodPost, "/documents/extension/" + otherExt + "/" + docA.ID.String() + "/attachments?filename=x.bin"},
-			{"other ext get meta", http.MethodGet, "/documents/extension/" + otherExt + "/" + docA.ID.String() + "/attachments/" + attA.ID.String()},
-			{"other ext get content", http.MethodGet, "/documents/extension/" + otherExt + "/" + docA.ID.String() + "/attachments/" + attA.ID.String() + "/content"},
-			{"other ext delete", http.MethodDelete, "/documents/extension/" + otherExt + "/" + docA.ID.String() + "/attachments/" + attA.ID.String()},
+			{"other ext list", http.MethodGet, "/documents/rig/" + otherExt + "/" + docA.ID.String() + "/attachments"},
+			{"other ext upload", http.MethodPost, "/documents/rig/" + otherExt + "/" + docA.ID.String() + "/attachments?filename=x.bin"},
+			{"other ext get meta", http.MethodGet, "/documents/rig/" + otherExt + "/" + docA.ID.String() + "/attachments/" + attA.ID.String()},
+			{"other ext get content", http.MethodGet, "/documents/rig/" + otherExt + "/" + docA.ID.String() + "/attachments/" + attA.ID.String() + "/content"},
+			{"other ext delete", http.MethodDelete, "/documents/rig/" + otherExt + "/" + docA.ID.String() + "/attachments/" + attA.ID.String()},
 
 			{"client owner list", http.MethodGet, "/documents/client/marasi-app/" + docA.ID.String() + "/attachments"},
 			{"client owner upload", http.MethodPost, "/documents/client/marasi-app/" + docA.ID.String() + "/attachments?filename=x.bin"},
@@ -353,19 +353,19 @@ func TestDocumentAttachmentControlAPI(t *testing.T) {
 			{"client owner delete", http.MethodDelete, "/documents/client/marasi-app/" + docA.ID.String() + "/attachments/" + attA.ID.String()},
 
 			// Mismatched (document_id, attachment_id) pair under SAME owner
-			{"mismatched doc get meta", http.MethodGet, "/documents/extension/" + extID.String() + "/" + docB.ID.String() + "/attachments/" + attA.ID.String()},
-			{"mismatched doc get content", http.MethodGet, "/documents/extension/" + extID.String() + "/" + docB.ID.String() + "/attachments/" + attA.ID.String() + "/content"},
-			{"mismatched doc delete", http.MethodDelete, "/documents/extension/" + extID.String() + "/" + docB.ID.String() + "/attachments/" + attA.ID.String()},
+			{"mismatched doc get meta", http.MethodGet, "/documents/rig/" + extID.String() + "/" + docB.ID.String() + "/attachments/" + attA.ID.String()},
+			{"mismatched doc get content", http.MethodGet, "/documents/rig/" + extID.String() + "/" + docB.ID.String() + "/attachments/" + attA.ID.String() + "/content"},
+			{"mismatched doc delete", http.MethodDelete, "/documents/rig/" + extID.String() + "/" + docB.ID.String() + "/attachments/" + attA.ID.String()},
 
 			// Missing document and missing attachment
-			{"missing doc list", http.MethodGet, "/documents/extension/" + extID.String() + "/" + missingDoc + "/attachments"},
-			{"missing doc upload", http.MethodPost, "/documents/extension/" + extID.String() + "/" + missingDoc + "/attachments?filename=x.bin"},
-			{"missing doc get meta", http.MethodGet, "/documents/extension/" + extID.String() + "/" + missingDoc + "/attachments/" + attA.ID.String()},
-			{"missing doc get content", http.MethodGet, "/documents/extension/" + extID.String() + "/" + missingDoc + "/attachments/" + attA.ID.String() + "/content"},
-			{"missing doc delete", http.MethodDelete, "/documents/extension/" + extID.String() + "/" + missingDoc + "/attachments/" + attA.ID.String()},
-			{"missing att get meta", http.MethodGet, "/documents/extension/" + extID.String() + "/" + docA.ID.String() + "/attachments/" + missingAtt},
-			{"missing att get content", http.MethodGet, "/documents/extension/" + extID.String() + "/" + docA.ID.String() + "/attachments/" + missingAtt + "/content"},
-			{"missing att delete", http.MethodDelete, "/documents/extension/" + extID.String() + "/" + docA.ID.String() + "/attachments/" + missingAtt},
+			{"missing doc list", http.MethodGet, "/documents/rig/" + extID.String() + "/" + missingDoc + "/attachments"},
+			{"missing doc upload", http.MethodPost, "/documents/rig/" + extID.String() + "/" + missingDoc + "/attachments?filename=x.bin"},
+			{"missing doc get meta", http.MethodGet, "/documents/rig/" + extID.String() + "/" + missingDoc + "/attachments/" + attA.ID.String()},
+			{"missing doc get content", http.MethodGet, "/documents/rig/" + extID.String() + "/" + missingDoc + "/attachments/" + attA.ID.String() + "/content"},
+			{"missing doc delete", http.MethodDelete, "/documents/rig/" + extID.String() + "/" + missingDoc + "/attachments/" + attA.ID.String()},
+			{"missing att get meta", http.MethodGet, "/documents/rig/" + extID.String() + "/" + docA.ID.String() + "/attachments/" + missingAtt},
+			{"missing att get content", http.MethodGet, "/documents/rig/" + extID.String() + "/" + docA.ID.String() + "/attachments/" + missingAtt + "/content"},
+			{"missing att delete", http.MethodDelete, "/documents/rig/" + extID.String() + "/" + docA.ID.String() + "/attachments/" + missingAtt},
 		} {
 			res := requestControlAPIBytes(server, tc.method, tc.path, []byte("x"), nil)
 			if res.Code != http.StatusNotFound || res.Body.String() != "{\"error\":\"not_found\"}\n" {
@@ -374,7 +374,7 @@ func TestDocumentAttachmentControlAPI(t *testing.T) {
 		}
 
 		// Confirm attA is still intact on Doc A
-		stillThere := requestControlAPI(server, http.MethodGet, "/documents/extension/"+extID.String()+"/"+docA.ID.String()+"/attachments/"+attA.ID.String()+"/content", "")
+		stillThere := requestControlAPI(server, http.MethodGet, "/documents/rig/"+extID.String()+"/"+docA.ID.String()+"/attachments/"+attA.ID.String()+"/content", "")
 		if stillThere.Code != http.StatusOK || stillThere.Body.String() != "A-bytes" {
 			t.Fatalf("wanted: attachment intact\ngot: %d %q", stillThere.Code, stillThere.Body.String())
 		}
@@ -419,7 +419,7 @@ func TestDocumentAttachmentControlAPI(t *testing.T) {
 		for _, tc := range []struct{ name, method, path string }{
 			{"unknown owner_type list", http.MethodGet, "/documents/user/alice/" + doc.ID.String() + "/attachments"},
 			{"invalid client upload", http.MethodPost, "/documents/client/BadClient/" + doc.ID.String() + "/attachments?filename=a.bin"},
-			{"non-uuid ext get", http.MethodGet, "/documents/extension/nope/" + doc.ID.String() + "/attachments/" + fakeAtt},
+			{"non-uuid ext get", http.MethodGet, "/documents/rig/nope/" + doc.ID.String() + "/attachments/" + fakeAtt},
 			{"non-uuid doc id list", http.MethodGet, "/documents/client/marasi-app/not-a-uuid/attachments"},
 			{"non-uuid doc id upload", http.MethodPost, "/documents/client/marasi-app/not-a-uuid/attachments?filename=a.bin"},
 			{"non-uuid att id get", http.MethodGet, basePath + "/attachments/not-a-uuid"},

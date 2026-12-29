@@ -95,7 +95,7 @@ func (builder *RequestBuilder) prepare(req *http.Request, extensionID string, ch
 	metadata := make(map[string]any, len(builder.metadata)+2)
 	maps.Copy(metadata, builder.metadata)
 	metadata["request_builder"] = true
-	metadata["marasi_extension_id"] = extensionID
+	metadata["marasi_rig_id"] = extensionID
 	encoded, err := json.Marshal(metadata)
 	if err != nil {
 		return fmt.Errorf("encoding metadata: %w", err)
@@ -282,7 +282,7 @@ func RegisterScopeType(extension *Runtime) {
 		}
 	}
 	funcs := []APIFunction{
-		{Name: "rules", Signature: "() -> table", Summary: "The rules by id, each a table with id, action (\"include\" or \"exclude\"), scheme, host, port and path (Go regular expressions that must match the whole part; \"\" matches anything), enabled, note, owner (\"project\", \"global\" or \"extension\"), owner_id and orphaned.", VM: VMBoth, Permission: domain.PermissionScopeRead, Effect: EffectRead, Function: func(l *lua.State) int {
+		{Name: "rules", Signature: "() -> table", Summary: "The rules by id, each a table with id, action (\"include\" or \"exclude\"), scheme, host, port and path (Go regular expressions that must match the whole part; \"\" matches anything), enabled, note, owner (\"project\", \"global\" or \"rig\"), owner_id and orphaned.", VM: VMBoth, Permission: domain.PermissionScopeRead, Effect: EffectRead, Function: func(l *lua.State) int {
 			store := lua.CheckUserData(l, 1, "scope").(*scope.Store)
 			state := store.State()
 			l.CreateTable(len(state.Rules), 0)
@@ -323,7 +323,7 @@ func RegisterScopeType(extension *Runtime) {
 			}
 			return pushDecision(l, store.Decide(scope.PartsOfURL(parsed)))
 		}},
-		{Name: "add_rule", Signature: "(rule: {action: string, scheme?: string, host?: string, port?: string, path?: string, note?: string}) -> integer", Summary: "Stores an enabled rule owned by this extension and returns its id. When a rule with the same action and the same four patterns exists, whoever owns it, returns that rule's id and changes nothing: it is not enabled again, and its owner stays. Raises an error when a pattern does not compile.", VM: VMRoutes, Permission: domain.PermissionScopeWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+		{Name: "add_rule", Signature: "(rule: {action: string, scheme?: string, host?: string, port?: string, path?: string, note?: string}) -> integer", Summary: "Stores an enabled rule owned by this rig and returns its id. When a rule with the same action and the same four patterns exists, whoever owns it, returns that rule's id and changes nothing: it is not enabled again, and its owner stays. Raises an error when a pattern does not compile.", VM: VMRoutes, Permission: domain.PermissionScopeWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
 			store := lua.CheckUserData(l, 1, "scope").(*scope.Store)
 			change := checkScopeRuleTable(l, 2)
 			writable(l)
@@ -339,7 +339,7 @@ func RegisterScopeType(extension *Runtime) {
 			l.PushInteger(int(stored.ID))
 			return 1
 		}},
-		{Name: "update_rule", Signature: "(id: integer, fields: {action?: string, scheme?: string, host?: string, port?: string, path?: string, note?: string})", Summary: "Changes the given fields of a rule this extension owns. Whether a rule is enabled is the project's choice, so enabled is not a field. Raises an error for an enabled field, a rule it does not own, an unknown id, or a pattern that does not compile.", VM: VMRoutes, Permission: domain.PermissionScopeWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+		{Name: "update_rule", Signature: "(id: integer, fields: {action?: string, scheme?: string, host?: string, port?: string, path?: string, note?: string})", Summary: "Changes the given fields of a rule this rig owns. Whether a rule is enabled is the project's choice, so enabled is not a field. Raises an error for an enabled field, a rule it does not own, an unknown id, or a pattern that does not compile.", VM: VMRoutes, Permission: domain.PermissionScopeWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
 			store := lua.CheckUserData(l, 1, "scope").(*scope.Store)
 			id := lua.CheckInteger(l, 2)
 			change := checkScopeRuleTable(l, 3)
@@ -349,7 +349,7 @@ func RegisterScopeType(extension *Runtime) {
 			}
 			return 0
 		}},
-		{Name: "remove_rule", Signature: "(id: integer)", Summary: "Deletes a rule this extension owns. Raises an error for a rule it does not own or an unknown id.", VM: VMRoutes, Permission: domain.PermissionScopeWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+		{Name: "remove_rule", Signature: "(id: integer)", Summary: "Deletes a rule this rig owns. Raises an error for a rule it does not own or an unknown id.", VM: VMRoutes, Permission: domain.PermissionScopeWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
 			store := lua.CheckUserData(l, 1, "scope").(*scope.Store)
 			id := lua.CheckInteger(l, 2)
 			writable(l)
@@ -360,7 +360,7 @@ func RegisterScopeType(extension *Runtime) {
 		}},
 	}
 
-	RegisterType(extension, "scope", "The open project's scope, from marasi:scope(). Its rules are stored in the project and listed in Compass; the rules an extension adds are owned by it and deleted with it.", funcs, func(l *lua.State) int {
+	RegisterType(extension, "scope", "The open project's scope, from marasi:scope(). Its rules are stored in the project and listed in Compass; the rules a rig adds are owned by it and deleted with it.", funcs, func(l *lua.State) int {
 		store := lua.CheckUserData(l, 1, "scope").(*scope.Store)
 		state := store.State()
 		switchState := "on"
@@ -1153,7 +1153,7 @@ func RegisterRequestType(extension *Runtime) {
 			}
 			return 0
 		}},
-		APIFunction{Name: "set_metadata", Signature: "(metadata: table)", Summary: "Replaces this extension's metadata on the request.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectWrite, Function: func(l *lua.State) int {
+		APIFunction{Name: "set_metadata", Signature: "(metadata: table)", Summary: "Replaces this rig's metadata on the request.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectWrite, Function: func(l *lua.State) int {
 			hookReq, _ := checkRequestHandle(l, 1)
 
 			metadata := hookReq.Metadata
@@ -1175,7 +1175,7 @@ func RegisterRequestType(extension *Runtime) {
 			hookReq.drop()
 			return 0
 		}},
-		APIFunction{Name: "skip", Signature: "()", Summary: "Forwards the request without running later extensions or Checkpoint. A skipped request is not stored.", VM: VMHooks, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+		APIFunction{Name: "skip", Signature: "()", Summary: "Forwards the request without running later rigs or Checkpoint. A skipped request is not stored.", VM: VMHooks, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
 			hookReq, _ := checkRequestHandle(l, 1)
 			hookReq.skip()
 			return 0
@@ -1236,7 +1236,7 @@ func webSocketMessageReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 			l.PushBoolean(message.IsBinary())
 			return 1
 		}},
-		{Name: "metadata", Signature: "() -> table", Summary: "Returns the message metadata, keyed by extension name.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
+		{Name: "metadata", Signature: "() -> table", Summary: "Returns the message metadata, keyed by rig name.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectRead, Function: func(l *lua.State) int {
 			message, _ := checkWebSocketMessageHandle(l, 1)
 			util.DeepPush(l, message.Metadata)
 			return 1
@@ -1271,7 +1271,7 @@ func RegisterWebSocketMessageType(extension *Runtime) {
 			message.Payload = []byte(lua.CheckString(l, 2))
 			return 0
 		}},
-		APIFunction{Name: "set_metadata", Signature: "(metadata: table)", Summary: "Merges a key-value table into this extension's metadata on the message.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectWrite, Function: func(l *lua.State) int {
+		APIFunction{Name: "set_metadata", Signature: "(metadata: table)", Summary: "Merges a key-value table into this rig's metadata on the message.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectWrite, Function: func(l *lua.State) int {
 			message, _ := checkWebSocketMessageHandle(l, 1)
 			message.Metadata = mergeExtensionMetadata(l, extension.metadataKey(l), message.Metadata)
 			return 0
@@ -1281,7 +1281,7 @@ func RegisterWebSocketMessageType(extension *Runtime) {
 			message.Dropped = true
 			return 0
 		}},
-		APIFunction{Name: "skip", Signature: "()", Summary: "Marks the message to skip later extensions while still forwarding it.", VM: VMHooks, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+		APIFunction{Name: "skip", Signature: "()", Summary: "Marks the message to skip later rigs while still forwarding it.", VM: VMHooks, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
 			message, _ := checkWebSocketMessageHandle(l, 1)
 			message.Skipped = true
 			return 0
@@ -1486,7 +1486,7 @@ func RegisterResponseType(extension *Runtime) {
 
 			return 0
 		}},
-		APIFunction{Name: "set_metadata", Signature: "(metadata: table)", Summary: "Replaces this extension's metadata on the response.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectWrite, Function: func(l *lua.State) int {
+		APIFunction{Name: "set_metadata", Signature: "(metadata: table)", Summary: "Replaces this rig's metadata on the response.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectWrite, Function: func(l *lua.State) int {
 			res, _ := checkResponseHandle(l, 1)
 
 			metadata, ok := core.MetadataFromContext(res.Request.Context())
@@ -1518,7 +1518,7 @@ func RegisterResponseType(extension *Runtime) {
 			res.Request = core.ContextWithDropFlag(res.Request, true)
 			return 0
 		}},
-		APIFunction{Name: "skip", Signature: "()", Summary: "Forwards the response without running later extensions or Checkpoint. A skipped response is not stored.", VM: VMHooks, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+		APIFunction{Name: "skip", Signature: "()", Summary: "Forwards the response without running later rigs or Checkpoint. A skipped response is not stored.", VM: VMHooks, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
 			res, _ := checkResponseHandle(l, 1)
 			res.Request = core.ContextWithSkipFlag(res.Request, true)
 			return 0
@@ -1715,7 +1715,7 @@ func RegisterRequestBuilderType(extension *Runtime) {
 		return 2
 	}})
 
-	funcs = append(funcs, APIFunction{Name: "send_async", Signature: "(callback?: function)", Summary: "Sends the request without waiting (capped at 32 concurrent in-flight requests per extension). The callback receives the response and nil, or nil and an error message.", VM: VMBoth, Permission: domain.PermissionNetwork, Effect: EffectNetwork, Function: func(l *lua.State) int {
+	funcs = append(funcs, APIFunction{Name: "send_async", Signature: "(callback?: function)", Summary: "Sends the request without waiting (capped at 32 concurrent in-flight requests per rig). The callback receives the response and nil, or nil and an error message.", VM: VMBoth, Permission: domain.PermissionNetwork, Effect: EffectNetwork, Function: func(l *lua.State) int {
 		builder := lua.CheckUserData(l, 1, "RequestBuilder").(*RequestBuilder)
 
 		if builder.method == "" || builder.url.String() == "" {

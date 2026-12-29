@@ -31,13 +31,13 @@ var (
 )
 
 func init() {
-	extensionInstallCmd.Flags().StringVar(&extensionInstallFile, "file", "", "Read a .marasi-ext package archive from a file. If omitted with no --package-id, read archive bytes from stdin")
-	extensionInstallCmd.Flags().StringVar(&extensionInstallPackageID, "package-id", "", "Install a package by author-qualified package ID from the instance machine's extension library")
+	extensionInstallCmd.Flags().StringVar(&extensionInstallFile, "file", "", "Read a .marasi-rig package archive from a file. If omitted with no --package-id, read archive bytes from stdin")
+	extensionInstallCmd.Flags().StringVar(&extensionInstallPackageID, "package-id", "", "Install a package by author-qualified package ID from the instance machine's rig library")
 	extensionInstallCmd.Flags().StringVar(&extensionInstallReattachFrom, "reattach-from", "", "Installation UUID of the removed copy whose owned documents to reattach. A package ID is not accepted, because several removed copies can share one")
 
 	extensionRemoveCmd.Flags().BoolVar(&extensionRemoveDeleteData, "delete-data", false, "Also delete owned project documents and attachments instead of keeping a dormant record")
 
-	extensionApproveCmd.Flags().StringArrayVar(&extensionApproveSet, "set", nil, "Save the setting KEY=VALUE before the extension starts. Repeat it for more settings")
+	extensionApproveCmd.Flags().StringArrayVar(&extensionApproveSet, "set", nil, "Save the setting KEY=VALUE before the rig starts. Repeat it for more settings")
 
 	extensionCallCmd.Flags().StringVar(&extensionCallInput, "input", "", "JSON input value passed to ROUTE (defaults to {})")
 	extensionCallCmd.Flags().StringVar(&extensionCallFile, "file", "", "Read the JSON input value from a file")
@@ -57,38 +57,38 @@ func init() {
 }
 
 var extensionCmd = &cobra.Command{
-	Use:   "extension",
-	Short: "Pack and manage extensions, their secrets and approvals, and the extension library",
-	Long: `Manage packaged extensions installed in the open project.
+	Use:   "rig",
+	Short: "Pack and manage rigs, their secrets and approvals, and the rig library",
+	Long: `Manage packaged rigs installed in the open project.
 
-Build an extension package from a folder with "extension pack". A package is
-installed in untrusted state with "extension install" and started with
-"extension approve". Actions an extension declares are run with "extension run",
-and any exported route in routes.lua is invoked with "extension call". While
-developing, "extension push" puts a folder over the installed copy. Keep
-packages for other projects with "extension library", and replace the project's
-copy with the library's with "extension update".
+Build a rig package from a folder with "rig pack". A package is
+installed in untrusted state with "rig install" and started with
+"rig approve". Actions a rig declares are run with "rig run",
+and any exported route in routes.lua is invoked with "rig call". While
+developing, "rig push" puts a folder over the installed copy. Keep
+packages for other projects with "rig library", and replace the project's
+copy with the library's with "rig update".
 
-EXTENSION is an installation UUID or the package ID of an installed extension,
+RIG is an installation UUID or the package ID of an installed rig,
 such as tfkr/archive. Name a removed copy by its UUID.
 
-Use "extension api" to inspect the Lua API available to extensions.
-"extension pack" and "extension api" need no running service.`,
+Use "rig api" to inspect the Lua API available to rigs.
+"rig pack" and "rig api" need no running service.`,
 	Args: cobra.NoArgs,
 	RunE: showSubcommandHelp,
 }
 
 var extensionListCmd = &cobra.Command{
 	Use:   "list",
-	Short: "List extensions installed in the open project",
-	Long: `List extensions installed in the open project (GET /extensions), including
+	Short: "List rigs installed in the open project",
+	Long: `List rigs installed in the open project (GET /rigs), including
 untrusted, disabled, errored, and dormant removed records.
 
-DEVELOPMENT is true when the current version came from "extension push --watch".
+DEVELOPMENT is true when the current version came from "rig push --watch".
 In --json, development is left out when it is false.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
-		body, err := runControlRequest(cmd, http.MethodGet, "/extensions", "listing extensions", nil)
+		body, err := runControlRequest(cmd, http.MethodGet, "/rigs", "listing rigs", nil)
 		if err != nil {
 			return err
 		}
@@ -100,20 +100,20 @@ In --json, development is left out when it is false.`,
 }
 
 var extensionGetCmd = &cobra.Command{
-	Use:   "get EXTENSION",
-	Short: "Get one extension installation",
+	Use:   "get RIG",
+	Short: "Get one rig installation",
 	Long: `Get metadata, trust status, permissions, manifest, and index for one
-extension installation (GET /extensions/{uuid}).
+rig installation (GET /rigs/{uuid}).
 
-When the extension library has the same package, differs_from_library says
+When the rig library has the same package, differs_from_library says
 whether its bytes differ from the project's copy, and library_version and
 library_digest name the library's. --json also has the current value of every
-setting; "extension settings get" prints them.
+setting; "rig settings get" prints them.
 
 After a replacement, replaced_permissions lists what the last approved version
 that was replaced could do. It is absent when there is none.
 
-development is true when the current version came from "extension push --watch".
+development is true when the current version came from "rig push --watch".
 It is absent otherwise.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -121,7 +121,7 @@ It is absent otherwise.`,
 		if err != nil {
 			return err
 		}
-		body, err := runControlRequest(cmd, http.MethodGet, path, "getting extension", nil)
+		body, err := runControlRequest(cmd, http.MethodGet, path, "getting rig", nil)
 		if err != nil {
 			return err
 		}
@@ -134,23 +134,23 @@ It is absent otherwise.`,
 
 var extensionInstallCmd = &cobra.Command{
 	Use:   "install",
-	Short: "Install a packaged extension into the open project",
-	Long: `Install a .marasi-ext extension package into the open project
-(POST /extensions) from --file, piped stdin, or the local extension library
+	Short: "Install a packaged rig into the open project",
+	Long: `Install a .marasi-rig rig package into the open project
+(POST /rigs) from --file, piped stdin, or the local rig library
 via --package-id.
 
 Newly installed packages start untrusted (no Lua VM allocated) until approved
-with "extension approve EXTENSION". Text output writes the installation UUID and
+with "rig approve RIG". Text output writes the installation UUID and
 status on stderr; --json prints the full installation detail.
 
-A package that is already installed is refused with extension_already_installed
-(409). Replace it with "extension push" or "extension update".`,
+A package that is already installed is refused with rig_already_installed
+(409). Replace it with "rig push" or "rig update".`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		fileSet := cmd.Flags().Changed("file")
 		pkgSet := cmd.Flags().Changed("package-id")
 		if fileSet && pkgSet {
-			return errors.New("extension install accepts --file or --package-id, not both")
+			return errors.New("rig install accepts --file or --package-id, not both")
 		}
 
 		var reattachID string
@@ -158,7 +158,7 @@ A package that is already installed is refused with extension_already_installed
 			parsed, err := uuid.Parse(strings.TrimSpace(extensionInstallReattachFrom))
 			if err != nil {
 				if domain.ValidatePackageID(strings.TrimSpace(extensionInstallReattachFrom)) == nil {
-					return errors.New("--reattach-from takes an installation UUID, not a package ID, because several removed copies can share one; run marasi extension list to find it")
+					return errors.New("--reattach-from takes an installation UUID, not a package ID, because several removed copies can share one; run marasi rig list to find it")
 				}
 				return fmt.Errorf("invalid uuid %q", extensionInstallReattachFrom)
 			}
@@ -179,25 +179,25 @@ A package that is already installed is refused with extension_already_installed
 				ReattachFrom: reattachID,
 			})
 			if err != nil {
-				return fmt.Errorf("encoding extension install: %w", err)
+				return fmt.Errorf("encoding rig install: %w", err)
 			}
-			body, err = runControlRequest(cmd, http.MethodPost, "/extensions", "installing extension", payload)
+			body, err = runControlRequest(cmd, http.MethodPost, "/rigs", "installing rig", payload)
 			if err != nil {
 				return err
 			}
 		} else {
-			archive, given, err := readFileOrStdin(cmd, "file", extensionInstallFile, "extension archive")
+			archive, given, err := readFileOrStdin(cmd, "file", extensionInstallFile, "rig archive")
 			if err != nil {
 				return err
 			}
 			if !given || len(archive) == 0 {
-				return errors.New("extension install requires --file, --package-id, or piped stdin")
+				return errors.New("rig install requires --file, --package-id, or piped stdin")
 			}
-			path := "/extensions"
+			path := "/rigs"
 			if reattachID != "" {
 				path += "?" + url.Values{"reattach_from": {reattachID}}.Encode()
 			}
-			body, err = sendControlRequest(cmd, http.MethodPost, path, "installing extension", "application/zip", bytes.NewReader(archive), http.StatusOK)
+			body, err = sendControlRequest(cmd, http.MethodPost, path, "installing rig", "application/zip", bytes.NewReader(archive), http.StatusOK)
 			if err != nil {
 				return err
 			}
@@ -213,7 +213,7 @@ A package that is already installed is refused with extension_already_installed
 			Status    string `json:"status"`
 		}
 		if err := json.Unmarshal(body, &installed); err != nil {
-			return fmt.Errorf("decoding extension: %w", err)
+			return fmt.Errorf("decoding rig: %w", err)
 		}
 		label := installed.PackageID
 		if label == "" {
@@ -223,35 +223,35 @@ A package that is already installed is refused with extension_already_installed
 			label = "package"
 		}
 		if installed.Status != "" {
-			_, err = fmt.Fprintf(cmd.ErrOrStderr(), "extension %s installed as %s (%s)\n", label, installed.ID, installed.Status)
+			_, err = fmt.Fprintf(cmd.ErrOrStderr(), "rig %s installed as %s (%s)\n", label, installed.ID, installed.Status)
 			return err
 		}
-		_, err = fmt.Fprintf(cmd.ErrOrStderr(), "extension %s installed as %s\n", label, installed.ID)
+		_, err = fmt.Fprintf(cmd.ErrOrStderr(), "rig %s installed as %s\n", label, installed.ID)
 		return err
 	},
 }
 
 var extensionApproveCmd = &cobra.Command{
-	Use:   "approve EXTENSION",
-	Short: "Show what an extension can do, then approve and start it",
-	Long: `Read the installed extension (GET /extensions/{uuid}), show its version, package
+	Use:   "approve RIG",
+	Short: "Show what a rig can do, then approve and start it",
+	Long: `Read the installed rig (GET /rigs/{uuid}), show its version, package
 digest, permissions and settings on stderr, with a warning if it can send project
-data outside Marasi, then approve that digest (POST /extensions/{uuid}/approve).
+data outside Marasi, then approve that digest (POST /rigs/{uuid}/approve).
 
 There is no confirmation step: to review without approving, use
-"extension get EXTENSION". Approving trusts the digest and its permissions on this
-instance machine, accepts the saved data the project has for the extension, and
+"rig get RIG". Approving trusts the digest and its permissions on this
+instance machine, accepts the saved data the project has for the rig, and
 starts it if it is enabled. It never deletes saved data.
 
-Settings are shown with the values the extension will start with, and the
+Settings are shown with the values the rig will start with, and the
 default beside each one that differs, since values can come with a shared
 project. --set KEY=VALUE changes one in the same request. If a value does not
 fit the setting, nothing is saved or approved.
 
 If the installed package changes in between, the approval is refused with
-extension_changed (409), and if another project opens, with project_changed
+rig_changed (409), and if another project opens, with project_changed
 (409). Nothing is approved then. A setting that another client changes in
-between is not refused, and the extension starts with the new value. With --json, only the approved
+between is not refused, and the rig starts with the new value. With --json, only the approved
 installation is printed, including its digest and permissions.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -260,7 +260,7 @@ installation is printed, including its digest and permissions.`,
 		if projectToken == "" {
 			token, err := openProjectToken(cmd.Context())
 			if err != nil {
-				return fmt.Errorf("approving extension: %w", err)
+				return fmt.Errorf("approving rig: %w", err)
 			}
 			projectToken = token
 		}
@@ -287,9 +287,9 @@ installation is printed, including its digest and permissions.`,
 			Settings map[string]any `json:"settings,omitempty"`
 		}{Digest: review.Digest, Settings: values})
 		if err != nil {
-			return fmt.Errorf("encoding extension approval: %w", err)
+			return fmt.Errorf("encoding rig approval: %w", err)
 		}
-		body, err := runControlRequest(cmd, http.MethodPost, path+"/approve", "approving extension", payload)
+		body, err := runControlRequest(cmd, http.MethodPost, path+"/approve", "approving rig", payload)
 		if err != nil {
 			return err
 		}
@@ -301,15 +301,15 @@ installation is printed, including its digest and permissions.`,
 			ErrorCode string `json:"error_code"`
 		}
 		if err := json.Unmarshal(body, &approved); err == nil && approved.Status == "error" && approved.ErrorCode != "" {
-			_, err = fmt.Fprintf(cmd.ErrOrStderr(), "extension %s approved (error: %s)\n", args[0], approved.ErrorCode)
+			_, err = fmt.Fprintf(cmd.ErrOrStderr(), "rig %s approved (error: %s)\n", args[0], approved.ErrorCode)
 			return err
 		}
-		_, err = fmt.Fprintf(cmd.ErrOrStderr(), "extension %s approved\n", args[0])
+		_, err = fmt.Fprintf(cmd.ErrOrStderr(), "rig %s approved\n", args[0])
 		return err
 	},
 }
 
-// extensionReview is what someone approving an installed extension is shown.
+// extensionReview is what someone approving an installed rig is shown.
 type extensionReview struct {
 	PackageID   string                       `json:"package_id"`
 	Version     string                       `json:"version"`
@@ -321,7 +321,7 @@ type extensionReview struct {
 // readExtensionReview reads the installation at path, refusing one that has no
 // package digest to approve.
 func readExtensionReview(cmd *cobra.Command, path string) (extensionReview, error) {
-	body, err := runControlRequest(cmd, http.MethodGet, path, "getting extension", nil)
+	body, err := runControlRequest(cmd, http.MethodGet, path, "getting rig", nil)
 	if err != nil {
 		return extensionReview{}, err
 	}
@@ -331,10 +331,10 @@ func readExtensionReview(cmd *cobra.Command, path string) (extensionReview, erro
 		ErrorCode string `json:"error_code"`
 	}
 	if err := json.Unmarshal(body, &installed); err != nil {
-		return extensionReview{}, fmt.Errorf("decoding extension: %w", err)
+		return extensionReview{}, fmt.Errorf("decoding rig: %w", err)
 	}
 	if installed.Digest == "" {
-		return extensionReview{}, fmt.Errorf("approving extension: no package to approve (%s)", cmp.Or(installed.ErrorCode, installed.Status, "no digest"))
+		return extensionReview{}, fmt.Errorf("approving rig: no package to approve (%s)", cmp.Or(installed.ErrorCode, installed.Status, "no digest"))
 	}
 	settings, err := decodeInstalledSettings(body)
 	if err != nil {
@@ -383,9 +383,9 @@ func (review extensionReview) write(w io.Writer) error {
 }
 
 var extensionRemoveCmd = &cobra.Command{
-	Use:   "remove EXTENSION",
-	Short: "Remove an extension and the scope rules it owns",
-	Long: `Remove an extension from the open project (DELETE /extensions/{uuid}): its
+	Use:   "remove RIG",
+	Short: "Remove a rig and the scope rules it owns",
+	Long: `Remove a rig from the open project (DELETE /rigs/{uuid}): its
 Lua VMs stop, and the scope rules it owns are deleted.
 
 By default, owned project documents are preserved under a dormant removed
@@ -400,26 +400,26 @@ permanently delete owned documents and attachments as well.`,
 		if extensionRemoveDeleteData {
 			path += "?delete_data=true"
 		}
-		body, err := runControlRequest(cmd, http.MethodDelete, path, "removing extension", nil)
+		body, err := runControlRequest(cmd, http.MethodDelete, path, "removing rig", nil)
 		if err != nil {
 			return err
 		}
-		return writeConfirmation(cmd, body, "extension %s removed\n", args[0])
+		return writeConfirmation(cmd, body, "rig %s removed\n", args[0])
 	},
 }
 
 var extensionLogsCmd = &cobra.Command{
-	Use:   "logs EXTENSION",
-	Short: "List extension logs",
+	Use:   "logs RIG",
+	Short: "List rig logs",
 	Long: `List the bounded in-memory log ring buffer (print lines and Lua hook/route
-runtime errors) for an extension installation (GET /extensions/{uuid}/logs).`,
+runtime errors) for a rig installation (GET /rigs/{uuid}/logs).`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		path, err := extensionPath(cmd, args[0], "/logs")
 		if err != nil {
 			return err
 		}
-		body, err := runControlRequest(cmd, http.MethodGet, path, "listing extension logs", nil)
+		body, err := runControlRequest(cmd, http.MethodGet, path, "listing rig logs", nil)
 		if err != nil {
 			return err
 		}
@@ -431,17 +431,17 @@ runtime errors) for an extension installation (GET /extensions/{uuid}/logs).`,
 }
 
 var extensionCallCmd = &cobra.Command{
-	Use:   "call EXTENSION ROUTE",
-	Short: "Call an exported extension route",
-	Long: `Invoke an exported route in an enabled extension's routes.lua
-(POST /extensions/{uuid}/fn/{route}) with a JSON input value and print its
+	Use:   "call RIG ROUTE",
+	Short: "Call an exported rig route",
+	Long: `Invoke an exported route in an enabled rig's routes.lua
+(POST /rigs/{uuid}/fn/{route}) with a JSON input value and print its
 JSON return value to stdout.
 
 Pass input with --input, --file, or piped stdin. If omitted, an empty JSON
 object {} is sent.
 
-Refusals: function_not_found (404), extension_untrusted / extension_disabled /
-extension_error / extension_removed (409), extension_busy (503), lua_error
+Refusals: function_not_found (404), rig_untrusted / rig_disabled /
+rig_error / rig_removed (409), rig_busy (503), lua_error
 (400), or custom marasi.error refusals.`,
 	Args: cobra.ExactArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -460,7 +460,7 @@ extension_error / extension_removed (409), extension_busy (503), lua_error
 		if err != nil {
 			return err
 		}
-		body, err := runControlRequest(cmd, http.MethodPost, path, "calling extension", payload)
+		body, err := runControlRequest(cmd, http.MethodPost, path, "calling rig", payload)
 		if err != nil {
 			return err
 		}
@@ -473,22 +473,22 @@ extension_error / extension_removed (409), extension_busy (503), lua_error
 }
 
 var extensionEnableCmd = &cobra.Command{
-	Use:   "enable EXTENSION",
-	Short: "Enable an extension",
-	Long:  "Enable a trusted extension installation in the open project (POST /extensions/{uuid}/enable).",
+	Use:   "enable RIG",
+	Short: "Enable a rig",
+	Long:  "Enable a trusted rig installation in the open project (POST /rigs/{uuid}/enable).",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return runExtensionEnableDisable(cmd, args[0], true, "enabling extension", "enabled")
+		return runExtensionEnableDisable(cmd, args[0], true, "enabling rig", "enabled")
 	},
 }
 
 var extensionDisableCmd = &cobra.Command{
-	Use:   "disable EXTENSION",
-	Short: "Disable an extension",
-	Long:  "Disable an extension installation in the open project and unload its Lua VMs (POST /extensions/{uuid}/enable).",
+	Use:   "disable RIG",
+	Short: "Disable a rig",
+	Long:  "Disable a rig installation in the open project and unload its Lua VMs (POST /rigs/{uuid}/enable).",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return runExtensionEnableDisable(cmd, args[0], false, "disabling extension", "disabled")
+		return runExtensionEnableDisable(cmd, args[0], false, "disabling rig", "disabled")
 	},
 }
 
@@ -497,7 +497,7 @@ func runExtensionEnableDisable(cmd *cobra.Command, id string, enabled bool, oper
 		Enabled bool `json:"enabled"`
 	}{Enabled: enabled})
 	if err != nil {
-		return fmt.Errorf("encoding extension %s: %w", state, err)
+		return fmt.Errorf("encoding rig %s: %w", state, err)
 	}
 	path, err := extensionPath(cmd, id, "/enable")
 	if err != nil {
@@ -507,14 +507,14 @@ func runExtensionEnableDisable(cmd *cobra.Command, id string, enabled bool, oper
 	if err != nil {
 		return err
 	}
-	return writeConfirmation(cmd, body, "extension %s %s\n", id, state)
+	return writeConfirmation(cmd, body, "rig %s %s\n", id, state)
 }
 
 func readExtensionCallInput(cmd *cobra.Command) ([]byte, error) {
 	inputSet := cmd.Flags().Changed("input")
 	fileSet := cmd.Flags().Changed("file")
 	if inputSet && fileSet {
-		return nil, errors.New("extension call accepts --input or --file, not both")
+		return nil, errors.New("rig call accepts --input or --file, not both")
 	}
 
 	var raw []byte
@@ -523,12 +523,12 @@ func readExtensionCallInput(cmd *cobra.Command) ([]byte, error) {
 		raw = []byte(extensionCallInput)
 	case fileSet:
 		var err error
-		raw, _, err = readFileOrStdin(cmd, "file", extensionCallFile, "extension input")
+		raw, _, err = readFileOrStdin(cmd, "file", extensionCallFile, "rig input")
 		if err != nil {
 			return nil, err
 		}
 	default:
-		stdinRaw, given, err := readFileOrStdin(cmd, "file", "", "extension input")
+		stdinRaw, given, err := readFileOrStdin(cmd, "file", "", "rig input")
 		if err != nil {
 			return nil, err
 		}
@@ -545,10 +545,10 @@ func readExtensionCallInput(cmd *cobra.Command) ([]byte, error) {
 	var parsed any
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	if err := dec.Decode(&parsed); err != nil {
-		return nil, fmt.Errorf("decoding extension input: %w", err)
+		return nil, fmt.Errorf("decoding rig input: %w", err)
 	}
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return nil, errors.New("decoding extension input: trailing data after JSON value")
+		return nil, errors.New("decoding rig input: trailing data after JSON value")
 	}
 	return trimmed, nil
 }
@@ -566,7 +566,7 @@ func writeExtensionList(body []byte, stdout io.Writer) error {
 		} `json:"items"`
 	}
 	if err := json.Unmarshal(body, &response); err != nil {
-		return fmt.Errorf("decoding extension list: %w", err)
+		return fmt.Errorf("decoding rig list: %w", err)
 	}
 	table := newListTable(stdout, "ID", "PACKAGE", "NAME", "VERSION", "STATUS", "DEVELOPMENT")
 	for _, item := range response.Items {
@@ -618,7 +618,7 @@ func writeExtensionGet(body []byte, stdout io.Writer) error {
 		} `json:"index"`
 	}
 	if err := json.Unmarshal(body, &detail); err != nil {
-		return fmt.Errorf("decoding extension: %w", err)
+		return fmt.Errorf("decoding rig: %w", err)
 	}
 	status := detail.Status
 	if status == "" {
@@ -696,7 +696,7 @@ func writeExtensionLogs(body []byte, stdout io.Writer) error {
 		} `json:"items"`
 	}
 	if err := json.Unmarshal(body, &response); err != nil {
-		return fmt.Errorf("decoding extension logs: %w", err)
+		return fmt.Errorf("decoding rig logs: %w", err)
 	}
 	for _, item := range response.Items {
 		var err error

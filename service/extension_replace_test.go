@@ -24,7 +24,7 @@ type replacedExtensionDTO struct {
 
 func uploadReplacement(t *testing.T, server *Server, files map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
-	return requestControlAPIBytes(server, http.MethodPost, "/extensions?replace=true", buildExtensionZip(t, files), map[string]string{"Content-Type": "application/zip"})
+	return requestControlAPIBytes(server, http.MethodPost, "/rigs?replace=true", buildExtensionZip(t, files), map[string]string{"Content-Type": "application/zip"})
 }
 
 func decodeReplacement(t *testing.T, resp *httptest.ResponseRecorder) replacedExtensionDTO {
@@ -46,13 +46,13 @@ func permittedPackage(id, version, permissions string) map[string]string {
 
 func saveExtensionDocument(t *testing.T, server *Server, id string) {
 	t.Helper()
-	resp := requestControlAPI(server, http.MethodPost, "/documents/extension/"+id, `{"kind":"note","name":"evidence","body":{"v":1}}`)
+	resp := requestControlAPI(server, http.MethodPost, "/documents/rig/"+id, `{"kind":"note","name":"evidence","body":{"v":1}}`)
 	requireStatus(t, resp, http.StatusOK)
 }
 
 func assertExtensionRoute(t *testing.T, server *Server, id string, status int, want string) {
 	t.Helper()
-	resp := requestControlAPI(server, http.MethodPost, "/extensions/"+id+"/fn/version", `{}`)
+	resp := requestControlAPI(server, http.MethodPost, "/rigs/"+id+"/fn/version", `{}`)
 	if resp.Code != status || !strings.Contains(resp.Body.String(), want) {
 		t.Fatalf("\nwanted:\n%d %s\ngot:\n%d %s", status, want, resp.Code, resp.Body.String())
 	}
@@ -82,19 +82,19 @@ func TestExtensionInstallReplace(t *testing.T) {
 					resp = uploadReplacement(t, server, reviewedPackage("tfkr/replaced", "2.0.0"))
 				} else {
 					installTestLibraryPackage(t, server, reviewedPackage("tfkr/replaced", "2.0.0"))
-					resp = requestControlAPI(server, http.MethodPost, "/extensions", `{"package_id":"tfkr/replaced","replace":true}`)
+					resp = requestControlAPI(server, http.MethodPost, "/rigs", `{"package_id":"tfkr/replaced","replace":true}`)
 				}
 				got := decodeReplacement(t, resp)
 				if got.ID != first.ID || got.Version != "2.0.0" || got.Digest == first.Digest || !got.Enabled || got.Status != domain.ExtensionStatusUntrusted || got.TrustReason != domain.TrustReasonUntrustedDigest {
 					t.Fatalf("\nwanted:\n2.0.0 on the same installation, enabled but untrusted\ngot:\n%+v", got)
 				}
-				assertExtensionRoute(t, server, id, http.StatusConflict, "extension_untrusted")
-				docs := requestControlAPI(server, http.MethodGet, "/documents/extension/"+id, "")
+				assertExtensionRoute(t, server, id, http.StatusConflict, "rig_untrusted")
+				docs := requestControlAPI(server, http.MethodGet, "/documents/rig/"+id, "")
 				if !strings.Contains(docs.Body.String(), `"evidence"`) {
 					t.Fatalf("\nwanted:\nthe saved document\ngot:\n%s", docs.Body.String())
 				}
 				event := nextHTTPServiceEvent(t, events)
-				if event.name != "extension.updated" || !strings.Contains(string(event.data), id) {
+				if event.name != "rig.updated" || !strings.Contains(string(event.data), id) {
 					t.Fatalf("\nwanted:\nextension.updated for %s\ngot:\n%s %s", id, event.name, event.data)
 				}
 
@@ -111,11 +111,11 @@ func TestExtensionInstallReplace(t *testing.T) {
 		if first.Status != domain.ExtensionStatusUntrusted || first.ReplacedPermissions != nil {
 			t.Fatalf("\nwanted:\nuntrusted with no replaced_permissions\ngot:\n%+v", first)
 		}
-		if event := nextHTTPServiceEvent(t, events); event.name != "extension.added" {
+		if event := nextHTTPServiceEvent(t, events); event.name != "rig.added" {
 			t.Fatalf("\nwanted:\nextension.added\ngot:\n%s", event.name)
 		}
 		saveExtensionDocument(t, server, first.ID.String())
-		requireStatus(t, requestControlAPI(server, http.MethodDelete, "/extensions/"+first.ID.String(), ""), http.StatusOK)
+		requireStatus(t, requestControlAPI(server, http.MethodDelete, "/rigs/"+first.ID.String(), ""), http.StatusOK)
 		second := decodeReplacement(t, uploadReplacement(t, server, reviewedPackage("tfkr/fresh", "2.0.0")))
 		if second.ID == first.ID {
 			t.Fatalf("\nwanted:\na new installation beside the removed one\ngot:\n%s", second.ID)
@@ -127,7 +127,7 @@ func TestExtensionInstallReplace(t *testing.T) {
 		first := installAndApproveTestPackage(t, server, reviewedPackage("tfkr/same", "1.0.0"))
 		id := first.ID.String()
 		saveExtensionDocument(t, server, id)
-		before := requestControlAPI(server, http.MethodGet, "/extensions/"+id, "").Body.String()
+		before := requestControlAPI(server, http.MethodGet, "/rigs/"+id, "").Body.String()
 		events := connectServiceEvents(t, server)
 
 		if resp := uploadReplacement(t, server, reviewedPackage("tfkr/same", "1.0.0")); resp.Code != http.StatusOK || resp.Body.String() != before {
@@ -136,8 +136,8 @@ func TestExtensionInstallReplace(t *testing.T) {
 		assertExtensionRoute(t, server, id, http.StatusOK, "1.0.0")
 
 		// The next event is the disable, so the replacement published none.
-		requestControlAPI(server, http.MethodPost, "/extensions/"+id+"/enable", `{"enabled":false}`)
-		if event := nextHTTPServiceEvent(t, events); event.name != "extension.enabled" {
+		requestControlAPI(server, http.MethodPost, "/rigs/"+id+"/enable", `{"enabled":false}`)
+		if event := nextHTTPServiceEvent(t, events); event.name != "rig.enabled" {
 			t.Fatalf("\nwanted:\nno event before extension.enabled\ngot:\n%s", event.name)
 		}
 	})
@@ -145,7 +145,7 @@ func TestExtensionInstallReplace(t *testing.T) {
 	t.Run("should keep a disabled extension disabled", func(t *testing.T) {
 		server, _, _, _ := newProjectOpenServer(t)
 		id := installAndApproveTestPackage(t, server, reviewedPackage("tfkr/off", "1.0.0")).ID.String()
-		requestControlAPI(server, http.MethodPost, "/extensions/"+id+"/enable", `{"enabled":false}`)
+		requestControlAPI(server, http.MethodPost, "/rigs/"+id+"/enable", `{"enabled":false}`)
 
 		if got := decodeReplacement(t, uploadReplacement(t, server, reviewedPackage("tfkr/off", "2.0.0"))); got.Enabled || got.Status != domain.ExtensionStatusUntrusted {
 			t.Fatalf("\nwanted:\nuntrusted and not enabled\ngot:\n%+v", got)
@@ -172,7 +172,7 @@ func TestExtensionInstallReplace(t *testing.T) {
 		if got.Status != domain.ExtensionStatusUntrusted || got.TrustReason != domain.TrustReasonUnactivatedProject || got.ImportedData == nil || got.ImportedData.DocumentCount != 1 {
 			t.Fatalf("\nwanted:\nuntrusted (unactivated_project) with one saved document\ngot:\n%+v", got)
 		}
-		assertExtensionRoute(t, server, id, http.StatusConflict, "extension_untrusted")
+		assertExtensionRoute(t, server, id, http.StatusConflict, "rig_untrusted")
 	})
 
 	t.Run("should report the permissions approved for the replaced version, also after reopening", func(t *testing.T) {
@@ -184,7 +184,7 @@ func TestExtensionInstallReplace(t *testing.T) {
 		id := installAndApproveTestPackage(t, server, permittedPackage("tfkr/perms", "1.0.0", `["traffic:read","hooks:read"]`)).ID.String()
 		read := func() *[]string {
 			t.Helper()
-			return decodeReplacement(t, requestControlAPI(server, http.MethodGet, "/extensions/"+id, "")).ReplacedPermissions
+			return decodeReplacement(t, requestControlAPI(server, http.MethodGet, "/rigs/"+id, "")).ReplacedPermissions
 		}
 		reopen := func() {
 			t.Helper()
@@ -220,7 +220,7 @@ func TestExtensionInstallReplace(t *testing.T) {
 				ReplacedPermissions *[]string `json:"replaced_permissions"`
 			} `json:"items"`
 		}
-		if err := json.Unmarshal(requestControlAPI(server, http.MethodGet, "/extensions", "").Body.Bytes(), &list); err != nil || len(list.Items) != 1 {
+		if err := json.Unmarshal(requestControlAPI(server, http.MethodGet, "/rigs", "").Body.Bytes(), &list); err != nil || len(list.Items) != 1 {
 			t.Fatalf("listing extensions: %+v, %v", list, err)
 		}
 		assertReplacedPermissions(t, list.Items[0].ReplacedPermissions)
@@ -229,10 +229,10 @@ func TestExtensionInstallReplace(t *testing.T) {
 	t.Run("should never change the extension library from an upload", func(t *testing.T) {
 		server, _, _, _ := newProjectOpenServer(t)
 		installTestLibraryPackage(t, server, reviewedPackage("tfkr/kept", "1.0.0"))
-		before := requestControlAPI(server, http.MethodGet, "/extensions/library", "").Body.String()
+		before := requestControlAPI(server, http.MethodGet, "/rigs/library", "").Body.String()
 		decodeReplacement(t, uploadReplacement(t, server, reviewedPackage("tfkr/kept", "2.0.0")))
 		decodeReplacement(t, uploadReplacement(t, server, reviewedPackage("tfkr/kept", "3.0.0")))
-		if after := requestControlAPI(server, http.MethodGet, "/extensions/library", "").Body.String(); after != before {
+		if after := requestControlAPI(server, http.MethodGet, "/rigs/library", "").Body.String(); after != before {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%s", before, after)
 		}
 	})
@@ -250,13 +250,13 @@ func TestExtensionInstallReplace(t *testing.T) {
 			status int
 			code   string
 		}{
-			{"without replace", requestControlAPIBytes(server, http.MethodPost, "/extensions", next, zipType), http.StatusConflict, "extension_already_installed"},
-			{"replace=false", requestControlAPIBytes(server, http.MethodPost, "/extensions?replace=false", next, zipType), http.StatusConflict, "extension_already_installed"},
-			{"replace not a boolean", requestControlAPIBytes(server, http.MethodPost, "/extensions?replace=yes", next, zipType), http.StatusBadRequest, "bad_request"},
-			{"with saved data to reattach", requestControlAPIBytes(server, http.MethodPost, "/extensions?replace=true&reattach_from="+id, next, zipType), http.StatusBadRequest, "bad_request"},
-			{"not in the library", requestControlAPI(server, http.MethodPost, "/extensions", `{"package_id":"tfkr/refused","replace":true}`), http.StatusNotFound, "not_found"},
+			{"without replace", requestControlAPIBytes(server, http.MethodPost, "/rigs", next, zipType), http.StatusConflict, "rig_already_installed"},
+			{"replace=false", requestControlAPIBytes(server, http.MethodPost, "/rigs?replace=false", next, zipType), http.StatusConflict, "rig_already_installed"},
+			{"replace not a boolean", requestControlAPIBytes(server, http.MethodPost, "/rigs?replace=yes", next, zipType), http.StatusBadRequest, "bad_request"},
+			{"with saved data to reattach", requestControlAPIBytes(server, http.MethodPost, "/rigs?replace=true&reattach_from="+id, next, zipType), http.StatusBadRequest, "bad_request"},
+			{"not in the library", requestControlAPI(server, http.MethodPost, "/rigs", `{"package_id":"tfkr/refused","replace":true}`), http.StatusNotFound, "not_found"},
 			{"newer API level", uploadReplacement(t, server, tooNew), http.StatusBadRequest, "incompatible_api_level"},
-			{"removed route", requestControlAPI(server, http.MethodPost, "/extensions/"+id+"/update-from-library", `{}`), http.StatusNotFound, ""},
+			{"removed route", requestControlAPI(server, http.MethodPost, "/rigs/"+id+"/update-from-library", `{}`), http.StatusNotFound, ""},
 		} {
 			if tc.resp.Code != tc.status || !strings.Contains(tc.resp.Body.String(), tc.code) {
 				t.Errorf("\n%s wanted:\n%d %s\ngot:\n%d %s", tc.name, tc.status, tc.code, tc.resp.Code, tc.resp.Body.String())

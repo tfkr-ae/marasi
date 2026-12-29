@@ -144,7 +144,7 @@ func (watch *extensionWatch) run(ctx context.Context, last string) error {
 		}
 		if packErr != nil {
 			started, handled = true, state
-			if err := watch.report(fmt.Errorf("packing extension: %w", packErr)); err != nil {
+			if err := watch.report(fmt.Errorf("packing rig: %w", packErr)); err != nil {
 				return err
 			}
 			continue
@@ -167,7 +167,7 @@ func (watch *extensionWatch) push(ctx context.Context, packed *extensions.Packed
 	if err := watch.checkProject(ctx); err != nil {
 		return false, watch.unreached(ctx, err)
 	}
-	response, err := callInstance(ctx, http.MethodPost, "/extensions?replace=true&approve=true", "application/zip", bytes.NewReader(packed.Archive))
+	response, err := callInstance(ctx, http.MethodPost, "/rigs?replace=true&approve=true", "application/zip", bytes.NewReader(packed.Archive))
 	if err != nil {
 		return false, watch.unreached(ctx, err)
 	}
@@ -176,7 +176,7 @@ func (watch *extensionWatch) push(ctx context.Context, packed *extensions.Packed
 		if code, _ := controlRefusal(response); code == "project_changed" {
 			return false, errWatchedProjectChanged
 		}
-		return true, watch.report(controlAPIError("pushing extension", response.Status, response.Body))
+		return true, watch.report(controlAPIError("pushing rig", response.Status, response.Body))
 	}
 	if err := writePackWarnings(watch.cmd, packed); err != nil {
 		return true, err
@@ -196,7 +196,7 @@ func (watch *extensionWatch) writePermissions(body []byte) error {
 		ReplacedPermissions []domain.ExtensionPermission `json:"replaced_permissions"`
 	}
 	if err := json.Unmarshal(body, &installed); err != nil {
-		return fmt.Errorf("decoding extension: %w", err)
+		return fmt.Errorf("decoding rig: %w", err)
 	}
 	if installed.Digest == watch.pushed {
 		return nil
@@ -243,7 +243,7 @@ func (watch *extensionWatch) unreached(ctx context.Context, err error) error {
 		return nil
 	}
 	watch.unanswered = err.Error()
-	return watch.report(fmt.Errorf("pushing extension, will retry: %w", err))
+	return watch.report(fmt.Errorf("pushing rig, will retry: %w", err))
 }
 
 // report writes a problem that does not stop the watch.

@@ -59,7 +59,7 @@ func TestLogList(t *testing.T) {
 		server := newTestServer(&marasi.Proxy{LogRepo: repo}, func() {})
 		response := requestControlAPI(server, http.MethodGet, "/logs", "")
 
-		want := "{\"items\":[{\"id\":\"01938032-1b17-7243-b035-e6a9f4645904\",\"timestamp\":\"2026-01-02T03:04:05Z\",\"level\":\"FATAL\",\"message\":\"proxy failure\",\"context\":{},\"request_id\":null,\"extension_id\":null},{\"id\":\"0193802f-f0e7-73d9-a764-06d21e367809\",\"timestamp\":\"2026-01-02T03:04:04Z\",\"level\":\"DEBUG\",\"message\":\"request log\",\"context\":{\"source\":\"proxy\"},\"request_id\":\"01938030-0000-7000-8000-000000000001\",\"extension_id\":\"01938031-0000-7000-8000-000000000001\"}],\"next_cursor\":\"0193802f-f0e7-73d9-a764-06d21e367809\"}\n"
+		want := "{\"items\":[{\"id\":\"01938032-1b17-7243-b035-e6a9f4645904\",\"timestamp\":\"2026-01-02T03:04:05Z\",\"level\":\"FATAL\",\"message\":\"proxy failure\",\"context\":{},\"request_id\":null,\"rig_id\":null},{\"id\":\"0193802f-f0e7-73d9-a764-06d21e367809\",\"timestamp\":\"2026-01-02T03:04:04Z\",\"level\":\"DEBUG\",\"message\":\"request log\",\"context\":{\"source\":\"proxy\"},\"request_id\":\"01938030-0000-7000-8000-000000000001\",\"rig_id\":\"01938031-0000-7000-8000-000000000001\"}],\"next_cursor\":\"0193802f-f0e7-73d9-a764-06d21e367809\"}\n"
 		assertControlAPIResponse(t, response, http.StatusOK, want)
 	})
 
@@ -152,9 +152,9 @@ func TestLogList(t *testing.T) {
 		}
 		server := newTestServer(proxy, func() {})
 		first := requestControlAPI(server, http.MethodGet, "/logs?limit=2", "")
-		assertControlAPIResponse(t, first, http.StatusOK, "{\"items\":[{\"id\":\"01938032-1b17-7243-b035-e6a9f4645904\",\"timestamp\":\"2026-01-02T03:04:06Z\",\"level\":\"FATAL\",\"message\":\"newer\",\"context\":{},\"request_id\":null,\"extension_id\":null},{\"id\":\"01938030-0000-7000-8000-000000000001\",\"timestamp\":\"2026-01-02T03:04:07Z\",\"level\":\"INFO\",\"message\":\"middle\",\"context\":{},\"request_id\":null,\"extension_id\":null}],\"next_cursor\":\"01938030-0000-7000-8000-000000000001\"}\n")
+		assertControlAPIResponse(t, first, http.StatusOK, "{\"items\":[{\"id\":\"01938032-1b17-7243-b035-e6a9f4645904\",\"timestamp\":\"2026-01-02T03:04:06Z\",\"level\":\"FATAL\",\"message\":\"newer\",\"context\":{},\"request_id\":null,\"rig_id\":null},{\"id\":\"01938030-0000-7000-8000-000000000001\",\"timestamp\":\"2026-01-02T03:04:07Z\",\"level\":\"INFO\",\"message\":\"middle\",\"context\":{},\"request_id\":null,\"rig_id\":null}],\"next_cursor\":\"01938030-0000-7000-8000-000000000001\"}\n")
 		olderPage := requestControlAPI(server, http.MethodGet, "/logs?limit=2&cursor="+middle.String(), "")
-		assertControlAPIResponse(t, olderPage, http.StatusOK, "{\"items\":[{\"id\":\"0193802f-f0e7-73d9-a764-06d21e367809\",\"timestamp\":\"2026-01-02T03:04:05Z\",\"level\":\"DEBUG\",\"message\":\"older\",\"context\":{},\"request_id\":null,\"extension_id\":null}],\"next_cursor\":null}\n")
+		assertControlAPIResponse(t, olderPage, http.StatusOK, "{\"items\":[{\"id\":\"0193802f-f0e7-73d9-a764-06d21e367809\",\"timestamp\":\"2026-01-02T03:04:05Z\",\"level\":\"DEBUG\",\"message\":\"older\",\"context\":{},\"request_id\":null,\"rig_id\":null}],\"next_cursor\":null}\n")
 
 		if err := lifecycle.Open(context.Background(), secondProject); err != nil {
 			t.Fatalf("opening second project: %v", err)
@@ -181,7 +181,7 @@ func TestLogList(t *testing.T) {
 		})
 		proxy.Extensions = []*extensions.Runtime{extRT}
 		second := requestControlAPI(server, http.MethodGet, "/logs", "")
-		assertControlAPIResponse(t, second, http.StatusOK, "{\"items\":[{\"id\":\"01938033-1b17-7243-b035-e6a9f4645904\",\"timestamp\":\"2026-01-02T03:04:08Z\",\"level\":\"WARN\",\"message\":\"second project\",\"context\":{},\"request_id\":null,\"extension_id\":null}],\"next_cursor\":null}\n")
+		assertControlAPIResponse(t, second, http.StatusOK, "{\"items\":[{\"id\":\"01938033-1b17-7243-b035-e6a9f4645904\",\"timestamp\":\"2026-01-02T03:04:08Z\",\"level\":\"WARN\",\"message\":\"second project\",\"context\":{},\"request_id\":null,\"rig_id\":null}],\"next_cursor\":null}\n")
 	})
 
 	t.Run("should report repository failures", func(t *testing.T) {

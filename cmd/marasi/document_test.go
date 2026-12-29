@@ -40,11 +40,11 @@ func TestDocumentCreateGetDeleteCommands(t *testing.T) {
 		},
 		{
 			name:     "create from file with data-version",
-			args:     []string{"document", "create", "extension", testExtensionID, "--kind", "recipe", "--name", "Decode", "--data-version", "2", "--file", bodyFile},
+			args:     []string{"document", "create", "rig", testExtensionID, "--kind", "recipe", "--name", "Decode", "--data-version", "2", "--file", bodyFile},
 			status:   http.StatusOK,
 			response: testDocumentJSON,
 			method:   http.MethodPost,
-			path:     "/documents/extension/" + testExtensionID,
+			path:     "/documents/rig/" + testExtensionID,
 			body:     `{"kind":"recipe","name":"Decode","body":{"elements":[]},"data_version":2}`,
 			stderr:   "document " + testDocumentID + " created (revision 1)\n",
 		},
@@ -394,17 +394,17 @@ func TestDocumentAttachmentCommands(t *testing.T) {
 		}
 		sent = startCannedControlAPI(t, configDir, "json", http.StatusOK, attMeta)
 		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "json",
-			"document", "attachment", "add", "extension", testExtensionID, testDocumentID,
+			"document", "attachment", "add", "rig", testExtensionID, testDocumentID,
 			"--file", unknownPath, "--filename", "custom.bin", "--content-type", "application/x-custom", "--json")
 		if err != nil {
 			t.Fatal(err)
 		}
 		got = sent.snapshot()
-		if got.Path != "/documents/extension/"+testExtensionID+"/"+testDocumentID+"/attachments" ||
+		if got.Path != "/documents/rig/"+testExtensionID+"/"+testDocumentID+"/attachments" ||
 			got.RawQuery != "filename=custom.bin" ||
 			got.ContentType != "application/x-custom" ||
 			got.Body != string([]byte{0x00, 0x01, 0x02}) {
-			t.Fatalf("\nwanted:\n/documents/extension/%s/%s/attachments?filename=custom.bin Content-Type=application/x-custom body=%x\ngot:\n%s?%s Content-Type=%q body=%x", testExtensionID, testDocumentID, []byte{0x00, 0x01, 0x02}, got.Path, got.RawQuery, got.ContentType, []byte(got.Body))
+			t.Fatalf("\nwanted:\n/documents/rig/%s/%s/attachments?filename=custom.bin Content-Type=application/x-custom body=%x\ngot:\n%s?%s Content-Type=%q body=%x", testExtensionID, testDocumentID, []byte{0x00, 0x01, 0x02}, got.Path, got.RawQuery, got.ContentType, []byte(got.Body))
 		}
 		if stdout != attMeta || stderr != "" {
 			t.Fatalf("\nwanted:\nstdout=%q stderr=\"\"\ngot:\nstdout=%q stderr=%q", attMeta, stdout, stderr)

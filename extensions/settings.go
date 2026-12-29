@@ -62,7 +62,7 @@ func RegisterSettingsType(extension *Runtime) {
 		},
 	}
 
-	RegisterType(extension, "settings", "Read-only access to Extension settings declared in manifest.json, from marasi:settings().", methods, func(l *lua.State) int {
+	RegisterType(extension, "settings", "Read-only access to Rig settings declared in manifest.json, from marasi:settings().", methods, func(l *lua.State) int {
 		lua.CheckUserData(l, 1, "settings")
 		l.PushString("ExtensionSettings")
 		return 1

@@ -21,7 +21,7 @@ import (
 )
 
 // watchProcess is a running command that prints until it is stopped, such as
-// extension push --watch or events, and its output lines.
+// rig push --watch or events, and its output lines.
 type watchProcess struct {
 	t       *testing.T
 	command *exec.Cmd
@@ -124,7 +124,7 @@ func TestExtensionPushWatchRequests(t *testing.T) {
 			}
 			push(w, r)
 		})
-		command := exec.Command(binary, append([]string{"--config-dir", configDir, "--instance", "watch", "extension", "push", folder, "--watch"}, args...)...)
+		command := exec.Command(binary, append([]string{"--config-dir", configDir, "--instance", "watch", "rig", "push", folder, "--watch"}, args...)...)
 		return startExtensionWatch(t, command), sent, token
 	}
 	accept := func(w http.ResponseWriter, _ *http.Request) {
@@ -146,8 +146,8 @@ func TestExtensionPushWatchRequests(t *testing.T) {
 		saveExtensionFile(t, folder, "README.md", "not part of a package")
 		time.Sleep(time.Second)
 		got := pushes(sent)
-		if len(got) != 1 || got[0].Path != "/extensions" || got[0].RawQuery != "replace=true&approve=true" || got[0].Header.Get("X-Marasi-Project-Token") != "run.1" {
-			t.Fatalf("\nwanted:\none POST /extensions?replace=true&approve=true with run.1\ngot:\n%+v", got)
+		if len(got) != 1 || got[0].Path != "/rigs" || got[0].RawQuery != "replace=true&approve=true" || got[0].Header.Get("X-Marasi-Project-Token") != "run.1" {
+			t.Fatalf("\nwanted:\none POST /rigs?replace=true&approve=true with run.1\ngot:\n%+v", got)
 		}
 		if runtime.GOOS == "windows" {
 			return

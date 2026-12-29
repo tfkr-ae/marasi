@@ -12,7 +12,7 @@ func TestExtensionAPICommand(t *testing.T) {
 	binary := buildMarasi(t)
 	// The reference needs no instance, so an unusable instance name must not stop it.
 	run := func(args ...string) (string, string, error) {
-		return runMarasi(binary, append([]string{"--config-dir", t.TempDir(), "--instance", "../bad", "extension", "api"}, args...)...)
+		return runMarasi(binary, append([]string{"--config-dir", t.TempDir(), "--instance", "../bad", "rig", "api"}, args...)...)
 	}
 
 	t.Run("should list every part and Phase 3 libraries and types in the overview", func(t *testing.T) {
@@ -35,7 +35,7 @@ func TestExtensionAPICommand(t *testing.T) {
 			"no string library",
 			"hooks:read",
 			"hooks:write",
-			"marasi extension api NAME",
+			"marasi rig api NAME",
 		} {
 			if !strings.Contains(stdout, want) {
 				t.Errorf("\nwanted:\n%q in the overview\ngot:\n%s", want, stdout)
@@ -46,7 +46,7 @@ func TestExtensionAPICommand(t *testing.T) {
 	t.Run("should omit removed marasi.repo from help", func(t *testing.T) {
 		stdout, _, err := run("--help")
 		if err != nil {
-			t.Fatalf("extension api --help: %v", err)
+			t.Fatalf("rig api --help: %v", err)
 		}
 		if strings.Contains(stdout, "marasi.repo") {
 			t.Errorf("\nwanted:\nno marasi.repo in help\ngot:\n%s", stdout)

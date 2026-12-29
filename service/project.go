@@ -386,7 +386,7 @@ func (lifecycle *ProjectLifecycle) projectWaits() []ProjectWait {
 	}
 	active, running := lifecycle.gate.snapshot()
 	for _, name := range running {
-		waits = append(waits, ProjectWait{Kind: "extension", Name: name})
+		waits = append(waits, ProjectWait{Kind: "rig", Name: name})
 	}
 	// A held HTTP item is admitted work, so it is counted once, as the item.
 	if other := active - heldHTTP; other > 0 {

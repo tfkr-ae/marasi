@@ -19,7 +19,7 @@ import (
 func installAndApprovePackage(t *testing.T, server *Server, files map[string]string) extensionInstallationDetail {
 	t.Helper()
 	archive := buildExtensionZip(t, files)
-	instResp := requestControlAPIBytes(server, http.MethodPost, "/extensions", archive, map[string]string{"Content-Type": "application/zip"})
+	instResp := requestControlAPIBytes(server, http.MethodPost, "/rigs", archive, map[string]string{"Content-Type": "application/zip"})
 	if instResp.Code != http.StatusOK {
 		t.Fatalf("install package: %d %s", instResp.Code, instResp.Body.String())
 	}
@@ -108,13 +108,13 @@ func TestDualVMService_VMCountsAndIndexMismatchQuarantine(t *testing.T) {
 		}
 
 		// Invoking a route on a quarantined error extension returns 409 extension_error.
-		fnResp := requestControlAPI(server, http.MethodPost, "/extensions/"+mismatchExt.ID.String()+"/fn/ping", `{}`)
+		fnResp := requestControlAPI(server, http.MethodPost, "/rigs/"+mismatchExt.ID.String()+"/fn/ping", `{}`)
 		if fnResp.Code != http.StatusConflict {
 			t.Fatalf("\nwanted:\n409 extension_error\ngot:\n%d %s", fnResp.Code, fnResp.Body.String())
 		}
 		var errBody map[string]any
 		decodeResponse(t, fnResp, &errBody)
-		if errBody["error"] != "extension_error" {
+		if errBody["error"] != "rig_error" {
 			t.Fatalf("\nwanted:\nerror=extension_error\ngot:\n%v", errBody)
 		}
 	})
@@ -201,10 +201,10 @@ return {
 			t.Fatalf("\nwanted:\nenabled with token\ngot:\n%+v", ext)
 		}
 
-		basePath := "/extensions/" + ext.ID.String() + "/fn/"
+		basePath := "/rigs/" + ext.ID.String() + "/fn/"
 		validHeaders := map[string]string{
-			"X-Marasi-Project-Token":   projectToken,
-			"X-Marasi-Extension-Token": ext.ExtensionToken,
+			"X-Marasi-Project-Token": projectToken,
+			"X-Marasi-Rig-Token":     ext.ExtensionToken,
 		}
 
 		// 1. Empty body treated as {} + Go-bound identity checks.
@@ -328,7 +328,7 @@ return {
 			t.Fatalf("\nwanted:\n409 project_changed\ngot:\n%d %s", badProj.Code, badProj.Body.String())
 		}
 		badExt := requestControlAPIWithHeaders(server, http.MethodPost, basePath+"echo", `{}`, map[string]string{
-			"X-Marasi-Extension-Token": "stale-token",
+			"X-Marasi-Rig-Token": "stale-token",
 		})
 		assertExtensionChanged(t, badExt)
 
@@ -387,7 +387,7 @@ return {
 		}
 		var busyBody map[string]string
 		decodeResponse(t, busyResp, &busyBody)
-		if busyBody["error"] != "extension_busy" {
+		if busyBody["error"] != "rig_busy" {
 			t.Fatalf("\nwanted:\n503 extension_busy\ngot:\n%#v", busyBody)
 		}
 
@@ -400,7 +400,7 @@ return {
 		if resp := requestControlAPI(server, http.MethodPost, basePath+"write_state", `{"v":"persisted-while-loaded"}`); resp.Code != http.StatusOK {
 			t.Fatalf("write_state: %d %s", resp.Code, resp.Body.String())
 		}
-		if resp := requestControlAPI(server, http.MethodPost, "/extensions/"+ext.ID.String()+"/enable", `{"enabled":false}`); resp.Code != http.StatusOK {
+		if resp := requestControlAPI(server, http.MethodPost, "/rigs/"+ext.ID.String()+"/enable", `{"enabled":false}`); resp.Code != http.StatusOK {
 			t.Fatalf("disable: %d %s", resp.Code, resp.Body.String())
 		}
 		disabledResp := requestControlAPI(server, http.MethodPost, basePath+"read_state", `{}`)
@@ -409,12 +409,12 @@ return {
 		}
 		var disBody map[string]string
 		decodeResponse(t, disabledResp, &disBody)
-		if disBody["error"] != "extension_disabled" {
+		if disBody["error"] != "rig_disabled" {
 			t.Fatalf("\nwanted:\nextension_disabled\ngot:\n%#v", disBody)
 		}
 
 		// Re-enable -> state must have been cleared on unload!
-		if resp := requestControlAPI(server, http.MethodPost, "/extensions/"+ext.ID.String()+"/enable", `{"enabled":true}`); resp.Code != http.StatusOK {
+		if resp := requestControlAPI(server, http.MethodPost, "/rigs/"+ext.ID.String()+"/enable", `{"enabled":true}`); resp.Code != http.StatusOK {
 			t.Fatalf("re-enable: %d %s", resp.Code, resp.Body.String())
 		}
 		afterReenable := requestControlAPI(server, http.MethodPost, basePath+"read_state", `{}`)
@@ -433,24 +433,24 @@ return {
 			"index.json":    `{"hooks":[],"routes":{"ping":{}}}`,
 			"routes.lua":    `return { ping = function() return 1 end }`,
 		})
-		uInst := requestControlAPIBytes(server, http.MethodPost, "/extensions", untrustedZip, map[string]string{"Content-Type": "application/zip"})
+		uInst := requestControlAPIBytes(server, http.MethodPost, "/rigs", untrustedZip, map[string]string{"Content-Type": "application/zip"})
 		if uInst.Code != http.StatusOK {
 			t.Fatalf("install untrusted: %d %s", uInst.Code, uInst.Body.String())
 		}
 		var uDTO extensionInstallationDetail
 		decodeResponse(t, uInst, &uDTO)
-		uFn := requestControlAPI(server, http.MethodPost, "/extensions/"+uDTO.ID.String()+"/fn/ping", `{}`)
+		uFn := requestControlAPI(server, http.MethodPost, "/rigs/"+uDTO.ID.String()+"/fn/ping", `{}`)
 		if uFn.Code != http.StatusConflict {
 			t.Fatalf("\nwanted:\n409 extension_untrusted\ngot:\n%d %s", uFn.Code, uFn.Body.String())
 		}
 		var uErr map[string]string
 		decodeResponse(t, uFn, &uErr)
-		if uErr["error"] != "extension_untrusted" {
+		if uErr["error"] != "rig_untrusted" {
 			t.Fatalf("\nwanted:\nextension_untrusted\ngot:\n%#v", uErr)
 		}
 
 		// Removed extension returns 409 extension_removed.
-		if delResp := requestControlAPI(server, http.MethodDelete, "/extensions/"+ext.ID.String(), ""); delResp.Code != http.StatusOK {
+		if delResp := requestControlAPI(server, http.MethodDelete, "/rigs/"+ext.ID.String(), ""); delResp.Code != http.StatusOK {
 			t.Fatalf("uninstall: %d %s", delResp.Code, delResp.Body.String())
 		}
 		remFn := requestControlAPI(server, http.MethodPost, basePath+"read_state", `{}`)
@@ -459,12 +459,12 @@ return {
 		}
 		var remErr map[string]string
 		decodeResponse(t, remFn, &remErr)
-		if remErr["error"] != "extension_removed" {
+		if remErr["error"] != "rig_removed" {
 			t.Fatalf("\nwanted:\nextension_removed\ngot:\n%#v", remErr)
 		}
 
 		// Unknown installation UUID returns 404 not_found.
-		missingFn := requestControlAPI(server, http.MethodPost, "/extensions/"+uuid.Must(uuid.NewV7()).String()+"/fn/ping", `{}`)
+		missingFn := requestControlAPI(server, http.MethodPost, "/rigs/"+uuid.Must(uuid.NewV7()).String()+"/fn/ping", `{}`)
 		if missingFn.Code != http.StatusNotFound {
 			t.Fatalf("\nwanted:\n404 not_found\ngot:\n%d %s", missingFn.Code, missingFn.Body.String())
 		}
@@ -495,7 +495,7 @@ return {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			req := httptest.NewRequest(http.MethodPost, "/extensions/"+ext.ID.String()+"/fn/sleep", strings.NewReader(`{"ms":5000}`)).WithContext(reqCtx)
+			req := httptest.NewRequest(http.MethodPost, "/rigs/"+ext.ID.String()+"/fn/sleep", strings.NewReader(`{"ms":5000}`)).WithContext(reqCtx)
 			rec := httptest.NewRecorder()
 			server.ServeHTTP(rec, req)
 		}()
@@ -541,7 +541,7 @@ func TestExtensionFnRoute_CheckJSONUnmarshalError(t *testing.T) {
 		"index.json":    `{"hooks":[],"routes":{"echo":{}}}`,
 		"routes.lua":    `return { echo = function(x) return x end }`,
 	})
-	resp := requestControlAPI(server, http.MethodPost, "/extensions/"+ext.ID.String()+"/fn/echo", `{not valid json`)
+	resp := requestControlAPI(server, http.MethodPost, "/rigs/"+ext.ID.String()+"/fn/echo", `{not valid json`)
 	if resp.Code != http.StatusBadRequest {
 		t.Fatalf("\nwanted:\n400 invalid_extension_request\ngot:\n%d %s", resp.Code, resp.Body.String())
 	}
@@ -549,7 +549,7 @@ func TestExtensionFnRoute_CheckJSONUnmarshalError(t *testing.T) {
 	if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if body["error"] != "invalid_extension_request" {
+	if body["error"] != "invalid_rig_request" {
 		t.Fatalf("\nwanted:\ninvalid_extension_request\ngot:\n%#v", body)
 	}
 }

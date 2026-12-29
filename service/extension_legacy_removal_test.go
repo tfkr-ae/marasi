@@ -63,9 +63,9 @@ func TestLegacyExtensionRoutesReturn404AndAPILevelStays1(t *testing.T) {
 		server, _, _, _ := newProjectOpenServer(t)
 
 		// Fresh project must seed zero extensions (no workshop).
-		listRes := requestControlAPI(server, http.MethodGet, "/extensions", "")
+		listRes := requestControlAPI(server, http.MethodGet, "/rigs", "")
 		if listRes.Code != http.StatusOK {
-			t.Fatalf("GET /extensions: %d %s", listRes.Code, listRes.Body.String())
+			t.Fatalf("GET /rigs: %d %s", listRes.Code, listRes.Body.String())
 		}
 		var list extensionInstallationList
 		decodeResponse(t, listRes, &list)
@@ -80,7 +80,7 @@ func TestLegacyExtensionRoutesReturn404AndAPILevelStays1(t *testing.T) {
 			"index.json":    `{"hooks":[],"routes":{"ping":{"readonly":true}}}`,
 			"routes.lua":    `return { ping = { handler = function() return { ok = true } end, readonly = true } }`,
 		})
-		inst := requestControlAPIBytes(server, http.MethodPost, "/extensions", archive, map[string]string{"Content-Type": "application/zip"})
+		inst := requestControlAPIBytes(server, http.MethodPost, "/rigs", archive, map[string]string{"Content-Type": "application/zip"})
 		if inst.Code != http.StatusOK {
 			t.Fatalf("install probe: %d %s", inst.Code, inst.Body.String())
 		}
@@ -115,6 +115,13 @@ func TestLegacyExtensionRoutesReturn404AndAPILevelStays1(t *testing.T) {
 			{http.MethodPost, "/extension/" + legacyCheckpointID, `{"lua_content":"function interceptRequest() return false end"}`},
 			{http.MethodPost, "/extension/" + legacyCheckpointID + "/enable", `{"enabled":false}`},
 			{http.MethodDelete, "/extension/" + legacyCheckpointID, ""},
+			// Legacy /extensions/* routes must also return 404 after the rename to /rigs/*.
+			{http.MethodGet, "/extensions", ""},
+			{http.MethodPost, "/extensions", `{}`},
+			{http.MethodGet, "/extensions/" + extID, ""},
+			{http.MethodGet, "/extensions/library", ""},
+			{http.MethodGet, "/extensions/trust", ""},
+			{http.MethodGet, "/extensions/contract", ""},
 			// Legacy Workshop UUID must return 404.
 			{http.MethodGet, "/extension/" + legacyWorkshopID, ""},
 			{http.MethodPost, "/extension/" + legacyWorkshopID, `{"lua_content":"-- x"}`},

@@ -17,14 +17,14 @@ import (
 var extensionPackOutput string
 
 func init() {
-	extensionPackCmd.Flags().StringVarP(&extensionPackOutput, "output", "o", "", "Write the package to this file, replacing it if it exists (default <author>-<name>.marasi-ext beside DIR)")
+	extensionPackCmd.Flags().StringVarP(&extensionPackOutput, "output", "o", "", "Write the package to this file, replacing it if it exists (default <author>-<name>.marasi-rig beside DIR)")
 	extensionCmd.AddCommand(extensionPackCmd)
 }
 
 var extensionPackCmd = &cobra.Command{
 	Use:   "pack [DIR]",
-	Short: "Build an extension package from a folder",
-	Long: `Build a .marasi-ext extension package from the folder DIR, which defaults to
+	Short: "Build a rig package from a folder",
+	Long: `Build a .marasi-rig rig package from the folder DIR, which defaults to
 the current directory. It needs no running service instance, and it never
 changes the folder.
 
@@ -33,7 +33,7 @@ source folder, is left out without an error:
 
   manifest.json   the package ID, name, version, and permissions (required)
   hooks.lua       hooks
-  routes.lua      extension routes
+  routes.lua      rig routes
   lib/**/*.lua    modules loaded with require
   assets/**       any other files, such as a built UI
 
@@ -51,9 +51,9 @@ non-zero and writes no package; warnings do not stop it.
 The path of the package is written to stdout, and warnings and the package
 digest to stderr. --json prints one object with path, package_id, version,
 digest, and warnings.`,
-	Example: `  marasi extension pack ./my-extension
-  marasi extension pack --output /tmp/my-extension.marasi-ext
-  marasi extension install --file "$(marasi extension pack ./my-extension)"`,
+	Example: `  marasi rig pack ./my-rig
+  marasi rig pack --output /tmp/my-rig.marasi-rig
+  marasi rig install --file "$(marasi rig pack ./my-rig)"`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		dir := "."
@@ -62,11 +62,11 @@ digest, and warnings.`,
 		}
 		outputSet := cmd.Flags().Changed("output")
 		if outputSet && extensionPackOutput == "" {
-			return errors.New("extension pack requires a file name for --output")
+			return errors.New("rig pack requires a file name for --output")
 		}
 		packed, err := extensions.PackFolder(cmd.Context(), dir, service.APILevel)
 		if err != nil {
-			return fmt.Errorf("packing extension: %w", err)
+			return fmt.Errorf("packing rig: %w", err)
 		}
 		manifest := packed.Package.Manifest
 
@@ -74,9 +74,9 @@ digest, and warnings.`,
 		if !outputSet {
 			folder, err := filepath.Abs(dir)
 			if err != nil {
-				return fmt.Errorf("resolving extension folder: %w", err)
+				return fmt.Errorf("resolving rig folder: %w", err)
 			}
-			output = filepath.Join(filepath.Dir(folder), strings.ReplaceAll(manifest.ID, "/", "-")+".marasi-ext")
+			output = filepath.Join(filepath.Dir(folder), strings.ReplaceAll(manifest.ID, "/", "-")+".marasi-rig")
 		}
 		output, err = filepath.Abs(output)
 		if err != nil {
@@ -87,10 +87,10 @@ digest, and warnings.`,
 			return fmt.Errorf("checking package path: %w", err)
 		}
 		if inside {
-			return fmt.Errorf("%s is inside the extension folder; pass --output with a path outside it", output)
+			return fmt.Errorf("%s is inside the rig folder; pass --output with a path outside it", output)
 		}
 		if err := replaceFile(output, packed.Archive); err != nil {
-			return fmt.Errorf("writing extension package: %w", err)
+			return fmt.Errorf("writing rig package: %w", err)
 		}
 
 		if jsonOutput {

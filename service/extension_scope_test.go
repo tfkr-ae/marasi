@@ -36,7 +36,7 @@ func (s *upstreamProxyService) extensionLogs(t *testing.T, id string) []string {
 		Items []struct {
 			Text string `json:"text"`
 		} `json:"items"`
-	}](t, s.mustCall(t, http.MethodGet, "/extensions/"+id+"/logs", ""))
+	}](t, s.mustCall(t, http.MethodGet, "/rigs/"+id+"/logs", ""))
 	texts := make([]string, len(logs.Items))
 	for i, item := range logs.Items {
 		texts[i] = item.Text
@@ -47,7 +47,7 @@ func (s *upstreamProxyService) extensionLogs(t *testing.T, id string) []string {
 // callExtensionRoute calls the named route of the extension of id.
 func (s *upstreamProxyService) callExtensionRoute(t *testing.T, id, name string) (int, string) {
 	t.Helper()
-	return s.call(t, http.MethodPost, "/extensions/"+id+"/fn/"+name, `{}`)
+	return s.call(t, http.MethodPost, "/rigs/"+id+"/fn/"+name, `{}`)
 }
 
 // reconPackageFiles builds a packaged extension whose "add" route adds one
@@ -94,7 +94,7 @@ func TestExtensionScopeRules(t *testing.T) {
 		}
 		got := rules[0]
 		if got.Action != "include" || got.Scheme != "" || got.Host != `api\.example\.com` || got.Port != "" || got.Path != "/v1/.*" ||
-			!got.Enabled || got.Note != "found by recon" || got.Owner != "extension" || got.OwnerID != id {
+			!got.Enabled || got.Note != "found by recon" || got.Owner != "rig" || got.OwnerID != id {
 			t.Fatalf("\nwanted:\nan enabled include rule owned by extension %s\ngot:\n%+v", id, got)
 		}
 	})
@@ -129,7 +129,7 @@ func TestExtensionScopeRules(t *testing.T) {
 		rule := service.ownedRules(t)[0]
 
 		disabled := decodeJSON[ownedRule](t, service.mustCall(t, http.MethodPost, fmt.Sprintf("/scope/rules/%d", rule.ID), `{"enabled":false}`))
-		if disabled.Enabled || disabled.Owner != "extension" || disabled.OwnerID != id {
+		if disabled.Enabled || disabled.Owner != "rig" || disabled.OwnerID != id {
 			t.Fatalf("\nwanted:\nthe rule disabled, still the extension's\ngot:\n%+v", disabled)
 		}
 		service.reopen(t)
@@ -300,7 +300,7 @@ return {
 		removed := decodeJSON[struct {
 			ID   string `json:"id"`
 			Name string `json:"name"`
-		}](t, service.mustCall(t, http.MethodDelete, "/extensions/"+id+"?delete_data=true", ""))
+		}](t, service.mustCall(t, http.MethodDelete, "/rigs/"+id+"?delete_data=true", ""))
 
 		if removed.ID != id || removed.Name != "recon" {
 			t.Fatalf("\nwanted:\nrecon %s\ngot:\n%+v", id, removed)
@@ -309,10 +309,10 @@ return {
 		if len(rules) != 2 || rules[0].listedRule != project || rules[1].OwnerID != kept {
 			t.Fatalf("\nwanted:\nthe project's rule and the kept extension's\ngot:\n%+v", rules)
 		}
-		if list := service.mustCall(t, http.MethodGet, "/extensions", ""); strings.Contains(list, id) {
+		if list := service.mustCall(t, http.MethodGet, "/rigs", ""); strings.Contains(list, id) {
 			t.Fatalf("\nwanted:\nno extension %s\ngot:\n%s", id, list)
 		}
-		if code, _ := service.call(t, http.MethodGet, "/extensions/"+id, ""); code != http.StatusNotFound {
+		if code, _ := service.call(t, http.MethodGet, "/rigs/"+id, ""); code != http.StatusNotFound {
 			t.Fatalf("\nwanted:\n404 for the removed extension\ngot:\n%d", code)
 		}
 		service.reopen(t)
@@ -371,7 +371,7 @@ func TestExtensionScopeReads(t *testing.T) {
 
 		want := []string{
 			fmt.Sprintf("%d exclude [] [] [] [/out] true no project [] false", project.ID),
-			fmt.Sprintf("%d include [] [%s] [%s] [] true  extension [%s] false", mine, regexp.QuoteMeta(host), port, id),
+			fmt.Sprintf("%d include [] [%s] [%s] [] true  rig [%s] false", mine, regexp.QuoteMeta(host), port, id),
 			"default out enabled true",
 			fmt.Sprintf("%s/in true %d", service.origin.URL, mine),
 			fmt.Sprintf("%s/out false %d", service.origin.URL, project.ID),
@@ -467,13 +467,13 @@ func TestExtensionScopeEvents(t *testing.T) {
 		t.Fatalf("add: %d %s", code, body)
 	}
 	rule := service.ownedRules(t)[0]
-	added := fmt.Sprintf(`{"enabled":true,"default":"in","rules":[{"id":%d,"action":"include","scheme":"","host":"api\\.example\\.com","port":"","path":"","enabled":true,"note":"","owner":"extension","owner_id":%q}]}`, rule.ID, id)
+	added := fmt.Sprintf(`{"enabled":true,"default":"in","rules":[{"id":%d,"action":"include","scheme":"","host":"api\\.example\\.com","port":"","path":"","enabled":true,"note":"","owner":"rig","owner_id":%q}]}`, rule.ID, id)
 	if got := nextHTTPServiceEvent(t, reader); got.name != "scope.updated" || !strings.Contains(string(got.data), added) {
 		t.Fatalf("\nwanted:\nscope.updated with %s\ngot:\n%s %s", added, got.name, got.data)
 	}
 
-	service.mustCall(t, http.MethodDelete, "/extensions/"+id, "")
-	for _, want := range []struct{ name, data string }{{"scope.updated", `"rules":[]`}, {"extension.removed", id}} {
+	service.mustCall(t, http.MethodDelete, "/rigs/"+id, "")
+	for _, want := range []struct{ name, data string }{{"scope.updated", `"rules":[]`}, {"rig.removed", id}} {
 		if got := nextHTTPServiceEvent(t, reader); got.name != want.name || !strings.Contains(string(got.data), want.data) {
 			t.Fatalf("\nwanted:\n%s with %s\ngot:\n%s %s", want.name, want.data, got.name, got.data)
 		}

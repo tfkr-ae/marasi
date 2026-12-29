@@ -61,8 +61,8 @@ type serviceEvent struct {
 var droppedEvent = serviceEvent{name: "stream.dropped", data: []byte(`{"reason":"overflow"}`)}
 
 // resyncBackpressureEvent is the coalesced live-only marker emitted when live
-// extension events/logs are dropped for a backpressured subscriber.
-var resyncBackpressureEvent = serviceEvent{name: "extension.resync", data: []byte(`{"reason":"backpressure"}`)}
+// rig events/logs are dropped for a backpressured subscriber.
+var resyncBackpressureEvent = serviceEvent{name: "rig.resync", data: []byte(`{"reason":"backpressure"}`)}
 
 // eventSubscriber is one live /events connection.
 type eventSubscriber struct {

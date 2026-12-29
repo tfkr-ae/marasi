@@ -25,14 +25,14 @@ func parseExtensionArgument(raw string) (extensionArgument, error) {
 		return extensionArgument{installationID: id.String()}, nil
 	}
 	if err := domain.ValidatePackageID(raw); err != nil {
-		return extensionArgument{}, fmt.Errorf("invalid extension %q: expected an installation UUID or a package ID such as tfkr/archive", raw)
+		return extensionArgument{}, fmt.Errorf("invalid rig %q: expected an installation UUID or a package ID such as tfkr/archive", raw)
 	}
 	return extensionArgument{packageID: raw}, nil
 }
 
 // resolveExtensionID returns the installation UUID raw names. A UUID is
 // returned without a request, so it can name a removed copy. A package ID is
-// looked up among the open project's installed extensions.
+// looked up among the open project's installed rigs.
 func resolveExtensionID(cmd *cobra.Command, raw string) (string, error) {
 	argument, err := parseExtensionArgument(raw)
 	if err != nil {
@@ -41,7 +41,7 @@ func resolveExtensionID(cmd *cobra.Command, raw string) (string, error) {
 	if argument.installationID != "" {
 		return argument.installationID, nil
 	}
-	body, err := runControlRequest(cmd, http.MethodGet, "/extensions", "finding extension", nil)
+	body, err := runControlRequest(cmd, http.MethodGet, "/rigs", "finding rig", nil)
 	if err != nil {
 		return "", err
 	}
@@ -53,7 +53,7 @@ func resolveExtensionID(cmd *cobra.Command, raw string) (string, error) {
 		} `json:"items"`
 	}
 	if err := json.Unmarshal(body, &response); err != nil {
-		return "", fmt.Errorf("decoding extension list: %w", err)
+		return "", fmt.Errorf("decoding rig list: %w", err)
 	}
 	var found string
 	removed := false
@@ -64,7 +64,7 @@ func resolveExtensionID(cmd *cobra.Command, raw string) (string, error) {
 			removed = true
 		case found != "":
 			// A project file from elsewhere can hold two, so never guess.
-			return "", fmt.Errorf("more than one installed extension has package id %q; name it by installation UUID from marasi extension list", raw)
+			return "", fmt.Errorf("more than one installed rig has package id %q; name it by installation UUID from marasi rig list", raw)
 		default:
 			found = item.ID
 		}
@@ -73,19 +73,19 @@ func resolveExtensionID(cmd *cobra.Command, raw string) (string, error) {
 		return found, nil
 	}
 	if removed {
-		return "", fmt.Errorf("extension %q is not installed; name its removed copy by installation UUID from marasi extension list", raw)
+		return "", fmt.Errorf("rig %q is not installed; name its removed copy by installation UUID from marasi rig list", raw)
 	}
-	return "", fmt.Errorf("no installed extension has package id %q; run marasi extension list to see them", raw)
+	return "", fmt.Errorf("no installed rig has package id %q; run marasi rig list to see them", raw)
 }
 
-// extensionPath returns the control API path of the extension raw names, with
+// extensionPath returns the control API path of the rig raw names, with
 // suffix after its installation UUID.
 func extensionPath(cmd *cobra.Command, raw, suffix string) (string, error) {
 	id, err := resolveExtensionID(cmd, raw)
 	if err != nil {
 		return "", err
 	}
-	return "/extensions/" + id + suffix, nil
+	return "/rigs/" + id + suffix, nil
 }
 
 // resolveExtensionPackageID returns the package ID raw names. A package ID is
@@ -99,7 +99,7 @@ func resolveExtensionPackageID(cmd *cobra.Command, raw string) (string, error) {
 	if argument.packageID != "" {
 		return argument.packageID, nil
 	}
-	body, err := runControlRequest(cmd, http.MethodGet, "/extensions/"+argument.installationID, "finding extension", nil)
+	body, err := runControlRequest(cmd, http.MethodGet, "/rigs/"+argument.installationID, "finding rig", nil)
 	if err != nil {
 		return "", err
 	}
@@ -107,10 +107,10 @@ func resolveExtensionPackageID(cmd *cobra.Command, raw string) (string, error) {
 		PackageID string `json:"package_id"`
 	}
 	if err := json.Unmarshal(body, &detail); err != nil {
-		return "", fmt.Errorf("decoding extension: %w", err)
+		return "", fmt.Errorf("decoding rig: %w", err)
 	}
 	if err := domain.ValidatePackageID(detail.PackageID); err != nil {
-		return "", fmt.Errorf("reading package id of extension %s: %w", argument.installationID, err)
+		return "", fmt.Errorf("reading package id of rig %s: %w", argument.installationID, err)
 	}
 	return detail.PackageID, nil
 }

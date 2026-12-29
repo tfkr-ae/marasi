@@ -27,7 +27,7 @@ func RegisterSecretsType(extension *Runtime, proxy ProxyService) {
 		{
 			Name:      "get",
 			Signature: "(key: string) -> string|nil",
-			Summary:   "Reads the live value of a declared Extension secret from the instance machine's local store, returning nil if unset. Raises a permission error if key is not declared in manifest.json secrets.",
+			Summary:   "Reads the live value of a declared Rig secret from the instance machine's local store, returning nil if unset. Raises a permission error if key is not declared in manifest.json secrets.",
 			VM:        VMBoth,
 			Effect:    EffectRead,
 			Function: func(l *lua.State) int {
@@ -76,7 +76,7 @@ func RegisterSecretsType(extension *Runtime, proxy ProxyService) {
 		},
 	}
 
-	RegisterType(extension, "secrets", "Live read-only access to Extension secrets declared in manifest.json, from marasi:secrets().", methods, func(l *lua.State) int {
+	RegisterType(extension, "secrets", "Live read-only access to Rig secrets declared in manifest.json, from marasi:secrets().", methods, func(l *lua.State) int {
 		_ = lua.CheckUserData(l, 1, "secrets").(*secretsHandle)
 		l.PushString("ExtensionSecrets")
 		return 1

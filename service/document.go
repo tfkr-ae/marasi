@@ -522,9 +522,9 @@ func writeDocumentError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, domain.ErrInvalidCursor):
 		writeErrorCode(w, r, http.StatusBadRequest, "invalid_cursor")
 	case errors.Is(err, domain.ErrInvalidExtensionSettings):
-		writeRefusal(w, r, http.StatusBadRequest, "invalid_extension_settings", err.Error())
+		writeRefusal(w, r, http.StatusBadRequest, "invalid_rig_settings", err.Error())
 	case errors.Is(err, domain.ErrExtensionSettingsExist):
-		writeRefusal(w, r, http.StatusConflict, "extension_settings_exist", err.Error())
+		writeRefusal(w, r, http.StatusConflict, "rig_settings_exist", err.Error())
 	case errors.Is(err, domain.ErrInvalidDocument):
 		writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
 	case errors.Is(err, domain.ErrDocumentNotFound):

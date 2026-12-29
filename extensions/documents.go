@@ -177,7 +177,7 @@ func RegisterDocumentsType(extension *Runtime, proxy ProxyService) {
 		{
 			Name:      "list",
 			Signature: "(kind?: string|table, opts?: table) -> table",
-			Summary:   "Lists this extension's documents with optional kind filter, limit, cursor, and include_body flag. Returns { items = [...], next_cursor = string|nil }.",
+			Summary:   "Lists this rig's documents with optional kind filter, limit, cursor, and include_body flag. Returns { items = [...], next_cursor = string|nil }.",
 			VM:        VMRoutes,
 			Effect:    EffectRead,
 			Function: func(l *lua.State) int {
@@ -305,7 +305,7 @@ func RegisterDocumentsType(extension *Runtime, proxy ProxyService) {
 		{
 			Name:      "get",
 			Signature: "(id: string) -> table",
-			Summary:   "Returns one document owned by this extension, including its decoded JSON body.",
+			Summary:   "Returns one document owned by this rig, including its decoded JSON body.",
 			VM:        VMRoutes,
 			Effect:    EffectRead,
 			Function: func(l *lua.State) int {
@@ -329,7 +329,7 @@ func RegisterDocumentsType(extension *Runtime, proxy ProxyService) {
 		{
 			Name:      "batch_get",
 			Signature: "(ids: table) -> table",
-			Summary:   "Returns an array of documents owned by this extension matching the requested UUID list (at most 50 IDs).",
+			Summary:   "Returns an array of documents owned by this rig matching the requested UUID list (at most 50 IDs).",
 			VM:        VMRoutes,
 			Effect:    EffectRead,
 			Function: func(l *lua.State) int {
@@ -381,7 +381,7 @@ func RegisterDocumentsType(extension *Runtime, proxy ProxyService) {
 		{
 			Name:      "create",
 			Signature: "(kind: string, opts: {name: string, body: any, data_version?: integer}) -> table",
-			Summary:   "Creates a new JSON document owned by this extension, honors configured limits/quotas, refreshes data_fingerprint, and publishes document.created.",
+			Summary:   "Creates a new JSON document owned by this rig, honors configured limits/quotas, refreshes data_fingerprint, and publishes document.created.",
 			VM:        VMRoutes,
 			Effect:    EffectWrite,
 			Function: func(l *lua.State) int {
@@ -463,7 +463,7 @@ func RegisterDocumentsType(extension *Runtime, proxy ProxyService) {
 		{
 			Name:      "update",
 			Signature: "(id: string, opts: {body: any, name?: string, data_version?: integer, if_match?: integer|string}) -> table",
-			Summary:   "Updates an existing document owned by this extension with optional optimistic if_match revision check, refreshes data_fingerprint, and publishes document.updated.",
+			Summary:   "Updates an existing document owned by this rig with optional optimistic if_match revision check, refreshes data_fingerprint, and publishes document.updated.",
 			VM:        VMRoutes,
 			Effect:    EffectWrite,
 			Function: func(l *lua.State) int {
@@ -544,7 +544,7 @@ func RegisterDocumentsType(extension *Runtime, proxy ProxyService) {
 		{
 			Name:      "rename",
 			Signature: "(id: string, name: string, opts?: {if_match?: integer|string}) -> table",
-			Summary:   "Renames a document owned by this extension without modifying its body, refreshes data_fingerprint, and publishes document.updated.",
+			Summary:   "Renames a document owned by this rig without modifying its body, refreshes data_fingerprint, and publishes document.updated.",
 			VM:        VMRoutes,
 			Effect:    EffectWrite,
 			Function: func(l *lua.State) int {
@@ -606,7 +606,7 @@ func RegisterDocumentsType(extension *Runtime, proxy ProxyService) {
 		{
 			Name:      "delete",
 			Signature: "(id: string) -> table",
-			Summary:   "Deletes a document (and its attachments) owned by this extension, refreshes data_fingerprint, and publishes document.deleted.",
+			Summary:   "Deletes a document (and its attachments) owned by this rig, refreshes data_fingerprint, and publishes document.deleted.",
 			VM:        VMRoutes,
 			Effect:    EffectWrite,
 			Function: func(l *lua.State) int {
@@ -634,7 +634,7 @@ func RegisterDocumentsType(extension *Runtime, proxy ProxyService) {
 		{
 			Name:      "list_attachments",
 			Signature: "(doc_id: string) -> table",
-			Summary:   "Lists metadata for all binary attachments belonging to one of this extension's documents.",
+			Summary:   "Lists metadata for all binary attachments belonging to one of this rig's documents.",
 			VM:        VMRoutes,
 			Effect:    EffectRead,
 			Function: func(l *lua.State) int {
@@ -683,7 +683,7 @@ func RegisterDocumentsType(extension *Runtime, proxy ProxyService) {
 		{
 			Name:      "create_attachment",
 			Signature: "(doc_id: string, opts: {filename: string, mime_type?: string, data: string}) -> table",
-			Summary:   "Uploads an immutable binary attachment to a document owned by this extension, honoring size/quota limits, refreshing data_fingerprint, and publishing document.attachment.created.",
+			Summary:   "Uploads an immutable binary attachment to a document owned by this rig, honoring size/quota limits, refreshing data_fingerprint, and publishing document.attachment.created.",
 			VM:        VMRoutes,
 			Effect:    EffectWrite,
 			Function: func(l *lua.State) int {
@@ -771,7 +771,7 @@ func RegisterDocumentsType(extension *Runtime, proxy ProxyService) {
 		{
 			Name:      "delete_attachment",
 			Signature: "(doc_id: string, attachment_id: string) -> table",
-			Summary:   "Deletes a binary attachment from a document owned by this extension, refreshes data_fingerprint, and publishes document.attachment.deleted.",
+			Summary:   "Deletes a binary attachment from a document owned by this rig, refreshes data_fingerprint, and publishes document.attachment.deleted.",
 			VM:        VMRoutes,
 			Effect:    EffectWrite,
 			Function: func(l *lua.State) int {
@@ -801,7 +801,7 @@ func RegisterDocumentsType(extension *Runtime, proxy ProxyService) {
 		},
 	}
 
-	RegisterType(extension, "documents", "Owner-scoped JSON Document and binary attachment store for this extension, from marasi:documents(). Routes VM only.", methods, func(l *lua.State) int {
+	RegisterType(extension, "documents", "Owner-scoped JSON Document and binary attachment store for this rig, from marasi:documents(). Routes VM only.", methods, func(l *lua.State) int {
 		_ = lua.CheckUserData(l, 1, "documents").(*documentsHandle)
 		l.PushString("ExtensionDocuments")
 		return 1

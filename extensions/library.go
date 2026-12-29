@@ -19,28 +19,28 @@ import (
 func registerMarasiLibrary(extension *Runtime, proxy ProxyService) {
 	l := extension.regLuaState()
 	funcs := []APIFunction{
-		{Name: "id", Signature: "() -> string", Summary: "Returns this extension installation's Go-bound UUID as a string.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
+		{Name: "id", Signature: "() -> string", Summary: "Returns this rig installation's Go-bound UUID as a string.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			id := extension.currentInstallationID(l)
 			l.PushString(id.String())
 			return 1
 		}},
-		{Name: "state", Signature: "() -> state", Summary: "Returns the Go-owned ephemeral key-value state shared between this extension's Hooks VM and Routes VM.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
+		{Name: "state", Signature: "() -> state", Summary: "Returns the Go-owned ephemeral key-value state shared between this rig's Hooks VM and Routes VM.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			st := extension.currentState(l)
 			l.PushUserData(st)
 			lua.SetMetaTableNamed(l, "state")
 			return 1
 		}},
-		{Name: "secrets", Signature: "() -> secrets", Summary: "Returns the live read-only handle for reading Extension secrets declared in manifest.json.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
+		{Name: "secrets", Signature: "() -> secrets", Summary: "Returns the live read-only handle for reading Rig secrets declared in manifest.json.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			l.PushUserData(&secretsHandle{proxy: proxy})
 			lua.SetMetaTableNamed(l, "secrets")
 			return 1
 		}},
-		{Name: "settings", Signature: "() -> settings", Summary: "Returns the read-only handle for reading Extension settings declared in manifest.json.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
+		{Name: "settings", Signature: "() -> settings", Summary: "Returns the read-only handle for reading Rig settings declared in manifest.json.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			l.PushUserData(&settingsHandle{})
 			lua.SetMetaTableNamed(l, "settings")
 			return 1
 		}},
-		{Name: "documents", Signature: "() -> documents", Summary: "Returns this extension's owner-scoped Project Document Store handle (Routes VM only).", VM: VMRoutes, Effect: EffectPure, Function: func(l *lua.State) int {
+		{Name: "documents", Signature: "() -> documents", Summary: "Returns this rig's owner-scoped Project Document Store handle (Routes VM only).", VM: VMRoutes, Effect: EffectPure, Function: func(l *lua.State) int {
 			l.PushUserData(&documentsHandle{proxy: proxy})
 			lua.SetMetaTableNamed(l, "documents")
 			return 1
@@ -60,7 +60,7 @@ func registerMarasiLibrary(extension *Runtime, proxy ProxyService) {
 			lua.SetMetaTableNamed(l, "launchpad")
 			return 1
 		}},
-		{Name: "emit", Signature: "(event: string, payload?: any)", Summary: "Emits a live-only extension event with an optional JSON-compatible payload (capped at 64 KiB encoded). The event name notify is reserved for notifications and raises an error without a message; see marasi extension api notify.", VM: VMBoth, Effect: EffectEmit, Function: func(l *lua.State) int {
+		{Name: "emit", Signature: "(event: string, payload?: any)", Summary: "Emits a live-only rig event with an optional JSON-compatible payload (capped at 64 KiB encoded). The event name notify is reserved for notifications and raises an error without a message; see marasi rig api notify.", VM: VMBoth, Effect: EffectEmit, Function: func(l *lua.State) int {
 			base := 1
 			if isMarasiSelf(l, 1) {
 				base = 2
@@ -117,7 +117,7 @@ func registerMarasiLibrary(extension *Runtime, proxy ProxyService) {
 			pushBytesSentinel(l, []byte(raw))
 			return 1
 		}},
-		{Name: "error", Signature: "(code: string, message: string, status?: integer)", Summary: "Aborts the current extension route with a structured {error, message} HTTP refusal. status defaults to 400 and must be in 400..599 excluding 401.", VM: VMRoutes, Effect: EffectPure, Function: func(l *lua.State) int {
+		{Name: "error", Signature: "(code: string, message: string, status?: integer)", Summary: "Aborts the current rig route with a structured {error, message} HTTP refusal. status defaults to 400 and must be in 400..599 excluding 401.", VM: VMRoutes, Effect: EffectPure, Function: func(l *lua.State) int {
 			base := 1
 			if isMarasiSelf(l, 1) {
 				base = 2

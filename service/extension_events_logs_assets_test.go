@@ -41,7 +41,7 @@ func TestExtensionLiveEvents_ReplayIsolationBackpressureAndRateLimits(t *testing
 		defer liveResp.Body.Close()
 
 		extID := uuid.New()
-		server.events.publishExtensionLive(extID, "extension.event", extensionEvent{
+		server.events.publishExtensionLive(extID, "rig.event", extensionEvent{
 			ID:        extID,
 			PackageID: "tfkr/live",
 			Name:      "Live",
@@ -49,7 +49,7 @@ func TestExtensionLiveEvents_ReplayIsolationBackpressureAndRateLimits(t *testing
 			Payload:   map[string]any{"n": 1},
 			Time:      now,
 		})
-		server.events.publishExtensionLive(extID, "extension.log", extensionLogEvent{
+		server.events.publishExtensionLive(extID, "rig.log", extensionLogEvent{
 			ID:        extID,
 			PackageID: "tfkr/live",
 			Name:      "Live",
@@ -60,11 +60,11 @@ func TestExtensionLiveEvents_ReplayIsolationBackpressureAndRateLimits(t *testing
 		})
 
 		frame1 := readStreamFrame(t, liveReader)
-		if frame1.id != "" || frame1.name != "extension.event" {
+		if frame1.id != "" || frame1.name != "rig.event" {
 			t.Fatalf("\nwanted:\nlive extension.event with no SSE id\ngot:\n%+v", frame1)
 		}
 		frame2 := readStreamFrame(t, liveReader)
-		if frame2.id != "" || frame2.name != "extension.log" {
+		if frame2.id != "" || frame2.name != "rig.log" {
 			t.Fatalf("\nwanted:\nlive extension.log with no SSE id\ngot:\n%+v", frame2)
 		}
 
@@ -77,7 +77,7 @@ func TestExtensionLiveEvents_ReplayIsolationBackpressureAndRateLimits(t *testing
 			if i%50 == 0 {
 				now = now.Add(2 * time.Second)
 			}
-			server.events.publishExtensionLive(extID, "extension.event", extensionEvent{
+			server.events.publishExtensionLive(extID, "rig.event", extensionEvent{
 				ID:        extID,
 				PackageID: "tfkr/live",
 				Name:      "Live",
@@ -109,7 +109,7 @@ func TestExtensionLiveEvents_ReplayIsolationBackpressureAndRateLimits(t *testing
 		extID := uuid.New()
 
 		// Item 512 (< 512 before enqueue): delivered normally!
-		server.events.publishExtensionLive(extID, "extension.event", map[string]int{"ok": 1})
+		server.events.publishExtensionLive(extID, "rig.event", map[string]int{"ok": 1})
 		if got := len(sub.events); got != 512 {
 			t.Fatalf("\nwanted:\n512 queued items\ngot:\n%d", got)
 		}
@@ -122,9 +122,9 @@ func TestExtensionLiveEvents_ReplayIsolationBackpressureAndRateLimits(t *testing
 				now = now.Add(2 * time.Second)
 			}
 			if i%2 == 0 {
-				server.events.publishExtensionLive(extID, "extension.event", map[string]int{"drop": i})
+				server.events.publishExtensionLive(extID, "rig.event", map[string]int{"drop": i})
 			} else {
-				server.events.publishExtensionLive(extID, "extension.log", map[string]int{"drop": i})
+				server.events.publishExtensionLive(extID, "rig.log", map[string]int{"drop": i})
 			}
 		}
 
@@ -148,9 +148,9 @@ func TestExtensionLiveEvents_ReplayIsolationBackpressureAndRateLimits(t *testing
 			switch ev.name {
 			case "n":
 				coreCount++
-			case "extension.event":
+			case "rig.event":
 				extEventCount++
-			case "extension.resync":
+			case "rig.resync":
 				resyncCount++
 				if ev.seq != 0 || string(ev.data) != `{"reason":"backpressure"}` {
 					t.Fatalf("\nwanted:\nextension.resync seq=0 {\"reason\":\"backpressure\"}\ngot:\n%+v %s", ev, ev.data)
@@ -169,13 +169,13 @@ func TestExtensionLiveEvents_ReplayIsolationBackpressureAndRateLimits(t *testing
 		// After draining, a second backpressure episode must emit a fresh coalesced extension.resync.
 		publishNumbered(server.events, 514, 512)
 		now = now.Add(2 * time.Second)
-		server.events.publishExtensionLive(extID, "extension.event", map[string]int{"drop_again": 1})
-		server.events.publishExtensionLive(extID, "extension.event", map[string]int{"drop_again": 2})
+		server.events.publishExtensionLive(extID, "rig.event", map[string]int{"drop_again": 1})
+		server.events.publishExtensionLive(extID, "rig.event", map[string]int{"drop_again": 2})
 
 		resyncAfterDrain := 0
 		for len(sub.events) > 0 {
 			ev := <-sub.events
-			if ev.name == "extension.resync" {
+			if ev.name == "rig.resync" {
 				resyncAfterDrain++
 			}
 		}
@@ -203,7 +203,7 @@ func TestExtensionLiveEvents_ReplayIsolationBackpressureAndRateLimits(t *testing
 			if i%50 == 0 {
 				now = now.Add(2 * time.Second)
 			}
-			server.events.publishExtensionLive(extID, "extension.event", map[string]int{"i": i})
+			server.events.publishExtensionLive(extID, "rig.event", map[string]int{"i": i})
 		}
 		publishNumbered(server.events, 514, 1)
 		close(gate)
@@ -215,7 +215,7 @@ func TestExtensionLiveEvents_ReplayIsolationBackpressureAndRateLimits(t *testing
 			switch frame.name {
 			case "stream.dropped":
 				t.Fatalf("extension flood must never trigger stream.dropped: %+v", frame)
-			case "extension.resync":
+			case "rig.resync":
 				if frame.id != "" || frame.data != `{"reason":"backpressure"}` {
 					t.Fatalf("\nwanted:\nextension.resync without id and backpressure reason\ngot:\n%+v", frame)
 				}
@@ -259,9 +259,9 @@ func TestExtensionLiveEvents_ReplayIsolationBackpressureAndRateLimits(t *testing
 		// 1. Single extension bursts 150 mixed events/logs at t=0 -> per-extension burst caps at 100.
 		for i := range 150 {
 			if i%2 == 0 {
-				server.events.publishExtensionLive(ext1, "extension.event", i)
+				server.events.publishExtensionLive(ext1, "rig.event", i)
 			} else {
-				server.events.publishExtensionLive(ext1, "extension.log", i)
+				server.events.publishExtensionLive(ext1, "rig.log", i)
 			}
 		}
 		if got := drainCount(); got != 100 {
@@ -270,13 +270,13 @@ func TestExtensionLiveEvents_ReplayIsolationBackpressureAndRateLimits(t *testing
 
 		// 2. Same timestamp t=0: ext2 bursts 100 (aggregate reaches 200), then ext3 is blocked by aggregate limit.
 		for i := range 100 {
-			server.events.publishExtensionLive(ext2, "extension.event", i)
+			server.events.publishExtensionLive(ext2, "rig.event", i)
 		}
 		if got := drainCount(); got != 100 {
 			t.Fatalf("\nwanted:\n100 events for ext2 within 200 aggregate cap\ngot:\n%d", got)
 		}
 		for i := range 20 {
-			server.events.publishExtensionLive(ext3, "extension.event", i)
+			server.events.publishExtensionLive(ext3, "rig.event", i)
 		}
 		if got := drainCount(); got != 0 {
 			t.Fatalf("\nwanted:\n0 events for ext3 after aggregate 200/sec exhausted\ngot:\n%d", got)
@@ -285,7 +285,7 @@ func TestExtensionLiveEvents_ReplayIsolationBackpressureAndRateLimits(t *testing
 		// 3. Advance 1 second: ext1 refills 50 tokens (rate 50/sec), aggregate refills 200 tokens.
 		now = now.Add(time.Second)
 		for i := range 80 {
-			server.events.publishExtensionLive(ext1, "extension.event", i)
+			server.events.publishExtensionLive(ext1, "rig.event", i)
 		}
 		if got := drainCount(); got != 50 {
 			t.Fatalf("\nwanted:\n50 events for ext1 after 1s refill\ngot:\n%d", got)
@@ -294,7 +294,7 @@ func TestExtensionLiveEvents_ReplayIsolationBackpressureAndRateLimits(t *testing
 		// ext3 was never consumed at t=0 (because aggregate blocked it before consuming ext3 tokens),
 		// so ext3 still has its full 100 burst while aggregate has 150 remaining.
 		for i := range 120 {
-			server.events.publishExtensionLive(ext3, "extension.event", i)
+			server.events.publishExtensionLive(ext3, "rig.event", i)
 		}
 		if got := drainCount(); got != 100 {
 			t.Fatalf("\nwanted:\n100 events for ext3 (aggregate block must not drain ext3 bucket)\ngot:\n%d", got)
@@ -343,7 +343,7 @@ func readUntilSSE(t *testing.T, reader *bufio.Reader, wantName string) streamFra
 func TestExtensionLogsAndLiveEmitEndToEnd(t *testing.T) {
 	t.Parallel()
 
-	t.Run("should emit live-only extension.event and extension.log, record print + hook/route errors in 500-entry ring buffer and proxy logs, and expose GET /extensions/{id}/logs", func(t *testing.T) {
+	t.Run("should emit live-only extension.event and extension.log, record print + hook/route errors in 500-entry ring buffer and proxy logs, and expose GET /rigs/{id}/logs", func(t *testing.T) {
 		server, _, listener := newFullExtensionEventServer(t)
 		httpServer := httptest.NewServer(server)
 		defer httpServer.Close()
@@ -414,8 +414,8 @@ return {
 
 		projectToken := formatProjectToken(server.RunID(), 1)
 		validHeaders := map[string]string{
-			"X-Marasi-Project-Token":   projectToken,
-			"X-Marasi-Extension-Token": ext.ExtensionToken,
+			"X-Marasi-Project-Token": projectToken,
+			"X-Marasi-Rig-Token":     ext.ExtensionToken,
 		}
 
 		// Subscribe to /events before firing route & hook calls.
@@ -423,12 +423,12 @@ return {
 		defer sseResp.Body.Close()
 
 		// 1. Route marasi:emit + print -> live-only extension.event & extension.log (seq = 0, no id:).
-		fnResp := requestControlAPIWithHeaders(server, http.MethodPost, "/extensions/"+ext.ID.String()+"/fn/emit_and_print", `{"msg":"hi"}`, validHeaders)
+		fnResp := requestControlAPIWithHeaders(server, http.MethodPost, "/rigs/"+ext.ID.String()+"/fn/emit_and_print", `{"msg":"hi"}`, validHeaders)
 		if fnResp.Code != http.StatusOK {
 			t.Fatalf("emit_and_print: %d %s", fnResp.Code, fnResp.Body.String())
 		}
 
-		evFrame := readUntilSSE(t, sseReader, "extension.event")
+		evFrame := readUntilSSE(t, sseReader, "rig.event")
 		if evFrame.id != "" {
 			t.Fatalf("\nwanted:\nno SSE id on extension.event\ngot:\nid=%q", evFrame.id)
 		}
@@ -444,7 +444,7 @@ return {
 			t.Fatalf("\nwanted:\npayload.msg=hi\ngot:\n%#v", evBody["payload"])
 		}
 
-		logFrame := readUntilSSE(t, sseReader, "extension.log")
+		logFrame := readUntilSSE(t, sseReader, "rig.log")
 		if logFrame.id != "" {
 			t.Fatalf("\nwanted:\nno SSE id on extension.log\ngot:\nid=%q", logFrame.id)
 		}
@@ -458,19 +458,19 @@ return {
 		}
 
 		// 2. Oversized marasi:emit (>64 KiB) rejected with 400 lua_error.
-		overEmit := requestControlAPI(server, http.MethodPost, "/extensions/"+ext.ID.String()+"/fn/emit_oversized", `{}`)
+		overEmit := requestControlAPI(server, http.MethodPost, "/rigs/"+ext.ID.String()+"/fn/emit_oversized", `{}`)
 		if overEmit.Code != http.StatusBadRequest {
 			t.Fatalf("\nwanted:\n400 lua_error for >64 KiB emit\ngot:\n%d %s", overEmit.Code, overEmit.Body.String())
 		}
 		// Drain the route runtime error log event from overEmit.
-		_ = readUntilSSE(t, sseReader, "extension.log")
+		_ = readUntilSSE(t, sseReader, "rig.log")
 
 		// 3. Oversized print (>8 KiB) truncated to 8 KiB on SSE and ring buffer.
-		overPrint := requestControlAPI(server, http.MethodPost, "/extensions/"+ext.ID.String()+"/fn/print_oversized", `{}`)
+		overPrint := requestControlAPI(server, http.MethodPost, "/rigs/"+ext.ID.String()+"/fn/print_oversized", `{}`)
 		if overPrint.Code != http.StatusOK {
 			t.Fatalf("print_oversized: %d %s", overPrint.Code, overPrint.Body.String())
 		}
-		truncFrame := readUntilSSE(t, sseReader, "extension.log")
+		truncFrame := readUntilSSE(t, sseReader, "rig.log")
 		var truncBody map[string]any
 		if err := json.Unmarshal([]byte(truncFrame.data), &truncBody); err != nil {
 			t.Fatalf("decoding truncated log: %v", err)
@@ -480,11 +480,11 @@ return {
 		}
 
 		// 4. Route runtime error -> 400 lua_error + extension.log (level=error, source=route) + Proxy log (GET /logs).
-		boomResp := requestControlAPI(server, http.MethodPost, "/extensions/"+ext.ID.String()+"/fn/boom", `{}`)
+		boomResp := requestControlAPI(server, http.MethodPost, "/rigs/"+ext.ID.String()+"/fn/boom", `{}`)
 		if boomResp.Code != http.StatusBadRequest {
 			t.Fatalf("\nwanted:\n400 lua_error\ngot:\n%d %s", boomResp.Code, boomResp.Body.String())
 		}
-		routeErrFrame := readUntilSSE(t, sseReader, "extension.log")
+		routeErrFrame := readUntilSSE(t, sseReader, "rig.log")
 		var routeErrBody map[string]any
 		_ = json.Unmarshal([]byte(routeErrFrame.data), &routeErrBody)
 		if routeErrFrame.id != "" || routeErrBody["level"] != "error" || routeErrBody["source"] != "route" || !strings.Contains(routeErrBody["text"].(string), "route runtime failure") {
@@ -504,11 +504,11 @@ return {
 		_, _ = io.ReadAll(proxiedResp.Body)
 		proxiedResp.Body.Close()
 
-		hookEvFrame := readUntilSSE(t, sseReader, "extension.event")
+		hookEvFrame := readUntilSSE(t, sseReader, "rig.event")
 		if hookEvFrame.id != "" || !strings.Contains(hookEvFrame.data, `"event":"hook.seen"`) {
 			t.Fatalf("\nwanted:\nlive hook extension.event\ngot:\n%+v", hookEvFrame)
 		}
-		hookErrFrame := readUntilSSE(t, sseReader, "extension.log")
+		hookErrFrame := readUntilSSE(t, sseReader, "rig.log")
 		var hookErrBody map[string]any
 		_ = json.Unmarshal([]byte(hookErrFrame.data), &hookErrBody)
 		if hookErrFrame.id != "" || hookErrBody["level"] != "error" || hookErrBody["source"] != "hook" || !strings.Contains(hookErrBody["text"].(string), "hook runtime failure") {
@@ -524,7 +524,7 @@ return {
 				Items []struct {
 					Level       string     `json:"level"`
 					Message     string     `json:"message"`
-					ExtensionID *uuid.UUID `json:"extension_id"`
+					ExtensionID *uuid.UUID `json:"rig_id"`
 				} `json:"items"`
 			}
 			decodeResponse(t, logsResp, &proxyLogs)
@@ -546,28 +546,28 @@ return {
 			t.Fatalf("\nwanted:\nboth route and hook errors in Proxy logs\ngot:\nroute=%v hook=%v", foundRouteProxyLog, foundHookProxyLog)
 		}
 
-		// 7. Admitted GET /extensions/{id}/logs returns unified entries + validates precondition tokens.
-		staleProj := requestControlAPIWithHeaders(server, http.MethodGet, "/extensions/"+ext.ID.String()+"/logs", "", map[string]string{
+		// 7. Admitted GET /rigs/{id}/logs returns unified entries + validates precondition tokens.
+		staleProj := requestControlAPIWithHeaders(server, http.MethodGet, "/rigs/"+ext.ID.String()+"/logs", "", map[string]string{
 			"X-Marasi-Project-Token": server.RunID() + ".999",
 		})
 		if staleProj.Code != http.StatusConflict {
 			t.Fatalf("\nwanted:\n409 project_changed\ngot:\n%d %s", staleProj.Code, staleProj.Body.String())
 		}
-		staleExt := requestControlAPIWithHeaders(server, http.MethodGet, "/extensions/"+ext.ID.String()+"/logs", "", map[string]string{
-			"X-Marasi-Project-Token":   projectToken,
-			"X-Marasi-Extension-Token": "stale-token",
+		staleExt := requestControlAPIWithHeaders(server, http.MethodGet, "/rigs/"+ext.ID.String()+"/logs", "", map[string]string{
+			"X-Marasi-Project-Token": projectToken,
+			"X-Marasi-Rig-Token":     "stale-token",
 		})
 		if staleExt.Code != http.StatusConflict {
 			t.Fatalf("\nwanted:\n409 extension_changed\ngot:\n%d %s", staleExt.Code, staleExt.Body.String())
 		}
-		notFound := requestControlAPI(server, http.MethodGet, "/extensions/"+uuid.NewString()+"/logs", "")
+		notFound := requestControlAPI(server, http.MethodGet, "/rigs/"+uuid.NewString()+"/logs", "")
 		if notFound.Code != http.StatusNotFound {
 			t.Fatalf("\nwanted:\n404 not_found\ngot:\n%d %s", notFound.Code, notFound.Body.String())
 		}
 
-		extLogsResp := requestControlAPIWithHeaders(server, http.MethodGet, "/extensions/"+ext.ID.String()+"/logs", "", validHeaders)
+		extLogsResp := requestControlAPIWithHeaders(server, http.MethodGet, "/rigs/"+ext.ID.String()+"/logs", "", validHeaders)
 		if extLogsResp.Code != http.StatusOK {
-			t.Fatalf("GET /extensions/{id}/logs: %d %s", extLogsResp.Code, extLogsResp.Body.String())
+			t.Fatalf("GET /rigs/{id}/logs: %d %s", extLogsResp.Code, extLogsResp.Body.String())
 		}
 		var extLogs struct {
 			Items []extensions.ExtensionLog `json:"items"`
@@ -586,17 +586,17 @@ return {
 			}
 		}
 		if !sawPrint || !sawRouteErr || !sawHookErr {
-			t.Fatalf("\nwanted:\nprint, route error, and hook error in GET /extensions/{id}/logs\ngot:\n%+v", extLogs.Items)
+			t.Fatalf("\nwanted:\nprint, route error, and hook error in GET /rigs/{id}/logs\ngot:\n%+v", extLogs.Items)
 		}
 
-		// 8. 500-entry ring buffer eviction observable over GET /extensions/{id}/logs.
-		floodResp := requestControlAPI(server, http.MethodPost, "/extensions/"+ext.ID.String()+"/fn/flood_logs", `{"n":520}`)
+		// 8. 500-entry ring buffer eviction observable over GET /rigs/{id}/logs.
+		floodResp := requestControlAPI(server, http.MethodPost, "/rigs/"+ext.ID.String()+"/fn/flood_logs", `{"n":520}`)
 		if floodResp.Code != http.StatusOK {
 			t.Fatalf("flood_logs: %d %s", floodResp.Code, floodResp.Body.String())
 		}
-		afterFlood := requestControlAPI(server, http.MethodGet, "/extensions/"+ext.ID.String()+"/logs", "")
+		afterFlood := requestControlAPI(server, http.MethodGet, "/rigs/"+ext.ID.String()+"/logs", "")
 		if afterFlood.Code != http.StatusOK {
-			t.Fatalf("GET /extensions/{id}/logs after flood: %d %s", afterFlood.Code, afterFlood.Body.String())
+			t.Fatalf("GET /rigs/{id}/logs after flood: %d %s", afterFlood.Code, afterFlood.Body.String())
 		}
 		var ringLogs struct {
 			Items []extensions.ExtensionLog `json:"items"`
@@ -633,7 +633,7 @@ func TestExtensionAssetsRoute_HardenedServingAndGating(t *testing.T) {
 			"assets/blob.unknownext": rawBytes,
 			"assets/a;b=c.txt":       "semicolon-name",
 		})
-		instResp := requestControlAPIBytes(server, http.MethodPost, "/extensions", archive, map[string]string{"Content-Type": "application/zip"})
+		instResp := requestControlAPIBytes(server, http.MethodPost, "/rigs", archive, map[string]string{"Content-Type": "application/zip"})
 		if instResp.Code != http.StatusOK {
 			t.Fatalf("install: %d %s", instResp.Code, instResp.Body.String())
 		}
@@ -643,9 +643,9 @@ func TestExtensionAssetsRoute_HardenedServingAndGating(t *testing.T) {
 			t.Fatalf("\nwanted:\nuntrusted\ngot:\n%s", installed.Status)
 		}
 
-		assetBase := "/extensions/" + installed.ID.String() + "/assets/"
+		assetBase := "/rigs/" + installed.ID.String() + "/assets/"
 		untrustedResp := requestControlAPI(server, http.MethodGet, assetBase+"index.html", "")
-		if untrustedResp.Code != http.StatusConflict || !strings.Contains(untrustedResp.Body.String(), `"extension_untrusted"`) {
+		if untrustedResp.Code != http.StatusConflict || !strings.Contains(untrustedResp.Body.String(), `"rig_untrusted"`) {
 			t.Fatalf("\nwanted:\n409 extension_untrusted\ngot:\n%d %s", untrustedResp.Code, untrustedResp.Body.String())
 		}
 
@@ -661,8 +661,8 @@ func TestExtensionAssetsRoute_HardenedServingAndGating(t *testing.T) {
 		}
 
 		validHeaders := map[string]string{
-			"X-Marasi-Project-Token":   projectToken,
-			"X-Marasi-Extension-Token": enabled.ExtensionToken,
+			"X-Marasi-Project-Token": projectToken,
+			"X-Marasi-Rig-Token":     enabled.ExtensionToken,
 		}
 
 		assertHardenedHeaders := func(t *testing.T, resp *httptest.ResponseRecorder, wantFilename string) {
@@ -722,10 +722,10 @@ func TestExtensionAssetsRoute_HardenedServingAndGating(t *testing.T) {
 			t.Fatalf("\nwanted:\n409 project_changed\ngot:\n%d %s", badProj.Code, badProj.Body.String())
 		}
 		badExt := requestControlAPIWithHeaders(server, http.MethodGet, assetBase+"index.html", "", map[string]string{
-			"X-Marasi-Project-Token":   projectToken,
-			"X-Marasi-Extension-Token": "wrong-token",
+			"X-Marasi-Project-Token": projectToken,
+			"X-Marasi-Rig-Token":     "wrong-token",
 		})
-		if badExt.Code != http.StatusConflict || !strings.Contains(badExt.Body.String(), `"extension_changed"`) {
+		if badExt.Code != http.StatusConflict || !strings.Contains(badExt.Body.String(), `"rig_changed"`) {
 			t.Fatalf("\nwanted:\n409 extension_changed\ngot:\n%d %s", badExt.Code, badExt.Body.String())
 		}
 
@@ -734,11 +734,11 @@ func TestExtensionAssetsRoute_HardenedServingAndGating(t *testing.T) {
 		if missingAsset.Code != http.StatusNotFound {
 			t.Fatalf("\nwanted:\n404 for missing asset\ngot:\n%d %s", missingAsset.Code, missingAsset.Body.String())
 		}
-		missingExt := requestControlAPI(server, http.MethodGet, "/extensions/"+uuid.NewString()+"/assets/index.html", "")
+		missingExt := requestControlAPI(server, http.MethodGet, "/rigs/"+uuid.NewString()+"/assets/index.html", "")
 		if missingExt.Code != http.StatusNotFound {
 			t.Fatalf("\nwanted:\n404 for missing extension\ngot:\n%d %s", missingExt.Code, missingExt.Body.String())
 		}
-		badID := requestControlAPI(server, http.MethodGet, "/extensions/not-a-uuid/assets/index.html", "")
+		badID := requestControlAPI(server, http.MethodGet, "/rigs/not-a-uuid/assets/index.html", "")
 		if badID.Code != http.StatusBadRequest {
 			t.Fatalf("\nwanted:\n400 for invalid UUID\ngot:\n%d %s", badID.Code, badID.Body.String())
 		}
@@ -768,22 +768,22 @@ func TestExtensionAssetsRoute_HardenedServingAndGating(t *testing.T) {
 		}
 
 		// 7. Disabled extension -> 409 extension_disabled.
-		disResp := requestControlAPI(server, http.MethodPost, "/extensions/"+enabled.ID.String()+"/enable", `{"enabled":false}`)
+		disResp := requestControlAPI(server, http.MethodPost, "/rigs/"+enabled.ID.String()+"/enable", `{"enabled":false}`)
 		if disResp.Code != http.StatusOK {
 			t.Fatalf("disable: %d %s", disResp.Code, disResp.Body.String())
 		}
 		disabledAsset := requestControlAPI(server, http.MethodGet, assetBase+"index.html", "")
-		if disabledAsset.Code != http.StatusConflict || !strings.Contains(disabledAsset.Body.String(), `"extension_disabled"`) {
+		if disabledAsset.Code != http.StatusConflict || !strings.Contains(disabledAsset.Body.String(), `"rig_disabled"`) {
 			t.Fatalf("\nwanted:\n409 extension_disabled\ngot:\n%d %s", disabledAsset.Code, disabledAsset.Body.String())
 		}
 
 		// 8. Removed (dormant) extension -> 409 extension_removed.
-		remResp := requestControlAPI(server, http.MethodDelete, "/extensions/"+enabled.ID.String()+"?delete_data=false", "")
+		remResp := requestControlAPI(server, http.MethodDelete, "/rigs/"+enabled.ID.String()+"?delete_data=false", "")
 		if remResp.Code != http.StatusOK {
 			t.Fatalf("remove dormant: %d %s", remResp.Code, remResp.Body.String())
 		}
 		removedAsset := requestControlAPI(server, http.MethodGet, assetBase+"index.html", "")
-		if removedAsset.Code != http.StatusConflict || !strings.Contains(removedAsset.Body.String(), `"extension_removed"`) {
+		if removedAsset.Code != http.StatusConflict || !strings.Contains(removedAsset.Body.String(), `"rig_removed"`) {
 			t.Fatalf("\nwanted:\n409 extension_removed\ngot:\n%d %s", removedAsset.Code, removedAsset.Body.String())
 		}
 
@@ -797,8 +797,8 @@ func TestExtensionAssetsRoute_HardenedServingAndGating(t *testing.T) {
 		if errExt.Status != domain.ExtensionStatusError {
 			t.Fatalf("\nwanted:\nstatus=error\ngot:\n%s", errExt.Status)
 		}
-		errAsset := requestControlAPI(server, http.MethodGet, "/extensions/"+errExt.ID.String()+"/assets/index.html", "")
-		if errAsset.Code != http.StatusConflict || !strings.Contains(errAsset.Body.String(), `"extension_error"`) {
+		errAsset := requestControlAPI(server, http.MethodGet, "/rigs/"+errExt.ID.String()+"/assets/index.html", "")
+		if errAsset.Code != http.StatusConflict || !strings.Contains(errAsset.Body.String(), `"rig_error"`) {
 			t.Fatalf("\nwanted:\n409 extension_error\ngot:\n%d %s", errAsset.Code, errAsset.Body.String())
 		}
 	})

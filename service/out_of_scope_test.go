@@ -348,7 +348,7 @@ func TestOutOfScopeIsUntouched(t *testing.T) {
   end
 }`, origin.URL+"/lua"),
 		})
-		service.mustCall(t, http.MethodPost, "/extensions/"+ext.ID.String()+"/fn/fetch", `{}`)
+		service.mustCall(t, http.MethodPost, "/rigs/"+ext.ID.String()+"/fn/fetch", `{}`)
 
 		if values := origin.head(t, "/lua").Values("x-extension-id"); len(values) != 0 {
 			t.Errorf("\nwanted:\nno x-extension-id at the origin\ngot:\n%v", values)

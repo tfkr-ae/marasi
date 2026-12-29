@@ -81,7 +81,7 @@ func settingsLimits(limits domain.DocumentLimits) domain.DocumentLimits {
 func (lifecycle *ProjectLifecycle) changeExtensionSettings(ctx context.Context, owner domain.DocumentOwner, change func(repo domain.DocumentRepository, declared domain.ExtensionSettings) error) error {
 	id, err := uuid.Parse(owner.ID)
 	if err != nil || owner.Type != domain.DocumentOwnerExtension {
-		return fmt.Errorf("%w: only an extension has them", domain.ErrInvalidExtensionSettings)
+		return fmt.Errorf("%w: only a rig has them", domain.ErrInvalidExtensionSettings)
 	}
 	if lifecycle == nil {
 		return domain.ErrDocumentNotFound

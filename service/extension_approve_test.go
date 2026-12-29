@@ -26,7 +26,7 @@ func requireStatus(t *testing.T, resp *httptest.ResponseRecorder, want int) {
 // approveInstalledExtension approves id as a client does: it reads the
 // installed package, then approves the digest it read.
 func approveInstalledExtension(server *Server, id string) *httptest.ResponseRecorder {
-	read := requestControlAPI(server, http.MethodGet, "/extensions/"+id, "")
+	read := requestControlAPI(server, http.MethodGet, "/rigs/"+id, "")
 	if read.Code != http.StatusOK {
 		return read
 	}
@@ -40,20 +40,20 @@ func approveInstalledExtension(server *Server, id string) *httptest.ResponseReco
 }
 
 func approveExtensionDigest(server *Server, id, digest string) *httptest.ResponseRecorder {
-	return requestControlAPI(server, http.MethodPost, "/extensions/"+id+"/approve", fmt.Sprintf(`{"digest":%q}`, digest))
+	return requestControlAPI(server, http.MethodPost, "/rigs/"+id+"/approve", fmt.Sprintf(`{"digest":%q}`, digest))
 }
 
 // installTestLibraryPackage puts files in the Extension library.
 func installTestLibraryPackage(t *testing.T, server *Server, files map[string]string) {
 	t.Helper()
-	resp := requestControlAPIBytes(server, http.MethodPost, "/extensions/library", buildExtensionZip(t, files), map[string]string{"Content-Type": "application/zip"})
+	resp := requestControlAPIBytes(server, http.MethodPost, "/rigs/library", buildExtensionZip(t, files), map[string]string{"Content-Type": "application/zip"})
 	requireStatus(t, resp, http.StatusOK)
 }
 
 // installTestArchive uploads files as a package and returns the installation.
 func installTestArchive(t *testing.T, server *Server, files map[string]string) extLifecycleDetailDTO {
 	t.Helper()
-	resp := requestControlAPIBytes(server, http.MethodPost, "/extensions", buildExtensionZip(t, files), map[string]string{"Content-Type": "application/zip"})
+	resp := requestControlAPIBytes(server, http.MethodPost, "/rigs", buildExtensionZip(t, files), map[string]string{"Content-Type": "application/zip"})
 	requireStatus(t, resp, http.StatusOK)
 	var installed extLifecycleDetailDTO
 	decodeResponse(t, resp, &installed)
@@ -62,7 +62,7 @@ func installTestArchive(t *testing.T, server *Server, files map[string]string) e
 
 func readTestExtension(t *testing.T, server *Server, id string) extLifecycleDetailDTO {
 	t.Helper()
-	resp := requestControlAPI(server, http.MethodGet, "/extensions/"+id, "")
+	resp := requestControlAPI(server, http.MethodGet, "/rigs/"+id, "")
 	requireStatus(t, resp, http.StatusOK)
 	var detail extLifecycleDetailDTO
 	decodeResponse(t, resp, &detail)
@@ -83,24 +83,24 @@ func TestExtensionApproveReviewedDigest(t *testing.T) {
 	t.Run("should refuse a digest that is no longer installed and approve neither version", func(t *testing.T) {
 		server, _, _, _ := newProjectOpenServer(t)
 		installTestLibraryPackage(t, server, reviewedPackage("tfkr/reviewed", "1.0.0"))
-		installResp := requestControlAPI(server, http.MethodPost, "/extensions", `{"package_id":"tfkr/reviewed"}`)
+		installResp := requestControlAPI(server, http.MethodPost, "/rigs", `{"package_id":"tfkr/reviewed"}`)
 		requireStatus(t, installResp, http.StatusOK)
 		var reviewed extLifecycleDetailDTO
 		decodeResponse(t, installResp, &reviewed)
 		id := reviewed.ID.String()
 
 		installTestLibraryPackage(t, server, reviewedPackage("tfkr/reviewed", "2.0.0"))
-		requireStatus(t, requestControlAPI(server, http.MethodPost, "/extensions", `{"package_id":"tfkr/reviewed","replace":true}`), http.StatusOK)
+		requireStatus(t, requestControlAPI(server, http.MethodPost, "/rigs", `{"package_id":"tfkr/reviewed","replace":true}`), http.StatusOK)
 
 		resp := approveExtensionDigest(server, id, reviewed.Digest)
-		if resp.Code != http.StatusConflict || !strings.Contains(resp.Body.String(), `"extension_changed"`) {
+		if resp.Code != http.StatusConflict || !strings.Contains(resp.Body.String(), `"rig_changed"`) {
 			t.Fatalf("\nwanted:\n409 extension_changed\ngot:\n%d %s", resp.Code, resp.Body.String())
 		}
 		waiting := readTestExtension(t, server, id)
 		if waiting.Version != "2.0.0" || waiting.Status != domain.ExtensionStatusUntrusted || waiting.TrustReason != domain.TrustReasonUntrustedDigest {
 			t.Fatalf("\nwanted:\n2.0.0 untrusted (untrusted_digest)\ngot:\n%+v", waiting)
 		}
-		trust := requestControlAPI(server, http.MethodGet, "/extensions/trust", "")
+		trust := requestControlAPI(server, http.MethodGet, "/rigs/trust", "")
 		if trust.Code != http.StatusOK || !strings.Contains(trust.Body.String(), `"packages":[]`) {
 			t.Fatalf("\nwanted:\nno approved package\ngot:\n%d %s", trust.Code, trust.Body.String())
 		}
@@ -121,7 +121,7 @@ func TestExtensionApproveReviewedDigest(t *testing.T) {
 			{`{"digest":"1.0.0"}`, "invalid_package_digest"},
 			{`{"digest":"` + strings.Repeat("a", 64) + `","clear_data":true}`, "bad_request"},
 		} {
-			resp := requestControlAPI(server, http.MethodPost, "/extensions/"+id+"/approve", tc.body)
+			resp := requestControlAPI(server, http.MethodPost, "/rigs/"+id+"/approve", tc.body)
 			if resp.Code != http.StatusBadRequest || !strings.Contains(resp.Body.String(), `"`+tc.code+`"`) {
 				t.Fatalf("\nbody %s wanted:\n400 %s\ngot:\n%d %s", tc.body, tc.code, resp.Code, resp.Body.String())
 			}
@@ -134,7 +134,7 @@ func TestExtensionApproveReviewedDigest(t *testing.T) {
 	t.Run("should approve a digest trusted elsewhere and keep the project's saved data", func(t *testing.T) {
 		server, lifecycle, projectsDir, _ := newProjectManageServer(t)
 		id := installAndApproveTestPackage(t, server, reviewedPackage("tfkr/shared", "1.0.0")).ID.String()
-		docResp := requestControlAPI(server, http.MethodPost, "/documents/extension/"+id, `{"kind":"note","name":"evidence","body":{"v":1}}`)
+		docResp := requestControlAPI(server, http.MethodPost, "/documents/rig/"+id, `{"kind":"note","name":"evidence","body":{"v":1}}`)
 		requireStatus(t, docResp, http.StatusOK)
 		exported := requestControlAPI(server, http.MethodGet, "/project/export", "")
 		requireStatus(t, exported, http.StatusOK)
@@ -150,7 +150,7 @@ func TestExtensionApproveReviewedDigest(t *testing.T) {
 			t.Fatalf("\nwanted:\nuntrusted (unactivated_project)\ngot:\n%+v", waiting)
 		}
 
-		removed := requestControlAPI(server, http.MethodPost, "/extensions/"+id+"/activate", `{"clear_data":true}`)
+		removed := requestControlAPI(server, http.MethodPost, "/rigs/"+id+"/activate", `{"clear_data":true}`)
 		if removed.Code != http.StatusNotFound {
 			t.Fatalf("\nwanted:\n404 from the removed activate route\ngot:\n%d %s", removed.Code, removed.Body.String())
 		}
@@ -158,7 +158,7 @@ func TestExtensionApproveReviewedDigest(t *testing.T) {
 		if approved.Code != http.StatusOK || !strings.Contains(approved.Body.String(), `"status":"enabled"`) {
 			t.Fatalf("\nwanted:\n200 enabled\ngot:\n%d %s", approved.Code, approved.Body.String())
 		}
-		docs := requestControlAPI(server, http.MethodGet, "/documents/extension/"+id, "")
+		docs := requestControlAPI(server, http.MethodGet, "/documents/rig/"+id, "")
 		if docs.Code != http.StatusOK || !strings.Contains(docs.Body.String(), `"evidence"`) {
 			t.Fatalf("\nwanted:\nthe saved document\ngot:\n%d %s", docs.Code, docs.Body.String())
 		}
@@ -175,15 +175,15 @@ func TestExtensionApproveReviewedDigest(t *testing.T) {
 			var wg sync.WaitGroup
 			wg.Go(func() { approveExtensionDigest(server, id, reviewed.Digest) })
 			wg.Go(func() {
-				requestControlAPI(server, http.MethodPost, "/extensions", `{"package_id":"`+packageID+`","replace":true}`)
+				requestControlAPI(server, http.MethodPost, "/rigs", `{"package_id":"`+packageID+`","replace":true}`)
 			})
 			wg.Wait()
 
 			if got := readTestExtension(t, server, id); got.Version != "2.0.0" || got.Status != domain.ExtensionStatusUntrusted {
 				t.Fatalf("\nwanted:\n2.0.0 untrusted\ngot:\n%+v", got)
 			}
-			call := requestControlAPI(server, http.MethodPost, "/extensions/"+id+"/fn/version", `{}`)
-			if call.Code != http.StatusConflict || !strings.Contains(call.Body.String(), `"extension_untrusted"`) {
+			call := requestControlAPI(server, http.MethodPost, "/rigs/"+id+"/fn/version", `{}`)
+			if call.Code != http.StatusConflict || !strings.Contains(call.Body.String(), `"rig_untrusted"`) {
 				t.Fatalf("\nwanted:\n409 extension_untrusted\ngot:\n%d %s", call.Code, call.Body.String())
 			}
 		}

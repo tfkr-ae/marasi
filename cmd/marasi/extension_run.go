@@ -21,24 +21,24 @@ func init() {
 }
 
 var extensionRunCmd = &cobra.Command{
-	Use:   "run EXTENSION ACTION [ID...]",
-	Short: "Run an extension action and print its message",
-	Long: fmt.Sprintf(`Run an action an enabled extension declares in its manifest: read the extension
-(GET /extensions/{uuid}), then call the action's route with its input
-(POST /extensions/{uuid}/fn/{route}).
+	Use:   "run RIG ACTION [ID...]",
+	Short: "Run a rig action and print its message",
+	Long: fmt.Sprintf(`Run an action an enabled rig declares in its manifest: read the rig
+(GET /rigs/{uuid}), then call the action's route with its input
+(POST /rigs/{uuid}/fn/{route}).
 
-ACTION is an action's id. "extension get EXTENSION --json" lists them under
+ACTION is an action's id. "rig get RIG --json" lists them under
 manifest.actions, where "on" is what an action runs on: pair, finding or
 test_case need 1 to %d ids of that kind, and project takes none. An
 action with "confirm" set runs only with --yes.
 
 Text output is the action's message, then "open:" with the pair, finding,
 test_case or launchpad id, or the Ledger query, that its result names. --json
-prints everything the route returned. "extension api actions" describes the
+prints everything the route returned. "rig api actions" describes the
 input and the result.
 
-Refused with extension_changed (409) if the extension changes between the two
-requests. Other refusals are those of "extension call".`, domain.MaxExtensionActionIDs),
+Refused with rig_changed (409) if the rig changes between the two
+requests. Other refusals are those of "rig call".`, domain.MaxExtensionActionIDs),
 	Args: cobra.MinimumNArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ids := args[2:]
@@ -67,13 +67,13 @@ requests. Other refusals are those of "extension call".`, domain.MaxExtensionAct
 		input.Type = action.On
 		payload, err := json.Marshal(input)
 		if err != nil {
-			return fmt.Errorf("encoding extension action input: %w", err)
+			return fmt.Errorf("encoding rig action input: %w", err)
 		}
 		headers := http.Header{}
 		if token != "" {
-			headers.Set("X-Marasi-Extension-Token", token)
+			headers.Set("X-Marasi-Rig-Token", token)
 		}
-		body, err := runControlRequestWithHeaders(cmd, http.MethodPost, path+"/fn/"+action.Route, "running extension action", headers, payload)
+		body, err := runControlRequestWithHeaders(cmd, http.MethodPost, path+"/fn/"+action.Route, "running rig action", headers, payload)
 		if err != nil {
 			return err
 		}
@@ -85,25 +85,25 @@ requests. Other refusals are those of "extension call".`, domain.MaxExtensionAct
 }
 
 // readExtensionAction reads the action called id from the installation at path,
-// with the Extension token of the version that declares it.
+// with the Rig token of the version that declares it.
 func readExtensionAction(cmd *cobra.Command, path, id string) (domain.ExtensionAction, string, error) {
-	body, err := runControlRequest(cmd, http.MethodGet, path, "getting extension", nil)
+	body, err := runControlRequest(cmd, http.MethodGet, path, "getting rig", nil)
 	if err != nil {
 		return domain.ExtensionAction{}, "", err
 	}
 	var installed struct {
 		PackageID string `json:"package_id"`
-		Token     string `json:"extension_token"`
+		Token     string `json:"rig_token"`
 		Manifest  struct {
 			Actions []domain.ExtensionAction `json:"actions"`
 		} `json:"manifest"`
 	}
 	if err := json.Unmarshal(body, &installed); err != nil {
-		return domain.ExtensionAction{}, "", fmt.Errorf("decoding extension: %w", err)
+		return domain.ExtensionAction{}, "", fmt.Errorf("decoding rig: %w", err)
 	}
 	actions := installed.Manifest.Actions
 	if len(actions) == 0 {
-		return domain.ExtensionAction{}, "", fmt.Errorf("extension %s has no actions", installed.PackageID)
+		return domain.ExtensionAction{}, "", fmt.Errorf("rig %s has no actions", installed.PackageID)
 	}
 	index := slices.IndexFunc(actions, func(action domain.ExtensionAction) bool { return action.ID == id })
 	if index < 0 {
@@ -111,7 +111,7 @@ func readExtensionAction(cmd *cobra.Command, path, id string) (domain.ExtensionA
 		for i, action := range actions {
 			names[i] = printableText(action.ID)
 		}
-		return domain.ExtensionAction{}, "", fmt.Errorf("extension %s has no action %q; it has %s", installed.PackageID, id, strings.Join(names, ", "))
+		return domain.ExtensionAction{}, "", fmt.Errorf("rig %s has no action %q; it has %s", installed.PackageID, id, strings.Join(names, ", "))
 	}
 	return actions[index], installed.Token, nil
 }

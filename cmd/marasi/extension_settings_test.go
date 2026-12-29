@@ -40,7 +40,7 @@ func TestExtensionSettingsCommands(t *testing.T) {
 
 	binary := buildMarasi(t)
 	run := func(configDir string, args ...string) (string, string, error) {
-		return runMarasi(binary, append([]string{"--config-dir", configDir, "--instance", "settings", "extension"}, args...)...)
+		return runMarasi(binary, append([]string{"--config-dir", configDir, "--instance", "settings", "rig"}, args...)...)
 	}
 
 	t.Run("should print every setting, one value, or JSON", func(t *testing.T) {
@@ -79,8 +79,8 @@ func TestExtensionSettingsCommands(t *testing.T) {
 
 		_, stderr, err := run(configDir, "settings", "set", settingsExtID, "highlight=5", "enabled=false")
 		got := sent.snapshot()
-		if err != nil || stderr != "extension "+settingsExtID+" settings saved\n" ||
-			got.Method != http.MethodPut || got.Path != "/documents/extension/"+settingsExtID+"/"+settingsDocID ||
+		if err != nil || stderr != "rig "+settingsExtID+" settings saved\n" ||
+			got.Method != http.MethodPut || got.Path != "/documents/rig/"+settingsExtID+"/"+settingsDocID ||
 			got.Header.Get("If-Match") != `"4"` || got.Body != `{"body":{"enabled":false,"header":"X-Key","highlight":5}}` {
 			t.Fatalf("\nwanted:\nPUT of the merged values at revision 4\ngot:\n%+v\nstderr %q, error %v", got, stderr, err)
 		}
@@ -95,8 +95,8 @@ func TestExtensionSettingsCommands(t *testing.T) {
 		sent := startSettingsAPI(t, configDir, `{"items":[],"next_cursor":null}`)
 		_, stderr, err := run(configDir, "settings", "set", settingsExtID, "header=a=b")
 		got := sent.snapshot()
-		if err != nil || got.Method != http.MethodPost || got.Path != "/documents/extension/"+settingsExtID ||
-			got.Body != `{"kind":"marasi.settings","name":"Extension settings","body":{"header":"a=b"}}` {
+		if err != nil || got.Method != http.MethodPost || got.Path != "/documents/rig/"+settingsExtID ||
+			got.Body != `{"kind":"marasi.settings","name":"Rig settings","body":{"header":"a=b"}}` {
 			t.Fatalf("\nwanted:\nPOST of header a=b\ngot:\n%+v\nstderr %q, error %v", got, stderr, err)
 		}
 	})
@@ -138,11 +138,11 @@ func TestExtensionSettingsCommands(t *testing.T) {
 		_, stderr, err := run(configDir, "approve", settingsExtID, "--project-token", "p", "--set", "highlight=5")
 		want := "tfkr/tuned 1.0.0\ndigest: " + settingsDigest + "\npermissions: none\nsettings:\n" +
 			`  header: "X-\x1b[2JKey" (default "Authorization")` + "\n" +
-			"  highlight: 5 (default 3)\n  enabled: true\nextension " + settingsExtID + " approved\n"
+			"  highlight: 5 (default 3)\n  enabled: true\nrig " + settingsExtID + " approved\n"
 		if err != nil || stderr != want {
 			t.Fatalf("\nwanted:\n%q\ngot:\n%q, error %v", want, stderr, err)
 		}
-		if got := sent.snapshot(); got.Path != "/extensions/"+settingsExtID+"/approve" || got.Body != `{"digest":"`+settingsDigest+`","settings":{"highlight":5}}` {
+		if got := sent.snapshot(); got.Path != "/rigs/"+settingsExtID+"/approve" || got.Body != `{"digest":"`+settingsDigest+`","settings":{"highlight":5}}` {
 			t.Fatalf("\nwanted:\nan approval with highlight 5\ngot:\n%+v", got)
 		}
 	})

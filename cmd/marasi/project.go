@@ -481,8 +481,8 @@ func writeProjectWaits(stderr io.Writer, target, data string) {
 				line += ": " + wait.Summary
 			}
 			fmt.Fprintln(stderr, line)
-		case "extension":
-			fmt.Fprintf(stderr, "waiting for extension %s\n", wait.Name)
+		case "rig":
+			fmt.Fprintf(stderr, "waiting for rig %s\n", wait.Name)
 		case "work":
 			noun := "requests or control calls"
 			if wait.Count == 1 {

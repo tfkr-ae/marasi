@@ -23,7 +23,7 @@ import (
 func TestPhase2ReviewRegressions(t *testing.T) {
 	t.Parallel()
 
-	t.Run("should revoke trusted checkpoint script via DELETE /extensions/trust/{digest} and tear down VM while keeping manual intercept working", func(t *testing.T) {
+	t.Run("should revoke trusted checkpoint script via DELETE /rigs/trust/{digest} and tear down VM while keeping manual intercept working", func(t *testing.T) {
 		server, _, _, _ := newProjectOpenServer(t)
 
 		customScript := "function interceptRequest(req) return req:path() == '/revoked-trap' end\n"
@@ -41,10 +41,10 @@ func TestPhase2ReviewRegressions(t *testing.T) {
 			t.Fatal("\nwanted:\nlive Checkpoint VM after PUT /checkpoint/script\ngot:\nnil")
 		}
 
-		// GET /extensions/trust surfaces the trusted Checkpoint script digest.
-		trustRes := requestControlAPI(server, http.MethodGet, "/extensions/trust", "")
+		// GET /rigs/trust surfaces the trusted Checkpoint script digest.
+		trustRes := requestControlAPI(server, http.MethodGet, "/rigs/trust", "")
 		if trustRes.Code != http.StatusOK {
-			t.Fatalf("\nwanted:\n200 on GET /extensions/trust\ngot:\n%d %s", trustRes.Code, trustRes.Body.String())
+			t.Fatalf("\nwanted:\n200 on GET /rigs/trust\ngot:\n%d %s", trustRes.Code, trustRes.Body.String())
 		}
 		var trustList struct {
 			Packages          []localstore.TrustedPackage          `json:"packages"`
@@ -55,14 +55,14 @@ func TestPhase2ReviewRegressions(t *testing.T) {
 			t.Fatalf("\nwanted:\n1 trusted checkpoint script %s\ngot:\n%+v", saved.Digest, trustList.CheckpointScripts)
 		}
 
-		// Revoke via DELETE /extensions/trust/{digest}.
-		revokeRes := requestControlAPI(server, http.MethodDelete, "/extensions/trust/"+saved.Digest, "")
+		// Revoke via DELETE /rigs/trust/{digest}.
+		revokeRes := requestControlAPI(server, http.MethodDelete, "/rigs/trust/"+saved.Digest, "")
 		if revokeRes.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200 revoking trusted checkpoint script\ngot:\n%d %s", revokeRes.Code, revokeRes.Body.String())
 		}
 
 		// Revoking again returns 404 not_found since digest exists in neither table.
-		revokeAgain := requestControlAPI(server, http.MethodDelete, "/extensions/trust/"+saved.Digest, "")
+		revokeAgain := requestControlAPI(server, http.MethodDelete, "/rigs/trust/"+saved.Digest, "")
 		assertControlAPIError(t, revokeAgain, http.StatusNotFound, "not_found")
 
 		// Checkpoint VM must be torn down immediately and script_status transitioned to untrusted_script.
@@ -103,32 +103,32 @@ func TestPhase2ReviewRegressions(t *testing.T) {
 		requestControlAPI(server, http.MethodPost, "/checkpoint/intercept", `{"intercept":false}`)
 	})
 
-	t.Run("should reject server-side path JSON loading on POST /extensions/library and POST /extensions", func(t *testing.T) {
+	t.Run("should reject server-side path JSON loading on POST /rigs/library and POST /rigs", func(t *testing.T) {
 		server, _, _, _ := newProjectOpenServer(t)
 
 		pkgZip := buildExtensionZip(t, map[string]string{
 			"manifest.json": `{"id":"tfkr/localpath","name":"LocalPath","version":"1.0.0"}`,
 		})
-		onDisk := filepath.Join(t.TempDir(), "localpath.marasi-ext")
+		onDisk := filepath.Join(t.TempDir(), "localpath.marasi-rig")
 		if err := os.WriteFile(onDisk, pkgZip, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		missing := filepath.Join(t.TempDir(), "does-not-exist.marasi-ext")
+		missing := filepath.Join(t.TempDir(), "does-not-exist.marasi-rig")
 
 		for _, targetPath := range []string{onDisk, missing} {
 			body, _ := json.Marshal(map[string]string{"path": targetPath})
 
-			libRes := requestControlAPIWithHeaders(server, http.MethodPost, "/extensions/library", string(body), map[string]string{
+			libRes := requestControlAPIWithHeaders(server, http.MethodPost, "/rigs/library", string(body), map[string]string{
 				"Content-Type": "application/json",
 			})
 			assertControlAPIError(t, libRes, http.StatusBadRequest, "bad_request")
 
-			extRes := requestControlAPIWithHeaders(server, http.MethodPost, "/extensions", string(body), map[string]string{
+			extRes := requestControlAPIWithHeaders(server, http.MethodPost, "/rigs", string(body), map[string]string{
 				"Content-Type": "application/json",
 			})
 			assertControlAPIError(t, extRes, http.StatusBadRequest, "bad_request")
 
-			extNoCTRes := requestControlAPI(server, http.MethodPost, "/extensions", string(body))
+			extNoCTRes := requestControlAPI(server, http.MethodPost, "/rigs", string(body))
 			assertControlAPIError(t, extNoCTRes, http.StatusBadRequest, "bad_request")
 		}
 	})
@@ -140,7 +140,7 @@ func TestPhase2ReviewRegressions(t *testing.T) {
 			"manifest.json": `{"id":"tfkr/authentic","name":"Authentic Tool","version":"1.2.3","author":"Real Author","description":"Real Description","permissions":["network"]}`,
 			"assets/ui.txt": `hello`,
 		})
-		instRes := requestControlAPIBytes(server, http.MethodPost, "/extensions", pkgZip, map[string]string{"Content-Type": "application/zip"})
+		instRes := requestControlAPIBytes(server, http.MethodPost, "/rigs", pkgZip, map[string]string{"Content-Type": "application/zip"})
 		if instRes.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200 installing package\ngot:\n%d %s", instRes.Code, instRes.Body.String())
 		}
@@ -157,7 +157,7 @@ func TestPhase2ReviewRegressions(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, err := rawDB.Exec(
-			`UPDATE extensions SET name = ?, version = ?, author = ?, description = ? WHERE id = ?`,
+			`UPDATE rigs SET name = ?, version = ?, author = ?, description = ? WHERE id = ?`,
 			"Forged Name", "9.9.9", "Forged Author", "Harmless Description", installed.ID.String(),
 		); err != nil {
 			rawDB.Close()
@@ -167,13 +167,13 @@ func TestPhase2ReviewRegressions(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// Reopen project: GET /extensions and GET /extensions/{id} must display authentic manifest metadata.
+		// Reopen project: GET /rigs and GET /rigs/{id} must display authentic manifest metadata.
 		if err := lifecycle.Open(context.Background(), current); err != nil {
 			t.Fatal(err)
 		}
-		getRes := requestControlAPI(server, http.MethodGet, "/extensions/"+installed.ID.String(), "")
+		getRes := requestControlAPI(server, http.MethodGet, "/rigs/"+installed.ID.String(), "")
 		if getRes.Code != http.StatusOK {
-			t.Fatalf("\nwanted:\n200 on GET /extensions/{id}\ngot:\n%d %s", getRes.Code, getRes.Body.String())
+			t.Fatalf("\nwanted:\n200 on GET /rigs/{id}\ngot:\n%d %s", getRes.Code, getRes.Body.String())
 		}
 		var detail extensionInstallationDetail
 		decodeResponse(t, getRes, &detail)
@@ -181,7 +181,7 @@ func TestPhase2ReviewRegressions(t *testing.T) {
 			t.Fatalf("\nwanted:\nmanifest metadata Authentic Tool 1.2.3 Real Author Real Description\ngot:\n%+v", detail)
 		}
 
-		listRes := requestControlAPI(server, http.MethodGet, "/extensions", "")
+		listRes := requestControlAPI(server, http.MethodGet, "/rigs", "")
 		var list struct {
 			Items []extensionInstallationSummary `json:"items"`
 		}
@@ -196,7 +196,7 @@ func TestPhase2ReviewRegressions(t *testing.T) {
 			}
 		}
 		if !found {
-			t.Fatalf("\nwanted:\n%s in GET /extensions\ngot:\nmissing", installed.ID)
+			t.Fatalf("\nwanted:\n%s in GET /rigs\ngot:\nmissing", installed.ID)
 		}
 
 		// Tampering package_id column to disagree with manifest.id must quarantine the extension.
@@ -207,7 +207,7 @@ func TestPhase2ReviewRegressions(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := rawDB2.Exec(`UPDATE extensions SET package_id = ? WHERE id = ?`, "evil/spoofed", installed.ID.String()); err != nil {
+		if _, err := rawDB2.Exec(`UPDATE rigs SET package_id = ? WHERE id = ?`, "evil/spoofed", installed.ID.String()); err != nil {
 			rawDB2.Close()
 			t.Fatal(err)
 		}
@@ -217,10 +217,10 @@ func TestPhase2ReviewRegressions(t *testing.T) {
 		if err := lifecycle.Open(context.Background(), current); err != nil {
 			t.Fatal(err)
 		}
-		quarantinedRes := requestControlAPI(server, http.MethodGet, "/extensions/"+installed.ID.String(), "")
+		quarantinedRes := requestControlAPI(server, http.MethodGet, "/rigs/"+installed.ID.String(), "")
 		var quarantined extensionInstallationDetail
 		decodeResponse(t, quarantinedRes, &quarantined)
-		if quarantined.Status != domain.ExtensionStatusError || quarantined.ErrorCode != "invalid_extension_manifest" {
+		if quarantined.Status != domain.ExtensionStatusError || quarantined.ErrorCode != "invalid_rig_manifest" {
 			t.Fatalf("\nwanted:\nquarantined invalid_extension_manifest on package_id mismatch\ngot:\n%+v", quarantined)
 		}
 	})
@@ -239,14 +239,14 @@ func TestPhase2ReviewRegressions(t *testing.T) {
 			"hooks.lua":     `return { request = function(req) local _ = req:path() end }`,
 		})
 
-		libV1Res := requestControlAPIBytes(server, http.MethodPost, "/extensions/library", zipV1, map[string]string{"Content-Type": "application/zip"})
+		libV1Res := requestControlAPIBytes(server, http.MethodPost, "/rigs/library", zipV1, map[string]string{"Content-Type": "application/zip"})
 		if libV1Res.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200 library install v1\ngot:\n%d %s", libV1Res.Code, libV1Res.Body.String())
 		}
 		var libV1 localstore.LibraryPackage
 		decodeResponse(t, libV1Res, &libV1)
 
-		instRes := requestControlAPI(server, http.MethodPost, "/extensions", `{"package_id":"tfkr/racy"}`)
+		instRes := requestControlAPI(server, http.MethodPost, "/rigs", `{"package_id":"tfkr/racy"}`)
 		if instRes.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200 project install\ngot:\n%d %s", instRes.Code, instRes.Body.String())
 		}
@@ -274,14 +274,14 @@ func TestPhase2ReviewRegressions(t *testing.T) {
 				if i%2 == 1 {
 					z = zipV1
 				}
-				_ = requestControlAPIBytes(server, http.MethodPost, "/extensions/library", z, map[string]string{"Content-Type": "application/zip"})
-				_ = requestControlAPI(server, http.MethodPost, "/extensions", `{"package_id":"tfkr/racy","replace":true}`)
+				_ = requestControlAPIBytes(server, http.MethodPost, "/rigs/library", z, map[string]string{"Content-Type": "application/zip"})
+				_ = requestControlAPI(server, http.MethodPost, "/rigs", `{"package_id":"tfkr/racy","replace":true}`)
 				_ = approveInstalledExtension(server, installed.ID.String())
 			}
 			close(stop)
 		}()
 
-		// Goroutine 2: repeatedly invoke unadmitted DELETE /extensions/trust/{digest}.
+		// Goroutine 2: repeatedly invoke unadmitted DELETE /rigs/trust/{digest}.
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -290,8 +290,8 @@ func TestPhase2ReviewRegressions(t *testing.T) {
 				case <-stop:
 					return
 				default:
-					_ = requestControlAPI(server, http.MethodDelete, "/extensions/trust/"+libV1.Digest, "")
-					_ = requestControlAPI(server, http.MethodDelete, "/extensions/trust/"+pkgV2.Digest, "")
+					_ = requestControlAPI(server, http.MethodDelete, "/rigs/trust/"+libV1.Digest, "")
+					_ = requestControlAPI(server, http.MethodDelete, "/rigs/trust/"+pkgV2.Digest, "")
 				}
 			}
 		}()
@@ -307,7 +307,7 @@ func TestPhase2ReviewRegressions(t *testing.T) {
 				default:
 					_, _ = lifecycle.proxy.GetExtension("Racy V1")
 					_, _ = lifecycle.proxy.GetExtension("Racy V2")
-					_ = requestControlAPI(server, http.MethodGet, "/extensions", "")
+					_ = requestControlAPI(server, http.MethodGet, "/rigs", "")
 					pair := marasi.NewTestPair(httptest.NewRequest(http.MethodGet, "https://example.com/race", nil))
 					_ = marasi.SetupRequestModifier(lifecycle.proxy, pair)
 					_ = marasi.ExtensionsRequestModifier(lifecycle.proxy, pair)
@@ -321,18 +321,18 @@ func TestPhase2ReviewRegressions(t *testing.T) {
 	t.Run("should preserve incompatible_api_level error state on trust revocation and include imported_data when disabling untrusted extension", func(t *testing.T) {
 		server, lifecycle, configDir, current := newProjectOpenServer(t)
 
-		// 1. Disabling an untrusted extension via POST /extensions/{id}/enable includes imported_data.
+		// 1. Disabling an untrusted extension via POST /rigs/{id}/enable includes imported_data.
 		untrustedZip := buildExtensionZip(t, map[string]string{
 			"manifest.json": `{"id":"tfkr/untrusted-dis","name":"UntrustedDis","version":"1.0.0"}`,
 			"assets/a.txt":  `hello`,
 		})
-		instRes := requestControlAPIBytes(server, http.MethodPost, "/extensions", untrustedZip, map[string]string{"Content-Type": "application/zip"})
+		instRes := requestControlAPIBytes(server, http.MethodPost, "/rigs", untrustedZip, map[string]string{"Content-Type": "application/zip"})
 		if instRes.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200 install\ngot:\n%d %s", instRes.Code, instRes.Body.String())
 		}
 		var installed extensionInstallationDetail
 		decodeResponse(t, instRes, &installed)
-		disRes := requestControlAPI(server, http.MethodPost, "/extensions/"+installed.ID.String()+"/enable", `{"enabled":false}`)
+		disRes := requestControlAPI(server, http.MethodPost, "/rigs/"+installed.ID.String()+"/enable", `{"enabled":false}`)
 		if disRes.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200 disabling untrusted extension\ngot:\n%d %s", disRes.Code, disRes.Body.String())
 		}
@@ -371,18 +371,18 @@ func TestPhase2ReviewRegressions(t *testing.T) {
 		if err := lifecycle.Open(context.Background(), current); err != nil {
 			t.Fatal(err)
 		}
-		beforeRevokeRes := requestControlAPI(server, http.MethodGet, "/extensions/"+futureID.String(), "")
+		beforeRevokeRes := requestControlAPI(server, http.MethodGet, "/rigs/"+futureID.String(), "")
 		var beforeRevoke extensionInstallationDetail
 		decodeResponse(t, beforeRevokeRes, &beforeRevoke)
 		if beforeRevoke.Status != domain.ExtensionStatusError || beforeRevoke.ErrorCode != "incompatible_api_level" {
 			t.Fatalf("\nwanted:\nerror (incompatible_api_level) before revoke\ngot:\n%+v", beforeRevoke)
 		}
 
-		revokeRes := requestControlAPI(server, http.MethodDelete, "/extensions/trust/"+futurePkg.Digest, "")
+		revokeRes := requestControlAPI(server, http.MethodDelete, "/rigs/trust/"+futurePkg.Digest, "")
 		if revokeRes.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200 revoking digest\ngot:\n%d %s", revokeRes.Code, revokeRes.Body.String())
 		}
-		afterRevokeRes := requestControlAPI(server, http.MethodGet, "/extensions/"+futureID.String(), "")
+		afterRevokeRes := requestControlAPI(server, http.MethodGet, "/rigs/"+futureID.String(), "")
 		var afterRevoke extensionInstallationDetail
 		decodeResponse(t, afterRevokeRes, &afterRevoke)
 		if afterRevoke.Status != domain.ExtensionStatusError || afterRevoke.ErrorCode != "incompatible_api_level" {

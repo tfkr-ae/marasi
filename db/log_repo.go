@@ -12,13 +12,13 @@ var _ domain.LogRepository = (*Repository)(nil)
 
 // dbLog represents a log entry as stored in the database.
 type dbLog struct {
-	ID          uuid.UUID     `db:"id"`           // Unique identifier for the log entry.
-	Timestamp   time.Time     `db:"timestamp"`    // The time at which the log entry was created.
-	Level       string        `db:"level"`        // The severity level of the log.
-	Message     string        `db:"message"`      // The main content of the log message.
-	Context     Metadata      `db:"context"`      // A map of additional key-value data for structured logging.
-	RequestID   uuid.NullUUID `db:"request_id"`   // An optional ID of an associated HTTP request.
-	ExtensionID uuid.NullUUID `db:"extension_id"` // An optional ID of an associated extension.
+	ID          uuid.UUID     `db:"id"`         // Unique identifier for the log entry.
+	Timestamp   time.Time     `db:"timestamp"`  // The time at which the log entry was created.
+	Level       string        `db:"level"`      // The severity level of the log.
+	Message     string        `db:"message"`    // The main content of the log message.
+	Context     Metadata      `db:"context"`    // A map of additional key-value data for structured logging.
+	RequestID   uuid.NullUUID `db:"request_id"` // An optional ID of an associated HTTP request.
+	ExtensionID uuid.NullUUID `db:"rig_id"`     // An optional ID of an associated rig.
 }
 
 // toDomainLog converts a dbLog to a domain.Log.
@@ -66,8 +66,8 @@ func fromDomainLog(log *domain.Log) *dbLog {
 // InsertLog saves a new log entry to the database.
 func (repo *Repository) InsertLog(log *domain.Log) error {
 	dbLog := fromDomainLog(log)
-	query := `INSERT INTO logs (id, level, timestamp, message, context, request_id, extension_id)
-	          VALUES (:id, :level, :timestamp, :message, :context, :request_id, :extension_id)`
+	query := `INSERT INTO logs (id, level, timestamp, message, context, request_id, rig_id)
+	          VALUES (:id, :level, :timestamp, :message, :context, :request_id, :rig_id)`
 
 	_, err := repo.writer.NamedExec(query, dbLog)
 	if err != nil {
@@ -97,7 +97,7 @@ func (repo *Repository) GetLogs() ([]*domain.Log, error) {
 
 // ListLogs returns a newest-first page of logs older than cursor.
 func (repo *Repository) ListLogs(cursor *uuid.UUID, limit int) ([]*domain.Log, *uuid.UUID, error) {
-	query := `SELECT id, timestamp, level, message, context, request_id, extension_id FROM logs`
+	query := `SELECT id, timestamp, level, message, context, request_id, rig_id FROM logs`
 	var args []any
 	if cursor != nil {
 		query += ` WHERE id < ?`

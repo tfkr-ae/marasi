@@ -129,12 +129,12 @@ func TestPackageOnlyExtensionsMigration(t *testing.T) {
 		repo := NewProxyRepo(migrated)
 		t.Cleanup(func() { _ = repo.Close() })
 
-		// Verify columns dropped: no lua_content, source_url, or settings.
+		// Verify columns dropped: no lua_content, source_url, or settings on rigs.
 		var cols []struct {
 			Name string `db:"name"`
 		}
-		if err := migrated.reader.Select(&cols, `SELECT name FROM pragma_table_info('extensions')`); err != nil {
-			t.Fatalf("reading extensions columns: %v", err)
+		if err := migrated.reader.Select(&cols, `SELECT name FROM pragma_table_info('rigs')`); err != nil {
+			t.Fatalf("reading rigs columns: %v", err)
 		}
 		colNames := make([]string, len(cols))
 		for i, c := range cols {
@@ -142,11 +142,11 @@ func TestPackageOnlyExtensionsMigration(t *testing.T) {
 		}
 		for _, dropped := range []string{"lua_content", "source_url", "settings"} {
 			if slices.Contains(colNames, dropped) {
-				t.Errorf("\nwanted:\ncolumn %q dropped from extensions\ngot:\ncolumns %v", dropped, colNames)
+				t.Errorf("\nwanted:\ncolumn %q dropped from rigs\ngot:\ncolumns %v", dropped, colNames)
 			}
 		}
 
-		// Verify idx_extensions_active_legacy_name is gone and idx_extensions_active_package_id exists.
+		// Verify idx_extensions_active_legacy_name is gone and idx_rigs_active_package_id exists.
 		var legacyIdxCount, pkgIdxCount int
 		if err := migrated.reader.Get(&legacyIdxCount, `SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_extensions_active_legacy_name'`); err != nil {
 			t.Fatalf("checking legacy index: %v", err)
@@ -154,11 +154,11 @@ func TestPackageOnlyExtensionsMigration(t *testing.T) {
 		if legacyIdxCount != 0 {
 			t.Fatalf("\nwanted:\nidx_extensions_active_legacy_name dropped\ngot:\ncount=%d", legacyIdxCount)
 		}
-		if err := migrated.reader.Get(&pkgIdxCount, `SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_extensions_active_package_id'`); err != nil {
+		if err := migrated.reader.Get(&pkgIdxCount, `SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_rigs_active_package_id'`); err != nil {
 			t.Fatalf("checking package index: %v", err)
 		}
 		if pkgIdxCount != 1 {
-			t.Fatalf("\nwanted:\nidx_extensions_active_package_id present\ngot:\ncount=%d", pkgIdxCount)
+			t.Fatalf("\nwanted:\nidx_rigs_active_package_id present\ngot:\ncount=%d", pkgIdxCount)
 		}
 
 		// Verify PRAGMA foreign_key_check is clean.

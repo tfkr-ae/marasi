@@ -58,7 +58,7 @@ func writeProxyLogsHuman(body []byte, stdout, stderr io.Writer) error {
 			Level       string  `json:"level"`
 			Message     string  `json:"message"`
 			RequestID   *string `json:"request_id"`
-			ExtensionID *string `json:"extension_id"`
+			ExtensionID *string `json:"rig_id"`
 		} `json:"items"`
 		NextCursor *string `json:"next_cursor"`
 	}
@@ -76,7 +76,7 @@ func writeProxyLogsHuman(body []byte, stdout, stderr io.Writer) error {
 			}
 		}
 		if entry.ExtensionID != nil {
-			if _, err := fmt.Fprintf(stdout, " extension=%s", *entry.ExtensionID); err != nil {
+			if _, err := fmt.Fprintf(stdout, " rig=%s", *entry.ExtensionID); err != nil {
 				return err
 			}
 		}

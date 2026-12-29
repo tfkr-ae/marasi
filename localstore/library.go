@@ -145,7 +145,7 @@ func (s *Store) installValidatedPackage(ctx context.Context, pkg *domain.Extensi
 		var existing libraryRow
 		err := tx.GetContext(ctx, &existing,
 			`SELECT package_id, version, digest, manifest_json, index_json, auto_include, installed_at, updated_at
-			 FROM extension_library WHERE package_id = ?`, pkg.Manifest.ID)
+			 FROM rig_library WHERE package_id = ?`, pkg.Manifest.ID)
 		if err == nil {
 			oldDigest = existing.Digest
 			installedAt = existing.InstalledAt
@@ -156,7 +156,7 @@ func (s *Store) installValidatedPackage(ctx context.Context, pkg *domain.Extensi
 
 		indexText := string(pkg.IndexJSON)
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO extension_library (
+			INSERT INTO rig_library (
 				package_id, version, digest, manifest_json, index_json, auto_include, installed_at, updated_at
 			) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(package_id) DO UPDATE SET
@@ -214,7 +214,7 @@ func (s *Store) gcUnreferencedArchive(ctx context.Context, digest string) error 
 func (s *Store) ListLibraryPackages(ctx context.Context) ([]LibraryPackage, error) {
 	return s.queryLibraryPackages(ctx, `
 		SELECT package_id, version, digest, manifest_json, index_json, auto_include, installed_at, updated_at
-		FROM extension_library
+		FROM rig_library
 		ORDER BY package_id ASC
 	`)
 }
@@ -224,7 +224,7 @@ func (s *Store) ListLibraryPackages(ctx context.Context) ([]LibraryPackage, erro
 func (s *Store) ListAutoIncludePackages(ctx context.Context) ([]LibraryPackage, error) {
 	return s.queryLibraryPackages(ctx, `
 		SELECT package_id, version, digest, manifest_json, index_json, auto_include, installed_at, updated_at
-		FROM extension_library
+		FROM rig_library
 		WHERE auto_include = 1
 		ORDER BY package_id ASC
 	`)
@@ -254,7 +254,7 @@ func (s *Store) GetLibraryPackage(ctx context.Context, packageID string) (Librar
 	var row libraryRow
 	err := s.reader.GetContext(ctx, &row, `
 		SELECT package_id, version, digest, manifest_json, index_json, auto_include, installed_at, updated_at
-		FROM extension_library
+		FROM rig_library
 		WHERE package_id = ?
 	`, packageID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -319,7 +319,7 @@ func (s *Store) SetLibraryPackageAutoInclude(ctx context.Context, packageID stri
 	var row libraryRow
 	err := s.inTxContext(ctx, func(tx *sqlx.Tx) error {
 		res, err := tx.ExecContext(ctx, `
-			UPDATE extension_library
+			UPDATE rig_library
 			SET auto_include = ?, updated_at = ?
 			WHERE package_id = ?
 		`, flag, nowStr, packageID)
@@ -335,7 +335,7 @@ func (s *Store) SetLibraryPackageAutoInclude(ctx context.Context, packageID stri
 		}
 		if err := tx.GetContext(ctx, &row, `
 			SELECT package_id, version, digest, manifest_json, index_json, auto_include, installed_at, updated_at
-			FROM extension_library WHERE package_id = ?
+			FROM rig_library WHERE package_id = ?
 		`, packageID); err != nil {
 			return fmt.Errorf("reloading library package %s: %w", packageID, err)
 		}
@@ -355,14 +355,14 @@ func (s *Store) DeleteLibraryPackage(ctx context.Context, packageID string) erro
 	}
 	return s.inTxContext(ctx, func(tx *sqlx.Tx) error {
 		var digest string
-		err := tx.GetContext(ctx, &digest, `SELECT digest FROM extension_library WHERE package_id = ?`, packageID)
+		err := tx.GetContext(ctx, &digest, `SELECT digest FROM rig_library WHERE package_id = ?`, packageID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
 			return fmt.Errorf("looking up library package %s: %w", packageID, err)
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM extension_library WHERE package_id = ?`, packageID); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM rig_library WHERE package_id = ?`, packageID); err != nil {
 			return fmt.Errorf("deleting library package %s: %w", packageID, err)
 		}
 		return s.removeUnreferencedArchiveTx(ctx, tx, digest)
@@ -371,7 +371,7 @@ func (s *Store) DeleteLibraryPackage(ctx context.Context, packageID string) erro
 
 func (s *Store) removeUnreferencedArchiveTx(ctx context.Context, tx *sqlx.Tx, digest string) error {
 	var refs int
-	if err := tx.GetContext(ctx, &refs, `SELECT COUNT(*) FROM extension_library WHERE digest = ?`, digest); err != nil {
+	if err := tx.GetContext(ctx, &refs, `SELECT COUNT(*) FROM rig_library WHERE digest = ?`, digest); err != nil {
 		return fmt.Errorf("counting archive references for %s: %w", digest, err)
 	}
 	if refs > 0 {

@@ -78,8 +78,8 @@ func TestExtensionContractRoute(t *testing.T) {
 
 	server, _, _, _ := newProjectOpenServer(t)
 
-	t.Run("should serve unadmitted GET /extensions/contract with schemas, permissions, hooks, action targets, and annotated lua_api", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/extensions/contract", nil)
+	t.Run("should serve unadmitted GET /rigs/contract with schemas, permissions, hooks, action targets, and annotated lua_api", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/rigs/contract", nil)
 		// Unadmitted routes must ignore stale/bogus precondition tokens.
 		req.Header.Set("X-Marasi-Project-Token", "stale.999")
 		rec := httptest.NewRecorder()
@@ -167,7 +167,7 @@ func TestExtensionContractRoute(t *testing.T) {
 	})
 
 	t.Run("should describe action input, action results and the notify event", func(t *testing.T) {
-		response := requestControlAPI(server, http.MethodGet, "/extensions/contract", "")
+		response := requestControlAPI(server, http.MethodGet, "/rigs/contract", "")
 		type schema struct {
 			Required   []string `json:"required"`
 			Properties map[string]struct {
@@ -218,7 +218,7 @@ func TestExtensionContractRoute(t *testing.T) {
 	t.Run("should work even when server has no project lifecycle", func(t *testing.T) {
 		bare := NewServer(nil, nil, nil, func() {}, "test", "inst", "")
 		defer bare.Close()
-		resp := requestControlAPI(bare, http.MethodGet, "/extensions/contract", "")
+		resp := requestControlAPI(bare, http.MethodGet, "/rigs/contract", "")
 		if resp.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200 OK\ngot:\n%d (%s)", resp.Code, resp.Body.String())
 		}
@@ -288,12 +288,12 @@ func TestExtensionValidateRoute(t *testing.T) {
 	}
 
 	t.Run("should validate JSON files map without mutating project or localstore state", func(t *testing.T) {
-		beforeExt := requestControlAPI(server, http.MethodGet, "/extensions", "")
+		beforeExt := requestControlAPI(server, http.MethodGet, "/rigs", "")
 		bodyBytes, err := json.Marshal(map[string]any{"files": validFiles})
 		if err != nil {
 			t.Fatal(err)
 		}
-		req := httptest.NewRequest(http.MethodPost, "/extensions/validate", bytes.NewReader(bodyBytes))
+		req := httptest.NewRequest(http.MethodPost, "/rigs/validate", bytes.NewReader(bodyBytes))
 		req.Header.Set("Content-Type", "application/json")
 		// Unadmitted: must ignore bogus project token.
 		req.Header.Set("X-Marasi-Project-Token", "bogus.42")
@@ -303,7 +303,7 @@ func TestExtensionValidateRoute(t *testing.T) {
 		assertValidResult(t, rec)
 
 		// Zero state mutation: extension list unchanged and marasi.db not created.
-		afterExt := requestControlAPI(server, http.MethodGet, "/extensions", "")
+		afterExt := requestControlAPI(server, http.MethodGet, "/rigs", "")
 		if beforeExt.Body.String() != afterExt.Body.String() {
 			t.Fatalf("\nwanted:\nzero state mutation on /extensions\nbefore:\n%s\nafter:\n%s", beforeExt.Body.String(), afterExt.Body.String())
 		}
@@ -312,9 +312,9 @@ func TestExtensionValidateRoute(t *testing.T) {
 		}
 	})
 
-	t.Run("should validate raw .marasi-ext zip upload", func(t *testing.T) {
+	t.Run("should validate raw .marasi-rig zip upload", func(t *testing.T) {
 		archive := buildExtensionZip(t, validFiles)
-		req := httptest.NewRequest(http.MethodPost, "/extensions/validate", bytes.NewReader(archive))
+		req := httptest.NewRequest(http.MethodPost, "/rigs/validate", bytes.NewReader(archive))
 		req.Header.Set("Content-Type", "application/zip")
 		rec := httptest.NewRecorder()
 		server.ServeHTTP(rec, req)
@@ -322,11 +322,11 @@ func TestExtensionValidateRoute(t *testing.T) {
 		assertValidResult(t, rec)
 	})
 
-	t.Run("should validate multipart .marasi-ext zip upload", func(t *testing.T) {
+	t.Run("should validate multipart .marasi-rig zip upload", func(t *testing.T) {
 		archive := buildExtensionZip(t, validFiles)
 		var buf bytes.Buffer
 		mw := multipart.NewWriter(&buf)
-		fw, err := mw.CreateFormFile("package", "demo.marasi-ext")
+		fw, err := mw.CreateFormFile("package", "demo.marasi-rig")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -337,7 +337,7 @@ func TestExtensionValidateRoute(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		req := httptest.NewRequest(http.MethodPost, "/extensions/validate", &buf)
+		req := httptest.NewRequest(http.MethodPost, "/rigs/validate", &buf)
 		req.Header.Set("Content-Type", mw.FormDataContentType())
 		rec := httptest.NewRecorder()
 		server.ServeHTTP(rec, req)
@@ -354,7 +354,7 @@ func TestExtensionValidateRoute(t *testing.T) {
 				"index.json":    `{"hooks":[],"routes":{}}`,
 			},
 		})
-		req := httptest.NewRequest(http.MethodPost, "/extensions/validate", bytes.NewReader(badPayload))
+		req := httptest.NewRequest(http.MethodPost, "/rigs/validate", bytes.NewReader(badPayload))
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
 		server.ServeHTTP(rec, req)
@@ -369,7 +369,7 @@ func TestExtensionValidateRoute(t *testing.T) {
 		}
 
 		// 2. Corrupt zip bytes uploaded as raw zip -> 200 OK with valid=false.
-		zipReq := httptest.NewRequest(http.MethodPost, "/extensions/validate", strings.NewReader("not-a-valid-zip"))
+		zipReq := httptest.NewRequest(http.MethodPost, "/rigs/validate", strings.NewReader("not-a-valid-zip"))
 		zipReq.Header.Set("Content-Type", "application/zip")
 		zipRec := httptest.NewRecorder()
 		server.ServeHTTP(zipRec, zipReq)
@@ -379,7 +379,7 @@ func TestExtensionValidateRoute(t *testing.T) {
 		}
 		var zipRes domain.ExtensionValidationResult
 		decodeResponse(t, zipRec, &zipRes)
-		if zipRes.Valid || len(zipRes.Errors) == 0 || zipRes.Errors[0].Code != "invalid_extension_archive" {
+		if zipRes.Valid || len(zipRes.Errors) == 0 || zipRes.Errors[0].Code != "invalid_rig_archive" {
 			t.Fatalf("\nwanted:\nvalid=false with invalid_extension_archive\ngot:\n%+v", zipRes)
 		}
 	})
@@ -400,7 +400,7 @@ func TestExtensionValidateRoute(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				req := httptest.NewRequest(http.MethodPost, "/extensions/validate", strings.NewReader(tc.body))
+				req := httptest.NewRequest(http.MethodPost, "/rigs/validate", strings.NewReader(tc.body))
 				if tc.contentType != "" {
 					req.Header.Set("Content-Type", tc.contentType)
 				}

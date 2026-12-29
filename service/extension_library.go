@@ -59,7 +59,7 @@ var errInvalidExtensionLibraryRequest = errors.New("invalid extension library re
 // installation's package into the library reads the open project, so only that
 // request takes project admission.
 func addExtensionLibraryRoutes(mux *http.ServeMux, storeHandle *localStoreHandle, projects *ProjectLifecycle, runID func() string, proxy *marasi.Proxy) {
-	mux.HandleFunc("GET /extensions/library", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /rigs/library", func(w http.ResponseWriter, r *http.Request) {
 		store, ok := resolveExistingLocalStore(w, r, storeHandle)
 		if !ok {
 			return
@@ -79,7 +79,7 @@ func addExtensionLibraryRoutes(mux *http.ServeMux, storeHandle *localStoreHandle
 		writeJSON(w, r, http.StatusOK, extensionLibraryListResponse{Items: items})
 	})
 
-	mux.HandleFunc("POST /extensions/library", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /rigs/library", func(w http.ResponseWriter, r *http.Request) {
 		store, ok := resolveLocalStore(w, r, storeHandle)
 		if !ok {
 			return
@@ -101,7 +101,7 @@ func addExtensionLibraryRoutes(mux *http.ServeMux, storeHandle *localStoreHandle
 		writeJSON(w, r, http.StatusOK, pkg)
 	})
 
-	mux.HandleFunc("GET /extensions/library/{author}/{slug}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /rigs/library/{author}/{slug}", func(w http.ResponseWriter, r *http.Request) {
 		packageID, ok := parseLibraryPackageIDPath(w, r)
 		if !ok {
 			return
@@ -122,7 +122,7 @@ func addExtensionLibraryRoutes(mux *http.ServeMux, storeHandle *localStoreHandle
 		writeJSON(w, r, http.StatusOK, pkg)
 	})
 
-	mux.HandleFunc("DELETE /extensions/library/{author}/{slug}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("DELETE /rigs/library/{author}/{slug}", func(w http.ResponseWriter, r *http.Request) {
 		packageID, ok := parseLibraryPackageIDPath(w, r)
 		if !ok {
 			return
@@ -146,7 +146,7 @@ func addExtensionLibraryRoutes(mux *http.ServeMux, storeHandle *localStoreHandle
 		writeJSON(w, r, http.StatusOK, extensionLibraryDeletedResponse{PackageID: packageID})
 	})
 
-	mux.HandleFunc("POST /extensions/library/{author}/{slug}/auto-include", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /rigs/library/{author}/{slug}/auto-include", func(w http.ResponseWriter, r *http.Request) {
 		packageID, ok := parseLibraryPackageIDPath(w, r)
 		if !ok {
 			return
@@ -172,7 +172,7 @@ func addExtensionLibraryRoutes(mux *http.ServeMux, storeHandle *localStoreHandle
 		writeJSON(w, r, http.StatusOK, pkg)
 	})
 
-	mux.HandleFunc("GET /extensions/library/{author}/{slug}/secrets", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /rigs/library/{author}/{slug}/secrets", func(w http.ResponseWriter, r *http.Request) {
 		packageID, ok := parseLibraryPackageIDPath(w, r)
 		if !ok {
 			return
@@ -196,7 +196,7 @@ func addExtensionLibraryRoutes(mux *http.ServeMux, storeHandle *localStoreHandle
 		writeJSON(w, r, http.StatusOK, extensionSecretListResponse{Items: items})
 	})
 
-	mux.HandleFunc("PUT /extensions/library/{author}/{slug}/secrets/{key}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("PUT /rigs/library/{author}/{slug}/secrets/{key}", func(w http.ResponseWriter, r *http.Request) {
 		store, ok := resolveLocalStore(w, r, storeHandle)
 		if !ok {
 			return
@@ -232,7 +232,7 @@ func addExtensionLibraryRoutes(mux *http.ServeMux, storeHandle *localStoreHandle
 		writeJSON(w, r, http.StatusOK, meta)
 	})
 
-	mux.HandleFunc("DELETE /extensions/library/{author}/{slug}/secrets/{key}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("DELETE /rigs/library/{author}/{slug}/secrets/{key}", func(w http.ResponseWriter, r *http.Request) {
 		packageID, ok := parseLibraryPackageIDPath(w, r)
 		if !ok {
 			return

@@ -148,7 +148,7 @@ func ValidateExtensionPackage(ctx context.Context, files map[string][]byte, apiL
 		if err != nil {
 			res.Errors = append(res.Errors, domain.ExtensionValidationDiagnostic{
 				File:    "manifest.json",
-				Code:    "invalid_extension_manifest",
+				Code:    "invalid_rig_manifest",
 				Message: err.Error(),
 			})
 		} else {
@@ -159,7 +159,7 @@ func ValidateExtensionPackage(ctx context.Context, files map[string][]byte, apiL
 				res.Errors = append(res.Errors, domain.ExtensionValidationDiagnostic{
 					File:    "manifest.json",
 					Code:    "incompatible_api_level",
-					Message: fmt.Sprintf("extension requires API level %d, but this service speaks API level %d", *manifest.MinAPILevel, apiLevel),
+					Message: fmt.Sprintf("rig requires API level %d, but this service speaks API level %d", *manifest.MinAPILevel, apiLevel),
 				})
 			}
 		}
@@ -188,7 +188,7 @@ func ValidateExtensionPackage(ctx context.Context, files map[string][]byte, apiL
 		if err != nil {
 			res.Errors = append(res.Errors, domain.ExtensionValidationDiagnostic{
 				File:    "index.json",
-				Code:    "invalid_extension_index",
+				Code:    "invalid_rig_index",
 				Message: err.Error(),
 			})
 		} else if len(eval.Errors) == 0 {
