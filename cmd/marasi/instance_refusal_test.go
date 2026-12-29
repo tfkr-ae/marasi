@@ -33,6 +33,11 @@ func TestRejectInstanceStatusExplainsRefusals(t *testing.T) {
 			response: instanceResponse{StatusCode: http.StatusConflict, Status: "409 Conflict", Body: []byte(`{"error":"rig_changed","message":"rig state does not match X-Marasi-Rig-Token"}`)},
 			want:     "creating finding: rig_changed: rig state does not match X-Marasi-Rig-Token",
 		},
+		{
+			name:     "should show a 409 rig_settings_changed refusal in human mode",
+			response: instanceResponse{StatusCode: http.StatusConflict, Status: "409 Conflict", Body: []byte(`{"error":"rig_settings_changed","message":"the rig settings changed after they were reviewed"}`)},
+			want:     "creating finding: rig_settings_changed: the rig settings changed after they were reviewed",
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

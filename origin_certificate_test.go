@@ -1,6 +1,7 @@
 package marasi
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -17,7 +18,6 @@ import (
 	"time"
 
 	"github.com/tfkr-ae/marasi/domain"
-	"golang.org/x/net/http2"
 )
 
 // newSelfSigned makes a self-signed certificate for host, valid until
@@ -95,10 +95,19 @@ func TestOriginCertificateError(t *testing.T) {
 			var roundTrip func(*http.Request) (*http.Response, error)
 			if tc.h2 {
 				tlsConn, _ := clientTLS(t, conn, br, ca, "127.0.0.1", "h2", "http/1.1")
-				client, err := (&http2.Transport{}).NewClientConn(tlsConn)
+				protocols := new(http.Protocols)
+				protocols.SetHTTP2(true)
+				transport := &http.Transport{
+					Protocols: protocols,
+					DialTLSContext: func(context.Context, string, string) (net.Conn, error) {
+						return tlsConn, nil
+					},
+				}
+				client, err := transport.NewClientConn(t.Context(), "https", authority)
 				if err != nil {
 					t.Fatal(err)
 				}
+				t.Cleanup(func() { _ = client.Close() })
 				roundTrip = client.RoundTrip
 			} else {
 				tlsConn, tbr := clientTLS(t, conn, br, ca, "127.0.0.1")

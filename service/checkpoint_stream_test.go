@@ -3,7 +3,6 @@ package service
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -16,13 +15,41 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"golang.org/x/net/http2"
-	"golang.org/x/net/http2/h2c"
 
 	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/scope"
 )
+
+// newH2CServer starts an httptest server that accepts HTTP/1.1 and unencrypted
+// HTTP/2 (h2c).
+func newH2CServer(t *testing.T, handler http.Handler) *httptest.Server {
+	t.Helper()
+	server := httptest.NewUnstartedServer(handler)
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	protocols.SetUnencryptedHTTP2(true)
+	server.Config.Protocols = protocols
+	server.Start()
+	t.Cleanup(server.Close)
+	return server
+}
+
+// newH2CProxyClient returns an HTTP client that sends unencrypted HTTP/2
+// (h2c) requests directly to proxyAddr.
+func newH2CProxyClient(t *testing.T, proxyAddr string) *http.Client {
+	t.Helper()
+	protocols := new(http.Protocols)
+	protocols.SetUnencryptedHTTP2(true)
+	transport := &http.Transport{
+		Protocols: protocols,
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, proxyAddr)
+		},
+	}
+	t.Cleanup(transport.CloseIdleConnections)
+	return &http.Client{Transport: transport}
+}
 
 // grpcFrame is payload in a gRPC envelope with flags 0.
 func grpcFrame(payload []byte) []byte {
@@ -81,8 +108,7 @@ func grpcOrigin(received chan<- []byte) http.HandlerFunc {
 func newStreamFixture(t *testing.T, contentType string, originOf func(received chan<- []byte) http.HandlerFunc, extensions ...*domain.Extension) *streamCheckpointFixture {
 	t.Helper()
 	received := make(chan []byte, 16)
-	origin := httptest.NewServer(h2c.NewHandler(originOf(received), &http2.Server{}))
-	t.Cleanup(origin.Close)
+	origin := newH2CServer(t, originOf(received))
 
 	repository := newTestRepository(t)
 	builtIn, err := repository.GetExtensions()
@@ -124,12 +150,7 @@ func newStreamFixture(t *testing.T, contentType string, originOf func(received c
 	})
 
 	proxyAddr := listener.Addr().String()
-	client := &http.Client{Transport: &http2.Transport{
-		AllowHTTP: true,
-		DialTLSContext: func(ctx context.Context, network, _ string, _ *tls.Config) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, network, proxyAddr)
-		},
-	}}
+	client := newH2CProxyClient(t, proxyAddr)
 	return &streamCheckpointFixture{control: control, proxy: proxy, origin: origin.URL, received: received, client: client, contentType: contentType}
 }
 

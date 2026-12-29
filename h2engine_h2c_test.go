@@ -3,7 +3,6 @@ package marasi
 import (
 	"bufio"
 	"context"
-	"crypto/tls"
 	"fmt"
 	"io"
 	"net"
@@ -41,9 +40,11 @@ func newH2COrigin(t *testing.T) string {
 // grpc-go does with a proxy for a target without TLS.
 func priorKnowledgeThroughConnect(t *testing.T, proxyAddr string) *http.Client {
 	t.Helper()
-	transport := &http2.Transport{
-		AllowHTTP: true,
-		DialTLSContext: func(ctx context.Context, network, authority string, _ *tls.Config) (net.Conn, error) {
+	protocols := new(http.Protocols)
+	protocols.SetUnencryptedHTTP2(true)
+	transport := &http.Transport{
+		Protocols: protocols,
+		DialContext: func(ctx context.Context, network, authority string) (net.Conn, error) {
 			conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", proxyAddr)
 			if err != nil {
 				return nil, err

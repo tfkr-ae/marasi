@@ -90,8 +90,12 @@ type extensionInstallationDetail struct {
 	Manifest     *domain.ExtensionManifest            `json:"manifest,omitempty"`
 	Index        *domain.ExtensionIndex               `json:"index,omitempty"`
 	ImportedData *domain.ExtensionImportedDataSummary `json:"imported_data,omitempty"`
-	// Settings is the current value of every declared Extension setting.
+	// Settings is the current value of every declared Rig setting.
 	Settings map[string]any `json:"settings,omitempty"`
+	// SettingsToken is the opaque precondition token for the current saved
+	// settings document ("none" when nothing is saved), present when the rig
+	// declares settings.
+	SettingsToken string `json:"settings_token,omitempty"`
 }
 
 type extensionTrustListResponse struct {
@@ -268,15 +272,17 @@ func addExtensionPackageRoutes(mux routeMux, raw *http.ServeMux, projects *Proje
 			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
+		// Read and parse the upload before admission, so a slow client cannot
+		// hold up a project switch. A stale token is still refused before a bad
+		// body or options.
+		install, parseErr := parseExtensionInstall(w, r, projects)
 		release, admitted := admitProjectWork(projects, runID, w, r)
 		if !admitted {
 			return
 		}
 		defer release()
-
-		install, err := parseExtensionInstall(w, r, projects)
-		if err != nil {
-			writeExtensionError(w, r, err)
+		if parseErr != nil {
+			writeExtensionError(w, r, parseErr)
 			return
 		}
 		stored, state, event, err := projects.installExtension(r.Context(), install)
@@ -495,7 +501,7 @@ func addExtensionTrustRoutes(mux *http.ServeMux, storeHandle *localStoreHandle, 
 			writeExtensionError(w, r, pkgErr)
 			return
 		}
-		cpErr := store.RevokeCheckpointScript(r.Context(), digest)
+		cpErr := projects.revokeCheckpointTrust(r.Context(), store, digest)
 		if cpErr != nil && !errors.Is(cpErr, localstore.ErrNotFound) {
 			writeExtensionError(w, r, cpErr)
 			return
@@ -504,17 +510,12 @@ func addExtensionTrustRoutes(mux *http.ServeMux, storeHandle *localStoreHandle, 
 			writeExtensionError(w, r, localstore.ErrNotFound)
 			return
 		}
-		if projects != nil {
-			if pkgErr == nil {
-				libMap := readLibraryPackageMap(r.Context(), projects)
-				for _, m := range matches {
-					data := m.data
-					summary := buildExtensionInstallationSummary(&data, m.state, libMap)
-					events.publish(eventExtensionUpdated, summary)
-				}
-			}
-			if cpErr == nil {
-				projects.handleCheckpointTrustRevoked(digest)
+		if projects != nil && pkgErr == nil {
+			libMap := readLibraryPackageMap(r.Context(), projects)
+			for _, m := range matches {
+				data := m.data
+				summary := buildExtensionInstallationSummary(&data, m.state, libMap)
+				events.publish(eventExtensionUpdated, summary)
 			}
 		}
 		writeJSON(w, r, http.StatusOK, extensionTrustRevokedResponse{Digest: digest})
@@ -699,6 +700,9 @@ func decodeExtensionApproval(w http.ResponseWriter, r *http.Request, maxBytes in
 	if err := domain.ValidatePackageDigest(approval.Digest); err != nil {
 		return extensionApproval{}, err
 	}
+	if approval.SettingsToken != nil && strings.TrimSpace(*approval.SettingsToken) == "" {
+		return extensionApproval{}, errInvalidExtensionRequest
+	}
 	return approval, nil
 }
 
@@ -775,9 +779,11 @@ func buildExtensionInstallationDetailWithData(ctx context.Context, proxy *marasi
 	if detail.Manifest != nil && len(detail.Manifest.Settings) > 0 && proxy != nil {
 		var saved map[string]any
 		if repo, err := proxy.GetDocumentRepo(); err == nil {
-			if _, saved, err = readExtensionSettings(ctx, repo, ext.ID); err != nil {
+			var doc *domain.DocumentMetadata
+			if doc, saved, err = readExtensionSettings(ctx, repo, ext.ID); err != nil {
 				return extensionInstallationDetail{}, err
 			}
+			detail.SettingsToken = formatExtensionSettingsToken(doc)
 		}
 		detail.Settings = detail.Manifest.Settings.Current(saved)
 	}

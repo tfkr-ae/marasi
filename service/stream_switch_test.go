@@ -2,10 +2,8 @@ package service
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/binary"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -14,8 +12,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"golang.org/x/net/http2"
-	"golang.org/x/net/http2/h2c"
 
 	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/domain"
@@ -27,7 +23,7 @@ func TestProjectLifecycle_StreamedPairs(t *testing.T) {
 	t.Run("should cancel a live streamed pair on a project switch and store its messages in the project it started in", func(t *testing.T) {
 		// A gRPC origin that answers each message with "reply" and ends
 		// only once the request does.
-		origin := httptest.NewServer(h2c.NewHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin := newH2CServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/grpc")
 			w.WriteHeader(http.StatusOK)
 			w.(http.Flusher).Flush()
@@ -43,8 +39,7 @@ func TestProjectLifecycle_StreamedPairs(t *testing.T) {
 				_, _ = w.Write(grpcFrame([]byte("reply")))
 				w.(http.Flusher).Flush()
 			}
-		}), &http2.Server{}))
-		t.Cleanup(origin.Close)
+		}))
 
 		lifecycle, proxy, dir := newTestProjectLifecycle(t)
 		first := canonicalProjectPath(t, filepath.Join(dir, "first.marasi"))
@@ -61,13 +56,7 @@ func TestProjectLifecycle_StreamedPairs(t *testing.T) {
 			t.Fatalf("installing the pipeline: %v", err)
 		}
 		listener := serveProjectProxy(t, proxy)
-		proxyAddr := listener.Addr().String()
-		client := &http.Client{Transport: &http2.Transport{
-			AllowHTTP: true,
-			DialTLSContext: func(ctx context.Context, network, _ string, _ *tls.Config) (net.Conn, error) {
-				return (&net.Dialer{}).DialContext(ctx, network, proxyAddr)
-			},
-		}}
+		client := newH2CProxyClient(t, listener.Addr().String())
 
 		body, send := io.Pipe()
 		t.Cleanup(func() { send.Close() })

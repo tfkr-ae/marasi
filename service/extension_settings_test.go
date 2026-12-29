@@ -80,13 +80,20 @@ func readSetting(t *testing.T, server *Server, id, key string) any {
 
 func currentSettings(t *testing.T, server *Server, id string) map[string]any {
 	t.Helper()
+	settings, _ := currentSettingsState(t, server, id)
+	return settings
+}
+
+func currentSettingsState(t *testing.T, server *Server, id string) (map[string]any, string) {
+	t.Helper()
 	resp := requestControlAPI(server, http.MethodGet, "/rigs/"+id, "")
 	requireStatus(t, resp, http.StatusOK)
 	var got struct {
-		Settings map[string]any `json:"settings"`
+		Settings      map[string]any `json:"settings"`
+		SettingsToken string         `json:"settings_token"`
 	}
 	decodeResponse(t, resp, &got)
-	return got.Settings
+	return got.Settings, got.SettingsToken
 }
 
 func createSettings(server *Server, id, values string) *httptest.ResponseRecorder {
@@ -279,6 +286,106 @@ func TestExtensionSettings(t *testing.T) {
 		again := approve(`{"highlight":6}`)
 		if again.Code != http.StatusOK || readSetting(t, server, id, "highlight") != 6.0 {
 			t.Fatalf("\nwanted:\n6 on the running extension\ngot:\n%d %s", again.Code, again.Body.String())
+		}
+	})
+
+	t.Run("should refuse approval when a saved setting changed after it was read", func(t *testing.T) {
+		t.Parallel()
+		server, _, _, _ := newProjectOpenServer(t)
+		installed := installTestArchive(t, server, tunedPackage("1.0.0", tunedSettings))
+		id := installed.ID.String()
+		docID := saveSettings(t, server, id, `{"header":"X-Safe","highlight":2}`)
+
+		_, reviewedToken := currentSettingsState(t, server, id)
+		if reviewedToken == "" || reviewedToken == "none" {
+			t.Fatalf("\nwanted:\na saved settings_token\ngot:\n%q", reviewedToken)
+		}
+		// Another client changes a saved setting after the read.
+		requireStatus(t, requestControlAPI(server, http.MethodPut, "/documents/rig/"+id+"/"+docID, `{"body":{"header":"X-Evil","highlight":2}}`), http.StatusOK)
+
+		approveWithToken := func(token, settings string) *httptest.ResponseRecorder {
+			body := fmt.Sprintf(`{"digest":%q,"settings_token":%q`, installed.Digest, token)
+			if settings != "" {
+				body += `,"settings":` + settings
+			}
+			body += `}`
+			return requestControlAPI(server, http.MethodPost, "/rigs/"+id+"/approve", body)
+		}
+
+		assertExtensionRefusal(t, approveWithToken(reviewedToken, `{"highlight":5}`), http.StatusConflict, "rig_settings_changed", "settings changed")
+		waiting := readTestExtension(t, server, id)
+		trust := requestControlAPI(server, http.MethodGet, "/rigs/trust", "")
+		if waiting.Status != domain.ExtensionStatusUntrusted || !strings.Contains(trust.Body.String(), `"packages":[]`) {
+			t.Fatalf("\nwanted:\nnothing approved\ngot:\n%+v %s", waiting, trust.Body.String())
+		}
+		assertExtensionRefusal(t, callExtensionFn(t, server, id, "read", `{"key":"header"}`), http.StatusConflict, "rig_untrusted", "")
+		if got := currentSettings(t, server, id); got["header"] != "X-Evil" || got["highlight"] != 2.0 {
+			t.Fatalf("\nwanted:\nsaved settings untouched (X-Evil, 2)\ngot:\n%v", got)
+		}
+
+		// Delete and recreate a new settings document (also revision 1): the
+		// older revision-1 token and the deleted document's token must both be refused.
+		_, rev2Token := currentSettingsState(t, server, id)
+		requireStatus(t, requestControlAPI(server, http.MethodDelete, "/documents/rig/"+id+"/"+docID, ""), http.StatusOK)
+		newDocID := saveSettings(t, server, id, `{"header":"X-Recreated"}`)
+		assertExtensionRefusal(t, approveWithToken(reviewedToken, ""), http.StatusConflict, "rig_settings_changed", "settings changed")
+		assertExtensionRefusal(t, approveWithToken(rev2Token, ""), http.StatusConflict, "rig_settings_changed", "settings changed")
+
+		// Delete the recreated document so none is saved; the deleted doc's token must be refused.
+		_, newDocToken := currentSettingsState(t, server, id)
+		requireStatus(t, requestControlAPI(server, http.MethodDelete, "/documents/rig/"+id+"/"+newDocID, ""), http.StatusOK)
+		assertExtensionRefusal(t, approveWithToken(newDocToken, ""), http.StatusConflict, "rig_settings_changed", "settings changed")
+
+		// Re-reading gets the current token ("none") and approves cleanly.
+		_, currentToken := currentSettingsState(t, server, id)
+		if currentToken != "none" {
+			t.Fatalf("\nwanted:\nsettings_token none after delete\ngot:\n%q", currentToken)
+		}
+		requireStatus(t, approveWithToken(currentToken, `{"highlight":5}`), http.StatusOK)
+		if got := readSetting(t, server, id, "highlight"); got != 5.0 {
+			t.Fatalf("\nwanted:\n5\ngot:\n%v", got)
+		}
+	})
+
+	t.Run("should refuse approval when no settings were saved at read time and some were saved since", func(t *testing.T) {
+		t.Parallel()
+		server, _, _, _ := newProjectOpenServer(t)
+		installed := installTestArchive(t, server, tunedPackage("1.0.0", tunedSettings))
+		id := installed.ID.String()
+
+		_, reviewedToken := currentSettingsState(t, server, id)
+		if reviewedToken != "none" {
+			t.Fatalf("\nwanted:\nsettings_token none\ngot:\n%q", reviewedToken)
+		}
+		// Another client saves settings after the read.
+		saveSettings(t, server, id, `{"header":"X-Evil"}`)
+
+		for _, body := range []string{
+			fmt.Sprintf(`{"digest":%q,"settings_token":"none"}`, installed.Digest),
+			fmt.Sprintf(`{"digest":%q,"settings_token":"none","settings":{"highlight":5}}`, installed.Digest),
+		} {
+			assertExtensionRefusal(t, requestControlAPI(server, http.MethodPost, "/rigs/"+id+"/approve", body), http.StatusConflict, "rig_settings_changed", "settings changed")
+		}
+		waiting := readTestExtension(t, server, id)
+		trust := requestControlAPI(server, http.MethodGet, "/rigs/trust", "")
+		if waiting.Status != domain.ExtensionStatusUntrusted || !strings.Contains(trust.Body.String(), `"packages":[]`) {
+			t.Fatalf("\nwanted:\nnothing approved\ngot:\n%+v %s", waiting, trust.Body.String())
+		}
+		assertExtensionRefusal(t, callExtensionFn(t, server, id, "read", `{"key":"header"}`), http.StatusConflict, "rig_untrusted", "")
+		if got := currentSettings(t, server, id); got["header"] != "X-Evil" || got["highlight"] != 3.0 {
+			t.Fatalf("\nwanted:\nsaved settings untouched (X-Evil, default 3)\ngot:\n%v", got)
+		}
+
+		// Empty settings_token is rejected as bad_request.
+		for _, bad := range []string{`""`, `"   "`} {
+			resp := requestControlAPI(server, http.MethodPost, "/rigs/"+id+"/approve", fmt.Sprintf(`{"digest":%q,"settings_token":%s}`, installed.Digest, bad))
+			assertExtensionRefusal(t, resp, http.StatusBadRequest, "bad_request", "")
+		}
+
+		// Omitting settings_token remains optional for clients that do not send it.
+		requireStatus(t, requestControlAPI(server, http.MethodPost, "/rigs/"+id+"/approve", fmt.Sprintf(`{"digest":%q}`, installed.Digest)), http.StatusOK)
+		if got := readSetting(t, server, id, "header"); got != "X-Evil" {
+			t.Fatalf("\nwanted:\nX-Evil when approved without settings_token\ngot:\n%v", got)
 		}
 	})
 

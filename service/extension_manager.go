@@ -27,6 +27,9 @@ var (
 	// errExtensionPackageChanged means an approval named a package digest that
 	// is not the installed one.
 	errExtensionPackageChanged = errors.New("the installed package is not the one that was reviewed")
+	// errExtensionSettingsChanged means an approval named a saved settings state
+	// that no longer matches the rig's current saved settings.
+	errExtensionSettingsChanged = errors.New("the rig settings changed after they were reviewed")
 )
 
 // extensionEvalState holds the service's evaluated trust, validation, digest,
@@ -1046,12 +1049,17 @@ func (lifecycle *ProjectLifecycle) activateApprovedPackage(ctx context.Context, 
 }
 
 // extensionApproval is what a client reviewed and approves, and the body of
-// POST /extensions/{id}/approve.
+// POST /rigs/{id}/approve.
 type extensionApproval struct {
 	// Digest is the reviewed package digest.
 	Digest string `json:"digest"`
-	// Settings are Extension setting values to save over the ones already
-	// saved. The extension reads them from its first run.
+	// SettingsToken is the optional precondition token from GET /rigs/{id}
+	// naming the saved settings state that was reviewed ("none" when nothing
+	// was saved). When set and no longer matching, approval is refused with
+	// 409 rig_settings_changed.
+	SettingsToken *string `json:"settings_token"`
+	// Settings are Rig setting values to save over the ones already
+	// saved. The rig reads them from its first run.
 	Settings map[string]any `json:"settings"`
 }
 
@@ -1059,7 +1067,9 @@ type extensionApproval struct {
 // VM when enabled. It covers a digest new to this instance machine, one trusted
 // elsewhere but not activated here, and project data that changed outside
 // Marasi. It refuses with errExtensionPackageChanged, approving nothing, when
-// the installed package is not the reviewed one, and with
+// the installed package is not the reviewed one, with
+// errExtensionSettingsChanged when the optional settings precondition no longer
+// matches the saved settings document, and with
 // domain.ErrInvalidExtensionSettings when a setting value is not valid. It
 // changes no project data except the settings it is given.
 // The caller holds project admission.
@@ -1088,6 +1098,15 @@ func (lifecycle *ProjectLifecycle) approveExtension(ctx context.Context, id uuid
 	}
 	if ident.digest != approval.Digest {
 		return nil, extensionEvalState{}, errExtensionPackageChanged
+	}
+	if approval.SettingsToken != nil {
+		existing, _, err := readExtensionSettings(ctx, project.resources.Repository, id)
+		if err != nil {
+			return nil, extensionEvalState{}, err
+		}
+		if *approval.SettingsToken != formatExtensionSettingsToken(existing) {
+			return nil, extensionEvalState{}, errExtensionSettingsChanged
+		}
 	}
 
 	store, err := lifecycle.localStore.get(ctx)
@@ -1400,18 +1419,60 @@ func stopRevokedExtensions(project *openProject, digest string) []revokedExtensi
 	return results
 }
 
-// handleCheckpointTrustRevoked tears down the open project's Checkpoint VM and
-// transitions script_status to untrusted_script when its non-default script
-// digest matches digest.
-func (lifecycle *ProjectLifecycle) handleCheckpointTrustRevoked(digest string) bool {
+// revokeCheckpointTrust removes digest from store and stops the open project's
+// Checkpoint script when it runs digest. It holds packageMu throughout, so a
+// project that just finished checking trust is still caught.
+func (lifecycle *ProjectLifecycle) revokeCheckpointTrust(ctx context.Context, store *localstore.Store, digest string) error {
 	if lifecycle == nil {
-		return false
+		return store.RevokeCheckpointScript(ctx, digest)
 	}
 	project := lifecycle.openProject()
-	if project == nil || project.resources.Checkpoint == nil {
-		return false
+	if project != nil {
+		project.packageMu.Lock()
+		defer project.packageMu.Unlock()
 	}
-	return project.resources.Checkpoint.RevokeIfDigest(digest)
+	if err := store.RevokeCheckpointScript(ctx, digest); err != nil {
+		return err
+	}
+	// Another project can have opened since, after stopUntrustedCheckpoint
+	// still found digest trusted.
+	if current := lifecycle.openProject(); current != project && current != nil {
+		current.packageMu.Lock()
+		defer current.packageMu.Unlock()
+		project = current
+	}
+	if project != nil && project.resources.Checkpoint != nil {
+		project.resources.Checkpoint.RevokeIfDigest(digest)
+	}
+	return nil
+}
+
+// stopUntrustedCheckpoint stops the Checkpoint script of project when its trust
+// was revoked after prepareCheckpoint checked it, or when trust cannot be read.
+// Call it once project is the open one and before its work is admitted: a later
+// revocation finds the project itself.
+func (lifecycle *ProjectLifecycle) stopUntrustedCheckpoint(ctx context.Context, project *openProject) {
+	if lifecycle == nil || project == nil || project.resources.Checkpoint == nil {
+		return
+	}
+	project.packageMu.Lock()
+	defer project.packageMu.Unlock()
+
+	cp := project.resources.Checkpoint
+	snap := cp.Snapshot()
+	if snap.IsDefault || snap.ScriptStatus == domain.CheckpointScriptStatusUntrusted {
+		return
+	}
+	// The project is open now, so a caller that left must not skip the check.
+	ctx = context.WithoutCancel(ctx)
+	trusted, err := lifecycle.isCheckpointScriptTrusted(ctx, snap.Digest)
+	if err == nil && trusted {
+		return
+	}
+	if err != nil {
+		lifecycle.logError("Failed to check the Checkpoint script's trust, so it was stopped", project.path, err)
+	}
+	cp.RevokeIfDigest(snap.Digest)
 }
 
 type revokedExtensionMatch struct {
@@ -1470,6 +1531,8 @@ func writeExtensionError(w http.ResponseWriter, r *http.Request, err error) {
 		writeErrorCode(w, r, http.StatusConflict, "rig_removed")
 	case errors.Is(err, errExtensionPackageChanged), errors.Is(err, errExtensionTokenChanged):
 		writeRefusal(w, r, http.StatusConflict, "rig_changed", err.Error())
+	case errors.Is(err, errExtensionSettingsChanged):
+		writeRefusal(w, r, http.StatusConflict, "rig_settings_changed", err.Error())
 	case errors.Is(err, errExtensionUntrusted):
 		writeErrorCode(w, r, http.StatusConflict, "rig_untrusted")
 	case errors.Is(err, domain.ErrExtensionPackageInstalled):

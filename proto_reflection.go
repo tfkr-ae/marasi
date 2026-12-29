@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/tfkr-ae/marasi/scope"
-	"golang.org/x/net/http2"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/descriptorpb"
@@ -108,7 +107,20 @@ func (proxy *Proxy) reflect(ctx context.Context, origin *url.URL, header http.He
 	if err != nil {
 		return nil, err
 	}
-	cc, err := (&http2.Transport{AllowHTTP: true}).NewClientConn(stream)
+	protocols := new(http.Protocols)
+	protocols.SetHTTP2(true)
+	protocols.SetUnencryptedHTTP2(true)
+	transport := &http.Transport{
+		DisableCompression: true,
+		Protocols:          protocols,
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
+			return stream, nil
+		},
+		DialTLSContext: func(context.Context, string, string) (net.Conn, error) {
+			return stream, nil
+		},
+	}
+	cc, err := transport.NewClientConn(ctx, origin.Scheme, origin.Host)
 	if err != nil {
 		return nil, fmt.Errorf("starting HTTP/2: %w", err)
 	}

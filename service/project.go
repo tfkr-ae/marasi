@@ -271,6 +271,7 @@ func (lifecycle *ProjectLifecycle) Open(ctx context.Context, target string) (err
 	generation := lifecycle.gate.publish()
 	lifecycle.setOpen(targetProject)
 	lifecycle.stopUntrustedExtensions(ctx, targetProject)
+	lifecycle.stopUntrustedCheckpoint(ctx, targetProject)
 	if old != nil && lifecycle.opened != nil {
 		lifecycle.opened(path, generation)
 	}
@@ -568,6 +569,7 @@ func (lifecycle *ProjectLifecycle) release(ctx context.Context, dropHeld func() 
 		lifecycle.gate.publish()
 		lifecycle.setOpen(target)
 		lifecycle.stopUntrustedExtensions(ctx, target)
+		lifecycle.stopUntrustedCheckpoint(ctx, target)
 		if repository, ok := resources.Repository.(*eventLogRepository); ok {
 			repository.startPublishing()
 		}
