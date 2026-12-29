@@ -47,24 +47,6 @@ var pendingToolRoutes = []string{
 	"GET /websocket/{connection_id}/message",
 
 	// Ticket 06: launchpads and launches.
-	"GET /launch",
-	"GET /launch/connection",
-	"POST /launch/connection",
-	"GET /launch/connection/{id}",
-	"POST /launch/connection/{id}/close",
-	"GET /launch/{id}",
-	"POST /launch/{id}/cancel",
-	"GET /launchpad",
-	"POST /launchpad",
-	"GET /launchpad/search",
-	"DELETE /launchpad/{id}",
-	"GET /launchpad/{id}",
-	"POST /launchpad/{id}",
-	"POST /launchpad/{id}/launch",
-	"POST /launchpad/{id}/link",
-	"DELETE /launchpad/{id}/link/{request_id}",
-	"POST /launchpad/{id}/link/{request_id}",
-	"POST /launchpad/{id}/move",
 
 	// Ticket 07: Logbook and reports.
 	"GET /finding",
