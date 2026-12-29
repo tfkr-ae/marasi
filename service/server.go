@@ -65,6 +65,22 @@ type Server struct {
 	runID string
 	// exportTempDir overrides os.TempDir for project export staging files in tests.
 	exportTempDir string
+	// mounts are the muxes that mux hands requests on to.
+	mounts []mountedMux
+}
+
+// mountedMux is a mux behind the control API's own. prefix is what is taken
+// off a path before mux sees it. The coverage test reads every route the
+// control API serves from these.
+type mountedMux struct {
+	prefix string
+	mux    *http.ServeMux
+}
+
+// mount serves prefix from mux, which sees paths without it.
+func (s *Server) mount(prefix string, mux *http.ServeMux) {
+	s.mounts = append(s.mounts, mountedMux{prefix: prefix, mux: mux})
+	s.mux.Handle(prefix+"/", http.StripPrefix(prefix, mux))
 }
 
 // RunID identifies the process serving this instance. Every Server in one
@@ -191,14 +207,17 @@ func NewServer(proxy *marasi.Proxy, listener ListenerLifecycle, projects *Projec
 		server.Close()
 		stop()
 	}
-	addRoutes(mux, projects, server.RunID, proxy, chrome, events, localStore, server.serveStatus, server.serveRestart, server.exit)
+	serviceMux := http.NewServeMux()
+	addServiceRoutes(serviceMux, server.serveStatus, server.serveRestart, server.exit)
+	server.mount("/service", serviceMux)
+	addRoutes(mux, projects, server.RunID, proxy, chrome, events, localStore)
 	listenerMux := http.NewServeMux()
 	listenerMux.HandleFunc("/status", server.serveListenerStatus)
 	listenerMux.HandleFunc("/start", server.serveListenerStart)
 	listenerMux.HandleFunc("/stop", server.serveListenerStop)
 	listenerMux.HandleFunc("/update", server.serveListenerUpdate)
 	listenerMux.HandleFunc("/interfaces", server.serveListenerInterfaces)
-	mux.Handle("/listener/", http.StripPrefix("/listener", listenerMux))
+	server.mount("/listener", listenerMux)
 	projectMux := http.NewServeMux()
 	projectMux.HandleFunc("/open", server.serveProjectOpen)
 	projectMux.HandleFunc("/list", server.serveProjectList)
@@ -206,7 +225,7 @@ func NewServer(proxy *marasi.Proxy, listener ListenerLifecycle, projects *Projec
 	projectMux.HandleFunc("/duplicate", server.serveProjectDuplicate)
 	projectMux.HandleFunc("/delete", server.serveProjectDelete)
 	admittingMux{ServeMux: projectMux, projects: projects, runID: server.RunID}.HandleFunc("/export", server.serveProjectExport)
-	mux.Handle("/project/", http.StripPrefix("/project", projectMux))
+	server.mount("/project", projectMux)
 	mux.HandleFunc("/events", server.serveEvents)
 	addUpdateRoutes(mux, server)
 	addUpstreamProxyRoutes(mux, admittingMux{ServeMux: mux, projects: projects, runID: server.RunID}, upstreamProxies)
@@ -222,6 +241,9 @@ func NewServer(proxy *marasi.Proxy, listener ListenerLifecycle, projects *Projec
 	addExtensionTrustRoutes(extTrustMux, localStore, projects, events)
 	extAuthoringMux := http.NewServeMux()
 	addExtensionAuthoringRoutes(extAuthoringMux)
+	for _, rigMux := range []*http.ServeMux{extInstallMux, extLibraryMux, extTrustMux, extAuthoringMux} {
+		server.mounts = append(server.mounts, mountedMux{mux: rigMux})
+	}
 	mux.Handle("/rigs", extInstallMux)
 	mux.Handle("/rigs/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -235,6 +257,7 @@ func NewServer(proxy *marasi.Proxy, listener ListenerLifecycle, projects *Projec
 			extInstallMux.ServeHTTP(w, r)
 		}
 	}))
+	mux.Handle(mcpPath, server.mcpHandler(builtMCPTools))
 	return server
 }
 
@@ -464,6 +487,42 @@ func writeProjectError(w http.ResponseWriter, r *http.Request, err error) {
 	writeErrorCode(w, r, status, code)
 }
 
+// serviceStatusBody is the GET /service/status response body.
+type serviceStatusBody struct {
+	Status          string          `json:"status"`
+	Version         string          `json:"version"`
+	API             int             `json:"api"` // control API level; see APILevel
+	Channel         *update.Channel `json:"channel"`
+	Instance        string          `json:"instance"`
+	Project         string          `json:"project"`
+	ProxyListener   *string         `json:"proxy_listener"`
+	RestartRequired bool            `json:"restart_required"`
+	// UpstreamProxy is the open project's selection, "" for none, and
+	// UpstreamProxyConfigured whether this machine lists it.
+	UpstreamProxy           string `json:"upstream_proxy"`
+	UpstreamProxyConfigured bool   `json:"upstream_proxy_configured"`
+	// ControlListener is the control listener's network address, null
+	// when it has none. The control password is never part of the status.
+	ControlListener *string `json:"control_listener"`
+	// OS is the instance machine's operating system, as runtime.GOOS
+	// names it, so a client on another machine can tag paths for it.
+	OS string `json:"os"`
+	// RunID identifies this process and changes on every start.
+	RunID string `json:"run_id"`
+	// ProjectToken identifies this process and the open project's generation.
+	ProjectToken string `json:"project_token"`
+}
+
+var _ = declareTool(routeTool[noInput, serviceStatusBody](toolSpec{
+	name:       "service_status",
+	route:      "GET /service/status",
+	effect:     toolReads,
+	alwaysLoad: true,
+	description: `Status of this Marasi service instance: the open project and its project_token, the proxy listener's address, the control listener's network address, the selected upstream proxy, the version and the machine's operating system. ` +
+		`Call it first. Every tool that changes the open project needs project_token, which changes when another project opens or the instance restarts. ` +
+		`proxy_listener is null when no traffic is being captured.`,
+}))
+
 func (s *Server) serveStatus(w http.ResponseWriter, r *http.Request) {
 	if !allowMethod(w, r, http.MethodGet) {
 		return
@@ -486,30 +545,7 @@ func (s *Server) serveStatus(w http.ResponseWriter, r *http.Request) {
 		buildChannel := s.updates.BuildChannel()
 		channel = &buildChannel
 	}
-	writeJSON(w, r, http.StatusOK, struct {
-		Status          string          `json:"status"`
-		Version         string          `json:"version"`
-		API             int             `json:"api"` // control API level; see APILevel
-		Channel         *update.Channel `json:"channel"`
-		Instance        string          `json:"instance"`
-		Project         string          `json:"project"`
-		ProxyListener   *string         `json:"proxy_listener"`
-		RestartRequired bool            `json:"restart_required"`
-		// UpstreamProxy is the open project's selection, "" for none, and
-		// UpstreamProxyConfigured whether this machine lists it.
-		UpstreamProxy           string `json:"upstream_proxy"`
-		UpstreamProxyConfigured bool   `json:"upstream_proxy_configured"`
-		// ControlListener is the control listener's network address, null
-		// when it has none. The control password is never part of the status.
-		ControlListener *string `json:"control_listener"`
-		// OS is the instance machine's operating system, as runtime.GOOS
-		// names it, so a client on another machine can tag paths for it.
-		OS string `json:"os"`
-		// RunID identifies this process and changes on every start.
-		RunID string `json:"run_id"`
-		// ProjectToken identifies this process and the open project's generation.
-		ProjectToken string `json:"project_token"`
-	}{
+	writeJSON(w, r, http.StatusOK, serviceStatusBody{
 		Status:                  "running",
 		Version:                 s.version,
 		API:                     APILevel,

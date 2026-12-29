@@ -406,6 +406,51 @@ type trafficResponse struct {
 	RespondedAt *time.Time `json:"responded_at"` // when the response arrived; nil if none
 }
 
+// trafficListInput is the query of GET /traffic.
+type trafficListInput struct {
+	Query     string   `json:"q,omitempty" jsonschema:"AIP-160 query; leave out for all traffic"`
+	Exclude   []string `json:"exclude,omitempty" jsonschema:"content types to hide, each exact (text/html) or a whole major type (image/*)"`
+	OrderBy   string   `json:"order_by,omitempty" jsonschema:"one field, then optionally desc, such as 'length desc'; default 'requested_at desc', the newest first"`
+	Limit     int      `json:"limit,omitempty" jsonschema:"pairs per page, 1 to 500; default 200"`
+	Cursor    string   `json:"cursor,omitempty" jsonschema:"next_cursor or prev_cursor of an earlier page"`
+	Direction string   `json:"direction,omitempty" enum:"forward,backward" jsonschema:"which way to go from cursor: forward with next_cursor (default), backward with prev_cursor"`
+	AsOf      string   `json:"as_of,omitempty" jsonschema:"as_of of the first page; pass it on every later page so new traffic does not shift the results"`
+	optionalProjectToken
+}
+
+var _ = declareTool(routeTool[trafficListInput, trafficPage](toolSpec{
+	name:       "traffic_list",
+	route:      "GET /traffic",
+	effect:     toolReads,
+	alwaysLoad: true,
+	description: `Search and list captured HTTP traffic: request/response pairs with method, host, path, status and size, but no headers or bodies; read those with traffic_get. ` +
+		"Narrow it with q, for example:\n" +
+		`host = "*.example.com" AND status_code >= 400` + "\n" +
+		`method = "POST" AND path = "/api/*"` + "\n" +
+		`response_body:"token" OR request_head:"authorization"` + "\n" +
+		`regex(path, "^/v\\d+/users/")` + "\n" +
+		`= matches a whole value with * at either end, and : searches text, for terms of at least 3 characters. OR binds tighter than AND. ` +
+		`A page holds its pairs in reverse display order, so by default the newest is last. For the next page pass next_cursor as cursor, with the same q, exclude and order_by and the first page's as_of. ` +
+		`While index.complete is false, text conditions can miss pairs.`,
+}))
+
+// trafficGetInput is the path and query of GET /traffic/{id}.
+type trafficGetInput struct {
+	ID  uuid.UUID `json:"id" jsonschema:"id of the pair, from traffic_list"`
+	Raw *bool     `json:"raw,omitempty" jsonschema:"false leaves out the raw request and response, which can be large; default true"`
+	optionalProjectToken
+}
+
+var _ = declareTool(routeTool[trafficGetInput, trafficDetail](toolSpec{
+	name:       "traffic_get",
+	route:      "GET /traffic/{id}",
+	effect:     toolReads,
+	alwaysLoad: true,
+	description: `Read one captured HTTP request and response in full: headers, bodies, note, metadata and highlight. ` +
+		`request.raw and response.raw are base64 of the whole HTTP message, start line and headers included; decode them to read or edit it. ` +
+		`response.status_code is -1 while there is no response. A streamed pair, such as a gRPC call, keeps its messages apart from the raw body, so streamed is not null and the body is empty.`,
+}))
+
 // addTrafficRoutes registers traffic and metadata control routes.
 func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster) {
 	mux.HandleFunc("GET /traffic", func(w http.ResponseWriter, r *http.Request) {

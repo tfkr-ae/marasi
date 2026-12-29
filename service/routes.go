@@ -68,10 +68,7 @@ func (m admittingMux) HandleFunc(pattern string, handler func(http.ResponseWrite
 }
 
 // addRoutes registers control and traffic routes on mux.
-func addRoutes(mux *http.ServeMux, projects *ProjectLifecycle, runID func() string, proxy *marasi.Proxy, chrome *Chrome, events *eventBroadcaster, localStore *localStoreHandle, status, restart http.HandlerFunc, stop func()) {
-	serviceMux := http.NewServeMux()
-	addServiceRoutes(serviceMux, status, restart, stop)
-	mux.Handle("/service/", http.StripPrefix("/service", serviceMux))
+func addRoutes(mux *http.ServeMux, projects *ProjectLifecycle, runID func() string, proxy *marasi.Proxy, chrome *Chrome, events *eventBroadcaster, localStore *localStoreHandle) {
 	projectRoutes := admittingMux{ServeMux: mux, projects: projects, runID: runID}
 	addScopeRoutes(projectRoutes, proxy)
 	addGlobalScopeRoutes(mux, proxy, projects)
