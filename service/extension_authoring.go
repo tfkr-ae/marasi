@@ -2,16 +2,23 @@ package service
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"net/http"
+	"slices"
 
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/extensions"
 )
+
+// maxPackageFilesJSONBytes bounds a JSON {"files": {...}} request body,
+// allowing for 4/3 base64 expansion of binary assets plus JSON framing slack.
+const maxPackageFilesJSONBytes = ((domain.MaxExtensionArchiveTotalBytes * 4) / 3) + (2 << 20)
 
 type extensionContractResponse struct {
 	APILevel       int                              `json:"api_level"`
@@ -36,7 +43,7 @@ type reservedExtensionEvent struct {
 }
 
 type extensionValidateJSONRequest struct {
-	Files map[string]string `json:"files"`
+	Files map[string]json.RawMessage `json:"files"`
 }
 
 // addExtensionAuthoringRoutes registers the unadmitted authoring and discovery
@@ -159,7 +166,7 @@ func parseValidatePackageInput(w http.ResponseWriter, r *http.Request) (files ma
 		return nil, nil, errors.New("multipart upload missing package file")
 
 	case "":
-		raw, err := readBoundedArchiveReader(r.Body, domain.MaxExtensionArchiveUploadBytes)
+		raw, err := readBoundedArchiveReader(r.Body, maxPackageFilesJSONBytes)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -172,6 +179,9 @@ func parseValidatePackageInput(w http.ResponseWriter, r *http.Request) (files ma
 				return nil, nil, err
 			}
 			return files, nil, nil
+		}
+		if int64(len(raw)) > domain.MaxExtensionArchiveUploadBytes {
+			return nil, nil, fmt.Errorf("%w: archive upload exceeds %d bytes", domain.ErrExtensionArchiveTooLarge, domain.MaxExtensionArchiveUploadBytes)
 		}
 		extracted, err := domain.ExtractExtensionArchiveFiles(raw)
 		if err != nil {
@@ -196,7 +206,7 @@ func parseValidatePackageInput(w http.ResponseWriter, r *http.Request) (files ma
 }
 
 func decodeValidateFilesJSON(w http.ResponseWriter, body io.Reader) (map[string][]byte, error) {
-	limited := http.MaxBytesReader(w, io.NopCloser(body), domain.MaxExtensionArchiveUploadBytes)
+	limited := http.MaxBytesReader(w, io.NopCloser(body), maxPackageFilesJSONBytes)
 	var req extensionValidateJSONRequest
 	dec := json.NewDecoder(limited)
 	dec.DisallowUnknownFields()
@@ -209,9 +219,47 @@ func decodeValidateFilesJSON(w http.ResponseWriter, body io.Reader) (map[string]
 	if req.Files == nil {
 		return nil, errors.New("missing \"files\" object in validation request")
 	}
-	files := make(map[string][]byte, len(req.Files))
-	for path, content := range req.Files {
-		files[path] = []byte(content)
+	return decodePackageFilesMap(req.Files)
+}
+
+// decodePackageFilesMap decodes a JSON {"files": {...}} map where each value is
+// either a UTF-8 string or a base64 binary entry {encoding: "base64", content}.
+func decodePackageFilesMap(raw map[string]json.RawMessage) (map[string][]byte, error) {
+	files := make(map[string][]byte, len(raw))
+	for _, filePath := range slices.Sorted(maps.Keys(raw)) {
+		val := raw[filePath]
+		trimmed := bytes.TrimSpace(val)
+		if len(trimmed) == 0 {
+			return nil, fmt.Errorf("empty value for file %q", filePath)
+		}
+		switch trimmed[0] {
+		case '"':
+			var text string
+			if err := json.Unmarshal(trimmed, &text); err != nil {
+				return nil, fmt.Errorf("decoding text file %q: %w", filePath, err)
+			}
+			files[filePath] = []byte(text)
+		case '{':
+			var bin extensionBinaryFileInput
+			dec := json.NewDecoder(bytes.NewReader(trimmed))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&bin); err != nil {
+				return nil, fmt.Errorf("decoding binary file %q: %w", filePath, err)
+			}
+			if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+				return nil, fmt.Errorf("trailing data in binary file %q", filePath)
+			}
+			if bin.Encoding != "base64" {
+				return nil, fmt.Errorf("unsupported encoding %q for file %q", bin.Encoding, filePath)
+			}
+			decoded, err := base64.StdEncoding.DecodeString(bin.Content)
+			if err != nil {
+				return nil, fmt.Errorf("decoding base64 content for file %q: %w", filePath, err)
+			}
+			files[filePath] = decoded
+		default:
+			return nil, fmt.Errorf("file %q must be a string or base64 object", filePath)
+		}
 	}
 	return files, nil
 }

@@ -107,6 +107,7 @@ func addRoutes(mux *http.ServeMux, projects *ProjectLifecycle, runID func() stri
 	addClientSettingRoutes(projectRoutes, proxy)
 	addDocumentRoutes(projectRoutes, projects, proxy, events)
 	addDocumentAttachmentRoutes(projectRoutes, projects, proxy, events)
+	addWorkshopRoutes(projectRoutes, mux, projects, runID, proxy, events, localStore)
 	addChromeRoutes(mux, chrome)
 	addJobRoutes(projectRoutes, mux, projects, runID, events)
 }

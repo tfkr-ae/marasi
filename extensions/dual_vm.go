@@ -957,9 +957,9 @@ func (extension *Runtime) callPackagedHook(ctx context.Context, hookName domain.
 	pushHookValue(l, metatable, value, scope)
 	callErr := l.ProtectedCall(1, 0, 0)
 	wasInterrupted := (vm.active != nil && vm.active.interrupted) || runCtx.Err() != nil || gen.ctx.Err() != nil
+	var retErr error
 	if callErr != nil {
 		luaErr := popLuaError(l, callErr)
-		var retErr error
 		if wasInterrupted {
 			retErr = &HookInterruptedError{
 				Hook:       hookName,
@@ -975,14 +975,12 @@ func (extension *Runtime) callPackagedHook(ctx context.Context, hookName domain.
 			Source: ExtensionLogSourceHook,
 			Text:   retErr.Error(),
 		})
-		return retErr
-	}
-	if wasInterrupted {
+	} else if wasInterrupted {
 		cause := runCtx.Err()
 		if cause == nil {
 			cause = gen.ctx.Err()
 		}
-		retErr := &HookInterruptedError{
+		retErr = &HookInterruptedError{
 			Hook:       hookName,
 			FailClosed: failClosed,
 			Err:        cause,
@@ -993,9 +991,11 @@ func (extension *Runtime) callPackagedHook(ctx context.Context, hookName domain.
 			Source: ExtensionLogSourceHook,
 			Text:   retErr.Error(),
 		})
-		return retErr
 	}
-	return nil
+	if extension.OnHookResult != nil {
+		extension.OnHookResult(hookName, retErr)
+	}
+	return retErr
 }
 
 // wrapAPIFunction enforces Go-level VM scope, invocation-scoped handle

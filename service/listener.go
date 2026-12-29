@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/scope"
@@ -241,6 +242,9 @@ func bindProjectEvents(projects *ProjectLifecycle, events *eventBroadcaster) {
 	}
 	projects.publishEvent = func(name string, payload any) {
 		events.publish(name, payload)
+	}
+	projects.publishLiveEvent = func(id uuid.UUID, name string, payload any) {
+		events.publishExtensionLive(id, name, payload)
 	}
 }
 

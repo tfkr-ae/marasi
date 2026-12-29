@@ -58,8 +58,12 @@ type openProject struct {
 	// fingerprintMu serializes data_fingerprint recomputation and marasi.db
 	// updates so concurrent local writes cannot persist a stale fingerprint.
 	fingerprintMu sync.Mutex
-	extStates     map[uuid.UUID]*extensionEvalState
-	unlock        func() error
+	// workshopMu serializes Bench hook attach/detach operations on the open project.
+	workshopMu   sync.Mutex
+	extStates    map[uuid.UUID]*extensionEvalState
+	workshopHook *workshopHookState
+	workshopRuns *workshopRunsTracker
+	unlock       func() error
 	// cancelJobs stops the project's background jobs, and jobsDone closes
 	// when they have returned. They are set and used only with
 	// ProjectLifecycle.mu held.
@@ -101,10 +105,14 @@ type ProjectLifecycle struct {
 	// armoryFailedAttemptRecorded announces each failed attempt a run stores.
 	armoryFailedAttemptRecorded func(*domain.ArmoryFailedAttempt)
 	// publishEvent publishes control API SSE events triggered by Lua project APIs.
-	publishEvent     func(name string, payload any)
-	extensionOptions []func(*extensions.Runtime) error
-	jobEvents        jobEvents
-	jobBatch         func(ctx context.Context, path string, runner jobRunner, name domain.JobName) (int, bool, error)
+	publishEvent func(name string, payload any)
+	// publishLiveEvent publishes bounded live-only SSE events (such as workshop.hook.log).
+	publishLiveEvent func(id uuid.UUID, name string, payload any)
+	// workshopHooksBudget overrides the default 2s Hooks VM timeout for Bench hooks in tests.
+	workshopHooksBudget time.Duration
+	extensionOptions    []func(*extensions.Runtime) error
+	jobEvents           jobEvents
+	jobBatch            func(ctx context.Context, path string, runner jobRunner, name domain.JobName) (int, bool, error)
 	// jobProgressInterval is the shortest time between two progress
 	// reports for one job.
 	jobProgressInterval time.Duration
@@ -203,28 +211,34 @@ func (lifecycle *ProjectLifecycle) Open(ctx context.Context, target string) (err
 	resources, err := lifecycle.prepare(ctx, path)
 	if err != nil {
 		removeCreated := !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
-		return errors.Join(err, cleanupPreparedProject(path, existed || !removeCreated, resources, unlock))
+		return errors.Join(err, cleanupPreparedProject(path, existed || !removeCreated, resources, nil, unlock))
 	}
 	targetProject := lifecycle.newOpenProject(path, resources, unlock)
 
-	// A launch held at Checkpoint keeps the project busy. Interrupt pending
-	// launches first, so they end in the project they were launched in.
+	// A launch held at Checkpoint or an in-flight Workshop script keeps the
+	// project busy. Interrupt both first so they finish in the project they started in.
 	lifecycle.proxy.InterruptLaunches()
 	lifecycle.proxy.CloseLaunchConnections(domain.LaunchConnectionReasonInterrupted)
 	old := lifecycle.openProject()
+	if old != nil && old.workshopRuns != nil {
+		old.workshopRuns.cancelAll()
+	}
 	stopReporting := lifecycle.reportWaits(path)
 	defer stopReporting()
 	unblock, err := lifecycle.waitForHandoff(ctx, old)
 	if err != nil {
-		return errors.Join(err, cleanupPreparedProject(path, true, resources, unlock))
+		return errors.Join(err, cleanupPreparedProject(path, true, resources, targetProject.workshopHook, unlock))
 	}
 	defer unblock()
-	// Interrupt any launch or launch connection that started while waitForHandoff
-	// was draining earlier admitted handlers, now that admission is blocked.
+	// Interrupt any launch, launch connection, or Workshop script that started
+	// while waitForHandoff was draining earlier admitted handlers.
 	lifecycle.proxy.InterruptLaunches()
 	lifecycle.proxy.CloseLaunchConnections(domain.LaunchConnectionReasonInterrupted)
+	if old != nil && old.workshopRuns != nil {
+		old.workshopRuns.cancelAll()
+	}
 	if err := ctx.Err(); err != nil {
-		return errors.Join(err, cleanupPreparedProject(path, true, resources, unlock))
+		return errors.Join(err, cleanupPreparedProject(path, true, resources, targetProject.workshopHook, unlock))
 	}
 	flushed := make(chan error, 1)
 	flush := lifecycle.flushOpenProject
@@ -232,25 +246,25 @@ func (lifecycle *ProjectLifecycle) Open(ctx context.Context, target string) (err
 	select {
 	case err := <-flushed:
 		if err != nil {
-			return errors.Join(err, cleanupPreparedProject(path, true, resources, unlock))
+			return errors.Join(err, cleanupPreparedProject(path, true, resources, targetProject.workshopHook, unlock))
 		}
 	case <-ctx.Done():
-		return errors.Join(ctx.Err(), cleanupPreparedProject(path, true, resources, unlock))
+		return errors.Join(ctx.Err(), cleanupPreparedProject(path, true, resources, targetProject.workshopHook, unlock))
 	}
 	// Closing a WebSocket can run Lua on its peer's final frame. Drain that
 	// work, its nested requests, and any Checkpoint item it held before
 	// replacing repositories.
 	if lifecycle.armoryBusy(old) {
-		return errors.Join(ErrProjectBusy, cleanupPreparedProject(path, true, resources, unlock))
+		return errors.Join(ErrProjectBusy, cleanupPreparedProject(path, true, resources, targetProject.workshopHook, unlock))
 	}
 	if err := lifecycle.gate.seal(ctx); err != nil {
-		return errors.Join(err, cleanupPreparedProject(path, true, resources, unlock))
+		return errors.Join(err, cleanupPreparedProject(path, true, resources, targetProject.workshopHook, unlock))
 	}
 	stopReporting()
 	// The late nested requests may have queued persistence after the first
 	// flush. The seal keeps anything else from queuing more.
 	if err := lifecycle.flushOpenProject(); err != nil {
-		return errors.Join(err, cleanupPreparedProject(path, true, resources, unlock))
+		return errors.Join(err, cleanupPreparedProject(path, true, resources, targetProject.workshopHook, unlock))
 	}
 
 	lifecycle.proxy.SetProjectResources(resources)
@@ -260,6 +274,7 @@ func (lifecycle *ProjectLifecycle) Open(ctx context.Context, target string) (err
 	if old != nil && lifecycle.opened != nil {
 		lifecycle.opened(path, generation)
 	}
+	lifecycle.announceWorkshopHookOnOpen(targetProject)
 	if repository, ok := resources.Repository.(*eventLogRepository); ok {
 		repository.startPublishing()
 	}
@@ -465,6 +480,9 @@ func (lifecycle *ProjectLifecycle) Shutdown() error {
 	}
 	lifecycle.proxy.InterruptLaunches()
 	lifecycle.proxy.CloseLaunchConnections(domain.LaunchConnectionReasonInterrupted)
+	if project.workshopRuns != nil {
+		project.workshopRuns.cancelAll()
+	}
 	unblock, err := lifecycle.gate.block(context.Background(), nil)
 	if err != nil {
 		return errors.Join(err, lifecycle.localStore.close())
@@ -504,6 +522,9 @@ func (lifecycle *ProjectLifecycle) release(ctx context.Context, dropHeld func() 
 	}
 	lifecycle.proxy.InterruptLaunches()
 	lifecycle.proxy.CloseLaunchConnections(domain.LaunchConnectionReasonInterrupted)
+	if project.workshopRuns != nil {
+		project.workshopRuns.cancelAll()
+	}
 	if project.resources.Armory != nil {
 		project.resources.Armory.Shutdown()
 	}
@@ -540,7 +561,7 @@ func (lifecycle *ProjectLifecycle) release(ctx context.Context, dropHeld func() 
 		}
 		resources, err := lifecycle.prepare(ctx, path)
 		if err != nil {
-			return errors.Join(err, cleanupPreparedProject(path, true, resources, unlock))
+			return errors.Join(err, cleanupPreparedProject(path, true, resources, nil, unlock))
 		}
 		target := lifecycle.newOpenProject(path, resources, unlock)
 		lifecycle.proxy.SetProjectResources(resources)
@@ -590,12 +611,31 @@ func (lifecycle *ProjectLifecycle) newOpenProject(path string, resources marasi.
 	if meta.extStates == nil {
 		meta.extStates = make(map[uuid.UUID]*extensionEvalState)
 	}
+	hookState := meta.workshopHook
+	if hookState == nil {
+		hookState = newDetachedWorkshopHookState()
+	}
 	return &openProject{
-		path:      path,
-		projectID: meta.projectID,
-		resources: resources,
-		extStates: meta.extStates,
-		unlock:    unlock,
+		path:         path,
+		projectID:    meta.projectID,
+		resources:    resources,
+		extStates:    meta.extStates,
+		workshopHook: hookState,
+		workshopRuns: newWorkshopRunsTracker(),
+		unlock:       unlock,
+	}
+}
+
+func (lifecycle *ProjectLifecycle) announceWorkshopHookOnOpen(project *openProject) {
+	if lifecycle == nil || lifecycle.publishEvent == nil || project == nil || project.workshopHook == nil {
+		return
+	}
+	snap := project.workshopHook.statusSnapshot()
+	switch snap.Status {
+	case domain.WorkshopHookStatusUntrustedPending:
+		lifecycle.publishEvent("workshop.hook.pending", snap)
+	case domain.WorkshopHookStatusAttached:
+		lifecycle.publishEvent("workshop.hook.attached", snap)
 	}
 }
 
@@ -731,6 +771,12 @@ func (lifecycle *ProjectLifecycle) prepareProject(ctx context.Context, path stri
 		return fail(fmt.Errorf("preparing checkpoint: %w", err))
 	}
 
+	workshopHook, err := lifecycle.prepareWorkshopHook(ctx, path, projectID, logRepository, extensionService, store)
+	if err != nil {
+		return fail(fmt.Errorf("preparing workshop hook: %w", err))
+	}
+	resources.WorkshopHook = workshopHook.runtime
+
 	resources.ReportGenerator, err = report.NewGenerator(repository, report.WithConfigDir(lifecycle.configDir))
 	if err != nil {
 		return fail(fmt.Errorf("preparing report generator: %w", err))
@@ -756,8 +802,9 @@ func (lifecycle *ProjectLifecycle) prepareProject(ctx context.Context, path stri
 		lifecycle.preparedMeta = make(map[string]preparedProjectMeta)
 	}
 	lifecycle.preparedMeta[path] = preparedProjectMeta{
-		projectID: projectID,
-		extStates: extStates,
+		projectID:    projectID,
+		extStates:    extStates,
+		workshopHook: workshopHook,
 	}
 	return resources, nil
 }
@@ -1235,9 +1282,14 @@ func writeCheckpointScriptErrorLog(logRepo domain.LogRepository, err error) {
 	})
 }
 
-func cleanupPreparedProject(path string, existed bool, resources marasi.ProjectResources, unlock func() error) error {
+func cleanupPreparedProject(path string, existed bool, resources marasi.ProjectResources, workshopHook *workshopHookState, unlock func() error) error {
 	if resources.Checkpoint != nil {
 		resources.Checkpoint.Close()
+	}
+	if workshopHook != nil {
+		workshopHook.closeForProjectTeardown(context.Background(), resources.Repository)
+	} else if resources.WorkshopHook != nil {
+		resources.WorkshopHook.UnloadVM()
 	}
 	for _, runtime := range resources.Extensions {
 		if runtime.CancelExecution != nil {
@@ -1261,6 +1313,12 @@ func cleanupPreparedProject(path string, existed bool, resources marasi.ProjectR
 
 func closeProject(project *openProject) error {
 	stopJobs(project)
+	if project.workshopRuns != nil {
+		project.workshopRuns.cancelAll()
+	}
+	if project.workshopHook != nil {
+		project.workshopHook.closeForProjectTeardown(context.Background(), project.resources.Repository)
+	}
 	if project.resources.Checkpoint != nil {
 		project.resources.Checkpoint.Close()
 	}

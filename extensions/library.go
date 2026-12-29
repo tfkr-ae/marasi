@@ -149,10 +149,24 @@ func registerMarasiLibrary(extension *Runtime, proxy ProxyService) {
 		{Name: "log", Signature: "(message: string, level?: string)", Summary: "Writes a message to the proxy's log. level is \"INFO\" (the default), \"WARN\", or \"ERROR\".", VM: VMBoth, Effect: EffectLog, Function: func(l *lua.State) int {
 			message := lua.CheckString(l, 2)
 			level := lua.OptString(l, 3, "INFO")
+			if extension.isWorkshopRuntime() {
+				logLevel := ExtensionLogLevelInfo
+				switch level {
+				case "WARN":
+					logLevel = ExtensionLogLevelWarn
+				case "ERROR", "FATAL":
+					logLevel = ExtensionLogLevelError
+				}
+				extension.RecordLog(ExtensionLog{
+					Level:  logLevel,
+					Source: ExtensionLogSourcePrint,
+					Text:   message,
+				})
+			}
 			if proxy == nil {
 				return 0
 			}
-			if extID := extension.currentInstallationID(l); extID != uuid.Nil {
+			if extID := extension.currentInstallationID(l); extID != uuid.Nil && !extension.isWorkshopRuntime() {
 				err := proxy.WriteLog(level, message, core.LogWithExtensionID(extID))
 				if err != nil {
 					lua.Errorf(l, "writing log : %s", err.Error())

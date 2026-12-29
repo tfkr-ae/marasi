@@ -71,12 +71,31 @@ func PackFolder(ctx context.Context, dir string, apiLevel int) (*PackedExtension
 	if err != nil {
 		return nil, fmt.Errorf("reading rig folder %s: %w", dir, err)
 	}
+	return packFilesWithDiagnostics(ctx, files, unpackable, apiLevel)
+}
+
+// PackFiles builds a validated rig package from an in-memory file map. Any
+// caller-supplied index.json is ignored and regenerated from the evaluated
+// hooks.lua and routes.lua exports. The canonical digest and archive bytes are
+// computed over the resulting file set including the generated index.json.
+func PackFiles(ctx context.Context, files map[string][]byte, apiLevel int) (*PackedExtension, error) {
+	cleaned := make(map[string][]byte, len(files))
+	for name, content := range files {
+		if name == "index.json" {
+			continue
+		}
+		cleaned[name] = content
+	}
+	return packFilesWithDiagnostics(ctx, cleaned, nil, apiLevel)
+}
+
+func packFilesWithDiagnostics(ctx context.Context, files map[string][]byte, extraErrors []domain.ExtensionValidationDiagnostic, apiLevel int) (*PackedExtension, error) {
 	result := ValidateExtensionPackage(ctx, files, apiLevel)
 	// An abandoned evaluation reports a timeout that is not the author's.
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if errs := append(unpackable, result.Errors...); len(errs) > 0 {
+	if errs := append(extraErrors, result.Errors...); len(errs) > 0 {
 		sortDiagnostics(errs)
 		return nil, &PackError{Errors: errs, Warnings: result.Warnings}
 	}
