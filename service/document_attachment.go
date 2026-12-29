@@ -43,6 +43,88 @@ type documentAttachmentDeletedEvent struct {
 	Kind       string                   `json:"kind"`
 }
 
+// attachmentDocumentInput is the document whose attachments a tool works on.
+type attachmentDocumentInput struct {
+	OwnerType string    `json:"owner_type" enum:"client,rig" jsonschema:"who owns the document"`
+	OwnerID   string    `json:"owner_id" jsonschema:"the client's name, or the rig's id"`
+	ID        uuid.UUID `json:"id" jsonschema:"id of the document, from document_list"`
+	RigToken  string    `json:"rig_token,omitempty" jsonschema:"for a rig's document, rig_token from rig_get; fails with rig_changed if the rig has changed since"`
+}
+
+// documentAttachmentListInput is the path of GET .../attachments.
+type documentAttachmentListInput struct {
+	attachmentDocumentInput
+	optionalProjectToken
+}
+
+var _ = declareTool(routeTool[documentAttachmentListInput, documentAttachmentListResponse](toolSpec{
+	name:   "document_attachment_list",
+	route:  "GET /documents/{owner_type}/{owner_id}/{id}/attachments",
+	effect: toolReads,
+	description: `List the binary attachments of a project document, such as the images in a drawing, oldest first. ` +
+		`Each has its filename, MIME type and size; read the file itself with document_attachment_download. Files attached to findings and test cases are artifacts, see artifact_list.`,
+}))
+
+// documentAttachmentAddInput is the path, query and body of POST .../attachments.
+type documentAttachmentAddInput struct {
+	attachmentDocumentInput
+	uploadInput
+	requiredProjectToken
+}
+
+var _ = declareTool(routeTool[documentAttachmentAddInput, domain.DocumentAttachmentMetadata](toolSpec{
+	name:   "document_attachment_add",
+	route:  "POST /documents/{owner_type}/{owner_id}/{id}/attachments",
+	effect: toolChanges,
+	description: `Upload a binary file, such as an image, as an attachment on a project document. ` +
+		`An attachment cannot be edited, and adding one does not change the document's revision. The default limit is 20 MiB per file. ` +
+		`The client name marasi is reserved. For evidence on a finding or test case use artifact_upload_to_finding or artifact_upload_to_test_case.`,
+}))
+
+// documentAttachmentGetInput is the path of GET .../attachments/{attachment_id}.
+type documentAttachmentGetInput struct {
+	attachmentDocumentInput
+	AttachmentID uuid.UUID `json:"attachment_id" jsonschema:"id of the attachment, from document_attachment_list"`
+	optionalProjectToken
+}
+
+var _ = declareTool(routeTool[documentAttachmentGetInput, domain.DocumentAttachmentMetadata](toolSpec{
+	name:   "document_attachment_get",
+	route:  "GET /documents/{owner_type}/{owner_id}/{id}/attachments/{attachment_id}",
+	effect: toolReads,
+	description: `Document attachment metadata: the filename, MIME type, size and creation time of one attachment. ` +
+		`It does not hold the file; use document_attachment_download for that.`,
+}))
+
+// documentAttachmentDownloadInput is the path of GET .../attachments/{attachment_id}/content.
+type documentAttachmentDownloadInput struct {
+	documentAttachmentGetInput
+	saveToInput
+}
+
+var _ = declareTool(downloadTool[documentAttachmentDownloadInput](toolSpec{
+	name:  "document_attachment_download",
+	route: "GET /documents/{owner_type}/{owner_id}/{id}/attachments/{attachment_id}/content",
+	description: `Download a project document's attachment. ` +
+		`Returns the file in base64, or with save_to writes it to a path on the instance machine and returns the path and size. ` +
+		`Use save_to for a large file, or one you only need on disk.`,
+}, "attachment"))
+
+// documentAttachmentDeleteInput is the path of DELETE .../attachments/{attachment_id}.
+type documentAttachmentDeleteInput struct {
+	attachmentDocumentInput
+	AttachmentID uuid.UUID `json:"attachment_id" jsonschema:"id of the attachment, from document_attachment_list"`
+	requiredProjectToken
+}
+
+var _ = declareTool(routeTool[documentAttachmentDeleteInput, documentAttachmentDeletedResponse](toolSpec{
+	name:   "document_attachment_delete",
+	route:  "DELETE /documents/{owner_type}/{owner_id}/{id}/attachments/{attachment_id}",
+	effect: toolDestroys,
+	description: `Delete one attachment of a project document for good. The document and its revision stay as they are, ` +
+		`so remove any reference to the attachment from the document's body yourself.`,
+}))
+
 // addDocumentAttachmentRoutes registers the owner-scoped immutable document
 // attachment routes on the project gate.
 func addDocumentAttachmentRoutes(mux routeMux, projects *ProjectLifecycle, proxy *marasi.Proxy, events *eventBroadcaster) {
