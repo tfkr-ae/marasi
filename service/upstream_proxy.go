@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/google/jsonschema-go/jsonschema"
+
 	"github.com/tfkr-ae/marasi"
 )
 
@@ -78,6 +80,92 @@ func NewUpstreamProxies(proxy *marasi.Proxy) *UpstreamProxies {
 func newUpstreamProxies(configDir string, events *eventBroadcaster, proxy *marasi.Proxy) *UpstreamProxies {
 	return &UpstreamProxies{configDir: configDir, events: events, proxy: proxy}
 }
+
+var _ = typeSchema[marasi.UpstreamProxyCheckOutcome](&jsonschema.Schema{Type: "string", Enum: []any{
+	string(marasi.UpstreamProxyCheckOK), string(marasi.UpstreamProxyNotConfigured), string(marasi.UpstreamProxyInvalid),
+	string(marasi.UpstreamProxyRefused), string(marasi.UpstreamProxyAuthRejected), string(marasi.UpstreamProxyTLSVerification),
+	string(marasi.UpstreamProxyTimeout), string(marasi.UpstreamProxyRejected), string(marasi.UpstreamProxyFailed),
+}})
+
+type upstreamAddInput struct {
+	Name string `json:"name" jsonschema:"name for the new entry"`
+	URL  string `json:"url" jsonschema:"http, https or socks5://[user:pass@]host:port"`
+	CA   string `json:"ca,omitempty" jsonschema:"PEM text of an extra CA certificate to trust for it, not a file path"`
+}
+
+type upstreamUpdateInput struct {
+	Name string  `json:"name" jsonschema:"name of the entry, from upstream_list"`
+	URL  string  `json:"url,omitempty" jsonschema:"new URL, credentials included: http, https or socks5://[user:pass@]host:port"`
+	CA   *string `json:"ca,omitempty" jsonschema:"PEM text of the new CA certificate, not a file path; null removes it; leave out to keep it"`
+}
+
+type upstreamRemoveInput struct {
+	Name string `json:"name" jsonschema:"name of the entry, from upstream_list"`
+}
+
+type upstreamCheckInput struct {
+	Name   string `json:"name" jsonschema:"name of the entry, from upstream_list"`
+	Target string `json:"target" jsonschema:"http or https URL to connect to through it, such as https://example.com"`
+}
+
+type upstreamUseInput struct {
+	Name string `json:"name" jsonschema:"name of the entry, from upstream_list; an empty string connects directly"`
+	requiredProjectToken
+}
+
+// upstreamListOnly is why the tools that edit the list take no project token.
+const upstreamListOnly = "changes only the machine's upstream proxy list"
+
+var _ = declareTool(routeTool[noInput, upstreamProxyListing](toolSpec{
+	name:   "upstream_list",
+	route:  "GET /upstream-proxy",
+	effect: toolReads,
+	description: `List the upstream proxies this machine knows, such as a corporate proxy or a SOCKS5 jump host, and which one the open project sends its traffic through. ` +
+		`selected is empty for a direct connection. configured false means the selected one is not on this machine's list, so every request fails until you change it with upstream_use. Credentials and certificates are never shown.`,
+}))
+
+var _ = declareTool(routeTool[upstreamAddInput, upstreamProxyList](toolSpec{
+	name:           "upstream_add",
+	route:          "POST /upstream-proxy",
+	effect:         toolChanges,
+	noProjectToken: upstreamListOnly,
+	description: `Add an upstream proxy (HTTP, HTTPS or SOCKS5) to this machine's list, which every instance on the same config directory shares. ` +
+		`It carries no traffic until you select it: test it with upstream_check, then select it with upstream_use. Returns the list.`,
+}))
+
+var _ = declareTool(routeTool[upstreamUpdateInput, upstreamProxyList](toolSpec{
+	name:           "upstream_update",
+	route:          "POST /upstream-proxy/{name}",
+	effect:         toolDestroys,
+	noProjectToken: upstreamListOnly,
+	description: `Change the URL, credentials or CA certificate of an upstream proxy on this machine's list. Give url, ca or both. ` +
+		`url replaces the whole URL, so one without credentials removes them. Every project that selected it is affected. Returns the list.`,
+}))
+
+var _ = declareTool(routeTool[upstreamRemoveInput, upstreamProxyList](toolSpec{
+	name:           "upstream_remove",
+	route:          "DELETE /upstream-proxy/{name}",
+	effect:         toolDestroys,
+	noProjectToken: upstreamListOnly,
+	description: `Remove an upstream proxy from this machine's list. A project that selected it keeps the selection, and its requests fail until upstream_use selects another or none. ` +
+		`Its credentials cannot be read back. Returns the list.`,
+}))
+
+var _ = declareTool(routeTool[upstreamCheckInput, UpstreamProxyCheck](toolSpec{
+	name:   "upstream_check",
+	route:  "POST /upstream-proxy/{name}/check",
+	effect: toolReads,
+	description: `Test an upstream proxy with one connection to a target, before you select it with upstream_use. No request is sent, nothing is stored and the selection stays. ` +
+		`The call succeeds whatever happens: read outcome, where only ok means it works, and message. An https target's certificate must verify here, though proxied traffic accepts one that does not.`,
+}))
+
+var _ = declareTool(routeTool[upstreamUseInput, UpstreamProxySelection](toolSpec{
+	name:   "upstream_use",
+	route:  "PUT /upstream-proxy-selection",
+	effect: toolDestroys, // it replaces the earlier selection
+	description: `Select the upstream proxy that all traffic of the open project leaves through, or none to connect directly. The project stores it. ` +
+		`Nothing is tested here, and a broken one makes every request fail with a 502 and never falls back to a direct connection, so run upstream_check first.`,
+}))
 
 // addUpstreamProxyRoutes registers the machine list on mux and the
 // selection, which writes the open project, on projectRoutes.

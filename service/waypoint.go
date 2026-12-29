@@ -30,6 +30,46 @@ type waypointRemoveRequest struct {
 
 var errInvalidWaypointRequest = errors.New("invalid waypoint request")
 
+type waypointSetInput struct {
+	Hostname string `json:"hostname" jsonschema:"host and port to match, such as api.example.com:443"`
+	Override string `json:"override" jsonschema:"host and port to connect to instead, such as 127.0.0.1:8443"`
+	requiredProjectToken
+}
+
+type waypointRemoveInput struct {
+	Hostname string `json:"hostname" in:"body" jsonschema:"host and port of the waypoint, from waypoint_list"`
+	requiredProjectToken
+}
+
+var _ = declareTool(routeTool[struct{ optionalProjectToken }, waypointList](toolSpec{
+	name:        "waypoint_list",
+	route:       "GET /waypoint",
+	effect:      toolReads,
+	description: `List the waypoints of the open project: which host and port is redirected to which other one.`,
+}))
+
+var _ = declareTool(routeTool[waypointSetInput, waypointList](toolSpec{
+	name:   "waypoint_add",
+	route:  "POST /waypoint",
+	effect: toolChanges,
+	description: `Redirect a host without DNS: connect to another host and port whenever traffic goes to this one, for example to reach a staging or local server under its production name. ` +
+		`Both need a port. A host and port that already has a waypoint is refused with waypoint_already_exists; use waypoint_update. Returns all waypoints.`,
+}))
+
+var _ = declareTool(routeTool[waypointSetInput, waypointList](toolSpec{
+	name:        "waypoint_update",
+	route:       "POST /waypoint/update",
+	effect:      toolDestroys,
+	description: `Change where a waypoint redirects its host and port. hostname names the existing waypoint; to match another host, remove it and add a new one. Returns all waypoints.`,
+}))
+
+var _ = declareTool(routeTool[waypointRemoveInput, waypointList](toolSpec{
+	name:        "waypoint_remove",
+	route:       "DELETE /waypoint",
+	effect:      toolDestroys,
+	description: `Remove a waypoint, so traffic to its host and port goes to the real one again. Returns the waypoints left.`,
+}))
+
 func addWaypointRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster) {
 	mux.HandleFunc("GET /waypoint", func(w http.ResponseWriter, r *http.Request) {
 		repo, err := proxy.GetWaypointRepo()

@@ -242,6 +242,77 @@ func globalScopeRuleBodyFromConfig(entry marasi.GlobalScopeRuleConfig) globalSco
 	}
 }
 
+type globalScopeUpdateInput struct {
+	ID string `json:"id" jsonschema:"id of the global, from scope_global_list, or owner_id of its copy in scope_list"`
+	scopeRuleChangeInputs
+}
+
+type globalScopeRemoveInput struct {
+	ID string `json:"id" jsonschema:"id of the global, from scope_global_list, or owner_id of its copy in scope_list"`
+	requiredProjectToken
+}
+
+var _ = declareTool(routeTool[noInput, globalScopeListBody](toolSpec{
+	name:   "scope_global_list",
+	route:  "GET /scope/globals",
+	effect: toolReads,
+	description: `List the global scope rules of this machine, which every project opened here gets a copy of. builtin marks those Marasi ships, excludes for Chrome's background traffic. ` +
+		`Whether a copy is enabled is up to each project; scope_list shows the open project's copies.`,
+}))
+
+var _ = declareTool(globalScopeTool[scopeRuleAddInput, globalScopeRuleBody](toolSpec{
+	name:   "scope_global_add",
+	route:  "POST /scope/globals",
+	effect: toolChanges,
+	description: `Add a global scope rule: a machine-wide include or exclude, such as for tracking noise, that every project gets. For the open project alone use scope_rule_add. ` +
+		scopePatternHelp +
+		`The open project gets its copy at once, and any other when it next opens.`,
+}))
+
+var _ = declareTool(globalScopeTool[globalScopeUpdateInput, globalScopeRuleBody](toolSpec{
+	name:   "scope_global_update",
+	route:  "POST /scope/globals/{id}",
+	effect: toolDestroys,
+	description: `Change a global scope rule of this machine, for every project. Only the fields you give change; an empty pattern matches anything. ` +
+		scopePatternHelp +
+		`enabled only decides how a project that lacks the global first gets its copy: to enable or disable the open project's copy, use scope_rule_update.`,
+}))
+
+var _ = declareTool(globalScopeTool[globalScopeRemoveInput, globalScopeRuleBody](toolSpec{
+	name:   "scope_global_remove",
+	route:  "DELETE /scope/globals/{id}",
+	effect: toolDestroys,
+	description: `Remove a global scope rule from this machine, and its copy from the open project. Returns the removed global. ` +
+		`Copies in other projects stay and show as orphaned there, where scope_rule_remove removes them. A built-in stays removed until scope_global_reset.`,
+}))
+
+var _ = declareTool(globalScopeTool[struct{ requiredProjectToken }, globalScopeListBody](toolSpec{
+	name:   "scope_global_reset",
+	route:  "POST /scope/globals/reset",
+	effect: toolDestroys,
+	description: `Reset the built-in global scope rules of this machine to how Marasi ships them, and add back any that were removed. Globals someone added are left alone. ` +
+		`It undoes every change made to a built-in. The open project's copies keep their enabled state. Returns all globals.`,
+}))
+
+// globalScopeTool returns a tool that calls its route once the project token
+// has been checked. The global routes do not read the token themselves, though
+// a write also changes the open project's copies, so GET /scope checks it
+// first. A switch that lands between the two calls is not caught.
+func globalScopeTool[In, Out any](spec toolSpec) *mcpTool {
+	return customTool(spec, func(ctx context.Context, call *toolCall, _ In) (Out, error) {
+		var none Out
+		request, err := call.request()
+		if err != nil {
+			return none, err
+		}
+		token := http.Header{projectTokenHeader: request.header.Values(projectTokenHeader)}
+		if _, err := call.send(ctx, &controlRequest{method: http.MethodGet, url: "/scope", header: token}); err != nil {
+			return none, err
+		}
+		return sendToolRequest[Out](ctx, call, request)
+	})
+}
+
 // addGlobalScopeRoutes registers the machine's global scope rules on mux,
 // unadmitted: a read or write of the config is not project work, and the
 // config lock may wait on another instance. A write then brings the open
