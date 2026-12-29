@@ -31,6 +31,10 @@ const DefaultCheckpointPredicateBudget = time.Second
 // execution budget or its request/project context is cancelled; callers fail closed.
 var ErrCheckpointInterrupted = errors.New("checkpoint predicate interrupted")
 
+// ErrCheckpointScriptChanged is returned when an approval names a digest that
+// does not match the open project's current Checkpoint script.
+var ErrCheckpointScriptChanged = errors.New("the Checkpoint script is not the one that was reviewed")
+
 // CheckpointSnapshot is a detached view of Checkpoint's persisted configuration
 // and runtime script trust/compile state.
 type CheckpointSnapshot struct {
@@ -188,11 +192,17 @@ func (r *CheckpointRuntime) Load(ctx context.Context) error {
 	return nil
 }
 
-// Approve compiles the current script after it has been trusted in marasi.db.
-// If compilation fails, Checkpoint transitions to script_error with zero VM
-// and returns the compile error. When disabled, the script is compile-checked
-// and LuaState stays nil.
-func (r *CheckpointRuntime) Approve(ctx context.Context) error {
+// Approve verifies that the current script matches expectedDigest, trusts it
+// via trust (when non-nil and the script is not the shipped default), and
+// compiles the same script into the predicate VM in one locked step.
+//
+// If the current script's digest differs from expectedDigest, Approve returns
+// ErrCheckpointScriptChanged in err without calling trust or changing runtime
+// state. A trust error leaves runtime state untouched and is returned in err.
+// When compilation fails after trust succeeds, Checkpoint transitions to
+// script_error with zero VM and returns the compile error in compileErr along
+// with the updated snapshot.
+func (r *CheckpointRuntime) Approve(ctx context.Context, expectedDigest string, trust func(digest string) error) (snap CheckpointSnapshot, compileErr error, err error) {
 	r.Mu.Lock()
 	defer r.Mu.Unlock()
 
@@ -200,11 +210,21 @@ func (r *CheckpointRuntime) Approve(ctx context.Context) error {
 	cfg := r.config
 	r.stateMu.RUnlock()
 
-	state, err := r.compilePredicateState(ctx, cfg.LuaContent)
-	if err != nil {
+	digest := domain.CheckpointScriptDigest(cfg.LuaContent)
+	if digest != expectedDigest {
+		return CheckpointSnapshot{}, nil, ErrCheckpointScriptChanged
+	}
+	if cfg.LuaContent != domain.DefaultCheckpointScript && trust != nil {
+		if err := trust(digest); err != nil {
+			return CheckpointSnapshot{}, nil, err
+		}
+	}
+
+	state, cErr := r.compilePredicateState(ctx, cfg.LuaContent)
+	if cErr != nil {
 		r.LuaState = nil
-		r.setState(domain.CheckpointScriptStatusError, err.Error())
-		return err
+		r.setState(domain.CheckpointScriptStatusError, cErr.Error())
+		return r.Snapshot(), cErr, nil
 	}
 	if cfg.Enabled {
 		r.LuaState = state
@@ -212,7 +232,7 @@ func (r *CheckpointRuntime) Approve(ctx context.Context) error {
 		r.LuaState = nil
 	}
 	r.setState(domain.CheckpointScriptStatusReady, "")
-	return nil
+	return r.Snapshot(), nil, nil
 }
 
 // Reload compiles code into a fresh predicate VM without persisting.

@@ -1420,11 +1420,12 @@ func stopRevokedExtensions(project *openProject, digest string) []revokedExtensi
 }
 
 // revokeCheckpointTrust removes digest from store and stops the open project's
-// Checkpoint script when it runs digest. It holds packageMu throughout, so a
-// project that just finished checking trust is still caught.
-func (lifecycle *ProjectLifecycle) revokeCheckpointTrust(ctx context.Context, store *localstore.Store, digest string) error {
+// Checkpoint script when it runs digest, returning the resulting snapshot when
+// revoked. It holds packageMu throughout, so a project that just finished
+// checking trust is still caught.
+func (lifecycle *ProjectLifecycle) revokeCheckpointTrust(ctx context.Context, store *localstore.Store, digest string) (extensions.CheckpointSnapshot, bool, error) {
 	if lifecycle == nil {
-		return store.RevokeCheckpointScript(ctx, digest)
+		return extensions.CheckpointSnapshot{}, false, store.RevokeCheckpointScript(ctx, digest)
 	}
 	project := lifecycle.openProject()
 	if project != nil {
@@ -1432,7 +1433,7 @@ func (lifecycle *ProjectLifecycle) revokeCheckpointTrust(ctx context.Context, st
 		defer project.packageMu.Unlock()
 	}
 	if err := store.RevokeCheckpointScript(ctx, digest); err != nil {
-		return err
+		return extensions.CheckpointSnapshot{}, false, err
 	}
 	// Another project can have opened since, after stopUntrustedCheckpoint
 	// still found digest trusted.
@@ -1442,9 +1443,11 @@ func (lifecycle *ProjectLifecycle) revokeCheckpointTrust(ctx context.Context, st
 		project = current
 	}
 	if project != nil && project.resources.Checkpoint != nil {
-		project.resources.Checkpoint.RevokeIfDigest(digest)
+		if project.resources.Checkpoint.RevokeIfDigest(digest) {
+			return project.resources.Checkpoint.Snapshot(), true, nil
+		}
 	}
-	return nil
+	return extensions.CheckpointSnapshot{}, false, nil
 }
 
 // stopUntrustedCheckpoint stops the Checkpoint script of project when its trust

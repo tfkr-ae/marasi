@@ -97,6 +97,10 @@ type checkpointScriptUpdateRequest struct {
 	LuaContent *string `json:"lua_content"`
 }
 
+type checkpointScriptApproveRequest struct {
+	Digest string `json:"digest"`
+}
+
 type checkpointEnableRequest struct {
 	Enabled *bool `json:"enabled"`
 }
@@ -216,6 +220,11 @@ type checkpointScriptUpdateInput struct {
 	requiredProjectToken
 }
 
+type checkpointScriptApproveInput struct {
+	Digest string `json:"digest" jsonschema:"digest of the script you reviewed, from checkpoint_script_get; fails with checkpoint_script_changed if the script changed since"`
+	requiredProjectToken
+}
+
 type checkpointEnableInput struct {
 	Enabled bool `json:"enabled" jsonschema:"true lets Checkpoint hold traffic; false makes it hold nothing"`
 	requiredProjectToken
@@ -302,7 +311,8 @@ var _ = declareTool(routeTool[struct{ optionalProjectToken }, checkpointScriptRe
 	route:  "GET /checkpoint/script",
 	effect: toolReads,
 	description: `Read the Checkpoint script of the open project: Lua that decides which traffic Checkpoint holds while the intercept switches are off, such as only POSTs to one path. ` +
-		`script_status is ready, untrusted_script (it came with the project and nobody approved it on this machine, so it does not run) or script_error, with the reason in script_error.`,
+		`script_status is ready, untrusted_script (it came with the project and nobody approved it on this machine, so it does not run) or script_error, with the reason in script_error. ` +
+		`Read it before checkpoint_script_approve, which needs its digest.`,
 }))
 
 var _ = declareTool(routeTool[checkpointScriptUpdateInput, checkpointScriptResponse](toolSpec{
@@ -315,12 +325,12 @@ var _ = declareTool(routeTool[checkpointScriptUpdateInput, checkpointScriptRespo
 		`Resolve every item it holds with checkpoint_forward or checkpoint_drop.`,
 }))
 
-var _ = declareTool(routeTool[struct{ requiredProjectToken }, checkpointScriptResponse](toolSpec{
+var _ = declareTool(routeTool[checkpointScriptApproveInput, checkpointScriptResponse](toolSpec{
 	name:   "checkpoint_script_approve",
 	route:  "POST /checkpoint/script/approve",
 	effect: toolChanges,
 	description: `Approve the Checkpoint script that came with the open project, so it runs on this machine. Needed only while script_status is untrusted_script. ` +
-		`Read it with checkpoint_script_get first, and approve only a script you understand. If it does not load, the call still succeeds with script_status script_error.`,
+		`Read it with checkpoint_script_get first, pass the digest you reviewed, and approve only a script you understand; if the script changed since, the call is refused with checkpoint_script_changed and approves nothing. If it does not load, the call still succeeds with script_status script_error.`,
 }))
 
 var _ = declareTool(routeTool[struct{ requiredProjectToken }, checkpointScriptResponse](toolSpec{
@@ -480,7 +490,9 @@ func addCheckpointRoutes(mux routeMux, projectRoutes routeMux, projects *Project
 		if !ok {
 			return
 		}
-		writeJSON(w, r, http.StatusOK, checkpointScriptFromSnapshot(snap))
+		response := checkpointScriptFromSnapshot(snap)
+		events.publish("checkpoint.script.updated", response)
+		writeJSON(w, r, http.StatusOK, response)
 	})
 
 	projectRoutes.HandleFunc("POST /checkpoint/enable", func(w http.ResponseWriter, r *http.Request) {
@@ -493,11 +505,18 @@ func addCheckpointRoutes(mux routeMux, projectRoutes routeMux, projects *Project
 		if !ok {
 			return
 		}
-		writeJSON(w, r, http.StatusOK, checkpointScriptFromSnapshot(snap))
+		response := checkpointScriptFromSnapshot(snap)
+		events.publish("checkpoint.script.updated", response)
+		writeJSON(w, r, http.StatusOK, response)
 	})
 
 	projectRoutes.HandleFunc("POST /checkpoint/script/approve", func(w http.ResponseWriter, r *http.Request) {
-		if err := decodeOptionalEmptyJSONObject(r); err != nil {
+		digest, err := decodeCheckpointScriptApprove(r)
+		if err != nil {
+			if errors.Is(err, domain.ErrInvalidPackageDigest) {
+				writeRefusal(w, r, http.StatusBadRequest, "invalid_checkpoint_request", "digest must be a 64-character lowercase hex SHA-256 digest")
+				return
+			}
 			writeErrorCode(w, r, http.StatusBadRequest, "invalid_checkpoint_request")
 			return
 		}
@@ -506,24 +525,43 @@ func addCheckpointRoutes(mux routeMux, projectRoutes routeMux, projects *Project
 			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
-		snap := cp.Snapshot()
-		if !snap.IsDefault && localStore != nil {
+		if projects != nil {
+			if project := projects.openProject(); project != nil {
+				project.packageMu.Lock()
+				defer project.packageMu.Unlock()
+			}
+		}
+		snap, compileErr, err := cp.Approve(r.Context(), digest, func(scriptDigest string) error {
+			if localStore == nil {
+				return nil
+			}
 			store, err := localStore.get(r.Context())
-			if err != nil && !errors.Is(err, errLocalStoreUnavailable) {
-				writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+			if err != nil {
+				if errors.Is(err, errLocalStoreUnavailable) {
+					return nil
+				}
+				return err
+			}
+			if store == nil {
+				return nil
+			}
+			_, err = store.TrustCheckpointScript(r.Context(), scriptDigest)
+			return err
+		})
+		if err != nil {
+			if errors.Is(err, extensions.ErrCheckpointScriptChanged) {
+				writeRefusal(w, r, http.StatusConflict, "checkpoint_script_changed", err.Error())
 				return
 			}
-			if store != nil {
-				if _, err := store.TrustCheckpointScript(r.Context(), snap.Digest); err != nil {
-					writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
-					return
-				}
-			}
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+			return
 		}
-		if err := cp.Approve(r.Context()); err != nil {
-			_ = proxy.WriteLog("ERROR", "Loading Checkpoint script: "+err.Error())
+		if compileErr != nil {
+			_ = proxy.WriteLog("ERROR", "Loading Checkpoint script: "+compileErr.Error())
 		}
-		writeJSON(w, r, http.StatusOK, checkpointScriptFromSnapshot(cp.Snapshot()))
+		response := checkpointScriptFromSnapshot(snap)
+		events.publish("checkpoint.script.updated", response)
+		writeJSON(w, r, http.StatusOK, response)
 	})
 
 	projectRoutes.HandleFunc("POST /checkpoint/script/reset", func(w http.ResponseWriter, r *http.Request) {
@@ -554,7 +592,9 @@ func addCheckpointRoutes(mux routeMux, projectRoutes routeMux, projects *Project
 			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
-		writeJSON(w, r, http.StatusOK, checkpointScriptFromSnapshot(cp.Snapshot()))
+		response := checkpointScriptFromSnapshot(cp.Snapshot())
+		events.publish("checkpoint.script.updated", response)
+		writeJSON(w, r, http.StatusOK, response)
 	})
 }
 
@@ -644,6 +684,17 @@ func decodeCheckpointScriptUpdate(r *http.Request) (string, error) {
 		return "", errInvalidCheckpointRequest
 	}
 	return *req.LuaContent, nil
+}
+
+func decodeCheckpointScriptApprove(r *http.Request) (string, error) {
+	var req checkpointScriptApproveRequest
+	if r.Body == nil || !decodeStrictJSON(r.Body, &req) {
+		return "", errInvalidCheckpointRequest
+	}
+	if err := domain.ValidatePackageDigest(req.Digest); err != nil {
+		return "", domain.ErrInvalidPackageDigest
+	}
+	return req.Digest, nil
 }
 
 func decodeCheckpointEnable(r *http.Request) (bool, error) {
