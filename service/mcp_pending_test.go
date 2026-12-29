@@ -41,21 +41,6 @@ var pendingToolRoutes = []string{
 	"GET /traffic/{id}/response/joined",
 
 	// Ticket 05: streams, WebSockets and protobuf schemas.
-	"GET /proto/schema",
-	"POST /proto/schema",
-	"POST /proto/schema/fetch",
-	"DELETE /proto/schema/{name}",
-	"GET /proto/schema/{name}",
-	"POST /stream/{pair_id}/cancel",
-	"POST /stream/{pair_id}/inject",
-	"GET /stream/{pair_id}/message",
-	"GET /stream/{pair_id}/message/{id}",
-	"GET /traffic/{request_id}/websocket",
-	"GET /websocket",
-	"GET /websocket/{connection_id}",
-	"POST /websocket/{connection_id}/close",
-	"POST /websocket/{connection_id}/inject",
-	"GET /websocket/{connection_id}/message",
 
 	// Ticket 06: launchpads and launches.
 
