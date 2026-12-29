@@ -567,6 +567,60 @@ func writeProjectActionError(w http.ResponseWriter, r *http.Request, err error) 
 	writeJSON(w, r, status, controlRefusalBody{Error: code, Message: err.Error()})
 }
 
+// projectDeleteInput is the body of POST /project/delete.
+type projectDeleteInput struct {
+	Name string `json:"name,omitempty" jsonschema:"name of the project, from project_list; pass either name or path"`
+	Path string `json:"path,omitempty" jsonschema:"absolute path on the instance machine, ending in .marasi, of a project kept elsewhere"`
+}
+
+// projectCopyInput is the body of POST /project/rename and
+// POST /project/duplicate.
+type projectCopyInput struct {
+	projectDeleteInput
+	NewName string `json:"new_name" jsonschema:"new name of the project, without a folder; it stays in the folder it is in"`
+}
+
+var _ = declareTool(routeTool[projectCopyInput, projectActionResult](toolSpec{
+	name:           "project_rename",
+	route:          "POST /project/rename",
+	effect:         toolDestroys,
+	noProjectToken: "refuses the open project",
+	description: `Rename a project that is not open. Returns its new name and path. ` +
+		`The open project is refused with project_is_open: open another with project_open first. An existing project is never replaced, and names that differ only in case count as the same.`,
+}))
+
+var _ = declareTool(routeTool[projectCopyInput, projectActionResult](toolSpec{
+	name:           "project_duplicate",
+	route:          "POST /project/duplicate",
+	effect:         toolChanges,
+	noProjectToken: "refuses the open project",
+	description: `Copy a project that is not open to a new name in the same folder, for example to keep a backup or a template. Returns the copy's name and path. ` +
+		`The open project is refused with project_is_open; copy that one with project_export and save_to, which does not close it.`,
+}))
+
+var _ = declareTool(routeTool[projectDeleteInput, projectActionResult](toolSpec{
+	name:           "project_delete",
+	route:          "POST /project/delete",
+	effect:         toolDestroys,
+	noProjectToken: "refuses the open project",
+	description: `Delete a project that is not open, for good: its captured traffic, findings and everything else in it. There is no undo and no confirmation, so be sure the user wants it gone. ` +
+		`The open project is refused with project_is_open. When the project is a symlink, only the link is deleted.`,
+}))
+
+// projectExportInput is the query of GET /project/export.
+type projectExportInput struct {
+	saveToInput
+	optionalProjectToken
+}
+
+var _ = declareTool(downloadTool[projectExportInput](toolSpec{
+	name:  "project_export",
+	route: "GET /project/export",
+	description: `Export, back up or share the open project: a consistent .marasi snapshot, taken without closing it. ` +
+		`Always pass save_to, an absolute path on the instance machine ending in .marasi. Without it the whole project comes back as base64, which can be gigabytes; leave it out only for a small project you must fetch from another machine. ` +
+		`The file holds all captured traffic, credentials included. project_open can open it.`,
+}, "project"+projectSuffix))
+
 // serveProjectRename serves POST /project/rename.
 func (s *Server) serveProjectRename(w http.ResponseWriter, r *http.Request) {
 	s.serveProjectCopyOrMove(w, r, "project.renamed", (*ProjectLifecycle).RenameProject)

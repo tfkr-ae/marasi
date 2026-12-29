@@ -349,6 +349,35 @@ func jobFromState(state db.JobState) job {
 	return job{Name: state.Name, Complete: state.Complete, Done: state.Done, Total: state.Total}
 }
 
+// jobList is the body of GET /jobs.
+type jobList struct {
+	Items []job `json:"items"`
+}
+
+var _ = declareTool(routeTool[struct{ optionalProjectToken }, jobList](toolSpec{
+	name:   "jobs_list",
+	route:  "GET /jobs",
+	effect: toolReads,
+	description: `List the background jobs that build the open project's search indexes, sitemap and counts from its captured traffic, with their progress. ` +
+		`Until a job is complete, reads that depend on it can miss pairs: check here when a text search or the sitemap seems to lack traffic. ` +
+		`done and total count the items the job works through.`,
+}))
+
+// jobRebuildInput is the path of POST /jobs/{name}/rebuild.
+type jobRebuildInput struct {
+	Name domain.JobName `json:"name" jsonschema:"name of the job, from jobs_list, such as sitemap or traffic_index"`
+	requiredProjectToken
+}
+
+var _ = declareTool(routeTool[jobRebuildInput, job](toolSpec{
+	name:   "jobs_rebuild",
+	route:  "POST /jobs/{name}/rebuild",
+	effect: toolDestroys, // it discards the job's output before it starts again
+	description: `Rebuild a search index, the sitemap or a count of the open project from its captured traffic, when it looks wrong. No traffic is lost. ` +
+		`What the job built is discarded first, so searches or the sitemap miss pairs until it has finished; do not use it to hurry a job that is still running. ` +
+		`Returns once the job has restarted; follow it with jobs_list. not_rebuildable means the job cannot be rebuilt.`,
+}))
+
 // addJobRoutes registers the background job routes. Listing is project-bound
 // work. A rebuild is not: it takes the lifecycle lock, which a project switch
 // holds while it waits for admitted work.
@@ -370,9 +399,7 @@ func addJobRoutes(projectRoutes routeMux, mux *http.ServeMux, projects *ProjectL
 		for i, state := range states {
 			items[i] = jobFromState(state)
 		}
-		writeJSON(w, r, http.StatusOK, struct {
-			Items []job `json:"items"`
-		}{Items: items})
+		writeJSON(w, r, http.StatusOK, jobList{Items: items})
 	})
 	mux.HandleFunc("POST /jobs/{name}/rebuild", func(w http.ResponseWriter, r *http.Request) {
 		name := domain.JobName(r.PathValue("name"))

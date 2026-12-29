@@ -44,6 +44,89 @@ type chromeStartResponse struct {
 	CDP     *CDPEndpoint `json:"cdp,omitempty"`
 }
 
+// chromePathInput is the body of POST and DELETE /chrome/path.
+type chromePathInput struct {
+	OS   string `json:"os" in:"body" enum:"darwin,linux,windows" jsonschema:"operating system the path is for: os from service_status"`
+	Path string `json:"path" in:"body" jsonschema:"absolute path of the Chrome executable on the instance machine"`
+}
+
+// chromeProfileInput is the body of POST /chrome/profile and the path of
+// DELETE /chrome/profile/{name}.
+type chromeProfileInput struct {
+	Name string `json:"name" jsonschema:"name of the Chrome profile"`
+}
+
+// chromeStartInput is the body of POST /chrome/start.
+type chromeStartInput struct {
+	Profile string `json:"profile,omitempty" jsonschema:"Chrome profile to start, from chrome_profile_list; leave out for default-profile"`
+	CDP     bool   `json:"cdp,omitempty" jsonschema:"true starts Chrome with a CDP endpoint and returns it, to drive the browser from a script; default false"`
+}
+
+const chromeNoProjectToken = "changes only the machine's Chrome settings"
+
+var _ = declareTool(routeTool[noInput, chromePathList](toolSpec{
+	name:   "chrome_path_list",
+	route:  "GET /chrome/path",
+	effect: toolReads,
+	description: `List the Chrome executables registered on the instance machine, with the operating system each is for. ` +
+		`chrome_start tries them in this order, then Chrome's usual install locations, so an empty list does not mean Chrome is missing.`,
+}))
+
+var _ = declareTool(routeTool[chromePathInput, chromePathList](toolSpec{
+	name:           "chrome_path_add",
+	route:          "POST /chrome/path",
+	effect:         toolChanges,
+	noProjectToken: chromeNoProjectToken,
+	description: `Register a Chrome or Chromium executable for chrome_start, when it fails with chrome_unavailable or should use another build. Returns every registered path. ` +
+		`Take os from service_status, not from your own machine: the instance can run elsewhere, and a path for another operating system is stored but never used. ` +
+		`On macOS give the binary inside the app, such as /Applications/Chromium.app/Contents/MacOS/Chromium. The path is not checked until Chrome starts.`,
+}))
+
+var _ = declareTool(routeTool[chromePathInput, chromePathList](toolSpec{
+	name:           "chrome_path_remove",
+	route:          "DELETE /chrome/path",
+	effect:         toolDestroys,
+	noProjectToken: chromeNoProjectToken,
+	description: `Remove a registered Chrome executable path, and return those left. The executable itself stays. ` +
+		`os and path must both match an entry of chrome_path_list.`,
+}))
+
+var _ = declareTool(routeTool[noInput, chromeProfileList](toolSpec{
+	name:   "chrome_profile_list",
+	route:  "GET /chrome/profile",
+	effect: toolReads,
+	description: `List the Chrome profiles added on the instance machine, each with its own cookies, logins and tabs. ` +
+		`default-profile always exists and is not listed. These are Marasi's profiles, not those of the user's own Chrome.`,
+}))
+
+var _ = declareTool(routeTool[chromeProfileInput, chromeProfileList](toolSpec{
+	name:           "chrome_profile_add",
+	route:          "POST /chrome/profile",
+	effect:         toolChanges,
+	noProjectToken: chromeNoProjectToken,
+	description: `Add a Chrome profile with cookies and logins of its own, for example to browse as a second user when testing access control. Returns every added profile. ` +
+		`Start it with chrome_start.`,
+}))
+
+var _ = declareTool(routeTool[chromeProfileInput, chromeProfileList](toolSpec{
+	name:           "chrome_profile_remove",
+	route:          "DELETE /chrome/profile/{name}",
+	effect:         toolDestroys,
+	noProjectToken: chromeNoProjectToken,
+	description:    `Delete a Chrome profile for good, with its cookies, logins and history, and return those left. Every project on the machine shares the profiles.`,
+}))
+
+var _ = declareTool(routeTool[chromeStartInput, chromeStartResponse](toolSpec{
+	name:           "chrome_start",
+	route:          "POST /chrome/start",
+	effect:         toolChanges,
+	noProjectToken: "starts a browser on the machine and changes nothing in the project",
+	description: `Start a Chrome browser that sends its traffic through Marasi and trusts its CA, to capture browsing or drive a site from a script. It opens a window on the instance machine. ` +
+		`With cdp true, give cdp.http to Playwright's connectOverCDP or Puppeteer's connect, or cdp.ws to a raw CDP client; call it again whenever you need the endpoint, which only that machine can reach. ` +
+		`cdp.reused true means the profile was already running, perhaps with another session's tabs and cookies. ` +
+		`chrome_running_without_cdp means it is open without CDP: ask the user to close it, or start another profile. listener_inactive means the proxy listener must be started first.`,
+}))
+
 const (
 	configLockFile = "marasi_config.lock"
 	// chromeCDPWait bounds how long Start waits for a CDP endpoint to answer.

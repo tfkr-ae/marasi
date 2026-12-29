@@ -429,6 +429,30 @@ func writeListenerError(w http.ResponseWriter, r *http.Request, err error) {
 	writeErrorCode(w, r, status, code)
 }
 
+// projectOpenInput is the body of POST /project/open.
+type projectOpenInput struct {
+	Name string `json:"name,omitempty" jsonschema:"name of a project in the instance's projects folder, from project_list; pass either name or path"`
+	Path string `json:"path,omitempty" jsonschema:"absolute path on the instance machine, ending in .marasi, of a project kept elsewhere; its folder must exist"`
+}
+
+// projectOpenResult is the body of POST /project/open: the canonical path of
+// the project now open.
+type projectOpenResult struct {
+	Project string `json:"project"`
+}
+
+var _ = declareTool(routeTool[projectOpenInput, projectOpenResult](toolSpec{
+	name:           "project_open",
+	route:          "POST /project/open",
+	effect:         toolDestroys, // it ends the open project's connections and launches
+	noProjectToken: "chooses which project is open, whichever was before",
+	description: `Open or create a project, and switch this instance to it. A project that does not exist is created, so check the spelling against project_list to open one you have. ` +
+		`Traffic is captured into the new project from then on, and every project_token from before is stale: call service_status for the new one. Opening the project that is already open changes nothing. ` +
+		`The switch closes the old project's WebSockets and other upgraded connections, cancels its streamed calls and interrupts its launches and Workshop runs. ` +
+		`It waits, without a limit, while Checkpoint holds traffic: forward or drop that first (checkpoint_list). ` +
+		`project_busy means an Armory run is active; project_already_open means another Marasi instance has the project.`,
+}))
+
 func (s *Server) serveProjectOpen(w http.ResponseWriter, r *http.Request) {
 	if !allowMethod(w, r, http.MethodPost) {
 		return
@@ -454,10 +478,17 @@ func (s *Server) serveProjectOpen(w http.ResponseWriter, r *http.Request) {
 		writeProjectError(w, r, err)
 		return
 	}
-	writeJSON(w, r, http.StatusOK, struct {
-		Project string `json:"project"`
-	}{Project: path})
+	writeJSON(w, r, http.StatusOK, projectOpenResult{Project: path})
 }
+
+var _ = declareTool(routeTool[noInput, ProjectList](toolSpec{
+	name:   "project_list",
+	route:  "GET /project/list",
+	effect: toolReads,
+	description: `List the named projects on the instance machine: name, path, when each was last modified, its size on disk and its number of pairs. ` +
+		`Only projects in the instance's own projects folder are listed; service_status says which project is open, wherever it is. ` +
+		`project_bytes and pairs are null when they cannot be read, such as while another Marasi writes to the project.`,
+}))
 
 // serveProjectList lists the named projects in the instance's config dir,
 // with the same rows as the CLI's local project list.
