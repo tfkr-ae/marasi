@@ -261,7 +261,10 @@ func TestMCPRigLifecycle(t *testing.T) {
 		client.refuse(t, "rig_call", with(map[string]any{"name": "echo"}), "rig_untrusted")
 		client.refuse(t, "rig_approve", with(map[string]any{"digest": strings.Repeat("0", 64)}), "rig_changed")
 		client.refuse(t, "rig_approve", with(map[string]any{"digest": installed.Digest, "settings": map[string]any{"times": 0}}), "invalid_rig_settings")
-		got := mcpCall[extensionInstallationDetail](t, client, "rig_approve", with(map[string]any{"digest": installed.Digest, "settings": map[string]any{"greeting": "ahoy"}}))
+		client.refuse(t, "rig_approve", with(map[string]any{"digest": installed.Digest, "settings_token": "stale.0"}), "rig_settings_changed")
+		got := mcpCall[extensionInstallationDetail](t, client, "rig_approve", with(map[string]any{
+			"digest": installed.Digest, "settings_token": installed.SettingsToken, "settings": map[string]any{"greeting": "ahoy"},
+		}))
 		if got.Status != domain.ExtensionStatusEnabled || got.Settings["greeting"] != "ahoy" || got.ExtensionToken == "" {
 			t.Fatalf("\nwanted:\nenabled with its token and greeting ahoy\ngot:\n%+v", got)
 		}

@@ -153,15 +153,16 @@ var _ = declareTool(routeTool[rigReadInput, extensionInstallationDetail](toolSpe
 	route:  "GET /rigs/{id}",
 	effect: toolReads,
 	description: `Read one installed rig: status, permissions, manifest with its actions and declared settings, exported hooks and routes, the current value of each setting, and rig_token. ` +
-		`Read it before rig_approve, which needs its digest: permissions says what the rig can do, and imported_data what the project already holds for it. ` +
+		`Read it before rig_approve, which needs its digest and settings_token: permissions says what the rig can do, and imported_data what the project already holds for it. ` +
 		`error_code and error_message say why a rig did not load. To run an action from manifest.actions, pass its route and the rig_token to rig_call. ` +
 		`differs_from_library says whether the rig library holds other bytes for the package.`,
 }))
 
 type rigApproveInput struct {
 	rigInput
-	Digest   string         `json:"digest" jsonschema:"digest of the version you reviewed, from rig_get; fails with rig_changed if another version is installed by now"`
-	Settings map[string]any `json:"settings,omitempty" jsonschema:"setting values to save before the rig starts, by key; the others keep their values"`
+	Digest        string         `json:"digest" jsonschema:"digest of the version you reviewed, from rig_get; fails with rig_changed if another version is installed by now"`
+	SettingsToken string         `json:"settings_token,omitempty" jsonschema:"settings_token from the rig_get you reviewed; fails with rig_settings_changed if the saved settings changed since. A rig that declares no settings has none"`
+	Settings      map[string]any `json:"settings,omitempty" jsonschema:"setting values to save before the rig starts, by key; the others keep their values"`
 	requiredProjectToken
 }
 
@@ -171,7 +172,7 @@ var _ = declareTool(routeTool[rigApproveInput, extensionInstallationDetail](tool
 	effect: toolDestroys, // settings overwrite the saved ones
 	description: `Approve an installed rig and start it. This grants every permission in its manifest at once, trusts this exact package on the whole machine, and accepts the documents and settings the project already holds for it. ` +
 		`Show the user the permissions and settings from rig_get and leave the decision to them, unless you wrote the rig or were told to approve it. ` +
-		`A rig that is disabled is approved but not started. A setting value that does not fit is refused, and then nothing is approved.`,
+		`Pass the settings_token you reviewed, so that settings changed since then are not approved unseen. A rig that is disabled is approved but not started. A setting value that does not fit is refused, and then nothing is approved.`,
 }))
 
 type rigChangeInput struct {
