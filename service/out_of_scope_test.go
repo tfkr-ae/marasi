@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha1"
-	"crypto/tls"
 	"encoding/base64"
 	"fmt"
 	"io"
@@ -21,8 +20,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"golang.org/x/net/http2"
-	"golang.org/x/net/http2/h2c"
 )
 
 // recordingOrigin is a test origin that records the head of each request it
@@ -230,8 +227,7 @@ func TestOutOfScopeIsUntouched(t *testing.T) {
 	t.Run("should carry a skipped streamed pair end to end with no hook, hold or record", func(t *testing.T) {
 		service := newUpstreamProxyService(t)
 		received := make(chan []byte, 4)
-		origin := httptest.NewServer(h2c.NewHandler(grpcOrigin(received), &http2.Server{}))
-		t.Cleanup(origin.Close)
+		origin := newH2CServer(t, grpcOrigin(received))
 		service.exclude(t, strings.TrimPrefix(origin.URL, "http://"))
 		installAndApproveTestPackage(t, service.server, map[string]string{
 			"manifest.json": `{"id":"tfkr/stream-hook","name":"stream-hook","version":"1.0.0","permissions":["hooks:write"]}`,
@@ -244,12 +240,7 @@ func TestOutOfScopeIsUntouched(t *testing.T) {
 		})
 		service.mustCall(t, http.MethodPost, "/checkpoint/stream-intercept", `{"stream_intercept":true}`)
 
-		client := &http.Client{Transport: &http2.Transport{
-			AllowHTTP: true,
-			DialTLSContext: func(ctx context.Context, network, _ string, _ *tls.Config) (net.Conn, error) {
-				return (&net.Dialer{}).DialContext(ctx, network, service.address)
-			},
-		}}
+		client := newH2CProxyClient(t, service.address)
 		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 		defer cancel()
 		request, err := http.NewRequestWithContext(ctx, http.MethodPost, origin.URL+"/test.Echo/PingPong", bytes.NewReader(grpcFrame([]byte("ping"))))
