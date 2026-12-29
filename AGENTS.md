@@ -1,3 +1,7 @@
+## New features
+
+A feature is planned across every surface before it is built: control API, CLI, MCP tools, Lua API, agent guidance (`skills/marasi` and `skills/guide`), and marasi-app. Add it to each one where a user or agent would need it, and name any you leave out, with the reason, in the PR. The app is a separate repo: when it needs work, say what in the PR.
+
 ## CLI skill
 
 `skills/marasi/SKILL.md` and its references in `skills/marasi/references/` teach an agent to drive Marasi; `marasi skill` prints them. They hold what `--help` cannot say: workflow, safety rules and traps. Flags, fields, output shapes, routes and error codes belong in `--help`, and how the proxy works inside belongs in the code.
