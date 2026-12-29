@@ -23,6 +23,100 @@ type artifactResponse struct {
 	CreatedAt  time.Time  `json:"created_at"`
 }
 
+// artifactListResponse is the body of GET /artifact.
+type artifactListResponse struct {
+	Items []artifactResponse `json:"items"`
+}
+
+// artifactDeletedResponse is the body of DELETE /artifact/{id}.
+type artifactDeletedResponse struct {
+	ID uuid.UUID `json:"id"`
+}
+
+// artifactListInput is the input of GET /artifact.
+type artifactListInput struct {
+	optionalProjectToken
+}
+
+var _ = declareTool(routeTool[artifactListInput, artifactListResponse](toolSpec{
+	name:   "artifact_list",
+	route:  "GET /artifact",
+	effect: toolReads,
+	description: `List artifacts: the evidence files, such as screenshots, attached to findings and test cases in the open project, newest first. ` +
+		`Each has its filename, MIME type, size and the test case or finding it belongs to; read the file itself with artifact_download.`,
+}))
+
+// testCaseArtifactInput is the path, query and body of POST /test-case/{id}/artifact.
+type testCaseArtifactInput struct {
+	ID uuid.UUID `json:"id" jsonschema:"id of the test case to attach the file to, from test_case_list"`
+	uploadInput
+	requiredProjectToken
+}
+
+var _ = declareTool(routeTool[testCaseArtifactInput, artifactResponse](toolSpec{
+	name:   "artifact_upload_to_test_case",
+	route:  "POST /test-case/{id}/artifact",
+	effect: toolChanges,
+	description: `Upload an evidence file, such as a screenshot or a proof of concept, and attach it to a test case as an artifact. At most 20 MiB. ` +
+		`An artifact cannot be edited or moved: to replace one, upload again and remove the old one with artifact_delete. For a finding use artifact_upload_to_finding.`,
+}))
+
+// findingArtifactInput is the path, query and body of POST /finding/{id}/artifact.
+type findingArtifactInput struct {
+	ID uuid.UUID `json:"id" jsonschema:"id of the finding to attach the file to, from finding_list"`
+	uploadInput
+	requiredProjectToken
+}
+
+var _ = declareTool(routeTool[findingArtifactInput, artifactResponse](toolSpec{
+	name:   "artifact_upload_to_finding",
+	route:  "POST /finding/{id}/artifact",
+	effect: toolChanges,
+	description: `Upload an evidence file, such as a screenshot or a proof of concept, and attach it to a finding as an artifact. At most 20 MiB. ` +
+		`An artifact cannot be edited or moved: to replace one, upload again and remove the old one with artifact_delete. For a test case use artifact_upload_to_test_case.`,
+}))
+
+// artifactGetInput is the path of GET /artifact/{id}.
+type artifactGetInput struct {
+	ID uuid.UUID `json:"id" jsonschema:"id of the artifact, from artifact_list"`
+	optionalProjectToken
+}
+
+var _ = declareTool(routeTool[artifactGetInput, artifactResponse](toolSpec{
+	name:   "artifact_get",
+	route:  "GET /artifact/{id}",
+	effect: toolReads,
+	description: `Artifact metadata: the filename, MIME type, size and parent test case or finding of one evidence file. ` +
+		`It does not hold the file; use artifact_download for that.`,
+}))
+
+// artifactDownloadInput is the path of GET /artifact/{id}/content.
+type artifactDownloadInput struct {
+	artifactGetInput
+	saveToInput
+}
+
+var _ = declareTool(downloadTool[artifactDownloadInput](toolSpec{
+	name:  "artifact_download",
+	route: "GET /artifact/{id}/content",
+	description: `Download an artifact, the evidence file attached to a finding or test case. ` +
+		`Returns the file in base64, or with save_to writes it to a path on the instance machine and returns the path and size. ` +
+		`Use save_to for a large file, or one you only need on disk.`,
+}, "artifact"))
+
+// artifactDeleteInput is the path of DELETE /artifact/{id}.
+type artifactDeleteInput struct {
+	ID uuid.UUID `json:"id" jsonschema:"id of the artifact, from artifact_list"`
+	requiredProjectToken
+}
+
+var _ = declareTool(routeTool[artifactDeleteInput, artifactDeletedResponse](toolSpec{
+	name:        "artifact_delete",
+	route:       "DELETE /artifact/{id}",
+	effect:      toolDestroys,
+	description: `Delete an artifact, an evidence file attached to a finding or test case, for good. The finding or test case stays. Download it first if a copy is needed.`,
+}))
+
 func addArtifactRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster) {
 	mux.HandleFunc("GET /artifact", func(w http.ResponseWriter, r *http.Request) {
 		repo, err := proxy.GetReportingRepo()
@@ -39,9 +133,7 @@ func addArtifactRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 		for _, artifact := range artifacts {
 			items = append(items, artifactResponseFromDomain(artifact))
 		}
-		writeJSON(w, r, http.StatusOK, struct {
-			Items []artifactResponse `json:"items"`
-		}{Items: items})
+		writeJSON(w, r, http.StatusOK, artifactListResponse{Items: items})
 	})
 	mux.HandleFunc("POST /test-case/{id}/artifact", artifactUploadHandler(proxy, events, "test-case"))
 	mux.HandleFunc("POST /finding/{id}/artifact", artifactUploadHandler(proxy, events, "finding"))
@@ -83,9 +175,7 @@ func addArtifactRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 			writeRepositoryError(w, r, err)
 			return
 		}
-		response := struct {
-			ID uuid.UUID `json:"id"`
-		}{ID: id}
+		response := artifactDeletedResponse{ID: id}
 		events.publish("artifact.deleted", response)
 		writeJSON(w, r, http.StatusOK, response)
 	})

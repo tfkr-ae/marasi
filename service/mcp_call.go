@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"golang.org/x/net/http/httpguts"
 )
 
 // toolCall is one call of a tool.
@@ -191,7 +192,7 @@ func (c *toolCall) request() (*controlRequest, error) {
 	request := &controlRequest{method: method, header: http.Header{}}
 	query := url.Values{}
 	var fields bytes.Buffer
-	hasFields := false
+	hasFields, isFile := false, false
 	for _, input := range c.tool.inputs {
 		hasFields = hasFields || input.place == inBody
 		raw, sent := c.arguments[input.name]
@@ -223,6 +224,10 @@ func (c *toolCall) request() (*controlRequest, error) {
 				return nil, err
 			}
 			for _, value := range values {
+				// net/http checks this for a request that comes over a connection.
+				if !httpguts.ValidHeaderFieldValue(value) {
+					return nil, refuseTool("invalid_arguments", input.name+" cannot hold a line break or another control character")
+				}
 				request.header.Add(input.header, value)
 			}
 		case inBody:
@@ -238,12 +243,19 @@ func (c *toolCall) request() (*controlRequest, error) {
 			fields.Write(raw)
 		case inWholeBody:
 			request.body = raw
+		case inBase64Body:
+			var content base64Content
+			if err := json.Unmarshal(raw, &content); err != nil {
+				return nil, refuseTool("invalid_arguments", input.name+" must be standard base64: "+err.Error())
+			}
+			request.body, isFile = content, true
 		}
 	}
 	if hasFields {
 		request.body = append(append([]byte{'{'}, fields.Bytes()...), '}')
 	}
-	if request.body != nil && request.header.Get("Content-Type") == "" {
+	// A file with no type is the route's to default, and is not JSON.
+	if request.body != nil && !isFile && request.header.Get("Content-Type") == "" {
 		request.header.Set("Content-Type", "application/json")
 	}
 	request.url = path
@@ -304,6 +316,13 @@ func argumentStrings(raw json.RawMessage) ([]string, error) {
 // carries what a handler uses to tell the socket from the network address.
 // A refusal comes back as a toolRefusal. The response is held in memory.
 func (c *toolCall) send(ctx context.Context, request *controlRequest) (*controlResponse, error) {
+	return c.stream(ctx, request, nil)
+}
+
+// stream is send with the body of a successful response written to `to` as
+// the handler produces it, unless `to` is nil. The handler's writes fail once
+// ctx ends.
+func (c *toolCall) stream(ctx context.Context, request *controlRequest, to io.Writer) (*controlResponse, error) {
 	var body io.Reader = http.NoBody
 	if request.body != nil {
 		body = bytes.NewReader(request.body)
@@ -318,7 +337,7 @@ func (c *toolCall) send(ctx context.Context, request *controlRequest) (*controlR
 	r.Host = c.exchange.request.Host
 	r.RemoteAddr = c.exchange.request.RemoteAddr
 	r.RequestURI = request.url
-	response := &controlResponse{header: http.Header{}}
+	response := &controlResponse{header: http.Header{}, ctx: ctx, to: to}
 	c.server.ServeHTTP(response, r)
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -332,11 +351,14 @@ func (c *toolCall) send(ctx context.Context, request *controlRequest) (*controlR
 	return response, nil
 }
 
-// controlResponse records a control API response.
+// controlResponse records a control API response. A successful body goes to
+// `to` instead of body when that is set.
 type controlResponse struct {
 	header http.Header
 	status int
 	body   bytes.Buffer
+	ctx    context.Context
+	to     io.Writer
 }
 
 func (r *controlResponse) Header() http.Header { return r.header }
@@ -349,7 +371,13 @@ func (r *controlResponse) WriteHeader(status int) {
 
 func (r *controlResponse) Write(data []byte) (int, error) {
 	r.WriteHeader(http.StatusOK)
-	return r.body.Write(data)
+	if r.to == nil || r.status >= http.StatusMultipleChoices {
+		return r.body.Write(data)
+	}
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.to.Write(data)
 }
 
 // refusal is the response's error body, or one made from its status when it

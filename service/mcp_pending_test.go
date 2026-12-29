@@ -5,17 +5,6 @@ package service
 // done in parallel do not conflict.
 var pendingToolRoutes = []string{
 	// Ticket 03: artifacts and document attachments.
-	"GET /artifact",
-	"DELETE /artifact/{id}",
-	"GET /artifact/{id}",
-	"GET /artifact/{id}/content",
-	"GET /documents/{owner_type}/{owner_id}/{id}/attachments",
-	"POST /documents/{owner_type}/{owner_id}/{id}/attachments",
-	"DELETE /documents/{owner_type}/{owner_id}/{id}/attachments/{attachment_id}",
-	"GET /documents/{owner_type}/{owner_id}/{id}/attachments/{attachment_id}",
-	"GET /documents/{owner_type}/{owner_id}/{id}/attachments/{attachment_id}/content",
-	"POST /finding/{id}/artifact",
-	"POST /test-case/{id}/artifact",
 
 	// Ticket 04: traffic and notes.
 	"GET /notes",

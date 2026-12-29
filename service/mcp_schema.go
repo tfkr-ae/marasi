@@ -27,6 +27,9 @@ const (
 	// inWholeBody makes the input's value the request body, for a route
 	// whose body is free-form.
 	inWholeBody inputPlace = "whole-body"
+	// inBase64Body makes the bytes a base64Content input decodes to the
+	// request body.
+	inBase64Body inputPlace = "base64-body"
 	// inTool keeps the input out of the request; a custom tool reads it.
 	inTool inputPlace = "tool"
 )
@@ -53,8 +56,8 @@ var wildcardPattern = regexp.MustCompile(`\{([a-z_]+)(\.\.\.)?\}`)
 // to method and path. A field named as a path wildcard goes to the path, and
 // project_token, rig_token and if_match to their headers. Any other goes to
 // the query of a GET or DELETE, and to the JSON body of the rest. An `in`
-// tag overrides that: "path", "query", "body", "header:Name", "whole-body"
-// or "tool". An `enum` tag lists the accepted values, joined with commas.
+// tag overrides that: "path", "query", "body", "header:Name", "whole-body",
+// "base64-body" or "tool". An `enum` tag lists the accepted values, joined with commas.
 func toolInputs(t reflect.Type, method, path string) ([]toolInput, error) {
 	wildcards := map[string]bool{} // name to whether it matches the rest of the path
 	for _, match := range wildcardPattern.FindAllStringSubmatch(path, -1) {
@@ -95,7 +98,7 @@ func toolInputs(t reflect.Type, method, path string) ([]toolInput, error) {
 			if input.header == "" {
 				return nil, fmt.Errorf("the input %s needs a header name", name)
 			}
-		case inQuery, inBody, inWholeBody, inTool:
+		case inQuery, inBody, inWholeBody, inBase64Body, inTool:
 		default:
 			return nil, fmt.Errorf("the input %s has an unknown place %q", name, input.place)
 		}
