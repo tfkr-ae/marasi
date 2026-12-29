@@ -261,6 +261,53 @@ func NewServer(proxy *marasi.Proxy, listener ListenerLifecycle, projects *Projec
 	return server
 }
 
+// instanceOnly is why the tools that run the instance itself take no
+// project_token.
+const instanceOnly = "changes the service instance, not the open project"
+
+// listenerAddressInput is the body of POST /listener/start and
+// /listener/update.
+type listenerAddressInput struct {
+	Address string `json:"address" jsonschema:"hostname or IP address on the instance machine, without a port: 127.0.0.1 for clients on that machine, or one from listener_interfaces"`
+	Port    uint16 `json:"port" jsonschema:"TCP port; 0 picks a free one"`
+}
+
+var _ = declareTool(routeTool[noInput, ListenerStatus](toolSpec{
+	name:   "listener_status",
+	route:  "GET /listener/status",
+	effect: toolReads,
+	description: `Status and address of the proxy listener, where browsers and other clients send the traffic Marasi captures. ` +
+		`proxy_listener is null while it is stopped, and then nothing is captured. service_status has the same address.`,
+}))
+
+var _ = declareTool(routeTool[listenerAddressInput, ListenerStatus](toolSpec{
+	name:           "listener_start",
+	route:          "POST /listener/start",
+	effect:         toolChanges,
+	noProjectToken: instanceOnly,
+	description: `Start the proxy listener, to capture traffic from clients that use it as their proxy. Read the bound address from proxy_listener in the result. ` +
+		`An address beyond loopback lets other machines use the proxy, with no password. ` +
+		`Fails with listener_already_active when it runs (move it with listener_update), and with listener_unavailable when the port is taken or the address is not on the instance machine.`,
+}))
+
+var _ = declareTool(routeTool[listenerAddressInput, ListenerStatus](toolSpec{
+	name:           "listener_update",
+	route:          "POST /listener/update",
+	effect:         toolDestroys, // live WebSocket connections close
+	noProjectToken: instanceOnly,
+	description: `Move the running proxy listener to another address or port. Give both, also the one that stays. Live WebSocket connections through it close, and clients must be pointed at the new address. ` +
+		`When the new address cannot be bound it fails with listener_unavailable, and the old one keeps running. Fails with listener_inactive when it is stopped: use listener_start.`,
+}))
+
+var _ = declareTool(routeTool[noInput, ListenerStatus](toolSpec{
+	name:           "listener_stop",
+	route:          "POST /listener/stop",
+	effect:         toolDestroys,
+	noProjectToken: instanceOnly,
+	description: `Stop the proxy listener, so Marasi captures no more traffic. Clients that still use it as their proxy lose their connection, live WebSockets close, and launches fail until listener_start. ` +
+		`The project and the instance stay open. Stopping a stopped one succeeds.`,
+}))
+
 func (s *Server) serveListenerStatus(w http.ResponseWriter, r *http.Request) {
 	if !allowMethod(w, r, http.MethodGet) {
 		return
