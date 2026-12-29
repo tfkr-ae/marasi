@@ -26,7 +26,7 @@ var eventTypes = []eventType{
 	"armory.run.created", "armory.run.deleted", "armory.run.updated",
 	"armory.template.created", "armory.template.deleted", "armory.template.updated",
 	"artifact.created", "artifact.deleted",
-	"checkpoint.dropped", "checkpoint.forwarded", "checkpoint.held", "checkpoint.updated",
+	"checkpoint.dropped", "checkpoint.forwarded", "checkpoint.held", "checkpoint.script.updated", "checkpoint.updated",
 	"chrome.path.added", "chrome.path.removed",
 	"chrome.profile.added", "chrome.profile.removed",
 	"control_listener.started", "control_listener.stopped", "control_listener.updated",

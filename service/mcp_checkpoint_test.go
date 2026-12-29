@@ -185,10 +185,12 @@ func TestMCPCheckpointScriptTools(t *testing.T) {
 		if got := mcpCall[checkpointScriptResponse](t, client, "checkpoint_script_get", nil); !got.IsDefault || !got.Enabled {
 			t.Fatalf("\nwanted:\nthe enabled default script\ngot:\n%+v", got)
 		}
-		if got := mcpCall[checkpointScriptResponse](t, client, "checkpoint_script_update", with(map[string]any{"lua_content": script})); got.IsDefault || got.LuaContent != script || got.ScriptStatus != domain.CheckpointScriptStatusReady {
-			t.Fatalf("\nwanted:\nthe new script, ready\ngot:\n%+v", got)
+		updated := mcpCall[checkpointScriptResponse](t, client, "checkpoint_script_update", with(map[string]any{"lua_content": script}))
+		if updated.IsDefault || updated.LuaContent != script || updated.ScriptStatus != domain.CheckpointScriptStatusReady {
+			t.Fatalf("\nwanted:\nthe new script, ready\ngot:\n%+v", updated)
 		}
-		if got := mcpCall[checkpointScriptResponse](t, client, "checkpoint_script_approve", with(map[string]any{})); got.ScriptStatus != domain.CheckpointScriptStatusReady {
+		client.refuse(t, "checkpoint_script_approve", with(map[string]any{"digest": strings.Repeat("0", 64)}), "checkpoint_script_changed")
+		if got := mcpCall[checkpointScriptResponse](t, client, "checkpoint_script_approve", with(map[string]any{"digest": updated.Digest})); got.ScriptStatus != domain.CheckpointScriptStatusReady {
 			t.Fatalf("\nwanted:\nready\ngot:\n%+v", got)
 		}
 		if got := mcpCall[checkpointScriptResponse](t, client, "checkpoint_enable", with(map[string]any{"enabled": false})); got.Enabled {
@@ -266,7 +268,7 @@ func TestMCPCheckpointProjectSwitch(t *testing.T) {
 		"checkpoint_websocket_intercept": {"websocket_intercept": true},
 		"checkpoint_stream_intercept":    {"stream_intercept": true},
 		"checkpoint_script_update":       {"lua_content": "x = 1"},
-		"checkpoint_script_approve":      {},
+		"checkpoint_script_approve":      {"digest": strings.Repeat("0", 64)},
 		"checkpoint_script_reset":        {},
 		"checkpoint_enable":              {"enabled": false},
 	} {

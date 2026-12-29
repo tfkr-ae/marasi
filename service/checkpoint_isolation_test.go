@@ -3,10 +3,12 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -135,7 +137,7 @@ func TestCheckpointIsolationControlRoutes(t *testing.T) {
 		requestControlAPI(server, http.MethodPost, "/checkpoint/intercept", `{"intercept":false}`)
 
 		// Approve records digest in marasi.db and activates the isolated predicate VM.
-		approveRes := requestControlAPI(server, http.MethodPost, "/checkpoint/script/approve", `{}`)
+		approveRes := requestControlAPI(server, http.MethodPost, "/checkpoint/script/approve", fmt.Sprintf(`{"digest":%q}`, script.Digest))
 		if approveRes.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200 on POST /checkpoint/script/approve\ngot:\n%d %s", approveRes.Code, approveRes.Body.String())
 		}
@@ -264,7 +266,7 @@ func TestCheckpointIsolationControlRoutes(t *testing.T) {
 		if got := proxy2.CheckpointRuntime().ScriptStatus(); got != domain.CheckpointScriptStatusUntrusted {
 			t.Fatalf("\nwanted:\n%s before approve\ngot:\n%s", domain.CheckpointScriptStatusUntrusted, got)
 		}
-		appRes := requestControlAPI(server2, http.MethodPost, "/checkpoint/script/approve", `{}`)
+		appRes := requestControlAPI(server2, http.MethodPost, "/checkpoint/script/approve", fmt.Sprintf(`{"digest":%q}`, domain.CheckpointScriptDigest(brokenForeign)))
 		if appRes.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200 approving broken script\ngot:\n%d %s", appRes.Code, appRes.Body.String())
 		}
@@ -357,15 +359,16 @@ func TestCheckpointIsolationControlRoutes(t *testing.T) {
 		stale := map[string]string{projectTokenHeader: server.RunID() + ".999"}
 		valid := map[string]string{projectTokenHeader: formatProjectToken(server.RunID(), lifecycle.Generation())}
 
+		const tokenScript = "function interceptRequest(r) return false end"
 		routes := []struct {
 			method string
 			path   string
 			body   string
 		}{
 			{http.MethodGet, "/checkpoint/script", ""},
-			{http.MethodPut, "/checkpoint/script", `{"lua_content":"function interceptRequest(r) return false end"}`},
+			{http.MethodPut, "/checkpoint/script", fmt.Sprintf(`{"lua_content":%q}`, tokenScript)},
 			{http.MethodPost, "/checkpoint/enable", `{"enabled":true}`},
-			{http.MethodPost, "/checkpoint/script/approve", `{}`},
+			{http.MethodPost, "/checkpoint/script/approve", fmt.Sprintf(`{"digest":%q}`, domain.CheckpointScriptDigest(tokenScript))},
 			{http.MethodPost, "/checkpoint/script/reset", `{}`},
 		}
 		for _, tc := range routes {
@@ -404,6 +407,278 @@ func TestCheckpointIsolationControlRoutes(t *testing.T) {
 		cpRes := requestControlAPI(server, http.MethodGet, "/checkpoint/script", "")
 		if cpRes.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200 on GET /checkpoint/script\ngot:\n%d %s", cpRes.Code, cpRes.Body.String())
+		}
+	})
+
+	t.Run("should refuse POST /checkpoint/script/approve with 409 checkpoint_script_changed when script changed since review, trusting and running neither", func(t *testing.T) {
+		reviewedScript := "function interceptRequest(req) return req:path() == '/v1' end\n"
+		swappedScript := "function interceptRequest(req) return req:path() == '/v2' end\n"
+
+		projectPath := filepath.Join(t.TempDir(), "reviewed.marasi")
+		repo := openTestRepository(t, projectPath)
+		if _, err := repo.UpdateCheckpointLuaContent(reviewedScript); err != nil {
+			repo.Close()
+			t.Fatalf("seeding reviewed checkpoint script: %v", err)
+		}
+		if err := repo.Close(); err != nil {
+			t.Fatalf("closing seeded project: %v", err)
+		}
+
+		lifecycle, proxy, _ := newTestProjectLifecycle(t)
+		if err := lifecycle.Open(context.Background(), projectPath); err != nil {
+			t.Fatalf("opening project: %v", err)
+		}
+		server := NewServer(proxy, nil, lifecycle, func() {}, "test", "inst", projectPath)
+		t.Cleanup(server.Close)
+
+		// Researcher reads the script that will be reviewed.
+		readRes := requestControlAPI(server, http.MethodGet, "/checkpoint/script", "")
+		if readRes.Code != http.StatusOK {
+			t.Fatalf("\nwanted:\n200 reading script\ngot:\n%d %s", readRes.Code, readRes.Body.String())
+		}
+		var reviewed checkpointScriptPayload
+		decodeResponse(t, readRes, &reviewed)
+		if reviewed.ScriptStatus != domain.CheckpointScriptStatusUntrusted {
+			t.Fatalf("\nwanted:\n%s\ngot:\n%+v", domain.CheckpointScriptStatusUntrusted, reviewed)
+		}
+
+		// While the researcher is reviewing, the script changes to an untrusted v2.
+		putBody, _ := json.Marshal(map[string]string{"lua_content": swappedScript})
+		putRes := requestControlAPI(server, http.MethodPut, "/checkpoint/script", string(putBody))
+		if putRes.Code != http.StatusOK {
+			t.Fatalf("\nwanted:\n200 updating script\ngot:\n%d %s", putRes.Code, putRes.Body.String())
+		}
+		var swapped checkpointScriptPayload
+		decodeResponse(t, putRes, &swapped)
+		revokeRes := requestControlAPI(server, http.MethodDelete, "/rigs/trust/"+swapped.Digest, "")
+		if revokeRes.Code != http.StatusOK {
+			t.Fatalf("\nwanted:\n200 revoking swapped script trust\ngot:\n%d %s", revokeRes.Code, revokeRes.Body.String())
+		}
+
+		// Subscribe now so we verify a refused approval publishes no event.
+		subscriber := server.events.subscribe()
+		defer server.events.unsubscribe(subscriber)
+
+		// Researcher approves with the older reviewed digest -> 409 checkpoint_script_changed.
+		staleRes := requestControlAPI(server, http.MethodPost, "/checkpoint/script/approve", fmt.Sprintf(`{"digest":%q}`, reviewed.Digest))
+		if staleRes.Code != http.StatusConflict || !strings.Contains(staleRes.Body.String(), `"checkpoint_script_changed"`) {
+			t.Fatalf("\nwanted:\n409 checkpoint_script_changed\ngot:\n%d %s", staleRes.Code, staleRes.Body.String())
+		}
+		assertNoEvent(t, subscriber)
+
+		// Neither script is trusted in marasi.db.
+		trustRes := requestControlAPI(server, http.MethodGet, "/rigs/trust", "")
+		if trustRes.Code != http.StatusOK || !strings.Contains(trustRes.Body.String(), `"checkpoint_scripts":[]`) {
+			t.Fatalf("\nwanted:\nno trusted checkpoint scripts\ngot:\n%d %s", trustRes.Code, trustRes.Body.String())
+		}
+
+		// The new script stays untrusted with zero VM and does not intercept traffic.
+		if proxy.CheckpointRuntime().LuaState != nil {
+			t.Fatal("\nwanted:\nnil LuaState after refused approval\ngot:\nnon-nil LuaState")
+		}
+		afterRes := requestControlAPI(server, http.MethodGet, "/checkpoint/script", "")
+		var after checkpointScriptPayload
+		decodeResponse(t, afterRes, &after)
+		if after.LuaContent != swappedScript || after.ScriptStatus != domain.CheckpointScriptStatusUntrusted {
+			t.Fatalf("\nwanted:\nswapped script still untrusted\ngot:\n%+v", after)
+		}
+		trapPair := marasi.NewTestPair(httptest.NewRequest(http.MethodGet, "https://example.com/v2", nil))
+		if err := marasi.SetupRequestModifier(proxy, trapPair); err != nil {
+			t.Fatal(err)
+		}
+		if err := marasi.CheckpointRequestModifier(proxy, trapPair); err != nil {
+			t.Fatal(err)
+		}
+		if proxy.HasPendingCheckpoint() {
+			t.Fatal("\nwanted:\nnew script not running after refused approval\ngot:\npending checkpoint item")
+		}
+
+		// Approving with the current script's digest succeeds, trusts it, publishes
+		// checkpoint.script.updated, and runs the script.
+		okRes := requestControlAPI(server, http.MethodPost, "/checkpoint/script/approve", fmt.Sprintf(`{"digest":%q}`, swapped.Digest))
+		if okRes.Code != http.StatusOK {
+			t.Fatalf("\nwanted:\n200 approving current script digest\ngot:\n%d %s", okRes.Code, okRes.Body.String())
+		}
+		var approved checkpointScriptPayload
+		decodeResponse(t, okRes, &approved)
+		if approved.ScriptStatus != domain.CheckpointScriptStatusReady || approved.Digest != swapped.Digest {
+			t.Fatalf("\nwanted:\nready swapped script\ngot:\n%+v", approved)
+		}
+		select {
+		case evt := <-subscriber.events:
+			if evt.name != "checkpoint.script.updated" {
+				t.Fatalf("\nwanted:\ncheckpoint.script.updated event\ngot:\n%s %s", evt.name, string(evt.data))
+			}
+			var evtPayload checkpointScriptPayload
+			if err := json.Unmarshal(evt.data, &evtPayload); err != nil {
+				t.Fatalf("decoding event payload: %v", err)
+			}
+			if evtPayload.Digest != swapped.Digest || evtPayload.ScriptStatus != domain.CheckpointScriptStatusReady {
+				t.Fatalf("\nwanted:\nready swapped script in event\ngot:\n%+v", evtPayload)
+			}
+		default:
+			t.Fatal("\nwanted:\ncheckpoint.script.updated event after approval\ngot:\nnone")
+		}
+
+		heldPair := marasi.NewTestPair(httptest.NewRequest(http.MethodGet, "https://example.com/v2", nil))
+		if err := marasi.SetupRequestModifier(proxy, heldPair); err != nil {
+			t.Fatal(err)
+		}
+		holdDone := make(chan error, 1)
+		go func() {
+			holdDone <- marasi.CheckpointRequestModifier(proxy, heldPair)
+		}()
+		waitForCheckpointItems(t, proxy, 1)
+		requestControlAPI(server, http.MethodPost, "/checkpoint/"+heldPair.ID.String()+"/forward", `{}`)
+		if err := receiveCheckpointHold(t, holdDone); err != nil {
+			t.Fatalf("approved script hold error: %v", err)
+		}
+	})
+
+	t.Run("should reject missing or invalid digest on POST /checkpoint/script/approve without approving", func(t *testing.T) {
+		foreignScript := "function interceptRequest(req) return req:path() == '/bad' end\n"
+		projectPath := filepath.Join(t.TempDir(), "nodigest.marasi")
+		repo := openTestRepository(t, projectPath)
+		if _, err := repo.UpdateCheckpointLuaContent(foreignScript); err != nil {
+			repo.Close()
+			t.Fatal(err)
+		}
+		if err := repo.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		lifecycle, proxy, _ := newTestProjectLifecycle(t)
+		if err := lifecycle.Open(context.Background(), projectPath); err != nil {
+			t.Fatal(err)
+		}
+		server := NewServer(proxy, nil, lifecycle, func() {}, "test", "inst", projectPath)
+		t.Cleanup(server.Close)
+
+		validDigest := domain.CheckpointScriptDigest(foreignScript)
+		for _, body := range []string{
+			"",
+			"{}",
+			`{"digest":""}`,
+			`{"digest":"not-a-digest"}`,
+			`{"digest":"` + strings.ToUpper(validDigest) + `"}`,
+			`{"digest":"` + validDigest + `","extra":true}`,
+		} {
+			res := requestControlAPI(server, http.MethodPost, "/checkpoint/script/approve", body)
+			if res.Code != http.StatusBadRequest || !strings.Contains(res.Body.String(), `"invalid_checkpoint_request"`) {
+				t.Fatalf("body %q:\nwanted:\n400 invalid_checkpoint_request\ngot:\n%d %s", body, res.Code, res.Body.String())
+			}
+		}
+
+		if got := proxy.CheckpointRuntime().ScriptStatus(); got != domain.CheckpointScriptStatusUntrusted {
+			t.Fatalf("\nwanted:\n%s\ngot:\n%s", domain.CheckpointScriptStatusUntrusted, got)
+		}
+		trustRes := requestControlAPI(server, http.MethodGet, "/rigs/trust", "")
+		if trustRes.Code != http.StatusOK || !strings.Contains(trustRes.Body.String(), `"checkpoint_scripts":[]`) {
+			t.Fatalf("\nwanted:\nno trusted checkpoint scripts\ngot:\n%d %s", trustRes.Code, trustRes.Body.String())
+		}
+	})
+
+	t.Run("should publish checkpoint.script.updated on script update, enable, revoke, approve, and reset", func(t *testing.T) {
+		server, _, _, _ := newProjectOpenServer(t)
+		subscriber := server.events.subscribe()
+		defer server.events.unsubscribe(subscriber)
+
+		readEvent := func(wantStatus domain.CheckpointScriptStatus, wantEnabled bool, wantDigest string) {
+			t.Helper()
+			select {
+			case evt := <-subscriber.events:
+				if evt.name != "checkpoint.script.updated" {
+					t.Fatalf("\nwanted:\ncheckpoint.script.updated\ngot:\n%s %s", evt.name, string(evt.data))
+				}
+				var payload checkpointScriptPayload
+				if err := json.Unmarshal(evt.data, &payload); err != nil {
+					t.Fatalf("decoding event: %v", err)
+				}
+				if payload.ScriptStatus != wantStatus || payload.Enabled != wantEnabled || payload.Digest != wantDigest {
+					t.Fatalf("\nwanted:\nstatus=%s enabled=%v digest=%s\ngot:\n%+v", wantStatus, wantEnabled, wantDigest, payload)
+				}
+			default:
+				t.Fatalf("\nwanted:\ncheckpoint.script.updated event\ngot:\nnone")
+			}
+		}
+
+		custom := "function interceptRequest(req) return req:path() == '/evt' end\n"
+		customDigest := domain.CheckpointScriptDigest(custom)
+		putBody, _ := json.Marshal(map[string]string{"lua_content": custom})
+		if res := requestControlAPI(server, http.MethodPut, "/checkpoint/script", string(putBody)); res.Code != http.StatusOK {
+			t.Fatalf("PUT /checkpoint/script: %d %s", res.Code, res.Body.String())
+		}
+		readEvent(domain.CheckpointScriptStatusReady, true, customDigest)
+
+		if res := requestControlAPI(server, http.MethodPost, "/checkpoint/enable", `{"enabled":false}`); res.Code != http.StatusOK {
+			t.Fatalf("POST /checkpoint/enable: %d %s", res.Code, res.Body.String())
+		}
+		readEvent(domain.CheckpointScriptStatusReady, false, customDigest)
+
+		if res := requestControlAPI(server, http.MethodDelete, "/rigs/trust/"+customDigest, ""); res.Code != http.StatusOK {
+			t.Fatalf("DELETE /rigs/trust/{digest}: %d %s", res.Code, res.Body.String())
+		}
+		readEvent(domain.CheckpointScriptStatusUntrusted, false, customDigest)
+
+		if res := requestControlAPI(server, http.MethodPost, "/checkpoint/script/approve", fmt.Sprintf(`{"digest":%q}`, customDigest)); res.Code != http.StatusOK {
+			t.Fatalf("POST /checkpoint/script/approve: %d %s", res.Code, res.Body.String())
+		}
+		readEvent(domain.CheckpointScriptStatusReady, false, customDigest)
+
+		if res := requestControlAPI(server, http.MethodPost, "/checkpoint/script/reset", `{}`); res.Code != http.StatusOK {
+			t.Fatalf("POST /checkpoint/script/reset: %d %s", res.Code, res.Body.String())
+		}
+		readEvent(domain.CheckpointScriptStatusReady, false, domain.CheckpointScriptDigest(domain.DefaultCheckpointScript))
+	})
+
+	t.Run("should keep approve and concurrent script replacement atomic", func(t *testing.T) {
+		server, _, _, _ := newProjectOpenServer(t)
+
+		for i := range 20 {
+			reviewedScript := fmt.Sprintf("function interceptRequest(req) return req:path() == '/r%d' end\n", i)
+			replacementScript := fmt.Sprintf("function interceptRequest(req) return req:path() == '/n%d' end\n", i)
+			reviewedDigest := domain.CheckpointScriptDigest(reviewedScript)
+			replacementDigest := domain.CheckpointScriptDigest(replacementScript)
+
+			body, _ := json.Marshal(map[string]string{"lua_content": reviewedScript})
+			if res := requestControlAPI(server, http.MethodPut, "/checkpoint/script", string(body)); res.Code != http.StatusOK {
+				t.Fatalf("seeding script %d: %d %s", i, res.Code, res.Body.String())
+			}
+			if res := requestControlAPI(server, http.MethodDelete, "/rigs/trust/"+reviewedDigest, ""); res.Code != http.StatusOK {
+				t.Fatalf("revoking script %d: %d %s", i, res.Code, res.Body.String())
+			}
+
+			replaceBody, _ := json.Marshal(map[string]string{"lua_content": replacementScript})
+			var approveRes *httptest.ResponseRecorder
+			var wg sync.WaitGroup
+			wg.Go(func() {
+				approveRes = requestControlAPI(server, http.MethodPost, "/checkpoint/script/approve", fmt.Sprintf(`{"digest":%q}`, reviewedDigest))
+			})
+			wg.Go(func() {
+				res := requestControlAPI(server, http.MethodPut, "/checkpoint/script", string(replaceBody))
+				if res.Code != http.StatusOK {
+					t.Errorf("concurrent PUT %d: %d %s", i, res.Code, res.Body.String())
+				}
+			})
+			wg.Wait()
+
+			if approveRes.Code != http.StatusOK && approveRes.Code != http.StatusConflict {
+				t.Fatalf("iteration %d:\nwanted:\n200 or 409\ngot:\n%d %s", i, approveRes.Code, approveRes.Body.String())
+			}
+			// Final active script must always be the replacement script (never the older reviewed one).
+			gotRes := requestControlAPI(server, http.MethodGet, "/checkpoint/script", "")
+			var final checkpointScriptPayload
+			decodeResponse(t, gotRes, &final)
+			if final.Digest != replacementDigest || final.ScriptStatus != domain.CheckpointScriptStatusReady {
+				t.Fatalf("iteration %d:\nwanted:\nready replacement script\ngot:\n%+v", i, final)
+			}
+			// If approve lost the race (409), reviewedDigest must NOT have been trusted.
+			if approveRes.Code == http.StatusConflict {
+				trustRes := requestControlAPI(server, http.MethodGet, "/rigs/trust", "")
+				if strings.Contains(trustRes.Body.String(), reviewedDigest) {
+					t.Fatalf("iteration %d: refused digest %s was unexpectedly trusted: %s", i, reviewedDigest, trustRes.Body.String())
+				}
+			}
 		}
 	})
 }
