@@ -46,6 +46,154 @@ type findingTrafficResponse struct {
 	ID        uuid.UUID `json:"id"`
 }
 
+// findingList is the body of GET /finding.
+type findingList struct {
+	Items []findingSummary `json:"items"`
+}
+
+// findingFullList is the body of GET /finding?full=1.
+type findingFullList struct {
+	Items []findingDetail `json:"items"`
+}
+
+// findingDeletedResponse is the body of DELETE /finding/{id}.
+type findingDeletedResponse struct {
+	ID uuid.UUID `json:"id"`
+}
+
+// findingListOutput is the output of finding_list: a findingList, or a
+// findingFullList with full.
+type findingListOutput struct {
+	Items []findingListItem `json:"items"`
+}
+
+type findingListItem struct {
+	findingSummary
+	CVSSVector    *string            `json:"cvss_vector,omitempty" jsonschema:"only with full"`
+	WriteUp       *string            `json:"writeup,omitempty" jsonschema:"only with full"`
+	TreatmentPlan *string            `json:"treatment_plan,omitempty" jsonschema:"only with full"`
+	Items         []trafficSummary   `json:"items,omitempty" jsonschema:"the linked pairs, oldest first; only with full"`
+	Artifacts     []artifactResponse `json:"artifacts,omitempty" jsonschema:"only with full"`
+}
+
+// findingListInput is the query of GET /finding.
+type findingListInput struct {
+	Full bool `json:"full,omitempty" jsonschema:"return every finding as finding_get does, with its write-up, treatment plan, linked pairs and artifacts"`
+	optionalProjectToken
+}
+
+var _ = declareTool(routeTool[findingListInput, findingListOutput](toolSpec{
+	name:   "finding_list",
+	route:  "GET /finding",
+	effect: toolReads,
+	description: `List findings, the vulnerabilities recorded in the open project's Logbook, newest first. ` +
+		`Each has its title, severity, CVSS score and test case; pass full to get the write-ups, linked pairs and artifacts of all of them in one call. ` +
+		`Check it before finding_create, so the same vulnerability is not filed twice.`,
+}))
+
+// findingCreateInput is the body of POST /finding.
+type findingCreateInput struct {
+	Title         string      `json:"title" jsonschema:"name of the vulnerability; cannot be empty"`
+	Severity      string      `json:"severity,omitempty" enum:"Critical,High,Medium,Low,Informational," jsonschema:"rating of the score: 9.0-10.0 Critical, 7.0-8.9 High, 4.0-6.9 Medium, 0.1-3.9 Low, no score Informational; it is not worked out from cvss_vector"`
+	CVSSVector    string      `json:"cvss_vector,omitempty" jsonschema:"full CVSS 3.1 base vector, as in CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H; the score is worked out from it"`
+	CVSSScore     float64     `json:"cvss_score,omitempty" jsonschema:"leave out: it is worked out from cvss_vector, and one that does not match is refused"`
+	WriteUp       string      `json:"writeup,omitempty" jsonschema:"what the vulnerability is, its impact and how to reproduce it; Markdown in the default report"`
+	TreatmentPlan string      `json:"treatment_plan,omitempty" jsonschema:"how to fix it"`
+	TestCaseID    *uuid.UUID  `json:"test_case_id,omitempty" jsonschema:"test case that found it, from test_case_list; leave out for none"`
+	Requests      []uuid.UUID `json:"requests,omitempty" jsonschema:"ids of the request/response pairs that prove it, from traffic_list"`
+	requiredProjectToken
+}
+
+var _ = declareTool(routeTool[findingCreateInput, findingResponse](toolSpec{
+	name:   "finding_create",
+	route:  "POST /finding",
+	effect: toolChanges,
+	description: `Create a finding: file a vulnerability you confirmed, with severity, CVSS score, write-up and evidence. ` +
+		`Link the request that triggers it and the response that shows it with requests; one unknown pair refuses the whole create. ` +
+		`File it under the test case that found it with test_case_id. Something you only tested, or could not confirm, is a test case: use test_case_create. ` +
+		`Attach screenshots with artifact_upload_to_finding.`,
+}))
+
+// findingGetInput is the path of GET /finding/{id}.
+type findingGetInput struct {
+	ID uuid.UUID `json:"id" jsonschema:"id of the finding, from finding_list"`
+	optionalProjectToken
+}
+
+var _ = declareTool(routeTool[findingGetInput, findingDetail](toolSpec{
+	name:   "finding_get",
+	route:  "GET /finding/{id}",
+	effect: toolReads,
+	description: `Read one finding: its severity, CVSS vector and score, write-up and treatment plan, the linked request/response pairs (items, oldest first) and the metadata of its artifacts. ` +
+		`Pairs come without headers or bodies; read those with traffic_get. A finding is done when items holds every pair that proves it.`,
+}))
+
+// findingUpdateInput is the path and body of POST /finding/{id}.
+type findingUpdateInput struct {
+	ID            uuid.UUID  `json:"id" jsonschema:"id of the finding, from finding_list"`
+	Title         string     `json:"title,omitempty" jsonschema:"new title; cannot be empty; leave out to keep it"`
+	Severity      string     `json:"severity,omitempty" enum:"Critical,High,Medium,Low,Informational," jsonschema:"new severity; an empty one clears it; leave out to keep it, which also holds when cvss_vector changes the score"`
+	CVSSVector    string     `json:"cvss_vector,omitempty" jsonschema:"new CVSS 3.1 base vector; the score is worked out from it; an empty one clears both; leave out to keep them"`
+	CVSSScore     float64    `json:"cvss_score,omitempty" jsonschema:"leave out: it is worked out from cvss_vector, and one that does not match is refused"`
+	WriteUp       string     `json:"writeup,omitempty" jsonschema:"new write-up, replacing the whole old one; an empty one clears it; leave out to keep it"`
+	TreatmentPlan string     `json:"treatment_plan,omitempty" jsonschema:"new treatment plan, replacing the whole old one; an empty one clears it; leave out to keep it"`
+	TestCaseID    *uuid.UUID `json:"test_case_id,omitempty" jsonschema:"test case to file it under; null unlinks it from its test case; leave out to keep it"`
+	requiredProjectToken
+}
+
+var _ = declareTool(routeTool[findingUpdateInput, findingResponse](toolSpec{
+	name:   "finding_update",
+	route:  "POST /finding/{id}",
+	effect: toolDestroys,
+	description: `Update (edit) a finding's title, severity, CVSS vector, write-up, treatment plan or test case. Fields you leave out keep their value. ` +
+		`A field you send replaces the old value, so to add to a write-up, read it with finding_get and send it back whole. ` +
+		`A new cvss_vector does not change severity: send both. Linked pairs change through finding_link and finding_unlink.`,
+}))
+
+// findingDeleteInput is the path of DELETE /finding/{id}.
+type findingDeleteInput struct {
+	ID uuid.UUID `json:"id" jsonschema:"id of the finding, from finding_list"`
+	requiredProjectToken
+}
+
+var _ = declareTool(routeTool[findingDeleteInput, findingDeletedResponse](toolSpec{
+	name:   "finding_delete",
+	route:  "DELETE /finding/{id}",
+	effect: toolDestroys,
+	description: `Delete a finding for good, with its write-up and its artifacts. ` +
+		`Its linked pairs stay in the captured traffic, and its test case stays.`,
+}))
+
+// findingLinkInput is the path and body of POST /finding/{id}/traffic.
+type findingLinkInput struct {
+	ID uuid.UUID `json:"id" jsonschema:"id of the finding, from finding_list"`
+	trafficLinkInput
+	requiredProjectToken
+}
+
+var _ = declareTool(trafficLinkTool[findingLinkInput, findingTrafficResponse](toolSpec{
+	name:   "finding_link",
+	route:  "POST /finding/{id}/traffic",
+	effect: toolChanges,
+	description: `Link a request/response pair to a finding as evidence that proves the vulnerability. In the result, id is the pair's. ` +
+		`A pair can be linked to many findings and test cases, but only once to each: a second time is refused with already_linked. ` +
+		`For a test case use test_case_link, and for a file artifact_upload_to_finding.`,
+}))
+
+// findingUnlinkInput is the path of DELETE /finding/{id}/traffic/{request_id}.
+type findingUnlinkInput struct {
+	ID        uuid.UUID `json:"id" jsonschema:"id of the finding, from finding_list"`
+	RequestID uuid.UUID `json:"request_id" jsonschema:"id of the linked pair, from items in finding_get"`
+	requiredProjectToken
+}
+
+var _ = declareTool(routeTool[findingUnlinkInput, findingTrafficResponse](toolSpec{
+	name:        "finding_unlink",
+	route:       "DELETE /finding/{id}/traffic/{request_id}",
+	effect:      toolDestroys,
+	description: `Unlink a request/response pair from a finding. The pair stays in the captured traffic. In the result, id is the pair's.`,
+}))
+
 func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster) {
 	mux.HandleFunc("GET /finding", func(w http.ResponseWriter, r *http.Request) {
 		repo, err := proxy.GetReportingRepo()
@@ -73,9 +221,7 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 			for _, finding := range findings {
 				items = append(items, findingDetailFromDomain(finding, members[finding.ID]))
 			}
-			writeJSON(w, r, http.StatusOK, struct {
-				Items []findingDetail `json:"items"`
-			}{Items: items})
+			writeJSON(w, r, http.StatusOK, findingFullList{Items: items})
 			return
 		}
 		items := make([]findingSummary, 0, len(findings))
@@ -85,9 +231,7 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 				TestCaseID: finding.TestCaseID, CVSSScore: finding.CVSSScore, CreatedAt: finding.CreatedAt,
 			})
 		}
-		writeJSON(w, r, http.StatusOK, struct {
-			Items []findingSummary `json:"items"`
-		}{Items: items})
+		writeJSON(w, r, http.StatusOK, findingList{Items: items})
 	})
 
 	mux.HandleFunc("POST /finding", func(w http.ResponseWriter, r *http.Request) {
@@ -284,9 +428,7 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 			writeRepositoryError(w, r, err)
 			return
 		}
-		response := struct {
-			ID uuid.UUID `json:"id"`
-		}{ID: id}
+		response := findingDeletedResponse{ID: id}
 		events.publish("finding.deleted", response)
 		writeJSON(w, r, http.StatusOK, response)
 	})

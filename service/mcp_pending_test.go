@@ -34,26 +34,6 @@ var pendingToolRoutes = []string{
 	// Ticket 06: launchpads and launches.
 
 	// Ticket 07: Logbook and reports.
-	"GET /finding",
-	"POST /finding",
-	"DELETE /finding/{id}",
-	"GET /finding/{id}",
-	"POST /finding/{id}",
-	"POST /finding/{id}/traffic",
-	"DELETE /finding/{id}/traffic/{request_id}",
-	"POST /report",
-	"GET /report/template",
-	"POST /report/template",
-	"POST /report/template/restore",
-	"DELETE /report/template/{name}",
-	"GET /test-case",
-	"POST /test-case",
-	"GET /test-case/checklist",
-	"DELETE /test-case/{id}",
-	"GET /test-case/{id}",
-	"POST /test-case/{id}",
-	"POST /test-case/{id}/traffic",
-	"DELETE /test-case/{id}/traffic/{request_id}",
 
 	// Ticket 08: scope, Checkpoint and routing.
 
