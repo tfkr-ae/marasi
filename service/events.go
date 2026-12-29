@@ -110,6 +110,8 @@ type eventBroadcaster struct {
 	mu          sync.Mutex                    // guards every field below
 	subscribers map[*eventSubscriber]struct{} // active event streams
 	closed      bool                          // true after close
+	stopping    chan struct{}                 // closed by endWaits
+	endWaits    func()                        // ends every wait, now and later; safe to call again
 	runID       string                        // first part of every event id
 	seq         uint64                        // seq of the newest published event
 	replay      eventReplay                   // newest published events, shared by all subscribers
@@ -216,7 +218,10 @@ type trafficResponseEvent struct {
 
 // newEventBroadcaster returns an empty broadcaster.
 func newEventBroadcaster() *eventBroadcaster {
+	stopping := make(chan struct{})
 	return &eventBroadcaster{
+		stopping:    stopping,
+		endWaits:    sync.OnceFunc(func() { close(stopping) }),
 		subscribers: make(map[*eventSubscriber]struct{}),
 		runID:       processRunID,
 		now:         time.Now,

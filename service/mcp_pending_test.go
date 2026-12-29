@@ -261,5 +261,4 @@ var pendingToolRoutes = []string{
 	"/project/rename",
 
 	// Ticket 14: events.
-	"/events",
 }
