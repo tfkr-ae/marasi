@@ -451,6 +451,213 @@ var _ = declareTool(routeTool[trafficGetInput, trafficDetail](toolSpec{
 		`response.status_code is -1 while there is no response. A streamed pair, such as a gRPC call, keeps its messages apart from the raw body, so streamed is not null and the body is empty.`,
 }))
 
+// trafficCountInput is the query of GET /traffic/count.
+type trafficCountInput struct {
+	Query     string   `json:"q,omitempty" jsonschema:"AIP-160 query, as traffic_list takes it; leave out for all traffic"`
+	Exclude   []string `json:"exclude,omitempty" jsonschema:"content types to leave out, each exact (text/html) or a whole major type (image/*)"`
+	AsOf      string   `json:"as_of,omitempty" jsonschema:"count only pairs with an id at or below this one, such as a traffic_list page's as_of"`
+	After     string   `json:"after,omitempty" jsonschema:"count only pairs with an id above this one; pass a page's as_of to count what was captured since"`
+	MatchedIn []string `json:"matched_in,omitempty" jsonschema:"up to 10 groups to count apart, each one or more sources joined with commas, such as 'request_head,request_body'. Sources: finding, metadata, note, request_body, request_head, response_body, response_head, stream_message, test_case, websocket_message"`
+	optionalProjectToken
+}
+
+var _ = declareTool(routeTool[trafficCountInput, trafficCount](toolSpec{
+	name:   "traffic_count",
+	route:  "GET /traffic/count",
+	effect: toolReads,
+	description: `Count captured traffic: how many request/response pairs match a query, without listing them. ` +
+		`The count is exact up to 100,000; above that capped is true. While index.complete is false, text conditions can miss pairs, so 0 proves nothing. ` +
+		`With matched_in, the result also counts the pairs whose match was in each group of sources, such as the request or the response; it is missing when the query has no condition that searches text. ` +
+		`For totals per status code use traffic_count_by_field, per endpoint traffic_count_by_path, and per content type traffic_types.`,
+}))
+
+// trafficFieldCountInput is the query of GET /traffic/count/by-field.
+type trafficFieldCountInput struct {
+	Field   string   `json:"field" enum:"grpc_status,length,status_code" jsonschema:"field to count by: grpc_status, length or status_code"`
+	Query   string   `json:"q,omitempty" jsonschema:"AIP-160 query, as traffic_list takes it; leave out for all traffic"`
+	Exclude []string `json:"exclude,omitempty" jsonschema:"content types to leave out, each exact (text/html) or a whole major type (image/*)"`
+	AsOf    string   `json:"as_of,omitempty" jsonschema:"count only pairs with an id at or below this one; pass back the as_of of an earlier result to count the same pairs again"`
+	optionalProjectToken
+}
+
+var _ = declareTool(routeTool[trafficFieldCountInput, trafficFieldCounts](toolSpec{
+	name:   "traffic_count_by_field",
+	route:  "GET /traffic/count/by-field",
+	effect: toolReads,
+	description: `Count traffic per status code, response length or gRPC status: every value with its number of pairs, most first, with no cap. ` +
+		`Use it to spot the odd response out, for example in an Armory run with q metadata.armory_run_id = "<run id>". ` +
+		`Values are text. The value "" counts pairs with none, such as one with no response, or one that is not gRPC under grpc_status.`,
+}))
+
+// trafficPathCountInput is the query of GET /traffic/count/by-path.
+type trafficPathCountInput struct {
+	Query   string   `json:"q,omitempty" jsonschema:"AIP-160 query, as traffic_list takes it; leave out for all traffic"`
+	Exclude []string `json:"exclude,omitempty" jsonschema:"content types to leave out, each exact (text/html) or a whole major type (image/*)"`
+	AsOf    string   `json:"as_of,omitempty" jsonschema:"count only pairs with an id at or below this one; pass back the as_of of an earlier result to count the same pairs again"`
+	optionalProjectToken
+}
+
+var _ = declareTool(routeTool[trafficPathCountInput, trafficPathCounts](toolSpec{
+	name:   "traffic_count_by_path",
+	route:  "GET /traffic/count/by-path",
+	effect: toolReads,
+	description: `Count traffic per endpoint: every origin (scheme://host) and path, without its query string, with its number of pairs, most first. ` +
+		`Use it to list the endpoints or gRPC methods that were called. It returns every path with no paging, so narrow it with q on a large project. ` +
+		`Paths are kept as sent, so /users/1 and /users/2 count apart; traffic_sitemap groups such ids together.`,
+}))
+
+// trafficTypesInput is the input of the tool for GET /traffic/content-types.
+type trafficTypesInput struct {
+	optionalProjectToken
+}
+
+var _ = declareTool(routeTool[trafficTypesInput, contentTypeCounts](toolSpec{
+	name:   "traffic_types",
+	route:  "GET /traffic/content-types",
+	effect: toolReads,
+	description: `List the content types of captured responses, such as application/json, with the number of pairs of each, most first. ` +
+		`Use it to choose what to pass as exclude to traffic_list, such as image/*. The type "" counts pairs with none, such as one with no response.`,
+}))
+
+// trafficSitemapInput is the query of GET /traffic/sitemap.
+type trafficSitemapInput struct {
+	Node    string   `json:"node,omitempty" jsonschema:"name of the node whose children to list, exactly as an earlier result gave it, such as 'https://api.example.com/users/{int}'; leave out for the origins"`
+	Query   string   `json:"q,omitempty" jsonschema:"count only the pairs that match this AIP-160 query, as traffic_list takes it; needs as_of. An empty query matches every pair"`
+	AsOf    string   `json:"as_of,omitempty" jsonschema:"count only pairs with an id at or below this one, such as a traffic_list page's as_of; only with q"`
+	Exclude []string `json:"exclude,omitempty" jsonschema:"content types to leave out of the counts, each exact (text/html) or a whole major type (image/*)"`
+	Limit   int      `json:"limit,omitempty" jsonschema:"children per page, 1 to 500; default 100"`
+	Cursor  string   `json:"cursor,omitempty" jsonschema:"next_cursor of the previous page, with the same other inputs"`
+	optionalProjectToken
+}
+
+var _ = declareTool(routeTool[trafficSitemapInput, sitemapPage](toolSpec{
+	name:   "traffic_sitemap",
+	route:  "GET /traffic/sitemap",
+	effect: toolReads,
+	description: `Browse the sitemap of captured traffic, the tree of origins and paths that were visited: list one node's children, most pairs first. ` +
+		`Use it to map an application's endpoints. Without node it lists the origins, such as https://api.example.com; pass a child's name back as node to go deeper. ` +
+		`Path segments that are numbers, UUIDs or hashes are grouped as {int}, {uuid} and {hash}. ` +
+		`pairs and errors count the whole subtree, errors being 5xx responses. bad_request usually means q without as_of, or as_of without q. ` +
+		`To read several nodes at once, use traffic_sitemap_levels. While sitemap.complete is false, older pairs can be missing.`,
+}))
+
+// sitemapSelectionInput is the selection of a sitemap levels read as a tool
+// takes it.
+type sitemapSelectionInput struct {
+	Query     string    `json:"query,omitempty" jsonschema:"AIP-160 query, as traffic_list takes it; empty matches every pair"`
+	Exclusion []string  `json:"exclusion,omitempty" jsonschema:"content types to leave out of the matching counts, each exact (text/html) or a whole major type (image/*)"`
+	AsOf      uuid.UUID `json:"as_of" jsonschema:"match only pairs with an id at or below this one, such as a traffic_list page's as_of"`
+}
+
+// trafficSitemapLevelsInput is the body of POST /traffic/sitemap/levels. Its
+// fields are those of sitemapLevelsRequest.
+type trafficSitemapLevelsInput struct {
+	Nodes     []string               `json:"nodes" jsonschema:"1 to 64 names of nodes whose children to list, as an earlier result gave them; an empty string is the list of origins"`
+	Scope     string                 `json:"scope,omitempty" enum:"all,matching" jsonschema:"all (default) lists every child; matching lists only children with pairs that selection matches, and needs selection"`
+	Selection *sitemapSelectionInput `json:"selection,omitempty" jsonschema:"query whose matching pairs to count beside all traffic, in matching and matching_errors"`
+	Exclusion []string               `json:"exclusion,omitempty" jsonschema:"content types to leave out of the all-traffic counts, pairs and errors"`
+	Cursors   map[string]string      `json:"cursors,omitempty" jsonschema:"next_cursor of each level to continue, by node name; keep the same scope"`
+	Limit     *int                   `json:"limit,omitempty" jsonschema:"children per level, 1 to 500; default 100"`
+	optionalProjectToken
+}
+
+var _ = declareTool(routeTool[trafficSitemapLevelsInput, sitemapLevelsPage](toolSpec{
+	name:   "traffic_sitemap_levels",
+	route:  "POST /traffic/sitemap/levels",
+	effect: toolReads,
+	description: `Read several levels of the sitemap in one call: the children of each node in nodes, with counts over all traffic and, with a selection, over the pairs that match a query. ` +
+		`Use it instead of repeating traffic_sitemap, or to see which endpoints are in scope: in_scope judges the node's own URL under the scope as it is now, taking a placeholder such as {int} as literal text. ` +
+		`Levels come back in the order of nodes. A node that does not exist has missing true and is not an error. matching and matching_errors are null without a selection.`,
+}))
+
+// trafficValidateInput is the query of GET /traffic/query.
+type trafficValidateInput struct {
+	Query   string   `json:"q,omitempty" jsonschema:"AIP-160 query to check"`
+	Scope   string   `json:"scope,omitempty" enum:"traffic,websocket_message,stream_message" jsonschema:"what the query searches: traffic (default) for traffic_list, websocket_message for websocket_messages, stream_message for stream_messages"`
+	Exclude []string `json:"exclude,omitempty" jsonschema:"content types to check, as traffic_list takes them; scope traffic only"`
+	OrderBy string   `json:"order_by,omitempty" jsonschema:"sort to check, as traffic_list takes it; scope traffic only"`
+}
+
+var _ = declareTool(routeTool[trafficValidateInput, struct{}](toolSpec{
+	name:   "traffic_validate",
+	route:  "GET /traffic/query",
+	effect: toolReads,
+	description: `Check (validate) a search query for traffic, WebSocket messages or stream messages without running it. ` +
+		`A valid query returns an empty object. An invalid one fails with invalid_query, a message, and the position of the problem in q, counted from 1. ` +
+		`Use it before a bulk change by query. It checks the syntax and field names, not whether anything matches, and needs no open project.`,
+}))
+
+// trafficRequestInput is the path and query of GET /traffic/{id}/request/joined.
+type trafficRequestInput struct {
+	ID   uuid.UUID `json:"id" jsonschema:"id of the pair, from traffic_list"`
+	Form string    `json:"form,omitempty" enum:"named,protoscope" jsonschema:"write a gRPC, gRPC-Web or Connect request as an editable message-form body: named has field names where a protobuf schema matches the method and field numbers otherwise, protoscope always has field numbers; leave out for the bytes as sent"`
+	optionalProjectToken
+}
+
+var _ = declareTool(routeTool[trafficRequestInput, joinedRequest](toolSpec{
+	name:   "traffic_request",
+	route:  "GET /traffic/{id}/request/joined",
+	effect: toolReads,
+	description: `Get a captured request ready to replay with launchpad_launch, above all a streamed one such as a gRPC call, whose body traffic_get shows as empty. ` +
+		`raw is base64 of the whole request, with the pair's request messages joined into the body in their envelopes; any other pair's request comes back as stored. ` +
+		"messages is how many were joined, and omitted how many were left out because they were dropped, too large, cut short or not decoded.\n" +
+		`To edit protobuf messages, pass form: each message is then text under a separator line. Decode raw, edit it, encode it again, and launch it with the framing this returns, which rebuilds every envelope and length. ` +
+		`No framing in the result means the request has no message form, so launch it without one. ` +
+		`stream_request_open means the client is still sending; try again once the request ends.`,
+}))
+
+// trafficResponseJoinedInput is the path of GET /traffic/{id}/response/joined.
+type trafficResponseJoinedInput struct {
+	ID uuid.UUID `json:"id" jsonschema:"id of the pair, from traffic_list"`
+	saveToInput
+	optionalProjectToken
+}
+
+var _ = declareTool(downloadTool[trafficResponseJoinedInput](toolSpec{
+	name:  "traffic_response_joined",
+	route: "GET /traffic/{id}/response/joined",
+	description: `Get a whole server-sent event (SSE, text/event-stream) response as one file: the response head, then every event that reached the client, in order. ` +
+		`Use it to read or keep a finished event stream, such as a streamed chat answer, whose body traffic_get shows as empty. Use save_to for a long stream. To search or page through single events, use stream_messages.` + "\n" +
+		`The file can be cut off without an error: if reading the stored events fails partway, it ends early and still looks complete. When completeness matters, compare its last events with the last page of stream_messages. ` +
+		`Events that were dropped, too large, cut short or not decoded are left out. ` +
+		`stream_response_open means the stream has not ended, and response_not_sse that the pair has no event stream.`,
+}, "response.http"))
+
+// trafficMetadata is the body of GET and PUT /traffic/{id}/metadata: the
+// pair's metadata, a free-form object.
+type trafficMetadata map[string]any
+
+// trafficMetadataGetInput is the path of GET /traffic/{id}/metadata.
+type trafficMetadataGetInput struct {
+	ID uuid.UUID `json:"id" jsonschema:"id of the pair, from traffic_list"`
+	optionalProjectToken
+}
+
+var _ = declareTool(routeTool[trafficMetadataGetInput, trafficMetadata](toolSpec{
+	name:   "traffic_metadata_get",
+	route:  "GET /traffic/{id}/metadata",
+	effect: toolReads,
+	description: `Read the metadata of a captured pair: the free-form JSON object that Marasi, rigs and clients keep on it, such as launch status or Armory run id. ` +
+		`The result is the object itself. traffic_list and traffic_get return it too, so use this to read it again before traffic_metadata_update.`,
+}))
+
+// trafficMetadataUpdateInput is the path and body of PUT /traffic/{id}/metadata.
+type trafficMetadataUpdateInput struct {
+	ID       uuid.UUID      `json:"id" jsonschema:"id of the pair, from traffic_list"`
+	Metadata map[string]any `json:"metadata" in:"whole-body" jsonschema:"the whole new metadata object; any key it leaves out is removed"`
+	requiredProjectToken
+}
+
+var _ = declareTool(routeTool[trafficMetadataUpdateInput, trafficMetadata](toolSpec{
+	name:   "traffic_metadata_update",
+	route:  "PUT /traffic/{id}/metadata",
+	effect: toolDestroys,
+	description: `Replace all metadata of a captured pair, and return what was stored. ` +
+		`It does not merge: read the object with traffic_metadata_get, change it, and send all of it back, or keys that Marasi wrote, such as launch, are lost. ` +
+		`To set or remove one key and keep the rest, use traffic_bulk_metadata, for a single pair too. ` +
+		`has_note is set by Marasi, whatever you send. For a remark in your own words, use notes_set.`,
+}))
+
 // addTrafficRoutes registers traffic and metadata control routes.
 func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster) {
 	mux.HandleFunc("GET /traffic", func(w http.ResponseWriter, r *http.Request) {

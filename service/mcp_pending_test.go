@@ -7,27 +7,6 @@ var pendingToolRoutes = []string{
 	// Ticket 03: artifacts and document attachments.
 
 	// Ticket 04: traffic and notes.
-	"GET /notes",
-	"DELETE /notes/{id}",
-	"GET /notes/{id}",
-	"PUT /notes/{id}",
-	"POST /traffic/bulk/delete",
-	"POST /traffic/bulk/highlight",
-	"POST /traffic/bulk/link",
-	"POST /traffic/bulk/metadata",
-	"POST /traffic/bulk/note",
-	"POST /traffic/bulk/unlink",
-	"GET /traffic/content-types",
-	"GET /traffic/count",
-	"GET /traffic/count/by-field",
-	"GET /traffic/count/by-path",
-	"GET /traffic/query",
-	"GET /traffic/sitemap",
-	"POST /traffic/sitemap/levels",
-	"GET /traffic/{id}/metadata",
-	"PUT /traffic/{id}/metadata",
-	"GET /traffic/{id}/request/joined",
-	"GET /traffic/{id}/response/joined",
 
 	// Ticket 05: streams, WebSockets and protobuf schemas.
 
