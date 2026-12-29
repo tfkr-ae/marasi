@@ -17,6 +17,7 @@ import (
 
 	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/domain"
+	"github.com/tfkr-ae/marasi/skills"
 )
 
 // mcpProbePath serves the tools a test declares, so it never adds to the
@@ -127,6 +128,9 @@ func TestMCPProtocol(t *testing.T) {
 				network + mcpPath:         {Transport: bearerTransport{password}},
 			} {
 				client := connectMCP(t, endpoint, httpClient, version, tools)
+				if got := client.session.InitializeResult().Instructions; got != skills.ServerInstructions {
+					t.Fatalf("\nwanted:\nthe server instructions with %s at %s\ngot:\n%q", version, endpoint, got)
+				}
 				list, err := client.session.ListTools(context.Background(), nil)
 				if err != nil {
 					t.Fatalf("listing tools with %s at %s: %v", version, endpoint, err)
@@ -152,11 +156,8 @@ func TestMCPProtocol(t *testing.T) {
 				upfront = append(upfront, tool.Name)
 			}
 		}
-		// guide joins these with its own ticket.
-		for _, name := range []string{"service_status", "traffic_get", "traffic_list"} {
-			if !slices.Contains(upfront, name) {
-				t.Fatalf("\nwanted:\n%s loaded upfront\ngot:\n%v", name, upfront)
-			}
+		if want := []string{"guide", "service_status", "traffic_get", "traffic_list"}; !slices.Equal(upfront, want) {
+			t.Fatalf("\nwanted:\n%v loaded upfront\ngot:\n%v", want, upfront)
 		}
 	})
 }

@@ -68,18 +68,25 @@ marasi --config-dir "$CONFIG_DIR" --instance "$INSTANCE" chrome start --cdp --js
 
 Pass `cdp.http` to Playwright's `chromium.connectOverCDP` or Puppeteer's `connect({ browserURL })`, or `cdp.ws` to a raw CDP client. Run the same command again whenever you need the endpoint. `reused: true` means the Chrome profile was already running and can carry another session's tabs and cookies. `chrome_running_without_cdp` means the profile is open without CDP: ask the user to close it, or start another profile with `--profile`.
 
-To show the user how a captured response renders, give them `http://marasi/view/$REQUEST_UUID` to open in a browser that uses the proxy listener. It takes the pair's UUID, not its number, and serves the stored response once, without reaching the origin; everything the page then loads goes to the live site. It can replace the browser's cookies with the stored `Set-Cookie`.
+<!-- shared: browser-view -->
+To show the user how a captured response renders, give them `http://marasi/view/REQUEST_UUID` to open in a browser that uses the proxy listener. It takes the pair's UUID, not its number, and serves the stored response once, without reaching the origin; everything the page then loads goes to the live site. It can replace the browser's cookies with the stored `Set-Cookie`.
+<!-- /shared -->
 
 ## Read traffic
 
 `traffic list` returns the newest page, oldest first within it, so the newest pair is the last row. For older pages, pass `next_cursor` with `--cursor` and the first page's `as_of` with `--as-of`, keeping the same `-q` and `--order-by`. Each pair has a UUID `id` and a `number`, its `#` in capture order.
 
-In JSON, `request.raw` and `response.raw` are base64: decode them before reading or editing. A pair carried over HTTP/2 is stored as text: a request line `GET /path HTTP/2`, then pseudo-header lines such as `:authority: example.com`, then the fields; read it as HTTP/1 by skipping lines that start with `:`. A streamed pair, such as a gRPC call, has empty bodies and keeps its messages separately (see `marasi skill streams`).
+In JSON, `request.raw` and `response.raw` are base64: decode them before reading or editing. A streamed pair, such as a gRPC call, has empty bodies and keeps its messages separately (see `marasi skill streams`).
+
+<!-- shared: http2-text -->
+A pair carried over HTTP/2 is stored as text: a request line `GET /path HTTP/2`, then pseudo-header lines such as `:authority: example.com`, then the fields; read it as HTTP/1 by skipping lines that start with `:`.
+<!-- /shared -->
 
 ## Search traffic
 
 `traffic list -q` takes an AIP-160 query; `traffic list --help` lists every field and the operators it takes. The traps:
 
+<!-- shared: query-traps -->
 - **Contains:** header and body text, notes, metadata and messages use `:`, ignoring case, with at least 3 characters. Bare text searches heads, bodies, notes, metadata, messages, and linked findings and test cases.
 - **Exact:** `host`, `scheme`, `path` and `content_type` use `=` or `!=` with exact case; a `*` at either end is a wildcard.
 - **Quoting:** quote strings and UUIDs, and timestamps as RFC 3339. Leave numbers and booleans bare: `metadata.<key>` is type-strict.
@@ -87,16 +94,21 @@ In JSON, `request.raw` and `response.raw` are base64: decode them before reading
 - **Links:** `launchpad = "<id>"`, `finding = "<id>"` and `test_case = "<id>"` match linked pairs, and `:*` matches pairs linked to any. Prefer `launchpad` over `metadata.launchpad_id`, which misses linked captured traffic.
 - **Regex:** `regex(field, "pattern")` uses Go RE2, unanchored and case-sensitive unless it starts with `(?i)`. Write each backslash twice (`"\\d"`). On text fields (`request_body`, `response_head`, `note` and the like) the pattern needs a literal of 3 characters in a row. Anchor `regex(status_code, "^5\\d\\d$")`, or `"4"` also matches 204.
 - **Absence:** while `index.complete` is `false`, text searches can miss older traffic. Only the first 256 KB of each body is searched; `index_cut` marks a pair whose body was cut. In either case an empty result proves nothing: read the pair yourself.
+<!-- /shared -->
 
-```sh
--q 'status_code >= 500 AND host = "*.example.com"'
--q 'method = "POST" AND (path = "/api/*" OR path = "/graphql")'
--q 'response_body:"password" OR response_head:"set-cookie"'
--q 'launchpad:* AND NOT finding:*'
--q 'finding.severity = "high" AND finding.cvss_score >= 7.0'
--q 'regex(path, "^/v\\d+/users/\\d+$")'
--q 'regex(response_body, "card=\\d{16}")'
+Put `-q` values such as these in single quotes:
+
+<!-- shared: query-examples -->
 ```
+status_code >= 500 AND host = "*.example.com"
+method = "POST" AND (path = "/api/*" OR path = "/graphql")
+response_body:"password" OR response_head:"set-cookie"
+launchpad:* AND NOT finding:*
+finding.severity = "high" AND finding.cvss_score >= 7.0
+regex(path, "^/v\\d+/users/\\d+$")
+regex(response_body, "card=\\d{16}")
+```
+<!-- /shared -->
 
 `traffic validate` checks a query without running it. For a query with a content condition, each JSON item carries `matched_in`, naming the sources that matched.
 
@@ -104,10 +116,14 @@ In JSON, `request.raw` and `response.raw` are base64: decode them before reading
 
 The GUI's **Logbook** is the project's test cases and findings shown together. It has no command of its own: "add it to the Logbook" means `test-case` or `finding`.
 
-- A **test case** records one thing you tested: title, category, description, tags, and in `--note` what you did and saw. `test-case checklist` lists predefined ones to start from.
-- A **finding** records a vulnerability you confirmed. File it under the test case that found it with `--test-case`.
-- **Evidence** is the pairs that show it: the request that triggers the behaviour and the response that shows it. Link them as you create the record with `--request`, repeated for each pair, or later with `test-case link` and `finding link`.
+<!-- shared: records -->
+- A **test case** records one thing you tested, with what you did and saw.
+- A **finding** records a vulnerability you confirmed. File it under the test case that found it.
+- **Evidence** is the pairs that show it: the request that triggers the behaviour and the response that shows it. Link them to the record.
 - A **launchpad** is a workbench for editing and resending requests. Group the pairs you are replaying in one. Record what you tested and found in test cases and findings, and link the launched pairs that prove it.
+<!-- /shared -->
+
+Put what you did and saw in `--note`. `test-case checklist` lists predefined test cases to start from. File a finding under its test case with `--test-case`. Link evidence as you create the record with `--request`, repeated for each pair, or later with `test-case link` and `finding link`.
 
 Score a finding with the full CVSS 3.1 base vector, prefix included, and let Marasi work out the score. Set `--severity` to the score's rating: 0.1–3.9 Low, 4.0–6.9 Medium, 7.0–8.9 High, 9.0–10.0 Critical, and Informational for no score.
 
@@ -167,13 +183,23 @@ Read the group's `--help`, then the subcommand's.
 
 A rig (also called an extension) is a Lua package (`.marasi-rig`) installed into the open project. None of a rig's code runs until it is approved.
 
-Clients and Workshop can also read an installed rig's source files regardless of status (`GET /rigs/{id}/files`), install or replace a rig from a JSON `files` payload (`POST /rigs`), and export an installed rig as a `.marasi-rig` archive (`GET /rigs/{id}/archive`). For building Rig interfaces (HTML/Svelte UIs) in Marasi App, read the `marasi-rig-ui` skill in `tfkr-ae/marasi-app` at `skills/marasi-rig-ui/`.
+Clients and Workshop can also read an installed rig's source files regardless of status (`GET /rigs/{id}/files`), install or replace a rig from a JSON `files` payload (`POST /rigs`), and export an installed rig as a `.marasi-rig` archive (`GET /rigs/{id}/archive`).
 
-**Installed for the user** (`rig install`, a one-off `rig push`, `rig update`, or a project someone shared): leave the approval to the user, unless they said otherwise. `rig approve` grants every permission at once and asks for no confirmation. Show them the permissions and settings from `rig get RIG --json`, then give them the `approve` command to run.
+<!-- shared: rig-interfaces -->
+For building Rig interfaces (HTML/Svelte UIs) in Marasi App, read the `marasi-rig-ui` skill in `tfkr-ae/marasi-app` at `skills/marasi-rig-ui/`.
+<!-- /shared -->
+
+<!-- shared: rig-approval -->
+**Not written by you** (installed or updated for the user, or in a project someone shared): leave the approval to the user, unless they said otherwise. Approving grants every permission at once and asks for no confirmation, so first show them the rig's permissions and settings.
+<!-- /shared -->
+
+`rig get RIG --json` holds both. Then give them the `rig approve` command to run. A one-off `rig push` also waits for it.
 
 **Written by you**, develop it in a folder:
 
+<!-- shared: rig-files -->
 1. Write `manifest.json` and any of `hooks.lua`, `routes.lua` and `lib/`. Packing generates `index.json`. A complete example to copy is `examples/rigs/auto-highlighter` in the `tfkr-ae/marasi` repository.
+<!-- /shared -->
 2. Run `rig push DIR --watch` in the background. Starting it approves every save, with any permission it adds, so keep only code you have read in the folder.
 3. After each save, read the watch's output until it reports that save. `pushed as` means the new version is in the project; an error means the previous one is still there. Then exercise the change with `rig call`, `rig run` or proxied traffic, and read `rig logs`.
 4. Interrupt the watch when the rig works. It also ends by itself when the open project changes: open the right project before you start it again.
@@ -187,11 +213,15 @@ marasi rig api traffic
 marasi rig api req
 ```
 
+<!-- shared: lua-calls -->
 - Call library functions and object methods with `:`, as in `marasi.strings:upper(s)` and `request:method()`. A call with `.` passes the wrong arguments.
 - The sandbox has no `string`, `io` or `os`; use `marasi.strings`, `marasi.regex`, and the other `marasi.*` libraries.
-- `hooks.lua` returns a table with any of `request`, `response`, `ws_message`, and `stream_message` (requires `hooks:read` to observe/annotate or `hooks:write` to mutate/drop/skip). `routes.lua` returns named JSON-in/JSON-out handlers invoked via `rig call`. Declare configuration the researcher chooses as `settings` in the manifest, which Lua can only read (`marasi:settings()`). Store the rig's own data in project `document`s (`marasi:documents()` in `routes.lua`).
-- A Lua error in a hook is logged to `rig logs` and the item continues. A timed-out or interrupted hook fails open under `hooks:read` and drops the item under `hooks:write`.
-- Scope rules a rig adds with `marasi:scope():add_rule{…}` (requires `scope:write`) belong to it: `scope rule update` can only enable or disable them, `scope rule remove` is refused, and `rig remove` deletes them.
+<!-- /shared -->
+<!-- shared: rig-hooks -->
+- `hooks.lua` returns a table with any of `request`, `response`, `ws_message`, and `stream_message` (requires `hooks:read` to observe/annotate or `hooks:write` to mutate/drop/skip). `routes.lua` returns named JSON-in/JSON-out handlers, the rig's routes. Declare configuration the researcher chooses as `settings` in the manifest, which Lua can only read (`marasi:settings()`). Store the rig's own data in project `document`s (`marasi:documents()` in `routes.lua`).
+- A Lua error in a hook is written to the rig's log and the item continues. A timed-out or interrupted hook fails open under `hooks:read` and drops the item under `hooks:write`.
+- Scope rules a rig adds with `marasi:scope():add_rule{…}` (requires `scope:write`) belong to it: you can enable or disable them, but not change or remove them, and removing the rig deletes them.
+<!-- /shared -->
 
 ## Workshop
 
@@ -200,16 +230,22 @@ Use `workshop` for ad-hoc Bench scripts and live Bench hooks without packaging a
 - `workshop run` executes a Lua file, stdin (`-`), or saved `--snippet` in a fresh Routes-like VM with full project and network access (30 s default deadline) and records it in bounded Run History (`workshop history runs`).
 - `workshop hook attach` mounts one live Bench hook (`{ request, response, ws_message, stream_message }`) with full `hooks:write` and `network` capabilities; it stays active on the service instance across client disconnects until `workshop hook detach`, project switch, or restart, and saved hooks auto-reattach on trusted project reopen.
 - `workshop snippet` manages saved `script` and `hook` snippets in the open project or (`--library`) the machine-local library, and `workshop history hooks` reads persisted Hook History.
-- **Shared projects:** if `workshop hook status` reports `untrusted_pending`, the project carries a Bench hook from another machine and zero Lua has run — never silently trust and attach it unless the user explicitly asks you to.
+<!-- shared: untrusted-hook -->
+- **Shared projects:** when the hook's status is `untrusted_pending`, the project carries a Bench hook from another machine and zero Lua has run — never silently trust and attach it unless the user explicitly asks you to.
+<!-- /shared -->
 
 ## Verify and finish
 
 After each change, read the affected record or status. After an Armory run, inspect its traffic. After a report export or artifact download, inspect the output file. Report the instance, project, relevant ids and output paths, or the failed command and its error.
 
-Then clean up what this session started: stop event subscribers, cancel detached launches you no longer need, close launch connections you opened, detach any Bench hook you attached (`workshop hook detach`), resolve held Checkpoint items, and restore interception settings you changed. Stop only a service this session started:
+<!-- shared: clean-up -->
+Then clean up what this session started: cancel pending launches you no longer need, close launch connections you opened, detach any Bench hook you attached, resolve held Checkpoint items, and restore interception settings you changed. Keep projects and exported evidence.
+<!-- /shared -->
+
+Stop event subscribers too, and stop only a service this session started:
 
 ```sh
 marasi --config-dir "$CONFIG_DIR" --instance "$INSTANCE" service stop --json
 ```
 
-Keep project databases and exported evidence. Remove only temporary files this session created.
+Remove only temporary files this session created.

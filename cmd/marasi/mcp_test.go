@@ -16,6 +16,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/tfkr-ae/marasi/skills"
 )
 
 // mcpVersions are the protocol generations agents speak: one with no
@@ -118,6 +120,9 @@ func TestMCPBridge(t *testing.T) {
 		for _, route := range routes {
 			t.Run("should list and call tools for a "+version+" client over "+route.name, func(t *testing.T) {
 				session := connectBridge(t, version, binary, route.env, route.args...)
+				if got := session.InitializeResult().Instructions; got != skills.ServerInstructions {
+					t.Fatalf("\nwanted:\nthe server instructions\ngot:\n%q", got)
+				}
 				if names := bridgeToolNames(t, session); !slices.Contains(names, "service_status") {
 					t.Fatalf("\nwanted:\nservice_status listed\ngot:\n%v", names)
 				}

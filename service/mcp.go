@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/tfkr-ae/marasi/skills"
 )
 
 // mcpPath is where the control listener serves MCP.
@@ -33,6 +35,7 @@ type mcpExchangeKey struct{}
 func newMCPServer(version string, tools []*mcpTool, handler func(*mcpTool) mcp.ToolHandler) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: "marasi", Title: "Marasi", Version: version}, &mcp.ServerOptions{
 		Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}},
+		Instructions: skills.ServerInstructions,
 	})
 	for _, tool := range tools {
 		server.AddTool(tool.published, handler(tool))
