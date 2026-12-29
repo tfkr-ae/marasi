@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -215,6 +217,93 @@ func mcpToolHandler(call mcp.ToolHandler) http.HandlerFunc {
 	return handler.ServeHTTP
 }
 
+// receiveWithin returns what channel receives, and fails after 30 seconds.
+func receiveWithin[T any](t *testing.T, channel <-chan T, what string) T {
+	t.Helper()
+	select {
+	case value := <-channel:
+		return value
+	case <-time.After(30 * time.Second):
+		t.Fatalf("\nwanted:\n%s\ngot:\nnothing in 30s", what)
+	}
+	panic("unreachable")
+}
+
+// waitRelay passes TCP connections on to an instance and watches the one that
+// carries an events_wait.
+type waitRelay struct {
+	url   string
+	sent  chan struct{} // the call has gone to the instance
+	ended chan struct{} // the instance closed the call's connection
+}
+
+// startWaitRelay relays to the instance at address. When the client closes
+// its side, the relay closes only that half, and the instance closes the
+// other once its handler has returned. That shows from outside that a wait
+// has ended.
+func startWaitRelay(t *testing.T, address string) *waitRelay {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := &waitRelay{url: "http://" + listener.Addr().String(), sent: make(chan struct{}, 1), ended: make(chan struct{}, 1)}
+	ctx, stop := context.WithCancel(context.Background())
+	var connections sync.WaitGroup
+	t.Cleanup(func() {
+		stop()
+		_ = listener.Close()
+		connections.Wait()
+	})
+	pass := func(client net.Conn) {
+		defer client.Close()
+		instance, err := net.Dial("tcp", address)
+		if err != nil {
+			return // the client sees its connection close
+		}
+		defer instance.Close()
+		defer context.AfterFunc(ctx, func() { client.Close(); instance.Close() })()
+		waits := make(chan bool, 1)
+		go func() {
+			var seen []byte
+			found := false
+			buffer := make([]byte, 32<<10)
+			for {
+				n, err := client.Read(buffer)
+				if n > 0 {
+					if _, err := instance.Write(buffer[:n]); err != nil {
+						break
+					}
+					if seen = append(seen, buffer[:n]...); !found && bytes.Contains(seen, []byte(`"name":"events_wait"`)) {
+						found = true
+						relay.sent <- struct{}{}
+					}
+				}
+				if err != nil {
+					break
+				}
+			}
+			waits <- found
+			_ = instance.(*net.TCPConn).CloseWrite()
+		}()
+		_, _ = io.Copy(client, instance)
+		client.Close()
+		if <-waits && ctx.Err() == nil {
+			relay.ended <- struct{}{}
+		}
+	}
+	connections.Go(func() {
+		for {
+			client, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			connections.Go(func() { pass(client) })
+		}
+	})
+	return relay
+}
+
 func TestMCPBridgeForwarding(t *testing.T) {
 	t.Parallel()
 
@@ -257,6 +346,47 @@ func TestMCPBridgeForwarding(t *testing.T) {
 			}
 			if err := <-done; !errors.Is(err, context.Canceled) {
 				t.Fatalf("\nwanted:\n%v\ngot:\n%v", context.Canceled, err)
+			}
+		})
+	}
+
+	for _, version := range mcpVersions {
+		t.Run("should end an events_wait on a real instance when a "+version+" client cancels it", func(t *testing.T) {
+			instance := startRemoteInstance(t, binary)
+			relay := startWaitRelay(t, strings.TrimPrefix(instance.url, "http://"))
+			session := connectBridge(t, version, binary, []string{"MARASI_PASSWORD=" + instance.password}, "--config-dir", instance.cliDir, "--remote", relay.url)
+			_, text := callBridge(t, session, "events_cursor", nil)
+			var cursor struct{ After string }
+			if err := json.Unmarshal([]byte(text), &cursor); err != nil || cursor.After == "" {
+				t.Fatalf("\nwanted:\na cursor\ngot:\n%s", text)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				_, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "events_wait", Arguments: map[string]any{
+					"after": cursor.After, "types": []string{"checkpoint.held"}, "timeout_ms": 300_000,
+				}})
+				done <- err
+			}()
+			receiveWithin(t, relay.sent, "the wait to reach the instance")
+			// Another call answers meanwhile, so the wait has had time to
+			// start, and is still going.
+			bridgeInstance(t, session)
+			select {
+			case <-relay.ended:
+				t.Fatal("\nwanted:\nthe instance waiting\ngot:\nended before the client cancelled")
+			case err := <-done:
+				t.Fatalf("\nwanted:\nthe call waiting\ngot:\nended before the client cancelled, %v", err)
+			default:
+			}
+			cancel()
+			if err := receiveWithin(t, done, "the call to end"); !errors.Is(err, context.Canceled) {
+				t.Fatalf("\nwanted:\n%v\ngot:\n%v", context.Canceled, err)
+			}
+			receiveWithin(t, relay.ended, "the instance's wait to end")
+			if got := bridgeInstance(t, session); got != "work" {
+				t.Fatalf("\nwanted:\nthe bridge to go on with work\ngot:\n%s", got)
 			}
 		})
 	}

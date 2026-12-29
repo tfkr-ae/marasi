@@ -329,9 +329,8 @@ func TestMCPRigLifecycle(t *testing.T) {
 		}
 
 		secret := map[string]any{"author": "tfkr", "slug": "life", "key": "API_KEY"}
-		result := client.callTool(t, "rig_secret_set", map[string]any{"author": "tfkr", "slug": "life", "key": "API_KEY", "value": "hunter2"})
-		if text := mcpText(t, result); result.IsError || strings.Contains(text, "hunter2") {
-			t.Fatalf("\nwanted:\nthe key without its value\ngot:\n%s", text)
+		if set := client.call(t, "rig_secret_set", changed(secret, "value", "hunter2")); strings.Contains(string(set), "hunter2") {
+			t.Fatalf("\nwanted:\nthe key without its value\ngot:\n%s", set)
 		}
 		if list := mcpCall[extensionSecretListResponse](t, client, "rig_secret_list", pkg); len(list.Items) != 1 || list.Items[0].Key != "API_KEY" {
 			t.Fatalf("\nwanted:\nAPI_KEY\ngot:\n%+v", list.Items)

@@ -41,7 +41,7 @@ func TestMCPCoverage(t *testing.T) {
 		}
 	})
 
-	t.Run("should have a tool for every route, or list it as pending", func(t *testing.T) {
+	t.Run("should have a tool for every route, and a route for every tool", func(t *testing.T) {
 		covered := map[string]bool{}
 		for _, tool := range tools {
 			if tool.route == "" {
@@ -53,22 +53,18 @@ func TestMCPCoverage(t *testing.T) {
 			}
 			covered[route] = true
 		}
-		pending := map[string]bool{}
-		for _, route := range pendingToolRoutes {
-			switch {
-			case pending[route]:
-				t.Errorf("%s is pending twice", route)
-			case !slices.Contains(registered, route):
-				t.Errorf("pending route %s is not registered; delete its line from mcp_pending_test.go", route)
-			case covered[route]:
-				t.Errorf("pending route %s has a tool; delete its line from mcp_pending_test.go", route)
-			}
-			pending[route] = true
-		}
 		for _, route := range registered {
 			_, exempt := routesWithoutTools[route]
-			if !covered[route] && !pending[route] && !exempt {
+			if !covered[route] && !exempt {
 				t.Errorf("route %q has no tool: declare one with declareTool beside its registration", route)
+			}
+		}
+	})
+
+	t.Run("should exempt only routes that are registered and have no tool", func(t *testing.T) {
+		for route, reason := range routesWithoutTools {
+			if !slices.Contains(registered, route) || slices.ContainsFunc(tools, func(tool *mcpTool) bool { return tool.route == route }) {
+				t.Errorf("%s (%s) is not registered, or has a tool: delete its line", route, reason)
 			}
 		}
 	})
