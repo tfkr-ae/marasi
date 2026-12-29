@@ -148,15 +148,17 @@ func addExtensionPackageRoutes(mux routeMux, raw *http.ServeMux, projects *Proje
 			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
+		// Read and parse the upload before admission, so a slow client cannot
+		// hold up a project switch. A stale token is still refused before a bad
+		// body or options.
+		install, parseErr := parseExtensionInstall(w, r, projects)
 		release, admitted := admitProjectWork(projects, runID, w, r)
 		if !admitted {
 			return
 		}
 		defer release()
-
-		install, err := parseExtensionInstall(w, r, projects)
-		if err != nil {
-			writeExtensionError(w, r, err)
+		if parseErr != nil {
+			writeExtensionError(w, r, parseErr)
 			return
 		}
 		stored, state, event, err := projects.installExtension(r.Context(), install)
