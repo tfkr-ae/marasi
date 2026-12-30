@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"slices"
 	"strings"
 	"testing"
@@ -291,18 +292,21 @@ func TestTrafficSource_Job(t *testing.T) {
 	t.Run("should record the sources of a project made before them, and refuse a bulk selection until then", func(t *testing.T) {
 		path, repo := fileProject(t)
 		pairs := captureEverySource(t, repo)
-		repo.Close()
-		conn := openProjectAtVersion(t, path, 52)
-		// The project is already past 52: take the migration's tables away.
-		for _, statement := range []string{
-			`DROP TABLE traffic_source_scan`, `DROP TABLE sitemap_source_count`, `DROP TABLE pair_source`,
-			`DELETE FROM background_job WHERE name = 'traffic_source'`, `DELETE FROM goose_db_version WHERE version_id = 53`,
-		} {
-			if _, err := conn.Exec(statement); err != nil {
-				t.Fatalf("%s: %v", statement, err)
-			}
+		migrationsFS, err := fs.Sub(embedMigrations, "migrations")
+		if err != nil {
+			t.Fatalf("migrations fs: %v", err)
 		}
-		conn.Close()
+		provider, err := newMigrationProvider(repo.writer.DB, migrationsFS)
+		if err == nil {
+			_, err = provider.DownTo(context.Background(), 52)
+		}
+		if err != nil {
+			t.Fatalf("rolling back to version 52: %v", err)
+		}
+		if _, err := repo.writer.Exec(`DELETE FROM background_job WHERE name = 'traffic_source'`); err != nil {
+			t.Fatalf("clearing traffic_source job row: %v", err)
+		}
+		repo.Close()
 
 		repo = openTestProjectFile(t, path)
 		defer repo.Close()
