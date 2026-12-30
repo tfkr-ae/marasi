@@ -146,6 +146,20 @@ func TestClientSettings(t *testing.T) {
 			t.Fatalf("wanted: nil\ngot: %v", err)
 		}
 	})
+
+	t.Run("should report whether DeleteClientSettingIfPresent removed a row", func(t *testing.T) {
+		repo := setupTestDB(t)
+
+		mustSetClientSetting(t, repo, "marasi-app", "theme", `"dark"`)
+		deleted, err := repo.DeleteClientSettingIfPresent("marasi-app", "theme")
+		if err != nil || !deleted {
+			t.Fatalf("wanted: (true, nil)\ngot: (%v, %v)", deleted, err)
+		}
+		deleted, err = repo.DeleteClientSettingIfPresent("marasi-app", "theme")
+		if err != nil || deleted {
+			t.Fatalf("wanted: (false, nil)\ngot: (%v, %v)", deleted, err)
+		}
+	})
 }
 
 func TestClientSettingValidation(t *testing.T) {

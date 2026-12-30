@@ -89,33 +89,41 @@ func (s *Store) InstallLibraryPackage(ctx context.Context, archiveBytes []byte) 
 // InstallLibraryPackageForAPILevel validates and installs a .marasi-ext archive,
 // rejecting packages whose min_api_level exceeds maxAPILevel when maxAPILevel > 0.
 func (s *Store) InstallLibraryPackageForAPILevel(ctx context.Context, archiveBytes []byte, maxAPILevel int) (LibraryPackage, error) {
+	pkg, _, err := s.UpsertLibraryPackageForAPILevel(ctx, archiveBytes, maxAPILevel)
+	return pkg, err
+}
+
+// UpsertLibraryPackageForAPILevel validates and installs a .marasi-rig archive,
+// rejecting packages whose min_api_level exceeds maxAPILevel when maxAPILevel > 0,
+// and reports whether it replaced an existing library entry for the package ID.
+func (s *Store) UpsertLibraryPackageForAPILevel(ctx context.Context, archiveBytes []byte, maxAPILevel int) (LibraryPackage, bool, error) {
 	pkg, err := domain.ParseExtensionArchive(archiveBytes)
 	if err != nil {
-		return LibraryPackage{}, err
+		return LibraryPackage{}, false, err
 	}
 	if maxAPILevel > 0 && !pkg.Manifest.CompatibleWithAPILevel(maxAPILevel) {
-		return LibraryPackage{}, fmt.Errorf("%w: package %s requires API level %d (instance API level %d)",
+		return LibraryPackage{}, false, fmt.Errorf("%w: package %s requires API level %d (instance API level %d)",
 			domain.ErrIncompatibleAPILevel, pkg.Manifest.ID, *pkg.Manifest.MinAPILevel, maxAPILevel)
 	}
 	return s.installValidatedPackage(ctx, pkg, archiveBytes)
 }
 
-func (s *Store) installValidatedPackage(ctx context.Context, pkg *domain.ExtensionPackage, archiveBytes []byte) (LibraryPackage, error) {
+func (s *Store) installValidatedPackage(ctx context.Context, pkg *domain.ExtensionPackage, archiveBytes []byte) (LibraryPackage, bool, error) {
 	if err := os.MkdirAll(s.extensionsDir, extensionsDirMode); err != nil {
-		return LibraryPackage{}, fmt.Errorf("ensuring extensions directory: %w", err)
+		return LibraryPackage{}, false, fmt.Errorf("ensuring extensions directory: %w", err)
 	}
 	if err := os.Chmod(s.extensionsDir, extensionsDirMode); err != nil {
-		return LibraryPackage{}, fmt.Errorf("setting extensions directory permissions: %w", err)
+		return LibraryPackage{}, false, fmt.Errorf("setting extensions directory permissions: %w", err)
 	}
 
 	finalPath, err := s.ArchivePath(pkg.Digest)
 	if err != nil {
-		return LibraryPackage{}, err
+		return LibraryPackage{}, false, err
 	}
 
 	tmpPath, err := writePrivateTempArchive(s.extensionsDir, archiveBytes)
 	if err != nil {
-		return LibraryPackage{}, err
+		return LibraryPackage{}, false, err
 	}
 	renamed := false
 	defer func() {
@@ -126,7 +134,10 @@ func (s *Store) installValidatedPackage(ctx context.Context, pkg *domain.Extensi
 
 	now := time.Now().UTC()
 	nowStr := formatTimestamp(now)
-	var result LibraryPackage
+	var (
+		result   LibraryPackage
+		replaced bool
+	)
 
 	err = s.inTxContext(ctx, func(tx *sqlx.Tx) error {
 		// Place the content-addressed archive while holding the IMMEDIATE
@@ -147,6 +158,7 @@ func (s *Store) installValidatedPackage(ctx context.Context, pkg *domain.Extensi
 			`SELECT package_id, version, digest, manifest_json, index_json, auto_include, installed_at, updated_at
 			 FROM rig_library WHERE package_id = ?`, pkg.Manifest.ID)
 		if err == nil {
+			replaced = true
 			oldDigest = existing.Digest
 			installedAt = existing.InstalledAt
 			autoInclude = existing.AutoInclude
@@ -199,9 +211,9 @@ func (s *Store) installValidatedPackage(ctx context.Context, pkg *domain.Extensi
 			// remove it when no committed library row references this digest.
 			_ = s.gcUnreferencedArchive(context.WithoutCancel(ctx), pkg.Digest)
 		}
-		return LibraryPackage{}, err
+		return LibraryPackage{}, false, err
 	}
-	return result, nil
+	return result, replaced, nil
 }
 
 func (s *Store) gcUnreferencedArchive(ctx context.Context, digest string) error {

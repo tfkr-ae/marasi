@@ -7,9 +7,15 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/domain"
+)
+
+const (
+	eventClientSettingUpdated = "client_setting.updated"
+	eventClientSettingDeleted = "client_setting.deleted"
 )
 
 type clientSettingList struct {
@@ -19,6 +25,12 @@ type clientSettingList struct {
 type clientSettingAddress struct {
 	Client string `json:"client" jsonschema:"client name the setting is stored under, such as marasi-app"`
 	Key    string `json:"key" jsonschema:"key of the setting, such as ledger/view"`
+}
+
+type clientSettingUpdatedEvent struct {
+	Client    string    `json:"client"`
+	Key       string    `json:"key"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 var errInvalidClientSettingBody = errors.New("invalid client setting body")
@@ -100,8 +112,9 @@ func clientSettingTool[In, Out any](spec toolSpec) *mcpTool {
 }
 
 // addClientSettingRoutes registers the client setting store (docs/adr/2026-10-14-client-settings-are-opaque.md).
-// Values are opaque JSON; Marasi validates only their shape.
-func addClientSettingRoutes(mux routeMux, proxy *marasi.Proxy) {
+// Values are opaque JSON; Marasi validates only their shape and publishes
+// metadata-only events naming client and key without the value.
+func addClientSettingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster) {
 	mux.HandleFunc("GET /client-settings/{client}", func(w http.ResponseWriter, r *http.Request) {
 		repo, ok := clientSettingRepo(w, r, proxy)
 		if !ok {
@@ -141,6 +154,13 @@ func addClientSettingRoutes(mux routeMux, proxy *marasi.Proxy) {
 			writeClientSettingError(w, r, err)
 			return
 		}
+		if events != nil {
+			events.publish(eventClientSettingUpdated, clientSettingUpdatedEvent{
+				Client:    setting.Client,
+				Key:       setting.Key,
+				UpdatedAt: setting.UpdatedAt,
+			})
+		}
 		writeJSON(w, r, http.StatusOK, setting)
 	})
 	mux.HandleFunc("DELETE /client-settings/{client}/{key...}", func(w http.ResponseWriter, r *http.Request) {
@@ -149,9 +169,13 @@ func addClientSettingRoutes(mux routeMux, proxy *marasi.Proxy) {
 			return
 		}
 		address := clientSettingAddress{Client: r.PathValue("client"), Key: r.PathValue("key")}
-		if err := repo.DeleteClientSetting(address.Client, address.Key); err != nil {
+		deleted, err := repo.DeleteClientSettingIfPresent(address.Client, address.Key)
+		if err != nil {
 			writeClientSettingError(w, r, err)
 			return
+		}
+		if deleted && events != nil {
+			events.publish(eventClientSettingDeleted, address)
 		}
 		writeJSON(w, r, http.StatusOK, address)
 	})

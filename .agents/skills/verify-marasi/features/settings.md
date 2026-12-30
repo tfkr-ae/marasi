@@ -25,3 +25,4 @@ Run `settings set cli-test 'ledger/view one' '{"columns": ["host"]}' </dev/null`
 - The client name `marasi` is reserved: `settings set marasi k 1 --json` is `{"error":"setting client setting: reserved_client"}`. A bad client name or key, or a value over 1 MiB, is `invalid_client_setting`.
 - Human list shortens long values; use `settings get` for the full value.
 - Settings belong to the open project. Without one, every command fails with `not_found`.
+- `settings set` publishes `client_setting.updated` (`{"client","key","updated_at"}`) and `settings delete` publishes `client_setting.deleted` (`{"client","key"}`) only when the key existed; neither event ever carries the setting value.

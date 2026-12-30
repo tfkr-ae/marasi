@@ -86,9 +86,12 @@ func TestLocalStoreFilePermissionsAndLibraryLifecycle(t *testing.T) {
 			"hooks.lua":     `return { request = function(req) end }`,
 			"index.json":    `{"hooks":["request"],"routes":{}}`,
 		})
-		pkgV1, err := store.InstallLibraryPackage(ctx, zipV1)
+		pkgV1, replacedV1, err := store.UpsertLibraryPackageForAPILevel(ctx, zipV1, 0)
 		if err != nil {
 			t.Fatalf("\nwanted:\ninstalled v1\ngot:\n%v", err)
+		}
+		if replacedV1 {
+			t.Fatalf("\nwanted:\nreplaced=false on first add\ngot:\ntrue")
 		}
 		if pkgV1.PackageID != "tfkr/demo" || pkgV1.Version != "1.0.0" || pkgV1.AutoInclude {
 			t.Fatalf("\nwanted:\ntfkr/demo 1.0.0 auto_include=false\ngot:\n%+v", pkgV1)
@@ -125,9 +128,12 @@ func TestLocalStoreFilePermissionsAndLibraryLifecycle(t *testing.T) {
 			"hooks.lua":     `return { request = function(req) return end }`,
 			"index.json":    `{"hooks":["request"],"routes":{}}`,
 		})
-		pkgV2, err := store.InstallLibraryPackage(ctx, zipV2)
+		pkgV2, replacedV2, err := store.UpsertLibraryPackageForAPILevel(ctx, zipV2, 0)
 		if err != nil {
 			t.Fatalf("\nwanted:\ninstalled v2\ngot:\n%v", err)
+		}
+		if !replacedV2 {
+			t.Fatalf("\nwanted:\nreplaced=true on update\ngot:\nfalse")
 		}
 		if pkgV2.Digest == pkgV1.Digest {
 			t.Fatalf("\nwanted:\ndifferent digest for v2\ngot:\nsame digest %s", pkgV2.Digest)

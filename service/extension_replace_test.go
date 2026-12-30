@@ -93,9 +93,15 @@ func TestExtensionInstallReplace(t *testing.T) {
 				if !strings.Contains(docs.Body.String(), `"evidence"`) {
 					t.Fatalf("\nwanted:\nthe saved document\ngot:\n%s", docs.Body.String())
 				}
+				if source == "library" {
+					libEvent := nextHTTPServiceEvent(t, events)
+					if libEvent.name != "rig.library.added" || !strings.Contains(string(libEvent.data), `"tfkr/replaced"`) {
+						t.Fatalf("\nwanted:\nrig.library.added for tfkr/replaced\ngot:\n%s %s", libEvent.name, libEvent.data)
+					}
+				}
 				event := nextHTTPServiceEvent(t, events)
 				if event.name != "rig.updated" || !strings.Contains(string(event.data), id) {
-					t.Fatalf("\nwanted:\nextension.updated for %s\ngot:\n%s %s", id, event.name, event.data)
+					t.Fatalf("\nwanted:\nrig.updated for %s\ngot:\n%s %s", id, event.name, event.data)
 				}
 
 				requireStatus(t, approveInstalledExtension(server, id), http.StatusOK)

@@ -25,7 +25,7 @@ _Avoid_: preference, config, app settings
 
 **Document**:
 A named, revisioned JSON record stored in the open project under an owner (a client or a rig) and an immutable kind, with optional document attachments. Marasi keeps it without reading its body, except for the one that holds a rig's Rig settings.
-_Avoid_: tool document, client setting (which is an unversioned key-value setting with no events)
+_Avoid_: tool document, client setting (which is an unversioned key-value setting)
 
 **Document attachment**:
 An immutable binary file owned by one document and removed with it, identified by UUID. It is never tied to a finding or test case and never included in a report.

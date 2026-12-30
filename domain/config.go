@@ -105,4 +105,9 @@ type ConfigRepository interface {
 	// DeleteClientSetting removes the setting under client and key.
 	// Deleting a missing key is not an error.
 	DeleteClientSetting(client, key string) error
+
+	// DeleteClientSettingIfPresent removes the setting under client and key
+	// and reports whether a row was deleted. Deleting a missing key returns
+	// (false, nil).
+	DeleteClientSettingIfPresent(client, key string) (bool, error)
 }

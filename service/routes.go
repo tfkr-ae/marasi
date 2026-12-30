@@ -112,7 +112,7 @@ func addRoutes(mux *http.ServeMux, projects *ProjectLifecycle, runID func() stri
 	addArmoryRoutes(projectRoutes, proxy, events)
 	addWordlistRoutes(mux, proxy, events)
 	addReportRoutes(projectRoutes, proxy, events)
-	addClientSettingRoutes(projectRoutes, proxy)
+	addClientSettingRoutes(projectRoutes, proxy, events)
 	addDocumentRoutes(projectRoutes, projects, proxy, events)
 	addDocumentAttachmentRoutes(projectRoutes, projects, proxy, events)
 	addWorkshopRoutes(projectRoutes, mux, projects, runID, proxy, events, localStore)

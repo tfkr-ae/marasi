@@ -1,8 +1,10 @@
 package service
 
 import (
+	"bufio"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -165,4 +167,88 @@ func TestClientSettingsWithoutProject(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestClientSettingEvents(t *testing.T) {
+	t.Parallel()
+
+	t.Run("should publish metadata-only events to two connected clients and omit values", func(t *testing.T) {
+		server, _, _, _ := newProjectOpenServer(t)
+		httpServer := httptest.NewServer(server)
+		t.Cleanup(httpServer.Close)
+
+		respA, readerA := connectEventStream(t, httpServer.URL)
+		t.Cleanup(func() { _ = respA.Body.Close() })
+		respB, readerB := connectEventStream(t, httpServer.URL)
+		t.Cleanup(func() { _ = respB.Body.Close() })
+
+		readers := []*bufio.Reader{readerA, readerB}
+
+		// Save a client setting with a secret sentinel in the value.
+		sentinel := "never-publish-this-setting-value"
+		put := requestControlAPI(server, http.MethodPut, "/client-settings/marasi-app/rigs/muted", `{"value":{"secret":"`+sentinel+`"}}`)
+		if put.Code != http.StatusOK {
+			t.Fatalf("wanted: 200\ngot: %d %s", put.Code, put.Body)
+		}
+		stored := decodeClientSetting(t, put.Body.String())
+
+		for i, r := range readers {
+			ev := nextHTTPServiceEvent(t, r)
+			if ev.name != "client_setting.updated" {
+				t.Fatalf("client %d wanted: client_setting.updated\ngot: %s %s", i, ev.name, ev.data)
+			}
+			if strings.Contains(string(ev.data), sentinel) {
+				t.Fatalf("client %d leaked setting value in event: %s", i, ev.data)
+			}
+			var fields map[string]any
+			if err := json.Unmarshal(ev.data, &fields); err != nil {
+				t.Fatalf("decoding event: %v", err)
+			}
+			if _, hasValue := fields["value"]; hasValue {
+				t.Fatalf("client %d wanted: no value field\ngot: %s", i, ev.data)
+			}
+			if len(fields) != 3 || fields["client"] != "marasi-app" || fields["key"] != "rigs/muted" || fields["updated_at"] != stored.UpdatedAt {
+				t.Fatalf("client %d wanted: client=marasi-app key=rigs/muted updated_at=%s\ngot: %s", i, stored.UpdatedAt, ev.data)
+			}
+		}
+
+		// Failed writes must not publish events.
+		sub := server.events.subscribe()
+		t.Cleanup(func() { server.events.unsubscribe(sub) })
+		assertControlAPIResponse(t, requestControlAPI(server, http.MethodPut, "/client-settings/marasi/reserved", `{"value":1}`), http.StatusBadRequest, "{\"error\":\"reserved_client\"}\n")
+		assertControlAPIResponse(t, requestControlAPI(server, http.MethodPut, "/client-settings/marasi-app/bad", `{"value":`), http.StatusBadRequest, "{\"error\":\"invalid_client_setting\"}\n")
+		assertNoPendingEvent(t, sub)
+
+		// Deleting an existing setting publishes client_setting.deleted to both clients.
+		del := requestControlAPI(server, http.MethodDelete, "/client-settings/marasi-app/rigs/muted", "")
+		assertControlAPIResponse(t, del, http.StatusOK, "{\"client\":\"marasi-app\",\"key\":\"rigs/muted\"}\n")
+		wantDeleted := `{"client":"marasi-app","key":"rigs/muted"}`
+		for i, r := range readers {
+			ev := nextHTTPServiceEvent(t, r)
+			if ev.name != "client_setting.deleted" || string(ev.data) != wantDeleted {
+				t.Fatalf("client %d wanted: client_setting.deleted %s\ngot: %s %s", i, wantDeleted, ev.name, ev.data)
+			}
+		}
+		_ = nextDocumentEvent(t, sub) // drain the same delete event on sub
+
+		// Deleting an already-absent setting stays 200 OK and publishes nothing.
+		delAgain := requestControlAPI(server, http.MethodDelete, "/client-settings/marasi-app/rigs/muted", "")
+		assertControlAPIResponse(t, delAgain, http.StatusOK, "{\"client\":\"marasi-app\",\"key\":\"rigs/muted\"}\n")
+		assertNoPendingEvent(t, sub)
+
+		// Invalid delete publishes nothing.
+		badDel := requestControlAPI(server, http.MethodDelete, "/client-settings/BadClient/key", "")
+		assertControlAPIResponse(t, badDel, http.StatusBadRequest, "{\"error\":\"invalid_client_setting\"}\n")
+		assertNoPendingEvent(t, sub)
+	})
+
+	t.Run("should publish nothing when no project is open", func(t *testing.T) {
+		server := newTestServer(&marasi.Proxy{}, func() {})
+		sub := server.events.subscribe()
+		t.Cleanup(func() { server.events.unsubscribe(sub) })
+
+		_ = requestControlAPI(server, http.MethodPut, "/client-settings/marasi-app/k", `{"value":1}`)
+		_ = requestControlAPI(server, http.MethodDelete, "/client-settings/marasi-app/k", "")
+		assertNoPendingEvent(t, sub)
+	})
 }
