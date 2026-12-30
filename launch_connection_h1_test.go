@@ -134,6 +134,7 @@ func TestProxy_LaunchConnection_NormalH1Reuse_HostPreservation_Decoding_AndIdleW
 		}
 
 		// Verify stored pairs: gzip decoded, connection_id and target metadata recorded.
+		h.assertLaunchpadSource(t, l1.ID)
 		row1, err := h.repository.GetRequestResponseRow(l1.ID)
 		if err != nil {
 			t.Fatalf("GetRequestResponseRow l1: %v", err)
@@ -429,6 +430,7 @@ func TestProxy_LaunchConnection_InterleavedNormalAndRaw_AndWaypointMetadata(t *t
 		{l2.ID, "raw-vhost.internal", 202, "raw-2"},
 		{l3.ID, "final-vhost.internal", 200, "norm-3"},
 	} {
+		h.assertLaunchpadSource(t, tc.id)
 		row, err := h.repository.GetRequestResponseRow(tc.id)
 		if err != nil {
 			t.Fatalf("row %d: %v", i+1, err)

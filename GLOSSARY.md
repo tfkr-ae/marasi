@@ -99,7 +99,7 @@ A document of extra data stored with a request/response pair.
 _Avoid_: tags, highlight, properties
 
 **Selection**:
-The request/response pairs that one bulk operation applies to: either listed pairs, or every pair that matches a query and content-type exclusion, up to the newest pair the client had seen. A query selection is refused while a background job its query depends on is unfinished.
+The request/response pairs that one bulk operation applies to: either listed pairs, or every pair that matches a query and is not left out by a content-type exclusion or a source exclusion, up to the newest pair the client had seen. A query selection is refused while a background job its query depends on is unfinished.
 _Avoid_: checked rows, batch, bulk target
 
 **Sitemap**:
@@ -117,6 +117,14 @@ _Avoid_: filter, search string, FTS
 **Content-type exclusion**:
 A list of content types, each exact or a whole major type such as `image/*`, that a client passes with a traffic read to hide request/response pairs of those types. Marasi does not store it. A pair with no content type yet is never hidden by it.
 _Avoid_: filter, content type filter, app filters
+
+**Source**:
+Where a request/response pair was sent from: an Armory run, a launch, or neither, for ordinary captured traffic. It never changes, so linking a captured pair to a launchpad does not make launchpad its source, and a pair keeps armory as its source after its run is deleted.
+_Avoid_: origin (the server a pair went to), tool, type
+
+**Source exclusion**:
+A list of sources, `armory`, `launchpad` or both, that a client passes with a traffic read or a selection to leave out the pairs sent from them. Marasi does not store it, and leaves out nothing by default.
+_Avoid_: filter, source filter
 
 **Checkpoint**:
 The intercept capability of a service instance. It is not a Rig and has no id.

@@ -45,6 +45,20 @@ func TestMCPTrafficTools(t *testing.T) {
 		}
 	})
 
+	t.Run("should send every excluded source to the route", func(t *testing.T) {
+		sources := []string{"armory", "launchpad"}
+		for name, arguments := range map[string]map[string]any{
+			"traffic_list": {"exclude_source": sources}, "traffic_count": {"exclude_source": sources}, "traffic_types": {"exclude_source": sources},
+			"traffic_sitemap": {"exclude_source": sources}, "traffic_sitemap_levels": {"nodes": []string{""}, "source_exclusion": sources},
+			"traffic_count_by_path": {"exclude_source": sources}, "traffic_count_by_field": {"field": "length", "exclude_source": sources},
+		} {
+			// Only a read that leaves out a source reports source.complete.
+			if got := client.call(t, name, arguments); !strings.Contains(string(got), `"source":{"complete":true}`) {
+				t.Errorf("%s\nwanted:\nsource.complete true\ngot:\n%s", name, got)
+			}
+		}
+	})
+
 	t.Run("should get a pair, and leave its raw messages out with raw false", func(t *testing.T) {
 		pair := mcpCall[trafficDetail](t, client, "traffic_get", map[string]any{"id": first})
 		if pair.ID != first || pair.Request.Path != "/v1/users?a=1&b=<2>" || len(pair.Request.Raw) == 0 {

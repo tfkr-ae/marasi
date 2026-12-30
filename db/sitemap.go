@@ -24,7 +24,7 @@ var sitemapJob = jobDefinition{
 		return repo.AddMissingToSitemap(sitemapBatchPairs)
 	},
 	discard: func(tx *sqlx.Tx) error {
-		for _, table := range []string{"pair_sitemap", "sitemap_count", "sitemap_node"} {
+		for _, table := range []string{"pair_sitemap", "sitemap_count", "sitemap_source_count", "sitemap_node"} {
 			if _, err := tx.Exec(`DELETE FROM ` + table); err != nil {
 				return err
 			}
@@ -32,6 +32,7 @@ var sitemapJob = jobDefinition{
 		return nil
 	},
 	forget:      func(repo *Repository) { repo.sitemapFrom = nil },
+	stale:       sourceCountsStale,
 	rebuildable: true,
 }
 
@@ -58,14 +59,15 @@ func sitemapAncestry(tx *sqlx.Tx, node int64) ([]sitemapEdge, error) {
 }
 
 // sitemapBucket is where a pair is counted: its content type, "" when it has
-// none, and whether its response is a server error.
+// none, whether its response is a server error, and its source.
 type sitemapBucket struct {
 	contentType string
 	isError     bool
+	source      domain.TrafficSource
 }
 
-func bucketOf(contentType sql.NullString, statusCode sql.NullInt64) sitemapBucket {
-	return sitemapBucket{contentType: contentType.String, isError: statusCode.Int64 >= 500}
+func bucketOf(contentType sql.NullString, statusCode sql.NullInt64, source domain.TrafficSource) sitemapBucket {
+	return sitemapBucket{contentType: contentType.String, isError: statusCode.Int64 >= 500, source: source}
 }
 
 // linkPairToSitemap adds a pair to the stored sitemap from its stored scheme,
@@ -119,8 +121,12 @@ func sitemapNodes(tx *sqlx.Tx, nodes []domain.SitemapNode) ([]sitemapEdge, error
 }
 
 // countInSitemap adds delta pairs to bucket at each node of chain, from
-// sitemapAncestry, and removes buckets that reach zero.
+// sitemapAncestry, and removes buckets that reach zero. A pair with a source
+// is also counted under it.
 func countInSitemap(tx *sqlx.Tx, chain []sitemapEdge, bucket sitemapBucket, delta int) error {
+	if err := countSourceInSitemap(tx, chain, bucket, delta); err != nil {
+		return err
+	}
 	errorDelta := 0
 	if bucket.isError {
 		errorDelta = delta
@@ -146,6 +152,35 @@ func countInSitemap(tx *sqlx.Tx, chain []sitemapEdge, bucket sitemapBucket, delt
 	return nil
 }
 
+// countSourceInSitemap adds delta pairs to the bucket's source at each node
+// of chain, as countInSitemap does. It does nothing for a bucket with no
+// source.
+func countSourceInSitemap(tx *sqlx.Tx, chain []sitemapEdge, bucket sitemapBucket, delta int) error {
+	if bucket.source == domain.SourceCaptured {
+		return nil
+	}
+	errorDelta := 0
+	if bucket.isError {
+		errorDelta = delta
+	}
+	for _, edge := range chain {
+		_, err := tx.Exec(`INSERT INTO sitemap_source_count (parent_id, node_id, content_type, source, pairs, errors)
+			VALUES (?, ?, ?, ?, ?, ?)
+			ON CONFLICT (parent_id, node_id, content_type, source) DO UPDATE SET
+				pairs = pairs + excluded.pairs, errors = errors + excluded.errors`,
+			edge.parent, edge.node, bucket.contentType, bucket.source, delta, errorDelta)
+		if err == nil && delta < 0 {
+			_, err = tx.Exec(`DELETE FROM sitemap_source_count
+				WHERE parent_id = ? AND node_id = ? AND content_type = ? AND source = ? AND pairs <= 0`,
+				edge.parent, edge.node, bucket.contentType, bucket.source)
+		}
+		if err != nil {
+			return fmt.Errorf("counting a source in the sitemap: %w", err)
+		}
+	}
+	return nil
+}
+
 // sitemapState reads the pair's sitemap leaf and its current bucket, in tx.
 // The leaf is invalid when the pair is not in the sitemap yet.
 func sitemapState(tx *sqlx.Tx, id uuid.UUID) (sql.NullInt64, sitemapBucket, error) {
@@ -153,13 +188,15 @@ func sitemapState(tx *sqlx.Tx, id uuid.UUID) (sql.NullInt64, sitemapBucket, erro
 		Node        sql.NullInt64  `db:"node_id"`
 		ContentType sql.NullString `db:"content_type"`
 		StatusCode  sql.NullInt64  `db:"status_code"`
+		Source      string         `db:"source"`
 	}
-	err := tx.Get(&row, `SELECT ps.node_id, r.content_type, r.status_code
-		FROM request r LEFT JOIN pair_sitemap ps ON ps.request_id = r.id WHERE r.id = ?`, id)
+	err := tx.Get(&row, `SELECT ps.node_id, r.content_type, r.status_code, coalesce(s.source, '') AS source
+		FROM request r LEFT JOIN pair_sitemap ps ON ps.request_id = r.id
+		LEFT JOIN pair_source s ON s.request_id = r.id WHERE r.id = ?`, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return sql.NullInt64{}, sitemapBucket{}, nil
 	}
-	return row.Node, bucketOf(row.ContentType, row.StatusCode), err
+	return row.Node, bucketOf(row.ContentType, row.StatusCode, domain.TrafficSource(row.Source)), err
 }
 
 // rebucketInSitemap moves a linked pair from bucket from to bucket to.
@@ -193,6 +230,7 @@ func (repo *Repository) AddMissingToSitemap(maxPairs int) (int, bool, error) {
 		Path        string         `db:"path"`
 		ContentType sql.NullString `db:"content_type"`
 		StatusCode  sql.NullInt64  `db:"status_code"`
+		Source      string         `db:"source"`
 	}
 	var remaining bool
 	err := repo.inTx(func(tx *sqlx.Tx) error {
@@ -205,7 +243,9 @@ func (repo *Repository) AddMissingToSitemap(maxPairs int) (int, bool, error) {
 		}
 		// Pairs at or above sitemapFrom are linked: earlier batches linked
 		// them, or this repository wrote them.
-		query := `SELECT id, scheme, host, path, content_type, status_code FROM request r
+		query := `SELECT id, scheme, host, path, content_type, status_code,
+				coalesce((SELECT source FROM pair_source s WHERE s.request_id = r.id), '') AS source
+			FROM request r
 			WHERE NOT EXISTS (SELECT 1 FROM pair_sitemap ps WHERE ps.request_id = r.id)`
 		args := []any{}
 		if repo.sitemapFrom != nil {
@@ -220,7 +260,7 @@ func (repo *Repository) AddMissingToSitemap(maxPairs int) (int, bool, error) {
 			pairs = pairs[:maxPairs]
 		}
 		for _, pair := range pairs {
-			err := linkPairToSitemap(tx, pair.ID, pair.Scheme, pair.Host, pair.Path, bucketOf(pair.ContentType, pair.StatusCode))
+			err := linkPairToSitemap(tx, pair.ID, pair.Scheme, pair.Host, pair.Path, bucketOf(pair.ContentType, pair.StatusCode, domain.TrafficSource(pair.Source)))
 			if err != nil {
 				return err
 			}

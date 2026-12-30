@@ -4,6 +4,7 @@ import (
 	"io"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -53,6 +54,46 @@ func TestTrafficSetMetadataKeepsInterceptedCount(t *testing.T) {
 				t.Fatalf("after %s: DashboardCounts() = %d intercepted, complete %v; want %d, true",
 					step.lua, counts.Intercepted, counts.Complete[domain.JobInterceptedCount], step.want)
 			}
+		}
+	})
+}
+
+// TestTrafficExcludeSource checks marasi:traffic()'s exclude_source option on
+// a real project.
+func TestTrafficExcludeSource(t *testing.T) {
+	conn, err := db.New(filepath.Join(t.TempDir(), "project.marasi"), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatalf("opening the project: %v", err)
+	}
+	repo := db.NewProxyRepo(conn)
+	t.Cleanup(func() { repo.Close() })
+	for _, source := range []domain.TrafficSource{domain.SourceCaptured, domain.SourceArmory, domain.SourceLaunchpad} {
+		err := repo.InsertRequest(&domain.ProxyRequest{
+			ID: uuid.Must(uuid.NewV7()), Scheme: "https", Method: "GET", Host: "example.com", Path: "/" + string(source), Source: source,
+			Raw: []byte("GET / HTTP/1.1\r\nHost: example.com\r\n\r\n"), Metadata: map[string]any{}, RequestedAt: time.Now(),
+		})
+		if err != nil {
+			t.Fatalf("InsertRequest() error = %v", err)
+		}
+	}
+	extension, mockProxy := setupTestExtension(t, "")
+	mockProxy.GetTrafficRepoFunc = func() (domain.TrafficRepository, error) { return repo, nil }
+
+	t.Run("should leave out the sources named in list and count", func(t *testing.T) {
+		for call, want := range map[string]float64{
+			`return marasi:traffic():count().count`:                                           3,
+			`return marasi:traffic():count({exclude_source = {"armory"}}).count`:              2,
+			`return #marasi:traffic():list({exclude_source = {"armory", "launchpad"}}).items`: 1,
+		} {
+			if got, err := evalInVM(extension, VMRoutes, call); err != nil || got != want {
+				t.Errorf("%s\nwanted:\n%v\ngot:\n%v, %v", call, want, got, err)
+			}
+		}
+	})
+
+	t.Run("should refuse an unknown source", func(t *testing.T) {
+		if got := luaErrorInVM(t, extension, VMRoutes, `marasi:traffic():count({exclude_source = {"chrome"}})`); !strings.Contains(got, "want armory or launchpad") {
+			t.Fatalf("\nwanted:\nan error naming the sources\ngot:\n%q", got)
 		}
 	})
 }

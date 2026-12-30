@@ -21,6 +21,7 @@ const (
 	contentTypeDisplayLimit = 80
 
 	sitemapBuildingNotice      = "notice: the sitemap is still building; counts may be incomplete"
+	sourceBuildingNotice       = "notice: older pairs are still being checked for their source; --exclude-source may leave some in"
 	indexBuildingNotice        = "notice: the traffic index is still building; text results may be incomplete"
 	messageIndexBuildingNotice = "notice: the message index is still building; text results may be incomplete"
 )
@@ -37,10 +38,12 @@ var (
 	trafficCountBy     string
 	trafficCountGroups []string
 
-	trafficValidateQuery   string
-	trafficValidateExclude []string
-	trafficValidateOrderBy string
-	trafficValidateScope   string
+	trafficValidateQuery         string
+	trafficValidateExclude       []string
+	trafficValidateExcludeSource []string
+	trafficTypesExcludeSource    []string
+	trafficValidateOrderBy       string
+	trafficValidateScope         string
 )
 
 func init() {
@@ -60,8 +63,11 @@ func init() {
 	flags = trafficValidateCmd.Flags()
 	flags.StringVarP(&trafficValidateQuery, "query", "q", "", "AIP-160 query to check; see traffic list --help, websocket messages --help, or stream messages --help")
 	flags.StringArrayVar(&trafficValidateExclude, "exclude", nil, "Content type exclusion to check (scope traffic only); repeat for more")
+	flags.StringArrayVar(&trafficValidateExcludeSource, "exclude-source", nil, "Source exclusion to check (scope traffic only); repeat for more")
 	flags.StringVar(&trafficValidateOrderBy, "order-by", "", "Sort to check (scope traffic only), as traffic list --order-by takes it")
 	flags.StringVar(&trafficValidateScope, "scope", "traffic", "Query scope: traffic, websocket_message, or stream_message")
+
+	addExcludeSourceFlag(trafficTypesCmd, &trafficTypesExcludeSource)
 
 	trafficCmd.AddCommand(trafficSitemapCmd, trafficCountCmd, trafficTypesCmd, trafficValidateCmd)
 }
@@ -78,7 +84,7 @@ Each row is the name, the pairs in its subtree, the pairs among them with a
 
 -q counts only the pairs that match a query, as in traffic list, and needs
 --as-of, the as_of of the traffic list page you looked at. --exclude leaves
-content types out of the counts.
+content types out of the counts, and --exclude-source leaves out sources.
 
 Paging: stderr shows next_cursor; pass it back with --cursor.
 
@@ -90,8 +96,8 @@ placeholder such as {int} taken as literal text. While scope is switched
 off, every node is in. The scope status of the pairs themselves is the
 in_scope field of traffic list -q. With -q, --scope matching (the default)
 lists only the children with matches, and --scope all lists every child,
-counted over all traffic, with its matching counts. --exclude applies to
-both counts. A node that does not exist prints as (missing).`,
+counted over all traffic, with its matching counts. --exclude and
+--exclude-source apply to both counts. A node that does not exist prints as (missing).`,
 	Example: `  marasi traffic sitemap
   marasi traffic sitemap --node 'https://api.example.com/users/{int}'
   marasi traffic sitemap -q 'status_code >= 500' --as-of "$AS_OF"
@@ -201,6 +207,7 @@ the total alone with a notice on stderr. --by does not take --matched-in.`,
 			Sitemap *struct {
 				Complete bool `json:"complete"`
 			} `json:"sitemap"`
+			Source    *jobNotice `json:"source"`
 			MatchedIn []struct {
 				Sources []string `json:"sources"`
 				Count   int      `json:"count"`
@@ -224,6 +231,7 @@ the total alone with a notice on stderr. --by does not take --matched-in.`,
 		} else if len(trafficCountGroups) > 0 {
 			fmt.Fprintln(cmd.ErrOrStderr(), noMatchedInNotice)
 		}
+		writeSourceNotice(cmd.ErrOrStderr(), count.Source)
 		if count.Sitemap != nil && !count.Sitemap.Complete {
 			fmt.Fprintln(cmd.ErrOrStderr(), sitemapBuildingNotice)
 		}
@@ -295,6 +303,19 @@ func runTrafficCountByField(cmd *cobra.Command, query url.Values) error {
 	return nil
 }
 
+// jobNotice is the completeness of a background job a read depends on.
+type jobNotice struct {
+	Complete bool `json:"complete"`
+}
+
+// writeSourceNotice prints a notice when source, which a read reports when it
+// leaves out a source, is not complete.
+func writeSourceNotice(stderr io.Writer, source *jobNotice) {
+	if source != nil && !source.Complete {
+		fmt.Fprintln(stderr, sourceBuildingNotice)
+	}
+}
+
 // groupedCountFooter is what a grouped count reports besides its items.
 type groupedCountFooter struct {
 	AsOf  *string `json:"as_of"`
@@ -304,6 +325,7 @@ type groupedCountFooter struct {
 	Sitemap *struct {
 		Complete bool `json:"complete"`
 	} `json:"sitemap"`
+	Source *jobNotice `json:"source"`
 }
 
 // writeGroupedCountNotices prints a grouped count's as_of and any notice
@@ -313,6 +335,7 @@ func writeGroupedCountNotices(cmd *cobra.Command, footer groupedCountFooter) {
 	if footer.AsOf != nil {
 		fmt.Fprintf(stderr, "as_of=%s\n", *footer.AsOf)
 	}
+	writeSourceNotice(stderr, footer.Source)
 	if footer.Sitemap != nil && !footer.Sitemap.Complete {
 		fmt.Fprintln(stderr, sitemapBuildingNotice)
 	}
@@ -361,10 +384,15 @@ var trafficTypesCmd = &cobra.Command{
 	Use:   "types",
 	Short: "Count the pairs of each response content type",
 	Long: `Count the pairs of each response content type, most first. A pair with
-no content type yet counts under -. Use a type with traffic list --exclude.`,
+no content type yet counts under -. Use a type with traffic list --exclude.
+--exclude-source leaves out the pairs of a source, as in traffic list.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		body, err := runControlRequest(cmd, http.MethodGet, "/traffic/content-types", "counting content types", nil)
+		path := "/traffic/content-types"
+		if len(trafficTypesExcludeSource) > 0 {
+			path += "?" + url.Values{"exclude_source": trafficTypesExcludeSource}.Encode()
+		}
+		body, err := runControlRequest(cmd, http.MethodGet, path, "counting content types", nil)
 		if err != nil {
 			return err
 		}
@@ -379,6 +407,7 @@ no content type yet counts under -. Use a type with traffic list --exclude.`,
 			Sitemap struct {
 				Complete bool `json:"complete"`
 			} `json:"sitemap"`
+			Source *jobNotice `json:"source"`
 		}
 		if err := json.Unmarshal(body, &counts); err != nil {
 			return fmt.Errorf("decoding content types: %w", err)
@@ -394,6 +423,7 @@ no content type yet counts under -. Use a type with traffic list --exclude.`,
 		if err := table.flush(); err != nil {
 			return err
 		}
+		writeSourceNotice(cmd.ErrOrStderr(), counts.Source)
 		if !counts.Sitemap.Complete {
 			fmt.Fprintln(cmd.ErrOrStderr(), sitemapBuildingNotice)
 		}
@@ -404,7 +434,7 @@ no content type yet counts under -. Use a type with traffic list --exclude.`,
 var trafficValidateCmd = &cobra.Command{
 	Use:   "validate",
 	Short: "Check a traffic or scoped message query without running it",
-	Long: `Check a traffic query (with optional content-type exclusion and sort) or a
+	Long: `Check a traffic query (with optional exclusions and sort) or a
 scoped message query (--scope websocket_message or --scope stream_message)
 without running it. It needs no open project. It exits 0 when valid. When not,
 it prints the error with its position in the query and exits 1.`,
@@ -420,6 +450,9 @@ it prints the error with its position in the query and exits 1.`,
 		}
 		for _, value := range trafficValidateExclude {
 			query.Add("exclude", value)
+		}
+		for _, value := range trafficValidateExcludeSource {
+			query.Add("exclude_source", value)
 		}
 		if trafficValidateOrderBy != "" {
 			query.Set("order_by", trafficValidateOrderBy)
@@ -442,9 +475,10 @@ it prints the error with its position in the query and exits 1.`,
 // sitemapLevelsSelection is the selection of a POST /traffic/sitemap/levels
 // body.
 type sitemapLevelsSelection struct {
-	Query     string   `json:"query"`
-	Exclusion []string `json:"exclusion"`
-	AsOf      string   `json:"as_of"`
+	Query           string   `json:"query"`
+	Exclusion       []string `json:"exclusion"`
+	SourceExclusion []string `json:"source_exclusion,omitempty"`
+	AsOf            string   `json:"as_of"`
 }
 
 // runSitemapLevels reads every --node in one POST /traffic/sitemap/levels
@@ -475,16 +509,18 @@ func runSitemapLevels(cmd *cobra.Command, limit string) error {
 	}
 	parsedLimit, _ := strconv.Atoi(limit) // parsePageLimit checked it
 	exclusion := append([]string{}, trafficSitemapFilter.exclude...)
+	sources := trafficSitemapFilter.excludeSource
 	request := struct {
-		Nodes     []string                `json:"nodes"`
-		Scope     string                  `json:"scope"`
-		Exclusion []string                `json:"exclusion"`
-		Selection *sitemapLevelsSelection `json:"selection,omitempty"`
-		Cursors   map[string]string       `json:"cursors,omitempty"`
-		Limit     int                     `json:"limit"`
-	}{Nodes: nodes, Scope: scope, Exclusion: exclusion, Limit: parsedLimit}
+		Nodes           []string                `json:"nodes"`
+		Scope           string                  `json:"scope"`
+		Exclusion       []string                `json:"exclusion"`
+		SourceExclusion []string                `json:"source_exclusion,omitempty"`
+		Selection       *sitemapLevelsSelection `json:"selection,omitempty"`
+		Cursors         map[string]string       `json:"cursors,omitempty"`
+		Limit           int                     `json:"limit"`
+	}{Nodes: nodes, Scope: scope, Exclusion: exclusion, SourceExclusion: sources, Limit: parsedLimit}
 	if hasQuery {
-		request.Selection = &sitemapLevelsSelection{Query: trafficSitemapFilter.query, Exclusion: exclusion, AsOf: asOf}
+		request.Selection = &sitemapLevelsSelection{Query: trafficSitemapFilter.query, Exclusion: exclusion, SourceExclusion: sources, AsOf: asOf}
 	}
 	if trafficSitemapCursor != "" {
 		request.Cursors = map[string]string{nodes[0]: trafficSitemapCursor}
@@ -524,7 +560,8 @@ func writeSitemapLevelsHuman(body []byte, stdout, stderr io.Writer) error {
 		Sitemap struct {
 			Complete bool `json:"complete"`
 		} `json:"sitemap"`
-		Index *struct {
+		Source *jobNotice `json:"source"`
+		Index  *struct {
 			Complete bool `json:"complete"`
 		} `json:"index"`
 	}
@@ -567,6 +604,7 @@ func writeSitemapLevelsHuman(body []byte, stdout, stderr io.Writer) error {
 			fmt.Fprintf(stderr, "next_cursor=%s node=%s\n", *level.NextCursor, level.Node)
 		}
 	}
+	writeSourceNotice(stderr, page.Source)
 	if !page.Sitemap.Complete {
 		fmt.Fprintln(stderr, sitemapBuildingNotice)
 	}
@@ -588,7 +626,8 @@ func writeSitemapHuman(body []byte, stdout, stderr io.Writer) error {
 		Sitemap    struct {
 			Complete bool `json:"complete"`
 		} `json:"sitemap"`
-		Index *struct {
+		Source *jobNotice `json:"source"`
+		Index  *struct {
 			Complete bool `json:"complete"`
 		} `json:"index"`
 	}
@@ -609,6 +648,7 @@ func writeSitemapHuman(body []byte, stdout, stderr io.Writer) error {
 	if page.NextCursor != nil {
 		fmt.Fprintf(stderr, "next_cursor=%s\n", *page.NextCursor)
 	}
+	writeSourceNotice(stderr, page.Source)
 	if !page.Sitemap.Complete {
 		fmt.Fprintln(stderr, sitemapBuildingNotice)
 	}

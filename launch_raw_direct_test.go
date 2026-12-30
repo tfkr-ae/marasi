@@ -127,6 +127,7 @@ func TestProxy_RawLaunch_ExactBytesAndMetadata(t *testing.T) {
 				t.Fatalf("origin wire bytes\nwanted:\n%q\ngot:\n%q", tc.payload, gotWire)
 			}
 
+			h.assertLaunchpadSource(t, launch.ID)
 			stored, err := h.repository.GetRequestResponseRow(launch.ID)
 			if err != nil {
 				t.Fatalf("reading stored pair: %v", err)

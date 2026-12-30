@@ -14,8 +14,8 @@ import (
 // first, by index key; the pairs' sitemap counts are then taken off their
 // leaf and every ancestor. Deleting the request rows cascades to the rest:
 // notes, launchpad, finding, test case and Armory links, WebSocket
-// connections and messages, proxy logs, the highlight, the sitemap link and
-// the index key. A sitemap node left with no pairs stays until the next rebuild.
+// connections and messages, proxy logs, the highlight, the source, the sitemap
+// link and the index key. A sitemap node left with no pairs stays until the next rebuild.
 //
 // It does not check for pending launches; clients call the Proxy method of
 // the same name, which refuses a pending launch's pair (docs/adr/2026-10-18-a-pending-launchs-pair-stays-in-its-launchpad.md).
@@ -49,6 +49,8 @@ func (repo *Repository) DeleteTraffic(sel domain.Selection) (int, error) {
 				)`, nil},
 			{"taking deleted pairs off the sitemap", uncountDeleted, nil},
 			{"taking deleted pairs off the sitemap", `DELETE FROM sitemap_count WHERE pairs <= 0`, nil},
+			{"taking deleted pairs off the sitemap's sources", uncountDeletedSources, nil},
+			{"taking deleted pairs off the sitemap's sources", `DELETE FROM sitemap_source_count WHERE pairs <= 0`, nil},
 		}
 		for _, step := range steps {
 			if _, err := tx.Exec(step.query, step.args...); err != nil {
@@ -83,3 +85,26 @@ UPDATE sitemap_count SET pairs = sitemap_count.pairs - total.pairs, errors = sit
 FROM total
 WHERE sitemap_count.parent_id = total.parent AND sitemap_count.node_id = total.id
 	AND sitemap_count.content_type = total.content_type`
+
+// uncountDeletedSources is uncountDeleted for sitemap_source_count.
+const uncountDeletedSources = `WITH RECURSIVE
+	leaf(node, content_type, source, pairs, errors) AS (
+		SELECT ps.node_id, coalesce(r.content_type, ''), s.source, count(*), sum(coalesce(r.status_code, 0) >= 500)
+		FROM temp.deleting d
+		JOIN request r ON r.id = d.id
+		JOIN pair_source s ON s.request_id = d.id
+		JOIN pair_sitemap ps ON ps.request_id = d.id
+		GROUP BY ps.node_id, coalesce(r.content_type, ''), s.source),
+	up(id, parent, content_type, source, pairs, errors) AS (
+		SELECT n.id, coalesce(n.parent_id, 0), leaf.content_type, leaf.source, leaf.pairs, leaf.errors
+		FROM leaf JOIN sitemap_node n ON n.id = leaf.node
+		UNION ALL
+		SELECT n.id, coalesce(n.parent_id, 0), up.content_type, up.source, up.pairs, up.errors
+		FROM up JOIN sitemap_node n ON n.id = up.parent),
+	total(id, parent, content_type, source, pairs, errors) AS (
+		SELECT id, parent, content_type, source, sum(pairs), sum(errors) FROM up
+		GROUP BY id, parent, content_type, source)
+UPDATE sitemap_source_count SET pairs = sitemap_source_count.pairs - total.pairs, errors = sitemap_source_count.errors - total.errors
+FROM total
+WHERE sitemap_source_count.parent_id = total.parent AND sitemap_source_count.node_id = total.id
+	AND sitemap_source_count.content_type = total.content_type AND sitemap_source_count.source = total.source`

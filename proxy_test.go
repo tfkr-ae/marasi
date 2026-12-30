@@ -126,6 +126,9 @@ func TestProxy_SendArmoryRequest(t *testing.T) {
 			if fmt.Sprint(stored.Metadata["armory_run_id"]) != runID.String() {
 				t.Fatalf("\nwanted:\narmory_run_id %s\ngot:\n%v", runID, stored.Metadata)
 			}
+			if stored.Source != domain.SourceArmory {
+				t.Fatalf("\nwanted:\nsource %q\ngot:\n%q", domain.SourceArmory, stored.Source)
+			}
 		case <-time.After(5 * time.Second):
 			t.Fatal("timed out waiting for the stored request")
 		}

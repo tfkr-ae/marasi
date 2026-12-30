@@ -29,11 +29,11 @@ func TestSelection_UnmarshalJSON(t *testing.T) {
 
 	t.Run("should decode a query selection with a normalised exclusion", func(t *testing.T) {
 		var got Selection
-		body := `{"query":"host = \"example.com\"","exclusion":["Image/*","text/HTML; charset=utf-8"],"as_of":"01938032-1b17-7243-b035-e6a9f4645904"}`
+		body := `{"query":"host = \"example.com\"","exclusion":["Image/*","text/HTML; charset=utf-8"],"source_exclusion":["armory"],"as_of":"01938032-1b17-7243-b035-e6a9f4645904"}`
 		if err := json.Unmarshal([]byte(body), &got); err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
-		want := Selection{Query: &SelectionQuery{Text: `host = "example.com"`, Exclusion: []string{"image/*", "text/html"}, AsOf: second}}
+		want := Selection{Query: &SelectionQuery{Text: `host = "example.com"`, Exclusion: []string{"image/*", "text/html"}, SourceExclusion: []string{"armory"}, AsOf: second}}
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("\nwanted:\n%+v\ngot:\n%+v", want.Query, got.Query)
 		}
@@ -64,6 +64,8 @@ func TestSelection_UnmarshalJSON(t *testing.T) {
 		{"a query with a malformed as_of", `{"query":"","as_of":"nope"}`},
 		{"ids with as_of", `{"ids":["0193802f-f0e7-73d9-a764-06d21e367809"],"as_of":"01938032-1b17-7243-b035-e6a9f4645904"}`},
 		{"ids with an exclusion", `{"ids":["0193802f-f0e7-73d9-a764-06d21e367809"],"exclusion":["image/*"]}`},
+		{"ids with a source exclusion", `{"ids":["0193802f-f0e7-73d9-a764-06d21e367809"],"source_exclusion":["armory"]}`},
+		{"an unknown source", `{"query":"","source_exclusion":["chrome"],"as_of":"01938032-1b17-7243-b035-e6a9f4645904"}`},
 		{"an exclusion without a query", `{"exclusion":["image/*"],"as_of":"01938032-1b17-7243-b035-e6a9f4645904"}`},
 		{"an empty id list", `{"ids":[]}`},
 		{"null ids", `{"ids":null}`},

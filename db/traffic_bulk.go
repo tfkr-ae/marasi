@@ -16,14 +16,14 @@ import (
 // (docs/adr/2026-10-14-query-selections-stop-at-as-of.md), with its arguments. Ids are bound as one JSON array read with
 // json_each, so a selection of any size uses a single parameter; ids with no
 // pair are dropped by the join and a repeated id is selected once. A query selection is the translated query,
-// plus the exclusion, plus id <= as_of, and its jobs are the background jobs
+// plus the exclusions, plus id <= as_of, and its jobs are the background jobs
 // whose progress changes which pairs the query matches. An invalid query
 // selection returns a *domain.QueryError; a selection with neither or both
 // forms wraps domain.ErrInvalidSelection.
 func selectionSubquery(scope scopeRef, sel domain.Selection) (string, []any, []domain.JobName, error) {
 	switch {
 	case sel.Query != nil && sel.IDs == nil:
-		match, err := newTrafficMatch(scope, sel.Query.Text, sel.Query.Exclusion)
+		match, err := newTrafficMatch(scope, sel.Query.Text, exclusions{sel.Query.Exclusion, sel.Query.SourceExclusion})
 		if err != nil {
 			return "", nil, nil, err
 		}

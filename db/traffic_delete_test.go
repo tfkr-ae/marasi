@@ -24,6 +24,7 @@ var ownedRows = map[string]string{
 	"stream_messages":   `SELECT count(*) FROM stream_messages WHERE request_id = ?`,
 	"logs":              `SELECT count(*) FROM logs WHERE request_id = ?`,
 	"pair_highlight":    `SELECT count(*) FROM pair_highlight WHERE request_id = ?`,
+	"pair_source":       `SELECT count(*) FROM pair_source WHERE request_id = ?`,
 	"pair_sitemap":      `SELECT count(*) FROM pair_sitemap WHERE request_id = ?`,
 	"traffic_index_key": `SELECT count(*) FROM traffic_index_key WHERE request_id = ?`,
 	"message_index_key": `SELECT count(*) FROM message_index_key WHERE request_id = ?`,
@@ -77,7 +78,7 @@ func captureOwnedPair(t *testing.T, repo *Repository, owners pairOwners, text st
 	err = repo.InsertRequest(&domain.ProxyRequest{
 		ID: id, Scheme: "https", Method: "POST", Host: "a.example.com", Path: "/" + text,
 		Raw:      []byte("POST /" + text + " HTTP/1.1\r\n\r\nrequest-" + text),
-		Metadata: map[string]any{}, RequestedAt: time.Now(),
+		Metadata: map[string]any{}, RequestedAt: time.Now(), Source: domain.SourceArmory,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -324,7 +325,7 @@ func TestTrafficRepo_DeleteTrafficSitemap(t *testing.T) {
 	}
 	exclusion := []string{"application/json"}
 	got := sitemapTree(t, repo) + "\n--\n" + sitemapTree(t, repo, exclusion...)
-	gotTypes, err := repo.CountContentTypes()
+	gotTypes, err := repo.CountContentTypes(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,7 +338,7 @@ func TestTrafficRepo_DeleteTrafficSitemap(t *testing.T) {
 	if got != want {
 		t.Fatalf("\nwanted the rebuilt tree:\n%s\ngot:\n%s", want, got)
 	}
-	wantTypes, err := repo.CountContentTypes()
+	wantTypes, err := repo.CountContentTypes(nil)
 	if err != nil {
 		t.Fatal(err)
 	}

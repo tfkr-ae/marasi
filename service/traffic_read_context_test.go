@@ -29,7 +29,7 @@ func (s *contextTrafficRepository) CountTrafficContext(ctx context.Context, _ do
 	return domain.TrafficCount{}, nil
 }
 
-func (s *contextTrafficRepository) CountContentTypesContext(ctx context.Context) (domain.ContentTypeCounts, error) {
+func (s *contextTrafficRepository) CountContentTypesContext(ctx context.Context, _ []string) (domain.ContentTypeCounts, error) {
 	s.seen = ctx.Value(requestKey{})
 	return domain.ContentTypeCounts{}, nil
 }

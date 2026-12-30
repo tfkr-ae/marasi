@@ -28,7 +28,7 @@ func (repo *Repository) CountTrafficContext(ctx context.Context, q domain.Traffi
 	if err != nil {
 		return domain.TrafficCount{}, err
 	}
-	match, err := newTrafficMatchAfter(repo.scope(), q.Text, q.Exclusion, q.After)
+	match, err := newTrafficMatchAfter(repo.scope(), q.Text, exclusions{q.Exclusion, q.SourceExclusion}, q.After)
 	if err != nil {
 		return domain.TrafficCount{}, err
 	}
@@ -43,7 +43,7 @@ func (repo *Repository) CountTrafficContext(ctx context.Context, q domain.Traffi
 		if groups, err = translateMatchedInGroups(repo.scope(), q.Text, q.After, sources); err != nil {
 			return domain.TrafficCount{}, err
 		}
-		if base, err = newTrafficMatchAfter(repo.scope(), "", q.Exclusion, q.After); err != nil {
+		if base, err = newTrafficMatchAfter(repo.scope(), "", exclusions{q.Exclusion, q.SourceExclusion}, q.After); err != nil {
 			return domain.TrafficCount{}, err
 		}
 	}
@@ -107,7 +107,7 @@ func (repo *Repository) CountTrafficByFieldContext(ctx context.Context, q domain
 	if !ok {
 		return domain.TrafficFieldCounts{}, fmt.Errorf("%w: %q; count by one of %s", domain.ErrInvalidCountField, q.Field, strings.Join(domain.CountFields, ", "))
 	}
-	match, err := newTrafficMatch(repo.scope(), q.Text, q.Exclusion)
+	match, err := newTrafficMatch(repo.scope(), q.Text, exclusions{q.Exclusion, q.SourceExclusion})
 	if err != nil {
 		return domain.TrafficFieldCounts{}, err
 	}
@@ -179,7 +179,7 @@ func (repo *Repository) CountTrafficByPath(q domain.TrafficPathCountQuery) (doma
 // CountTrafficByPathContext is CountTrafficByPath for a count that stops
 // when ctx ends.
 func (repo *Repository) CountTrafficByPathContext(ctx context.Context, q domain.TrafficPathCountQuery) (domain.TrafficPathCounts, error) {
-	match, err := newTrafficMatch(repo.scope(), q.Text, q.Exclusion)
+	match, err := newTrafficMatch(repo.scope(), q.Text, exclusions{q.Exclusion, q.SourceExclusion})
 	if err != nil {
 		return domain.TrafficPathCounts{}, err
 	}

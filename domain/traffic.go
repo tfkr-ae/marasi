@@ -155,11 +155,11 @@ type TrafficRepository interface {
 	// under ContentType "". The counts come from the stored sitemap's
 	// buckets, or from the pairs themselves while the sitemap job is
 	// incomplete (docs/adr/2026-10-14-sitemap-is-stored-by-node-and-content-type.md).
-	CountContentTypes() (ContentTypeCounts, error)
+	CountContentTypes(sourceExclusion []string) (ContentTypeCounts, error)
 
 	// CountContentTypesContext is CountContentTypes for a read that stops
 	// when ctx ends.
-	CountContentTypesContext(ctx context.Context) (ContentTypeCounts, error)
+	CountContentTypesContext(ctx context.Context, sourceExclusion []string) (ContentTypeCounts, error)
 
 	// LinkTraffic links every pair in sel to target in one transaction and
 	// returns the number of pairs it newly linked; pairs already linked are
@@ -238,6 +238,9 @@ type ProxyRequest struct {
 	Raw         RawField       // Complete raw HTTP request
 	Metadata    map[string]any // Additional metadata and extension data
 	RequestedAt time.Time      // Timestamp when request was made
+	// Source is where the pair was sent from. It is stored with the pair
+	// and never changes.
+	Source TrafficSource
 	// ClientProtocol and OriginProtocol are the pair's protocol on each leg
 	// (GLOSSARY Protocol): ProtocolHTTP1 or ProtocolHTTP2. They differ only
 	// when Marasi translated the pair between versions. Empty is stored as

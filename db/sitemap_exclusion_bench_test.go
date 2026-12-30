@@ -83,7 +83,7 @@ func BenchmarkSitemapExclusion(b *testing.B) {
 // condition on content_type.
 func sameAsPlainCondition(b *testing.B, repo *Repository, text string, exclusion []string, asOf uuid.UUID) {
 	b.Helper()
-	match, err := newTrafficMatch(noScope, text, exclusion)
+	match, err := newTrafficMatch(noScope, text, exclusions{types: exclusion})
 	if err != nil {
 		b.Fatal(err)
 	}

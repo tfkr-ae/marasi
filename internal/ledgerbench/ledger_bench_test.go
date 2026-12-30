@@ -160,7 +160,7 @@ func loadProject(path string) (*project, error) {
 		return nil, fmt.Errorf("no pairs older than the middle pair %s", middle)
 	}
 	p.deepCursor = *page.NextCursor
-	counts, err := repo.CountContentTypes()
+	counts, err := repo.CountContentTypes(nil)
 	if err != nil {
 		return nil, err
 	}
@@ -628,7 +628,7 @@ func BenchmarkSort(b *testing.B) {
 
 	// Case 30: a sort with a filter.
 	denseType := ""
-	counts, err := repo.CountContentTypes()
+	counts, err := repo.CountContentTypes(nil)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -736,7 +736,7 @@ func BenchmarkCountContentTypes(b *testing.B) {
 	}
 	repo := db.NewProxyRepo(conn)
 	b.Cleanup(func() { repo.Close() })
-	counts, err := repo.CountContentTypes()
+	counts, err := repo.CountContentTypes(nil)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -760,7 +760,7 @@ func BenchmarkCountContentTypes(b *testing.B) {
 	server := service.NewServer(&marasi.Proxy{TrafficRepo: repo}, nil, nil, func() {}, "bench", "bench", p.path)
 	b.Run("20-count-content-types/repo", func(b *testing.B) {
 		ledgerbench.Measure(b, ledgerbench.Target{Max: ms(150)}, func() error {
-			_, err := repo.CountContentTypes()
+			_, err := repo.CountContentTypes(nil)
 			return err
 		})
 	})

@@ -184,7 +184,7 @@ func TestTrafficProvenance_WalkPlanAndPaginationEquivalence(t *testing.T) {
 
 	t.Run("should take zero-cost fast paths for structured-only, negated, and top-level AND queries", func(t *testing.T) {
 		for _, q := range []string{"", `host = "a.example.com" AND status_code >= 200`, `NOT "shared_needle"`, `NOT finding:"x"`} {
-			m, err := newTrafficMatch(noScope, q, nil)
+			m, err := newTrafficMatch(noScope, q, exclusions{})
 			if err != nil {
 				t.Fatalf("newTrafficMatch(noScope, %q): %v", q, err)
 			}
@@ -198,7 +198,7 @@ func TestTrafficProvenance_WalkPlanAndPaginationEquivalence(t *testing.T) {
 			`response_body:"abc" AND note:"def"`,
 			`note:"todo" AND (note:"urgent" OR host = "a.example.com")`,
 		} {
-			m, err := newTrafficMatch(noScope, q, nil)
+			m, err := newTrafficMatch(noScope, q, exclusions{})
 			if err != nil {
 				t.Fatalf("newTrafficMatch(noScope, %q): %v", q, err)
 			}
@@ -214,7 +214,7 @@ func TestTrafficProvenance_WalkPlanAndPaginationEquivalence(t *testing.T) {
 			`host = "a.example.com" OR note:"todo"`,
 			`note:"todo" OR finding:"xss"`,
 		} {
-			m, err := newTrafficMatch(noScope, q, nil)
+			m, err := newTrafficMatch(noScope, q, exclusions{})
 			if err != nil {
 				t.Fatalf("newTrafficMatch(noScope, %q): %v", q, err)
 			}
@@ -370,7 +370,7 @@ func TestTrafficProvenance_FTSColumnFastPathMatchesGoFallback(t *testing.T) {
 		{domain.JobTrafficIndex: true, domain.JobAnnotationIndex: true},
 		{domain.JobTrafficIndex: false, domain.JobAnnotationIndex: false},
 	} {
-		match, err := newTrafficMatch(noScope, `"prismtoken"`, nil)
+		match, err := newTrafficMatch(noScope, `"prismtoken"`, exclusions{})
 		if err != nil {
 			t.Fatalf("newTrafficMatch: %v", err)
 		}

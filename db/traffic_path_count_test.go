@@ -144,7 +144,7 @@ func TestTrafficRepo_CountTrafficByPath(t *testing.T) {
 			if !errors.As(err, &queryErr) {
 				t.Fatalf("query %q:\nwanted:\na *domain.QueryError\ngot:\n%v", text, err)
 			}
-			if want := ValidateTrafficQuery(text, nil, ""); want == nil || want.Error() != err.Error() {
+			if want := ValidateTrafficQuery(text, nil, nil, ""); want == nil || want.Error() != err.Error() {
 				t.Fatalf("query %q:\nwanted:\nthe traffic list's error %v\ngot:\n%v", text, want, err)
 			}
 		}

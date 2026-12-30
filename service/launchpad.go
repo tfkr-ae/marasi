@@ -376,7 +376,7 @@ func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 			launchpadSummary: launchpadSummaryFromDomain(launchpad),
 			Items:            entries,
 			Index:            trafficIndex{Complete: searchComplete(complete)},
-			Sitemap:          sitemapCompleteness(complete),
+			Sitemap:          jobCompletenessOf(complete, domain.JobSitemap),
 		})
 	})
 

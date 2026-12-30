@@ -40,7 +40,7 @@ type SitemapChild struct {
 	Name    string `json:"name"`
 	Segment string `json:"segment"`
 	// Pairs and Errors count the pairs, and the pairs with a 5xx response,
-	// in the node's subtree, leaving out the read's content-type exclusion.
+	// in the node's subtree, leaving out the read's exclusions.
 	Pairs       int64 `json:"pairs"`
 	Errors      int64 `json:"errors"`
 	HasChildren bool  `json:"has_children"`
@@ -49,16 +49,17 @@ type SitemapChild struct {
 // SitemapQuery reads one page of a sitemap node's children (docs/adr/2026-10-14-sitemap-is-stored-by-node-and-content-type.md).
 //
 // Without Query it reads the stored all-traffic sitemap, leaving out the
-// content types in Exclusion. With Query it is in query mode: it counts
+// content types in Exclusion and the sources in SourceExclusion. With Query it is in query mode: it counts
 // exactly the pairs that match Query.Text, are not hidden by
-// Query.Exclusion, and have an id at or below Query.AsOf (docs/adr/2026-10-14-query-selections-stop-at-as-of.md). In
-// query mode Exclusion must be empty.
+// Query's exclusions, and have an id at or below Query.AsOf (docs/adr/2026-10-14-query-selections-stop-at-as-of.md). In
+// query mode Exclusion and SourceExclusion must be empty.
 type SitemapQuery struct {
-	Node      string          // the node's name; "" for the origins
-	Exclusion []string        // all-traffic mode only
-	Query     *SelectionQuery // query mode when set
-	Cursor    string          // continues a previous page; "" for the first
-	Limit     int             // capped at MaxSitemapPage
+	Node            string          // the node's name; "" for the origins
+	Exclusion       []string        // all-traffic mode only
+	SourceExclusion []string        // all-traffic mode only
+	Query           *SelectionQuery // query mode when set
+	Cursor          string          // continues a previous page; "" for the first
+	Limit           int             // capped at MaxSitemapPage
 }
 
 // SitemapPage is one page of a sitemap node's children, by pair count,
@@ -95,11 +96,13 @@ type SitemapLevelsQuery struct {
 	// Scope chooses the children listed; "" is SitemapScopeAll.
 	// SitemapScopeMatching needs a Selection.
 	Scope SitemapScope
-	// Exclusion is left out of the all-traffic Pairs and Errors.
-	Exclusion []string
+	// Exclusion and SourceExclusion are left out of the all-traffic Pairs
+	// and Errors.
+	Exclusion       []string
+	SourceExclusion []string
 	// Selection, when set, gives each child its Matching and MatchingErrors
 	// counts: the pairs that match Selection.Text, are not hidden by
-	// Selection.Exclusion, and have an id at or below Selection.AsOf
+	// Selection's exclusions, and have an id at or below Selection.AsOf
 	// (docs/adr/2026-10-14-query-selections-stop-at-as-of.md).
 	Selection *SelectionQuery
 	// Cursors continue a node's earlier page, keyed by node name. A cursor
@@ -113,7 +116,7 @@ type SitemapLevelsQuery struct {
 // SitemapLevelChild is a child in a sitemap levels read.
 type SitemapLevelChild struct {
 	// SitemapChild holds the all-traffic Pairs and Errors, leaving out the
-	// read's Exclusion. HasChildren is over all traffic in the all scope,
+	// read's exclusions. HasChildren is over all traffic in the all scope,
 	// and over the matching pairs in the matching scope.
 	SitemapChild
 	// Matching and MatchingErrors count the subtree's pairs, and those with
@@ -144,7 +147,8 @@ type SitemapLevels struct {
 	Levels []SitemapLevel
 	// Complete reports whether the background jobs the counts depend on had
 	// finished: the sitemap job, and the search index jobs when the
-	// selection has a text term.
+	// selection has a text term, and the traffic_source job when a source
+	// is left out.
 	Complete map[JobName]bool
 }
 

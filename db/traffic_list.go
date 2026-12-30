@@ -185,6 +185,9 @@ type trafficMatch struct {
 	args       []any
 	// sitemap means the match depends on the sitemap job.
 	sitemap bool
+	// source means the match leaves out a source, so it depends on the
+	// traffic_source job.
+	source bool
 	// text means the match has a text term, so it depends on the search
 	// index jobs.
 	text bool
@@ -198,8 +201,9 @@ type trafficMatch struct {
 }
 
 // jobs returns the background jobs whose progress changes which pairs m
-// matches: the search index jobs when it has a text term, and the sitemap
-// job when it names the sitemap field.
+// matches: the search index jobs when it has a text term, the sitemap job
+// when it names the sitemap field, and the traffic_source job when it leaves
+// out a source.
 func (m trafficMatch) jobs() []domain.JobName {
 	var jobs []domain.JobName
 	if m.text {
@@ -207,6 +211,9 @@ func (m trafficMatch) jobs() []domain.JobName {
 	}
 	if m.sitemap {
 		jobs = append(jobs, domain.JobSitemap)
+	}
+	if m.source {
+		jobs = append(jobs, domain.JobTrafficSource)
 	}
 	return jobs
 }
@@ -219,34 +226,50 @@ func listCompleteness(q sqlx.Queryer, m trafficMatch) (map[domain.JobName]bool, 
 	return jobCompleteness(q, append(slices.Clone(domain.SearchIndexJobs), m.jobs()...)...)
 }
 
-// newTrafficMatch translates text and normalises exclusion. An invalid query
+// exclusions are the pairs a traffic read leaves out beside its query, as the
+// client passed them.
+type exclusions struct {
+	types   []string // content types (domain.NormalizeExclusion)
+	sources []string // sources (domain.NormalizeSourceExclusion)
+}
+
+// newTrafficMatch translates text and normalises excluded. An invalid query
 // or exclusion returns a *domain.QueryError.
-func newTrafficMatch(scope scopeRef, text string, exclusion []string) (trafficMatch, error) {
-	return newTrafficMatchAfter(scope, text, exclusion, nil)
+func newTrafficMatch(scope scopeRef, text string, excluded exclusions) (trafficMatch, error) {
+	return newTrafficMatchAfter(scope, text, excluded, nil)
 }
 
 // newTrafficMatchAfter is newTrafficMatch for a read of only the pairs
 // with an id above after, which it adds as a condition when set.
-func newTrafficMatchAfter(scope scopeRef, text string, exclusion []string, after *uuid.UUID) (trafficMatch, error) {
-	return newPlannedTrafficMatch(scope, text, exclusion, after, nil)
+func newTrafficMatchAfter(scope scopeRef, text string, excluded exclusions, after *uuid.UUID) (trafficMatch, error) {
+	return newPlannedTrafficMatch(scope, text, excluded, after, nil)
 }
 
 // newPlannedTrafficMatch is newTrafficMatchAfter for a list read, whose text
 // conditions on heads and bodies planner may make walk.
-func newPlannedTrafficMatch(scope scopeRef, text string, exclusion []string, after *uuid.UUID, planner *textPlanner) (trafficMatch, error) {
+func newPlannedTrafficMatch(scope scopeRef, text string, excluded exclusions, after *uuid.UUID, planner *textPlanner) (trafficMatch, error) {
 	translated, err := translateTrafficQuery(scope, text, after, planner)
 	if err != nil {
 		return trafficMatch{}, err
 	}
-	normalized, err := domain.NormalizeExclusion(exclusion)
+	types, err := domain.NormalizeExclusion(excluded.types)
 	if err != nil {
 		return trafficMatch{}, err
 	}
-	match := trafficMatch{scope: scope, sitemap: translated.sitemap, text: translated.text, walked: translated.walked, provenance: translated.provenance}
+	sources, err := domain.NormalizeSourceExclusion(excluded.sources)
+	if err != nil {
+		return trafficMatch{}, err
+	}
+	match := trafficMatch{scope: scope, sitemap: translated.sitemap, source: len(sources) > 0, text: translated.text, walked: translated.walked, provenance: translated.provenance}
 	if translated.where != "" {
 		match.add(translated.where, translated.args...)
 	}
-	if where, args := pairExclusionCondition(normalized); where != "" {
+	// The source goes first: its lookup reads only pair_source's key, while
+	// the content type needs the pair's row.
+	if where := pairSourceCondition(sources); where != "" {
+		match.add(where)
+	}
+	if where, args := pairExclusionCondition(types); where != "" {
 		match.add(where, args...)
 	}
 	if after != nil {
@@ -255,15 +278,15 @@ func newPlannedTrafficMatch(scope scopeRef, text string, exclusion []string, aft
 	return match, nil
 }
 
-// ValidateTrafficQuery checks a traffic query's text, exclusion and
+// ValidateTrafficQuery checks a traffic query's text, exclusions and
 // order_by without running it. It never touches a database, and it reports
 // the same *domain.QueryError that ListTraffic returns for the same text,
-// exclusion and order_by.
-func ValidateTrafficQuery(text string, exclusion []string, orderBy string) error {
+// exclusions and order_by.
+func ValidateTrafficQuery(text string, exclusion, sourceExclusion []string, orderBy string) error {
 	if _, err := parseTrafficOrderBy(orderBy); err != nil {
 		return err
 	}
-	_, err := newTrafficMatch(noScope, text, exclusion)
+	_, err := newTrafficMatch(noScope, text, exclusions{types: exclusion, sources: sourceExclusion})
 	return err
 }
 
@@ -322,7 +345,7 @@ func (repo *Repository) ListTrafficContext(ctx context.Context, q domain.Traffic
 	if err != nil {
 		return domain.TrafficPage{}, err
 	}
-	match, err := newTrafficMatch(repo.scope(), q.Text, q.Exclusion)
+	match, err := newTrafficMatch(repo.scope(), q.Text, exclusions{q.Exclusion, q.SourceExclusion})
 	if err != nil {
 		return domain.TrafficPage{}, err
 	}
@@ -482,7 +505,7 @@ func (repo *Repository) textPlanner(ctx context.Context, q domain.TrafficQuery, 
 		cap = repo.walkCap
 	}
 	planner := &textPlanner{ctx: ctx, q: repo.reader, force: repo.textPlan, limit: q.Limit + 1, cap: cap}
-	walk, err := newPlannedTrafficMatch(match.scope, q.Text, q.Exclusion, nil, planner)
+	walk, err := newPlannedTrafficMatch(match.scope, q.Text, exclusions{q.Exclusion, q.SourceExclusion}, nil, planner)
 	if err != nil {
 		return nil, err
 	}
@@ -547,7 +570,7 @@ func walkSegment(ctx context.Context, tx *sqlx.Tx, q domain.TrafficQuery, sort t
 		}
 	}
 	planner.window = win
-	walk, err := newPlannedTrafficMatch(index.scope, q.Text, q.Exclusion, nil, planner)
+	walk, err := newPlannedTrafficMatch(index.scope, q.Text, exclusions{q.Exclusion, q.SourceExclusion}, nil, planner)
 	if err != nil {
 		return nil, err
 	}

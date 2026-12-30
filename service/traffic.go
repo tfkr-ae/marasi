@@ -34,6 +34,8 @@ type trafficPage struct {
 	Index      trafficIndex     `json:"index"`
 	// Sitemap is set when the query has a sitemap condition.
 	Sitemap *jobCompleteness `json:"sitemap,omitempty"`
+	// Source is set when the read leaves out a source.
+	Source *jobCompleteness `json:"source,omitempty"`
 }
 
 // trafficCount is the GET /traffic/count response body. Count is exact up to
@@ -44,6 +46,8 @@ type trafficCount struct {
 	Index  trafficIndex `json:"index"`
 	// Sitemap is set when the query has a sitemap condition.
 	Sitemap *jobCompleteness `json:"sitemap,omitempty"`
+	// Source is set when the read leaves out a source.
+	Source *jobCompleteness `json:"source,omitempty"`
 	// MatchedIn holds one count per requested matched_in group, in request
 	// order. It is left out when no group was requested or when the query
 	// has no positive content or cross-source condition.
@@ -68,6 +72,8 @@ type trafficFieldCounts struct {
 	Index trafficIndex        `json:"index"`
 	// Sitemap is set when the query has a sitemap condition.
 	Sitemap *jobCompleteness `json:"sitemap,omitempty"`
+	// Source is set when the read leaves out a source.
+	Source *jobCompleteness `json:"source,omitempty"`
 }
 
 // trafficFieldCount is one value of the counted field and its pairs.
@@ -85,6 +91,8 @@ type trafficPathCounts struct {
 	Index trafficIndex       `json:"index"`
 	// Sitemap is set when the query has a sitemap condition.
 	Sitemap *jobCompleteness `json:"sitemap,omitempty"`
+	// Source is set when the read leaves out a source.
+	Source *jobCompleteness `json:"source,omitempty"`
 }
 
 // trafficPathCount is one origin and path, without its query, and its pairs.
@@ -122,11 +130,11 @@ func searchComplete(complete map[domain.JobName]bool) bool {
 	return found
 }
 
-// sitemapCompleteness returns the sitemap job's completeness when complete
-// names it, which a traffic read does when its query has a sitemap
-// condition, and nil otherwise.
-func sitemapCompleteness(complete map[domain.JobName]bool) *jobCompleteness {
-	done, ok := complete[domain.JobSitemap]
+// jobCompletenessOf returns job's completeness when complete names it, and
+// nil otherwise. A read names the sitemap job when its query has a sitemap
+// condition, and the traffic_source job when it leaves out a source.
+func jobCompletenessOf(complete map[domain.JobName]bool, job domain.JobName) *jobCompleteness {
+	done, ok := complete[job]
 	if !ok {
 		return nil
 	}
@@ -135,7 +143,9 @@ func sitemapCompleteness(complete map[domain.JobName]bool) *jobCompleteness {
 
 // jobCompleteness reports whether a background job a read depends on had
 // finished. While the sitemap job runs, pairs it has not reached are missing
-// from the sitemap's counts and from sitemap query conditions.
+// from the sitemap's counts and from sitemap query conditions. While the
+// traffic_source job runs, a source exclusion does not leave out the pairs it
+// has not reached.
 type jobCompleteness struct {
 	Complete bool `json:"complete"`
 }
@@ -147,17 +157,21 @@ type sitemapPage struct {
 	Sitemap    jobCompleteness       `json:"sitemap"`
 	// Index is set in query mode when the query has a text term.
 	Index *trafficIndex `json:"index,omitempty"`
+	// Source is set when the read leaves out a source.
+	Source *jobCompleteness `json:"source,omitempty"`
 }
 
 // sitemapLevelsRequest is the body of POST /traffic/sitemap/levels.
 type sitemapLevelsRequest struct {
-	Nodes     []string            `json:"nodes"`
-	Scope     domain.SitemapScope `json:"scope"`
-	Exclusion []string            `json:"exclusion"`
-	Selection *struct {
-		Query     string     `json:"query"`
-		Exclusion []string   `json:"exclusion"`
-		AsOf      *uuid.UUID `json:"as_of"`
+	Nodes           []string            `json:"nodes"`
+	Scope           domain.SitemapScope `json:"scope"`
+	Exclusion       []string            `json:"exclusion"`
+	SourceExclusion []string            `json:"source_exclusion"`
+	Selection       *struct {
+		Query           string     `json:"query"`
+		Exclusion       []string   `json:"exclusion"`
+		SourceExclusion []string   `json:"source_exclusion"`
+		AsOf            *uuid.UUID `json:"as_of"`
 	} `json:"selection"`
 	Cursors map[string]string `json:"cursors"`
 	Limit   *int              `json:"limit"`
@@ -169,6 +183,8 @@ type sitemapLevelsPage struct {
 	Sitemap jobCompleteness `json:"sitemap"`
 	// Index is set when the selection has a text term.
 	Index *trafficIndex `json:"index,omitempty"`
+	// Source is set when the read leaves out a source.
+	Source *jobCompleteness `json:"source,omitempty"`
 }
 
 // sitemapLevel is one node's page in a sitemapLevelsPage.
@@ -188,7 +204,7 @@ func decodeSitemapLevelsQuery(r *http.Request) (domain.SitemapLevelsQuery, bool)
 	if r.Body == nil || !decodeStrictJSON(r.Body, &body) {
 		return domain.SitemapLevelsQuery{}, false
 	}
-	q := domain.SitemapLevelsQuery{Nodes: body.Nodes, Scope: body.Scope, Exclusion: body.Exclusion, Cursors: body.Cursors, Limit: 100}
+	q := domain.SitemapLevelsQuery{Nodes: body.Nodes, Scope: body.Scope, Exclusion: body.Exclusion, SourceExclusion: body.SourceExclusion, Cursors: body.Cursors, Limit: 100}
 	if body.Limit != nil {
 		if *body.Limit < 1 || *body.Limit > domain.MaxSitemapPage {
 			return domain.SitemapLevelsQuery{}, false
@@ -199,7 +215,7 @@ func decodeSitemapLevelsQuery(r *http.Request) (domain.SitemapLevelsQuery, bool)
 		if body.Selection.AsOf == nil {
 			return domain.SitemapLevelsQuery{}, false
 		}
-		q.Selection = &domain.SelectionQuery{Text: body.Selection.Query, Exclusion: body.Selection.Exclusion, AsOf: *body.Selection.AsOf}
+		q.Selection = &domain.SelectionQuery{Text: body.Selection.Query, Exclusion: body.Selection.Exclusion, SourceExclusion: body.Selection.SourceExclusion, AsOf: *body.Selection.AsOf}
 	}
 	return q, true
 }
@@ -208,6 +224,8 @@ func decodeSitemapLevelsQuery(r *http.Request) (domain.SitemapLevelsQuery, bool)
 type contentTypeCounts struct {
 	Items   []contentTypeCount `json:"items"`
 	Sitemap jobCompleteness    `json:"sitemap"`
+	// Source is set when the read leaves out a source.
+	Source *jobCompleteness `json:"source,omitempty"`
 }
 
 // contentTypeCount is the number of pairs with one response content type;
@@ -408,15 +426,18 @@ type trafficResponse struct {
 
 // trafficListInput is the query of GET /traffic.
 type trafficListInput struct {
-	Query     string   `json:"q,omitempty" jsonschema:"AIP-160 query; leave out for all traffic"`
-	Exclude   []string `json:"exclude,omitempty" jsonschema:"content types to hide, each exact (text/html) or a whole major type (image/*)"`
-	OrderBy   string   `json:"order_by,omitempty" jsonschema:"one field, then optionally desc, such as 'length desc'; default 'requested_at desc', the newest first"`
-	Limit     int      `json:"limit,omitempty" jsonschema:"pairs per page, 1 to 500; default 200"`
-	Cursor    string   `json:"cursor,omitempty" jsonschema:"next_cursor or prev_cursor of an earlier page"`
-	Direction string   `json:"direction,omitempty" enum:"forward,backward" jsonschema:"which way to go from cursor: forward with next_cursor (default), backward with prev_cursor"`
-	AsOf      string   `json:"as_of,omitempty" jsonschema:"as_of of the first page; pass it on every later page so new traffic does not shift the results"`
+	Query         string                 `json:"q,omitempty" jsonschema:"AIP-160 query; leave out for all traffic"`
+	Exclude       []string               `json:"exclude,omitempty" jsonschema:"content types to hide, each exact (text/html) or a whole major type (image/*)"`
+	ExcludeSource []domain.TrafficSource `json:"exclude_source,omitempty" jsonschema:"sources to leave out by how the pair was sent: armory (an Armory run) and launchpad (a launch)"`
+	OrderBy       string                 `json:"order_by,omitempty" jsonschema:"one field, then optionally desc, such as 'length desc'; default 'requested_at desc', the newest first"`
+	Limit         int                    `json:"limit,omitempty" jsonschema:"pairs per page, 1 to 500; default 200"`
+	Cursor        string                 `json:"cursor,omitempty" jsonschema:"next_cursor or prev_cursor of an earlier page"`
+	Direction     string                 `json:"direction,omitempty" enum:"forward,backward" jsonschema:"which way to go from cursor: forward with next_cursor (default), backward with prev_cursor"`
+	AsOf          string                 `json:"as_of,omitempty" jsonschema:"as_of of the first page; pass it on every later page so new traffic does not shift the results"`
 	optionalProjectToken
 }
+
+var _ = typeSchema[domain.TrafficSource](enumSchema(domain.SourceArmory, domain.SourceLaunchpad))
 
 var _ = declareTool(routeTool[trafficListInput, trafficPage](toolSpec{
 	name:       "traffic_list",
@@ -430,8 +451,8 @@ var _ = declareTool(routeTool[trafficListInput, trafficPage](toolSpec{
 		`response_body:"token" OR request_head:"authorization"` + "\n" +
 		`regex(path, "^/v\\d+/users/")` + "\n" +
 		`= matches a whole value with * at either end, and : searches text, for terms of at least 3 characters. OR binds tighter than AND. ` +
-		`A page holds its pairs in reverse display order, so by default the newest is last. For the next page pass next_cursor as cursor, with the same q, exclude and order_by and the first page's as_of. ` +
-		`While index.complete is false, text conditions can miss pairs.`,
+		`A page holds its pairs in reverse display order, so by default the newest is last. For the next page pass next_cursor as cursor, with the same q, exclude, exclude_source and order_by and the first page's as_of. ` +
+		`While index.complete is false, text conditions can miss pairs. While source.complete is false, exclude_source can leave older pairs in.`,
 }))
 
 // trafficGetInput is the path and query of GET /traffic/{id}.
@@ -453,11 +474,12 @@ var _ = declareTool(routeTool[trafficGetInput, trafficDetail](toolSpec{
 
 // trafficCountInput is the query of GET /traffic/count.
 type trafficCountInput struct {
-	Query     string   `json:"q,omitempty" jsonschema:"AIP-160 query, as traffic_list takes it; leave out for all traffic"`
-	Exclude   []string `json:"exclude,omitempty" jsonschema:"content types to leave out, each exact (text/html) or a whole major type (image/*)"`
-	AsOf      string   `json:"as_of,omitempty" jsonschema:"count only pairs with an id at or below this one, such as a traffic_list page's as_of"`
-	After     string   `json:"after,omitempty" jsonschema:"count only pairs with an id above this one; pass a page's as_of to count what was captured since"`
-	MatchedIn []string `json:"matched_in,omitempty" jsonschema:"up to 10 groups to count apart, each one or more sources joined with commas, such as 'request_head,request_body'. Sources: finding, metadata, note, request_body, request_head, response_body, response_head, stream_message, test_case, websocket_message"`
+	Query         string                 `json:"q,omitempty" jsonschema:"AIP-160 query, as traffic_list takes it; leave out for all traffic"`
+	Exclude       []string               `json:"exclude,omitempty" jsonschema:"content types to leave out, each exact (text/html) or a whole major type (image/*)"`
+	ExcludeSource []domain.TrafficSource `json:"exclude_source,omitempty" jsonschema:"sources to leave out by how the pair was sent: armory (an Armory run) and launchpad (a launch)"`
+	AsOf          string                 `json:"as_of,omitempty" jsonschema:"count only pairs with an id at or below this one, such as a traffic_list page's as_of"`
+	After         string                 `json:"after,omitempty" jsonschema:"count only pairs with an id above this one; pass a page's as_of to count what was captured since"`
+	MatchedIn     []string               `json:"matched_in,omitempty" jsonschema:"up to 10 groups to count apart, each one or more sources joined with commas, such as 'request_head,request_body'. Sources: finding, metadata, note, request_body, request_head, response_body, response_head, stream_message, test_case, websocket_message"`
 	optionalProjectToken
 }
 
@@ -473,9 +495,10 @@ var _ = declareTool(routeTool[trafficCountInput, trafficCount](toolSpec{
 
 // trafficCountSelection chooses the pairs a count by field or path covers.
 type trafficCountSelection struct {
-	Query   string   `json:"q,omitempty" jsonschema:"AIP-160 query, as traffic_list takes it; leave out for all traffic"`
-	Exclude []string `json:"exclude,omitempty" jsonschema:"content types to leave out, each exact (text/html) or a whole major type (image/*)"`
-	AsOf    string   `json:"as_of,omitempty" jsonschema:"count only pairs with an id at or below this one; pass back the as_of of an earlier result to count the same pairs again"`
+	Query         string                 `json:"q,omitempty" jsonschema:"AIP-160 query, as traffic_list takes it; leave out for all traffic"`
+	Exclude       []string               `json:"exclude,omitempty" jsonschema:"content types to leave out, each exact (text/html) or a whole major type (image/*)"`
+	ExcludeSource []domain.TrafficSource `json:"exclude_source,omitempty" jsonschema:"sources to leave out by how the pair was sent: armory (an Armory run) and launchpad (a launch)"`
+	AsOf          string                 `json:"as_of,omitempty" jsonschema:"count only pairs with an id at or below this one; pass back the as_of of an earlier result to count the same pairs again"`
 }
 
 // trafficFieldCountInput is the query of GET /traffic/count/by-field.
@@ -511,6 +534,7 @@ var _ = declareTool(routeTool[trafficPathCountInput, trafficPathCounts](toolSpec
 
 // trafficTypesInput is the input of the tool for GET /traffic/content-types.
 type trafficTypesInput struct {
+	ExcludeSource []domain.TrafficSource `json:"exclude_source,omitempty" jsonschema:"sources to leave out by how the pair was sent: armory (an Armory run) and launchpad (a launch)"`
 	optionalProjectToken
 }
 
@@ -524,12 +548,13 @@ var _ = declareTool(routeTool[trafficTypesInput, contentTypeCounts](toolSpec{
 
 // trafficSitemapInput is the query of GET /traffic/sitemap.
 type trafficSitemapInput struct {
-	Node    string   `json:"node,omitempty" jsonschema:"name of the node whose children to list, exactly as an earlier result gave it, such as 'https://api.example.com/users/{int}'; leave out for the origins"`
-	Query   string   `json:"q,omitempty" jsonschema:"count only the pairs that match this AIP-160 query, as traffic_list takes it; needs as_of. An empty query matches every pair"`
-	AsOf    string   `json:"as_of,omitempty" jsonschema:"count only pairs with an id at or below this one, such as a traffic_list page's as_of; only with q"`
-	Exclude []string `json:"exclude,omitempty" jsonschema:"content types to leave out of the counts, each exact (text/html) or a whole major type (image/*)"`
-	Limit   int      `json:"limit,omitempty" jsonschema:"children per page, 1 to 500; default 100"`
-	Cursor  string   `json:"cursor,omitempty" jsonschema:"next_cursor of the previous page, with the same other inputs"`
+	Node          string                 `json:"node,omitempty" jsonschema:"name of the node whose children to list, exactly as an earlier result gave it, such as 'https://api.example.com/users/{int}'; leave out for the origins"`
+	Query         string                 `json:"q,omitempty" jsonschema:"count only the pairs that match this AIP-160 query, as traffic_list takes it; needs as_of. An empty query matches every pair"`
+	AsOf          string                 `json:"as_of,omitempty" jsonschema:"count only pairs with an id at or below this one, such as a traffic_list page's as_of; only with q"`
+	Exclude       []string               `json:"exclude,omitempty" jsonschema:"content types to leave out of the counts, each exact (text/html) or a whole major type (image/*)"`
+	ExcludeSource []domain.TrafficSource `json:"exclude_source,omitempty" jsonschema:"sources to leave out by how the pair was sent: armory (an Armory run) and launchpad (a launch)"`
+	Limit         int                    `json:"limit,omitempty" jsonschema:"children per page, 1 to 500; default 100"`
+	Cursor        string                 `json:"cursor,omitempty" jsonschema:"next_cursor of the previous page, with the same other inputs"`
 	optionalProjectToken
 }
 
@@ -547,9 +572,10 @@ var _ = declareTool(routeTool[trafficSitemapInput, sitemapPage](toolSpec{
 // sitemapSelectionInput is the selection of a sitemap levels read as a tool
 // takes it.
 type sitemapSelectionInput struct {
-	Query     string    `json:"query,omitempty" jsonschema:"AIP-160 query, as traffic_list takes it; empty matches every pair"`
-	Exclusion []string  `json:"exclusion,omitempty" jsonschema:"content types to leave out of the matching counts, each exact (text/html) or a whole major type (image/*)"`
-	AsOf      uuid.UUID `json:"as_of" jsonschema:"match only pairs with an id at or below this one, such as a traffic_list page's as_of"`
+	Query           string                 `json:"query,omitempty" jsonschema:"AIP-160 query, as traffic_list takes it; empty matches every pair"`
+	Exclusion       []string               `json:"exclusion,omitempty" jsonschema:"content types to leave out of the matching counts, each exact (text/html) or a whole major type (image/*)"`
+	SourceExclusion []domain.TrafficSource `json:"source_exclusion,omitempty" jsonschema:"sources to leave out of the matching counts: armory and launchpad"`
+	AsOf            uuid.UUID              `json:"as_of" jsonschema:"match only pairs with an id at or below this one, such as a traffic_list page's as_of"`
 }
 
 var _ = typeSchema[domain.SitemapScope](enumSchema(domain.SitemapScopeAll, domain.SitemapScopeMatching))
@@ -559,12 +585,13 @@ var _ = typeSchema[domain.SitemapScope](enumSchema(domain.SitemapScopeAll, domai
 // route can tell a missing one, which a tool's schema refuses.
 // TestMCPSitemapLevelsInput keeps the fields the same.
 type trafficSitemapLevelsInput struct {
-	Nodes     []string               `json:"nodes" jsonschema:"1 to 64 names of nodes whose children to list, as an earlier result gave them; an empty string is the list of origins"`
-	Scope     domain.SitemapScope    `json:"scope,omitempty" jsonschema:"all (default) lists every child; matching lists only children with pairs that selection matches, and needs selection"`
-	Selection *sitemapSelectionInput `json:"selection,omitempty" jsonschema:"query whose matching pairs to count beside all traffic, in matching and matching_errors"`
-	Exclusion []string               `json:"exclusion,omitempty" jsonschema:"content types to leave out of the all-traffic counts, pairs and errors"`
-	Cursors   map[string]string      `json:"cursors,omitempty" jsonschema:"next_cursor of each level to continue, by node name; keep the same scope"`
-	Limit     *int                   `json:"limit,omitempty" jsonschema:"children per level, 1 to 500; default 100"`
+	Nodes           []string               `json:"nodes" jsonschema:"1 to 64 names of nodes whose children to list, as an earlier result gave them; an empty string is the list of origins"`
+	Scope           domain.SitemapScope    `json:"scope,omitempty" jsonschema:"all (default) lists every child; matching lists only children with pairs that selection matches, and needs selection"`
+	Selection       *sitemapSelectionInput `json:"selection,omitempty" jsonschema:"query whose matching pairs to count beside all traffic, in matching and matching_errors"`
+	Exclusion       []string               `json:"exclusion,omitempty" jsonschema:"content types to leave out of the all-traffic counts, pairs and errors"`
+	SourceExclusion []domain.TrafficSource `json:"source_exclusion,omitempty" jsonschema:"sources to leave out of the all-traffic counts: armory and launchpad"`
+	Cursors         map[string]string      `json:"cursors,omitempty" jsonschema:"next_cursor of each level to continue, by node name; keep the same scope"`
+	Limit           *int                   `json:"limit,omitempty" jsonschema:"children per level, 1 to 500; default 100"`
 	optionalProjectToken
 }
 
@@ -579,10 +606,11 @@ var _ = declareTool(routeTool[trafficSitemapLevelsInput, sitemapLevelsPage](tool
 
 // trafficValidateInput is the query of GET /traffic/query.
 type trafficValidateInput struct {
-	Query   string   `json:"q,omitempty" jsonschema:"AIP-160 query to check"`
-	Scope   string   `json:"scope,omitempty" enum:"traffic,websocket_message,stream_message" jsonschema:"what the query searches: traffic (default) for traffic_list, websocket_message for websocket_messages, stream_message for stream_messages"`
-	Exclude []string `json:"exclude,omitempty" jsonschema:"content types to check, as traffic_list takes them; scope traffic only"`
-	OrderBy string   `json:"order_by,omitempty" jsonschema:"sort to check, as traffic_list takes it; scope traffic only"`
+	Query         string                 `json:"q,omitempty" jsonschema:"AIP-160 query to check"`
+	Scope         string                 `json:"scope,omitempty" enum:"traffic,websocket_message,stream_message" jsonschema:"what the query searches: traffic (default) for traffic_list, websocket_message for websocket_messages, stream_message for stream_messages"`
+	Exclude       []string               `json:"exclude,omitempty" jsonschema:"content types to check, as traffic_list takes them; scope traffic only"`
+	ExcludeSource []domain.TrafficSource `json:"exclude_source,omitempty" jsonschema:"sources to check, as traffic_list takes them; scope traffic only"`
+	OrderBy       string                 `json:"order_by,omitempty" jsonschema:"sort to check, as traffic_list takes it; scope traffic only"`
 }
 
 var _ = declareTool(routeTool[trafficValidateInput, struct{}](toolSpec{
@@ -693,7 +721,8 @@ func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 			PrevCursor: page.PrevCursor,
 			AsOf:       page.AsOf,
 			Index:      trafficIndex{Complete: searchComplete(page.Complete)},
-			Sitemap:    sitemapCompleteness(page.Complete),
+			Sitemap:    jobCompletenessOf(page.Complete, domain.JobSitemap),
+			Source:     jobCompletenessOf(page.Complete, domain.JobTrafficSource),
 		}
 		writeJSON(w, r, http.StatusOK, body)
 	})
@@ -723,6 +752,7 @@ func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 			Items:      page.Children,
 			NextCursor: page.NextCursor,
 			Sitemap:    jobCompleteness{Complete: page.Complete[domain.JobSitemap]},
+			Source:     jobCompletenessOf(page.Complete, domain.JobTrafficSource),
 		}
 		if _, ok := page.Complete[domain.JobTrafficIndex]; ok {
 			body.Index = &trafficIndex{Complete: searchComplete(page.Complete)}
@@ -754,6 +784,7 @@ func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 		body := sitemapLevelsPage{
 			Levels:  make([]sitemapLevel, len(levels.Levels)),
 			Sitemap: jobCompleteness{Complete: levels.Complete[domain.JobSitemap]},
+			Source:  jobCompletenessOf(levels.Complete, domain.JobTrafficSource),
 		}
 		for i, level := range levels.Levels {
 			for j := range level.Children {
@@ -772,15 +803,15 @@ func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 			writeJSON(w, r, http.StatusNotFound, map[string]string{"error": "not_found"})
 			return
 		}
-		counts, err := repo.CountContentTypesContext(r.Context())
+		counts, err := repo.CountContentTypesContext(r.Context(), r.URL.Query()["exclude_source"])
 		if r.Context().Err() != nil {
 			return // the client went away; nobody reads the answer
 		}
 		if err != nil {
-			writeJSON(w, r, http.StatusInternalServerError, map[string]string{"error": "internal_server_error"})
+			writeQueryError(w, r, err)
 			return
 		}
-		body := contentTypeCounts{Items: make([]contentTypeCount, len(counts.Counts)), Sitemap: jobCompleteness{Complete: counts.Complete[domain.JobSitemap]}}
+		body := contentTypeCounts{Items: make([]contentTypeCount, len(counts.Counts)), Sitemap: jobCompleteness{Complete: counts.Complete[domain.JobSitemap]}, Source: jobCompletenessOf(counts.Complete, domain.JobTrafficSource)}
 		for i, count := range counts.Counts {
 			body.Items[i] = contentTypeCount{ContentType: count.ContentType, Count: count.Count}
 		}
@@ -812,7 +843,8 @@ func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 			Count:   count.Count,
 			Capped:  count.Capped,
 			Index:   trafficIndex{Complete: searchComplete(count.Complete)},
-			Sitemap: sitemapCompleteness(count.Complete),
+			Sitemap: jobCompletenessOf(count.Complete, domain.JobSitemap),
+			Source:  jobCompletenessOf(count.Complete, domain.JobTrafficSource),
 		}
 		for _, group := range count.MatchedIn {
 			body.MatchedIn = append(body.MatchedIn, trafficMatchedInCount{Sources: group.Sources, Count: group.Count, Capped: group.Capped})
@@ -848,7 +880,8 @@ func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 			Items:   make([]trafficFieldCount, len(counts.Counts)),
 			AsOf:    counts.AsOf,
 			Index:   trafficIndex{Complete: searchComplete(counts.Complete)},
-			Sitemap: sitemapCompleteness(counts.Complete),
+			Sitemap: jobCompletenessOf(counts.Complete, domain.JobSitemap),
+			Source:  jobCompletenessOf(counts.Complete, domain.JobTrafficSource),
 		}
 		for i, count := range counts.Counts {
 			body.Items[i] = trafficFieldCount{Value: count.Value, Count: count.Count}
@@ -870,7 +903,7 @@ func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 			writeJSON(w, r, http.StatusNotFound, map[string]string{"error": "not_found"})
 			return
 		}
-		query := domain.TrafficPathCountQuery{Text: fieldQuery.Text, Exclusion: fieldQuery.Exclusion, AsOf: fieldQuery.AsOf}
+		query := domain.TrafficPathCountQuery{Text: fieldQuery.Text, Exclusion: fieldQuery.Exclusion, SourceExclusion: fieldQuery.SourceExclusion, AsOf: fieldQuery.AsOf}
 		counts, err := repo.CountTrafficByPathContext(r.Context(), query)
 		switch {
 		case r.Context().Err() != nil:
@@ -883,14 +916,15 @@ func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 			Items:   make([]trafficPathCount, len(counts.Counts)),
 			AsOf:    counts.AsOf,
 			Index:   trafficIndex{Complete: searchComplete(counts.Complete)},
-			Sitemap: sitemapCompleteness(counts.Complete),
+			Sitemap: jobCompletenessOf(counts.Complete, domain.JobSitemap),
+			Source:  jobCompletenessOf(counts.Complete, domain.JobTrafficSource),
 		}
 		for i, count := range counts.Counts {
 			body.Items[i] = trafficPathCount{Origin: count.Origin, Path: count.Path, Count: count.Count}
 		}
 		writeJSON(w, r, http.StatusOK, body)
 	})
-	// GET /traffic/query checks q (and exclude/order_by for scope traffic)
+	// GET /traffic/query checks q (and exclude/exclude_source/order_by for scope traffic)
 	// without running them, so it needs no open project. It returns 204, or the
 	// invalid_query body the matching list route would return.
 	mux.HandleFunc("GET /traffic/query", func(w http.ResponseWriter, r *http.Request) {
@@ -903,12 +937,12 @@ func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 		var err error
 		switch scope {
 		case queryScopeTraffic:
-			err = db.ValidateTrafficQuery(query.Get("q"), query["exclude"], query.Get("order_by"))
+			err = db.ValidateTrafficQuery(query.Get("q"), query["exclude"], query["exclude_source"], query.Get("order_by"))
 		case queryScopeWebSocketMessage, queryScopeStreamMessage:
-			if query.Has("exclude") || query.Has("order_by") {
+			if query.Has("exclude") || query.Has("exclude_source") || query.Has("order_by") {
 				writeJSON(w, r, http.StatusBadRequest, invalidQuery{
 					Error:   "bad_request",
-					Message: "exclude and order_by are only supported for scope traffic",
+					Message: "exclude, exclude_source and order_by are only supported for scope traffic",
 				})
 				return
 			}
@@ -1099,17 +1133,17 @@ type invalidQuery struct {
 	Position int    `json:"position,omitempty"`
 }
 
-// parseTrafficQuery reads a GET /traffic request's q, exclude, limit,
-// cursor, direction and as_of parameters. The cursor and exclusion are
+// parseTrafficQuery reads a GET /traffic request's q, exclude,
+// exclude_source, limit, cursor, direction and as_of parameters. The cursor and exclusions are
 // passed through for the repository to check.
 func parseTrafficQuery(r *http.Request) (domain.TrafficQuery, bool) {
 	query := r.URL.Query()
 	q := domain.TrafficQuery{
 		Text:      query.Get("q"),
-		Exclusion: query["exclude"],
-		OrderBy:   query.Get("order_by"),
-		Cursor:    query.Get("cursor"),
-		Limit:     200,
+		Exclusion: query["exclude"], SourceExclusion: query["exclude_source"],
+		OrderBy: query.Get("order_by"),
+		Cursor:  query.Get("cursor"),
+		Limit:   200,
 	}
 	if raw := query.Get("limit"); raw != "" {
 		parsed, err := strconv.Atoi(raw)
@@ -1136,7 +1170,7 @@ func parseTrafficQuery(r *http.Request) (domain.TrafficQuery, bool) {
 }
 
 // parseSitemapQuery reads a GET /traffic/sitemap request's node, q, exclude,
-// as_of, cursor and limit parameters. A q parameter, even an empty one,
+// exclude_source, as_of, cursor and limit parameters. A q parameter, even an empty one,
 // selects query mode, which needs as_of; as_of without q, a malformed id or
 // an out-of-range limit reports false.
 func parseSitemapQuery(r *http.Request) (domain.SitemapQuery, bool) {
@@ -1150,24 +1184,24 @@ func parseSitemapQuery(r *http.Request) (domain.SitemapQuery, bool) {
 		q.Limit = parsed
 	}
 	if !query.Has("q") {
-		q.Exclusion = query["exclude"]
+		q.Exclusion, q.SourceExclusion = query["exclude"], query["exclude_source"]
 		return q, !query.Has("as_of")
 	}
 	asOf, err := uuid.Parse(query.Get("as_of"))
 	if err != nil {
 		return domain.SitemapQuery{}, false
 	}
-	q.Query = &domain.SelectionQuery{Text: query.Get("q"), Exclusion: query["exclude"], AsOf: asOf}
+	q.Query = &domain.SelectionQuery{Text: query.Get("q"), Exclusion: query["exclude"], SourceExclusion: query["exclude_source"], AsOf: asOf}
 	return q, true
 }
 
-// parseTrafficCountQuery reads q, exclude, as_of, after and matched_in from
+// parseTrafficCountQuery reads q, exclude, exclude_source, as_of, after and matched_in from
 // a GET /traffic/count request. Each matched_in value is one group, its
 // sources joined with commas; the repository checks them. It reports false
 // for a malformed id.
 func parseTrafficCountQuery(r *http.Request) (domain.TrafficCountQuery, bool) {
 	query := r.URL.Query()
-	q := domain.TrafficCountQuery{Text: query.Get("q"), Exclusion: query["exclude"]}
+	q := domain.TrafficCountQuery{Text: query.Get("q"), Exclusion: query["exclude"], SourceExclusion: query["exclude_source"]}
 	for _, group := range query["matched_in"] {
 		var sources []string
 		if group != "" {
@@ -1189,12 +1223,12 @@ func parseTrafficCountQuery(r *http.Request) (domain.TrafficCountQuery, bool) {
 	return q, true
 }
 
-// parseTrafficFieldCountQuery reads field, q, exclude and as_of from a
+// parseTrafficFieldCountQuery reads field, q, exclude, exclude_source and as_of from a
 // GET /traffic/count/by-field or GET /traffic/count/by-path request. It reports false for a malformed
 // as_of; the repository checks the field.
 func parseTrafficFieldCountQuery(r *http.Request) (domain.TrafficFieldCountQuery, bool) {
 	query := r.URL.Query()
-	q := domain.TrafficFieldCountQuery{Text: query.Get("q"), Exclusion: query["exclude"], Field: query.Get("field")}
+	q := domain.TrafficFieldCountQuery{Text: query.Get("q"), Exclusion: query["exclude"], SourceExclusion: query["exclude_source"], Field: query.Get("field")}
 	if raw := query.Get("as_of"); raw != "" {
 		asOf, err := uuid.Parse(raw)
 		if err != nil {

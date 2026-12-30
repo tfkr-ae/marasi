@@ -7,12 +7,13 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// trafficQueryFlags holds the -q/--query, --exclude and --as-of flags that
+// trafficQueryFlags holds the -q/--query, --exclude, --exclude-source and --as-of flags that
 // traffic sitemap, traffic count and the traffic bulk selections share.
 type trafficQueryFlags struct {
-	query   string
-	exclude []string
-	asOf    string
+	query         string
+	exclude       []string
+	excludeSource []string
+	asOf          string
 	// asOfPairsQuery is true when --query and --as-of only make sense
 	// together, as in sitemap and the bulk selections.
 	asOfPairsQuery bool
@@ -28,8 +29,14 @@ func addTrafficQueryFlags(cmd *cobra.Command, asOfPairsQuery bool) *trafficQuery
 	}
 	cmd.Flags().StringVarP(&flags.query, "query", "q", "", queryUsage)
 	cmd.Flags().StringArrayVar(&flags.exclude, "exclude", nil, "Content type to hide, exact or major/*; repeat for more")
+	addExcludeSourceFlag(cmd, &flags.excludeSource)
 	cmd.Flags().StringVar(&flags.asOf, "as-of", "", "Only pairs with an id at or below this UUID, such as a traffic list page's as_of")
 	return flags
+}
+
+// addExcludeSourceFlag registers --exclude-source on cmd.
+func addExcludeSourceFlag(cmd *cobra.Command, sources *[]string) {
+	cmd.Flags().StringArrayVar(sources, "exclude-source", nil, "Source to hide, armory or launchpad; repeat for both")
 }
 
 // asOfID checks how --query and --as-of combine and returns the parsed
@@ -55,7 +62,7 @@ func (flags *trafficQueryFlags) asOfID(cmd *cobra.Command) (string, error) {
 }
 
 // addTo checks the flags and adds them to a route's query string as q,
-// exclude and as_of.
+// exclude, exclude_source and as_of.
 func (flags *trafficQueryFlags) addTo(cmd *cobra.Command, values url.Values) error {
 	asOf, err := flags.asOfID(cmd)
 	if err != nil {
@@ -66,6 +73,9 @@ func (flags *trafficQueryFlags) addTo(cmd *cobra.Command, values url.Values) err
 	}
 	for _, value := range flags.exclude {
 		values.Add("exclude", value)
+	}
+	for _, value := range flags.excludeSource {
+		values.Add("exclude_source", value)
 	}
 	if asOf != "" {
 		values.Set("as_of", asOf)

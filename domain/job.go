@@ -12,6 +12,9 @@ const (
 	// JobMessageIndex backfills the per-message FTS5 index over WebSocket
 	// messages and stream messages (docs/adr/2026-12-03-message-index-is-a-per-message-fts5-index.md).
 	JobMessageIndex JobName = "message_index"
+	// JobTrafficSource records the source of the pairs captured before
+	// sources were (docs/adr/2026-12-30-a-pairs-source-is-recorded-when-it-is-captured.md).
+	JobTrafficSource JobName = "traffic_source"
 	// JobSitemap adds pairs to the stored sitemap (docs/adr/2026-10-14-sitemap-is-stored-by-node-and-content-type.md).
 	JobSitemap JobName = "sitemap"
 	// JobInterceptedCount counts the intercepted pairs captured before the

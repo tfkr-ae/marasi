@@ -95,6 +95,9 @@ type jobDefinition struct {
 	// mark are new work. It runs in the open's transaction before the job
 	// reopens.
 	reopen func(tx *sqlx.Tx, row jobRow) error
+	// stale, when set, reports that an older binary left the output of the
+	// completed job wrong, so that the open restarts the job.
+	stale func(tx *sqlx.Tx) (bool, error)
 }
 
 func (j jobDefinition) jobSource() jobSource {
@@ -155,6 +158,7 @@ var jobRegistry = []jobDefinition{
 		forget:      func(repo *Repository) { repo.messageIndex.reset() },
 		rebuildable: true,
 	},
+	trafficSourceJob,
 	sitemapJob,
 	interceptedCountJob,
 	indexCutJob,
@@ -208,7 +212,7 @@ func newestMessage(q sqlx.Queryer) (sql.NullString, error) {
 // reconcileJobs brings the saved state of every registered job up to date
 // when a project opens (docs/adr/2026-10-14-background-jobs-save-their-state.md). A job this binary has not run on the
 // project before starts, complete when there are no source rows. A job whose saved
-// version differs resets and discards its output. A job whose high-water mark
+// version differs, or whose output is stale, resets and discards its output. A job whose high-water mark
 // is behind the newest source row was skipped by a binary that does not maintain it,
 // so it resets to process the rows above the mark.
 func reconcileJobs(conn *sqlx.DB) error {
@@ -237,13 +241,17 @@ func reconcileJobs(conn *sqlx.DB) error {
 			newest = newestMessageID
 		}
 		row, err := loadJob(tx, job.name)
+		stale := false
+		if err == nil && row.Complete && job.stale != nil {
+			stale, err = job.stale(tx)
+		}
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			_, err = tx.Exec(`INSERT INTO background_job (name, version, complete, done, total, high_water)
 				VALUES (?, ?, ?, 0, CASE WHEN ? THEN 0 END, ?)`,
 				job.name, job.version, !newest.Valid, !newest.Valid, newest)
 		case err != nil:
-		case row.Version != job.version:
+		case row.Version != job.version || stale:
 			err = restartJob(tx, job, newest)
 		case newest.Valid && (!row.HighWater.Valid || newest.String > row.HighWater.String):
 			if job.reopen != nil {

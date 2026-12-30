@@ -56,7 +56,7 @@ func TestTrafficRepo_ReadsStopWhenContextEnds(t *testing.T) {
 			return err
 		}},
 		{"content types", func(ctx context.Context) error {
-			_, err := repo.CountContentTypesContext(ctx)
+			_, err := repo.CountContentTypesContext(ctx, nil)
 			return err
 		}},
 	}
