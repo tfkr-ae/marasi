@@ -22,6 +22,7 @@ import (
 	"github.com/jmoiron/sqlx"
 	"github.com/pressly/goose/v3"
 	"github.com/tfkr-ae/marasi/db/migrations"
+	"github.com/tfkr-ae/marasi/internal/schemaversion"
 	"modernc.org/sqlite"
 )
 
@@ -187,6 +188,16 @@ func restoreInto(writer *sqlx.DB, raw []byte) error {
 		finishErr := backup.Finish()
 		return errors.Join(stepErr, finishErr)
 	})
+}
+
+// refuseNewer returns an error wrapping domain.ErrNewerMarasi when a newer
+// Marasi migrated the project at path, whose file URI is dsn.
+func refuseNewer(path, dsn string) error {
+	meta, err := embeddedMigrationMeta()
+	if err != nil {
+		return err
+	}
+	return schemaversion.Refuse(context.Background(), path, dsn, meta.latestVersion)
 }
 
 func isUpToDate(db *sqlx.DB) bool {
@@ -400,6 +411,7 @@ func WithMigrationProgress(progress func(MigrationStep)) Option {
 // The `name` parameter should be the file path for the SQLite database.
 //
 // It returns a ready-to-use DB holding both pools or an error if connecting or migrations fail.
+// A project migrated by a newer Marasi is left as it was, with an error wrapping domain.ErrNewerMarasi.
 func New(name string, logger *slog.Logger, options ...Option) (*DB, error) {
 	var settings newSettings
 	for _, option := range options {
@@ -428,6 +440,12 @@ func New(name string, logger *slog.Logger, options ...Option) (*DB, error) {
 		if _, statErr := os.Lstat(name); errors.Is(statErr, os.ErrNotExist) && newDBCreates.Add(1) > 1 {
 			if tpl, tplErr := emptyDBTemplate(); tplErr == nil {
 				seeded = seedNewFile(name, tpl)
+			}
+		}
+		if !seeded {
+			if err := refuseNewer(name, dsn); err != nil {
+				dbLogger.Error("Failed to check the database version", "error", err)
+				return nil, fmt.Errorf("%s: %w", name, err)
 			}
 		}
 	}

@@ -656,6 +656,10 @@ func (lifecycle *ProjectLifecycle) prepareProject(ctx context.Context, path stri
 		}))
 	}
 	connection, err := db.New(path, lifecycle.logger, options...)
+	if errors.Is(err, domain.ErrNewerMarasi) {
+		// Shown to the user as it is, and it already names the project.
+		return marasi.ProjectResources{}, err
+	}
 	if err != nil {
 		return marasi.ProjectResources{}, fmt.Errorf("opening project: %w", err)
 	}

@@ -381,10 +381,11 @@ func openProject(ctx context.Context, target instanceEndpoint, asJSON bool, requ
 	}
 	responseBody := response.Body
 	if response.StatusCode != http.StatusOK {
-		if asJSON {
-			return controlAPIError("opening project", response.Status, responseBody)
-		}
-		return fmt.Errorf("opening project: %s", response.Status)
+		return rejectInstanceStatus("opening project", instanceResponse{
+			StatusCode: response.StatusCode,
+			Status:     response.Status,
+			Body:       responseBody,
+		}, asJSON)
 	}
 	if asJSON {
 		if _, err := stdout.Write(responseBody); err != nil {

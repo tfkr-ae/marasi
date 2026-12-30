@@ -254,6 +254,12 @@ func TestProjectCommand(t *testing.T) {
 		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "owned", "project", "switch", "--path", path, "--json")
 		assertJSONCommandError(t, stdout, stderr, err, "opening project: project_already_open")
 
+		startCannedControlAPI(t, configDir, "newer", http.StatusConflict, `{"error":"newer_marasi_required","message":"update Marasi to open it"}`)
+		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "newer", "project", "open", "--path", path)
+		if err == nil || stdout != "" || !strings.Contains(stderr, "opening project: newer_marasi_required: update Marasi to open it") {
+			t.Fatalf("\nwanted:\nthe refusal's message on stderr\ngot:\nstdout %q, stderr %q, error %v", stdout, stderr, err)
+		}
+
 		startCannedControlAPI(t, configDir, "busy", http.StatusConflict, `{"error":"project_busy"}`)
 		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "busy", "project", "open", "--path", path)
 		if err == nil || stdout != "" || !strings.Contains(stderr, "opening project: 409 Conflict") {

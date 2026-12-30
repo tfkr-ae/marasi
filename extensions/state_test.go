@@ -2,6 +2,7 @@ package extensions
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -122,7 +123,7 @@ func TestExtensionState_OptimisticCAS(t *testing.T) {
 		for range workers {
 			go func() {
 				defer wg.Done()
-				for range perWorker {
+				for done := 0; done < perWorker; {
 					err := st.UpdateRaw("count", func(cur []byte, exists bool) ([]byte, bool, error) {
 						// Reading another key inside the callback proves the Go mutex is NOT held.
 						_ = st.Keys()
@@ -135,10 +136,16 @@ func TestExtensionState_OptimisticCAS(t *testing.T) {
 						next, err := json.Marshal(n + 1)
 						return next, true, err
 					})
+					// One worker can lose every retry to the others. That update
+					// was not stored, so try it again.
+					if errors.Is(err, ErrStateUpdateConflict) {
+						continue
+					}
 					if err != nil {
 						t.Errorf("concurrent UpdateRaw failed: %v", err)
 						return
 					}
+					done++
 				}
 			}()
 		}

@@ -610,14 +610,16 @@ func controlRefusal(response instanceResponse) (code, message string) {
 // to fix, so it is shown in human mode too: a 400 with an error code and a
 // message, such as invalid_query or invalid_cursor, a 404 whose message names
 // what is missing, such as a pair a create links, or a 409 launch_pending,
-// project_changed, rig_changed, or rig_settings_changed.
+// project_changed, rig_changed, rig_settings_changed, or
+// newer_marasi_required.
 func explainsRefusal(response instanceResponse) bool {
 	code, message := controlRefusal(response)
 	switch response.StatusCode {
 	case http.StatusBadRequest, http.StatusNotFound:
 		return code != "" && message != ""
 	case http.StatusConflict:
-		return code == "launch_pending" || code == "project_changed" || code == "rig_changed" || code == "rig_settings_changed"
+		return code == "launch_pending" || code == "project_changed" || code == "rig_changed" || code == "rig_settings_changed" ||
+			code == "newer_marasi_required"
 	}
 	return false
 }
