@@ -204,6 +204,8 @@ func TestServiceStatusCommand(t *testing.T) {
 		"non-canonical project":  `{"status":"running","version":"dev","channel":null,"instance":"work","project":"scratchpad.marasi","proxy_listener":null}`,
 		"non-string channel":     fmt.Sprintf(`{"status":"running","version":"dev","channel":42,"instance":"work","project":%q,"proxy_listener":null}`, filepath.Join(string(filepath.Separator), "work", "scratchpad.marasi")),
 		"empty channel":          fmt.Sprintf(`{"status":"running","version":"dev","channel":"","instance":"work","project":%q,"proxy_listener":null}`, filepath.Join(string(filepath.Separator), "work", "scratchpad.marasi")),
+		"negative websockets":    fmt.Sprintf(`{"status":"running","version":"dev","channel":null,"instance":"work","project":%q,"proxy_listener":null,"open_websockets":-1}`, filepath.Join(string(filepath.Separator), "work", "scratchpad.marasi")),
+		"non-integer websockets": fmt.Sprintf(`{"status":"running","version":"dev","channel":null,"instance":"work","project":%q,"proxy_listener":null,"open_websockets":"two"}`, filepath.Join(string(filepath.Separator), "work", "scratchpad.marasi")),
 	} {
 		t.Run("should reject "+name+" in human mode and pass it through in JSON mode", func(t *testing.T) {
 			configDir := serviceConfigDir(t)
@@ -226,6 +228,27 @@ func TestServiceStatusCommand(t *testing.T) {
 			[]string{"service", "status", "extra"},
 			[]string{"service", "status", "--project", "scratchpad"},
 		))
+	})
+
+	t.Run("should print open websockets when reported and document the field in help", func(t *testing.T) {
+		configDir := serviceConfigDir(t)
+		canonicalConfigDir, err := filepath.EvalSymlinks(configDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		project := filepath.Join(canonicalConfigDir, "scratchpad.marasi")
+		startCannedControlAPI(t, configDir, "work-ws", http.StatusOK, fmt.Sprintf(`{"status":"running","version":"dev","channel":null,"instance":"work","project":%q,"proxy_listener":null,"open_websockets":2}`, project))
+
+		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work-ws", "service", "status")
+		want := fmt.Sprintf("status: running\nversion: dev\nchannel: none\ninstance: work\nproject: %s\nproxy listener: inactive\nopen websockets: 2\n", project)
+		if err != nil || stdout != want || stderr != "" {
+			t.Fatalf("\nwanted:\nstdout %q, empty stderr, nil error\ngot:\nstdout %q, stderr %q, error %v", want, stdout, stderr, err)
+		}
+
+		helpStdout, helpStderr, err := runMarasi(binary, "service", "status", "--help")
+		if err != nil || helpStderr != "" || !strings.Contains(helpStdout, "open_websockets") || !strings.Contains(helpStdout, "Out-of-scope") {
+			t.Fatalf("\nwanted:\nhelp mentioning open_websockets and out-of-scope exclusion\ngot:\nstdout %q, stderr %q, error %v", helpStdout, helpStderr, err)
+		}
 	})
 
 	t.Run("should query a running built service", func(t *testing.T) {
@@ -264,7 +287,7 @@ func TestServiceStatusCommand(t *testing.T) {
 		if err != nil || json.Unmarshal([]byte(statusJSON), &reported) != nil || reported.RunID == "" || reported.ProjectToken == "" {
 			t.Fatalf("\nwanted:\nstatus with run_id and project_token\ngot:\n%s, %v", statusJSON, err)
 		}
-		want := fmt.Sprintf("status: running\nversion: dev\napi: 1\nchannel: none\ninstance: work\nproject: %s\nproxy listener: %s\nrestart required: no\nupstream proxy: none\ncontrol listener network address: none\nos: %s\nrun id: %s\nproject token: %s\n", canonicalProject, listener, runtime.GOOS, reported.RunID, reported.ProjectToken)
+		want := fmt.Sprintf("status: running\nversion: dev\napi: 1\nchannel: none\ninstance: work\nproject: %s\nproxy listener: %s\nrestart required: no\nupstream proxy: none\ncontrol listener network address: none\nos: %s\nrun id: %s\nproject token: %s\nopen websockets: 0\n", canonicalProject, listener, runtime.GOOS, reported.RunID, reported.ProjectToken)
 
 		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "service", "status")
 		if err != nil || stdout != want || stderr != "" {

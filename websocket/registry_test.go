@@ -270,3 +270,37 @@ func TestRegistry_CloseAllAfterTeardown(t *testing.T) {
 		}
 	})
 }
+
+func TestRegistry_Count(t *testing.T) {
+	var nilRegistry *Registry
+	if got := nilRegistry.Count(); got != 0 {
+		t.Fatalf("\nwanted:\n0\ngot:\n%d", got)
+	}
+
+	registry := NewRegistry()
+	if got := registry.Count(); got != 0 {
+		t.Fatalf("\nwanted:\n0\ngot:\n%d", got)
+	}
+
+	first := &Connection{ID: uuid.Must(uuid.NewV7()), RequestID: uuid.Must(uuid.NewV7())}
+	second := &Connection{ID: uuid.Must(uuid.NewV7()), RequestID: uuid.Must(uuid.NewV7())}
+	if err := registry.Add(first); err != nil {
+		t.Fatalf("Add(first): %v", err)
+	}
+	if err := registry.Add(second); err != nil {
+		t.Fatalf("Add(second): %v", err)
+	}
+	if got := registry.Count(); got != 2 {
+		t.Fatalf("\nwanted:\n2\ngot:\n%d", got)
+	}
+
+	registry.Remove(first.ID)
+	if got := registry.Count(); got != 1 {
+		t.Fatalf("\nwanted:\n1\ngot:\n%d", got)
+	}
+
+	registry.Remove(second.ID)
+	if got := registry.Count(); got != 0 {
+		t.Fatalf("\nwanted:\n0\ngot:\n%d", got)
+	}
+}
