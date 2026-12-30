@@ -99,7 +99,7 @@ func TestFindingCommands(t *testing.T) {
 		}
 
 		configDir = serviceConfigDir(t)
-		response := `{"items":[{"id":"` + id + `","test_case_id":null,"title":"Access control","severity":"High","cvss_vector":"","cvss_score":0,"writeup":"","treatment_plan":"","created_at":"2026-09-16T10:00:00Z","items":[{"id":"` + testCaseID + `"},{"id":"` + id + `"}],"artifacts":[{"id":"` + id + `"}]}]}` + "\n"
+		response := `{"items":[{"id":"` + id + `","test_case_id":null,"title":"Access control","severity":"High","cvss_vector":"","cvss_score":0,"writeup":"","treatment_plan":"","created_at":"2026-09-16T10:00:00Z","items":[{"id":"` + testCaseID + `"},{"id":"` + id + `"}],"artifacts":[{"id":"` + id + `"}],"retests":[{"id":"` + id + `"}]}]}` + "\n"
 		sent = startCannedControlAPI(t, configDir, "work", http.StatusOK, response)
 		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "finding", "list", "--full")
 		if err != nil || stderr != "" {
@@ -109,11 +109,11 @@ func TestFindingCommands(t *testing.T) {
 			t.Fatalf("wanted GET /finding?full=1, got %s %s?%s", got.Method, got.Path, got.RawQuery)
 		}
 		lines := strings.Split(stdout, "\n")
-		if header := strings.Fields(lines[0]); header[len(header)-2] != "REQUESTS" || header[len(header)-1] != "ARTIFACTS" {
-			t.Fatalf("wanted REQUESTS and ARTIFACTS columns, got %q", lines[0])
+		if header := strings.Fields(lines[0]); header[len(header)-3] != "REQUESTS" || header[len(header)-2] != "ARTIFACTS" || header[len(header)-1] != "RETESTS" {
+			t.Fatalf("wanted REQUESTS, ARTIFACTS, and RETESTS columns, got %q", lines[0])
 		}
-		if row := strings.Fields(lines[1]); row[0] != id || row[len(row)-2] != "2" || row[len(row)-1] != "1" {
-			t.Fatalf("wanted 2 requests and 1 artifact, got %q", lines[1])
+		if row := strings.Fields(lines[1]); row[0] != id || row[len(row)-3] != "2" || row[len(row)-2] != "1" || row[len(row)-1] != "1" {
+			t.Fatalf("wanted 2 requests, 1 artifact, and 1 retest, got %q", lines[1])
 		}
 
 		configDir = serviceConfigDir(t)

@@ -12,13 +12,14 @@ import (
 // ownedRows are the tables that hold rows belonging to a pair (docs/adr/2026-10-14-deleting-a-pair-deletes-everything-it-owns.md),
 // each with a query counting the rows that belong to the pair bound to ?.
 var ownedRows = map[string]string{
-	"request":               `SELECT count(*) FROM request WHERE id = ?`,
-	"notes":                 `SELECT count(*) FROM notes WHERE request_id = ?`,
-	"launchpad_request":     `SELECT count(*) FROM launchpad_request WHERE request_id = ?`,
-	"finding_requests":      `SELECT count(*) FROM finding_requests WHERE request_id = ?`,
-	"test_case_requests":    `SELECT count(*) FROM test_case_requests WHERE request_id = ?`,
-	"armory_entry":          `SELECT count(*) FROM armory_entry WHERE request_id = ?`,
-	"websocket_connections": `SELECT count(*) FROM websocket_connections WHERE request_id = ?`,
+	"request":                 `SELECT count(*) FROM request WHERE id = ?`,
+	"notes":                   `SELECT count(*) FROM notes WHERE request_id = ?`,
+	"launchpad_request":       `SELECT count(*) FROM launchpad_request WHERE request_id = ?`,
+	"finding_requests":        `SELECT count(*) FROM finding_requests WHERE request_id = ?`,
+	"finding_retest_requests": `SELECT count(*) FROM finding_retest_requests WHERE request_id = ?`,
+	"test_case_requests":      `SELECT count(*) FROM test_case_requests WHERE request_id = ?`,
+	"armory_entry":            `SELECT count(*) FROM armory_entry WHERE request_id = ?`,
+	"websocket_connections":   `SELECT count(*) FROM websocket_connections WHERE request_id = ?`,
 	"websocket_messages": `SELECT count(*) FROM websocket_messages m
 		JOIN websocket_connections c ON c.id = m.connection_id WHERE c.request_id = ?`,
 	"stream_messages":   `SELECT count(*) FROM stream_messages WHERE request_id = ?`,
@@ -32,7 +33,7 @@ var ownedRows = map[string]string{
 
 // pairOwners are the records a fully annotated pair is linked to.
 type pairOwners struct {
-	launchpad, finding, testCase, run uuid.UUID
+	launchpad, finding, retest, testCase, run uuid.UUID
 }
 
 // newPairOwners creates a launchpad, a finding, a test case and an Armory run
@@ -46,6 +47,10 @@ func newPairOwners(t *testing.T, repo *Repository) pairOwners {
 	}
 	owners.finding = uuid.New()
 	if err := repo.SaveFinding(&domain.Finding{ID: owners.finding, Title: "delete", Severity: "Low"}); err != nil {
+		t.Fatal(err)
+	}
+	owners.retest = uuid.New()
+	if err := repo.SaveFindingRetest(&domain.Retest{ID: owners.retest, FindingID: owners.finding, Status: domain.RetestStatusFixed, TestedAt: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
 	owners.testCase = uuid.New()
@@ -97,6 +102,7 @@ func captureOwnedPair(t *testing.T, repo *Repository, owners pairOwners, text st
 		func() error { _, err := repo.SetHighlight(domain.Selection{IDs: []uuid.UUID{id}}, 3); return err },
 		func() error { return repo.LinkRequestToLaunchpad(id, owners.launchpad) },
 		func() error { return repo.LinkRequestToFinding(owners.finding, id) },
+		func() error { return repo.LinkRequestToFindingRetest(owners.finding, owners.retest, id) },
 		func() error { return repo.LinkRequestToTestCase(owners.testCase, id) },
 		func() error { return repo.CreateArmoryEntry(&domain.ArmoryEntry{RunID: owners.run, RequestID: id}) },
 		func() error {

@@ -600,6 +600,9 @@ func (g *Generator) FuncMap() template.FuncMap {
 		"isImage": func(metadata *domain.ArtifactMetadata) bool {
 			return strings.HasPrefix(metadata.MimeType, "image/")
 		},
+		"resolveArtifacts": func(markdown string, artifacts []*domain.ArtifactMetadata) string {
+			return g.resolveMarkdownArtifacts(markdown, artifacts)
+		},
 		"cleanPrint": func(input []byte) string {
 			var sb strings.Builder
 

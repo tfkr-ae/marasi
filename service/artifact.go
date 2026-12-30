@@ -11,7 +11,7 @@ import (
 	"github.com/tfkr-ae/marasi/domain"
 )
 
-const maxArtifactSize = 20 * 1024 * 1024
+const maxArtifactSize = domain.MaxArtifactSize
 
 type artifactResponse struct {
 	ID         uuid.UUID  `json:"id"`

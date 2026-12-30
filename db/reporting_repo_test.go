@@ -430,6 +430,7 @@ func TestReportingRepo_SaveFinding(t *testing.T) {
 			TreatmentPlan: "Use parameterized queries.",
 			Requests:      []uuid.UUID{},
 			Artifacts:     []*domain.ArtifactMetadata{},
+			Retests:       []*domain.Retest{},
 		}
 
 		err = repo.SaveFinding(want)
@@ -474,6 +475,7 @@ func TestReportingRepo_SaveFinding(t *testing.T) {
 			WriteUp:    "Reflected XSS",
 			Requests:   []uuid.UUID{reqID1, reqID2},
 			Artifacts:  []*domain.ArtifactMetadata{},
+			Retests:    []*domain.Retest{},
 		}
 
 		err = repo.SaveFinding(want)
@@ -587,6 +589,7 @@ func TestReportingRepo_SaveFinding(t *testing.T) {
 			WriteUp:    "Updated writeup",
 			Requests:   []uuid.UUID{},
 			Artifacts:  []*domain.ArtifactMetadata{},
+			Retests:    []*domain.Retest{},
 		}
 
 		err = repo.SaveFinding(want)
@@ -643,6 +646,7 @@ func TestReportingRepo_SaveFinding(t *testing.T) {
 			WriteUp:    initial.WriteUp,
 			Requests:   []uuid.UUID{reqID2, reqID3},
 			Artifacts:  []*domain.ArtifactMetadata{},
+			Retests:    []*domain.Retest{},
 		}
 
 		err = repo.SaveFinding(want)
@@ -759,6 +763,7 @@ func TestReportingRepo_SaveFinding(t *testing.T) {
 			TreatmentPlan: "Disable debug mode.",
 			Requests:      []uuid.UUID{},
 			Artifacts:     []*domain.ArtifactMetadata{},
+			Retests:       []*domain.Retest{},
 		}
 
 		err = repo.SaveFinding(want)
@@ -812,6 +817,7 @@ func TestReportingRepo_SaveFinding(t *testing.T) {
 			WriteUp:   "Initial writeup",
 			Requests:  []uuid.UUID{},
 			Artifacts: []*domain.ArtifactMetadata{},
+			Retests:   []*domain.Retest{},
 		}
 
 		if err := repo.SaveFinding(want); err != nil {
@@ -1025,6 +1031,7 @@ func TestReportingRepo_ListFindings(t *testing.T) {
 			WriteUp:    "WriteUp 1",
 			Requests:   []uuid.UUID{},
 			Artifacts:  []*domain.ArtifactMetadata{},
+			Retests:    []*domain.Retest{},
 		}
 
 		err = repo.SaveFinding(f1)
@@ -1047,6 +1054,7 @@ func TestReportingRepo_ListFindings(t *testing.T) {
 			WriteUp:    "WriteUp 2",
 			Requests:   []uuid.UUID{reqID},
 			Artifacts:  []*domain.ArtifactMetadata{},
+			Retests:    []*domain.Retest{},
 		}
 
 		err = repo.SaveFinding(f2)

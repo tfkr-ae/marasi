@@ -319,11 +319,15 @@ A title, description, and category used as a starting point for a test case. It 
 _Avoid_: test case when referring to the template
 
 **Finding**:
-A security vulnerability or discovery recorded in the open project, identified by UUID. It belongs to at most one test case. It may link to request/response pairs and artifacts.
+A security vulnerability or discovery recorded in the open project, identified by UUID. It belongs to at most one test case. It may link to request/response pairs and artifacts, and may carry zero or more chronological retests.
 _Avoid_: vuln, issue, logbook
 
+**Retest**:
+A chronological remediation verification check recorded against one finding in the open project, identified by UUIDv7. Each retest carries a required canonical status (`Fixed`, `Partial`, or `Vulnerable`), a Markdown note, an editable `tested_at` timestamp (defaulting to now; ties break by creation order), and its own linked request/response pairs separate from the finding's original evidence. A finding's current remediation status is derived from its latest retest; retests do not own artifacts.
+_Avoid_: verification note, remediation status column, re-check
+
 **Artifact**:
-A file attached to either one test case or one finding, never both, identified by UUID.
+A file attached to either one test case or one finding, never both and never to a retest, identified by UUID. Any Markdown field on that record (a finding's write-up, treatment plan, or retest note, or a test case's note) may cite the record's own artifacts using `artifact:<id>` URIs.
 _Avoid_: artefact, document attachment, attachment when referring to an Artifact
 
 **Rig**:

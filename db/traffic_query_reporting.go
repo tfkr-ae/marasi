@@ -60,15 +60,23 @@ func init() {
 const testCaseTagsText = "CAST(tc.tags AS TEXT)"
 
 const (
+	findingLinkUnionSQL = `(SELECT finding_id, request_id FROM finding_requests UNION SELECT frt.finding_id, frr.request_id FROM finding_retest_requests frr JOIN finding_retests frt ON frt.id = frr.retest_id)`
+
+	findingAnyMemberSQL = `request.id IN (SELECT request_id FROM finding_requests UNION SELECT request_id FROM finding_retest_requests)`
+
+	findingMemberSQL = `request.id IN (SELECT fr.request_id FROM ` + findingLinkUnionSQL + ` fr WHERE fr.finding_id = ?)`
+
 	findingTextWhereSQL = textContainsFunction + "(f.title, ?) OR " +
 		textContainsFunction + "(f.writeup, ?) OR " +
 		textContainsFunction + "(f.treatment_plan, ?) OR " +
-		textContainsFunction + "(f.cvss_vector, ?)"
+		textContainsFunction + "(f.cvss_vector, ?) OR " +
+		"EXISTS (SELECT 1 FROM finding_retests frt WHERE frt.finding_id = f.id AND " + textContainsFunction + "(frt.note, ?))"
 
 	findingRegexWhereSQL = regexMatchFunction + "(NULLIF(f.title, ''), ?) OR " +
 		regexMatchFunction + "(NULLIF(f.writeup, ''), ?) OR " +
 		regexMatchFunction + "(NULLIF(f.treatment_plan, ''), ?) OR " +
-		regexMatchFunction + "(NULLIF(f.cvss_vector, ''), ?)"
+		regexMatchFunction + "(NULLIF(f.cvss_vector, ''), ?) OR " +
+		"EXISTS (SELECT 1 FROM finding_retests frt WHERE frt.finding_id = f.id AND " + regexMatchFunction + "(NULLIF(frt.note, ''), ?))"
 
 	testCaseTextWhereSQL = textContainsFunction + "(tc.title, ?) OR " +
 		textContainsFunction + "(tc.description, ?) OR " +
@@ -96,11 +104,12 @@ const (
 		"THEN EXISTS (SELECT 1 FROM json_each(" + testCaseTagsText + ") je WHERE je.type = 'text' AND " + regexMatchFunction + "(je.value, ?)) ELSE 0 END"
 )
 
-// findingTextSearch selects the ids of pairs linked to a finding whose title,
-// writeup, treatment_plan or cvss_vector contains term (case-insensitive).
+// findingTextSearch selects the ids of pairs linked to a finding (directly or
+// through one of its retests) whose title, writeup, treatment_plan, cvss_vector,
+// or retest note contains term (case-insensitive).
 func (t *queryTranslator) findingTextSearch(term string) string {
-	t.bind(term, term, term, term)
-	return "SELECT fr.request_id FROM finding_requests fr JOIN findings f ON f.id = fr.finding_id WHERE " + findingTextWhereSQL
+	t.bind(term, term, term, term, term)
+	return "SELECT fr.request_id FROM " + findingLinkUnionSQL + " fr JOIN findings f ON f.id = fr.finding_id WHERE " + findingTextWhereSQL
 }
 
 // testCaseTextSearch selects the ids of pairs linked to a test case whose
@@ -139,7 +148,7 @@ func (t *queryTranslator) findingHas(e, lhs, rhs *expr.Expr, path []string) (str
 	}
 	if rhs.GetConstExpr().GetStringValue() == "*" && t.sourceToken(rhs) == "*" {
 		t.recordFindingProbe("1", nil)
-		return findingLinks.anyMember(), nil
+		return findingAnyMemberSQL, nil
 	}
 	term, ok := t.textTerm(rhs)
 	if !ok {
@@ -148,7 +157,7 @@ func (t *queryTranslator) findingHas(e, lhs, rhs *expr.Expr, path []string) (str
 	if term == "" {
 		return "", t.errorAt(rhs, "text term cannot be empty; use finding:* to match pairs linked to any finding")
 	}
-	t.recordFindingProbe(findingTextWhereSQL, []any{term, term, term, term})
+	t.recordFindingProbe(findingTextWhereSQL, []any{term, term, term, term, term})
 	return "request.id IN (" + t.findingTextSearch(term) + ")", nil
 }
 
@@ -168,7 +177,7 @@ func (t *queryTranslator) findingComparison(e *expr.Expr, op string, lhs, rhs *e
 			t.recordFindingProbe("fr.finding_id = ?", []any{id})
 		}
 		t.bind(id)
-		return negate(op, findingLinks.member()), nil
+		return negate(op, findingMemberSQL), nil
 	}
 	switch path[0] {
 	case "severity":
@@ -184,7 +193,7 @@ func (t *queryTranslator) findingComparison(e *expr.Expr, op string, lhs, rhs *e
 		if op == "=" {
 			t.recordFindingProbe(inner, t.args[argStart:])
 		}
-		cond := "request.id IN (SELECT fr.request_id FROM finding_requests fr JOIN findings f ON f.id = fr.finding_id WHERE " + inner + ")"
+		cond := "request.id IN (SELECT fr.request_id FROM " + findingLinkUnionSQL + " fr JOIN findings f ON f.id = fr.finding_id WHERE " + inner + ")"
 		return negate(op, cond), nil
 	case "cvss_score":
 		value, err := t.numberLiteral(rhs, "finding.cvss_score")
@@ -193,26 +202,26 @@ func (t *queryTranslator) findingComparison(e *expr.Expr, op string, lhs, rhs *e
 		}
 		t.bind(value)
 		if op == "!=" {
-			return negate(op, "request.id IN (SELECT fr.request_id FROM finding_requests fr JOIN findings f ON f.id = fr.finding_id WHERE f.cvss_score = ?)"), nil
+			return negate(op, "request.id IN (SELECT fr.request_id FROM "+findingLinkUnionSQL+" fr JOIN findings f ON f.id = fr.finding_id WHERE f.cvss_score = ?)"), nil
 		}
 		t.recordFindingProbe("f.cvss_score "+op+" ?", []any{value})
-		return "request.id IN (SELECT fr.request_id FROM finding_requests fr JOIN findings f ON f.id = fr.finding_id WHERE f.cvss_score " + op + " ?)", nil
+		return "request.id IN (SELECT fr.request_id FROM " + findingLinkUnionSQL + " fr JOIN findings f ON f.id = fr.finding_id WHERE f.cvss_score " + op + " ?)", nil
 	}
 	return "", t.errorAt(lhs, "field %q has no member %q", "finding", path[0])
 }
 
 func (t *queryTranslator) findingRegex(lhs *expr.Expr, pattern string, path []string) (string, error) {
 	if len(path) == 0 {
-		t.recordFindingProbe(findingRegexWhereSQL, []any{pattern, pattern, pattern, pattern})
-		t.bind(pattern, pattern, pattern, pattern)
-		return "request.id IN (SELECT fr.request_id FROM finding_requests fr JOIN findings f ON f.id = fr.finding_id WHERE " + findingRegexWhereSQL + ")", nil
+		t.recordFindingProbe(findingRegexWhereSQL, []any{pattern, pattern, pattern, pattern, pattern})
+		t.bind(pattern, pattern, pattern, pattern, pattern)
+		return "request.id IN (SELECT fr.request_id FROM " + findingLinkUnionSQL + " fr JOIN findings f ON f.id = fr.finding_id WHERE " + findingRegexWhereSQL + ")", nil
 	}
 	switch path[0] {
 	case "severity":
 		inner := regexMatchFunction + "(NULLIF(f.severity, ''), ?)"
 		t.recordFindingProbe(inner, []any{pattern})
 		t.bind(pattern)
-		return "request.id IN (SELECT fr.request_id FROM finding_requests fr JOIN findings f ON f.id = fr.finding_id WHERE " + inner + ")", nil
+		return "request.id IN (SELECT fr.request_id FROM " + findingLinkUnionSQL + " fr JOIN findings f ON f.id = fr.finding_id WHERE " + inner + ")", nil
 	case "cvss_score":
 		return "", t.errorAt(lhs, "regex is not supported on finding.cvss_score; use it on a text field such as host or path, or on status_code")
 	}

@@ -33,6 +33,7 @@ var eventTypes = []eventType{
 	"document.attachment.created", "document.attachment.deleted",
 	"document.created", "document.deleted", "document.updated",
 	"finding.created", "finding.deleted", "finding.linked", "finding.unlinked", "finding.updated",
+	"finding.retest.created", "finding.retest.deleted", "finding.retest.linked", "finding.retest.unlinked", "finding.retest.updated",
 	"job.complete", "job.progress",
 	"launch.cancelled", "launch.completed", "launch.failed", "launch.started",
 	"launch.connection.closed", "launch.connection.opened",

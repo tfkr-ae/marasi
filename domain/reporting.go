@@ -11,11 +11,39 @@ import (
 	"github.com/tfkr-ae/marasi/cvss"
 )
 
+// MaxArtifactSize is the largest artifact payload accepted by the control API
+// and Lua logbook API (20 MiB).
+const MaxArtifactSize = 20 * 1024 * 1024
+
 // ErrReportingAlreadyLinked means the request is already linked to the parent.
 var ErrReportingAlreadyLinked = errors.New("request already linked")
 
 // ErrReportingNotLinked means the requested parent/request link does not exist.
 var ErrReportingNotLinked = errors.New("request is not linked")
+
+// RetestStatus is the canonical outcome of a finding retest.
+type RetestStatus string
+
+const (
+	RetestStatusFixed      RetestStatus = "Fixed"
+	RetestStatusPartial    RetestStatus = "Partial"
+	RetestStatusVulnerable RetestStatus = "Vulnerable"
+)
+
+// CanonicalRetestStatus normalizes a retest status string to its canonical
+// casing. Empty and unknown values report false.
+func CanonicalRetestStatus(status string) (RetestStatus, bool) {
+	switch {
+	case strings.EqualFold(status, string(RetestStatusFixed)):
+		return RetestStatusFixed, true
+	case strings.EqualFold(status, string(RetestStatusPartial)):
+		return RetestStatusPartial, true
+	case strings.EqualFold(status, string(RetestStatusVulnerable)):
+		return RetestStatusVulnerable, true
+	default:
+		return "", false
+	}
+}
 
 // CanonicalFindingSeverity normalizes a finding severity string to its
 // canonical casing (or "" when unset). It reports false for unknown values.
@@ -121,6 +149,33 @@ type TestCaseMutation struct {
 	Note        *string
 }
 
+// RetestMutation changes only supplied metadata fields of a finding retest;
+// traffic links are separate.
+type RetestMutation struct {
+	Status   *RetestStatus
+	Note     *string
+	TestedAt *time.Time
+}
+
+// Retest represents a chronological remediation verification check recorded
+// against a finding.
+type Retest struct {
+	// ID is the unique identifier for the retest.
+	ID uuid.UUID
+	// FindingID is the finding this retest verifies.
+	FindingID uuid.UUID
+	// Status is the canonical outcome (Fixed, Partial, or Vulnerable).
+	Status RetestStatus
+	// Note records Markdown observations for this retest.
+	Note string
+	// Requests is the list of associated HTTP request IDs linked to this retest.
+	Requests []uuid.UUID
+	// TestedAt is when this retest was performed.
+	TestedAt time.Time
+	// CreatedAt is when this retest was recorded.
+	CreatedAt time.Time
+}
+
 // TestCase represents a single security test case with its metadata and associated data.
 type TestCase struct {
 	// ID is the unique identifier for the test case.
@@ -165,6 +220,8 @@ type Finding struct {
 	TreatmentPlan string
 	// Artifacts is a list of metadata for files associated with this finding.
 	Artifacts []*ArtifactMetadata
+	// Retests is the chronological list of remediation checks recorded for this finding.
+	Retests []*Retest
 	// CreatedAt is the timestamp when the finding was first recorded.
 	CreatedAt time.Time
 }
@@ -272,6 +329,29 @@ type ReportingRepository interface {
 	// ListFindingRequests retrieves the traffic summaries linked to every finding,
 	// keyed by finding id, oldest-first within each.
 	ListFindingRequests() (map[uuid.UUID][]*RequestResponseSummary, error)
+
+	// GetFindingRetest retrieves a single retest belonging to findingID.
+	GetFindingRetest(findingID, retestID uuid.UUID) (*Retest, error)
+	// ListFindingRetests retrieves all retests of a finding ordered by (tested_at ASC, id ASC).
+	ListFindingRetests(findingID uuid.UUID) ([]*Retest, error)
+	// SaveFindingRetest persists a retest and its initial request links atomically.
+	SaveFindingRetest(*Retest) error
+	// UpdateFindingRetest changes supplied fields of an existing retest, never inserting it.
+	UpdateFindingRetest(findingID, retestID uuid.UUID, mutation RetestMutation) error
+	// DeleteFindingRetest removes a retest belonging to findingID.
+	DeleteFindingRetest(findingID, retestID uuid.UUID) error
+	// LinkRequestToFindingRetest associates an HTTP request with a finding retest.
+	LinkRequestToFindingRetest(findingID, retestID, requestID uuid.UUID) error
+	// UnlinkRequestFromFindingRetest removes the association between a request and a finding retest.
+	UnlinkRequestFromFindingRetest(findingID, retestID, requestID uuid.UUID) error
+	// GetFindingRetestRequests retrieves oldest-first traffic summaries linked to a retest.
+	GetFindingRetestRequests(retestID uuid.UUID) ([]*RequestResponseSummary, error)
+	// ListFindingRetestRequestsByFinding retrieves oldest-first traffic summaries linked to
+	// every retest of findingID, keyed by retest id.
+	ListFindingRetestRequestsByFinding(findingID uuid.UUID) (map[uuid.UUID][]*RequestResponseSummary, error)
+	// ListFindingRetestRequests retrieves oldest-first traffic summaries linked to every
+	// finding retest, keyed by retest id.
+	ListFindingRetestRequests() (map[uuid.UUID][]*RequestResponseSummary, error)
 
 	// SaveArtifact persists an artifact and its raw data.
 	SaveArtifact(*Artifact) error
