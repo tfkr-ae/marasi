@@ -42,6 +42,8 @@ Saving refuses a template whose content type does not name its framing, a positi
 
 Validate before creating, and create before starting: creating does not send anything.
 
+Before you start, run `run scope <run-id>` and read `out_of_scope` and `complete`. Scope never holds a run back, and `run start` warns but sends anyway. When `scope_enabled` is true and either URLs are out of scope or `complete` is false, tell the user and start only if they agree.
+
 - A payload that leaves a message unable to encode is not sent: it is a failed attempt, listed by `run failed-attempts <run-id>`, and the run goes on. Failed attempts are not pairs, so `run traffic` never shows them.
 - `run pause` stops new requests; requests in flight still finish. `run resume` sends the rest, with nothing lost or sent twice. `run cancel` drops the queue. A pause lasts only while the instance runs.
 - `run list --status in_progress,paused` lists the active runs.

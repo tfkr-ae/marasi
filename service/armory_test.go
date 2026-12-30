@@ -19,6 +19,7 @@ import (
 	"github.com/tfkr-ae/marasi"
 	armorymanager "github.com/tfkr-ae/marasi/armory"
 	"github.com/tfkr-ae/marasi/domain"
+	"github.com/tfkr-ae/marasi/scope"
 	"github.com/tfkr-ae/marasi/wordlist"
 )
 
@@ -169,6 +170,11 @@ func (service *stubArmoryService) ValidateTemplate(template *domain.ArmoryTempla
 		return service.validateTemplate(template)
 	}
 	return nil
+}
+
+// ForEachHead gives one request, to example.com.
+func (service *stubArmoryService) ForEachHead(_ context.Context, _ *domain.ArmoryRun, visit func(string) error) error {
+	return visit("GET / HTTP/1.1\r\nHost: example.com\r\n\r\n")
 }
 func (service *stubArmoryService) StartRun(id uuid.UUID) error {
 	if service.start != nil {
@@ -520,10 +526,26 @@ func TestArmoryRunControlAPI(t *testing.T) {
 		server := newTestServer(&marasi.Proxy{Armory: armoryService}, func() {})
 		body := fmt.Sprintf(`{"raw_template":%q,"attack_type":"harpoon","wordlists":["passwords.txt"]}`, rawTemplate)
 		response := requestControlAPI(server, http.MethodPost, "/armory/run/validate", body)
-		assertControlAPIResponse(t, response, http.StatusOK, "{\"status\":\"ok\"}\n")
+		assertControlAPIResponse(t, response, http.StatusOK, `{"status":"ok","scope":{"scope_enabled":true,"complete":true,"checked_urls":1,"out_of_scope":{"count":0,"examples":[]}}}`+"\n")
 		if len(repo.runs) != 0 || len(armoryService.validated) != 1 || !armoryService.validated[0].UseHTTPS || armoryService.validated[0].MaxConcurrent != 10 {
 			t.Fatalf("\nwanted:\ndefaulted validation without persistence\ngot:\nruns=%d validated=%+v", len(repo.runs), armoryService.validated)
 		}
+	})
+
+	t.Run("should check a saved run against the scope, and answer not_found for a missing one", func(t *testing.T) {
+		repo := &stubArmoryRepository{runs: map[uuid.UUID]*domain.ArmoryRun{runID: testServiceArmoryRun(runID, templateID, createdAt)}}
+		store := scope.NewMemory()
+		if err := store.SetDefault(domain.ScopeOut); err != nil {
+			t.Fatal(err)
+		}
+		server := newTestServer(&marasi.Proxy{Armory: &stubArmoryService{repo: repo}, Scope: store}, func() {})
+		response := requestControlAPI(server, http.MethodGet, "/armory/run/"+runID.String()+"/scope", "")
+		scheme := "http"
+		if repo.runs[runID].UseHTTPS {
+			scheme = "https"
+		}
+		assertControlAPIResponse(t, response, http.StatusOK, `{"scope_enabled":true,"complete":true,"checked_urls":1,"out_of_scope":{"count":1,"examples":[{"url":"`+scheme+`://example.com/","rule":null}]}}`+"\n")
+		assertControlAPIError(t, requestControlAPI(server, http.MethodGet, "/armory/run/"+templateID.String()+"/scope", ""), http.StatusNotFound, "not_found")
 	})
 
 	t.Run("should reject invalid create and validate bodies with the reason", func(t *testing.T) {

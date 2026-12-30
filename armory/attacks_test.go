@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/stream"
 	"github.com/tfkr-ae/marasi/wordlist"
 )
@@ -96,7 +97,7 @@ func TestManager_ProduceHarpoon(t *testing.T) {
 			ctx:      context.Background(),
 		}
 
-		err = manager.produceHarpoon(execution, tmpl, "words.txt")
+		err = manager.produceAttack(execution, tmpl, domain.ArmoryAttackHarpoon, []string{"words.txt"})
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
@@ -144,7 +145,7 @@ func TestManager_ProduceBroadside(t *testing.T) {
 			ctx:      context.Background(),
 		}
 
-		err = manager.produceBroadside(execution, tmpl, "words.txt")
+		err = manager.produceAttack(execution, tmpl, domain.ArmoryAttackBroadside, []string{"words.txt"})
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
@@ -192,7 +193,7 @@ func TestManager_ProduceTandem(t *testing.T) {
 			ctx:      context.Background(),
 		}
 
-		err = manager.produceTandem(execution, tmpl, []string{"users.txt", "passwords.txt"})
+		err = manager.produceAttack(execution, tmpl, domain.ArmoryAttackTandem, []string{"users.txt", "passwords.txt"})
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
@@ -240,7 +241,7 @@ func TestManager_ProduceTandem(t *testing.T) {
 			ctx:      context.Background(),
 		}
 
-		err = manager.produceTandem(execution, tmpl, []string{"users.txt", "passwords.txt"})
+		err = manager.produceAttack(execution, tmpl, domain.ArmoryAttackTandem, []string{"users.txt", "passwords.txt"})
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
@@ -267,7 +268,7 @@ func TestManager_ProduceTandem(t *testing.T) {
 			ctx:      context.Background(),
 		}
 
-		err = manager.produceTandem(execution, tmpl, nil)
+		err = manager.produceAttack(execution, tmpl, domain.ArmoryAttackTandem, nil)
 		if err == nil {
 			t.Fatal("\nwanted:\nerror\ngot:\nnil")
 		}
@@ -292,7 +293,7 @@ func TestManager_ProduceTandem(t *testing.T) {
 			ctx:      context.Background(),
 		}
 
-		err = manager.produceTandem(execution, tmpl, []string{"users.txt", "passwords.txt"})
+		err = manager.produceAttack(execution, tmpl, domain.ArmoryAttackTandem, []string{"users.txt", "passwords.txt"})
 		if err == nil {
 			t.Fatal("\nwanted:\nerror\ngot:\nnil")
 		}
@@ -316,7 +317,7 @@ func TestManager_ProduceTandem(t *testing.T) {
 			ctx:      context.Background(),
 		}
 
-		err = manager.produceTandem(execution, tmpl, []string{"users.txt", "passwords.txt"})
+		err = manager.produceAttack(execution, tmpl, domain.ArmoryAttackTandem, []string{"users.txt", "passwords.txt"})
 		if err == nil {
 			t.Fatal("\nwanted:\nerror\ngot:\nnil")
 		}
@@ -342,7 +343,7 @@ func TestManager_ProduceTandem(t *testing.T) {
 			ctx:      context.Background(),
 		}
 
-		err = manager.produceTandem(execution, tmpl, []string{"users.txt", "passwords.txt"})
+		err = manager.produceAttack(execution, tmpl, domain.ArmoryAttackTandem, []string{"users.txt", "passwords.txt"})
 		if err == nil {
 			t.Fatal("\nwanted:\nerror\ngot:\nnil")
 		}
@@ -375,7 +376,7 @@ func TestManager_ProduceMaelstrom(t *testing.T) {
 			ctx:      context.Background(),
 		}
 
-		err = manager.produceMaelstrom(execution, tmpl, []string{"users.txt", "passwords.txt"})
+		err = manager.produceAttack(execution, tmpl, domain.ArmoryAttackMaelstrom, []string{"users.txt", "passwords.txt"})
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
@@ -420,7 +421,7 @@ func TestManager_ProduceMaelstrom(t *testing.T) {
 			ctx:      context.Background(),
 		}
 
-		err = manager.produceMaelstrom(execution, tmpl, nil)
+		err = manager.produceAttack(execution, tmpl, domain.ArmoryAttackMaelstrom, nil)
 		if err == nil {
 			t.Fatal("\nwanted:\nerror\ngot:\nnil")
 		}
@@ -448,7 +449,7 @@ func TestManager_ProduceMaelstrom(t *testing.T) {
 			ctx:      context.Background(),
 		}
 
-		err = manager.produceMaelstrom(execution, tmpl, []string{"users.txt", "passwords.txt"})
+		err = manager.produceAttack(execution, tmpl, domain.ArmoryAttackMaelstrom, []string{"users.txt", "passwords.txt"})
 		if err == nil {
 			t.Fatal("\nwanted:\nerror\ngot:\nnil")
 		}
@@ -479,7 +480,7 @@ func TestManager_ProduceMaelstrom(t *testing.T) {
 			ctx:      context.Background(),
 		}
 
-		err = manager.produceMaelstrom(execution, tmpl, []string{"users.txt", "passwords.txt"})
+		err = manager.produceAttack(execution, tmpl, domain.ArmoryAttackMaelstrom, []string{"users.txt", "passwords.txt"})
 		if err == nil {
 			t.Fatal("\nwanted:\nerror\ngot:\nnil")
 		}
@@ -512,7 +513,7 @@ func TestManager_ProduceMaelstrom(t *testing.T) {
 			ctx:      context.Background(),
 		}
 
-		err = manager.produceMaelstrom(execution, tmpl, []string{"users.txt", "passwords.txt"})
+		err = manager.produceAttack(execution, tmpl, domain.ArmoryAttackMaelstrom, []string{"users.txt", "passwords.txt"})
 		if err == nil {
 			t.Fatal("\nwanted:\nerror\ngot:\nnil")
 		}
@@ -540,7 +541,7 @@ func TestManager_ProduceMaelstrom(t *testing.T) {
 			ctx:      ctx,
 		}
 
-		err = manager.produceMaelstrom(execution, tmpl, []string{"words.txt"})
+		err = manager.produceAttack(execution, tmpl, domain.ArmoryAttackMaelstrom, []string{"words.txt"})
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("\nwanted:\n%v\ngot:\n%v", context.Canceled, err)
 		}
@@ -556,16 +557,16 @@ func TestManager_ProduceErrors(t *testing.T) {
 		produce func(*Manager, *execution, *armoryTemplate) error
 	}{
 		{"harpoon", func(m *Manager, e *execution, tmpl *armoryTemplate) error {
-			return m.produceHarpoon(e, tmpl, "words.txt")
+			return m.produceAttack(e, tmpl, domain.ArmoryAttackHarpoon, []string{"words.txt"})
 		}},
 		{"broadside", func(m *Manager, e *execution, tmpl *armoryTemplate) error {
-			return m.produceBroadside(e, tmpl, "words.txt")
+			return m.produceAttack(e, tmpl, domain.ArmoryAttackBroadside, []string{"words.txt"})
 		}},
 		{"tandem", func(m *Manager, e *execution, tmpl *armoryTemplate) error {
-			return m.produceTandem(e, tmpl, []string{"words.txt"})
+			return m.produceAttack(e, tmpl, domain.ArmoryAttackTandem, []string{"words.txt"})
 		}},
 		{"maelstrom", func(m *Manager, e *execution, tmpl *armoryTemplate) error {
-			return m.produceMaelstrom(e, tmpl, []string{"words.txt"})
+			return m.produceAttack(e, tmpl, domain.ArmoryAttackMaelstrom, []string{"words.txt"})
 		}},
 	}
 	tests := []struct {

@@ -14,6 +14,9 @@ type ArmoryService interface {
 	Repo() domain.ArmoryRepository
 	ValidateRun(*domain.ArmoryRun) error
 	ValidateTemplate(*domain.ArmoryTemplate) error
+	// ForEachHead calls visit with the head of the requests a run sends,
+	// without sending them. See armory.Manager.
+	ForEachHead(ctx context.Context, run *domain.ArmoryRun, visit func(head string) error) error
 	StartRun(uuid.UUID) error
 	CancelRun(uuid.UUID) error
 	// PauseRun pauses a run in progress. It returns an error wrapping

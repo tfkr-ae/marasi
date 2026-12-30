@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -160,6 +161,43 @@ func TestMCPArmoryRunTools(t *testing.T) {
 		valid["wordlists"] = []string{}
 		if message := client.refuse(t, "armory_run_validate", valid, "invalid_armory_request"); !strings.Contains(message, "exactly one wordlist") {
 			t.Fatalf("\nwanted:\nthe number of wordlists refused\ngot:\n%s", message)
+		}
+	})
+
+	t.Run("should say which URLs of a draft and an unsaved run are out of scope, and start it all the same", func(t *testing.T) {
+		rule := mcpCall[scopeRuleBody](t, client, "scope_rule_add", map[string]any{"action": "exclude", "path": "/oos/t.*", "project_token": token})
+		template := mcpCall[armoryTemplate](t, client, "armory_template_create", map[string]any{"name": "oos", "raw_template": "GET /oos/@@x@@?q=1 HTTP/1.1\r\nHost: " + host + "\r\n\r\n", "project_token": token})
+		settings := map[string]any{"attack_type": "harpoon", "wordlists": []string{"words.txt"}, "use_https": false}
+		unsaved := maps.Clone(settings)
+		unsaved["raw_template"] = template.RawTemplate
+		settings["template_id"], settings["project_token"] = template.ID, token
+		run := mcpCall[armoryRun](t, client, "armory_run_create", settings)
+		// The run keeps its own copy, so a changed template does not count.
+		client.call(t, "armory_template_update", map[string]any{"id": template.ID, "raw_template": raw("/changed"), "project_token": token})
+
+		check := func() armoryRunScope {
+			return mcpCall[armoryRunScope](t, client, "armory_run_scope", map[string]any{"id": run.ID})
+		}
+		want := []string{origin.URL + "/oos/two", origin.URL + "/oos/three"}
+		for name, got := range map[string]armoryRunScope{
+			"saved": check(), "unsaved": mcpCall[armoryRunValidation](t, client, "armory_run_validate", unsaved).Scope,
+		} {
+			examples := got.OutOfScope.Examples
+			if !got.ScopeEnabled || !got.Complete || got.IncompleteReason != "" || got.CheckedURLs != 3 || got.OutOfScope.Count != 2 || len(examples) != 2 ||
+				examples[0].URL != want[0] || examples[1].URL != want[1] || examples[0].Rule == nil || examples[0].Rule.ID != rule.ID {
+				t.Fatalf("\nwanted:\n%v out of scope of 3 by rule %d for the %s run\ngot:\n%+v", want, rule.ID, name, got)
+			}
+		}
+		client.call(t, "scope_disable", map[string]any{"project_token": token})
+		if got := check(); got.ScopeEnabled || got.OutOfScope.Count != 2 {
+			t.Fatalf("\nwanted:\nthe same count with scope off\ngot:\n%+v", got)
+		}
+		client.call(t, "scope_enable", map[string]any{"project_token": token})
+
+		client.call(t, "armory_run_start", map[string]any{"id": run.ID, "project_token": token})
+		waitForMCPRun(t, client, run.ID, domain.ArmoryRunCompleted, 3)
+		if got := check(); got.OutOfScope.Count != 2 {
+			t.Fatalf("\nwanted:\na finished run still checked\ngot:\n%+v", got)
 		}
 	})
 

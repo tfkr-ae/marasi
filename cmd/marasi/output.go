@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"strings"
@@ -24,6 +25,13 @@ func writeConfirmation(cmd *cobra.Command, body []byte, format string, args ...a
 	}
 	_, err := fmt.Fprintf(cmd.ErrOrStderr(), format, args...)
 	return err
+}
+
+// appendJSONFields adds fields, written as "name":value pairs, to the end of
+// the JSON object body, so the object's own fields keep their order.
+func appendJSONFields(body []byte, fields string) []byte {
+	object := bytes.TrimSuffix(bytes.TrimSpace(body), []byte("}"))
+	return fmt.Appendf(nil, "%s,%s}\n", object, fields)
 }
 
 // newTableWriter returns the tab writer human output uses for aligned

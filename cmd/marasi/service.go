@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -381,17 +380,14 @@ func writeRemoteServiceStatus(body []byte, cliAPI int, asJSON bool, stdout, stde
 	}
 
 	if asJSON {
-		// Append the fields rather than re-encoding the map, so the
-		// instance's own fields keep their order.
 		var extra strings.Builder
 		cliVersion, _ := json.Marshal(version)
-		fmt.Fprintf(&extra, `,"cli_version":%s,"cli_api":%d`, cliVersion, cliAPI)
+		fmt.Fprintf(&extra, `"cli_version":%s,"cli_api":%d`, cliVersion, cliAPI)
 		if warning != "" {
 			warningJSON, _ := json.Marshal(warning)
 			fmt.Fprintf(&extra, `,"warning":%s`, warningJSON)
 		}
-		object := bytes.TrimSuffix(bytes.TrimSpace(body), []byte("}"))
-		if _, err := fmt.Fprintf(stdout, "%s%s}\n", object, extra.String()); err != nil {
+		if _, err := stdout.Write(appendJSONFields(body, extra.String())); err != nil {
 			return fmt.Errorf("writing service status response: %w", err)
 		}
 		return nil

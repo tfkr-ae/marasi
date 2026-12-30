@@ -98,7 +98,32 @@ type armoryRunList struct {
 // armoryRunValidation is the POST /armory/run/validate response body for a
 // valid run. An invalid one is refused.
 type armoryRunValidation struct {
-	Status string `json:"status"`
+	Status string         `json:"status"`
+	Scope  armoryRunScope `json:"scope"`
+}
+
+// armoryRunScope says which URLs a run requests are out of scope. It is a
+// warning: scope never holds a run back.
+type armoryRunScope struct {
+	ScopeEnabled bool `json:"scope_enabled"`
+	// Complete is false when some URLs were not checked, and
+	// IncompleteReason then says why.
+	Complete         bool                  `json:"complete"`
+	IncompleteReason marasi.ArmoryScopeGap `json:"incomplete_reason,omitempty"`
+	CheckedURLs      int                   `json:"checked_urls"`
+	OutOfScope       armoryOutOfScope      `json:"out_of_scope"`
+}
+
+type armoryOutOfScope struct {
+	Count    int                   `json:"count"`
+	Examples []armoryOutOfScopeURL `json:"examples"`
+}
+
+// armoryOutOfScopeURL is an out-of-scope URL without its query string. Rule
+// is null when the default policy decided.
+type armoryOutOfScopeURL struct {
+	URL  string         `json:"url"`
+	Rule *scopeRuleBody `json:"rule"`
 }
 
 type armoryRunMutation struct {
@@ -117,6 +142,10 @@ var _ = typeSchema[domain.ArmoryRunStatus](&jsonschema.Schema{Type: "string", En
 	string(domain.ArmoryRunDraft), string(domain.ArmoryRunInProgress), string(domain.ArmoryRunPaused),
 	string(domain.ArmoryRunCompleted), string(domain.ArmoryRunFailed), string(domain.ArmoryRunCancelled),
 }})
+
+var _ = typeSchema[marasi.ArmoryScopeGap](enumSchema(
+	marasi.ArmoryScopeRequestLimit, marasi.ArmoryScopeTimeLimit, marasi.ArmoryScopeWordlistError, marasi.ArmoryScopeTemplateError,
+))
 
 var _ = typeSchema[domain.ArmoryAttackType](&jsonschema.Schema{Type: "string", Enum: []any{
 	string(domain.ArmoryAttackHarpoon), string(domain.ArmoryAttackBroadside),
@@ -285,6 +314,7 @@ var _ = declareTool(routeTool[armoryRunValidateInput, armoryRunValidation](toolS
 	route:  "POST /armory/run/validate",
 	effect: toolReads,
 	description: `Check an Armory attack before you create it: that the template parses, has payload positions and makes a valid request, and that the number of wordlists fits the attack type. Nothing is saved or sent. ` +
+		`scope says which of the URLs it would request are out of the project's scope, as armory_run_scope does for a saved run, so set use_https as the run will. ` +
 		`It takes the template's text, not its id. A problem is refused with invalid_armory_request and a message that says what to fix. ` +
 		`It does not check that the wordlists exist; wordlist_list shows them.`,
 }))
@@ -301,6 +331,17 @@ var _ = declareTool(routeTool[armoryRunGetInput, armoryRun](toolSpec{
 	effect: toolReads,
 	description: `Read one Armory run: its status, settings, template copy and progress. progress.entries counts requests sent and stored, and progress.failed_attempts those built but not sent. ` +
 		`The run is over once status is complete, failed or cancelled. Pairs are stored in the background, so entries can still rise for a moment after that. complete means that every payload was tried, not that every request got through: one that fails on the network is only logged, and if entries stays at 0 the proxy listener was probably stopped.`,
+}))
+
+var _ = declareTool(routeTool[armoryRunGetInput, armoryRunScope](toolSpec{
+	name:   "armory_run_scope",
+	route:  "GET /armory/run/{id}/scope",
+	effect: toolReads,
+	description: `Check which URLs an Armory run requests are out of the project's scope, before armory_run_start. It works through the run's own payloads and sends nothing. ` +
+		`Scope never holds a run back, so this is the only warning. ` +
+		`URLs count once each, without their query string. out_of_scope.examples holds the first 5, each with the rule that decided, or null when the default policy did. ` +
+		`complete false means that not every URL was checked, with incomplete_reason request_limit, time_limit, wordlist_error or template_error: a count of 0 is then not proof that the run stays in scope. ` +
+		`The answer is the rules' own even while scope is switched off; scope_enabled says whether scope is on.`,
 }))
 
 // armoryRunTrafficInput is the path and query of
@@ -339,7 +380,7 @@ var _ = declareTool(routeTool[armoryRunChangeInput, armoryRun](toolSpec{
 	name:   "armory_run_start",
 	route:  "POST /armory/run/{id}/start",
 	effect: toolDestroys, // what it sends can change the target
-	description: `Start an Armory run, which sends its requests to the target. Start one only when the user asked for it and the target is in scope: Marasi's own scope rules do not hold a run back. ` +
+	description: `Start an Armory run, which sends its requests to the target. Start one only when the user asked for it and the target is in scope: Marasi's own scope rules do not hold a run back, so check it with armory_run_scope first. ` +
 		`The proxy listener must be running, or nothing is sent. ` +
 		`It returns as soon as the run is in progress; follow it with armory_run_get, then read armory_run_traffic. ` +
 		`A run starts once, so create a new one to repeat it: one that has already run is refused with not_a_draft.`,
@@ -682,7 +723,11 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 			writeRefusal(w, r, http.StatusBadRequest, "invalid_armory_request", err.Error())
 			return
 		}
-		writeJSON(w, r, http.StatusOK, armoryRunValidation{Status: "ok"})
+		check, ok := checkArmoryRunScope(w, r, proxy, run)
+		if !ok {
+			return
+		}
+		writeJSON(w, r, http.StatusOK, armoryRunValidation{Status: "ok", Scope: check})
 	})
 
 	mux.HandleFunc("GET /armory/run/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -695,6 +740,22 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 			return
 		}
 		writeJSON(w, r, http.StatusOK, armoryRunFromDomain(run))
+	})
+
+	mux.HandleFunc("GET /armory/run/{id}/scope", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := parsePathID(w, r, "id")
+		if !ok {
+			return
+		}
+		run, ok := getArmoryRun(w, r, proxy, id)
+		if !ok {
+			return
+		}
+		check, ok := checkArmoryRunScope(w, r, proxy, run)
+		if !ok {
+			return
+		}
+		writeJSON(w, r, http.StatusOK, check)
 	})
 
 	mux.HandleFunc("GET /armory/run/{id}/traffic", func(w http.ResponseWriter, r *http.Request) {
@@ -859,6 +920,31 @@ func addArmoryRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaster
 		events.publish("armory.run.deleted", response)
 		writeJSON(w, r, http.StatusOK, response)
 	})
+}
+
+// checkArmoryRunScope checks the URLs run requests against the project's
+// scope, or answers the request with an error.
+func checkArmoryRunScope(w http.ResponseWriter, r *http.Request, proxy *marasi.Proxy, run *domain.ArmoryRun) (armoryRunScope, bool) {
+	check, err := proxy.CheckArmoryRunScope(r.Context(), run)
+	if err != nil {
+		writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+		return armoryRunScope{}, false
+	}
+	body := armoryRunScope{
+		ScopeEnabled:     check.ScopeEnabled,
+		Complete:         check.Gap == "",
+		IncompleteReason: check.Gap,
+		CheckedURLs:      check.CheckedURLs,
+		OutOfScope:       armoryOutOfScope{Count: check.OutOfScopeURLs, Examples: make([]armoryOutOfScopeURL, len(check.Examples))},
+	}
+	for i, example := range check.Examples {
+		body.OutOfScope.Examples[i].URL = example.URL
+		if example.Rule != nil {
+			rule := scopeRuleBodyIn(proxy.Scope.State(), *example.Rule)
+			body.OutOfScope.Examples[i].Rule = &rule
+		}
+	}
+	return body, true
 }
 
 // parseArmoryRunStatusFilter reads every status query value. Each value may

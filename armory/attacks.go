@@ -1,9 +1,11 @@
 package armory
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
+	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/wordlist"
 )
 
@@ -33,11 +35,41 @@ func (manager *Manager) forEachPayload(name string, use func(payload string) err
 	return nil
 }
 
-// produceHarpoon generates requests by targeting each template position in turn.
-func (manager *Manager) produceHarpoon(execution *execution, tmpl *armoryTemplate, wordlistName string) error {
-	for position := range tmpl.positionCount {
+// produceAttack queues every request of an attack on tmpl.
+func (manager *Manager) produceAttack(execution *execution, tmpl *armoryTemplate, attack domain.ArmoryAttackType, wordlistNames []string) error {
+	return manager.forEachPayloads(execution.ctx, attack, tmpl.allPositions(), wordlistNames, func(payloads map[int]string) error {
+		return manager.queue(execution, tmpl, payloads)
+	})
+}
+
+// forEachPayloads calls use with the payloads of each request an attack on
+// positions makes, in the order a run sends them, and stops at the first
+// error. Harpoon and broadside take one wordlist, tandem and maelstrom one
+// for each position. use must not keep the map. Both a run and the check of
+// its URLs (ForEachHead) go through here, so they agree on what is sent.
+func (manager *Manager) forEachPayloads(ctx context.Context, attack domain.ArmoryAttackType, positions []int, wordlistNames []string, use func(payloads map[int]string) error) error {
+	if len(wordlistNames) == 0 {
+		return fmt.Errorf("%s requires at least one wordlist", attack)
+	}
+	switch attack {
+	case domain.ArmoryAttackHarpoon:
+		return manager.forEachHarpoon(positions, wordlistNames[0], use)
+	case domain.ArmoryAttackBroadside:
+		return manager.forEachBroadside(positions, wordlistNames[0], use)
+	case domain.ArmoryAttackTandem:
+		return manager.forEachTandem(positions, wordlistNames, use)
+	case domain.ArmoryAttackMaelstrom:
+		return manager.forEachMaelstrom(ctx, positions, wordlistNames, use)
+	default:
+		return fmt.Errorf("unsupported armory attack type %q", attack)
+	}
+}
+
+// forEachHarpoon targets each position in turn.
+func (manager *Manager) forEachHarpoon(positions []int, wordlistName string, use func(map[int]string) error) error {
+	for _, position := range positions {
 		if err := manager.forEachPayload(wordlistName, func(payload string) error {
-			return manager.queue(execution, tmpl, map[int]string{position: payload})
+			return use(map[int]string{position: payload})
 		}); err != nil {
 			return err
 		}
@@ -45,23 +77,19 @@ func (manager *Manager) produceHarpoon(execution *execution, tmpl *armoryTemplat
 	return nil
 }
 
-// produceBroadside generates requests by applying each payload to every template position.
-func (manager *Manager) produceBroadside(execution *execution, tmpl *armoryTemplate, wordlistName string) error {
-	payloads := make(map[int]string, tmpl.positionCount)
+// forEachBroadside applies each payload to every position.
+func (manager *Manager) forEachBroadside(positions []int, wordlistName string, use func(map[int]string) error) error {
+	payloads := make(map[int]string, len(positions))
 	return manager.forEachPayload(wordlistName, func(payload string) error {
-		for position := range tmpl.positionCount {
+		for _, position := range positions {
 			payloads[position] = payload
 		}
-		return manager.queue(execution, tmpl, payloads)
+		return use(payloads)
 	})
 }
 
-// produceTandem generates requests by advancing one wordlist per template position together.
-func (manager *Manager) produceTandem(execution *execution, tmpl *armoryTemplate, wordlistNames []string) error {
-	if len(wordlistNames) == 0 {
-		return errors.New("tandem requires at least one wordlist")
-	}
-
+// forEachTandem advances one wordlist per position together.
+func (manager *Manager) forEachTandem(positions []int, wordlistNames []string, use func(map[int]string) error) error {
 	iterators := make([]wordlist.Iterator, 0, len(wordlistNames))
 	for _, name := range wordlistNames {
 		iterator, err := manager.wordlists.Open(name)
@@ -91,38 +119,32 @@ func (manager *Manager) produceTandem(execution *execution, tmpl *armoryTemplate
 			return closeWordlistIterators(iterators, wordlistNames)
 		}
 
-		for position, iterator := range iterators {
-			payloads[position] = iterator.Text()
+		for index, iterator := range iterators {
+			payloads[positions[index]] = iterator.Text()
 		}
 
-		if err := manager.queue(execution, tmpl, payloads); err != nil {
+		if err := use(payloads); err != nil {
 			closeWordlistIterators(iterators, wordlistNames)
 			return err
 		}
 	}
 }
 
-// produceMaelstrom generates every combination across the position wordlists.
-func (manager *Manager) produceMaelstrom(execution *execution, tmpl *armoryTemplate, wordlistNames []string) error {
-	if len(wordlistNames) == 0 {
-		return errors.New("maelstrom requires at least one wordlist")
-	}
-
+// forEachMaelstrom makes every combination across the position wordlists.
+func (manager *Manager) forEachMaelstrom(ctx context.Context, positions []int, wordlistNames []string, use func(map[int]string) error) error {
 	payloads := make(map[int]string, len(wordlistNames))
-	var generate func(position int) error
-	generate = func(position int) error {
-		select {
-		case <-execution.ctx.Done():
-			return execution.ctx.Err()
-		default:
+	var generate func(index int) error
+	generate = func(index int) error {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 
-		return manager.forEachPayload(wordlistNames[position], func(payload string) error {
-			payloads[position] = payload
-			if position < len(wordlistNames)-1 {
-				return generate(position + 1)
+		return manager.forEachPayload(wordlistNames[index], func(payload string) error {
+			payloads[positions[index]] = payload
+			if index < len(wordlistNames)-1 {
+				return generate(index + 1)
 			}
-			return manager.queue(execution, tmpl, payloads)
+			return use(payloads)
 		})
 	}
 
