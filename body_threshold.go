@@ -33,6 +33,12 @@ var bodyStallWait = 2 * time.Second
 // bodyThreshold is the size in bytes past which a body is forwarded as it
 // arrives.
 func (proxy *Proxy) bodyThreshold() int64 {
+	if proxy == nil {
+		return DefaultBodyThreshold
+	}
+	if settings := proxy.machineSettings.Load(); settings != nil {
+		return settings.Effective().BodyThreshold
+	}
 	if proxy.Config != nil && proxy.Config.BodyThreshold > 0 {
 		return proxy.Config.BodyThreshold
 	}

@@ -96,12 +96,13 @@ const (
 // extension management, database operations, and TLS handling. It serves as the central coordinator
 // for the Marasi proxy server.
 type Proxy struct {
-	engine         *h1Engine                            // serves the listener and runs the base pipeline
-	ConfigDir      string                               // The configuration directory (defaults to the marasi folder under the user configuration directory)
-	Config         *Config                              // The marasi proxy configuration (separate from the GUI config)
-	DBWriteChannel chan any                             // DB Write Channel
-	OnRequest      func(req domain.ProxyRequest) error  // Function to be ran on each request
-	OnResponse     func(res domain.ProxyResponse) error // Function to be ran on each response
+	engine          *h1Engine                            // serves the listener and runs the base pipeline
+	ConfigDir       string                               // The configuration directory (defaults to the marasi folder under the user configuration directory)
+	Config          *Config                              // The marasi proxy configuration (separate from the GUI config)
+	machineSettings atomic.Pointer[MachineSettings]      // Live machine settings overrides applied via ApplyMachineSettings
+	DBWriteChannel  chan any                             // DB Write Channel
+	OnRequest       func(req domain.ProxyRequest) error  // Function to be ran on each request
+	OnResponse      func(res domain.ProxyResponse) error // Function to be ran on each response
 	// OnIntercept runs synchronously after an HTTP Checkpoint item becomes pending.
 	// Its return error is ignored. A blocking callback blocks the intercepted execution.
 	OnIntercept func(item domain.CheckpointItem) error

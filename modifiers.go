@@ -692,8 +692,8 @@ func WebSocketUpgradeHandler(proxy *Proxy, pair *Pair, client, upstream io.ReadW
 			proxy.abandonWebSocketCheckpoint(id)
 		})
 	}
-	if proxy.Config != nil {
-		connection.SetMaxMessageSize(proxy.Config.WebSocketMaxMessageSize)
+	if limit := proxy.webSocketMaxMessageSize(); limit > 0 {
+		connection.SetMaxMessageSize(limit)
 	}
 	if proxy.OnWebSocketProgress != nil {
 		connection.SetProgressHandler(func(progress domain.WebSocketMessageProgress) {
