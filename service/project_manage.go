@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi/db"
+	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/internal/filelock"
 )
 
@@ -431,7 +432,9 @@ func copyProjectInto(entry projectEntry, staging, newBase string) error {
 		source = filepath.Join(entry.dir, staging, sourceBase)
 	}
 	destination := filepath.Join(entry.dir, staging, newBase)
-	if err := db.SnapshotProject(source, destination); err != nil {
+	if err := db.SnapshotProject(source, destination); errors.Is(err, domain.ErrNewerMarasi) {
+		return fmt.Errorf("%s: %w", entry.project, err)
+	} else if err != nil {
 		return err
 	}
 	if _, err := db.ResetProjectID(destination); err != nil {
@@ -563,6 +566,8 @@ func writeProjectActionError(w http.ResponseWriter, r *http.Request, err error) 
 		status, code = http.StatusConflict, "not_a_project"
 	case errors.Is(err, ErrProjectChanged):
 		status, code = http.StatusConflict, "project_changed"
+	case errors.Is(err, domain.ErrNewerMarasi):
+		status, code = http.StatusConflict, "newer_marasi_required"
 	}
 	writeJSON(w, r, status, controlRefusalBody{Error: code, Message: err.Error()})
 }

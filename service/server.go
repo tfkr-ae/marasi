@@ -450,7 +450,7 @@ var _ = declareTool(routeTool[projectOpenInput, projectOpenResult](toolSpec{
 		`Traffic is captured into the new project from then on, and every project_token from before is stale: call service_status for the new one. Opening the project that is already open changes nothing. ` +
 		`The switch closes the old project's WebSockets and other upgraded connections, cancels its streamed calls and interrupts its launches and Workshop runs. ` +
 		`It waits, without a limit, while Checkpoint holds traffic: forward or drop that first (checkpoint_list). ` +
-		`project_busy means an Armory run is active; project_already_open means another Marasi instance has the project.`,
+		`project_busy means an Armory run is active; project_already_open means another Marasi instance has the project; newer_marasi_required means a newer Marasi has used the project, so this one must be updated to open it.`,
 }))
 
 func (s *Server) serveProjectOpen(w http.ResponseWriter, r *http.Request) {
@@ -559,6 +559,9 @@ func writeProjectError(w http.ResponseWriter, r *http.Request, err error) {
 		status, code = http.StatusConflict, "project_already_open"
 	case errors.Is(err, ErrProjectBusy):
 		status, code = http.StatusConflict, "project_busy"
+	case errors.Is(err, domain.ErrNewerMarasi):
+		writeRefusal(w, r, http.StatusConflict, "newer_marasi_required", err.Error())
+		return
 	case errors.Is(err, ErrProjectCleanup):
 		status, code = http.StatusInternalServerError, "project_cleanup_failed"
 	}

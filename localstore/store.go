@@ -16,6 +16,7 @@ import (
 	"github.com/pressly/goose/v3"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/internal/filelock"
+	"github.com/tfkr-ae/marasi/internal/schemaversion"
 	_ "modernc.org/sqlite"
 )
 
@@ -56,7 +57,8 @@ type Store struct {
 
 // Open initializes configDir/marasi.db with 0600 permissions, WAL mode,
 // busy_timeout, and dedicated local migrations, and ensures
-// configDir/extensions exists with 0700 permissions.
+// configDir/extensions exists with 0700 permissions. A database migrated by a
+// newer Marasi is left as it was, with an error wrapping domain.ErrNewerMarasi.
 func Open(ctx context.Context, configDir string) (*Store, error) {
 	if strings.TrimSpace(configDir) == "" {
 		return nil, errors.New("opening local store: config directory is empty")
@@ -91,13 +93,20 @@ func Open(ctx context.Context, configDir string) (*Store, error) {
 		_ = lock.Close()
 	}()
 
-	if err := ensurePrivateFile(dbPath, localDBFileMode); err != nil {
-		return nil, fmt.Errorf("preparing local store file: %w", err)
-	}
-
 	dsn, err := fileDSN(dbPath)
 	if err != nil {
 		return nil, err
+	}
+	latest, err := latestLocalMigration()
+	if err != nil {
+		return nil, err
+	}
+	if err := schemaversion.Refuse(ctx, dbPath, dsn, latest); err != nil {
+		return nil, fmt.Errorf("%s: %w", dbPath, err)
+	}
+
+	if err := ensurePrivateFile(dbPath, localDBFileMode); err != nil {
+		return nil, fmt.Errorf("preparing local store file: %w", err)
 	}
 
 	writer, err := sqlx.ConnectContext(ctx, "sqlite", dsn+"?"+sqliteLocalPragmas+"&_txlock=immediate")
@@ -182,6 +191,24 @@ func (s *Store) inTxContext(ctx context.Context, fn func(*sqlx.Tx) error) error 
 		return fmt.Errorf("committing local store transaction: %w", err)
 	}
 	return nil
+}
+
+// latestLocalMigration returns the version of the newest migration this build
+// has for the local store.
+func latestLocalMigration() (int64, error) {
+	names, err := fs.Glob(embedLocalMigrations, "migrations/*.sql")
+	if err != nil {
+		return 0, fmt.Errorf("listing local store migrations: %w", err)
+	}
+	var latest int64
+	for _, name := range names {
+		version, err := goose.NumericComponent(name)
+		if err != nil {
+			return 0, fmt.Errorf("reading local store migration version: %w", err)
+		}
+		latest = max(latest, version)
+	}
+	return latest, nil
 }
 
 func applyLocalMigrations(ctx context.Context, writer *sqlx.DB) error {

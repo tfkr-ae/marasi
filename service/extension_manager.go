@@ -1568,6 +1568,8 @@ func writeExtensionError(w http.ResponseWriter, r *http.Request, err error) {
 		writeRefusal(w, r, http.StatusRequestEntityTooLarge, "archive_too_large", err.Error())
 	case errors.Is(err, errInvalidExtensionLibraryRequest), errors.Is(err, errInvalidExtensionRequest):
 		writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
+	case errors.Is(err, domain.ErrNewerMarasi):
+		writeRefusal(w, r, http.StatusConflict, "newer_marasi_required", err.Error())
 	default:
 		writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 	}

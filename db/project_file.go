@@ -204,11 +204,20 @@ func ReadPairCount(path string) (int64, error) {
 // in a live -wal are copied and a write in progress is not. destination must
 // not exist: SnapshotProject never replaces a file. A failed copy may leave a
 // partial file at destination, so write it in a directory the caller removes.
+// A project migrated by a newer Marasi is refused with domain.ErrNewerMarasi,
+// since ResetProjectID may not know how to give its copy an id.
 func SnapshotProject(source, destination string) error {
 	if _, err := os.Lstat(destination); err == nil {
 		return fmt.Errorf("copying project: %s: %w", destination, os.ErrExist)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("copying project: %w", err)
+	}
+	dsn, err := fileDSN(source)
+	if err != nil {
+		return err
+	}
+	if err := refuseNewer(source, dsn); err != nil {
+		return err
 	}
 	connection, err := openProjectReadOnly(source, false)
 	if err != nil {
