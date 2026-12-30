@@ -34,6 +34,16 @@ func (repo *countingReportingRepo) GetFindingRequests(id uuid.UUID) ([]*domain.R
 	return repo.Repository.GetFindingRequests(id)
 }
 
+func (repo *countingReportingRepo) GetFindingRetestRequests(id uuid.UUID) ([]*domain.RequestResponseSummary, error) {
+	repo.perRecord.Add(1)
+	return repo.Repository.GetFindingRetestRequests(id)
+}
+
+func (repo *countingReportingRepo) ListFindingRetestRequestsByFinding(id uuid.UUID) (map[uuid.UUID][]*domain.RequestResponseSummary, error) {
+	repo.perRecord.Add(1)
+	return repo.Repository.ListFindingRetestRequestsByFinding(id)
+}
+
 func (repo *countingReportingRepo) GetTestCase(id uuid.UUID) (*domain.TestCase, error) {
 	repo.perRecord.Add(1)
 	return repo.Repository.GetTestCase(id)
@@ -99,6 +109,9 @@ func TestLogbookFullLists(t *testing.T) {
 	}
 	// Traffic linked to the other kind of record must not leak across.
 	serveLogbook(t, server, http.MethodPost, "/test-case/"+testCaseBare+"/traffic", fmt.Sprintf(`{"id":%q}`, requestIDs[0]))
+	// Retests on findingLinked must appear identically in GET /finding/{id} and GET /finding?full=1 without per-record reads.
+	serveLogbook(t, server, http.MethodPost, "/finding/"+findingLinked+"/retest", fmt.Sprintf(`{"status":"partial","note":"round 1","tested_at":"2026-11-08T10:00:00Z","requests":[%q,%q]}`, requestIDs[0], requestIDs[1]))
+	serveLogbook(t, server, http.MethodPost, "/finding/"+findingLinked+"/retest", fmt.Sprintf(`{"status":"fixed","note":"round 2","tested_at":"2026-11-09T10:00:00Z","requests":[%q]}`, requestIDs[2]))
 
 	summaryKeys := map[string][]string{
 		"finding":   {"created_at", "cvss_score", "id", "severity", "test_case_id", "title"},

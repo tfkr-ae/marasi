@@ -46,8 +46,8 @@ func init() {
 	findingCreateCmd.Flags().StringVar(&findingCreateSeverity, "severity", "", "Severity: Critical, High, Medium, Low, or Informational")
 	findingCreateCmd.Flags().StringVar(&findingCreateCVSSVector, "cvss-vector", "", "CVSS 3.1 base vector, as in CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H. The prefix is added when missing, and the score is worked out from it. An empty vector clears the score")
 	findingCreateCmd.Flags().Float64Var(&findingCreateCVSSScore, "cvss-score", 0, "CVSS score. Optional: it must match the score of the vector, which is worked out anyway")
-	findingCreateCmd.Flags().StringVar(&findingCreateWriteUp, "writeup", "", "Write-up text")
-	findingCreateCmd.Flags().StringVar(&findingCreateTreatmentPlan, "treatment-plan", "", "Treatment plan text")
+	findingCreateCmd.Flags().StringVar(&findingCreateWriteUp, "writeup", "", "Write-up text (Markdown; cite finding artifacts with artifact:<id>)")
+	findingCreateCmd.Flags().StringVar(&findingCreateTreatmentPlan, "treatment-plan", "", "Treatment plan text (Markdown; cite finding artifacts with artifact:<id>)")
 	findingCreateCmd.Flags().StringVar(&findingCreateTestCase, "test-case", "", "Related test case UUID")
 	findingCreateCmd.Flags().StringArrayVar(&findingCreateRequests, "request", nil, "UUID of a request/response pair to link as evidence. Repeat the flag to link more than one. An unknown pair refuses the whole create")
 	findingCreateCmd.MarkFlagRequired("title")
@@ -55,11 +55,11 @@ func init() {
 	findingUpdateCmd.Flags().StringVar(&findingUpdateSeverity, "severity", "", "Severity: Critical, High, Medium, Low, or Informational")
 	findingUpdateCmd.Flags().StringVar(&findingUpdateCVSSVector, "cvss-vector", "", "CVSS 3.1 base vector, as in CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H. The prefix is added when missing, and the score is worked out from it. An empty vector clears the score")
 	findingUpdateCmd.Flags().Float64Var(&findingUpdateCVSSScore, "cvss-score", 0, "CVSS score. Optional: it must match the score of the vector, which is worked out anyway")
-	findingUpdateCmd.Flags().StringVar(&findingUpdateWriteUp, "writeup", "", "Write-up text")
-	findingUpdateCmd.Flags().StringVar(&findingUpdateTreatmentPlan, "treatment-plan", "", "Treatment plan text")
+	findingUpdateCmd.Flags().StringVar(&findingUpdateWriteUp, "writeup", "", "Write-up text (Markdown; cite finding artifacts with artifact:<id>)")
+	findingUpdateCmd.Flags().StringVar(&findingUpdateTreatmentPlan, "treatment-plan", "", "Treatment plan text (Markdown; cite finding artifacts with artifact:<id>)")
 	findingUpdateCmd.Flags().StringVar(&findingUpdateTestCase, "test-case", "", "Related test case UUID. Do not set this with --clear-test-case")
 	findingUpdateCmd.Flags().BoolVar(&findingUpdateClearTestCase, "clear-test-case", false, "Clear the related test case. Do not set this with --test-case")
-	findingListCmd.Flags().BoolVar(&findingListFull, "full", false, "Return every finding as finding get does, with its linked traffic and artifacts")
+	findingListCmd.Flags().BoolVar(&findingListFull, "full", false, "Return every finding as finding get does, with its linked traffic, artifacts, and retests")
 	findingLinkCmd.Flags().StringVar(&findingLinkRequest, "request", "", "UUID of the request/response pair")
 	findingLinkCmd.MarkFlagRequired("request")
 	findingUnlinkCmd.Flags().StringVar(&findingUnlinkRequest, "request", "", "UUID of the request/response pair")
@@ -249,7 +249,7 @@ func runFindingCommand(cmd *cobra.Command, method, path, operation, human string
 }
 
 // writeFindingListHuman prints the finding list as a table. full adds the
-// count of linked requests and artifacts that GET /finding?full=1 returns.
+// count of linked requests, artifacts, and retests that GET /finding?full=1 returns.
 func writeFindingListHuman(body []byte, stdout io.Writer, full bool) error {
 	var response struct {
 		Items []struct {
@@ -261,6 +261,7 @@ func writeFindingListHuman(body []byte, stdout io.Writer, full bool) error {
 			CreatedAt  string            `json:"created_at"`
 			Items      []json.RawMessage `json:"items"`
 			Artifacts  []json.RawMessage `json:"artifacts"`
+			Retests    []json.RawMessage `json:"retests"`
 		} `json:"items"`
 	}
 	if err := json.Unmarshal(body, &response); err != nil {
@@ -268,13 +269,13 @@ func writeFindingListHuman(body []byte, stdout io.Writer, full bool) error {
 	}
 	headers := []string{"ID", "TITLE", "SEVERITY", "TEST CASE", "CVSS", "CREATED AT"}
 	if full {
-		headers = append(headers, "REQUESTS", "ARTIFACTS")
+		headers = append(headers, "REQUESTS", "ARTIFACTS", "RETESTS")
 	}
 	table := newListTable(stdout, headers...)
 	for _, item := range response.Items {
 		cells := []any{item.ID, truncateDisplay(item.Title, trafficPathDisplayLimit), item.Severity, optionalString(item.TestCaseID), item.CVSSScore, item.CreatedAt}
 		if full {
-			cells = append(cells, len(item.Items), len(item.Artifacts))
+			cells = append(cells, len(item.Items), len(item.Artifacts), len(item.Retests))
 		}
 		table.row(cells...)
 	}

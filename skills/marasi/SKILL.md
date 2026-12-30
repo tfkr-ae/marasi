@@ -119,7 +119,9 @@ The GUI's **Logbook** is the project's test cases and findings shown together. I
 <!-- shared: records -->
 - A **test case** records one thing you tested, with what you did and saw.
 - A **finding** records a vulnerability you confirmed. File it under the test case that found it.
-- **Evidence** is the pairs that show it: the request that triggers the behaviour and the response that shows it. Link them to the record.
+- A **retest** records one remediation check on a finding (`Fixed`, `Partial`, or `Vulnerable`) with its own timestamp, Markdown note, and linked traffic—never mix retest notes or traffic into the finding's original write-up or evidence.
+- **Evidence** is the pairs that show it: the request that triggers the behaviour and the response that shows it. Link them to the record (or to the retest).
+- **Artifacts** belong strictly to a finding or a test case (never to a retest). Cite a record's own artifacts inline in Markdown fields (`writeup`, `treatment_plan`, retest `note`, or test case `note`) as `![caption](artifact:<id>)` for images and `[label](artifact:<id>)` for other files; exported reports resolve them automatically.
 - A **launchpad** is a workbench for editing and resending requests. Group the pairs you are replaying in one. Record what you tested and found in test cases and findings, and link the launched pairs that prove it.
 <!-- /shared -->
 
@@ -137,7 +139,7 @@ marasi --config-dir "$CONFIG_DIR" --instance "$INSTANCE" finding create \
 marasi --config-dir "$CONFIG_DIR" --instance "$INSTANCE" finding list-requests "$FINDING_ID" --json
 ```
 
-A record is done when `list-requests` returns every pair that proves it. Attach files such as screenshots with `artifact`, to either a test case or a finding.
+A record is done when `list-requests` returns every pair that proves it. Attach files such as screenshots with `artifact`, to either a test case or a finding, and record remediation checks with `finding retest`.
 
 ## Launch edited requests
 

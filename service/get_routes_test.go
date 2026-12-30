@@ -69,6 +69,8 @@ var readOnlyGetRoutes = map[string][]string{
 	"GET /rigs/trust":                           {"/rigs/trust"},
 	"GET /finding":                              {"/finding"},
 	"GET /finding/{id}":                         {"/finding/0190f0c4-7b6e-7000-8000-000000000001"},
+	"GET /finding/{id}/retest":                  {"/finding/0190f0c4-7b6e-7000-8000-000000000001/retest"},
+	"GET /finding/{id}/retest/{retest_id}":      {"/finding/0190f0c4-7b6e-7000-8000-000000000001/retest/0190f0c4-7b6e-7000-8000-000000000002"},
 	"GET /jobs":                                 {"/jobs"},
 	"GET /launch":                               {"/launch"},
 	"GET /launch/connection":                    {"/launch/connection"},

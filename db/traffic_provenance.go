@@ -270,7 +270,7 @@ func (t *queryTranslator) recordBareText(term string) {
 	p.metadataProbes = append(p.metadataProbes, metadataProbe{kind: metadataProbeText, value: term})
 	p.findingProbes = append(p.findingProbes, sqlProvenanceProbe{
 		sql:  findingTextWhereSQL,
-		args: []any{term, term, term, term},
+		args: []any{term, term, term, term, term},
 	})
 	p.testCaseProbes = append(p.testCaseProbes, sqlProvenanceProbe{
 		sql:  testCaseTextWhereSQL,
@@ -470,7 +470,7 @@ func evalProvenance(ctx context.Context, tx *sqlx.Tx, p *matchProvenance, rows [
 
 	if p.guaranteed&matchSourceFinding == 0 && len(p.findingProbes) > 0 {
 		if err := evalSQLSourceProbes(ctx, tx,
-			`SELECT DISTINCT fr.request_id FROM finding_requests fr JOIN findings f ON f.id = fr.finding_id WHERE fr.request_id IN (?)`,
+			`SELECT DISTINCT fr.request_id FROM `+findingLinkUnionSQL+` fr JOIN findings f ON f.id = fr.finding_id WHERE fr.request_id IN (?)`,
 			p.findingProbes, ids, matchSourceFinding, masks); err != nil {
 			return fmt.Errorf("evaluating finding provenance: %w", err)
 		}

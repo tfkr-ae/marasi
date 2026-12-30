@@ -82,6 +82,10 @@ func (repo *stubArtifactRepository) GetFindingRequests(uuid.UUID) ([]*domain.Req
 	return []*domain.RequestResponseSummary{}, nil
 }
 
+func (repo *stubArtifactRepository) ListFindingRetestRequestsByFinding(uuid.UUID) (map[uuid.UUID][]*domain.RequestResponseSummary, error) {
+	return map[uuid.UUID][]*domain.RequestResponseSummary{}, nil
+}
+
 func (repo *stubArtifactRepository) SaveArtifact(artifact *domain.Artifact) error {
 	if repo.artifacts == nil {
 		repo.artifacts = make(map[uuid.UUID]*domain.Artifact)

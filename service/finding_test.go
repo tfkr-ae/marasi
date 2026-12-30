@@ -285,6 +285,14 @@ func (repo *stubFindingRepository) GetFindingRequests(id uuid.UUID) ([]*domain.R
 	return items, nil
 }
 
+func (repo *stubFindingRepository) ListFindingRetestRequestsByFinding(uuid.UUID) (map[uuid.UUID][]*domain.RequestResponseSummary, error) {
+	return map[uuid.UUID][]*domain.RequestResponseSummary{}, nil
+}
+
+func (repo *stubFindingRepository) ListFindingRetestRequests() (map[uuid.UUID][]*domain.RequestResponseSummary, error) {
+	return map[uuid.UUID][]*domain.RequestResponseSummary{}, nil
+}
+
 func (repo *stubFindingRepository) LinkRequestToFinding(findingID, requestID uuid.UUID) error {
 	finding, ok := repo.findings[findingID]
 	if !ok {
@@ -447,7 +455,7 @@ func TestFindingControlAPI(t *testing.T) {
 
 		response = httptest.NewRecorder()
 		server.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/finding/"+newer.String(), nil))
-		wantGet := `{"id":"01938032-1b17-7243-b035-e6a9f4645904","test_case_id":null,"title":"New","severity":"High","cvss_vector":"","cvss_score":8.1,"writeup":"","treatment_plan":"","created_at":"2026-09-16T10:00:00Z","items":[],"artifacts":[]}` + "\n"
+		wantGet := `{"id":"01938032-1b17-7243-b035-e6a9f4645904","test_case_id":null,"title":"New","severity":"High","cvss_vector":"","cvss_score":8.1,"writeup":"","treatment_plan":"","created_at":"2026-09-16T10:00:00Z","items":[],"artifacts":[],"retests":[]}` + "\n"
 		if response.Code != http.StatusOK || response.Body.String() != wantGet {
 			t.Fatalf("wanted 200 %s, got %d %s", wantGet, response.Code, response.Body.String())
 		}

@@ -1070,6 +1070,64 @@ func (service stagedExtensionService) OnFindingUnlinked(findingID, requestID uui
 	}
 }
 
+func (service stagedExtensionService) OnFindingRetestCreated(retest *domain.Retest, requests []uuid.UUID) {
+	if service.publishEvent == nil {
+		return
+	}
+	service.publishEvent("finding.retest.created", findingRetestResponseFromDomain(retest))
+	for _, reqID := range requests {
+		service.publishEvent("finding.retest.linked", findingRetestTrafficResponse{
+			FindingID: retest.FindingID,
+			RetestID:  retest.ID,
+			ID:        reqID,
+		})
+	}
+}
+
+func (service stagedExtensionService) OnFindingRetestUpdated(retest *domain.Retest) {
+	if service.publishEvent != nil {
+		service.publishEvent("finding.retest.updated", findingRetestResponseFromDomain(retest))
+	}
+}
+
+func (service stagedExtensionService) OnFindingRetestDeleted(findingID, retestID uuid.UUID) {
+	if service.publishEvent != nil {
+		service.publishEvent("finding.retest.deleted", findingRetestDeletedResponse{FindingID: findingID, ID: retestID})
+	}
+}
+
+func (service stagedExtensionService) OnFindingRetestLinked(findingID, retestID, requestID uuid.UUID) {
+	if service.publishEvent != nil {
+		service.publishEvent("finding.retest.linked", findingRetestTrafficResponse{
+			FindingID: findingID,
+			RetestID:  retestID,
+			ID:        requestID,
+		})
+	}
+}
+
+func (service stagedExtensionService) OnFindingRetestUnlinked(findingID, retestID, requestID uuid.UUID) {
+	if service.publishEvent != nil {
+		service.publishEvent("finding.retest.unlinked", findingRetestTrafficResponse{
+			FindingID: findingID,
+			RetestID:  retestID,
+			ID:        requestID,
+		})
+	}
+}
+
+func (service stagedExtensionService) OnArtifactCreated(artifact *domain.Artifact) {
+	if service.publishEvent != nil {
+		service.publishEvent("artifact.created", artifactResponseFromDomain(artifact))
+	}
+}
+
+func (service stagedExtensionService) OnArtifactDeleted(id uuid.UUID) {
+	if service.publishEvent != nil {
+		service.publishEvent("artifact.deleted", artifactDeletedResponse{ID: id})
+	}
+}
+
 func (service stagedExtensionService) GetLaunchpadRepo() (domain.LaunchpadRepository, error) {
 	if service.repository == nil {
 		return nil, marasi.ErrLaunchpadRepoNotFound

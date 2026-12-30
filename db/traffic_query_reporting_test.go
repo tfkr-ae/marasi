@@ -231,8 +231,8 @@ func TestTranslateTrafficQuery_ReportingUnionOptimization(t *testing.T) {
 		if err != nil {
 			t.Fatalf("translateTrafficQuery(noScope, %q): %v", query, err)
 		}
-		if !strings.Contains(translated.where, " UNION ") {
-			t.Errorf("expected UNION optimization for %q, got SQL: %s", query, translated.where)
+		if !strings.HasPrefix(translated.where, "request.id IN (SELECT request.id FROM ") {
+			t.Errorf("expected top-level UNION optimization for %q, got SQL: %s", query, translated.where)
 		}
 		if translated.text {
 			t.Errorf("expected text=false for explicit reporting query %q", query)
@@ -248,8 +248,8 @@ func TestTranslateTrafficQuery_ReportingUnionOptimization(t *testing.T) {
 		if err != nil {
 			t.Fatalf("translateTrafficQuery(noScope, %q): %v", query, err)
 		}
-		if strings.Contains(translated.where, " UNION ") {
-			t.Errorf("did not expect UNION optimization for negated branch in %q, got SQL: %s", query, translated.where)
+		if strings.HasPrefix(translated.where, "request.id IN (SELECT request.id FROM ") {
+			t.Errorf("did not expect top-level UNION optimization for negated branch in %q, got SQL: %s", query, translated.where)
 		}
 	}
 }

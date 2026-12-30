@@ -43,11 +43,11 @@ created: {{.Metadata.CreatedAt.Format "2006-01-02 15:04:05"}}
 
 ### Description
 
-{{ $finding.WriteUp }}
+{{ resolveArtifacts $finding.WriteUp $finding.Artifacts }}
 
 ### Treatment Plan
 
-{{ $finding.TreatmentPlan }}
+{{ resolveArtifacts $finding.TreatmentPlan $finding.Artifacts }}
 
 {{- if $finding.Requests }}
 
@@ -108,6 +108,83 @@ A streamed direction's body is carried as stream messages, so the raw request or
 {{- end }} {{/* requests range */}}
 {{- end }} {{/* requests if */}}
 
+{{- if $finding.Retests }}
+
+### Retests
+
+{{- range $retestIndex, $retest := $finding.Retests }}
+
+#### Retest {{ inc $retestIndex }}
+
+| Tested At | Status |
+|-|-|
+| {{ $retest.TestedAt.UTC.Format "2006-01-02 15:04:05 UTC" }} | {{ $retest.Status }} |
+{{- if $retest.Note }}
+
+{{ resolveArtifacts $retest.Note $finding.Artifacts }}
+{{- end }}
+{{- if $retest.Requests }}
+
+##### Requests
+
+{{- range $reqIndex, $row := ($retest.Requests | getRows) }}
+
+###### Request {{ inc $reqIndex }}
+
+**Request**
+
+```http
+{{ truncate $row.Request.Raw $.Metadata.TruncateLength | cleanPrint }}
+```
+
+**Response**
+
+```http
+{{ truncate $row.Response.Raw $.Metadata.TruncateLength | cleanPrint }}
+```
+
+{{- if and (eq (index $row.Metadata "protocol") "websocket") (eq $row.Response.StatusCode 101) }}
+{{- $webSocket := getWebSocket $row.Request.ID }}
+
+**WebSocket Connection**
+
+| Property | Value |
+|-|-|
+| Endpoint | {{ $webSocket.Connection.Transport }}://{{ $webSocket.Connection.Host }}{{ $webSocket.Connection.Path }} |
+| State | {{ $webSocket.Connection.State }} |
+| Started | {{ $webSocket.Connection.StartedAt.Local.Format "2006-01-02 15:04:05.000" }} |
+{{- if $webSocket.Connection.ClosedAt }}
+| Closed | {{ $webSocket.Connection.ClosedAt.Local.Format "2006-01-02 15:04:05.000" }} |
+{{- end }}
+{{- if $webSocket.Connection.CloseCode }}
+| Close | {{ $webSocket.Connection.CloseCode }} {{ $webSocket.Connection.CloseReason }} |
+{{- end }}
+
+WebSocket messages are included in [Appendix A: WebSocket Messages](#appendix-finding-{{ inc $index }}-retest-{{ inc $retestIndex }}-request-{{ inc $reqIndex }}).
+{{- end }} {{/* retest websocket if */}}
+
+{{- if $row.Streamed }}
+
+**Streamed Pair**
+
+| Direction | Framing | Ending |
+|-|-|-|
+{{- if $row.Streamed.Request }}
+| request | {{ $row.Streamed.Request.Framing }} | {{ or $row.Streamed.Request.Ending "open" }} |
+{{- end }}
+{{- if $row.Streamed.Response }}
+| response | {{ $row.Streamed.Response.Framing }} | {{ or $row.Streamed.Response.Ending "open" }} |
+{{- end }}
+
+A streamed direction's body is carried as stream messages, so the raw request or response above holds only its head. The messages are included in [Appendix B: Stream Messages](#stream-appendix-finding-{{ inc $index }}-retest-{{ inc $retestIndex }}-request-{{ inc $reqIndex }}).
+{{- end }} {{/* retest streamed if */}}
+
+{{- end }} {{/* retest requests range */}}
+{{- end }} {{/* retest requests if */}}
+
+{{- end }} {{/* retests range */}}
+{{- end }} {{/* retests if */}}
+
 {{- if $finding.Artifacts }}
 
 ### Artifacts
@@ -145,7 +222,7 @@ A streamed direction's body is carried as stream messages, so the raw request or
 
 ### Notes
 
-{{ $testCase.Note }}
+{{ resolveArtifacts $testCase.Note $testCase.Artifacts }}
 {{- end }}
 
 {{- if $testCase.Requests }}
@@ -267,6 +344,48 @@ No WebSocket messages were captured.
 {{- end }} {{/* finding websocket messages range */}}
 {{- end }} {{/* finding websocket if */}}
 {{- end }} {{/* finding requests range */}}
+{{- range $retestIndex, $retest := $finding.Retests }}
+{{- range $requestIndex, $row := ($retest.Requests | getRows) }}
+{{- if and (eq (index $row.Metadata "protocol") "websocket") (eq $row.Response.StatusCode 101) }}
+{{- if not $appendixStarted }}
+
+# Appendix A: WebSocket Messages
+{{- $appendixStarted = true }}
+{{- end }}
+{{- $webSocket := getWebSocket $row.Request.ID }}
+
+<a id="appendix-finding-{{ inc $findingIndex }}-retest-{{ inc $retestIndex }}-request-{{ inc $requestIndex }}"></a>
+
+## Finding {{ inc $findingIndex }} - Retest {{ inc $retestIndex }} - Request {{ inc $requestIndex }}
+
+{{- range $messageIndex, $message := $webSocket.Messages }}
+{{- $dropped := index $message.Metadata "dropped" }}
+
+### {{ if $dropped }}~~Message {{ inc $messageIndex }}~~{{ else }}Message {{ inc $messageIndex }}{{ end }}
+
+| Time | Direction | Opcode | Binary | Status |
+|-|-|-:|:-:|-|
+| {{ $message.CreatedAt.Local.Format "2006-01-02 15:04:05.000" }} | {{ $message.Direction }} | {{ $message.Opcode }} | {{ $message.IsBinary }} | {{ if $dropped }}dropped{{ if index $message.Metadata "injected" }}, {{ end }}{{ end }}{{ if index $message.Metadata "injected" }}injected{{ end }} |
+
+```text
+{{ truncate $message.Payload $.Metadata.TruncateLength | cleanPrint }}
+```
+
+{{- if $message.Metadata }}
+
+#### Metadata
+
+```json
+{{ toJSON $message.Metadata }}
+```
+{{- end }}
+{{- else }}
+
+No WebSocket messages were captured.
+{{- end }} {{/* finding retest websocket messages range */}}
+{{- end }} {{/* finding retest websocket if */}}
+{{- end }} {{/* finding retest requests range */}}
+{{- end }} {{/* finding retests appendix range */}}
 {{- end }} {{/* appendix findings range */}}
 
 {{- range $testCaseIndex, $testCase := .TestCases }}
@@ -353,6 +472,47 @@ No stream messages were captured.
 {{- end }} {{/* finding stream messages range */}}
 {{- end }} {{/* finding streamed if */}}
 {{- end }} {{/* finding stream requests range */}}
+{{- range $retestIndex, $retest := $finding.Retests }}
+{{- range $requestIndex, $row := ($retest.Requests | getRows) }}
+{{- if $row.Streamed }}
+{{- if not $streamAppendixStarted }}
+
+# Appendix B: Stream Messages
+{{- $streamAppendixStarted = true }}
+{{- end }}
+
+<a id="stream-appendix-finding-{{ inc $findingIndex }}-retest-{{ inc $retestIndex }}-request-{{ inc $requestIndex }}"></a>
+
+## Finding {{ inc $findingIndex }} - Retest {{ inc $retestIndex }} - Request {{ inc $requestIndex }}
+
+{{- range $messageIndex, $message := (getStreamMessages $row.Request.ID) }}
+{{- $dropped := index $message.Metadata "dropped" }}
+
+### {{ if $dropped }}~~Message {{ inc $messageIndex }}~~{{ else }}Message {{ inc $messageIndex }}{{ end }}
+
+| Time | Direction | Framing | Compressed |
+|-|-|-|:-:|
+| {{ $message.CreatedAt.Local.Format "2006-01-02 15:04:05.000" }} | {{ $message.Direction }} | {{ $message.Framing }} | {{ $message.Compressed }} |
+
+```text
+{{ truncate $message.Payload $.Metadata.TruncateLength | cleanPrint }}
+```
+
+{{- if $message.Metadata }}
+
+#### Metadata
+
+```json
+{{ toJSON $message.Metadata }}
+```
+{{- end }}
+{{- else }}
+
+No stream messages were captured.
+{{- end }} {{/* finding retest stream messages range */}}
+{{- end }} {{/* finding retest streamed if */}}
+{{- end }} {{/* finding retest stream requests range */}}
+{{- end }} {{/* stream appendix finding retests range */}}
 {{- end }} {{/* stream appendix findings range */}}
 
 {{- range $testCaseIndex, $testCase := .TestCases }}

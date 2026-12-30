@@ -298,13 +298,17 @@ type dbFinding struct {
 }
 
 // toDomainFinding converts a database finding model to a domain finding model.
-func toDomainFinding(dbF *dbFinding, requests []uuid.UUID, artifacts []*domain.ArtifactMetadata) *domain.Finding {
+func toDomainFinding(dbF *dbFinding, requests []uuid.UUID, artifacts []*domain.ArtifactMetadata, retests []*domain.Retest) *domain.Finding {
 	if requests == nil {
 		requests = make([]uuid.UUID, 0)
 	}
 
 	if artifacts == nil {
 		artifacts = make([]*domain.ArtifactMetadata, 0)
+	}
+
+	if retests == nil {
+		retests = make([]*domain.Retest, 0)
 	}
 	return &domain.Finding{
 		ID:            dbF.ID,
@@ -317,6 +321,7 @@ func toDomainFinding(dbF *dbFinding, requests []uuid.UUID, artifacts []*domain.A
 		WriteUp:       dbF.WriteUp,
 		TreatmentPlan: dbF.TreatmentPlan,
 		Artifacts:     artifacts,
+		Retests:       retests,
 		CreatedAt:     dbF.CreatedAt,
 	}
 }
@@ -336,11 +341,18 @@ func fromDomainFinding(domainFinding *domain.Finding) *dbFinding {
 	}
 }
 
-// GetFinding retrieves a finding from the database by ID, including its associated requests and artifacts.
+// GetFinding retrieves a finding from the database by ID, including its associated requests, artifacts, and retests.
 func (repo *Repository) GetFinding(id uuid.UUID) (*domain.Finding, error) {
+	type retestRequestRow struct {
+		RetestID  uuid.UUID `db:"retest_id"`
+		RequestID uuid.UUID `db:"request_id"`
+	}
+
 	var dbF dbFinding
 	requestIDs := make([]uuid.UUID, 0)
 	dbArtifacts := make([]dbArtifactMetadata, 0)
+	dbRetests := make([]dbFindingRetest, 0)
+	retestReqRows := make([]retestRequestRow, 0)
 
 	queryF := `
 		SELECT id, test_case_id, title, cvss_vector, cvss_score, severity, writeup, treatment_plan, created_at 
@@ -358,6 +370,20 @@ func (repo *Repository) GetFinding(id uuid.UUID) (*domain.Finding, error) {
 		WHERE finding_id = ?
 		ORDER BY created_at ASC, id ASC
 	`
+	queryRetests := `
+		SELECT id, finding_id, status, note, tested_at, created_at
+		FROM finding_retests
+		WHERE finding_id = ?
+		ORDER BY tested_at ASC, id ASC
+	`
+	queryRetestRequests := `
+		SELECT frr.retest_id, frr.request_id
+		FROM finding_retest_requests frr
+		JOIN finding_retests fr ON fr.id = frr.retest_id
+		JOIN request r ON r.id = frr.request_id
+		WHERE fr.finding_id = ?
+		ORDER BY frr.retest_id, r.requested_at ASC, r.id ASC
+	`
 
 	err := repo.inReadTx(func(tx *sqlx.Tx) error {
 		if err := tx.Get(&dbF, queryF, id); err != nil {
@@ -368,6 +394,14 @@ func (repo *Repository) GetFinding(id uuid.UUID) (*domain.Finding, error) {
 		}
 		if err := tx.Select(&dbArtifacts, queryArtifacts, id); err != nil {
 			return fmt.Errorf("getting artifacts for finding %s: %w", id, err)
+		}
+		if err := tx.Select(&dbRetests, queryRetests, id); err != nil {
+			return fmt.Errorf("getting retests for finding %s: %w", id, err)
+		}
+		if len(dbRetests) > 0 {
+			if err := tx.Select(&retestReqRows, queryRetestRequests, id); err != nil {
+				return fmt.Errorf("getting retest requests for finding %s: %w", id, err)
+			}
 		}
 		return nil
 	})
@@ -380,7 +414,16 @@ func (repo *Repository) GetFinding(id uuid.UUID) (*domain.Finding, error) {
 		domainArtifacts[i] = toDomainArtifactMetadata(&dbA)
 	}
 
-	return toDomainFinding(&dbF, requestIDs, domainArtifacts), nil
+	retestRequestsMap := make(map[uuid.UUID][]uuid.UUID)
+	for _, row := range retestReqRows {
+		retestRequestsMap[row.RetestID] = append(retestRequestsMap[row.RetestID], row.RequestID)
+	}
+	domainRetests := make([]*domain.Retest, len(dbRetests))
+	for i := range dbRetests {
+		domainRetests[i] = toDomainFindingRetest(&dbRetests[i], retestRequestsMap[dbRetests[i].ID])
+	}
+
+	return toDomainFinding(&dbF, requestIDs, domainArtifacts, domainRetests), nil
 }
 
 // SaveFinding upserts a finding and updates its request links in a transaction.
@@ -482,7 +525,7 @@ func (repo *Repository) UpdateFinding(id uuid.UUID, mutation domain.FindingMutat
 	return changedRow(result, sql.ErrNoRows)
 }
 
-// ListFindings retrieves all findings with their associated requests and artifacts.
+// ListFindings retrieves all findings with their associated requests, artifacts, and retests.
 func (repo *Repository) ListFindings() ([]*domain.Finding, error) {
 	type fRequestRow struct {
 		FindingID uuid.UUID `db:"finding_id"`
@@ -494,9 +537,16 @@ func (repo *Repository) ListFindings() ([]*domain.Finding, error) {
 		dbArtifactMetadata
 	}
 
+	type retestRequestRow struct {
+		RetestID  uuid.UUID `db:"retest_id"`
+		RequestID uuid.UUID `db:"request_id"`
+	}
+
 	var dbFs []dbFinding
 	var junctionRows []fRequestRow
 	var artifactRows []listArtifactRow
+	var dbRetests []dbFindingRetest
+	var retestReqRows []retestRequestRow
 
 	queryFs := `
 		SELECT id, test_case_id, title, cvss_vector, cvss_score, severity, writeup, treatment_plan, created_at 
@@ -513,6 +563,17 @@ func (repo *Repository) ListFindings() ([]*domain.Finding, error) {
 		WHERE finding_id IS NOT NULL
 		ORDER BY created_at ASC, id ASC
 	`
+	queryRetests := `
+		SELECT id, finding_id, status, note, tested_at, created_at
+		FROM finding_retests
+		ORDER BY tested_at ASC, id ASC
+	`
+	queryRetestRequests := `
+		SELECT frr.retest_id, frr.request_id
+		FROM finding_retest_requests frr
+		JOIN request r ON r.id = frr.request_id
+		ORDER BY frr.retest_id, r.requested_at ASC, r.id ASC
+	`
 
 	err := repo.inReadTx(func(tx *sqlx.Tx) error {
 		if err := tx.Select(&dbFs, queryFs); err != nil {
@@ -526,6 +587,14 @@ func (repo *Repository) ListFindings() ([]*domain.Finding, error) {
 		}
 		if err := tx.Select(&artifactRows, queryArtifacts); err != nil {
 			return fmt.Errorf("listing artifacts: %w", err)
+		}
+		if err := tx.Select(&dbRetests, queryRetests); err != nil {
+			return fmt.Errorf("listing finding retests: %w", err)
+		}
+		if len(dbRetests) > 0 {
+			if err := tx.Select(&retestReqRows, queryRetestRequests); err != nil {
+				return fmt.Errorf("listing finding retest requests: %w", err)
+			}
 		}
 		return nil
 	})
@@ -548,12 +617,24 @@ func (repo *Repository) ListFindings() ([]*domain.Finding, error) {
 		artifactsMap[row.FindingID] = append(artifactsMap[row.FindingID], domainMetaPtr)
 	}
 
+	retestRequestsMap := make(map[uuid.UUID][]uuid.UUID)
+	for _, row := range retestReqRows {
+		retestRequestsMap[row.RetestID] = append(retestRequestsMap[row.RetestID], row.RequestID)
+	}
+
+	retestsMap := make(map[uuid.UUID][]*domain.Retest)
+	for i := range dbRetests {
+		retest := toDomainFindingRetest(&dbRetests[i], retestRequestsMap[dbRetests[i].ID])
+		retestsMap[retest.FindingID] = append(retestsMap[retest.FindingID], retest)
+	}
+
 	result := make([]*domain.Finding, len(dbFs))
 	for i, dbF := range dbFs {
 		reqs := requestsMap[dbF.ID]
 		arts := artifactsMap[dbF.ID]
+		retests := retestsMap[dbF.ID]
 
-		result[i] = toDomainFinding(&dbF, reqs, arts)
+		result[i] = toDomainFinding(&dbF, reqs, arts, retests)
 	}
 
 	return result, nil
@@ -817,6 +898,321 @@ func (repo *Repository) ListFindingRequests() (map[uuid.UUID][]*domain.RequestRe
 	items, err := repo.listLinkedRequests("finding_requests", "finding_id")
 	if err != nil {
 		return nil, fmt.Errorf("listing finding requests: %w", err)
+	}
+	return items, nil
+}
+
+// retestTimeLayout is fixed-width UTC RFC3339Nano so SQLite's
+// ORDER BY tested_at ASC, id ASC matches exact chronological order.
+const retestTimeLayout = "2006-01-02T15:04:05.000000000Z"
+
+type retestTimestamp struct {
+	time.Time
+}
+
+func parseRetestTimestamp(raw string) (time.Time, error) {
+	for _, layout := range []string{
+		time.RFC3339Nano,
+		"2006-01-02 15:04:05.999999999Z07:00",
+		"2006-01-02 15:04:05.999999999",
+		"2006-01-02 15:04:05",
+	} {
+		if parsed, err := time.Parse(layout, raw); err == nil {
+			return parsed.UTC(), nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("parsing retest timestamp %q", raw)
+}
+
+func (ts *retestTimestamp) Scan(src any) error {
+	switch v := src.(type) {
+	case time.Time:
+		ts.Time = v.UTC()
+		return nil
+	case string:
+		parsed, err := parseRetestTimestamp(v)
+		if err != nil {
+			return err
+		}
+		ts.Time = parsed
+		return nil
+	case []byte:
+		parsed, err := parseRetestTimestamp(string(v))
+		if err != nil {
+			return err
+		}
+		ts.Time = parsed
+		return nil
+	default:
+		return fmt.Errorf("unsupported retest timestamp type %T", src)
+	}
+}
+
+type dbFindingRetest struct {
+	ID        uuid.UUID           `db:"id"`
+	FindingID uuid.UUID           `db:"finding_id"`
+	Status    domain.RetestStatus `db:"status"`
+	Note      string              `db:"note"`
+	TestedAt  retestTimestamp     `db:"tested_at"`
+	CreatedAt retestTimestamp     `db:"created_at"`
+}
+
+func toDomainFindingRetest(row *dbFindingRetest, requests []uuid.UUID) *domain.Retest {
+	if requests == nil {
+		requests = make([]uuid.UUID, 0)
+	}
+	return &domain.Retest{
+		ID:        row.ID,
+		FindingID: row.FindingID,
+		Status:    row.Status,
+		Note:      row.Note,
+		Requests:  requests,
+		TestedAt:  row.TestedAt.Time,
+		CreatedAt: row.CreatedAt.Time,
+	}
+}
+
+// GetFindingRetest retrieves a single retest belonging to findingID with its
+// linked request IDs ordered oldest-first.
+func (repo *Repository) GetFindingRetest(findingID, retestID uuid.UUID) (*domain.Retest, error) {
+	var row dbFindingRetest
+	requestIDs := make([]uuid.UUID, 0)
+
+	queryRetest := `
+		SELECT id, finding_id, status, note, tested_at, created_at
+		FROM finding_retests
+		WHERE finding_id = ? AND id = ?
+	`
+	queryRequests := `
+		SELECT frr.request_id
+		FROM finding_retest_requests frr
+		JOIN request r ON r.id = frr.request_id
+		WHERE frr.retest_id = ?
+		ORDER BY r.requested_at ASC, r.id ASC
+	`
+
+	err := repo.inReadTx(func(tx *sqlx.Tx) error {
+		if err := tx.Get(&row, queryRetest, findingID, retestID); err != nil {
+			return fmt.Errorf("getting finding retest %s: %w", retestID, err)
+		}
+		if err := tx.Select(&requestIDs, queryRequests, retestID); err != nil {
+			return fmt.Errorf("getting requests for finding retest %s: %w", retestID, err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return toDomainFindingRetest(&row, requestIDs), nil
+}
+
+// ListFindingRetests retrieves all retests for findingID ordered by
+// (tested_at ASC, id ASC), each with its linked request IDs oldest-first.
+func (repo *Repository) ListFindingRetests(findingID uuid.UUID) ([]*domain.Retest, error) {
+	type retestRequestRow struct {
+		RetestID  uuid.UUID `db:"retest_id"`
+		RequestID uuid.UUID `db:"request_id"`
+	}
+
+	var rows []dbFindingRetest
+	var reqRows []retestRequestRow
+
+	queryRetests := `
+		SELECT id, finding_id, status, note, tested_at, created_at
+		FROM finding_retests
+		WHERE finding_id = ?
+		ORDER BY tested_at ASC, id ASC
+	`
+	queryRequests := `
+		SELECT frr.retest_id, frr.request_id
+		FROM finding_retest_requests frr
+		JOIN finding_retests fr ON fr.id = frr.retest_id
+		JOIN request r ON r.id = frr.request_id
+		WHERE fr.finding_id = ?
+		ORDER BY frr.retest_id, r.requested_at ASC, r.id ASC
+	`
+
+	err := repo.inReadTx(func(tx *sqlx.Tx) error {
+		if err := tx.Select(&rows, queryRetests, findingID); err != nil {
+			return fmt.Errorf("listing retests for finding %s: %w", findingID, err)
+		}
+		if len(rows) == 0 {
+			return nil
+		}
+		if err := tx.Select(&reqRows, queryRequests, findingID); err != nil {
+			return fmt.Errorf("listing retest requests for finding %s: %w", findingID, err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	requestsMap := make(map[uuid.UUID][]uuid.UUID)
+	for _, r := range reqRows {
+		requestsMap[r.RetestID] = append(requestsMap[r.RetestID], r.RequestID)
+	}
+
+	result := make([]*domain.Retest, len(rows))
+	for i := range rows {
+		result[i] = toDomainFindingRetest(&rows[i], requestsMap[rows[i].ID])
+	}
+	return result, nil
+}
+
+// SaveFindingRetest inserts a finding retest and its initial request links in
+// one transaction.
+func (repo *Repository) SaveFindingRetest(retest *domain.Retest) error {
+	testedAt := retest.TestedAt
+	if testedAt.IsZero() {
+		testedAt = time.Now().UTC()
+	}
+	createdAt := retest.CreatedAt
+	if createdAt.IsZero() {
+		createdAt = time.Now().UTC()
+	}
+
+	return repo.inTx(func(tx *sqlx.Tx) error {
+		_, err := tx.Exec(`
+			INSERT INTO finding_retests (id, finding_id, status, note, tested_at, created_at)
+			VALUES (?, ?, ?, ?, ?, ?)
+		`, retest.ID, retest.FindingID, retest.Status, retest.Note,
+			testedAt.UTC().Format(retestTimeLayout),
+			createdAt.UTC().Format(retestTimeLayout))
+		if err != nil {
+			return fmt.Errorf("inserting finding retest %s: %w", retest.ID, err)
+		}
+		if len(retest.Requests) > 0 {
+			stmt, err := tx.Preparex(`INSERT INTO finding_retest_requests (retest_id, request_id) VALUES (?, ?) ON CONFLICT(retest_id, request_id) DO NOTHING`)
+			if err != nil {
+				return fmt.Errorf("preparing finding retest request link query: %w", err)
+			}
+			defer stmt.Close()
+			for _, reqID := range retest.Requests {
+				if _, err := stmt.Exec(retest.ID, reqID); err != nil {
+					return fmt.Errorf("linking finding retest %s to request %s: %w", retest.ID, reqID, err)
+				}
+			}
+		}
+		return nil
+	})
+}
+
+// UpdateFindingRetest atomically updates only supplied fields of a retest,
+// leaving request links untouched.
+func (repo *Repository) UpdateFindingRetest(findingID, retestID uuid.UUID, mutation domain.RetestMutation) error {
+	columns := []string{}
+	args := []any{}
+	set := func(column string, value any) {
+		columns = append(columns, column+" = ?")
+		args = append(args, value)
+	}
+	if mutation.Status != nil {
+		set("status", *mutation.Status)
+	}
+	if mutation.Note != nil {
+		set("note", *mutation.Note)
+	}
+	if mutation.TestedAt != nil {
+		set("tested_at", mutation.TestedAt.UTC().Format(retestTimeLayout))
+	}
+	if len(columns) == 0 {
+		columns = append(columns, "id = id")
+	}
+	args = append(args, retestID, findingID)
+	result, err := repo.writer.Exec("UPDATE finding_retests SET "+strings.Join(columns, ", ")+" WHERE id = ? AND finding_id = ?", args...)
+	if err != nil {
+		return fmt.Errorf("updating finding retest %s: %w", retestID, err)
+	}
+	return changedRow(result, sql.ErrNoRows)
+}
+
+// DeleteFindingRetest removes a finding retest belonging to findingID.
+func (repo *Repository) DeleteFindingRetest(findingID, retestID uuid.UUID) error {
+	result, err := repo.writer.Exec(`DELETE FROM finding_retests WHERE id = ? AND finding_id = ?`, retestID, findingID)
+	if err != nil {
+		return fmt.Errorf("deleting finding retest %s: %w", retestID, err)
+	}
+	return changedRow(result, sql.ErrNoRows)
+}
+
+// LinkRequestToFindingRetest associates a request with a finding retest inside
+// one transaction after verifying the retest belongs to findingID.
+func (repo *Repository) LinkRequestToFindingRetest(findingID, retestID, requestID uuid.UUID) error {
+	return repo.inTx(func(tx *sqlx.Tx) error {
+		var exists int
+		if err := tx.Get(&exists, `SELECT 1 FROM finding_retests WHERE id = ? AND finding_id = ?`, retestID, findingID); err != nil {
+			return fmt.Errorf("checking finding retest %s: %w", retestID, err)
+		}
+		result, err := tx.Exec(`INSERT INTO finding_retest_requests (retest_id, request_id) VALUES (?, ?)
+			ON CONFLICT(retest_id, request_id) DO NOTHING`, retestID, requestID)
+		if err != nil {
+			return fmt.Errorf("linking request %s to finding retest %s: %w", requestID, retestID, err)
+		}
+		return changedRow(result, domain.ErrReportingAlreadyLinked)
+	})
+}
+
+// UnlinkRequestFromFindingRetest removes the association between a request and
+// a finding retest inside one transaction after verifying the retest belongs to
+// findingID.
+func (repo *Repository) UnlinkRequestFromFindingRetest(findingID, retestID, requestID uuid.UUID) error {
+	return repo.inTx(func(tx *sqlx.Tx) error {
+		var exists int
+		if err := tx.Get(&exists, `SELECT 1 FROM finding_retests WHERE id = ? AND finding_id = ?`, retestID, findingID); err != nil {
+			return fmt.Errorf("checking finding retest %s: %w", retestID, err)
+		}
+		result, err := tx.Exec(`DELETE FROM finding_retest_requests WHERE retest_id = ? AND request_id = ?`, retestID, requestID)
+		if err != nil {
+			return fmt.Errorf("unlinking request %s from finding retest %s: %w", requestID, retestID, err)
+		}
+		return changedRow(result, domain.ErrReportingNotLinked)
+	})
+}
+
+// GetFindingRetestRequests retrieves oldest-first traffic summaries linked to a
+// finding retest.
+func (repo *Repository) GetFindingRetestRequests(retestID uuid.UUID) ([]*domain.RequestResponseSummary, error) {
+	var rows []*dbRequestResponseSummary
+	query := `SELECT ` + trafficSummaryColumns + trafficSummarySource + `
+		JOIN finding_retest_requests ON finding_retest_requests.request_id = request.id
+		WHERE finding_retest_requests.retest_id = ?
+		ORDER BY request.requested_at ASC, request.id ASC`
+	if err := repo.reader.Select(&rows, query, retestID); err != nil {
+		return nil, fmt.Errorf("getting finding retest requests: %w", err)
+	}
+	items := make([]*domain.RequestResponseSummary, len(rows))
+	for i, row := range rows {
+		items[i] = toDomainRequestResponseSummary(row)
+	}
+	return items, nil
+}
+
+// ListFindingRetestRequestsByFinding retrieves oldest-first traffic summaries
+// linked to every retest of findingID, keyed by retest id.
+func (repo *Repository) ListFindingRetestRequestsByFinding(findingID uuid.UUID) (map[uuid.UUID][]*domain.RequestResponseSummary, error) {
+	var rows []*linkedRequestSummaryRow
+	query := `SELECT j.retest_id AS parent_id, ` + trafficSummaryColumns + trafficSummarySource + `
+		JOIN finding_retest_requests j ON j.request_id = request.id
+		WHERE j.retest_id IN (SELECT id FROM finding_retests WHERE finding_id = ?)
+		ORDER BY j.retest_id, request.requested_at ASC, request.id ASC`
+	if err := repo.reader.Select(&rows, query, findingID); err != nil {
+		return nil, fmt.Errorf("listing finding retest requests for finding %s: %w", findingID, err)
+	}
+	items := make(map[uuid.UUID][]*domain.RequestResponseSummary)
+	for _, row := range rows {
+		items[row.ParentID] = append(items[row.ParentID], toDomainRequestResponseSummary(&row.dbRequestResponseSummary))
+	}
+	return items, nil
+}
+
+// ListFindingRetestRequests retrieves oldest-first traffic summaries linked to
+// every finding retest in one query, keyed by retest id.
+func (repo *Repository) ListFindingRetestRequests() (map[uuid.UUID][]*domain.RequestResponseSummary, error) {
+	items, err := repo.listLinkedRequests("finding_retest_requests", "retest_id")
+	if err != nil {
+		return nil, fmt.Errorf("listing finding retest requests: %w", err)
 	}
 	return items, nil
 }

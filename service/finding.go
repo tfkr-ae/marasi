@@ -37,8 +37,9 @@ type findingSummary struct {
 
 type findingDetail struct {
 	findingResponse
-	Items     []trafficSummary   `json:"items"`
-	Artifacts []artifactResponse `json:"artifacts"`
+	Items     []trafficSummary      `json:"items"`
+	Artifacts []artifactResponse    `json:"artifacts"`
+	Retests   []findingRetestDetail `json:"retests"`
 }
 
 type findingTrafficResponse struct {
@@ -69,16 +70,17 @@ type findingListOutput struct {
 
 type findingListItem struct {
 	findingSummary
-	CVSSVector    *string            `json:"cvss_vector,omitempty" jsonschema:"only with full"`
-	WriteUp       *string            `json:"writeup,omitempty" jsonschema:"only with full"`
-	TreatmentPlan *string            `json:"treatment_plan,omitempty" jsonschema:"only with full"`
-	Items         []trafficSummary   `json:"items,omitempty" jsonschema:"the linked pairs, oldest first; only with full"`
-	Artifacts     []artifactResponse `json:"artifacts,omitempty" jsonschema:"only with full"`
+	CVSSVector    *string               `json:"cvss_vector,omitempty" jsonschema:"only with full"`
+	WriteUp       *string               `json:"writeup,omitempty" jsonschema:"only with full"`
+	TreatmentPlan *string               `json:"treatment_plan,omitempty" jsonschema:"only with full"`
+	Items         []trafficSummary      `json:"items,omitempty" jsonschema:"the linked pairs, oldest first; only with full"`
+	Artifacts     []artifactResponse    `json:"artifacts,omitempty" jsonschema:"only with full"`
+	Retests       []findingRetestDetail `json:"retests,omitempty" jsonschema:"chronological retests with their linked pairs; only with full"`
 }
 
 // findingListInput is the query of GET /finding.
 type findingListInput struct {
-	Full bool `json:"full,omitempty" jsonschema:"return every finding as finding_get does, with its write-up, treatment plan, linked pairs and artifacts"`
+	Full bool `json:"full,omitempty" jsonschema:"return every finding as finding_get does, with its write-up, treatment plan, linked pairs, artifacts and retests"`
 	optionalProjectToken
 }
 
@@ -87,7 +89,7 @@ var _ = declareTool(routeTool[findingListInput, findingListOutput](toolSpec{
 	route:  "GET /finding",
 	effect: toolReads,
 	description: `List findings, the vulnerabilities recorded in the open project's Logbook, newest first. ` +
-		`Each has its title, severity, CVSS score and test case; pass full to get the write-ups, linked pairs and artifacts of all of them in one call. ` +
+		`Each has its title, severity, CVSS score and test case; pass full to get the write-ups, linked pairs, artifacts and retests of all of them in one call. ` +
 		`Check it before finding_create, so the same vulnerability is not filed twice.`,
 }))
 
@@ -97,8 +99,8 @@ type findingCreateInput struct {
 	Severity      string      `json:"severity,omitempty" enum:"Critical,High,Medium,Low,Informational," jsonschema:"rating of the score: 9.0-10.0 Critical, 7.0-8.9 High, 4.0-6.9 Medium, 0.1-3.9 Low, no score Informational; it is not worked out from cvss_vector"`
 	CVSSVector    string      `json:"cvss_vector,omitempty" jsonschema:"full CVSS 3.1 base vector, as in CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H; the score is worked out from it"`
 	CVSSScore     float64     `json:"cvss_score,omitempty" jsonschema:"leave out: it is worked out from cvss_vector, and one that does not match is refused"`
-	WriteUp       string      `json:"writeup,omitempty" jsonschema:"what the vulnerability is, its impact and how to reproduce it; Markdown in the default report"`
-	TreatmentPlan string      `json:"treatment_plan,omitempty" jsonschema:"how to fix it"`
+	WriteUp       string      `json:"writeup,omitempty" jsonschema:"what the vulnerability is, its impact and how to reproduce it; Markdown that can cite finding artifacts with artifact:<id>"`
+	TreatmentPlan string      `json:"treatment_plan,omitempty" jsonschema:"how to fix it; Markdown that can cite finding artifacts with artifact:<id>"`
 	TestCaseID    *uuid.UUID  `json:"test_case_id,omitempty" jsonschema:"test case that found it, from test_case_list; leave out for none"`
 	Requests      []uuid.UUID `json:"requests,omitempty" jsonschema:"ids of the request/response pairs that prove it, from traffic_list"`
 	requiredProjectToken
@@ -124,7 +126,7 @@ var _ = declareTool(routeTool[findingGetInput, findingDetail](toolSpec{
 	name:   "finding_get",
 	route:  "GET /finding/{id}",
 	effect: toolReads,
-	description: `Read one finding: its severity, CVSS vector and score, write-up and treatment plan, the linked request/response pairs (items, oldest first) and the metadata of its artifacts. ` +
+	description: `Read one finding: its severity, CVSS vector and score, write-up and treatment plan, the linked request/response pairs (items, oldest first), the metadata of its artifacts, and its chronological retests. ` +
 		`Pairs come without headers or bodies; read those with traffic_get. A finding is done when items holds every pair that proves it.`,
 }))
 
@@ -217,9 +219,14 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 				writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 				return
 			}
+			retestMembers, err := repo.ListFindingRetestRequests()
+			if err != nil {
+				writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+				return
+			}
 			items := make([]findingDetail, 0, len(findings))
 			for _, finding := range findings {
-				items = append(items, findingDetailFromDomain(finding, members[finding.ID]))
+				items = append(items, findingDetailFromDomain(finding, members[finding.ID], retestMembers))
 			}
 			writeJSON(w, r, http.StatusOK, findingFullList{Items: items})
 			return
@@ -302,7 +309,12 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
-		writeJSON(w, r, http.StatusOK, findingDetailFromDomain(finding, members))
+		retestMembers, err := repo.ListFindingRetestRequestsByFinding(id)
+		if err != nil {
+			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+			return
+		}
+		writeJSON(w, r, http.StatusOK, findingDetailFromDomain(finding, members, retestMembers))
 	})
 
 	mux.HandleFunc("POST /finding/{id}/traffic", func(w http.ResponseWriter, r *http.Request) {
@@ -432,6 +444,8 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 		events.publish("finding.deleted", response)
 		writeJSON(w, r, http.StatusOK, response)
 	})
+
+	addFindingRetestRoutes(mux, proxy, events)
 }
 
 // decodeFindingMutation reads a finding create or update body. requests is
@@ -539,12 +553,14 @@ func findingResponseFromDomain(finding *domain.Finding) findingResponse {
 
 // findingDetailFromDomain is the full record GET /finding/{id} returns, and
 // each item of GET /finding?full=1. members is the finding's linked traffic,
-// oldest-first.
-func findingDetailFromDomain(finding *domain.Finding, members []*domain.RequestResponseSummary) findingDetail {
+// oldest-first, and retestMembers holds each retest's linked traffic keyed by
+// retest id.
+func findingDetailFromDomain(finding *domain.Finding, members []*domain.RequestResponseSummary, retestMembers map[uuid.UUID][]*domain.RequestResponseSummary) findingDetail {
 	return findingDetail{
 		findingResponse: findingResponseFromDomain(finding),
 		Items:           trafficSummariesFromDomain(members),
 		Artifacts:       artifactResponses(finding.Artifacts, nil, &finding.ID),
+		Retests:         findingRetestDetailsFromDomain(finding.Retests, retestMembers),
 	}
 }
 
