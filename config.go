@@ -78,11 +78,11 @@ type Config struct {
 // DocumentsConfig overrides size limits and per-owner quotas for project
 // documents in marasi_config.yaml. Zero or unset fields use their defaults.
 type DocumentsConfig struct {
-	MaxBodyBytes        int64 `mapstructure:"max_body_bytes"`
-	MaxAttachmentBytes  int64 `mapstructure:"max_attachment_bytes"`
-	ExtensionQuotaBytes int64 `mapstructure:"rig_quota_bytes"`
-	ExtensionMaxCount   int64 `mapstructure:"rig_max_count"`
-	ClientQuotaBytes    int64 `mapstructure:"client_quota_bytes"`
+	MaxBodyBytes        int64 `mapstructure:"max_body_bytes" json:"max_body_bytes" yaml:"max_body_bytes"`
+	MaxAttachmentBytes  int64 `mapstructure:"max_attachment_bytes" json:"max_attachment_bytes" yaml:"max_attachment_bytes"`
+	ExtensionQuotaBytes int64 `mapstructure:"rig_quota_bytes" json:"rig_quota_bytes" yaml:"rig_quota_bytes"`
+	ExtensionMaxCount   int64 `mapstructure:"rig_max_count" json:"rig_max_count" yaml:"rig_max_count"`
+	ClientQuotaBytes    int64 `mapstructure:"client_quota_bytes" json:"client_quota_bytes" yaml:"client_quota_bytes"`
 }
 
 // Effective returns the document limits resolved with defaults for any zero
@@ -101,7 +101,13 @@ func (d DocumentsConfig) Effective() domain.DocumentLimits {
 // per-owner quotas from the loaded machine configuration, falling back to
 // defaults for any unset or zero fields.
 func (proxy *Proxy) DocumentLimits() domain.DocumentLimits {
-	if proxy == nil || proxy.Config == nil {
+	if proxy == nil {
+		return domain.DefaultDocumentLimits()
+	}
+	if settings := proxy.machineSettings.Load(); settings != nil {
+		return settings.Documents.Effective()
+	}
+	if proxy.Config == nil {
 		return domain.DefaultDocumentLimits()
 	}
 	return proxy.Config.Documents.Effective()
@@ -123,29 +129,8 @@ func (u UpdatesConfig) AutoCheckEnabled() bool {
 
 // validate rejects values the loaded configuration cannot use.
 func (cfg *Config) validate() error {
-	if cfg.WebSocketMaxMessageSize < 0 {
-		return fmt.Errorf("websocket_max_message_size is %d: use 0 for the 64 MiB default or a positive number of bytes", cfg.WebSocketMaxMessageSize)
-	}
-	if cfg.StreamMaxMessageSize < 0 {
-		return fmt.Errorf("stream_max_message_size is %d: use 0 for the 64 MiB default or a positive number of bytes", cfg.StreamMaxMessageSize)
-	}
-	if cfg.BodyThreshold < 0 {
-		return fmt.Errorf("body_threshold is %d: use 0 for the 64 MiB default or a positive number of bytes", cfg.BodyThreshold)
-	}
-	if cfg.Documents.MaxBodyBytes < 0 {
-		return fmt.Errorf("documents.max_body_bytes is %d: use 0 for the 5 MiB default or a positive number of bytes", cfg.Documents.MaxBodyBytes)
-	}
-	if cfg.Documents.MaxAttachmentBytes < 0 {
-		return fmt.Errorf("documents.max_attachment_bytes is %d: use 0 for the 20 MiB default or a positive number of bytes", cfg.Documents.MaxAttachmentBytes)
-	}
-	if cfg.Documents.ExtensionQuotaBytes < 0 {
-		return fmt.Errorf("documents.rig_quota_bytes is %d: use 0 for the 50 MiB default or a positive number of bytes", cfg.Documents.ExtensionQuotaBytes)
-	}
-	if cfg.Documents.ExtensionMaxCount < 0 {
-		return fmt.Errorf("documents.rig_max_count is %d: use 0 for the 1000 default or a positive count", cfg.Documents.ExtensionMaxCount)
-	}
-	if cfg.Documents.ClientQuotaBytes < 0 {
-		return fmt.Errorf("documents.client_quota_bytes is %d: use 0 for unlimited or a positive number of bytes", cfg.Documents.ClientQuotaBytes)
+	if err := cfg.MachineSettings().Validate(); err != nil {
+		return err
 	}
 	if cfg.Updates.Channel != "" {
 		if _, err := update.ParseChannel(string(cfg.Updates.Channel)); err != nil {

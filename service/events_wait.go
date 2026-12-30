@@ -49,7 +49,7 @@ var eventTypes = []eventType{
 	"report.template.added", "report.template.removed", "report.template.restored",
 	"rig.added", "rig.enabled", "rig.event", "rig.log", "rig.removed", "rig.resync", "rig.updated",
 	"scope.globals.updated", "scope.updated",
-	"service.restart_failed", "service.restarting",
+	"service.restart_failed", "service.restarting", "service.settings.updated",
 	"sitemap.changed",
 	"stream_message.progress",
 	"streamed_pair.ended", "streamed_pair.started", "streamed_pair.updated",

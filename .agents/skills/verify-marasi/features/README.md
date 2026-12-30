@@ -4,7 +4,7 @@ The primary surface is the `marasi` CLI. It controls a detached proxy service th
 
 | Feature | User entry points | Proof file |
 | --- | --- | --- |
-| Service lifecycle | `service start`, `service status`, `service stop`, `service list`, `service restart` | [service lifecycle](service-lifecycle.md) |
+| Service lifecycle | `service start`, `service status`, `service stop`, `service list`, `service restart`, `service settings get`, `service settings set` | [service lifecycle](service-lifecycle.md) |
 | Update | `update`, `update check`, `update channel`, `update install`, `update reinstall` | [update](update.md) |
 | Control listener network address and remote | `service start --control-address`, `service control start`, `service control status`, `service control update`, `service control stop`, `service control pair`, `--password`/`MARASI_PASSWORD` on `service start`, `--password`/`--no-password` on `service control start` and `update`, `--no-password` and `--allow-origin`/`MARASI_ALLOW_ORIGIN` on `service start`, `service control start` and `update`, `--remote`/`MARASI_REMOTE` with `--password`/`MARASI_PASSWORD` for any instance command, including remote `service status`, `service restart`, `service stop`, `events`, `project list`, `project open`, `wordlist add` and `report template add` | [control listener](control-listener.md) |
 | Proxy listener control | `listener status`, `listener address`, `listener stop`, `listener start`, `listener update`, `listener interfaces` | [proxy listener control](proxy-listener-control.md) |

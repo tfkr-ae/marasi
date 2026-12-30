@@ -40,6 +40,7 @@ type Server struct {
 	projects          *ProjectLifecycle
 	chrome            *Chrome
 	upstreamProxies   *UpstreamProxies
+	machineSettings   *MachineSettings
 	localStore        *localStoreHandle
 	ownsLocalStore    bool
 	version           string
@@ -111,6 +112,7 @@ func NewServer(proxy *marasi.Proxy, listener ListenerLifecycle, projects *Projec
 		configDir = proxy.ConfigDir
 	}
 	upstreamProxies := newUpstreamProxies(configDir, events, proxy)
+	machineSettings := newMachineSettings(configDir, proxy, events)
 	var (
 		localStore     *localStoreHandle
 		ownsLocalStore bool
@@ -130,6 +132,7 @@ func NewServer(proxy *marasi.Proxy, listener ListenerLifecycle, projects *Projec
 		projects:          projects,
 		chrome:            chrome,
 		upstreamProxies:   upstreamProxies,
+		machineSettings:   machineSettings,
 		localStore:        localStore,
 		ownsLocalStore:    ownsLocalStore,
 		installer:         newUpdateInstaller(),
@@ -209,6 +212,7 @@ func NewServer(proxy *marasi.Proxy, listener ListenerLifecycle, projects *Projec
 	}
 	serviceMux := http.NewServeMux()
 	addServiceRoutes(serviceMux, server.serveStatus, server.serveRestart, server.exit)
+	addMachineSettingsRoutes(serviceMux, server.machineSettings)
 	server.mount("/service", serviceMux)
 	addRoutes(mux, projects, server.RunID, proxy, chrome, events, localStore)
 	listenerMux := http.NewServeMux()

@@ -25,7 +25,7 @@ Tools are named after their area:
 - `listener`, `certificate`, `chrome`: get a client's traffic into the proxy
 - `waypoint`, `upstream`: redirect a host, or send traffic through another proxy
 - `project`, `document`, `settings`: projects, and JSON that clients and rigs store in them
-- `service`, `update`: the instance, its network address and its version
+- `service`, `update`: the instance, its network address, machine limits and its version
 - `events`, `jobs`, `logs`, `dashboard`: waiting, background indexing, proxy errors, totals
 
 <!-- shared: clean-up -->

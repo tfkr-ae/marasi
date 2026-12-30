@@ -205,6 +205,12 @@ type streamedDirection struct {
 // streamMaxMessageSize is the per-message limit of a streamed pair's
 // messages, in bytes.
 func (proxy *Proxy) streamMaxMessageSize() int64 {
+	if proxy == nil {
+		return stream.DefaultMaxMessageSize
+	}
+	if settings := proxy.machineSettings.Load(); settings != nil {
+		return settings.Effective().StreamMaxMessageSize
+	}
 	if proxy.Config == nil || proxy.Config.StreamMaxMessageSize <= 0 {
 		return stream.DefaultMaxMessageSize
 	}
