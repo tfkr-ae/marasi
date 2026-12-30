@@ -86,27 +86,26 @@ func detachOpaqueUpgrade(pair *Pair) {
 	res.Body = http.NoBody
 }
 
-// opaqueRelay is the two connections of an upgrade being relayed opaquely.
-type opaqueRelay struct {
-	client, upstream io.Closer
-}
-
-func (relay *opaqueRelay) close() error {
-	return errors.Join(relay.client.Close(), relay.upstream.Close())
-}
-
 // relayOpaque carries the bytes of an upgrade to a protocol Marasi does not
 // read, or of an out of scope WebSocket, both ways and unchanged, as a tunnel
-// would, until either side ends. The pair holds only the 101. Like a recorded
+// would, until either side ends. For an out of scope WebSocket, it follows the
+// frame headers so closeWebSockets can send a close frame at a frame boundary
+// before closing the sockets. The pair holds only the 101. Like a recorded
 // WebSocket, the relay gives up its project admission once it is registered,
 // and closeWebSockets closes it
 // (docs/adr/2026-12-24-a-project-switch-closes-every-upgraded-connection.md).
 func relayOpaque(proxy *Proxy, pair *Pair, client, upstream io.ReadWriteCloser) error {
-	upgrade := &opaqueRelay{client: client, upstream: upstream}
+	upgrade := newOpaqueRelay(client, upstream, marasiws.IsUpgradeResponse(pair.Response))
 	proxy.webSocketLifecycleMu.RLock()
 	if proxy.webSocketsClosing {
 		proxy.webSocketLifecycleMu.RUnlock()
-		return upgrade.close()
+		if upgrade.isWebSocket {
+			payload, _ := marasiws.EncodeClosePayload(marasiws.CloseGoingAway, "Proxy shutting down")
+			upgrade.startClose(payload)
+			<-upgrade.closeFinished
+			return upgrade.closeSockets()
+		}
+		return upgrade.closeSockets()
 	}
 	proxy.webSocketSessions.Add(1)
 	proxy.opaqueRelays.Store(upgrade, struct{}{})
@@ -117,6 +116,10 @@ func relayOpaque(proxy *Proxy, pair *Pair, client, upstream io.ReadWriteCloser) 
 		pair.release()
 	}
 
+	if upgrade.isWebSocket {
+		return upgrade.runWebSocket()
+	}
+
 	done := make(chan struct{}, 2)
 	relay := func(dst io.Writer, src io.Reader) {
 		io.Copy(dst, src)
@@ -125,7 +128,7 @@ func relayOpaque(proxy *Proxy, pair *Pair, client, upstream io.ReadWriteCloser) 
 	go relay(upstream, client)
 	go relay(client, upstream)
 	<-done
-	err := upgrade.close()
+	err := upgrade.closeSockets()
 	<-done
 	return err
 }

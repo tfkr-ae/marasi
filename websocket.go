@@ -142,13 +142,16 @@ func (proxy *Proxy) CloseWebSocketsAndFlush() error {
 }
 
 func (proxy *Proxy) closeWebSockets(code int, reason string, flush bool) error {
+	closePayload, err := marasiws.EncodeClosePayload(code, reason)
+	if err != nil {
+		return fmt.Errorf("encoding websocket close payload: %w", err)
+	}
+
 	proxy.webSocketLifecycleMu.Lock()
 	defer proxy.webSocketLifecycleMu.Unlock()
 
-	// An opaque relay's bytes are not read, so no close frame can be put
-	// between them: its connections are closed.
 	proxy.opaqueRelays.Range(func(relay, _ any) bool {
-		_ = relay.(*opaqueRelay).close()
+		relay.(*opaqueRelay).startClose(closePayload)
 		return true
 	})
 	if proxy.WebSocketRegistry == nil {

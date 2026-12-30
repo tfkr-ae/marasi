@@ -14,17 +14,40 @@ import (
 	"time"
 
 	"github.com/tfkr-ae/marasi/domain"
+	marasiws "github.com/tfkr-ae/marasi/websocket"
 )
+
+func assertCloseFrameBytes(t *testing.T, raw []byte, wantMasked bool, wantCode int) {
+	t.Helper()
+	frame, err := marasiws.ReadFrame(strings.NewReader(string(raw)))
+	if err != nil {
+		t.Fatalf("reading close frame from %x: %v", raw, err)
+	}
+	if !frame.Fin || frame.Opcode != marasiws.OpClose {
+		t.Fatalf("\nwanted:\nFIN close frame\ngot:\nfin=%v opcode=%d", frame.Fin, frame.Opcode)
+	}
+	if frame.Masked != wantMasked {
+		t.Fatalf("\nwanted:\nmasked=%v\ngot:\nmasked=%v", wantMasked, frame.Masked)
+	}
+	code, reason, err := marasiws.ParseClosePayload(frame.Payload)
+	if err != nil {
+		t.Fatalf("parsing close payload %x: %v", frame.Payload, err)
+	}
+	if code != wantCode || reason != "" {
+		t.Fatalf("\nwanted:\nclose %d %q\ngot:\nclose %d %q", wantCode, "", code, reason)
+	}
+}
 
 func TestProjectOpen_ClosesUpgradedConnections(t *testing.T) {
 	for name, test := range map[string]struct {
-		protocol string
-		scope    domain.ScopePolicy
+		protocol       string
+		scope          domain.ScopePolicy
+		wantCloseFrame bool
 	}{
-		"in scope WebSocket":     {"websocket", domain.ScopeIn},
-		"out of scope WebSocket": {"websocket", domain.ScopeOut},
-		"in scope h2c":           {"h2c", domain.ScopeIn},
-		"out of scope h2c":       {"h2c", domain.ScopeOut},
+		"in scope WebSocket":     {"websocket", domain.ScopeIn, true},
+		"out of scope WebSocket": {"websocket", domain.ScopeOut, true},
+		"in scope h2c":           {"h2c", domain.ScopeIn, false},
+		"out of scope h2c":       {"h2c", domain.ScopeOut, false},
 	} {
 		t.Run("should switch project and close the client's "+name, func(t *testing.T) {
 			harness := newHungOriginHarness(t, false)
@@ -36,20 +59,22 @@ func TestProjectOpen_ClosesUpgradedConnections(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer origin.Close()
-			originEnded := make(chan struct{})
+			originBytes := make(chan []byte, 1)
 			go func() {
-				defer close(originEnded)
 				conn, err := origin.Accept()
 				if err != nil {
+					originBytes <- nil
 					return
 				}
 				defer conn.Close()
 				br := bufio.NewReader(conn)
 				if _, err := http.ReadRequest(br); err != nil {
+					originBytes <- nil
 					return
 				}
 				fmt.Fprintf(conn, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: %s\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n", test.protocol)
-				io.Copy(io.Discard, br)
+				data, _ := io.ReadAll(br)
+				originBytes <- data
 			}()
 
 			client, err := net.Dial("tcp", harness.address)
@@ -59,8 +84,9 @@ func TestProjectOpen_ClosesUpgradedConnections(t *testing.T) {
 			defer client.Close()
 			fmt.Fprintf(client, "GET http://%[1]s/ HTTP/1.1\r\nHost: %[1]s\r\nConnection: Upgrade\r\nUpgrade: %[2]s\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n", origin.Addr(), test.protocol)
 			br := bufio.NewReader(client)
-			if line, err := br.ReadString('\n'); err != nil || !strings.Contains(line, " 101 ") {
-				t.Fatalf("upgrade\nwanted:\n101\ngot:\n%q err=%v", line, err)
+			resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodGet})
+			if err != nil || resp.StatusCode != http.StatusSwitchingProtocols {
+				t.Fatalf("upgrade\nwanted:\n101\ngot:\n%v err=%v", resp, err)
 			}
 
 			opened := make(chan int, 1)
@@ -76,16 +102,107 @@ func TestProjectOpen_ClosesUpgradedConnections(t *testing.T) {
 				t.Fatal("the upgraded connection held the project switch")
 			}
 			_ = client.SetReadDeadline(time.Now().Add(5 * time.Second))
-			if _, err := io.Copy(io.Discard, br); errors.Is(err, os.ErrDeadlineExceeded) {
+			clientBytes, err := io.ReadAll(br)
+			if errors.Is(err, os.ErrDeadlineExceeded) {
 				t.Fatal("the client's connection outlived its project")
 			}
+			var gotOrigin []byte
 			select {
-			case <-originEnded:
+			case gotOrigin = <-originBytes:
 			case <-time.After(5 * time.Second):
 				t.Fatal("the origin's connection outlived its project")
 			}
+
+			if test.wantCloseFrame {
+				assertCloseFrameBytes(t, clientBytes, false, marasiws.CloseNormalClosure)
+				assertCloseFrameBytes(t, gotOrigin, true, marasiws.CloseNormalClosure)
+			} else {
+				if len(clientBytes) != 0 {
+					t.Fatalf("\nwanted:\nno close frame for %s client\ngot:\n%x", name, clientBytes)
+				}
+				if len(gotOrigin) != 0 {
+					t.Fatalf("\nwanted:\nno close frame for %s origin\ngot:\n%x", name, gotOrigin)
+				}
+			}
+
+			if test.scope == domain.ScopeOut {
+				// Reopen original project and verify nothing was stored.
+				reopenBody := fmt.Sprintf(`{"path":%q}`, harness.current)
+				if code := requestControlAPI(harness.server, http.MethodPost, "/project/open", reopenBody).Code; code != http.StatusOK {
+					t.Fatalf("reopening initial project %q: %d", harness.current, code)
+				}
+				if body := requestControlAPI(harness.server, http.MethodGet, "/traffic", "").Body.String(); strings.Contains(body, `"id"`) {
+					t.Fatalf("\nwanted:\nno stored traffic for %s\ngot:\n%s", name, body)
+				}
+				if body := requestControlAPI(harness.server, http.MethodGet, "/websocket", "").Body.String(); strings.Contains(body, `"id"`) {
+					t.Fatalf("\nwanted:\nno stored WebSocket for %s\ngot:\n%s", name, body)
+				}
+			}
 		})
 	}
+}
+
+func TestCloseWebSockets_OutOfScopeUsesEventCloseCode(t *testing.T) {
+	t.Run("should send CloseGoingAway to client and origin when CloseWebSockets is called with CloseGoingAway", func(t *testing.T) {
+		harness := newHungOriginHarness(t, false)
+		if err := harness.lifecycle.proxy.Scope.SetDefault(domain.ScopeOut); err != nil {
+			t.Fatalf("setting the scope default: %v", err)
+		}
+		origin, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer origin.Close()
+		originBytes := make(chan []byte, 1)
+		go func() {
+			conn, err := origin.Accept()
+			if err != nil {
+				originBytes <- nil
+				return
+			}
+			defer conn.Close()
+			br := bufio.NewReader(conn)
+			if _, err := http.ReadRequest(br); err != nil {
+				originBytes <- nil
+				return
+			}
+			fmt.Fprintf(conn, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n")
+			data, _ := io.ReadAll(br)
+			originBytes <- data
+		}()
+
+		client, err := net.Dial("tcp", harness.address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+		fmt.Fprintf(client, "GET http://%[1]s/ HTTP/1.1\r\nHost: %[1]s\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n", origin.Addr())
+		br := bufio.NewReader(client)
+		resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodGet})
+		if err != nil || resp.StatusCode != http.StatusSwitchingProtocols {
+			t.Fatalf("upgrade\nwanted:\n101\ngot:\n%v err=%v", resp, err)
+		}
+
+		// Close with CloseGoingAway as listener stop does.
+		if err := harness.lifecycle.proxy.CloseWebSockets(marasiws.CloseGoingAway, ""); err != nil {
+			t.Fatalf("CloseWebSockets: %v", err)
+		}
+
+		_ = client.SetReadDeadline(time.Now().Add(5 * time.Second))
+		clientBytes, err := io.ReadAll(br)
+		if err != nil {
+			t.Fatalf("reading client bytes: %v", err)
+		}
+		var gotOrigin []byte
+		select {
+		case gotOrigin = <-originBytes:
+		case <-time.After(5 * time.Second):
+			t.Fatal("origin did not close")
+		}
+
+		assertCloseFrameBytes(t, clientBytes, false, marasiws.CloseGoingAway)
+		assertCloseFrameBytes(t, gotOrigin, true, marasiws.CloseGoingAway)
+	})
 }
 
 func TestServiceStatus_OpenWebSockets(t *testing.T) {
