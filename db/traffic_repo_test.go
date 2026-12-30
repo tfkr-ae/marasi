@@ -1117,7 +1117,7 @@ func TestTrafficRepo_CountContentTypes(t *testing.T) {
 	t.Run("should return an empty slice if database is empty", func(t *testing.T) {
 		repo := setupTestDB(t)
 
-		got, err := repo.CountContentTypes()
+		got, err := repo.CountContentTypes(nil)
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
@@ -1140,7 +1140,7 @@ func TestTrafficRepo_CountContentTypes(t *testing.T) {
 		}
 		insertWithContentType(t, repo, "text/css")
 
-		got, err := repo.CountContentTypes()
+		got, err := repo.CountContentTypes(nil)
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
@@ -1169,7 +1169,7 @@ func TestTrafficRepo_CountContentTypes(t *testing.T) {
 		}
 		insertWithContentType(t, repo, "text/html")
 
-		got, err := repo.CountContentTypes()
+		got, err := repo.CountContentTypes(nil)
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
@@ -1198,7 +1198,7 @@ func TestTrafficRepo_CountContentTypes(t *testing.T) {
 			{ContentType: "image/png", Count: 2},
 			{ContentType: "", Count: 1},
 		}
-		got, err := repo.CountContentTypes()
+		got, err := repo.CountContentTypes(nil)
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
@@ -1208,7 +1208,7 @@ func TestTrafficRepo_CountContentTypes(t *testing.T) {
 
 		runSitemapJob(t, repo, 2)
 
-		got, err = repo.CountContentTypes()
+		got, err = repo.CountContentTypes(nil)
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}

@@ -326,8 +326,8 @@ func RegisterTrafficType(extension *Runtime, proxy ProxyService) {
 		},
 		{
 			Name:       "list",
-			Signature:  "(opts?: {query?: string, exclude?: table, order_by?: string, cursor?: string, direction?: string, as_of?: string, limit?: integer}) -> table",
-			Summary:    "Lists stored request/response pairs matching an optional AIP-160 query with cursor pagination. Returns { items, next_cursor, prev_cursor, as_of, index }.",
+			Signature:  "(opts?: {query?: string, exclude?: table, exclude_source?: table, order_by?: string, cursor?: string, direction?: string, as_of?: string, limit?: integer}) -> table",
+			Summary:    "Lists stored request/response pairs matching an optional AIP-160 query with cursor pagination. exclude hides content types and exclude_source hides pairs an Armory run (\"armory\") or a launch (\"launchpad\") sent. Returns { items, next_cursor, prev_cursor, as_of, index }.",
 			VM:         VMRoutes,
 			Permission: domain.PermissionTrafficRead,
 			Effect:     EffectRead,
@@ -356,6 +356,8 @@ func RegisterTrafficType(extension *Runtime, proxy ProxyService) {
 							q.Text, _ = l.ToString(-1)
 						case "exclude":
 							q.Exclusion = parseLuaStringArray(l, -1, 2, "exclude")
+						case "exclude_source":
+							q.SourceExclusion = parseLuaStringArray(l, -1, 2, "exclude_source")
 						case "order_by":
 							if l.TypeOf(-1) != lua.TypeString {
 								l.Pop(2)
@@ -456,8 +458,8 @@ func RegisterTrafficType(extension *Runtime, proxy ProxyService) {
 		},
 		{
 			Name:       "count",
-			Signature:  "(opts?: {query?: string, exclude?: table, as_of?: string, after?: string}) -> table",
-			Summary:    "Counts stored request/response pairs matching an optional AIP-160 query. Returns { count, capped, index }.",
+			Signature:  "(opts?: {query?: string, exclude?: table, exclude_source?: table, as_of?: string, after?: string}) -> table",
+			Summary:    "Counts stored request/response pairs matching an optional AIP-160 query, leaving out exclude and exclude_source as traffic:list does. Returns { count, capped, index }.",
 			VM:         VMRoutes,
 			Permission: domain.PermissionTrafficRead,
 			Effect:     EffectRead,
@@ -486,6 +488,8 @@ func RegisterTrafficType(extension *Runtime, proxy ProxyService) {
 							q.Text, _ = l.ToString(-1)
 						case "exclude":
 							q.Exclusion = parseLuaStringArray(l, -1, 2, "exclude")
+						case "exclude_source":
+							q.SourceExclusion = parseLuaStringArray(l, -1, 2, "exclude_source")
 						case "as_of":
 							if l.TypeOf(-1) != lua.TypeString {
 								l.Pop(2)

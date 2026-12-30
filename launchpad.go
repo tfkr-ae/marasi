@@ -248,6 +248,7 @@ func launchedRequest(request *rawRequest, launch domain.Launch, extra map[string
 		Request:      request.view,
 		requestWire:  request.wire(),
 		ID:           launch.ID,
+		LaunchpadID:  launch.LaunchpadID,
 		Metadata:     metadata,
 		Timing:       PairTiming{Requested: time.Now()},
 		requestState: requestState{pinnedConnection: true},

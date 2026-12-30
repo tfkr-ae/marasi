@@ -49,23 +49,28 @@ type Selection struct {
 }
 
 // SelectionQuery selects every pair that matches Text and is not hidden by
-// Exclusion, with an id at or below AsOf.
+// Exclusion or SourceExclusion, with an id at or below AsOf.
 type SelectionQuery struct {
-	Text      string    // AIP-160 traffic query; empty matches every pair
-	Exclusion []string  // normalised content-type exclusion
-	AsOf      uuid.UUID // newest pair id the client had seen; required
+	Text      string   // AIP-160 traffic query; empty matches every pair
+	Exclusion []string // normalised content-type exclusion
+	// SourceExclusion leaves out pairs sent from these sources (see
+	// NormalizeSourceExclusion).
+	SourceExclusion []string
+	AsOf            uuid.UUID // newest pair id the client had seen; required
 }
 
 // UnmarshalJSON decodes {"ids": [...]} or
-// {"query": "...", "exclusion": [...], "as_of": "<uuid>"}. Any other shape,
+// {"query": "...", "exclusion": [...], "source_exclusion": [...],
+// "as_of": "<uuid>"}. Any other shape,
 // an empty or oversized id list, a missing as_of, or an invalid exclusion
 // returns an error wrapping ErrInvalidSelection.
 func (s *Selection) UnmarshalJSON(data []byte) error {
 	var body struct {
-		IDs       *[]uuid.UUID `json:"ids"`
-		Query     *string      `json:"query"`
-		Exclusion []string     `json:"exclusion"`
-		AsOf      *uuid.UUID   `json:"as_of"`
+		IDs             *[]uuid.UUID `json:"ids"`
+		Query           *string      `json:"query"`
+		Exclusion       []string     `json:"exclusion"`
+		SourceExclusion []string     `json:"source_exclusion"`
+		AsOf            *uuid.UUID   `json:"as_of"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
@@ -80,7 +85,7 @@ func (s *Selection) UnmarshalJSON(data []byte) error {
 	}
 
 	switch {
-	case body.IDs != nil && body.Query == nil && body.Exclusion == nil && body.AsOf == nil:
+	case body.IDs != nil && body.Query == nil && body.Exclusion == nil && body.SourceExclusion == nil && body.AsOf == nil:
 		ids := *body.IDs
 		if len(ids) == 0 {
 			return fmt.Errorf("%w: ids is empty", ErrInvalidSelection)
@@ -98,7 +103,10 @@ func (s *Selection) UnmarshalJSON(data []byte) error {
 		if err != nil {
 			return fmt.Errorf("%w: %v", ErrInvalidSelection, err)
 		}
-		*s = Selection{Query: &SelectionQuery{Text: *body.Query, Exclusion: exclusion, AsOf: *body.AsOf}}
+		if _, err := NormalizeSourceExclusion(body.SourceExclusion); err != nil {
+			return fmt.Errorf("%w: %v", ErrInvalidSelection, err)
+		}
+		*s = Selection{Query: &SelectionQuery{Text: *body.Query, Exclusion: exclusion, SourceExclusion: body.SourceExclusion, AsOf: *body.AsOf}}
 		return nil
 	default:
 		return fmt.Errorf(`%w: expected either "ids" or "query" with "as_of"`, ErrInvalidSelection)

@@ -344,7 +344,12 @@ func (repo *Repository) InsertRequest(req *domain.ProxyRequest) error {
 		if err := advanceHighWater(tx, req.ID); err != nil {
 			return err
 		}
-		if err := linkPairToSitemap(tx, req.ID, req.Scheme, req.Host, req.Path, sitemapBucket{}); err != nil {
+		if req.Source != domain.SourceCaptured {
+			if err := recordSource(tx, req.ID, req.Source); err != nil {
+				return err
+			}
+		}
+		if err := linkPairToSitemap(tx, req.ID, req.Scheme, req.Host, req.Path, sitemapBucket{source: req.Source}); err != nil {
 			return err
 		}
 		return queueIndex(tx, req.ID)
@@ -408,7 +413,7 @@ func (repo *Repository) InsertResponse(resp *domain.ProxyResponse) error {
 			}
 		}
 		if node.Valid {
-			after := bucketOf(dbResponse.ContentType, dbResponse.StatusCode)
+			after := bucketOf(dbResponse.ContentType, dbResponse.StatusCode, before.source)
 			if err := rebucketInSitemap(tx, node.Int64, before, after); err != nil {
 				return err
 			}
@@ -720,37 +725,50 @@ func (repo *Repository) SearchByMetadata(path string, value any) ([]*domain.Requ
 // count. NULL and empty content types are grouped under "". Once the sitemap
 // job is complete the counts are the sums of the origins' sitemap buckets, one
 // range read; until then they are grouped from the pairs themselves.
-func (repo *Repository) CountContentTypes() (domain.ContentTypeCounts, error) {
-	return repo.CountContentTypesContext(context.Background())
+// sourceExclusion leaves out the pairs sent from those sources; an invalid
+// one returns a *domain.QueryError.
+func (repo *Repository) CountContentTypes(sourceExclusion []string) (domain.ContentTypeCounts, error) {
+	return repo.CountContentTypesContext(context.Background(), sourceExclusion)
 }
 
 // CountContentTypesContext is CountContentTypes for a read that stops when
 // ctx ends.
-func (repo *Repository) CountContentTypesContext(ctx context.Context) (domain.ContentTypeCounts, error) {
+func (repo *Repository) CountContentTypesContext(ctx context.Context, sourceExclusion []string) (domain.ContentTypeCounts, error) {
+	sources, err := domain.NormalizeSourceExclusion(sourceExclusion)
+	if err != nil {
+		return domain.ContentTypeCounts{}, err
+	}
+	jobs := []domain.JobName{domain.JobSitemap}
+	kept := "1"
+	if len(sources) > 0 {
+		jobs = append(jobs, domain.JobTrafficSource)
+		kept = pairSourceCondition(sources)
+	}
 	var rows []struct {
 		ContentType string `db:"content_type"`
 		Count       int    `db:"count"`
 	}
 	result := domain.ContentTypeCounts{Counts: []*domain.ContentTypeCount{}}
-	err := repo.inReadTxContext(ctx, func(tx *sqlx.Tx) error {
-		job, err := loadJob(tx, domain.JobSitemap)
+	err = repo.inReadTxContext(ctx, func(tx *sqlx.Tx) error {
+		complete, err := jobCompleteness(tx, jobs...)
 		if err != nil {
-			return fmt.Errorf("reading the sitemap job: %w", err)
+			return err
 		}
-		result.Complete = map[domain.JobName]bool{domain.JobSitemap: job.Complete}
+		result.Complete = complete
 		// Origins have parent 0 in sitemap_count, and their buckets hold
 		// every linked pair.
-		query := `SELECT content_type, sum(pairs) AS count
-			  FROM sitemap_count
+		query := `SELECT content_type, sum(` + keptSitemapCount("pairs", sources) + `) AS count
+			  FROM sitemap_count c
 			  WHERE parent_id = 0
 			  GROUP BY content_type
 			  HAVING count > 0
 			  ORDER BY count DESC, content_type ASC`
-		if !job.Complete {
+		if !complete[domain.JobSitemap] {
 			query = `SELECT
 			  COALESCE(content_type, '') AS content_type,
 			  COUNT(*) AS count
 			  FROM request
+			  WHERE ` + kept + `
 			  GROUP BY COALESCE(content_type, '')
 			  ORDER BY count DESC, content_type ASC`
 		}

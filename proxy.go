@@ -679,6 +679,7 @@ func NewProxyRequest(pair *Pair) (*domain.ProxyRequest, error) {
 			Host:        req.Host,
 			Path:        path,
 			RequestedAt: requestTime,
+			Source:      pair.source(),
 
 			ClientProtocol: pair.clientProtocol(),
 			// The request is stored before it goes out, so the origin

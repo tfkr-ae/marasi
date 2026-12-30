@@ -459,7 +459,7 @@ func TestTrafficRepo_ListTrafficQueryErrors(t *testing.T) {
 				t.Fatalf("\nwanted:\nno page\ngot:\n%v %v", items, nextCursor)
 			}
 			var validateErr *domain.QueryError
-			if err := ValidateTrafficQuery(test.query, nil, ""); !errors.As(err, &validateErr) || *validateErr != *queryErr {
+			if err := ValidateTrafficQuery(test.query, nil, nil, ""); !errors.As(err, &validateErr) || *validateErr != *queryErr {
 				t.Fatalf("\nwanted ValidateTrafficQuery to return:\n%+v\ngot:\n%v", *queryErr, err)
 			}
 		})

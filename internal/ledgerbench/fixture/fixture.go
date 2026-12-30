@@ -364,6 +364,9 @@ func (b *builder) capture() error {
 		batch := b.generate(start, end)
 		for k, pair := range batch {
 			i := start + k
+			if b.plans[i].burst > 0 {
+				pair.request.Source = domain.SourceArmory
+			}
 			if err := b.repo.InsertRequest(pair.request); err != nil {
 				return err
 			}

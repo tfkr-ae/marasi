@@ -246,6 +246,7 @@ func TestProxy_LaunchConnection_H2_TLSReuseAndPipeline(t *testing.T) {
 		}
 
 		// Verify captured pair metadata, decoded response, and launchpad linkage.
+		h.assertLaunchpadSource(t, l1.ID)
 		row1, err := h.repository.GetRequestResponseRow(l1.ID)
 		if err != nil {
 			t.Fatalf("reading stored pair 1: %v", err)

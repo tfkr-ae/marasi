@@ -117,7 +117,7 @@ func TestTrafficRepo_CountTrafficByField(t *testing.T) {
 			if !errors.As(err, &queryErr) {
 				t.Fatalf("query %q:\nwanted:\na *domain.QueryError\ngot:\n%v", text, err)
 			}
-			if want := ValidateTrafficQuery(text, nil, ""); want == nil || want.Error() != err.Error() {
+			if want := ValidateTrafficQuery(text, nil, nil, ""); want == nil || want.Error() != err.Error() {
 				t.Fatalf("query %q:\nwanted:\nthe traffic list's error %v\ngot:\n%v", text, want, err)
 			}
 		}
@@ -245,7 +245,7 @@ func TestTrafficRepo_CountTrafficByFieldForAnArmoryRun(t *testing.T) {
 	for _, narrowed := range []string{text, text + ` AND status_code = 403`, text + ` AND length = 0`} {
 		for field, key := range countFields {
 			t.Run("should read "+narrowed+" by "+field+" through the run index", func(t *testing.T) {
-				match, err := newTrafficMatch(noScope, narrowed, nil)
+				match, err := newTrafficMatch(noScope, narrowed, exclusions{})
 				if err != nil {
 					t.Fatal(err)
 				}

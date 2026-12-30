@@ -1,7 +1,6 @@
 package db
 
 import (
-	"database/sql"
 	"fmt"
 
 	"github.com/google/uuid"
@@ -48,6 +47,9 @@ const interceptedKey = "intercepted"
 // under 40 ms.
 var interceptedBatchPairs = 500
 
+// interceptedCountScan is where the intercepted_count job keeps its position.
+const interceptedCountScan = metadataScan("intercepted_count_scan")
+
 var interceptedCountJob = jobDefinition{
 	name:    domain.JobInterceptedCount,
 	version: 1,
@@ -58,20 +60,9 @@ var interceptedCountJob = jobDefinition{
 		if _, err := tx.Exec(`DELETE FROM pair_intercepted`); err != nil {
 			return err
 		}
-		_, err := tx.Exec(`UPDATE intercepted_count_scan SET above = NULL, below = NULL`)
-		return err
+		return interceptedCountScan.reset(tx)
 	},
-	// Pairs an older binary captured are above the job's high-water mark. A
-	// complete job checks only those. An incomplete one starts again from
-	// the newest pair, down to where it had still to check.
-	reopen: func(tx *sqlx.Tx, row jobRow) error {
-		if row.Complete {
-			_, err := tx.Exec(`UPDATE intercepted_count_scan SET above = ?, below = NULL`, row.HighWater)
-			return err
-		}
-		_, err := tx.Exec(`UPDATE intercepted_count_scan SET below = NULL`)
-		return err
-	},
+	reopen:      interceptedCountScan.reopen,
 	rebuildable: true,
 }
 
@@ -189,52 +180,18 @@ func (repo *Repository) CountMissingIntercepted(maxPairs int) (int, bool, error)
 		if job.Complete {
 			return nil
 		}
-		var scan struct {
-			Above sql.NullString `db:"above"`
-			Below sql.NullString `db:"below"`
-		}
-		if err := tx.Get(&scan, `SELECT above, below FROM intercepted_count_scan WHERE id = 1`); err != nil {
-			return fmt.Errorf("reading the job's position: %w", err)
-		}
-		query := `SELECT id, ` + isIntercepted + ` AS hit FROM request WHERE 1`
-		args := []any{}
-		if scan.Above.Valid {
-			query += ` AND id > ?`
-			args = append(args, scan.Above.String)
-		}
-		if scan.Below.Valid {
-			query += ` AND id < ?`
-			args = append(args, scan.Below.String)
-		}
-		var pairs []struct {
-			ID  uuid.UUID `db:"id"`
-			Hit bool      `db:"hit"`
-		}
-		if err := tx.Select(&pairs, query+` ORDER BY id DESC LIMIT ?`, append(args, maxPairs+1)...); err != nil {
-			return fmt.Errorf("checking pairs: %w", err)
-		}
-		remaining = len(pairs) > maxPairs
-		if remaining {
-			pairs = pairs[:maxPairs]
+		var pairs []scannedPair
+		pairs, remaining, err = interceptedCountScan.next(tx, isIntercepted, maxPairs)
+		if err != nil {
+			return err
 		}
 		for _, pair := range pairs {
-			if !pair.Hit {
+			if pair.Value.String != "1" {
 				continue
 			}
 			if _, err := tx.Exec(`INSERT OR IGNORE INTO pair_intercepted (request_id) VALUES (?)`, pair.ID); err != nil {
 				return fmt.Errorf("counting intercepted pair %s: %w", pair.ID, err)
 			}
-		}
-		// Once done, nothing is left to check until an open reopens the job:
-		// no id is below ''.
-		above, below := scan.Above, sql.NullString{Valid: true}
-		if remaining {
-			below.String = pairs[len(pairs)-1].ID.String()
-		} else {
-			above = sql.NullString{}
-		}
-		if _, err := tx.Exec(`UPDATE intercepted_count_scan SET above = ?, below = ? WHERE id = 1`, above, below); err != nil {
-			return fmt.Errorf("saving the job's position: %w", err)
 		}
 		checked = len(pairs)
 		return advanceJob(tx, domain.JobInterceptedCount, checked, remaining)

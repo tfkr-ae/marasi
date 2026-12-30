@@ -483,7 +483,7 @@ func TestTrafficRepo_ListTrafficNumberQueryErrors(t *testing.T) {
 		t.Run(test.query, func(t *testing.T) {
 			_, _, _, err := listPage(repo, nil, 200, test.query)
 			assertQueryError(t, err, test.message, test.position)
-			assertQueryError(t, ValidateTrafficQuery(test.query, nil, ""), test.message, test.position)
+			assertQueryError(t, ValidateTrafficQuery(test.query, nil, nil, ""), test.message, test.position)
 		})
 	}
 }
@@ -527,7 +527,7 @@ func TestTrafficRepo_ListTrafficOrderByNumber(t *testing.T) {
 			if joined := strings.Join(got, ","); joined != want {
 				t.Fatalf("pages = %s, want %s", joined, want)
 			}
-			if err := ValidateTrafficQuery("", nil, orderBy); err != nil {
+			if err := ValidateTrafficQuery("", nil, nil, orderBy); err != nil {
 				t.Errorf("ValidateTrafficQuery(order_by %q) error = %v", orderBy, err)
 			}
 		})

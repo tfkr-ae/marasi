@@ -27,6 +27,9 @@ type TrafficQuery struct {
 	// Exclusion hides pairs with these content types (see NormalizeExclusion).
 	// Pairs with no content type are never hidden.
 	Exclusion []string
+	// SourceExclusion hides pairs sent from these sources (see
+	// NormalizeSourceExclusion).
+	SourceExclusion []string
 	// OrderBy is an AIP-132 sort on one sortable column, ascending or
 	// descending (docs/adr/2026-10-14-traffic-lists-sort-by-any-ledger-column.md). Empty means "requested_at desc".
 	OrderBy string
@@ -71,6 +74,9 @@ type TrafficCountQuery struct {
 	// Exclusion hides pairs with these content types (see NormalizeExclusion).
 	// Pairs with no content type are never hidden.
 	Exclusion []string
+	// SourceExclusion hides pairs sent from these sources (see
+	// NormalizeSourceExclusion).
+	SourceExclusion []string
 	// AsOf, when set, bounds the count to pairs with an id at or below it.
 	AsOf *uuid.UUID
 	// After, when set, bounds the count to pairs with an id above it. Set to
@@ -140,6 +146,9 @@ type TrafficFieldCountQuery struct {
 	// Exclusion hides pairs with these content types (see NormalizeExclusion).
 	// Pairs with no content type are never hidden.
 	Exclusion []string
+	// SourceExclusion hides pairs sent from these sources (see
+	// NormalizeSourceExclusion).
+	SourceExclusion []string
 	// AsOf, when set, bounds the count to pairs with an id at or below it.
 	AsOf *uuid.UUID
 	// Field is the field to count by, one of CountFields.
@@ -177,6 +186,9 @@ type TrafficPathCountQuery struct {
 	// Exclusion hides pairs with these content types (see NormalizeExclusion).
 	// Pairs with no content type are never hidden.
 	Exclusion []string
+	// SourceExclusion hides pairs sent from these sources (see
+	// NormalizeSourceExclusion).
+	SourceExclusion []string
 	// AsOf, when set, bounds the count to pairs with an id at or below it.
 	AsOf *uuid.UUID
 }

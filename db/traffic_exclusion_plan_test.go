@@ -47,7 +47,7 @@ func TestTrafficMatch_ExclusionKeepsTheQueryIndex(t *testing.T) {
 		// method ignores case, so its equality reads the NOCASE index.
 		`method = "POST"`: "idx_request_method_nocase_id",
 	} {
-		match, err := newTrafficMatch(noScope, text, []string{"image/png", "font/*", "application/javascript"})
+		match, err := newTrafficMatch(noScope, text, exclusions{types: []string{"image/png", "font/*", "application/javascript"}})
 		if err != nil {
 			t.Fatal(err)
 		}

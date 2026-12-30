@@ -30,7 +30,7 @@ type sitemapRow struct {
 // at domain.MaxSitemapPage.
 //
 // Without q.Query it reads the stored counts, leaving out the pairs whose
-// content type is in q.Exclusion. With q.Query it computes the counts
+// content type is in q.Exclusion or whose source is in q.SourceExclusion. With q.Query it computes the counts
 // exactly from the pairs that match the query and exclusion with an id at
 // or below its as-of bound, grouped by the child their sitemap leaf sits
 // under (docs/adr/2026-10-14-sitemap-is-stored-by-node-and-content-type.md). Pairs the sitemap job has not reached are not counted
@@ -41,10 +41,10 @@ type sitemapRow struct {
 // domain.ErrInvalidCursor, and an exclusion outside the query in query mode
 // wraps domain.ErrInvalidSelection.
 func (repo *Repository) ListSitemapChildren(ctx context.Context, q domain.SitemapQuery) (domain.SitemapPage, error) {
-	if q.Query != nil && len(q.Exclusion) > 0 {
+	if q.Query != nil && (len(q.Exclusion) > 0 || len(q.SourceExclusion) > 0) {
 		return domain.SitemapPage{}, fmt.Errorf("%w: in query mode the exclusion belongs to the query", domain.ErrInvalidSelection)
 	}
-	levels := domain.SitemapLevelsQuery{Nodes: []string{q.Node}, Exclusion: q.Exclusion, Selection: q.Query, Limit: q.Limit}
+	levels := domain.SitemapLevelsQuery{Nodes: []string{q.Node}, Exclusion: q.Exclusion, SourceExclusion: q.SourceExclusion, Selection: q.Query, Limit: q.Limit}
 	if q.Cursor != "" {
 		levels.Cursors = map[string]string{q.Node: q.Cursor}
 	}
@@ -72,7 +72,7 @@ func (repo *Repository) ListSitemapChildren(ctx context.Context, q domain.Sitema
 
 // ListSitemapLevels returns one page of the children of each node in
 // q.Nodes, in that order. Every child carries its all-traffic counts,
-// leaving out q.Exclusion, and, with q.Selection, its matching counts. The
+// leaving out q.Exclusion and q.SourceExclusion, and, with q.Selection, its matching counts. The
 // matching pairs are resolved once for the whole call: one indexed read of
 // the selection, one sitemap leaf per match, then each leaf is placed under
 // each node's child by its name. A node that does not exist comes back
@@ -112,15 +112,22 @@ func (repo *Repository) listSitemapLevels(ctx context.Context, q domain.SitemapL
 	if err != nil {
 		return domain.SitemapLevels{}, err
 	}
-	reader := sitemapReader{ctx: ctx, allTraffic: allTraffic}
+	sources, err := domain.NormalizeSourceExclusion(q.SourceExclusion)
+	if err != nil {
+		return domain.SitemapLevels{}, err
+	}
+	reader := sitemapReader{ctx: ctx, allTraffic: allTraffic, pairs: keptSitemapCount("pairs", sources), errors: keptSitemapCount("errors", sources)}
 	reader.kept, reader.keptArgs = exclusionCondition(exclusion)
 	if reader.kept == "" {
 		reader.kept = "1"
 	}
 	jobs := []domain.JobName{domain.JobSitemap}
+	if len(sources) > 0 {
+		jobs = append(jobs, domain.JobTrafficSource)
+	}
 	var match *trafficMatch
 	if q.Selection != nil {
-		m, err := newTrafficMatch(repo.scope(), q.Selection.Text, q.Selection.Exclusion)
+		m, err := newTrafficMatch(repo.scope(), q.Selection.Text, exclusions{q.Selection.Exclusion, q.Selection.SourceExclusion})
 		if err != nil {
 			return domain.SitemapLevels{}, err
 		}
@@ -244,6 +251,9 @@ type sitemapReader struct {
 	// all-traffic exclusion, with its arguments.
 	kept     string
 	keptArgs []any
+	// pairs and errors are the counts of the sitemap_count row c without
+	// the all-traffic source exclusion.
+	pairs, errors string
 	// leaves are the selection's matching pairs per leaf; nil without one.
 	leaves     []matchedLeaf
 	allTraffic bool
@@ -383,10 +393,10 @@ func (r *sitemapReader) storedPage(parent int64, after *sitemapCursor, limit int
 	// Names, and has_children, are read for the page only.
 	var rows []sitemapRow
 	err := r.tx.SelectContext(r.ctx, &rows, `SELECT p.id, n.name, p.pairs, p.errors,
-			EXISTS (SELECT 1 FROM sitemap_count c WHERE c.parent_id = p.id AND c.pairs > 0 AND (`+r.kept+`)) AS has_children
+			EXISTS (SELECT 1 FROM sitemap_count c WHERE c.parent_id = p.id AND `+r.pairs+` > 0 AND (`+r.kept+`)) AS has_children
 		FROM (SELECT * FROM (
-				SELECT node_id AS id, sum(pairs) AS pairs, sum(errors) AS errors
-				FROM sitemap_count WHERE parent_id = ? AND (`+r.kept+`)
+				SELECT node_id AS id, sum(`+r.pairs+`) AS pairs, sum(`+r.errors+`) AS errors
+				FROM sitemap_count c WHERE parent_id = ? AND (`+r.kept+`)
 				GROUP BY node_id)
 			WHERE `+bound+` ORDER BY pairs DESC, id LIMIT ?) p
 		JOIN sitemap_node n ON n.id = p.id
@@ -403,10 +413,10 @@ func (r *sitemapReader) storedCounts(parent int64, children []sitemapRow) (map[i
 	}
 	encoded, _ := json.Marshal(ids)
 	var rows []sitemapRow
-	err := r.tx.SelectContext(r.ctx, &rows, `SELECT c.node_id AS id, sum(c.pairs) AS pairs, sum(c.errors) AS errors
+	err := r.tx.SelectContext(r.ctx, &rows, `SELECT c.node_id AS id, sum(`+r.pairs+`) AS pairs, sum(`+r.errors+`) AS errors
 		FROM json_each(?) AS j
 		CROSS JOIN sitemap_count c ON c.parent_id = ? AND c.node_id = j.value
-		WHERE `+r.kept+`
+		WHERE (`+r.kept+`)
 		GROUP BY c.node_id`, append([]any{string(encoded), parent}, r.keptArgs...)...)
 	counts := make(map[int64]sitemapRow, len(rows))
 	for _, row := range rows {

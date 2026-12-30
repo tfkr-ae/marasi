@@ -51,6 +51,7 @@ func TestTrafficBulkCommands(t *testing.T) {
 		{name: "note append from stdin", args: []string{"traffic", "bulk", "note", "append", "--id", bulkIDA, "--id", bulkIDB}, stdin: "piped note\n", path: "/traffic/bulk/note", body: `{"selection":` + idsSelection + `,"append":"piped note\n"}`, stderr: "2 pairs noted\n"},
 		{name: "note append with ids from stdin", args: []string{"traffic", "bulk", "note", "append", "seen", "--ids-file", "-"}, stdin: bulkIDA + "\n" + bulkIDB + "\n", path: "/traffic/bulk/note", body: `{"selection":` + idsSelection + `,"append":"seen"}`, stderr: "2 pairs noted\n"},
 		{"note clear", []string{"traffic", "bulk", "note", "clear", "--ids-file", idsFile}, "", "/traffic/bulk/note", `{"selection":` + idsSelection + `,"clear":true}`, "2 pairs cleared\n"},
+		{"delete without sources", []string{"traffic", "bulk", "delete", "-q", "", "--exclude-source", "armory", "--as-of", bulkAsOf}, "", "/traffic/bulk/delete", `{"selection":{"query":"","source_exclusion":["armory"],"as_of":"` + bulkAsOf + `"}}`, "2 pairs deleted\n"},
 		{"delete", []string{"traffic", "bulk", "delete", "-q", "", "--as-of", bulkAsOf}, "", "/traffic/bulk/delete", `{"selection":{"query":"","as_of":"` + bulkAsOf + `"}}`, "2 pairs deleted\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -89,6 +90,7 @@ func TestTrafficBulkSelectionUsage(t *testing.T) {
 		{"traffic", "bulk", "highlight", "3", "-q", "host = \"a\""},
 		{"traffic", "bulk", "highlight", "3", "--as-of", bulkAsOf},
 		{"traffic", "bulk", "highlight", "3", "--id", bulkIDA, "--exclude", "image/*"},
+		{"traffic", "bulk", "highlight", "3", "--id", bulkIDA, "--exclude-source", "armory"},
 		{"traffic", "bulk", "highlight", "3", "--id", "junk"},
 		{"traffic", "bulk", "highlight", "3", "-q", "a", "--as-of", "junk"},
 		{"traffic", "bulk", "highlight", "3", "--id", bulkIDA, "--ids-file", "-"},

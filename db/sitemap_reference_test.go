@@ -20,7 +20,7 @@ import (
 // as "name pairs/errors", with a + when the child has matching children.
 func referenceQueriedChildren(t *testing.T, repo *Repository, node string, query domain.SelectionQuery) []string {
 	t.Helper()
-	match, err := newTrafficMatch(noScope, query.Text, query.Exclusion)
+	match, err := newTrafficMatch(noScope, query.Text, exclusions{query.Exclusion, query.SourceExclusion})
 	if err != nil {
 		t.Fatalf("newTrafficMatch(noScope, %q): %v", query.Text, err)
 	}

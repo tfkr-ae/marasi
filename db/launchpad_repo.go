@@ -158,7 +158,7 @@ func (repo *Repository) GetLaunchpadRequests(id uuid.UUID, trafficQuery string, 
 		}
 		order = sort.order()
 	}
-	matching, err := newTrafficMatch(repo.scope(), trafficQuery, exclusion)
+	matching, err := newTrafficMatch(repo.scope(), trafficQuery, exclusions{types: exclusion})
 	if err != nil {
 		return nil, nil, err
 	}

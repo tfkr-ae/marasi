@@ -154,8 +154,8 @@ func (m *mockTrafficRepo) CountTrafficContext(_ context.Context, q domain.Traffi
 	return m.CountTraffic(q)
 }
 
-func (m *mockTrafficRepo) CountContentTypesContext(context.Context) (domain.ContentTypeCounts, error) {
-	return m.CountContentTypes()
+func (m *mockTrafficRepo) CountContentTypesContext(_ context.Context, sourceExclusion []string) (domain.ContentTypeCounts, error) {
+	return m.CountContentTypes(sourceExclusion)
 }
 
 func (m *mockTrafficRepo) CountTraffic(q domain.TrafficCountQuery) (domain.TrafficCount, error) {
@@ -283,7 +283,7 @@ func (m *mockTrafficRepo) SearchByMetadata(path string, value any) ([]*domain.Re
 	return []*domain.RequestResponseSummary{}, nil
 }
 
-func (m *mockTrafficRepo) CountContentTypes() (domain.ContentTypeCounts, error) {
+func (m *mockTrafficRepo) CountContentTypes([]string) (domain.ContentTypeCounts, error) {
 	if m.forceError {
 		return domain.ContentTypeCounts{}, errors.New("forced repo error")
 	}

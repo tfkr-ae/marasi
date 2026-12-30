@@ -44,6 +44,32 @@ func TestTrafficReadCommands(t *testing.T) {
 			stdout: "7\n",
 		},
 		{
+			name: "count without sources while they are recorded", args: []string{"traffic", "count", "--exclude-source", "armory", "--exclude-source", "launchpad"},
+			status: http.StatusOK, body: `{"count":7,"capped":false,"index":{"complete":true},"source":{"complete":false}}`, path: "/traffic/count",
+			query:  url.Values{"exclude_source": {"armory", "launchpad"}},
+			stdout: "7\n", stderr: sourceBuildingNotice + "\n",
+		},
+		{
+			name: "sitemap without a source", args: []string{"traffic", "sitemap", "--exclude-source", "armory"},
+			status: http.StatusOK, body: `{"items":[],"next_cursor":null,"sitemap":{"complete":true},"source":{"complete":true}}`, path: "/traffic/sitemap",
+			query: url.Values{"limit": {"100"}, "exclude_source": {"armory"}},
+		},
+		{
+			name: "types without a source", args: []string{"traffic", "types", "--exclude-source", "armory"},
+			status: http.StatusOK, body: `{"items":[],"sitemap":{"complete":true},"source":{"complete":true}}`, path: "/traffic/content-types",
+			query: url.Values{"exclude_source": {"armory"}},
+		},
+		{
+			name: "validate a source exclusion", args: []string{"traffic", "validate", "--exclude-source", "armory"},
+			status: http.StatusNoContent, path: "/traffic/query", query: url.Values{"exclude_source": {"armory"}},
+			stderr: "query is valid\n", json: `{"valid":true}` + "\n",
+		},
+		{
+			name: "list without a source", args: []string{"traffic", "list", "--exclude-source", "armory"},
+			status: http.StatusOK, body: `{"items":[],"next_cursor":null,"prev_cursor":null,"as_of":null,"index":{"complete":true},"source":{"complete":false}}`, path: "/traffic",
+			query: url.Values{"limit": {"200"}, "exclude_source": {"armory"}}, stderr: sourceBuildingNotice + "\n",
+		},
+		{
 			name: "count capped while indexing", args: []string{"traffic", "count"},
 			status: http.StatusOK, body: `{"count":100000,"capped":true,"index":{"complete":false}}`, path: "/traffic/count", query: url.Values{},
 			stdout: "100000+\n", stderr: "notice: the traffic index is still building; text results may be incomplete\n",
@@ -159,6 +185,12 @@ func TestTrafficSitemapLevels(t *testing.T) {
 			args: []string{"--node", "", "--node", "https://a.test/api", "--scope", "all", "-q", "status_code >= 500", "--as-of", bulkAsOf},
 			sent: `{"nodes":["","https://a.test/api"],"scope":"all","exclusion":[],` +
 				`"selection":{"query":"status_code >= 500","exclusion":[],"as_of":"` + bulkAsOf + `"},"limit":100}`,
+		},
+		{
+			name: "levels without a source",
+			args: []string{"--node", "", "--node", "https://a.test/api", "-q", "", "--as-of", bulkAsOf, "--exclude-source", "armory"},
+			sent: `{"nodes":["","https://a.test/api"],"scope":"matching","exclusion":[],"source_exclusion":["armory"],` +
+				`"selection":{"query":"","exclusion":[],"source_exclusion":["armory"],"as_of":"` + bulkAsOf + `"},"limit":100}`,
 		},
 		{
 			name: "all levels",

@@ -23,7 +23,7 @@ func searchLaunchpads(launchpads domain.LaunchpadRepository, traffic domain.Traf
 	// Validate the text on its own, so positions refer to what the
 	// researcher typed and an unbalanced parenthesis can't pair up with the
 	// ones added around it below.
-	if err := db.ValidateTrafficQuery(query, nil, ""); err != nil {
+	if err := db.ValidateTrafficQuery(query, nil, nil, ""); err != nil {
 		return nil, err
 	}
 	matches := launchpadMatches{}

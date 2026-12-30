@@ -21,6 +21,7 @@ var trafficListQueryText string
 var trafficListLimit string
 var trafficListCursor string
 var trafficListExclude []string
+var trafficListExcludeSource []string
 var trafficListAsOf string
 var trafficListBackward bool
 var trafficListOrderBy string
@@ -220,6 +221,11 @@ value is an exact type such as text/html or a whole major type such as
 image/*; parameters such as charset are ignored. Pairs with no content
 type yet are never hidden.
 
+--exclude-source hides pairs by how they were sent: armory for those an
+Armory run sent, launchpad for those a launch sent. Repeat it for both. A
+captured pair linked to a launchpad is not hidden, and a run's pairs stay
+armory after the run is deleted.
+
 Sorting: --order-by takes one field and an optional desc, for example
 --order-by 'length desc'. The fields are requested_at, number, method,
 host, path, status_code, content_type, length, client_protocol and
@@ -230,8 +236,8 @@ includes its port and path its ?query. Equal values list oldest first
 ascending and newest first with desc. Pairs with no response yet
 have no status_code, content_type or length, and sort last either way.
 
-The same query and exclusion work in traffic count, traffic sitemap and
-the traffic bulk commands. traffic validate checks a query, exclusion
+The same query and exclusions work in traffic count, traffic sitemap and
+the traffic bulk commands. traffic validate checks a query, exclusions
 and sort without running them and prints an error's position.
 
 Paging: stderr shows next_cursor, prev_cursor and as_of. Pass a cursor
@@ -245,6 +251,7 @@ func init() {
 	trafficListCmd.Flags().StringVar(&trafficListLimit, "limit", "200", "Maximum number of items to return, from 1 to 500")
 	trafficListCmd.Flags().StringVar(&trafficListCursor, "cursor", "", "Cursor from an earlier page's next_cursor or prev_cursor")
 	trafficListCmd.Flags().StringArrayVar(&trafficListExclude, "exclude", nil, "Content type to hide, exact or major/*; repeat for more")
+	addExcludeSourceFlag(trafficListCmd, &trafficListExcludeSource)
 	trafficListCmd.Flags().StringVar(&trafficListAsOf, "as-of", "", "as_of UUID from the first page, to keep later pages in the same results")
 	trafficListCmd.Flags().BoolVar(&trafficListBackward, "backward", false, "Walk from --cursor back toward the start of the list")
 	trafficListCmd.Flags().StringVar(&trafficListOrderBy, "order-by", "", "Sort: one field, then optional desc; see Sorting above")
@@ -268,7 +275,8 @@ var trafficListCmd = &cobra.Command{
   marasi traffic list -q 'method = "POST" path = "/api/*"'
   marasi traffic list -q 'metadata.extension = "workshop" AND NOT status_code = 404'
   marasi traffic list -q 'launchpad:* AND response_body:"token"'
-  marasi traffic list --exclude 'image/*' --exclude 'font/*'`,
+  marasi traffic list --exclude 'image/*' --exclude 'font/*'
+  marasi traffic list --exclude-source armory --exclude-source launchpad`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
@@ -425,6 +433,9 @@ func trafficListQuery() (string, error) {
 	for _, value := range trafficListExclude {
 		query.Add("exclude", value)
 	}
+	for _, value := range trafficListExcludeSource {
+		query.Add("exclude_source", value)
+	}
 	if trafficListAsOf != "" {
 		asOf, err := parseServiceID(trafficListAsOf)
 		if err != nil {
@@ -486,6 +497,7 @@ func writeTrafficListHuman(body []byte, stdout, stderr io.Writer) error {
 		Index      *struct {
 			Complete bool `json:"complete"`
 		} `json:"index"`
+		Source *jobNotice `json:"source"`
 	}
 	if err := json.Unmarshal(body, &page); err != nil {
 		return fmt.Errorf("decoding traffic list: %w", err)
@@ -511,6 +523,7 @@ func writeTrafficListHuman(body []byte, stdout, stderr io.Writer) error {
 	if page.Index != nil && !page.Index.Complete {
 		fmt.Fprintln(stderr, "notice: the traffic index is still building; text results may be incomplete")
 	}
+	writeSourceNotice(stderr, page.Source)
 	return nil
 }
 

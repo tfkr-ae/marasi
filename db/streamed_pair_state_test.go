@@ -143,7 +143,7 @@ func TestStreamedPairQueryFields(t *testing.T) {
 	for _, query := range []string{`streamed = "grpc"`, `streamed:"grpc"`, `request_framing:"grpc"`, `request_framing > "a"`, `streamed.request:*`} {
 		t.Run("should refuse "+query, func(t *testing.T) {
 			var queryErr *domain.QueryError
-			if err := ValidateTrafficQuery(query, nil, ""); !errors.As(err, &queryErr) {
+			if err := ValidateTrafficQuery(query, nil, nil, ""); !errors.As(err, &queryErr) {
 				t.Fatalf("ValidateTrafficQuery()\nwanted:\na query error\ngot:\n%v", err)
 			}
 		})

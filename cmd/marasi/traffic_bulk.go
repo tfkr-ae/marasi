@@ -22,7 +22,9 @@ const trafficSelectionHelp = `Select the pairs with exactly one of:
   matches the query and has an id at or below --as-of. Pass the as_of
   of the traffic list page you looked at, so pairs captured since are
   left out. An empty query matches every pair. --exclude hides a
-  content type, as in traffic list, and is repeatable.
+  content type and --exclude-source a source, as in traffic list, and
+  both are repeatable. Pass the ones you listed with, or the selection
+  also takes the pairs they hid.
 
 traffic list --help lists the query fields.`
 
@@ -53,8 +55,8 @@ func (flags *trafficSelectionFlags) selection(cmd *cobra.Command) (json.RawMessa
 		return nil, errors.New("select pairs with --id or --ids-file, or with --query, not both")
 	case changed("id") && changed("ids-file"):
 		return nil, errors.New("select pairs with --id or --ids-file, not both")
-	case byID && (changed("exclude") || changed("as-of")):
-		return nil, errors.New("--exclude and --as-of go with --query")
+	case byID && (changed("exclude") || changed("exclude-source") || changed("as-of")):
+		return nil, errors.New("--exclude, --exclude-source and --as-of go with --query")
 	case byID:
 		ids, err := flags.readIDs(cmd)
 		if err != nil {
@@ -69,10 +71,11 @@ func (flags *trafficSelectionFlags) selection(cmd *cobra.Command) (json.RawMessa
 			return nil, err
 		}
 		return json.Marshal(struct {
-			Query     string   `json:"query"`
-			Exclusion []string `json:"exclusion,omitempty"`
-			AsOf      string   `json:"as_of"`
-		}{Query: flags.filter.query, Exclusion: flags.filter.exclude, AsOf: asOf})
+			Query           string   `json:"query"`
+			Exclusion       []string `json:"exclusion,omitempty"`
+			SourceExclusion []string `json:"source_exclusion,omitempty"`
+			AsOf            string   `json:"as_of"`
+		}{Query: flags.filter.query, Exclusion: flags.filter.exclude, SourceExclusion: flags.filter.excludeSource, AsOf: asOf})
 	default:
 		return nil, errors.New("select pairs with --id, --ids-file, or --query with --as-of")
 	}

@@ -310,3 +310,16 @@ func NewTestPair(req *http.Request) *Pair {
 		ctx:      req.Context(),
 	}
 }
+
+// source is where the pair was sent from: how it was sent, not what it is
+// linked to.
+func (pair *Pair) source() domain.TrafficSource {
+	switch {
+	case pair.ArmoryRunID != uuid.Nil:
+		return domain.SourceArmory
+	case pair.LaunchpadID != uuid.Nil:
+		return domain.SourceLaunchpad
+	default:
+		return domain.SourceCaptured
+	}
+}

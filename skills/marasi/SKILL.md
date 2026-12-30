@@ -91,7 +91,7 @@ A pair carried over HTTP/2 is stored as text: a request line `GET /path HTTP/2`,
 - **Exact:** `host`, `scheme`, `path` and `content_type` use `=` or `!=` with exact case; a `*` at either end is a wildcard.
 - **Quoting:** quote strings and UUIDs, and timestamps as RFC 3339. Leave numbers and booleans bare: `metadata.<key>` is type-strict.
 - **Precedence:** OR binds tighter than AND, so `a AND b OR c` means `a AND (b OR c)`. Add parentheses whenever you mix them.
-- **Links:** `launchpad = "<id>"`, `finding = "<id>"` and `test_case = "<id>"` match linked pairs, and `:*` matches pairs linked to any. Prefer `launchpad` over `metadata.launchpad_id`, which misses linked captured traffic.
+- **Links:** `launchpad = "<id>"`, `finding = "<id>"` and `test_case = "<id>"` match linked pairs, and `:*` matches pairs linked to any. Prefer `launchpad` over `metadata.launchpad_id`, which misses linked captured traffic. To leave out what an Armory run or a launch sent, use the source exclusion rather than a query: `NOT launchpad:*` also hides linked captured traffic.
 - **Regex:** `regex(field, "pattern")` uses Go RE2, unanchored and case-sensitive unless it starts with `(?i)`. Write each backslash twice (`"\\d"`). On text fields (`request_body`, `response_head`, `note` and the like) the pattern needs a literal of 3 characters in a row. Anchor `regex(status_code, "^5\\d\\d$")`, or `"4"` also matches 204.
 - **Absence:** while `index.complete` is `false`, text searches can miss older traffic. Only the first 256 KB of each body is searched; `index_cut` marks a pair whose body was cut. In either case an empty result proves nothing: read the pair yourself.
 <!-- /shared -->

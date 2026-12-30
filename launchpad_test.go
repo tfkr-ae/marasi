@@ -139,6 +139,7 @@ func TestProxy_Launch(t *testing.T) {
 		if got := h.waitFinished(t); got != want {
 			t.Fatalf("\nwanted:\n%+v\ngot:\n%+v", want, got)
 		}
+		h.assertLaunchpadSource(t, id)
 		if got := h.launchpadMembers(t); !reflect.DeepEqual(got, []uuid.UUID{id}) {
 			t.Fatalf("\nwanted:\nlaunchpad members [%s]\ngot:\n%v", id, got)
 		}
@@ -348,6 +349,7 @@ func TestProxy_LaunchFailure(t *testing.T) {
 		if got, want := metadata["launch"], map[string]any{"status": "failed", "reason": "upstream_error"}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("\nwanted:\nmetadata.launch %v\ngot:\n%v", want, got)
 		}
+		h.assertLaunchpadSource(t, id)
 		if got := h.launchpadMembers(t); !reflect.DeepEqual(got, []uuid.UUID{id}) {
 			t.Fatalf("\nwanted:\nlaunchpad members [%s]\ngot:\n%v", id, got)
 		}
@@ -454,6 +456,7 @@ func TestProxy_LaunchWebSocketCompletesAtHandshake(t *testing.T) {
 	if got, want := metadata["launch"], map[string]any{"status": "completed"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("\nwanted:\nmetadata.launch %v\ngot:\n%v", want, got)
 	}
+	h.assertLaunchpadSource(t, id)
 	if got := h.launchpadMembers(t); !reflect.DeepEqual(got, []uuid.UUID{id}) {
 		t.Fatalf("\nwanted:\nlaunchpad members [%s]\ngot:\n%v", id, got)
 	}
@@ -485,6 +488,7 @@ func TestProxy_LaunchIDHeader(t *testing.T) {
 		if got := h.waitFinished(t); got.ID != id || got.Status != domain.LaunchCompleted {
 			t.Fatalf("\nwanted:\nlaunch %s completed\ngot:\n%+v", id, got)
 		}
+		h.assertLaunchpadSource(t, id)
 		if got := h.launchpadMembers(t); !reflect.DeepEqual(got, []uuid.UUID{id}) {
 			t.Fatalf("\nwanted:\nlaunchpad members [%s]\ngot:\n%v", id, got)
 		}
@@ -571,6 +575,7 @@ func TestProxy_CancelLaunch(t *testing.T) {
 		if row.Response.StatusCode > 0 {
 			t.Fatalf("\nwanted:\nno stored response\ngot:\n%d", row.Response.StatusCode)
 		}
+		h.assertLaunchpadSource(t, id)
 		if got := h.launchpadMembers(t); !reflect.DeepEqual(got, []uuid.UUID{id}) {
 			t.Fatalf("\nwanted:\nlaunchpad members [%s]\ngot:\n%v", id, got)
 		}
@@ -617,6 +622,18 @@ func TestProxy_CancelLaunch(t *testing.T) {
 // assertStoredAsLaunched checks that the launch's pair is stored under the
 // launch id with the given outcome, carries the launched request, and is
 // linked to the launchpad.
+// assertLaunchpadSource checks that the stored pair id is left out when
+// launchpad is excluded, and only then.
+func (h *launchHarness) assertLaunchpadSource(t *testing.T, id uuid.UUID) {
+	t.Helper()
+	for source, want := range map[domain.TrafficSource]int{domain.SourceArmory: 1, domain.SourceLaunchpad: 0} {
+		got, err := h.repository.CountTraffic(domain.TrafficCountQuery{Text: `id = "` + id.String() + `"`, SourceExclusion: []string{string(source)}})
+		if err != nil || got.Count != want {
+			t.Fatalf("pair %s with %s excluded\nwanted:\n%d\ngot:\n%d, %v", id, source, want, got.Count, err)
+		}
+	}
+}
+
 func (h *launchHarness) assertStoredAsLaunched(t *testing.T, id uuid.UUID, path string, outcome map[string]any) {
 	t.Helper()
 	row, err := h.repository.GetRequestResponseRow(id)
@@ -635,6 +652,7 @@ func (h *launchHarness) assertStoredAsLaunched(t *testing.T, id uuid.UUID, path 
 	if strings.Contains(strings.ToLower(string(row.Request.Raw)), "x-marasi-") {
 		t.Fatalf("\nwanted:\nno internal headers in the stored request\ngot:\n%q", row.Request.Raw)
 	}
+	h.assertLaunchpadSource(t, id)
 	if got := h.launchpadMembers(t); !reflect.DeepEqual(got, []uuid.UUID{id}) {
 		t.Fatalf("\nwanted:\nlaunchpad members [%s]\ngot:\n%v", id, got)
 	}
