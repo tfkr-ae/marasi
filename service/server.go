@@ -592,6 +592,10 @@ type serviceStatusBody struct {
 	RunID string `json:"run_id"`
 	// ProjectToken identifies this process and the open project's generation.
 	ProjectToken string `json:"project_token"`
+	// OpenWebSockets is the number of open recorded WebSocket connections on
+	// the open project. Out-of-scope WebSockets and other opaque upgrades are
+	// not counted.
+	OpenWebSockets int `json:"open_websockets"`
 }
 
 var _ = declareTool(routeTool[noInput, serviceStatusBody](toolSpec{
@@ -599,7 +603,7 @@ var _ = declareTool(routeTool[noInput, serviceStatusBody](toolSpec{
 	route:      "GET /service/status",
 	effect:     toolReads,
 	alwaysLoad: true,
-	description: `Status of this Marasi service instance: the open project and its project_token, the proxy listener's address, the control listener's network address, the selected upstream proxy, the version and the machine's operating system. ` +
+	description: `Status of this Marasi service instance: the open project and its project_token, the proxy listener's address, the control listener's network address, the selected upstream proxy, the version, the machine's operating system, and open_websockets (the number of open recorded WebSocket connections; out-of-scope WebSockets and other opaque upgrades are not counted). ` +
 		`Call it first. Every tool that changes the open project needs project_token, which changes when another project opens or the instance restarts. ` +
 		`proxy_listener is null when no traffic is being captured.`,
 }))
@@ -641,6 +645,7 @@ func (s *Server) serveStatus(w http.ResponseWriter, r *http.Request) {
 		OS:                      runtime.GOOS,
 		RunID:                   s.runID,
 		ProjectToken:            formatProjectToken(s.runID, generation),
+		OpenWebSockets:          s.proxy.OpenWebSockets(),
 	})
 }
 

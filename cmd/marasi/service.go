@@ -202,7 +202,15 @@ var stopCmd = &cobra.Command{
 var statusCmd = &cobra.Command{
 	Use:   "status",
 	Short: "Print a service instance's status",
-	Args:  cobra.NoArgs,
+	Long: `Print a service instance's status: its version, API level, channel, instance
+name, open project, proxy listener, restart state, upstream proxy, control
+listener network address, operating system, run ID, project token, and
+open_websockets count.
+
+open_websockets is the number of open recorded WebSocket connections on the
+open project. Out-of-scope WebSockets and other opaque upgrades are not
+counted.`,
+	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
@@ -445,6 +453,8 @@ func writeServiceStatusHuman(body []byte, stdout io.Writer) error {
 		RunID *string `json:"run_id"`
 		// ProjectToken is absent from instances older than project tokens.
 		ProjectToken *string `json:"project_token"`
+		// OpenWebSockets is absent from instances older than open WebSocket counts.
+		OpenWebSockets *int `json:"open_websockets"`
 	}
 	if err := json.Unmarshal(body, &status); err != nil {
 		return fmt.Errorf("decoding service status: %w", err)
@@ -531,6 +541,12 @@ func writeServiceStatusHuman(body []byte, stdout io.Writer) error {
 	}
 	if status.ProjectToken != nil {
 		fmt.Fprintf(&output, "project token: %s\n", *status.ProjectToken)
+	}
+	if status.OpenWebSockets != nil {
+		if *status.OpenWebSockets < 0 {
+			return errors.New("invalid service status: open_websockets must be non-negative")
+		}
+		fmt.Fprintf(&output, "open websockets: %d\n", *status.OpenWebSockets)
 	}
 	if _, err := io.WriteString(stdout, output.String()); err != nil {
 		return fmt.Errorf("writing service status: %w", err)

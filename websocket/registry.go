@@ -75,6 +75,18 @@ func (r *Registry) GetByRequestID(requestID uuid.UUID) (*Connection, bool) {
 	return connection, exists
 }
 
+// Count returns the number of live WebSocket connections.
+func (r *Registry) Count() int {
+	if r == nil {
+		return 0
+	}
+
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	return len(r.connections)
+}
+
 // Remove unregisters a connection by connection ID.
 func (r *Registry) Remove(id uuid.UUID) {
 	r.mu.Lock()

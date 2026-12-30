@@ -43,6 +43,15 @@ func (proxy *Proxy) ResolveWebSocketInterception(
 	return err
 }
 
+// OpenWebSockets returns the number of open recorded WebSocket connections.
+// Out-of-scope WebSockets and other opaque upgrades are not counted.
+func (proxy *Proxy) OpenWebSockets() int {
+	if proxy == nil || proxy.WebSocketRegistry == nil {
+		return 0
+	}
+	return proxy.WebSocketRegistry.Count()
+}
+
 // GetWebSocketConnection returns live connection state for an upgrade request ID.
 func (proxy *Proxy) GetWebSocketConnection(requestID uuid.UUID) (domain.WebSocketConnection, bool) {
 	if proxy.WebSocketRegistry == nil {
