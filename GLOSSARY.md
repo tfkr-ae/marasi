@@ -302,6 +302,9 @@ _Avoid_: job, campaign, attack when referring to the stored record
 An Armory run that sends no new requests until it is resumed or cancelled. It keeps its place in its payloads, and it lives only in the service instance that runs it: when that instance stops, the run is cancelled.
 _Avoid_: held, suspended, or stopped run
 
+**Armory run scope check**:
+A scope check of every URL an Armory run requests, worked out from its template snapshot, attack type and wordlists without sending anything. It only informs: scope never holds a run back. It is partial when the run is too large to work out whole, or a wordlist or the template fails.
+
 **Armory entry**:
 An ordinary request/response pair linked to an Armory run rather than copied.
 _Avoid_: result, hit, copy

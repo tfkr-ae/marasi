@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/stream"
 )
 
@@ -382,7 +383,7 @@ func TestArmoryTemplate_H2ContentLength(t *testing.T) {
 			requests: make(chan string, 4),
 			ctx:      context.Background(),
 		}
-		if err := manager.produceHarpoon(exec, tmpl, "words.txt"); err != nil {
+		if err := manager.produceAttack(exec, tmpl, domain.ArmoryAttackHarpoon, []string{"words.txt"}); err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
 		close(exec.requests)

@@ -58,17 +58,8 @@ func validateRun(run *domain.ArmoryRun, tmpl *armoryTemplate) error {
 		return errors.New("armory template requires at least one payload position")
 	}
 
-	switch run.AttackType {
-	case domain.ArmoryAttackHarpoon, domain.ArmoryAttackBroadside:
-		if len(run.Wordlists) != 1 {
-			return fmt.Errorf("%s requires exactly one wordlist", run.AttackType)
-		}
-	case domain.ArmoryAttackTandem, domain.ArmoryAttackMaelstrom:
-		if len(run.Wordlists) != tmpl.positionCount {
-			return fmt.Errorf("%s requires one wordlist per template position", run.AttackType)
-		}
-	default:
-		return fmt.Errorf("unsupported armory attack type %q", run.AttackType)
+	if err := validateWordlists(run, tmpl); err != nil {
+		return err
 	}
 
 	raw, err := tmpl.render(nil)
@@ -89,6 +80,24 @@ func validateRun(run *domain.ArmoryRun, tmpl *armoryTemplate) error {
 	request.Body.Close()
 	if request.Host == "" {
 		return rawhttp.ErrMissingHost
+	}
+	return nil
+}
+
+// validateWordlists checks that the run names as many wordlists as its attack
+// type takes on tmpl.
+func validateWordlists(run *domain.ArmoryRun, tmpl *armoryTemplate) error {
+	switch run.AttackType {
+	case domain.ArmoryAttackHarpoon, domain.ArmoryAttackBroadside:
+		if len(run.Wordlists) != 1 {
+			return fmt.Errorf("%s requires exactly one wordlist", run.AttackType)
+		}
+	case domain.ArmoryAttackTandem, domain.ArmoryAttackMaelstrom:
+		if len(run.Wordlists) != tmpl.positionCount {
+			return fmt.Errorf("%s requires one wordlist per template position", run.AttackType)
+		}
+	default:
+		return fmt.Errorf("unsupported armory attack type %q", run.AttackType)
 	}
 	return nil
 }
@@ -202,7 +211,7 @@ func (manager *Manager) execute(execution *execution) {
 		go manager.executeWorker(execution)
 	}
 
-	err := manager.produce(execution)
+	err := manager.produceAttack(execution, execution.template, execution.run.AttackType, execution.run.Wordlists)
 	if err != nil {
 		execution.cancelFunc()
 	}
@@ -229,22 +238,6 @@ func (manager *Manager) execute(execution *execution) {
 
 	manager.finishExecution(execution)
 	execution.cancelFunc()
-}
-
-// produce selects the configured attack producer for an execution.
-func (manager *Manager) produce(execution *execution) error {
-	switch execution.run.AttackType {
-	case domain.ArmoryAttackHarpoon:
-		return manager.produceHarpoon(execution, execution.template, execution.run.Wordlists[0])
-	case domain.ArmoryAttackBroadside:
-		return manager.produceBroadside(execution, execution.template, execution.run.Wordlists[0])
-	case domain.ArmoryAttackTandem:
-		return manager.produceTandem(execution, execution.template, execution.run.Wordlists)
-	case domain.ArmoryAttackMaelstrom:
-		return manager.produceMaelstrom(execution, execution.template, execution.run.Wordlists)
-	default:
-		return fmt.Errorf("unsupported armory attack type %q", execution.run.AttackType)
-	}
 }
 
 // executeWorker sends rendered requests until the queue closes or the execution stops.

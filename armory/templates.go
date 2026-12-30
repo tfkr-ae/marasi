@@ -50,6 +50,15 @@ type armoryTemplate struct {
 	trackH2ContentLength bool
 }
 
+// allPositions is every payload position of the template, in order.
+func (tmpl *armoryTemplate) allPositions() []int {
+	positions := make([]int, tmpl.positionCount)
+	for position := range positions {
+		positions[position] = position
+	}
+	return positions
+}
+
 // Payload returns the value assigned to a position or its original fallback.
 func (ctx templateCtx) Payload(position int, fallback string) (string, error) {
 	if position < 0 {

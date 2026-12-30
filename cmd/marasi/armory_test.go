@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -28,6 +29,9 @@ func TestArmoryCommands(t *testing.T) {
 	template := `{"id":"` + templateID + `","name":"Login","description":"Try variants","raw_template":"GET /@@ HTTP/1.1\r\nHost: example.com\r\n\r\n"}` + "\n"
 	run := `{"id":"` + runID + `","template_id":"` + templateID + `","template_snapshot":"GET /@@ HTTP/1.1\r\nHost: example.com\r\n\r\n","use_https":false,"wordlists":["users","passwords"],"status":"draft","attack_type":"tandem","max_concurrent":4,"created_at":"2026-01-02T03:04:05Z","started_at":null,"finished_at":null,"progress":{"entries":2,"failed_attempts":1}}` + "\n"
 	failedAttempts := `{"items":[{"id":"` + templateID + `","run_id":"` + runID + `","payloads":[{"position":0,"value":"abc"},{"position":1,"value":"a\nb"}],"error":"message 1: line 7 column 10: bad","created_at":"2026-01-02T03:04:05Z"}]}` + "\n"
+
+	outOfScope := `{"scope_enabled":true,"complete":false,"incomplete_reason":"time_limit","checked_urls":9,"out_of_scope":{"count":2,"examples":[{"url":"https://a.test/","rule":{"id":4,"action":"exclude","owner":"project"}},{"url":"https://b.test/","rule":null}]}}`
+	outOfScopeHuman := "scope_enabled: true\ncomplete: false\nincomplete_reason: time_limit\nchecked_urls: 9\nout_of_scope: 2\nout_of_scope_url: https://a.test/ (rule 4, exclude, project)\nout_of_scope_url: https://b.test/\n"
 
 	for _, test := range []struct {
 		name       string
@@ -57,7 +61,8 @@ func TestArmoryCommands(t *testing.T) {
 		{name: "run get", args: []string{"armory", "run", "get", runID}, response: run, method: http.MethodGet, path: "/armory/run/" + runID, wantStdout: armoryRunHuman(runID, templateID)},
 		{name: "run create", args: []string{"armory", "run", "create", "--template", templateID, "--attack-type", "tandem", "--wordlist", "users", "--wordlist", "passwords", "--http", "--max-concurrent", "4"}, response: run, method: http.MethodPost, path: "/armory/run", body: `{"template_id":"` + templateID + `","attack_type":"tandem","wordlists":["users","passwords"],"use_https":false,"max_concurrent":4}`, wantStderr: "armory run " + runID + " created successfully\n"},
 		{name: "run validate", args: []string{"armory", "run", "validate", "--raw-file", rawFile, "--attack-type", "harpoon"}, response: "{\"status\":\"ok\"}\n", method: http.MethodPost, path: "/armory/run/validate", body: `{"raw_template":"GET /@@ HTTP/1.1\r\nHost: example.com\r\n\r\n","attack_type":"harpoon","wordlists":[]}`, wantStdout: "status: ok\n"},
-		{name: "run start", args: []string{"armory", "run", "start", runID}, response: run, method: http.MethodPost, path: "/armory/run/" + runID + "/start", wantStderr: "armory run " + runID + " started successfully\n"},
+		{name: "run validate with a scope answer", args: []string{"armory", "run", "validate", "--raw-file", rawFile, "--attack-type", "harpoon"}, response: `{"status":"ok","scope":` + outOfScope + "}\n", method: http.MethodPost, path: "/armory/run/validate", body: `{"raw_template":"GET /@@ HTTP/1.1\r\nHost: example.com\r\n\r\n","attack_type":"harpoon","wordlists":[]}`, wantStdout: "status: ok\n" + outOfScopeHuman},
+		{name: "run scope", args: []string{"armory", "run", "scope", runID}, response: outOfScope + "\n", method: http.MethodGet, path: "/armory/run/" + runID + "/scope", wantStdout: outOfScopeHuman},
 		{name: "run pause", args: []string{"armory", "run", "pause", runID}, response: run, method: http.MethodPost, path: "/armory/run/" + runID + "/pause", wantStderr: "armory run " + runID + " paused successfully\n"},
 		{name: "run resume", args: []string{"armory", "run", "resume", runID}, response: run, method: http.MethodPost, path: "/armory/run/" + runID + "/resume", wantStderr: "armory run " + runID + " resumed successfully\n"},
 		{name: "run cancel", args: []string{"armory", "run", "cancel", runID}, response: run, method: http.MethodPost, path: "/armory/run/" + runID + "/cancel", wantStderr: "armory run " + runID + " cancelled successfully\n"},
@@ -166,6 +171,75 @@ func TestArmoryCommandOptions(t *testing.T) {
 		want := "creating Armory run: invalid_armory_request: harpoon requires exactly one wordlist"
 		if !strings.Contains(stderr, want) {
 			t.Fatalf("\nwanted stderr containing:\n%s\ngot:\n%s", want, stderr)
+		}
+	})
+}
+
+func TestArmoryRunStartScopeWarning(t *testing.T) {
+	t.Parallel()
+
+	binary := buildMarasi(t)
+	runID := "01938032-1b17-7243-b035-e6a9f4645904"
+	run := `{"id":"` + runID + `","status":"in_progress"}` + "\n"
+	started := "armory run " + runID + " started successfully\n"
+	some := `"out_of_scope":{"count":7,"examples":[{"url":"https://a.test/?","rule":null},{"url":"https://b.test/","rule":null}]}}`
+	none := `"out_of_scope":{"count":0,"examples":[]}}`
+	for _, test := range []struct {
+		name        string
+		scopeStatus int
+		scope       string
+		want        string
+	}{
+		{"not warn when every URL is in scope", http.StatusOK, `{"scope_enabled":true,"complete":true,"checked_urls":3,` + none, ""},
+		{"not warn while scope is off", http.StatusOK, `{"scope_enabled":false,"complete":false,"incomplete_reason":"time_limit","checked_urls":9,` + some, ""},
+		{"warn of URLs out of scope", http.StatusOK, `{"scope_enabled":true,"complete":true,"checked_urls":9,` + some, "7 of the 9 URLs checked for this run are out of scope: https://a.test/?, https://b.test/, ..."},
+		{"warn of a partial check", http.StatusOK, `{"scope_enabled":true,"complete":false,"incomplete_reason":"request_limit","checked_urls":9,` + none, "0 of the 9 URLs checked for this run are out of scope (not every URL was checked: request_limit)"},
+		{"warn when the instance cannot check the run", http.StatusNotFound, `{"error":"not_found"}`, "the run was not checked against the scope: "},
+	} {
+		t.Run("should "+test.name+" and start the run", func(t *testing.T) {
+			configDir := serviceConfigDir(t)
+			sent := startCannedControlAPIHandler(t, configDir, "work", func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/scope") {
+					w.WriteHeader(test.scopeStatus)
+					io.WriteString(w, test.scope)
+					return
+				}
+				io.WriteString(w, run)
+			})
+			stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "armory", "run", "start", runID)
+			if err != nil || stdout != "" || !strings.HasSuffix(stderr, started) {
+				t.Fatalf("\nwanted:\na started run\ngot:\nstdout %q, stderr %q, error %v", stdout, stderr, err)
+			}
+			if got := strings.TrimSuffix(stderr, started); test.want == "" && got != "" || !strings.HasPrefix(got, "warning: "+test.want) && test.want != "" {
+				t.Fatalf("\nwanted:\n%q\ngot:\n%q", test.want, got)
+			}
+			if got := sent.snapshot(); got.Method != http.MethodPost || got.Path != "/armory/run/"+runID+"/start" {
+				t.Fatalf("\nwanted:\nthe start after the check\ngot:\n%s %s", got.Method, got.Path)
+			}
+
+			stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "armory", "run", "start", runID, "--json")
+			if err != nil || stderr != "" {
+				t.Fatalf("\nwanted:\nno stderr\ngot:\nstderr %q, error %v", stderr, err)
+			}
+			if test.want == "" {
+				if stdout != run {
+					t.Fatalf("\nwanted:\n%s\ngot:\n%s", run, stdout)
+				}
+				return
+			}
+			var body struct{ ID, Status, Warning string }
+			if err := json.Unmarshal([]byte(stdout), &body); err != nil || body.ID != runID || body.Status != "in_progress" || !strings.HasPrefix(body.Warning, test.want) {
+				t.Fatalf("\nwanted:\nthe run with warning %q\ngot:\n%s, error %v", test.want, stdout, err)
+			}
+		})
+	}
+
+	t.Run("should only print the start's error for a run that does not exist", func(t *testing.T) {
+		configDir := serviceConfigDir(t)
+		startCannedControlAPI(t, configDir, "work", http.StatusNotFound, `{"error":"not_found"}`)
+		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "armory", "run", "start", runID)
+		if err == nil || stdout != "" || strings.Contains(stderr, "warning") || !strings.Contains(stderr, "starting Armory run") {
+			t.Fatalf("\nwanted:\nthe start error alone\ngot:\nstdout %q, stderr %q, error %v", stdout, stderr, err)
 		}
 	})
 }

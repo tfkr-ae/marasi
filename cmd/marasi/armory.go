@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -101,7 +102,7 @@ func init() {
 	armoryRunTrafficCmd.Flags().StringVar(&armoryRunTrafficLimit, "limit", "200", "Maximum number of items to return, from 1 to 500")
 	armoryRunTrafficCmd.Flags().StringVar(&armoryRunTrafficCursor, "cursor", "", "UUID of the last item, used to fetch the next page")
 	armoryTemplateCmd.AddCommand(armoryTemplateListCmd, armoryTemplateGetCmd, armoryTemplateCreateCmd, armoryTemplateUpdateCmd, armoryTemplateDeleteCmd)
-	armoryRunCmd.AddCommand(armoryRunListCmd, armoryRunGetCmd, armoryRunCreateCmd, armoryRunValidateCmd, armoryRunStartCmd, armoryRunPauseCmd, armoryRunResumeCmd, armoryRunCancelCmd, armoryRunDeleteCmd, armoryRunTrafficCmd, armoryRunFailedAttemptsCmd)
+	armoryRunCmd.AddCommand(armoryRunListCmd, armoryRunGetCmd, armoryRunCreateCmd, armoryRunValidateCmd, armoryRunScopeCmd, armoryRunStartCmd, armoryRunPauseCmd, armoryRunResumeCmd, armoryRunCancelCmd, armoryRunDeleteCmd, armoryRunTrafficCmd, armoryRunFailedAttemptsCmd)
 	armoryCmd.AddCommand(armoryTemplateCmd, armoryRunCmd)
 	rootCmd.AddCommand(armoryCmd)
 }
@@ -271,6 +272,12 @@ var armoryRunCreateCmd = &cobra.Command{
 
 var armoryRunValidateCmd = &cobra.Command{
 	Use: "validate", Short: "Validate an Armory run", Args: cobra.NoArgs,
+	Long: `Check an Armory run before creating it: that the template parses and makes a
+valid request, and that the number of wordlists fits the attack type. Nothing is
+saved or sent. The answer also says which URLs the run would request are out of
+scope, as "armory run scope" does for a saved run.
+
+--json prints {"status", "scope"}.`,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		request, err := armoryRunFlagsRequest(cmd)
 		if err != nil {
@@ -285,14 +292,83 @@ var armoryRunValidateCmd = &cobra.Command{
 	},
 }
 
+var armoryRunScopeCmd = &cobra.Command{
+	Use: "scope UUID", Short: "Check which URLs an Armory run requests are out of scope", Args: cobra.ExactArgs(1),
+	Long: `Check which URLs an Armory run requests are out of the project's scope, without
+starting it. The URLs come from the run's own template copy, attack type and
+wordlists. Scope never holds a run back.
+
+URLs count once each, without their query string, which scope never matches.
+Up to 5 out-of-scope URLs are named, each with the rule that decided when there
+is one. The answer is the rules' own even while scope is switched off;
+scope_enabled says whether scope is on.
+
+complete is false when not every URL was checked, so a count of 0 does not
+prove that the run stays in scope. incomplete_reason says why: request_limit or
+time_limit for a run too large to check whole, wordlist_error, or
+template_error.
+
+--json prints {"scope_enabled", "complete", "incomplete_reason" (only when
+incomplete), "checked_urls", "out_of_scope": {"count", "examples": [{"url",
+"rule"}]}}. rule is null when the default policy decided.`,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		path, err := serviceIDPath("/armory/run/", args[0], "/scope")
+		if err != nil {
+			return err
+		}
+		return runArmoryCommand(cmd, http.MethodGet, path, nil, "checking Armory run scope", writeArmoryScopeHuman, "")
+	},
+}
+
 var armoryRunStartCmd = &cobra.Command{
 	Use: "start UUID", Short: "Start an Armory run", Args: cobra.ExactArgs(1),
+	Long: `Start an Armory run, which sends its requests.
+
+The run's URLs are checked against the project's scope first, as "armory run
+scope" does. While scope is on, URLs out of scope, or a check that could not
+cover every URL, give a warning on stderr. With --json the warning is a
+"warning" field added to the run, and stderr stays empty. The run starts either
+way, without asking.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		path, err := serviceIDPath("/armory/run/", args[0], "/start")
 		if err != nil {
 			return err
 		}
-		return runArmoryCommand(cmd, http.MethodPost, path, nil, "starting Armory run", nil, "armory run %s started successfully\n")
+		scopePath, err := serviceIDPath("/armory/run/", args[0], "/scope")
+		if err != nil {
+			return err
+		}
+		warning, checkErr := armoryRunScopeWarning(cmd, scopePath)
+		if errors.Is(checkErr, context.Canceled) {
+			return checkErr
+		}
+		if warning != "" && !jsonOutput {
+			if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", warning); err != nil {
+				return err
+			}
+		}
+		body, err := runEntityRequest(cmd, http.MethodPost, path, "starting Armory run", "Armory request", nil, rejectInstanceStatus)
+		if err != nil {
+			return err
+		}
+		if checkErr != nil {
+			// Only now: a run that does not exist fails both, and the start
+			// says so.
+			warning = fmt.Sprintf("the run was not checked against the scope: %v", checkErr)
+			if !jsonOutput {
+				if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", warning); err != nil {
+					return err
+				}
+			}
+		}
+		if jsonOutput && warning != "" {
+			encoded, err := json.Marshal(warning)
+			if err != nil {
+				return fmt.Errorf("encoding the scope warning: %w", err)
+			}
+			body = appendJSONFields(body, fmt.Sprintf(`"warning":%s`, encoded))
+		}
+		return writeArmoryResult(cmd, body, nil, "armory run %s started successfully\n")
 	},
 }
 
@@ -418,6 +494,12 @@ func runArmoryCommand(cmd *cobra.Command, method, path string, payload any, oper
 	if err != nil {
 		return err
 	}
+	return writeArmoryResult(cmd, body, human, successFormat)
+}
+
+// writeArmoryResult writes a control API body as --json does, by human, or as
+// successFormat with the body's id.
+func writeArmoryResult(cmd *cobra.Command, body []byte, human func([]byte, io.Writer) error, successFormat string) error {
 	if jsonOutput {
 		return writeJSONBody(cmd, body)
 	}
@@ -431,9 +513,11 @@ func runArmoryCommand(cmd *cobra.Command, method, path string, payload any, oper
 		if err := json.Unmarshal(body, &result); err != nil || result.ID == "" {
 			return errors.New("decoding Armory response")
 		}
-		_, err = fmt.Fprintf(cmd.ErrOrStderr(), successFormat, result.ID)
+		if _, err := fmt.Fprintf(cmd.ErrOrStderr(), successFormat, result.ID); err != nil {
+			return err
+		}
 	}
-	return err
+	return nil
 }
 
 func writeArmoryTemplateListHuman(body []byte, stdout io.Writer) error {
@@ -548,10 +632,97 @@ func writeArmoryFailedAttemptsHuman(body []byte, stdout io.Writer) error {
 func writeArmoryValidateHuman(body []byte, stdout io.Writer) error {
 	var response struct {
 		Status string `json:"status"`
+		// Scope is absent from an instance older than the scope check.
+		Scope *armoryScopeResponse `json:"scope"`
 	}
 	if err := json.Unmarshal(body, &response); err != nil || response.Status == "" {
 		return errors.New("decoding Armory validation response")
 	}
-	_, err := fmt.Fprintf(stdout, "status: %s\n", response.Status)
+	if _, err := fmt.Fprintf(stdout, "status: %s\n", response.Status); err != nil {
+		return err
+	}
+	if response.Scope == nil {
+		return nil
+	}
+	return writeArmoryScopeFields(stdout, *response.Scope)
+}
+
+// armoryScopeResponse says which URLs a run requests are out of scope.
+type armoryScopeResponse struct {
+	ScopeEnabled     bool   `json:"scope_enabled"`
+	Complete         bool   `json:"complete"`
+	IncompleteReason string `json:"incomplete_reason"`
+	CheckedURLs      int    `json:"checked_urls"`
+	OutOfScope       struct {
+		Count    int `json:"count"`
+		Examples []struct {
+			URL  string           `json:"url"`
+			Rule *scopeRuleOutput `json:"rule"`
+		} `json:"examples"`
+	} `json:"out_of_scope"`
+}
+
+func decodeArmoryScope(body []byte) (armoryScopeResponse, error) {
+	var response armoryScopeResponse
+	if err := json.Unmarshal(body, &response); err != nil {
+		return armoryScopeResponse{}, fmt.Errorf("decoding Armory run scope: %w", err)
+	}
+	return response, nil
+}
+
+func writeArmoryScopeHuman(body []byte, stdout io.Writer) error {
+	response, err := decodeArmoryScope(body)
+	if err != nil {
+		return err
+	}
+	return writeArmoryScopeFields(stdout, response)
+}
+
+func writeArmoryScopeFields(stdout io.Writer, response armoryScopeResponse) error {
+	var out strings.Builder
+	fmt.Fprintf(&out, "scope_enabled: %t\ncomplete: %t\n", response.ScopeEnabled, response.Complete)
+	if !response.Complete {
+		fmt.Fprintf(&out, "incomplete_reason: %s\n", response.IncompleteReason)
+	}
+	fmt.Fprintf(&out, "checked_urls: %d\nout_of_scope: %d\n", response.CheckedURLs, response.OutOfScope.Count)
+	for _, example := range response.OutOfScope.Examples {
+		fmt.Fprintf(&out, "out_of_scope_url: %s", example.URL)
+		if example.Rule != nil {
+			fmt.Fprintf(&out, " (rule %d, %s, %s)", example.Rule.ID, example.Rule.Action, example.Rule.Owner)
+		}
+		out.WriteByte('\n')
+	}
+	_, err := io.WriteString(stdout, out.String())
 	return err
+}
+
+// armoryRunScopeWarning checks the run at scopePath and returns what to warn
+// about, or "" when its URLs are all in scope or scope is switched off.
+func armoryRunScopeWarning(cmd *cobra.Command, scopePath string) (string, error) {
+	body, err := runEntityRequest(cmd, http.MethodGet, scopePath, "checking Armory run scope", "Armory request", nil, rejectInstanceStatus)
+	if err != nil {
+		return "", err
+	}
+	response, err := decodeArmoryScope(body)
+	if err != nil {
+		return "", err
+	}
+	if !response.ScopeEnabled || response.Complete && response.OutOfScope.Count == 0 {
+		return "", nil
+	}
+	warning := fmt.Sprintf("%d of the %d URLs checked for this run are out of scope", response.OutOfScope.Count, response.CheckedURLs)
+	if examples := response.OutOfScope.Examples; len(examples) > 0 {
+		urls := make([]string, len(examples))
+		for i, example := range examples {
+			urls[i] = example.URL
+		}
+		warning += ": " + strings.Join(urls, ", ")
+		if len(urls) < response.OutOfScope.Count {
+			warning += ", ..."
+		}
+	}
+	if !response.Complete {
+		warning += fmt.Sprintf(" (not every URL was checked: %s)", response.IncompleteReason)
+	}
+	return warning, nil
 }
