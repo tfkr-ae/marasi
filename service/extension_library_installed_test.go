@@ -65,8 +65,20 @@ func TestExtensionLibraryAddInstalled(t *testing.T) {
 		installed := installArchive(t, server, buildExtensionZip(t, toolkitPackageFiles("1.0.0")))
 		requireStatus(t, requestControlAPI(server, http.MethodPost, "/documents/rig/"+installed.ID.String(), `{"kind":"note","name":"client-data","body":{"v":1}}`), http.StatusOK)
 
+		sub := server.events.subscribe()
+		t.Cleanup(func() { server.events.unsubscribe(sub) })
+
 		if resp := addInstalled(server, installed.ID, nil); resp.Code != http.StatusOK {
 			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", resp.Code, resp.Body.String())
+		}
+		if ev := nextDocumentEvent(t, sub); ev.name != "rig.library.added" {
+			t.Fatalf("\nwanted:\nrig.library.added\ngot:\n%s %s", ev.name, ev.data)
+		}
+		if resp := addInstalled(server, installed.ID, nil); resp.Code != http.StatusOK {
+			t.Fatalf("\nwanted:\n200 on replace\ngot:\n%d %s", resp.Code, resp.Body.String())
+		}
+		if ev := nextDocumentEvent(t, sub); ev.name != "rig.library.updated" {
+			t.Fatalf("\nwanted:\nrig.library.updated\ngot:\n%s %s", ev.name, ev.data)
 		}
 		store, err := lifecycle.LocalStore(context.Background())
 		if err != nil {

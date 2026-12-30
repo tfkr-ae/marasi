@@ -10,6 +10,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
@@ -50,6 +51,30 @@ type extensionSecretSetRequest struct {
 type extensionSecretDeletedResponse struct {
 	PackageID string `json:"package_id"`
 	Key       string `json:"key"`
+}
+
+type rigLibraryChangedEvent struct {
+	PackageID   string    `json:"package_id"`
+	Version     string    `json:"version"`
+	Digest      string    `json:"digest"`
+	AutoInclude bool      `json:"auto_include"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+type rigSecretUpdatedEvent struct {
+	PackageID string    `json:"package_id"`
+	Key       string    `json:"key"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+func rigLibraryChangedEventFromPackage(pkg localstore.LibraryPackage) rigLibraryChangedEvent {
+	return rigLibraryChangedEvent{
+		PackageID:   pkg.PackageID,
+		Version:     pkg.Version,
+		Digest:      pkg.Digest,
+		AutoInclude: pkg.AutoInclude,
+		UpdatedAt:   pkg.UpdatedAt,
+	}
 }
 
 // rigPackageInput is the path of a route about one package ID.
@@ -171,7 +196,7 @@ var errInvalidExtensionLibraryRequest = errors.New("invalid extension library re
 // write-only Extension secrets routes on the unadmitted mux. Only copying an
 // installation's package into the library reads the open project, so only that
 // request takes project admission.
-func addExtensionLibraryRoutes(mux *http.ServeMux, storeHandle *localStoreHandle, projects *ProjectLifecycle, runID func() string, proxy *marasi.Proxy) {
+func addExtensionLibraryRoutes(mux *http.ServeMux, storeHandle *localStoreHandle, projects *ProjectLifecycle, runID func() string, proxy *marasi.Proxy, events *eventBroadcaster) {
 	mux.HandleFunc("GET /rigs/library", func(w http.ResponseWriter, r *http.Request) {
 		store, ok := resolveExistingLocalStore(w, r, storeHandle)
 		if !ok {
@@ -206,10 +231,17 @@ func addExtensionLibraryRoutes(mux *http.ServeMux, storeHandle *localStoreHandle
 			writeExtensionError(w, r, err)
 			return
 		}
-		pkg, err := store.InstallLibraryPackageForAPILevel(r.Context(), archiveBytes, APILevel)
+		pkg, replaced, err := store.UpsertLibraryPackageForAPILevel(r.Context(), archiveBytes, APILevel)
 		if err != nil {
 			writeExtensionError(w, r, err)
 			return
+		}
+		if events != nil {
+			name := eventRigLibraryAdded
+			if replaced {
+				name = eventRigLibraryUpdated
+			}
+			events.publish(name, rigLibraryChangedEventFromPackage(pkg))
 		}
 		writeJSON(w, r, http.StatusOK, pkg)
 	})
@@ -256,7 +288,11 @@ func addExtensionLibraryRoutes(mux *http.ServeMux, storeHandle *localStoreHandle
 			writeExtensionError(w, r, err)
 			return
 		}
-		writeJSON(w, r, http.StatusOK, extensionLibraryDeletedResponse{PackageID: packageID})
+		removed := extensionLibraryDeletedResponse{PackageID: packageID}
+		if events != nil {
+			events.publish(eventRigLibraryRemoved, removed)
+		}
+		writeJSON(w, r, http.StatusOK, removed)
 	})
 
 	mux.HandleFunc("POST /rigs/library/{author}/{slug}/auto-include", func(w http.ResponseWriter, r *http.Request) {
@@ -281,6 +317,9 @@ func addExtensionLibraryRoutes(mux *http.ServeMux, storeHandle *localStoreHandle
 		if err != nil {
 			writeExtensionError(w, r, err)
 			return
+		}
+		if events != nil {
+			events.publish(eventRigLibraryUpdated, rigLibraryChangedEventFromPackage(pkg))
 		}
 		writeJSON(w, r, http.StatusOK, pkg)
 	})
@@ -342,6 +381,13 @@ func addExtensionLibraryRoutes(mux *http.ServeMux, storeHandle *localStoreHandle
 			writeExtensionError(w, r, err)
 			return
 		}
+		if events != nil {
+			events.publish(eventRigSecretUpdated, rigSecretUpdatedEvent{
+				PackageID: packageID,
+				Key:       meta.Key,
+				UpdatedAt: meta.UpdatedAt,
+			})
+		}
 		writeJSON(w, r, http.StatusOK, meta)
 	})
 
@@ -371,10 +417,14 @@ func addExtensionLibraryRoutes(mux *http.ServeMux, storeHandle *localStoreHandle
 			writeExtensionError(w, r, err)
 			return
 		}
-		writeJSON(w, r, http.StatusOK, extensionSecretDeletedResponse{
+		removed := extensionSecretDeletedResponse{
 			PackageID: packageID,
 			Key:       key,
-		})
+		}
+		if events != nil {
+			events.publish(eventRigSecretRemoved, removed)
+		}
+		writeJSON(w, r, http.StatusOK, removed)
 	})
 }
 

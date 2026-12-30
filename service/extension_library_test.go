@@ -2,6 +2,7 @@ package service
 
 import (
 	"archive/zip"
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -497,4 +499,187 @@ func TestExtensionLibraryAndSecretsMultiInstanceConcurrency(t *testing.T) {
 			t.Fatalf("\nwanted:\n%d archive files remaining after GC\ngot:\n%d", workers, len(entries))
 		}
 	})
+}
+
+func TestExtensionLibraryAndSecretEvents(t *testing.T) {
+	t.Parallel()
+
+	server, lifecycle, configDir, _ := newProjectOpenServer(t)
+	httpServer := httptest.NewServer(server)
+	t.Cleanup(httpServer.Close)
+
+	respA, readerA := connectEventStream(t, httpServer.URL)
+	t.Cleanup(func() { _ = respA.Body.Close() })
+	respB, readerB := connectEventStream(t, httpServer.URL)
+	t.Cleanup(func() { _ = respB.Body.Close() })
+	readers := []*bufio.Reader{readerA, readerB}
+
+	sub := server.events.subscribe()
+	t.Cleanup(func() { server.events.unsubscribe(sub) })
+
+	readBoth := func(t *testing.T, wantName string) []serviceEvent {
+		t.Helper()
+		out := make([]serviceEvent, len(readers))
+		for i, r := range readers {
+			ev := nextHTTPServiceEvent(t, r)
+			if ev.name != wantName {
+				t.Fatalf("client %d wanted: %s\ngot: %s %s", i, wantName, ev.name, ev.data)
+			}
+			out[i] = ev
+		}
+		_ = nextDocumentEvent(t, sub)
+		return out
+	}
+
+	assertLibraryEvent := func(t *testing.T, evs []serviceEvent, pkg localstore.LibraryPackage, forbidden string) {
+		t.Helper()
+		for i, ev := range evs {
+			if forbidden != "" && strings.Contains(string(ev.data), forbidden) {
+				t.Fatalf("client %d leaked archive content in event: %s", i, ev.data)
+			}
+			var fields map[string]any
+			if err := json.Unmarshal(ev.data, &fields); err != nil {
+				t.Fatalf("decoding event: %v", err)
+			}
+			for _, banned := range []string{"manifest", "index", "archive", "files", "value"} {
+				if _, ok := fields[banned]; ok {
+					t.Fatalf("client %d wanted: metadata-only event without %q\ngot: %s", i, banned, ev.data)
+				}
+			}
+			if len(fields) != 5 ||
+				fields["package_id"] != pkg.PackageID ||
+				fields["version"] != pkg.Version ||
+				fields["digest"] != pkg.Digest ||
+				fields["auto_include"] != pkg.AutoInclude ||
+				fields["updated_at"] == "" {
+				t.Fatalf("client %d wanted: library metadata for %s %s auto_include=%v\ngot: %s",
+					i, pkg.PackageID, pkg.Version, pkg.AutoInclude, ev.data)
+			}
+		}
+	}
+
+	// 1. Add new library package -> rig.library.added
+	archiveSentinel := "archive-payload-sentinel-v1"
+	zipV1 := buildExtensionZip(t, map[string]string{
+		"manifest.json": `{"id":"tfkr/events-demo","name":"Events Demo","version":"1.0.0"}`,
+		"assets/hi.txt": archiveSentinel,
+	})
+	addResp := requestControlAPIBytes(server, http.MethodPost, "/rigs/library", zipV1, map[string]string{"Content-Type": "application/zip"})
+	requireStatus(t, addResp, http.StatusOK)
+	var pkgV1 localstore.LibraryPackage
+	decodeResponse(t, addResp, &pkgV1)
+	assertLibraryEvent(t, readBoth(t, "rig.library.added"), pkgV1, archiveSentinel)
+
+	// 2. Replace library package -> rig.library.updated
+	archiveSentinel2 := "archive-payload-sentinel-v2"
+	zipV2 := buildExtensionZip(t, map[string]string{
+		"manifest.json": `{"id":"tfkr/events-demo","name":"Events Demo","version":"2.0.0"}`,
+		"assets/hi.txt": archiveSentinel2,
+	})
+	replaceResp := requestControlAPIBytes(server, http.MethodPost, "/rigs/library", zipV2, nil)
+	requireStatus(t, replaceResp, http.StatusOK)
+	var pkgV2 localstore.LibraryPackage
+	decodeResponse(t, replaceResp, &pkgV2)
+	assertLibraryEvent(t, readBoth(t, "rig.library.updated"), pkgV2, archiveSentinel2)
+
+	// 3. Auto-include toggle -> rig.library.updated
+	autoResp := requestControlAPI(server, http.MethodPost, "/rigs/library/tfkr/events-demo/auto-include", `{"auto_include":true}`)
+	requireStatus(t, autoResp, http.StatusOK)
+	var autoPkg localstore.LibraryPackage
+	decodeResponse(t, autoResp, &autoPkg)
+	assertLibraryEvent(t, readBoth(t, "rig.library.updated"), autoPkg, "")
+
+	// 4. Secret set (create & update) -> rig.secret.updated without value
+	secretVal := "sk-never-leak-secret-value"
+	secretPut := requestControlAPI(server, http.MethodPut, "/rigs/library/tfkr/events-demo/secrets/API_KEY", fmt.Sprintf(`{"value":%q}`, secretVal))
+	requireStatus(t, secretPut, http.StatusOK)
+	var secretMeta localstore.ExtensionSecretMetadata
+	decodeResponse(t, secretPut, &secretMeta)
+	for i, ev := range readBoth(t, "rig.secret.updated") {
+		if strings.Contains(string(ev.data), secretVal) {
+			t.Fatalf("client %d leaked secret value in event: %s", i, ev.data)
+		}
+		var fields map[string]any
+		if err := json.Unmarshal(ev.data, &fields); err != nil {
+			t.Fatalf("decoding secret event: %v", err)
+		}
+		if _, hasValue := fields["value"]; hasValue {
+			t.Fatalf("client %d wanted: no value field\ngot: %s", i, ev.data)
+		}
+		if len(fields) != 3 || fields["package_id"] != "tfkr/events-demo" || fields["key"] != "API_KEY" || fields["updated_at"] == "" {
+			t.Fatalf("client %d wanted: package_id=tfkr/events-demo key=API_KEY updated_at\ngot: %s", i, ev.data)
+		}
+	}
+
+	// 5. Secret remove -> rig.secret.removed, and repeating returns 404 with no event
+	secretDel := requestControlAPI(server, http.MethodDelete, "/rigs/library/tfkr/events-demo/secrets/API_KEY", "")
+	requireStatus(t, secretDel, http.StatusOK)
+	wantSecretDel := `{"package_id":"tfkr/events-demo","key":"API_KEY"}`
+	for i, ev := range readBoth(t, "rig.secret.removed") {
+		if string(ev.data) != wantSecretDel {
+			t.Fatalf("client %d wanted: %s\ngot: %s", i, wantSecretDel, ev.data)
+		}
+	}
+	assertControlAPIError(t, requestControlAPI(server, http.MethodDelete, "/rigs/library/tfkr/events-demo/secrets/API_KEY", ""), http.StatusNotFound, "not_found")
+	assertNoPendingEvent(t, sub)
+
+	// 6. Library remove -> rig.library.removed, and repeating returns 404 with no event
+	libDel := requestControlAPI(server, http.MethodDelete, "/rigs/library/tfkr/events-demo", "")
+	requireStatus(t, libDel, http.StatusOK)
+	wantLibDel := `{"package_id":"tfkr/events-demo"}`
+	for i, ev := range readBoth(t, "rig.library.removed") {
+		if string(ev.data) != wantLibDel {
+			t.Fatalf("client %d wanted: %s\ngot: %s", i, wantLibDel, ev.data)
+		}
+	}
+	assertControlAPIError(t, requestControlAPI(server, http.MethodDelete, "/rigs/library/tfkr/events-demo", ""), http.StatusNotFound, "not_found")
+	assertControlAPIError(t, requestControlAPI(server, http.MethodPost, "/rigs/library/tfkr/events-demo/auto-include", `{"auto_include":false}`), http.StatusNotFound, "not_found")
+	assertNoPendingEvent(t, sub)
+
+	// 7. Switch to a different project and confirm machine-local library and secret events still reach both clients.
+	otherProject := canonicalProjectPath(t, filepath.Join(configDir, "other-project.marasi"))
+	openResp := requestControlAPI(server, http.MethodPost, "/project/open", projectOpenBody(otherProject))
+	requireStatus(t, openResp, http.StatusOK)
+	// Drain project switch events until project.opened on both readers and sub.
+	drainUntilOpened := func(t *testing.T, r *bufio.Reader) {
+		t.Helper()
+		for {
+			ev := nextHTTPServiceEvent(t, r)
+			if ev.name == "project.opened" {
+				return
+			}
+		}
+	}
+	drainUntilOpened(t, readerA)
+	drainUntilOpened(t, readerB)
+	for nextDocumentEvent(t, sub).name != "project.opened" {
+	}
+
+	// Pause project admission too, proving library & secret events stay independent of the open project.
+	unblock, err := lifecycle.gate.block(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("blocking project gate: %v", err)
+	}
+	defer unblock()
+
+	addResp2 := requestControlAPIBytes(server, http.MethodPost, "/rigs/library", zipV1, nil)
+	requireStatus(t, addResp2, http.StatusOK)
+	var pkgAfterSwitch localstore.LibraryPackage
+	decodeResponse(t, addResp2, &pkgAfterSwitch)
+	assertLibraryEvent(t, readBoth(t, "rig.library.added"), pkgAfterSwitch, archiveSentinel)
+
+	secretPut2 := requestControlAPI(server, http.MethodPut, "/rigs/library/tfkr/events-demo/secrets/TOKEN", `{"value":"top-secret-across-projects"}`)
+	requireStatus(t, secretPut2, http.StatusOK)
+	for i, ev := range readBoth(t, "rig.secret.updated") {
+		if strings.Contains(string(ev.data), "top-secret-across-projects") {
+			t.Fatalf("client %d leaked secret value across projects: %s", i, ev.data)
+		}
+		var fields map[string]any
+		if err := json.Unmarshal(ev.data, &fields); err != nil {
+			t.Fatalf("decoding secret event: %v", err)
+		}
+		if fields["package_id"] != "tfkr/events-demo" || fields["key"] != "TOKEN" {
+			t.Fatalf("client %d wanted: tfkr/events-demo TOKEN\ngot: %s", i, ev.data)
+		}
+	}
 }

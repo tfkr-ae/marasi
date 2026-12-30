@@ -52,13 +52,25 @@ func (repo *Repository) ListClientSettings(client, prefix string) ([]domain.Clie
 // DeleteClientSetting implements the domain.ConfigRepository interface.
 // Deleting a missing key is not an error.
 func (repo *Repository) DeleteClientSetting(client, key string) error {
+	_, err := repo.DeleteClientSettingIfPresent(client, key)
+	return err
+}
+
+// DeleteClientSettingIfPresent removes the setting under client and key and
+// reports whether a row was deleted. Deleting a missing key returns (false, nil).
+func (repo *Repository) DeleteClientSettingIfPresent(client, key string) (bool, error) {
 	if err := domain.ValidateClientSettingAddress(client, key); err != nil {
-		return err
+		return false, err
 	}
-	if _, err := repo.writer.Exec(`DELETE FROM client_setting WHERE client = ? AND key = ?`, client, key); err != nil {
-		return fmt.Errorf("deleting client setting %s/%s: %w", client, key, err)
+	res, err := repo.writer.Exec(`DELETE FROM client_setting WHERE client = ? AND key = ?`, client, key)
+	if err != nil {
+		return false, fmt.Errorf("deleting client setting %s/%s: %w", client, key, err)
 	}
-	return nil
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("reading deleted client setting count %s/%s: %w", client, key, err)
+	}
+	return affected > 0, nil
 }
 
 // GetClientSetting implements the domain.ConfigRepository interface.
