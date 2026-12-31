@@ -352,6 +352,9 @@ func (repo *Repository) InsertRequest(req *domain.ProxyRequest) error {
 		if err := linkPairToSitemap(tx, req.ID, req.Scheme, req.Host, req.Path, sitemapBucket{source: req.Source}); err != nil {
 			return err
 		}
+		if err := countInsertedRequestStatus(tx, req.ID); err != nil {
+			return err
+		}
 		return queueIndex(tx, req.ID)
 	})
 	if err != nil {
@@ -386,7 +389,7 @@ func (repo *Repository) InsertResponse(resp *domain.ProxyResponse) error {
 			  WHERE id = :id`
 	var requeuedMessages bool
 	err := repo.inTx(func(tx *sqlx.Tx) error {
-		node, before, err := sitemapState(tx, resp.ID)
+		node, before, beforeStatus, err := sitemapState(tx, resp.ID)
 		if err != nil {
 			return err
 		}
@@ -395,6 +398,9 @@ func (repo *Repository) InsertResponse(resp *domain.ProxyResponse) error {
 			return err
 		}
 		if err := changedRow(result, domain.ErrPairNotFound); err != nil {
+			return err
+		}
+		if err := updateStatusCodeCount(tx, resp.ID, beforeStatus, dbResponse.StatusCode); err != nil {
 			return err
 		}
 		// Sorted walks started before this write keep the pair with the

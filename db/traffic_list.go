@@ -183,6 +183,11 @@ func pairExclusionCondition(exclusion []string) (string, []any) {
 type trafficMatch struct {
 	conditions []string
 	args       []any
+	// hasQuery means the match has a non-empty AIP-160 query predicate.
+	hasQuery bool
+	// excludedTypes and excludedSources are the normalised exclusions.
+	excludedTypes   []string
+	excludedSources []domain.TrafficSource
 	// sitemap means the match depends on the sitemap job.
 	sitemap bool
 	// source means the match leaves out a source, so it depends on the
@@ -260,7 +265,17 @@ func newPlannedTrafficMatch(scope scopeRef, text string, excluded exclusions, af
 	if err != nil {
 		return trafficMatch{}, err
 	}
-	match := trafficMatch{scope: scope, sitemap: translated.sitemap, source: len(sources) > 0, text: translated.text, walked: translated.walked, provenance: translated.provenance}
+	match := trafficMatch{
+		hasQuery:        translated.where != "",
+		excludedTypes:   types,
+		excludedSources: sources,
+		scope:           scope,
+		sitemap:         translated.sitemap,
+		source:          len(sources) > 0,
+		text:            translated.text,
+		walked:          translated.walked,
+		provenance:      translated.provenance,
+	}
 	if translated.where != "" {
 		match.add(translated.where, translated.args...)
 	}

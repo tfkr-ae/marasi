@@ -57,6 +57,9 @@ func (repo *Repository) DeleteTraffic(sel domain.Selection) (int, error) {
 				return 0, fmt.Errorf("%s: %w", step.what, err)
 			}
 		}
+		if err := uncountDeletedStatusCodes(tx); err != nil {
+			return 0, err
+		}
 		return execCount(tx, "deleting traffic", `DELETE FROM request WHERE id IN (SELECT id FROM temp.deleting)`)
 	})
 }

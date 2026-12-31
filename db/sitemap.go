@@ -181,9 +181,10 @@ func countSourceInSitemap(tx *sqlx.Tx, chain []sitemapEdge, bucket sitemapBucket
 	return nil
 }
 
-// sitemapState reads the pair's sitemap leaf and its current bucket, in tx.
-// The leaf is invalid when the pair is not in the sitemap yet.
-func sitemapState(tx *sqlx.Tx, id uuid.UUID) (sql.NullInt64, sitemapBucket, error) {
+// sitemapState reads the pair's sitemap leaf, its current bucket, and its raw
+// stored status_code, in tx. The leaf is invalid when the pair is not in the
+// sitemap yet.
+func sitemapState(tx *sqlx.Tx, id uuid.UUID) (sql.NullInt64, sitemapBucket, sql.NullInt64, error) {
 	var row struct {
 		Node        sql.NullInt64  `db:"node_id"`
 		ContentType sql.NullString `db:"content_type"`
@@ -194,9 +195,9 @@ func sitemapState(tx *sqlx.Tx, id uuid.UUID) (sql.NullInt64, sitemapBucket, erro
 		FROM request r LEFT JOIN pair_sitemap ps ON ps.request_id = r.id
 		LEFT JOIN pair_source s ON s.request_id = r.id WHERE r.id = ?`, id)
 	if errors.Is(err, sql.ErrNoRows) {
-		return sql.NullInt64{}, sitemapBucket{}, nil
+		return sql.NullInt64{}, sitemapBucket{}, sql.NullInt64{}, nil
 	}
-	return row.Node, bucketOf(row.ContentType, row.StatusCode, domain.TrafficSource(row.Source)), err
+	return row.Node, bucketOf(row.ContentType, row.StatusCode, domain.TrafficSource(row.Source)), row.StatusCode, err
 }
 
 // rebucketInSitemap moves a linked pair from bucket from to bucket to.

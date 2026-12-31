@@ -81,6 +81,96 @@ func TestTrafficRepo_CountTraffic(t *testing.T) {
 			t.Fatalf("\nwanted:\ncount 100000, capped\ngot:\n%d, capped %v", got.Count, got.Capped)
 		}
 	})
+
+	t.Run("should match a full scan for queryless counts with exclusions across captures, edits, deletes, as_of and reopen", func(t *testing.T) {
+		_, repo := fileProject(t)
+		defer func() {
+			if repo != nil {
+				repo.Close()
+			}
+		}()
+
+		defaultHidden := []string{"image/*", "font/*", "text/css"}
+		armoryHidden := []string{"armory"}
+
+		fullScanCount := func(r *Repository, types, sources []string, asOf *uuid.UUID) int {
+			t.Helper()
+			m, err := newTrafficMatch(r.scope(), "", exclusions{types: types, sources: sources})
+			if err != nil {
+				t.Fatalf("newTrafficMatch: %v", err)
+			}
+			if asOf != nil {
+				m.add(`id <= ?`, *asOf)
+			}
+			var n int
+			if err := r.reader.Get(&n, `SELECT count(*) FROM request`+m.where(), m.args...); err != nil {
+				t.Fatalf("full scan count: %v", err)
+			}
+			return n
+		}
+
+		checkAll := func(label string, asOfs ...*uuid.UUID) {
+			t.Helper()
+			for _, types := range [][]string{nil, defaultHidden} {
+				for _, sources := range [][]string{nil, armoryHidden, {"armory", "launchpad"}} {
+					for _, asOf := range asOfs {
+						want := fullScanCount(repo, types, sources, asOf)
+						got, err := repo.CountTraffic(domain.TrafficCountQuery{
+							Exclusion:       types,
+							SourceExclusion: sources,
+							AsOf:            asOf,
+						})
+						if err != nil {
+							t.Fatalf("%s (types=%v sources=%v asOf=%v): %v", label, types, sources, asOf, err)
+						}
+						if got.Count != want {
+							t.Fatalf("%s (types=%v sources=%v asOf=%v):\nwanted:\n%d\ngot:\n%d", label, types, sources, asOf, want, got.Count)
+						}
+						if _, hasSitemap := got.Complete[domain.JobSitemap]; hasSitemap {
+							t.Fatalf("%s: unexpected sitemap completeness key in %v", label, got.Complete)
+						}
+					}
+				}
+			}
+		}
+
+		// Captures across sources and content types, including in-flight (no content type).
+		p1 := captureFrom(t, repo, domain.SourceCaptured, "/api/a", "application/json", 200)
+		p2 := captureFrom(t, repo, domain.SourceCaptured, "/img.png", "image/png", 200)
+		p3 := captureFrom(t, repo, domain.SourceCaptured, "/style.css", "text/css", 200)
+		p4 := captureFrom(t, repo, domain.SourceCaptured, "/font.woff2", "font/woff2", 200)
+		p5 := captureFrom(t, repo, domain.SourceCaptured, "/pending", "", 0)
+		p6 := captureFrom(t, repo, domain.SourceArmory, "/api/armory", "application/json", 200)
+		p7 := captureFrom(t, repo, domain.SourceArmory, "/armory.png", "image/png", 200)
+		p8 := captureFrom(t, repo, domain.SourceLaunchpad, "/api/lp", "text/html", 200)
+		future := uuid.Must(uuid.NewV7())
+		older := uuid.Nil
+		checkAll("after captures", nil, &older, &p3, &p6, &p8, &future)
+
+		// Response edits: move a pair into and out of hidden content types.
+		respond(t, repo, p5, "image/jpeg", 200)
+		respond(t, repo, p2, "application/json", 200)
+		checkAll("after response edits", nil, &p3, &p5, &p8)
+
+		// Bulk delete by IDs and by query.
+		if _, err := repo.DeleteTraffic(idSelection(p1, p6)); err != nil {
+			t.Fatalf("DeleteTraffic by id: %v", err)
+		}
+		if _, err := repo.DeleteTraffic(domain.Selection{Query: &domain.SelectionQuery{Text: `path = "/style.css"`, AsOf: p8}}); err != nil {
+			t.Fatalf("DeleteTraffic by query: %v", err)
+		}
+		checkAll("after deletes", nil, &p4, &p7, &p8)
+
+		// Reopen.
+		repo = reopenProject(t, repo)
+		checkAll("after reopen", nil, &p4, &p8, &future)
+
+		// Fallback path when sitemap job is incomplete (uses idx_request_content_type_id).
+		if _, err := repo.writer.Exec(`UPDATE background_job SET complete = 0 WHERE name = ?`, domain.JobSitemap); err != nil {
+			t.Fatalf("marking sitemap incomplete: %v", err)
+		}
+		checkAll("with sitemap incomplete (covering index fallback)", nil, &p4, &p8)
+	})
 }
 
 // seedBareRequests inserts n in-flight requests in one statement, with ids
