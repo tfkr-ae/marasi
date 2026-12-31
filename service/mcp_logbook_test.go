@@ -52,9 +52,19 @@ func TestMCPTestCaseTools(t *testing.T) {
 			t.Fatalf("\nwanted:\na summary\ngot:\n%+v", item)
 		}
 		item := find(map[string]any{"full": true})
-		if item.Note == nil || *item.Note != "seen" || len(item.Items) != 1 || item.Items[0].ID != pair || item.Artifacts == nil {
-			t.Fatalf("\nwanted:\nthe full record with pair %s\ngot:\n%+v", pair, item)
+		if item.Note == nil || *item.Note != "seen" || len(item.Items) != 1 || item.Items[0].ID != pair || item.Items[0].IDOnly || item.Artifacts == nil {
+			t.Fatalf("\nwanted:\nthe full record with summary for pair %s\ngot:\n%+v", pair, item)
 		}
+		idsItem := find(map[string]any{"full": true, "links": "ids"})
+		if idsItem.Note == nil || *idsItem.Note != "seen" || len(idsItem.Items) != 1 || idsItem.Items[0].ID != pair || !idsItem.Items[0].IDOnly || idsItem.Artifacts == nil {
+			t.Fatalf("\nwanted:\nthe full record with id-only link for pair %s\ngot:\n%+v", pair, idsItem)
+		}
+		summaryItem := find(map[string]any{"full": true, "links": "summaries"})
+		if len(summaryItem.Items) != 1 || summaryItem.Items[0].ID != pair || summaryItem.Items[0].IDOnly {
+			t.Fatalf("\nwanted:\nthe full record with summary for pair %s\ngot:\n%+v", pair, summaryItem)
+		}
+		client.refuse(t, "test_case_list", map[string]any{"links": "ids"}, "bad_request")
+		client.refuse(t, "test_case_list", map[string]any{"full": true, "links": "bogus"}, "invalid_arguments")
 	})
 
 	t.Run("should change only the fields sent", func(t *testing.T) {
@@ -166,9 +176,19 @@ func TestMCPFindingTools(t *testing.T) {
 			t.Fatalf("\nwanted:\na summary\ngot:\n%+v", item)
 		}
 		item := find(map[string]any{"full": true})
-		if item.WriteUp == nil || *item.WriteUp != "seen" || len(item.Items) != 1 || item.Items[0].ID != pair || item.Artifacts == nil {
-			t.Fatalf("\nwanted:\nthe full record with pair %s\ngot:\n%+v", pair, item)
+		if item.WriteUp == nil || *item.WriteUp != "seen" || len(item.Items) != 1 || item.Items[0].ID != pair || item.Items[0].IDOnly || item.Artifacts == nil {
+			t.Fatalf("\nwanted:\nthe full record with summary for pair %s\ngot:\n%+v", pair, item)
 		}
+		idsItem := find(map[string]any{"full": true, "links": "ids"})
+		if idsItem.WriteUp == nil || *idsItem.WriteUp != "seen" || len(idsItem.Items) != 1 || idsItem.Items[0].ID != pair || !idsItem.Items[0].IDOnly || idsItem.Artifacts == nil {
+			t.Fatalf("\nwanted:\nthe full record with id-only link for pair %s\ngot:\n%+v", pair, idsItem)
+		}
+		summaryItem := find(map[string]any{"full": true, "links": "summaries"})
+		if len(summaryItem.Items) != 1 || summaryItem.Items[0].ID != pair || summaryItem.Items[0].IDOnly {
+			t.Fatalf("\nwanted:\nthe full record with summary for pair %s\ngot:\n%+v", pair, summaryItem)
+		}
+		client.refuse(t, "finding_list", map[string]any{"links": "ids"}, "bad_request")
+		client.refuse(t, "finding_list", map[string]any{"full": true, "links": "bogus"}, "invalid_arguments")
 	})
 
 	t.Run("should keep, change or unlink the test case of a finding", func(t *testing.T) {

@@ -25,6 +25,7 @@ var testCaseUpdateNote string
 var testCaseLinkRequest string
 var testCaseUnlinkRequest string
 var testCaseListFull bool
+var testCaseListLinks string
 
 type testCaseRequest struct {
 	Title       *string   `json:"title,omitempty"`
@@ -49,6 +50,7 @@ func init() {
 	testCaseUpdateCmd.Flags().StringSliceVar(&testCaseUpdateTags, "tag", nil, "Tag. Repeat the flag to set more than one")
 	testCaseUpdateCmd.Flags().StringVar(&testCaseUpdateNote, "note", "", "Test case note")
 	testCaseListCmd.Flags().BoolVar(&testCaseListFull, "full", false, "Return every test case as test-case get does, with its linked traffic and artifacts")
+	testCaseListCmd.Flags().StringVar(&testCaseListLinks, "links", "", "With --full, how linked pairs appear: summaries (default) or ids (pair UUIDs only, oldest first)")
 	testCaseLinkCmd.Flags().StringVar(&testCaseLinkRequest, "request", "", "UUID of the request/response pair")
 	testCaseLinkCmd.MarkFlagRequired("request")
 	testCaseUnlinkCmd.Flags().StringVar(&testCaseUnlinkRequest, "request", "", "UUID of the request/response pair")
@@ -102,11 +104,35 @@ var testCaseListCmd = &cobra.Command{
 	Short: "List test cases newest-first",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
-		if testCaseListFull {
-			return runTestCaseCommand(cmd, http.MethodGet, "/test-case?full=1", "listing test cases", "list-full", nil)
+		path, err := logbookListPath("/test-case", testCaseListFull, cmd.Flags().Changed("links"), testCaseListLinks)
+		if err != nil {
+			return err
 		}
-		return runTestCaseCommand(cmd, http.MethodGet, "/test-case", "listing test cases", "list", nil)
+		if testCaseListFull {
+			return runTestCaseCommand(cmd, http.MethodGet, path, "listing test cases", "list-full", nil)
+		}
+		return runTestCaseCommand(cmd, http.MethodGet, path, "listing test cases", "list", nil)
 	},
+}
+
+func logbookListPath(base string, full, linksChanged bool, links string) (string, error) {
+	if !linksChanged {
+		if full {
+			return base + "?full=1", nil
+		}
+		return base, nil
+	}
+	if !full {
+		return "", errors.New("--links requires --full")
+	}
+	switch links {
+	case "summaries":
+		return base + "?full=1&links=summaries", nil
+	case "ids":
+		return base + "?full=1&links=ids", nil
+	default:
+		return "", fmt.Errorf("invalid --links value %q: must be summaries or ids", links)
+	}
 }
 
 var testCaseGetCmd = &cobra.Command{

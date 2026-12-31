@@ -239,4 +239,7 @@ func walkSchema(schema *jsonschema.Schema, visit func(*jsonschema.Schema)) {
 	}
 	walkSchema(schema.Items, visit)
 	walkSchema(schema.AdditionalProperties, visit)
+	for _, branch := range schema.AnyOf {
+		walkSchema(branch, visit)
+	}
 }

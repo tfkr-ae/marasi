@@ -29,6 +29,7 @@ var findingUpdateClearTestCase bool
 var findingLinkRequest string
 var findingUnlinkRequest string
 var findingListFull bool
+var findingListLinks string
 
 type findingRequest struct {
 	Title         *string  `json:"title,omitempty"`
@@ -60,6 +61,7 @@ func init() {
 	findingUpdateCmd.Flags().StringVar(&findingUpdateTestCase, "test-case", "", "Related test case UUID. Do not set this with --clear-test-case")
 	findingUpdateCmd.Flags().BoolVar(&findingUpdateClearTestCase, "clear-test-case", false, "Clear the related test case. Do not set this with --test-case")
 	findingListCmd.Flags().BoolVar(&findingListFull, "full", false, "Return every finding as finding get does, with its linked traffic, artifacts, and retests")
+	findingListCmd.Flags().StringVar(&findingListLinks, "links", "", "With --full, how linked pairs appear: summaries (default) or ids (pair UUIDs only, oldest first)")
 	findingLinkCmd.Flags().StringVar(&findingLinkRequest, "request", "", "UUID of the request/response pair")
 	findingLinkCmd.MarkFlagRequired("request")
 	findingUnlinkCmd.Flags().StringVar(&findingUnlinkRequest, "request", "", "UUID of the request/response pair")
@@ -92,10 +94,14 @@ var findingListCmd = &cobra.Command{
 	Short: "List findings newest-first",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
-		if findingListFull {
-			return runFindingCommand(cmd, http.MethodGet, "/finding?full=1", "listing findings", "list-full", nil)
+		path, err := logbookListPath("/finding", findingListFull, cmd.Flags().Changed("links"), findingListLinks)
+		if err != nil {
+			return err
 		}
-		return runFindingCommand(cmd, http.MethodGet, "/finding", "listing findings", "list", nil)
+		if findingListFull {
+			return runFindingCommand(cmd, http.MethodGet, path, "listing findings", "list-full", nil)
+		}
+		return runFindingCommand(cmd, http.MethodGet, path, "listing findings", "list", nil)
 	},
 }
 

@@ -77,6 +77,99 @@ func TestReportingRepo_LinkedTrafficSummaries(t *testing.T) {
 	}
 }
 
+func TestReportingRepo_ListLinkedRequestIDsMatchesSummaryOrder(t *testing.T) {
+	t.Parallel()
+	repo := setupTestDB(t)
+
+	tcLinked := uuid.MustParse("01938032-1b17-7243-b035-e6a9f4645904")
+	tcEmpty := uuid.MustParse("01938032-1b17-7243-b035-e6a9f4645905")
+	fLinked := uuid.MustParse("01938032-1b17-7243-b035-e6a9f4645906")
+	fEmpty := uuid.MustParse("01938032-1b17-7243-b035-e6a9f4645907")
+	if err := repo.SaveTestCase(&domain.TestCase{ID: tcLinked, Title: "Linked TC"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SaveTestCase(&domain.TestCase{ID: tcEmpty, Title: "Empty TC"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SaveFinding(&domain.Finding{ID: fLinked, Title: "Linked Finding"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SaveFinding(&domain.Finding{ID: fEmpty, Title: "Empty Finding"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Include equal timestamps to prove the (requested_at ASC, id ASC) tie-breaker
+	// matches ListTestCaseRequests / ListFindingRequests.
+	t0 := time.Date(2026, 9, 16, 10, 0, 0, 0, time.UTC)
+	t1 := time.Date(2026, 9, 16, 10, 0, 1, 0, time.UTC)
+	tieLow := uuid.MustParse("0193802f-f0e7-73d9-a764-06d21e367801")
+	tieHigh := uuid.MustParse("0193802f-f0e7-73d9-a764-06d21e367809")
+	newest := uuid.MustParse("0193802f-f0e7-73d9-a764-06d21e367800")
+
+	for _, req := range []*domain.ProxyRequest{
+		{ID: newest, Scheme: "https", Method: "GET", Host: "example.com", Path: "/newest", Raw: []byte("GET /newest HTTP/1.1\r\n\r\n"), Metadata: map[string]any{}, RequestedAt: t1},
+		{ID: tieHigh, Scheme: "https", Method: "GET", Host: "example.com", Path: "/tie-high", Raw: []byte("GET /tie-high HTTP/1.1\r\n\r\n"), Metadata: map[string]any{}, RequestedAt: t0},
+		{ID: tieLow, Scheme: "https", Method: "GET", Host: "example.com", Path: "/tie-low", Raw: []byte("GET /tie-low HTTP/1.1\r\n\r\n"), Metadata: map[string]any{}, RequestedAt: t0},
+	} {
+		if err := repo.InsertRequest(req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, reqID := range []uuid.UUID{newest, tieHigh, tieLow} {
+		if err := repo.LinkRequestToTestCase(tcLinked, reqID); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.LinkRequestToFinding(fLinked, reqID); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	wantOrder := []uuid.UUID{tieLow, tieHigh, newest}
+	summaryIDs := func(summaries []*domain.RequestResponseSummary) []uuid.UUID {
+		ids := make([]uuid.UUID, len(summaries))
+		for i, s := range summaries {
+			ids[i] = s.ID
+		}
+		return ids
+	}
+
+	tcSummaries, err := repo.ListTestCaseRequests()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tcIDs, err := repo.ListTestCaseRequestIDs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(tcIDs[tcLinked], wantOrder) {
+		t.Fatalf("test case request ids\nwanted:\n%v\ngot:\n%v", wantOrder, tcIDs[tcLinked])
+	}
+	if !reflect.DeepEqual(tcIDs[tcLinked], summaryIDs(tcSummaries[tcLinked])) {
+		t.Fatalf("test case ids order %v differs from summary order %v", tcIDs[tcLinked], summaryIDs(tcSummaries[tcLinked]))
+	}
+	if len(tcIDs[tcEmpty]) != 0 {
+		t.Fatalf("wanted no ids for empty test case, got %v", tcIDs[tcEmpty])
+	}
+
+	fSummaries, err := repo.ListFindingRequests()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fIDs, err := repo.ListFindingRequestIDs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(fIDs[fLinked], wantOrder) {
+		t.Fatalf("finding request ids\nwanted:\n%v\ngot:\n%v", wantOrder, fIDs[fLinked])
+	}
+	if !reflect.DeepEqual(fIDs[fLinked], summaryIDs(fSummaries[fLinked])) {
+		t.Fatalf("finding ids order %v differs from summary order %v", fIDs[fLinked], summaryIDs(fSummaries[fLinked]))
+	}
+	if len(fIDs[fEmpty]) != 0 {
+		t.Fatalf("wanted no ids for empty finding, got %v", fIDs[fEmpty])
+	}
+}
+
 func TestReportingRepo_SaveTestCase(t *testing.T) {
 	t.Parallel()
 	t.Run("should insert a new test case with the correct fields", func(t *testing.T) {

@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"strconv"
 	"time"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/domain"
@@ -55,28 +57,90 @@ type testCaseFullList struct {
 	Items []testCaseDetail `json:"items"`
 }
 
+type testCaseIDLinksDetail struct {
+	testCaseResponse
+	Items     []uuid.UUID        `json:"items"`
+	Artifacts []artifactResponse `json:"artifacts"`
+}
+
+// testCaseIDLinksList is the body of GET /test-case?full=1&links=ids.
+type testCaseIDLinksList struct {
+	Items []testCaseIDLinksDetail `json:"items"`
+}
+
 // testCaseDeletedResponse is the body of DELETE /test-case/{id}.
 type testCaseDeletedResponse struct {
 	ID uuid.UUID `json:"id"`
 }
 
+type logbookListLinks string
+
+const (
+	logbookLinksSummaries logbookListLinks = "summaries"
+	logbookLinksIDs       logbookListLinks = "ids"
+)
+
+var _ = typeSchema[logbookListLinks](enumSchema(logbookLinksSummaries, logbookLinksIDs))
+
+// linkedTrafficItem is one element of items in test_case_list and finding_list:
+// a trafficSummary by default, or a pair UUID string when links is "ids".
+type linkedTrafficItem struct {
+	trafficSummary
+	IDOnly bool
+}
+
+// UnmarshalJSON decodes either a traffic summary object or a bare pair UUID
+// string.
+func (item *linkedTrafficItem) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) > 0 && trimmed[0] == '"' {
+		var id uuid.UUID
+		if err := json.Unmarshal(trimmed, &id); err != nil {
+			return err
+		}
+		*item = linkedTrafficItem{trafficSummary: trafficSummary{ID: id}, IDOnly: true}
+		return nil
+	}
+	var summary trafficSummary
+	if err := json.Unmarshal(trimmed, &summary); err != nil {
+		return err
+	}
+	*item = linkedTrafficItem{trafficSummary: summary}
+	return nil
+}
+
+func init() {
+	summary, err := schemaFor(reflect.TypeFor[trafficSummary]())
+	if err != nil {
+		panic(err)
+	}
+	typeSchema[linkedTrafficItem](&jsonschema.Schema{
+		Description: "a linked traffic summary, or its pair UUID when links is ids",
+		AnyOf: []*jsonschema.Schema{
+			summary,
+			{Type: "string", Format: "uuid"},
+		},
+	})
+}
+
 // testCaseListOutput is the output of test_case_list: a testCaseList, or a
-// testCaseFullList with full.
+// testCaseFullList / testCaseIDLinksList with full.
 type testCaseListOutput struct {
 	Items []testCaseListItem `json:"items"`
 }
 
 type testCaseListItem struct {
 	testCaseSummary
-	Description *string            `json:"description,omitempty" jsonschema:"only with full"`
-	Note        *string            `json:"note,omitempty" jsonschema:"only with full"`
-	Items       []trafficSummary   `json:"items,omitempty" jsonschema:"the linked pairs, oldest first; only with full"`
-	Artifacts   []artifactResponse `json:"artifacts,omitempty" jsonschema:"only with full"`
+	Description *string             `json:"description,omitempty" jsonschema:"only with full"`
+	Note        *string             `json:"note,omitempty" jsonschema:"only with full"`
+	Items       []linkedTrafficItem `json:"items,omitempty" jsonschema:"the linked pairs, oldest first (traffic summaries by default, or pair UUIDs when links is ids); only with full"`
+	Artifacts   []artifactResponse  `json:"artifacts,omitempty" jsonschema:"only with full"`
 }
 
 // testCaseListInput is the query of GET /test-case.
 type testCaseListInput struct {
-	Full bool `json:"full,omitempty" jsonschema:"return every test case as test_case_get does, with its description, note, linked pairs and artifacts"`
+	Full  bool             `json:"full,omitempty" jsonschema:"return every test case as test_case_get does, with its description, note, linked pairs and artifacts"`
+	Links logbookListLinks `json:"links,omitempty" jsonschema:"how linked pairs appear when full is true: summaries (default) or ids (pair UUIDs only, oldest first)"`
 	optionalProjectToken
 }
 
@@ -85,7 +149,8 @@ var _ = declareTool(routeTool[testCaseListInput, testCaseListOutput](toolSpec{
 	route:  "GET /test-case",
 	effect: toolReads,
 	description: `List test cases, the Logbook's records of what was tested in the open project, newest first. ` +
-		`Each has its title, category and tags; pass full to get the notes, linked pairs and artifacts of all of them in one call. ` +
+		`Each has its title, category and tags; pass full to get the notes, linked pairs and artifacts of all of them in one call, ` +
+		`and links="ids" with full to get only linked pair UUIDs instead of traffic summaries. ` +
 		`Check it before you test something, to see whether it was done already. Vulnerabilities are findings: see finding_list.`,
 }))
 
@@ -213,7 +278,7 @@ func addTestCaseRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
-		full, ok := parseFullListQuery(r)
+		query, ok := parseLogbookListQuery(r)
 		if !ok {
 			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
 			return
@@ -223,7 +288,20 @@ func addTestCaseRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcast
 			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
-		if full {
+		if query.full {
+			if query.links == logbookLinksIDs {
+				memberIDs, err := repo.ListTestCaseRequestIDs()
+				if err != nil {
+					writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+					return
+				}
+				items := make([]testCaseIDLinksDetail, 0, len(testCases))
+				for _, testCase := range testCases {
+					items = append(items, testCaseIDLinksDetailFromDomain(testCase, memberIDs[testCase.ID]))
+				}
+				writeJSON(w, r, http.StatusOK, testCaseIDLinksList{Items: items})
+				return
+			}
 			members, err := repo.ListTestCaseRequests()
 			if err != nil {
 				writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
@@ -534,6 +612,25 @@ func testCaseDetailFromDomain(testCase *domain.TestCase, members []*domain.Reque
 	}
 }
 
+// testCaseIDLinksDetailFromDomain is each item of GET /test-case?full=1&links=ids.
+// memberIDs is the test case's linked traffic ids, oldest-first.
+func testCaseIDLinksDetailFromDomain(testCase *domain.TestCase, memberIDs []uuid.UUID) testCaseIDLinksDetail {
+	return testCaseIDLinksDetail{
+		testCaseResponse: testCaseResponseFromDomain(testCase),
+		Items:            requestIDsOrEmpty(memberIDs),
+		Artifacts:        artifactResponses(testCase.Artifacts, &testCase.ID, nil),
+	}
+}
+
+// requestIDsOrEmpty returns ids, or an empty non-nil slice so a record without
+// linked traffic encodes "items":[].
+func requestIDsOrEmpty(ids []uuid.UUID) []uuid.UUID {
+	if ids == nil {
+		return []uuid.UUID{}
+	}
+	return ids
+}
+
 // trafficSummariesFromDomain converts linked traffic, never returning nil, so
 // a record without traffic encodes "items":[].
 func trafficSummariesFromDomain(members []*domain.RequestResponseSummary) []trafficSummary {
@@ -544,14 +641,42 @@ func trafficSummariesFromDomain(members []*domain.RequestResponseSummary) []traf
 	return items
 }
 
-// parseFullListQuery reads the full query parameter of GET /finding and GET
-// /test-case. Absent means the summary list; otherwise it must parse as a
-// bool.
-func parseFullListQuery(r *http.Request) (full, ok bool) {
-	raw := r.URL.Query().Get("full")
-	if raw == "" {
-		return false, true
+type logbookListQuery struct {
+	full  bool
+	links logbookListLinks
+}
+
+// parseLogbookListQuery reads the full and links query parameters of GET
+// /finding and GET /test-case. Absent full means the summary list; otherwise
+// it must parse as a bool. links is accepted only when full is true, and must
+// be "summaries" (the default) or "ids".
+func parseLogbookListQuery(r *http.Request) (logbookListQuery, bool) {
+	query := r.URL.Query()
+	parsed := logbookListQuery{links: logbookLinksSummaries}
+	if values, present := query["full"]; present {
+		if len(values) != 1 {
+			return logbookListQuery{}, false
+		}
+		if values[0] != "" {
+			full, err := strconv.ParseBool(values[0])
+			if err != nil {
+				return logbookListQuery{}, false
+			}
+			parsed.full = full
+		}
 	}
-	full, err := strconv.ParseBool(raw)
-	return full, err == nil
+	if values, present := query["links"]; present {
+		if !parsed.full || len(values) != 1 {
+			return logbookListQuery{}, false
+		}
+		switch logbookListLinks(values[0]) {
+		case logbookLinksSummaries:
+			parsed.links = logbookLinksSummaries
+		case logbookLinksIDs:
+			parsed.links = logbookLinksIDs
+		default:
+			return logbookListQuery{}, false
+		}
+	}
+	return parsed, true
 }
