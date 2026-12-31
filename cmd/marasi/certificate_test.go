@@ -227,8 +227,8 @@ func TestCertificateCommandLifecycle(t *testing.T) {
 	if err := eventsCommand.Wait(); err != nil {
 		t.Fatalf("waiting for events command after service stop: %v", err)
 	}
-	if eventsOutput.Len() != 0 {
-		t.Fatalf("CA certificate reads emitted events: %s", eventsOutput.String())
+	if got := strings.TrimSpace(eventsOutput.String()); !strings.HasPrefix(got, "stream.connected ") || !strings.HasSuffix(got, " {}") || strings.Contains(got, "\n") {
+		t.Fatalf("CA certificate reads emitted events besides stream.connected: %q", eventsOutput.String())
 	}
 
 	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "certificate", "get")

@@ -406,7 +406,7 @@ A named live notification emitted by a service instance at the moment something 
 _Avoid_: Stream, message, log.
 
 **Event id**:
-The opaque value a service instance gives each event it publishes, the same for every subscriber, written as the event's SSE `id:`. A client keeps the last one it saw and passes it back to resume the stream. It is the run ID and a sequence number, but clients compare it only for equality.
+The opaque value a service instance gives each event it publishes, the same for every subscriber, written as the event's SSE `id:`. A fresh stream starts with `stream.connected` carrying the current event id, so a client that drops before any event arrives still has one to pass back and resume the stream. It is the run ID and a sequence number, but clients compare it only for equality.
 _Avoid_: event number, sequence, cursor. The MCP tool that returns the current one is `events_cursor`, and the text for MCP agents calls it a cursor; other prose and code still say event id.
 
 **Replay buffer**:

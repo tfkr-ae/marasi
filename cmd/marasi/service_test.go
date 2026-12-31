@@ -2922,6 +2922,11 @@ func connectInstanceEvents(t *testing.T, socketPath string) (*http.Response, *bu
 		client.Close()
 		t.Fatalf("\nwanted:\n%s\ngot:\n%s", ": connected\\n\\n", got)
 	}
+	if name, data := readControlEvent(t, reader); name != "stream.connected" || data != "{}" {
+		response.Body.Close()
+		client.Close()
+		t.Fatalf("\nwanted:\nstream.connected {}\ngot:\n%s %s", name, data)
+	}
 	return response, reader, func() {
 		response.Body.Close()
 		client.Close()

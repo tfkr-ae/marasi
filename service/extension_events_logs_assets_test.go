@@ -39,6 +39,9 @@ func TestExtensionLiveEvents_ReplayIsolationBackpressureAndRateLimits(t *testing
 
 		liveResp, liveReader := connectResumedStream(t, httpServer.URL, "", "")
 		defer liveResp.Body.Close()
+		if frame := readStreamFrame(t, liveReader); frame.name != "stream.connected" || frame.id != eventID(server.RunID(), 3) {
+			t.Fatalf("\nwanted:\nstream.connected at seq 3\ngot:\n%+v", frame)
+		}
 
 		extID := uuid.New()
 		server.events.publishExtensionLive(extID, "rig.event", extensionEvent{

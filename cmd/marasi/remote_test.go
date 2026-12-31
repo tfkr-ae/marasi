@@ -246,29 +246,31 @@ func TestRemoteSelection(t *testing.T) {
 			}
 		}()
 
-		// The JSON stream prints nothing on connect, so create launchpads
-		// until one created after the subscription arrives.
-		deadline := time.After(10 * time.Second)
-		for {
-			if _, stderr, err := instance.remote("launchpad", "create", "--name", "remote", "--json"); err != nil {
-				t.Fatalf("creating launchpad: %v\n%s", err, stderr)
+		// Wait for the initial stream.connected event before creating a launchpad.
+		select {
+		case line := <-lines:
+			if !strings.HasPrefix(line, `{"event":"stream.connected","id":"`) || !strings.HasSuffix(line, `","data":{}}`+"\n") {
+				t.Fatalf("\nwanted:\nstream.connected\ngot:\n%s", line)
 			}
-			select {
-			case line := <-lines:
-				if !strings.HasPrefix(line, `{"event":"launchpad.created"`) {
-					t.Fatalf("\nwanted:\nlaunchpad.created\ngot:\n%s", line)
-				}
-				if err := command.Process.Signal(os.Interrupt); err != nil {
-					t.Fatal(err)
-				}
-				if err := command.Wait(); err != nil || stderr.String() != "" {
-					t.Fatalf("\nwanted:\nexit 0 and empty stderr\ngot:\n%v %q", err, stderr.String())
-				}
-				return
-			case <-time.After(100 * time.Millisecond):
-			case <-deadline:
-				t.Fatal("events over --remote printed no event")
+		case <-time.After(10 * time.Second):
+			t.Fatal("events over --remote did not emit stream.connected")
+		}
+		if _, stderr, err := instance.remote("launchpad", "create", "--name", "remote", "--json"); err != nil {
+			t.Fatalf("creating launchpad: %v\n%s", err, stderr)
+		}
+		select {
+		case line := <-lines:
+			if !strings.HasPrefix(line, `{"event":"launchpad.created"`) {
+				t.Fatalf("\nwanted:\nlaunchpad.created\ngot:\n%s", line)
 			}
+			if err := command.Process.Signal(os.Interrupt); err != nil {
+				t.Fatal(err)
+			}
+			if err := command.Wait(); err != nil || stderr.String() != "" {
+				t.Fatalf("\nwanted:\nexit 0 and empty stderr\ngot:\n%v %q", err, stderr.String())
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("events over --remote printed no launchpad.created event")
 		}
 	})
 }

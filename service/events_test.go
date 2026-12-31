@@ -587,6 +587,11 @@ func connectEventStream(t *testing.T, url string) (*http.Response, *bufio.Reader
 		response.Body.Close()
 		t.Fatalf("\nwanted:\n%s\ngot:\n%s", ": connected\\n\\n", got)
 	}
+	id, frame := readEventFrameWithID(t, reader)
+	if !strings.HasPrefix(id, processRunID+".") || frame != "event: stream.connected\ndata: {}\n\n" {
+		response.Body.Close()
+		t.Fatalf("\nwanted:\nstream.connected with an id from run %s\ngot:\nid %q frame %q", processRunID, id, frame)
+	}
 	return response, reader
 }
 

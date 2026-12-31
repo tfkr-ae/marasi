@@ -18,9 +18,9 @@ const (
 // eventType is the name of an event that events_wait can wait for.
 type eventType string
 
-// eventTypes are the events the instance publishes, except stream.reset and
-// stream.dropped, which concern one stream. TestEventTypes keeps the list
-// complete.
+// eventTypes are the events the instance publishes, except stream.connected,
+// stream.reset and stream.dropped, which concern one stream. TestEventTypes
+// keeps the list complete.
 var eventTypes = []eventType{
 	"armory.failed_attempt.created",
 	"armory.run.created", "armory.run.deleted", "armory.run.updated",
@@ -188,7 +188,7 @@ func (b *eventBroadcaster) waitOnce(ctx context.Context, result *eventsWaitResul
 	subscriber, resume := b.resume(result.After)
 	defer b.unsubscribe(subscriber)
 	if resume.reset != "" {
-		result.Reset, result.After = resume.reset, b.formatID(resume.resetSeq)
+		result.Reset, result.After = resume.reset, b.formatID(resume.seq)
 		return false, nil
 	}
 	add := func(event serviceEvent) {

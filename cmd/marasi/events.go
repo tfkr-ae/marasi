@@ -27,7 +27,10 @@ var eventsLastEventID string
 var eventsCmd = &cobra.Command{
 	Use:   "events",
 	Short: "Subscribe to service instance events",
-	Args:  cobra.NoArgs,
+	Long: "Subscribe to service instance events.\n\n" +
+		"Human mode writes : connected to stderr and prints each named event as \"name id data\" on stdout, with - when an event has no id. With --json, stdout is NDJSON {\"event\",\"id\",\"data\"} (without \"id\" when absent) and stderr has no : connected line.\n\n" +
+		"A fresh subscription (without --last-event-id) starts with stream.connected carrying the current event id so a disconnect during a quiet spell can still resume. A --last-event-id that cannot be resumed from starts with stream.reset (reason expired, restarted or invalid) carrying the current event id. A subscriber that falls behind receives stream.dropped without an id before the stream closes.",
+	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		streamConnected = false
 		ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
