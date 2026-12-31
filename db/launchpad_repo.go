@@ -200,7 +200,7 @@ func (repo *Repository) GetLaunchpadRequestsContext(ctx context.Context, id uuid
 			for i, dbReq := range dbRequests {
 				pageRows[i] = provenancePageRow{
 					id:       dbReq.ID,
-					metadata: map[string]any(dbReq.Metadata),
+					metadata: dbReq.derivedMetadata(),
 				}
 			}
 			matchedByID, err = computeMatchedIn(ctx, tx, matching.provenance, pageRows, jobs)

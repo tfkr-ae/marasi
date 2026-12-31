@@ -87,6 +87,10 @@ func (t *queryTranslator) regex(e *expr.Expr, args []*expr.Expr) (string, error)
 			return "", err
 		}
 		t.recordMetadataProbe(metadataProbe{kind: metadataProbeRegex, path: slices.Clone(path), value: pattern})
+		// has_note is derived as integer 1 when present, never a JSON string.
+		if path[0] == "has_note" {
+			return "0", nil
+		}
 		// Only a JSON string matches. CASE settles the type first, because
 		// json_extract gives a number its value and an object its JSON text,
 		// either of which a pattern could match.

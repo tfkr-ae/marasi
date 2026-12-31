@@ -1089,21 +1089,22 @@ func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 			writeRepositoryError(w, r, err)
 			return
 		}
-		_, noteErr := repo.GetNote(id)
+		note, noteErr := repo.GetNote(id)
 		if noteErr != nil && !errors.Is(noteErr, sql.ErrNoRows) {
 			writeJSON(w, r, http.StatusInternalServerError, map[string]string{"error": "internal_server_error"})
 			return
 		}
-		stored := overlayMetadata(body, noteErr == nil)
+		stored := stripManagedMetadata(body)
 		if err := repo.UpdateMetadata(stored, id); err != nil {
 			writeJSON(w, r, http.StatusInternalServerError, map[string]string{"error": "internal_server_error"})
 			return
 		}
+		wire := overlayMetadata(stored, noteErr == nil && note != "")
 		events.publish("metadata.updated", struct {
 			ID       uuid.UUID      `json:"id"`
 			Metadata map[string]any `json:"metadata"`
-		}{ID: id, Metadata: stored})
-		writeJSON(w, r, http.StatusOK, stored)
+		}{ID: id, Metadata: wire})
+		writeJSON(w, r, http.StatusOK, wire)
 	})
 }
 
@@ -1343,20 +1344,28 @@ func (p pairParts) apply(detail trafficDetail) trafficDetail {
 	return detail
 }
 
-// overlayMetadata replaces client-owned keys and sets has_note from the notes
-// table (docs/adr/2026-10-06-metadata-replace-with-overlay.md).
-func overlayMetadata(client map[string]any, hasNote bool) map[string]any {
-	stored := make(map[string]any, len(client)+1)
+// stripManagedMetadata returns a copy of client with Marasi-managed keys
+// removed so they are never persisted into request.metadata.
+func stripManagedMetadata(client map[string]any) map[string]any {
+	stored := make(map[string]any, len(client))
 	for key, value := range client {
 		if key == "has_note" {
 			continue
 		}
 		stored[key] = value
 	}
-	if hasNote {
-		stored["has_note"] = true
-	}
 	return stored
+}
+
+// overlayMetadata returns the wire metadata document for a pair: client-owned
+// keys plus has_note derived from the notes table
+// (docs/adr/2026-10-06-metadata-replace-with-overlay.md).
+func overlayMetadata(client map[string]any, hasNote bool) map[string]any {
+	wire := stripManagedMetadata(client)
+	if hasNote {
+		wire["has_note"] = float64(1)
+	}
+	return wire
 }
 
 // nonNilMetadata returns metadata, or an empty map when it is nil so JSON

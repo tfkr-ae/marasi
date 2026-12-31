@@ -91,15 +91,31 @@ func TestTrafficMetadataControlAPI(t *testing.T) {
 		defer server.events.unsubscribe(subscriber)
 
 		response := requestControlAPI(server, http.MethodPut, "/traffic/"+id.String()+"/metadata", `{"highlight":"red","has_note":false}`)
-		want := `{"has_note":true,"highlight":"red"}` + "\n"
+		want := `{"has_note":1,"highlight":"red"}` + "\n"
 		assertControlAPIResponse(t, response, http.StatusOK, want)
-		if want := map[string]any{"highlight": "red", "has_note": true}; !reflect.DeepEqual(repo.row.Metadata, want) {
+		if want := map[string]any{"highlight": "red"}; !reflect.DeepEqual(repo.row.Metadata, want) {
 			t.Fatalf("\nwanted:\n%v\ngot:\n%v", want, repo.row.Metadata)
 		}
 		event := <-subscriber.events
-		wantEvent := `{"id":"0193802f-f0e7-73d9-a764-06d21e367809","metadata":{"has_note":true,"highlight":"red"}}`
+		wantEvent := `{"id":"0193802f-f0e7-73d9-a764-06d21e367809","metadata":{"has_note":1,"highlight":"red"}}`
 		if event.name != "metadata.updated" || string(event.data) != wantEvent {
 			t.Fatalf("\nwanted:\nmetadata.updated %s\ngot:\n%s %s", wantEvent, event.name, event.data)
+		}
+	})
+
+	t.Run("should omit has_note when the note row is empty", func(t *testing.T) {
+		repo := &stubTrafficRepository{
+			row: &domain.RequestResponseRow{
+				Request:  domain.ProxyRequest{ID: id},
+				Metadata: map[string]any{},
+			},
+			notes: map[uuid.UUID]string{id: ""},
+		}
+		server := newTestServer(&marasi.Proxy{TrafficRepo: repo}, func() {})
+		response := requestControlAPI(server, http.MethodPut, "/traffic/"+id.String()+"/metadata", `{"highlight":"red","has_note":true}`)
+		assertControlAPIResponse(t, response, http.StatusOK, `{"highlight":"red"}`+"\n")
+		if want := map[string]any{"highlight": "red"}; !reflect.DeepEqual(repo.row.Metadata, want) {
+			t.Fatalf("\nwanted:\n%v\ngot:\n%v", want, repo.row.Metadata)
 		}
 	})
 

@@ -286,7 +286,7 @@ func (repo *Repository) CancelInterruptedArmoryRuns() error {
 func (repo *Repository) ListArmoryRunTraffic(runID uuid.UUID, cursor *uuid.UUID, limit int) ([]*domain.RequestResponseSummary, *uuid.UUID, bool, error) {
 	query := `SELECT ` + trafficSummaryColumns + `
 		FROM armory_entry
-		JOIN request ON request.id = armory_entry.request_id` + highlightJoin + numberJoin + indexCutJoin + `
+		JOIN request ON request.id = armory_entry.request_id` + highlightJoin + numberJoin + indexCutJoin + noteJoin + `
 		WHERE armory_entry.run_id = ?`
 	args := []any{runID}
 	if cursor != nil {

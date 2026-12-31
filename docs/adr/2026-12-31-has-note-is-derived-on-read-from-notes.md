@@ -1,0 +1,10 @@
+# `has_note` is derived on read from the `notes` table, not stored in `request.metadata`
+
+`metadata.has_note` is no longer maintained in `request.metadata` by SQLite triggers (`note_inserted`, `note_updated`, `note_deleted` are dropped in migration `00056`). Instead, every read path derives `metadata.has_note` from the `notes` table (`1` when a non-empty note exists, omitted otherwise), metadata write paths strip `"has_note"` before persisting, `"has_note"` stays reserved in bulk metadata writes, and queries on `metadata.has_note` translate against `notes`.
+
+Mutating `request.metadata` on every note change forced SQLite to rewrite full `request` rows (~52 KB/row including raw bodies) and churn ~1.6 GB of WAL across 100,000 pairs (~13–14 s wall time vs ~1.5 s without triggers), the same write-amplification bottleneck documented in [The highlight is a side table, not a request column](2026-10-14-highlight-is-a-side-table.md). Deriving `has_note` on read keeps the wire shape unchanged (`service.APILevel` stays `1`, existing clients such as `marasi-app` keep reading `metadata.has_note == 1` with no code change), unifies `PUT /traffic/{id}/metadata` and `notes` reads on JSON number `1`, and lets legacy `$.has_note` keys in pre-`00056` databases stay untouched on open without ever surfacing or lying after a note is cleared.
+
+**Considered options:**
+- Keeping the triggers: rejected because rewriting wide `request` rows caps 100,000-pair bulk note edits at ~13–14 s regardless of set-based annotation reindexing.
+- Removing `metadata.has_note` from the wire and bumping `service.APILevel`: rejected because deriving `has_note` via a primary-key `LEFT JOIN notes` costs under a millisecond per page and avoids a breaking API change for clients.
+- Scrubbing legacy `$.has_note` keys in migration `00056`: rejected because rewriting every previously noted `request` row on open would stall opening large existing projects and bloat the database file; overriding/ignoring legacy `$.has_note` on read and stripping it on writes and annotation reindexing is instant and lossless.

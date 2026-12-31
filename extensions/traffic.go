@@ -610,17 +610,17 @@ func RegisterTrafficType(extension *Runtime, proxy ProxyService) {
 					lua.Errorf(l, "%s", fmt.Sprintf("traffic:set_metadata %s: %s", id, err.Error()))
 					return 0
 				}
-				_, noteErr := repo.GetNote(id)
+				note, noteErr := repo.GetNote(id)
 				if noteErr != nil && !errors.Is(noteErr, sql.ErrNoRows) {
 					lua.Errorf(l, "%s", fmt.Sprintf("traffic:set_metadata %s: %s", id, noteErr.Error()))
 					return 0
 				}
-				stored := make(map[string]any, len(metadata)+1)
-				maps.Copy(stored, metadata)
-				if noteErr == nil {
-					stored["has_note"] = true
-				} else {
-					delete(stored, "has_note")
+				stored := make(map[string]any, len(metadata))
+				for k, v := range metadata {
+					if k == "has_note" {
+						continue
+					}
+					stored[k] = v
 				}
 
 				if err := repo.UpdateMetadata(stored, id); err != nil {
@@ -628,7 +628,12 @@ func RegisterTrafficType(extension *Runtime, proxy ProxyService) {
 					return 0
 				}
 				if obs, ok := handle.proxy.(TrafficEventObserver); ok && obs != nil {
-					obs.OnTrafficMetadataUpdated(id, stored)
+					wire := make(map[string]any, len(stored)+1)
+					maps.Copy(wire, stored)
+					if noteErr == nil && note != "" {
+						wire["has_note"] = float64(1)
+					}
+					obs.OnTrafficMetadataUpdated(id, wire)
 				}
 				return 0
 			},

@@ -664,7 +664,9 @@ func matchNoteProbes(noteText string, probes []noteProbe) bool {
 	for _, probe := range probes {
 		switch probe.kind {
 		case noteProbePresence:
-			return true
+			if noteText != "" {
+				return true
+			}
 		case noteProbeText:
 			if textContainsFold(noteText, probe.value) {
 				return true
@@ -977,13 +979,13 @@ func evalHTTPNoteMetadataProbes(ctx context.Context, tx *sqlx.Tx, p *matchProven
 	}
 	metaExpr := "NULL AS metadata"
 	if needMetaText {
-		metaExpr = "r.metadata AS metadata"
+		metaExpr = metadataWithoutHasNoteExpr + " AS metadata"
 	}
 	noteJoin := ""
 	noteExpr := "NULL AS note, 0 AS has_note"
 	if needNote {
 		noteJoin = " LEFT JOIN notes n ON n.request_id = r.id"
-		noteExpr = "n.note, (n.request_id IS NOT NULL) AS has_note"
+		noteExpr = "n.note, (n.note IS NOT NULL AND n.note != '') AS has_note"
 	}
 
 	sqlStr := "SELECT r.id, " + reqRawExpr + ", " + respRawExpr + ", " + metaExpr + ", " + noteExpr +
