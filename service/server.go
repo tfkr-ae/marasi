@@ -229,6 +229,7 @@ func NewServer(proxy *marasi.Proxy, listener ListenerLifecycle, projects *Projec
 	projectMux.HandleFunc("/duplicate", server.serveProjectDuplicate)
 	projectMux.HandleFunc("/delete", server.serveProjectDelete)
 	admittingMux{ServeMux: projectMux, projects: projects, runID: server.RunID}.HandleFunc("/export", server.serveProjectExport)
+	admittingMux{ServeMux: projectMux, projects: projects, runID: server.RunID}.HandleFunc("GET /bootstrap", server.serveProjectBootstrap)
 	server.mount("/project", projectMux)
 	mux.HandleFunc("/events", server.serveEvents)
 	addUpdateRoutes(mux, server)

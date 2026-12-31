@@ -43,6 +43,7 @@ var readOnlyGetRoutes = map[string][]string{
 	"GET /artifact":                                           {"/artifact"},
 	"GET /artifact/{id}":                                      {"/artifact/0190f0c4-7b6e-7000-8000-000000000001"},
 	"GET /artifact/{id}/content":                              {"/artifact/0190f0c4-7b6e-7000-8000-000000000001/content"},
+	"GET /bootstrap":                                          {"/project/bootstrap"},
 	"GET /certificate":                                        nil,
 	"GET /checkpoint":                                         {"/checkpoint"},
 	"GET /checkpoint/script":                                  {"/checkpoint/script"},

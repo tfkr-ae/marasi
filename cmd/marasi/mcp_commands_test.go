@@ -65,6 +65,7 @@ var toolsWithoutCommands = map[string]string{
 	"checkpoint_script_reset":   "a route the CLI has no command for",
 	"checkpoint_script_update":  "a route the CLI has no command for",
 	"guide":                     "the skill command prints the CLI's version of it",
+	"project_bootstrap":         "a startup snapshot route for app shells; the CLI has individual commands",
 	"rig_archive_download":      "a route the CLI has no command for",
 	"rig_asset_download":        "a route the CLI has no command for",
 	"rig_contract":              "rig api prints one entry of it",
