@@ -558,15 +558,25 @@ func (lifecycle *ProjectLifecycle) snapshotAutoIncludePackages(
 			}
 			return fmt.Errorf("snapshotting auto_include package %s: %w", pkg.Manifest.ID, err)
 		}
+		if _, _, err := lifecycle.seedExtensionSettingsFromLibrary(ctx, repo, store, installID, pkg); err != nil {
+			return fmt.Errorf("seeding auto_include settings for %s: %w", pkg.Manifest.ID, err)
+		}
 
 		// Auto-activate only when this digest is already locally trusted.
+		// Global settings are chosen by the researcher on this instance
+		// machine, so sealing the seeded settings fingerprint requires no
+		// extra approval prompt.
 		if _, err := store.GetTrustedPackage(ctx, pkg.Digest); err == nil {
+			fp, err := lifecycle.computeExtensionDataFingerprint(ctx, repo, installID)
+			if err != nil {
+				return fmt.Errorf("computing data fingerprint for auto_include package %s: %w", pkg.Manifest.ID, err)
+			}
 			if _, err := store.UpsertProjectActivation(ctx, localstore.ProjectActivation{
 				CanonicalPath:    projectPath,
 				ProjectID:        projectID.String(),
 				InstallationUUID: installID.String(),
 				Digest:           pkg.Digest,
-				DataFingerprint:  domain.EmptyExtensionDataFingerprint(),
+				DataFingerprint:  fp,
 			}); err != nil {
 				return fmt.Errorf("activating auto_include package %s: %w", pkg.Manifest.ID, err)
 			}
@@ -735,8 +745,17 @@ func (lifecycle *ProjectLifecycle) addExtensionPackage(ctx context.Context, proj
 			if err := store.DeleteProjectActivation(ctx, project.path, project.projectID.String(), stored.ID.String()); err != nil {
 				return nil, extensionEvalState{}, err
 			}
-		} else if err := lifecycle.activateApprovedPackage(ctx, project, store, stored.ID, newPackageChange(project, stored.ID), install); err != nil {
-			return nil, extensionEvalState{}, err
+		} else {
+			seededMeta, _, err := lifecycle.seedExtensionSettingsFromLibrary(ctx, project.resources.Repository, store, stored.ID, pkg)
+			if err != nil {
+				return nil, extensionEvalState{}, err
+			}
+			if seededMeta != nil && lifecycle.publishEvent != nil {
+				lifecycle.publishEvent("document.created", *seededMeta)
+			}
+			if err := lifecycle.activateApprovedPackage(ctx, project, store, stored.ID, newPackageChange(project, stored.ID), install, false); err != nil {
+				return nil, extensionEvalState{}, err
+			}
 		}
 	}
 
@@ -790,7 +809,7 @@ func (lifecycle *ProjectLifecycle) replaceExtensionPackage(ctx context.Context, 
 	if store != nil {
 		change := newPackageChange(project, id)
 		change.Replaced, change.ReplacedPermissions = true, approved
-		if err := lifecycle.activateApprovedPackage(ctx, project, store, id, change, install); err != nil {
+		if err := lifecycle.activateApprovedPackage(ctx, project, store, id, change, install, true); err != nil {
 			return nil, extensionEvalState{}, err
 		}
 	}
@@ -887,10 +906,11 @@ func (lifecycle *ProjectLifecycle) installApprovedExtension(ctx context.Context,
 			return fail(err)
 		}
 	}
-	// undo takes pkg out of the project again after an approval that failed.
+	// undo takes pkg (and any seeded settings document) out of the project
+	// again after an approval that failed.
 	undo := func() error {
 		if installed == nil {
-			return repo.DeleteExtensionByUUID(stored.ID)
+			return repo.PurgeExtensionByUUID(stored.ID)
 		}
 		return repo.ReplacePackageExtension(installed, oldFiles)
 	}
@@ -914,20 +934,38 @@ func (lifecycle *ProjectLifecycle) installApprovedExtension(ctx context.Context,
 		loaded = true
 		// A client that leaves now must not stop the swap halfway.
 		ctx := context.WithoutCancel(ctx)
+		var seededMeta *domain.DocumentMetadata
 		if installed == nil {
 			if err := repo.InsertPackageExtension(stored, files); err != nil {
 				return err
 			}
-		} else if err := repo.ReplacePackageExtension(stored, files); err != nil {
-			return err
+			swapped = true
+			var seededValues map[string]any
+			var err error
+			seededMeta, seededValues, err = lifecycle.seedExtensionSettingsFromLibrary(ctx, repo, store, stored.ID, pkg)
+			if err != nil {
+				if undoErr := undo(); undoErr != nil {
+					return errors.Join(err, fmt.Errorf("removing failed fresh install: %w", undoErr))
+				}
+				swapped = false
+				return err
+			}
+			savedSettings = seededValues
+		} else {
+			if err := repo.ReplacePackageExtension(stored, files); err != nil {
+				return err
+			}
+			swapped = true
 		}
-		swapped = true
 		if err := approve(ctx); err != nil {
 			if undoErr := undo(); undoErr != nil {
 				return errors.Join(err, fmt.Errorf("restoring the previous version: %w", undoErr))
 			}
 			swapped = false
 			return err
+		}
+		if seededMeta != nil && lifecycle.publishEvent != nil {
+			lifecycle.publishEvent("document.created", *seededMeta)
 		}
 		st.Development = true
 		runtime.SetSavedSettings(savedSettings)
@@ -1022,10 +1060,11 @@ func newPackageChange(project *openProject, id uuid.UUID) localstore.PackageChan
 
 // activateApprovedPackage stores change for installation id, and with it
 // activates install.pkg when its digest is already approved on this instance
-// machine, the installation has no saved data and install.awaitApproval is not
-// set. Otherwise the installation waits for approval. The caller
-// holds project.packageMu.
-func (lifecycle *ProjectLifecycle) activateApprovedPackage(ctx context.Context, project *openProject, store *localstore.Store, id uuid.UUID, change localstore.PackageChange, install extensionInstall) error {
+// machine, install.awaitApproval is not set, and either requireEmptyData is
+// false (fresh install whose only data is global library settings seeded by
+// this instance) or the installation has no saved data. Otherwise the
+// installation waits for approval. The caller holds project.packageMu.
+func (lifecycle *ProjectLifecycle) activateApprovedPackage(ctx context.Context, project *openProject, store *localstore.Store, id uuid.UUID, change localstore.PackageChange, install extensionInstall, requireEmptyData bool) error {
 	if install.awaitApproval {
 		return store.ApplyPackageChange(ctx, change)
 	}
@@ -1041,7 +1080,7 @@ func (lifecycle *ProjectLifecycle) activateApprovedPackage(ctx context.Context, 
 		if err != nil {
 			return err
 		}
-		if fingerprint == domain.EmptyExtensionDataFingerprint() {
+		if !requireEmptyData || fingerprint == domain.EmptyExtensionDataFingerprint() {
 			change.Digest, change.DataFingerprint = digest, fingerprint
 		}
 	}
@@ -1534,7 +1573,7 @@ func writeExtensionError(w http.ResponseWriter, r *http.Request, err error) {
 		writeErrorCode(w, r, http.StatusConflict, "rig_removed")
 	case errors.Is(err, errExtensionPackageChanged), errors.Is(err, errExtensionTokenChanged):
 		writeRefusal(w, r, http.StatusConflict, "rig_changed", err.Error())
-	case errors.Is(err, errExtensionSettingsChanged):
+	case errors.Is(err, errExtensionSettingsChanged), errors.Is(err, localstore.ErrLibrarySettingsConflict):
 		writeRefusal(w, r, http.StatusConflict, "rig_settings_changed", err.Error())
 	case errors.Is(err, errExtensionUntrusted):
 		writeErrorCode(w, r, http.StatusConflict, "rig_untrusted")

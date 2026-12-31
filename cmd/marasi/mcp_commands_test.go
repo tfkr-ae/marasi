@@ -26,6 +26,7 @@ var commandTools = map[string][]string{
 	"finding list-requests":              {"finding_get"},   // its items
 	"test-case list-requests":            {"test_case_get"}, // its items
 	"listener address":                   {"listener_status"},
+	"rig library settings reset":         {"rig_library_settings_reset", "rig_library_settings_reset_key"},
 	"rig run":                            {"rig_get", "rig_call"},
 	"rig settings get":                   {"rig_get"},
 	"rig settings set":                   {"rig_get", "document_list", "document_create", "document_update"}, // the marasi.settings document

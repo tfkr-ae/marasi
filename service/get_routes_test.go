@@ -68,6 +68,7 @@ var readOnlyGetRoutes = map[string][]string{
 	"GET /rigs/library":                           {"/rigs/library"},
 	"GET /rigs/library/{author}/{slug}":           {"/rigs/library/tfkr/demo"},
 	"GET /rigs/library/{author}/{slug}/secrets":   {"/rigs/library/tfkr/demo/secrets"},
+	"GET /rigs/library/{author}/{slug}/settings":  {"/rigs/library/tfkr/demo/settings"},
 	"GET /rigs/trust":                             {"/rigs/trust"},
 	"GET /finding":                                {"/finding"},
 	"GET /finding/{id}":                           {"/finding/0190f0c4-7b6e-7000-8000-000000000001"},

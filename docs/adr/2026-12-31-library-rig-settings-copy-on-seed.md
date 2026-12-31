@@ -1,0 +1,23 @@
+# Rig library global settings copy on seed and never alter existing projects
+
+Rig settings are declared in `manifest.json` and stored per project as an installation's `marasi.settings` Document ([Extension settings are declared in the manifest and read-only from Lua](2026-12-28-extension-settings-are-declared-and-read-only-from-lua.md)). Researchers using the same rig across many projects otherwise had to re-enter the same defaults (such as a webhook URL or default mode) every time they started a project or installed the rig.
+
+Each rig package in the instance machine's rig library (`rig_library`) can now store optional global setting overrides in `rig_library_settings` in `marasi.db`. Those overrides use **copy-on-seed** semantics:
+
+1. **Copy once on fresh install.** When a rig enters a project as a brand-new installation—via `auto_include` on new project creation, installing from the rig library into an existing project, or uploading/pushing a rig package archive or development install whose `package_id` matches a library entry—Marasi copies any matching, valid global overrides once into the new installation's `marasi.settings` Document. Changing or resetting global settings later affects only future projects and fresh installs; existing projects remain self-contained, portable, and unchanged.
+2. **Never overwrite existing project settings.** Updating, reloading, replacing (`replace=true`), or reattaching (`reattach_from`) an already-installed rig keeps its existing per-project settings Document untouched.
+3. **Store overrides only and prune safely on schema change.** Only explicitly saved override keys are stored in `rig_library_settings`, so newly declared keys in future package versions inherit their package defaults. When a library package is updated in place (`POST /rigs/library`), still-declared and still-valid global overrides are kept while removed or invalid ones are dropped. When seeding an uploaded archive whose version or schema differs from the library entry, only keys declared and valid against the **target** package's manifest are copied. Removing a package from the rig library (`DELETE /rigs/library/{author}/{slug}`) deletes its saved global settings too.
+4. **One-way direction and machine-local trust.** Adding a project's installed rig to the rig library copies its package only and never copies its project settings up to the library. Because global library settings are chosen by the researcher on the instance machine, seeding them on a fresh install seals the seeded settings Document in the installation's `data_fingerprint` when the package digest is already approved, requiring no extra approval prompt.
+5. **Preconditions and metadata-only events.** Global settings expose effective values (`settings`), explicit overrides (`overrides`), and an opaque precondition token (`settings_token` / `ETag`: `"none"` when empty, `"<settings_id>.<revision>"` when saved) enforced via `If-Match` (`409 rig_settings_changed`), matching per-project settings. Changes publish the unadmitted, metadata-only SSE event `rig.library.settings.updated` (`{package_id, settings_token, override_count, updated_at}`) with no setting values on the event stream ([Client settings, rig library, and rig secrets publish metadata-only events](2026-12-30-client-settings-rig-library-and-secrets-publish-metadata-events.md)).
+
+**Considered options:**
+
+- **Live fallback to global settings at runtime.** Rejected because changing a global setting would silently alter behavior in existing assessment projects, and exported `.marasi` files would behave differently on another machine without the same library overrides.
+- **Seed only `auto_include` and library installs, skipping archive uploads.** Rejected because researchers who develop or upload a rig matching a library `package_id` expect their saved global defaults to apply consistently across all fresh installs.
+- **Keep orphaned global settings after deleting a library package.** Rejected because global settings are tied to the library entry's declared manifest schema; deleting the entry without deleting its settings would leave stale, unvalidated overrides behind if the package is later re-added.
+
+**Consequences:**
+
+- Projects remain self-contained snapshots: exporting or sharing a `.marasi` project carries the settings seeded into it without depending on the receiver's rig library.
+- `APILevel` remains `1` (purely additive routes, CLI commands, MCP tools, and SSE event).
+- Clients can distinguish explicit global overrides (`overrides`) from inherited package defaults (`settings`), reset individual keys or all overrides, guard concurrent edits with `If-Match`, and refresh live on `rig.library.settings.updated`.

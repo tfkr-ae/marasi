@@ -9,7 +9,9 @@ import (
 	"math"
 
 	"github.com/google/uuid"
+	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/domain"
+	"github.com/tfkr-ae/marasi/localstore"
 )
 
 const noExtensionSettingsToken = "none"
@@ -233,4 +235,48 @@ func (lifecycle *ProjectLifecycle) saveApprovedSettings(ctx context.Context, pro
 		lifecycle.publishEvent(event, doc.DocumentMetadata)
 	}
 	return nil
+}
+
+// seedExtensionSettingsFromLibrary copies any usable global library setting
+// overrides for pkg.Manifest.ID once into installation id's settings Document
+// in repo. Only keys that exist and validate against pkg.Manifest.Settings are
+// copied; when none apply, no Document is created.
+func (lifecycle *ProjectLifecycle) seedExtensionSettingsFromLibrary(
+	ctx context.Context,
+	repo marasi.RepositoryProvider,
+	store *localstore.Store,
+	id uuid.UUID,
+	pkg *domain.ExtensionPackage,
+) (*domain.DocumentMetadata, map[string]any, error) {
+	if store == nil || pkg == nil || len(pkg.Manifest.Settings) == 0 {
+		return nil, nil, nil
+	}
+	overrides, err := store.GetLibrarySettingOverrides(ctx, pkg.Manifest.ID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("reading library settings for %s: %w", pkg.Manifest.ID, err)
+	}
+	usable := pkg.Manifest.Settings.Usable(overrides)
+	if len(usable) == 0 {
+		return nil, nil, nil
+	}
+	body, err := json.Marshal(usable)
+	if err != nil {
+		return nil, nil, fmt.Errorf("encoding seeded settings for %s: %w", pkg.Manifest.ID, err)
+	}
+	limits := domain.DefaultDocumentLimits()
+	if lifecycle != nil && lifecycle.proxy != nil {
+		limits = lifecycle.proxy.DocumentLimits()
+	}
+	doc, err := repo.CreateDocument(extensionDocumentOwner(id), domain.DocumentCreate{
+		Kind:       domain.ExtensionSettingsDocumentKind,
+		Name:       domain.ExtensionSettingsDocumentName,
+		Body:       body,
+		OnlyOfKind: true,
+		Limits:     settingsLimits(limits),
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("seeding settings document for %s: %w", pkg.Manifest.ID, err)
+	}
+	meta := doc.DocumentMetadata
+	return &meta, usable, nil
 }
