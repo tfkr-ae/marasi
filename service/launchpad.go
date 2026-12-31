@@ -25,8 +25,9 @@ type launchpadSummary struct {
 // launchpadListItem is one launchpad in the GET /launchpad response body.
 type launchpadListItem struct {
 	launchpadSummary
-	EntryCount     int  `json:"entry_count"`      // number of linked request/response pairs
-	LastStatusCode *int `json:"last_status_code"` // newest entry's status code; null if empty or in flight
+	EntryCount     int      `json:"entry_count"`      // number of linked request/response pairs
+	LastStatusCode *int     `json:"last_status_code"` // newest entry's status code; null if empty or in flight
+	Hosts          []string `json:"hosts"`            // distinct lowercased non-empty hosts ordered by entry count desc, newest entry desc, then alphabetically
 }
 
 type launchpadList struct {
@@ -94,8 +95,9 @@ var _ = declareTool(routeTool[launchpadListInput, launchpadList](toolSpec{
 	name:   "launchpad_list",
 	route:  "GET /launchpad",
 	effect: toolReads,
-	description: `List launchpads, the workbenches that group requests being edited and resent, oldest first, with each one's entry count. ` +
-		`last_status_code is the response status of the newest entry; null means there are no entries, or the newest has no response. Read the entries with launchpad_get.`,
+	description: `List launchpads, the workbenches that group requests being edited and resent, oldest first, with each one's entry count and hosts. ` +
+		`last_status_code is the response status of the newest entry; null means there are no entries, or the newest has no response. ` +
+		`hosts lists the distinct lowercased non-empty request hosts across the launchpad's entries, ordered by entry count descending then newest entry (empty when there are none). Read the entries with launchpad_get.`,
 }))
 
 // launchpadCreateInput is the body of POST /launchpad.
@@ -285,10 +287,15 @@ func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 		}
 		items := make([]launchpadListItem, 0, len(launchpads))
 		for _, launchpad := range launchpads {
+			hosts := launchpad.Hosts
+			if hosts == nil {
+				hosts = []string{}
+			}
 			items = append(items, launchpadListItem{
 				launchpadSummary: launchpadSummaryFromDomain(launchpad),
 				EntryCount:       launchpad.EntryCount,
 				LastStatusCode:   launchpad.LastStatusCode,
+				Hosts:            hosts,
 			})
 		}
 		writeJSON(w, r, http.StatusOK, launchpadList{Items: items})

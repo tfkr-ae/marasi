@@ -39,8 +39,8 @@ func TestLaunchpadRepo_GetLaunchpads(t *testing.T) {
 		}
 
 		want := []*domain.Launchpad{
-			{ID: launchpadIDOne, Name: "Test Launchpad 1", Description: "Test Description"},
-			{ID: launchpadIDTwo, Name: "Test Launchpad 2", Description: "Test Description"},
+			{ID: launchpadIDOne, Name: "Test Launchpad 1", Description: "Test Description", Hosts: []string{}},
+			{ID: launchpadIDTwo, Name: "Test Launchpad 2", Description: "Test Description", Hosts: []string{}},
 		}
 
 		got, err := repo.GetLaunchpads()
@@ -67,7 +67,7 @@ func TestLaunchpadRepo_GetLaunchpad(t *testing.T) {
 		t.Fatalf("creating launchpad: %v", err)
 	}
 
-	want := &domain.Launchpad{ID: id, Name: "Test Launchpad", Description: "Test Description"}
+	want := &domain.Launchpad{ID: id, Name: "Test Launchpad", Description: "Test Description", Hosts: []string{}}
 	got, err := repo.GetLaunchpad(id)
 	if err != nil {
 		t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)

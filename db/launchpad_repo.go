@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -26,6 +27,7 @@ type dbLaunchpad struct {
 	EntryCount      int            `db:"entry_count"`       // Number of linked request/response pairs.
 	NewestRequestID sql.NullString `db:"newest_request_id"` // Request id of the newest entry; NULL if none.
 	LastStatusCode  sql.NullInt64  `db:"last_status_code"`  // Newest entry's status code; NULL if none.
+	HostsJSON       string         `db:"hosts_json"`        // JSON array of distinct lowercased non-empty hosts.
 }
 
 // dbLaunchpadEntry is a launchpad entry's summary with its name in the
@@ -36,49 +38,93 @@ type dbLaunchpadEntry struct {
 }
 
 // toDomainLaunchpad converts a dbLaunchpad to a domain.Launchpad.
-func toDomainLaunchpad(dbLaunchpad *dbLaunchpad) *domain.Launchpad {
+func toDomainLaunchpad(dbLaunchpad *dbLaunchpad) (*domain.Launchpad, error) {
+	hosts := []string{}
+	if dbLaunchpad.HostsJSON != "" {
+		if err := json.Unmarshal([]byte(dbLaunchpad.HostsJSON), &hosts); err != nil {
+			return nil, fmt.Errorf("decoding launchpad %s hosts: %w", dbLaunchpad.ID, err)
+		}
+		if hosts == nil {
+			hosts = []string{}
+		}
+	}
 	launchpad := &domain.Launchpad{
 		ID:          dbLaunchpad.ID,
 		Description: dbLaunchpad.Description,
 		Name:        dbLaunchpad.Name,
 		EntryCount:  dbLaunchpad.EntryCount,
+		Hosts:       hosts,
 	}
 	if dbLaunchpad.LastStatusCode.Valid {
 		code := int(dbLaunchpad.LastStatusCode.Int64)
 		launchpad.LastStatusCode = &code
 	}
-	return launchpad
+	return launchpad, nil
 }
 
-// launchpadSummaryQuery selects launchpads with their entry count and the
-// status code of their newest entry in one aggregate statement. Callers append
-// the GROUP BY. The newest entry is the newest by capture, the greatest request
-// id, whatever its place in entry order. Because the query has exactly one max()
-// aggregate, SQLite takes the bare r.status_code from the row that holds
-// MAX(r.id). A newest entry with no response (status_code -1 or NULL)
-// gives NULL; the query does not fall back to an older entry.
-const launchpadSummaryQuery = `SELECT
+// launchpadSummarySQL returns a single SQLite aggregate statement that selects
+// launchpad summaries with entry_count, last_status_code, and hosts_json.
+// The newest entry is the newest by capture, the greatest request id, whatever
+// its place in entry order. Because the outer query has exactly one max()
+// aggregate and launchpad_hosts has at most one row per launchpad, SQLite takes
+// the bare r.status_code from the row that holds MAX(r.id) without multiplying
+// rows. A newest entry with no response (status_code -1 or NULL) gives NULL;
+// the query does not fall back to an older entry. Distinct non-empty hosts are
+// lowercased and ordered by entry count descending, newest entry descending,
+// then alphabetically.
+func launchpadSummarySQL(single bool) string {
+	trimmedHost := `TRIM(r.host, ' ' || CHAR(9, 10, 13))`
+	hostFilter := `WHERE ` + trimmedHost + ` != ''`
+	outerSuffix := ` GROUP BY l.id ORDER BY l.id ASC`
+	if single {
+		hostFilter = `WHERE lr.launchpad_id = ?1 AND ` + trimmedHost + ` != ''`
+		outerSuffix = ` WHERE l.id = ?1 GROUP BY l.id`
+	}
+	return `WITH host_counts AS (
+		SELECT
+			lr.launchpad_id,
+			LOWER(` + trimmedHost + `) AS host,
+			COUNT(*) AS host_count,
+			MAX(r.id) AS newest_request_id
+		FROM launchpad_request lr
+		JOIN request r ON r.id = lr.request_id
+		` + hostFilter + `
+		GROUP BY lr.launchpad_id, LOWER(` + trimmedHost + `)
+	),
+	launchpad_hosts AS (
+		SELECT
+			launchpad_id,
+			json_group_array(host ORDER BY host_count DESC, newest_request_id DESC, host ASC) AS hosts_json
+		FROM host_counts
+		GROUP BY launchpad_id
+	)
+	SELECT
 		l.id, l.name, l.description,
 		COUNT(r.id) AS entry_count,
 		MAX(r.id) AS newest_request_id,
-		CASE WHEN r.status_code > 0 THEN r.status_code END AS last_status_code
+		CASE WHEN r.status_code > 0 THEN r.status_code END AS last_status_code,
+		COALESCE(lh.hosts_json, '[]') AS hosts_json
 	FROM launchpad l
 	LEFT JOIN launchpad_request lr ON lr.launchpad_id = l.id
-	LEFT JOIN request r ON r.id = lr.request_id`
+	LEFT JOIN request r ON r.id = lr.request_id
+	LEFT JOIN launchpad_hosts lh ON lh.launchpad_id = l.id` + outerSuffix
+}
 
 // GetLaunchpads retrieves all launchpads with their entry summaries.
 func (repo *Repository) GetLaunchpads() ([]*domain.Launchpad, error) {
 	var dbLaunchpads []*dbLaunchpad
-	query := launchpadSummaryQuery + ` GROUP BY l.id ORDER BY l.id ASC`
-
-	err := repo.reader.Select(&dbLaunchpads, query)
+	err := repo.reader.Select(&dbLaunchpads, launchpadSummarySQL(false))
 	if err != nil {
 		return nil, fmt.Errorf("getting launchpads: %w", err)
 	}
 
 	domainLaunchpads := make([]*domain.Launchpad, len(dbLaunchpads))
 	for i, dbLp := range dbLaunchpads {
-		domainLaunchpads[i] = toDomainLaunchpad(dbLp)
+		lp, err := toDomainLaunchpad(dbLp)
+		if err != nil {
+			return nil, err
+		}
+		domainLaunchpads[i] = lp
 	}
 	return domainLaunchpads, nil
 }
@@ -86,14 +132,13 @@ func (repo *Repository) GetLaunchpads() ([]*domain.Launchpad, error) {
 // GetLaunchpad retrieves one launchpad by id with its entry summary.
 func (repo *Repository) GetLaunchpad(id uuid.UUID) (*domain.Launchpad, error) {
 	var launchpad dbLaunchpad
-	query := launchpadSummaryQuery + ` WHERE l.id = ? GROUP BY l.id`
-	if err := repo.reader.Get(&launchpad, query, id); err != nil {
+	if err := repo.reader.Get(&launchpad, launchpadSummarySQL(true), id); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, domain.ErrLaunchpadNotFound
 		}
 		return nil, fmt.Errorf("getting launchpad %s: %w", id, err)
 	}
-	return toDomainLaunchpad(&launchpad), nil
+	return toDomainLaunchpad(&launchpad)
 }
 
 // CreateLaunchpad creates a new launchpad in the database.

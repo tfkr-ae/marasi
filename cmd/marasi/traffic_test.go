@@ -663,23 +663,23 @@ func TestLaunchpadCommands(t *testing.T) {
 		{
 			name:     "list",
 			args:     []string{"launchpad", "list"},
-			response: `{"items":[{"id":"` + id + `","name":"Login","description":"Try variants","entry_count":500,"last_status_code":404}]}` + "\n",
+			response: `{"items":[{"id":"` + id + `","name":"Login","description":"Try variants","entry_count":500,"last_status_code":404,"hosts":["api.example.com:8443"]}]}` + "\n",
 			method:   http.MethodGet,
 			path:     "/launchpad",
-			stdout: "ID                                    NAME   DESCRIPTION   ENTRIES  LAST STATUS\n" +
-				id + "  Login  Try variants  500      404\n" +
-				"ID                                    NAME   DESCRIPTION   ENTRIES  LAST STATUS\n",
+			stdout: "ID                                    NAME   DESCRIPTION   HOST                  ENTRIES  LAST STATUS\n" +
+				id + "  Login  Try variants  api.example.com:8443  500      404\n" +
+				"ID                                    NAME   DESCRIPTION   HOST                  ENTRIES  LAST STATUS\n",
 		},
 		{
-			name:     "list empty and in-flight launchpads",
+			name:     "list empty, multi-host, and in-flight launchpads",
 			args:     []string{"launchpad", "list"},
-			response: `{"items":[{"id":"` + id + `","name":"Empty","description":"","entry_count":0,"last_status_code":null},{"id":"` + requestID + `","name":"Sending","description":"","entry_count":2,"last_status_code":null}]}` + "\n",
+			response: `{"items":[{"id":"` + id + `","name":"Empty","description":"","entry_count":0,"last_status_code":null,"hosts":[]},{"id":"` + requestID + `","name":"Sending","description":"","entry_count":2,"last_status_code":null,"hosts":["api.example.com","auth.example.com:8443","cdn.example.com"]}]}` + "\n",
 			method:   http.MethodGet,
 			path:     "/launchpad",
-			stdout: "ID                                    NAME     DESCRIPTION  ENTRIES  LAST STATUS\n" +
-				id + "  Empty                 0        -\n" +
-				requestID + "  Sending               2        -\n" +
-				"ID                                    NAME     DESCRIPTION  ENTRIES  LAST STATUS\n",
+			stdout: "ID                                    NAME     DESCRIPTION  HOST                  ENTRIES  LAST STATUS\n" +
+				id + "  Empty                 —                     0        -\n" +
+				requestID + "  Sending               api.example.com (+2)  2        -\n" +
+				"ID                                    NAME     DESCRIPTION  HOST                  ENTRIES  LAST STATUS\n",
 		},
 		{
 			name:     "get",

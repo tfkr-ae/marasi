@@ -100,16 +100,16 @@ func TestHumanListColumnsStayBounded(t *testing.T) {
 	t.Run("launchpad list truncates name and description before aligning", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
 		long := strings.Repeat("A", 80)
-		startCannedControlAPI(t, configDir, "work", http.StatusOK, `{"items":[{"id":"`+id+`","name":"`+long+`","description":"`+long+`","entry_count":500,"last_status_code":200},{"id":"`+other+`","name":"short","description":"ok","entry_count":0,"last_status_code":null}]}`)
+		startCannedControlAPI(t, configDir, "work", http.StatusOK, `{"items":[{"id":"`+id+`","name":"`+long+`","description":"`+long+`","entry_count":500,"last_status_code":200,"hosts":["api.example.com","auth.example.com"]},{"id":"`+other+`","name":"short","description":"ok","entry_count":0,"last_status_code":null,"hosts":[]}]}`)
 
 		stdout, _, err := executeRoot(t, "--config-dir", configDir, "--instance", "work", "launchpad", "list")
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
-		header := "ID" + strings.Repeat(" ", 34) + "  NAME" + strings.Repeat(" ", 36) + "  DESCRIPTION" + strings.Repeat(" ", 29) + "  ENTRIES  LAST STATUS\n"
+		header := "ID" + strings.Repeat(" ", 34) + "  NAME" + strings.Repeat(" ", 36) + "  DESCRIPTION" + strings.Repeat(" ", 29) + "  HOST                  ENTRIES  LAST STATUS\n"
 		want := header +
-			id + "  " + truncated + "  " + truncated + "  500      200\n" +
-			other + "  short" + strings.Repeat(" ", 35) + "  ok" + strings.Repeat(" ", 38) + "  0        -\n" +
+			id + "  " + truncated + "  " + truncated + "  api.example.com (+1)  500      200\n" +
+			other + "  short" + strings.Repeat(" ", 35) + "  ok" + strings.Repeat(" ", 38) + "  —                     0        -\n" +
 			header
 		if stdout != want {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%q", want, stdout)

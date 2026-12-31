@@ -30,9 +30,12 @@ func TestLaunchpadRepo_GetLaunchpadsEntrySummary(t *testing.T) {
 		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
-		want := []*domain.Launchpad{{ID: id, Name: "Empty", EntryCount: 0, LastStatusCode: nil}}
+		want := []*domain.Launchpad{{ID: id, Name: "Empty", EntryCount: 0, LastStatusCode: nil, Hosts: []string{}}}
 		if !reflect.DeepEqual(want, got) {
 			t.Fatalf("\nwanted:\n%+v\ngot:\n%+v", want, got)
+		}
+		if got[0].Hosts == nil {
+			t.Fatalf("\nwanted:\nnon-nil empty Hosts slice\ngot:\nnil")
 		}
 	})
 
@@ -111,6 +114,113 @@ func TestLaunchpadRepo_GetLaunchpadsEntrySummary(t *testing.T) {
 			t.Fatalf("\nwanted:\n1 statement\ngot:\n%d", n)
 		}
 	})
+
+	t.Run("should order distinct lowercased hosts by frequency, newest entry, and name while keeping ports", func(t *testing.T) {
+		repo := setupTestDB(t)
+
+		id := createTestLaunchpad(t, repo)
+		// beta.example appears twice (older); alpha.example appears twice (newer);
+		// localhost:8080 appears three times across schemes and casing;
+		// blank hosts are ignored.
+		r1 := insertTestRequestWithHost(t, repo, "http", "BETA.example")
+		r2 := insertTestRequestWithHost(t, repo, "https", "LocalHost:8080")
+		r3 := insertTestRequestWithHost(t, repo, "http", "alpha.example")
+		r4 := insertTestRequestWithHost(t, repo, "https", "beta.example")
+		r5 := insertTestRequestWithHost(t, repo, "http", "localhost:8080")
+		r6 := insertTestRequestWithHost(t, repo, "https", "ALPHA.EXAMPLE")
+		r7 := insertTestRequestWithHost(t, repo, "http", "localhost:8080")
+		r8 := insertTestRequestWithHost(t, repo, "http", "localhost")
+		rEmpty := insertTestRequestWithHost(t, repo, "http", "")
+		rBlank := insertTestRequestWithHost(t, repo, "http", "   ")
+
+		// Link out of capture order so entry order does not affect tie-breaking.
+		linkTestRequests(t, repo, id, r7, r1, rEmpty, r6, r4, rBlank, r2, r3, r5, r8)
+
+		wantHosts := []string{"localhost:8080", "alpha.example", "beta.example", "localhost"}
+		if got := launchpadByID(t, repo, id); !reflect.DeepEqual(got.Hosts, wantHosts) {
+			t.Fatalf("GetLaunchpads\nwanted:\n%v\ngot:\n%v", wantHosts, got.Hosts)
+		}
+		gotOne, err := repo.GetLaunchpad(id)
+		if err != nil {
+			t.Fatalf("GetLaunchpad: %v", err)
+		}
+		if !reflect.DeepEqual(gotOne.Hosts, wantHosts) {
+			t.Fatalf("GetLaunchpad\nwanted:\n%v\ngot:\n%v", wantHosts, gotOne.Hosts)
+		}
+	})
+
+	t.Run("should report empty hosts slice when all linked entries have empty hosts", func(t *testing.T) {
+		repo := setupTestDB(t)
+
+		id := createTestLaunchpad(t, repo)
+		r1 := insertTestRequestWithHost(t, repo, "http", "")
+		r2 := insertTestRequestWithHost(t, repo, "https", "  \t ")
+		linkTestRequests(t, repo, id, r1, r2)
+
+		gotList := launchpadByID(t, repo, id)
+		if gotList.Hosts == nil || len(gotList.Hosts) != 0 {
+			t.Fatalf("GetLaunchpads\nwanted:\nnon-nil empty Hosts\ngot:\n%#v", gotList.Hosts)
+		}
+		gotOne, err := repo.GetLaunchpad(id)
+		if err != nil {
+			t.Fatalf("GetLaunchpad: %v", err)
+		}
+		if gotOne.Hosts == nil || len(gotOne.Hosts) != 0 {
+			t.Fatalf("GetLaunchpad\nwanted:\nnon-nil empty Hosts\ngot:\n%#v", gotOne.Hosts)
+		}
+	})
+
+	t.Run("should update hosts summary after link, unlink, move, and delete", func(t *testing.T) {
+		repo := setupTestDB(t)
+
+		src := createTestLaunchpad(t, repo)
+		dst := createTestLaunchpad(t, repo)
+
+		a1 := insertTestRequestWithHost(t, repo, "https", "a.example")
+		a2 := insertTestRequestWithHost(t, repo, "https", "a.example")
+		b1 := insertTestRequestWithHost(t, repo, "http", "b.example:8443")
+
+		// Link: a.example (2), b.example:8443 (1).
+		linkTestRequests(t, repo, src, a1, a2, b1)
+		if got := launchpadByID(t, repo, src).Hosts; !reflect.DeepEqual(got, []string{"a.example", "b.example:8443"}) {
+			t.Fatalf("after link\nwanted:\n[a.example b.example:8443]\ngot:\n%v", got)
+		}
+
+		// Unlink one a.example: now both have count 1, b1 is newer so b.example:8443 leads.
+		if err := repo.UnlinkRequestFromLaunchpad(a2, src); err != nil {
+			t.Fatalf("unlinking a2: %v", err)
+		}
+		if got := launchpadByID(t, repo, src).Hosts; !reflect.DeepEqual(got, []string{"b.example:8443", "a.example"}) {
+			t.Fatalf("after unlink\nwanted:\n[b.example:8443 a.example]\ngot:\n%v", got)
+		}
+
+		// Move b1 to dst: src has only a.example, dst gains b.example:8443.
+		if _, err := repo.MoveLaunchpadEntries(domain.LaunchpadMove{
+			SourceID:   src,
+			TargetID:   dst,
+			RequestIDs: []uuid.UUID{b1},
+		}); err != nil {
+			t.Fatalf("moving b1: %v", err)
+		}
+		if got := launchpadByID(t, repo, src).Hosts; !reflect.DeepEqual(got, []string{"a.example"}) {
+			t.Fatalf("src after move\nwanted:\n[a.example]\ngot:\n%v", got)
+		}
+		if got := launchpadByID(t, repo, dst).Hosts; !reflect.DeepEqual(got, []string{"b.example:8443"}) {
+			t.Fatalf("dst after move\nwanted:\n[b.example:8443]\ngot:\n%v", got)
+		}
+
+		// Delete a1 pair: src becomes empty with non-nil []string{}.
+		if _, err := repo.DeleteTraffic(domain.Selection{IDs: []uuid.UUID{a1}}); err != nil {
+			t.Fatalf("deleting a1: %v", err)
+		}
+		gotSrc, err := repo.GetLaunchpad(src)
+		if err != nil {
+			t.Fatalf("GetLaunchpad(src): %v", err)
+		}
+		if gotSrc.Hosts == nil || len(gotSrc.Hosts) != 0 {
+			t.Fatalf("src after delete\nwanted:\nnon-nil empty Hosts\ngot:\n%#v", gotSrc.Hosts)
+		}
+	})
 }
 
 func TestLaunchpadRepo_GetLaunchpadEntrySummary(t *testing.T) {
@@ -134,6 +244,25 @@ func createTestLaunchpad(t *testing.T, repo *Repository) uuid.UUID {
 	id, err := repo.CreateLaunchpad("Launchpad", "")
 	if err != nil {
 		t.Fatalf("creating launchpad: %v", err)
+	}
+	return id
+}
+
+func insertTestRequestWithHost(t *testing.T, repo *Repository, scheme, host string) uuid.UUID {
+	t.Helper()
+	id := uuid.Must(uuid.NewV7())
+	req := &domain.ProxyRequest{
+		ID:          id,
+		Scheme:      scheme,
+		Method:      "GET",
+		Host:        host,
+		Path:        "/",
+		Raw:         []byte("GET / HTTP/1.1\r\nHost: " + host + "\r\n\r\n"),
+		Metadata:    map[string]any{},
+		RequestedAt: time.Now(),
+	}
+	if err := repo.InsertRequest(req); err != nil {
+		t.Fatalf("inserting request with host %q: %v", host, err)
 	}
 	return id
 }

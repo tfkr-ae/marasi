@@ -33,9 +33,36 @@ func TestLaunchpadListEntrySummary(t *testing.T) {
 	server := newTestServer(&marasi.Proxy{LaunchpadRepo: repo}, func() {})
 	response := requestControlAPI(server, http.MethodGet, "/launchpad", "")
 	want := `{"items":[` +
-		`{"id":"` + empty.String() + `","name":"Empty","description":"","entry_count":0,"last_status_code":null},` +
-		`{"id":"` + inFlight.String() + `","name":"In flight","description":"","entry_count":2,"last_status_code":null},` +
-		`{"id":"` + big.String() + `","name":"Big","description":"","entry_count":500,"last_status_code":404}` +
+		`{"id":"` + empty.String() + `","name":"Empty","description":"","entry_count":0,"last_status_code":null,"hosts":[]},` +
+		`{"id":"` + inFlight.String() + `","name":"In flight","description":"","entry_count":2,"last_status_code":null,"hosts":["example.com"]},` +
+		`{"id":"` + big.String() + `","name":"Big","description":"","entry_count":500,"last_status_code":404,"hosts":["example.com"]}` +
+		`]}` + "\n"
+	if response.Code != http.StatusOK || response.Body.String() != want {
+		t.Fatalf("\nwanted:\n200 %s\ngot:\n%d %s", want, response.Code, response.Body.String())
+	}
+}
+
+func TestLaunchpadListHostsSummary(t *testing.T) {
+	t.Parallel()
+
+	repo := newTestRepository(t)
+	multi := createSummaryLaunchpad(t, repo, "Multi")
+	blankOnly := createSummaryLaunchpad(t, repo, "Blank")
+
+	linkSummaryPairs(t, repo, multi,
+		insertSummaryPairWithHost(t, repo, "http", "API.Example.com:8443", 200),
+		insertSummaryPairWithHost(t, repo, "https", "auth.example.com", 200),
+		insertSummaryPairWithHost(t, repo, "https", "api.example.com:8443", 201),
+		insertSummaryPairWithHost(t, repo, "http", "cdn.example.com", 200),
+		insertSummaryPairWithHost(t, repo, "http", "", 200),
+	)
+	linkSummaryPairs(t, repo, blankOnly, insertSummaryPairWithHost(t, repo, "http", "", 200))
+
+	server := newTestServer(&marasi.Proxy{LaunchpadRepo: repo}, func() {})
+	response := requestControlAPI(server, http.MethodGet, "/launchpad", "")
+	want := `{"items":[` +
+		`{"id":"` + multi.String() + `","name":"Multi","description":"","entry_count":5,"last_status_code":200,"hosts":["api.example.com:8443","cdn.example.com","auth.example.com"]},` +
+		`{"id":"` + blankOnly.String() + `","name":"Blank","description":"","entry_count":1,"last_status_code":200,"hosts":[]}` +
 		`]}` + "\n"
 	if response.Code != http.StatusOK || response.Body.String() != want {
 		t.Fatalf("\nwanted:\n200 %s\ngot:\n%d %s", want, response.Code, response.Body.String())
@@ -55,10 +82,15 @@ func createSummaryLaunchpad(t *testing.T, repo *db.Repository, name string) uuid
 // the pair in flight, with no response.
 func insertSummaryPair(t *testing.T, repo *db.Repository, statusCode int) uuid.UUID {
 	t.Helper()
+	return insertSummaryPairWithHost(t, repo, "https", "example.com", statusCode)
+}
+
+func insertSummaryPairWithHost(t *testing.T, repo *db.Repository, scheme, host string, statusCode int) uuid.UUID {
+	t.Helper()
 	id := uuid.Must(uuid.NewV7())
 	request := &domain.ProxyRequest{
-		ID: id, Scheme: "https", Method: "GET", Host: "example.com", Path: "/",
-		Raw: []byte("GET / HTTP/1.1\r\nHost: example.com\r\n\r\n"), Metadata: map[string]any{}, RequestedAt: time.Now(),
+		ID: id, Scheme: scheme, Method: "GET", Host: host, Path: "/",
+		Raw: []byte("GET / HTTP/1.1\r\nHost: " + host + "\r\n\r\n"), Metadata: map[string]any{}, RequestedAt: time.Now(),
 	}
 	if err := repo.InsertRequest(request); err != nil {
 		t.Fatalf("inserting request: %v", err)
