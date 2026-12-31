@@ -986,6 +986,7 @@ func addTrafficRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 		}
 		writeJSON(w, r, http.StatusOK, parts.apply(trafficDetailFromRow(row)))
 	})
+	addTrafficReadRoutes(mux, proxy)
 	// GET /traffic/{id}/request/joined is the pair's raw request ready to
 	// launch: a streamed pair's request messages joined into its body in
 	// their envelopes (marasi.Proxy.JoinedRequest), any other pair's raw

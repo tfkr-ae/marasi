@@ -72,6 +72,7 @@ var toolsWithoutCommands = map[string]string{
 	"rig_library_get":           "a route the CLI has no command for",
 	"rig_validate":              "rig pack checks a folder without an instance",
 	"scope_rule_check":          "a route the CLI has no command for",
+	"traffic_read":              "a route the CLI has no command for",
 	"traffic_response_joined":   "a route the CLI has no command for",
 	"update_cancel":             "a route the CLI has no command for",
 	"workshop_run_stop":         "a route the CLI has no command for",
