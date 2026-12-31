@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"context"
 	"errors"
 
 	"github.com/google/uuid"
@@ -54,6 +55,22 @@ type LaunchpadRepository interface {
 	// TrafficPage.Complete does. An invalid query, exclusion or orderBy
 	// returns a *QueryError.
 	GetLaunchpadRequests(id uuid.UUID, query string, exclusion []string, orderBy string) (items []*RequestResponseSummary, complete map[JobName]bool, err error)
+
+	// GetLaunchpadRequestsContext is GetLaunchpadRequests for a read that
+	// stops when ctx ends.
+	GetLaunchpadRequestsContext(ctx context.Context, id uuid.UUID, query string, exclusion []string, orderBy string) (items []*RequestResponseSummary, complete map[JobName]bool, err error)
+
+	// SearchLaunchpadEntries runs query over every launchpad's entries in one
+	// read and returns the matching pair ids per launchpad id, in each
+	// launchpad's entry order. Launchpads without a match are absent, and a
+	// pair linked to several launchpads appears under each. An empty query
+	// matches every entry. An invalid query returns a *QueryError positioned
+	// in query as typed.
+	SearchLaunchpadEntries(query string) (map[uuid.UUID][]uuid.UUID, error)
+
+	// SearchLaunchpadEntriesContext is SearchLaunchpadEntries for a read that
+	// stops when ctx ends.
+	SearchLaunchpadEntriesContext(ctx context.Context, query string) (map[uuid.UUID][]uuid.UUID, error)
 
 	// LinkRequestToLaunchpad makes a request the launchpad's last entry.
 	// The entry's name starts as the pair's path with its query.
