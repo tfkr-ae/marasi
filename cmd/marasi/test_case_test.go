@@ -121,6 +121,30 @@ func TestTestCaseCommands(t *testing.T) {
 		if err != nil || stdout != response {
 			t.Fatalf("wanted passthrough %q, got %q %v", response, stdout, err)
 		}
+
+		configDir = serviceConfigDir(t)
+		idsResponse := `{"items":[{"id":"` + id + `","title":"Access control","description":"","category":"Web","tags":["auth"],"note":"","created_at":"2026-09-16T10:00:00Z","items":["` + id + `"],"artifacts":[{"id":"` + id + `"},{"id":"` + id + `"},{"id":"` + id + `"}]}]}` + "\n"
+		sent = startCannedControlAPI(t, configDir, "work", http.StatusOK, idsResponse)
+		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "test-case", "list", "--full", "--links", "ids")
+		if err != nil || stderr != "" {
+			t.Fatalf("wanted nil error and empty stderr, got %v %q", err, stderr)
+		}
+		if got := sent.snapshot(); got.Method != http.MethodGet || got.Path != "/test-case" || got.RawQuery != "full=1&links=ids" {
+			t.Fatalf("wanted GET /test-case?full=1&links=ids, got %s %s?%s", got.Method, got.Path, got.RawQuery)
+		}
+		lines = strings.Split(stdout, "\n")
+		if row := strings.Fields(lines[1]); row[0] != id || row[len(row)-2] != "1" || row[len(row)-1] != "3" {
+			t.Fatalf("wanted 1 request and 3 artifacts, got %q", lines[1])
+		}
+
+		configDir = serviceConfigDir(t)
+		sent = startCannedControlAPI(t, configDir, "work", http.StatusOK, response)
+		if _, _, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "test-case", "list", "--full", "--links", "summaries", "--json"); err != nil {
+			t.Fatal(err)
+		}
+		if got := sent.snapshot(); got.Method != http.MethodGet || got.Path != "/test-case" || got.RawQuery != "full=1&links=summaries" {
+			t.Fatalf("wanted GET /test-case?full=1&links=summaries, got %s %s?%s", got.Method, got.Path, got.RawQuery)
+		}
 	})
 
 	t.Run("passes API bytes through with json before or after the group", func(t *testing.T) {
@@ -144,6 +168,9 @@ func TestTestCaseCommands(t *testing.T) {
 			[]string{"test-case", "update", id, "--title", ""},
 			[]string{"test-case", "link", id},
 			[]string{"test-case", "unlink", id},
+			[]string{"test-case", "list", "--links", "ids"},
+			[]string{"test-case", "list", "--full", "--links", "bogus"},
+			[]string{"test-case", "list", "--full", "--links", ""},
 		))
 	})
 

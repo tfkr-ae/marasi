@@ -57,13 +57,25 @@ type findingFullList struct {
 	Items []findingDetail `json:"items"`
 }
 
+type findingIDLinksDetail struct {
+	findingResponse
+	Items     []uuid.UUID           `json:"items"`
+	Artifacts []artifactResponse    `json:"artifacts"`
+	Retests   []findingRetestDetail `json:"retests"`
+}
+
+// findingIDLinksList is the body of GET /finding?full=1&links=ids.
+type findingIDLinksList struct {
+	Items []findingIDLinksDetail `json:"items"`
+}
+
 // findingDeletedResponse is the body of DELETE /finding/{id}.
 type findingDeletedResponse struct {
 	ID uuid.UUID `json:"id"`
 }
 
 // findingListOutput is the output of finding_list: a findingList, or a
-// findingFullList with full.
+// findingFullList / findingIDLinksList with full.
 type findingListOutput struct {
 	Items []findingListItem `json:"items"`
 }
@@ -73,14 +85,15 @@ type findingListItem struct {
 	CVSSVector    *string               `json:"cvss_vector,omitempty" jsonschema:"only with full"`
 	WriteUp       *string               `json:"writeup,omitempty" jsonschema:"only with full"`
 	TreatmentPlan *string               `json:"treatment_plan,omitempty" jsonschema:"only with full"`
-	Items         []trafficSummary      `json:"items,omitempty" jsonschema:"the linked pairs, oldest first; only with full"`
+	Items         []linkedTrafficItem   `json:"items,omitempty" jsonschema:"the linked pairs, oldest first (traffic summaries by default, or pair UUIDs when links is ids); only with full"`
 	Artifacts     []artifactResponse    `json:"artifacts,omitempty" jsonschema:"only with full"`
 	Retests       []findingRetestDetail `json:"retests,omitempty" jsonschema:"chronological retests with their linked pairs; only with full"`
 }
 
 // findingListInput is the query of GET /finding.
 type findingListInput struct {
-	Full bool `json:"full,omitempty" jsonschema:"return every finding as finding_get does, with its write-up, treatment plan, linked pairs, artifacts and retests"`
+	Full  bool             `json:"full,omitempty" jsonschema:"return every finding as finding_get does, with its write-up, treatment plan, linked pairs, artifacts and retests"`
+	Links logbookListLinks `json:"links,omitempty" jsonschema:"how linked pairs appear when full is true: summaries (default) or ids (pair UUIDs only, oldest first)"`
 	optionalProjectToken
 }
 
@@ -89,7 +102,8 @@ var _ = declareTool(routeTool[findingListInput, findingListOutput](toolSpec{
 	route:  "GET /finding",
 	effect: toolReads,
 	description: `List findings, the vulnerabilities recorded in the open project's Logbook, newest first. ` +
-		`Each has its title, severity, CVSS score and test case; pass full to get the write-ups, linked pairs, artifacts and retests of all of them in one call. ` +
+		`Each has its title, severity, CVSS score and test case; pass full to get the write-ups, linked pairs, artifacts and retests of all of them in one call, ` +
+		`and links="ids" with full to get only linked pair UUIDs instead of traffic summaries. ` +
 		`Check it before finding_create, so the same vulnerability is not filed twice.`,
 }))
 
@@ -203,7 +217,7 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
-		full, ok := parseFullListQuery(r)
+		query, ok := parseLogbookListQuery(r)
 		if !ok {
 			writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
 			return
@@ -213,13 +227,29 @@ func addFindingRoutes(mux routeMux, proxy *marasi.Proxy, events *eventBroadcaste
 			writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 			return
 		}
-		if full {
-			members, err := repo.ListFindingRequests()
-			if err != nil {
-				writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+		if query.full {
+			var retestMembers map[uuid.UUID][]*domain.RequestResponseSummary
+			if findingsHaveRetests(findings) {
+				retestMembers, err = repo.ListFindingRetestRequests()
+				if err != nil {
+					writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+					return
+				}
+			}
+			if query.links == logbookLinksIDs {
+				memberIDs, err := repo.ListFindingRequestIDs()
+				if err != nil {
+					writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
+					return
+				}
+				items := make([]findingIDLinksDetail, 0, len(findings))
+				for _, finding := range findings {
+					items = append(items, findingIDLinksDetailFromDomain(finding, memberIDs[finding.ID], retestMembers))
+				}
+				writeJSON(w, r, http.StatusOK, findingIDLinksList{Items: items})
 				return
 			}
-			retestMembers, err := repo.ListFindingRetestRequests()
+			members, err := repo.ListFindingRequests()
 			if err != nil {
 				writeErrorCode(w, r, http.StatusInternalServerError, "internal_server_error")
 				return
@@ -562,6 +592,27 @@ func findingDetailFromDomain(finding *domain.Finding, members []*domain.RequestR
 		Artifacts:       artifactResponses(finding.Artifacts, nil, &finding.ID),
 		Retests:         findingRetestDetailsFromDomain(finding.Retests, retestMembers),
 	}
+}
+
+// findingIDLinksDetailFromDomain is each item of GET /finding?full=1&links=ids.
+// memberIDs is the finding's linked traffic ids, oldest-first, and retestMembers
+// holds each retest's linked traffic keyed by retest id.
+func findingIDLinksDetailFromDomain(finding *domain.Finding, memberIDs []uuid.UUID, retestMembers map[uuid.UUID][]*domain.RequestResponseSummary) findingIDLinksDetail {
+	return findingIDLinksDetail{
+		findingResponse: findingResponseFromDomain(finding),
+		Items:           requestIDsOrEmpty(memberIDs),
+		Artifacts:       artifactResponses(finding.Artifacts, nil, &finding.ID),
+		Retests:         findingRetestDetailsFromDomain(finding.Retests, retestMembers),
+	}
+}
+
+func findingsHaveRetests(findings []*domain.Finding) bool {
+	for _, finding := range findings {
+		if len(finding.Retests) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func findingTestCaseExists(w http.ResponseWriter, r *http.Request, repo domain.ReportingRepository, id uuid.UUID) bool {

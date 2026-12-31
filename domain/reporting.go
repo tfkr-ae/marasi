@@ -309,6 +309,9 @@ type ReportingRepository interface {
 	// ListTestCaseRequests retrieves the traffic summaries linked to every test case,
 	// keyed by test case id, oldest-first within each.
 	ListTestCaseRequests() (map[uuid.UUID][]*RequestResponseSummary, error)
+	// ListTestCaseRequestIDs retrieves the request IDs linked to every test case,
+	// keyed by test case id, oldest-first within each.
+	ListTestCaseRequestIDs() (map[uuid.UUID][]uuid.UUID, error)
 
 	// GetFinding retrieves a single finding by its ID.
 	GetFinding(uuid.UUID) (*Finding, error)
@@ -329,6 +332,9 @@ type ReportingRepository interface {
 	// ListFindingRequests retrieves the traffic summaries linked to every finding,
 	// keyed by finding id, oldest-first within each.
 	ListFindingRequests() (map[uuid.UUID][]*RequestResponseSummary, error)
+	// ListFindingRequestIDs retrieves the request IDs linked to every finding,
+	// keyed by finding id, oldest-first within each.
+	ListFindingRequestIDs() (map[uuid.UUID][]uuid.UUID, error)
 
 	// GetFindingRetest retrieves a single retest belonging to findingID.
 	GetFindingRetest(findingID, retestID uuid.UUID) (*Retest, error)

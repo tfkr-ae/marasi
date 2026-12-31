@@ -902,6 +902,52 @@ func (repo *Repository) ListFindingRequests() (map[uuid.UUID][]*domain.RequestRe
 	return items, nil
 }
 
+// linkedRequestIDRow is a linked request id with the id of the test case or
+// finding it is linked to.
+type linkedRequestIDRow struct {
+	ParentID  uuid.UUID `db:"parent_id"`
+	RequestID uuid.UUID `db:"request_id"`
+}
+
+// listLinkedRequestIDs runs one query for the request ids linked through
+// junction to every parent, and groups them by parent id, oldest-first within
+// each.
+func (repo *Repository) listLinkedRequestIDs(junction, parentColumn string) (map[uuid.UUID][]uuid.UUID, error) {
+	var rows []linkedRequestIDRow
+	query := `SELECT j.` + parentColumn + ` AS parent_id, j.request_id AS request_id
+		FROM ` + junction + ` j
+		JOIN request ON request.id = j.request_id
+		ORDER BY j.` + parentColumn + `, request.requested_at ASC, request.id ASC`
+	if err := repo.reader.Select(&rows, query); err != nil {
+		return nil, err
+	}
+	items := make(map[uuid.UUID][]uuid.UUID)
+	for _, row := range rows {
+		items[row.ParentID] = append(items[row.ParentID], row.RequestID)
+	}
+	return items, nil
+}
+
+// ListTestCaseRequestIDs retrieves the request IDs linked to every test case
+// in one query, keyed by test case id, oldest-first within each.
+func (repo *Repository) ListTestCaseRequestIDs() (map[uuid.UUID][]uuid.UUID, error) {
+	items, err := repo.listLinkedRequestIDs("test_case_requests", "test_case_id")
+	if err != nil {
+		return nil, fmt.Errorf("listing test case request ids: %w", err)
+	}
+	return items, nil
+}
+
+// ListFindingRequestIDs retrieves the request IDs linked to every finding in
+// one query, keyed by finding id, oldest-first within each.
+func (repo *Repository) ListFindingRequestIDs() (map[uuid.UUID][]uuid.UUID, error) {
+	items, err := repo.listLinkedRequestIDs("finding_requests", "finding_id")
+	if err != nil {
+		return nil, fmt.Errorf("listing finding request ids: %w", err)
+	}
+	return items, nil
+}
+
 // retestTimeLayout is fixed-width UTC RFC3339Nano so SQLite's
 // ORDER BY tested_at ASC, id ASC matches exact chronological order.
 const retestTimeLayout = "2006-01-02T15:04:05.000000000Z"

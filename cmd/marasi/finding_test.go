@@ -122,6 +122,30 @@ func TestFindingCommands(t *testing.T) {
 		if err != nil || stdout != response {
 			t.Fatalf("wanted passthrough %q, got %q %v", response, stdout, err)
 		}
+
+		configDir = serviceConfigDir(t)
+		idsResponse := `{"items":[{"id":"` + id + `","test_case_id":null,"title":"Access control","severity":"High","cvss_vector":"","cvss_score":0,"writeup":"","treatment_plan":"","created_at":"2026-09-16T10:00:00Z","items":["` + testCaseID + `","` + id + `"],"artifacts":[{"id":"` + id + `"}],"retests":[{"id":"` + id + `"}]}]}` + "\n"
+		sent = startCannedControlAPI(t, configDir, "work", http.StatusOK, idsResponse)
+		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "finding", "list", "--full", "--links", "ids")
+		if err != nil || stderr != "" {
+			t.Fatalf("wanted nil error and empty stderr, got %v %q", err, stderr)
+		}
+		if got := sent.snapshot(); got.Method != http.MethodGet || got.Path != "/finding" || got.RawQuery != "full=1&links=ids" {
+			t.Fatalf("wanted GET /finding?full=1&links=ids, got %s %s?%s", got.Method, got.Path, got.RawQuery)
+		}
+		lines = strings.Split(stdout, "\n")
+		if row := strings.Fields(lines[1]); row[0] != id || row[len(row)-3] != "2" || row[len(row)-2] != "1" || row[len(row)-1] != "1" {
+			t.Fatalf("wanted 2 requests, 1 artifact, and 1 retest, got %q", lines[1])
+		}
+
+		configDir = serviceConfigDir(t)
+		sent = startCannedControlAPI(t, configDir, "work", http.StatusOK, response)
+		if _, _, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "finding", "list", "--full", "--links", "summaries", "--json"); err != nil {
+			t.Fatal(err)
+		}
+		if got := sent.snapshot(); got.Method != http.MethodGet || got.Path != "/finding" || got.RawQuery != "full=1&links=summaries" {
+			t.Fatalf("wanted GET /finding?full=1&links=summaries, got %s %s?%s", got.Method, got.Path, got.RawQuery)
+		}
 	})
 
 	t.Run("passes json bytes through before or after the group", func(t *testing.T) {
@@ -146,6 +170,9 @@ func TestFindingCommands(t *testing.T) {
 			[]string{"finding", "update", id, "--test-case", testCaseID, "--clear-test-case"},
 			[]string{"finding", "link", id},
 			[]string{"finding", "unlink", id},
+			[]string{"finding", "list", "--links", "ids"},
+			[]string{"finding", "list", "--full", "--links", "bogus"},
+			[]string{"finding", "list", "--full", "--links", ""},
 		))
 	})
 

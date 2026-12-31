@@ -214,6 +214,84 @@ func TestLogbookFullLists(t *testing.T) {
 			if w.Code != http.StatusBadRequest {
 				t.Fatalf("full=maybe: %d %s", w.Code, w.Body)
 			}
+
+			// links=summaries matches ?full=1 verbatim.
+			fullBody := serveLogbook(t, server, http.MethodGet, "/"+resource+"?full=1", "")
+			if got := serveLogbook(t, server, http.MethodGet, "/"+resource+"?full=1&links=summaries", ""); string(got) != string(fullBody) {
+				t.Fatalf("links=summaries differs from ?full=1\n got: %s\nwant: %s", got, fullBody)
+			}
+
+			// links=ids returns every non-items field identically (including artifacts
+			// and finding retests), with items as oldest-first pair UUID strings, and
+			// no per-record reads.
+			repo.perRecord.Store(0)
+			idLinksBody := serveLogbook(t, server, http.MethodGet, "/"+resource+"?full=1&links=ids", "")
+			if n := repo.perRecord.Load(); n != 0 {
+				t.Fatalf("links=ids list made %d per-record reads", n)
+			}
+			var idLinks struct {
+				Items []map[string]json.RawMessage `json:"items"`
+			}
+			if err := json.Unmarshal(idLinksBody, &idLinks); err != nil {
+				t.Fatal(err)
+			}
+			if len(idLinks.Items) != len(ids) {
+				t.Fatalf("links=ids list has %d items, want %d", len(idLinks.Items), len(ids))
+			}
+			for _, item := range idLinks.Items {
+				recordID := strings.Trim(string(item["id"]), `"`)
+				var wantRecord map[string]json.RawMessage
+				if err := json.Unmarshal(perID[recordID], &wantRecord); err != nil {
+					t.Fatal(err)
+				}
+				var wantSummaries []struct {
+					ID uuid.UUID `json:"id"`
+				}
+				if err := json.Unmarshal(wantRecord["items"], &wantSummaries); err != nil {
+					t.Fatal(err)
+				}
+				wantIDs := make([]uuid.UUID, len(wantSummaries))
+				for i, s := range wantSummaries {
+					wantIDs[i] = s.ID
+				}
+				var gotIDs []uuid.UUID
+				if err := json.Unmarshal(item["items"], &gotIDs); err != nil {
+					t.Fatalf("links=ids items for %s: %v (%s)", recordID, err, item["items"])
+				}
+				if !slices.Equal(gotIDs, wantIDs) {
+					t.Fatalf("links=ids items order for %s\n got: %v\nwant: %v", recordID, gotIDs, wantIDs)
+				}
+				if len(wantIDs) == 0 && string(item["items"]) != "[]" {
+					t.Fatalf("empty links=ids items for %s = %s, want []", recordID, item["items"])
+				}
+				if len(item) != len(wantRecord) {
+					t.Fatalf("links=ids key count for %s = %d, want %d", recordID, len(item), len(wantRecord))
+				}
+				for key, gotVal := range item {
+					if key == "items" {
+						continue
+					}
+					if string(gotVal) != string(wantRecord[key]) {
+						t.Fatalf("links=ids field %s for %s differs from per-id read\n got: %s\nwant: %s", key, recordID, gotVal, wantRecord[key])
+					}
+				}
+			}
+
+			for _, badQuery := range []string{
+				"?links=ids",
+				"?full=0&links=ids",
+				"?full=false&links=summaries",
+				"?full=1&links=",
+				"?full=1&links=bogus",
+				"?full=1&links=ids&links=ids",
+				"?full=1&full=0",
+			} {
+				w := httptest.NewRecorder()
+				server.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/"+resource+badQuery, nil))
+				if w.Code != http.StatusBadRequest {
+					t.Fatalf("%s: wanted 400, got %d %s", badQuery, w.Code, w.Body)
+				}
+			}
 		})
 	}
 }
