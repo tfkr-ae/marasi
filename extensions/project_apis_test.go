@@ -351,4 +351,10 @@ func TestProjectAPIContractAnnotations(t *testing.T) {
 			}
 		}
 	}
+
+	for _, methodName := range []string{"list", "get"} {
+		if got := typesByName["launchpad"][methodName]; !strings.Contains(got.Summary, "hosts") {
+			t.Errorf("launchpad:%s summary should document hosts, got %q", methodName, got.Summary)
+		}
+	}
 }

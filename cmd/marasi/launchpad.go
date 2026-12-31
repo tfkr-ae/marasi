@@ -128,7 +128,7 @@ var launchpadCreateCmd = &cobra.Command{
 var launchpadListCmd = &cobra.Command{
 	Use:   "list",
 	Short: "List launchpads oldest-first",
-	Long:  "List launchpads oldest-first. Each row shows the launchpad id, name, description, entry count, and the status code of the newest entry. The status shows - when the launchpad has no entries or its newest entry has no response, because it is still in flight or ended without one.\n\nWith --json the command writes the control API body: {\"items\":[...]}, where each item has entry_count and last_status_code (null when there is no status).",
+	Long:  "List launchpads oldest-first. Each row shows the launchpad id, name, description, primary host (with (+N) when entries span multiple hosts, or — when empty), entry count, and the status code of the newest entry. The status shows - when the launchpad has no entries or its newest entry has no response, because it is still in flight or ended without one.\n\nWith --json the command writes the control API body: {\"items\":[...]}, where each item has entry_count, last_status_code (null when there is no status), and hosts (distinct lowercased non-empty hosts ordered by entry count descending, then newest entry).",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		return runLaunchpadCommand(cmd, http.MethodGet, "/launchpad", "listing launchpads", "list", nil)
@@ -727,26 +727,37 @@ func writeLaunchpadEntriesMoved(cmd *cobra.Command, response []byte) error {
 func writeLaunchpadListHuman(body []byte, stdout io.Writer) error {
 	var response struct {
 		Items []struct {
-			ID             string `json:"id"`
-			Name           string `json:"name"`
-			Description    string `json:"description"`
-			EntryCount     int    `json:"entry_count"`
-			LastStatusCode *int   `json:"last_status_code"`
+			ID             string   `json:"id"`
+			Name           string   `json:"name"`
+			Description    string   `json:"description"`
+			EntryCount     int      `json:"entry_count"`
+			LastStatusCode *int     `json:"last_status_code"`
+			Hosts          []string `json:"hosts"`
 		} `json:"items"`
 	}
 	if err := json.Unmarshal(body, &response); err != nil {
 		return fmt.Errorf("decoding launchpad list: %w", err)
 	}
-	table := newListTable(stdout, "ID", "NAME", "DESCRIPTION", "ENTRIES", "LAST STATUS")
+	table := newListTable(stdout, "ID", "NAME", "DESCRIPTION", "HOST", "ENTRIES", "LAST STATUS")
 	for _, item := range response.Items {
 		// "-" marks a launchpad with no entries or a newest entry still in flight.
 		lastStatus := "-"
 		if item.LastStatusCode != nil {
 			lastStatus = strconv.Itoa(*item.LastStatusCode)
 		}
-		table.row(item.ID, truncateDisplay(item.Name, trafficPathDisplayLimit), truncateDisplay(item.Description, trafficPathDisplayLimit), item.EntryCount, lastStatus)
+		table.row(item.ID, truncateDisplay(item.Name, trafficPathDisplayLimit), truncateDisplay(item.Description, trafficPathDisplayLimit), launchpadHostSummary(item.Hosts), item.EntryCount, lastStatus)
 	}
 	return table.flush()
+}
+
+func launchpadHostSummary(hosts []string) string {
+	if len(hosts) == 0 {
+		return "—"
+	}
+	if len(hosts) == 1 {
+		return hosts[0]
+	}
+	return fmt.Sprintf("%s (+%d)", hosts[0], len(hosts)-1)
 }
 
 // writeLaunchpadSearchHuman prints one row per match. Launchpad ids are

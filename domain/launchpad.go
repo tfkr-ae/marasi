@@ -25,11 +25,11 @@ var ErrInvalidPlacement = errors.New("invalid placement")
 // as well as managing the requests associated with them.
 type LaunchpadRepository interface {
 	// GetLaunchpads retrieves all launchpads configured in the application,
-	// each with its entry count and newest entry's status code.
+	// each with its entry count, newest entry's status code, and distinct hosts.
 	// It returns a slice of Launchpad pointers.
 	GetLaunchpads() ([]*Launchpad, error)
 	// GetLaunchpad returns the launchpad identified by id, with its entry
-	// count and newest entry's status code.
+	// count, newest entry's status code, and distinct hosts.
 	// It returns ErrLaunchpadNotFound if the launchpad does not exist.
 	GetLaunchpad(id uuid.UUID) (*Launchpad, error)
 
@@ -132,4 +132,10 @@ type Launchpad struct {
 	// cancelled, or failed before any answer). A launch that cannot reach its
 	// origin gets the proxy's own 502, so its status is 502.
 	LastStatusCode *int
+	// Hosts holds the distinct lowercased non-empty request hosts across the
+	// launchpad's linked pairs, ordered by entry count descending, tie-broken
+	// by newest entry by capture descending, then alphabetically. Empty
+	// launchpads (or launchpads whose entries have empty hosts) have an empty
+	// slice.
+	Hosts []string
 }

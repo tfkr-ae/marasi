@@ -51,9 +51,9 @@ func TestMCPLaunchpadTools(t *testing.T) {
 		}
 		list := mcpCall[launchpadList](t, client, "launchpad_list", nil)
 		if !slices.ContainsFunc(list.Items, func(item launchpadListItem) bool {
-			return item.ID == created.ID && item.EntryCount == 0 && item.LastStatusCode == nil
+			return item.ID == created.ID && item.EntryCount == 0 && item.LastStatusCode == nil && item.Hosts != nil && len(item.Hosts) == 0
 		}) {
-			t.Fatalf("\nwanted:\nan empty launchpad %s\ngot:\n%v", created.ID, list.Items)
+			t.Fatalf("\nwanted:\nan empty launchpad %s with empty hosts\ngot:\n%v", created.ID, list.Items)
 		}
 		updated := mcpCall[launchpadSummary](t, client, "launchpad_update", map[string]any{"id": created.ID, "name": "Sign in", "project_token": token})
 		if updated.Name != "Sign in" || updated.Description != "auth" {
@@ -64,6 +64,22 @@ func TestMCPLaunchpadTools(t *testing.T) {
 			t.Fatalf("\nwanted:\n%s\ngot:\n%s", created.ID, deleted.ID)
 		}
 		client.refuse(t, "launchpad_get", map[string]any{"id": created.ID}, "not_found")
+	})
+
+	t.Run("should report ordered launchpad hosts in launchpad_list", func(t *testing.T) {
+		third := seedTrafficPair(t, lifecycle, "GET", "Auth.Example.com:8443", "/login", 200)
+		launchpadID := create(t, "Hosts")
+		t.Cleanup(func() {
+			client.call(t, "launchpad_delete", map[string]any{"id": launchpadID, "project_token": token})
+		})
+		link(t, launchpadID, first, second, third)
+		list := mcpCall[launchpadList](t, client, "launchpad_list", nil)
+		wantHosts := []string{"api.example.com", "auth.example.com:8443"}
+		if !slices.ContainsFunc(list.Items, func(item launchpadListItem) bool {
+			return item.ID == launchpadID && item.EntryCount == 3 && slices.Equal(item.Hosts, wantHosts)
+		}) {
+			t.Fatalf("\nwanted:\nlaunchpad %s with hosts %v\ngot:\n%v", launchpadID, wantHosts, list.Items)
+		}
 	})
 
 	t.Run("should link, rename and unlink an entry", func(t *testing.T) {

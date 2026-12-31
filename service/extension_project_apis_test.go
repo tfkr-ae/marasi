@@ -835,8 +835,9 @@ func TestExtensionProjectAPI_Launchpad(t *testing.T) {
 		server := svc.server
 		lifecycle := svc.lifecycle
 
-		pair1 := seedTrafficPair(t, lifecycle, "GET", "target.example", "/one", 200)
-		pair2 := seedTrafficPair(t, lifecycle, "GET", "target.example", "/two", 200)
+		pair1 := seedTrafficPair(t, lifecycle, "GET", "Target.Example:8443", "/one", 200)
+		pair2 := seedTrafficPair(t, lifecycle, "GET", "other.example", "/two", 200)
+		pair3 := seedTrafficPair(t, lifecycle, "GET", "target.example:8443", "/three", 200)
 
 		originURL, err := url.Parse(svc.origin.URL)
 		if err != nil {
@@ -861,9 +862,11 @@ return {
 		local lp = marasi:launchpad()
 		local a = lp:create("Alpha", "first group")
 		local b = lp:create("Beta", "second group")
+		local empty_lp = lp:create("Empty", "no entries")
 		lp:update(a.id, { name = "Alpha Renamed", description = "updated desc" })
 		lp:link(a.id, input.p1)
 		lp:link(a.id, input.p2)
+		lp:link(a.id, input.p3)
 		lp:rename_entry(a.id, input.p1, "Entry One")
 		-- Reorder p2 before p1 inside a
 		local moved1 = lp:move_entries(a.id, { request_ids = { input.p2 }, before_request_id = input.p1 })
@@ -871,7 +874,15 @@ return {
 		local moved2 = lp:move_entries(a.id, { request_ids = { input.p2 }, target_launchpad_id = b.id })
 		lp:unlink(b.id, input.p2)
 		lp:delete(b.id)
-		return { alpha_id = a.id, moved1 = moved1, moved2 = moved2 }
+		-- Link p2 back to a so Alpha has 2x target.example:8443 and 1x other.example
+		lp:link(a.id, input.p2)
+		return {
+			alpha_id = a.id,
+			empty_id = empty_lp.id,
+			create_has_hosts = a.hosts ~= nil,
+			moved1 = moved1,
+			moved2 = moved2,
+		}
 	end,
 	try_launch = function(input)
 		return marasi:launchpad():launch(input.lp_id, {
@@ -933,9 +944,28 @@ return {
 		readonly = true,
 		handler = function(input)
 			local lp = marasi:launchpad()
+			local all = lp:list()
+			local detail = lp:get(input.lp_id)
+			local list_hosts_by_id = {}
+			local empty_hosts_type = ""
+			local empty_hosts_len = -1
+			for i = 1, #all do
+				local item = all[i]
+				if item.id == input.empty_id then
+					empty_hosts_type = type(item.hosts)
+					empty_hosts_len = #item.hosts
+				end
+				list_hosts_by_id[item.id] = { count = #item.hosts, first = item.hosts[1], second = item.hosts[2] }
+			end
 			return {
-				all = lp:list(),
-				detail = lp:get(input.lp_id),
+				all = all,
+				detail = detail,
+				list_hosts_by_id = list_hosts_by_id,
+				empty_hosts_type = empty_hosts_type,
+				empty_hosts_len = empty_hosts_len,
+				detail_hosts_len = #detail.hosts,
+				detail_hosts_first = detail.hosts[1],
+				detail_hosts_second = detail.hosts[2],
 			}
 		end,
 	},
@@ -998,16 +1028,20 @@ return {
 		})
 
 		// Run organization operations under launchpad:write.
-		orgResp := callExtensionFn(t, server, orgExt.ID.String(), "organize", `{"p1":"`+pair1.String()+`","p2":"`+pair2.String()+`"}`)
+		orgResp := callExtensionFn(t, server, orgExt.ID.String(), "organize", `{"p1":"`+pair1.String()+`","p2":"`+pair2.String()+`","p3":"`+pair3.String()+`"}`)
 		if orgResp.Code != http.StatusOK {
 			t.Fatalf("organize: %d %s", orgResp.Code, orgResp.Body.String())
 		}
 		var orgBody map[string]any
 		decodeResponse(t, orgResp, &orgBody)
 		alphaID := orgBody["alpha_id"].(string)
+		emptyID := orgBody["empty_id"].(string)
+		if orgBody["create_has_hosts"] != false {
+			t.Fatalf("\nwanted:\ncreate() summary without hosts\ngot:\n%#v", orgBody)
+		}
 
-		// Reader verifies plain Lua tables for list() and get(id).
-		readResp := callExtensionFn(t, server, readerExt.ID.String(), "read_all", `{"lp_id":"`+alphaID+`"}`)
+		// Reader verifies plain Lua tables for list() and get(id), including 1-indexed hosts.
+		readResp := callExtensionFn(t, server, readerExt.ID.String(), "read_all", `{"lp_id":"`+alphaID+`","empty_id":"`+emptyID+`"}`)
 		if readResp.Code != http.StatusOK {
 			t.Fatalf("read_all: %d %s", readResp.Code, readResp.Body.String())
 		}
@@ -1015,8 +1049,19 @@ return {
 		decodeResponse(t, readResp, &readBody)
 		detail := readBody["detail"].(map[string]any)
 		items := detail["items"].([]any)
-		if detail["name"] != "Alpha Renamed" || len(items) != 1 || items[0].(map[string]any)["name"] != "Entry One" {
-			t.Fatalf("\nwanted:\nAlpha Renamed with 1 entry named Entry One\ngot:\n%#v", detail)
+		if detail["name"] != "Alpha Renamed" || len(items) != 3 || items[0].(map[string]any)["name"] != "Entry One" {
+			t.Fatalf("\nwanted:\nAlpha Renamed with 3 entries starting with Entry One\ngot:\n%#v", detail)
+		}
+		listHostsByID := readBody["list_hosts_by_id"].(map[string]any)
+		alphaListHosts := listHostsByID[alphaID].(map[string]any)
+		if alphaListHosts["count"] != float64(2) || alphaListHosts["first"] != "target.example:8443" || alphaListHosts["second"] != "other.example" {
+			t.Fatalf("\nwanted:\nlist() hosts [target.example:8443, other.example]\ngot:\n%#v", alphaListHosts)
+		}
+		if readBody["empty_hosts_type"] != "table" || readBody["empty_hosts_len"] != float64(0) {
+			t.Fatalf("\nwanted:\nempty launchpad hosts as empty Lua table\ngot:\n%#v", readBody)
+		}
+		if readBody["detail_hosts_len"] != float64(2) || readBody["detail_hosts_first"] != "target.example:8443" || readBody["detail_hosts_second"] != "other.example" {
+			t.Fatalf("\nwanted:\nget() hosts [target.example:8443, other.example]\ngot:\n%#v", readBody)
 		}
 
 		// Permission, readonly, and Hooks VM checks.

@@ -51,7 +51,7 @@ func resolveLaunchpadProvider(l *lua.State, proxy ProxyService) (LaunchpadProvid
 }
 
 func pushLaunchpadSummaryTable(l *lua.State, lp *domain.Launchpad, includeCounts bool) {
-	l.CreateTable(0, 5)
+	l.CreateTable(0, 6)
 	l.PushString(lp.ID.String())
 	l.SetField(-2, "id")
 	l.PushString(lp.Name)
@@ -67,6 +67,12 @@ func pushLaunchpadSummaryTable(l *lua.State, lp *domain.Launchpad, includeCounts
 			l.PushNil()
 		}
 		l.SetField(-2, "last_status_code")
+		l.CreateTable(len(lp.Hosts), 0)
+		for i, host := range lp.Hosts {
+			l.PushString(host)
+			l.RawSetInt(-2, i+1)
+		}
+		l.SetField(-2, "hosts")
 	}
 }
 
@@ -144,7 +150,7 @@ func RegisterLaunchpadType(extension *Runtime, proxy ProxyService) {
 		{
 			Name:       "list",
 			Signature:  "() -> table",
-			Summary:    "Lists all launchpads in the open project as plain Lua tables.",
+			Summary:    "Lists all launchpads in the open project as plain Lua tables with id, name, description, entry_count, last_status_code, and hosts.",
 			VM:         VMRoutes,
 			Permission: domain.PermissionLaunchpadRead,
 			Effect:     EffectRead,
@@ -167,7 +173,7 @@ func RegisterLaunchpadType(extension *Runtime, proxy ProxyService) {
 		{
 			Name:       "get",
 			Signature:  "(id: string, opts?: {query?: string, exclude?: table, order_by?: string}) -> table",
-			Summary:    "Returns one launchpad with its linked entries as plain Lua tables.",
+			Summary:    "Returns one launchpad (with id, name, description, entry_count, last_status_code, and hosts) and its linked entries as plain Lua tables.",
 			VM:         VMRoutes,
 			Permission: domain.PermissionLaunchpadRead,
 			Effect:     EffectRead,
