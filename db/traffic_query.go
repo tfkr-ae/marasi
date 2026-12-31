@@ -88,8 +88,8 @@ var (
 // launchpad's entries agree on what membership means.
 var launchpadMember = launchpadLinks.member()
 
-// noteExists is true for a pair that has a note.
-const noteExists = "request.id IN (SELECT request_id FROM notes)"
+// noteExists is true for a pair that has a non-empty note.
+const noteExists = "request.id IN (SELECT request_id FROM notes WHERE note IS NOT NULL AND note != '')"
 
 // sitemapSubtree is true for a pair linked to the node named by the first ?
 // or to a node below it. Names below a node extend its name with /, so the
@@ -718,6 +718,9 @@ func (t *queryTranslator) indexDriven(e *expr.Expr) bool {
 			if err != nil {
 				return false
 			}
+			if len(path) == 1 && path[0] == "has_note" && op == "=" {
+				return true
+			}
 			_, run := armoryRunText(jsonPath, args[1])
 			return run && op == "="
 		case field.kind == fieldFinding:
@@ -798,6 +801,12 @@ func (t *queryTranslator) has(e, lhs, rhs *expr.Expr) (string, error) {
 			// json_type is NULL only when the key is absent; a JSON null
 			// value has the type 'null'.
 			t.recordMetadataProbe(metadataProbe{kind: metadataProbePresent, path: slices.Clone(path)})
+			if path[0] == "has_note" {
+				if len(path) > 1 {
+					return "0", nil
+				}
+				return noteExists, nil
+			}
 			t.bind(jsonPath)
 			return "json_type(" + field.column + ", ?) IS NOT NULL", nil
 		}
@@ -1085,6 +1094,9 @@ func (t *queryTranslator) comparison(e *expr.Expr, op string, lhs, rhs *expr.Exp
 		if err != nil {
 			return "", err
 		}
+		if path[0] == "has_note" {
+			return t.hasNoteMetadataComparison(op, path, rhs)
+		}
 		if run, ok := armoryRunText(jsonPath, rhs); ok {
 			// The same match as metadataEquals for a string, through the
 			// run index.
@@ -1111,6 +1123,24 @@ func (t *queryTranslator) comparison(e *expr.Expr, op string, lhs, rhs *expr.Exp
 		return negate(op, cond), nil
 	}
 	return "", t.errorAt(lhs, "unknown field %q", name)
+}
+
+// hasNoteMetadataComparison translates comparisons on metadata.has_note (or
+// nested paths beneath it) against the notes table rather than request.metadata,
+// because has_note is derived on read as integer 1 when a non-empty note exists
+// and absent otherwise.
+func (t *queryTranslator) hasNoteMetadataComparison(op string, path []string, rhs *expr.Expr) (string, error) {
+	probe, ok := metadataEqualsProbe(path, rhs)
+	if !ok {
+		return "", t.errorAt(rhs, "metadata keys compare with a string, number, true, false, or null")
+	}
+	if op == "=" {
+		t.recordMetadataProbe(probe)
+	}
+	if len(path) == 1 && probe.eqKind == metaValNumber && probe.numVal == 1 {
+		return negate(op, noteExists), nil
+	}
+	return negate(op, "0"), nil
 }
 
 // field returns the declared traffic field a field reference names, with its

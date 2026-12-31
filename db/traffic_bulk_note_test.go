@@ -149,7 +149,10 @@ func TestTrafficRepo_BulkNotes_MultiBatchSearchAndMetadataPreserved(t *testing.T
 	t.Parallel()
 	repo := setupTestDB(t)
 
-	const pairs = bulkNoteBatchSize*2 + 37
+	const (
+		batchSize = 250
+		pairs     = batchSize*2 + 37
+	)
 	ids := make([]uuid.UUID, pairs)
 	for i := range ids {
 		ids[i] = insertTraffic(t, repo, "GET", "a.example.com", fmt.Sprintf("/%d", i))
@@ -162,7 +165,7 @@ func TestTrafficRepo_BulkNotes_MultiBatchSearchAndMetadataPreserved(t *testing.T
 	}
 
 	sel := domain.Selection{Query: &domain.SelectionQuery{Text: `method = "GET"`, AsOf: ids[pairs-1]}}
-	appended, err := repo.AppendNote(sel, "batchtoken")
+	appended, err := repo.appendNoteBatched(sel, "batchtoken", batchSize, nil)
 	if err != nil {
 		t.Fatalf("AppendNote() error = %v", err)
 	}
@@ -192,7 +195,7 @@ func TestTrafficRepo_BulkNotes_MultiBatchSearchAndMetadataPreserved(t *testing.T
 		t.Errorf("CountTraffic(keepmeta) = %d, want 2", gotMeta.Count)
 	}
 
-	cleared, err := repo.ClearNotes(sel)
+	cleared, err := repo.clearNotesBatched(sel, batchSize, nil)
 	if err != nil {
 		t.Fatalf("ClearNotes() error = %v", err)
 	}

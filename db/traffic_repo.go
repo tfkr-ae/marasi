@@ -86,11 +86,61 @@ type dbRequestResponseSummary struct {
 
 	// Common
 	Metadata  Metadata      `db:"metadata"`
+	HasNote   bool          `db:"has_note"`
 	Highlight sql.NullInt64 `db:"highlight"`
 	dbStreamedState
 	// GRPCStatus is as in dbRequestResponse.
 	GRPCStatus sql.NullInt64 `db:"grpc_status"`
 	dbIndexCut
+}
+
+// noteJoin attaches each pair's note row to a read of request so has_note can
+// be derived without storing it in request.metadata.
+const noteJoin = ` LEFT JOIN notes ON notes.request_id = request.id`
+
+// hasNoteExpr evaluates to 1 when the joined notes row holds a non-empty note
+// for the pair, and 0 otherwise, matching the semantics of the dropped
+// note_inserted / note_updated / note_deleted triggers.
+const hasNoteExpr = `(notes.note IS NOT NULL AND notes.note != '') AS has_note`
+
+// applyDerivedHasNote returns metadata with has_note derived from hasNote:
+// float64(1) (JSON number 1) when true, and absent when false so any legacy
+// $.has_note left in request.metadata from older projects never surfaces.
+func applyDerivedHasNote(metadata map[string]any, hasNote bool) map[string]any {
+	if metadata == nil {
+		metadata = make(map[string]any)
+	}
+	if hasNote {
+		metadata["has_note"] = float64(1)
+	} else {
+		delete(metadata, "has_note")
+	}
+	return metadata
+}
+
+// withoutManagedMetadata returns metadata without keys Marasi derives on read
+// (currently has_note), copying only when a managed key is present so callers'
+// maps are never mutated.
+func withoutManagedMetadata(metadata map[string]any) map[string]any {
+	if _, has := metadata["has_note"]; !has {
+		return metadata
+	}
+	clean := make(map[string]any, len(metadata)-1)
+	for k, v := range metadata {
+		if k == "has_note" {
+			continue
+		}
+		clean[k] = v
+	}
+	return clean
+}
+
+// derivedMetadata returns the summary's metadata with has_note derived from
+// HasNote, caching the result on s.Metadata.
+func (s *dbRequestResponseSummary) derivedMetadata() map[string]any {
+	meta := applyDerivedHasNote(map[string]any(s.Metadata), s.HasNote)
+	s.Metadata = Metadata(meta)
+	return meta
 }
 
 type dbNoteSummary struct {
@@ -108,7 +158,7 @@ func fromDomainProxyRequest(preq *domain.ProxyRequest) *dbRequestResponse {
 		Path:        preq.Path,
 		RequestRaw:  preq.Raw,
 		RequestedAt: preq.RequestedAt,
-		Metadata:    Metadata(preq.Metadata),
+		Metadata:    Metadata(withoutManagedMetadata(preq.Metadata)),
 		// Empty is HTTP/1.1, the protocol of every pair before HTTP/2; an empty
 		// origin protocol is the client's.
 		ClientProtocol: cmp.Or(preq.ClientProtocol, domain.ProtocolHTTP1),
@@ -162,7 +212,7 @@ func fromDomainProxyResponse(presp *domain.ProxyResponse) *dbRequestResponse {
 			Time:  presp.RespondedAt,
 			Valid: !presp.RespondedAt.IsZero(),
 		},
-		Metadata:             Metadata(presp.Metadata),
+		Metadata:             Metadata(withoutManagedMetadata(presp.Metadata)),
 		UpstreamProxyName:    routeName(presp.Route),
 		UpstreamProxyAddress: routeAddress(presp.Route),
 		OriginProtocol:       sql.NullString{String: presp.OriginProtocol, Valid: presp.OriginProtocol != ""},
@@ -205,6 +255,8 @@ func toDomainProxyResponse(dbReqRes *dbRequestResponse) *domain.ProxyResponse {
 // toDomainRequestResponseRow converts a dbRequestResponse into a domain.RequestResponseRow,
 // combining both request and response details, and handling the note field.
 func toDomainRequestResponseRow(dbReqRes *dbRequestResponse) *domain.RequestResponseRow {
+	hasNote := dbReqRes.Note.Valid && dbReqRes.Note.String != ""
+	dbReqRes.Metadata = Metadata(applyDerivedHasNote(map[string]any(dbReqRes.Metadata), hasNote))
 	req := toDomainProxyRequest(dbReqRes)
 	resp := toDomainProxyResponse(dbReqRes)
 
@@ -276,7 +328,7 @@ func toDomainRequestResponseSummary(dbSummary *dbRequestResponseSummary) *domain
 		Host:        dbSummary.Host,
 		Path:        dbSummary.Path,
 		RequestedAt: dbSummary.RequestedAt,
-		Metadata:    map[string]any(dbSummary.Metadata),
+		Metadata:    dbSummary.derivedMetadata(),
 
 		ClientProtocol: dbSummary.ClientProtocol,
 		OriginProtocol: dbSummary.OriginProtocol.String,
@@ -540,23 +592,30 @@ func (repo *Repository) GetRequestResponseSummary() ([]*domain.RequestResponseSu
 	return reqResSummary, nil
 }
 
-// GetMetadata retrieves the metadata map for a specific request ID.
+// GetMetadata retrieves the metadata map for a specific request ID, deriving
+// has_note from the notes table.
 func (repo *Repository) GetMetadata(id uuid.UUID) (map[string]any, error) {
-	var dbMeta Metadata
-	query := `SELECT metadata FROM request WHERE id = ?`
+	var row struct {
+		Metadata Metadata `db:"metadata"`
+		HasNote  bool     `db:"has_note"`
+	}
+	query := `SELECT r.metadata, (n.note IS NOT NULL AND n.note != '') AS has_note
+		FROM request r
+		LEFT JOIN notes n ON n.request_id = r.id
+		WHERE r.id = ?`
 
-	err := repo.reader.Get(&dbMeta, query, id)
+	err := repo.reader.Get(&row, query, id)
 	if err != nil {
-		return dbMeta, fmt.Errorf("selecting metadata for request %v: %w", id, err)
+		return nil, fmt.Errorf("selecting metadata for request %v: %w", id, err)
 	}
 
-	return map[string]any(dbMeta), nil
+	return applyDerivedHasNote(map[string]any(row.Metadata), row.HasNote), nil
 }
 
 // UpdateMetadata updates the metadata for one or more requests identified by their IDs.
 // All requests and their index rows are updated in one transaction.
 func (repo *Repository) UpdateMetadata(metadata map[string]any, ids ...uuid.UUID) error {
-	dbMeta := Metadata(metadata)
+	dbMeta := Metadata(withoutManagedMetadata(metadata))
 	query := `UPDATE request SET metadata = ? WHERE id = ?`
 
 	return repo.inTx(func(tx *sqlx.Tx) error {

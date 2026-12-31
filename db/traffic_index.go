@@ -165,12 +165,47 @@ func newTrafficIndexRow(pair storedPair) (trafficIndexRow, bodyCut) {
 	}, bodyCut{request: requestCut, response: responseCut}
 }
 
+// metadataWithoutHasNoteExpr strips any legacy top-level $.has_note key from
+// stored request.metadata JSON so stale keys left in older projects never
+// enter traffic_annotation_index or metadata text searches.
+const metadataWithoutHasNoteExpr = `CASE WHEN instr(r.metadata, '"has_note"') > 0 AND json_valid(r.metadata) THEN json_remove(r.metadata, '$.has_note') ELSE r.metadata END`
+
+// stripHasNoteJSON strips any legacy top-level "has_note" key from a JSON
+// metadata document, doing no parsing when the substring is absent.
+func stripHasNoteJSON(raw string) string {
+	if !strings.Contains(raw, `"has_note"`) {
+		return raw
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+		return raw
+	}
+	if _, ok := doc["has_note"]; !ok {
+		return raw
+	}
+	delete(doc, "has_note")
+	cleaned, err := json.Marshal(doc)
+	if err != nil {
+		return raw
+	}
+	return string(cleaned)
+}
+
+// indexableMetadata returns the searchable text of a stored metadata JSON
+// document with any legacy top-level "has_note" key removed.
+func indexableMetadata(text sql.NullString) any {
+	if !text.Valid {
+		return nil
+	}
+	return indexableString(stripHasNoteJSON(text.String))
+}
+
 // newAnnotationIndexRow builds the annotation index row for a pair.
 func newAnnotationIndexRow(annotations storedAnnotations) annotationIndexRow {
 	return annotationIndexRow{
 		rowID:    annotations.IndexRowID,
 		note:     indexableText(annotations.Note),
-		metadata: indexableText(annotations.Metadata),
+		metadata: indexableMetadata(annotations.Metadata),
 	}
 }
 
@@ -279,8 +314,7 @@ func indexAnnotations(tx sqlx.Ext, id uuid.UUID) error {
 // whose id is in idsJSON (a JSON array of UUID strings) that still exists in
 // request. It assigns any missing traffic_index_key rows and replaces the
 // batch's traffic_annotation_index rows in set-based statements, never writing
-// the body index. Callers must ensure request.metadata for the batch is valid
-// JSON or NULL (as the notes triggers do).
+// the body index.
 func reindexAnnotationsBatch(tx sqlx.Execer, idsJSON string) error {
 	if _, err := tx.Exec(`INSERT INTO traffic_index_key (request_id)
 		SELECT r.id
@@ -293,7 +327,7 @@ func reindexAnnotationsBatch(tx sqlx.Execer, idsJSON string) error {
 	if _, err := tx.Exec(`INSERT OR REPLACE INTO traffic_annotation_index (rowid, note, metadata)
 		SELECT k.id,
 			`+indexableTextFunction+`(n.note),
-			`+indexableTextFunction+`(r.metadata)
+			`+indexableTextFunction+`(`+metadataWithoutHasNoteExpr+`)
 		FROM json_each(?) AS batch
 		JOIN request r ON r.id = batch.value
 		JOIN traffic_index_key k ON k.request_id = r.id

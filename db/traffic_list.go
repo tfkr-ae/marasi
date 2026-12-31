@@ -22,11 +22,11 @@ const trafficSummaryColumns = `id, scheme, method, host, path, requested_at,
 	upstream_proxy_name, upstream_proxy_address,
 			  client_protocol, origin_protocol,
 	` + streamedStateColumns + `, grpc_status,
-	metadata,
+	metadata, ` + hasNoteExpr + `,
 	pair_highlight.highlight, pair_number.number, ` + indexCutColumns
 
 // trafficSummarySource is the FROM clause trafficSummaryColumns read.
-const trafficSummarySource = ` FROM request` + highlightJoin + numberJoin + indexCutJoin
+const trafficSummarySource = ` FROM request` + highlightJoin + numberJoin + indexCutJoin + noteJoin
 
 // trimPage cuts rows, read with one more than limit, to limit. It returns the
 // id of the last row kept as the next cursor, or nil when there was no more.
@@ -439,7 +439,7 @@ func (repo *Repository) ListTrafficContext(ctx context.Context, q domain.Traffic
 			for i := range rows {
 				pageRows[i] = provenancePageRow{
 					id:       rows[i].ID,
-					metadata: map[string]any(rows[i].Metadata),
+					metadata: rows[i].derivedMetadata(),
 				}
 			}
 			matchedByID, err = computeMatchedIn(ctx, tx, match.provenance, pageRows, page.Complete)
