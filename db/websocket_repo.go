@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -28,6 +29,7 @@ type dbWebSocketConnection struct {
 	// Deflate is the negotiated permessage-deflate configuration as JSON, or NULL.
 	Deflate           sql.NullString `db:"deflate"`
 	RemovedExtensions StringArray    `db:"removed_extensions"`
+	MessageCount      int64          `db:"message_count"`
 }
 
 // dbWebSocketDeflate is the stored JSON form of domain.WebSocketDeflate.
@@ -82,15 +84,16 @@ func fromDomainWebSocketConnection(c *domain.WebSocketConnection) (*dbWebSocketC
 
 func toDomainWebSocketConnection(row *dbWebSocketConnection) (*domain.WebSocketConnection, error) {
 	c := &domain.WebSocketConnection{
-		ID:          row.ID,
-		RequestID:   row.RequestID,
-		State:       row.State,
-		Transport:   row.Transport,
-		Host:        row.Host,
-		Path:        row.Path,
-		StartedAt:   row.StartedAt,
-		CloseCode:   row.CloseCode,
-		CloseReason: row.CloseReason,
+		ID:           row.ID,
+		RequestID:    row.RequestID,
+		State:        row.State,
+		Transport:    row.Transport,
+		Host:         row.Host,
+		Path:         row.Path,
+		StartedAt:    row.StartedAt,
+		CloseCode:    row.CloseCode,
+		CloseReason:  row.CloseReason,
+		MessageCount: row.MessageCount,
 	}
 
 	if row.ClosedAt.Valid {
@@ -202,14 +205,15 @@ func (repo *Repository) UpdateConnection(conn *domain.WebSocketConnection) error
 }
 
 // webSocketConnectionSelect reads connections into a dbWebSocketConnection.
-const webSocketConnectionSelect = `SELECT id, request_id, state, transport, host, path,
-					 started_at, closed_at, close_code, close_reason,
-					 deflate, removed_extensions
-			  FROM websocket_connections`
+const webSocketConnectionSelect = `SELECT c.id, c.request_id, c.state, c.transport, c.host, c.path,
+					 c.started_at, c.closed_at, c.close_code, c.close_reason,
+					 c.deflate, c.removed_extensions,
+					 (SELECT COUNT(*) FROM websocket_messages m WHERE m.connection_id = c.id) AS message_count
+			  FROM websocket_connections c`
 
 func (repo *Repository) GetConnection(id uuid.UUID) (*domain.WebSocketConnection, error) {
 	var row dbWebSocketConnection
-	query := webSocketConnectionSelect + ` WHERE id = ?`
+	query := webSocketConnectionSelect + ` WHERE c.id = ?`
 
 	err := repo.reader.Get(&row, query, id)
 	if err != nil {
@@ -221,7 +225,7 @@ func (repo *Repository) GetConnection(id uuid.UUID) (*domain.WebSocketConnection
 
 func (repo *Repository) GetConnectionByRequestID(requestID uuid.UUID) (*domain.WebSocketConnection, error) {
 	var row dbWebSocketConnection
-	query := webSocketConnectionSelect + ` WHERE request_id = ?`
+	query := webSocketConnectionSelect + ` WHERE c.request_id = ?`
 
 	err := repo.reader.Get(&row, query, requestID)
 	if err != nil {
@@ -239,10 +243,10 @@ func (repo *Repository) ListConnections(cursor *uuid.UUID, limit int) ([]*domain
 	query := webSocketConnectionSelect
 	var args []any
 	if cursor != nil {
-		query += ` WHERE id < ?`
+		query += ` WHERE c.id < ?`
 		args = append(args, *cursor)
 	}
-	query += ` ORDER BY id DESC LIMIT ?`
+	query += ` ORDER BY c.id DESC LIMIT ?`
 	args = append(args, limit+1)
 
 	var rows []dbWebSocketConnection
@@ -285,6 +289,29 @@ func (repo *Repository) InsertMessage(msg *domain.WebSocketMessage) error {
 	return nil
 }
 
+// GetMessage returns one stored WebSocket message in full, with its upgrade
+// RequestID populated, or domain.ErrWebSocketMessageNotFound when missing.
+func (repo *Repository) GetMessage(id uuid.UUID) (*domain.WebSocketMessage, error) {
+	var row struct {
+		dbWebSocketMessage
+		RequestID uuid.UUID `db:"request_id"`
+	}
+	query := `SELECT m.id, m.connection_id, c.request_id, m.direction, m.opcode, m.frame_count, m.compressed, m.payload, m.is_binary, m.created_at, m.metadata
+			  FROM websocket_messages m
+			  JOIN websocket_connections c ON c.id = m.connection_id
+			  WHERE m.id = ?`
+	err := repo.reader.Get(&row, query, id)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, fmt.Errorf("getting websocket message %s: %w", id, domain.ErrWebSocketMessageNotFound)
+	case err != nil:
+		return nil, fmt.Errorf("getting websocket message %s: %w", id, err)
+	}
+	msg := toDomainWebSocketMessage(&row.dbWebSocketMessage)
+	msg.RequestID = row.RequestID
+	return msg, nil
+}
+
 // QueryMessages returns a newest-first page of stored WebSocket messages for
 // connectionID matching q.Text, along with message_index job completeness from
 // the same read snapshot. Text and regex queries flush message_index_pending
@@ -293,10 +320,18 @@ func (repo *Repository) QueryMessages(connectionID uuid.UUID, q domain.WebSocket
 	return repo.QueryMessagesContext(context.Background(), connectionID, q)
 }
 
+type dbWebSocketMessagePrefix struct {
+	dbWebSocketMessage
+	PayloadSize int64 `db:"payload_size"`
+}
+
 // QueryMessagesContext is QueryMessages for a read that stops when ctx ends.
 func (repo *Repository) QueryMessagesContext(ctx context.Context, connectionID uuid.UUID, q domain.WebSocketMessageQuery) (domain.WebSocketMessagePage, error) {
 	if q.Limit < 1 {
 		return domain.WebSocketMessagePage{}, fmt.Errorf("listing websocket messages for connection %s: limit %d is not positive", connectionID, q.Limit)
+	}
+	if q.PayloadPrefix != nil && *q.PayloadPrefix < 0 {
+		return domain.WebSocketMessagePage{}, fmt.Errorf("listing websocket messages for connection %s: payload prefix %d is negative", connectionID, *q.PayloadPrefix)
 	}
 	translated, err := translateMessageQuery(webSocketMessageScope, q.Text, connectionID)
 	if err != nil {
@@ -308,9 +343,19 @@ func (repo *Repository) QueryMessagesContext(ctx context.Context, connectionID u
 		}
 	}
 
-	query := `SELECT m.id, m.connection_id, m.direction, m.opcode, m.frame_count, m.compressed, m.payload, m.is_binary, m.created_at, m.metadata
-			  FROM websocket_messages m WHERE m.connection_id = ?`
-	args := []any{connectionID}
+	var args []any
+	var selectClause string
+	if q.PayloadPrefix == nil {
+		selectClause = `SELECT m.id, m.connection_id, m.direction, m.opcode, m.frame_count, m.compressed, m.payload, m.is_binary, m.created_at, m.metadata`
+	} else if *q.PayloadPrefix == 0 {
+		selectClause = `SELECT m.id, m.connection_id, m.direction, m.opcode, m.frame_count, m.compressed, X'' AS payload, coalesce(octet_length(m.payload), 0) AS payload_size, m.is_binary, m.created_at, m.metadata`
+	} else {
+		selectClause = `SELECT m.id, m.connection_id, m.direction, m.opcode, m.frame_count, m.compressed, substr(m.payload, 1, ?) AS payload, coalesce(octet_length(m.payload), 0) AS payload_size, m.is_binary, m.created_at, m.metadata`
+		args = append(args, *q.PayloadPrefix)
+	}
+
+	query := selectClause + ` FROM websocket_messages m WHERE m.connection_id = ?`
+	args = append(args, connectionID)
 	if translated.where != "" {
 		query += ` AND (` + translated.where + `)`
 		args = append(args, translated.args...)
@@ -322,8 +367,34 @@ func (repo *Repository) QueryMessagesContext(ctx context.Context, connectionID u
 	query += ` ORDER BY m.id DESC LIMIT ?`
 	args = append(args, q.Limit+1)
 
-	var rows []dbWebSocketMessage
 	var complete map[domain.JobName]bool
+	if q.PayloadPrefix == nil {
+		var rows []dbWebSocketMessage
+		err = repo.inReadTxContext(ctx, func(tx *sqlx.Tx) error {
+			jobs, err := jobCompleteness(tx, domain.JobMessageIndex)
+			if err != nil {
+				return err
+			}
+			complete = jobs
+			return tx.SelectContext(ctx, &rows, query, args...)
+		})
+		if err != nil {
+			return domain.WebSocketMessagePage{}, fmt.Errorf("listing websocket messages for connection %s: %w", connectionID, err)
+		}
+		rows, nextCursor := trimPage(rows, q.Limit, func(row dbWebSocketMessage) uuid.UUID { return row.ID })
+		items := make([]*domain.WebSocketMessage, len(rows))
+		for i := range rows {
+			items[i] = toDomainWebSocketMessage(&rows[i])
+		}
+		return domain.WebSocketMessagePage{
+			Items:      items,
+			NextCursor: nextCursor,
+			Complete:   complete,
+		}, nil
+	}
+
+	prefix := int64(*q.PayloadPrefix)
+	var rows []dbWebSocketMessagePrefix
 	err = repo.inReadTxContext(ctx, func(tx *sqlx.Tx) error {
 		jobs, err := jobCompleteness(tx, domain.JobMessageIndex)
 		if err != nil {
@@ -335,10 +406,15 @@ func (repo *Repository) QueryMessagesContext(ctx context.Context, connectionID u
 	if err != nil {
 		return domain.WebSocketMessagePage{}, fmt.Errorf("listing websocket messages for connection %s: %w", connectionID, err)
 	}
-	rows, nextCursor := trimPage(rows, q.Limit, func(row dbWebSocketMessage) uuid.UUID { return row.ID })
+	rows, nextCursor := trimPage(rows, q.Limit, func(row dbWebSocketMessagePrefix) uuid.UUID { return row.ID })
 	items := make([]*domain.WebSocketMessage, len(rows))
 	for i := range rows {
-		items[i] = toDomainWebSocketMessage(&rows[i])
+		msg := toDomainWebSocketMessage(&rows[i].dbWebSocketMessage)
+		size := rows[i].PayloadSize
+		truncated := size > prefix
+		msg.PayloadSize = &size
+		msg.PayloadTruncated = &truncated
+		items[i] = msg
 	}
 	return domain.WebSocketMessagePage{
 		Items:      items,

@@ -2,10 +2,14 @@ package domain
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
 )
+
+// ErrWebSocketMessageNotFound means no stored WebSocket message has the id asked for.
+var ErrWebSocketMessageNotFound = errors.New("websocket message not found")
 
 // WebSocketConnectionUpdate wraps a connection record queued for persistence update.
 type WebSocketConnectionUpdate struct {
@@ -41,6 +45,8 @@ type WebSocketConnection struct {
 	// RemovedExtensions lists the WebSocket extensions the proxy removed from
 	// the client's offer before forwarding it upstream.
 	RemovedExtensions []string
+	// MessageCount is the number of stored messages recorded on the connection.
+	MessageCount int64
 }
 
 // WebSocketDeflate is the permessage-deflate configuration (RFC 7692) that the
@@ -97,8 +103,15 @@ type WebSocketMessage struct {
 	// Compressed reports that the message was compressed with
 	// permessage-deflate on the wire. Payload is always uncompressed.
 	Compressed bool
-	// Payload is the whole message payload.
+	// Payload is the whole message payload, or its leading prefix when a query
+	// asked for one.
 	Payload []byte
+	// PayloadSize is the full byte length of the stored payload when a read
+	// asked for a payload prefix; nil when the whole payload was read.
+	PayloadSize *int64
+	// PayloadTruncated reports whether Payload was cut to a prefix; nil when
+	// the whole payload was read.
+	PayloadTruncated *bool
 	// IsBinary reports whether the opcode was binary.
 	IsBinary bool
 	// CreatedAt is when the proxy observed the message.
@@ -115,6 +128,10 @@ type WebSocketMessageQuery struct {
 	Cursor *uuid.UUID
 	// Limit is the maximum number of messages to return.
 	Limit int
+	// PayloadPrefix, when non-nil, reads at most *PayloadPrefix leading payload
+	// bytes per message from storage and populates PayloadSize and
+	// PayloadTruncated on every returned item. Nil reads whole payloads.
+	PayloadPrefix *int
 }
 
 // WebSocketMessagePage is one newest-first page of a WebSocket connection's
@@ -143,5 +160,8 @@ type WebSocketRepository interface {
 	// QueryMessagesContext is QueryMessages for a read that stops when ctx ends.
 	QueryMessagesContext(ctx context.Context, connectionID uuid.UUID, q WebSocketMessageQuery) (WebSocketMessagePage, error)
 	InsertMessage(msg *WebSocketMessage) error
+	// GetMessage returns one stored WebSocket message in full, or
+	// ErrWebSocketMessageNotFound for an unknown id.
+	GetMessage(id uuid.UUID) (*WebSocketMessage, error)
 	GetMessagesByRequestID(requestID uuid.UUID) ([]*WebSocketMessage, error)
 }

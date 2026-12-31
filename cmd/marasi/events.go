@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -18,11 +20,15 @@ import (
 
 func init() {
 	eventsCmd.Flags().StringVar(&eventsLastEventID, "last-event-id", "", "resume after the event with this id, replaying the events missed since")
+	eventsCmd.Flags().StringVar(&eventsWebSocketPayloadPrefix, "websocket-payload-prefix", "", "cap websocket.message event payloads to at most N leading bytes (0 to 65536); omit for full payloads")
 	rootCmd.AddCommand(eventsCmd)
 }
 
 // eventsLastEventID is the --last-event-id value.
 var eventsLastEventID string
+
+// eventsWebSocketPayloadPrefix is the --websocket-payload-prefix value.
+var eventsWebSocketPayloadPrefix string
 
 var eventsCmd = &cobra.Command{
 	Use:   "events",
@@ -33,21 +39,34 @@ var eventsCmd = &cobra.Command{
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		streamConnected = false
+		var wsPrefix string
+		if cmd.Flags().Changed("websocket-payload-prefix") {
+			n, err := strconv.Atoi(strings.TrimSpace(eventsWebSocketPayloadPrefix))
+			if err != nil || n < 0 || n > 65536 {
+				return fmt.Errorf("events --websocket-payload-prefix must be an integer from 0 to 65536, not %q", eventsWebSocketPayloadPrefix)
+			}
+			wsPrefix = strconv.Itoa(n)
+		}
 		ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
 
-		return printEvents(ctx, endpoint, eventsLastEventID, jsonOutput, cmd.OutOrStdout(), cmd.ErrOrStderr())
+		return printEvents(ctx, endpoint, eventsLastEventID, wsPrefix, jsonOutput, cmd.OutOrStdout(), cmd.ErrOrStderr())
 	},
 }
 
 var streamConnected bool
 
 // printEvents subscribes to the instance and prints named events until the
-// connection closes. A non-empty lastEventID resumes after that event.
-func printEvents(ctx context.Context, target instanceEndpoint, lastEventID string, asJSON bool, stdout, stderr io.Writer) error {
+// connection closes. A non-empty lastEventID resumes after that event. A
+// non-empty wsPayloadPrefix caps websocket.message payloads to that prefix.
+func printEvents(ctx context.Context, target instanceEndpoint, lastEventID, wsPayloadPrefix string, asJSON bool, stdout, stderr io.Writer) error {
 	client := target.client()
 	defer client.Close()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://marasi/events", nil)
+	eventsURL := "http://marasi/events"
+	if wsPayloadPrefix != "" {
+		eventsURL += "?" + url.Values{"websocket_payload_prefix": {wsPayloadPrefix}}.Encode()
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, eventsURL, nil)
 	if err != nil {
 		return fmt.Errorf("creating events request: %w", err)
 	}

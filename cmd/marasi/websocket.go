@@ -21,13 +21,14 @@ func init() {
 	websocketMessagesCmd.Flags().StringVar(&websocketMessagesLimit, "limit", "200", "Maximum number of items to return, from 1 to 500")
 	websocketMessagesCmd.Flags().StringVar(&websocketMessagesCursor, "cursor", "", "UUID of the last item, used to fetch the next older page")
 	websocketMessagesCmd.Flags().StringVarP(&websocketMessagesQuery, "query", "q", "", "AIP-160 query to narrow the connection's messages")
+	websocketMessagesCmd.Flags().StringVar(&websocketMessagesPayloadPrefix, "payload-prefix", "", "Maximum leading payload bytes per message, 0 or more; omit for full payloads")
 	websocketInjectCmd.Flags().StringVar(&websocketInjectDirection, "direction", "", "Frame direction: client or server. Required")
 	websocketInjectCmd.Flags().IntVar(&websocketInjectOpcode, "opcode", 0, "WebSocket opcode from 0 to 15. Required")
 	websocketInjectCmd.Flags().StringVar(&websocketInjectFile, "file", "", "Read frame bytes from a file. If omitted, use piped stdin or an empty payload")
 	websocketInjectCmd.Flags().StringVar(&websocketInjectCompress, "compress", "auto", "With permessage-deflate: auto compresses text and binary messages for the receiver, never sends them uncompressed")
 	websocketCloseCmd.Flags().IntVar(&websocketCloseCode, "code", 0, "WebSocket close status code. Omit to leave it unset")
 	websocketCloseCmd.Flags().StringVar(&websocketCloseReason, "reason", "", "Close reason text")
-	websocketCmd.AddCommand(websocketListCmd, websocketGetCmd, websocketMessagesCmd, websocketInjectCmd, websocketCloseCmd)
+	websocketCmd.AddCommand(websocketListCmd, websocketGetCmd, websocketMessagesCmd, websocketMessageCmd, websocketInjectCmd, websocketCloseCmd)
 	rootCmd.AddCommand(websocketCmd)
 	trafficCmd.AddCommand(trafficWebSocketCmd)
 }
@@ -42,6 +43,7 @@ var websocketListCursor string
 var websocketMessagesLimit string
 var websocketMessagesCursor string
 var websocketMessagesQuery string
+var websocketMessagesPayloadPrefix string
 var websocketInjectDirection string
 var websocketInjectOpcode int
 var websocketInjectFile string
@@ -142,21 +144,22 @@ var websocketListCmd = &cobra.Command{
 		}
 		var page struct {
 			Items []struct {
-				ID        string `json:"id"`
-				RequestID string `json:"request_id"`
-				State     string `json:"state"`
-				Transport string `json:"transport"`
-				Host      string `json:"host"`
-				Path      string `json:"path"`
+				ID           string `json:"id"`
+				RequestID    string `json:"request_id"`
+				State        string `json:"state"`
+				Transport    string `json:"transport"`
+				Host         string `json:"host"`
+				Path         string `json:"path"`
+				MessageCount int64  `json:"message_count"`
 			} `json:"items"`
 			NextCursor *string `json:"next_cursor"`
 		}
 		if err := json.Unmarshal(body, &page); err != nil {
 			return fmt.Errorf("decoding websocket list: %w", err)
 		}
-		table := newListTable(cmd.OutOrStdout(), "ID", "REQUEST ID", "STATE", "TRANSPORT", "HOST", "PATH")
+		table := newListTable(cmd.OutOrStdout(), "ID", "REQUEST ID", "STATE", "TRANSPORT", "HOST", "PATH", "MESSAGES")
 		for _, item := range page.Items {
-			table.row(item.ID, item.RequestID, item.State, item.Transport, item.Host, truncateText(item.Path, trafficPathDisplayLimit))
+			table.row(item.ID, item.RequestID, item.State, item.Transport, item.Host, truncateText(item.Path, trafficPathDisplayLimit), item.MessageCount)
 		}
 		if err := table.flush(); err != nil {
 			return err
@@ -203,6 +206,7 @@ var websocketMessagesCmd = &cobra.Command{
 
 Combine conditions with AND, OR, NOT and parentheses.`,
 	Example: `  marasi websocket messages "$CONNECTION_ID"
+  marasi websocket messages "$CONNECTION_ID" --payload-prefix 256
   marasi websocket messages "$CONNECTION_ID" -q 'direction = "client" AND opcode = "text"'
   marasi websocket messages "$CONNECTION_ID" -q 'regex(payload, "token=\\w+")'`,
 	Args: cobra.ExactArgs(1),
@@ -222,6 +226,13 @@ Combine conditions with AND, OR, NOT and parentheses.`,
 		if cmd.Flags().Changed("query") {
 			query.Set("q", websocketMessagesQuery)
 		}
+		if cmd.Flags().Changed("payload-prefix") {
+			prefix, err := strconv.Atoi(strings.TrimSpace(websocketMessagesPayloadPrefix))
+			if err != nil || prefix < 0 {
+				return fmt.Errorf("websocket messages --payload-prefix must be a non-negative integer, not %q", websocketMessagesPayloadPrefix)
+			}
+			query.Set("payload_prefix", strconv.Itoa(prefix))
+		}
 		body, err := runControlRequest(cmd, http.MethodGet, "/websocket/"+id+"/message?"+query.Encode(), "listing websocket messages", nil)
 		if err != nil {
 			return err
@@ -231,10 +242,12 @@ Combine conditions with AND, OR, NOT and parentheses.`,
 		}
 		var page struct {
 			Items []struct {
-				ID        string `json:"id"`
-				Direction string `json:"direction"`
-				Opcode    int    `json:"opcode"`
-				Payload   string `json:"payload"`
+				ID               string `json:"id"`
+				Direction        string `json:"direction"`
+				Opcode           int    `json:"opcode"`
+				Payload          string `json:"payload"`
+				PayloadSize      *int64 `json:"payload_size"`
+				PayloadTruncated *bool  `json:"payload_truncated"`
 			} `json:"items"`
 			NextCursor *string `json:"next_cursor"`
 			Index      *struct {
@@ -251,15 +264,12 @@ Combine conditions with AND, OR, NOT and parentheses.`,
 			if err != nil {
 				return fmt.Errorf("decoding websocket message payload: %w", err)
 			}
-			preview := fmt.Sprintf("binary %d bytes", len(payload))
-			if message.Opcode == 1 && utf8.Valid(payload) {
-				runes := []rune(string(payload))
-				if len(runes) > 80 {
-					runes = runes[:80]
-				}
-				quoted := strconv.Quote(string(runes))
-				preview = quoted[1 : len(quoted)-1]
+			size := int64(len(payload))
+			if message.PayloadSize != nil {
+				size = *message.PayloadSize
 			}
+			truncated := message.PayloadTruncated != nil && *message.PayloadTruncated
+			preview := webSocketPayloadPreview(message.Opcode, payload, size, truncated)
 			table.row(message.ID, message.Direction, message.Opcode, preview)
 		}
 		if err := table.flush(); err != nil {
@@ -275,6 +285,112 @@ Combine conditions with AND, OR, NOT and parentheses.`,
 		}
 		return err
 	},
+}
+
+var websocketMessageCmd = &cobra.Command{
+	Use:   "message CONNECTION_ID MESSAGE_ID",
+	Short: "Get one stored WebSocket message in full",
+	Args:  cobra.ExactArgs(2),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		connID, err := parseServiceID(args[0])
+		if err != nil {
+			return err
+		}
+		msgID, err := parseServiceID(args[1])
+		if err != nil {
+			return err
+		}
+		body, err := runControlRequest(cmd, http.MethodGet, "/websocket/"+connID+"/message/"+msgID, "getting websocket message", nil)
+		if err != nil {
+			return err
+		}
+		if jsonOutput {
+			return writeJSONBody(cmd, body)
+		}
+		return writeWebSocketMessageHuman(body, cmd.OutOrStdout())
+	},
+}
+
+func webSocketPayloadPreview(opcode int, payload []byte, fullSize int64, truncated bool) string {
+	if opcode == 1 {
+		if truncated && len(payload) == 0 {
+			return fmt.Sprintf("text %d bytes", fullSize)
+		}
+		textBytes := payload
+		if truncated {
+			textBytes = trimIncompleteTrailingUTF8(payload)
+		}
+		if utf8.Valid(textBytes) {
+			runes := []rune(string(textBytes))
+			if len(runes) > 80 {
+				runes = runes[:80]
+			}
+			quoted := strconv.Quote(string(runes))
+			preview := quoted[1 : len(quoted)-1]
+			if truncated {
+				return fmt.Sprintf("%s... (%d bytes)", preview, fullSize)
+			}
+			return preview
+		}
+	}
+	return fmt.Sprintf("binary %d bytes", fullSize)
+}
+
+// trimIncompleteTrailingUTF8 removes up to 3 trailing bytes of an incomplete
+// multi-byte UTF-8 sequence caused by a byte-level prefix cut.
+func trimIncompleteTrailingUTF8(data []byte) []byte {
+	if len(data) == 0 || utf8.Valid(data) {
+		return data
+	}
+	for drop := 1; drop <= 3 && drop <= len(data); drop++ {
+		if utf8.Valid(data[:len(data)-drop]) {
+			return data[:len(data)-drop]
+		}
+	}
+	return data
+}
+
+func writeWebSocketMessageHuman(body []byte, stdout io.Writer) error {
+	var msg struct {
+		ID           string          `json:"id"`
+		ConnectionID string          `json:"connection_id"`
+		RequestID    string          `json:"request_id"`
+		Direction    string          `json:"direction"`
+		Opcode       int             `json:"opcode"`
+		FrameCount   int             `json:"frame_count"`
+		Compressed   bool            `json:"compressed"`
+		Payload      []byte          `json:"payload"`
+		IsBinary     bool            `json:"is_binary"`
+		CreatedAt    string          `json:"created_at"`
+		Metadata     json.RawMessage `json:"metadata"`
+	}
+	if err := json.Unmarshal(body, &msg); err != nil {
+		return fmt.Errorf("decoding websocket message: %w", err)
+	}
+	metadata := string(msg.Metadata)
+	if metadata == "" {
+		metadata = "{}"
+	}
+	payloadDisplay := fmt.Sprintf("binary %d bytes (--json gives them base64)", len(msg.Payload))
+	if msg.Opcode == 1 && utf8.Valid(msg.Payload) {
+		quoted := strconv.Quote(string(msg.Payload))
+		payloadDisplay = quoted[1 : len(quoted)-1]
+	}
+	_, err := fmt.Fprintf(stdout,
+		"id: %s\nconnection_id: %s\nrequest_id: %s\ndirection: %s\nopcode: %d\nframe_count: %d\ncompressed: %t\nis_binary: %t\ncreated_at: %s\nmetadata: %s\npayload: %s\n",
+		msg.ID,
+		msg.ConnectionID,
+		msg.RequestID,
+		msg.Direction,
+		msg.Opcode,
+		msg.FrameCount,
+		msg.Compressed,
+		msg.IsBinary,
+		msg.CreatedAt,
+		metadata,
+		payloadDisplay,
+	)
+	return err
 }
 
 var trafficWebSocketCmd = &cobra.Command{
@@ -320,6 +436,7 @@ func writeWebSocketConnectionHuman(body []byte, stdout io.Writer) error {
 			ClientMaxWindowBits     int  `json:"client_max_window_bits"`
 		} `json:"deflate"`
 		RemovedExtensions []string `json:"removed_extensions"`
+		MessageCount      int64    `json:"message_count"`
 	}
 	if err := json.Unmarshal(body, &connection); err != nil {
 		return fmt.Errorf("decoding websocket connection: %w", err)
@@ -339,7 +456,7 @@ func writeWebSocketConnectionHuman(body []byte, stdout io.Writer) error {
 		)
 	}
 	_, err := fmt.Fprintf(stdout,
-		"id: %s\nrequest_id: %s\nstate: %s\ntransport: %s\nhost: %s\npath: %s\nstarted_at: %s\nclosed_at: %s\nclose_code: %d\nclose_reason: %s\ndeflate: %s\nremoved_extensions: %s\n",
+		"id: %s\nrequest_id: %s\nstate: %s\ntransport: %s\nhost: %s\npath: %s\nstarted_at: %s\nclosed_at: %s\nclose_code: %d\nclose_reason: %s\ndeflate: %s\nremoved_extensions: %s\nmessage_count: %d\n",
 		connection.ID,
 		connection.RequestID,
 		connection.State,
@@ -352,6 +469,7 @@ func writeWebSocketConnectionHuman(body []byte, stdout io.Writer) error {
 		connection.CloseReason,
 		deflate,
 		strings.Join(connection.RemovedExtensions, ", "),
+		connection.MessageCount,
 	)
 	return err
 }

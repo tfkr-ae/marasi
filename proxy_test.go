@@ -1447,6 +1447,9 @@ func (r *websocketRepositoryStub) QueryMessagesContext(context.Context, uuid.UUI
 	return domain.WebSocketMessagePage{}, nil
 }
 func (r *websocketRepositoryStub) InsertMessage(*domain.WebSocketMessage) error { return nil }
+func (r *websocketRepositoryStub) GetMessage(uuid.UUID) (*domain.WebSocketMessage, error) {
+	return nil, domain.ErrWebSocketMessageNotFound
+}
 func (r *websocketRepositoryStub) GetMessagesByRequestID(uuid.UUID) ([]*domain.WebSocketMessage, error) {
 	return r.messages, nil
 }

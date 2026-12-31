@@ -245,6 +245,7 @@ func (proxy *Proxy) runWebSocketSessionWithRelease(connection *marasiws.Connecti
 	closedRecord.ClosedAt = &closedAt
 	closedRecord.CloseCode = closeCode
 	closedRecord.CloseReason = closeReason
+	closedRecord.MessageCount = connection.MessageCount()
 
 	if runErr != nil && closedRecord.CloseCode == 0 {
 		closedRecord.State = "error"

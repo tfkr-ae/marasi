@@ -52,9 +52,29 @@ const (
 
 // serviceEvent is one Server-Sent Event written to a subscriber.
 type serviceEvent struct {
-	name string // SSE event name
-	data []byte // JSON payload
-	seq  uint64 // position in this run, written as the id; 0 for no id
+	name  string                     // SSE event name
+	data  []byte                     // JSON payload
+	seq   uint64                     // position in this run, written as the id; 0 for no id
+	wsMsg *webSocketMessageEventData // set for websocket.message so subscribers can opt into a payload prefix
+}
+
+// replaySize is the byte size charged to the replay buffer for e.
+func (e serviceEvent) replaySize() int {
+	if e.wsMsg != nil {
+		return len(e.wsMsg.Payload) + len(e.wsMsg.Metadata) + 256
+	}
+	return len(e.data)
+}
+
+// bytes returns the JSON payload of e for a subscriber. When wsPayloadPrefix is
+// non-nil and e is websocket.message, Payload is capped to at most
+// *wsPayloadPrefix bytes and payload_size and payload_truncated are populated;
+// otherwise the full payload is encoded unchanged.
+func (e serviceEvent) bytes(wsPayloadPrefix *int) []byte {
+	if e.wsMsg == nil {
+		return e.data
+	}
+	return e.wsMsg.marshal(wsPayloadPrefix)
 }
 
 // droppedEvent is the final event of a subscriber whose queue overflowed.
@@ -137,7 +157,7 @@ func (r *eventReplay) add(event serviceEvent) {
 	}
 	r.events[(r.head+r.count)%eventReplayEvents] = event
 	r.count++
-	r.bytes += len(event.data)
+	r.bytes += event.replaySize()
 	for r.bytes > eventReplayBytes && r.count > 1 {
 		r.evict()
 	}
@@ -145,7 +165,7 @@ func (r *eventReplay) add(event serviceEvent) {
 
 // evict drops the oldest event.
 func (r *eventReplay) evict() {
-	r.bytes -= len(r.events[r.head].data)
+	r.bytes -= r.events[r.head].replaySize()
 	r.events[r.head] = serviceEvent{}
 	r.head = (r.head + 1) % eventReplayEvents
 	r.count--
@@ -362,14 +382,48 @@ func (b *eventBroadcaster) publish(name string, payload any) {
 		fmt.Fprintf(os.Stderr, "encoding %s event: %v\n", name, err)
 		return
 	}
+	b.enqueue(serviceEvent{name: name, data: data})
+}
 
+// publishWebSocketMessage publishes a websocket.message event whose payload can
+// be encoded whole (for default subscribers and older clients) or truncated to
+// a subscriber-requested prefix (with payload_size and payload_truncated).
+func (b *eventBroadcaster) publishWebSocketMessage(msg webSocketMessageResponse) {
+	meta, err := marshalEventJSON(msg.Metadata)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "encoding websocket.message metadata: %v\n", err)
+		return
+	}
+	payload := bytes.Clone(msg.Payload)
+	if payload == nil {
+		payload = []byte{}
+	}
+	b.enqueue(serviceEvent{
+		name: "websocket.message",
+		wsMsg: &webSocketMessageEventData{
+			ID:           msg.ID,
+			ConnectionID: msg.ConnectionID,
+			RequestID:    msg.RequestID,
+			Direction:    msg.Direction,
+			Opcode:       msg.Opcode,
+			FrameCount:   msg.FrameCount,
+			Compressed:   msg.Compressed,
+			Payload:      payload,
+			IsBinary:     msg.IsBinary,
+			CreatedAt:    msg.CreatedAt,
+			Metadata:     json.RawMessage(meta),
+		},
+	})
+}
+
+func (b *eventBroadcaster) enqueue(event serviceEvent) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed {
 		return
 	}
 	b.seq++
-	event := serviceEvent{name: name, data: data, seq: b.seq}
+	event.seq = b.seq
 	b.replay.add(event)
 	for subscriber := range b.subscribers {
 		// Only publish sends, under b.mu, so the length cannot grow here.

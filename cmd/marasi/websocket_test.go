@@ -19,7 +19,7 @@ func TestWebSocketListCommand(t *testing.T) {
 		newID    = "01938032-1b17-7243-b035-e6a9f4645904"
 		oldID    = "0193802f-f0e7-73d9-a764-06d21e367809"
 		longPath = "/12345678901234567890123456789012345678901234567890"
-		body     = `{"items":[{"id":"` + newID + `","request_id":"pair-new","state":"error","transport":"ws","host":"example.com","path":"` + longPath + `"},{"id":"` + oldID + `","request_id":"pair-old","state":"closed","transport":"wss","host":"other.test","path":"/short"}],"next_cursor":"` + oldID + `"}` + "\n"
+		body     = `{"items":[{"id":"` + newID + `","request_id":"pair-new","state":"error","transport":"ws","host":"example.com","path":"` + longPath + `","message_count":42},{"id":"` + oldID + `","request_id":"pair-old","state":"closed","transport":"wss","host":"other.test","path":"/short","message_count":0}],"next_cursor":"` + oldID + `"}` + "\n"
 	)
 	t.Run("should request a page and print rows in API order with a truncated path", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
@@ -32,10 +32,10 @@ func TestWebSocketListCommand(t *testing.T) {
 		if got.Method != http.MethodGet || got.Path != "/websocket" || got.RawQuery != "cursor="+newID+"&limit=2" || got.Body != "" {
 			t.Fatalf("\nwanted:\nGET /websocket?cursor=%s&limit=2 without a body\ngot:\n%s %s?%s body %q", newID, got.Method, got.Path, got.RawQuery, got.Body)
 		}
-		header := "ID                                    REQUEST ID  STATE   TRANSPORT  HOST         PATH\n"
+		header := "ID                                    REQUEST ID  STATE   TRANSPORT  HOST         PATH                                      MESSAGES\n"
 		want := header +
-			newID + "  pair-new    error   ws         example.com  /123456789012345678901234567890123456...\n" +
-			oldID + "  pair-old    closed  wss        other.test   /short\n" +
+			newID + "  pair-new    error   ws         example.com  /123456789012345678901234567890123456...  42\n" +
+			oldID + "  pair-old    closed  wss        other.test   /short                                    0\n" +
 			header
 		if stdout != want || stderr != "next_cursor="+oldID+"\n" {
 			t.Fatalf("\nwanted:\nstdout %q\nstderr %q\ngot:\nstdout %q\nstderr %q", want, "next_cursor="+oldID+"\n", stdout, stderr)
@@ -307,7 +307,7 @@ func TestWebSocketGetCommands(t *testing.T) {
 	const (
 		connectionID = "0193802f-f0e7-73d9-a764-06d21e367809"
 		requestID    = "0193802f-f0e7-73d9-a764-06d21e36780a"
-		body         = `{"id":"0193802f-f0e7-73d9-a764-06d21e367809","request_id":"0193802f-f0e7-73d9-a764-06d21e36780a","state":"open","transport":"wss","host":"example.com","path":"/chat?room=1","started_at":"2026-01-02T03:04:05Z","closed_at":null,"close_code":0,"close_reason":"","deflate":null,"removed_extensions":[]}` + "\n"
+		body         = `{"id":"0193802f-f0e7-73d9-a764-06d21e367809","request_id":"0193802f-f0e7-73d9-a764-06d21e36780a","state":"open","transport":"wss","host":"example.com","path":"/chat?room=1","started_at":"2026-01-02T03:04:05Z","closed_at":null,"close_code":0,"close_reason":"","deflate":null,"removed_extensions":[],"message_count":7}` + "\n"
 		wantHuman    = "id: " + connectionID + "\n" +
 			"request_id: " + requestID + "\n" +
 			"state: open\n" +
@@ -319,11 +319,12 @@ func TestWebSocketGetCommands(t *testing.T) {
 			"close_code: 0\n" +
 			"close_reason: \n" +
 			"deflate: null\n" +
-			"removed_extensions: \n"
+			"removed_extensions: \n" +
+			"message_count: 7\n"
 	)
 
 	t.Run("websocket get prints negotiated deflate and removed extensions", func(t *testing.T) {
-		const deflateBody = `{"id":"0193802f-f0e7-73d9-a764-06d21e367809","request_id":"0193802f-f0e7-73d9-a764-06d21e36780a","state":"open","transport":"ws","host":"example.com","path":"/chat","started_at":"2026-01-02T03:04:05Z","closed_at":null,"close_code":0,"close_reason":"","deflate":{"server_no_context_takeover":true,"client_no_context_takeover":false,"server_max_window_bits":12,"client_max_window_bits":15},"removed_extensions":["x-webkit-deflate-frame","foo"]}` + "\n"
+		const deflateBody = `{"id":"0193802f-f0e7-73d9-a764-06d21e367809","request_id":"0193802f-f0e7-73d9-a764-06d21e36780a","state":"open","transport":"ws","host":"example.com","path":"/chat","started_at":"2026-01-02T03:04:05Z","closed_at":null,"close_code":0,"close_reason":"","deflate":{"server_no_context_takeover":true,"client_no_context_takeover":false,"server_max_window_bits":12,"client_max_window_bits":15},"removed_extensions":["x-webkit-deflate-frame","foo"],"message_count":12}` + "\n"
 		configDir := serviceConfigDir(t)
 		startCannedControlAPI(t, configDir, "work", http.StatusOK, deflateBody)
 
@@ -332,7 +333,8 @@ func TestWebSocketGetCommands(t *testing.T) {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
 		want := "deflate: server_no_context_takeover=true client_no_context_takeover=false server_max_window_bits=12 client_max_window_bits=15\n" +
-			"removed_extensions: x-webkit-deflate-frame, foo\n"
+			"removed_extensions: x-webkit-deflate-frame, foo\n" +
+			"message_count: 12\n"
 		if !strings.HasSuffix(stdout, "close_reason: \n"+want) || stderr != "" {
 			t.Fatalf("\nwanted:\nstdout ending %q\ngot:\nstdout %q\nstderr %q", want, stdout, stderr)
 		}
@@ -596,5 +598,109 @@ func TestWebSocketMessagesCommand(t *testing.T) {
 		if err == nil || stdout != "" || !strings.Contains(stderr, want) {
 			t.Fatalf("\nwanted:\nexit 1 with %q\ngot:\nstdout %q stderr %q error %v", want, stdout, stderr, err)
 		}
+	})
+
+	t.Run("should send payload_prefix and render truncated previews using full payload_size", func(t *testing.T) {
+		// Cut a multi-byte UTF-8 rune ("hié" = 4 bytes) at 3 bytes to prove mid-rune trim works.
+		cutUTF8 := base64.StdEncoding.EncodeToString([]byte("hié")[:3])
+		prefixedBody := `{"items":[` +
+			`{"id":"` + firstID + `","direction":"client","opcode":1,"payload":"` + cutUTF8 + `","payload_size":1048576,"payload_truncated":true},` +
+			`{"id":"` + secondID + `","direction":"server","opcode":2,"payload":"AAEC","payload_size":2048,"payload_truncated":true},` +
+			`{"id":"` + cursor + `","direction":"client","opcode":1,"payload":"","payload_size":512,"payload_truncated":true}` +
+			`],"next_cursor":null}` + "\n"
+		configDir := serviceConfigDir(t)
+		sent := startCannedControlAPI(t, configDir, "work", http.StatusOK, prefixedBody)
+		stdout, stderr, err := runMarasi(buildMarasi(t), "--config-dir", configDir, "--instance", "work", "websocket", "messages", connectionID, "--payload-prefix", "3")
+		if err != nil {
+			t.Fatalf("\nwanted:\nnil\ngot:\n%v stderr=%q", err, stderr)
+		}
+		if got := sent.snapshot(); got.RawQuery != "limit=200&payload_prefix=3" {
+			t.Fatalf("\nwanted:\nlimit=200&payload_prefix=3\ngot:\n%s", got.RawQuery)
+		}
+		header := "ID                                    DIRECTION  OPCODE  PREVIEW\n"
+		want := header +
+			cursor + "  client     1       text 512 bytes\n" +
+			secondID + "  server     2       binary 2048 bytes\n" +
+			firstID + "  client     1       hi... (1048576 bytes)\n" +
+			header
+		if stdout != want || stderr != "" {
+			t.Fatalf("\nwanted:\nstdout %q\nstderr empty\ngot:\nstdout %q\nstderr %q", want, stdout, stderr)
+		}
+	})
+
+	t.Run("should reject invalid --payload-prefix before dialing", func(t *testing.T) {
+		for _, bad := range []string{"-1", "abc", "1.5", ""} {
+			configDir := serviceConfigDir(t)
+			sent := startCannedControlAPI(t, configDir, "work", http.StatusOK, body)
+			_, _, err := runMarasi(buildMarasi(t), "--config-dir", configDir, "--instance", "work", "websocket", "messages", connectionID, "--payload-prefix", bad)
+			if err == nil || len(sent.requests()) != 0 {
+				t.Fatalf("bad=%q\nwanted:\nflag error before dialing\ngot:\nerr=%v requests=%+v", bad, err, sent.requests())
+			}
+		}
+	})
+}
+
+func TestWebSocketMessageCommand(t *testing.T) {
+	const (
+		connectionID = "0193802f-f0e7-73d9-a764-06d21e367809"
+		requestID    = "0193802f-f0e7-73d9-a764-06d21e36780a"
+		messageID    = "0193802f-f0e7-73d9-a764-06d21e36780c"
+	)
+	textBody := `{"id":"` + messageID + `","connection_id":"` + connectionID + `","request_id":"` + requestID + `","direction":"server","opcode":1,"frame_count":2,"compressed":true,"payload":"` + base64.StdEncoding.EncodeToString([]byte("hello\nworld")) + `","is_binary":false,"created_at":"2026-01-02T03:04:05Z","metadata":{"tag":"full"}}` + "\n"
+	binaryBody := `{"id":"` + messageID + `","connection_id":"` + connectionID + `","request_id":"` + requestID + `","direction":"client","opcode":2,"frame_count":1,"compressed":false,"payload":"AAEC","is_binary":true,"created_at":"2026-01-02T03:04:05Z","metadata":{}}` + "\n"
+
+	t.Run("should print one text message in human form", func(t *testing.T) {
+		configDir := serviceConfigDir(t)
+		sent := startCannedControlAPI(t, configDir, "work", http.StatusOK, textBody)
+		stdout, stderr, err := runMarasi(buildMarasi(t), "--config-dir", configDir, "--instance", "work", "websocket", "message", connectionID, messageID)
+		if err != nil || stderr != "" {
+			t.Fatalf("\nwanted:\nno error and empty stderr\ngot:\nerr=%v stderr=%q", err, stderr)
+		}
+		if got := sent.snapshot(); got.Method != http.MethodGet || got.Path != "/websocket/"+connectionID+"/message/"+messageID {
+			t.Fatalf("\nwanted:\nGET /websocket/%s/message/%s\ngot:\n%s %s", connectionID, messageID, got.Method, got.Path)
+		}
+		want := "id: " + messageID + "\n" +
+			"connection_id: " + connectionID + "\n" +
+			"request_id: " + requestID + "\n" +
+			"direction: server\n" +
+			"opcode: 1\n" +
+			"frame_count: 2\n" +
+			"compressed: true\n" +
+			"is_binary: false\n" +
+			"created_at: 2026-01-02T03:04:05Z\n" +
+			"metadata: {\"tag\":\"full\"}\n" +
+			"payload: hello\\nworld\n"
+		if stdout != want {
+			t.Fatalf("\nwanted:\n%q\ngot:\n%q", want, stdout)
+		}
+	})
+
+	t.Run("should print binary payload size in human form", func(t *testing.T) {
+		configDir := serviceConfigDir(t)
+		startCannedControlAPI(t, configDir, "work", http.StatusOK, binaryBody)
+		stdout, stderr, err := runMarasi(buildMarasi(t), "--config-dir", configDir, "--instance", "work", "websocket", "message", connectionID, messageID)
+		if err != nil || stderr != "" || !strings.HasSuffix(stdout, "payload: binary 3 bytes (--json gives them base64)\n") {
+			t.Fatalf("\nwanted:\nbinary 3 bytes summary\ngot:\nstdout=%q stderr=%q err=%v", stdout, stderr, err)
+		}
+	})
+
+	t.Run("should pass raw JSON through with --json", func(t *testing.T) {
+		configDir := serviceConfigDir(t)
+		startCannedControlAPI(t, configDir, "work", http.StatusOK, textBody)
+		stdout, stderr, err := runMarasi(buildMarasi(t), "--config-dir", configDir, "--instance", "work", "websocket", "message", connectionID, messageID, "--json")
+		if err != nil || stdout != textBody || stderr != "" {
+			t.Fatalf("\nwanted:\n%q\ngot:\nstdout=%q stderr=%q err=%v", textBody, stdout, stderr, err)
+		}
+	})
+
+	t.Run("should reject invalid UUIDs before dialing and report not_found", func(t *testing.T) {
+		configDir := serviceConfigDir(t)
+		sent := startCannedControlAPI(t, configDir, "work", http.StatusNotFound, `{"error":"not_found"}`)
+		_, _, err := runMarasi(buildMarasi(t), "--config-dir", configDir, "--instance", "work", "websocket", "message", "bad", messageID)
+		if err == nil || len(sent.requests()) != 0 {
+			t.Fatalf("\nwanted:\ninvalid uuid before dialing\ngot:\nerr=%v requests=%+v", err, sent.requests())
+		}
+		stdout, stderr, err := runMarasi(buildMarasi(t), "--config-dir", configDir, "--instance", "work", "websocket", "message", connectionID, messageID, "--json")
+		assertJSONCommandError(t, stdout, stderr, err, "getting websocket message: not_found")
 	})
 }

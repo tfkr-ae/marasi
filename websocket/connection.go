@@ -85,6 +85,7 @@ type Connection struct {
 	closedRecord chan domain.WebSocketConnection
 	closing      atomic.Bool
 	running      atomic.Bool
+	messageCount atomic.Int64
 	// started is set when Run begins and stays set. The setters configure
 	// fields the relay goroutines read without locks, so they must run
 	// before it.
@@ -218,6 +219,11 @@ func (c *Connection) PublishClosedRecord(record domain.WebSocketConnection) {
 	c.closedRecord <- record
 }
 
+// MessageCount returns how many messages have been processed on this connection.
+func (c *Connection) MessageCount() int64 {
+	return c.messageCount.Load()
+}
+
 func (c *Connection) handleFrame(
 	frame Frame,
 	source string,
@@ -303,7 +309,11 @@ func (c *Connection) noteCloseRelayed() {
 func (c *Connection) runProcess(message *Message) error {
 	c.inProcess.begin()
 	defer c.inProcess.end()
-	return c.process(message)
+	err := c.process(message)
+	if err == nil {
+		c.messageCount.Add(1)
+	}
+	return err
 }
 
 // awaitPeerSilence waits until relayedCloseTimeout passes with no message in

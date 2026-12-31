@@ -750,6 +750,11 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 	if !allowMethod(w, r, http.MethodGet) {
 		return
 	}
+	wsPayloadPrefix, err := parseQueryNonNegInt(r, "websocket_payload_prefix", webSocketMessageEventPayloadLimit)
+	if err != nil {
+		writeErrorCode(w, r, http.StatusBadRequest, "bad_request")
+		return
+	}
 	subscriber, resume := s.events.resume(lastEventID(r))
 	defer s.events.unsubscribe(subscriber)
 
@@ -764,18 +769,18 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 	runID := s.events.runID
 	if resume.connected {
 		connected := serviceEvent{name: "stream.connected", data: []byte(`{}`), seq: resume.seq}
-		if writeServiceEvent(w, runID, connected, true) != nil {
+		if writeServiceEvent(w, runID, connected, true, wsPayloadPrefix) != nil {
 			return
 		}
 	}
 	if resume.reset != "" {
 		reset := serviceEvent{name: "stream.reset", data: []byte(`{"reason":"` + resume.reset + `"}`), seq: resume.seq}
-		if writeServiceEvent(w, runID, reset, true) != nil {
+		if writeServiceEvent(w, runID, reset, true, wsPayloadPrefix) != nil {
 			return
 		}
 	}
 	for _, event := range resume.replay {
-		if writeServiceEvent(w, runID, event, false) != nil {
+		if writeServiceEvent(w, runID, event, false, wsPayloadPrefix) != nil {
 			return
 		}
 	}
@@ -791,7 +796,7 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 			if !open {
 				return
 			}
-			if writeServiceEvent(w, runID, event, false) != nil {
+			if writeServiceEvent(w, runID, event, false, wsPayloadPrefix) != nil {
 				return
 			}
 			flusher.Flush()
@@ -827,12 +832,13 @@ func lastEventID(r *http.Request) string {
 
 // writeServiceEvent writes one SSE frame. An event with seq 0 has no id line
 // unless withID is set, as for stream.connected or stream.reset before anything was published.
-func writeServiceEvent(w io.Writer, runID string, event serviceEvent, withID bool) error {
+func writeServiceEvent(w io.Writer, runID string, event serviceEvent, withID bool, wsPayloadPrefix *int) error {
+	data := event.bytes(wsPayloadPrefix)
 	var err error
 	if event.seq != 0 || withID {
-		_, err = fmt.Fprintf(w, "id: %s.%d\nevent: %s\ndata: %s\n\n", runID, event.seq, event.name, event.data)
+		_, err = fmt.Fprintf(w, "id: %s.%d\nevent: %s\ndata: %s\n\n", runID, event.seq, event.name, data)
 	} else {
-		_, err = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event.name, event.data)
+		_, err = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event.name, data)
 	}
 	return err
 }
