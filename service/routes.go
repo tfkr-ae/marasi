@@ -2,11 +2,15 @@ package service
 
 import (
 	"bytes"
+	"compress/gzip"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"math"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -148,6 +152,18 @@ func addServiceRoutes(mux *http.ServeMux, status, restart http.HandlerFunc, stop
 	})
 }
 
+// minGzipResponseBytes is the smallest uncompressed JSON response that the
+// control API compresses for remote clients. Smaller answers already fit in a
+// single packet, so compressing them adds CPU work without saving round trips.
+const minGzipResponseBytes = 1024
+
+var gzipWriterPool = sync.Pool{
+	New: func() any {
+		writer, _ := gzip.NewWriterLevel(io.Discard, gzip.DefaultCompression)
+		return writer
+	},
+}
+
 // writeJSON buffers JSON encoding in memory before calling WriteHeader so an
 // encoding failure returns a clean 500 refusal instead of a truncated response
 // with the caller's status code.
@@ -157,7 +173,8 @@ func writeJSON(w http.ResponseWriter, r *http.Request, status int, value any) {
 
 // writeJSONWithLimit buffers JSON encoding in memory and optionally enforces a
 // maximum payload byte limit (excluding the trailing newline), returning 413
-// with limitCode when exceeded.
+// with limitCode when exceeded. Large answers to remote clients that accept
+// gzip are compressed transparently.
 func writeJSONWithLimit(w http.ResponseWriter, r *http.Request, status int, value any, maxBytes int, limitCode string) {
 	var buf bytes.Buffer
 	encoder := json.NewEncoder(&buf)
@@ -180,10 +197,140 @@ func writeJSONWithLimit(w http.ResponseWriter, r *http.Request, status int, valu
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
+	body := buf.Bytes()
+	if len(body) >= minGzipResponseBytes && w.Header().Get("Content-Encoding") == "" && isRemoteClient(r) {
+		addVaryToken(w.Header(), "Accept-Encoding")
+		if acceptsGzip(r.Header) {
+			if compressed, ok := gzipBytes(body); ok {
+				w.Header().Set("Content-Encoding", "gzip")
+				w.Header().Set("Content-Length", strconv.Itoa(len(compressed)))
+				body = compressed
+			}
+		}
+	}
 	w.WriteHeader(status)
-	if _, err := w.Write(buf.Bytes()); err != nil {
+	if _, err := w.Write(body); err != nil {
 		fmt.Fprintf(os.Stderr, "writing response: %v\n", err)
 	}
+}
+
+// isRemoteClient reports whether r arrived from a non-loopback network peer.
+// Local Unix-domain sockets, loopback TCP clients, and in-process MCP calls
+// return false so local reads keep their uncompressed fast path.
+func isRemoteClient(r *http.Request) bool {
+	if r == nil || r.RemoteAddr == "" || fromTool(r) {
+		return false
+	}
+	var addr netip.Addr
+	if ap, err := netip.ParseAddrPort(r.RemoteAddr); err == nil {
+		addr = ap.Addr()
+	} else if parsed, err := netip.ParseAddr(strings.TrimSuffix(strings.TrimPrefix(r.RemoteAddr, "["), "]")); err == nil {
+		addr = parsed
+	} else {
+		return false
+	}
+	return !addr.Unmap().IsLoopback()
+}
+
+// acceptsGzip reports whether headers allow a gzip Content-Encoding according
+// to RFC 9110 §12.5.3. An explicit gzip (or x-gzip) coding overrides a
+// wildcard (*), and a quality of 0 or an invalid qvalue rejects it.
+func acceptsGzip(headers http.Header) bool {
+	var (
+		hasGzip     bool
+		gzipAllowed bool
+		gzipDenied  bool
+		hasWildcard bool
+		wildAllowed bool
+		wildDenied  bool
+	)
+	for _, line := range headers.Values("Accept-Encoding") {
+		for _, raw := range strings.Split(line, ",") {
+			item := strings.TrimSpace(raw)
+			if item == "" {
+				continue
+			}
+			coding, params, _ := strings.Cut(item, ";")
+			coding = strings.ToLower(strings.TrimSpace(coding))
+			switch coding {
+			case "gzip", "x-gzip":
+				hasGzip = true
+				if q, ok := parseEncodingQuality(params); ok && q > 0 {
+					gzipAllowed = true
+				} else {
+					gzipDenied = true
+				}
+			case "*":
+				hasWildcard = true
+				if q, ok := parseEncodingQuality(params); ok && q > 0 {
+					wildAllowed = true
+				} else {
+					wildDenied = true
+				}
+			}
+		}
+	}
+	if hasGzip {
+		return gzipAllowed && !gzipDenied
+	}
+	return hasWildcard && wildAllowed && !wildDenied
+}
+
+// parseEncodingQuality returns the qvalue from a semicolon-delimited parameter
+// list, defaulting to 1 when no q parameter is present.
+func parseEncodingQuality(params string) (float64, bool) {
+	for _, raw := range strings.Split(params, ";") {
+		param := strings.TrimSpace(raw)
+		if param == "" {
+			continue
+		}
+		key, val, found := strings.Cut(param, "=")
+		if !found || !strings.EqualFold(strings.TrimSpace(key), "q") {
+			continue
+		}
+		val = strings.TrimSpace(val)
+		if val == "" || val[0] == '+' || val[0] == '-' {
+			return 0, false
+		}
+		q, err := strconv.ParseFloat(val, 64)
+		if err != nil || math.IsNaN(q) || q < 0 || q > 1 {
+			return 0, false
+		}
+		return q, true
+	}
+	return 1, true
+}
+
+// addVaryToken adds token to the Vary response header unless an equivalent
+// token (case-insensitive) is already present, preserving existing values such
+// as Vary: Origin.
+func addVaryToken(header http.Header, token string) {
+	for _, line := range header.Values("Vary") {
+		for _, existing := range strings.Split(line, ",") {
+			if strings.EqualFold(strings.TrimSpace(existing), token) {
+				return
+			}
+		}
+	}
+	header.Add("Vary", token)
+}
+
+// gzipBytes compresses data with gzip and reports whether the compressed bytes
+// are smaller than data.
+func gzipBytes(data []byte) ([]byte, bool) {
+	var compressed bytes.Buffer
+	writer := gzipWriterPool.Get().(*gzip.Writer)
+	writer.Reset(&compressed)
+	_, writeErr := writer.Write(data)
+	closeErr := writer.Close()
+	// Detach compressed before returning writer to the pool so the pool never
+	// retains a large response buffer.
+	writer.Reset(io.Discard)
+	gzipWriterPool.Put(writer)
+	if writeErr != nil || closeErr != nil || compressed.Len() >= len(data) {
+		return nil, false
+	}
+	return compressed.Bytes(), true
 }
 
 // writeErrorCode writes a refusal that carries only its machine-readable code.
