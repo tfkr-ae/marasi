@@ -411,6 +411,34 @@ func TestRemoteStop(t *testing.T) {
 		lock.Close()
 	})
 
+	t.Run("should keep waiting while a stopping instance briefly answers 500 internal_server_error", func(t *testing.T) {
+		var phase atomic.Int32 // 0=running, 1=shutting down (500), 2=stopped (502)
+		var statusCalls atomic.Int32
+		remote, _ := startCannedRemoteAPIHandler(t, func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.URL.Path == "/service/stop":
+				phase.Store(1)
+				w.WriteHeader(http.StatusAccepted)
+			case phase.Load() == 1:
+				if statusCalls.Add(1) >= 2 {
+					phase.Store(2)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusInternalServerError)
+				io.WriteString(w, `{"error":"internal_server_error"}`)
+			case phase.Load() == 2:
+				w.WriteHeader(http.StatusBadGateway)
+			default:
+				w.Header().Set("Content-Type", "application/json")
+				io.WriteString(w, `{"status":"running","instance":"work"}`)
+			}
+		})
+		stdout, stderr, err := runMarasi(binary, "--remote", remote, "service", "stop")
+		if want := "instance work stopped successfully\n"; err != nil || stdout != "" || stderr != want || statusCalls.Load() < 2 {
+			t.Fatalf("\nwanted:\nstderr %q after polling past 500s\ngot:\nstdout %q stderr %q calls %d error %v", want, stdout, stderr, statusCalls.Load(), err)
+		}
+	})
+
 	t.Run("should return when a reverse proxy in front of the instance answers 502", func(t *testing.T) {
 		var stopped atomic.Bool
 		remote, _ := startCannedRemoteAPIHandler(t, func(w http.ResponseWriter, r *http.Request) {

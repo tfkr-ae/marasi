@@ -913,6 +913,12 @@ func remoteInstanceGone(ctx context.Context, target instanceEndpoint, instance s
 	case err != nil:
 		// A response cut off mid-read is a stopping instance; ask again.
 		return false, nil
+	case response.StatusCode == http.StatusInternalServerError && isMarasiInternalError(response.Body):
+		// A stopping instance closes its project before releasing its instance
+		// lock and network address, so /service/status can briefly answer 500
+		// internal_server_error while shutdown finishes; keep polling until it
+		// stops answering (or a reverse proxy answers 502).
+		return false, nil
 	case response.StatusCode != http.StatusOK:
 		return true, nil
 	}
@@ -923,6 +929,13 @@ func remoteInstanceGone(ctx context.Context, target instanceEndpoint, instance s
 		return true, nil
 	}
 	return status.Instance != instance, nil
+}
+
+func isMarasiInternalError(body []byte) bool {
+	var payload struct {
+		Error string `json:"error"`
+	}
+	return json.Unmarshal(body, &payload) == nil && payload.Error == "internal_server_error"
 }
 
 // waitForInstanceStop polls until lockPath can be locked, or ctx is cancelled.
