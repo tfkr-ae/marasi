@@ -147,7 +147,7 @@ By default, Marasi stores configuration and projects in:
 Inside the config directory:
 
 - `projects/<name>.marasi`: named SQLite project files.
-- `marasi_config.yaml`: machine configuration (update settings, upstream proxies, Chrome paths and profiles, message/body size limits).
+- `marasi.db`: machine-local SQLite store (`0600`) for machine configuration (update settings and check cache, upstream proxies, Chrome paths and profiles, global scope rules, message/body size limits, document quotas), rig library, trust registry, and secrets.
 - `marasi_cert.pem` and `marasi_key.pem`: shared CA certificate and private key.
 - `wordlists/` and `templates/`: Armory wordlists and report templates.
 - `instances/`: per-instance control sockets (`<name>.sock`) and process logs (`<name>.log`).

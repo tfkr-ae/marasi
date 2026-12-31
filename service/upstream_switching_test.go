@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -22,39 +21,6 @@ import (
 	"github.com/tfkr-ae/marasi/internal/upstreamtest"
 	marasiws "github.com/tfkr-ae/marasi/websocket"
 )
-
-// editConfig rewrites marasi_config.yaml in configDir by hand, replacing old
-// with replacement, and moves its modification time forward so the change
-// is seen even within the file system's time resolution.
-func editConfig(t *testing.T, configDir, old, replacement string) {
-	t.Helper()
-	path := filepath.Join(configDir, "marasi_config.yaml")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(data), old) {
-		t.Fatalf("marasi_config.yaml holds no %q:\n%s", old, data)
-	}
-	if err := os.WriteFile(path, []byte(strings.Replace(string(data), old, replacement, 1)), 0600); err != nil {
-		t.Fatal(err)
-	}
-	bumpModTime(t, configDir)
-}
-
-// bumpModTime moves marasi_config.yaml's modification time forward.
-func bumpModTime(t *testing.T, configDir string) {
-	t.Helper()
-	path := filepath.Join(configDir, "marasi_config.yaml")
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	later := info.ModTime().Add(2 * time.Second)
-	if err := os.Chtimes(path, later, later); err != nil {
-		t.Fatal(err)
-	}
-}
 
 // assertNoUpstreamProxyEvent fails if subscriber holds an upstream_proxy.*
 // event. Traffic events are expected and skipped.
@@ -89,7 +55,6 @@ func TestUpstreamProxySwitchingAcrossInstances(t *testing.T) {
 		defer user.server.events.unsubscribe(subscriber)
 
 		editor.mustCall(t, http.MethodPost, "/upstream-proxy/corp", `{"url":"`+second.URL("http", "", "")+`"}`)
-		bumpModTime(t, configDir)
 		user.get(t, user.origin.URL+"/two")
 
 		if !carried(second, "GET /two HTTP/1.1\r\n") || carried(first, "GET /two HTTP/1.1\r\n") {
@@ -98,7 +63,7 @@ func TestUpstreamProxySwitchingAcrossInstances(t *testing.T) {
 		assertNoUpstreamProxyEvent(t, subscriber)
 	})
 
-	t.Run("should apply a hand edit of the selected entry's credentials on the next request, on a new connection", func(t *testing.T) {
+	t.Run("should apply an update of the selected entry's credentials from another instance on the next request, on a new connection", func(t *testing.T) {
 		configDir := t.TempDir()
 		editor := newUpstreamProxyServiceIn(t, configDir)
 		user := newUpstreamProxyServiceIn(t, configDir)
@@ -109,7 +74,7 @@ func TestUpstreamProxySwitchingAcrossInstances(t *testing.T) {
 		subscriber := user.server.events.subscribe()
 		defer user.server.events.unsubscribe(subscriber)
 
-		editConfig(t, configDir, "alice:old@", "bob:new@")
+		editor.mustCall(t, http.MethodPost, "/upstream-proxy/corp", `{"url":"`+fake.URL("http", "bob", "new")+`"}`)
 		user.get(t, user.origin.URL+"/two")
 
 		tunnels := fake.Tunnels()
@@ -328,7 +293,6 @@ func TestUpstreamProxySwitchingRemoval(t *testing.T) {
 		user.get(t, user.origin.URL+"/one")
 
 		editor.mustCall(t, http.MethodDelete, "/upstream-proxy/corp", "")
-		bumpModTime(t, configDir)
 		response, _ := user.get(t, user.origin.URL+"/two")
 
 		if response.StatusCode != http.StatusBadGateway {

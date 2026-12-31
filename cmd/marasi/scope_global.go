@@ -21,7 +21,7 @@ func init() {
 var scopeGlobalCmd = &cobra.Command{
 	Use:   "global",
 	Short: "Manage this machine's global scope rules",
-	Long: `Manage this machine's global scope rules, kept in marasi_config.yaml and
+	Long: `Manage this machine's global scope rules, kept in marasi.db and
 shared by every service instance using this config directory.
 
 Every project opened on this machine carries a copy of each global, so a shared

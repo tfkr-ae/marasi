@@ -758,3 +758,34 @@ func TestUpdateRoutesSurfaceGitHubRateLimit(t *testing.T) {
 		t.Fatalf("\nwanted:\n502 check_failed with rate-limit message\ngot:\n%d %s", install.Code, install.Body.String())
 	}
 }
+
+func TestUpdateAutoCheckRoute(t *testing.T) {
+	t.Parallel()
+
+	t.Run("should toggle auto_check in marasi.db and refuse invalid bodies", func(t *testing.T) {
+		github := newInstallGitHub(t)
+		target := installedBuildFile(t)
+		configDir := t.TempDir()
+		server := newUpdateServer(t, configDir, target, "work", github)
+
+		disabled := requestControlAPI(server, http.MethodPut, "/update/auto-check", `{"auto_check":false}`)
+		if disabled.Code != http.StatusOK || !strings.Contains(disabled.Body.String(), `"auto_check":false`) {
+			t.Fatalf("\nwanted:\n200 with auto_check false\ngot:\n%d %s", disabled.Code, disabled.Body.String())
+		}
+		after := requestControlAPI(server, http.MethodGet, "/update", "")
+		if after.Code != http.StatusOK || !strings.Contains(after.Body.String(), `"auto_check":false`) {
+			t.Fatalf("\nwanted:\nGET /update reporting auto_check false\ngot:\n%d %s", after.Code, after.Body.String())
+		}
+		enabled := requestControlAPI(server, http.MethodPut, "/update/auto-check", `{"auto_check":true}`)
+		if enabled.Code != http.StatusOK || !strings.Contains(enabled.Body.String(), `"auto_check":true`) {
+			t.Fatalf("\nwanted:\n200 with auto_check true\ngot:\n%d %s", enabled.Code, enabled.Body.String())
+		}
+
+		for _, badBody := range []string{"", `{}`, `{"auto_check":null}`, `{"auto_check":"on"}`, `{"auto_check":true,"extra":1}`} {
+			resp := requestControlAPI(server, http.MethodPut, "/update/auto-check", badBody)
+			if resp.Code != http.StatusBadRequest || !strings.Contains(resp.Body.String(), `"error":"invalid_update_request"`) {
+				t.Fatalf("body %q:\nwanted:\n400 invalid_update_request\ngot:\n%d %s", badBody, resp.Code, resp.Body.String())
+			}
+		}
+	})
+}

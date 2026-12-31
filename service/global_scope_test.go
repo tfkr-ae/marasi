@@ -3,13 +3,14 @@ package service
 import (
 	"context"
 	"net/http"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tfkr-ae/marasi"
 )
 
 // listedGlobal is a global scope rule as GET /scope/globals lists it.
@@ -336,7 +337,11 @@ func TestGlobalScopeRules(t *testing.T) {
 		// A later release ships the GCM built-in: the config was given every
 		// built-in but it.
 		given := slices.DeleteFunc(builtinIDs(), func(id string) bool { return id == builtinGCM })
-		if err := os.WriteFile(filepath.Join(configDir, "marasi_config.yaml"), []byte("given_builtin_scope_rules: ["+strings.Join(given, ", ")+"]\n"), 0o600); err != nil {
+		cfg, err := marasi.ReadConfig(configDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cfg.SaveBuiltinScopeRules(nil, given); err != nil {
 			t.Fatal(err)
 		}
 		subscriber := service.server.events.subscribe()

@@ -9,16 +9,14 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/tfkr-ae/marasi"
 	marasichrome "github.com/tfkr-ae/marasi/chrome"
-	"github.com/tfkr-ae/marasi/internal/filelock"
 	"github.com/tfkr-ae/marasi/internal/filename"
+	"github.com/tfkr-ae/marasi/localstore"
 )
 
 type chromePath struct {
@@ -128,7 +126,6 @@ var _ = declareTool(routeTool[chromeStartInput, chromeStartResponse](toolSpec{
 }))
 
 const (
-	configLockFile = "marasi_config.lock"
 	// chromeCDPWait bounds how long Start waits for a CDP endpoint to answer.
 	chromeCDPWait      = 5 * time.Second
 	chromeCDPPollDelay = 50 * time.Millisecond
@@ -146,6 +143,7 @@ var (
 // Chrome owns machine Chrome configuration for one service instance.
 type Chrome struct {
 	proxy      *marasi.Proxy
+	localStore *localStoreHandle
 	listener   interface{ Status() ListenerStatus }
 	logWriter  io.Writer
 	events     *eventBroadcaster
@@ -395,18 +393,19 @@ func writeChromeError(w http.ResponseWriter, r *http.Request, err error) {
 // AddProfile registers a Chrome profile without creating its user-data directory.
 func (c *Chrome) AddProfile(ctx context.Context, name string) ([]string, error) {
 	var profiles []string
-	err := c.withConfig(ctx, func() error {
+	err := c.withStore(ctx, func(store *localstore.Store) error {
 		profile, err := validProfileName(name)
 		if err != nil {
 			return err
 		}
-		if slices.Contains(c.proxy.Config.ChromeProfiles, profile) {
+		profiles, err = store.AddChromeProfile(ctx, profile)
+		if errors.Is(err, localstore.ErrAlreadyExists) {
 			return ErrChromeProfileAlreadyExists
 		}
-		if err := c.proxy.Config.AddChromeProfile(profile); err != nil {
+		if err != nil {
 			return err
 		}
-		profiles = slices.Clone(c.proxy.Config.ChromeProfiles)
+		c.syncProfiles(profiles)
 		if c.events != nil {
 			c.events.publish("chrome.profile.added", chromeProfiles(profiles))
 		}
@@ -415,11 +414,16 @@ func (c *Chrome) AddProfile(ctx context.Context, name string) ([]string, error) 
 	return profiles, err
 }
 
-// Profiles returns configured Chrome profile names in YAML order.
+// Profiles returns configured Chrome profile names in insertion order.
 func (c *Chrome) Profiles(ctx context.Context) ([]string, error) {
 	var profiles []string
-	err := c.withConfig(ctx, func() error {
-		profiles = slices.Clone(c.proxy.Config.ChromeProfiles)
+	err := c.withStore(ctx, func(store *localstore.Store) error {
+		var err error
+		profiles, err = store.ListChromeProfiles(ctx)
+		if err != nil {
+			return err
+		}
+		c.syncProfiles(profiles)
 		return nil
 	})
 	return profiles, err
@@ -430,21 +434,31 @@ func (c *Chrome) Profiles(ctx context.Context) ([]string, error) {
 // disk is removed.
 func (c *Chrome) RemoveProfile(ctx context.Context, name string) ([]string, error) {
 	var profiles []string
-	err := c.withConfig(ctx, func() error {
+	err := c.withStore(ctx, func(store *localstore.Store) error {
+		current, err := store.ListChromeProfiles(ctx)
+		if err != nil {
+			return err
+		}
 		profile := name
-		if !slices.Contains(c.proxy.Config.ChromeProfiles, profile) {
-			var err error
+		if !slices.Contains(current, profile) {
 			if profile, err = validProfileName(name); err != nil {
 				return err
 			}
-			if !slices.Contains(c.proxy.Config.ChromeProfiles, profile) {
+			if !slices.Contains(current, profile) {
 				return ErrChromeNotFound
 			}
 		}
-		if err := c.proxy.Config.DeleteChromeProfile(profile); err != nil {
+		if err := marasi.RemoveChromeProfileDir(c.proxy.ConfigDir, profile); err != nil {
+			return fmt.Errorf("deleting chrome profile directory: %w", err)
+		}
+		profiles, err = store.DeleteChromeProfile(ctx, profile)
+		if errors.Is(err, localstore.ErrNotFound) {
+			return ErrChromeNotFound
+		}
+		if err != nil {
 			return err
 		}
-		profiles = slices.Clone(c.proxy.Config.ChromeProfiles)
+		c.syncProfiles(profiles)
 		if c.events != nil {
 			c.events.publish("chrome.profile.removed", chromeProfiles(profiles))
 		}
@@ -453,11 +467,16 @@ func (c *Chrome) RemoveProfile(ctx context.Context, name string) ([]string, erro
 	return profiles, err
 }
 
-// Paths returns configured Chrome executable paths in YAML order.
+// Paths returns configured Chrome executable paths in insertion order.
 func (c *Chrome) Paths(ctx context.Context) ([]marasichrome.PathConfig, error) {
 	var paths []marasichrome.PathConfig
-	err := c.withConfig(ctx, func() error {
-		paths = slices.Clone(c.proxy.Config.ChromeDirs)
+	err := c.withStore(ctx, func(store *localstore.Store) error {
+		var err error
+		paths, err = store.ListChromePaths(ctx)
+		if err != nil {
+			return err
+		}
+		c.syncPaths(paths)
 		return nil
 	})
 	return paths, err
@@ -466,17 +485,19 @@ func (c *Chrome) Paths(ctx context.Context) ([]marasichrome.PathConfig, error) {
 // AddPath adds a Chrome executable path.
 func (c *Chrome) AddPath(ctx context.Context, path marasichrome.PathConfig) ([]marasichrome.PathConfig, error) {
 	var paths []marasichrome.PathConfig
-	err := c.withConfig(ctx, func() error {
+	err := c.withStore(ctx, func(store *localstore.Store) error {
 		if !validChromePath(path) {
 			return ErrInvalidChromeRequest
 		}
-		if slices.Contains(c.proxy.Config.ChromeDirs, path) {
+		var err error
+		paths, err = store.AddChromePath(ctx, path)
+		if errors.Is(err, localstore.ErrAlreadyExists) {
 			return ErrChromePathAlreadyExists
 		}
-		if err := c.proxy.Config.AddChromePath(path.Path, path.OS); err != nil {
+		if err != nil {
 			return err
 		}
-		paths = slices.Clone(c.proxy.Config.ChromeDirs)
+		c.syncPaths(paths)
 		if c.events != nil {
 			c.events.publish("chrome.path.added", chromePaths(paths))
 		}
@@ -488,17 +509,19 @@ func (c *Chrome) AddPath(ctx context.Context, path marasichrome.PathConfig) ([]m
 // RemovePath removes a configured Chrome executable path.
 func (c *Chrome) RemovePath(ctx context.Context, path marasichrome.PathConfig) ([]marasichrome.PathConfig, error) {
 	var paths []marasichrome.PathConfig
-	err := c.withConfig(ctx, func() error {
+	err := c.withStore(ctx, func(store *localstore.Store) error {
 		if !validChromePath(path) {
 			return ErrInvalidChromeRequest
 		}
-		if !slices.Contains(c.proxy.Config.ChromeDirs, path) {
+		var err error
+		paths, err = store.DeleteChromePath(ctx, path)
+		if errors.Is(err, localstore.ErrNotFound) {
 			return ErrChromeNotFound
 		}
-		if err := c.proxy.Config.DeleteChromePath(path.Path, path.OS); err != nil {
+		if err != nil {
 			return err
 		}
-		paths = slices.Clone(c.proxy.Config.ChromeDirs)
+		c.syncPaths(paths)
 		if c.events != nil {
 			c.events.publish("chrome.path.removed", chromePaths(paths))
 		}
@@ -551,7 +574,7 @@ func (c *Chrome) Start(ctx context.Context, profile string, options ChromeStartO
 	// started is the launcher of a Chrome started with CDP whose endpoint is
 	// still to be awaited.
 	var started *marasichrome.Launcher
-	err := c.withConfig(ctx, func() error {
+	err := c.withStore(ctx, func(store *localstore.Store) error {
 		if result.Profile == "" {
 			result.Profile = "default-profile"
 		} else {
@@ -561,11 +584,21 @@ func (c *Chrome) Start(ctx context.Context, profile string, options ChromeStartO
 			}
 			result.Profile = name
 		}
+		profiles, err := store.ListChromeProfiles(ctx)
+		if err != nil {
+			return err
+		}
+		c.syncProfiles(profiles)
 		if result.Profile != "default-profile" {
-			if !slices.Contains(c.proxy.Config.ChromeProfiles, result.Profile) {
+			if !slices.Contains(profiles, result.Profile) {
 				return ErrChromeNotFound
 			}
 		}
+		paths, err := store.ListChromePaths(ctx)
+		if err != nil {
+			return err
+		}
+		c.syncPaths(paths)
 
 		status := c.listener.Status()
 		if status.Status != ListenerActive || status.ProxyListener == nil {
@@ -580,7 +613,7 @@ func (c *Chrome) Start(ctx context.Context, profile string, options ChromeStartO
 			marasichrome.WithSPKIHash(c.proxy.SPKIHash),
 			marasichrome.WithConfigDir(c.proxy.ConfigDir),
 			marasichrome.WithProfile(result.Profile),
-			marasichrome.WithCustomPaths(c.proxy.Config.ChromeDirs),
+			marasichrome.WithCustomPaths(paths),
 		}
 		launcher := marasichrome.NewLauncher(launcherOptions...)
 		if !options.CDP {
@@ -608,8 +641,8 @@ func (c *Chrome) Start(ctx context.Context, profile string, options ChromeStartO
 	if err != nil || started == nil {
 		return result, err
 	}
-	// Wait for the endpoint only after the config lock is released, so other
-	// chrome operations do not queue behind Chrome's startup (docs/adr/2026-10-06-chrome-config-lock-reread.md).
+	// Wait for the endpoint only after releasing the per-instance gate, so
+	// other chrome operations do not queue behind Chrome's startup.
 	endpoint, err := c.waitForCDPEndpoint(ctx, started, result.Profile)
 	if err != nil {
 		return result, err
@@ -675,7 +708,7 @@ func validChromePath(path marasichrome.PathConfig) bool {
 	}
 }
 
-func (c *Chrome) withConfig(ctx context.Context, operation func() error) (resultErr error) {
+func (c *Chrome) withStore(ctx context.Context, operation func(*localstore.Store) error) error {
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
@@ -683,39 +716,21 @@ func (c *Chrome) withConfig(ctx context.Context, operation func() error) (result
 	}
 	defer func() { c.operations <- struct{}{} }()
 
-	lock, err := acquireConfigLock(ctx, c.proxy.ConfigDir)
-	if err != nil {
-		return err
+	var configDir string
+	if c.proxy != nil {
+		configDir = c.proxy.ConfigDir
 	}
-	defer func() {
-		resultErr = errors.Join(resultErr, filelock.Unlock(lock), lock.Close())
-	}()
-
-	if err := c.proxy.Config.ReloadChrome(); err != nil {
-		return err
-	}
-	return operation()
+	return withLocalStore(ctx, c.localStore, configDir, operation)
 }
 
-// withMachineConfig rereads marasi_config.yaml under the config lock
-// (docs/adr/2026-10-06-chrome-config-lock-reread.md) and runs operation.
-func withMachineConfig(ctx context.Context, configDir string, operation func(*marasi.Config) error) (resultErr error) {
-	lock, err := acquireConfigLock(ctx, configDir)
-	if err != nil {
-		return err
+func (c *Chrome) syncPaths(paths []marasichrome.PathConfig) {
+	if c.proxy != nil && c.proxy.Config != nil {
+		c.proxy.Config.ChromeDirs = slices.Clone(paths)
 	}
-	defer func() {
-		resultErr = errors.Join(resultErr, filelock.Unlock(lock), lock.Close())
-	}()
-	cfg, err := marasi.ReadConfig(configDir)
-	if err != nil {
-		return err
-	}
-	return operation(cfg)
 }
 
-// acquireConfigLock takes the lock every instance holds while it rereads
-// and writes marasi_config.yaml (docs/adr/2026-10-06-chrome-config-lock-reread.md).
-func acquireConfigLock(ctx context.Context, configDir string) (*os.File, error) {
-	return filelock.Acquire(ctx, filepath.Join(configDir, configLockFile), "config")
+func (c *Chrome) syncProfiles(profiles []string) {
+	if c.proxy != nil && c.proxy.Config != nil {
+		c.proxy.Config.ChromeProfiles = slices.Clone(profiles)
+	}
 }

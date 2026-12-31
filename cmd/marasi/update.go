@@ -29,7 +29,7 @@ var reinstallConfirmed bool
 
 func init() {
 	updateReinstallCmd.Flags().BoolVar(&reinstallConfirmed, "yes", false, "Confirm the reinstall, even when the latest build is older than the installed build")
-	updateCmd.AddCommand(updateCheckCmd, updateInstallCmd, updateChannelCmd, updateReinstallCmd)
+	updateCmd.AddCommand(updateCheckCmd, updateInstallCmd, updateChannelCmd, updateAutoCheckCmd, updateReinstallCmd)
 	rootCmd.AddCommand(updateCmd)
 }
 
@@ -82,6 +82,43 @@ var updateChannelCmd = &cobra.Command{
 			return err
 		}
 		return writeUpdateChannel(cmd, body, channel)
+	},
+}
+
+var updateAutoCheckCmd = &cobra.Command{
+	Use:   "auto-check [on|off]",
+	Short: "Print or toggle automatic update checks",
+	Long: "Print whether automatic update checks are enabled, or turn them on or off " +
+		"for every instance sharing this config directory.",
+	Args: cobra.MaximumNArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		if len(args) == 0 {
+			body, err := updateRequest(cmd, http.MethodGet, "/update", "getting update auto-check setting", nil, http.StatusOK)
+			if err != nil {
+				return err
+			}
+			return writeUpdateAutoCheck(cmd, body)
+		}
+		var enabled bool
+		switch args[0] {
+		case "on":
+			enabled = true
+		case "off":
+			enabled = false
+		default:
+			return fmt.Errorf("unknown auto-check value %q: choose on or off", args[0])
+		}
+		request, err := json.Marshal(struct {
+			AutoCheck bool `json:"auto_check"`
+		}{AutoCheck: enabled})
+		if err != nil {
+			return fmt.Errorf("encoding auto-check request: %w", err)
+		}
+		body, err := updateRequest(cmd, http.MethodPut, "/update/auto-check", "updating auto-check setting", request, http.StatusOK)
+		if err != nil {
+			return err
+		}
+		return writeUpdateAutoCheck(cmd, body)
 	},
 }
 
@@ -316,6 +353,22 @@ func writeUpdateChannel(cmd *cobra.Command, body []byte, switchedTo update.Chann
 		return wrapError("writing update channel", err)
 	}
 	return nil
+}
+
+func writeUpdateAutoCheck(cmd *cobra.Command, body []byte) error {
+	if jsonOutput {
+		return writeJSONBody(cmd, body)
+	}
+	var status updateStatus
+	if err := json.Unmarshal(body, &status); err != nil {
+		return fmt.Errorf("decoding update status: %w", err)
+	}
+	state := "off"
+	if status.AutoCheck {
+		state = "on"
+	}
+	_, err := fmt.Fprintf(cmd.OutOrStdout(), "auto check: %s\n", state)
+	return wrapError("writing update auto-check setting", err)
 }
 
 // eventStream is a connected GET /events subscription.

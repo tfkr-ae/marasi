@@ -2,9 +2,7 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"time"
@@ -12,6 +10,7 @@ import (
 	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/internal/filelock"
 	"github.com/tfkr-ae/marasi/internal/update"
+	"github.com/tfkr-ae/marasi/localstore"
 )
 
 const (
@@ -22,9 +21,9 @@ const (
 	autoCheckOffPoll = time.Minute
 	// updateCheckTimeout bounds one automatic check.
 	updateCheckTimeout = time.Minute
-	// updateCheckFile caches the last check of each channel for every
-	// instance using the config dir; updateCheckLockFile guards it.
-	updateCheckFile     = "update_check.json"
+	// updateCheckLockFile coalesces concurrent GitHub checks across service
+	// instances sharing a config dir so SQLite transactions are never held
+	// across network I/O.
 	updateCheckLockFile = "update_check.lock"
 	// recordedNightlies bounds how many nightly publish times the cache keeps.
 	recordedNightlies = 16
@@ -43,7 +42,7 @@ func (systemClock) After(d time.Duration) <-chan time.Time { return time.After(d
 
 // UpdatesConfig is what an instance's Updates needs.
 type UpdatesConfig struct {
-	// ConfigDir holds marasi_config.yaml and the shared check cache.
+	// ConfigDir holds marasi.db and the update check lock.
 	ConfigDir string
 	// Version, BuildChannel and PublicKey are the build identity (main.version,
 	// main.buildChannel, main.signingPublicKey). An empty BuildChannel, a
@@ -99,6 +98,7 @@ type UpdateCheck struct {
 // by every instance on the config dir, and the automatic checks.
 type Updates struct {
 	configDir    string
+	localStore   *localStoreHandle
 	version      string
 	buildChannel update.Channel
 	updater      *update.Updater // nil for a development build
@@ -254,23 +254,40 @@ func (u *Updates) Status(ctx context.Context) (UpdateStatus, error) {
 	if err != nil {
 		return UpdateStatus{}, err
 	}
-	cache, err := readUpdateCache(u.configDir)
+	cache, err := u.readCache(ctx)
 	if err != nil {
 		return UpdateStatus{}, err
 	}
 	return u.status(settings, cache), nil
 }
 
-// SetChannel saves channel in marasi_config.yaml for every instance on the
-// config dir. It never installs anything, and an older build on the new
-// channel is never offered (docs/adr/2026-10-18-switching-channel-never-downgrades.md). The automatic check runs again so the
-// new channel's last check is current.
+// SetChannel saves channel in marasi.db for every instance on the config dir.
+// It never installs anything, and an older build on the new channel is never
+// offered (docs/adr/2026-10-18-switching-channel-never-downgrades.md). The
+// automatic check runs again so the new channel's last check is current.
 func (u *Updates) SetChannel(ctx context.Context, channel update.Channel) (UpdateStatus, error) {
 	if u.updater == nil {
 		return UpdateStatus{}, update.ErrDevBuild
 	}
-	err := withMachineConfig(ctx, u.configDir, func(cfg *marasi.Config) error {
-		return cfg.SetUpdateChannel(channel)
+	err := withLocalStore(ctx, u.localStore, u.configDir, func(store *localstore.Store) error {
+		return store.SetUpdateChannel(ctx, channel)
+	})
+	if err != nil {
+		return UpdateStatus{}, err
+	}
+	select {
+	case u.wake <- struct{}{}:
+	default:
+	}
+	return u.Status(ctx)
+}
+
+// SetAutoCheck saves whether automatic update checks are enabled in marasi.db
+// for every instance on the config dir. Turning it on wakes the background
+// checker immediately.
+func (u *Updates) SetAutoCheck(ctx context.Context, enabled bool) (UpdateStatus, error) {
+	err := withLocalStore(ctx, u.localStore, u.configDir, func(store *localstore.Store) error {
+		return store.SetUpdateAutoCheck(ctx, enabled)
 	})
 	if err != nil {
 		return UpdateStatus{}, err
@@ -293,8 +310,8 @@ func (u *Updates) checkAndReport(ctx context.Context, force bool) (UpdateStatus,
 
 // check returns the status after a check of the configured channel. Unless
 // force is set, a check from within the interval is reused instead of
-// calling GitHub. The cache lock is held across the GitHub call so that
-// instances checking at once make one call.
+// calling GitHub. The update check lock coalesces concurrent GitHub calls
+// across instances without holding a SQLite write transaction over the network.
 func (u *Updates) check(ctx context.Context, force bool) (status UpdateStatus, resultErr error) {
 	if u.updater == nil {
 		return UpdateStatus{}, update.ErrDevBuild
@@ -312,7 +329,7 @@ func (u *Updates) check(ctx context.Context, force bool) (status UpdateStatus, r
 	defer func() {
 		resultErr = errors.Join(resultErr, filelock.Unlock(lock), lock.Close())
 	}()
-	cache, err := readUpdateCache(u.configDir)
+	cache, err := u.readCache(ctx)
 	if err != nil {
 		return UpdateStatus{}, err
 	}
@@ -335,7 +352,7 @@ func (u *Updates) check(ctx context.Context, force bool) (status UpdateStatus, r
 		result.Error = err.Error()
 	}
 	cache.Checks[channel] = result
-	if err := writeUpdateCache(u.configDir, cache); err != nil {
+	if err := u.writeCheck(ctx, channel, result, cache.Nightlies); err != nil {
 		return UpdateStatus{}, err
 	}
 	return u.status(settings, cache), nil
@@ -377,28 +394,36 @@ func (u *Updates) channel(settings marasi.UpdatesConfig) update.Channel {
 	return u.buildChannel
 }
 
-// settings rereads the updates section of marasi_config.yaml.
+// settings reads the updates section of marasi.db.
 func (u *Updates) settings(ctx context.Context) (marasi.UpdatesConfig, error) {
 	var settings marasi.UpdatesConfig
-	err := withMachineConfig(ctx, u.configDir, func(cfg *marasi.Config) error {
-		settings = cfg.Updates
+	err := withLocalStore(ctx, u.localStore, u.configDir, func(store *localstore.Store) error {
+		rec, err := store.GetUpdateSettings(ctx)
+		if err != nil {
+			return err
+		}
+		autoCheck := rec.AutoCheck
+		settings = marasi.UpdatesConfig{
+			Channel:   rec.Channel,
+			AutoCheck: &autoCheck,
+		}
 		return nil
 	})
 	return settings, err
 }
 
-// updateCache is update_check.json.
+// updateCache is the in-memory view of the shared update check cache in marasi.db.
 type updateCache struct {
-	Checks map[update.Channel]UpdateCheck `json:"checks"`
+	Checks map[update.Channel]UpdateCheck
 	// Nightlies are the publish times of nightlies seen by checks, newest
 	// last. An installed nightly does not know its own publish time; once
 	// GitHub has replaced it, this is where an instance learns it.
-	Nightlies []recordedNightly `json:"nightlies,omitempty"`
+	Nightlies []recordedNightly
 }
 
 type recordedNightly struct {
-	Commit    string    `json:"commit"`
-	Published time.Time `json:"published"`
+	Commit    string
+	Published time.Time
 }
 
 func (c *updateCache) recordNightly(build update.Build) {
@@ -429,48 +454,44 @@ func (c updateCache) nightlyPublished(commit string) time.Time {
 	return time.Time{}
 }
 
-// readUpdateCache reads the shared cache. A missing or unreadable cache is
-// empty: the next check rewrites it.
-func readUpdateCache(configDir string) (updateCache, error) {
+func (u *Updates) readCache(ctx context.Context) (updateCache, error) {
 	cache := updateCache{Checks: map[update.Channel]UpdateCheck{}}
-	data, err := os.ReadFile(filepath.Join(configDir, updateCheckFile))
-	if errors.Is(err, os.ErrNotExist) {
-		return cache, nil
-	}
-	if err != nil {
-		return cache, fmt.Errorf("reading the update check cache: %w", err)
-	}
-	if json.Unmarshal(data, &cache) != nil || cache.Checks == nil {
-		return updateCache{Checks: map[update.Channel]UpdateCheck{}}, nil
-	}
-	return cache, nil
+	err := withLocalStore(ctx, u.localStore, u.configDir, func(store *localstore.Store) error {
+		rec, err := store.GetUpdateCache(ctx)
+		if err != nil {
+			return err
+		}
+		for ch, check := range rec.Checks {
+			cache.Checks[ch] = UpdateCheck{
+				At:     check.At,
+				Latest: check.Latest,
+				Error:  check.Error,
+			}
+		}
+		for _, n := range rec.Nightlies {
+			cache.Nightlies = append(cache.Nightlies, recordedNightly{
+				Commit:    n.Commit,
+				Published: n.Published,
+			})
+		}
+		return nil
+	})
+	return cache, err
 }
 
-// writeUpdateCache replaces the shared cache through a temporary file so a
-// reader never sees half of it.
-func writeUpdateCache(configDir string, cache updateCache) (resultErr error) {
-	data, err := json.MarshalIndent(cache, "", "  ")
-	if err != nil {
-		return err
-	}
-	file, err := os.CreateTemp(configDir, ".marasi-update-check-*.tmp")
-	if err != nil {
-		return fmt.Errorf("writing the update check cache: %w", err)
-	}
-	defer func() {
-		if resultErr != nil {
-			os.Remove(file.Name())
+func (u *Updates) writeCheck(ctx context.Context, channel update.Channel, check UpdateCheck, nightlies []recordedNightly) error {
+	records := make([]localstore.RecordedNightly, len(nightlies))
+	for i, n := range nightlies {
+		records[i] = localstore.RecordedNightly{
+			Commit:    n.Commit,
+			Published: n.Published,
 		}
-	}()
-	if _, err := file.Write(data); err != nil {
-		file.Close()
-		return fmt.Errorf("writing the update check cache: %w", err)
 	}
-	if err := file.Close(); err != nil {
-		return fmt.Errorf("writing the update check cache: %w", err)
-	}
-	if err := os.Rename(file.Name(), filepath.Join(configDir, updateCheckFile)); err != nil {
-		return fmt.Errorf("writing the update check cache: %w", err)
-	}
-	return nil
+	return withLocalStore(ctx, u.localStore, u.configDir, func(store *localstore.Store) error {
+		return store.SaveUpdateCheck(ctx, channel, localstore.UpdateCheckRecord{
+			At:     check.At,
+			Latest: check.Latest,
+			Error:  check.Error,
+		}, records)
+	})
 }

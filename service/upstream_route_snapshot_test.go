@@ -1,11 +1,11 @@
 package service
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,6 +13,7 @@ import (
 
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/internal/upstreamtest"
+	_ "modernc.org/sqlite"
 )
 
 // pairRoute is the upstream_proxy field of a pair read.
@@ -184,16 +185,19 @@ func TestPairRouteSnapshot(t *testing.T) {
 		id, _ := service.route(t, "/kept")
 
 		service.mustCall(t, http.MethodPost, "/upstream-proxy/corp", fmt.Sprintf(`{"url":%q}`, second.URL("http", "", "")))
-		path := filepath.Join(service.configDir, "marasi_config.yaml")
-		data, err := os.ReadFile(path)
+		conn, err := sql.Open("sqlite", filepath.Join(service.configDir, "marasi.db")+"?_pragma=busy_timeout(5000)")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(path, []byte(strings.Replace(string(data), "name: corp", "name: renamed", 1)), 0600); err != nil {
+		if _, err := conn.Exec(`UPDATE upstream_proxies SET name = 'renamed' WHERE name = 'corp'`); err != nil {
+			_ = conn.Close()
+			t.Fatal(err)
+		}
+		if err := conn.Close(); err != nil {
 			t.Fatal(err)
 		}
 		if listing := service.mustCall(t, http.MethodGet, "/upstream-proxy", ""); !strings.Contains(listing, `"renamed"`) {
-			t.Fatalf("\nwanted:\nthe entry renamed by the hand edit\ngot:\n%s", listing)
+			t.Fatalf("\nwanted:\nthe renamed entry\ngot:\n%s", listing)
 		}
 		service.mustCall(t, http.MethodDelete, "/upstream-proxy/renamed", "")
 

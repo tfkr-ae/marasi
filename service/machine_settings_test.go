@@ -7,8 +7,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -196,14 +194,13 @@ func TestMachineSettingsRoutes(t *testing.T) {
 		}
 	})
 
-	t.Run("should refuse invalid payloads with invalid_settings without modifying YAML or emitting events", func(t *testing.T) {
+	t.Run("should refuse invalid payloads with invalid_settings without modifying marasi.db or emitting events", func(t *testing.T) {
 		server, _, configDir := newMachineSettingsTestServer(t)
 		sub := server.events.subscribe()
 		defer server.events.unsubscribe(sub)
-		configPath := filepath.Join(configDir, "marasi_config.yaml")
-		before, err := os.ReadFile(configPath)
+		before, err := marasi.ReadConfig(configDir)
 		if err != nil {
-			t.Fatalf("\nwanted:\nconfig file read\ngot:\n%v", err)
+			t.Fatalf("\nwanted:\nconfig read\ngot:\n%v", err)
 		}
 
 		invalidBodies := []struct {
@@ -245,12 +242,12 @@ func TestMachineSettingsRoutes(t *testing.T) {
 			})
 		}
 
-		after, err := os.ReadFile(configPath)
+		after, err := marasi.ReadConfig(configDir)
 		if err != nil {
-			t.Fatalf("\nwanted:\nconfig file read\ngot:\n%v", err)
+			t.Fatalf("\nwanted:\nconfig read\ngot:\n%v", err)
 		}
-		if string(after) != string(before) {
-			t.Fatalf("\nwanted:\nmarasi_config.yaml unchanged\ngot:\n%s", string(after))
+		if after.MachineSettings() != before.MachineSettings() {
+			t.Fatalf("\nwanted:\nmachine settings unchanged\ngot:\n%+v", after.MachineSettings())
 		}
 		select {
 		case ev := <-sub.events:

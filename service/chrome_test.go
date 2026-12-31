@@ -20,7 +20,6 @@ import (
 
 	"github.com/tfkr-ae/marasi"
 	marasichrome "github.com/tfkr-ae/marasi/chrome"
-	"github.com/tfkr-ae/marasi/internal/filelock"
 )
 
 func newChromeTestProxy(t *testing.T, configDir string) *marasi.Proxy {
@@ -146,7 +145,6 @@ func TestChromeProfiles(t *testing.T) {
 
 	t.Run("should unregister a listed invalid name without deleting anything", func(t *testing.T) {
 		configDir := t.TempDir()
-		module := NewChrome(newChromeTestProxy(t, configDir), &statusListener{status: ListenerStatus{Status: ListenerInactive}}, io.Discard)
 		names := []string{".", "..", "pentest/Default", " pentest ", "...", "pentest.", "pentest::$INDEX_ALLOCATION"}
 		config := "chrome_profiles:\n    - pentest\n"
 		for _, name := range names {
@@ -155,6 +153,7 @@ func TestChromeProfiles(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(configDir, "marasi_config.yaml"), []byte(config), 0600); err != nil {
 			t.Fatalf("writing config: %v", err)
 		}
+		module := NewChrome(newChromeTestProxy(t, configDir), &statusListener{status: ListenerStatus{Status: ListenerInactive}}, io.Discard)
 		profileData := filepath.Join(configDir, "chrome_profiles", "pentest", "Default")
 		if err := os.MkdirAll(profileData, 0700); err != nil {
 			t.Fatalf("creating profile directory: %v", err)
@@ -371,45 +370,15 @@ func TestChromeProcessAdd(t *testing.T) {
 func TestChromeLockCancellation(t *testing.T) {
 	t.Parallel()
 
-	t.Run("should reread the config while another handle locks the yaml file", func(t *testing.T) {
-		if runtime.GOOS == "windows" {
-			t.Skip("Windows denies a read of a byte-range locked file, so this lock is held on the sidecar instead")
-		}
+	t.Run("should honor cancellation while waiting for another Chrome operation", func(t *testing.T) {
 		configDir := t.TempDir()
 		module := NewChrome(newChromeTestProxy(t, configDir), &statusListener{status: ListenerStatus{Status: ListenerInactive}}, io.Discard)
-		yamlLock, err := os.OpenFile(filepath.Join(configDir, "marasi_config.yaml"), os.O_RDWR, 0600)
-		if err != nil {
-			t.Fatalf("opening config file: %v", err)
-		}
-		defer yamlLock.Close()
-		if err := filelock.TryLock(yamlLock); err != nil {
-			t.Fatalf("locking config file: %v", err)
-		}
-		defer filelock.Unlock(yamlLock)
-
-		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-		defer cancel()
-		if _, err = module.Paths(ctx); err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-	})
-
-	t.Run("should honor cancellation while waiting for the config file lock", func(t *testing.T) {
-		configDir := t.TempDir()
-		module := NewChrome(newChromeTestProxy(t, configDir), &statusListener{status: ListenerStatus{Status: ListenerInactive}}, io.Discard)
-		lock, err := os.OpenFile(filepath.Join(configDir, configLockFile), os.O_RDWR|os.O_CREATE, 0600)
-		if err != nil {
-			t.Fatalf("opening config lock: %v", err)
-		}
-		defer lock.Close()
-		if err := filelock.TryLock(lock); err != nil {
-			t.Fatalf("locking config: %v", err)
-		}
-		defer filelock.Unlock(lock)
+		<-module.operations
+		defer func() { module.operations <- struct{}{} }()
 
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 		defer cancel()
-		_, err = module.Paths(ctx)
+		_, err := module.Paths(ctx)
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("\nwanted:\ncontext deadline exceeded\ngot:\n%v", err)
 		}

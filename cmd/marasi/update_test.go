@@ -402,6 +402,28 @@ func TestUpdateCommandErrors(t *testing.T) {
 		}
 	})
 
+	t.Run("should print, toggle, and validate update auto-check", func(t *testing.T) {
+		configDir := serviceConfigDir(t)
+		sent := startCannedControlAPI(t, configDir, "work", http.StatusOK, strings.Replace(updateStatusBody, `"auto_check":true`, `"auto_check":false`, 1))
+
+		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "update", "auto-check", "off")
+		if err != nil || stderr != "" || stdout != "auto check: off\n" {
+			t.Fatalf("\nwanted:\nauto check: off\ngot:\nstdout=%q stderr=%q err=%v", stdout, stderr, err)
+		}
+		reqs := sent.requests()
+		if len(reqs) != 1 || reqs[0].Method != http.MethodPut || reqs[0].Path != "/update/auto-check" || reqs[0].Body != `{"auto_check":false}` {
+			t.Fatalf("\nwanted:\nPUT /update/auto-check {\"auto_check\":false}\ngot:\n%+v", reqs)
+		}
+
+		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "update", "auto-check")
+		if err != nil || stderr != "" || stdout != "auto check: off\n" {
+			t.Fatalf("\nwanted:\nauto check: off\ngot:\nstdout=%q stderr=%q err=%v", stdout, stderr, err)
+		}
+
+		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "update", "auto-check", "maybe", "--json")
+		assertJSONCommandError(t, stdout, stderr, err, `unknown auto-check value "maybe": choose on or off`)
+	})
+
 	t.Run("should warn and exit 1 when reinstall is not confirmed", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
 		sent := startCannedControlAPI(t, configDir, "work", http.StatusOK, updateStatusBody)

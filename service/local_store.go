@@ -81,3 +81,28 @@ func (h *localStoreHandle) close() error {
 	}
 	return store.Close()
 }
+
+// withLocalStore runs fn against the shared local store handle when available,
+// or opens and closes configDir/marasi.db transiently for standalone callers.
+func withLocalStore(ctx context.Context, handle *localStoreHandle, configDir string, fn func(*localstore.Store) error) error {
+	if handle != nil && strings.TrimSpace(handle.configDir) != "" {
+		store, err := handle.get(ctx)
+		if err != nil {
+			return err
+		}
+		return fn(store)
+	}
+	if strings.TrimSpace(configDir) == "" {
+		return errLocalStoreUnavailable
+	}
+	store, err := localstore.Open(ctx, configDir)
+	if err != nil {
+		return err
+	}
+	fnErr := fn(store)
+	closeErr := store.Close()
+	if fnErr != nil {
+		return fnErr
+	}
+	return closeErr
+}

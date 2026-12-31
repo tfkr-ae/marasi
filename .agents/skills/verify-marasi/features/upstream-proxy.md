@@ -1,6 +1,6 @@
 # Upstream proxy
 
-Users keep a machine-level list of named upstream proxies (`http`, `https` or `socks5`) in `marasi_config.yaml`, and each project selects at most one. All traffic to the origin then leaves through the selected upstream proxy, and each pair records the route that carried it. A route that cannot carry a request fails closed with a proxy log. It never falls back to a direct connection.
+Users keep a machine-level list of named upstream proxies (`http`, `https` or `socks5`) in `marasi.db`, and each project selects at most one. All traffic to the origin then leaves through the selected upstream proxy, and each pair records the route that carried it. A route that cannot carry a request fails closed with a proxy log. It never falls back to a direct connection.
 
 ## Sub-features
 
@@ -37,5 +37,5 @@ Start a service first. You need a real upstream proxy outside the repo. Write a 
 - Removing the selected entry, or opening a project whose selection this machine does not list, makes every request fail with `cause: not_configured`. `service status` then shows `upstream proxy: NAME (not configured on this machine; requests fail)`, and the human `list` warns on stderr.
 - `update` needs one of `--url`, `--ca` or `--no-ca`. `--ca` must be a PEM file holding a certificate, or the error is `invalid_upstream_proxy`.
 - `add`, `update` and `remove` publish their events only on the instance that made the edit. A second instance on the same config directory applies the change on its next request without an event.
-- `marasi_config.yaml` holds the credentials and is written with mode `0600`. Keep it out of evidence.
+- `marasi.db` holds the credentials and is written with mode `0600`. Keep it out of evidence.
 - Pairs captured before routes were recorded have `upstream_proxy: null` and match neither `= ""` nor `= "NAME"`.

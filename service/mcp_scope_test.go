@@ -1,6 +1,8 @@
 package service
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -12,8 +14,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/tfkr-ae/marasi/domain"
-	"github.com/tfkr-ae/marasi/internal/filelock"
 	"github.com/tfkr-ae/marasi/scope"
+	_ "modernc.org/sqlite"
 )
 
 func TestMCPScopeTools(t *testing.T) {
@@ -168,6 +170,31 @@ func TestMCPGlobalScopeTools(t *testing.T) {
 	})
 }
 
+// holdLocalStoreWriteLock opens a separate SQLite connection to configDir/marasi.db
+// and holds a write lock until the returned release func runs.
+func holdLocalStoreWriteLock(t *testing.T, configDir string) func() {
+	t.Helper()
+	dbPath := filepath.Join(configDir, "marasi.db")
+	conn, err := sql.Open("sqlite", dbPath+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatalf("opening marasi.db: %v", err)
+	}
+	tx, err := conn.BeginTx(context.Background(), nil)
+	if err != nil {
+		_ = conn.Close()
+		t.Fatalf("beginning transaction: %v", err)
+	}
+	if _, err := tx.Exec(`UPDATE machine_settings SET updated_at = updated_at WHERE id = 1`); err != nil {
+		_ = tx.Rollback()
+		_ = conn.Close()
+		t.Fatalf("acquiring sqlite write lock: %v", err)
+	}
+	return func() {
+		_ = tx.Rollback()
+		_ = conn.Close()
+	}
+}
+
 // TestMCPGlobalScopeSwitch checks a project switch that lands after a tool's
 // token was first read and before its write.
 func TestMCPGlobalScopeSwitch(t *testing.T) {
@@ -186,10 +213,7 @@ func TestMCPGlobalScopeSwitch(t *testing.T) {
 		t.Run("should refuse "+name+" when the project switches while it waits for the config", func(t *testing.T) {
 			before := client.call(t, "scope_global_list", nil)
 			arguments["project_token"] = mcpCall[serviceStatusBody](t, client, "service_status", nil).ProjectToken
-			lock, err := acquireConfigLock(t.Context(), service.configDir)
-			if err != nil {
-				t.Fatal(err)
-			}
+			releaseLock := holdLocalStoreWriteLock(t, service.configDir)
 			result := make(chan string, 1)
 			go func() {
 				answer, err := client.session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: arguments})
@@ -202,13 +226,12 @@ func TestMCPGlobalScopeSwitch(t *testing.T) {
 			}()
 			select {
 			case got := <-result:
+				releaseLock()
 				t.Fatalf("\nwanted:\n%s waiting for the config\ngot:\n%s", name, got)
 			case <-time.After(200 * time.Millisecond):
 			}
 			service.lifecycle.gate.publish() // as a switch does; a whole one needs the config too
-			if err := errors.Join(filelock.Unlock(lock), lock.Close()); err != nil {
-				t.Fatal(err)
-			}
+			releaseLock()
 			if got := <-result; !strings.Contains(got, "project_changed") {
 				t.Fatalf("\nwanted:\nproject_changed\ngot:\n%s", got)
 			}
@@ -237,13 +260,8 @@ func TestMCPGlobalScopeSwitch(t *testing.T) {
 			t.Fatalf("\nwanted:\nthe reset waiting for the switch\ngot:\nits end, %v", err)
 		case <-time.After(200 * time.Millisecond):
 		}
-		lock, err := acquireConfigLock(t.Context(), service.configDir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := errors.Join(filelock.Unlock(lock), lock.Close()); err != nil {
-			t.Fatal(err)
-		}
+		releaseLock := holdLocalStoreWriteLock(t, service.configDir)
+		releaseLock()
 		unblock() // the switch failed, so the project is still the token's
 		if err := <-result; err != nil {
 			t.Fatalf("\nwanted:\nthe reset done\ngot:\n%v", err)

@@ -41,7 +41,7 @@ var serviceSettingsCmd = &cobra.Command{
 	Use:   "settings",
 	Short: "Inspect and update machine-level service settings",
 	Long: `Inspect and update machine-level service settings stored in
-marasi_config.yaml and shared by every service instance using the same config
+marasi.db and shared by every service instance using the same config
 directory. Changes take effect immediately on the running instance for new
 HTTP pairs, new WebSocket connections, new streamed pairs, and document
 operations. For project-level client settings, use "marasi settings".`,
@@ -52,7 +52,7 @@ operations. For project-level client settings, use "marasi settings".`,
 var serviceSettingsGetCmd = &cobra.Command{
 	Use:   "get",
 	Short: "Print machine-level service settings",
-	Long: `Print machine-level service settings from marasi_config.yaml, showing
+	Long: `Print machine-level service settings from marasi.db, showing
 each effective value alongside whether it comes from the built-in default or
 a configured override. With --json, prints configured, effective, and defaults.`,
 	Args: cobra.NoArgs,
@@ -75,7 +75,7 @@ a configured override. With --json, prints configured, effective, and defaults.`
 var serviceSettingsSetCmd = &cobra.Command{
 	Use:   "set",
 	Short: "Update machine-level service settings",
-	Long: `Update one or more machine-level service settings in marasi_config.yaml.
+	Long: `Update one or more machine-level service settings in marasi.db.
 Only the flags you pass change; omitted settings stay as they are. Pass 0 to
 restore a setting to its built-in default (or unlimited for
 --documents-client-quota-bytes). Negative values are refused. Changes take

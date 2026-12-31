@@ -27,7 +27,7 @@ const (
 	// UpstreamProxyNotConfigured: the selected name is not in this
 	// machine's list.
 	UpstreamProxyNotConfigured UpstreamProxyFailure = "not_configured"
-	// UpstreamProxyInvalid: the entry, or marasi_config.yaml, cannot be used.
+	// UpstreamProxyInvalid: the entry, or machine configuration, cannot be used.
 	UpstreamProxyInvalid UpstreamProxyFailure = "invalid"
 	// UpstreamProxyRefused: the upstream proxy refused the connection.
 	UpstreamProxyRefused UpstreamProxyFailure = "refused"

@@ -23,60 +23,56 @@ import (
 	"strings"
 	"time"
 
-	"github.com/spf13/viper"
 	"github.com/tfkr-ae/marasi/chrome"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/internal/filelock"
 	"github.com/tfkr-ae/marasi/internal/filename"
 	"github.com/tfkr-ae/marasi/internal/update"
+	"github.com/tfkr-ae/marasi/localstore"
 )
 
 type Config struct {
-	viper          *viper.Viper
 	ConfigDir      string              `mapstructure:"config_dir"` // Current config dir
 	DesktopOS      string              `mapstructure:"desktop_os"` // Operating system identifier
 	ChromeDirs     []chrome.PathConfig `mapstructure:"chrome_dirs"`
 	ChromeProfiles []string            `mapstructure:"chrome_profiles"`
 	// WebSocketMaxMessageSize is the per-message WebSocket size limit in
-	// bytes, set by websocket_max_message_size in marasi_config.yaml. Zero or
-	// unset means websocket.DefaultMaxMessageSize (64 MiB). A negative value
-	// is rejected when the config loads.
+	// bytes, kept in marasi.db. Zero or unset means
+	// websocket.DefaultMaxMessageSize (64 MiB). A negative value is rejected
+	// when the config loads.
 	WebSocketMaxMessageSize int64 `mapstructure:"websocket_max_message_size"`
 	// StreamMaxMessageSize is the per-message limit of a streamed pair's
-	// stream messages in bytes, set by stream_max_message_size in
-	// marasi_config.yaml. Zero or unset means stream.DefaultMaxMessageSize
-	// (64 MiB). A negative value is rejected when the config loads.
+	// stream messages in bytes, kept in marasi.db. Zero or unset means
+	// stream.DefaultMaxMessageSize (64 MiB). A negative value is rejected
+	// when the config loads.
 	StreamMaxMessageSize int64 `mapstructure:"stream_max_message_size"`
 	// BodyThreshold is the size in bytes past which an ordinary pair's body
-	// is forwarded as it arrives instead of read whole, set by
-	// body_threshold in marasi_config.yaml. Zero or unset means
-	// DefaultBodyThreshold (64 MiB). A negative value is rejected when the
-	// config loads.
+	// is forwarded as it arrives instead of read whole, kept in marasi.db.
+	// Zero or unset means DefaultBodyThreshold (64 MiB). A negative value is
+	// rejected when the config loads.
 	BodyThreshold int64 `mapstructure:"body_threshold"`
-	// Documents is the documents section of marasi_config.yaml, configuring
-	// per-item size limits and per-owner storage quotas for project documents.
-	// Zero or unset fields use their defaults; negative values are rejected
-	// when the config loads.
+	// Documents configures per-item size limits and per-owner storage quotas
+	// for project documents in marasi.db. Zero or unset fields use their
+	// defaults; negative values are rejected when the config loads.
 	Documents DocumentsConfig `mapstructure:"documents"`
-	// Updates is the updates section of marasi_config.yaml.
+	// Updates is the update settings section stored in marasi.db.
 	Updates UpdatesConfig `mapstructure:"updates"`
-	// UpstreamProxies is the machine's upstream proxy list, the
-	// upstream_proxies section of marasi_config.yaml. Entries are checked
-	// when they are added or updated, not when the file loads, so a bad hand
-	// edit fails only the route that uses it.
+	// UpstreamProxies is the machine's upstream proxy list stored in
+	// marasi.db. Entries are checked when they are added or updated, not when
+	// the config loads, so a broken legacy entry fails only the route that
+	// uses it.
 	UpstreamProxies []UpstreamProxyConfig `mapstructure:"upstream_proxies"`
-	// GlobalScopeRules are the machine's global scope rules, the
-	// global_scope_rules section of marasi_config.yaml. Every project opened
-	// with this config carries a copy of each.
+	// GlobalScopeRules are the machine's global scope rules stored in
+	// marasi.db. Every project opened with this config carries a copy of each.
 	GlobalScopeRules []GlobalScopeRuleConfig `mapstructure:"global_scope_rules"`
 	// GivenBuiltinScopeRules are the ids of the built-in global scope rules
-	// this config has ever been given, the given_builtin_scope_rules section
-	// of marasi_config.yaml. A built-in whose id is here is not added again.
+	// this config has ever been given, stored in marasi.db. A built-in whose
+	// id is here is not added again.
 	GivenBuiltinScopeRules []string `mapstructure:"given_builtin_scope_rules"`
 }
 
 // DocumentsConfig overrides size limits and per-owner quotas for project
-// documents in marasi_config.yaml. Zero or unset fields use their defaults.
+// documents in marasi.db. Zero or unset fields use their defaults.
 type DocumentsConfig struct {
 	MaxBodyBytes        int64 `mapstructure:"max_body_bytes" json:"max_body_bytes" yaml:"max_body_bytes"`
 	MaxAttachmentBytes  int64 `mapstructure:"max_attachment_bytes" json:"max_attachment_bytes" yaml:"max_attachment_bytes"`
@@ -140,19 +136,32 @@ func (cfg *Config) validate() error {
 	return nil
 }
 
-// SetUpdateChannel saves channel as updates.channel. Callers hold the
-// config lock and reread first (docs/adr/2026-10-06-chrome-config-lock-reread.md).
+// SetUpdateChannel saves channel as updates.channel in marasi.db.
 func (cfg *Config) SetUpdateChannel(channel update.Channel) error {
 	if _, err := update.ParseChannel(string(channel)); err != nil {
 		return err
 	}
-	previous := cfg.viper.Get("updates.channel")
-	cfg.viper.Set("updates.channel", string(channel))
-	if err := cfg.viper.WriteConfig(); err != nil {
-		cfg.viper.Set("updates.channel", previous)
-		return fmt.Errorf("failed to save configuration: %w", err)
+	err := withConfigStore(context.Background(), cfg.ConfigDir, func(store *localstore.Store) error {
+		return store.SetUpdateChannel(context.Background(), channel)
+	})
+	if err != nil {
+		return fmt.Errorf("saving configuration: %w", err)
 	}
 	cfg.Updates.Channel = channel
+	return nil
+}
+
+// SetUpdateAutoCheck saves whether automatic update checks are enabled in
+// marasi.db.
+func (cfg *Config) SetUpdateAutoCheck(enabled bool) error {
+	err := withConfigStore(context.Background(), cfg.ConfigDir, func(store *localstore.Store) error {
+		return store.SetUpdateAutoCheck(context.Background(), enabled)
+	})
+	if err != nil {
+		return fmt.Errorf("saving configuration: %w", err)
+	}
+	value := enabled
+	cfg.Updates.AutoCheck = &value
 	return nil
 }
 
@@ -176,16 +185,17 @@ func (cfg *Config) AddChromeProfile(name string) error {
 		return fmt.Errorf("invalid profile name %q: it does not name a directory of its own", profileName)
 	}
 
-	if slices.Contains(cfg.ChromeProfiles, profileName) {
-		return fmt.Errorf("chrome profile %q already exists", profileName)
-	}
-
-	profiles := append(slices.Clone(cfg.ChromeProfiles), profileName)
-	cfg.viper.Set("chrome_profiles", profiles)
-
-	if err := cfg.viper.WriteConfig(); err != nil {
-		cfg.viper.Set("chrome_profiles", cfg.ChromeProfiles)
-		return fmt.Errorf("failed to save configuration: %w", err)
+	var profiles []string
+	err := withConfigStore(context.Background(), cfg.ConfigDir, func(store *localstore.Store) error {
+		var addErr error
+		profiles, addErr = store.AddChromeProfile(context.Background(), profileName)
+		if errors.Is(addErr, localstore.ErrAlreadyExists) {
+			return fmt.Errorf("chrome profile %q already exists", profileName)
+		}
+		return addErr
+	})
+	if err != nil {
+		return err
 	}
 	cfg.ChromeProfiles = profiles
 
@@ -197,43 +207,46 @@ func (cfg *Config) AddChromeProfile(name string) error {
 // AddChromeProfile would refuse has no directory of its own, so only its entry
 // is deleted.
 func (cfg *Config) DeleteChromeProfile(name string) error {
-	profileName := name
-	if !slices.Contains(cfg.ChromeProfiles, profileName) {
-		profileName = strings.TrimSpace(name)
-	}
-
-	if !slices.Contains(cfg.ChromeProfiles, profileName) {
-		return fmt.Errorf("chrome profile %q does not exist", profileName)
-	}
-
-	if err := cfg.removeChromeProfileDir(profileName); err != nil {
-		return fmt.Errorf("failed to delete chrome profile directory: %w", err)
-	}
-
-	profiles := slices.DeleteFunc(slices.Clone(cfg.ChromeProfiles), func(profile string) bool {
-		return profile == profileName
+	var profiles []string
+	err := withConfigStore(context.Background(), cfg.ConfigDir, func(store *localstore.Store) error {
+		current, err := store.ListChromeProfiles(context.Background())
+		if err != nil {
+			return err
+		}
+		profileName := name
+		if !slices.Contains(current, profileName) {
+			profileName = strings.TrimSpace(name)
+		}
+		if !slices.Contains(current, profileName) {
+			return fmt.Errorf("chrome profile %q does not exist", profileName)
+		}
+		if err := RemoveChromeProfileDir(cfg.ConfigDir, profileName); err != nil {
+			return fmt.Errorf("deleting chrome profile directory: %w", err)
+		}
+		profiles, err = store.DeleteChromeProfile(context.Background(), profileName)
+		if errors.Is(err, localstore.ErrNotFound) {
+			return fmt.Errorf("chrome profile %q does not exist", profileName)
+		}
+		return err
 	})
-
-	cfg.viper.Set("chrome_profiles", profiles)
-
-	if err := cfg.viper.WriteConfig(); err != nil {
-		cfg.viper.Set("chrome_profiles", cfg.ChromeProfiles)
-		return fmt.Errorf("failed to save configuration: %w", err)
+	if err != nil {
+		return err
 	}
 	cfg.ChromeProfiles = profiles
 
 	return nil
 }
 
-// removeChromeProfileDir removes the profile's directory only when an entry of
-// chrome_profiles is spelled exactly like the profile. A file system that
-// ignores case opens pentest for the path PENTEST, so removing by path alone
-// could delete another profile's data.
-func (cfg *Config) removeChromeProfileDir(profileName string) error {
+// RemoveChromeProfileDir removes a Chrome profile's user-data directory under
+// configDir/chrome_profiles only when profileName is a single valid directory
+// name spelled exactly like the directory on disk. A file system that ignores
+// case opens pentest for the path PENTEST, so removing by path alone could
+// delete another profile's data.
+func RemoveChromeProfileDir(configDir, profileName string) error {
 	if !filename.ValidDir(profileName) || profileName != strings.TrimSpace(profileName) {
 		return nil
 	}
-	profilesDir := filepath.Join(cfg.ConfigDir, "chrome_profiles")
+	profilesDir := filepath.Join(configDir, "chrome_profiles")
 	entries, err := os.ReadDir(profilesDir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -256,14 +269,17 @@ func (cfg *Config) AddChromePath(path, os string) error {
 	switch os {
 	case "darwin", "linux", "windows":
 		chromePath := chrome.PathConfig{OS: os, Path: path}
-		if slices.Contains(cfg.ChromeDirs, chromePath) {
-			return fmt.Errorf("chrome path for %s %q already exists", os, path)
-		}
-		paths := append(slices.Clone(cfg.ChromeDirs), chromePath)
-		cfg.viper.Set("chrome_dirs", paths)
-		if err := cfg.viper.WriteConfig(); err != nil {
-			cfg.viper.Set("chrome_dirs", cfg.ChromeDirs)
-			return fmt.Errorf("failed to save configuration: %w", err)
+		var paths []chrome.PathConfig
+		err := withConfigStore(context.Background(), cfg.ConfigDir, func(store *localstore.Store) error {
+			var addErr error
+			paths, addErr = store.AddChromePath(context.Background(), chromePath)
+			if errors.Is(addErr, localstore.ErrAlreadyExists) {
+				return fmt.Errorf("chrome path for %s %q already exists", os, path)
+			}
+			return addErr
+		})
+		if err != nil {
+			return err
 		}
 		cfg.ChromeDirs = paths
 	default:
@@ -274,22 +290,23 @@ func (cfg *Config) AddChromePath(path, os string) error {
 
 func (cfg *Config) DeleteChromePath(path, os string) error {
 	chromePath := chrome.PathConfig{OS: os, Path: path}
-	if !slices.Contains(cfg.ChromeDirs, chromePath) {
-		return fmt.Errorf("chrome path for %s %q does not exist", os, path)
-	}
-	paths := slices.DeleteFunc(slices.Clone(cfg.ChromeDirs), func(c chrome.PathConfig) bool {
-		return c.OS == chromePath.OS && c.Path == chromePath.Path
+	var paths []chrome.PathConfig
+	err := withConfigStore(context.Background(), cfg.ConfigDir, func(store *localstore.Store) error {
+		var delErr error
+		paths, delErr = store.DeleteChromePath(context.Background(), chromePath)
+		if errors.Is(delErr, localstore.ErrNotFound) {
+			return fmt.Errorf("chrome path for %s %q does not exist", os, path)
+		}
+		return delErr
 	})
-	cfg.viper.Set("chrome_dirs", paths)
-	if err := cfg.viper.WriteConfig(); err != nil {
-		cfg.viper.Set("chrome_dirs", cfg.ChromeDirs)
-		return fmt.Errorf("failed to save configuration: %w", err)
+	if err != nil {
+		return err
 	}
 	cfg.ChromeDirs = paths
 	return nil
 }
 
-// ReloadChrome rereads machine Chrome configuration into cfg.
+// ReloadChrome rereads machine configuration into cfg.
 func (cfg *Config) ReloadChrome() error {
 	loaded, err := ReadConfig(cfg.ConfigDir)
 	if err != nil {
@@ -300,41 +317,87 @@ func (cfg *Config) ReloadChrome() error {
 	return nil
 }
 
-// ReadConfig reads marasi_config.yaml in configDir into a new Config without
-// touching any loaded one. Callers that share the file with other instances
-// hold the config lock while they read and write (docs/adr/2026-10-06-chrome-config-lock-reread.md).
+// ReadConfig reads machine configuration from marasi.db in configDir into a
+// new Config without touching any loaded one. When an unmigrated
+// marasi_config.yaml or update_check.json is present, opening marasi.db
+// imports it once atomically.
 func ReadConfig(configDir string) (*Config, error) {
-	config := viper.New()
-	config.SetConfigFile(filepath.Join(configDir, "marasi_config.yaml"))
-	config.SetConfigType("yaml")
-	config.SetDefault("chrome_dirs", []chrome.PathConfig{})
-	config.SetDefault("chrome_profiles", []string{})
-	if err := config.ReadInConfig(); err != nil {
-		return nil, fmt.Errorf("reading configuration: %w", err)
+	return ReadConfigContext(context.Background(), configDir)
+}
+
+// ReadConfigContext reads machine configuration from marasi.db in configDir.
+func ReadConfigContext(ctx context.Context, configDir string) (*Config, error) {
+	var snap localstore.MachineConfigSnapshot
+	err := withConfigStore(ctx, configDir, func(store *localstore.Store) error {
+		var readErr error
+		snap, readErr = store.ReadMachineConfig(ctx)
+		return readErr
+	})
+	if err != nil {
+		return nil, err
 	}
-	loaded := Config{viper: config, ConfigDir: configDir, DesktopOS: runtime.GOOS}
-	if err := config.Unmarshal(&loaded); err != nil {
-		return nil, fmt.Errorf("unmarshalling config to struct: %w", err)
-	}
+	loaded := configFromSnapshot(configDir, snap)
 	if err := loaded.validate(); err != nil {
 		return nil, fmt.Errorf("invalid configuration: %w", err)
 	}
-	if loaded.ChromeDirs == nil {
-		loaded.ChromeDirs = []chrome.PathConfig{}
+	return loaded, nil
+}
+
+func configFromSnapshot(configDir string, snap localstore.MachineConfigSnapshot) *Config {
+	autoCheck := snap.Updates.AutoCheck
+	proxies := make([]UpstreamProxyConfig, len(snap.UpstreamProxies))
+	for i, entry := range snap.UpstreamProxies {
+		proxies[i] = UpstreamProxyConfig{Name: entry.Name, URL: entry.URL, CA: entry.CA}
 	}
-	if loaded.ChromeProfiles == nil {
-		loaded.ChromeProfiles = []string{}
+	rules := globalScopeRulesFromRecords(snap.GlobalScopeRules)
+	paths := snap.ChromePaths
+	if paths == nil {
+		paths = []chrome.PathConfig{}
 	}
-	if loaded.UpstreamProxies == nil {
-		loaded.UpstreamProxies = []UpstreamProxyConfig{}
+	profiles := snap.ChromeProfiles
+	if profiles == nil {
+		profiles = []string{}
 	}
-	if loaded.GlobalScopeRules == nil {
-		loaded.GlobalScopeRules = []GlobalScopeRuleConfig{}
+	given := snap.GivenBuiltinScopeRules
+	if given == nil {
+		given = []string{}
 	}
-	if err := restrictConfigWithCredentials(config.ConfigFileUsed(), loaded.UpstreamProxies); err != nil {
-		return nil, err
+	return &Config{
+		ConfigDir:               configDir,
+		DesktopOS:               runtime.GOOS,
+		ChromeDirs:              paths,
+		ChromeProfiles:          profiles,
+		WebSocketMaxMessageSize: snap.Settings.WebSocketMaxMessageSize,
+		StreamMaxMessageSize:    snap.Settings.StreamMaxMessageSize,
+		BodyThreshold:           snap.Settings.BodyThreshold,
+		Documents: DocumentsConfig{
+			MaxBodyBytes:        snap.Settings.DocumentsMaxBodyBytes,
+			MaxAttachmentBytes:  snap.Settings.DocumentsMaxAttachmentBytes,
+			ExtensionQuotaBytes: snap.Settings.DocumentsRigQuotaBytes,
+			ExtensionMaxCount:   snap.Settings.DocumentsRigMaxCount,
+			ClientQuotaBytes:    snap.Settings.DocumentsClientQuotaBytes,
+		},
+		Updates: UpdatesConfig{
+			Channel:   snap.Updates.Channel,
+			AutoCheck: &autoCheck,
+		},
+		UpstreamProxies:        proxies,
+		GlobalScopeRules:       rules,
+		GivenBuiltinScopeRules: given,
 	}
-	return &loaded, nil
+}
+
+func withConfigStore(ctx context.Context, configDir string, fn func(*localstore.Store) error) error {
+	store, err := localstore.Open(ctx, configDir)
+	if err != nil {
+		return err
+	}
+	fnErr := fn(store)
+	closeErr := store.Close()
+	if fnErr != nil {
+		return fnErr
+	}
+	return closeErr
 }
 
 // getSPKIHash computes the SHA-256 hash of the certificate's Subject Public Key Info

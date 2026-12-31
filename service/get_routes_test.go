@@ -183,7 +183,6 @@ func TestGetRoutesChangeNoState(t *testing.T) {
 		}
 		server := newTestServer(proxy, func() {})
 		subscriber := server.events.subscribe()
-		defer server.events.unsubscribe(subscriber)
 		before := configDirState(t, configDir)
 
 		for _, pattern := range slices.Sorted(maps.Keys(readOnlyGetRoutes)) {
@@ -198,6 +197,16 @@ func TestGetRoutesChangeNoState(t *testing.T) {
 				server.ServeHTTP(httptest.NewRecorder(), request)
 			}
 		}
+
+		select {
+		case event := <-subscriber.events:
+			t.Fatalf("\nwanted:\nno event\ngot:\n%v", event)
+		default:
+		}
+		server.events.unsubscribe(subscriber)
+		// Close releases SQLite's WAL read-mark sidecars (-shm/-wal) so the
+		// byte-for-byte check verifies no GET route mutated marasi.db.
+		server.Close()
 
 		after := configDirState(t, configDir)
 		var changed []string
@@ -214,11 +223,6 @@ func TestGetRoutesChangeNoState(t *testing.T) {
 		slices.Sort(changed)
 		if len(changed) != 0 {
 			t.Fatalf("\nwanted:\nno config dir file changed\ngot:\nchanged %v", changed)
-		}
-		select {
-		case event := <-subscriber.events:
-			t.Fatalf("\nwanted:\nno event\ngot:\n%v", event)
-		default:
 		}
 	})
 }

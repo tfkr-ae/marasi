@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sync"
 
 	"github.com/google/jsonschema-go/jsonschema"
 
 	"github.com/tfkr-ae/marasi"
+	"github.com/tfkr-ae/marasi/localstore"
 )
 
 // Upstream proxy events. Each carries the whole redacted list, and only the
@@ -56,29 +58,30 @@ type UpstreamProxySelection struct {
 	Configured bool   `json:"configured"`
 }
 
-// UpstreamProxies edits the machine's upstream proxy list in
-// marasi_config.yaml for one service instance, and the open project's
-// selection.
+// UpstreamProxies edits the machine's upstream proxy list in marasi.db for one
+// service instance, and the open project's selection.
 type UpstreamProxies struct {
-	configDir string
-	events    *eventBroadcaster
+	mu         sync.Mutex
+	configDir  string
+	localStore *localStoreHandle
+	events     *eventBroadcaster
 	// proxy holds the open project and routes its traffic. It is nil in
 	// tests of the list alone.
 	proxy *marasi.Proxy
 }
 
 // NewUpstreamProxies creates the upstream proxy module for a process that
-// embeds Marasi without a Server. It edits the list in proxy.ConfigDir under
-// the config lock that every instance shares, and publishes no events.
+// embeds Marasi without a Server. It edits the list in proxy.ConfigDir's
+// marasi.db and publishes no events.
 func NewUpstreamProxies(proxy *marasi.Proxy) *UpstreamProxies {
-	return newUpstreamProxies(proxy.ConfigDir, nil, proxy)
+	return newUpstreamProxies(proxy.ConfigDir, nil, nil, proxy)
 }
 
 // newUpstreamProxies creates the upstream proxy list module for configDir.
 // events receives the list's events, and proxy routes the open project's
 // traffic. Either is nil in tests of the list alone.
-func newUpstreamProxies(configDir string, events *eventBroadcaster, proxy *marasi.Proxy) *UpstreamProxies {
-	return &UpstreamProxies{configDir: configDir, events: events, proxy: proxy}
+func newUpstreamProxies(configDir string, localStore *localStoreHandle, events *eventBroadcaster, proxy *marasi.Proxy) *UpstreamProxies {
+	return &UpstreamProxies{configDir: configDir, localStore: localStore, events: events, proxy: proxy}
 }
 
 var _ = typeSchema[marasi.UpstreamProxyCheckOutcome](&jsonschema.Schema{Type: "string", Enum: []any{
@@ -308,11 +311,15 @@ func writeUpstreamProxyError(w http.ResponseWriter, r *http.Request, err error) 
 	}{Error: code, Message: message})
 }
 
-// List returns the redacted upstream proxy list in YAML order.
+// List returns the redacted upstream proxy list in insertion order.
 func (u *UpstreamProxies) List(ctx context.Context) ([]UpstreamProxy, error) {
 	var items []UpstreamProxy
-	err := withMachineConfig(ctx, u.configDir, func(cfg *marasi.Config) error {
-		items = redactUpstreamProxies(cfg.UpstreamProxies)
+	err := withLocalStore(ctx, u.localStore, u.configDir, func(store *localstore.Store) error {
+		entries, err := store.ListUpstreamProxies(ctx)
+		if err != nil {
+			return err
+		}
+		items = redactUpstreamProxyRecords(entries)
 		return nil
 	})
 	return items, err
@@ -320,22 +327,53 @@ func (u *UpstreamProxies) List(ctx context.Context) ([]UpstreamProxy, error) {
 
 // Add appends entry to the list and returns the redacted list.
 func (u *UpstreamProxies) Add(ctx context.Context, entry marasi.UpstreamProxyConfig) ([]UpstreamProxy, error) {
-	return u.edit(ctx, upstreamProxyAddedEvent, func(cfg *marasi.Config) error {
-		return cfg.AddUpstreamProxy(entry)
+	if err := marasi.ValidateUpstreamProxy(entry); err != nil {
+		return nil, err
+	}
+	return u.edit(ctx, upstreamProxyAddedEvent, func(store *localstore.Store) ([]localstore.UpstreamProxyRecord, error) {
+		entries, err := store.AddUpstreamProxy(ctx, localstore.UpstreamProxyRecord{
+			Name: entry.Name,
+			URL:  entry.URL,
+			CA:   entry.CA,
+		})
+		if errors.Is(err, localstore.ErrAlreadyExists) {
+			return nil, fmt.Errorf("%w: %s", marasi.ErrUpstreamProxyExists, entry.Name)
+		}
+		return entries, err
 	})
 }
 
 // Update changes the named entry and returns the redacted list.
 func (u *UpstreamProxies) Update(ctx context.Context, name string, update marasi.UpstreamProxyUpdate) ([]UpstreamProxy, error) {
-	return u.edit(ctx, upstreamProxyUpdatedEvent, func(cfg *marasi.Config) error {
-		return cfg.UpdateUpstreamProxy(name, update)
+	return u.edit(ctx, upstreamProxyUpdatedEvent, func(store *localstore.Store) ([]localstore.UpstreamProxyRecord, error) {
+		entries, err := store.UpdateUpstreamProxy(ctx, name, func(existing localstore.UpstreamProxyRecord) (localstore.UpstreamProxyRecord, error) {
+			next := marasi.UpstreamProxyConfig{Name: existing.Name, URL: existing.URL, CA: existing.CA}
+			if update.URL != nil {
+				next.URL = *update.URL
+			}
+			if update.CA != nil {
+				next.CA = *update.CA
+			}
+			if err := marasi.ValidateUpstreamProxy(next); err != nil {
+				return localstore.UpstreamProxyRecord{}, err
+			}
+			return localstore.UpstreamProxyRecord{Name: next.Name, URL: next.URL, CA: next.CA}, nil
+		})
+		if errors.Is(err, localstore.ErrNotFound) {
+			return nil, fmt.Errorf("%w: %s", marasi.ErrUpstreamProxyNotFound, name)
+		}
+		return entries, err
 	})
 }
 
 // Remove removes the named entry and returns the redacted list.
 func (u *UpstreamProxies) Remove(ctx context.Context, name string) ([]UpstreamProxy, error) {
-	return u.edit(ctx, upstreamProxyRemovedEvent, func(cfg *marasi.Config) error {
-		return cfg.RemoveUpstreamProxy(name)
+	return u.edit(ctx, upstreamProxyRemovedEvent, func(store *localstore.Store) ([]localstore.UpstreamProxyRecord, error) {
+		entries, err := store.DeleteUpstreamProxy(ctx, name)
+		if errors.Is(err, localstore.ErrNotFound) {
+			return nil, fmt.Errorf("%w: %s", marasi.ErrUpstreamProxyNotFound, name)
+		}
+		return entries, err
 	})
 }
 
@@ -347,13 +385,18 @@ func (u *UpstreamProxies) Use(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	// The lock keeps a remove from landing between the check and the write.
-	err = withMachineConfig(ctx, u.configDir, func(cfg *marasi.Config) error {
-		if name != "" && marasi.UpstreamProxyIndex(cfg.UpstreamProxies, name) < 0 {
-			return fmt.Errorf("%w: %s", marasi.ErrUpstreamProxyNotFound, name)
+	u.mu.Lock()
+	err = withLocalStore(ctx, u.localStore, u.configDir, func(store *localstore.Store) error {
+		if name != "" {
+			if _, err := store.GetUpstreamProxy(ctx, name); errors.Is(err, localstore.ErrNotFound) {
+				return fmt.Errorf("%w: %s", marasi.ErrUpstreamProxyNotFound, name)
+			} else if err != nil {
+				return err
+			}
 		}
 		return marasi.StoreUpstreamProxySelection(repository, name)
 	})
+	u.mu.Unlock()
 	if err != nil {
 		return err
 	}
@@ -397,16 +440,18 @@ func (u *UpstreamProxies) Selection() UpstreamProxySelection {
 	return UpstreamProxySelection{Selected: status.Name, Configured: status.Configured}
 }
 
-// edit runs change under the config lock and publishes event with the new
-// list while the lock is still held, so events leave in the order the edits
-// were written.
-func (u *UpstreamProxies) edit(ctx context.Context, event string, change func(*marasi.Config) error) ([]UpstreamProxy, error) {
+// edit runs change and publishes event under u.mu so events leave in the order
+// the edits were written.
+func (u *UpstreamProxies) edit(ctx context.Context, event string, change func(*localstore.Store) ([]localstore.UpstreamProxyRecord, error)) ([]UpstreamProxy, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
 	var items []UpstreamProxy
-	err := withMachineConfig(ctx, u.configDir, func(cfg *marasi.Config) error {
-		if err := change(cfg); err != nil {
+	err := withLocalStore(ctx, u.localStore, u.configDir, func(store *localstore.Store) error {
+		entries, err := change(store)
+		if err != nil {
 			return err
 		}
-		items = redactUpstreamProxies(cfg.UpstreamProxies)
+		items = redactUpstreamProxyRecords(entries)
 		if u.events != nil {
 			u.events.publish(event, upstreamProxyList{Items: items})
 		}
@@ -415,9 +460,9 @@ func (u *UpstreamProxies) edit(ctx context.Context, event string, change func(*m
 	return items, err
 }
 
-// redactUpstreamProxies drops credentials and PEMs. An entry whose URL a
-// hand edit broke is listed with only its name and CA flag.
-func redactUpstreamProxies(entries []marasi.UpstreamProxyConfig) []UpstreamProxy {
+// redactUpstreamProxyRecords drops credentials and PEMs. An entry whose URL a
+// legacy edit broke is listed with only its name and CA flag.
+func redactUpstreamProxyRecords(entries []localstore.UpstreamProxyRecord) []UpstreamProxy {
 	items := make([]UpstreamProxy, len(entries))
 	for i, entry := range entries {
 		items[i] = UpstreamProxy{Name: entry.Name, HasCA: entry.CA != ""}

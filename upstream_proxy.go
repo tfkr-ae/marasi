@@ -1,23 +1,19 @@
 package marasi
 
 import (
+	"context"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/url"
-	"os"
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/tfkr-ae/marasi/domain"
+	"github.com/tfkr-ae/marasi/localstore"
 )
-
-// configFileMode is the permission marasi_config.yaml is written with: it can
-// hold upstream proxy credentials, so other local users must not read it.
-const configFileMode os.FileMode = 0600
 
 var (
 	// ErrInvalidUpstreamProxy reports an upstream proxy name, URL or CA that
@@ -39,8 +35,8 @@ const (
 	UpstreamProxySOCKS5 UpstreamProxyScheme = "socks5"
 )
 
-// UpstreamProxyConfig is one entry of the upstream_proxies section of
-// marasi_config.yaml (docs/adr/2026-10-23-upstream-proxies-are-listed-per-machine-and-selected-per-project.md).
+// UpstreamProxyConfig is one entry of the machine's upstream proxy list in
+// marasi.db (docs/adr/2026-10-23-upstream-proxies-are-listed-per-machine-and-selected-per-project.md).
 type UpstreamProxyConfig struct {
 	// Name matches the client-name pattern.
 	Name string `mapstructure:"name" yaml:"name"`
@@ -178,8 +174,8 @@ func ParseUpstreamProxyCA(data string) ([]*x509.Certificate, error) {
 	return certificates, nil
 }
 
-// validateUpstreamProxy checks every field of entry.
-func validateUpstreamProxy(entry UpstreamProxyConfig) error {
+// ValidateUpstreamProxy checks every field of entry.
+func ValidateUpstreamProxy(entry UpstreamProxyConfig) error {
 	if err := ValidateUpstreamProxyName(entry.Name); err != nil {
 		return err
 	}
@@ -194,47 +190,77 @@ func validateUpstreamProxy(entry UpstreamProxyConfig) error {
 	return nil
 }
 
-// AddUpstreamProxy appends entry to the upstream proxy list and saves the
-// configuration. Callers hold the config lock and reread first
-// (docs/adr/2026-10-06-chrome-config-lock-reread.md).
+// AddUpstreamProxy appends entry to the upstream proxy list in marasi.db.
 func (cfg *Config) AddUpstreamProxy(entry UpstreamProxyConfig) error {
-	if err := validateUpstreamProxy(entry); err != nil {
+	if err := ValidateUpstreamProxy(entry); err != nil {
 		return err
 	}
-	if UpstreamProxyIndex(cfg.UpstreamProxies, entry.Name) >= 0 {
-		return fmt.Errorf("%w: %s", ErrUpstreamProxyExists, entry.Name)
+	var entries []localstore.UpstreamProxyRecord
+	err := withConfigStore(context.Background(), cfg.ConfigDir, func(store *localstore.Store) error {
+		var addErr error
+		entries, addErr = store.AddUpstreamProxy(context.Background(), localstore.UpstreamProxyRecord{
+			Name: entry.Name,
+			URL:  entry.URL,
+			CA:   entry.CA,
+		})
+		if errors.Is(addErr, localstore.ErrAlreadyExists) {
+			return fmt.Errorf("%w: %s", ErrUpstreamProxyExists, entry.Name)
+		}
+		return addErr
+	})
+	if err != nil {
+		return err
 	}
-	return cfg.saveUpstreamProxies(append(slices.Clone(cfg.UpstreamProxies), entry))
+	cfg.UpstreamProxies = upstreamProxiesFromRecords(entries)
+	return nil
 }
 
-// UpdateUpstreamProxy changes the named entry and saves the configuration.
-// Callers hold the config lock and reread first.
+// UpdateUpstreamProxy changes the named entry in marasi.db.
 func (cfg *Config) UpdateUpstreamProxy(name string, update UpstreamProxyUpdate) error {
-	index := UpstreamProxyIndex(cfg.UpstreamProxies, name)
-	if index < 0 {
-		return fmt.Errorf("%w: %s", ErrUpstreamProxyNotFound, name)
-	}
-	proxies := slices.Clone(cfg.UpstreamProxies)
-	if update.URL != nil {
-		proxies[index].URL = *update.URL
-	}
-	if update.CA != nil {
-		proxies[index].CA = *update.CA
-	}
-	if err := validateUpstreamProxy(proxies[index]); err != nil {
+	var entries []localstore.UpstreamProxyRecord
+	err := withConfigStore(context.Background(), cfg.ConfigDir, func(store *localstore.Store) error {
+		var updateErr error
+		entries, updateErr = store.UpdateUpstreamProxy(context.Background(), name, func(existing localstore.UpstreamProxyRecord) (localstore.UpstreamProxyRecord, error) {
+			next := UpstreamProxyConfig{Name: existing.Name, URL: existing.URL, CA: existing.CA}
+			if update.URL != nil {
+				next.URL = *update.URL
+			}
+			if update.CA != nil {
+				next.CA = *update.CA
+			}
+			if err := ValidateUpstreamProxy(next); err != nil {
+				return localstore.UpstreamProxyRecord{}, err
+			}
+			return localstore.UpstreamProxyRecord{Name: next.Name, URL: next.URL, CA: next.CA}, nil
+		})
+		if errors.Is(updateErr, localstore.ErrNotFound) {
+			return fmt.Errorf("%w: %s", ErrUpstreamProxyNotFound, name)
+		}
+		return updateErr
+	})
+	if err != nil {
 		return err
 	}
-	return cfg.saveUpstreamProxies(proxies)
+	cfg.UpstreamProxies = upstreamProxiesFromRecords(entries)
+	return nil
 }
 
-// RemoveUpstreamProxy removes the named entry and saves the configuration.
-// Callers hold the config lock and reread first.
+// RemoveUpstreamProxy removes the named entry from marasi.db.
 func (cfg *Config) RemoveUpstreamProxy(name string) error {
-	index := UpstreamProxyIndex(cfg.UpstreamProxies, name)
-	if index < 0 {
-		return fmt.Errorf("%w: %s", ErrUpstreamProxyNotFound, name)
+	var entries []localstore.UpstreamProxyRecord
+	err := withConfigStore(context.Background(), cfg.ConfigDir, func(store *localstore.Store) error {
+		var delErr error
+		entries, delErr = store.DeleteUpstreamProxy(context.Background(), name)
+		if errors.Is(delErr, localstore.ErrNotFound) {
+			return fmt.Errorf("%w: %s", ErrUpstreamProxyNotFound, name)
+		}
+		return delErr
+	})
+	if err != nil {
+		return err
 	}
-	return cfg.saveUpstreamProxies(slices.Delete(slices.Clone(cfg.UpstreamProxies), index, index+1))
+	cfg.UpstreamProxies = upstreamProxiesFromRecords(entries)
+	return nil
 }
 
 // UpstreamProxyIndex returns the index of the entry called name in
@@ -245,60 +271,10 @@ func UpstreamProxyIndex(entries []UpstreamProxyConfig, name string) int {
 	})
 }
 
-// saveUpstreamProxies writes proxies as upstream_proxies with owner-only
-// permissions, because entries can hold credentials.
-func (cfg *Config) saveUpstreamProxies(proxies []UpstreamProxyConfig) error {
-	previous := cfg.viper.Get("upstream_proxies")
-	cfg.viper.Set("upstream_proxies", proxies)
-	if err := cfg.writeConfig(); err != nil {
-		cfg.viper.Set("upstream_proxies", previous)
-		return err
+func upstreamProxiesFromRecords(records []localstore.UpstreamProxyRecord) []UpstreamProxyConfig {
+	proxies := make([]UpstreamProxyConfig, len(records))
+	for i, record := range records {
+		proxies[i] = UpstreamProxyConfig{Name: record.Name, URL: record.URL, CA: record.CA}
 	}
-	cfg.UpstreamProxies = proxies
-	return nil
-}
-
-// restrictConfigWithCredentials sets the file at path to configFileMode
-// when entries hold credentials and the file is readable by anyone but its
-// owner, as a hand-made or older file can be.
-func restrictConfigWithCredentials(path string, entries []UpstreamProxyConfig) error {
-	if !slices.ContainsFunc(entries, hasCredentials) {
-		return nil
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		return fmt.Errorf("checking configuration permissions: %w", err)
-	}
-	if info.Mode().Perm()&^configFileMode == 0 {
-		return nil
-	}
-	if err := os.Chmod(path, configFileMode); err != nil {
-		return fmt.Errorf("restricting configuration permissions: %w", err)
-	}
-	return nil
-}
-
-// hasCredentials reports whether entry's URL may hold credentials. A URL
-// that does not parse counts when it has an @, since a hand edit can still
-// hold them.
-func hasCredentials(entry UpstreamProxyConfig) bool {
-	parsed, err := url.Parse(entry.URL)
-	if err != nil {
-		return strings.Contains(entry.URL, "@")
-	}
-	return parsed.User != nil
-}
-
-// writeConfig saves the configuration with configFileMode. The mode is set
-// before writing, because viper keeps the mode of a file that exists.
-func (cfg *Config) writeConfig() error {
-	path := cfg.viper.ConfigFileUsed()
-	if err := os.Chmod(path, configFileMode); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("restricting configuration permissions: %w", err)
-	}
-	cfg.viper.SetConfigPermissions(configFileMode)
-	if err := cfg.viper.WriteConfig(); err != nil {
-		return fmt.Errorf("saving configuration: %w", err)
-	}
-	return nil
+	return proxies
 }

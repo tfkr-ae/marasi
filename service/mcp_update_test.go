@@ -61,6 +61,12 @@ func TestMCPUpdateTools(t *testing.T) {
 				t.Fatalf("\nwanted:\nthe %s channel\ngot:\n%+v", channel, switched)
 			}
 		}
+		if off := mcpCall[updateBody](t, client, "update_auto_check", map[string]any{"auto_check": false}); off.AutoCheck {
+			t.Fatalf("\nwanted:\nauto_check false\ngot:\n%+v", off)
+		}
+		if on := mcpCall[updateBody](t, client, "update_auto_check", map[string]any{"auto_check": true}); !on.AutoCheck {
+			t.Fatalf("\nwanted:\nauto_check true\ngot:\n%+v", on)
+		}
 		client.refuse(t, "update_channel", map[string]any{"channel": "beta"}, "invalid_arguments")
 		client.refuse(t, "update_install", nil, "no_update")
 		client.refuse(t, "update_reinstall", nil, "invalid_arguments")

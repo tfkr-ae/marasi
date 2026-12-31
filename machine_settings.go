@@ -1,10 +1,12 @@
 package marasi
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
 	"github.com/tfkr-ae/marasi/domain"
+	"github.com/tfkr-ae/marasi/localstore"
 	"github.com/tfkr-ae/marasi/stream"
 	marasiws "github.com/tfkr-ae/marasi/websocket"
 )
@@ -14,7 +16,7 @@ import (
 var ErrInvalidMachineSettings = errors.New("invalid machine settings")
 
 // MachineSettings holds the machine-level size limits and document quotas
-// kept in marasi_config.yaml. Zero values select the built-in defaults (and
+// kept in marasi.db. Zero values select the built-in defaults (and
 // unlimited aggregate bytes for Documents.ClientQuotaBytes).
 type MachineSettings struct {
 	BodyThreshold           int64           `json:"body_threshold"`
@@ -125,78 +127,88 @@ func (cfg *Config) MachineSettings() MachineSettings {
 }
 
 // UpdateMachineSettings validates and saves the fields set in update into
-// marasi_config.yaml, leaving omitted fields untouched. Callers hold the
-// config lock and reread first
-// (docs/adr/2026-10-06-chrome-config-lock-reread.md).
+// marasi.db, leaving omitted fields untouched.
 func (cfg *Config) UpdateMachineSettings(update MachineSettingsUpdate) error {
-	next := cfg.MachineSettings()
-	type configKeyChange struct {
-		key      string
-		previous any
-		value    int64
-	}
-	changes := make([]configKeyChange, 0, 8)
-	record := func(key string, value int64) {
-		changes = append(changes, configKeyChange{
-			key:      key,
-			previous: cfg.viper.Get(key),
-			value:    value,
-		})
-	}
+	check := MachineSettings{}
 	if update.BodyThreshold != nil {
-		next.BodyThreshold = *update.BodyThreshold
-		record("body_threshold", *update.BodyThreshold)
+		check.BodyThreshold = *update.BodyThreshold
 	}
 	if update.WebSocketMaxMessageSize != nil {
-		next.WebSocketMaxMessageSize = *update.WebSocketMaxMessageSize
-		record("websocket_max_message_size", *update.WebSocketMaxMessageSize)
+		check.WebSocketMaxMessageSize = *update.WebSocketMaxMessageSize
 	}
 	if update.StreamMaxMessageSize != nil {
-		next.StreamMaxMessageSize = *update.StreamMaxMessageSize
-		record("stream_max_message_size", *update.StreamMaxMessageSize)
+		check.StreamMaxMessageSize = *update.StreamMaxMessageSize
 	}
 	if update.Documents != nil {
 		if update.Documents.MaxBodyBytes != nil {
-			next.Documents.MaxBodyBytes = *update.Documents.MaxBodyBytes
-			record("documents.max_body_bytes", *update.Documents.MaxBodyBytes)
+			check.Documents.MaxBodyBytes = *update.Documents.MaxBodyBytes
 		}
 		if update.Documents.MaxAttachmentBytes != nil {
-			next.Documents.MaxAttachmentBytes = *update.Documents.MaxAttachmentBytes
-			record("documents.max_attachment_bytes", *update.Documents.MaxAttachmentBytes)
+			check.Documents.MaxAttachmentBytes = *update.Documents.MaxAttachmentBytes
 		}
 		if update.Documents.ExtensionQuotaBytes != nil {
-			next.Documents.ExtensionQuotaBytes = *update.Documents.ExtensionQuotaBytes
-			record("documents.rig_quota_bytes", *update.Documents.ExtensionQuotaBytes)
+			check.Documents.ExtensionQuotaBytes = *update.Documents.ExtensionQuotaBytes
 		}
 		if update.Documents.ExtensionMaxCount != nil {
-			next.Documents.ExtensionMaxCount = *update.Documents.ExtensionMaxCount
-			record("documents.rig_max_count", *update.Documents.ExtensionMaxCount)
+			check.Documents.ExtensionMaxCount = *update.Documents.ExtensionMaxCount
 		}
 		if update.Documents.ClientQuotaBytes != nil {
-			next.Documents.ClientQuotaBytes = *update.Documents.ClientQuotaBytes
-			record("documents.client_quota_bytes", *update.Documents.ClientQuotaBytes)
+			check.Documents.ClientQuotaBytes = *update.Documents.ClientQuotaBytes
 		}
 	}
-	if err := next.Validate(); err != nil {
+	if err := check.Validate(); err != nil {
 		return err
 	}
-	if len(changes) == 0 {
-		return nil
-	}
-	for _, change := range changes {
-		cfg.viper.Set(change.key, change.value)
-	}
-	if err := cfg.writeConfig(); err != nil {
-		for _, change := range changes {
-			cfg.viper.Set(change.key, change.previous)
-		}
+	var updated localstore.MachineSettingsRecord
+	err := withConfigStore(context.Background(), cfg.ConfigDir, func(store *localstore.Store) error {
+		var updateErr error
+		updated, updateErr = store.UpdateMachineSettings(context.Background(), MachineSettingsUpdateToRecord(update))
+		return updateErr
+	})
+	if err != nil {
 		return err
 	}
-	cfg.BodyThreshold = next.BodyThreshold
-	cfg.WebSocketMaxMessageSize = next.WebSocketMaxMessageSize
-	cfg.StreamMaxMessageSize = next.StreamMaxMessageSize
-	cfg.Documents = next.Documents
+	applied := MachineSettingsFromRecord(updated)
+	cfg.BodyThreshold = applied.BodyThreshold
+	cfg.WebSocketMaxMessageSize = applied.WebSocketMaxMessageSize
+	cfg.StreamMaxMessageSize = applied.StreamMaxMessageSize
+	cfg.Documents = applied.Documents
 	return nil
+}
+
+// MachineSettingsFromRecord converts a localstore settings record into
+// MachineSettings.
+func MachineSettingsFromRecord(record localstore.MachineSettingsRecord) MachineSettings {
+	return MachineSettings{
+		BodyThreshold:           record.BodyThreshold,
+		WebSocketMaxMessageSize: record.WebSocketMaxMessageSize,
+		StreamMaxMessageSize:    record.StreamMaxMessageSize,
+		Documents: DocumentsConfig{
+			MaxBodyBytes:        record.DocumentsMaxBodyBytes,
+			MaxAttachmentBytes:  record.DocumentsMaxAttachmentBytes,
+			ExtensionQuotaBytes: record.DocumentsRigQuotaBytes,
+			ExtensionMaxCount:   record.DocumentsRigMaxCount,
+			ClientQuotaBytes:    record.DocumentsClientQuotaBytes,
+		},
+	}
+}
+
+// MachineSettingsUpdateToRecord converts a MachineSettingsUpdate into a
+// localstore update record.
+func MachineSettingsUpdateToRecord(update MachineSettingsUpdate) localstore.MachineSettingsUpdateRecord {
+	record := localstore.MachineSettingsUpdateRecord{
+		BodyThreshold:           update.BodyThreshold,
+		WebSocketMaxMessageSize: update.WebSocketMaxMessageSize,
+		StreamMaxMessageSize:    update.StreamMaxMessageSize,
+	}
+	if update.Documents != nil {
+		record.DocumentsMaxBodyBytes = update.Documents.MaxBodyBytes
+		record.DocumentsMaxAttachmentBytes = update.Documents.MaxAttachmentBytes
+		record.DocumentsRigQuotaBytes = update.Documents.ExtensionQuotaBytes
+		record.DocumentsRigMaxCount = update.Documents.ExtensionMaxCount
+		record.DocumentsClientQuotaBytes = update.Documents.ClientQuotaBytes
+	}
+	return record
 }
 
 // ApplyMachineSettings updates the running proxy's effective machine settings

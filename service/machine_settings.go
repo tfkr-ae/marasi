@@ -9,8 +9,10 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"sync"
 
 	"github.com/tfkr-ae/marasi"
+	"github.com/tfkr-ae/marasi/localstore"
 )
 
 const (
@@ -27,7 +29,7 @@ var (
 
 // MachineSettingsSnapshot is the response of GET and PUT /service/settings,
 // and the payload of service.settings.updated. Configured holds the overrides
-// stored in marasi_config.yaml (0 means default, or unlimited for
+// stored in marasi.db (0 means default, or unlimited for
 // documents.client_quota_bytes), Effective holds the resolved values in use,
 // and Defaults holds Marasi's built-in defaults.
 type MachineSettingsSnapshot struct {
@@ -45,39 +47,45 @@ func machineSettingsSnapshot(configured marasi.MachineSettings) MachineSettingsS
 }
 
 // MachineSettings manages machine-level size limits and document quotas stored
-// in marasi_config.yaml under the config lock.
+// in marasi.db.
 type MachineSettings struct {
-	configDir string
-	proxy     *marasi.Proxy
-	events    *eventBroadcaster
+	mu         sync.Mutex
+	configDir  string
+	localStore *localStoreHandle
+	proxy      *marasi.Proxy
+	events     *eventBroadcaster
 }
 
-func newMachineSettings(configDir string, proxy *marasi.Proxy, events *eventBroadcaster) *MachineSettings {
+func newMachineSettings(configDir string, localStore *localStoreHandle, proxy *marasi.Proxy, events *eventBroadcaster) *MachineSettings {
 	return &MachineSettings{
-		configDir: configDir,
-		proxy:     proxy,
-		events:    events,
+		configDir:  configDir,
+		localStore: localStore,
+		proxy:      proxy,
+		events:     events,
 	}
 }
 
-// Get rereads marasi_config.yaml under the config lock and returns the
-// configured, effective, and default machine settings without changing state.
+// Get reads marasi.db and returns the configured, effective, and default
+// machine settings without changing state.
 func (m *MachineSettings) Get(ctx context.Context) (MachineSettingsSnapshot, error) {
 	if m == nil || m.configDir == "" {
 		return MachineSettingsSnapshot{}, errMachineSettingsNotConfigured
 	}
 	var snapshot MachineSettingsSnapshot
-	err := withMachineConfig(ctx, m.configDir, func(cfg *marasi.Config) error {
-		snapshot = machineSettingsSnapshot(cfg.MachineSettings())
+	err := withLocalStore(ctx, m.localStore, m.configDir, func(store *localstore.Store) error {
+		rec, err := store.GetMachineSettings(ctx)
+		if err != nil {
+			return err
+		}
+		snapshot = machineSettingsSnapshot(marasi.MachineSettingsFromRecord(rec))
 		return nil
 	})
 	return snapshot, err
 }
 
-// Update validates and saves the fields in update to marasi_config.yaml under
-// the config lock, applies them immediately to the running proxy, and
-// publishes service.settings.updated while holding the lock so events leave
-// in write order.
+// Update validates and saves the fields in update to marasi.db, applies them
+// immediately to the running proxy, and publishes service.settings.updated in
+// write order.
 func (m *MachineSettings) Update(ctx context.Context, update marasi.MachineSettingsUpdate) (MachineSettingsSnapshot, error) {
 	if m == nil || m.configDir == "" {
 		return MachineSettingsSnapshot{}, errMachineSettingsNotConfigured
@@ -85,12 +93,15 @@ func (m *MachineSettings) Update(ctx context.Context, update marasi.MachineSetti
 	if err := validateMachineSettingsUpdate(update); err != nil {
 		return MachineSettingsSnapshot{}, err
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	var snapshot MachineSettingsSnapshot
-	err := withMachineConfig(ctx, m.configDir, func(cfg *marasi.Config) error {
-		if err := cfg.UpdateMachineSettings(update); err != nil {
+	err := withLocalStore(ctx, m.localStore, m.configDir, func(store *localstore.Store) error {
+		rec, err := store.UpdateMachineSettings(ctx, marasi.MachineSettingsUpdateToRecord(update))
+		if err != nil {
 			return err
 		}
-		configured := cfg.MachineSettings()
+		configured := marasi.MachineSettingsFromRecord(rec)
 		if m.proxy != nil {
 			m.proxy.ApplyMachineSettings(configured)
 		}
@@ -125,7 +136,7 @@ var _ = declareTool(routeTool[noInput, MachineSettingsSnapshot](toolSpec{
 	name:   "service_settings_get",
 	route:  "GET /service/settings",
 	effect: toolReads,
-	description: `Read machine-level service settings from marasi_config.yaml: configured overrides (0 means default, or unlimited for documents.client_quota_bytes), effective values, and built-in defaults for body_threshold, websocket_max_message_size, stream_max_message_size, and documents limits/quotas. ` +
+	description: `Read machine-level service settings from the machine config store (marasi.db): configured overrides (0 means default, or unlimited for documents.client_quota_bytes), effective values, and built-in defaults for body_threshold, websocket_max_message_size, stream_max_message_size, and documents limits/quotas. ` +
 		`These apply to every service instance sharing the config directory. For project-level client settings use settings_get.`,
 }))
 
@@ -134,15 +145,15 @@ var _ = declareTool(routeTool[machineSettingsSetInput, MachineSettingsSnapshot](
 	route:          "PUT /service/settings",
 	effect:         toolDestroys,
 	noProjectToken: machineSettingsOnly,
-	description: `Update machine-level service settings in marasi_config.yaml for every instance sharing the config directory. ` +
+	description: `Update machine-level service settings in the machine config store (marasi.db) for every instance sharing the config directory. ` +
 		`Give at least one setting; omitted fields stay as they are, 0 restores a setting to its built-in default (or unlimited for documents.client_quota_bytes), and negative values are refused with invalid_settings. ` +
 		`Changes take effect immediately on this instance for new HTTP pairs, new WebSocket connections, new streamed pairs, and document operations, and publish service.settings.updated. ` +
 		`For project-level client settings use settings_set.`,
 }))
 
 // addMachineSettingsRoutes registers GET and PUT /settings on the /service
-// sub-mux. They are not admitted because machine settings live in
-// marasi_config.yaml rather than the open project.
+// sub-mux. They are not admitted because machine settings live in marasi.db
+// rather than the open project.
 func addMachineSettingsRoutes(mux *http.ServeMux, settings *MachineSettings) {
 	mux.HandleFunc("GET /settings", func(w http.ResponseWriter, r *http.Request) {
 		snapshot, err := settings.Get(r.Context())
