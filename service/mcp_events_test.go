@@ -132,7 +132,7 @@ func TestMCPEventsWaitInput(t *testing.T) {
 	})
 
 	t.Run("should list the valid types when one is unknown or none is given", func(t *testing.T) {
-		for _, types := range [][]string{{"checkpoint.held", "checkpoint.hold"}, {}, nil} {
+		for _, types := range [][]string{{"checkpoint.held", "checkpoint.hold"}, {"stream.connected"}, {}, nil} {
 			message := client.refuse(t, "events_wait", map[string]any{"after": cursor, "types": types}, "invalid_arguments")
 			for _, want := range eventTypes {
 				if !strings.Contains(message, string(want)) {
@@ -336,7 +336,7 @@ func TestEventTypes(t *testing.T) {
 
 	// Names that look like an event's but are not one an agent can wait for.
 	notEvents := map[string]bool{
-		droppedEvent.name: true, "stream.reset": true,
+		droppedEvent.name: true, "stream.connected": true, "stream.reset": true,
 		"websocket.held_by": true, "websocket.state": true, "websocket.transport": true,
 		"upstream_proxy.active": true, "marasi.db": true,
 	}

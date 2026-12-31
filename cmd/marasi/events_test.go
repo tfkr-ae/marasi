@@ -139,13 +139,13 @@ func TestEventsCommand(t *testing.T) {
 			configDir := serviceConfigDir(t)
 			startCannedControlAPIHandler(t, configDir, "work", func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "text/event-stream")
-				fmt.Fprint(w, ": connected\n\nid: run-1.7\nevent: traffic.request\ndata: {\"path\":\"/a\"}\n\nid:run-1.8\nevent: stream.reset\ndata: {\"reason\":\"expired\"}\n\nevent: stream.dropped\ndata: {\"reason\":\"overflow\"}\n\n")
+				fmt.Fprint(w, ": connected\n\nid: run-1.0\nevent: stream.connected\ndata: {}\n\nid: run-1.7\nevent: traffic.request\ndata: {\"path\":\"/a\"}\n\nid:run-1.8\nevent: stream.reset\ndata: {\"reason\":\"expired\"}\n\nevent: stream.dropped\ndata: {\"reason\":\"overflow\"}\n\n")
 			})
 			args := []string{"--config-dir", configDir, "--instance", "work", "events"}
-			want := "traffic.request run-1.7 {\"path\":\"/a\"}\nstream.reset run-1.8 {\"reason\":\"expired\"}\nstream.dropped - {\"reason\":\"overflow\"}\n"
+			want := "stream.connected run-1.0 {}\ntraffic.request run-1.7 {\"path\":\"/a\"}\nstream.reset run-1.8 {\"reason\":\"expired\"}\nstream.dropped - {\"reason\":\"overflow\"}\n"
 			if asJSON {
 				args = append(args, "--json")
-				want = "{\"event\":\"traffic.request\",\"id\":\"run-1.7\",\"data\":{\"path\":\"/a\"}}\n{\"event\":\"stream.reset\",\"id\":\"run-1.8\",\"data\":{\"reason\":\"expired\"}}\n{\"event\":\"stream.dropped\",\"data\":{\"reason\":\"overflow\"}}\n"
+				want = "{\"event\":\"stream.connected\",\"id\":\"run-1.0\",\"data\":{}}\n{\"event\":\"traffic.request\",\"id\":\"run-1.7\",\"data\":{\"path\":\"/a\"}}\n{\"event\":\"stream.reset\",\"id\":\"run-1.8\",\"data\":{\"reason\":\"expired\"}}\n{\"event\":\"stream.dropped\",\"data\":{\"reason\":\"overflow\"}}\n"
 			}
 			stdout, stderr, err := runMarasi(buildMarasi(t), args...)
 			if err != nil {

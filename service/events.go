@@ -166,9 +166,10 @@ func (r *eventReplay) after(n int) []serviceEvent {
 
 // eventResume is where a new subscriber starts.
 type eventResume struct {
-	replay   []serviceEvent // missed events to write before live ones
-	reset    string         // stream.reset reason, or "" for none
-	resetSeq uint64         // seq the stream.reset id names
+	connected bool           // fresh subscribe: send stream.connected with seq
+	replay    []serviceEvent // missed events to write before live ones
+	reset     string         // stream.reset reason, or "" for none
+	seq       uint64         // seq for stream.connected or stream.reset
 }
 
 // trafficRequestEvent is the JSON body of a traffic.request SSE event.
@@ -232,7 +233,8 @@ func newEventBroadcaster() *eventBroadcaster {
 // resume adds a subscriber positioned after lastEventID, which is empty for a
 // fresh subscribe. It reads the replay buffer and registers the subscriber
 // under one lock, so no event is missed or repeated between the replay and
-// the live queue. An id it cannot resume from gives a reset and no replay.
+// the live queue. A fresh subscribe starts with stream.connected carrying the
+// current seq; an id it cannot resume from gives a reset and no replay.
 func (b *eventBroadcaster) resume(lastEventID string) (*eventSubscriber, eventResume) {
 	subscriber := &eventSubscriber{events: make(chan serviceEvent, eventQueueSize)}
 	b.mu.Lock()
@@ -243,11 +245,11 @@ func (b *eventBroadcaster) resume(lastEventID string) (*eventSubscriber, eventRe
 	}
 	b.subscribers[subscriber] = struct{}{}
 	if lastEventID == "" {
-		return subscriber, eventResume{}
+		return subscriber, eventResume{connected: true, seq: b.seq}
 	}
 	missed, reason := b.missedLocked(lastEventID)
 	if reason != "" {
-		return subscriber, eventResume{reset: reason, resetSeq: b.seq}
+		return subscriber, eventResume{reset: reason, seq: b.seq}
 	}
 	return subscriber, eventResume{replay: b.replay.after(missed)}
 }

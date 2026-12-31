@@ -8,9 +8,10 @@
 // EnableControlAddress has run, /service/control-listener/.
 // Project-bound handlers run only after admittingMux admits the request.
 //
-// GET /events is live. A client that lost it resumes from a shared replay
-// buffer by sending the last id it saw, as Last-Event-ID or last_event_id,
-// and gets stream.reset when that id cannot be resumed from
+// GET /events is live. A fresh subscribe starts with a stream.connected event
+// carrying the current event id. A client that lost the stream resumes from a
+// shared replay buffer by sending the last id it saw, as Last-Event-ID or
+// last_event_id, and gets stream.reset when that id cannot be resumed from
 // (docs/adr/2026-11-07-the-event-stream-resumes-from-a-shared-replay-buffer.md).
 // Subscribe first, then read the row.
 // Traffic events can arrive before the matching row is persisted.

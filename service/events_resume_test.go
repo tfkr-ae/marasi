@@ -99,28 +99,31 @@ func requireNumbered(t *testing.T, reader *bufio.Reader, runID string, first, co
 }
 
 // gatedEventWrites serves handler but blocks every write after the first
-// (the connected comment) until gate closes.
+// flush (the connected handshake) until gate closes.
 func gatedEventWrites(handler http.Handler, gate <-chan struct{}) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		handler.ServeHTTP(&gatedWriter{ResponseWriter: w, gate: gate}, r)
 	})
 }
 
-// gatedWriter is an http.ResponseWriter whose writes after the first wait for gate.
+// gatedWriter is an http.ResponseWriter whose writes after the first flush wait for gate.
 type gatedWriter struct {
 	http.ResponseWriter
-	gate   <-chan struct{}
-	writes int
+	gate    <-chan struct{}
+	flushed bool
 }
 
 func (w *gatedWriter) Write(data []byte) (int, error) {
-	if w.writes++; w.writes > 1 {
+	if w.flushed {
 		<-w.gate
 	}
 	return w.ResponseWriter.Write(data)
 }
 
-func (w *gatedWriter) Flush() { w.ResponseWriter.(http.Flusher).Flush() }
+func (w *gatedWriter) Flush() {
+	w.ResponseWriter.(http.Flusher).Flush()
+	w.flushed = true
+}
 
 func TestEventStreamResume(t *testing.T) {
 	t.Parallel()
@@ -242,7 +245,7 @@ func TestEventStreamResume(t *testing.T) {
 		}
 	})
 
-	t.Run("should send no reset without an id", func(t *testing.T) {
+	t.Run("should send stream.connected with the current id and no reset without an id", func(t *testing.T) {
 		server := newTestServer(nil, func() {})
 		httpServer := httptest.NewServer(server)
 		defer httpServer.Close()
@@ -250,13 +253,138 @@ func TestEventStreamResume(t *testing.T) {
 
 		response, reader := connectResumedStream(t, httpServer.URL, "", "")
 		defer response.Body.Close()
+		want := streamFrame{id: eventID(server.RunID(), 3), name: "stream.connected", data: "{}"}
+		if got := readStreamFrame(t, reader); got != want {
+			t.Fatalf("\nwanted:\n%+v\ngot:\n%+v", want, got)
+		}
 		publishNumbered(server.events, 4, 1)
 		requireNumbered(t, reader, server.RunID(), 4, 1)
 	})
 
+	t.Run("should resume quietly without reset from the initial stream.connected id", func(t *testing.T) {
+		server := newTestServer(nil, func() {})
+		httpServer := httptest.NewServer(server)
+		defer httpServer.Close()
+		publishNumbered(server.events, 1, 3)
+
+		response, reader := connectResumedStream(t, httpServer.URL, "", "")
+		connected := readStreamFrame(t, reader)
+		want := streamFrame{id: eventID(server.RunID(), 3), name: "stream.connected", data: "{}"}
+		if connected != want {
+			response.Body.Close()
+			t.Fatalf("\nwanted:\n%+v\ngot:\n%+v", want, connected)
+		}
+		response.Body.Close()
+		waitForSubscriberCount(t, server.events, 0)
+
+		// Events published while the quiet client was away replay without stream.reset.
+		publishNumbered(server.events, 4, 2)
+		response, reader = connectResumedStream(t, httpServer.URL, "", connected.id)
+		defer response.Body.Close()
+		requireNumbered(t, reader, server.RunID(), 4, 2)
+		publishNumbered(server.events, 6, 1)
+		requireNumbered(t, reader, server.RunID(), 6, 1)
+	})
+
+	t.Run("should emit stream.connected before anything was published and resume from it", func(t *testing.T) {
+		server := newTestServer(nil, func() {})
+		httpServer := httptest.NewServer(server)
+		defer httpServer.Close()
+
+		response, reader := connectResumedStream(t, httpServer.URL, "", "")
+		connected := readStreamFrame(t, reader)
+		want := streamFrame{id: eventID(server.RunID(), 0), name: "stream.connected", data: "{}"}
+		if connected != want {
+			response.Body.Close()
+			t.Fatalf("\nwanted:\n%+v\ngot:\n%+v", want, connected)
+		}
+		response.Body.Close()
+		waitForSubscriberCount(t, server.events, 0)
+
+		// Reconnecting while still quiet gets no stream.reset and no stream.connected.
+		quietResp, quietReader := connectResumedStream(t, httpServer.URL, connected.id, "")
+		quietResp.Body.Close()
+		waitForSubscriberCount(t, server.events, 0)
+		_ = quietReader
+
+		// Events published while away replay cleanly from seq 0 without stream.reset.
+		publishNumbered(server.events, 1, 3)
+		response, reader = connectResumedStream(t, httpServer.URL, connected.id, "")
+		defer response.Body.Close()
+		requireNumbered(t, reader, server.RunID(), 1, 3)
+		publishNumbered(server.events, 4, 1)
+		requireNumbered(t, reader, server.RunID(), 4, 1)
+	})
+
+	t.Run("should resume quietly with no events published yet and then receive live events", func(t *testing.T) {
+		server := newTestServer(nil, func() {})
+		httpServer := httptest.NewServer(server)
+		defer httpServer.Close()
+
+		response, reader := connectResumedStream(t, httpServer.URL, "", "")
+		connected := readStreamFrame(t, reader)
+		response.Body.Close()
+		waitForSubscriberCount(t, server.events, 0)
+
+		response, reader = connectResumedStream(t, httpServer.URL, "", connected.id)
+		defer response.Body.Close()
+		publishNumbered(server.events, 1, 2)
+		requireNumbered(t, reader, server.RunID(), 1, 2)
+	})
+
+	t.Run("should reset when the initial stream.connected id has expired from the buffer", func(t *testing.T) {
+		server := newTestServer(nil, func() {})
+		httpServer := httptest.NewServer(server)
+		defer httpServer.Close()
+
+		response, reader := connectResumedStream(t, httpServer.URL, "", "")
+		connected := readStreamFrame(t, reader)
+		response.Body.Close()
+		waitForSubscriberCount(t, server.events, 0)
+
+		total := eventReplayEvents + 1
+		publishNumbered(server.events, 1, total)
+
+		response, reader = connectResumedStream(t, httpServer.URL, connected.id, "")
+		defer response.Body.Close()
+		want := streamFrame{id: eventID(server.RunID(), uint64(total)), name: "stream.reset", data: `{"reason":"expired"}`}
+		if got := readStreamFrame(t, reader); got != want {
+			t.Fatalf("\nwanted:\n%+v\ngot:\n%+v", want, got)
+		}
+	})
+
+	t.Run("should treat an empty Last-Event-ID header over a query parameter as a fresh subscribe", func(t *testing.T) {
+		server := newTestServer(nil, func() {})
+		httpServer := httptest.NewServer(server)
+		defer httpServer.Close()
+		publishNumbered(server.events, 1, 2)
+
+		request, err := http.NewRequest(http.MethodGet, httpServer.URL+"/events?last_event_id="+url.QueryEscape(eventID(server.RunID(), 1)), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Last-Event-ID", "")
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		reader := bufio.NewReader(response.Body)
+		if got := readRawEventFrame(t, reader); got != ": connected\n\n" {
+			t.Fatalf("\nwanted:\n: connected\ngot:\n%s", got)
+		}
+		want := streamFrame{id: eventID(server.RunID(), 2), name: "stream.connected", data: "{}"}
+		if got := readStreamFrame(t, reader); got != want {
+			t.Fatalf("\nwanted:\n%+v\ngot:\n%+v", want, got)
+		}
+	})
+
 	t.Run("should drop an overflowing client with a final event and let it resume", func(t *testing.T) {
 		server := newTestServer(nil, func() {})
-		subscriber, _ := server.events.resume("")
+		subscriber, resume := server.events.resume("")
+		if !resume.connected || resume.seq != 0 {
+			t.Fatalf("\nwanted:\nconnected at seq 0\ngot:\n%+v", resume)
+		}
 		total := eventQueueSize + 10
 		publishNumbered(server.events, 1, total)
 
@@ -290,7 +418,10 @@ func TestEventStreamResume(t *testing.T) {
 		defer httpServer.Close()
 		response, reader := connectResumedStream(t, httpServer.URL, "", "")
 		defer response.Body.Close()
-		// The handler blocks writing the first event, so its queue overflows.
+		if got, want := readStreamFrame(t, reader), (streamFrame{id: eventID(server.RunID(), 0), name: "stream.connected", data: "{}"}); got != want {
+			t.Fatalf("\nwanted:\n%+v\ngot:\n%+v", want, got)
+		}
+		// The handler blocks writing the first live event, so its queue overflows.
 		total := eventQueueSize + 200
 		publishNumbered(server.events, 1, total)
 		close(gate)
@@ -406,6 +537,55 @@ func TestEventBroadcasterResume(t *testing.T) {
 		_, resume = broadcaster.resume(eventID(broadcaster.runID, uint64(20-count)))
 		if resume.reset != "" || len(resume.replay) != count {
 			t.Fatalf("\nwanted:\n%d replayed\ngot:\nreset %q, %d replayed", count, resume.reset, len(resume.replay))
+		}
+	})
+
+	t.Run("should neither lose nor repeat events when a fresh subscribe races publishes", func(t *testing.T) {
+		const total = 2000
+		for attempt := range 20 {
+			broadcaster := newEventBroadcaster()
+			target := uint64(50 + attempt*23)
+			var received atomic.Int64
+			received.Store(int64(target))
+			published := make(chan struct{})
+			go func() {
+				defer close(published)
+				for seq := 1; seq <= total; seq++ {
+					for int64(seq)-received.Load() > eventQueueSize/2 {
+						runtime.Gosched()
+					}
+					broadcaster.publish("n", seq)
+				}
+			}()
+			for {
+				broadcaster.mu.Lock()
+				seq := broadcaster.seq
+				broadcaster.mu.Unlock()
+				if seq >= target {
+					break
+				}
+				runtime.Gosched()
+			}
+			subscriber, resume := broadcaster.resume("")
+			if !resume.connected || resume.reset != "" || len(resume.replay) != 0 {
+				t.Fatalf("\nwanted:\nfresh connected resume\ngot:\n%+v", resume)
+			}
+			want := resume.seq + 1
+			received.Store(int64(resume.seq))
+			for want <= total {
+				select {
+				case event := <-subscriber.events:
+					if event.seq != want {
+						t.Fatalf("\nwanted:\nlive seq %d after connected seq %d\ngot:\n%d (%s)", want, resume.seq, event.seq, event.name)
+					}
+					want++
+					received.Add(1)
+				case <-time.After(30 * time.Second):
+					t.Fatalf("timed out at seq %d", want)
+				}
+			}
+			<-published
+			broadcaster.close()
 		}
 	})
 

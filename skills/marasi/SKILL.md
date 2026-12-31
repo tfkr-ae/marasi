@@ -172,7 +172,7 @@ Read the group's `--help`, then the subcommand's.
 | Manage projects | `project` | `project list` needs no instance. `project export` snapshots the open project without closing it; `rename`, `duplicate` and `delete` refuse the open project, and `delete` does not ask for confirmation. |
 | Manage attack inputs | `wordlist` | `add` moves the source file: copy it first if the original must stay. |
 | Export a report | `report` | Pass `--output` explicitly. Exports are drafts unless you pass `--draft=false`. `template add` moves the source file. |
-| Watch live activity | `events` | A blocking stream. After a disconnect or a `stream.dropped` event, resume with `--last-event-id`; a `stream.reset` event means re-read the state you need. |
+| Watch live activity | `events` | A blocking stream. A fresh subscribe starts with `stream.connected` carrying the current event id; after a disconnect or a `stream.dropped` event, resume with `--last-event-id`, and a `stream.reset` event means re-read the state you need. |
 | See totals | `dashboard` | Cheap to repeat. |
 | Check background jobs | `jobs` | Reads report incomplete results until their job completes. |
 | Diagnose the proxy | `logs` | Proxy logs, not traffic. |
