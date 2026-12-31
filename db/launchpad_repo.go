@@ -148,6 +148,12 @@ func (repo *Repository) DeleteLaunchpad(launchpadID uuid.UUID) error {
 // exclusion. An invalid query, exclusion or orderBy
 // returns a *domain.QueryError.
 func (repo *Repository) GetLaunchpadRequests(id uuid.UUID, trafficQuery string, exclusion []string, orderBy string) ([]*domain.RequestResponseSummary, map[domain.JobName]bool, error) {
+	return repo.GetLaunchpadRequestsContext(context.Background(), id, trafficQuery, exclusion, orderBy)
+}
+
+// GetLaunchpadRequestsContext is GetLaunchpadRequests for a read that stops
+// when ctx ends.
+func (repo *Repository) GetLaunchpadRequestsContext(ctx context.Context, id uuid.UUID, trafficQuery string, exclusion []string, orderBy string) ([]*domain.RequestResponseSummary, map[domain.JobName]bool, error) {
 	order := `(SELECT position FROM launchpad_request WHERE request_id = request.id AND launchpad_id = ?)`
 	orderArgs := []any{id}
 	if strings.TrimSpace(orderBy) != "" {
@@ -161,6 +167,9 @@ func (repo *Repository) GetLaunchpadRequests(id uuid.UUID, trafficQuery string, 
 	matching, err := newTrafficMatch(repo.scope(), trafficQuery, exclusions{types: exclusion})
 	if err != nil {
 		return nil, nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, fmt.Errorf("getting launchpad requests: %w", err)
 	}
 	if err := repo.indexReadyFor(matching); err != nil {
 		return nil, nil, err
@@ -177,13 +186,13 @@ func (repo *Repository) GetLaunchpadRequests(id uuid.UUID, trafficQuery string, 
 	var dbRequests []*dbLaunchpadEntry
 	var jobs map[domain.JobName]bool
 	var matchedByID map[uuid.UUID][]string
-	err = repo.inReadTx(func(tx *sqlx.Tx) error {
+	err = repo.inReadTxContext(ctx, func(tx *sqlx.Tx) error {
 		read, err := listCompleteness(tx, match)
 		if err != nil {
 			return err
 		}
 		jobs = read
-		if err := tx.Select(&dbRequests, query, args...); err != nil {
+		if err := tx.SelectContext(ctx, &dbRequests, query, args...); err != nil {
 			return err
 		}
 		if matching.provenance.hasAny() && len(dbRequests) > 0 {
@@ -194,7 +203,7 @@ func (repo *Repository) GetLaunchpadRequests(id uuid.UUID, trafficQuery string, 
 					metadata: map[string]any(dbReq.Metadata),
 				}
 			}
-			matchedByID, err = computeMatchedIn(context.Background(), tx, matching.provenance, pageRows, jobs)
+			matchedByID, err = computeMatchedIn(ctx, tx, matching.provenance, pageRows, jobs)
 			if err != nil {
 				return err
 			}
@@ -215,6 +224,66 @@ func (repo *Repository) GetLaunchpadRequests(id uuid.UUID, trafficQuery string, 
 		domainRequests[i] = item
 	}
 	return domainRequests, jobs, nil
+}
+
+// SearchLaunchpadEntries runs trafficQuery over every launchpad's entries in
+// one query and returns the matching pair ids per launchpad id, in each
+// launchpad's entry order. Launchpads without a match are absent, and a pair
+// linked to several launchpads appears under each. An invalid query returns a
+// *domain.QueryError positioned in trafficQuery as typed.
+func (repo *Repository) SearchLaunchpadEntries(trafficQuery string) (map[uuid.UUID][]uuid.UUID, error) {
+	return repo.SearchLaunchpadEntriesContext(context.Background(), trafficQuery)
+}
+
+// SearchLaunchpadEntriesContext is SearchLaunchpadEntries for a read that
+// stops when ctx ends.
+func (repo *Repository) SearchLaunchpadEntriesContext(ctx context.Context, trafficQuery string) (map[uuid.UUID][]uuid.UUID, error) {
+	matching, err := newTrafficMatch(repo.scope(), trafficQuery, exclusions{})
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("searching launchpad entries: %w", err)
+	}
+	if err := repo.indexReadyFor(matching); err != nil {
+		return nil, fmt.Errorf("searching launchpad entries: %w", err)
+	}
+
+	var query string
+	var args []any
+	if len(matching.conditions) == 0 {
+		query = `SELECT launchpad_id, request_id FROM launchpad_request ORDER BY launchpad_id, position`
+	} else {
+		match := trafficMatch{sitemap: matching.sitemap, text: matching.text}
+		match.add(launchpadLinks.anyMember())
+		match.conditions = append(match.conditions, matching.conditions...)
+		match.args = append(match.args, matching.args...)
+		// Materialize the matching pair ids once so a pair linked to several
+		// launchpads is evaluated once, then fan out to every launchpad that
+		// holds it in entry order.
+		query = `WITH hit(id) AS MATERIALIZED (
+			SELECT request.id FROM request` + match.where() + `
+		)
+		SELECT l.launchpad_id, l.request_id
+		FROM launchpad_request l
+		JOIN hit ON hit.id = l.request_id
+		ORDER BY l.launchpad_id, l.position`
+		args = match.args
+	}
+
+	var rows []struct {
+		LaunchpadID uuid.UUID `db:"launchpad_id"`
+		RequestID   uuid.UUID `db:"request_id"`
+	}
+	if err := repo.reader.SelectContext(ctx, &rows, query, args...); err != nil {
+		return nil, fmt.Errorf("searching launchpad entries: %w", err)
+	}
+
+	matches := make(map[uuid.UUID][]uuid.UUID)
+	for _, row := range rows {
+		matches[row.LaunchpadID] = append(matches[row.LaunchpadID], row.RequestID)
+	}
+	return matches, nil
 }
 
 // LinkRequestToLaunchpad makes the request the launchpad's last entry. It

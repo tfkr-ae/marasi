@@ -330,13 +330,11 @@ func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 			return
 		}
-		trafficRepo, err := proxy.GetTrafficRepo()
-		if err != nil {
-			writeErrorCode(w, r, http.StatusNotFound, "not_found")
-			return
-		}
-		matches, err := searchLaunchpads(launchpadRepo, trafficRepo, r.URL.Query().Get("q"))
-		if err != nil {
+		matches, err := searchLaunchpads(r.Context(), launchpadRepo, r.URL.Query().Get("q"))
+		switch {
+		case r.Context().Err() != nil:
+			return // the client went away; nobody reads the answer
+		case err != nil:
 			writeQueryError(w, r, err)
 			return
 		}
@@ -358,7 +356,10 @@ func addLaunchpadRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 			writeLaunchpadRepositoryError(w, r, err)
 			return
 		}
-		members, complete, err := repo.GetLaunchpadRequests(id, r.URL.Query().Get("q"), r.URL.Query()["exclude"], r.URL.Query().Get("order_by"))
+		members, complete, err := repo.GetLaunchpadRequestsContext(r.Context(), id, r.URL.Query().Get("q"), r.URL.Query()["exclude"], r.URL.Query().Get("order_by"))
+		if r.Context().Err() != nil {
+			return // the client went away; nobody reads the answer
+		}
 		var queryErr *domain.QueryError
 		if errors.As(err, &queryErr) {
 			writeJSON(w, r, http.StatusBadRequest, invalidQuery{Error: "invalid_query", Message: queryErr.Message, Position: queryErr.Position})

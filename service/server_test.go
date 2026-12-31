@@ -149,6 +149,18 @@ func (s *stubLaunchpadRepository) GetLaunchpadRequests(id uuid.UUID, _ string, _
 	return items, complete, nil
 }
 
+func (s *stubLaunchpadRepository) GetLaunchpadRequestsContext(_ context.Context, id uuid.UUID, query string, exclusion []string, orderBy string) ([]*domain.RequestResponseSummary, map[domain.JobName]bool, error) {
+	return s.GetLaunchpadRequests(id, query, exclusion, orderBy)
+}
+
+func (s *stubLaunchpadRepository) SearchLaunchpadEntries(query string) (map[uuid.UUID][]uuid.UUID, error) {
+	return s.SearchLaunchpadEntriesContext(context.Background(), query)
+}
+
+func (s *stubLaunchpadRepository) SearchLaunchpadEntriesContext(_ context.Context, _ string) (map[uuid.UUID][]uuid.UUID, error) {
+	return map[uuid.UUID][]uuid.UUID{}, nil
+}
+
 func (s *stubLaunchpadRepository) LinkRequestToLaunchpad(requestID, launchpadID uuid.UUID) error {
 	if s.linkErr != nil {
 		return s.linkErr
