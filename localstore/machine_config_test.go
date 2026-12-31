@@ -345,6 +345,7 @@ func TestLegacyMachineConfigMigration(t *testing.T) {
 			t.Fatalf("opening raw sqlite: %v", err)
 		}
 		for _, stmt := range []string{
+			`DROP TABLE IF EXISTS rig_library_settings`,
 			`DROP TABLE machine_config_imports`,
 			`DROP TABLE update_nightlies`,
 			`DROP TABLE update_checks`,
@@ -354,7 +355,7 @@ func TestLegacyMachineConfigMigration(t *testing.T) {
 			`DROP TABLE chrome_profiles`,
 			`DROP TABLE chrome_paths`,
 			`DROP TABLE machine_settings`,
-			`DELETE FROM goose_db_version WHERE version_id = 6`,
+			`DELETE FROM goose_db_version WHERE version_id >= 6`,
 		} {
 			if _, err := conn.Exec(stmt); err != nil {
 				_ = conn.Close()

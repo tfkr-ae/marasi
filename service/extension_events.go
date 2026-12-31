@@ -10,15 +10,16 @@ import (
 // Names of the events that announce a change to an installation, the rig
 // library, or a rig secret.
 const (
-	eventExtensionAdded    = "rig.added"
-	eventExtensionUpdated  = "rig.updated"
-	eventExtensionEnabled  = "rig.enabled"
-	eventExtensionRemoved  = "rig.removed"
-	eventRigLibraryAdded   = "rig.library.added"
-	eventRigLibraryUpdated = "rig.library.updated"
-	eventRigLibraryRemoved = "rig.library.removed"
-	eventRigSecretUpdated  = "rig.secret.updated"
-	eventRigSecretRemoved  = "rig.secret.removed"
+	eventExtensionAdded            = "rig.added"
+	eventExtensionUpdated          = "rig.updated"
+	eventExtensionEnabled          = "rig.enabled"
+	eventExtensionRemoved          = "rig.removed"
+	eventRigLibraryAdded           = "rig.library.added"
+	eventRigLibraryUpdated         = "rig.library.updated"
+	eventRigLibraryRemoved         = "rig.library.removed"
+	eventRigLibrarySettingsUpdated = "rig.library.settings.updated"
+	eventRigSecretUpdated          = "rig.secret.updated"
+	eventRigSecretRemoved          = "rig.secret.removed"
 )
 
 // extensionEvent is the JSON body of a live-only extension.event SSE frame.

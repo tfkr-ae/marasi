@@ -49,7 +49,7 @@ var eventTypes = []eventType{
 	"proto.schema.changed",
 	"report.template.added", "report.template.removed", "report.template.restored",
 	"rig.added", "rig.enabled", "rig.event", "rig.log", "rig.removed", "rig.resync", "rig.updated",
-	"rig.library.added", "rig.library.removed", "rig.library.updated",
+	"rig.library.added", "rig.library.removed", "rig.library.settings.updated", "rig.library.updated",
 	"rig.secret.removed", "rig.secret.updated",
 	"scope.globals.updated", "scope.updated",
 	"service.restart_failed", "service.restarting", "service.settings.updated",

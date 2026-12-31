@@ -97,33 +97,45 @@ func (s *Store) InstallLibraryPackageForAPILevel(ctx context.Context, archiveByt
 // rejecting packages whose min_api_level exceeds maxAPILevel when maxAPILevel > 0,
 // and reports whether it replaced an existing library entry for the package ID.
 func (s *Store) UpsertLibraryPackageForAPILevel(ctx context.Context, archiveBytes []byte, maxAPILevel int) (LibraryPackage, bool, error) {
-	pkg, err := domain.ParseExtensionArchive(archiveBytes)
+	outcome, err := s.UpsertLibraryPackageWithOutcome(ctx, archiveBytes, maxAPILevel)
 	if err != nil {
 		return LibraryPackage{}, false, err
 	}
+	return outcome.Package, outcome.Replaced, nil
+}
+
+// UpsertLibraryPackageWithOutcome validates and installs a .marasi-rig archive,
+// rejecting packages whose min_api_level exceeds maxAPILevel when maxAPILevel > 0,
+// pruning any saved global settings that no longer fit the updated manifest,
+// and reporting both replacement and settings-pruning outcomes.
+func (s *Store) UpsertLibraryPackageWithOutcome(ctx context.Context, archiveBytes []byte, maxAPILevel int) (LibraryPackageUpsert, error) {
+	pkg, err := domain.ParseExtensionArchive(archiveBytes)
+	if err != nil {
+		return LibraryPackageUpsert{}, err
+	}
 	if maxAPILevel > 0 && !pkg.Manifest.CompatibleWithAPILevel(maxAPILevel) {
-		return LibraryPackage{}, false, fmt.Errorf("%w: package %s requires API level %d (instance API level %d)",
+		return LibraryPackageUpsert{}, fmt.Errorf("%w: package %s requires API level %d (instance API level %d)",
 			domain.ErrIncompatibleAPILevel, pkg.Manifest.ID, *pkg.Manifest.MinAPILevel, maxAPILevel)
 	}
 	return s.installValidatedPackage(ctx, pkg, archiveBytes)
 }
 
-func (s *Store) installValidatedPackage(ctx context.Context, pkg *domain.ExtensionPackage, archiveBytes []byte) (LibraryPackage, bool, error) {
+func (s *Store) installValidatedPackage(ctx context.Context, pkg *domain.ExtensionPackage, archiveBytes []byte) (LibraryPackageUpsert, error) {
 	if err := os.MkdirAll(s.extensionsDir, extensionsDirMode); err != nil {
-		return LibraryPackage{}, false, fmt.Errorf("ensuring extensions directory: %w", err)
+		return LibraryPackageUpsert{}, fmt.Errorf("ensuring extensions directory: %w", err)
 	}
 	if err := os.Chmod(s.extensionsDir, extensionsDirMode); err != nil {
-		return LibraryPackage{}, false, fmt.Errorf("setting extensions directory permissions: %w", err)
+		return LibraryPackageUpsert{}, fmt.Errorf("setting extensions directory permissions: %w", err)
 	}
 
 	finalPath, err := s.ArchivePath(pkg.Digest)
 	if err != nil {
-		return LibraryPackage{}, false, err
+		return LibraryPackageUpsert{}, err
 	}
 
 	tmpPath, err := writePrivateTempArchive(s.extensionsDir, archiveBytes)
 	if err != nil {
-		return LibraryPackage{}, false, err
+		return LibraryPackageUpsert{}, err
 	}
 	renamed := false
 	defer func() {
@@ -134,10 +146,7 @@ func (s *Store) installValidatedPackage(ctx context.Context, pkg *domain.Extensi
 
 	now := time.Now().UTC()
 	nowStr := formatTimestamp(now)
-	var (
-		result   LibraryPackage
-		replaced bool
-	)
+	var outcome LibraryPackageUpsert
 
 	err = s.inTxContext(ctx, func(tx *sqlx.Tx) error {
 		// Place the content-addressed archive while holding the IMMEDIATE
@@ -158,7 +167,7 @@ func (s *Store) installValidatedPackage(ctx context.Context, pkg *domain.Extensi
 			`SELECT package_id, version, digest, manifest_json, index_json, auto_include, installed_at, updated_at
 			 FROM rig_library WHERE package_id = ?`, pkg.Manifest.ID)
 		if err == nil {
-			replaced = true
+			outcome.Replaced = true
 			oldDigest = existing.Digest
 			installedAt = existing.InstalledAt
 			autoInclude = existing.AutoInclude
@@ -191,7 +200,7 @@ func (s *Store) installValidatedPackage(ctx context.Context, pkg *domain.Extensi
 		if err != nil {
 			return err
 		}
-		result = LibraryPackage{
+		outcome.Package = LibraryPackage{
 			PackageID:    pkg.Manifest.ID,
 			Version:      pkg.Manifest.Version,
 			Digest:       pkg.Digest,
@@ -203,6 +212,14 @@ func (s *Store) installValidatedPackage(ctx context.Context, pkg *domain.Extensi
 			InstalledAt:  parsedInstalledAt,
 			UpdatedAt:    now,
 		}
+		if outcome.Replaced {
+			settingsState, pruned, err := pruneLibrarySettingsTx(ctx, tx, outcome.Package, nowStr)
+			if err != nil {
+				return err
+			}
+			outcome.SettingsPruned = pruned
+			outcome.Settings = settingsState
+		}
 		return nil
 	})
 	if err != nil {
@@ -211,9 +228,9 @@ func (s *Store) installValidatedPackage(ctx context.Context, pkg *domain.Extensi
 			// remove it when no committed library row references this digest.
 			_ = s.gcUnreferencedArchive(context.WithoutCancel(ctx), pkg.Digest)
 		}
-		return LibraryPackage{}, false, err
+		return LibraryPackageUpsert{}, err
 	}
-	return result, replaced, nil
+	return outcome, nil
 }
 
 func (s *Store) gcUnreferencedArchive(ctx context.Context, digest string) error {
@@ -359,8 +376,9 @@ func (s *Store) SetLibraryPackageAutoInclude(ctx context.Context, packageID stri
 	return row.toLibraryPackage()
 }
 
-// DeleteLibraryPackage removes packageID from the Extension library and deletes
-// its archive file on disk when no other library entry references that digest.
+// DeleteLibraryPackage removes packageID from the Extension library, deletes
+// any saved global settings for it, and deletes its archive file on disk when
+// no other library entry references that digest.
 func (s *Store) DeleteLibraryPackage(ctx context.Context, packageID string) error {
 	if err := domain.ValidatePackageID(packageID); err != nil {
 		return err
@@ -373,6 +391,9 @@ func (s *Store) DeleteLibraryPackage(ctx context.Context, packageID string) erro
 		}
 		if err != nil {
 			return fmt.Errorf("looking up library package %s: %w", packageID, err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM rig_library_settings WHERE package_id = ?`, packageID); err != nil {
+			return fmt.Errorf("deleting library settings for %s: %w", packageID, err)
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM rig_library WHERE package_id = ?`, packageID); err != nil {
 			return fmt.Errorf("deleting library package %s: %w", packageID, err)

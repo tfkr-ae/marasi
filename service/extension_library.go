@@ -106,7 +106,7 @@ var _ = declareTool(customTool(toolSpec{
 	effect:         toolDestroys, // it replaces the version that was there
 	noProjectToken: machineLibraryOnly,
 	description: `Add a package to the rig library on the instance machine, from an archive or from a rig installed in the open project. Pass either archive or installation_id. ` +
-		`Only the package is copied, never the rig's documents, settings or secrets. The library holds one version of each package, so this replaces the one there, even a higher one. ` +
+		`Only the package is copied, never the rig's documents, settings or secrets. The library holds one version of each package, so this replaces the one there, even a higher one, keeping still-valid global settings and dropping removed or invalid ones. ` +
 		`It installs nothing, and projects that use the package keep their copy.`,
 }, func(ctx context.Context, call *toolCall, input rigLibraryAddInput) (localstore.LibraryPackage, error) {
 	if (input.Archive == nil) == (input.InstallationID == nil) {
@@ -135,7 +135,7 @@ var _ = declareTool(routeTool[rigPackageInput, extensionLibraryDeletedResponse](
 	route:          "DELETE /rigs/library/{author}/{slug}",
 	effect:         toolDestroys,
 	noProjectToken: machineLibraryOnly,
-	description: `Remove a package from the rig library on the instance machine. New projects no longer get it, and projects that use it keep their own copy. ` +
+	description: `Remove a package from the rig library on the instance machine, along with any saved global settings for it. New projects no longer get it, and projects that use it keep their own copy. ` +
 		`To uninstall a rig from the open project use rig_remove.`,
 }))
 
@@ -231,19 +231,22 @@ func addExtensionLibraryRoutes(mux *http.ServeMux, storeHandle *localStoreHandle
 			writeExtensionError(w, r, err)
 			return
 		}
-		pkg, replaced, err := store.UpsertLibraryPackageForAPILevel(r.Context(), archiveBytes, APILevel)
+		outcome, err := store.UpsertLibraryPackageWithOutcome(r.Context(), archiveBytes, APILevel)
 		if err != nil {
 			writeExtensionError(w, r, err)
 			return
 		}
 		if events != nil {
 			name := eventRigLibraryAdded
-			if replaced {
+			if outcome.Replaced {
 				name = eventRigLibraryUpdated
 			}
-			events.publish(name, rigLibraryChangedEventFromPackage(pkg))
+			events.publish(name, rigLibraryChangedEventFromPackage(outcome.Package))
+			if outcome.SettingsPruned {
+				publishLibrarySettingsUpdated(events, outcome.Settings)
+			}
 		}
-		writeJSON(w, r, http.StatusOK, pkg)
+		writeJSON(w, r, http.StatusOK, outcome.Package)
 	})
 
 	mux.HandleFunc("GET /rigs/library/{author}/{slug}", func(w http.ResponseWriter, r *http.Request) {
@@ -426,6 +429,8 @@ func addExtensionLibraryRoutes(mux *http.ServeMux, storeHandle *localStoreHandle
 		}
 		writeJSON(w, r, http.StatusOK, removed)
 	})
+
+	addExtensionLibrarySettingsRoutes(mux, storeHandle, proxy, events)
 }
 
 // readInstalledExtensionArchive answers a JSON add request with an archive of

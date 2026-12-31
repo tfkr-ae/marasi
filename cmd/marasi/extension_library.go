@@ -28,10 +28,11 @@ func init() {
 
 var extensionLibraryCmd = &cobra.Command{
 	Use:   "library",
-	Short: "List, add, remove, and auto-include rig library packages",
+	Short: "List, add, remove, auto-include, and configure rig library packages",
 	Long: `Manage the rig library: the instance machine's own collection of
 rig packages, shared by all its projects. It holds one version of each
-package, and never documents, settings, or secrets.
+package and optional global settings copied into new projects and fresh
+installs, never project documents or secrets.
 
 Install a library package into the open project with "rig install
 --package-id", or replace the project's copy with "rig update".
@@ -70,7 +71,8 @@ and secrets stay behind. Adding a file does not install it, and leaves the file
 in place.
 
 The library holds one version of each package, so this replaces any version
-already there, whichever is higher. The auto-include setting is kept, and
+already there, whichever is higher. The auto-include setting is kept, still-valid
+global settings are kept while removed or invalid ones are dropped, and
 projects that use the package are not changed.`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -122,8 +124,9 @@ var extensionLibraryRemoveCmd = &cobra.Command{
 	Use:   "remove PACKAGE_ID",
 	Short: "Remove a package from the rig library",
 	Long: `Remove a package from the rig library
-(DELETE /rigs/library/{author}/{slug}). Projects that use it keep their
-own copy, and new projects no longer get it.`,
+(DELETE /rigs/library/{author}/{slug}), along with any saved global
+settings for it. Projects that use it keep their own copy, and new
+projects no longer get it.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		path, err := extensionLibraryPath(args[0], "")
