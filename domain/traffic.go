@@ -204,13 +204,15 @@ type TrafficRepository interface {
 	ClearMetadataKey(sel Selection, path string) (int, error)
 
 	// AppendNote gives every pair in sel with no note the note text, and
-	// adds a blank line and text to every note that exists, in one
-	// transaction. It returns the number of notes written. An empty text
-	// returns ErrEmptyNote; an invalid query selection returns a *QueryError.
+	// adds a blank line and text to every note that exists. Large selections
+	// may commit in per-pair-consistent batches so concurrent captures do not
+	// stall. It returns the number of notes written. An empty text returns
+	// ErrEmptyNote; an invalid query selection returns a *QueryError.
 	AppendNote(sel Selection, text string) (int, error)
 
-	// ClearNotes deletes the note of every pair in sel in one transaction
-	// and returns the number of notes deleted.
+	// ClearNotes deletes the note of every pair in sel and returns the number
+	// of notes deleted. Large selections may commit in per-pair-consistent
+	// batches so concurrent captures do not stall.
 	ClearNotes(sel Selection) (int, error)
 
 	// DeleteTraffic deletes every pair in sel in one transaction, with

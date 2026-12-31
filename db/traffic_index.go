@@ -3,6 +3,7 @@ package db
 import (
 	"bytes"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 	"github.com/tfkr-ae/marasi/domain"
+	"modernc.org/sqlite"
 )
 
 // trafficIndexRow is the searchable text of a pair's request and response,
@@ -273,6 +275,52 @@ func indexAnnotations(tx sqlx.Ext, id uuid.UUID) error {
 	return nil
 }
 
+// reindexAnnotationsBatch rewrites the annotation index rows for every pair
+// whose id is in idsJSON (a JSON array of UUID strings) that still exists in
+// request. It assigns any missing traffic_index_key rows and replaces the
+// batch's traffic_annotation_index rows in set-based statements, never writing
+// the body index. Callers must ensure request.metadata for the batch is valid
+// JSON or NULL (as the notes triggers do).
+func reindexAnnotationsBatch(tx sqlx.Execer, idsJSON string) error {
+	if _, err := tx.Exec(`INSERT INTO traffic_index_key (request_id)
+		SELECT r.id
+		FROM json_each(?) AS batch
+		JOIN request r ON r.id = batch.value
+		WHERE NOT EXISTS (SELECT 1 FROM traffic_index_key k WHERE k.request_id = r.id)
+		ON CONFLICT (request_id) DO NOTHING`, idsJSON); err != nil {
+		return fmt.Errorf("keying pairs to annotation index: %w", err)
+	}
+	if _, err := tx.Exec(`INSERT OR REPLACE INTO traffic_annotation_index (rowid, note, metadata)
+		SELECT k.id,
+			`+indexableTextFunction+`(n.note),
+			`+indexableTextFunction+`(r.metadata)
+		FROM json_each(?) AS batch
+		JOIN request r ON r.id = batch.value
+		JOIN traffic_index_key k ON k.request_id = r.id
+		LEFT JOIN notes n ON n.request_id = r.id
+		ORDER BY k.id`, idsJSON); err != nil {
+		return fmt.Errorf("indexing pair annotations: %w", err)
+	}
+	return nil
+}
+
+const indexableTextFunction = "marasi_indexable_text"
+
+func init() {
+	sqlite.MustRegisterDeterministicScalarFunction(indexableTextFunction, 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		switch v := args[0].(type) {
+		case nil:
+			return nil, nil
+		case string:
+			return indexableString(v), nil
+		case []byte:
+			return indexableHead(v), nil
+		default:
+			return indexableString(fmt.Sprint(v)), nil
+		}
+	})
+}
+
 // writeTrafficIndexRow replaces the body index row. A plain INSERT over an
 // existing rowid would keep the old text matching, so the row is always
 // replaced whole. Searches no longer read the body index's note and metadata
@@ -327,11 +375,21 @@ func indexableBody(body []byte) any {
 	return string(body)
 }
 
+// indexableString returns s as valid UTF-8 text without NUL bytes, or nil when
+// it is empty.
+func indexableString(s string) any {
+	if s == "" {
+		return nil
+	}
+	text := strings.ToValidUTF8(s, "\ufffd")
+	return strings.ReplaceAll(text, "\x00", "\ufffd")
+}
+
 // indexableText returns text as valid UTF-8 without NUL bytes, or nil when it
 // is NULL or empty.
 func indexableText(text sql.NullString) any {
 	if !text.Valid {
 		return nil
 	}
-	return indexableHead([]byte(text.String))
+	return indexableString(text.String)
 }
