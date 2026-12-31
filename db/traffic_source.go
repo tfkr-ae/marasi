@@ -88,7 +88,7 @@ func recordSource(tx *sqlx.Tx, id uuid.UUID, source domain.TrafficSource) error 
 	if added, err := result.RowsAffected(); err != nil || added == 0 {
 		return err
 	}
-	node, bucket, err := sitemapState(tx, id)
+	node, bucket, _, err := sitemapState(tx, id)
 	if err != nil || !node.Valid {
 		return err
 	}

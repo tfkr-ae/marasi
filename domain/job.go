@@ -15,6 +15,9 @@ const (
 	// JobTrafficSource records the source of the pairs captured before
 	// sources were (docs/adr/2026-12-30-a-pairs-source-is-recorded-when-it-is-captured.md).
 	JobTrafficSource JobName = "traffic_source"
+	// JobStatusCodeCount counts pairs per response status code for projects
+	// opened from before stored status code totals existed.
+	JobStatusCodeCount JobName = "status_code_count"
 	// JobSitemap adds pairs to the stored sitemap (docs/adr/2026-10-14-sitemap-is-stored-by-node-and-content-type.md).
 	JobSitemap JobName = "sitemap"
 	// JobInterceptedCount counts the intercepted pairs captured before the

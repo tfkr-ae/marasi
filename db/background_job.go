@@ -158,6 +158,7 @@ var jobRegistry = []jobDefinition{
 		forget:      func(repo *Repository) { repo.messageIndex.reset() },
 		rebuildable: true,
 	},
+	statusCodeCountJob,
 	trafficSourceJob,
 	sitemapJob,
 	interceptedCountJob,
