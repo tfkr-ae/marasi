@@ -50,7 +50,7 @@ The start command exits after its detached child is ready. Readiness is a zero e
 
 Unix detach is a new session. Windows detach is a new process group with `DETACHED_PROCESS`. Both wait on the same stdin handshake. A Windows detached child does not receive console Ctrl+C. Stop it with `service stop`.
 
-Verification needs no authentication, seed data, or browser. Marasi creates the project database, CA material, `marasi_config.yaml`, `test_cases.yml`, an empty `wordlists` directory, and `templates/default_template.md` under the scratch config directory.
+Verification needs no authentication, seed data, or browser. Marasi creates the project database, CA material, `marasi.db`, `test_cases.yml`, an empty `wordlists` directory, and `templates/default_template.md` under the scratch config directory.
 
 ## Doctor
 

@@ -1,9 +1,11 @@
 package marasi
 
 import (
+	"context"
 	"slices"
 
 	"github.com/tfkr-ae/marasi/domain"
+	"github.com/tfkr-ae/marasi/localstore"
 )
 
 // builtinScopeRules are the built-in global scope rules: the Chrome
@@ -73,18 +75,18 @@ func ResetBuiltinScopeRules(rules []GlobalScopeRuleConfig, given []string) ([]Gl
 	return rules, given
 }
 
-// SaveBuiltinScopeRules writes rules as global_scope_rules and given as
-// given_builtin_scope_rules in one write. Callers hold the config lock and
-// reread first (docs/adr/2026-10-06-chrome-config-lock-reread.md).
+// SaveBuiltinScopeRules writes rules and given to marasi.db in one transaction.
 func (cfg *Config) SaveBuiltinScopeRules(rules []GlobalScopeRuleConfig, given []string) error {
-	previousRules, previousGiven := cfg.viper.Get("global_scope_rules"), cfg.viper.Get("given_builtin_scope_rules")
-	cfg.viper.Set("global_scope_rules", rules)
-	cfg.viper.Set("given_builtin_scope_rules", given)
-	if err := cfg.writeConfig(); err != nil {
-		cfg.viper.Set("global_scope_rules", previousRules)
-		cfg.viper.Set("given_builtin_scope_rules", previousGiven)
+	records := GlobalScopeRulesToRecords(rules)
+	givenCopy := slices.Clone(given)
+	err := withConfigStore(context.Background(), cfg.ConfigDir, func(store *localstore.Store) error {
+		return store.MutateGlobalScopeRules(context.Background(), func(_ []localstore.GlobalScopeRuleRecord, _ []string) ([]localstore.GlobalScopeRuleRecord, []string, bool, error) {
+			return records, givenCopy, true, nil
+		})
+	})
+	if err != nil {
 		return err
 	}
-	cfg.GlobalScopeRules, cfg.GivenBuiltinScopeRules = rules, given
+	cfg.GlobalScopeRules, cfg.GivenBuiltinScopeRules = slices.Clone(rules), givenCopy
 	return nil
 }

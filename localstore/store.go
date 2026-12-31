@@ -121,6 +121,11 @@ func Open(ctx context.Context, configDir string) (*Store, error) {
 		return nil, err
 	}
 
+	if err := importLegacyMachineConfig(ctx, absConfigDir, writer); err != nil {
+		_ = writer.Close()
+		return nil, err
+	}
+
 	if err := os.Chmod(dbPath, localDBFileMode); err != nil {
 		_ = writer.Close()
 		return nil, fmt.Errorf("setting local store permissions: %w", err)

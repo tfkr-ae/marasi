@@ -9,12 +9,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"aead.dev/minisign"
+	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/internal/update"
 )
 
@@ -172,12 +172,6 @@ type updatesBuild struct {
 
 func newTestUpdates(t *testing.T, configDir string, github *updateGitHub, clock Clock, build updatesBuild) *Updates {
 	t.Helper()
-	configFile := filepath.Join(configDir, "marasi_config.yaml")
-	if _, err := os.Stat(configFile); os.IsNotExist(err) {
-		if err := os.WriteFile(configFile, nil, 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
 	updates, err := NewUpdates(UpdatesConfig{
 		ConfigDir:    configDir,
 		Version:      build.version,
@@ -311,12 +305,12 @@ func TestUpdatesSwitchingChannelNeverOffersAnOlderBuild(t *testing.T) {
 	if status.Channel != update.Release || status.Available == nil {
 		t.Fatalf("another instance on the config dir: channel %q available %v, want release with an update", status.Channel, status.Available)
 	}
-	config, err := os.ReadFile(filepath.Join(configDir, "marasi_config.yaml"))
+	cfg, err := marasi.ReadConfig(configDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(config), "channel: release") {
-		t.Fatalf("marasi_config.yaml = %q, want updates.channel release", config)
+	if cfg.Updates.Channel != update.Release {
+		t.Fatalf("\nwanted:\nupdates.channel release\ngot:\n%q", cfg.Updates.Channel)
 	}
 }
 
@@ -427,15 +421,19 @@ func TestUpdatesAutoCheckTurnedBackOnChecksWithinMinutes(t *testing.T) {
 	github.setRelease("10.10.2026")
 	clock := newFakeClock()
 	configDir := t.TempDir()
-	configFile := filepath.Join(configDir, "marasi_config.yaml")
-	if err := os.WriteFile(configFile, []byte("updates:\n  auto_check: false\n"), 0600); err != nil {
+	cfg, err := marasi.ReadConfig(configDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.SetUpdateAutoCheck(false); err != nil {
 		t.Fatal(err)
 	}
 	updates := newTestUpdates(t, configDir, github, clock, updatesBuild{version: "01.10.2026", channel: "release"})
 	runUpdates(t, updates)
 	clock.waitForWaiters(t, 1)
 
-	if err := os.WriteFile(configFile, []byte("updates:\n  auto_check: true\n"), 0600); err != nil {
+	// Another instance enables auto_check in marasi.db.
+	if err := cfg.SetUpdateAutoCheck(true); err != nil {
 		t.Fatal(err)
 	}
 	clock.Advance(autoCheckOffPoll)

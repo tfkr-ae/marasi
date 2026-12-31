@@ -176,17 +176,14 @@ func TestUpstreamProxyControlRoutes(t *testing.T) {
 		}
 	})
 
-	t.Run("should write the yaml with owner-only permissions and keep the PEM in it", func(t *testing.T) {
+	t.Run("should store upstream proxies in 0600 marasi.db and keep the PEM in it", func(t *testing.T) {
 		server := newChromeHTTPServer(t, ListenerStatus{Status: ListenerInactive})
-		path := filepath.Join(server.proxy.ConfigDir, "marasi_config.yaml")
-		if err := os.Chmod(path, 0644); err != nil {
-			t.Fatalf("loosening config permissions: %v", err)
-		}
+		path := filepath.Join(server.proxy.ConfigDir, "marasi.db")
 		ca := testUpstreamProxyCAPEM(t)
 		requestControlAPI(server, http.MethodPost, "/upstream-proxy", upstreamProxyBody(t, map[string]any{"name": "burp", "url": "http://alice:hunter2@127.0.0.1:8080", "ca": ca}))
 		info, err := os.Stat(path)
 		if err != nil {
-			t.Fatalf("reading config permissions: %v", err)
+			t.Fatalf("reading marasi.db permissions: %v", err)
 		}
 		if runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
 			t.Fatalf("\nwanted:\n-rw-------\ngot:\n%v", info.Mode().Perm())
@@ -201,13 +198,15 @@ func TestUpstreamProxyControlRoutes(t *testing.T) {
 		}
 	})
 
-	t.Run("should pick up hand edits to the yaml", func(t *testing.T) {
-		server := newChromeHTTPServer(t, ListenerStatus{Status: ListenerInactive})
-		path := filepath.Join(server.proxy.ConfigDir, "marasi_config.yaml")
+	t.Run("should migrate upstream proxies from a legacy yaml on first load", func(t *testing.T) {
+		configDir := t.TempDir()
 		yaml := "upstream_proxies:\n  - name: corp\n    url: http://proxy.corp:3128\n"
-		if err := os.WriteFile(path, []byte(yaml), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(configDir, "marasi_config.yaml"), []byte(yaml), 0600); err != nil {
 			t.Fatalf("writing config: %v", err)
 		}
+		proxy := newChromeTestProxy(t, configDir)
+		server := NewServer(proxy, &statusListener{status: ListenerStatus{Status: ListenerInactive}}, nil, func() {}, "test", "default", "test.marasi")
+		t.Cleanup(server.Close)
 		want := `{"items":[{"name":"corp","scheme":"http","host":"proxy.corp","port":3128,"has_credentials":false,"has_ca":false}]}` + "\n"
 		assertControlAPIResponse(t, requestControlAPI(server, http.MethodGet, "/upstream-proxy", ""), http.StatusOK, listing(strings.TrimSuffix(want, "\n")))
 	})
@@ -216,10 +215,10 @@ func TestUpstreamProxyControlRoutes(t *testing.T) {
 func TestUpstreamProxyConfigSharing(t *testing.T) {
 	t.Parallel()
 
-	t.Run("should reread the config so two modules keep each other's changes", func(t *testing.T) {
+	t.Run("should share marasi.db so two modules keep each other's changes", func(t *testing.T) {
 		configDir := t.TempDir()
-		first := newUpstreamProxies(configDir, nil, nil)
-		second := newUpstreamProxies(configDir, nil, nil)
+		first := newUpstreamProxies(configDir, nil, nil, nil)
+		second := newUpstreamProxies(configDir, nil, nil, nil)
 		newChromeTestProxy(t, configDir)
 
 		if _, err := first.Add(context.Background(), marasi.UpstreamProxyConfig{Name: "one", URL: "http://127.0.0.1:8080"}); err != nil {
@@ -244,7 +243,7 @@ func TestUpstreamProxyConfigSharing(t *testing.T) {
 	t.Run("should serialize overlapping adds from two modules without losing one", func(t *testing.T) {
 		configDir := t.TempDir()
 		newChromeTestProxy(t, configDir)
-		modules := []*UpstreamProxies{newUpstreamProxies(configDir, nil, nil), newUpstreamProxies(configDir, nil, nil)}
+		modules := []*UpstreamProxies{newUpstreamProxies(configDir, nil, nil, nil), newUpstreamProxies(configDir, nil, nil, nil)}
 		start := make(chan struct{})
 		errs := make(chan error, 8)
 		for i := range 8 {
@@ -269,7 +268,7 @@ func TestUpstreamProxyConfigSharing(t *testing.T) {
 	t.Run("should keep Chrome paths and upstream proxies when both are edited", func(t *testing.T) {
 		configDir := t.TempDir()
 		chrome := NewChrome(newChromeTestProxy(t, configDir), &statusListener{status: ListenerStatus{Status: ListenerInactive}}, nil)
-		proxies := newUpstreamProxies(configDir, nil, nil)
+		proxies := newUpstreamProxies(configDir, nil, nil, nil)
 		if _, err := proxies.Add(context.Background(), marasi.UpstreamProxyConfig{Name: "burp", URL: "http://127.0.0.1:8080"}); err != nil {
 			t.Fatalf("adding upstream proxy: %v", err)
 		}

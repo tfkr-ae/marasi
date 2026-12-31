@@ -13,14 +13,11 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/spf13/viper"
-	"github.com/tfkr-ae/marasi/chrome"
 	"github.com/tfkr-ae/marasi/core"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/extensions"
@@ -76,7 +73,9 @@ func (proxy *Proxy) WithOptions(options ...func(*Proxy) error) error {
 }
 
 // WithConfigDir configures the proxy to use the specified configuration directory.
-// It creates the directory if it doesn't exist and initializes the configuration file using Viper.
+// It creates the directory if it doesn't exist and initializes machine
+// configuration in marasi.db, migrating any existing marasi_config.yaml and
+// update_check.json once.
 //
 // Parameters:
 //   - appConfigDir: Path to the configuration directory
@@ -98,44 +97,13 @@ func WithConfigDir(appConfigDir string) func(*Proxy) error {
 			}
 		}
 		proxy.ConfigDir = appConfigDir
-		viperInstance := viper.New()
-		viperInstance.SetConfigName("marasi_config")
-		viperInstance.SetConfigType("yaml")
-		viperInstance.AddConfigPath(appConfigDir)
-		viperInstance.SetDefault("chrome_dirs", []chrome.PathConfig{})
-		viperInstance.SetDefault("chrome_profiles", []string{})
-		// The file can come to hold upstream proxy credentials, so it is
-		// created owner-only.
-		viperInstance.SetConfigPermissions(configFileMode)
-		err = viperInstance.ReadInConfig()
+		cfg, err := ReadConfig(appConfigDir)
 		if err != nil {
-			if _, ok := err.(viper.ConfigFileNotFoundError); ok {
-				err = viperInstance.SafeWriteConfig()
-				if err != nil {
-					if readErr := viperInstance.ReadInConfig(); readErr != nil {
-						return errors.Join(
-							fmt.Errorf("writing config file: %w", err),
-							fmt.Errorf("reading concurrently created config file: %w", readErr),
-						)
-					}
-				}
-			} else {
-				return fmt.Errorf("reading config file: %w", err)
-			}
-		}
-		if err := viperInstance.Unmarshal(&proxy.Config); err != nil {
-			return fmt.Errorf("unmarshalling config to struct: %w", err)
-		}
-		if err := proxy.Config.validate(); err != nil {
-			return fmt.Errorf("invalid configuration: %w", err)
-		}
-		if err := restrictConfigWithCredentials(filepath.Join(appConfigDir, "marasi_config.yaml"), proxy.Config.UpstreamProxies); err != nil {
 			return err
 		}
-		proxy.Config.viper = viperInstance
-
-		proxy.Config.DesktopOS = runtime.GOOS
-		proxy.Config.ConfigDir = appConfigDir
+		cfg.DesktopOS = runtime.GOOS
+		cfg.ConfigDir = appConfigDir
+		proxy.Config = cfg
 		return nil
 	}
 }

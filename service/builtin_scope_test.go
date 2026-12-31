@@ -57,6 +57,9 @@ func skipBuiltinScopeRules(t *testing.T, configDir string) {
 	if _, ok := builtinConfigDirs.Load(configDir); ok {
 		return
 	}
+	if _, err := os.Stat(filepath.Join(configDir, "marasi.db")); err == nil {
+		return
+	}
 	path := filepath.Join(configDir, "marasi_config.yaml")
 	if _, err := os.Stat(path); err == nil {
 		return

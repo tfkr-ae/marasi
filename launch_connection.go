@@ -407,8 +407,8 @@ func (proxy *Proxy) launchCancelConnReason(id uuid.UUID) domain.LaunchConnection
 // verifies protocol compatibility, and borrows the connection exclusively for
 // one launch. It pauses the idle watcher before returning.
 func (proxy *Proxy) acquireLaunchConnection(id uuid.UUID, expectedProtocol domain.LaunchConnectionProtocol) (*launchConnection, error) {
-	// Resolve route before taking launchConnMu so edits to marasi_config.yaml
-	// retire old-route connections before a launch can borrow one.
+	// Resolve route before taking launchConnMu so edits to upstream proxies in
+	// marasi.db retire old-route connections before a launch can borrow one.
 	proxy.resolveRoute()
 
 	proxy.launchConnMu.Lock()

@@ -7,8 +7,6 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -289,6 +287,8 @@ func TestExtensionValidateRoute(t *testing.T) {
 
 	t.Run("should validate JSON files map without mutating project or localstore state", func(t *testing.T) {
 		beforeExt := requestControlAPI(server, http.MethodGet, "/rigs", "")
+		beforeLib := requestControlAPI(server, http.MethodGet, "/rigs/library", "")
+		beforeTrust := requestControlAPI(server, http.MethodGet, "/rigs/trust", "")
 		bodyBytes, err := json.Marshal(map[string]any{"files": validFiles})
 		if err != nil {
 			t.Fatal(err)
@@ -302,14 +302,20 @@ func TestExtensionValidateRoute(t *testing.T) {
 
 		assertValidResult(t, rec)
 
-		// Zero state mutation: extension list unchanged and marasi.db not created.
+		// Zero state mutation: project rigs, library, and trust registry unchanged.
 		afterExt := requestControlAPI(server, http.MethodGet, "/rigs", "")
 		if beforeExt.Body.String() != afterExt.Body.String() {
-			t.Fatalf("\nwanted:\nzero state mutation on /extensions\nbefore:\n%s\nafter:\n%s", beforeExt.Body.String(), afterExt.Body.String())
+			t.Fatalf("\nwanted:\nzero state mutation on /rigs\nbefore:\n%s\nafter:\n%s", beforeExt.Body.String(), afterExt.Body.String())
 		}
-		if _, err := os.Stat(filepath.Join(configDir, "marasi.db")); !os.IsNotExist(err) {
-			t.Fatalf("\nwanted:\nmarasi.db not created by validate\ngot:\nstat err=%v", err)
+		afterLib := requestControlAPI(server, http.MethodGet, "/rigs/library", "")
+		if beforeLib.Body.String() != afterLib.Body.String() {
+			t.Fatalf("\nwanted:\nzero state mutation on /rigs/library\nbefore:\n%s\nafter:\n%s", beforeLib.Body.String(), afterLib.Body.String())
 		}
+		afterTrust := requestControlAPI(server, http.MethodGet, "/rigs/trust", "")
+		if beforeTrust.Body.String() != afterTrust.Body.String() {
+			t.Fatalf("\nwanted:\nzero state mutation on /rigs/trust\nbefore:\n%s\nafter:\n%s", beforeTrust.Body.String(), afterTrust.Body.String())
+		}
+		_ = configDir
 	})
 
 	t.Run("should validate raw .marasi-rig zip upload", func(t *testing.T) {

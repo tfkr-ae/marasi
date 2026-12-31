@@ -105,14 +105,10 @@ func NewServer(proxy *marasi.Proxy, listener ListenerLifecycle, projects *Projec
 			}
 		}
 	}
-	chrome := NewChrome(proxy, listener, chromeLog)
-	chrome.events = events
 	var configDir string
 	if proxy != nil {
 		configDir = proxy.ConfigDir
 	}
-	upstreamProxies := newUpstreamProxies(configDir, events, proxy)
-	machineSettings := newMachineSettings(configDir, proxy, events)
 	var (
 		localStore     *localStoreHandle
 		ownsLocalStore bool
@@ -122,7 +118,15 @@ func NewServer(proxy *marasi.Proxy, listener ListenerLifecycle, projects *Projec
 	} else {
 		localStore = newLocalStoreHandle(configDir)
 		ownsLocalStore = true
+		if proxy != nil && strings.TrimSpace(configDir) != "" {
+			proxy.SetLocalStoreProvider(localStore.get)
+		}
 	}
+	chrome := NewChrome(proxy, listener, chromeLog)
+	chrome.events = events
+	chrome.localStore = localStore
+	upstreamProxies := newUpstreamProxies(configDir, localStore, events, proxy)
+	machineSettings := newMachineSettings(configDir, localStore, proxy, events)
 	server := &Server{
 		mux:               mux,
 		events:            events,
@@ -659,7 +663,12 @@ func (s *Server) serveStatus(w http.ResponseWriter, r *http.Request) {
 // serving and before updates.Run.
 func (s *Server) SetUpdates(updates *Updates) {
 	s.updates = updates
-	updates.onCheck = s.announceAvailable
+	if updates != nil {
+		if updates.localStore == nil && s.localStore != nil && updates.configDir != "" && updates.configDir == s.localStore.configDir {
+			updates.localStore = s.localStore
+		}
+		updates.onCheck = s.announceAvailable
+	}
 }
 
 // ServeHTTP serves the instance control API.

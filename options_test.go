@@ -295,52 +295,62 @@ func TestConfigFilePermissions(t *testing.T) {
 		}
 		return configDir
 	}
-	mode := func(t *testing.T, configDir string) os.FileMode {
+	fileMode := func(t *testing.T, path string) os.FileMode {
 		t.Helper()
-		info, err := os.Stat(filepath.Join(configDir, "marasi_config.yaml"))
+		info, err := os.Stat(path)
 		if err != nil {
-			t.Fatalf("reading config mode: %v", err)
+			t.Fatalf("reading permissions for %s: %v", path, err)
 		}
 		return info.Mode().Perm()
 	}
 
-	t.Run("should create marasi_config.yaml readable by its owner only", func(t *testing.T) {
+	t.Run("should create marasi.db readable by its owner only without creating marasi_config.yaml", func(t *testing.T) {
 		configDir := t.TempDir()
 		if _, err := New(WithConfigDir(configDir)); err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
-		if got := mode(t, configDir); got != 0600 {
+		if got := fileMode(t, filepath.Join(configDir, "marasi.db")); got != 0600 {
 			t.Fatalf("\nwanted:\n%v\ngot:\n%v", os.FileMode(0600), got)
+		}
+		if _, err := os.Stat(filepath.Join(configDir, "marasi_config.yaml")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("\nwanted:\nno marasi_config.yaml\ngot:\n%v", err)
 		}
 	})
 
-	t.Run("should tighten a config holding upstream proxy credentials to owner-only when the proxy loads it", func(t *testing.T) {
+	t.Run("should migrate a legacy config holding upstream proxy credentials into 0600 marasi.db and 0600 backup", func(t *testing.T) {
 		configDir := write(t, withCredentials, 0644)
-		if _, err := New(WithConfigDir(configDir)); err != nil {
+		proxy, err := New(WithConfigDir(configDir))
+		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
-		if got := mode(t, configDir); got != 0600 {
+		if len(proxy.Config.UpstreamProxies) != 1 || proxy.Config.UpstreamProxies[0].Name != "corp" {
+			t.Fatalf("\nwanted:\nmigrated corp upstream proxy\ngot:\n%+v", proxy.Config.UpstreamProxies)
+		}
+		if got := fileMode(t, filepath.Join(configDir, "marasi.db")); got != 0600 {
 			t.Fatalf("\nwanted:\n%v\ngot:\n%v", os.FileMode(0600), got)
+		}
+		if got := fileMode(t, filepath.Join(configDir, "marasi_config.yaml.bak")); got != 0600 {
+			t.Fatalf("\nwanted:\n%v\ngot:\n%v", os.FileMode(0600), got)
+		}
+		if _, err := os.Stat(filepath.Join(configDir, "marasi_config.yaml")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("\nwanted:\nlegacy marasi_config.yaml renamed to backup\ngot:\n%v", err)
 		}
 	})
 
-	t.Run("should tighten a config holding upstream proxy credentials to owner-only when it is read again", func(t *testing.T) {
+	t.Run("should migrate a legacy config holding upstream proxy credentials when ReadConfig loads it", func(t *testing.T) {
 		configDir := write(t, withCredentials, 0640)
-		if _, err := ReadConfig(configDir); err != nil {
+		cfg, err := ReadConfig(configDir)
+		if err != nil {
 			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
 		}
-		if got := mode(t, configDir); got != 0600 {
+		if len(cfg.UpstreamProxies) != 1 || cfg.UpstreamProxies[0].Name != "corp" {
+			t.Fatalf("\nwanted:\nmigrated corp upstream proxy\ngot:\n%+v", cfg.UpstreamProxies)
+		}
+		if got := fileMode(t, filepath.Join(configDir, "marasi.db")); got != 0600 {
 			t.Fatalf("\nwanted:\n%v\ngot:\n%v", os.FileMode(0600), got)
 		}
-	})
-
-	t.Run("should leave the mode of a config without credentials alone", func(t *testing.T) {
-		configDir := write(t, "upstream_proxies:\n  - name: corp\n    url: http://127.0.0.1:8080\n", 0644)
-		if _, err := ReadConfig(configDir); err != nil {
-			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
-		}
-		if got := mode(t, configDir); got != 0644 {
-			t.Fatalf("\nwanted:\n%v\ngot:\n%v", os.FileMode(0644), got)
+		if got := fileMode(t, filepath.Join(configDir, "marasi_config.yaml.bak")); got != 0600 {
+			t.Fatalf("\nwanted:\n%v\ngot:\n%v", os.FileMode(0600), got)
 		}
 	})
 }

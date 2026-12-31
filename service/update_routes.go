@@ -181,6 +181,19 @@ var _ = declareTool(routeTool[updateChannelInput, updateBody](toolSpec{
 		`It never offers an older build, so after a switch from nightly to release the nightly stays until a newer release; update_reinstall goes back at once. Read the current channel with update.`,
 }))
 
+type updateAutoCheckInput struct {
+	AutoCheck bool `json:"auto_check" jsonschema:"true enables automatic update checks on start and every 6 hours; false disables them"`
+}
+
+var _ = declareTool(routeTool[updateAutoCheckInput, updateBody](toolSpec{
+	name:           "update_auto_check",
+	route:          "PUT /update/auto-check",
+	effect:         toolDestroys,
+	noProjectToken: updateMachineOnly,
+	description: `Turn automatic update checks on or off for every instance on the same config directory. ` +
+		`When on, instances check GitHub on start and every 6 hours; when off, only explicit update_check calls contact GitHub. Returns the updated status.`,
+}))
+
 // addUpdateRoutes registers the update routes. They do not touch the open
 // project, so they are not admitted and a project switch does not block
 // them.
@@ -190,6 +203,7 @@ func addUpdateRoutes(mux *http.ServeMux, s *Server) {
 	mux.HandleFunc("POST /update/install", s.serveUpdateInstall)
 	mux.HandleFunc("DELETE /update/install", s.serveUpdateCancel)
 	mux.HandleFunc("PUT /update/channel", s.serveUpdateChannel)
+	mux.HandleFunc("PUT /update/auto-check", s.serveUpdateAutoCheck)
 	mux.HandleFunc("POST /update/reinstall", s.serveUpdateReinstall)
 }
 
@@ -353,6 +367,23 @@ func (s *Server) serveUpdateChannel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	status, err := s.updates.SetChannel(r.Context(), channel)
+	if err != nil {
+		writeUpdateFailure(w, r, err)
+		return
+	}
+	writeJSON(w, r, http.StatusOK, s.updateBody(status))
+}
+
+func (s *Server) serveUpdateAutoCheck(w http.ResponseWriter, r *http.Request) {
+	if !s.updatesReady(w, r) {
+		return
+	}
+	enabled, err := decodeUpdateAutoCheck(r)
+	if err != nil {
+		writeUpdateError(w, r, http.StatusBadRequest, "invalid_update_request", `the body must be {"auto_check": true or false}`)
+		return
+	}
+	status, err := s.updates.SetAutoCheck(r.Context(), enabled)
 	if err != nil {
 		writeUpdateFailure(w, r, err)
 		return
@@ -631,6 +662,19 @@ func decodeUpdateChannel(r *http.Request) (string, error) {
 		return "", errInvalidUpdateRequest
 	}
 	return *channel, nil
+}
+
+// decodeUpdateAutoCheck reads {"auto_check": bool}.
+func decodeUpdateAutoCheck(r *http.Request) (bool, error) {
+	fields, err := decodeBodyFields(r)
+	if err != nil || len(fields) != 1 {
+		return false, errInvalidUpdateRequest
+	}
+	var enabled *bool
+	if raw, ok := fields["auto_check"]; !ok || json.Unmarshal(raw, &enabled) != nil || enabled == nil {
+		return false, errInvalidUpdateRequest
+	}
+	return *enabled, nil
 }
 
 // decodeReinstall reads {"confirm": bool}. An empty body or {} is no

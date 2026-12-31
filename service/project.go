@@ -130,6 +130,7 @@ type ProjectLifecycle struct {
 // code runs, so an embedder's hooks are in place for top-level code and startup.
 func NewProjectLifecycle(proxy *marasi.Proxy, configDir string, wordlists wordlist.Provider, logger *slog.Logger, extensionOptions ...func(*extensions.Runtime) error) *ProjectLifecycle {
 	executionContext, cancelExecution := context.WithCancel(context.Background())
+	localStore := newLocalStoreHandle(configDir)
 	lifecycle := &ProjectLifecycle{
 		executionContext: executionContext,
 		cancelExecution:  cancelExecution,
@@ -140,14 +141,17 @@ func NewProjectLifecycle(proxy *marasi.Proxy, configDir string, wordlists wordli
 		extensionOptions: extensionOptions,
 		lock:             acquireProjectOwnership,
 		gate:             newProjectGate(),
-		globalScope:      newGlobalScope(configDir),
-		localStore:       newLocalStoreHandle(configDir),
+		globalScope:      newGlobalScope(configDir, localStore),
+		localStore:       localStore,
 	}
 	lifecycle.prepare = lifecycle.prepareProject
 	lifecycle.jobBatch = runJobBatch
 	lifecycle.jobProgressInterval = jobProgressInterval
 	lifecycle.waitReportDelay = waitReportDelay
 	lifecycle.flushOpenProject = proxy.CloseLiveTrafficAndFlush
+	if proxy != nil && strings.TrimSpace(configDir) != "" {
+		proxy.SetLocalStoreProvider(localStore.get)
+	}
 	_ = proxy.WithOptions(marasi.WithWorkAdmission(lifecycle.gate.admit))
 	return lifecycle
 }

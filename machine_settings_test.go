@@ -161,15 +161,15 @@ func TestConfig_UpdateMachineSettings(t *testing.T) {
 		}
 	})
 
-	t.Run("should refuse negative values without modifying marasi_config.yaml", func(t *testing.T) {
+	t.Run("should refuse negative values without modifying marasi.db", func(t *testing.T) {
 		dir := t.TempDir()
 		if _, err := New(WithConfigDir(dir)); err != nil {
 			t.Fatalf("\nwanted:\nproxy initialized\ngot:\n%v", err)
 		}
-		configPath := filepath.Join(dir, "marasi_config.yaml")
-		before, err := os.ReadFile(configPath)
+		dbPath := filepath.Join(dir, "marasi.db")
+		before, err := os.ReadFile(dbPath)
 		if err != nil {
-			t.Fatalf("\nwanted:\nconfig file read\ngot:\n%v", err)
+			t.Fatalf("\nwanted:\nmarasi.db read\ngot:\n%v", err)
 		}
 
 		cfg, err := ReadConfig(dir)
@@ -185,12 +185,12 @@ func TestConfig_UpdateMachineSettings(t *testing.T) {
 		if !errors.Is(err, ErrInvalidMachineSettings) {
 			t.Fatalf("\nwanted:\nErrInvalidMachineSettings\ngot:\n%v", err)
 		}
-		after, err := os.ReadFile(configPath)
+		after, err := os.ReadFile(dbPath)
 		if err != nil {
-			t.Fatalf("\nwanted:\nconfig file read\ngot:\n%v", err)
+			t.Fatalf("\nwanted:\nmarasi.db read\ngot:\n%v", err)
 		}
 		if string(after) != string(before) {
-			t.Fatalf("\nwanted:\nmarasi_config.yaml unchanged\ngot:\n%s", string(after))
+			t.Fatal("\nwanted:\nmarasi.db unchanged\ngot:\nchanged bytes")
 		}
 	})
 }

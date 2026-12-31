@@ -45,7 +45,7 @@ func init() {
 var upstreamCmd = &cobra.Command{
 	Use:   "upstream",
 	Short: "Manage this machine's upstream proxies",
-	Long: `Manage this machine's list of named upstream proxies in marasi_config.yaml.
+	Long: `Manage this machine's list of named upstream proxies in marasi.db.
 Output never shows credentials or CA certificates.`,
 }
 
