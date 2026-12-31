@@ -42,8 +42,8 @@ func TestMCPWebSocketTools(t *testing.T) {
 	t.Run("should get the open connection by its id and by its pair's id", func(t *testing.T) {
 		byID := mcpCall[webSocketConnectionResponse](t, client, "websocket_get", map[string]any{"connection_id": opened.ID})
 		byPair := mcpCall[webSocketConnectionResponse](t, client, "traffic_websocket", map[string]any{"request_id": opened.RequestID})
-		if byID.ID != opened.ID || byPair.ID != opened.ID || byID.State != "open" || byID.ClosedAt != nil || byID.Deflate == nil {
-			t.Fatalf("\nwanted:\n%s twice, open, with deflate\ngot:\n%+v\n%+v", opened.ID, byID, byPair)
+		if byID.ID != opened.ID || byPair.ID != opened.ID || byID.State != "open" || byID.ClosedAt != nil || byID.Deflate == nil || byID.MessageCount != 0 {
+			t.Fatalf("\nwanted:\n%s twice, open, with deflate and message_count 0\ngot:\n%+v\n%+v", opened.ID, byID, byPair)
 		}
 	})
 
@@ -93,6 +93,54 @@ func TestMCPWebSocketTools(t *testing.T) {
 		for _, query := range []string{`direction = "client" AND opcode = "text"`, `payload:"token" AND length > 100`, `regex(payload, "id=\\d+")`} {
 			client.call(t, "websocket_messages", map[string]any{"connection_id": opened.ID, "q": query})
 		}
+	})
+
+	t.Run("should support payload_prefix on websocket_messages, read one message in full, and report message_count", func(t *testing.T) {
+		conn := mcpCall[webSocketConnectionResponse](t, client, "websocket_get", map[string]any{"connection_id": opened.ID})
+		if conn.MessageCount != 2 {
+			t.Fatalf("\nwanted:\nmessage_count 2\ngot:\n%d", conn.MessageCount)
+		}
+		prefixed := mcpCall[webSocketMessageList](t, client, "websocket_messages", map[string]any{"connection_id": opened.ID, "payload_prefix": 5})
+		if len(prefixed.Items) != 2 {
+			t.Fatalf("\nwanted:\n2 prefixed messages\ngot:\n%+v", prefixed)
+		}
+		firstItem := prefixed.Items[0]
+		if string(firstItem.Payload) != "secon" || firstItem.PayloadSize == nil || *firstItem.PayloadSize != int64(len("second message")) || firstItem.PayloadTruncated == nil || !*firstItem.PayloadTruncated {
+			t.Fatalf("\nwanted:\n5-byte prefix of second message with size and truncated=true\ngot:\n%+v", firstItem)
+		}
+		zeroPrefixed := mcpCall[webSocketMessageList](t, client, "websocket_messages", map[string]any{"connection_id": opened.ID, "payload_prefix": 0})
+		if len(zeroPrefixed.Items) != 2 || len(zeroPrefixed.Items[0].Payload) != 0 || zeroPrefixed.Items[0].PayloadSize == nil || *zeroPrefixed.Items[0].PayloadSize != int64(len("second message")) || zeroPrefixed.Items[0].PayloadTruncated == nil || !*zeroPrefixed.Items[0].PayloadTruncated {
+			t.Fatalf("\nwanted:\n0-byte prefix with size and truncated=true\ngot:\n%+v", zeroPrefixed.Items)
+		}
+		full := mcpCall[webSocketMessageResponse](t, client, "websocket_message", map[string]any{"connection_id": opened.ID, "id": ids[1]})
+		if full.ID != ids[1] || full.ConnectionID != opened.ID || full.RequestID != opened.RequestID || string(full.Payload) != "second message" || full.PayloadSize != nil || full.PayloadTruncated != nil {
+			t.Fatalf("\nwanted:\nfull second message without prefix fields\ngot:\n%+v", full)
+		}
+		// Another connection cannot read this message id.
+		otherConn, otherReq := upgradeWebSocketThroughProxy(t, proxyAddress, originURL)
+		t.Cleanup(func() { otherConn.Close() })
+		otherUpgrade, err := http.ReadResponse(bufio.NewReader(otherConn), otherReq)
+		if err != nil {
+			t.Fatalf("reading second upgrade: %v", err)
+		}
+		otherUpgrade.Body.Close()
+		var otherID uuid.UUID
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			list := mcpCall[webSocketConnectionList](t, client, "websocket_list", map[string]any{"limit": 2})
+			if len(list.Items) == 2 && list.Items[0].ID != opened.ID {
+				otherID = list.Items[0].ID
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("\nwanted:\nsecond stored connection\ngot:\ntimeout")
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		client.refuse(t, "websocket_message", map[string]any{"connection_id": otherID, "id": ids[1]}, "not_found")
+		client.refuse(t, "websocket_message", map[string]any{"connection_id": opened.ID, "id": uuid.New()}, "not_found")
+		client.refuse(t, "websocket_message", map[string]any{"connection_id": opened.ID, "id": ids[1], "project_token": "stale.0"}, "project_changed")
+		client.refuse(t, "websocket_messages", map[string]any{"connection_id": opened.ID, "payload_prefix": -1}, "bad_request")
 	})
 
 	t.Run("should refuse bad reads and changes", func(t *testing.T) {

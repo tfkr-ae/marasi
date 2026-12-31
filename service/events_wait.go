@@ -192,7 +192,7 @@ func (b *eventBroadcaster) waitOnce(ctx context.Context, result *eventsWaitResul
 		return false, nil
 	}
 	add := func(event serviceEvent) {
-		waited := waitedEvent{Event: event.name, Data: event.data}
+		waited := waitedEvent{Event: event.name, Data: event.bytes(nil)}
 		if event.seq != 0 {
 			waited.ID = b.formatID(event.seq)
 			result.After = waited.ID

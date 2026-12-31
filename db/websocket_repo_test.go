@@ -1,6 +1,8 @@
 package db
 
 import (
+	"bytes"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -593,6 +595,181 @@ func TestWebSocketRepo_GetMessagesByRequestID(t *testing.T) {
 		}
 		if strings.Contains(plan, "USE TEMP B-TREE FOR ORDER BY") {
 			t.Fatalf("expected QueryMessages plan to avoid temp B-tree sort, got:\n%s", plan)
+		}
+	})
+}
+
+func TestWebSocketRepo_GetMessage(t *testing.T) {
+	t.Parallel()
+
+	t.Run("should return one stored message in full with its request id", func(t *testing.T) {
+		repo := setupTestDB(t)
+		reqID := testRequest(t, repo, map[string]any{})
+		connID := uuid.Must(uuid.NewV7())
+		msgID := uuid.Must(uuid.NewV7())
+		insertTestConnection(t, repo, connID, reqID)
+
+		want := &domain.WebSocketMessage{
+			ID:           msgID,
+			ConnectionID: connID,
+			RequestID:    reqID,
+			Direction:    "server",
+			Opcode:       2,
+			FrameCount:   2,
+			Compressed:   true,
+			Payload:      bytes.Repeat([]byte{0xde, 0xad}, 1024),
+			IsBinary:     true,
+			CreatedAt:    time.Now().UTC().Truncate(time.Millisecond),
+			Metadata:     map[string]any{"tag": "full"},
+		}
+		if err := repo.InsertMessage(want); err != nil {
+			t.Fatalf("inserting message: %v", err)
+		}
+
+		got, err := repo.GetMessage(msgID)
+		if err != nil {
+			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
+		}
+		if !reflect.DeepEqual(want, got) {
+			t.Fatalf("\nwanted:\n%+v\ngot:\n%+v", want, got)
+		}
+	})
+
+	t.Run("should return ErrWebSocketMessageNotFound for an unknown id", func(t *testing.T) {
+		repo := setupTestDB(t)
+		_, err := repo.GetMessage(uuid.Must(uuid.NewV7()))
+		if !errors.Is(err, domain.ErrWebSocketMessageNotFound) {
+			t.Fatalf("\nwanted:\n%v\ngot:\n%v", domain.ErrWebSocketMessageNotFound, err)
+		}
+	})
+}
+
+func TestWebSocketRepo_QueryMessagesPayloadPrefixAndMessageCount(t *testing.T) {
+	t.Parallel()
+
+	repo := setupTestDB(t)
+	req1 := testRequest(t, repo, map[string]any{})
+	req2 := testRequest(t, repo, map[string]any{})
+	conn1 := uuid.Must(uuid.NewV7())
+	conn2 := uuid.Must(uuid.NewV7())
+	insertTestConnection(t, repo, conn1, req1)
+	insertTestConnection(t, repo, conn2, req2)
+
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	insert := func(connID uuid.UUID, payload []byte, offset time.Duration) uuid.UUID {
+		time.Sleep(2 * time.Millisecond)
+		id := uuid.Must(uuid.NewV7())
+		if err := repo.InsertMessage(&domain.WebSocketMessage{
+			ID:           id,
+			ConnectionID: connID,
+			Direction:    "client",
+			Opcode:       1,
+			FrameCount:   1,
+			Payload:      payload,
+			CreatedAt:    now.Add(offset),
+			Metadata:     map[string]any{},
+		}); err != nil {
+			t.Fatalf("inserting message: %v", err)
+		}
+		return id
+	}
+
+	emptyID := insert(conn1, nil, time.Second)
+	exactID := insert(conn1, []byte("12345"), 2*time.Second)
+	longID := insert(conn1, []byte("0123456789abcdef"), 3*time.Second)
+	insert(conn2, []byte("other"), 4*time.Second)
+
+	t.Run("should report message_count on get, get by request, and list", func(t *testing.T) {
+		got1, err := repo.GetConnection(conn1)
+		if err != nil || got1.MessageCount != 3 {
+			t.Fatalf("\nwanted:\nmessage_count 3\ngot:\n%+v %v", got1, err)
+		}
+		got1ByReq, err := repo.GetConnectionByRequestID(req1)
+		if err != nil || got1ByReq.MessageCount != 3 {
+			t.Fatalf("\nwanted:\nmessage_count 3\ngot:\n%+v %v", got1ByReq, err)
+		}
+		listed, _, err := repo.ListConnections(nil, 10)
+		if err != nil || len(listed) != 2 {
+			t.Fatalf("\nwanted:\n2 connections\ngot:\n%+v %v", listed, err)
+		}
+		// Newest first: conn2 (1 message), then conn1 (3 messages).
+		if listed[0].ID != conn2 || listed[0].MessageCount != 1 || listed[1].ID != conn1 || listed[1].MessageCount != 3 {
+			t.Fatalf("\nwanted:\nconn2=1, conn1=3\ngot:\n%s=%d, %s=%d", listed[0].ID, listed[0].MessageCount, listed[1].ID, listed[1].MessageCount)
+		}
+	})
+
+	t.Run("should keep full payloads and nil prefix metadata when PayloadPrefix is nil", func(t *testing.T) {
+		page, err := repo.QueryMessages(conn1, domain.WebSocketMessageQuery{Limit: 10})
+		if err != nil || len(page.Items) != 3 {
+			t.Fatalf("\nwanted:\n3 messages\ngot:\n%+v %v", page.Items, err)
+		}
+		if string(page.Items[0].Payload) != "0123456789abcdef" || page.Items[0].PayloadSize != nil || page.Items[0].PayloadTruncated != nil {
+			t.Fatalf("\nwanted:\nfull payload with nil size/truncated\ngot:\n%+v", page.Items[0])
+		}
+	})
+
+	t.Run("should slice payload prefix and report full size and truncation", func(t *testing.T) {
+		prefix := 5
+		page, err := repo.QueryMessages(conn1, domain.WebSocketMessageQuery{Limit: 10, PayloadPrefix: &prefix})
+		if err != nil || len(page.Items) != 3 {
+			t.Fatalf("\nwanted:\n3 messages\ngot:\n%+v %v", page.Items, err)
+		}
+		type wantItem struct {
+			id        uuid.UUID
+			payload   string
+			size      int64
+			truncated bool
+		}
+		wants := []wantItem{
+			{id: longID, payload: "01234", size: 16, truncated: true},
+			{id: exactID, payload: "12345", size: 5, truncated: false},
+			{id: emptyID, payload: "", size: 0, truncated: false},
+		}
+		for i, want := range wants {
+			got := page.Items[i]
+			if got.ID != want.id || string(got.Payload) != want.payload ||
+				got.PayloadSize == nil || *got.PayloadSize != want.size ||
+				got.PayloadTruncated == nil || *got.PayloadTruncated != want.truncated {
+				t.Fatalf("item %d\nwanted:\n%+v\ngot:\nid=%s payload=%q size=%v truncated=%v",
+					i, want, got.ID, string(got.Payload), got.PayloadSize, got.PayloadTruncated)
+			}
+		}
+	})
+
+	t.Run("should support zero payload prefix without returning payload bytes", func(t *testing.T) {
+		prefix := 0
+		page, err := repo.QueryMessages(conn1, domain.WebSocketMessageQuery{Limit: 10, PayloadPrefix: &prefix})
+		if err != nil || len(page.Items) != 3 {
+			t.Fatalf("\nwanted:\n3 messages\ngot:\n%+v %v", page.Items, err)
+		}
+		// longID (16 bytes -> truncated), exactID (5 bytes -> truncated), emptyID (0 bytes -> not truncated).
+		if len(page.Items[0].Payload) != 0 || *page.Items[0].PayloadSize != 16 || !*page.Items[0].PayloadTruncated {
+			t.Fatalf("long item got payload=%q size=%v truncated=%v", page.Items[0].Payload, page.Items[0].PayloadSize, page.Items[0].PayloadTruncated)
+		}
+		if len(page.Items[1].Payload) != 0 || *page.Items[1].PayloadSize != 5 || !*page.Items[1].PayloadTruncated {
+			t.Fatalf("exact item got payload=%q size=%v truncated=%v", page.Items[1].Payload, page.Items[1].PayloadSize, page.Items[1].PayloadTruncated)
+		}
+		if len(page.Items[2].Payload) != 0 || *page.Items[2].PayloadSize != 0 || *page.Items[2].PayloadTruncated {
+			t.Fatalf("empty item got payload=%q size=%v truncated=%v", page.Items[2].Payload, page.Items[2].PayloadSize, page.Items[2].PayloadTruncated)
+		}
+	})
+
+	t.Run("should reject negative payload prefix", func(t *testing.T) {
+		neg := -1
+		if _, err := repo.QueryMessages(conn1, domain.WebSocketMessageQuery{Limit: 10, PayloadPrefix: &neg}); err == nil {
+			t.Fatal("\nwanted:\nerror for negative payload prefix\ngot:\nnil")
+		}
+	})
+
+	t.Run("should preserve idx_ws_msgs_connection_id_id plan for prefix query", func(t *testing.T) {
+		plan := queryPlan(t, repo,
+			`SELECT m.id, m.connection_id, m.direction, m.opcode, m.frame_count, m.compressed, substr(m.payload, 1, ?) AS payload, coalesce(octet_length(m.payload), 0) AS payload_size, m.is_binary, m.created_at, m.metadata
+			 FROM websocket_messages m
+			 WHERE m.connection_id = ?
+			 ORDER BY m.id DESC LIMIT 201`,
+			256, conn1)
+		if !strings.Contains(plan, "idx_ws_msgs_connection_id_id") || strings.Contains(plan, "USE TEMP B-TREE FOR ORDER BY") {
+			t.Fatalf("unexpected query plan:\n%s", plan)
 		}
 	})
 }

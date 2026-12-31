@@ -397,4 +397,28 @@ func TestEventsCommand(t *testing.T) {
 			t.Fatalf("\nwanted:\n: connected\ngot:\n%s", stderr)
 		}
 	})
+
+	t.Run("should pass --websocket-payload-prefix as query parameter and reject invalid values", func(t *testing.T) {
+		configDir := serviceConfigDir(t)
+		sent := startCannedControlAPIHandler(t, configDir, "work", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, ": connected\n\n")
+		})
+		if _, _, err := runMarasi(buildMarasi(t), "--config-dir", configDir, "--instance", "work", "events", "--websocket-payload-prefix", "4096"); err != nil {
+			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
+		}
+		if got := sent.snapshot(); got.Path != "/events" || got.RawQuery != "websocket_payload_prefix=4096" {
+			t.Fatalf("\nwanted:\n/events?websocket_payload_prefix=4096\ngot:\n%s?%s", got.Path, got.RawQuery)
+		}
+		for _, bad := range []string{"-1", "65537", "abc", ""} {
+			configDir := serviceConfigDir(t)
+			sent := startCannedControlAPIHandler(t, configDir, "work", func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprint(w, ": connected\n\n")
+			})
+			if _, _, err := runMarasi(buildMarasi(t), "--config-dir", configDir, "--instance", "work", "events", "--websocket-payload-prefix", bad); err == nil || len(sent.requests()) != 0 {
+				t.Fatalf("bad=%q\nwanted:\nflag error before dialing\ngot:\nerr=%v requests=%+v", bad, err, sent.requests())
+			}
+		}
+	})
 }

@@ -5,8 +5,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"math"
 	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -15,6 +21,10 @@ import (
 	"github.com/tfkr-ae/marasi/domain"
 	marasiws "github.com/tfkr-ae/marasi/websocket"
 )
+
+// webSocketMessageEventPayloadLimit is the largest websocket_payload_prefix a
+// GET /events subscriber can ask for, matching streamMessageEventPayloadLimit.
+const webSocketMessageEventPayloadLimit = 64 << 10
 
 type webSocketConnectionResponse struct {
 	ID          uuid.UUID  `json:"id"`
@@ -30,6 +40,7 @@ type webSocketConnectionResponse struct {
 	// Deflate is null when the connection does not use permessage-deflate.
 	Deflate           *webSocketDeflateResponse `json:"deflate"`
 	RemovedExtensions []string                  `json:"removed_extensions"`
+	MessageCount      int64                     `json:"message_count"`
 }
 
 // webSocketDeflateResponse is the negotiated permessage-deflate configuration (RFC 7692).
@@ -46,17 +57,61 @@ type webSocketConnectionList struct {
 }
 
 type webSocketMessageResponse struct {
-	ID           uuid.UUID      `json:"id"`
-	ConnectionID uuid.UUID      `json:"connection_id"`
-	RequestID    uuid.UUID      `json:"request_id"`
-	Direction    string         `json:"direction"`
-	Opcode       int            `json:"opcode"`
-	FrameCount   int            `json:"frame_count"`
-	Compressed   bool           `json:"compressed"`
-	Payload      []byte         `json:"payload"`
-	IsBinary     bool           `json:"is_binary"`
-	CreatedAt    time.Time      `json:"created_at"`
-	Metadata     map[string]any `json:"metadata"`
+	ID               uuid.UUID      `json:"id"`
+	ConnectionID     uuid.UUID      `json:"connection_id"`
+	RequestID        uuid.UUID      `json:"request_id"`
+	Direction        string         `json:"direction"`
+	Opcode           int            `json:"opcode"`
+	FrameCount       int            `json:"frame_count"`
+	Compressed       bool           `json:"compressed"`
+	Payload          []byte         `json:"payload"`
+	PayloadSize      *int64         `json:"payload_size,omitempty"`
+	PayloadTruncated *bool          `json:"payload_truncated,omitempty"`
+	IsBinary         bool           `json:"is_binary"`
+	CreatedAt        time.Time      `json:"created_at"`
+	Metadata         map[string]any `json:"metadata"`
+}
+
+// webSocketMessageEventData is the immutable websocket.message snapshot kept in
+// the event stream and replay buffer so subscribers that opt into
+// websocket_payload_prefix get a capped prefix without breaking older clients
+// that expect full payloads.
+type webSocketMessageEventData struct {
+	ID               uuid.UUID       `json:"id"`
+	ConnectionID     uuid.UUID       `json:"connection_id"`
+	RequestID        uuid.UUID       `json:"request_id"`
+	Direction        string          `json:"direction"`
+	Opcode           int             `json:"opcode"`
+	FrameCount       int             `json:"frame_count"`
+	Compressed       bool            `json:"compressed"`
+	Payload          []byte          `json:"payload"`
+	PayloadSize      *int64          `json:"payload_size,omitempty"`
+	PayloadTruncated *bool           `json:"payload_truncated,omitempty"`
+	IsBinary         bool            `json:"is_binary"`
+	CreatedAt        time.Time       `json:"created_at"`
+	Metadata         json.RawMessage `json:"metadata"`
+}
+
+func (d *webSocketMessageEventData) marshal(prefix *int) []byte {
+	view := *d
+	if prefix != nil {
+		size := int64(len(view.Payload))
+		truncated := size > int64(*prefix)
+		if truncated {
+			view.Payload = view.Payload[:*prefix]
+		}
+		if view.Payload == nil {
+			view.Payload = []byte{}
+		}
+		view.PayloadSize = &size
+		view.PayloadTruncated = &truncated
+	}
+	data, err := marshalEventJSON(view)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "encoding websocket.message event: %v\n", err)
+		return []byte("{}")
+	}
+	return data
 }
 
 // webSocketProgressResponse announces a message whose frames are still
@@ -88,7 +143,7 @@ var _ = declareTool(routeTool[webSocketListInput, webSocketConnectionList](toolS
 	name:   "websocket_list",
 	route:  "GET /websocket",
 	effect: toolReads,
-	description: `List captured WebSocket connections, newest first, with host, path, state, close code and compression, but no messages; read those with websocket_messages. ` +
+	description: `List captured WebSocket connections, newest first, with host, path, state, close code, compression and message_count, but no messages; read those with websocket_messages. ` +
 		`Only a connection whose state is open can be injected into or closed. ` +
 		`request_id is the traffic pair that opened it. To go from a pair to its connection, call traffic_websocket.`,
 }))
@@ -103,7 +158,7 @@ var _ = declareTool(routeTool[webSocketGetInput, webSocketConnectionResponse](to
 	name:   "websocket_get",
 	route:  "GET /websocket/{connection_id}",
 	effect: toolReads,
-	description: `Read one WebSocket connection: state (open, closed or error), host, path, close code and reason, and negotiated compression. ` +
+	description: `Read one WebSocket connection: state (open, closed or error), host, path, close code and reason, negotiated compression, and message_count. ` +
 		`It takes the connection's id, not the pair's; for a pair, call traffic_websocket.`,
 }))
 
@@ -124,10 +179,11 @@ var _ = declareTool(routeTool[trafficWebSocketInput, webSocketConnectionResponse
 // webSocketMessagesInput is the path and query of
 // GET /websocket/{connection_id}/message.
 type webSocketMessagesInput struct {
-	ConnectionID uuid.UUID  `json:"connection_id" jsonschema:"id of the connection, from websocket_list or traffic_websocket"`
-	Query        string     `json:"q,omitempty" jsonschema:"AIP-160 query over the connection's messages; leave out for all of them"`
-	Limit        int        `json:"limit,omitempty" jsonschema:"messages per page, 1 to 500; default 200"`
-	Cursor       *uuid.UUID `json:"cursor,omitempty" jsonschema:"next_cursor of the page before, for older messages; leave out or null for the newest page"`
+	ConnectionID  uuid.UUID  `json:"connection_id" jsonschema:"id of the connection, from websocket_list or traffic_websocket"`
+	Query         string     `json:"q,omitempty" jsonschema:"AIP-160 query over the connection's messages; leave out for all of them"`
+	Limit         int        `json:"limit,omitempty" jsonschema:"messages per page, 1 to 500; default 200"`
+	Cursor        *uuid.UUID `json:"cursor,omitempty" jsonschema:"next_cursor of the page before, for older messages; leave out or null for the newest page"`
+	PayloadPrefix *int       `json:"payload_prefix,omitempty" jsonschema:"at most this many leading payload bytes per message, 0 or more; leave out for full payloads. When set, each message also includes payload_size and payload_truncated"`
 	optionalProjectToken
 }
 
@@ -141,8 +197,24 @@ var _ = declareTool(routeTool[webSocketMessagesInput, webSocketMessageList](tool
 		`payload:"token" AND length > 100` + "\n" +
 		`regex(payload, "id=\\d+")` + "\n" +
 		`Fields: payload, metadata, direction (client or server), opcode (a number, or text, binary, close, ping, pong), frame_count, length, compressed, is_binary, created_at. Text search needs at least 3 characters. ` +
-		`payload is base64 even for text messages, and is decompressed. ` +
+		`payload is base64 even for text messages, and is decompressed. Pass payload_prefix to cap each payload to a leading byte prefix (returning payload_size and payload_truncated) and read one full message with websocket_message. ` +
 		`metadata.too_large marks a message that was not kept whole, and metadata.dropped one that was not sent. While index.complete is false, text conditions can miss messages.`,
+}))
+
+// webSocketMessageGetInput is the path of
+// GET /websocket/{connection_id}/message/{id}.
+type webSocketMessageGetInput struct {
+	ConnectionID uuid.UUID `json:"connection_id" jsonschema:"id of the connection, from websocket_list or traffic_websocket"`
+	ID           uuid.UUID `json:"id" jsonschema:"id of the message, from websocket_messages"`
+	optionalProjectToken
+}
+
+var _ = declareTool(routeTool[webSocketMessageGetInput, webSocketMessageResponse](toolSpec{
+	name:   "websocket_message",
+	route:  "GET /websocket/{connection_id}/message/{id}",
+	effect: toolReads,
+	description: `Read one stored WebSocket message in full, with its complete base64 payload and metadata. ` +
+		`An id that belongs to another connection is refused with not_found.`,
 }))
 
 // webSocketInjectInput is the path and body of
@@ -306,6 +378,11 @@ func addWebSocketRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 			writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "bad_request"})
 			return
 		}
+		payloadPrefix, err := parseQueryNonNegInt(r, "payload_prefix", math.MaxInt32)
+		if err != nil {
+			writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "bad_request"})
+			return
+		}
 		if proxy.WebSocketRepo == nil {
 			writeJSON(w, r, http.StatusNotFound, map[string]string{"error": "not_found"})
 			return
@@ -316,9 +393,10 @@ func addWebSocketRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 			return
 		}
 		page, err := proxy.WebSocketRepo.QueryMessagesContext(r.Context(), id, domain.WebSocketMessageQuery{
-			Text:   r.URL.Query().Get("q"),
-			Cursor: cursor,
-			Limit:  limit,
+			Text:          r.URL.Query().Get("q"),
+			Cursor:        cursor,
+			Limit:         limit,
+			PayloadPrefix: payloadPrefix,
 		})
 		switch {
 		case r.Context().Err() != nil:
@@ -336,6 +414,31 @@ func addWebSocketRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 			NextCursor: page.NextCursor,
 			Index:      trafficIndex{Complete: page.Complete[domain.JobMessageIndex]},
 		})
+	})
+
+	mux.HandleFunc("GET /websocket/{connection_id}/message/{id}", func(w http.ResponseWriter, r *http.Request) {
+		connectionID, ok := parsePathID(w, r, "connection_id")
+		if !ok {
+			return
+		}
+		id, ok := parsePathID(w, r, "id")
+		if !ok {
+			return
+		}
+		if proxy.WebSocketRepo == nil {
+			writeJSON(w, r, http.StatusNotFound, map[string]string{"error": "not_found"})
+			return
+		}
+		message, err := proxy.WebSocketRepo.GetMessage(id)
+		switch {
+		case errors.Is(err, domain.ErrWebSocketMessageNotFound), err == nil && message.ConnectionID != connectionID:
+			writeJSON(w, r, http.StatusNotFound, map[string]string{"error": "not_found"})
+			return
+		case err != nil:
+			writeJSON(w, r, http.StatusInternalServerError, map[string]string{"error": "internal_server_error"})
+			return
+		}
+		writeJSON(w, r, http.StatusOK, webSocketMessageFromDomain(*message, message.RequestID))
 	})
 
 	mux.HandleFunc("GET /websocket/{connection_id}", func(w http.ResponseWriter, r *http.Request) {
@@ -477,6 +580,36 @@ func decodeWebSocketInject(r *http.Request) (injectRequest, error) {
 	return request, nil
 }
 
+// parseQueryNonNegInt reads an optional non-negative integer query parameter
+// named key in [0, maxVal]. Unrelated query parameters are ignored even when
+// malformed, matching parseNewestFirstPage.
+func parseQueryNonNegInt(r *http.Request, key string, maxVal int) (*int, error) {
+	var fields []string
+	for _, field := range strings.Split(r.URL.RawQuery, "&") {
+		name, _, _ := strings.Cut(field, "=")
+		decoded, err := url.QueryUnescape(name)
+		if err == nil && decoded == key {
+			fields = append(fields, field)
+		}
+	}
+	if len(fields) == 0 {
+		return nil, nil
+	}
+	query, err := url.ParseQuery(strings.Join(fields, "&"))
+	if err != nil {
+		return nil, err
+	}
+	values, present := query[key]
+	if !present || len(values) == 0 {
+		return nil, nil
+	}
+	parsed, err := strconv.Atoi(values[0])
+	if err != nil || parsed < 0 || parsed > maxVal {
+		return nil, errors.New("invalid " + key)
+	}
+	return &parsed, nil
+}
+
 func webSocketMessageFromDomain(message domain.WebSocketMessage, requestID uuid.UUID) webSocketMessageResponse {
 	payload := message.Payload
 	if payload == nil {
@@ -489,8 +622,10 @@ func webSocketMessageFromDomain(message domain.WebSocketMessage, requestID uuid.
 	return webSocketMessageResponse{
 		ID: message.ID, ConnectionID: message.ConnectionID, RequestID: requestID,
 		Direction: message.Direction, Opcode: message.Opcode, FrameCount: message.FrameCount,
-		Compressed: message.Compressed,
-		Payload:    payload, IsBinary: message.IsBinary, CreatedAt: message.CreatedAt, Metadata: metadata,
+		Compressed:  message.Compressed,
+		Payload:     payload,
+		PayloadSize: message.PayloadSize, PayloadTruncated: message.PayloadTruncated,
+		IsBinary: message.IsBinary, CreatedAt: message.CreatedAt, Metadata: metadata,
 	}
 }
 
@@ -507,6 +642,7 @@ func webSocketConnectionFromDomain(connection domain.WebSocketConnection) webSoc
 	return webSocketConnectionResponse{
 		Deflate:           deflate,
 		RemovedExtensions: removed,
+		MessageCount:      connection.MessageCount,
 		ID:                connection.ID,
 		RequestID:         connection.RequestID,
 		State:             connection.State,
@@ -558,8 +694,13 @@ func (s *Server) HandleWebSocketProgress(progress domain.WebSocketMessageProgres
 	return nil
 }
 
-// HandleWebSocketMessage publishes a whole message after it has been resolved for storage.
+// HandleWebSocketMessage publishes a websocket.message event after it has been
+// resolved for storage. Subscribers that connect to GET /events with
+// websocket_payload_prefix=N (0..65536) receive at most N leading payload bytes
+// with payload_size and payload_truncated (fetching the full message via
+// GET /websocket/{connection_id}/message/{id}); subscribers that omit it, such
+// as older marasi-app builds, continue to receive the full payload unchanged.
 func (s *Server) HandleWebSocketMessage(message domain.WebSocketMessage) error {
-	s.events.publish("websocket.message", webSocketMessageFromDomain(message, message.RequestID))
+	s.events.publishWebSocketMessage(webSocketMessageFromDomain(message, message.RequestID))
 	return nil
 }
