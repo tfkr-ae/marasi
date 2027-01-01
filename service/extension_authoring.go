@@ -140,6 +140,7 @@ func addExtensionAuthoringRoutes(mux *http.ServeMux) {
 			ActionResultSchema: domain.ExtensionActionResultSchema(),
 			ReservedEvents: []reservedExtensionEvent{
 				{Name: domain.ExtensionEventNotify, PayloadSchema: domain.ExtensionNotifySchema()},
+				{Name: domain.ExtensionEventBadge, PayloadSchema: domain.ExtensionBadgeSchema()},
 			},
 			LuaAPI: extensions.Reference(),
 		})

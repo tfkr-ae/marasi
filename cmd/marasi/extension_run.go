@@ -33,9 +33,9 @@ test_case need 1 to %d ids of that kind, and project takes none. An
 action with "confirm" set runs only with --yes.
 
 Text output is the action's message, then "open:" with the pair, finding,
-test_case or launchpad id, or the Ledger query, that its result names. --json
-prints everything the route returned. "rig api actions" describes the
-input and the result.
+test_case or launchpad id, the Ledger query, or "interface" (with an
+optional focus value) that its result names. --json prints everything
+the route returned. "rig api actions" describes the input and the result.
 
 Refused with rig_changed (409) if the rig changes between the two
 requests. Other refusals are those of "rig call".`, domain.MaxExtensionActionIDs),
@@ -152,11 +152,18 @@ func writeExtensionActionResult(cmd *cobra.Command, action domain.ExtensionActio
 		b.WriteString(strings.Join(lines, "\n") + "\n")
 	}
 	if open := result.Open; open != nil {
-		target := open.ID
-		if open.Type == domain.ExtensionOpenQuery {
-			target = printableText(open.Query)
+		switch open.Type {
+		case domain.ExtensionOpenQuery:
+			fmt.Fprintf(&b, "open: %s %s\n", open.Type, printableText(open.Query))
+		case domain.ExtensionOpenInterface:
+			if open.Focus != "" {
+				fmt.Fprintf(&b, "open: %s %s\n", open.Type, printableText(open.Focus))
+			} else {
+				fmt.Fprintf(&b, "open: %s\n", open.Type)
+			}
+		default:
+			fmt.Fprintf(&b, "open: %s %s\n", open.Type, open.ID)
 		}
-		fmt.Fprintf(&b, "open: %s %s\n", open.Type, target)
 	}
 	_, err := io.WriteString(cmd.OutOrStdout(), b.String())
 	return err

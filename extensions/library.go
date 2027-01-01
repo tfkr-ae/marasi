@@ -61,7 +61,7 @@ func registerMarasiLibrary(extension *Runtime, proxy ProxyService) {
 			lua.SetMetaTableNamed(l, "launchpad")
 			return 1
 		}},
-		{Name: "emit", Signature: "(event: string, payload?: any)", Summary: "Emits a live-only rig event with an optional JSON-compatible payload (capped at 64 KiB encoded). The event name notify is reserved for notifications and raises an error without a message; see marasi rig api notify.", VM: VMBoth, Effect: EffectEmit, Function: func(l *lua.State) int {
+		{Name: "emit", Signature: "(event: string, payload?: any)", Summary: "Emits a live-only rig event with an optional JSON-compatible payload (capped at 64 KiB encoded). The event names notify and badge are reserved and validate their payloads; see marasi rig api events.", VM: VMBoth, Effect: EffectEmit, Function: func(l *lua.State) int {
 			base := 1
 			if isMarasiSelf(l, 1) {
 				base = 2
@@ -89,13 +89,27 @@ func registerMarasiLibrary(extension *Runtime, proxy ProxyService) {
 				lua.ArgumentError(l, base+1, fmt.Sprintf("payload exceeds maximum size of %d bytes", MaxExtensionEmitBytes))
 				return 0
 			}
-			if eventName == domain.ExtensionEventNotify {
+			switch eventName {
+			case domain.ExtensionEventNotify:
 				notification := domain.ParseExtensionActionResult(encoded)
 				if notification.Message == "" {
 					lua.ArgumentError(l, base+1, "notify needs a message")
 					return 0
 				}
 				payload = notification
+			case domain.ExtensionEventBadge:
+				badgeRaw := encoded
+				// An empty Lua table {} converts to JSON [] via luaToJSONValue;
+				// treat it as an empty badge object {} so marasi:emit("badge", {}) clears.
+				if !l.IsNoneOrNil(base+1) && l.IsTable(base+1) && bytes.Equal(encoded, []byte("[]")) {
+					badgeRaw = []byte("{}")
+				}
+				badge, err := domain.ParseExtensionBadge(badgeRaw)
+				if err != nil {
+					lua.ArgumentError(l, base+1, err.Error())
+					return 0
+				}
+				payload = badge
 			}
 			if onEmit := extension.emitHandler(); onEmit != nil {
 				if err := onEmit(eventName, payload); err != nil {

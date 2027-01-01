@@ -153,15 +153,16 @@ func TestExtensionAPICommand(t *testing.T) {
 		}
 	})
 
-	t.Run("should describe actions and the notify event", func(t *testing.T) {
+	t.Run("should describe actions and reserved events", func(t *testing.T) {
 		for _, test := range []struct {
 			args []string
 			want []string
 		}{
-			{nil, []string{"\nACTIONS\n", "\nEVENTS\n  notify"}},
-			{[]string{"actions"}, []string{"input: {type:", "result: {message?: string, open?: open}", "open: {type:", "1000", `"launchpad"`}},
-			{[]string{"events"}, []string{"notify", "message: string"}},
+			{nil, []string{"\nACTIONS\n", "\nEVENTS\n  notify", "\n  badge("}},
+			{[]string{"actions"}, []string{"input: {type:", "result: {message?: string, open?: open}", "open: {type:", "1000", `"launchpad"`, `{type: "interface", focus?: string}`}},
+			{[]string{"events"}, []string{"notify", "message: string", "badge", `count?: integer`, `"warning"`, `"error"`}},
 			{[]string{"notify"}, []string{"message: string", "vm: both", "effect: emit"}},
+			{[]string{"badge"}, []string{"count?: integer", "dot?: boolean", `"neutral"|"warning"|"error"`, "vm: both", "effect: emit"}},
 		} {
 			stdout, _, err := run(test.args...)
 			if err != nil {
