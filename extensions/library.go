@@ -2,12 +2,14 @@ package extensions
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/url"
 	"slices"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/Shopify/go-lua"
 	"github.com/google/uuid"
@@ -104,6 +106,60 @@ func registerMarasiLibrary(extension *Runtime, proxy ProxyService) {
 				}
 			}
 			return 0
+		}},
+		{Name: "dispatch", Signature: "(route_name: string, payload?: any) -> boolean", Summary: "Asynchronously dispatches a JSON-compatible payload (capped at 256 KiB encoded, defaults to {}) from hooks.lua (or its send_async callbacks) to a named route in routes.lua without blocking proxied traffic. Uses a bounded per-rig queue (64 items); returns true if queued, or false and logs a warning on overflow (drop-newest).", VM: VMHooks, Effect: EffectEmit, Function: func(l *lua.State) int {
+			base := 1
+			if isMarasiSelf(l, 1) {
+				base = 2
+			}
+			routeName := lua.CheckString(l, base)
+			if routeName == "" {
+				lua.ArgumentError(l, base, "route name must not be empty")
+				return 0
+			}
+			vm := vmFromLua(l)
+			if vm == nil || vm.gen == nil || vm.gen.routesVM == nil {
+				lua.ArgumentError(l, base, fmt.Sprintf("unknown route %q", routeName))
+				return 0
+			}
+			if _, ok := vm.gen.routesMeta[routeName]; !ok {
+				lua.ArgumentError(l, base, fmt.Sprintf("unknown route %q", routeName))
+				return 0
+			}
+			var payload any = map[string]any{}
+			if !l.IsNoneOrNil(base + 1) {
+				val, err := luaToJSONValue(l, base+1, true)
+				if err != nil {
+					lua.ArgumentError(l, base+1, err.Error())
+					return 0
+				}
+				encoded, err := marshalJSONNoEscape(val)
+				if err != nil {
+					lua.ArgumentError(l, base+1, err.Error())
+					return 0
+				}
+				if len(encoded) > MaxExtensionDispatchBytes {
+					lua.ArgumentError(l, base+1, fmt.Sprintf("payload exceeds maximum size of %d bytes", MaxExtensionDispatchBytes))
+					return 0
+				}
+				var decoded any
+				if err := json.Unmarshal(encoded, &decoded); err != nil {
+					lua.ArgumentError(l, base+1, err.Error())
+					return 0
+				}
+				payload = decoded
+			}
+			enqueued, overflow := extension.enqueueDispatch(vm.gen, routeName, payload, extension.currentSenderChain(l))
+			if overflow {
+				extension.RecordLog(ExtensionLog{
+					Time:   time.Now().UTC(),
+					Level:  ExtensionLogLevelWarn,
+					Source: ExtensionLogSourceHook,
+					Text:   fmt.Sprintf("marasi:dispatch(%q) dropped: dispatch queue full (limit %d)", routeName, MaxExtensionDispatchQueueDepth),
+				})
+			}
+			l.PushBoolean(enqueued)
+			return 1
 		}},
 		{Name: "empty_object", Signature: "() -> any", Summary: "Returns a sentinel value that serializes to JSON {} (since an empty Lua table {} serializes to []).", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
 			pushEmptyObjectSentinel(l)
@@ -220,6 +276,12 @@ func registerMarasiLibrary(extension *Runtime, proxy ProxyService) {
 
 	// Wrap the global marasi table in a read-only proxy so Lua cannot
 	// overwrite marasi.id or inject/replace host functions.
+	wrapMarasiReadOnlyProxy(l)
+}
+
+// wrapMarasiReadOnlyProxy wraps the current global `marasi` table in a
+// read-only proxy metatable backed by `marasi_backing_table` in the registry.
+func wrapMarasiReadOnlyProxy(l *lua.State) {
 	l.Global("marasi")
 	backingKey := "marasi_backing_table"
 	l.PushValue(-1)

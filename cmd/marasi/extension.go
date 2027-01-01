@@ -623,6 +623,7 @@ func writeExtensionGet(body []byte, stdout io.Writer) error {
 		Index               *struct {
 			Hooks  []string       `json:"hooks"`
 			Routes map[string]any `json:"routes"`
+			OnLoad bool           `json:"on_load"`
 		} `json:"index"`
 	}
 	if err := json.Unmarshal(body, &detail); err != nil {
@@ -671,6 +672,9 @@ func writeExtensionGet(body []byte, stdout io.Writer) error {
 	if detail.Index != nil {
 		if len(detail.Index.Hooks) > 0 {
 			writeField("hooks", strings.Join(detail.Index.Hooks, ", "))
+		}
+		if detail.Index.OnLoad {
+			writeField("on_load", "true")
 		}
 		if len(detail.Index.Routes) > 0 {
 			names := make([]string, 0, len(detail.Index.Routes))

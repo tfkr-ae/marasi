@@ -9,13 +9,14 @@ import (
 	"github.com/tfkr-ae/marasi/domain"
 )
 
-// hooks documents every canonical hooks.lua export the proxy calls on an
-// enabled packaged extension.
+// hooks documents every canonical hooks.lua export and the optional routes.lua
+// on_load startup lifecycle hook that Marasi calls on an enabled packaged rig.
 var hooks = []Entry{
 	{Name: string(domain.ExtensionHookRequest), Signature: "(request: req)", Summary: "Exported from hooks.lua and called for each in-scope request before it is sent upstream. Read-only inspection and own-pair metadata/highlight annotations require hooks:read; wire mutations, request:drop(), and request:skip() require hooks:write.", VM: VMHooks, Permission: domain.PermissionHooksRead},
 	{Name: string(domain.ExtensionHookResponse), Signature: "(response: res)", Summary: "Exported from hooks.lua and called for each response to an in-scope request before it reaches the client. Read-only inspection and own-pair metadata/highlight annotations require hooks:read; wire mutations, response:drop(), and response:skip() require hooks:write.", VM: VMHooks, Permission: domain.PermissionHooksRead},
 	{Name: string(domain.ExtensionHookWSMessage), Signature: "(message: wsmsg)", Summary: "Exported from hooks.lua and called for each WebSocket message in either direction. Read-only inspection and metadata require hooks:read; wire mutations, message:drop(), and message:skip() require hooks:write.", VM: VMHooks, Permission: domain.PermissionHooksRead},
 	{Name: string(domain.ExtensionHookStreamMessage), Signature: "(message: streammsg)", Summary: "Exported from hooks.lua and called for each stream message of a streamed pair, such as each gRPC message, in either direction before it is forwarded. Read-only inspection and metadata require hooks:read; wire mutations, message:drop(), and message:skip() require hooks:write.", VM: VMHooks, Permission: domain.PermissionHooksRead},
+	{Name: domain.ExtensionLifecycleOnLoad, Signature: "()", Summary: "Optional startup lifecycle hook exported from routes.lua (not externally callable via rig_call). Runs inside the Routes VM with full marasi:documents() and marasi:state() access before traffic hooks activate on project open, rig approve, rig enable, or rig reload (bounded by a 5s startup timeout; errors are logged to rig logs without failing project open).", VM: VMRoutes},
 }
 
 // Effect classifies the side-effect class of a host Lua API function.

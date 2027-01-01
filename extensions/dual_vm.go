@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -21,6 +22,9 @@ const (
 	// DefaultRoutesBudget is the execution budget for one Routes VM
 	// invocation (30 seconds, also cancelled on client disconnect).
 	DefaultRoutesBudget = 30 * time.Second
+	// DefaultOnLoadBudget is the startup execution budget for routes.lua's
+	// optional on_load lifecycle hook (5 seconds).
+	DefaultOnLoadBudget = 5 * time.Second
 	// DefaultRoutesMaxWaiters caps queued callers waiting for a busy Routes VM.
 	DefaultRoutesMaxWaiters = 16
 	// MaxConcurrentAsyncRequests caps concurrent in-flight send_async requests
@@ -29,6 +33,7 @@ const (
 
 	hooksExportsRegistryKey  = "marasi_hooks_exports"
 	routesExportsRegistryKey = "marasi_routes_exports"
+	routesOnLoadRegistryKey  = "marasi_routes_on_load"
 	vmInstanceRegistryKey    = "marasi_vm_instance"
 )
 
@@ -113,6 +118,9 @@ type PackageSpec struct {
 	GrantedPermissions []domain.ExtensionPermission
 	DeclaredSecrets    []string
 	Settings           domain.ExtensionSettings
+	// SkipOnLoad skips running routes.lua's on_load lifecycle hook and starting
+	// the dispatch worker. Used for dry-run load probes of disabled rigs.
+	SkipOnLoad bool
 }
 
 // ExecutionContext holds the Go-owned identity, permissions, VM kind, and
@@ -262,6 +270,13 @@ type vmInstance struct {
 	active *ExecutionContext
 }
 
+type dispatchItem struct {
+	routeName   string
+	payload     any
+	senderChain []uuid.UUID
+	done        func()
+}
+
 type vmGeneration struct {
 	installationID  uuid.UUID
 	packageID       string
@@ -274,8 +289,13 @@ type vmGeneration struct {
 	hooksExports    map[domain.ExtensionHook]bool
 	routesVM        *vmInstance
 	routesMeta      map[string]domain.ExtensionIndexRoute
+	hasOnLoad       bool
 	state           *ExtensionState
 	asyncInFlight   atomic.Int32
+	dispatchMu      sync.Mutex
+	dispatchCh      chan dispatchItem
+	dispatchClosed  bool
+	dispatchDone    chan struct{}
 }
 
 func (g *vmGeneration) teardown() {
@@ -284,6 +304,9 @@ func (g *vmGeneration) teardown() {
 	}
 	if g.cancel != nil {
 		g.cancel()
+	}
+	if g.dispatchDone != nil {
+		<-g.dispatchDone
 	}
 	if g.hooksVM != nil {
 		g.hooksVM.lock.drain()
@@ -364,6 +387,13 @@ func (extension *Runtime) SetRoutesBudget(d time.Duration) {
 	extension.budgetMu.Unlock()
 }
 
+// SetOnLoadBudget overrides the default 5-second on_load startup budget.
+func (extension *Runtime) SetOnLoadBudget(d time.Duration) {
+	extension.budgetMu.Lock()
+	extension.onLoadBudgetOverride = d
+	extension.budgetMu.Unlock()
+}
+
 func (extension *Runtime) hooksBudget() time.Duration {
 	extension.budgetMu.RLock()
 	d := extension.hooksBudgetOverride
@@ -382,6 +412,16 @@ func (extension *Runtime) routesBudget() time.Duration {
 		return d
 	}
 	return DefaultRoutesBudget
+}
+
+func (extension *Runtime) onLoadBudget() time.Duration {
+	extension.budgetMu.RLock()
+	d := extension.onLoadBudgetOverride
+	extension.budgetMu.RUnlock()
+	if d > 0 {
+		return d
+	}
+	return DefaultOnLoadBudget
 }
 
 // RoutesLockState reports whether the Routes VM lock is currently held and how
@@ -438,8 +478,7 @@ func (extension *Runtime) PreparePackage(ctx context.Context, proxy ProxyService
 		nextGen.teardown()
 		return err
 	}
-	extension.swapGeneration(nextGen)
-	return nil
+	return extension.activateGenerationLocked(ctx, nextGen, spec.SkipOnLoad)
 }
 
 // ReloadPackage transactionally builds a new Dual-VM generation and fresh
@@ -497,11 +536,16 @@ func (extension *Runtime) SwapPackage(ctx context.Context, proxy ProxyService, o
 		nextGen.teardown()
 		return err
 	}
-	extension.swapGeneration(nextGen)
-	return nil
+	return extension.activateGenerationLocked(ctx, nextGen, spec.SkipOnLoad)
 }
 
 func (extension *Runtime) swapGeneration(next *vmGeneration) {
+	if old := extension.publishGeneration(next); old != nil {
+		old.teardown()
+	}
+}
+
+func (extension *Runtime) publishGeneration(next *vmGeneration) *vmGeneration {
 	extension.genMu.Lock()
 	old := extension.gen
 	extension.gen = next
@@ -509,21 +553,276 @@ func (extension *Runtime) swapGeneration(next *vmGeneration) {
 	extension.hasRoutesVM.Store(next != nil && next.routesVM != nil)
 	extension.hasVM.Store(extension.VMCount() > 0)
 	extension.genMu.Unlock()
+	return old
+}
 
+// activateGenerationLocked runs routes.lua's optional on_load lifecycle hook
+// (unless skipOnLoad is set) before publishing next so traffic hooks see
+// hydrated state on their very first invocation, then starts the per-generation
+// dispatch worker and tears down any replaced generation. Caller holds reloadMu.
+func (extension *Runtime) activateGenerationLocked(ctx context.Context, next *vmGeneration, skipOnLoad bool) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var releaseRoutes func()
+	if !skipOnLoad && next.routesVM != nil && next.hasOnLoad {
+		unlock, err := next.routesVM.lock.acquireUnbounded(ctx, contextDone(next.ctx))
+		if err != nil {
+			next.teardown()
+			return err
+		}
+		releaseRoutes = unlock
+
+		// Run on_load with Routes VM lock held; errors/timeouts are logged to
+		// rig logs without failing load unless the parent context was cancelled.
+		if cancelErr := extension.runOnLoadLocked(ctx, next); cancelErr != nil {
+			releaseRoutes()
+			next.teardown()
+			return cancelErr
+		}
+	}
+
+	if err := next.ctx.Err(); err != nil {
+		if releaseRoutes != nil {
+			releaseRoutes()
+		}
+		next.teardown()
+		return err
+	}
+
+	if !skipOnLoad && next.dispatchCh != nil {
+		next.dispatchDone = make(chan struct{})
+		go extension.runDispatchWorker(next)
+	}
+
+	old := extension.publishGeneration(next)
+	if releaseRoutes != nil {
+		// Release Routes VM lock after publishing next so any send_async
+		// callback started during on_load observes currentGeneration() == next.
+		releaseRoutes()
+	}
 	if old != nil {
 		old.teardown()
+	}
+	return nil
+}
+
+// runOnLoadLocked executes routes.lua's on_load lifecycle hook in next.routesVM.
+// Caller holds next.routesVM.lock. Returns a non-nil error only when ctx or
+// next.ctx was cancelled; Lua errors and on_load budget timeouts are recorded
+// to rig logs and return nil so project open/rig activation proceeds.
+func (extension *Runtime) runOnLoadLocked(ctx context.Context, gen *vmGeneration) error {
+	onLoadCtx, cancel := context.WithTimeout(ctx, extension.onLoadBudget())
+	defer cancel()
+
+	vm := gen.routesVM
+	endExec := extension.beginVMExecution(onLoadCtx, vm, false)
+	defer endExec()
+
+	l := vm.state
+	top := l.Top()
+	defer l.SetTop(top)
+
+	l.Field(lua.RegistryIndex, routesOnLoadRegistryKey)
+	if !l.IsFunction(-1) {
+		return nil
+	}
+
+	callErr := l.ProtectedCall(0, 0, 0)
+	wasInterrupted := (vm.active != nil && vm.active.interrupted) || onLoadCtx.Err() != nil || gen.ctx.Err() != nil
+	if callErr != nil {
+		luaErr := popLuaError(l, callErr)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if gen.ctx.Err() != nil {
+			return gen.ctx.Err()
+		}
+		msg := luaErr.Error()
+		if !wasInterrupted && vm.active != nil && vm.active.routeErr != nil && vm.active.routeErrMarker != "" &&
+			strings.Contains(msg, vm.active.routeErrMarker) {
+			msg = vm.active.routeErr.Error()
+		} else if wasInterrupted && onLoadCtx.Err() != nil {
+			msg = fmt.Sprintf("on_load timed out after %s: %s", extension.onLoadBudget(), onLoadCtx.Err().Error())
+		}
+		extension.RecordLog(ExtensionLog{
+			Time:   time.Now().UTC(),
+			Level:  ExtensionLogLevelError,
+			Source: ExtensionLogSourceRoute,
+			Text:   fmt.Sprintf("running on_load: %s", msg),
+		})
+		return nil
+	}
+	if wasInterrupted {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if gen.ctx.Err() != nil {
+			return gen.ctx.Err()
+		}
+		cause := onLoadCtx.Err()
+		if cause == nil {
+			cause = context.DeadlineExceeded
+		}
+		extension.RecordLog(ExtensionLog{
+			Time:   time.Now().UTC(),
+			Level:  ExtensionLogLevelError,
+			Source: ExtensionLogSourceRoute,
+			Text:   fmt.Sprintf("running on_load: timed out after %s: %s", extension.onLoadBudget(), cause.Error()),
+		})
+	}
+	return nil
+}
+
+// enqueueDispatch adds an asynchronous route call to gen's bounded queue
+// without blocking. Returns (true, false) when enqueued, (false, true) when
+// dropped due to queue overflow, or (false, false) when tearing down.
+func (extension *Runtime) enqueueDispatch(gen *vmGeneration, routeName string, payload any, senderChain []uuid.UUID) (enqueued bool, overflow bool) {
+	if gen == nil || gen.dispatchCh == nil {
+		return false, false
+	}
+	gen.dispatchMu.Lock()
+	if gen.dispatchClosed || gen.ctx.Err() != nil {
+		gen.dispatchMu.Unlock()
+		return false, false
+	}
+	if len(gen.dispatchCh) >= cap(gen.dispatchCh) {
+		gen.dispatchMu.Unlock()
+		return false, true
+	}
+	release := func() {}
+	if extension.TrackExecution != nil {
+		release = extension.TrackExecution()
+	}
+	extension.asyncExecutions.Add(1)
+	gen.dispatchCh <- dispatchItem{
+		routeName:   routeName,
+		payload:     payload,
+		senderChain: senderChain,
+		done: func() {
+			release()
+			extension.asyncExecutions.Done()
+		},
+	}
+	gen.dispatchMu.Unlock()
+	return true, false
+}
+
+func (extension *Runtime) runDispatchWorker(gen *vmGeneration) {
+	defer close(gen.dispatchDone)
+	drain := func() {
+		for {
+			select {
+			case item := <-gen.dispatchCh:
+				if item.done != nil {
+					item.done()
+				}
+			default:
+				return
+			}
+		}
+	}
+	for {
+		select {
+		case <-gen.ctx.Done():
+			gen.dispatchMu.Lock()
+			gen.dispatchClosed = true
+			gen.dispatchMu.Unlock()
+			drain()
+			return
+		case item := <-gen.dispatchCh:
+			if gen.ctx.Err() != nil {
+				if item.done != nil {
+					item.done()
+				}
+				continue
+			}
+			extension.executeDispatchedRoute(gen, item)
+			if item.done != nil {
+				item.done()
+			}
+		}
+	}
+}
+
+func (extension *Runtime) executeDispatchedRoute(gen *vmGeneration, item dispatchItem) {
+	if gen == nil || gen.routesVM == nil || gen.ctx.Err() != nil {
+		return
+	}
+	meta, ok := gen.routesMeta[item.routeName]
+	if !ok {
+		return
+	}
+
+	baseCtx := gen.ctx
+	if len(item.senderChain) > 0 {
+		baseCtx = core.WithExtensionChain(baseCtx, item.senderChain)
+	}
+	routeCtx, cancel := context.WithTimeout(baseCtx, extension.routesBudget())
+	defer cancel()
+
+	vm := gen.routesVM
+	// Concurrency is bounded to one dispatch worker per rig; bypass the 16-waiter
+	// RPC queue so dispatched persistence work does not fail with ErrExtensionBusy.
+	unlock, err := vm.lock.acquireUnbounded(routeCtx, contextDone(gen.ctx))
+	if err != nil {
+		return
+	}
+	defer unlock()
+	if gen.ctx.Err() != nil {
+		return
+	}
+
+	endExec := extension.beginVMExecution(routeCtx, vm, meta.ReadOnly)
+	defer endExec()
+
+	l := vm.state
+	top := l.Top()
+	defer l.SetTop(top)
+
+	l.Field(lua.RegistryIndex, routesExportsRegistryKey)
+	l.Field(-1, item.routeName)
+	if !l.IsFunction(-1) {
+		return
+	}
+
+	pushJSONValue(l, item.payload)
+	callErr := l.ProtectedCall(1, 0, 0)
+	wasInterrupted := (vm.active != nil && vm.active.interrupted) || routeCtx.Err() != nil || gen.ctx.Err() != nil
+	if callErr != nil {
+		luaErr := popLuaError(l, callErr)
+		if gen.ctx.Err() != nil {
+			return
+		}
+		msg := luaErr.Error()
+		if !wasInterrupted && vm.active != nil && vm.active.routeErr != nil && vm.active.routeErrMarker != "" &&
+			strings.Contains(msg, vm.active.routeErrMarker) {
+			msg = vm.active.routeErr.Error()
+		}
+		extension.RecordLog(ExtensionLog{
+			Time:   time.Now().UTC(),
+			Level:  ExtensionLogLevelError,
+			Source: ExtensionLogSourceRoute,
+			Text:   fmt.Sprintf("running dispatched route %s: %s", item.routeName, msg),
+		})
+		return
+	}
+	if wasInterrupted && gen.ctx.Err() == nil {
+		cause := routeCtx.Err()
+		if cause == nil {
+			cause = context.DeadlineExceeded
+		}
+		extension.RecordLog(ExtensionLog{
+			Time:   time.Now().UTC(),
+			Level:  ExtensionLogLevelError,
+			Source: ExtensionLogSourceRoute,
+			Text:   fmt.Sprintf("running dispatched route %s: %s", item.routeName, cause.Error()),
+		})
 	}
 }
 
 func (extension *Runtime) unloadGeneration() {
-	extension.genMu.Lock()
-	old := extension.gen
-	extension.gen = nil
-	extension.hasHooksVM.Store(false)
-	extension.hasRoutesVM.Store(false)
-	extension.hasVM.Store(false)
-	extension.genMu.Unlock()
-
+	old := extension.publishGeneration(nil)
 	if old != nil {
 		old.teardown()
 	}
@@ -568,6 +867,7 @@ func (extension *Runtime) buildPackageGenerationLocked(ctx context.Context, prox
 		liveHooks    = []domain.ExtensionHook{}
 		routesState  *lua.State
 		liveRoutes   = map[string]domain.ExtensionIndexRoute{}
+		liveOnLoad   bool
 		hooksExports = map[domain.ExtensionHook]bool{}
 	)
 
@@ -584,16 +884,17 @@ func (extension *Runtime) buildPackageGenerationLocked(ctx context.Context, prox
 
 	if spec.RoutesLua != nil {
 		var err error
-		routesState, liveRoutes, err = loadRoutesModuleIntoVM(evalCtx, *spec.RoutesLua, spec.LibFiles)
+		routesState, liveRoutes, liveOnLoad, err = loadRoutesModuleIntoVM(evalCtx, *spec.RoutesLua, spec.LibFiles)
 		if err != nil {
 			return nil, err
 		}
 	}
 
-	// Verify exact index.json parity (hooks, route names, readonly flags).
+	// Verify exact index.json parity (hooks, route names, readonly flags, on_load).
 	liveIndex := &domain.ExtensionIndex{
 		Hooks:  liveHooks,
 		Routes: liveRoutes,
+		OnLoad: liveOnLoad,
 	}
 	if spec.Index != nil {
 		if diags := CheckIndexParity(spec.Index, liveIndex); len(diags) > 0 {
@@ -649,6 +950,7 @@ func (extension *Runtime) buildPackageGenerationLocked(ctx context.Context, prox
 		cancel:          genCancel,
 		hooksExports:    hooksExports,
 		routesMeta:      liveRoutes,
+		hasOnLoad:       liveOnLoad,
 		state:           NewExtensionState(),
 	}
 
@@ -676,6 +978,10 @@ func (extension *Runtime) buildPackageGenerationLocked(ctx context.Context, prox
 		gen.routesVM = vm
 	}
 
+	if gen.hooksVM != nil && gen.routesVM != nil {
+		gen.dispatchCh = make(chan dispatchItem, MaxExtensionDispatchQueueDepth)
+	}
+
 	return gen, nil
 }
 
@@ -701,16 +1007,16 @@ func loadHooksModuleIntoVM(ctx context.Context, src string, libFiles map[string]
 	return l, hooks, nil
 }
 
-func loadRoutesModuleIntoVM(ctx context.Context, src string, libFiles map[string][]byte) (*lua.State, map[string]domain.ExtensionIndexRoute, error) {
+func loadRoutesModuleIntoVM(ctx context.Context, src string, libFiles map[string][]byte) (*lua.State, map[string]domain.ExtensionIndexRoute, bool, error) {
 	l, _, timedOut, err := evalPureModuleChunk(ctx, "routes.lua", []byte(src), libFiles, nil)
 	if timedOut {
 		if err != nil {
-			return nil, nil, fmt.Errorf("evaluating routes.lua timed out: %w", err)
+			return nil, nil, false, fmt.Errorf("evaluating routes.lua timed out: %w", err)
 		}
-		return nil, nil, errors.New("evaluating routes.lua exceeded CPU budget")
+		return nil, nil, false, errors.New("evaluating routes.lua exceeded CPU budget")
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 
 	tableIdx := l.Top()
@@ -718,14 +1024,14 @@ func loadRoutesModuleIntoVM(ctx context.Context, src string, libFiles map[string
 	l.NewTable()
 	handlersIdx := l.Top()
 
-	routes, diags := inspectRoutesExportTable(l, tableIdx, handlersIdx)
+	routes, hasOnLoad, diags := inspectRoutesExportTable(l, tableIdx, handlersIdx)
 	if len(diags) > 0 {
-		return nil, nil, &LuaError{Message: diags[0].Message}
+		return nil, nil, false, &LuaError{Message: diags[0].Message}
 	}
 
 	l.SetField(lua.RegistryIndex, routesExportsRegistryKey)
 	l.Pop(1) // pop returned routes table
-	return l, routes, nil
+	return l, routes, hasOnLoad, nil
 }
 
 // registerPackagedVMAPI binds vm into vm.state's registry and registers the

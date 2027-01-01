@@ -55,6 +55,11 @@ const (
 	MaxExtensionLogLineBytes = 8 * 1024
 	// MaxExtensionEmitBytes caps each encoded marasi:emit payload at 64 KiB.
 	MaxExtensionEmitBytes = 64 * 1024
+	// MaxExtensionDispatchBytes caps each encoded marasi:dispatch payload at 256 KiB.
+	MaxExtensionDispatchBytes = 256 * 1024
+	// MaxExtensionDispatchQueueDepth caps pending asynchronous route dispatches
+	// enqueued from hooks.lua per rig.
+	MaxExtensionDispatchQueueDepth = 64
 
 	// ExtensionLogLevelInfo, ExtensionLogLevelWarn, and ExtensionLogLevelError
 	// are the canonical severities for extension.log entries.
@@ -138,6 +143,7 @@ type Runtime struct {
 	budgetMu             sync.RWMutex
 	hooksBudgetOverride  time.Duration
 	routesBudgetOverride time.Duration
+	onLoadBudgetOverride time.Duration
 	// OnEmit handles marasi:emit(event, payload) calls when configured.
 	OnEmit func(event string, payload any) error `json:"-"`
 	// Mu serializes runtime option setup and teardown barriers.
@@ -376,6 +382,9 @@ func (extension *Runtime) WaitExecution() {
 		}
 		if gen.routesVM != nil {
 			gen.routesVM.lock.drain()
+		}
+		if gen.ctx.Err() != nil && gen.dispatchDone != nil {
+			<-gen.dispatchDone
 		}
 	}
 	extension.Mu.Lock()

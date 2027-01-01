@@ -244,6 +244,11 @@ const (
 	ExtensionHookStreamMessage ExtensionHook = "stream_message"
 )
 
+// ExtensionLifecycleOnLoad is the reserved startup lifecycle hook key exported
+// by an extension package's routes.lua module. It is not externally callable
+// via rig_call / POST /rigs/{id}/fn/{name}.
+const ExtensionLifecycleOnLoad = "on_load"
+
 // CanonicalExtensionHooks returns a fresh copy of the canonical hook names
 // supported in extension packages.
 func CanonicalExtensionHooks() []ExtensionHook {
@@ -453,6 +458,7 @@ type ExtensionIndexRoute struct {
 type ExtensionIndex struct {
 	Hooks  []ExtensionHook                `json:"hooks"`
 	Routes map[string]ExtensionIndexRoute `json:"routes"`
+	OnLoad bool                           `json:"on_load,omitempty"`
 }
 
 // ExtensionManifestSchema returns a valid JSON Schema (draft 2020-12) describing
@@ -622,6 +628,10 @@ func ExtensionIndexSchema() map[string]any {
 						},
 					},
 				},
+			},
+			"on_load": map[string]any{
+				"type":        "boolean",
+				"description": "Whether routes.lua exports an on_load startup lifecycle hook.",
 			},
 		},
 	}
@@ -931,6 +941,7 @@ func ParseExtensionIndex(raw []byte) (ExtensionIndex, error) {
 	var rawIdx struct {
 		Hooks  json.RawMessage `json:"hooks"`
 		Routes json.RawMessage `json:"routes"`
+		OnLoad json.RawMessage `json:"on_load"`
 	}
 	if err := decodeStrictJSONBytes(raw, &rawIdx); err != nil {
 		return ExtensionIndex{}, fmt.Errorf("%w: decoding index: %v", ErrInvalidExtensionIndex, err)
@@ -938,6 +949,13 @@ func ParseExtensionIndex(raw []byte) (ExtensionIndex, error) {
 	idx := ExtensionIndex{
 		Hooks:  []ExtensionHook{},
 		Routes: map[string]ExtensionIndexRoute{},
+	}
+	if len(rawIdx.OnLoad) > 0 {
+		var onLoad bool
+		if err := decodeStrictJSONBytes(rawIdx.OnLoad, &onLoad); err != nil {
+			return ExtensionIndex{}, fmt.Errorf("%w: on_load must be a boolean", ErrInvalidExtensionIndex)
+		}
+		idx.OnLoad = onLoad
 	}
 	if len(rawIdx.Hooks) > 0 {
 		trimmed := bytes.TrimSpace(rawIdx.Hooks)
@@ -981,6 +999,9 @@ func ParseExtensionIndex(raw []byte) (ExtensionIndex, error) {
 		}
 		slices.Sort(routeNames)
 		for _, name := range routeNames {
+			if name == ExtensionLifecycleOnLoad {
+				return ExtensionIndex{}, fmt.Errorf("%w: route %q is reserved for the startup lifecycle hook and cannot be declared in routes", ErrInvalidExtensionIndex, name)
+			}
 			if err := ValidateExtensionRouteName(name); err != nil {
 				return ExtensionIndex{}, fmt.Errorf("%w: %v", ErrInvalidExtensionIndex, err)
 			}
