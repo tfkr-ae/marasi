@@ -48,7 +48,7 @@ For the reference, run `rig api` with no service and require the `HOOKS`, `LIBRA
 ## Gotchas
 
 - `rig install` accepts `--file`, `--package-id`, or piped stdin; `--file` and `--package-id` cannot be combined, and a TTY stdin without flags fails.
-- A package whose digest this machine has not approved installs `untrusted`, with zero Lua VMs, until `rig approve`. A digest already approved here installs `enabled` when the rig has no saved data, whatever `rig install --help` says. Reattaching saved data leaves it `untrusted`.
+- A package whose digest this machine has not approved installs `untrusted`, with zero Lua VMs, until `rig approve`. A digest already approved here installs `enabled` when the rig has no saved data. Reattaching saved data leaves it `untrusted`.
 - A package whose `index.json` does not match its evaluated `hooks.lua`/`routes.lua` exports is quarantined on approve into `status: "error"` (`error_code: "index_mismatch"`) with zero Lua VMs.
 - `rig call` sends a single JSON value (default `{}`) to `POST /rigs/{id}/fn/{route}` and writes the route's JSON return value directly to stdout in both human and `--json` modes. A missing route returns `function_not_found`.
 - `rig run` needs `--yes` for an action with `confirm`, and at most 1,000 ids. An `open` in an undocumented form is ignored.

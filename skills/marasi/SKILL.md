@@ -183,7 +183,7 @@ Read the group's `--help`, then the subcommand's.
 
 ## Rigs
 
-A rig (also called an extension) is a Lua package (`.marasi-rig`) installed into the open project. None of a rig's code runs until it is approved.
+A rig (also called an extension) is a Lua package (`.marasi-rig`) installed into the open project. None of its code runs until its digest is approved on this machine and any saved project data is reviewed.
 
 Clients and Workshop can also read an installed rig's source files regardless of status (`GET /rigs/{id}/files`), install or replace a rig from a JSON `files` payload (`POST /rigs`), and export an installed rig as a `.marasi-rig` archive (`GET /rigs/{id}/archive`).
 

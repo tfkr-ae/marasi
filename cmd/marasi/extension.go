@@ -61,8 +61,9 @@ var extensionCmd = &cobra.Command{
 	Short: "Pack and manage rigs, their secrets and approvals, and the rig library",
 	Long: `Manage packaged rigs installed in the open project.
 
-Build a rig package from a folder with "rig pack". A package is
-installed in untrusted state with "rig install" and started with
+Build a rig package from a folder with "rig pack". Install a package
+with "rig install"; unless its digest is already approved here with no
+saved project data to review, it starts untrusted until approved with
 "rig approve". Actions a rig declares are run with "rig run",
 and any exported route in routes.lua is invoked with "rig call". While
 developing, "rig push" puts a folder over the installed copy. Keep
@@ -140,9 +141,13 @@ var extensionInstallCmd = &cobra.Command{
 (POST /rigs) from --file, piped stdin, or the local rig library
 via --package-id.
 
-Newly installed packages start untrusted (no Lua VM allocated) until approved
-with "rig approve RIG". Text output writes the installation UUID and
-status on stderr; --json prints the full installation detail.
+A package starts untrusted (no Lua VM allocated) until approved with
+"rig approve RIG", unless its digest is already approved on this instance
+machine and there is no saved project data to review (a fresh install then
+starts enabled at once). Installing with --reattach-from always starts
+untrusted so the preserved data is reviewed first. Text output writes the
+installation UUID and status on stderr; --json prints the full installation
+detail.
 
 A package that is already installed is refused with rig_already_installed
 (409). Replace it with "rig push" or "rig update".`,

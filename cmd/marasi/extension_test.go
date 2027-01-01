@@ -116,6 +116,46 @@ func TestExtensionCommands(t *testing.T) {
 		}
 	})
 
+	t.Run("should describe when rig install starts enabled vs untrusted in help", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			args    []string
+			want    []string
+			notWant []string
+		}{
+			{
+				name:    "rig help",
+				args:    []string{"rig", "--help"},
+				want:    []string{"already approved", "starts untrusted", "rig approve"},
+				notWant: []string{"installed in untrusted state"},
+			},
+			{
+				name:    "rig install help",
+				args:    []string{"rig", "install", "--help"},
+				want:    []string{"already approved on this instance machine", "starts enabled", "--reattach-from always starts untrusted"},
+				notWant: []string{"Newly installed packages start untrusted"},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				stdout, stderr, err := runMarasi(binary, tc.args...)
+				if err != nil || stderr != "" {
+					t.Fatalf("\nwanted:\nsuccessful help output\ngot:\nstdout=%q stderr=%q err=%v", stdout, stderr, err)
+				}
+				normalized := strings.Join(strings.Fields(stdout), " ")
+				for _, want := range tc.want {
+					if !strings.Contains(normalized, want) {
+						t.Errorf("\nwanted:\nhelp containing %q\ngot:\n%s", want, stdout)
+					}
+				}
+				for _, forbidden := range tc.notWant {
+					if strings.Contains(normalized, forbidden) {
+						t.Errorf("\nwanted:\nhelp not containing %q\ngot:\n%s", forbidden, stdout)
+					}
+				}
+			})
+		}
+	})
+
 	t.Run("should install a package archive from --file and name its id on stderr", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
 		archive := buildTestExtensionZip(t, map[string]string{
@@ -522,6 +562,26 @@ func TestExtensionCommandLifecycle(t *testing.T) {
 	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "rig", "call", extID, "echo", "--input", `{"msg":"back"}`)
 	if err != nil || stderr != "" || strings.TrimSpace(stdout) != `{"echo":"back"}` {
 		t.Fatalf("\nwanted:\n{\"echo\":\"back\"}\ngot:\nstdout=%q stderr=%q err=%v", stdout, stderr, err)
+	}
+
+	// Removing without --delete-data keeps a dormant record; a fresh install of
+	// the already-approved digest starts enabled, while --reattach-from starts
+	// untrusted so preserved data is reviewed first.
+	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "rig", "remove", extID)
+	if err != nil || stdout != "" || stderr != "rig "+extID+" removed\n" {
+		t.Fatalf("\nwanted:\nempty stdout, stderr %q, nil err\ngot:\nstdout=%q stderr=%q err=%v", "rig "+extID+" removed\n", stdout, stderr, err)
+	}
+	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "rig", "install", "--file", pkgFile)
+	if err != nil || stdout != "" || !strings.HasPrefix(stderr, "rig tfkr/cli-test installed as ") || !strings.HasSuffix(stderr, " (enabled)\n") {
+		t.Fatalf("\nwanted:\nfresh install of already-approved digest starting (enabled)\ngot:\nstdout=%q stderr=%q err=%v", stdout, stderr, err)
+	}
+	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "rig", "remove", "tfkr/cli-test", "--delete-data")
+	if err != nil || stdout != "" || stderr != "rig tfkr/cli-test removed\n" {
+		t.Fatalf("\nwanted:\nempty stdout, stderr %q, nil err\ngot:\nstdout=%q stderr=%q err=%v", "rig tfkr/cli-test removed\n", stdout, stderr, err)
+	}
+	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "rig", "install", "--file", pkgFile, "--reattach-from", extID)
+	if err != nil || stdout != "" || stderr != "rig tfkr/cli-test installed as "+extID+" (untrusted)\n" {
+		t.Fatalf("\nwanted:\nreattach-from install starting (untrusted)\ngot:\nstdout=%q stderr=%q err=%v", stdout, stderr, err)
 	}
 
 	stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "rig", "remove", extID, "--delete-data")

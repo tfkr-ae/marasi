@@ -1,6 +1,6 @@
 # Rigs
 
-A rig (also called an extension) is a Lua package installed into the open project. None of its code runs until it is approved.
+A rig (also called an extension) is a Lua package installed into the open project. None of its code runs until its digest is approved on this machine and any saved project data is reviewed.
 
 <!-- shared: rig-approval -->
 
