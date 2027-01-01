@@ -102,8 +102,8 @@ func TestExtensionContractRoute(t *testing.T) {
 		if contract.APILevel != 1 {
 			t.Fatalf("\nwanted:\napi_level=1\ngot:\n%d", contract.APILevel)
 		}
-		if len(contract.Permissions) != 12 {
-			t.Fatalf("\nwanted:\n12 permissions\ngot:\n%d", len(contract.Permissions))
+		if len(contract.Permissions) != 14 {
+			t.Fatalf("\nwanted:\n14 permissions\ngot:\n%d", len(contract.Permissions))
 		}
 		exfilKeys := []domain.ExtensionPermission{}
 		for _, p := range contract.Permissions {

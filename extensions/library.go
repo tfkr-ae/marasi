@@ -191,6 +191,11 @@ func registerMarasiLibrary(extension *Runtime, proxy ProxyService) {
 			lua.SetMetaTableNamed(l, "scope")
 			return 1
 		}},
+		{Name: "waypoints", Signature: "() -> waypoints", Summary: "Returns the open project's hosts-style waypoints handle.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
+			l.PushUserData(&waypointsHandle{proxy: proxy})
+			lua.SetMetaTableNamed(l, "waypoints")
+			return 1
+		}},
 		{Name: "request_builder", Signature: "(request?: req) -> RequestBuilder", Summary: "Creates a new request builder, optionally cloned from an in-flight request.", VM: VMBoth, Permission: domain.PermissionNetwork, Effect: EffectNetwork, Function: newRequestBuilderLua(proxy)},
 	}
 

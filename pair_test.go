@@ -297,7 +297,9 @@ func TestOverrideWaypointsModifier_ThroughDefaultPipeline(t *testing.T) {
 		); err != nil {
 			t.Fatalf("configuring proxy: %v", err)
 		}
-		proxy.Waypoints = map[string]string{"waypoint.example:80": destination}
+		if err := proxy.SetWaypointsText(destination + " waypoint.example:80\n"); err != nil {
+			t.Fatalf("setting waypoints: %v", err)
+		}
 	})
 
 	response, err := client.Get("http://waypoint.example/")

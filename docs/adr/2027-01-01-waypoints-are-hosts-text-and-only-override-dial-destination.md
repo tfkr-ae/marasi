@@ -1,0 +1,15 @@
+# Waypoints are hosts text and only override the dial destination
+
+Previously, project Waypoints were stored as normalized `(hostname, override)` rows requiring an explicit `host:port` on both sides, and `OverrideWaypointsModifier` rewrote `req.Host` to the override address (with a swap-back workaround in `NewProxyRequest`). That broke virtual hosts and TLS SNI routing on proxied HTTP/1.1 and HTTP/2 traffic, rejected host-only mappings pasted from `/etc/hosts`, and could not preserve comments, groupings, or commented-out entries.
+
+Project Waypoints now use a single hosts-style text file stored verbatim in SQLite (`waypoint_hosts`, migrated forward from the legacy `waypoint` table in migration `00057`) as the sole source of truth, and apply strictly at dial time across every proxy path:
+
+- **Single hosts-text source of truth.** Active lines follow `/etc/hosts` order (`<override> <hostname> [hostname...]`) with optional `:port` on either or both sides, bare IPv6 without a port, bracketed `[ipv6]:port` with a port, `#` full-line and inline comments, and blank lines. Line endings normalize to `\n`, typed casing is preserved in stored text while matching is case-insensitive, and single-entry Control API, CLI, MCP, and Lua operations (`add`, `update`, `remove`) perform surgical edits on the stored text rather than maintaining a second normalized table that could drift.
+- **Compile-time validation and chaining.** Parsing the text builds an immutable compiled routing snapshot (swapped atomically under `waypointMu`). Duplicate active match keys (case-insensitive), malformed tokens (schemes, paths, wildcards, invalid hosts/ports), self-loops, and multi-hop cycles are rejected at save time with 1-based line-numbered errors (`400 invalid_waypoint_request`), leaving stored text and live routing untouched. Resolution applies exact `host:port` over host-only at every hop and preserves the incoming port whenever an override omits `:port`.
+- **Dial-only semantics.** Waypoints redirect only the network dial address (and upstream-proxy tunnel target) while leaving `Host`/`:authority` and TLS SNI untouched across proxied HTTP/1.1, TLS/MITM, HTTP/2, h2c, WebSockets, normal launches, raw launches, launch connections, and out-of-scope requests. Resolved dial targets that point at Marasi's own proxy listener are refused with a 502 loop error. Pair metadata records `original_host` and the final resolved `override_host`. Existing open connections are never torn down when Waypoints change; new dials pick up the updated snapshot immediately.
+
+**Considered options:**
+
+- **Keeping a normalized `waypoint` table alongside a separate comment/text blob.** Rejected because two representations drift whenever one surface edits the table and another edits the text.
+- **Adding a per-waypoint or global "rewrite `Host` header" toggle.** Rejected because Waypoints act like `/etc/hosts`; deliberate `Host` header edits belong in Launchpad, Checkpoint, or a Rig hook.
+- **Wildcard hostnames (`*.internal`) or machine-wide global Waypoints.** Rejected to keep matching exact and predictable like `/etc/hosts`, and strictly scoped to the open project.

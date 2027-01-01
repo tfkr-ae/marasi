@@ -347,6 +347,13 @@ func TestMigrationTimeTravel(t *testing.T) {
 			t.Fatalf("\nwanted:\n3 ordered launchpad_request rows\ngot:\n%d err=%v", lpCount, err)
 		}
 
+		// Verify legacy v1 waypoint migrated into hosts text in 00057.
+		gotWaypointText, err := repo.GetWaypointText()
+		wantWaypointText := "127.0.0.1:8443 " + worstHost
+		if err != nil || gotWaypointText != wantWaypointText {
+			t.Fatalf("\nwanted:\nmigrated waypoint text %q\ngot:\n%q err=%v", wantWaypointText, gotWaypointText, err)
+		}
+
 		// Reopening the upgraded project must be a no-op with zero backups and zero migrations.
 		if err := repo.Close(); err != nil {
 			t.Fatalf("closing repo: %v", err)

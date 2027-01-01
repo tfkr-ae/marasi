@@ -184,7 +184,7 @@ func (proxy *Proxy) OpenLaunchConnection(ctx context.Context, options domain.Lau
 		return proxy.openH2LaunchConnection(ctx, gen, id, name, target, dialAddr, wpOrig, wpOver)
 	}
 
-	conn, err := proxy.dialOrigin(withLaunchTarget(ctx, target), target.Scheme(), dialAddr)
+	conn, err := proxy.dialOrigin(withLaunchTargetDial(ctx, target, wpOver != ""), target.Scheme(), dialAddr)
 	if err != nil {
 		return domain.LaunchConnection{}, err
 	}

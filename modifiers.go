@@ -248,11 +248,15 @@ func SetupRequestModifier(proxy *Proxy, pair *Pair) error {
 	return nil
 }
 
-// OverrideWaypointsModifier checks if a Waypoint (host override) is defined for this host:port.
-// If a waypoint exists it will write the "original_host" and "override_host" to the pair's metadata
-// and rewrite the URL host to the destination, which the transport then dials as is.
-// If the pair has no metadata the modifier will return `ErrMetadataNotFound`
-// TODO should allow TLS -> Non TLS override
+// OverrideWaypointsModifier checks if a Waypoint matches the pair's destination.
+// When a Waypoint matches, it records "original_host" and the final resolved
+// "override_host" in pair.Metadata and sets pair.dialAddr so the engine dials
+// the override destination while keeping req.Host, :authority, req.URL.Host,
+// and TLS SNI untouched
+// (docs/adr/2027-01-01-waypoints-are-hosts-text-and-only-override-dial-destination.md).
+// If the resolved dial address targets Marasi's own proxy listener, the pair
+// is answered with a 502 loop error.
+// If the pair has no metadata the modifier returns ErrMetadataNotFound.
 func OverrideWaypointsModifier(proxy *Proxy, pair *Pair) error {
 	if pair.Metadata == nil {
 		return ErrMetadataNotFound
@@ -262,12 +266,24 @@ func OverrideWaypointsModifier(proxy *Proxy, pair *Pair) error {
 		// typed Host/:authority header unchanged.
 		return nil
 	}
-	req := pair.Request
-	if override, ok := proxy.waypointOverride(getHostPort(req)); ok {
-		pair.Metadata["original_host"] = getHostPort(req)
+	origHostPort := getHostPort(pair.Request)
+	if override, ok := proxy.waypointOverride(origHostPort); ok {
+		pair.Metadata["original_host"] = origHostPort
 		pair.Metadata["override_host"] = override
-		req.URL.Host = override
-		req.Host = override
+		if proxy.targetsListenerAddr(override) {
+			// Match PreventLoopModifier: store both request and 502 loop error
+			// response regardless of scope so out-of-scope requests never leave
+			// an orphaned request row without a response.
+			pair.OutOfScope = false
+			proxy.respondWithProxyError(pair, http.StatusBadGateway, errLoop)
+			if err := WriteRequestModifier(proxy, pair); err != nil {
+				log.Printf("capturing a waypoint request that loops back: %v", err)
+			}
+			proxy.logProxyError(pair, errLoop)
+			return nil
+		}
+		pair.waypointTarget = origHostPort
+		pair.dialAddr = override
 	}
 	return nil
 }
@@ -290,7 +306,9 @@ func ScopeRequestModifier(proxy *Proxy, pair *Pair) error {
 	if err := OverrideWaypointsModifier(proxy, pair); err != nil {
 		return err
 	}
-	pair.Stop()
+	if !pair.ended() {
+		pair.Stop()
+	}
 	return nil
 }
 

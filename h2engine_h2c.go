@@ -45,6 +45,9 @@ func (c *h1Conn) dialPriorKnowledgeOrigin(ctx context.Context, target string) *h
 	if override, ok := proxy.waypointOverride(addr); ok {
 		addr = override
 	}
+	if proxy.targetsListenerAddr(addr) {
+		return &handshakeDial{target: target, addr: addr, err: errLoop, route: proxy.CurrentRoute()}
+	}
 	if c.extensionOrigin {
 		ctx = core.WithExtensionOrigin(ctx)
 	}

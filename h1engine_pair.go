@@ -290,12 +290,13 @@ func (c *h1Conn) sendUpstream(pair *Pair) (*http.Response, *wireResponse, error)
 	if err != nil {
 		return nil, nil, err
 	}
-	addr := hostPort(req.URL.Host, port)
+	reqAddr := hostPort(req.URL.Host, port)
 	if req.Method == http.MethodConnect && c.tunnel != "" {
 		// A CONNECT inside a tunnel names another server, but it is the
 		// tunnel's origin that answers it, as without Marasi.
-		addr = c.tunnel
+		reqAddr = c.tunnel
 	}
+	addr := pair.dialDestination(reqAddr)
 	origin, err := c.originFor(pair, route, addr)
 	if err != nil {
 		return nil, nil, err
@@ -472,7 +473,7 @@ func (c *h1Conn) originFor(pair *Pair, route *Route, addr string) (*originConn, 
 			recordTried(pair.Request.Context(), h.route)
 			return nil, h.err
 		}
-		dialCtx := pair.Request.Context()
+		dialCtx := pair.withWaypointSNI(pair.Request.Context(), scheme, addr, c.handshake)
 		if extOrigin {
 			dialCtx = core.WithExtensionOrigin(dialCtx)
 		}

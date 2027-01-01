@@ -71,19 +71,34 @@ func TestMCPWaypointTools(t *testing.T) {
 		}
 	}
 
-	t.Run("should add, update, list and remove a waypoint", func(t *testing.T) {
+	t.Run("should add, update, list, set text, and remove waypoints with optional ports", func(t *testing.T) {
 		wantList(t, mcpCall[waypointList](t, client, "waypoint_add", with(map[string]any{"hostname": "api.test:443", "override": "127.0.0.1:8443"})), "127.0.0.1:8443")
-		client.refuse(t, "waypoint_add", with(map[string]any{"hostname": "api.test:443", "override": "127.0.0.1:1"}), "waypoint_already_exists")
+		client.refuse(t, "waypoint_add", with(map[string]any{"hostname": "API.TEST:443", "override": "127.0.0.1:1"}), "waypoint_already_exists")
 		wantList(t, mcpCall[waypointList](t, client, "waypoint_update", with(map[string]any{"hostname": "api.test:443", "override": "127.0.0.1:9443"})), "127.0.0.1:9443")
-		wantList(t, mcpCall[waypointList](t, client, "waypoint_list", with(map[string]any{})), "127.0.0.1:9443")
-		if got := mcpCall[waypointList](t, client, "waypoint_remove", with(map[string]any{"hostname": "api.test:443"})); len(got.Items) != 0 {
-			t.Fatalf("\nwanted:\nno waypoints\ngot:\n%+v", got.Items)
+		listed := mcpCall[waypointList](t, client, "waypoint_list", with(map[string]any{}))
+		wantList(t, listed, "127.0.0.1:9443")
+		if listed.Text != "127.0.0.1:9443 api.test:443" {
+			t.Fatalf("\nwanted text:\n127.0.0.1:9443 api.test:443\ngot:\n%q", listed.Text)
+		}
+
+		// Host-only add and whole-text replacement preserving comments.
+		set := mcpCall[waypointList](t, client, "waypoint_set_text", with(map[string]any{"text": "# lab\n10.0.0.5 app.internal api.internal\n"}))
+		if len(set.Items) != 2 || set.Text != "# lab\n10.0.0.5 app.internal api.internal\n" {
+			t.Fatalf("\nwanted 2 items and preserved comment text\ngot:\n%+v", set)
+		}
+		afterRemove := mcpCall[waypointList](t, client, "waypoint_remove", with(map[string]any{"hostname": "app.internal"}))
+		if len(afterRemove.Items) != 1 || afterRemove.Text != "# lab\n10.0.0.5 api.internal\n" {
+			t.Fatalf("\nwanted surgical removal preserving comment and sibling\ngot:\n%+v", afterRemove)
 		}
 	})
 
-	t.Run("should pass on the control API's refusals", func(t *testing.T) {
-		client.refuse(t, "waypoint_add", with(map[string]any{"hostname": "api.test", "override": "127.0.0.1:1"}), "invalid_waypoint_request")
-		client.refuse(t, "waypoint_remove", with(map[string]any{"hostname": "api.test:443"}), "not_found")
+	t.Run("should pass on the control API's refusals including line-numbered text errors", func(t *testing.T) {
+		client.refuse(t, "waypoint_add", with(map[string]any{"hostname": "https://api.test", "override": "127.0.0.1:1"}), "invalid_waypoint_request")
+		client.refuse(t, "waypoint_remove", with(map[string]any{"hostname": "missing.test:443"}), "not_found")
+		refusal := client.refuse(t, "waypoint_set_text", with(map[string]any{"text": "10.0.0.5 a.test\n10.0.0.6 A.TEST\n"}), "invalid_waypoint_request")
+		if !strings.Contains(refusal, "line 2") || !strings.Contains(refusal, "line 1") {
+			t.Fatalf("\nwanted line-numbered duplicate refusal\ngot:\n%s", refusal)
+		}
 	})
 }
 
@@ -99,10 +114,11 @@ func TestMCPRoutingProjectToken(t *testing.T) {
 		t.Fatalf("opening the next project: %v", err)
 	}
 	for name, arguments := range map[string]map[string]any{
-		"waypoint_add":    {"hostname": "a.test:1", "override": "b.test:1"},
-		"waypoint_update": {"hostname": "a.test:1", "override": "b.test:1"},
-		"waypoint_remove": {"hostname": "a.test:1"},
-		"upstream_use":    {"name": ""},
+		"waypoint_add":      {"hostname": "a.test:1", "override": "b.test:1"},
+		"waypoint_update":   {"hostname": "a.test:1", "override": "b.test:1"},
+		"waypoint_remove":   {"hostname": "a.test:1"},
+		"waypoint_set_text": {"text": "10.0.0.5 a.test"},
+		"upstream_use":      {"name": ""},
 	} {
 		t.Run("should refuse "+name+" with a missing or stale token", func(t *testing.T) {
 			client.refuse(t, name, arguments, "invalid_arguments")

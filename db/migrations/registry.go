@@ -10,5 +10,6 @@ func GoMigrations() []*goose.Migration {
 		goose.NewGoMigration(12, &goose.GoFunc{RunTx: upClientSettings}, &goose.GoFunc{RunTx: downClientSettings}),
 		goose.NewGoMigration(25, &goose.GoFunc{RunTx: upLaunchpadEntryOrder}, &goose.GoFunc{RunTx: downLaunchpadEntryOrder}),
 		goose.NewGoMigration(47, &goose.GoFunc{RunTx: upProjectID}, &goose.GoFunc{RunTx: downProjectID}),
+		goose.NewGoMigration(57, &goose.GoFunc{RunTx: upWaypointHostsText}, nil),
 	}
 }

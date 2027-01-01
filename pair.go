@@ -134,6 +134,11 @@ type requestState struct {
 	// connection's in-memory pipe, so waypoints are not reapplied and the
 	// typed Host header is kept.
 	pinnedConnection bool
+	// waypointTarget and dialAddr carry the original target host:port and the
+	// final resolved Waypoint dial destination (host:port) without mutating
+	// req.Host or req.URL.Host.
+	waypointTarget string
+	dialAddr       string
 	// removedWebSocketExtensions are the extension offers removed from an
 	// upgrade request.
 	removedWebSocketExtensions []string
@@ -155,6 +160,43 @@ type clientHijacker interface {
 type PairTiming struct {
 	Requested time.Time
 	Responded time.Time
+}
+
+// dialDestination returns the Waypoint dial address for pair when a Waypoint
+// matched reqAddr and no later modifier redirected req.URL.Host elsewhere.
+func (pair *Pair) dialDestination(reqAddr string) string {
+	if pair != nil && pair.dialAddr != "" && reqAddr == pair.waypointTarget {
+		return pair.dialAddr
+	}
+	return reqAddr
+}
+
+// withWaypointSNI attaches the original origin SNI to dialCtx when scheme is
+// https and addr is pair's Waypoint dial destination, preferring handshake's
+// recorded SNI when it matches pair.waypointTarget.
+func (pair *Pair) withWaypointSNI(ctx context.Context, scheme, addr string, handshake *handshakeDial) context.Context {
+	if scheme != "https" || pair == nil || pair.dialAddr == "" || addr != pair.dialAddr {
+		return ctx
+	}
+	sni := pair.waypointSNI()
+	if handshake != nil && handshake.sni != "" && handshake.target == pair.waypointTarget {
+		sni = handshake.sni
+	}
+	return withOriginSNI(ctx, sni)
+}
+
+// waypointSNI returns the original target hostname (without port or IPv6
+// brackets) for a Waypoint-redirected pair so origin TLS handshakes preserve
+// the original SNI instead of sending the override address.
+func (pair *Pair) waypointSNI() string {
+	if pair == nil || pair.waypointTarget == "" {
+		return ""
+	}
+	host, _, err := net.SplitHostPort(pair.waypointTarget)
+	if err != nil {
+		return unbracketHost(pair.waypointTarget)
+	}
+	return unbracketHost(host)
 }
 
 // clientProtocol is the protocol the client sent the request in (GLOSSARY

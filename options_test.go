@@ -753,6 +753,10 @@ func (failingWaypointRepository) GetWaypoints() ([]*domain.Waypoint, error) {
 	return nil, errors.New("disk I/O error")
 }
 
+func (failingWaypointRepository) GetWaypointText() (string, error) {
+	return "", errors.New("disk I/O error")
+}
+
 func TestWithWaypointRepository(t *testing.T) {
 	t.Parallel()
 

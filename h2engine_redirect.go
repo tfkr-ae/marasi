@@ -54,7 +54,7 @@ func (h *h2Conn) sendRedirected(pair *Pair, st *h2Stream, addr string) (*http.Re
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	dialCtx := withOriginALPN(st.ctx, h.redirectedALPN())
+	dialCtx := pair.withWaypointSNI(withOriginALPN(st.ctx, h.redirectedALPN()), req.URL.Scheme, addr, h.originDial.Load())
 	if pair.isExtensionOriginated() || h.c.extensionOrigin {
 		dialCtx = core.WithExtensionOrigin(dialCtx)
 	}

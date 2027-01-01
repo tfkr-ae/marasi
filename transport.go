@@ -123,6 +123,17 @@ func withLaunchTarget(ctx context.Context, target domain.LaunchTarget) context.C
 	return withOriginSNI(ctx, target.SNI)
 }
 
+// withLaunchTargetDial wraps withLaunchTarget and preserves the original target
+// hostname as TLS SNI when a Waypoint redirected the dial address and no
+// explicit target SNI was set.
+func withLaunchTargetDial(ctx context.Context, target domain.LaunchTarget, waypointed bool) context.Context {
+	ctx = withLaunchTarget(ctx, target)
+	if waypointed && target.TLS && target.SNI == "" {
+		ctx = withOriginSNI(ctx, unbracketHost(target.Host))
+	}
+	return ctx
+}
+
 // originALPN is what an origin dial under ctx offers: the list
 // withLaunchTarget or withOriginALPN set, or http/1.1 alone when neither did or
 // withOriginALPN set an empty one.

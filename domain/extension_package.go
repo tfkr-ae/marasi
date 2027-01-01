@@ -61,7 +61,7 @@ const (
 // ExtensionPermission names one capability an extension package may request.
 type ExtensionPermission string
 
-// Known extension permission taxonomy values (symmetric 12-permission model).
+// Known extension permission taxonomy values (symmetric 14-permission model).
 const (
 	PermissionHooksRead      ExtensionPermission = "hooks:read"
 	PermissionHooksWrite     ExtensionPermission = "hooks:write"
@@ -73,6 +73,8 @@ const (
 	PermissionLaunchpadWrite ExtensionPermission = "launchpad:write"
 	PermissionScopeRead      ExtensionPermission = "scope:read"
 	PermissionScopeWrite     ExtensionPermission = "scope:write"
+	PermissionWaypointsRead  ExtensionPermission = "waypoints:read"
+	PermissionWaypointsWrite ExtensionPermission = "waypoints:write"
 	PermissionNetwork        ExtensionPermission = "network"
 	PermissionUINavigate     ExtensionPermission = "ui:navigate"
 )
@@ -149,6 +151,18 @@ var extensionPermissionCatalog = []ExtensionPermissionInfo{
 		ExfiltrationWarning: false,
 	},
 	{
+		Key:                 PermissionWaypointsRead,
+		Category:            "waypoints",
+		Description:         "Inspect project waypoints, read the hosts text, and resolve waypoint destinations.",
+		ExfiltrationWarning: false,
+	},
+	{
+		Key:                 PermissionWaypointsWrite,
+		Category:            "waypoints",
+		Description:         "Add, update, remove, and replace project waypoints.",
+		ExfiltrationWarning: false,
+	},
+	{
 		Key:                 PermissionNetwork,
 		Category:            "network",
 		Description:         "Send outbound network requests and trigger live launches (excluding the control listener).",
@@ -162,7 +176,7 @@ var extensionPermissionCatalog = []ExtensionPermissionInfo{
 	},
 }
 
-// ExtensionPermissionCatalog returns a fresh copy of the canonical 12-key
+// ExtensionPermissionCatalog returns a fresh copy of the canonical 14-key
 // extension permission catalog with metadata for each permission.
 func ExtensionPermissionCatalog() []ExtensionPermissionInfo {
 	return slices.Clone(extensionPermissionCatalog)

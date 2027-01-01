@@ -30,12 +30,9 @@ func (proxy *Proxy) openH2LaunchConnection(
 	target domain.LaunchTarget,
 	dialAddr, wpOrig, wpOver string,
 ) (domain.LaunchConnection, error) {
-	dialCtx := ctx
+	dialCtx := withLaunchTargetDial(ctx, target, wpOver != "")
 	if target.TLS {
 		dialCtx = withOriginALPN(dialCtx, []string{domain.ProtocolHTTP2})
-		if target.SNI != "" {
-			dialCtx = withOriginSNI(dialCtx, target.SNI)
-		}
 	}
 	conn, err := proxy.dialOrigin(dialCtx, target.Scheme(), dialAddr)
 	if err != nil {

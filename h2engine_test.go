@@ -522,9 +522,9 @@ func TestH2Engine(t *testing.T) {
 		origin := newH2TestOrigin(t)
 		addr, _, ca := serveH1EngineMITMProxy(t)
 		proxy := proxyOf(t, addr)
-		proxy.waypointMu.Lock()
-		proxy.Waypoints = map[string]string{"origin.example:443": origin.addr}
-		proxy.waypointMu.Unlock()
+		if err := proxy.SetWaypointsText(origin.addr + " origin.example:443\n"); err != nil {
+			t.Fatalf("setting waypoints: %v", err)
+		}
 		conn, br := dialProxy(t, addr)
 		tlsConn, _ := clientTLS(t, conn, br, ca, "origin.example", "h2")
 		client := startH2Client(t, tlsConn)

@@ -30,6 +30,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -160,12 +161,13 @@ type Proxy struct {
 	// with SetProjectResources, AddExtension and RemoveExtension.
 	Extensions            []*extensions.Runtime
 	extensionsMu          sync.RWMutex
-	WordlistManager       wordlist.Provider // Provider for available wordlists.
-	SPKIHash              string            // SPKI Hash of the current certificate
-	Cert                  *x509.Certificate // The proxy's TLS certificate.
-	MarasiClientTLSConfig *tls.Config       // TLSConfig for the proxy.Client
-	Scope                 *scope.Store      // The open project's scope
-	Waypoints             map[string]string // Published host:port overrides. Replaced, never mutated.
+	WordlistManager       wordlist.Provider        // Provider for available wordlists.
+	SPKIHash              string                   // SPKI Hash of the current certificate
+	Cert                  *x509.Certificate        // The proxy's TLS certificate.
+	MarasiClientTLSConfig *tls.Config              // TLSConfig for the proxy.Client
+	Scope                 *scope.Store             // The open project's scope
+	Waypoints             map[string]string        // Published waypoints. Replaced, never mutated.
+	waypointSnap          *domain.WaypointSnapshot // Compiled hosts-style waypoint routing snapshot.
 	waypointMu            sync.RWMutex
 	// WebSocketRegistry tracks live WebSocket connections.
 	WebSocketRegistry *marasiws.Registry
@@ -268,14 +270,15 @@ type Proxy struct {
 
 // ProjectResources is the complete set of dependencies owned by one open project.
 type ProjectResources struct {
-	Repository      RepositoryProvider
-	Extensions      []*extensions.Runtime
-	Checkpoint      *extensions.CheckpointRuntime
-	WorkshopHook    *extensions.Runtime
-	Scope           *scope.Store
-	Waypoints       map[string]string
-	Armory          ArmoryService
-	ReportGenerator domain.ReportGenerator
+	Repository       RepositoryProvider
+	Extensions       []*extensions.Runtime
+	Checkpoint       *extensions.CheckpointRuntime
+	WorkshopHook     *extensions.Runtime
+	Scope            *scope.Store
+	Waypoints        map[string]string
+	WaypointSnapshot *domain.WaypointSnapshot
+	Armory           ArmoryService
+	ReportGenerator  domain.ReportGenerator
 	// UpstreamProxy is the project's upstream proxy selection, or "" for a
 	// direct connection.
 	UpstreamProxy string
@@ -536,7 +539,17 @@ func (proxy *Proxy) SetProjectResources(resources ProjectResources) {
 	proxy.SetWorkshopHookRuntime(resources.WorkshopHook)
 	proxy.Scope = resources.Scope
 	proxy.waypointMu.Lock()
-	proxy.Waypoints = maps.Clone(resources.Waypoints)
+	switch {
+	case resources.WaypointSnapshot != nil:
+		proxy.waypointSnap = resources.WaypointSnapshot
+		proxy.Waypoints = resources.WaypointSnapshot.Map()
+	case len(resources.Waypoints) > 0:
+		proxy.Waypoints = maps.Clone(resources.Waypoints)
+		proxy.waypointSnap = compileWaypointsMap(resources.Waypoints)
+	default:
+		proxy.waypointSnap = domain.EmptyWaypointSnapshot()
+		proxy.Waypoints = make(map[string]string)
+	}
 	proxy.waypointMu.Unlock()
 	proxy.Armory = resources.Armory
 	proxy.ReportGenerator = resources.ReportGenerator
@@ -572,25 +585,79 @@ func (proxy *Proxy) publishWaypointSnapshot() error {
 	if proxy.WaypointRepo == nil {
 		return fmt.Errorf("WaypointRepository not set")
 	}
-	waypointSlice, err := proxy.WaypointRepo.GetWaypoints()
+	text, err := proxy.WaypointRepo.GetWaypointText()
 	if err != nil {
 		log.Printf("syncing waypoints: %v", err)
 		return err
 	}
-
-	waypointsMap := make(map[string]string, len(waypointSlice))
-	for _, waypoint := range waypointSlice {
-		waypointsMap[waypoint.Hostname] = waypoint.Override
+	snap, err := domain.CompileWaypoints(text)
+	if err != nil {
+		log.Printf("compiling waypoints: %v", err)
+		return err
 	}
-	proxy.Waypoints = waypointsMap
+	proxy.waypointSnap = snap
+	proxy.Waypoints = snap.Map()
 	return nil
 }
 
-func (proxy *Proxy) waypointOverride(hostport string) (string, bool) {
+var _ extensions.WaypointsProvider = (*Proxy)(nil)
+
+// WaypointSnapshot returns the live compiled hosts-style waypoints snapshot.
+func (proxy *Proxy) WaypointSnapshot() *domain.WaypointSnapshot {
 	proxy.waypointMu.RLock()
-	defer proxy.waypointMu.RUnlock()
-	override, ok := proxy.Waypoints[hostport]
-	return override, ok
+	snap := proxy.waypointSnap
+	legacy := proxy.Waypoints
+	proxy.waypointMu.RUnlock()
+	if snap != nil {
+		return snap
+	}
+	if len(legacy) > 0 {
+		return compileWaypointsMap(legacy)
+	}
+	return domain.EmptyWaypointSnapshot()
+}
+
+// SetWaypointsText compiles hosts-style text and publishes it as the live
+// in-memory waypoint snapshot without writing to a repository.
+func (proxy *Proxy) SetWaypointsText(text string) error {
+	snap, err := domain.CompileWaypoints(text)
+	if err != nil {
+		return err
+	}
+	proxy.waypointMu.Lock()
+	proxy.waypointSnap = snap
+	proxy.Waypoints = snap.Map()
+	proxy.waypointMu.Unlock()
+	return nil
+}
+
+func compileWaypointsMap(entries map[string]string) *domain.WaypointSnapshot {
+	if len(entries) == 0 {
+		return domain.EmptyWaypointSnapshot()
+	}
+	keys := make([]string, 0, len(entries))
+	for k := range entries {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	lines := make([]string, 0, len(keys))
+	for _, k := range keys {
+		lines = append(lines, entries[k]+" "+k)
+	}
+	snap, err := domain.CompileWaypoints(strings.Join(lines, "\n"))
+	if err != nil {
+		return domain.EmptyWaypointSnapshot()
+	}
+	return snap
+}
+
+func (proxy *Proxy) waypointOverride(hostport string) (string, bool) {
+	return proxy.WaypointSnapshot().Resolve(hostport)
+}
+
+func (proxy *Proxy) targetsListenerAddr(addr string) bool {
+	dialHost, dialPort, err := net.SplitHostPort(addr)
+	return err == nil && proxy.targetsListenerHostPort(dialHost, dialPort)
 }
 
 // LoadedExtensions is the loaded extensions, in load order. The slice is
@@ -653,15 +720,8 @@ func NewProxyRequest(pair *Pair) (*domain.ProxyRequest, error) {
 		currentURLHost := req.URL.Host
 		originalHost := ""
 
-		if !pair.pinnedConnection {
-			if host, ok := metadata["original_host"].(string); ok && host != "" { // Waypoint redirect
-				originalHost = host
-			}
-		}
-		if originalHost == "" {
-			if host, ok := metadata["original_host_header"].(string); ok && host != "" { // Lua heading override
-				originalHost = host
-			}
+		if host, ok := metadata["original_host_header"].(string); ok && host != "" { // Lua heading override
+			originalHost = host
 		}
 
 		if originalHost != "" {

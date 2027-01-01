@@ -996,7 +996,9 @@ func TestProxy_LaunchConnection_H2_LifecycleAndClosures(t *testing.T) {
 		h := startLaunchHarness(t, WithTLS(), WithLaunchConnectionClosedHandler(func(lc domain.LaunchConnection) {
 			closedCh <- lc
 		}))
-		h.proxy.Waypoints["aliased.example:443"] = origin.addr
+		if err := h.proxy.SetWaypointsText(origin.addr + " aliased.example:443\n"); err != nil {
+			t.Fatalf("setting waypoints: %v", err)
+		}
 
 		lc, err := h.proxy.OpenLaunchConnection(context.Background(), domain.LaunchConnectionOptions{
 			Target:   domain.LaunchTarget{Host: "aliased.example", Port: 443, TLS: true},
