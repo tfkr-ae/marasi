@@ -119,11 +119,11 @@ A list of content types, each exact or a whole major type such as `image/*`, tha
 _Avoid_: filter, content type filter, app filters
 
 **Source**:
-Where a request/response pair was sent from: an Armory run, a launch, or neither, for ordinary captured traffic. It never changes, so linking a captured pair to a launchpad does not make launchpad its source, and a pair keeps armory as its source after its run is deleted.
+Where a request/response pair was sent from: an Armory run, a launch, a rig (or Workshop RequestBuilder), or none of those for ordinary captured traffic. It never changes, so linking a captured pair to a launchpad does not make launchpad its source, and a pair keeps armory as its source after its run is deleted.
 _Avoid_: origin (the server a pair went to), tool, type
 
 **Source exclusion**:
-A list of sources, `armory`, `launchpad` or both, that a client passes with a traffic read or a selection to leave out the pairs sent from them. Marasi does not store it, and leaves out nothing by default.
+A list of sources (`armory`, `launchpad`, `rig`, or any combination) that a client passes with a traffic read or a selection to leave out the pairs sent from them. Marasi does not store it, and leaves out nothing by default.
 _Avoid_: filter, source filter
 
 **Checkpoint**:

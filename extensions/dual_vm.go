@@ -1016,17 +1016,35 @@ func wrapAPIFunction(vm *vmInstance, owner string, fn APIFunction) lua.Function 
 		}
 		checkNotRevokedUserData(l, 1, owner)
 		if active := vm.active; active != nil {
-			// Standalone req, header, and url values (e.g. from resp:request(),
-			// marasi.utils:url(), builder:headers(), or builder:url()) are not
-			// bound to live proxied traffic, so they do not require hook
-			// permissions and mutating standalone header/url objects is allowed
-			// inside readonly routes.
-			isStandaloneValue := (owner == "req" || owner == "header" || owner == "url") &&
-				!isHookScopedUserData(l, 1)
-			skipHookPerm := isStandaloneValue &&
-				(fn.Permission == domain.PermissionHooksRead || fn.Permission == domain.PermissionHooksWrite)
-			if !skipHookPerm && fn.Permission != "" && !active.HasPermission(fn.Permission) {
-				lua.Errorf(l, "%s", fmt.Sprintf("permission denied: %s:%s requires permission %q", owner, fn.Name, string(fn.Permission)))
+			// Permission and readonly checks for req, header, and url depend on
+			// handle ownership:
+			//   - live hook handles (from req/res in hooks.lua) require hook
+			//     permissions (hooks:read / hooks:write);
+			//   - RequestBuilder-owned header/url handles require network (not
+			//     hooks:write);
+			//   - detached handles (e.g. marasi.utils:url(), or resp:request()
+			//     from RequestBuilder:send()) need no hook permission and may
+			//     be mutated inside readonly routes.
+			ownerKind := userDataOwnership(l, 1)
+			requiredPerm := fn.Permission
+			switch owner {
+			case "header", "url":
+				if fn.Permission == domain.PermissionHooksWrite {
+					switch ownerKind {
+					case handleOwnerBuilder:
+						requiredPerm = domain.PermissionNetwork
+					case handleOwnerDetached:
+						requiredPerm = ""
+					}
+				}
+			case "req":
+				if ownerKind != handleOwnerLiveHook &&
+					(fn.Permission == domain.PermissionHooksRead || fn.Permission == domain.PermissionHooksWrite) {
+					requiredPerm = ""
+				}
+			}
+			if requiredPerm != "" && !active.HasPermission(requiredPerm) {
+				lua.Errorf(l, "%s", fmt.Sprintf("permission denied: %s:%s requires permission %q", owner, fn.Name, string(requiredPerm)))
 				return 0
 			}
 			for _, extra := range fn.ExtraPermissions {
@@ -1037,7 +1055,7 @@ func wrapAPIFunction(vm *vmInstance, owner string, fn APIFunction) lua.Function 
 			}
 			skipReadOnlyEffect := (owner == "header" || owner == "url") &&
 				fn.Effect == EffectWrite &&
-				!isHookScopedUserData(l, 1)
+				ownerKind != handleOwnerLiveHook
 			if active.ReadOnly && !skipReadOnlyEffect && !fn.Effect.AllowedInReadOnly() {
 				lua.Errorf(l, "%s", fmt.Sprintf("readonly route cannot call %s:%s (effect %s is forbidden in readonly routes)", owner, fn.Name, string(fn.Effect)))
 				return 0

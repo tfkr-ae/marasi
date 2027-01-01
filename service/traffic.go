@@ -428,7 +428,7 @@ type trafficResponse struct {
 type trafficListInput struct {
 	Query         string                 `json:"q,omitempty" jsonschema:"AIP-160 query; leave out for all traffic"`
 	Exclude       []string               `json:"exclude,omitempty" jsonschema:"content types to hide, each exact (text/html) or a whole major type (image/*)"`
-	ExcludeSource []domain.TrafficSource `json:"exclude_source,omitempty" jsonschema:"sources to leave out by how the pair was sent: armory (an Armory run) and launchpad (a launch)"`
+	ExcludeSource []domain.TrafficSource `json:"exclude_source,omitempty" jsonschema:"sources to leave out by how the pair was sent: armory (an Armory run), launchpad (a launch) and rig (a rig or Workshop RequestBuilder)"`
 	OrderBy       string                 `json:"order_by,omitempty" jsonschema:"one field, then optionally desc, such as 'length desc'; default 'requested_at desc', the newest first"`
 	Limit         int                    `json:"limit,omitempty" jsonschema:"pairs per page, 1 to 500; default 200"`
 	Cursor        string                 `json:"cursor,omitempty" jsonschema:"next_cursor or prev_cursor of an earlier page"`
@@ -437,7 +437,7 @@ type trafficListInput struct {
 	optionalProjectToken
 }
 
-var _ = typeSchema[domain.TrafficSource](enumSchema(domain.SourceArmory, domain.SourceLaunchpad))
+var _ = typeSchema[domain.TrafficSource](enumSchema(domain.SourceArmory, domain.SourceLaunchpad, domain.SourceRig))
 
 var _ = declareTool(routeTool[trafficListInput, trafficPage](toolSpec{
 	name:       "traffic_list",
@@ -476,7 +476,7 @@ var _ = declareTool(routeTool[trafficGetInput, trafficDetail](toolSpec{
 type trafficCountInput struct {
 	Query         string                 `json:"q,omitempty" jsonschema:"AIP-160 query, as traffic_list takes it; leave out for all traffic"`
 	Exclude       []string               `json:"exclude,omitempty" jsonschema:"content types to leave out, each exact (text/html) or a whole major type (image/*)"`
-	ExcludeSource []domain.TrafficSource `json:"exclude_source,omitempty" jsonschema:"sources to leave out by how the pair was sent: armory (an Armory run) and launchpad (a launch)"`
+	ExcludeSource []domain.TrafficSource `json:"exclude_source,omitempty" jsonschema:"sources to leave out by how the pair was sent: armory (an Armory run), launchpad (a launch) and rig (a rig or Workshop RequestBuilder)"`
 	AsOf          string                 `json:"as_of,omitempty" jsonschema:"count only pairs with an id at or below this one, such as a traffic_list page's as_of"`
 	After         string                 `json:"after,omitempty" jsonschema:"count only pairs with an id above this one; pass a page's as_of to count what was captured since"`
 	MatchedIn     []string               `json:"matched_in,omitempty" jsonschema:"up to 10 groups to count apart, each one or more sources joined with commas, such as 'request_head,request_body'. Sources: finding, metadata, note, request_body, request_head, response_body, response_head, stream_message, test_case, websocket_message"`
@@ -497,7 +497,7 @@ var _ = declareTool(routeTool[trafficCountInput, trafficCount](toolSpec{
 type trafficCountSelection struct {
 	Query         string                 `json:"q,omitempty" jsonschema:"AIP-160 query, as traffic_list takes it; leave out for all traffic"`
 	Exclude       []string               `json:"exclude,omitempty" jsonschema:"content types to leave out, each exact (text/html) or a whole major type (image/*)"`
-	ExcludeSource []domain.TrafficSource `json:"exclude_source,omitempty" jsonschema:"sources to leave out by how the pair was sent: armory (an Armory run) and launchpad (a launch)"`
+	ExcludeSource []domain.TrafficSource `json:"exclude_source,omitempty" jsonschema:"sources to leave out by how the pair was sent: armory (an Armory run), launchpad (a launch) and rig (a rig or Workshop RequestBuilder)"`
 	AsOf          string                 `json:"as_of,omitempty" jsonschema:"count only pairs with an id at or below this one; pass back the as_of of an earlier result to count the same pairs again"`
 }
 
@@ -534,7 +534,7 @@ var _ = declareTool(routeTool[trafficPathCountInput, trafficPathCounts](toolSpec
 
 // trafficTypesInput is the input of the tool for GET /traffic/content-types.
 type trafficTypesInput struct {
-	ExcludeSource []domain.TrafficSource `json:"exclude_source,omitempty" jsonschema:"sources to leave out by how the pair was sent: armory (an Armory run) and launchpad (a launch)"`
+	ExcludeSource []domain.TrafficSource `json:"exclude_source,omitempty" jsonschema:"sources to leave out by how the pair was sent: armory (an Armory run), launchpad (a launch) and rig (a rig or Workshop RequestBuilder)"`
 	optionalProjectToken
 }
 
@@ -552,7 +552,7 @@ type trafficSitemapInput struct {
 	Query         string                 `json:"q,omitempty" jsonschema:"count only the pairs that match this AIP-160 query, as traffic_list takes it; needs as_of. An empty query matches every pair"`
 	AsOf          string                 `json:"as_of,omitempty" jsonschema:"count only pairs with an id at or below this one, such as a traffic_list page's as_of; only with q"`
 	Exclude       []string               `json:"exclude,omitempty" jsonschema:"content types to leave out of the counts, each exact (text/html) or a whole major type (image/*)"`
-	ExcludeSource []domain.TrafficSource `json:"exclude_source,omitempty" jsonschema:"sources to leave out by how the pair was sent: armory (an Armory run) and launchpad (a launch)"`
+	ExcludeSource []domain.TrafficSource `json:"exclude_source,omitempty" jsonschema:"sources to leave out by how the pair was sent: armory (an Armory run), launchpad (a launch) and rig (a rig or Workshop RequestBuilder)"`
 	Limit         int                    `json:"limit,omitempty" jsonschema:"children per page, 1 to 500; default 100"`
 	Cursor        string                 `json:"cursor,omitempty" jsonschema:"next_cursor of the previous page, with the same other inputs"`
 	optionalProjectToken
@@ -574,7 +574,7 @@ var _ = declareTool(routeTool[trafficSitemapInput, sitemapPage](toolSpec{
 type sitemapSelectionInput struct {
 	Query           string                 `json:"query,omitempty" jsonschema:"AIP-160 query, as traffic_list takes it; empty matches every pair"`
 	Exclusion       []string               `json:"exclusion,omitempty" jsonschema:"content types to leave out of the matching counts, each exact (text/html) or a whole major type (image/*)"`
-	SourceExclusion []domain.TrafficSource `json:"source_exclusion,omitempty" jsonschema:"sources to leave out of the matching counts: armory and launchpad"`
+	SourceExclusion []domain.TrafficSource `json:"source_exclusion,omitempty" jsonschema:"sources to leave out of the matching counts: armory, launchpad and rig"`
 	AsOf            uuid.UUID              `json:"as_of" jsonschema:"match only pairs with an id at or below this one, such as a traffic_list page's as_of"`
 }
 
@@ -589,7 +589,7 @@ type trafficSitemapLevelsInput struct {
 	Scope           domain.SitemapScope    `json:"scope,omitempty" jsonschema:"all (default) lists every child; matching lists only children with pairs that selection matches, and needs selection"`
 	Selection       *sitemapSelectionInput `json:"selection,omitempty" jsonschema:"query whose matching pairs to count beside all traffic, in matching and matching_errors"`
 	Exclusion       []string               `json:"exclusion,omitempty" jsonschema:"content types to leave out of the all-traffic counts, pairs and errors"`
-	SourceExclusion []domain.TrafficSource `json:"source_exclusion,omitempty" jsonschema:"sources to leave out of the all-traffic counts: armory and launchpad"`
+	SourceExclusion []domain.TrafficSource `json:"source_exclusion,omitempty" jsonschema:"sources to leave out of the all-traffic counts: armory, launchpad and rig"`
 	Cursors         map[string]string      `json:"cursors,omitempty" jsonschema:"next_cursor of each level to continue, by node name; keep the same scope"`
 	Limit           *int                   `json:"limit,omitempty" jsonschema:"children per level, 1 to 500; default 100"`
 	optionalProjectToken

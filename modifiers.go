@@ -68,6 +68,12 @@ const extensionIDHeader = "x-extension-id"
 // metadataHeader is the internal field carrying metadata to preload on a pair, as JSON.
 const metadataHeader = "x-marasi-metadata"
 
+// pairCorrelationHeader is the internal per-request token header sent only by
+// proxy.Client's selfClientTransport to correlate RequestBuilder responses back
+// to their stored pair UUID in memory. It is always stripped before scope,
+// hooks, capture, or upstream forwarding.
+const pairCorrelationHeader = "x-marasi-pair-token"
+
 // armoryRunID returns the Armory run ID carried by an internal request
 // header, when it names a run the Armory has live. Any other value is
 // ignored, as a launch id naming no pending launch is, so a client cannot
@@ -207,10 +213,15 @@ func SetupRequestModifier(proxy *Proxy, pair *Pair) error {
 		if err := json.Unmarshal([]byte(req.Header.Get(metadataHeader)), &headerMetadata); err == nil {
 			maps.Copy(metadata, headerMetadata)
 		}
+
+		if corrToken := req.Header.Get(pairCorrelationHeader); corrToken != "" {
+			pair.correlationToken = corrToken
+		}
 	}
 	req.Header.Del(extensionIDHeader)
 	req.Header.Del(core.ExtensionChainHeader)
 	req.Header.Del(metadataHeader)
+	req.Header.Del(pairCorrelationHeader)
 	if pinned, ok := pinnedLaunchFromContext(req.Context()); ok {
 		maps.Copy(metadata, pinned.metadata)
 		extID := pair.ExtensionID
@@ -465,6 +476,9 @@ func WriteRequestModifier(proxy *Proxy, pair *Pair) error {
 	}
 	proxy.queueDBWrite(proxyRequest)
 	pair.requestCaptured = true
+	if pair.correlationToken != "" {
+		proxy.resolvePairCorrelation(pair.correlationToken, pair.ID)
+	}
 	if proxy.OnRequest != nil {
 		proxy.OnRequest(*proxyRequest)
 	}

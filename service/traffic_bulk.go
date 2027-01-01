@@ -262,7 +262,7 @@ type selectionInput struct {
 	Query           *string                `json:"query,omitempty" jsonschema:"select every pair that matches this AIP-160 query, as traffic_list takes it; needs as_of. An empty query matches every pair"`
 	AsOf            *uuid.UUID             `json:"as_of,omitempty" jsonschema:"only with query: leave out pairs with an id above this one; pass the as_of of the traffic_list page you looked at"`
 	Exclusion       []string               `json:"exclusion,omitempty" jsonschema:"only with query: content types to leave out, each exact (text/html) or a whole major type (image/*)"`
-	SourceExclusion []domain.TrafficSource `json:"source_exclusion,omitempty" jsonschema:"only with query: sources to leave out by how the pair was sent: armory (an Armory run) and launchpad (a launch); pass what you passed traffic_list as exclude_source"`
+	SourceExclusion []domain.TrafficSource `json:"source_exclusion,omitempty" jsonschema:"only with query: sources to leave out by how the pair was sent: armory (an Armory run), launchpad (a launch) and rig (a rig or Workshop RequestBuilder); pass what you passed traffic_list as exclude_source"`
 }
 
 // bulkSelectionInput is embedded in the input of every bulk tool.

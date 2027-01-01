@@ -32,6 +32,18 @@ type hookScoped interface {
 	hookScope() *hookInvocationScope
 }
 
+type handleOwnership uint8
+
+const (
+	handleOwnerDetached handleOwnership = iota
+	handleOwnerLiveHook
+	handleOwnerBuilder
+)
+
+type ownedHandle interface {
+	handleOwner() handleOwnership
+}
+
 type scopedHandle[T any] struct {
 	value T
 	scope *hookInvocationScope
@@ -44,12 +56,37 @@ func (h *scopedHandle[T]) hookScope() *hookInvocationScope {
 	return h.scope
 }
 
-func isHookScopedUserData(l *lua.State, idx int) bool {
-	if l.Top() < idx || l.TypeOf(idx) != lua.TypeUserData {
-		return false
+func (h *scopedHandle[T]) handleOwner() handleOwnership {
+	if h != nil && h.scope != nil {
+		return handleOwnerLiveHook
 	}
-	scoped, ok := l.ToUserData(idx).(hookScoped)
-	return ok && scoped.hookScope() != nil
+	return handleOwnerDetached
+}
+
+type builderHeaderHandle struct {
+	builder *RequestBuilder
+}
+
+func (h *builderHeaderHandle) handleOwner() handleOwnership {
+	return handleOwnerBuilder
+}
+
+type builderURLHandle struct {
+	url *url.URL
+}
+
+func (h *builderURLHandle) handleOwner() handleOwnership {
+	return handleOwnerBuilder
+}
+
+func userDataOwnership(l *lua.State, idx int) handleOwnership {
+	if l.Top() < idx || l.TypeOf(idx) != lua.TypeUserData {
+		return handleOwnerDetached
+	}
+	if owned, ok := l.ToUserData(idx).(ownedHandle); ok {
+		return owned.handleOwner()
+	}
+	return handleOwnerDetached
 }
 
 func checkNotRevokedUserData(l *lua.State, idx int, owner string) {
@@ -122,8 +159,18 @@ func pushHeaderHandle(l *lua.State, header *http.Header, scope *hookInvocationSc
 	pushScopedHandle(l, "header", header, scope)
 }
 
+func pushBuilderHeaderHandle(l *lua.State, builder *RequestBuilder) {
+	l.PushUserData(&builderHeaderHandle{builder: builder})
+	lua.SetMetaTableNamed(l, "header")
+}
+
 func pushURLHandle(l *lua.State, u *url.URL, scope *hookInvocationScope) {
 	pushScopedHandle(l, "url", u, scope)
+}
+
+func pushBuilderURLHandle(l *lua.State, u *url.URL) {
+	l.PushUserData(&builderURLHandle{url: u})
+	lua.SetMetaTableNamed(l, "url")
 }
 
 func pushHookValue(l *lua.State, metatable string, value any, scope *hookInvocationScope) {
@@ -166,10 +213,43 @@ func checkStreamMessageHandle(l *lua.State, idx int) (*stream.LiveMessage, *hook
 	return checkScopedHandle[*stream.LiveMessage](l, idx, streamMessageType, "expected streammsg object")
 }
 
+func checkHeaderTarget(l *lua.State, idx int) (*http.Header, *hookInvocationScope, *RequestBuilder) {
+	ud := lua.CheckUserData(l, idx, "header")
+	switch v := ud.(type) {
+	case *http.Header:
+		return v, nil, nil
+	case *scopedHandle[*http.Header]:
+		if v.scope.isRevoked() {
+			lua.Errorf(l, "hook handle header has expired and cannot be used after the hook returns")
+		}
+		return v.value, v.scope, nil
+	case *builderHeaderHandle:
+		return &v.builder.headers, nil, v.builder
+	default:
+		lua.ArgumentError(l, idx, "expected header object")
+		return nil, nil, nil
+	}
+}
+
 func checkHeaderHandle(l *lua.State, idx int) (*http.Header, *hookInvocationScope) {
-	return checkScopedHandle[*http.Header](l, idx, "header", "expected header object")
+	header, scope, _ := checkHeaderTarget(l, idx)
+	return header, scope
 }
 
 func checkURLHandle(l *lua.State, idx int) (*url.URL, *hookInvocationScope) {
-	return checkScopedHandle[*url.URL](l, idx, "url", "expected url object")
+	ud := lua.CheckUserData(l, idx, "url")
+	switch v := ud.(type) {
+	case *url.URL:
+		return v, nil
+	case *scopedHandle[*url.URL]:
+		if v.scope.isRevoked() {
+			lua.Errorf(l, "hook handle url has expired and cannot be used after the hook returns")
+		}
+		return v.value, v.scope
+	case *builderURLHandle:
+		return v.url, nil
+	default:
+		lua.ArgumentError(l, idx, "expected url object")
+		return nil, nil
+	}
 }

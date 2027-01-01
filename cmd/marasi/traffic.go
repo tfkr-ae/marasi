@@ -222,9 +222,10 @@ image/*; parameters such as charset are ignored. Pairs with no content
 type yet are never hidden.
 
 --exclude-source hides pairs by how they were sent: armory for those an
-Armory run sent, launchpad for those a launch sent. Repeat it for both. A
-captured pair linked to a launchpad is not hidden, and a run's pairs stay
-armory after the run is deleted.
+Armory run sent, launchpad for those a launch sent, rig for those a rig
+or Workshop RequestBuilder sent. Repeat it for several. A captured pair
+linked to a launchpad is not hidden, and a run's pairs stay armory after
+the run is deleted.
 
 Sorting: --order-by takes one field and an optional desc, for example
 --order-by 'length desc'. The fields are requested_at, number, method,
@@ -276,7 +277,7 @@ var trafficListCmd = &cobra.Command{
   marasi traffic list -q 'metadata.extension = "workshop" AND NOT status_code = 404'
   marasi traffic list -q 'launchpad:* AND response_body:"token"'
   marasi traffic list --exclude 'image/*' --exclude 'font/*'
-  marasi traffic list --exclude-source armory --exclude-source launchpad`,
+  marasi traffic list --exclude-source armory --exclude-source launchpad --exclude-source rig`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)

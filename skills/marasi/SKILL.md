@@ -91,7 +91,7 @@ A pair carried over HTTP/2 is stored as text: a request line `GET /path HTTP/2`,
 - **Exact:** `host`, `scheme`, `path` and `content_type` use `=` or `!=` with exact case; a `*` at either end is a wildcard.
 - **Quoting:** quote strings and UUIDs, and timestamps as RFC 3339. Leave numbers and booleans bare: `metadata.<key>` is type-strict.
 - **Precedence:** OR binds tighter than AND, so `a AND b OR c` means `a AND (b OR c)`. Add parentheses whenever you mix them.
-- **Links:** `launchpad = "<id>"`, `finding = "<id>"` and `test_case = "<id>"` match linked pairs, and `:*` matches pairs linked to any. Prefer `launchpad` over `metadata.launchpad_id`, which misses linked captured traffic. To leave out what an Armory run or a launch sent, use the source exclusion rather than a query: `NOT launchpad:*` also hides linked captured traffic.
+- **Links:** `launchpad = "<id>"`, `finding = "<id>"` and `test_case = "<id>"` match linked pairs, and `:*` matches pairs linked to any. Prefer `launchpad` over `metadata.launchpad_id`, which misses linked captured traffic. To leave out what an Armory run, a launch or a rig sent, use the source exclusion (`armory`, `launchpad`, `rig`) rather than a query: `NOT launchpad:*` also hides linked captured traffic.
 - **Regex:** `regex(field, "pattern")` uses Go RE2, unanchored and case-sensitive unless it starts with `(?i)`. Write each backslash twice (`"\\d"`). On text fields (`request_body`, `response_head`, `note` and the like) the pattern needs a literal of 3 characters in a row. Anchor `regex(status_code, "^5\\d\\d$")`, or `"4"` also matches 204.
 - **Absence:** while `index.complete` is `false`, text searches can miss older traffic. Only the first 256 KB of each body is searched; `index_cut` marks a pair whose body was cut. In either case an empty result proves nothing: read the pair yourself.
 <!-- /shared -->
@@ -221,6 +221,7 @@ marasi rig api req
 <!-- /shared -->
 <!-- shared: rig-hooks -->
 - `hooks.lua` returns a table with any of `request`, `response`, `ws_message`, and `stream_message` (requires `hooks:read` to observe/annotate or `hooks:write` to mutate/drop/skip). `routes.lua` returns named JSON-in/JSON-out handlers, the rig's routes. Declare configuration the researcher chooses as `settings` in the manifest, which Lua can only read (`marasi:settings()`). Store the rig's own data in project `document`s (`marasi:documents()` in `routes.lua`).
+- `RequestBuilder` (requires `network`, not `hooks:write`, including editing builder headers and URLs) does not follow redirects by default, strips `Accept-Encoding` when cloning a request, keeps cookies in sync with `Cookie` header edits, and returns the stored pair UUID from `res:id()` on captured responses.
 - A Lua error in a hook is written to the rig's log and the item continues. A timed-out or interrupted hook fails open under `hooks:read` and drops the item under `hooks:write`.
 - Scope rules a rig adds with `marasi:scope():add_rule{…}` (requires `scope:write`) belong to it: you can enable or disable them, but not change or remove them, and removing the rig deletes them. By contrast, `marasi:waypoints()` (`waypoints:read` in hooks and routes; `waypoints:write` in routes and Workshop Bench scripts) reads and edits the project's single hosts text directly.
 <!-- /shared -->

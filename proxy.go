@@ -266,6 +266,69 @@ type Proxy struct {
 	Logger          *slog.Logger           // Logger for Marasi
 	admitWork       func(context.Context, bool) (func(), uint64, error)
 	clientWorkToken string
+	pairCorrMu      sync.Mutex
+	pairCorrs       map[string]*pairCorrelation
+}
+
+type pairCorrelation struct {
+	mu     sync.Mutex
+	pairID uuid.UUID
+}
+
+func (c *pairCorrelation) resolve(id uuid.UUID) {
+	c.mu.Lock()
+	c.pairID = id
+	c.mu.Unlock()
+}
+
+func (c *pairCorrelation) load() uuid.UUID {
+	c.mu.Lock()
+	id := c.pairID
+	c.mu.Unlock()
+	return id
+}
+
+// selfClientTransport wraps proxy.Client's base Transport to correlate
+// extension-originated requests to their stored pair UUID strictly in memory.
+// The per-request token header is stripped by SetupRequestModifier before any
+// hook, capture, or upstream round trip, and deleted from resp.Request before
+// returning, so it never reaches the origin, SQLite, external clients, or Lua.
+type selfClientTransport struct {
+	proxy *Proxy
+	base  *http.Transport
+}
+
+func (t *selfClientTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if t.proxy == nil || !core.IsExtensionOrigin(req.Context()) {
+		return t.base.RoundTrip(req)
+	}
+	token := uuid.NewString()
+	slot := t.proxy.registerPairCorrelation(token)
+	defer t.proxy.unregisterPairCorrelation(token)
+
+	outReq := req.Clone(req.Context())
+	outReq.Header.Set(pairCorrelationHeader, token)
+
+	resp, err := t.base.RoundTrip(outReq)
+	if err != nil {
+		return nil, err
+	}
+	if resp.Request != nil {
+		respReq := resp.Request.Clone(resp.Request.Context())
+		respReq.Header.Del(pairCorrelationHeader)
+		if pairID := slot.load(); pairID != uuid.Nil {
+			t.proxy.flushDBWritesContext(req.Context())
+			respReq = core.ContextWithRequestID(respReq, pairID)
+		}
+		resp.Request = respReq
+	}
+	return resp, nil
+}
+
+func (t *selfClientTransport) CloseIdleConnections() {
+	if t.base != nil {
+		t.base.CloseIdleConnections()
+	}
 }
 
 // ProjectResources is the complete set of dependencies owned by one open project.
@@ -493,6 +556,7 @@ func New(options ...func(*Proxy) error) (*Proxy, error) {
 		checkpoint:           newCheckpointState(),
 		launchpadWS:          make(map[io.Closer]struct{}),
 		clientWorkToken:      uuid.NewString(),
+		pairCorrs:            make(map[string]*pairCorrelation),
 		admitWork: func(context.Context, bool) (func(), uint64, error) {
 			return func() {}, 0, nil
 		},
@@ -1095,6 +1159,35 @@ func (proxy *Proxy) insertRequestAndLinkLaunch(request *domain.ProxyRequest) err
 	return nil
 }
 
+func (proxy *Proxy) registerPairCorrelation(token string) *pairCorrelation {
+	slot := &pairCorrelation{}
+	proxy.pairCorrMu.Lock()
+	if proxy.pairCorrs == nil {
+		proxy.pairCorrs = make(map[string]*pairCorrelation)
+	}
+	proxy.pairCorrs[token] = slot
+	proxy.pairCorrMu.Unlock()
+	return slot
+}
+
+func (proxy *Proxy) resolvePairCorrelation(token string, id uuid.UUID) {
+	if token == "" || id == uuid.Nil {
+		return
+	}
+	proxy.pairCorrMu.Lock()
+	slot := proxy.pairCorrs[token]
+	proxy.pairCorrMu.Unlock()
+	if slot != nil {
+		slot.resolve(id)
+	}
+}
+
+func (proxy *Proxy) unregisterPairCorrelation(token string) {
+	proxy.pairCorrMu.Lock()
+	delete(proxy.pairCorrs, token)
+	proxy.pairCorrMu.Unlock()
+}
+
 func (proxy *Proxy) flushDBWrites() {
 	if !proxy.dbWriterStarted.Load() || proxy.DBWriteChannel == nil {
 		return
@@ -1103,6 +1196,21 @@ func (proxy *Proxy) flushDBWrites() {
 	barrier := &dbWriteBarrier{done: make(chan struct{})}
 	if proxy.queueDBWrite(barrier) {
 		proxy.awaitDBWrite(barrier.done)
+	}
+}
+
+func (proxy *Proxy) flushDBWritesContext(ctx context.Context) {
+	if !proxy.dbWriterStarted.Load() || proxy.DBWriteChannel == nil {
+		return
+	}
+	barrier := &dbWriteBarrier{done: make(chan struct{})}
+	if !proxy.queueDBWrite(barrier) {
+		return
+	}
+	select {
+	case <-barrier.done:
+	case <-proxy.dbWriterDone:
+	case <-ctx.Done():
 	}
 }
 
@@ -1253,7 +1361,10 @@ func (proxy *Proxy) WrapListener(rawListener net.Listener) net.Listener {
 			return nil, nil
 		},
 	}
-	proxy.Client.Transport = transport
+	proxy.Client.Transport = &selfClientTransport{
+		proxy: proxy,
+		base:  transport,
+	}
 	return marasiListener
 }
 

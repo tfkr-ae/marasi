@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -646,6 +647,121 @@ return {
 		gotH2, changed2 := core.HighlightFromContext(res2.Request.Context())
 		if !changed2 || gotH2 != nil {
 			t.Fatalf("wanted response highlight=nil changed=true, got %v %v", gotH2, changed2)
+		}
+	})
+}
+
+func TestHooksVM_RequestBuilderOwnershipPermissions(t *testing.T) {
+	t.Parallel()
+
+	t.Run("should allow mutating builder headers and URL under hooks:read + network without hooks:write while still denying live hook mutations", func(t *testing.T) {
+		var mu sync.Mutex
+		var gotPath, gotQuery, gotAuth, gotCookie string
+		origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			gotPath = r.URL.Path
+			gotQuery = r.URL.RawQuery
+			gotAuth = r.Header.Get("Authorization")
+			gotCookie = strings.Join(r.Header.Values("Cookie"), "; ")
+			mu.Unlock()
+			http.Redirect(w, r, "/login", http.StatusFound)
+		}))
+		defer origin.Close()
+
+		hooksLua := `
+return {
+	request = function(req)
+		-- Live hook handles must still require hooks:write.
+		local okH, errH = pcall(function() req:headers():set("X-Live", "1") end)
+		assert(not okH and marasi.strings:contains(tostring(errH), "hooks:write"), "expected hooks:write for live header: " .. tostring(errH))
+		local okU, errU = pcall(function() req:url():set_path("/live") end)
+		assert(not okU and marasi.strings:contains(tostring(errU), "hooks:write"), "expected hooks:write for live url: " .. tostring(errU))
+
+		-- Builder-owned handles work under network alone (no hooks:write).
+		local b = marasi:request_builder(req)
+		b:set_url("` + origin.URL + `/orig?keep=1&drop=2")
+		b:headers():delete("Cookie")
+		b:headers():set("Authorization", "Bearer low-priv")
+		b:headers():add("X-Extra", "a")
+		b:url():set_path("/api/admin/redirect-deny")
+		b:url():set_param("role", "guest")
+		b:url():del_param("drop")
+		b:send_async(function(res, err)
+			assert(err == nil, tostring(err))
+			marasi:state():set("status", res:status_code())
+			marasi:state():set("location", res:headers():get("Location") or "")
+		end)
+	end,
+}
+`
+		rt, proxy := prepareHooksTestRuntime(t, "tfkr/autorize-like", hooksLua, []domain.ExtensionHook{"request"}, []domain.ExtensionPermission{
+			domain.PermissionHooksRead,
+			domain.PermissionNetwork,
+		})
+		proxy.GetClientFunc = func() (*http.Client, error) { return origin.Client(), nil }
+
+		req := httptest.NewRequest(http.MethodGet, "https://target.example/api/admin", nil)
+		req.Header.Set("Cookie", "session=admin-secret")
+		req.Header.Set("Authorization", "Bearer admin-token")
+		if err := rt.CallRequestHandler(&Request{Request: req, ID: uuid.New(), Metadata: map[string]any{}}); err != nil {
+			t.Fatalf("CallRequestHandler: %v", err)
+		}
+		rt.WaitExecution()
+
+		st := rt.currentGeneration().state
+		rawStatus, _ := st.GetRaw("status")
+		rawLoc, _ := st.GetRaw("location")
+		if string(rawStatus) != "302" || string(rawLoc) != `"/login"` {
+			t.Fatalf("\nwanted:\n302 /login\ngot:\nstatus=%s loc=%s", rawStatus, rawLoc)
+		}
+
+		mu.Lock()
+		defer mu.Unlock()
+		if gotPath != "/api/admin/redirect-deny" || gotQuery != "keep=1&role=guest" || gotAuth != "Bearer low-priv" || gotCookie != "" {
+			t.Fatalf("\nwanted:\npath=/api/admin/redirect-deny query=keep=1&role=guest auth=Bearer low-priv cookie=\"\"\ngot:\npath=%q query=%q auth=%q cookie=%q",
+				gotPath, gotQuery, gotAuth, gotCookie)
+		}
+	})
+
+	t.Run("should allow route-only rig with only network permission to mutate builder headers and url", func(t *testing.T) {
+		origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(r.URL.Path + "|" + r.URL.RawQuery + "|" + r.Header.Get("X-Role")))
+		}))
+		defer origin.Close()
+
+		rt, proxy := newPackagedTestRuntime(t, "tfkr/route-net-only")
+		proxy.GetClientFunc = func() (*http.Client, error) { return origin.Client(), nil }
+		err := rt.PreparePackage(context.Background(), proxy, nil, PackageSpec{
+			PackageID: "tfkr/route-net-only",
+			RoutesLua: strPtr(`
+return {
+	probe = function()
+		local b = marasi:request_builder():set_method("GET"):set_url("` + origin.URL + `/start?a=1")
+		b:headers():set("X-Role", "tester")
+		b:url():set_path("/probed")
+		b:url():set_param("b", "2")
+		local res, err = b:send()
+		assert(err == nil, tostring(err))
+		return { body = res:body() }
+	end,
+}
+`),
+			Index: &domain.ExtensionIndex{
+				Hooks:  []domain.ExtensionHook{},
+				Routes: map[string]domain.ExtensionIndexRoute{"probe": {}},
+			},
+			Permissions:        []domain.ExtensionPermission{domain.PermissionNetwork},
+			GrantedPermissions: []domain.ExtensionPermission{domain.PermissionNetwork},
+		})
+		if err != nil {
+			t.Fatalf("PreparePackage: %v", err)
+		}
+		got, err := rt.CallRoute(context.Background(), "probe", nil)
+		if err != nil {
+			t.Fatalf("probe: %v", err)
+		}
+		if body := got.(map[string]any)["body"]; body != "/probed|a=1&b=2|tester" {
+			t.Fatalf("\nwanted:\n/probed|a=1&b=2|tester\ngot:\n%#v", body)
 		}
 	})
 }

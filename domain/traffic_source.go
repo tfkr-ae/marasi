@@ -20,10 +20,12 @@ const (
 	SourceArmory TrafficSource = "armory"
 	// SourceLaunchpad is a pair a launch sent.
 	SourceLaunchpad TrafficSource = "launchpad"
+	// SourceRig is a pair a rig or Workshop RequestBuilder sent.
+	SourceRig TrafficSource = "rig"
 )
 
 // TrafficSources are the sources a source exclusion can name, sorted.
-var TrafficSources = []TrafficSource{SourceArmory, SourceLaunchpad}
+var TrafficSources = []TrafficSource{SourceArmory, SourceLaunchpad, SourceRig}
 
 // NormalizeSourceExclusion checks each value of a source exclusion and
 // returns the sources it names, sorted and without repeats. A value that is
@@ -38,7 +40,11 @@ func NormalizeSourceExclusion(values []string) ([]TrafficSource, error) {
 			for i, known := range TrafficSources {
 				names[i] = string(known)
 			}
-			return nil, &QueryError{Message: fmt.Sprintf("invalid source exclusion %q: want %s", value, strings.Join(names, " or "))}
+			want := names[0]
+			if len(names) > 1 {
+				want = strings.Join(names[:len(names)-1], ", ") + " or " + names[len(names)-1]
+			}
+			return nil, &QueryError{Message: fmt.Sprintf("invalid source exclusion %q: want %s", value, want)}
 		}
 		sources = append(sources, source)
 	}
