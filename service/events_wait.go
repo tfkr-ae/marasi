@@ -44,7 +44,7 @@ var eventTypes = []eventType{
 	"log.added",
 	"metadata.updated",
 	"note.deleted", "note.updated",
-	"project.deleted", "project.duplicated", "project.opened", "project.opening", "project.opening_failed",
+	"project.backing_up", "project.deleted", "project.duplicated", "project.opened", "project.opening", "project.opening_failed",
 	"project.renamed", "project.upgrading", "project.waiting",
 	"proto.schema.changed",
 	"report.template.added", "report.template.removed", "report.template.restored",

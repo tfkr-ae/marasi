@@ -16,6 +16,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jmoiron/sqlx"
+	"github.com/pressly/goose/v3"
+	"github.com/tfkr-ae/marasi/db/migrations"
 	"github.com/tfkr-ae/marasi/domain"
 )
 
@@ -738,6 +741,58 @@ func TestProjectEvents(t *testing.T) {
 		}
 	})
 
+	t.Run("should publish project.backing_up before project.upgrading only for existing projects with pending migrations", func(t *testing.T) {
+		server, _, dir, _ := newProjectOpenServer(t)
+		target := canonicalProjectPath(t, filepath.Join(dir, "older.marasi"))
+		allMigrations := projectMigrationNames(t)
+		prevVersion := int64(len(allMigrations) - 1)
+
+		raw, err := sqlx.Connect("sqlite", target+"?_pragma=foreign_keys(1)")
+		if err != nil {
+			t.Fatalf("creating older project: %v", err)
+		}
+		provider, err := goose.NewProvider(
+			goose.DialectSQLite3,
+			raw.DB,
+			os.DirFS(filepath.Join("..", "db", "migrations")),
+			goose.WithDisableGlobalRegistry(true),
+			goose.WithGoMigrations(migrations.GoMigrations()...),
+		)
+		if err != nil {
+			raw.Close()
+			t.Fatalf("creating goose provider: %v", err)
+		}
+		if _, err := provider.UpTo(context.Background(), prevVersion); err != nil {
+			raw.Close()
+			t.Fatalf("migrating older project to %d: %v", prevVersion, err)
+		}
+		if err := raw.Close(); err != nil {
+			t.Fatalf("closing older project: %v", err)
+		}
+
+		httpServer := httptest.NewServer(server)
+		defer httpServer.Close()
+		stream, reader := connectEventStream(t, httpServer.URL)
+		defer stream.Body.Close()
+
+		response := requestControlAPI(server, http.MethodPost, "/project/open", projectOpenBody(target))
+		if response.Code != http.StatusOK {
+			t.Fatalf("opening older project: %d %s", response.Code, response.Body.String())
+		}
+
+		lastMigration := allMigrations[len(allMigrations)-1]
+		for _, want := range []string{
+			fmt.Sprintf("event: project.opening\ndata: {\"project\":%q}\n\n", target),
+			fmt.Sprintf("event: project.backing_up\ndata: {\"project\":%q}\n\n", target),
+			fmt.Sprintf("event: project.upgrading\ndata: {\"project\":%q,\"migration\":%q,\"applied\":1,\"total\":1}\n\n", target, lastMigration),
+			fmt.Sprintf("event: project.opened\ndata: {\"project\":%q,\"project_token\":\"%s.2\"}\n\n", target, server.RunID()),
+		} {
+			if got := readEventFrame(t, reader); got != want {
+				t.Fatalf("\nwanted:\n%s\ngot:\n%s", want, got)
+			}
+		}
+	})
+
 	t.Run("should not publish project.opening_failed when only the old project's cleanup fails", func(t *testing.T) {
 		server, lifecycle, dir, _ := newProjectOpenServer(t)
 		target := canonicalProjectPath(t, filepath.Join(dir, "cleanup.marasi"))
@@ -778,7 +833,7 @@ func TestProjectEvents(t *testing.T) {
 // isProjectOpenProgress reports whether name announces a switch still in
 // progress, which tests about other events skip.
 func isProjectOpenProgress(name string) bool {
-	return name == "project.opening" || name == "project.upgrading"
+	return name == "project.opening" || name == "project.backing_up" || name == "project.upgrading"
 }
 
 // projectMigrationNames lists the migration files db.New applies, in order.

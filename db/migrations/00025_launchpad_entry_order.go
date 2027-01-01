@@ -5,13 +5,8 @@ import (
 	"database/sql"
 	"fmt"
 
-	"github.com/pressly/goose/v3"
 	"roci.dev/fracdex"
 )
-
-func init() {
-	goose.AddMigrationContext(upLaunchpadEntryOrder, downLaunchpadEntryOrder)
-}
 
 // upLaunchpadEntryOrder rebuilds launchpad_request with a position column
 // that holds each link's entry-order key, a fractional key in its

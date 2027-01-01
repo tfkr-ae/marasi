@@ -620,6 +620,8 @@ func explainsRefusal(response instanceResponse) bool {
 	case http.StatusConflict:
 		return code == "launch_pending" || code == "project_changed" || code == "rig_changed" || code == "rig_settings_changed" ||
 			code == "newer_marasi_required"
+	case http.StatusInternalServerError:
+		return code == "project_upgrade_failed" && message != ""
 	}
 	return false
 }

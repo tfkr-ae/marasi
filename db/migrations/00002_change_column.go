@@ -6,13 +6,8 @@ import (
 	"encoding/base64"
 	"fmt"
 
-	"github.com/pressly/goose/v3"
 	_ "modernc.org/sqlite"
 )
-
-func init() {
-	goose.AddMigrationContext(upMigrateToBlob, downMigrateRawToBlob)
-}
 
 func upMigrateToBlob(ctx context.Context, tx *sql.Tx) error {
 	alterQuery := `

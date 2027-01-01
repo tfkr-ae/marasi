@@ -19,6 +19,7 @@ import (
 	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/db"
 	"github.com/tfkr-ae/marasi/domain"
+	"github.com/tfkr-ae/marasi/internal/migrationbackup"
 	"github.com/tfkr-ae/marasi/internal/update"
 	"github.com/tfkr-ae/marasi/localstore"
 )
@@ -157,6 +158,11 @@ func NewServer(proxy *marasi.Proxy, listener ListenerLifecycle, projects *Projec
 	if projects != nil {
 		projects.opening = func(path string) {
 			events.publish("project.opening", struct {
+				Project string `json:"project"`
+			}{Project: path})
+		}
+		projects.backingUp = func(path string) {
+			events.publish("project.backing_up", struct {
 				Project string `json:"project"`
 			}{Project: path})
 		}
@@ -459,7 +465,7 @@ var _ = declareTool(routeTool[projectOpenInput, projectOpenResult](toolSpec{
 		`Traffic is captured into the new project from then on, and every project_token from before is stale: call service_status for the new one. Opening the project that is already open changes nothing. ` +
 		`The switch closes the old project's WebSockets and other upgraded connections, cancels its streamed calls and interrupts its launches and Workshop runs. ` +
 		`It waits, without a limit, while Checkpoint holds traffic: forward or drop that first (checkpoint_list). ` +
-		`project_busy means an Armory run is active; project_already_open means another Marasi instance has the project; newer_marasi_required means a newer Marasi has used the project, so this one must be updated to open it.`,
+		`project_busy means an Armory run is active; project_already_open means another Marasi instance has the project; newer_marasi_required means a newer Marasi has used the project, so this one must be updated to open it; project_upgrade_failed means a schema upgrade failed (the message says whether the pre-upgrade copy was restored).`,
 }))
 
 func (s *Server) serveProjectOpen(w http.ResponseWriter, r *http.Request) {
@@ -570,6 +576,9 @@ func writeProjectError(w http.ResponseWriter, r *http.Request, err error) {
 		status, code = http.StatusConflict, "project_busy"
 	case errors.Is(err, domain.ErrNewerMarasi):
 		writeRefusal(w, r, http.StatusConflict, "newer_marasi_required", err.Error())
+		return
+	case errors.Is(err, migrationbackup.ErrUpgradeFailed):
+		writeRefusal(w, r, http.StatusInternalServerError, "project_upgrade_failed", err.Error())
 		return
 	case errors.Is(err, ErrProjectCleanup):
 		status, code = http.StatusInternalServerError, "project_cleanup_failed"

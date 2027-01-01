@@ -9,13 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/pressly/goose/v3"
 )
-
-func init() {
-	goose.AddMigrationContext(upClientSettings, downClientSettings)
-}
 
 // legacyExclusionClient and legacyExclusionKey address the content-type
 // exclusion that app.filters held (docs/adr/2026-10-14-client-settings-are-opaque.md).

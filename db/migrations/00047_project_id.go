@@ -6,12 +6,7 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
-	"github.com/pressly/goose/v3"
 )
-
-func init() {
-	goose.AddMigrationContext(upProjectID, downProjectID)
-}
 
 // upProjectID adds a persistent UUIDv7 project_id column to the singleton app
 // table and populates it once for existing and newly created projects.
