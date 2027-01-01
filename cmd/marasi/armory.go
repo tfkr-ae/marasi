@@ -13,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/tfkr-ae/marasi/domain"
+	"github.com/tfkr-ae/marasi/stream"
 )
 
 var armoryTemplateCreateName string
@@ -32,6 +33,7 @@ var armoryRunWordlists []string
 var armoryRunHTTP bool
 var armoryRunMaxConcurrent int
 var armoryRunRawFile string
+var armoryRunValidateFraming string
 var armoryRunTrafficLimit string
 var armoryRunTrafficCursor string
 
@@ -45,6 +47,7 @@ type armoryTemplateRequest struct {
 type armoryRunRequest struct {
 	TemplateID    *string                 `json:"template_id,omitempty"`
 	RawTemplate   *string                 `json:"raw_template,omitempty"`
+	Framing       *string                 `json:"framing,omitempty"`
 	AttackType    domain.ArmoryAttackType `json:"attack_type"`
 	Wordlists     []string                `json:"wordlists"`
 	UseHTTPS      *bool                   `json:"use_https,omitempty"`
@@ -99,6 +102,7 @@ func init() {
 	addArmoryRunFlags(armoryRunCreateCmd, true)
 	addArmoryRunFlags(armoryRunValidateCmd, false)
 	armoryRunValidateCmd.Flags().StringVar(&armoryRunRawFile, "raw-file", "", "Read the raw template from a file. If omitted, read it from stdin")
+	armoryRunValidateCmd.Flags().StringVar(&armoryRunValidateFraming, "framing", "", "Request message framing: grpc, grpc-web or connect, for a template whose body is a message-form body. Empty for none")
 	armoryRunTrafficCmd.Flags().StringVar(&armoryRunTrafficLimit, "limit", "200", "Maximum number of items to return, from 1 to 500")
 	armoryRunTrafficCmd.Flags().StringVar(&armoryRunTrafficCursor, "cursor", "", "UUID of the last item, used to fetch the next page")
 	armoryTemplateCmd.AddCommand(armoryTemplateListCmd, armoryTemplateGetCmd, armoryTemplateCreateCmd, armoryTemplateUpdateCmd, armoryTemplateDeleteCmd)
@@ -274,7 +278,9 @@ var armoryRunValidateCmd = &cobra.Command{
 	Use: "validate", Short: "Validate an Armory run", Args: cobra.NoArgs,
 	Long: `Check an Armory run before creating it: that the template parses and makes a
 valid request, and that the number of wordlists fits the attack type. Nothing is
-saved or sent. The answer also says which URLs the run would request are out of
+saved or sent. Pass --framing grpc, grpc-web or connect when the template has a
+message-form body, so its messages are checked against that framing instead of
+as raw text. The answer also says which URLs the run would request are out of
 scope, as "armory run scope" does for a saved run.
 
 --json prints {"status", "scope"}.`,
@@ -282,6 +288,12 @@ scope, as "armory run scope" does for a saved run.
 		request, err := armoryRunFlagsRequest(cmd)
 		if err != nil {
 			return err
+		}
+		if cmd.Flags().Changed("framing") {
+			if err := validateArmoryFraming(armoryRunValidateFraming); err != nil {
+				return err
+			}
+			request.Framing = &armoryRunValidateFraming
 		}
 		raw, err := readArmoryRaw(cmd)
 		if err != nil {
@@ -468,6 +480,14 @@ func armoryRunFlagsRequest(cmd *cobra.Command) (armoryRunRequest, error) {
 		request.MaxConcurrent = &armoryRunMaxConcurrent
 	}
 	return request, nil
+}
+
+func validateArmoryFraming(framing string) error {
+	switch stream.Framing(framing) {
+	case stream.FramingNone, stream.FramingGRPC, stream.FramingGRPCWeb, stream.FramingConnect:
+		return nil
+	}
+	return fmt.Errorf("--framing must be grpc, grpc-web, or connect, not %q", framing)
 }
 
 func readArmoryRaw(cmd *cobra.Command) (string, error) {

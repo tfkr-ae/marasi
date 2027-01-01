@@ -29,7 +29,7 @@ func newFramingServer(t *testing.T, repo *stubArmoryRepository) *Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := &stubArmoryService{repo: repo, validateTemplate: manager.ValidateTemplate}
+	service := &stubArmoryService{repo: repo, validate: manager.ValidateRun, validateTemplate: manager.ValidateTemplate}
 	return newTestServer(&marasi.Proxy{Armory: service, TrafficRepo: &stubTrafficRepository{}}, func() {})
 }
 
@@ -100,6 +100,41 @@ func TestArmoryTemplateFramingControlAPI(t *testing.T) {
 		decodeResponse(t, response, &run)
 		if response.Code != http.StatusOK || run.TemplateFraming != "grpc" || repo.runs[run.ID].TemplateFraming != "grpc" {
 			t.Fatalf("the run\nwanted:\ntemplate framing grpc\ngot:\n%d %s", response.Code, response.Body.String())
+		}
+	})
+
+	t.Run("should validate an unsaved run according to its framing", func(t *testing.T) {
+		repo := &stubArmoryRepository{}
+		server := newFramingServer(t, repo)
+
+		validBody, _ := json.Marshal(map[string]any{
+			"raw_template": grpcTemplate,
+			"framing":      "grpc",
+			"attack_type":  "harpoon",
+			"wordlists":    []string{"w"},
+		})
+		if response := requestControlAPI(server, http.MethodPost, "/armory/run/validate", string(validBody)); response.Code != http.StatusOK {
+			t.Fatalf("valid message-form run\nwanted:\n200\ngot:\n%d %s", response.Code, response.Body.String())
+		}
+
+		badMessageBody, _ := json.Marshal(map[string]any{
+			"raw_template": strings.Replace(grpcTemplate, "{", "{ 2:VARINT x", 1),
+			"framing":      "grpc",
+			"attack_type":  "harpoon",
+			"wordlists":    []string{"w"},
+		})
+		if response := requestControlAPI(server, http.MethodPost, "/armory/run/validate", string(badMessageBody)); response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "line 6 column") {
+			t.Fatalf("broken message-form run\nwanted:\n400 naming line 6\ngot:\n%d %s", response.Code, response.Body.String())
+		}
+
+		badFramingBody, _ := json.Marshal(map[string]any{
+			"raw_template": grpcTemplate,
+			"framing":      "sse",
+			"attack_type":  "harpoon",
+			"wordlists":    []string{"w"},
+		})
+		if response := requestControlAPI(server, http.MethodPost, "/armory/run/validate", string(badFramingBody)); response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `framing \"sse\" is not supported`) {
+			t.Fatalf("unsupported framing\nwanted:\n400 refusing sse\ngot:\n%d %s", response.Code, response.Body.String())
 		}
 	})
 }
