@@ -40,7 +40,7 @@ Saving refuses a template whose content type does not name its framing, a positi
 
 ## Run it
 
-Validate before creating, and create before starting: creating does not send anything.
+Validate before creating (pass `--framing` for a message-form body), and create before starting: creating does not send anything.
 
 Before you start, run `run scope <run-id>` and read `out_of_scope` and `complete`. Scope never holds a run back, and `run start` warns but sends anyway. When `scope_enabled` is true and either URLs are out of scope or `complete` is false, tell the user and start only if they agree.
 

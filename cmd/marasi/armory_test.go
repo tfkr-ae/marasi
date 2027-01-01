@@ -61,6 +61,10 @@ func TestArmoryCommands(t *testing.T) {
 		{name: "run get", args: []string{"armory", "run", "get", runID}, response: run, method: http.MethodGet, path: "/armory/run/" + runID, wantStdout: armoryRunHuman(runID, templateID)},
 		{name: "run create", args: []string{"armory", "run", "create", "--template", templateID, "--attack-type", "tandem", "--wordlist", "users", "--wordlist", "passwords", "--http", "--max-concurrent", "4"}, response: run, method: http.MethodPost, path: "/armory/run", body: `{"template_id":"` + templateID + `","attack_type":"tandem","wordlists":["users","passwords"],"use_https":false,"max_concurrent":4}`, wantStderr: "armory run " + runID + " created successfully\n"},
 		{name: "run validate", args: []string{"armory", "run", "validate", "--raw-file", rawFile, "--attack-type", "harpoon"}, response: "{\"status\":\"ok\"}\n", method: http.MethodPost, path: "/armory/run/validate", body: `{"raw_template":"GET /@@ HTTP/1.1\r\nHost: example.com\r\n\r\n","attack_type":"harpoon","wordlists":[]}`, wantStdout: "status: ok\n"},
+		{name: "run validate with grpc framing", args: []string{"armory", "run", "validate", "--raw-file", rawFile, "--framing", "grpc", "--attack-type", "harpoon"}, response: "{\"status\":\"ok\"}\n", method: http.MethodPost, path: "/armory/run/validate", body: `{"raw_template":"GET /@@ HTTP/1.1\r\nHost: example.com\r\n\r\n","framing":"grpc","attack_type":"harpoon","wordlists":[]}`, wantStdout: "status: ok\n"},
+		{name: "run validate with grpc-web framing", args: []string{"armory", "run", "validate", "--raw-file", rawFile, "--framing", "grpc-web", "--attack-type", "harpoon"}, response: "{\"status\":\"ok\"}\n", method: http.MethodPost, path: "/armory/run/validate", body: `{"raw_template":"GET /@@ HTTP/1.1\r\nHost: example.com\r\n\r\n","framing":"grpc-web","attack_type":"harpoon","wordlists":[]}`, wantStdout: "status: ok\n"},
+		{name: "run validate with connect framing", args: []string{"armory", "run", "validate", "--raw-file", rawFile, "--framing", "connect", "--attack-type", "harpoon"}, response: "{\"status\":\"ok\"}\n", method: http.MethodPost, path: "/armory/run/validate", body: `{"raw_template":"GET /@@ HTTP/1.1\r\nHost: example.com\r\n\r\n","framing":"connect","attack_type":"harpoon","wordlists":[]}`, wantStdout: "status: ok\n"},
+		{name: "run validate with empty framing", args: []string{"armory", "run", "validate", "--raw-file", rawFile, "--framing", "", "--attack-type", "harpoon"}, response: "{\"status\":\"ok\"}\n", method: http.MethodPost, path: "/armory/run/validate", body: `{"raw_template":"GET /@@ HTTP/1.1\r\nHost: example.com\r\n\r\n","framing":"","attack_type":"harpoon","wordlists":[]}`, wantStdout: "status: ok\n"},
 		{name: "run validate with a scope answer", args: []string{"armory", "run", "validate", "--raw-file", rawFile, "--attack-type", "harpoon"}, response: `{"status":"ok","scope":` + outOfScope + "}\n", method: http.MethodPost, path: "/armory/run/validate", body: `{"raw_template":"GET /@@ HTTP/1.1\r\nHost: example.com\r\n\r\n","attack_type":"harpoon","wordlists":[]}`, wantStdout: "status: ok\n" + outOfScopeHuman},
 		{name: "run scope", args: []string{"armory", "run", "scope", runID}, response: outOfScope + "\n", method: http.MethodGet, path: "/armory/run/" + runID + "/scope", wantStdout: outOfScopeHuman},
 		{name: "run pause", args: []string{"armory", "run", "pause", runID}, response: run, method: http.MethodPost, path: "/armory/run/" + runID + "/pause", wantStderr: "armory run " + runID + " paused successfully\n"},
@@ -158,6 +162,24 @@ func TestArmoryCommandOptions(t *testing.T) {
 			if err != nil || !strings.Contains(stdout, "paused") {
 				t.Fatalf("\nwanted:\nhelp mentioning paused for %v\ngot:\n%q, error %v", args, stdout, err)
 			}
+		}
+	})
+
+	t.Run("should refuse an invalid framing on armory run validate before contacting the service", func(t *testing.T) {
+		rawFile := filepath.Join(t.TempDir(), "request.raw")
+		if err := os.WriteFile(rawFile, []byte("GET /@@ HTTP/1.1\r\nHost: example.com\r\n\r\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, bad := range []string{"http1", "h2", "sse", "ndjson", "bogus"} {
+			configDir := serviceConfigDir(t)
+			stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "armory", "run", "validate", "--raw-file", rawFile, "--attack-type", "harpoon", "--framing", bad)
+			if err == nil || stdout != "" || !strings.Contains(stderr, `--framing must be grpc, grpc-web, or connect, not "`+bad+`"`) {
+				t.Fatalf("\nwanted:\nrefusal for --framing %q\ngot:\nstdout %q, stderr %q, error %v", bad, stdout, stderr, err)
+			}
+		}
+		stdout, _, err := runMarasi(binary, "armory", "run", "validate", "--help")
+		if err != nil || !strings.Contains(stdout, "--framing") {
+			t.Fatalf("\nwanted:\nvalidate help mentioning --framing\ngot:\n%q, error %v", stdout, err)
 		}
 	})
 
@@ -326,4 +348,43 @@ func TestArmoryCommandLifecycle(t *testing.T) {
 	if _, _, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "armory", "run", "cancel", run.ID); err != nil {
 		t.Fatalf("cancelling run: %v", err)
 	}
+
+	t.Run("should validate raw and message-form templates according to --framing", func(t *testing.T) {
+		goodGRPC := filepath.Join(t.TempDir(), "grpc-good.raw")
+		badGRPC := filepath.Join(t.TempDir(), "grpc-bad.raw")
+		if err := os.WriteFile(goodGRPC, []byte("POST /test.Echo/Say HTTP/2\r\n:authority: example.com\r\ncontent-type: application/grpc\r\n\r\n--- message ---\n1:LEN {\"@@a@@\"}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(badGRPC, []byte("POST /test.Echo/Say HTTP/2\r\n:authority: example.com\r\ncontent-type: application/grpc\r\n\r\n--- message ---\n1:VARINT notanumber@@1@@\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// Omitting --framing keeps raw-text validation for plain HTTP/1.1.
+		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "armory", "run", "validate", "--raw-file", rawFile, "--attack-type", "harpoon", "--wordlist", "users.txt", "--http")
+		if err != nil || !strings.Contains(stdout, "status: ok") {
+			t.Fatalf("\nwanted:\nstatus ok for plain HTTP/1.1 without --framing\ngot:\nstdout %q, stderr %q, error %v", stdout, stderr, err)
+		}
+
+		// Valid message-form gRPC template passes with --framing grpc.
+		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "armory", "run", "validate", "--raw-file", goodGRPC, "--framing", "grpc", "--attack-type", "harpoon", "--wordlist", "users.txt")
+		if err != nil || !strings.Contains(stdout, "status: ok") {
+			t.Fatalf("\nwanted:\nstatus ok for valid gRPC template with --framing grpc\ngot:\nstdout %q, stderr %q, error %v", stdout, stderr, err)
+		}
+
+		// Broken message-form body is caught only when --framing grpc is passed.
+		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "armory", "run", "validate", "--raw-file", badGRPC, "--attack-type", "harpoon", "--wordlist", "users.txt")
+		if err != nil || !strings.Contains(stdout, "status: ok") {
+			t.Fatalf("\nwanted:\nraw-text pass without --framing\ngot:\nstdout %q, stderr %q, error %v", stdout, stderr, err)
+		}
+		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "armory", "run", "validate", "--raw-file", badGRPC, "--framing", "grpc", "--attack-type", "harpoon", "--wordlist", "users.txt")
+		if err == nil || stdout != "" || !strings.Contains(stderr, "invalid_armory_request") || !strings.Contains(stderr, "line 6") {
+			t.Fatalf("\nwanted:\nrefusal naming line 6 with --framing grpc\ngot:\nstdout %q, stderr %q, error %v", stdout, stderr, err)
+		}
+
+		// Plain HTTP/1.1 template with mismatched --framing grpc is refused.
+		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "armory", "run", "validate", "--raw-file", rawFile, "--framing", "grpc", "--attack-type", "harpoon", "--wordlist", "users.txt", "--http")
+		if err == nil || stdout != "" || !strings.Contains(stderr, "invalid_armory_request") {
+			t.Fatalf("\nwanted:\nrefusal for mismatched content type with --framing grpc\ngot:\nstdout %q, stderr %q, error %v", stdout, stderr, err)
+		}
+	})
 }

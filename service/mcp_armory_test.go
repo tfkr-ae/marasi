@@ -158,6 +158,17 @@ func TestMCPArmoryRunTools(t *testing.T) {
 		if got := mcpCall[armoryRunValidation](t, client, "armory_run_validate", valid); got.Status != "ok" {
 			t.Fatalf("\nwanted:\nok\ngot:\n%s", got.Status)
 		}
+		grpcRaw := "POST /test.Echo/Say HTTP/2\r\n:authority: " + host + "\r\ncontent-type: application/grpc\r\n\r\n--- message ---\n1:VARINT @@1@@\n"
+		if got := mcpCall[armoryRunValidation](t, client, "armory_run_validate", map[string]any{
+			"raw_template": grpcRaw, "framing": "grpc", "attack_type": "harpoon", "wordlists": []string{"ids.txt"},
+		}); got.Status != "ok" {
+			t.Fatalf("\nwanted:\nok for grpc framing\ngot:\n%s", got.Status)
+		}
+		if message := client.refuse(t, "armory_run_validate", map[string]any{
+			"raw_template": strings.Replace(grpcRaw, "@@1@@", "bad@@1@@", 1), "framing": "grpc", "attack_type": "harpoon", "wordlists": []string{"ids.txt"},
+		}, "invalid_armory_request"); !strings.Contains(message, "line 6") {
+			t.Fatalf("\nwanted:\nbroken grpc message refused at line 6\ngot:\n%s", message)
+		}
 		valid["wordlists"] = []string{}
 		if message := client.refuse(t, "armory_run_validate", valid, "invalid_armory_request"); !strings.Contains(message, "exactly one wordlist") {
 			t.Fatalf("\nwanted:\nthe number of wordlists refused\ngot:\n%s", message)

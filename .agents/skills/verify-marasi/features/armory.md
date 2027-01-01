@@ -10,7 +10,7 @@ Users store raw HTTP templates in the open project, create runs against those te
 - Read one template with `armory template get`.
 - Change name, description, raw template, or framing with `armory template update`.
 - Delete a template with `armory template delete`.
-- Validate a raw template and attack type with `armory run validate`.
+- Validate a raw template and attack type with `armory run validate` (pass `--framing` for a message-form body).
 - Create a run with `armory run create --template` and `--attack-type`.
 - List runs for one template with `armory run list --template`.
 - List every run in the project with `armory run list`, optionally narrowed with `--status`.
