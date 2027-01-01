@@ -7,6 +7,7 @@ Users see whether a newer build is on their channel, switch channel, and install
 - Show the installed build, channel, automatic checks, last check, available update with its notes, install state, restart required, and install path with `update`.
 - Check the channel now with `update check`.
 - Print or switch the channel with `update channel [release|nightly]`.
+- Print or switch automatic checks with `update auto-check [on|off]`; a development build stores it too.
 - Install the update and follow its progress with `update install`.
 - Install the latest build on the channel, even when older, with `update reinstall --yes`.
 - See `restart required` in `service status` and `service list` after an install.
@@ -22,7 +23,7 @@ With a development build: `update --json` returns the `GET /update` body with `"
 
 With a release build older than the latest release: `update check --json` sets `last_check.at` and `available.version`. Start `update install --json` and require NDJSON `{"event":"update.progress","data":{...,"step":"download"...}}` lines, then `verify`, then `install`, then one `update.installed` line whose `install_path` equals `GET /update`'s `install_path`, and exit 0. `service status --json` then has `"restart_required":true`, and human status prints `restart required: yes`. `service restart` moves the instance onto the new build, and `restart_required` is `false` again. Do this only against a throwaway copy of the build, since the install replaces that executable. When no signed build with `update` is older than the latest on its channel, start a throwaway copy of the latest nightly (`gh release download nightly --repo tfkr-ae/marasi -p marasi-linux-amd64`) under its own config directory and instance: `update check --json` sets `last_check.at` with `available` null, and `update reinstall --yes --json` streams the same `download`, `verify`, and `install` progress and `update.installed`, then `restart_required` and `service restart` behave as above.
 
-With no instance running, every `update` command exits 1 with `instance $VERIFY_INSTANCE is not running; start one with marasi service start --instance $VERIFY_INSTANCE` (no `--instance` suffix for `default`).
+With no instance running, an `update` command that passes its own argument checks exits 1 with `instance $VERIFY_INSTANCE is not running; start one with marasi service start --instance $VERIFY_INSTANCE` (no `--instance` suffix for `default`).
 
 ## Gotchas
 

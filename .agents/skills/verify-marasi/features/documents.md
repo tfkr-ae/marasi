@@ -43,6 +43,6 @@ Start a service, then create and inspect a document:
 ## Gotchas
 
 - `document create` and `document update` read the JSON body from exactly one of the trailing argument, `--file`, or piped stdin. In an agent shell, pass `</dev/null` when using the trailing argument or `--file`.
-- The client name `marasi` is reserved on writes (`reserved_client`), and `rig` owner IDs must be valid UUIDs.
+- The client name `marasi` is reserved on writes (`reserved_client`), and a `rig` owner ID is an installation UUID. The CLI also takes an installed rig's package ID.
 - Uploading or deleting a document attachment leaves the parent document's `revision` unchanged so editors can upload binaries before saving the document body.
 - `document attachment download` rejects `--json` before contacting the instance.

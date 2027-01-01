@@ -9,6 +9,7 @@ Users list proxied WebSocket connections, open one, page its stored messages, an
 - Read one connection with `websocket get CONNECTION_ID`.
 - List stored messages with `websocket messages CONNECTION_ID`.
 - Page messages with `--limit` and `--cursor`.
+- Cap each listed payload with `--payload-prefix N` (JSON adds `payload_size` and `payload_truncated`), and read one message whole with `websocket message CONNECTION_ID MESSAGE_ID`.
 - Narrow a connection's messages with `websocket messages CONNECTION_ID -q QUERY` (an AIP-160 query; `GET /websocket/{id}/message?q=`). Bare text and `payload:"…"` search payload text and metadata with at least 3 characters, and bare text containing `-` must be quoted (`-q '"srv-to-client"'`); `direction = "server"` filters by side. A bad query exits 1 with `listing websocket messages: invalid_query: <message> at position N`. JSON carries `index.complete`; while the message index builds, human output prints a `notice: the message index is still building` line on stderr.
 - Open the connection for a traffic pair with `traffic websocket REQUEST_ID`.
 - Inject a message as one frame with `websocket inject CONNECTION_ID --direction client|server --opcode N`, from `--file` or stdin. With permessage-deflate, `--compress never` sends it uncompressed.
@@ -25,7 +26,7 @@ A normal curl GET does not create a connection. Start a local HTTP origin on `12
 
 Retry `websocket list --json` until one item is `open`, with `transport` `ws`, `host` `127.0.0.1:$ORIGIN_PORT` (one field, not a separate port), `path` equal to the request path plus `?query` when a query was sent, `closed_at` null, and `close_code` 0. Save `id` and `request_id`. Run `websocket get "$CONNECTION_ID" --json` and `traffic websocket "$REQUEST_ID" --json` and require the same object. The swapped id fails with `getting websocket connection: not_found` or `getting traffic websocket: not_found`. Run `websocket messages "$CONNECTION_ID" --json` and require `items` empty and `next_cursor` null.
 
-While the client is still held, run `printf 'hello' | websocket inject "$CONNECTION_ID" --direction server --opcode 1 --json`. Require `payload` `aGVsbG8=`, `opcode` 1, `direction` `server`, and `metadata.injected` true. Retry `websocket messages "$CONNECTION_ID" --limit 1 --json` until that id is `items[0]`. Run `websocket close "$CONNECTION_ID" --json` and require `state` `closed`, `close_code` 1000, and `closed_at` set. A second close must fail with `closing websocket connection: websocket_not_open`.
+While the client is still held, run `printf 'hello' | websocket inject "$CONNECTION_ID" --direction server --opcode 1 --json`. Require `payload` `aGVsbG8=`, `opcode` 1, `direction` `server`, and `metadata.injected` true. Retry `websocket messages "$CONNECTION_ID" --limit 1 --json` until that id is `items[0]`. `websocket messages "$CONNECTION_ID" --payload-prefix 2 --json` must give that message `payload` `aGU=`, `payload_size` 5 and `payload_truncated` true, `websocket message "$CONNECTION_ID" "$MESSAGE_ID" --json` the whole `aGVsbG8=`, and `websocket get` the count in `message_count`. Run `websocket close "$CONNECTION_ID" --json` and require `state` `closed`, `close_code` 1000, and `closed_at` set. A second close must fail with `closing websocket connection: websocket_not_open`.
 
 ## Gotchas
 
