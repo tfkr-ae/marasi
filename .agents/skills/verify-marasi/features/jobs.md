@@ -1,10 +1,10 @@
 # Background jobs
 
-The open project runs background jobs that build the search indexes and the sitemap from captured traffic. Users watch their progress and restart one from the beginning.
+The open project runs background jobs that build the search indexes, the sitemap and stored counts from captured traffic. Users watch their progress and restart one from the beginning.
 
 ## Sub-features
 
-- List the jobs with `jobs list` (`GET /jobs`): `traffic_index`, `annotation_index`, `message_index` (the search index over WebSocket and stream messages), `traffic_source` (the source of pairs captured before sources were recorded), `sitemap`, `intercepted_count`, and `index_body_cut`, each with `complete`, `done`, and `total`.
+- List the jobs with `jobs list` (`GET /jobs`): `traffic_index`, `annotation_index`, `message_index` (the search index over WebSocket and stream messages), `status_code_count`, `traffic_source` (the source of pairs captured before sources were recorded), `sitemap`, `intercepted_count`, and `index_body_cut`, each with `complete`, `done`, and `total`.
 - Restart one with `jobs rebuild NAME` (`POST /jobs/{name}/rebuild`, 202).
 - Choose human-readable or `--json` output.
 

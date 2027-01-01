@@ -18,7 +18,8 @@ After start, `logs --json` must contain an `INFO` item whose `message` is `Maras
 
 ## Gotchas
 
-- A successful proxy does not insert a proxy log and does not set `request_id`. The startup line is written when the listener binds. `listener start` binds only when the listener is inactive. `listener update` binds only when the requested endpoint differs from the bound one; `--port 0` differs from an already assigned port. Another curl does not add a row.
+- A failed request (a proxy error response) adds an `ERROR` row with the pair's `request_id`.
+- A successful proxy does not insert a proxy log and does not set `request_id`. The startup line is written when the listener binds. `listener start` binds only when the listener is inactive. `listener update` binds only when the requested endpoint differs from the bound one; `--port 0` differs from an already assigned port. Another successful curl does not add a row.
 - Pages are newest id first. The service accepts `--limit` 1 through 500 and defaults to 200. `--cursor` must be a UUID.
 - Log entries belong to the currently open project file. `project open` to a different project switches the log view; reopening the same path keeps its rows.
 - Human output prints the page oldest first. `--json` keeps the newest-first order with `next_cursor`.
