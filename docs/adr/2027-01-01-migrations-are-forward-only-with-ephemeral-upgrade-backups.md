@@ -1,0 +1,9 @@
+# Migrations are forward-only with ephemeral pre-upgrade backups
+
+Project databases (`.marasi`) and the machine-local store (`marasi.db`) evolve forward-only through embedded Goose migrations. New migrations only need a `-- +goose Up` section (and Go migrations only need an `Up` function registered in `db/migrations/registry.go`); production builds never execute down migrations, and older builds refuse databases migrated by a newer Marasi with `domain.ErrNewerMarasi` (`internal/schemaversion`).
+
+Before pending migrations run on an existing non-empty database file, Marasi snapshots it via `VACUUM INTO` into an ephemeral `0700` sibling directory (`.marasi-upgrade-*`, preserving permissions such as `0600` on `marasi.db`) and announces `project.backing_up` for project opens before `project.upgrading`. After all pending migrations finish, Marasi runs `PRAGMA foreign_key_check`. If any migration or the foreign-key check fails, Marasi closes the writer connection, removes any stale `-wal`/`-shm` sidecars, atomically restores the pre-upgrade snapshot over the target file (following symlinks without replacing the symlink itself), and reports that the database was restored. If restore itself fails, the snapshot is left on disk and its path is included in the error. On success, the ephemeral backup directory is deleted immediately so multi-gigabyte project files do not accumulate duplicate copies on disk.
+
+Going forward, avoid full-table rebuilds on `request` (which carries raw HTTP/WebSocket payloads); prefer additive columns and side tables.
+
+**Considered options:** keeping persistent pre-upgrade backups on disk after every upgrade; writing and supporting production down migrations. Rejected because project files can be gigabytes and persistent copies would silently consume disk space, while down migrations on local-first SQLite files drop user data and cannot help an older binary that does not ship the newer build's reverse scripts.

@@ -4,12 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -18,6 +18,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pressly/goose/v3"
+	"github.com/tfkr-ae/marasi/db/migrations"
 )
 
 // listedRule is a rule as GET /scope lists it.
@@ -454,55 +457,36 @@ func TestStoredScopeReopen(t *testing.T) {
 // storedScopeMigration is the migration that makes scope stored data.
 const storedScopeMigration = 40
 
-// downgradeToCompass turns the closed project at path back into one made
-// before storedScopeMigration: no scope/document/checkpoint/package tables,
-// no launchpad entry names, the Compass extension seeded with its noise rules,
-// and migrations >= storedScopeMigration not applied.
+// downgradeToCompass replaces the closed project at path with a genuine
+// schema-version-39 database (immediately before storedScopeMigration), which
+// still has the seeded Compass extension, plus a log row referencing Compass.
 func downgradeToCompass(t *testing.T, path string) {
 	t.Helper()
-	conn, err := sql.Open("sqlite", path+"?_pragma=foreign_keys(0)")
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		_ = os.Remove(path + suffix)
+	}
+	conn, err := sql.Open("sqlite", path+"?_pragma=foreign_keys(1)")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	for _, statement := range []string{
-		`DROP TABLE IF EXISTS rig_files`,
-		`DROP TABLE IF EXISTS extension_files`,
-		`DROP TABLE IF EXISTS checkpoint_config`,
-		`DROP TABLE IF EXISTS document_attachments`,
-		`DROP TABLE IF EXISTS documents`,
-		`DROP TABLE IF EXISTS scope_rule`,
-		`DROP TABLE IF EXISTS scope_setting`,
-		`DROP TABLE IF EXISTS rigs`,
-		`DROP TABLE IF EXISTS extensions`,
-		`CREATE TABLE extensions (
-			id TEXT PRIMARY KEY,
-			name TEXT UNIQUE NOT NULL,
-			source_url TEXT NOT NULL,
-			author TEXT NOT NULL,
-			lua_content TEXT NOT NULL,
-			update_at DATETIME NOT NULL,
-			enabled BOOLEAN NOT NULL DEFAULT TRUE,
-			description TEXT,
-			settings JSON
-		)`,
-		`ALTER TABLE logs RENAME COLUMN rig_id TO extension_id`,
-		`ALTER TABLE launchpad_request DROP COLUMN name`,
-		`ALTER TABLE app DROP COLUMN project_id`,
-		`INSERT INTO extensions (id, name, source_url, author, lua_content, update_at, enabled, description, settings)
-			VALUES ('01937d13-9632-72aa-83b9-c10ea1abbdd6', 'compass', 'marasi-internal', 'Steris',
-			'local scope = marasi:scope()
-scope:clear_rules()
-scope:add_rule("-.*\.gstatic\.com", "host")
-function processRequest(request)
-  if not scope:matches(request) then request:skip() end
-end', CURRENT_TIMESTAMP, 1, 'Scope Management Extension', '{}')`,
+	provider, err := goose.NewProvider(
+		goose.DialectSQLite3,
+		conn,
+		os.DirFS(filepath.Join("..", "db", "migrations")),
+		goose.WithDisableGlobalRegistry(true),
+		goose.WithGoMigrations(migrations.GoMigrations()...),
+	)
+	if err != nil {
+		t.Fatalf("creating goose provider: %v", err)
+	}
+	if _, err := provider.UpTo(context.Background(), storedScopeMigration-1); err != nil {
+		t.Fatalf("migrating up to %d: %v", storedScopeMigration-1, err)
+	}
+	if _, err := conn.Exec(
 		`INSERT INTO logs (id, timestamp, level, message, extension_id) VALUES ('0193802f-f0e7-73d9-a764-06d21e3678aa', CURRENT_TIMESTAMP, 'INFO', 'from compass', '01937d13-9632-72aa-83b9-c10ea1abbdd6')`,
-		fmt.Sprintf(`DELETE FROM goose_db_version WHERE version_id >= %d`, storedScopeMigration),
-	} {
-		if _, err := conn.Exec(statement); err != nil {
-			t.Fatalf("downgrading: %v\n%s", err, statement)
-		}
+	); err != nil {
+		t.Fatalf("inserting compass log: %v", err)
 	}
 }
 

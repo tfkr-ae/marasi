@@ -16,6 +16,7 @@ import (
 	"github.com/pressly/goose/v3"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/internal/filelock"
+	"github.com/tfkr-ae/marasi/internal/migrationbackup"
 	"github.com/tfkr-ae/marasi/internal/schemaversion"
 	_ "modernc.org/sqlite"
 )
@@ -60,6 +61,10 @@ type Store struct {
 // configDir/extensions exists with 0700 permissions. A database migrated by a
 // newer Marasi is left as it was, with an error wrapping domain.ErrNewerMarasi.
 func Open(ctx context.Context, configDir string) (*Store, error) {
+	return openWithExtraMigrations(ctx, configDir)
+}
+
+func openWithExtraMigrations(ctx context.Context, configDir string, extraGoMigrations ...*goose.Migration) (*Store, error) {
 	if strings.TrimSpace(configDir) == "" {
 		return nil, errors.New("opening local store: config directory is empty")
 	}
@@ -105,6 +110,11 @@ func Open(ctx context.Context, configDir string) (*Store, error) {
 		return nil, fmt.Errorf("%s: %w", dbPath, err)
 	}
 
+	hadData, err := migrationbackup.ExistsWithData(dbPath)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", dbPath, err)
+	}
+
 	if err := ensurePrivateFile(dbPath, localDBFileMode); err != nil {
 		return nil, fmt.Errorf("preparing local store file: %w", err)
 	}
@@ -116,9 +126,13 @@ func Open(ctx context.Context, configDir string) (*Store, error) {
 	writer.SetMaxOpenConns(1)
 	writer.SetMaxIdleConns(1)
 
-	if err := applyLocalMigrations(ctx, writer); err != nil {
+	backup, err := applyLocalMigrations(ctx, writer, dbPath, hadData, extraGoMigrations...)
+	if err != nil {
 		_ = writer.Close()
-		return nil, err
+		return nil, migrationbackup.RestoreOnFailure(err, backup)
+	}
+	if backup != nil {
+		_ = backup.Remove()
 	}
 
 	if err := importLegacyMachineConfig(ctx, absConfigDir, writer); err != nil {
@@ -216,24 +230,53 @@ func latestLocalMigration() (int64, error) {
 	return latest, nil
 }
 
-func applyLocalMigrations(ctx context.Context, writer *sqlx.DB) error {
+func applyLocalMigrations(ctx context.Context, writer *sqlx.DB, dbPath string, hadData bool, extraGoMigrations ...*goose.Migration) (*migrationbackup.Backup, error) {
 	migrationsFS, err := fs.Sub(embedLocalMigrations, "migrations")
 	if err != nil {
-		return fmt.Errorf("loading local store migrations: %w", err)
+		return nil, fmt.Errorf("loading local store migrations: %w", err)
+	}
+	opts := []goose.ProviderOption{
+		goose.WithDisableGlobalRegistry(true),
+	}
+	if len(extraGoMigrations) > 0 {
+		opts = append(opts, goose.WithGoMigrations(extraGoMigrations...))
 	}
 	provider, err := goose.NewProvider(
 		goose.DialectSQLite3,
 		writer.DB,
 		migrationsFS,
-		goose.WithDisableGlobalRegistry(true),
+		opts...,
 	)
 	if err != nil {
-		return fmt.Errorf("creating local store migration provider: %w", err)
+		return nil, fmt.Errorf("creating local store migration provider: %w", err)
+	}
+	statuses, err := provider.Status(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("reading local store migration status: %w", err)
+	}
+	pending := 0
+	for _, status := range statuses {
+		if status.State == goose.StatePending {
+			pending++
+		}
+	}
+	if pending == 0 {
+		return nil, nil
+	}
+	var backup *migrationbackup.Backup
+	if hadData {
+		backup, err = migrationbackup.Create(ctx, writer, dbPath, localDBFileMode)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if _, err := provider.Up(ctx); err != nil {
-		return fmt.Errorf("applying local store migrations: %w", err)
+		return backup, fmt.Errorf("applying local store migrations: %w", err)
 	}
-	return nil
+	if err := migrationbackup.CheckForeignKeys(ctx, writer); err != nil {
+		return backup, err
+	}
+	return backup, nil
 }
 
 func ensurePrivateFile(path string, mode os.FileMode) error {

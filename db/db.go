@@ -22,6 +22,7 @@ import (
 	"github.com/jmoiron/sqlx"
 	"github.com/pressly/goose/v3"
 	"github.com/tfkr-ae/marasi/db/migrations"
+	"github.com/tfkr-ae/marasi/internal/migrationbackup"
 	"github.com/tfkr-ae/marasi/internal/schemaversion"
 	"modernc.org/sqlite"
 )
@@ -91,7 +92,7 @@ var emptyDBTemplate = sync.OnceValues(func() ([]byte, error) {
 		return nil, fmt.Errorf("creating migrations fs: %w", err)
 	}
 	reporter := &migrationReporter{}
-	if _, err := migrate(writer, migrationsFS, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError + 1})), reporter); err != nil {
+	if _, _, err := migrate(writer, migrationsFS, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError + 1})), reporter, migrateConfig{}); err != nil {
 		writer.Close()
 		return nil, err
 	}
@@ -391,6 +392,8 @@ type Option func(*newSettings)
 
 type newSettings struct {
 	migrationProgress func(MigrationStep)
+	migrationBackup   func()
+	extraGoMigrations []*goose.Migration
 }
 
 // WithMigrationProgress makes New report each migration it applies to
@@ -400,6 +403,15 @@ type newSettings struct {
 func WithMigrationProgress(progress func(MigrationStep)) Option {
 	return func(settings *newSettings) {
 		settings.migrationProgress = progress
+	}
+}
+
+// WithMigrationBackup makes New invoke onBackup right before taking the
+// ephemeral pre-upgrade backup of an existing project database that has
+// pending migrations. It is not called for new or already up-to-date projects.
+func WithMigrationBackup(onBackup func()) Option {
+	return func(settings *newSettings) {
+		settings.migrationBackup = onBackup
 	}
 }
 
@@ -432,12 +444,13 @@ func New(name string, logger *slog.Logger, options ...Option) (*DB, error) {
 	}
 	isFile := name != ":memory:" && name != ""
 	var seeded bool
+	var hadData bool
 	if isFile {
 		var err error
 		if dsn, err = fileDSN(name); err != nil {
 			return nil, err
 		}
-		if _, statErr := os.Lstat(name); errors.Is(statErr, os.ErrNotExist) && newDBCreates.Add(1) > 1 {
+		if _, statErr := os.Lstat(name); errors.Is(statErr, os.ErrNotExist) && len(settings.extraGoMigrations) == 0 && newDBCreates.Add(1) > 1 {
 			if tpl, tplErr := emptyDBTemplate(); tplErr == nil {
 				seeded = seedNewFile(name, tpl)
 			}
@@ -445,6 +458,11 @@ func New(name string, logger *slog.Logger, options ...Option) (*DB, error) {
 		if !seeded {
 			if err := refuseNewer(name, dsn); err != nil {
 				dbLogger.Error("Failed to check the database version", "error", err)
+				return nil, fmt.Errorf("%s: %w", name, err)
+			}
+			hadData, err = migrationbackup.ExistsWithData(name)
+			if err != nil {
+				dbLogger.Error("Failed to inspect existing database", "error", err)
 				return nil, fmt.Errorf("%s: %w", name, err)
 			}
 		}
@@ -458,7 +476,7 @@ func New(name string, logger *slog.Logger, options ...Option) (*DB, error) {
 	writer.SetMaxOpenConns(1)
 	writer.SetMaxIdleConns(1)
 
-	if !isFile && newDBCreates.Add(1) > 1 {
+	if !isFile && len(settings.extraGoMigrations) == 0 && newDBCreates.Add(1) > 1 {
 		if tpl, tplErr := emptyDBTemplate(); tplErr == nil {
 			if err := restoreInto(writer, tpl); err == nil {
 				seeded = true
@@ -493,12 +511,26 @@ func New(name string, logger *slog.Logger, options ...Option) (*DB, error) {
 			return nil, fmt.Errorf("creating migrations fs: %w", err)
 		}
 
-		applied, err = migrate(writer, migrationsFS, logger, reporter)
+		cfg := migrateConfig{
+			onBackup:          settings.migrationBackup,
+			extraGoMigrations: settings.extraGoMigrations,
+		}
+		if isFile && hadData {
+			cfg.backupTarget = name
+		}
+		var backup *migrationbackup.Backup
+		applied, backup, err = migrate(writer, migrationsFS, logger, reporter, cfg)
 		reporter.finish()
 		if err != nil {
-			writer.Close()
+			_ = writer.Close()
+			err = migrationbackup.RestoreOnFailure(err, backup)
 			dbLogger.Error("Failed to apply migrations", "error", err)
 			return nil, err
+		}
+		if backup != nil {
+			if rmErr := backup.Remove(); rmErr != nil {
+				dbLogger.Warn("Failed to remove pre-upgrade backup", "path", backup.Path(), "error", rmErr)
+			}
 		}
 		if len(applied) > 0 {
 			dbLogger.Info("Migrations completed", "count", len(applied), "applied", applied)
@@ -547,25 +579,35 @@ func fileDSN(name string) (string, error) {
 	return (&url.URL{Scheme: "file", Path: path}).String(), nil
 }
 
+type migrateConfig struct {
+	backupTarget      string
+	onBackup          func()
+	extraGoMigrations []*goose.Migration
+}
+
 // migrate applies the pending migrations one at a time, reporting each, and
-// returns the names of those it applied.
-func migrate(db *sqlx.DB, migrationsFS fs.FS, logger *slog.Logger, reporter *migrationReporter) ([]string, error) {
-	if isUpToDate(db) {
-		return nil, nil
+// returns the names of those it applied plus any ephemeral pre-upgrade backup
+// taken so the caller can remove it on success or restore it after closing db
+// on failure.
+func migrate(db *sqlx.DB, migrationsFS fs.FS, logger *slog.Logger, reporter *migrationReporter, cfg migrateConfig) ([]string, *migrationbackup.Backup, error) {
+	if len(cfg.extraGoMigrations) == 0 && isUpToDate(db) {
+		return nil, nil, nil
 	}
-	provider, err := newMigrationProvider(
-		db.DB,
-		migrationsFS,
+	providerOpts := []goose.ProviderOption{
 		goose.WithVerbose(true),
 		goose.WithSlog(logger),
-	)
+	}
+	if len(cfg.extraGoMigrations) > 0 {
+		providerOpts = append(providerOpts, goose.WithGoMigrations(cfg.extraGoMigrations...))
+	}
+	provider, err := newMigrationProvider(db.DB, migrationsFS, providerOpts...)
 	if err != nil {
-		return nil, fmt.Errorf("creating goose provider: %w", err)
+		return nil, nil, fmt.Errorf("creating goose provider: %w", err)
 	}
 	ctx := context.Background()
 	statuses, err := provider.Status(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("reading migration status: %w", err)
+		return nil, nil, fmt.Errorf("reading migration status: %w", err)
 	}
 	total := 0
 	for _, status := range statuses {
@@ -573,17 +615,33 @@ func migrate(db *sqlx.DB, migrationsFS fs.FS, logger *slog.Logger, reporter *mig
 			total++
 		}
 	}
+	if total == 0 {
+		return nil, nil, nil
+	}
+	var backup *migrationbackup.Backup
+	if cfg.backupTarget != "" {
+		if cfg.onBackup != nil {
+			cfg.onBackup()
+		}
+		backup, err = migrationbackup.Create(ctx, db, cfg.backupTarget, 0)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
 	reporter.start(total)
 	applied := make([]string, 0, total)
 	for len(applied) < total {
 		result, err := provider.UpByOne(ctx)
 		if err != nil {
-			return applied, fmt.Errorf("applying migration: %w", err)
+			return applied, backup, fmt.Errorf("applying migration: %w", err)
 		}
 		applied = append(applied, result.Source.Path)
 		reporter.report(MigrationStep{Migration: result.Source.Path, Applied: len(applied), Total: total})
 	}
-	return applied, nil
+	if err := migrationbackup.CheckForeignKeys(ctx, db); err != nil {
+		return applied, backup, err
+	}
+	return applied, backup, nil
 }
 
 // migrationReporter hands migration steps to a progress callback on its own

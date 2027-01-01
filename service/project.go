@@ -84,9 +84,10 @@ type ProjectLifecycle struct {
 	prepare          func(context.Context, string) (marasi.ProjectResources, error)
 	lock             func(string) (func() error, error)
 	flushOpenProject func() error
-	// opening, upgrading and openingFailed announce a switch from its start:
-	// every opening ends in opened or openingFailed.
+	// opening, backingUp, upgrading and openingFailed announce a switch from
+	// its start: every opening ends in opened or openingFailed.
 	opening       func(target string)
+	backingUp     func(target string)
 	upgrading     func(target string, step db.MigrationStep)
 	openingFailed func(target string, err error)
 	opened        func(path string, generation uint64)
@@ -654,6 +655,11 @@ func (lifecycle *ProjectLifecycle) prepareProject(ctx context.Context, path stri
 	}
 
 	var options []db.Option
+	if lifecycle.backingUp != nil {
+		options = append(options, db.WithMigrationBackup(func() {
+			lifecycle.backingUp(path)
+		}))
+	}
 	if lifecycle.upgrading != nil {
 		options = append(options, db.WithMigrationProgress(func(step db.MigrationStep) {
 			lifecycle.upgrading(path, step)
