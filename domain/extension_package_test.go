@@ -168,6 +168,8 @@ func TestParseExtensionManifestAndIndex(t *testing.T) {
 				"launchpad:write",
 				"scope:read",
 				"scope:write",
+				"waypoints:read",
+				"waypoints:write",
 				"network",
 				"ui:navigate"
 			],
@@ -188,8 +190,8 @@ func TestParseExtensionManifestAndIndex(t *testing.T) {
 		if err != nil {
 			t.Fatalf("\nwanted:\nvalid manifest\ngot:\n%v", err)
 		}
-		if manifest.ID != "tfkr/scanner" || manifest.Version != "1.2.3" || len(manifest.Permissions) != 12 {
-			t.Fatalf("\nwanted:\nparsed manifest fields with 12 permissions\ngot:\n%+v", manifest)
+		if manifest.ID != "tfkr/scanner" || manifest.Version != "1.2.3" || len(manifest.Permissions) != 14 {
+			t.Fatalf("\nwanted:\nparsed manifest fields with 14 permissions\ngot:\n%+v", manifest)
 		}
 		if !manifest.CompatibleWithAPILevel(1) {
 			t.Fatalf("\nwanted:\ncompatible with API level 1\ngot:\nincompatible")
@@ -653,13 +655,15 @@ func TestExtensionPermissionCatalog(t *testing.T) {
 		"launchpad:write",
 		"scope:read",
 		"scope:write",
+		"waypoints:read",
+		"waypoints:write",
 		"network",
 		"ui:navigate",
 	}
 
 	catalog := domain.ExtensionPermissionCatalog()
-	if len(catalog) != 12 {
-		t.Fatalf("\nwanted:\n12 permissions in catalog\ngot:\n%d", len(catalog))
+	if len(catalog) != 14 {
+		t.Fatalf("\nwanted:\n14 permissions in catalog\ngot:\n%d", len(catalog))
 	}
 
 	seen := make(map[domain.ExtensionPermission]domain.ExtensionPermissionInfo, len(catalog))

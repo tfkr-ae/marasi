@@ -227,7 +227,7 @@ A gRPC, gRPC-Web or Connect stream message's protobuf payload decoded with the s
 _Avoid_: prototext, textproto, schema form, typed form
 
 **Waypoint**:
-A pairing of an original host:port with an override host:port, stored in the open project and identified by the original host:port.
+A hosts-style dial mapping (`<override> <hostname> [hostname...]`, with optional `:port`, `#` comments, IPv6, and alias chaining) stored verbatim as project-scoped text in the open project. Matching traffic dials the final resolved override destination while keeping the original `Host`/`:authority` header and TLS SNI intact.
 _Avoid_: host override, redirect, DNS override, way point
 
 **Launchpad**:

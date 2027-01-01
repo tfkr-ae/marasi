@@ -437,8 +437,12 @@ func TestMCPRigAPI(t *testing.T) {
 
 	t.Run("should return the whole contract", func(t *testing.T) {
 		got := mcpCall[extensionContractResponse](t, client, "rig_contract", nil)
-		if got.APILevel != APILevel || len(got.Permissions) != 12 || len(got.LuaAPI.Libraries) == 0 {
-			t.Fatalf("\nwanted:\nAPI level %d with 12 permissions and the Lua API\ngot:\n%d, %d", APILevel, got.APILevel, len(got.Permissions))
+		if got.APILevel != APILevel || len(got.Permissions) != 14 || len(got.LuaAPI.Libraries) == 0 {
+			t.Fatalf("\nwanted:\nAPI level %d with 14 permissions and the Lua API\ngot:\n%d, %d", APILevel, got.APILevel, len(got.Permissions))
+		}
+		wp := mcpCall[rigAPIResult](t, client, "rig_api", map[string]any{"name": "waypoints"}).Entry
+		if wp.Name != "waypoints" || wp.Kind != "type" || len(wp.Entries) != 7 {
+			t.Fatalf("\nwanted:\nwaypoints type with 7 methods\ngot:\n%+v", wp)
 		}
 	})
 }

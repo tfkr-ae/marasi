@@ -609,9 +609,9 @@ func TestProxy_RawLaunch_ProxyBehaviorAndSkippedHooks(t *testing.T) {
 			_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
 		})
 		h := startLaunchHarness(t)
-		h.proxy.waypointMu.Lock()
-		h.proxy.Waypoints["virtual.example:8080"] = origin.addr
-		h.proxy.waypointMu.Unlock()
+		if err := h.proxy.SetWaypointsText(origin.addr + " virtual.example:8080\n"); err != nil {
+			t.Fatalf("setting waypoints: %v", err)
+		}
 
 		launch, err := h.proxy.LaunchSyncWithOptions(context.Background(), domain.LaunchOptions{
 			Raw:         payload,

@@ -37,7 +37,7 @@ func TestReadWriteSplit_ReadsDoNotWaitForHeldWriteTransaction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("beginning write transaction: %v", err)
 	}
-	if _, err := tx.Exec(`INSERT INTO waypoint (hostname, override) VALUES ('held.example:443', '127.0.0.1:8443')`); err != nil {
+	if _, err := tx.Exec(`INSERT INTO waypoint_hosts (id, text) VALUES (1, '127.0.0.1:8443 held.example:443') ON CONFLICT(id) DO UPDATE SET text = excluded.text`); err != nil {
 		_ = tx.Rollback()
 		t.Fatalf("acquiring write lock: %v", err)
 	}
@@ -211,12 +211,11 @@ func TestReadWriteSplit_ConcurrentWritesSerializeWithoutBusy(t *testing.T) {
 					// immediately with SQLITE_BUSY under deferred transactions on a
 					// multi-connection pool.
 					err := repo.inTx(func(tx *sqlx.Tx) error {
-						var count int
-						if err := tx.Get(&count, `SELECT count(*) FROM waypoint`); err != nil {
+						var text string
+						if err := tx.Get(&text, `SELECT text FROM waypoint_hosts WHERE id = 1`); err != nil {
 							return err
 						}
-						_, err := tx.Exec(`INSERT INTO waypoint (hostname, override) VALUES (?, ?) ON CONFLICT(hostname) DO UPDATE SET override = excluded.override`,
-							fmt.Sprintf("w%d.example:443", w), fmt.Sprintf("127.0.0.1:%d", 10000+count+i))
+						_, err := tx.Exec(`INSERT INTO waypoint_hosts (id, text) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET text = excluded.text`, text)
 						return err
 					})
 					if err != nil {
@@ -247,7 +246,7 @@ func TestReadWriteSplit_WriteOnReaderFails(t *testing.T) {
 	repo := setupTestDB(t)
 
 	t.Run("should fail a direct write on the reader pool", func(t *testing.T) {
-		_, err := repo.reader.Exec(`INSERT INTO waypoint (hostname, override) VALUES ('readonly.example:443', '127.0.0.1:1')`)
+		_, err := repo.reader.Exec(`UPDATE waypoint_hosts SET text = '127.0.0.1:1 readonly.example:443' WHERE id = 1`)
 		if err == nil {
 			t.Fatalf("\nwanted:\nan error when writing on the reader pool\ngot:\nnil")
 		}
@@ -258,7 +257,7 @@ func TestReadWriteSplit_WriteOnReaderFails(t *testing.T) {
 
 	t.Run("should fail a write inside a read transaction on the reader pool", func(t *testing.T) {
 		err := repo.inReadTx(func(tx *sqlx.Tx) error {
-			_, err := tx.Exec(`INSERT INTO waypoint (hostname, override) VALUES ('readonly-tx.example:443', '127.0.0.1:1')`)
+			_, err := tx.Exec(`UPDATE waypoint_hosts SET text = '127.0.0.1:1 readonly-tx.example:443' WHERE id = 1`)
 			return err
 		})
 		if err == nil {

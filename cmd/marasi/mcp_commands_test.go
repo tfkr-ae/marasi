@@ -37,6 +37,8 @@ var commandTools = map[string][]string{
 	"traffic bulk note clear":            {"traffic_bulk_note"},
 	"traffic count --by":                 {"traffic_count_by_field", "traffic_count_by_path"},
 	"traffic sitemap --node":             {"traffic_sitemap", "traffic_sitemap_levels"},
+	"waypoint set":                       {"waypoint_set_text"},
+	"waypoint show":                      {"waypoint_list"},         // returns both items and text
 	"workshop history":                   {"workshop_history_runs"}, // the same as workshop history runs
 	"workshop history --clear":           {"workshop_history_runs_clear"},
 	"workshop history hooks --clear":     {"workshop_history_hooks_clear"},

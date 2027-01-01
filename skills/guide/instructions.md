@@ -23,7 +23,7 @@ Tools are named after their area:
 - `rig`: Lua packages installed in the project
 - `workshop`: one-off Lua scripts and Bench hooks
 - `listener`, `certificate`, `chrome`: get a client's traffic into the proxy
-- `waypoint`, `upstream`: redirect a host, or send traffic through another proxy
+- `waypoint`, `upstream`: redirect a host (hosts-style text with optional `:port`, dial-only keeping `Host` and SNI; `waypoint_set_text` replaces whole text), or send traffic through another proxy
 - `project`, `document`, `settings`: projects, and JSON that clients and rigs store in them
 - `service`, `update`: the instance, its network address, machine limits and its version
 - `events`, `jobs`, `logs`, `dashboard`: waiting, background indexing, proxy errors, totals

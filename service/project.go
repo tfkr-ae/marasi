@@ -725,14 +725,16 @@ func (lifecycle *ProjectLifecycle) prepareProject(ctx context.Context, path stri
 		}
 	})
 
-	waypoints, err := repository.GetWaypoints()
+	waypointText, err := repository.GetWaypointText()
 	if err != nil {
 		return fail(fmt.Errorf("loading project waypoints: %w", err))
 	}
-	resources.Waypoints = make(map[string]string, len(waypoints))
-	for _, waypoint := range waypoints {
-		resources.Waypoints[waypoint.Hostname] = waypoint.Override
+	waypointSnap, err := domain.CompileWaypoints(waypointText)
+	if err != nil {
+		return fail(fmt.Errorf("compiling project waypoints: %w", err))
 	}
+	resources.WaypointSnapshot = waypointSnap
+	resources.Waypoints = waypointSnap.Map()
 	if err := ctx.Err(); err != nil {
 		return fail(err)
 	}
@@ -1228,6 +1230,38 @@ func (service stagedExtensionService) OnLaunchpadEntriesMoved(sourceID, targetID
 	}
 }
 
+func (service stagedExtensionService) WaypointSnapshot() *domain.WaypointSnapshot {
+	if service.proxy == nil {
+		return domain.EmptyWaypointSnapshot()
+	}
+	return service.proxy.WaypointSnapshot()
+}
+
+func (service stagedExtensionService) ApplyWaypointChange(change func(domain.WaypointRepository) (bool, error)) (bool, error) {
+	if service.proxy == nil {
+		return false, marasi.ErrWaypointRepoNotFound
+	}
+	return service.proxy.ApplyWaypointChange(change)
+}
+
+func (service stagedExtensionService) OnWaypointAdded(snap *domain.WaypointSnapshot) {
+	if service.publishEvent != nil {
+		service.publishEvent("waypoint.added", waypointListFromSnapshot(snap))
+	}
+}
+
+func (service stagedExtensionService) OnWaypointUpdated(snap *domain.WaypointSnapshot) {
+	if service.publishEvent != nil {
+		service.publishEvent("waypoint.updated", waypointListFromSnapshot(snap))
+	}
+}
+
+func (service stagedExtensionService) OnWaypointRemoved(snap *domain.WaypointSnapshot) {
+	if service.publishEvent != nil {
+		service.publishEvent("waypoint.removed", waypointListFromSnapshot(snap))
+	}
+}
+
 var (
 	_ extensions.SecretProvider         = stagedExtensionService{}
 	_ extensions.DocumentProvider       = stagedExtensionService{}
@@ -1236,6 +1270,8 @@ var (
 	_ extensions.LogbookEventObserver   = stagedExtensionService{}
 	_ extensions.LaunchpadProvider      = stagedExtensionService{}
 	_ extensions.LaunchpadEventObserver = stagedExtensionService{}
+	_ extensions.WaypointsProvider      = stagedExtensionService{}
+	_ extensions.WaypointsEventObserver = stagedExtensionService{}
 )
 
 func (service stagedExtensionService) GetExtensionSecret(ctx context.Context, packageID, key string) (string, bool, error) {

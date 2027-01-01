@@ -573,8 +573,11 @@ func TestOverrideWaypointsModifier(t *testing.T) {
 			if pair.Metadata["original_host"] != tc.original || pair.Metadata["override_host"] != tc.override {
 				t.Fatalf("wanted:\noriginal_host: %q\noverride_host: %q\ngot:\noriginal_host: %q\noverride_host: %q", tc.original, tc.override, pair.Metadata["original_host"], pair.Metadata["override_host"])
 			}
-			if pair.Request.URL.Host != tc.override || pair.Request.Host != tc.override {
-				t.Fatalf("wanted the request sent to %s\ngot: URL host %q, Host %q", tc.override, pair.Request.URL.Host, pair.Request.Host)
+			if pair.dialAddr != tc.override {
+				t.Fatalf("wanted dial destination %s\ngot: %q", tc.override, pair.dialAddr)
+			}
+			if pair.Request.Host == tc.override || pair.Request.URL.Host == tc.override {
+				t.Fatalf("wanted Host and URL.Host preserved untouched\ngot: URL host %q, Host %q", pair.Request.URL.Host, pair.Request.Host)
 			}
 		})
 	}

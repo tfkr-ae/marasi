@@ -167,7 +167,7 @@ Read the group's `--help`, then the subcommand's.
 | Inspect or inject WebSocket messages | `websocket`, `traffic websocket` | `websocket messages <connection-id> -q` searches one connection's messages (pass `--payload-prefix` to avoid large payloads, then `websocket message <connection-id> <message-id>` for one in full). Injection and close need a live connection; choose the direction and opcode explicitly. |
 | Read, change or test the scope | `scope` | A pattern matches the whole of one URL part, never the full URL: write `--host '(.*\.)?target\.com'`, not `https://target\.com/.*`. Out-of-scope traffic is never stored, so set scope before you browse. A rule with owner `global` is a machine-wide rule's copy: change it with `scope global`, not `scope rule`. Lua `add_rule` returns the id of an identical existing rule, whoever owns it, and never re-enables it. |
 | Send traffic through an upstream proxy | `upstream` | The list is shared by every instance on the config directory; `upstream use` selects one for the open project. Test an entry with `upstream check <name> <url>` first: a broken one makes every request fail with a 502, and traffic never falls back to a direct connection. |
-| Redirect a host without DNS | `waypoint` | Maps host:port to another host:port. |
+| Redirect a host without DNS | `waypoint` | Hosts-style text (`<override> <hostname>...`, optional `:port`, `#` comments, chaining); overrides dial address only, keeping `Host`/`:authority` and TLS SNI. Use `show`/`set` for whole text, or `add`/`update`/`remove` for surgical edits. |
 | Change the proxy listener | `listener` | `start` and `update` need both `--address` and `--port`. Stopping it leaves the service running. |
 | Manage projects | `project` | `project list` needs no instance. `project export` snapshots the open project without closing it; `rename`, `duplicate` and `delete` refuse the open project, and `delete` does not ask for confirmation. |
 | Manage attack inputs | `wordlist` | `add` moves the source file: copy it first if the original must stay. |
@@ -222,7 +222,7 @@ marasi rig api req
 <!-- shared: rig-hooks -->
 - `hooks.lua` returns a table with any of `request`, `response`, `ws_message`, and `stream_message` (requires `hooks:read` to observe/annotate or `hooks:write` to mutate/drop/skip). `routes.lua` returns named JSON-in/JSON-out handlers, the rig's routes. Declare configuration the researcher chooses as `settings` in the manifest, which Lua can only read (`marasi:settings()`). Store the rig's own data in project `document`s (`marasi:documents()` in `routes.lua`).
 - A Lua error in a hook is written to the rig's log and the item continues. A timed-out or interrupted hook fails open under `hooks:read` and drops the item under `hooks:write`.
-- Scope rules a rig adds with `marasi:scope():add_rule{…}` (requires `scope:write`) belong to it: you can enable or disable them, but not change or remove them, and removing the rig deletes them.
+- Scope rules a rig adds with `marasi:scope():add_rule{…}` (requires `scope:write`) belong to it: you can enable or disable them, but not change or remove them, and removing the rig deletes them. By contrast, `marasi:waypoints()` (`waypoints:read` in hooks and routes; `waypoints:write` in routes and Workshop Bench scripts) reads and edits the project's single hosts text directly.
 <!-- /shared -->
 
 ## Workshop

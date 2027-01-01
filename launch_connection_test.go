@@ -206,11 +206,9 @@ func TestProxy_LaunchConnection_TLSWithSNI_LoopCheck_AndWaypoint(t *testing.T) {
 			_, _ = io.Copy(io.Discard, conn)
 		})
 		h := startLaunchHarness(t)
-		h.proxy.waypointMu.Lock()
-		h.proxy.Waypoints = map[string]string{
-			"virtual.example:80": origin.addr,
+		if err := h.proxy.SetWaypointsText(origin.addr + " virtual.example:80\n"); err != nil {
+			t.Fatalf("setting waypoints: %v", err)
 		}
-		h.proxy.waypointMu.Unlock()
 
 		lc, err := h.proxy.OpenLaunchConnection(context.Background(), domain.LaunchConnectionOptions{
 			Target: domain.LaunchTarget{Host: "virtual.example", TLS: false},
@@ -970,11 +968,9 @@ func TestProxy_LaunchConnection_IdleWatch_RouteSwap_Lifecycle_AndDeleteLaunchpad
 		})
 
 		h := startLaunchHarness(t)
-		h.proxy.waypointMu.Lock()
-		h.proxy.Waypoints = map[string]string{
-			"wp.example:80": origin.addr,
+		if err := h.proxy.SetWaypointsText(origin.addr + " wp.example:80\n"); err != nil {
+			t.Fatalf("setting waypoints: %v", err)
 		}
-		h.proxy.waypointMu.Unlock()
 
 		lc, err := h.proxy.OpenLaunchConnection(context.Background(), domain.LaunchConnectionOptions{
 			Target: domain.LaunchTarget{Host: "wp.example", TLS: false},

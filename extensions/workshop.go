@@ -48,10 +48,11 @@ func allWorkshopScriptPermissions() map[domain.ExtensionPermission]bool {
 
 func workshopHookPermissions() map[domain.ExtensionPermission]bool {
 	return map[domain.ExtensionPermission]bool{
-		domain.PermissionHooksRead:  true,
-		domain.PermissionHooksWrite: true,
-		domain.PermissionNetwork:    true,
-		domain.PermissionScopeRead:  true,
+		domain.PermissionHooksRead:     true,
+		domain.PermissionHooksWrite:    true,
+		domain.PermissionNetwork:       true,
+		domain.PermissionScopeRead:     true,
+		domain.PermissionWaypointsRead: true,
 	}
 }
 

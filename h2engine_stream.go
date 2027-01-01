@@ -199,10 +199,11 @@ func (h *h2Conn) sendUpstream(pair *Pair, st *h2Stream) (*http.Response, *wireRe
 		if !ok {
 			return nil, nil, nil, errRouteNotCarried
 		}
-		return h.sendRedirected(pair, st, hostPort(req.URL.Host, port))
+		return h.sendRedirected(pair, st, pair.dialDestination(hostPort(req.URL.Host, port)))
 	}
-	addr := hostPort(req.URL.Host, defaultPort)
-	h.openOriginFor(req.Context(), addr)
+	reqAddr := hostPort(req.URL.Host, defaultPort)
+	h.openOriginFor(req.Context(), reqAddr)
+	addr := pair.dialDestination(reqAddr)
 	dialled := h.originDial.Load()
 	if addr != h.originAddr && (dialled == nil || addr != dialled.target) && (!h.pinnedOrigin || addr != h.pinnedTarget) {
 		if h.pinnedOrigin {

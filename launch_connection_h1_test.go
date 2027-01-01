@@ -350,11 +350,9 @@ func TestProxy_LaunchConnection_InterleavedNormalAndRaw_AndWaypointMetadata(t *t
 	})
 
 	h := startLaunchHarness(t)
-	h.proxy.waypointMu.Lock()
-	h.proxy.Waypoints = map[string]string{
-		"virtual.example:80": origin.addr,
+	if err := h.proxy.SetWaypointsText(origin.addr + " virtual.example:80\n"); err != nil {
+		t.Fatalf("setting waypoints: %v", err)
 	}
-	h.proxy.waypointMu.Unlock()
 
 	secondLP, err := h.proxy.LaunchpadRepo.CreateLaunchpad("Second", "Interleaved reuse")
 	if err != nil {
@@ -1080,9 +1078,9 @@ func TestProxy_LaunchConnection_NormalH1_ProtocolMismatch_Guards_Cancel_AndOrigi
 		})
 
 		h := startLaunchHarness(t)
-		h.proxy.waypointMu.Lock()
-		h.proxy.Waypoints["spoof-target.invalid:80"] = waypointOrigin.addr
-		h.proxy.waypointMu.Unlock()
+		if err := h.proxy.SetWaypointsText(waypointOrigin.addr + " spoof-target.invalid:80\n"); err != nil {
+			t.Fatalf("setting waypoints: %v", err)
+		}
 
 		proxyURL, err := url.Parse("http://" + net.JoinHostPort(h.proxy.Addr, h.proxy.Port))
 		if err != nil {

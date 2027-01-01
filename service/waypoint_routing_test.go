@@ -26,13 +26,13 @@ type delayingWaypointRepository struct {
 	delay     time.Duration
 }
 
-func (repo *delayingWaypointRepository) GetWaypoints() ([]*domain.Waypoint, error) {
-	items, err := repo.WaypointRepository.GetWaypoints()
+func (repo *delayingWaypointRepository) GetWaypointText() (string, error) {
+	text, err := repo.WaypointRepository.GetWaypointText()
 	if repo.delayNext.CompareAndSwap(true, false) {
 		close(repo.entered)
 		time.Sleep(repo.delay)
 	}
-	return items, err
+	return text, err
 }
 
 func TestProxiedTrafficFollowsPersistedWaypointDuringConcurrentUpdates(t *testing.T) {
@@ -100,7 +100,7 @@ func TestProxiedTrafficFollowsPersistedWaypointDuringConcurrentUpdates(t *testin
 
 	control := newTestServer(proxy, func() {})
 	create := requestControlAPI(control, http.MethodPost, "/waypoint", fmt.Sprintf(`{"hostname":%q,"override":%q}`, hostname, address("origin-a")))
-	assertControlAPIResponse(t, create, http.StatusOK, fmt.Sprintf("{\"items\":[{\"hostname\":%q,\"override\":%q}]}\n", hostname, address("origin-a")))
+	assertControlAPIResponse(t, create, http.StatusOK, fmt.Sprintf("{\"items\":[{\"hostname\":%q,\"override\":%q}],\"text\":%q}\n", hostname, address("origin-a"), address("origin-a")+" "+hostname))
 	if got := proxyWaypointBody(t, proxy, hostname); got != "origin-a" {
 		t.Fatalf("\nwanted:\ninitial route origin-a\ngot:\n%s", got)
 	}

@@ -264,7 +264,7 @@ func (proxy *Proxy) runRawLaunch(ctx context.Context, launch domain.Launch, targ
 		br = lc.br
 		bw = lc.bw
 	} else {
-		dialCtx := withLaunchTarget(pair.Context(), target)
+		dialCtx := withLaunchTargetDial(pair.Context(), target, dialAddr != target.HostPort())
 		if pair.isExtensionOriginated() {
 			dialCtx = core.WithExtensionOrigin(dialCtx)
 		}

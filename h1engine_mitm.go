@@ -54,8 +54,10 @@ type handshakeDial struct {
 	// dialled: its waypoint's destination when it has one.
 	target string
 	addr   string
-	conn   *routedConn
-	err    error
+	// sni is the explicit origin SNI sent during the handshake, if any.
+	sni  string
+	conn *routedConn
+	err  error
 	// route is the route the dial ran on.
 	route *Route
 	// offered is the client's ALPN list, which the origin was offered.
@@ -126,34 +128,49 @@ func (c *h1Conn) dialHandshakeOrigin(hello *tls.ClientHelloInfo, connectHost, ex
 		addr = net.JoinHostPort(hello.ServerName, "443")
 	}
 	target := addr
+	waypointed := false
 	if override, ok := proxy.waypointOverride(addr); ok {
 		addr = override
+		waypointed = true
+	}
+	if proxy.targetsListenerAddr(addr) {
+		return &handshakeDial{target: target, addr: addr, err: errLoop, route: proxy.CurrentRoute(), offered: offered}
 	}
 	dialCtx := withOriginALPN(c.ctx, offered)
 	if c.extensionOrigin {
 		dialCtx = core.WithExtensionOrigin(dialCtx)
 	}
+	hostOf := func(hostPort string) string {
+		if host, _, err := net.SplitHostPort(hostPort); err == nil {
+			return unbracketHost(host)
+		}
+		return unbracketHost(hostPort)
+	}
+	var sni string
 	if proxy.isSelfClientConnection(c.conn.RemoteAddr().String()) {
 		if explicitSNI != "" {
-			dialCtx = withOriginSNI(dialCtx, explicitSNI)
-		} else if connectHost != "" && hello.ServerName != "" {
-			connectHostName := connectHost
-			if host, _, err := net.SplitHostPort(connectHost); err == nil {
-				connectHostName = host
-			}
-			connectHostName = strings.Trim(connectHostName, "[]")
-			if !strings.EqualFold(hello.ServerName, connectHostName) {
-				dialCtx = withOriginSNI(dialCtx, hello.ServerName)
-			}
+			sni = explicitSNI
+		} else if connectHost != "" && hello.ServerName != "" && !strings.EqualFold(hello.ServerName, hostOf(connectHost)) {
+			sni = hello.ServerName
 		}
+	}
+	if sni == "" && waypointed {
+		if hello.ServerName != "" {
+			sni = hello.ServerName
+		} else {
+			sni = hostOf(target)
+		}
+	}
+	if sni != "" {
+		dialCtx = withOriginSNI(dialCtx, sni)
 	}
 	ctx, cancel := context.WithTimeout(dialCtx, tlsHandshakeTimeout)
 	defer cancel()
 	conn, err := proxy.dialOrigin(ctx, "https", addr)
 	if err != nil {
-		return &handshakeDial{target: target, addr: addr, err: err, route: proxy.CurrentRoute(), offered: offered}
+		return &handshakeDial{target: target, addr: addr, sni: sni, err: err, route: proxy.CurrentRoute(), offered: offered}
 	}
-	return &handshakeDial{target: target, addr: addr, conn: conn, route: conn.route, offered: offered}
+	return &handshakeDial{target: target, addr: addr, sni: sni, conn: conn, route: conn.route, offered: offered}
 }
 
 // errOriginNotH2 is the cause when a launch or Armory request written as
