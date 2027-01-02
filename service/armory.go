@@ -285,8 +285,8 @@ type armoryRunCreateInput struct {
 // armoryRunSettings are the body fields that creating and validating a run
 // share.
 type armoryRunSettings struct {
-	AttackType    domain.ArmoryAttackType `json:"attack_type" jsonschema:"harpoon: one wordlist, one position at a time while the others keep their fallback; broadside: one wordlist, the same payload in every position; tandem: one wordlist per position, read in step until the shortest ends; maelstrom: one wordlist per position, every combination"`
-	Wordlists     []string                `json:"wordlists" jsonschema:"names from wordlist_list: exactly one for harpoon and broadside, one per payload position in order for tandem and maelstrom"`
+	AttackType    domain.ArmoryAttackType `json:"attack_type" jsonschema:"harpoon: one position at a time while the others keep their fallback, with one shared wordlist or one per position; broadside: one wordlist, the same payload in every position; tandem: one wordlist per position, read in step until the shortest ends; maelstrom: one wordlist per position, every combination"`
+	Wordlists     []string                `json:"wordlists" jsonschema:"non-empty names from wordlist_list: one shared wordlist or one per payload position in order for harpoon, exactly one for broadside, one per payload position in order for tandem and maelstrom"`
 	UseHTTPS      *bool                   `json:"use_https,omitempty" jsonschema:"false sends over plain HTTP; default true"`
 	MaxConcurrent int                     `json:"max_concurrent,omitempty" jsonschema:"requests in flight at once, 1 to 100; default 10"`
 }

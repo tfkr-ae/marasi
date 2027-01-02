@@ -20,7 +20,9 @@ var ErrArmoryRunNotFound = errors.New("armory run not found")
 type ArmoryAttackType string
 
 const (
-	// ArmoryAttackHarpoon applies one payload set to each template input in turn.
+	// ArmoryAttackHarpoon targets each template input in turn using either one
+	// shared wordlist or one wordlist per position while other inputs keep
+	// their fallback.
 	ArmoryAttackHarpoon ArmoryAttackType = "harpoon"
 	// ArmoryAttackBroadside applies the same payload to every template input.
 	ArmoryAttackBroadside ArmoryAttackType = "broadside"

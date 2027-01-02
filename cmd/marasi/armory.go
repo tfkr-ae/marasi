@@ -117,7 +117,7 @@ func addArmoryRunFlags(cmd *cobra.Command, includeTemplate bool) {
 		cmd.MarkFlagRequired("template")
 	}
 	cmd.Flags().StringVar(&armoryRunAttackType, "attack-type", "", "Attack type: harpoon, broadside, tandem, or maelstrom")
-	cmd.Flags().StringArrayVar(&armoryRunWordlists, "wordlist", nil, "Wordlist name. Repeat the flag to set more than one")
+	cmd.Flags().StringArrayVar(&armoryRunWordlists, "wordlist", nil, "Wordlist name. Repeat the flag to pass one per payload position in order (harpoon accepts one shared wordlist or one per position; broadside takes one; tandem and maelstrom take one per position)")
 	cmd.Flags().BoolVar(&armoryRunHTTP, "http", false, "Use HTTP instead of HTTPS")
 	cmd.Flags().IntVar(&armoryRunMaxConcurrent, "max-concurrent", 0, "Maximum concurrent requests, from 1 to 100. Omit to use 10")
 	cmd.MarkFlagRequired("attack-type")

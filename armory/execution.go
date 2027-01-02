@@ -84,11 +84,15 @@ func validateRun(run *domain.ArmoryRun, tmpl *armoryTemplate) error {
 	return nil
 }
 
-// validateWordlists checks that the run names as many wordlists as its attack
-// type takes on tmpl.
+// validateWordlists checks that the run names as many non-empty wordlists as
+// its attack type takes on tmpl.
 func validateWordlists(run *domain.ArmoryRun, tmpl *armoryTemplate) error {
 	switch run.AttackType {
-	case domain.ArmoryAttackHarpoon, domain.ArmoryAttackBroadside:
+	case domain.ArmoryAttackHarpoon:
+		if len(run.Wordlists) == 0 || (len(run.Wordlists) != 1 && len(run.Wordlists) != tmpl.positionCount) {
+			return errors.New("harpoon requires either one wordlist or one wordlist per template position")
+		}
+	case domain.ArmoryAttackBroadside:
 		if len(run.Wordlists) != 1 {
 			return fmt.Errorf("%s requires exactly one wordlist", run.AttackType)
 		}
@@ -98,6 +102,11 @@ func validateWordlists(run *domain.ArmoryRun, tmpl *armoryTemplate) error {
 		}
 	default:
 		return fmt.Errorf("unsupported armory attack type %q", run.AttackType)
+	}
+	for _, name := range run.Wordlists {
+		if strings.TrimSpace(name) == "" {
+			return errors.New("wordlist name must not be empty")
+		}
 	}
 	return nil
 }
