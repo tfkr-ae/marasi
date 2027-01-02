@@ -117,27 +117,6 @@ func toDomainWebSocketConnection(row *dbWebSocketConnection) (*domain.WebSocketC
 	return c, nil
 }
 
-func fromDomainWebSocketMessage(msg *domain.WebSocketMessage) *dbWebSocketMessage {
-	isBinary := 0
-
-	if msg.IsBinary {
-		isBinary = 1
-	}
-
-	return &dbWebSocketMessage{
-		ID:           msg.ID,
-		ConnectionID: msg.ConnectionID,
-		Direction:    msg.Direction,
-		Opcode:       msg.Opcode,
-		FrameCount:   msg.FrameCount,
-		Compressed:   msg.Compressed,
-		Payload:      msg.Payload,
-		IsBinary:     isBinary,
-		CreatedAt:    msg.CreatedAt,
-		Metadata:     Metadata(msg.Metadata),
-	}
-}
-
 func toDomainWebSocketMessage(row *dbWebSocketMessage) *domain.WebSocketMessage {
 	return &domain.WebSocketMessage{
 		ID:           row.ID,
@@ -266,27 +245,7 @@ func (repo *Repository) ListConnections(cursor *uuid.UUID, limit int) ([]*domain
 }
 
 func (repo *Repository) InsertMessage(msg *domain.WebSocketMessage) error {
-	row := fromDomainWebSocketMessage(msg)
-	query := `INSERT INTO websocket_messages(
-				id, connection_id, direction, opcode, frame_count, compressed, payload, is_binary, created_at, metadata
-			  ) VALUES (
-				:id, :connection_id, :direction, :opcode, :frame_count, :compressed, :payload, :is_binary, :created_at, :metadata
-			  )`
-
-	err := repo.inTx(func(tx *sqlx.Tx) error {
-		if _, err := tx.NamedExec(query, row); err != nil {
-			return fmt.Errorf("inserting websocket message %s: %w", msg.ID, err)
-		}
-		if err := queueMessageIndex(tx, messageKindWebSocket, msg.ID); err != nil {
-			return err
-		}
-		return advanceMessageHighWater(tx, msg.ID)
-	})
-	if err != nil {
-		return err
-	}
-	repo.messageIndexQueued()
-	return nil
+	return repo.insertWebSocketMessageFast(msg)
 }
 
 // GetMessage returns one stored WebSocket message in full, with its upgrade

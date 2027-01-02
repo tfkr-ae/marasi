@@ -53,9 +53,10 @@ func frameBody(h *Header, request, bodyless bool, original *Body, payload []byte
 		f.Kind = NoBody
 	}
 	if err == nil && f == original.Framing && bytes.Equal(payload, original.Payload()) {
-		var body bytes.Buffer
-		original.WriteTo(&body)
-		return body.Bytes()
+		if original.Framing.Kind != Chunked {
+			return original.Data
+		}
+		return original.chunkedBytes()
 	}
 	switch {
 	case coded:

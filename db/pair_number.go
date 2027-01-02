@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"fmt"
 
-	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 )
 
@@ -28,15 +27,6 @@ func highestPairNumber(q sqlx.Queryer) (int64, error) {
 		coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'pair_number'), 0),
 		coalesce((SELECT max(number) FROM pair_number), 0))`)
 	return highest, err
-}
-
-// insertPairNumber stores a captured pair's number in the pair's insert
-// transaction.
-func insertPairNumber(tx sqlx.Execer, id uuid.UUID, number int64) error {
-	if _, err := tx.Exec(`INSERT INTO pair_number (number, request_id) VALUES (?, ?)`, number, id); err != nil {
-		return fmt.Errorf("storing pair number %d: %w", number, err)
-	}
-	return nil
 }
 
 // numberUnnumberedPairs numbers the pairs an older Marasi binary captured

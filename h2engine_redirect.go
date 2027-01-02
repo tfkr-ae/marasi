@@ -152,7 +152,7 @@ func (h *h2Conn) sendTranslated(st *h2Stream, pair *Pair, req *http.Request, con
 		return nil, nil, nil, err
 	}
 	threshold := h.engine.proxy.bodyThreshold()
-	body, passing, bodyErr := readBodyOrPass(br, framing, threshold)
+	body, passing, bodyErr := readBodyOrPass(conn, br, framing, threshold)
 	if h.gone(st) {
 		if passing != nil {
 			passing.rest.close()
@@ -189,7 +189,7 @@ func (h *h2Conn) sendTranslated(st *h2Stream, pair *Pair, req *http.Request, con
 		cut = &code
 		res.Body = cutShortBody(wire.body, bodyErr)
 	case len(wire.body) > 0:
-		res.Body = io.NopCloser(bytes.NewReader(wire.body))
+		res.Body = newBytesBody(wire.body)
 	}
 	return res, &wireResponse{h2: wire}, cut, nil
 }

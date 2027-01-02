@@ -2,11 +2,14 @@ package marasi
 
 import (
 	"bufio"
-	"bytes"
 	"errors"
 	"io"
+	"net"
+	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/tfkr-ae/marasi/internal/h1"
 )
@@ -65,7 +68,7 @@ func (p *h1Passing) unfinished() bool {
 }
 
 // wirePump reads a body's wire bytes on its own goroutine, so the engine
-// can notice the body stall while it waits for them.
+// can forward a body that passed the threshold or stalled while it arrives.
 type wirePump struct {
 	chunks chan []byte
 	stop   chan struct{}
@@ -124,17 +127,132 @@ func (p *wirePump) Read(b []byte) (int, error) {
 func (p *wirePump) close() { p.once.Do(func() { close(p.stop) }) }
 
 // readBodyOrPass reads a body framed as framing from br whole, or up to the
-// point it passes threshold. A passing body comes back with the bytes that
-// arrived parsed as the body, cut short, and its h1Passing.
-func readBodyOrPass(br *bufio.Reader, framing h1.Framing, threshold int64) (*h1.Body, *h1Passing, error) {
+// point it passes threshold or stalls for bodyStallWait after bytes began to
+// arrive. On the common fast path (conn != nil and the body completes within
+// threshold without stalling), reading runs directly on the caller's goroutine
+// with conn's native read deadline for stall detection, avoiding a per-body
+// pump goroutine, 32 KiB scratch buffers, timers, and double parsing.
+func readBodyOrPass(conn net.Conn, br *bufio.Reader, framing h1.Framing, threshold int64) (*h1.Body, *h1Passing, error) {
 	if framing.Kind == h1.NoBody {
-		body, err := h1.ReadBody(br, framing)
-		return body, nil, err
+		return &h1.Body{Framing: framing}, nil, nil
 	}
-	pump := startWirePump(h1.NewWireReader(br, framing))
 	if h1DeclaresOver(framing, threshold) {
+		pump := startWirePump(h1.NewWireReader(br, framing))
 		return &h1.Body{Framing: framing}, &h1Passing{rest: pump, declared: true}, nil
 	}
+	if conn != nil {
+		if framing.Kind == h1.LengthFramed {
+			return readLengthFramedDirect(conn, br, framing)
+		}
+		return readWireDirect(conn, br, framing, threshold)
+	}
+	return readBodyViaPump(br, framing, threshold)
+}
+
+// readLengthFramedDirect reads a Content-Length body directly into one buffer
+// on the caller's goroutine. When bytes are already buffered in br (the usual
+// case for small bodies), it completes without setting any deadline or making
+// any syscall. Only if a subsequent read stalls past bodyStallWait does it
+// hand the remaining length off to a wirePump.
+func readLengthFramedDirect(conn net.Conn, br *bufio.Reader, framing h1.Framing) (*h1.Body, *h1Passing, error) {
+	if framing.Length == 0 {
+		return &h1.Body{Framing: framing}, nil, nil
+	}
+	initialCap := int(min(framing.Length, bodyChunkSize))
+	buf := make([]byte, 0, initialCap)
+	deadlineSet := false
+	defer func() {
+		if deadlineSet {
+			_ = conn.SetReadDeadline(time.Time{})
+		}
+	}()
+	for int64(len(buf)) < framing.Length {
+		rem := framing.Length - int64(len(buf))
+		step := int(min(rem, bodyChunkSize))
+		if len(buf) > 0 && br.Buffered() == 0 {
+			_ = conn.SetReadDeadline(time.Now().Add(bodyStallWait))
+			deadlineSet = true
+		}
+		start := len(buf)
+		buf = slices.Grow(buf, step)[:start+step]
+		n, err := br.Read(buf[start:])
+		buf = buf[:start+n]
+		if err == nil {
+			continue
+		}
+		if deadlineSet && errors.Is(err, os.ErrDeadlineExceeded) {
+			_ = conn.SetReadDeadline(time.Time{})
+			deadlineSet = false
+			remaining := framing.Length - int64(len(buf))
+			pump := startWirePump(h1.NewWireReader(br, h1.Framing{Kind: h1.LengthFramed, Length: remaining}))
+			return &h1.Body{Framing: framing, Data: buf}, &h1Passing{arrived: buf, rest: pump}, nil
+		}
+		if err == io.EOF || err == io.ErrUnexpectedEOF {
+			err = h1.ErrBodyCutShort
+		}
+		return &h1.Body{Framing: framing, Data: buf}, nil, err
+	}
+	return &h1.Body{Framing: framing, Data: buf}, nil, nil
+}
+
+// readWireDirect reads a Chunked or UntilClose body directly on the caller's
+// goroutine via h1.WireReader, handing the live WireReader off to a wirePump
+// only if the body exceeds threshold or stalls for bodyStallWait.
+func readWireDirect(conn net.Conn, br *bufio.Reader, framing h1.Framing, threshold int64) (*h1.Body, *h1Passing, error) {
+	wr := h1.NewWireReader(br, framing)
+	initialCap := 512
+	if buffered := br.Buffered(); buffered > initialCap {
+		initialCap = min(buffered, bodyChunkSize)
+	}
+	arrived := make([]byte, 0, initialCap)
+	deadlineSet := false
+	defer func() {
+		if deadlineSet {
+			_ = conn.SetReadDeadline(time.Time{})
+		}
+	}()
+	for {
+		if len(arrived) > 0 && br.Buffered() == 0 && !wr.HasPending() {
+			_ = conn.SetReadDeadline(time.Now().Add(bodyStallWait))
+			deadlineSet = true
+		}
+		start := len(arrived)
+		avail := cap(arrived) - start
+		if avail == 0 {
+			grow := min(max(cap(arrived), 512), bodyChunkSize)
+			arrived = slices.Grow(arrived, grow)
+			avail = cap(arrived) - start
+		}
+		step := min(avail, bodyChunkSize)
+		n, err := wr.Read(arrived[start : start+step])
+		arrived = arrived[:start+n]
+		if n > 0 && int64(len(arrived)) > threshold {
+			if deadlineSet {
+				_ = conn.SetReadDeadline(time.Time{})
+				deadlineSet = false
+			}
+			return passedWire(arrived, framing, startWirePump(wr))
+		}
+		if err == nil {
+			continue
+		}
+		if deadlineSet && errors.Is(err, os.ErrDeadlineExceeded) {
+			_ = conn.SetReadDeadline(time.Time{})
+			deadlineSet = false
+			return passedWire(arrived, framing, startWirePump(wr))
+		}
+		body, parseErr := h1.ParseBody(arrived, framing)
+		if parseErr == nil && err != io.EOF {
+			parseErr = err
+		}
+		return body, nil, parseErr
+	}
+}
+
+// readBodyViaPump is the fallback path when no net.Conn is available to enforce
+// bodyStallWait via SetReadDeadline.
+func readBodyViaPump(br *bufio.Reader, framing h1.Framing, threshold int64) (*h1.Body, *h1Passing, error) {
+	pump := startWirePump(h1.NewWireReader(br, framing))
 	var arrived []byte
 	var stall bodyStall
 	stalled := make(chan struct{}, 1)
@@ -143,7 +261,7 @@ func readBodyOrPass(br *bufio.Reader, framing h1.Framing, threshold int64) (*h1.
 		select {
 		case chunk, ok := <-pump.chunks:
 			if !ok {
-				body, err := h1.ReadBody(bufio.NewReader(bytes.NewReader(arrived)), framing)
+				body, err := h1.ParseBody(arrived, framing)
 				if err == nil && pump.err != io.EOF {
 					err = pump.err
 				}
@@ -173,7 +291,7 @@ func readBodyOrPass(br *bufio.Reader, framing h1.Framing, threshold int64) (*h1.
 // passedWire is the body of the bytes that arrived before it passed, and
 // its h1Passing.
 func passedWire(arrived []byte, framing h1.Framing, pump *wirePump) (*h1.Body, *h1Passing, error) {
-	body, _ := h1.ReadBody(bufio.NewReader(bytes.NewReader(arrived)), framing)
+	body, _ := h1.ParseBody(arrived, framing)
 	return body, &h1Passing{arrived: arrived, rest: pump}, nil
 }
 

@@ -2,7 +2,6 @@ package service
 
 import (
 	"bytes"
-	"compress/gzip"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -18,6 +17,7 @@ import (
 	"sync"
 
 	"github.com/google/uuid"
+	"github.com/klauspost/compress/gzip"
 	"github.com/tfkr-ae/marasi"
 	"github.com/tfkr-ae/marasi/domain"
 )
@@ -157,6 +157,29 @@ func addServiceRoutes(mux *http.ServeMux, status, restart http.HandlerFunc, stop
 // single packet, so compressing them adds CPU work without saving round trips.
 const minGzipResponseBytes = 1024
 
+// maxPooledJSONBufferBytes caps the capacity of buffers returned to
+// jsonBufferPool so one multi-megabyte pair read never stays pinned in memory.
+const maxPooledJSONBufferBytes = 256 << 10
+
+var jsonBufferPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 4096))
+	},
+}
+
+func getJSONBuffer() *bytes.Buffer {
+	buf := jsonBufferPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	return buf
+}
+
+func putJSONBuffer(buf *bytes.Buffer) {
+	if buf.Cap() <= maxPooledJSONBufferBytes {
+		buf.Reset()
+		jsonBufferPool.Put(buf)
+	}
+}
+
 var gzipWriterPool = sync.Pool{
 	New: func() any {
 		writer, _ := gzip.NewWriterLevel(io.Discard, gzip.DefaultCompression)
@@ -176,8 +199,9 @@ func writeJSON(w http.ResponseWriter, r *http.Request, status int, value any) {
 // with limitCode when exceeded. Large answers to remote clients that accept
 // gzip are compressed transparently.
 func writeJSONWithLimit(w http.ResponseWriter, r *http.Request, status int, value any, maxBytes int, limitCode string) {
-	var buf bytes.Buffer
-	encoder := json.NewEncoder(&buf)
+	buf := getJSONBuffer()
+	defer putJSONBuffer(buf)
+	encoder := json.NewEncoder(buf)
 	// The control API serves JSON, never HTML, so <, > and & need no
 	// escaping. Escaped, each costs six bytes, which tripled the size of a
 	// stored HTML or JavaScript body in a pair read.
@@ -198,13 +222,16 @@ func writeJSONWithLimit(w http.ResponseWriter, r *http.Request, status int, valu
 	}
 	w.Header().Set("Content-Type", "application/json")
 	body := buf.Bytes()
+	var compBuf *bytes.Buffer
 	if len(body) >= minGzipResponseBytes && w.Header().Get("Content-Encoding") == "" && isRemoteClient(r) {
 		addVaryToken(w.Header(), "Accept-Encoding")
 		if acceptsGzip(r.Header) {
-			if compressed, ok := gzipBytes(body); ok {
+			if compressed, ok := gzipIntoBuffer(body); ok {
+				compBuf = compressed
+				defer putJSONBuffer(compBuf)
 				w.Header().Set("Content-Encoding", "gzip")
-				w.Header().Set("Content-Length", strconv.Itoa(len(compressed)))
-				body = compressed
+				w.Header().Set("Content-Length", strconv.Itoa(compBuf.Len()))
+				body = compBuf.Bytes()
 			}
 		}
 	}
@@ -318,9 +345,22 @@ func addVaryToken(header http.Header, token string) {
 // gzipBytes compresses data with gzip and reports whether the compressed bytes
 // are smaller than data.
 func gzipBytes(data []byte) ([]byte, bool) {
-	var compressed bytes.Buffer
+	buf, ok := gzipIntoBuffer(data)
+	if !ok {
+		return nil, false
+	}
+	out := bytes.Clone(buf.Bytes())
+	putJSONBuffer(buf)
+	return out, true
+}
+
+// gzipIntoBuffer compresses data with gzip into a pooled buffer and reports
+// whether the compressed bytes are smaller than data. On true the caller owns
+// the returned buffer and must release it with putJSONBuffer.
+func gzipIntoBuffer(data []byte) (*bytes.Buffer, bool) {
+	compressed := getJSONBuffer()
 	writer := gzipWriterPool.Get().(*gzip.Writer)
-	writer.Reset(&compressed)
+	writer.Reset(compressed)
 	_, writeErr := writer.Write(data)
 	closeErr := writer.Close()
 	// Detach compressed before returning writer to the pool so the pool never
@@ -328,9 +368,10 @@ func gzipBytes(data []byte) ([]byte, bool) {
 	writer.Reset(io.Discard)
 	gzipWriterPool.Put(writer)
 	if writeErr != nil || closeErr != nil || compressed.Len() >= len(data) {
+		putJSONBuffer(compressed)
 		return nil, false
 	}
-	return compressed.Bytes(), true
+	return compressed, true
 }
 
 // writeErrorCode writes a refusal that carries only its machine-readable code.

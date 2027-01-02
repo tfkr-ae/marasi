@@ -152,6 +152,10 @@ type SitemapLevels struct {
 	Complete map[JobName]bool
 }
 
+// braceEscaper escapes literal braces so no segment collides with a
+// placeholder. Allocated once instead of per path.
+var braceEscaper = strings.NewReplacer("{", "%7B", "}", "%7D")
+
 // SitemapPath returns the sitemap nodes from a pair's origin down to its leaf,
 // from the pair's stored scheme, host and path (docs/adr/2026-10-14-sitemap-is-stored-by-node-and-content-type.md). Capture, the
 // sitemap job and tests all use it, so they build the same tree.
@@ -163,47 +167,160 @@ type SitemapLevels struct {
 //     40 or 64 characters collapses to {uuid}, {int} or {hash}.
 //   - A literal { or } is escaped, so no segment collides with a placeholder.
 func SitemapPath(scheme, host, path string) []SitemapNode {
-	origin := strings.ToLower(scheme + "://" + host)
-	nodes := []SitemapNode{{Name: origin, Segment: origin}}
-	name := origin
-	for _, segment := range sitemapSegments(path) {
-		name += "/" + segment
-		nodes = append(nodes, SitemapNode{Name: name, Segment: segment})
+	origin := sitemapOrigin(scheme, host)
+	escaped := sitemapEscapedPath(path)
+	// Count non-empty segments to size nodes in one allocation.
+	segCount := 0
+	for rest := escaped; len(rest) > 0; {
+		var seg string
+		seg, rest, _ = strings.Cut(rest, "/")
+		if seg != "" {
+			segCount++
+		}
+	}
+	nodes := make([]SitemapNode, 1, 1+segCount)
+	nodes[0] = SitemapNode{Name: origin, Segment: origin}
+	if segCount == 0 {
+		return nodes
+	}
+	var b strings.Builder
+	b.Grow(len(origin) + len(escaped) + 8)
+	b.WriteString(origin)
+	for rest := escaped; len(rest) > 0; {
+		var seg string
+		seg, rest, _ = strings.Cut(rest, "/")
+		if seg == "" {
+			continue
+		}
+		seg = placeholder(seg)
+		b.WriteByte('/')
+		b.WriteString(seg)
+		nodes = append(nodes, SitemapNode{Name: b.String(), Segment: seg})
 	}
 	return nodes
 }
 
 // SitemapLeaf returns the name of a pair's leaf node in the sitemap.
 func SitemapLeaf(scheme, host, path string) string {
-	nodes := SitemapPath(scheme, host, path)
-	return nodes[len(nodes)-1].Name
+	origin := sitemapOrigin(scheme, host)
+	escaped := sitemapEscapedPath(path)
+	if escaped == "" || escaped == "/" {
+		return origin
+	}
+	var b strings.Builder
+	b.Grow(len(origin) + len(escaped) + 8)
+	b.WriteString(origin)
+	for rest := escaped; len(rest) > 0; {
+		var seg string
+		seg, rest, _ = strings.Cut(rest, "/")
+		if seg == "" {
+			continue
+		}
+		b.WriteByte('/')
+		b.WriteString(placeholder(seg))
+	}
+	return b.String()
 }
 
-// sitemapSegments splits a stored path into its sitemap segments.
-func sitemapSegments(path string) []string {
-	path, _, _ = strings.Cut(path, "?")
-	path = strings.NewReplacer("{", "%7B", "}", "%7D").Replace(path)
+// sitemapOrigin formats scheme://host in ASCII lowercase in one allocation.
+func sitemapOrigin(scheme, host string) string {
+	var b strings.Builder
+	b.Grow(len(scheme) + 3 + len(host))
+	writeLowerASCII(&b, scheme)
+	b.WriteString("://")
+	writeLowerASCII(&b, host)
+	return b.String()
+}
+
+func writeLowerASCII(b *strings.Builder, s string) {
+	for i := range len(s) {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			// Fall back to full Unicode ToLower only if non-ASCII exists.
+			for j := i; j < len(s); j++ {
+				if s[j] >= 0x80 {
+					b.WriteString(strings.ToLower(s[i:]))
+					return
+				}
+			}
+			for j := i; j < len(s); j++ {
+				ch := s[j]
+				if ch >= 'A' && ch <= 'Z' {
+					ch += 'a' - 'A'
+				}
+				b.WriteByte(ch)
+			}
+			return
+		}
+		if c >= 0x80 {
+			b.WriteString(strings.ToLower(s[i:]))
+			return
+		}
+		b.WriteByte(c)
+	}
+}
+
+// safePathByte marks ASCII bytes that url.URL.EscapedPath leaves untouched,
+// excluding '%' (which requires unescape/re-escape validation) and '{'/'}'
+// (which sitemap escapes so segments never collide with placeholders).
+var safePathByte = func() [256]bool {
+	var t [256]bool
+	for c := 'a'; c <= 'z'; c++ {
+		t[c] = true
+	}
+	for c := 'A'; c <= 'Z'; c++ {
+		t[c] = true
+	}
+	for c := '0'; c <= '9'; c++ {
+		t[c] = true
+	}
+	// RFC 3986 pchar (minus '%') plus '/' — matches net/url's shouldEscape(_, encodePath).
+	for _, c := range []byte("-._~/$&+,:=@!") {
+		t[c] = true
+	}
+	return t
+}()
+
+// isSafeUnescapedPath reports whether path contains only bytes that
+// braceEscaper + url.PathUnescape + url.URL.EscapedPath leave unchanged.
+func isSafeUnescapedPath(path string) bool {
+	for i := range len(path) {
+		if !safePathByte[path[i]] {
+			return false
+		}
+	}
+	return true
+}
+
+// sitemapEscapedPath returns path stripped of its query string and normalised
+// in escaped form, matching the brace-escaping and url.URL.EscapedPath rules.
+func sitemapEscapedPath(path string) string {
+	if q := strings.IndexByte(path, '?'); q >= 0 {
+		path = path[:q]
+	}
+	if isSafeUnescapedPath(path) {
+		return path
+	}
+	if strings.ContainsAny(path, "{}") {
+		path = braceEscaper.Replace(path)
+	}
 	u := url.URL{Path: path}
 	if decoded, err := url.PathUnescape(path); err == nil {
 		// EscapedPath keeps the stored escaping when it is valid, so %2F
 		// stays escaped and does not split.
 		u = url.URL{Path: decoded, RawPath: path}
 	}
-	var segments []string
-	for _, segment := range strings.Split(u.EscapedPath(), "/") {
-		if segment != "" {
-			segments = append(segments, placeholder(segment))
-		}
-	}
-	return segments
+	return u.EscapedPath()
 }
 
 // placeholder returns the placeholder an escaped segment collapses to, or the
 // segment itself.
 func placeholder(segment string) string {
-	value, err := url.PathUnescape(segment)
-	if err != nil {
-		value = segment
+	value := segment
+	if strings.IndexByte(segment, '%') >= 0 {
+		if unescaped, err := url.PathUnescape(segment); err == nil {
+			value = unescaped
+		}
 	}
 	switch {
 	case len(value) == 36 && isUUID(value):
@@ -217,6 +334,18 @@ func placeholder(segment string) string {
 }
 
 func isUUID(value string) bool {
+	// Standard 36-char canonical UUID: 8-4-4-4-12 hex digits.
+	if len(value) == 36 && value[8] == '-' && value[13] == '-' && value[18] == '-' && value[23] == '-' {
+		for i := range 36 {
+			if i == 8 || i == 13 || i == 18 || i == 23 {
+				continue
+			}
+			if !isHexDigit(value[i]) {
+				return false
+			}
+		}
+		return true
+	}
 	_, err := uuid.Parse(value)
 	return err == nil
 }

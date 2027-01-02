@@ -72,11 +72,15 @@ func (h *ResponseHead) Interim() bool {
 	return h.StatusCode >= 100 && h.StatusCode < 200 && h.StatusCode != 101
 }
 
+// initialHeadCap pre-sizes head read buffers so typical HTTP/1.1 heads avoid
+// repeated slice growth allocations inside readLine.
+const initialHeadCap = 512
+
 // ReadRequestHead reads a request line and header section. It returns io.EOF
 // when the connection ends before the first byte of a request, and
 // io.ErrUnexpectedEOF when it ends inside the head.
 func ReadRequestHead(br *bufio.Reader) (*RequestHead, error) {
-	var buf []byte
+	buf := make([]byte, 0, initialHeadCap)
 	var lead int
 	for {
 		start := len(buf)
@@ -119,7 +123,7 @@ func ReadRequestHead(br *bufio.Reader) (*RequestHead, error) {
 // when the connection ends before the first byte of a response, and
 // io.ErrUnexpectedEOF when it ends inside the head.
 func ReadResponseHead(br *bufio.Reader) (*ResponseHead, error) {
-	buf, err := readLine(br, nil, MaxHeadBytes)
+	buf, err := readLine(br, make([]byte, 0, initialHeadCap), MaxHeadBytes)
 	if err != nil {
 		if err == io.EOF && len(buf) == 0 {
 			return nil, io.EOF
@@ -193,7 +197,37 @@ func (h *ResponseHead) Clone() *ResponseHead {
 	return &c
 }
 
+// isBufferedWriter reports whether w buffers writes in memory, so writing
+// field slices directly avoids an intermediate coalescing allocation without
+// splitting syscalls.
+func isBufferedWriter(w io.Writer) bool {
+	switch w.(type) {
+	case *bufio.Writer, *bytes.Buffer:
+		return true
+	}
+	return false
+}
+
 func writeParts(w io.Writer, lead, line []byte, header Header) (int64, error) {
+	if isBufferedWriter(w) {
+		var total int64
+		if len(lead) > 0 {
+			n, err := w.Write(lead)
+			total += int64(n)
+			if err != nil {
+				return total, err
+			}
+		}
+		if len(line) > 0 {
+			n, err := w.Write(line)
+			total += int64(n)
+			if err != nil {
+				return total, err
+			}
+		}
+		n, err := header.WriteTo(w)
+		return total + n, err
+	}
 	n, err := w.Write(appendParts(lead, line, header))
 	return int64(n), err
 }

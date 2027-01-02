@@ -1,6 +1,7 @@
 package h1
 
 import (
+	"bytes"
 	"fmt"
 	"net/http"
 	"strings"
@@ -97,6 +98,37 @@ func ResponseFraming(h *ResponseHead, method string) (Framing, error) {
 }
 
 func framing(h *Header, request bool) (Framing, error) {
+	teCount := 0
+	clCount := 0
+	var teSingle, clSingle Field
+	for _, f := range h.Fields {
+		switch {
+		case f.named("Transfer-Encoding"):
+			teCount++
+			teSingle = f
+		case f.named("Content-Length"):
+			clCount++
+			clSingle = f
+		}
+	}
+	if teCount == 0 && clCount == 0 {
+		return Framing{Kind: UntilClose}, nil
+	}
+	// Zero-allocation fast path for the common single-header cases.
+	if teCount == 0 && clCount == 1 {
+		if raw, ok := singleLineValue(clSingle); ok && bytes.IndexByte(raw, ',') < 0 {
+			if n, ok := parseLengthBytes(raw); ok {
+				return Framing{Kind: LengthFramed, Length: n}, nil
+			}
+		}
+	}
+	if teCount == 1 && clCount == 0 {
+		if raw, ok := singleLineValue(teSingle); ok && bytes.IndexByte(raw, ',') < 0 {
+			if equalFold(raw, "chunked") {
+				return Framing{Kind: Chunked}, nil
+			}
+		}
+	}
 	codings := h.Values("Transfer-Encoding")
 	lengths := h.Values("Content-Length")
 	if len(codings) > 0 {
@@ -117,6 +149,29 @@ func framing(h *Header, request bool) (Framing, error) {
 		return Framing{Kind: LengthFramed, Length: n}, nil
 	}
 	return Framing{Kind: UntilClose}, nil
+}
+
+func singleLineValue(f Field) ([]byte, bool) {
+	_, rest, _ := bytes.Cut(f.Raw, []byte(":"))
+	line, next, _ := bytes.Cut(rest, []byte("\n"))
+	if len(next) != 0 {
+		return nil, false
+	}
+	return trimOWS(trimEOL(line)), true
+}
+
+func parseLengthBytes(b []byte) (int64, bool) {
+	if len(b) == 0 || len(b) > maxLengthDigits {
+		return 0, false
+	}
+	var n int64
+	for _, c := range b {
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		n = n*10 + int64(c-'0')
+	}
+	return n, true
 }
 
 func transferFraming(values []string, request bool) (Framing, error) {

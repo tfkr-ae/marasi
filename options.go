@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -52,6 +51,10 @@ type RepositoryProvider interface {
 	// RefreshStatisticsIfDue refreshes the planner statistics when captures
 	// have marked them due (docs/adr/2026-10-14-traffic-lists-sort-by-any-ledger-column.md). The database writer calls it when idle.
 	RefreshStatisticsIfDue()
+	// WriteCaptureBatch writes a FIFO batch of captured traffic, WebSocket,
+	// and stream items in one SQLite transaction, returning the IDs of any
+	// responses whose parent pair was deleted while in flight.
+	WriteCaptureBatch(items []any) (droppedResponses []uuid.UUID, err error)
 }
 
 // WithOptions applies a series of configuration functions to the proxy instance.
@@ -769,10 +772,9 @@ func (proxy *Proxy) baseRequest(req *http.Request, client clientHijacker, wire *
 	var internal bool
 	if isPinned {
 		internal = true
-	} else {
+	} else if auth := req.Header.Get("Proxy-Authorization"); auth != "" {
 		// Proxy credentials must not reach the origin or extension scripts.
-		expected := "Basic " + base64.StdEncoding.EncodeToString([]byte("marasi:"+proxy.clientWorkToken))
-		internal = req.Header.Get("Proxy-Authorization") == expected
+		internal = auth == proxy.clientProxyAuth
 		req.Header.Del("Proxy-Authorization")
 	}
 	// A CONNECT the engine read with a wire message was sent inside a
@@ -785,15 +787,19 @@ func (proxy *Proxy) baseRequest(req *http.Request, client clientHijacker, wire *
 	}
 	internal = internal || proxy.isSelfClientConnection(req.RemoteAddr)
 	var (
-		launchID  uuid.UUID
-		launchErr error
+		launchID    uuid.UUID
+		hasLaunchID bool
 	)
 	if isPinned {
 		launchID = pinned.launchID
+		hasLaunchID = true
 		req.Header.Del(launchIDHeader)
-	} else {
+	} else if rawLaunchID := req.Header.Get(launchIDHeader); rawLaunchID != "" {
 		// Only the proxy's own client may name a launch. The header never leaves the proxy.
-		launchID, launchErr = uuid.Parse(req.Header.Get(launchIDHeader))
+		if parsed, err := uuid.Parse(rawLaunchID); err == nil {
+			launchID = parsed
+			hasLaunchID = true
+		}
 		req.Header.Del(launchIDHeader)
 	}
 	// The body is the wait on the client, so it is read before
@@ -811,7 +817,7 @@ func (proxy *Proxy) baseRequest(req *http.Request, client clientHijacker, wire *
 		client:           client,
 		pinnedConnection: isPinned,
 	}, RequestBodyEnding: bodyEnding, requestWire: wire}
-	if internal && launchErr == nil {
+	if internal && hasLaunchID {
 		pair.requestedLaunch = launchID
 	}
 	*req = *req.WithContext(context.WithValue(req.Context(), pairKey{}, pair))

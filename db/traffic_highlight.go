@@ -3,7 +3,6 @@ package db
 import (
 	"fmt"
 
-	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 	"github.com/tfkr-ae/marasi/domain"
 )
@@ -35,23 +34,4 @@ func (repo *Repository) ClearHighlight(sel domain.Selection) (int, error) {
 		query := `DELETE FROM pair_highlight WHERE request_id IN (` + selected + `)`
 		return execCount(tx, "clearing highlights", query, args...)
 	})
-}
-
-// applyCaptureHighlight persists or clears a capture-time hook highlight
-// atomically inside the InsertRequest / InsertResponse transaction.
-func applyCaptureHighlight(tx *sqlx.Tx, requestID uuid.UUID, highlight *int) error {
-	if highlight == nil {
-		if _, err := tx.Exec(`DELETE FROM pair_highlight WHERE request_id = ?`, requestID); err != nil {
-			return fmt.Errorf("clearing capture highlight for %s: %w", requestID, err)
-		}
-		return nil
-	}
-	if *highlight < domain.MinHighlight || *highlight > domain.MaxHighlight {
-		return fmt.Errorf("%w: %d is not from %d to %d", domain.ErrInvalidHighlight, *highlight, domain.MinHighlight, domain.MaxHighlight)
-	}
-	if _, err := tx.Exec(`INSERT INTO pair_highlight (request_id, highlight) VALUES (?, ?)
-		ON CONFLICT (request_id) DO UPDATE SET highlight = excluded.highlight`, requestID, *highlight); err != nil {
-		return fmt.Errorf("setting capture highlight for %s: %w", requestID, err)
-	}
-	return nil
 }

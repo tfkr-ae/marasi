@@ -78,14 +78,25 @@ func (s *bodyStall) stop() {
 // passedBody is the view body of a message whose body passed the threshold:
 // what arrived before it did, up to the threshold. readBody reads it with
 // the too-large ending.
-type passedBody struct{ *bytes.Reader }
+type passedBody struct {
+	*bytes.Reader
+	data []byte
+}
 
 func (passedBody) Close() error { return nil }
+
+func (p passedBody) remaining() []byte {
+	rem := p.Len()
+	if rem <= 0 {
+		return nil
+	}
+	return p.data[len(p.data)-rem:]
+}
 
 // newPassedBody is the view body of a passed message: kept, what arrived
 // before it passed, already cut at the threshold (cutAtThreshold).
 func newPassedBody(kept []byte) io.ReadCloser {
-	return passedBody{bytes.NewReader(kept)}
+	return passedBody{Reader: bytes.NewReader(kept), data: kept}
 }
 
 // Metadata fields of a direction whose body passed the threshold:

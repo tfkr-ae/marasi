@@ -7,7 +7,6 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 	"github.com/tfkr-ae/marasi/domain"
 )
@@ -104,18 +103,17 @@ func loadStatusCodeScan(tx *sqlx.Tx) (statusCodeScanState, error) {
 	return state, nil
 }
 
-// contains reports whether a pair with raw (code, id) has already been
+// containsStr reports whether a pair with raw (code, idStr) has already been
 // accounted for in status_code_count. When the job is complete every pair is
 // accounted for; when it has not started yet none is; mid-backfill every pair
 // at or before the cursor in (status_code ASC, id ASC) order is.
-func (s statusCodeScanState) contains(code sql.NullInt64, id uuid.UUID) bool {
+func (s statusCodeScanState) containsStr(code sql.NullInt64, idStr string) bool {
 	if s.Complete {
 		return true
 	}
 	if !s.Started {
 		return false
 	}
-	idStr := id.String()
 	if !s.StatusCode.Valid {
 		return !code.Valid && idStr <= s.RequestID.String
 	}
@@ -136,47 +134,6 @@ func addStatusCodeDelta(tx *sqlx.Tx, code int64, delta int) error {
 		ON CONFLICT (status_code) DO UPDATE SET pairs = pairs + excluded.pairs`, code, delta)
 	if err != nil {
 		return fmt.Errorf("updating status_code_count for %d: %w", code, err)
-	}
-	return nil
-}
-
-// countInsertedRequestStatus counts a newly inserted request row (whose raw
-// status_code defaults to -1) when its position is already covered by
-// status_code_count.
-func countInsertedRequestStatus(tx *sqlx.Tx, id uuid.UUID) error {
-	scan, err := loadStatusCodeScan(tx)
-	if err != nil {
-		return err
-	}
-	if !scan.contains(sql.NullInt64{Int64: -1, Valid: true}, id) {
-		return nil
-	}
-	return addStatusCodeDelta(tx, -1, 1)
-}
-
-// updateStatusCodeCount updates status_code_count when InsertResponse changes
-// a pair's raw status_code from before to after.
-func updateStatusCodeCount(tx *sqlx.Tx, id uuid.UUID, before, after sql.NullInt64) error {
-	scan, err := loadStatusCodeScan(tx)
-	if err != nil {
-		return err
-	}
-	beforeIn := scan.contains(before, id)
-	afterIn := scan.contains(after, id)
-	beforeKey := canonicalStatusCode(before)
-	afterKey := canonicalStatusCode(after)
-	if beforeIn && afterIn && beforeKey == afterKey {
-		return nil
-	}
-	if beforeIn {
-		if err := addStatusCodeDelta(tx, beforeKey, -1); err != nil {
-			return err
-		}
-	}
-	if afterIn {
-		if err := addStatusCodeDelta(tx, afterKey, 1); err != nil {
-			return err
-		}
 	}
 	return nil
 }

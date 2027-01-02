@@ -39,11 +39,68 @@ func (c *clientConnection) markServed() {
 // peer address on a dual-stack listener matches the IPv4 local address the
 // client sees.
 func canonicalClientAddr(addr string) string {
+	// Plain IPv4 host:port (no '[' and a single ':') is already canonical
+	// unless it contains leading zeros or non-digits; avoid parsing/formatting
+	// on the common 127.0.0.1:port hot path.
+	if isPlainIPv4Port(addr) {
+		return addr
+	}
 	ap, err := netip.ParseAddrPort(addr)
 	if err != nil {
 		return addr
 	}
 	return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()).String()
+}
+
+func isPlainIPv4Port(addr string) bool {
+	colon := strings.IndexByte(addr, ':')
+	if colon <= 0 || colon == len(addr)-1 || strings.IndexByte(addr[colon+1:], ':') >= 0 {
+		return false
+	}
+	// Check 4 decimal octets without leading zeros.
+	ip := addr[:colon]
+	dots := 0
+	segLen := 0
+	val := 0
+	for i := range len(ip) {
+		c := ip[i]
+		if c == '.' {
+			if segLen == 0 || dots == 3 {
+				return false
+			}
+			dots++
+			segLen = 0
+			val = 0
+			continue
+		}
+		if c < '0' || c > '9' {
+			return false
+		}
+		if segLen == 1 && val == 0 {
+			return false // leading zero
+		}
+		val = val*10 + int(c-'0')
+		if val > 255 {
+			return false
+		}
+		segLen++
+	}
+	if dots != 3 || segLen == 0 {
+		return false
+	}
+	port := addr[colon+1:]
+	if len(port) > 5 || (len(port) > 1 && port[0] == '0') {
+		return false
+	}
+	p := 0
+	for i := range len(port) {
+		c := port[i]
+		if c < '0' || c > '9' {
+			return false
+		}
+		p = p*10 + int(c-'0')
+	}
+	return p <= 65535
 }
 
 // admitTunnel is the admission hook for CONNECT, which never enters the pair

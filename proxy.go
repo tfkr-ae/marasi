@@ -18,6 +18,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -268,6 +269,7 @@ type Proxy struct {
 	Logger          *slog.Logger           // Logger for Marasi
 	admitWork       func(context.Context, bool) (func(), uint64, error)
 	clientWorkToken string
+	clientProxyAuth string
 	pairCorrMu      sync.Mutex
 	pairCorrs       map[string]*pairCorrelation
 }
@@ -556,6 +558,7 @@ func (proxy *Proxy) GetArmory() (ArmoryService, error) {
 // and traffic goes directly to its origin.
 func New(options ...func(*Proxy) error) (*Proxy, error) {
 	transportContext, cancelTransport := context.WithCancel(context.Background())
+	clientToken := uuid.NewString()
 	proxy := &Proxy{
 		transportContext:     transportContext,
 		cancelTransport:      cancelTransport,
@@ -575,7 +578,8 @@ func New(options ...func(*Proxy) error) (*Proxy, error) {
 		WebSocketInterceptor: marasiws.NewInterceptor(),
 		checkpoint:           newCheckpointState(),
 		launchpadWS:          make(map[io.Closer]struct{}),
-		clientWorkToken:      uuid.NewString(),
+		clientWorkToken:      clientToken,
+		clientProxyAuth:      "Basic " + base64.StdEncoding.EncodeToString([]byte("marasi:"+clientToken)),
 		pairCorrs:            make(map[string]*pairCorrelation),
 		admitWork: func(context.Context, bool) (func(), uint64, error) {
 			return func() {}, 0, nil
@@ -911,7 +915,9 @@ func NewProxyResponse(pair *Pair) (*domain.ProxyResponse, error) {
 		contentType = "text/plain"
 	}
 	if ct := res.Header.Get("Content-Type"); ct != "" {
-		if parsedType, _, err := mime.ParseMediaType(ct); err == nil {
+		if isSimpleLowerMediaType(ct) {
+			contentType = ct
+		} else if parsedType, _, err := mime.ParseMediaType(ct); err == nil {
 			contentType = parsedType
 		} else {
 			log.Printf("warning: parsing content type '%s': %v, using default", ct, err)
@@ -956,6 +962,27 @@ func NewProxyResponse(pair *Pair) (*domain.ProxyResponse, error) {
 	return proxyResponse, nil
 }
 
+// isSimpleLowerMediaType reports whether s is a plain lowercase MIME
+// "type/subtype" with no parameters or whitespace, so mime.ParseMediaType
+// would return s unchanged without allocating a parameter map.
+func isSimpleLowerMediaType(s string) bool {
+	slash := strings.IndexByte(s, '/')
+	if slash <= 0 || slash == len(s)-1 {
+		return false
+	}
+	for i := range len(s) {
+		if i == slash {
+			continue
+		}
+		c := s[i]
+		if ('a' <= c && c <= 'z') || ('0' <= c && c <= '9') || c == '-' || c == '.' || c == '+' || c == '_' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 // dumpedBody is the body of a dumped message: what follows the blank line
 // that ends its head, which every dump (HTTP/1.1 or the HTTP/2 text form)
 // ends with CRLF CRLF.
@@ -978,6 +1005,23 @@ type statisticsRefresher interface {
 
 // Every project's repository is a statisticsRefresher.
 var _ statisticsRefresher = RepositoryProvider(nil)
+
+// captureBatchWriter is a repository that writes a FIFO slice of captured
+// items in one database transaction.
+type captureBatchWriter interface {
+	WriteCaptureBatch(items []any) (droppedResponses []uuid.UUID, err error)
+}
+
+// Every project's repository is a captureBatchWriter.
+var _ captureBatchWriter = RepositoryProvider(nil)
+
+// maxDBWriteBatchItems and maxDBWriteBatchBytes bound one coalesced capture
+// transaction drained from dbWriteQueue (only items already queued are taken;
+// the writer never sleeps to form a batch).
+const (
+	maxDBWriteBatchItems = 256
+	maxDBWriteBatchBytes = 4 << 20
+)
 
 // WriteToDB reads from the DBWriteChannel and writes items to their respective repositories.
 // It handles proxy traffic, websocket traffic, and log items, in the order they were sent.
@@ -1037,11 +1081,21 @@ func (proxy *Proxy) WriteToDB() {
 	// the writer reads it only before writing an item, and the idle branch
 	// refreshes the repository last written to.
 	var refresher statisticsRefresher
+	batchBuf := make([]any, 0, maxDBWriteBatchItems)
+	batchBytes := min(maxDBWriteBatchBytes, max(budget/2, 1))
+	batchLimit := func() (int, int) {
+		if _, ok := proxy.TrafficRepo.(captureBatchWriter); ok {
+			return maxDBWriteBatchItems, batchBytes
+		}
+		return 1, batchBytes
+	}
 	for {
-		proxyItem, ok, closed := queue.pop()
-		if ok {
+		items, closed := queue.popBatch(batchBuf, batchLimit)
+		if len(items) > 0 {
 			refresher, _ = proxy.TrafficRepo.(statisticsRefresher)
-			proxy.writeItem(proxyItem)
+			proxy.writeItems(items)
+			clear(items)
+			batchBuf = items[:0]
 			idle.Reset(delay)
 			continue
 		}
@@ -1057,6 +1111,86 @@ func (proxy *Proxy) WriteToDB() {
 				refresher.RefreshStatisticsIfDue()
 			}
 		}
+	}
+}
+
+// writeItems writes a drained FIFO slice of items in exact order, coalescing
+// consecutive pure capture writes into a single transaction when the active
+// repository supports WriteCaptureBatch.
+func (proxy *Proxy) writeItems(items []any) {
+	if len(items) == 1 {
+		proxy.writeItem(items[0])
+		return
+	}
+	batcher, ok := proxy.TrafficRepo.(captureBatchWriter)
+	if !ok {
+		for _, item := range items {
+			proxy.writeItem(item)
+		}
+		return
+	}
+
+	i := 0
+	for i < len(items) {
+		start := i
+		for i < len(items) && proxy.canBatchCaptureItem(items[i]) {
+			i++
+		}
+		if i-start >= 2 {
+			run := items[start:i]
+			dropped, err := batcher.WriteCaptureBatch(run)
+			if err != nil {
+				// Isolate the failing item by falling back to one-by-one writes.
+				for _, item := range run {
+					proxy.writeItem(item)
+				}
+			} else if len(dropped) > 0 && proxy.Logger != nil {
+				for _, id := range dropped {
+					proxy.Logger.Debug("dropping the response of a deleted pair", "id", id)
+				}
+			}
+			continue
+		}
+		if i > start {
+			proxy.writeItem(items[start])
+			continue
+		}
+		// Non-batchable item (control barrier, launch/Armory request, log, etc.).
+		// A barrier may unblock a repo swap once it returns, so only re-resolve
+		// batcher if another item follows in this slice.
+		proxy.writeItem(items[i])
+		i++
+		if i >= len(items) {
+			return
+		}
+		batcher, ok = proxy.TrafficRepo.(captureBatchWriter)
+		if !ok {
+			for ; i < len(items); i++ {
+				proxy.writeItem(items[i])
+			}
+			return
+		}
+	}
+}
+
+func (proxy *Proxy) canBatchCaptureItem(item any) bool {
+	switch cast := item.(type) {
+	case *domain.ProxyRequest:
+		if _, hasLaunchpad := cast.Metadata["launchpad_id"].(uuid.UUID); hasLaunchpad {
+			return false
+		}
+		if _, hasArmory := cast.Metadata["armory_run_id"].(uuid.UUID); hasArmory {
+			return false
+		}
+		return !proxy.launchIs(cast.ID, func(entry *launchEntry) bool { return entry.claimed })
+	case *domain.ProxyResponse:
+		return !proxy.launchIs(cast.ID, func(entry *launchEntry) bool { return entry.duplicate })
+	case *domain.WebSocketMessage:
+		return any(proxy.WebSocketRepo) == any(proxy.TrafficRepo)
+	case *domain.StreamMessage, *domain.StreamedPairRecord:
+		return any(proxy.StreamRepo) == any(proxy.TrafficRepo)
+	default:
+		return false
 	}
 }
 

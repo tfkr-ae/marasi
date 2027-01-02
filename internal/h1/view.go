@@ -16,13 +16,84 @@ import (
 // on the wire.
 var ErrInvalidField = errors.New("invalid header field")
 
+// commonHeaderKeys interns frequent HTTP/1.1 header names in canonical form so
+// Header.View avoids allocating a string for each wire field name.
+var commonHeaderKeys = map[string]string{
+	"Accept":                   "Accept",
+	"Accept-Encoding":          "Accept-Encoding",
+	"Accept-Language":          "Accept-Language",
+	"Authorization":            "Authorization",
+	"Cache-Control":            "Cache-Control",
+	"Connection":               "Connection",
+	"Content-Encoding":         "Content-Encoding",
+	"Content-Length":           "Content-Length",
+	"Content-Type":             "Content-Type",
+	"Cookie":                   "Cookie",
+	"Date":                     "Date",
+	"Etag":                     "Etag",
+	"Expect":                   "Expect",
+	"Host":                     "Host",
+	"If-Modified-Since":        "If-Modified-Since",
+	"If-None-Match":            "If-None-Match",
+	"Keep-Alive":               "Keep-Alive",
+	"Location":                 "Location",
+	"Origin":                   "Origin",
+	"Pragma":                   "Pragma",
+	"Proxy-Authorization":      "Proxy-Authorization",
+	"Proxy-Connection":         "Proxy-Connection",
+	"Referer":                  "Referer",
+	"Sec-Websocket-Accept":     "Sec-Websocket-Accept",
+	"Sec-Websocket-Extensions": "Sec-Websocket-Extensions",
+	"Sec-Websocket-Key":        "Sec-Websocket-Key",
+	"Sec-Websocket-Protocol":   "Sec-Websocket-Protocol",
+	"Sec-Websocket-Version":    "Sec-Websocket-Version",
+	"Server":                   "Server",
+	"Set-Cookie":               "Set-Cookie",
+	"Transfer-Encoding":        "Transfer-Encoding",
+	"Upgrade":                  "Upgrade",
+	"User-Agent":               "User-Agent",
+	"Vary":                     "Vary",
+	"X-Forwarded-For":          "X-Forwarded-For",
+	"X-Forwarded-Host":         "X-Forwarded-Host",
+	"X-Forwarded-Proto":        "X-Forwarded-Proto",
+	"X-Requested-With":         "X-Requested-With",
+}
+
+// canonicalKeyOf returns the http.CanonicalHeaderKey of wire field name b,
+// avoiding allocation for already-canonical common headers.
+func canonicalKeyOf(b []byte) string {
+	if isCanonical(b) {
+		if interned, ok := commonHeaderKeys[string(b)]; ok {
+			return interned
+		}
+		return string(b)
+	}
+	if len(b) <= 64 {
+		var buf [64]byte
+		upper := true
+		for i, c := range b {
+			if upper && 'a' <= c && c <= 'z' {
+				c -= 'a' - 'A'
+			} else if !upper && 'A' <= c && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			buf[i] = c
+			upper = c == '-'
+		}
+		if interned, ok := commonHeaderKeys[string(buf[:len(b)])]; ok {
+			return interned
+		}
+	}
+	return http.CanonicalHeaderKey(string(b))
+}
+
 // View returns the section as an http.Header. Keys are canonical, so Get and
 // Set work as usual, and each field gives one value, in wire order. The map
 // is a copy; Merge folds edits made to it back into the section.
 func (h *Header) View() http.Header {
 	v := make(http.Header, len(h.Fields))
 	for _, f := range h.Fields {
-		k := http.CanonicalHeaderKey(f.Name())
+		k := canonicalKeyOf(f.name())
 		v[k] = append(v[k], f.Value())
 	}
 	return v
@@ -224,11 +295,153 @@ func (h *RequestHead) Request() (*http.Request, error) {
 	return r, nil
 }
 
+// matchesRequest reports, without allocating, whether v (with Host lifted into
+// reqHost) holds the exact same fields as h when Host is unchanged (or equal to
+// reqHost). Returns false whenever a full Merge comparison is needed.
+func (h *Header) matchesRequest(v http.Header, reqHost string, hostUnchanged bool) bool {
+	total := 0
+	for k, values := range v {
+		if strings.EqualFold(k, "Host") {
+			continue
+		}
+		total += len(values)
+	}
+	hostFields := 0
+	for _, f := range h.Fields {
+		if f.named("Host") {
+			hostFields++
+		}
+	}
+	if hostUnchanged {
+		total += hostFields
+	} else if reqHost != "" {
+		total++
+	}
+	if total != len(h.Fields) {
+		return false
+	}
+	for i, f := range h.Fields {
+		name := f.name()
+		if !isCanonical(name) {
+			return false
+		}
+		if string(name) == "Host" {
+			if hostUnchanged {
+				continue
+			}
+			if hostFields != 1 || !f.hasValue(reqHost) {
+				return false
+			}
+			continue
+		}
+		values := v[string(name)]
+		occurrence := 0
+		for _, earlier := range h.Fields[:i] {
+			if bytes.Equal(earlier.name(), name) {
+				occurrence++
+			}
+		}
+		if occurrence >= len(values) || !f.hasValue(values[occurrence]) {
+			return false
+		}
+	}
+	return true
+}
+
+// targetHostOf extracts the authority from an absolute-form target without
+// allocating a url.URL, returning "" for origin-form or "*".
+func targetHostOf(method, target string) (host string, ok bool) {
+	if strings.HasPrefix(target, "/") || target == "*" {
+		return "", true
+	}
+	if method == http.MethodConnect {
+		return target, true
+	}
+	_, rest, found := strings.Cut(target, "://")
+	if !found {
+		return "", false
+	}
+	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+		rest = rest[:i]
+	}
+	// Userinfo needs full url.ParseRequestURI.
+	if strings.IndexByte(rest, '@') >= 0 {
+		return "", false
+	}
+	return rest, true
+}
+
+// urlUnchanged reports without allocating whether r.URL formats back to
+// h.Target under formTarget(h.Method, h.Target, r.URL).
+func urlUnchanged(method, target string, u *url.URL) bool {
+	if u == nil {
+		return true
+	}
+	if method == http.MethodConnect && !strings.HasPrefix(target, "/") {
+		return u.Host == target
+	}
+	if strings.HasPrefix(target, "/") {
+		if u.Opaque != "" || u.RawPath != "" {
+			return false
+		}
+		if u.RawQuery == "" && !u.ForceQuery {
+			path := u.Path
+			if path == "" {
+				path = "/"
+			}
+			return path == target
+		}
+		return u.RequestURI() == target
+	}
+	if target == "*" {
+		return u.Opaque == "" && u.RawPath == "" && u.RawQuery == "" && !u.ForceQuery && u.Path == "*"
+	}
+	// Common absolute-form target: scheme://host + path[?query], no userinfo/fragment/opaque.
+	if u.User == nil && u.Opaque == "" && u.RawPath == "" && u.Fragment == "" && !u.ForceQuery {
+		if len(target) == len(u.Scheme)+3+len(u.Host)+len(u.Path)+queryLen(u.RawQuery) &&
+			strings.HasPrefix(target, u.Scheme) &&
+			strings.HasPrefix(target[len(u.Scheme):], "://") &&
+			strings.HasPrefix(target[len(u.Scheme)+3:], u.Host) {
+			rest := target[len(u.Scheme)+3+len(u.Host):]
+			if strings.HasPrefix(rest, u.Path) {
+				q := rest[len(u.Path):]
+				if u.RawQuery == "" {
+					return q == ""
+				}
+				return len(q) == 1+len(u.RawQuery) && q[0] == '?' && q[1:] == u.RawQuery
+			}
+		}
+	}
+	return false
+}
+
+func queryLen(rawQuery string) int {
+	if rawQuery == "" {
+		return 0
+	}
+	return 1 + len(rawQuery)
+}
+
 // Merge folds an edited request view back into the head. The request line is
 // rewritten only when the method, URL or protocol changed; a new URL keeps
 // the target's form. The Host field follows r.Host, and a Host key in r.Header
 // is ignored. Header edits follow Header.Merge.
 func (h *RequestHead) Merge(r *http.Request) error {
+	// Zero-allocation fast path when neither the request line nor any header changed.
+	if (r.Method == "" || r.Method == h.Method) &&
+		(r.Proto == "" || r.Proto == h.Proto) &&
+		urlUnchanged(h.Method, h.Target, r.URL) {
+		if targetHost, ok := targetHostOf(h.Method, h.Target); ok {
+			origHost := targetHost
+			if origHost == "" {
+				origHost = h.Header.Get("Host")
+			}
+			if h.Header.matchesRequest(r.Header, r.Host, r.Host == origHost) {
+				return nil
+			}
+		}
+	}
+
 	orig, err := parseTarget(h.Method, h.Target)
 	if err != nil {
 		return err
@@ -341,7 +554,7 @@ func (h *ResponseHead) Merge(r *http.Response) error {
 		proto = r.Proto
 	}
 	switch {
-	case r.Status != h.status():
+	case !h.hasStatus(r.Status):
 		code = r.StatusCode
 		prefix := strconv.Itoa(code)
 		reason = strings.TrimPrefix(strings.TrimPrefix(r.Status, prefix), " ")
@@ -367,6 +580,11 @@ func (h *ResponseHead) Merge(r *http.Response) error {
 
 // status is the status line after the protocol and its space.
 func (h *ResponseHead) status() string {
-	_, rest, _ := strings.Cut(string(trimEOL(h.Line)), " ")
-	return rest
+	_, rest, _ := bytes.Cut(trimEOL(h.Line), []byte(" "))
+	return string(rest)
+}
+
+func (h *ResponseHead) hasStatus(s string) bool {
+	_, rest, _ := bytes.Cut(trimEOL(h.Line), []byte(" "))
+	return string(rest) == s
 }

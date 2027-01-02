@@ -70,23 +70,42 @@ func (q *dbWriteQueue) close() {
 	wake(q.ready)
 }
 
-// pop takes the oldest item without waiting. ok is false when the queue is
-// empty, and closed then reports whether it will stay empty.
-func (q *dbWriteQueue) pop() (item any, ok, closed bool) {
+// popBatch takes up to maxItems (and up to maxBytes of payload size, always
+// taking at least one item when non-empty) that are already queued without
+// waiting. limit is called only when the queue is non-empty, so callers may
+// inspect state synchronized by a preceding write barrier without racing an
+// idle queue. It appends into dst and returns the resulting slice and whether
+// the queue is closed and now empty.
+func (q *dbWriteQueue) popBatch(dst []any, limit func() (maxItems, maxBytes int)) (items []any, closed bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if len(q.items) == 0 {
-		return nil, false, q.closed
+		return dst[:0], q.closed
 	}
-	next := q.items[0]
-	q.items[0] = queuedDBWrite{}
-	q.items = q.items[1:]
+	maxItems, maxBytes := limit()
+	if maxItems < 1 {
+		maxItems = 1
+	}
+	dst = dst[:0]
+	taken := 0
+	takenBytes := 0
+	for taken < len(q.items) && taken < maxItems {
+		next := q.items[taken]
+		if taken > 0 && maxBytes > 0 && takenBytes+next.size > maxBytes {
+			break
+		}
+		dst = append(dst, next.item)
+		q.items[taken] = queuedDBWrite{}
+		takenBytes += next.size
+		taken++
+	}
+	q.items = q.items[taken:]
 	if len(q.items) == 0 {
 		q.items = nil
 	}
-	q.bytes -= next.size
+	q.bytes -= takenBytes
 	wake(q.space)
-	return next.item, true, false
+	return dst, false
 }
 
 func wake(ch chan struct{}) {

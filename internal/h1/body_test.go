@@ -92,3 +92,51 @@ func TestHeadCutShort(t *testing.T) {
 		}
 	})
 }
+
+func TestParseBodyEquivalence(t *testing.T) {
+	cases := []struct {
+		name    string
+		framing h1.Framing
+		wire    string
+	}{
+		{"should match ReadBody on length-framed body", h1.Framing{Kind: h1.LengthFramed, Length: 5}, "hello"},
+		{"should match ReadBody on cut-short length-framed body", h1.Framing{Kind: h1.LengthFramed, Length: 10}, "hello"},
+		{"should match ReadBody on single chunk", h1.Framing{Kind: h1.Chunked}, "5\r\nhello\r\n0\r\n\r\n"},
+		{"should match ReadBody on multi chunk with extensions and trailers", h1.Framing{Kind: h1.Chunked}, "5;a=b\r\nhello\r\n1\r\n \r\n5\r\nworld\r\n0\r\nX-Sum: 9\r\n\r\n"},
+		{"should match ReadBody on chunk cut inside data", h1.Framing{Kind: h1.Chunked}, "3\r\nabc\r\n9;x\r\nhel"},
+		{"should match ReadBody on chunk cut inside size line", h1.Framing{Kind: h1.Chunked}, "3\r\nabc\r\n1"},
+		{"should match ReadBody on chunk cut inside line end", h1.Framing{Kind: h1.Chunked}, "3\r\nabc\r"},
+		{"should match ReadBody on chunk cut inside trailer", h1.Framing{Kind: h1.Chunked}, "3\r\nabc\r\n0\r\nX-Sum: 1\r\nX-Ot"},
+		{"should match ReadBody on bad chunk size", h1.Framing{Kind: h1.Chunked}, "zz\r\n"},
+		{"should match ReadBody on bad chunk end", h1.Framing{Kind: h1.Chunked}, "1\r\naXX"},
+		{"should match ReadBody on malformed trailer", h1.Framing{Kind: h1.Chunked}, "0\r\nBadTrailer\r\n\r\n"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			wantBody, wantErr := h1.ReadBody(reader(c.wire), c.framing)
+			gotBody, gotErr := h1.ParseBody([]byte(c.wire), c.framing)
+			if (wantErr == nil) != (gotErr == nil) {
+				t.Fatalf("\nwanted error:\n%v\ngot error:\n%v", wantErr, gotErr)
+			}
+			if wantErr != nil {
+				var wantFE, gotFE *h1.FramingError
+				if errors.As(wantErr, &wantFE) {
+					if !errors.As(gotErr, &gotFE) || gotFE.Cause != wantFE.Cause {
+						t.Fatalf("\nwanted FramingError:\n%v\ngot:\n%v", wantFE, gotErr)
+					}
+				} else if errors.Is(wantErr, h1.ErrBodyCutShort) && !errors.Is(gotErr, h1.ErrBodyCutShort) {
+					t.Fatalf("\nwanted:\n%v\ngot:\n%v", h1.ErrBodyCutShort, gotErr)
+				}
+			}
+			if !bytes.Equal(wantBody.Payload(), gotBody.Payload()) {
+				t.Fatalf("\nwanted payload:\n%q\ngot:\n%q", wantBody.Payload(), gotBody.Payload())
+			}
+			var wantWire, gotWire bytes.Buffer
+			_, _ = wantBody.WriteTo(&wantWire)
+			_, _ = gotBody.WriteTo(&gotWire)
+			if !bytes.Equal(wantWire.Bytes(), gotWire.Bytes()) {
+				t.Fatalf("\nwanted wire:\n%q\ngot:\n%q", wantWire.Bytes(), gotWire.Bytes())
+			}
+		})
+	}
+}

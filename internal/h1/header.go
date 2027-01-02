@@ -139,6 +139,26 @@ func (h *Header) appendTo(b []byte) []byte {
 
 // WriteTo writes the section's field lines and its ending empty line.
 func (h *Header) WriteTo(w io.Writer) (int64, error) {
+	if isBufferedWriter(w) {
+		var total int64
+		for _, f := range h.Fields {
+			if len(f.Raw) > 0 {
+				n, err := w.Write(f.Raw)
+				total += int64(n)
+				if err != nil {
+					return total, err
+				}
+			}
+		}
+		if len(h.End) > 0 {
+			n, err := w.Write(h.End)
+			total += int64(n)
+			if err != nil {
+				return total, err
+			}
+		}
+		return total, nil
+	}
 	n, err := w.Write(h.appendTo(make([]byte, 0, h.size())))
 	return int64(n), err
 }

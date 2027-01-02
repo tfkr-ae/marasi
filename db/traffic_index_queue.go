@@ -1,7 +1,13 @@
 package db
 
 import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"sync"
 	"time"
 
@@ -105,17 +111,6 @@ func (q *indexQueue) resumeIfPending(reader *sqlx.DB, existsQuery string, flush 
 	}
 }
 
-// queueIndex records that the pair with id needs both of its index rows
-// written again. Call it in the transaction that captured the pair's request
-// or response, then call indexQueued after it commits.
-func queueIndex(tx sqlx.Execer, id uuid.UUID) error {
-	_, err := tx.Exec(`INSERT INTO traffic_index_pending (request_id) VALUES (?) ON CONFLICT DO NOTHING`, id)
-	if err != nil {
-		return fmt.Errorf("queueing pair %s for the index: %w", id, err)
-	}
-	return nil
-}
-
 // indexQueued schedules a flush of the queue within indexQueueDelay, unless
 // one is already scheduled or the repository is closed.
 func (repo *Repository) indexQueued() {
@@ -160,42 +155,176 @@ func (repo *Repository) flushIndexQueueLocked() error {
 	}
 }
 
-// flushIndexBatch indexes queued pairs, oldest first, in one transaction,
-// and reports whether more remain queued. When a pair fails to index for an
-// error in its own data, the batch rolls back and returns that pair's id;
-// a failure of the database returns only the error.
+// trafficIndexQueuePageSize caps how many queued pairs each flush reads at
+// once so a large capture burst stays bounded in memory.
+const trafficIndexQueuePageSize = 512
+
+const sqlSelectTrafficPendingBatch = `SELECT p.request_id, r.request_raw, r.response_raw, r.metadata, n.note
+	FROM traffic_index_pending p
+	CROSS JOIN request r ON r.id = p.request_id
+	LEFT JOIN notes n ON n.request_id = r.id
+	ORDER BY p.request_id
+	LIMIT ?`
+
+// flushIndexBatch indexes queued pairs, oldest first, in one fast writer
+// transaction, and reports whether more remain queued. Reading the batch's
+// request, response, metadata, and note in one joined query inside the write
+// transaction guarantees an exact snapshot (never overwriting a concurrent
+// response or metadata update) while eliminating per-pair queries and
+// database/sql's per-Query goroutine spawns. When a pair fails to index for an
+// error in its own data, the batch rolls back and returns that pair's id; a
+// failure of the database returns only the error.
 func (repo *Repository) flushIndexBatch() (bool, *uuid.UUID, error) {
 	var remaining bool
 	var failed *uuid.UUID
-	err := repo.inTx(func(tx *sqlx.Tx) error {
-		var pending []struct {
-			ID   uuid.UUID `db:"request_id"`
-			Size int       `db:"size"`
+	err := repo.withFastTx(func(fw *fastWriter, ctx context.Context) error {
+		remaining = false
+		failed = nil
+
+		type pendingPairRow struct {
+			id          uuid.UUID
+			idStr       string
+			requestRaw  []byte
+			responseRaw []byte
+			metadata    sql.NullString
+			note        sql.NullString
 		}
-		// CROSS JOIN keeps the queue as the outer loop. Without statistics
-		// for the queue, SQLite scanned every pair of request instead: 87 ms
-		// on an empty queue at 100k pairs, before every text query.
-		err := tx.Select(&pending, `SELECT p.request_id,
-			coalesce(octet_length(r.request_raw), 0) + coalesce(octet_length(r.response_raw), 0) AS size
-			FROM traffic_index_pending p CROSS JOIN request r ON r.id = p.request_id
-			ORDER BY p.request_id`)
+
+		stmt, err := fw.stmt(ctx, sqlSelectTrafficPendingBatch)
 		if err != nil {
 			return fmt.Errorf("reading the index queue: %w", err)
 		}
+		var qArgs [1]driver.NamedValue
+		qArgs[0] = nv(1, int64(trafficIndexQueuePageSize))
+		rows, err := stmt.(driver.StmtQueryContext).QueryContext(ctx, qArgs[:])
+		if err != nil {
+			return fmt.Errorf("reading the index queue: %w", err)
+		}
+		var pending []pendingPairRow
+		var dest [5]driver.Value
+		for {
+			if err := rows.Next(dest[:]); err != nil {
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				rows.Close()
+				return fmt.Errorf("reading the index queue: %w", err)
+			}
+			idStr := asString(dest[0])
+			id, parseErr := uuid.Parse(idStr)
+			if parseErr != nil {
+				rows.Close()
+				return fmt.Errorf("parsing queued pair id %q: %w", idStr, parseErr)
+			}
+			// Copy byte slices out of the driver row buffer before advancing.
+			reqRaw := append([]byte(nil), asBytes(dest[1])...)
+			respRaw := append([]byte(nil), asBytes(dest[2])...)
+			pending = append(pending, pendingPairRow{
+				id:          id,
+				idStr:       idStr,
+				requestRaw:  reqRaw,
+				responseRaw: respRaw,
+				metadata:    asNullString(dest[3]),
+				note:        asNullString(dest[4]),
+			})
+		}
+		rows.Close()
+
+		if len(pending) == trafficIndexQueuePageSize {
+			remaining = true
+		}
+
+		var keyArgs [3]driver.NamedValue
+		var selArgs [1]driver.NamedValue
+		var selDest [1]driver.Value
+		var cutArgs [3]driver.NamedValue
+		var idxArgs [5]driver.NamedValue
+		var annArgs [3]driver.NamedValue
+		var delArgs [1]driver.NamedValue
+
 		total := 0
 		for i, pair := range pending {
-			if i > 0 && total+pair.Size > indexQueueBatchBytes {
+			size := len(pair.requestRaw) + len(pair.responseRaw)
+			if i > 0 && total+size > indexQueueBatchBytes {
 				remaining = true
 				break
 			}
-			total += pair.Size
-			if err := indexPair(tx, pair.ID); err != nil {
+			total += size
+			if pair.metadata.Valid && pair.metadata.String != "" && !json.Valid([]byte(pair.metadata.String)) {
+				id := pair.id
+				failed = &id
+				return fmt.Errorf("malformed metadata JSON for pair %s", pair.id)
+			}
+			bodyRow, cut := newTrafficIndexRow(storedPair{RequestRaw: pair.requestRaw, ResponseRaw: pair.responseRaw})
+			annotRow := newAnnotationIndexRow(storedAnnotations{Note: pair.note, Metadata: pair.metadata})
+
+			keyArgs[0] = nv(1, pair.idStr)
+			keyArgs[1] = nv(2, cut.request)
+			keyArgs[2] = nv(3, cut.response)
+			res, err := fw.exec(ctx, sqlInsertTrafficIndexKey, keyArgs[:])
+			if err != nil {
 				if !databaseFailure(err) {
-					failed = &pair.ID
+					id := pair.id
+					failed = &id
 				}
 				return err
 			}
-			if _, err := tx.Exec(`DELETE FROM traffic_index_pending WHERE request_id = ?`, pair.ID); err != nil {
+			var keyID int64
+			if affected, _ := res.RowsAffected(); affected == 1 {
+				keyID, _ = res.LastInsertId()
+			}
+			if keyID <= 0 {
+				selArgs[0] = nv(1, pair.idStr)
+				ok, err := fw.queryRow(ctx, sqlSelectTrafficIndexKey, selArgs[:], selDest[:])
+				if err != nil || !ok {
+					if err == nil {
+						err = sql.ErrNoRows
+					}
+					if !databaseFailure(err) {
+						id := pair.id
+						failed = &id
+					}
+					return err
+				}
+				keyID = asInt64(selDest[0])
+				cutArgs[0] = nv(1, cut.request)
+				cutArgs[1] = nv(2, cut.response)
+				cutArgs[2] = nv(3, keyID)
+				if _, err := fw.exec(ctx, sqlUpdateTrafficBodyCut, cutArgs[:]); err != nil {
+					if !databaseFailure(err) {
+						id := pair.id
+						failed = &id
+					}
+					return err
+				}
+			}
+
+			idxArgs[0] = nv(1, keyID)
+			idxArgs[1] = nv(2, bodyRow.requestHead)
+			idxArgs[2] = nv(3, bodyRow.requestBody)
+			idxArgs[3] = nv(4, bodyRow.responseHead)
+			idxArgs[4] = nv(5, bodyRow.responseBody)
+			if _, err := fw.exec(ctx, sqlWriteTrafficIndex, idxArgs[:]); err != nil {
+				if !databaseFailure(err) {
+					id := pair.id
+					failed = &id
+				}
+				return err
+			}
+
+			annArgs[0] = nv(1, keyID)
+			annArgs[1] = nv(2, annotRow.note)
+			annArgs[2] = nv(3, annotRow.metadata)
+			if _, err := fw.exec(ctx, sqlWriteAnnotationIndex, annArgs[:]); err != nil {
+				if !databaseFailure(err) {
+					id := pair.id
+					failed = &id
+				}
+				return err
+			}
+
+			delArgs[0] = nv(1, pair.idStr)
+			if _, err := fw.exec(ctx, sqlDeleteTrafficPending, delArgs[:]); err != nil {
 				return err
 			}
 		}

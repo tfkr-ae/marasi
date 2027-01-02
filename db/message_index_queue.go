@@ -1,14 +1,18 @@
 package db
 
 import (
+	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 	"github.com/tfkr-ae/marasi/domain"
+	"github.com/tfkr-ae/marasi/stream"
 )
 
 // pendingMessage identifies one message queued in message_index_pending.
@@ -150,10 +154,10 @@ func preparedMessageTextBytes(p preparedMessageIndex) int {
 }
 
 // flushMessageIndexBatch prepares a bounded page of queued messages on the
-// reader pool (keeping protobuf decoding and payload reading off the writer
-// lock), then writes their message_index rows in one writer transaction capped
-// by indexQueueBatchBytes and txBudget (when > 0), reporting whether more
-// remain queued.
+// reader pool in batched queries (keeping protobuf decoding and payload reading
+// off the writer lock), then writes their message_index rows in one fast writer
+// transaction capped by indexQueueBatchBytes and txBudget (when > 0), reporting
+// whether more remain queued.
 func (repo *Repository) flushMessageIndexBatch(txBudget time.Duration) (bool, *pendingMessage, error) {
 	var pending []pendingMessage
 	// ORDER BY kind, message_id matches message_index_pending's WITHOUT ROWID
@@ -168,8 +172,14 @@ func (repo *Repository) flushMessageIndexBatch(txBudget time.Duration) (bool, *p
 	}
 
 	remaining := len(pending) == messageIndexQueuePageSize
+	wsRows, streamRows, err := repo.fetchPendingMessagesBatch(pending)
+	if err != nil {
+		return false, nil, err
+	}
+
 	type batchEntry struct {
 		pending  pendingMessage
+		idStr    string
 		prepared preparedMessageIndex
 		missing  bool
 	}
@@ -181,17 +191,36 @@ func (repo *Repository) flushMessageIndexBatch(txBudget time.Duration) (bool, *p
 			remaining = true
 			break
 		}
-		p, err := prepareMessageIndex(repo.reader, msg.Kind, msg.ID)
-		if errors.Is(err, sql.ErrNoRows) {
-			batch = append(batch, batchEntry{pending: msg, missing: true})
+		var (
+			p       preparedMessageIndex
+			prepErr error
+			found   bool
+		)
+		switch msg.Kind {
+		case messageKindWebSocket:
+			if row, ok := wsRows[msg.ID]; ok {
+				found = true
+				p, prepErr = buildPreparedWebSocketMessage(row)
+			}
+		case messageKindStream:
+			if row, ok := streamRows[msg.ID]; ok {
+				found = true
+				p, prepErr = buildPreparedStreamMessage(row)
+			}
+		default:
+			p, prepErr = prepareMessageIndex(repo.reader, msg.Kind, msg.ID)
+			found = !errors.Is(prepErr, sql.ErrNoRows)
+		}
+		if !found {
+			batch = append(batch, batchEntry{pending: msg, idStr: msg.ID.String(), missing: true})
 			continue
 		}
-		if err != nil {
-			if !databaseFailure(err) {
+		if prepErr != nil {
+			if !databaseFailure(prepErr) {
 				m := msg
 				return false, &m, nil
 			}
-			return false, nil, err
+			return false, nil, prepErr
 		}
 		textBytes := preparedMessageTextBytes(p)
 		if i > 0 && total+textBytes > indexQueueBatchBytes {
@@ -199,19 +228,29 @@ func (repo *Repository) flushMessageIndexBatch(txBudget time.Duration) (bool, *p
 			break
 		}
 		total += textBytes
-		batch = append(batch, batchEntry{pending: msg, prepared: p})
+		batch = append(batch, batchEntry{pending: msg, idStr: msg.ID.String(), prepared: p})
 	}
 
 	var failed *pendingMessage
-	err = repo.inTx(func(tx *sqlx.Tx) error {
+	err = repo.withFastTx(func(fw *fastWriter, ctx context.Context) error {
 		txStart := time.Now()
 		written := 0
+		var delArgs [2]driver.NamedValue
+		var chkArgs [1]driver.NamedValue
+		var chkDest [1]driver.Value
+		var keyArgs [4]driver.NamedValue
+		var selArgs [1]driver.NamedValue
+		var selDest [1]driver.Value
+		var idxArgs [3]driver.NamedValue
+
 		for _, entry := range batch {
 			if txBudget > 0 && written > 0 && time.Since(txStart) >= txBudget {
 				remaining = true
 				break
 			}
-			res, err := tx.Exec(`DELETE FROM message_index_pending WHERE kind = ? AND message_id = ?`, entry.pending.Kind, entry.pending.ID)
+			delArgs[0] = nv(1, string(entry.pending.Kind))
+			delArgs[1] = nv(2, entry.idStr)
+			res, err := fw.exec(ctx, sqlDeleteMessagePending, delArgs[:])
 			if err != nil {
 				return err
 			}
@@ -223,13 +262,15 @@ func (repo *Repository) flushMessageIndexBatch(txBudget time.Duration) (bool, *p
 				continue
 			}
 			p := entry.prepared
+			reqStr := p.requestID.String()
 			if p.needsResponseCheck {
-				var hasResponse bool
-				if err := tx.Get(&hasResponse, `SELECT coalesce(content_type, '') != '' OR coalesce(octet_length(response_raw), 0) > 0 FROM request WHERE id = ?`, p.requestID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+				chkArgs[0] = nv(1, reqStr)
+				ok, err := fw.queryRow(ctx, sqlCheckStreamHasResponse, chkArgs[:], chkDest[:])
+				if err != nil {
 					return err
 				}
-				if hasResponse {
-					refreshed, err := prepareMessageIndex(tx, p.kind, p.messageID)
+				if ok && asInt64(chkDest[0]) != 0 {
+					refreshed, err := fw.refreshStreamMessageIndex(ctx, entry.idStr)
 					if errors.Is(err, sql.ErrNoRows) {
 						continue
 					}
@@ -243,7 +284,47 @@ func (repo *Repository) flushMessageIndexBatch(txBudget time.Duration) (bool, *p
 					p = refreshed
 				}
 			}
-			if err := writePreparedMessageIndex(tx, p); err != nil {
+
+			var connArg driver.Value
+			if p.connectionID != nil {
+				connArg = p.connectionID.String()
+			}
+			keyArgs[0] = nv(1, string(p.kind))
+			keyArgs[1] = nv(2, entry.idStr)
+			keyArgs[2] = nv(3, reqStr)
+			keyArgs[3] = nv(4, connArg)
+			keyRes, err := fw.exec(ctx, sqlInsertMessageIndexKey, keyArgs[:])
+			if err != nil {
+				if !databaseFailure(err) {
+					m := entry.pending
+					failed = &m
+				}
+				return err
+			}
+			var keyID int64
+			if keyAff, _ := keyRes.RowsAffected(); keyAff == 1 {
+				keyID, _ = keyRes.LastInsertId()
+			}
+			if keyID <= 0 {
+				selArgs[0] = nv(1, entry.idStr)
+				ok, err := fw.queryRow(ctx, sqlSelectMessageIndexKey, selArgs[:], selDest[:])
+				if err != nil || !ok {
+					if err == nil {
+						err = sql.ErrNoRows
+					}
+					if !databaseFailure(err) {
+						m := entry.pending
+						failed = &m
+					}
+					return err
+				}
+				keyID = asInt64(selDest[0])
+			}
+
+			idxArgs[0] = nv(1, keyID)
+			idxArgs[1] = nv(2, p.payload)
+			idxArgs[2] = nv(3, p.metadata)
+			if _, err := fw.exec(ctx, sqlWriteMessageIndex, idxArgs[:]); err != nil {
 				if !databaseFailure(err) {
 					m := entry.pending
 					failed = &m
@@ -258,6 +339,130 @@ func (repo *Repository) flushMessageIndexBatch(txBudget time.Duration) (bool, *p
 		return false, failed, nil
 	}
 	return remaining, nil, err
+}
+
+func (repo *Repository) fetchPendingMessagesBatch(pending []pendingMessage) (map[uuid.UUID]storedWebSocketMessage, map[uuid.UUID]storedStreamMessage, error) {
+	var wsIDs, streamIDs []any
+	for _, m := range pending {
+		switch m.Kind {
+		case messageKindWebSocket:
+			wsIDs = append(wsIDs, m.ID)
+		case messageKindStream:
+			streamIDs = append(streamIDs, m.ID)
+		}
+	}
+	var wsMap map[uuid.UUID]storedWebSocketMessage
+	if len(wsIDs) > 0 {
+		wsMap = make(map[uuid.UUID]storedWebSocketMessage, len(wsIDs))
+		for start := 0; start < len(wsIDs); start += multiRowChunkSize {
+			end := min(start+multiRowChunkSize, len(wsIDs))
+			chunk := wsIDs[start:end]
+			var rows []storedWebSocketMessage
+			query := `SELECT m.id, m.connection_id, c.request_id, m.payload, m.metadata
+				FROM websocket_messages m
+				JOIN websocket_connections c ON c.id = m.connection_id
+				WHERE m.id IN (?` + strings.Repeat(", ?", len(chunk)-1) + `)`
+			if err := repo.reader.Select(&rows, query, chunk...); err != nil {
+				return nil, nil, fmt.Errorf("reading pending websocket messages: %w", err)
+			}
+			for _, r := range rows {
+				wsMap[r.ID] = r
+			}
+		}
+	}
+	var streamMap map[uuid.UUID]storedStreamMessage
+	if len(streamIDs) > 0 {
+		streamMap = make(map[uuid.UUID]storedStreamMessage, len(streamIDs))
+		for start := 0; start < len(streamIDs); start += multiRowChunkSize {
+			end := min(start+multiRowChunkSize, len(streamIDs))
+			chunk := streamIDs[start:end]
+			var rows []storedStreamMessage
+			query := `SELECT m.id, m.request_id, m.direction, m.payload, m.compressed, m.metadata,
+				r.request_raw, r.response_raw, r.content_type
+				FROM stream_messages m
+				JOIN request r ON r.id = m.request_id
+				WHERE m.id IN (?` + strings.Repeat(", ?", len(chunk)-1) + `)`
+			if err := repo.reader.Select(&rows, query, chunk...); err != nil {
+				return nil, nil, fmt.Errorf("reading pending stream messages: %w", err)
+			}
+			for _, r := range rows {
+				streamMap[r.ID] = r
+			}
+		}
+	}
+	return wsMap, streamMap, nil
+}
+
+func buildPreparedWebSocketMessage(msg storedWebSocketMessage) (preparedMessageIndex, error) {
+	metadata, err := messageMetadataColumn.webSocketText(msg.Payload, msg.Metadata)
+	if err != nil {
+		return preparedMessageIndex{}, fmt.Errorf("reading metadata of websocket message %s: %w", msg.ID, err)
+	}
+	connID := msg.ConnectionID
+	return preparedMessageIndex{
+		kind:         messageKindWebSocket,
+		messageID:    msg.ID,
+		requestID:    msg.RequestID,
+		connectionID: &connID,
+		payload:      webSocketMessageIndexPayload(msg.Payload),
+		metadata:     metadata,
+	}, nil
+}
+
+func buildPreparedStreamMessage(msg storedStreamMessage) (preparedMessageIndex, error) {
+	metadata, meta, err := parseMessageMetadata(msg.Metadata)
+	if err != nil {
+		return preparedMessageIndex{}, fmt.Errorf("reading metadata of stream message %s: %w", msg.ID, err)
+	}
+	isResponse := msg.Direction == domain.StreamDirectionResponse
+	contentType := stream.HeadContentType(msg.RequestRaw, msg.ResponseRaw, msg.ResponseContentType.String, isResponse)
+	needsResponseCheck := isResponse && len(msg.ResponseRaw) == 0 && msg.ResponseContentType.String == ""
+	return preparedMessageIndex{
+		kind:               messageKindStream,
+		messageID:          msg.ID,
+		requestID:          msg.RequestID,
+		payload:            streamMessageIndexPayload(contentType, msg.Payload, msg.Compressed, meta),
+		metadata:           metadata,
+		needsResponseCheck: needsResponseCheck,
+	}, nil
+}
+
+const sqlSelectStreamMessageForIndex = `SELECT m.id, m.request_id, m.direction, m.payload, m.compressed, m.metadata,
+	r.request_raw, r.response_raw, r.content_type
+	FROM stream_messages m
+	JOIN request r ON r.id = m.request_id
+	WHERE m.id = ?`
+
+func (fw *fastWriter) refreshStreamMessageIndex(ctx context.Context, idStr string) (preparedMessageIndex, error) {
+	var args [1]driver.NamedValue
+	args[0] = nv(1, idStr)
+	var dest [9]driver.Value
+	ok, err := fw.queryRow(ctx, sqlSelectStreamMessageForIndex, args[:], dest[:])
+	if err != nil {
+		return preparedMessageIndex{}, err
+	}
+	if !ok {
+		return preparedMessageIndex{}, sql.ErrNoRows
+	}
+	id, err := uuid.Parse(asString(dest[0]))
+	if err != nil {
+		return preparedMessageIndex{}, err
+	}
+	reqID, err := uuid.Parse(asString(dest[1]))
+	if err != nil {
+		return preparedMessageIndex{}, err
+	}
+	return buildPreparedStreamMessage(storedStreamMessage{
+		ID:                  id,
+		RequestID:           reqID,
+		Direction:           asString(dest[2]),
+		Payload:             asBytes(dest[3]),
+		Compressed:          asInt64(dest[4]) != 0,
+		Metadata:            asNullString(dest[5]),
+		RequestRaw:          asBytes(dest[6]),
+		ResponseRaw:         asBytes(dest[7]),
+		ResponseContentType: asNullString(dest[8]),
+	})
 }
 
 // resumeMessageIndexQueue schedules a flush when the project holds messages a
