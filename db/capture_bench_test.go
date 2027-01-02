@@ -242,3 +242,73 @@ func BenchmarkCaptureStreamMessage(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkCapturePairBatch measures WriteCaptureBatch throughput across
+// realistic batch sizes (matching WriteToDB draining queued capture bursts).
+//
+//	GOWORK=off go test -run '^$' -bench CapturePairBatch -benchtime 2000x ./db/
+func BenchmarkCapturePairBatch(b *testing.B) {
+	for _, batchPairs := range []int{16, 64, 128} {
+		b.Run(fmt.Sprintf("pairs=%d", batchPairs), func(b *testing.B) {
+			conn, err := New(filepath.Join(b.TempDir(), "capture-batch.marasi"), slog.New(slog.NewTextHandler(io.Discard, nil)))
+			if err != nil {
+				b.Fatalf("opening the project: %v", err)
+			}
+			repo := NewProxyRepo(conn)
+			b.Cleanup(func() { repo.Close() })
+
+			const host = "127.0.0.1:63258"
+			batch := make([]any, 0, batchPairs*2)
+			b.ReportAllocs()
+			b.ResetTimer()
+			start := time.Now()
+			for i := range b.N {
+				id, err := uuid.NewV7()
+				if err != nil {
+					b.Fatal(err)
+				}
+				path := fmt.Sprintf("/c/%d", i)
+				requestedAt := time.Now()
+				req := &domain.ProxyRequest{
+					ID:          id,
+					Scheme:      "http",
+					Method:      "GET",
+					Host:        host,
+					Path:        path,
+					Raw:         fmt.Appendf(nil, "GET http://%s%s HTTP/1.1\r\nHost: %s\r\nAccept-Encoding: identity\r\n\r\n", host, path, host),
+					Metadata:    map[string]any{},
+					RequestedAt: requestedAt,
+				}
+				body := "default " + path
+				resp := &domain.ProxyResponse{
+					ID:          id,
+					Status:      "200 OK",
+					StatusCode:  200,
+					ContentType: "text/plain",
+					Length:      fmt.Sprint(len(body)),
+					Raw: fmt.Appendf(nil, "HTTP/1.1 200 OK\r\nServer: BaseHTTP/0.6 Python/3.14.8\r\nDate: %s\r\nContent-Type: text/plain\r\nContent-Length: %d\r\n\r\n%s",
+						requestedAt.UTC().Format(time.RFC1123), len(body), body),
+					Metadata:    map[string]any{},
+					RespondedAt: time.Now(),
+				}
+				batch = append(batch, req, resp)
+				if len(batch) >= batchPairs*2 {
+					if _, err := repo.WriteCaptureBatch(batch); err != nil {
+						b.Fatal(err)
+					}
+					batch = batch[:0]
+				}
+			}
+			if len(batch) > 0 {
+				if _, err := repo.WriteCaptureBatch(batch); err != nil {
+					b.Fatal(err)
+				}
+			}
+			if err := repo.flushIndexQueue(); err != nil {
+				b.Fatal(err)
+			}
+			b.StopTimer()
+			b.ReportMetric(float64(b.N)/time.Since(start).Seconds(), "pairs/s")
+		})
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 )
 
 // ErrBodyCutShort is returned with the body that arrived when the connection
@@ -52,9 +53,25 @@ func (b *Body) Payload() []byte {
 	if b.Framing.Kind != Chunked {
 		return b.Data
 	}
+	// Fast path: a single non-empty chunk (or all-empty chunks) returns the
+	// existing capped slice without allocating and copying.
+	nonEmpty := -1
 	n := 0
-	for _, c := range b.Chunks {
-		n += len(c.Data)
+	for i, c := range b.Chunks {
+		if len(c.Data) > 0 {
+			if nonEmpty == -1 {
+				nonEmpty = i
+			} else {
+				nonEmpty = -2
+			}
+			n += len(c.Data)
+		}
+	}
+	if n == 0 {
+		return nil
+	}
+	if nonEmpty >= 0 {
+		return b.Chunks[nonEmpty].Data
 	}
 	p := make([]byte, 0, n)
 	for _, c := range b.Chunks {
@@ -70,6 +87,38 @@ func (b *Body) WriteTo(w io.Writer) (int64, error) {
 		n, err := w.Write(b.Data)
 		return int64(n), err
 	}
+	if isBufferedWriter(w) {
+		var total int64
+		for _, c := range b.Chunks {
+			for _, part := range [3][]byte{c.Line, c.Data, c.End} {
+				if len(part) > 0 {
+					n, err := w.Write(part)
+					total += int64(n)
+					if err != nil {
+						return total, err
+					}
+				}
+			}
+		}
+		if n, err := b.Trailer.WriteTo(w); err != nil {
+			return total + n, err
+		} else {
+			total += n
+		}
+		if len(b.Tail) > 0 {
+			n, err := w.Write(b.Tail)
+			total += int64(n)
+			if err != nil {
+				return total, err
+			}
+		}
+		return total, nil
+	}
+	n, err := w.Write(b.chunkedBytes())
+	return int64(n), err
+}
+
+func (b *Body) chunkedBytes() []byte {
 	size := b.Trailer.size() + len(b.Tail)
 	for _, c := range b.Chunks {
 		size += len(c.Line) + len(c.Data) + len(c.End)
@@ -82,8 +131,168 @@ func (b *Body) WriteTo(w io.Writer) (int64, error) {
 	}
 	out = b.Trailer.appendTo(out)
 	out = append(out, b.Tail...)
-	n, err := w.Write(out)
-	return int64(n), err
+	return out
+}
+
+// ParseBody parses wire bytes framed as f into a Body without allocating a
+// bufio.Reader or copying chunk slices. Callers must not mutate wire after
+// calling ParseBody.
+func ParseBody(wire []byte, f Framing) (*Body, error) {
+	b := &Body{Framing: f}
+	switch f.Kind {
+	case NoBody:
+		return b, nil
+	case LengthFramed:
+		if int64(len(wire)) >= f.Length {
+			b.Data = wire[:f.Length:f.Length]
+			return b, nil
+		}
+		b.Data = wire
+		return b, ErrBodyCutShort
+	case UntilClose:
+		b.Data = wire
+		return b, nil
+	case Chunked:
+		err := parseChunkedBytes(wire, b)
+		if err == io.ErrUnexpectedEOF {
+			err = ErrBodyCutShort
+		}
+		return b, err
+	default:
+		return nil, fmt.Errorf("reading body: unknown framing %d", f.Kind)
+	}
+}
+
+// parseChunkedBytes parses chunked wire bytes in-place into b, slicing wire
+// directly so every Chunk and Trailer field shares wire with zero copies.
+func parseChunkedBytes(wire []byte, b *Body) error {
+	pos := 0
+	for {
+		lineStart := pos
+		nl := bytes.IndexByte(wire[pos:], '\n')
+		if nl < 0 {
+			if len(wire)-pos > maxChunkLine {
+				b.Tail = wire[lineStart:len(wire):len(wire)]
+				return &FramingError{Cause: CauseBadChunkSize, Detail: "chunk size line too long"}
+			}
+			if lineStart < len(wire) {
+				b.Tail = wire[lineStart:len(wire):len(wire)]
+			}
+			return io.ErrUnexpectedEOF
+		}
+		if nl+1 > maxChunkLine {
+			b.Tail = wire[lineStart : pos+nl+1 : pos+nl+1]
+			return &FramingError{Cause: CauseBadChunkSize, Detail: "chunk size line too long"}
+		}
+		lineEnd := pos + nl + 1
+		pos = lineEnd
+		lineBytes := wire[lineStart:lineEnd:lineEnd]
+		size, ok := parseChunkLine(trimEOL(lineBytes))
+		if !ok {
+			b.Tail = lineBytes
+			return &FramingError{Cause: CauseBadChunkSize, Detail: fmt.Sprintf("%q", trimEOL(lineBytes))}
+		}
+		if size == 0 {
+			b.Chunks = append(b.Chunks, Chunk{Line: lineBytes})
+			break
+		}
+		avail := int64(len(wire) - pos)
+		if avail < size {
+			var data []byte
+			if avail > 0 {
+				data = wire[pos:len(wire):len(wire)]
+			}
+			b.Chunks = append(b.Chunks, Chunk{Line: lineBytes, Data: data})
+			return io.ErrUnexpectedEOF
+		}
+		dataEnd := pos + int(size)
+		data := wire[pos:dataEnd:dataEnd]
+		pos = dataEnd
+		// Parse chunk end (LF or CRLF).
+		if pos >= len(wire) {
+			b.Chunks = append(b.Chunks, Chunk{Line: lineBytes, Data: data})
+			return io.ErrUnexpectedEOF
+		}
+		endStart := pos
+		c := wire[pos]
+		pos++
+		if c == '\n' {
+			b.Chunks = append(b.Chunks, Chunk{Line: lineBytes, Data: data, End: wire[endStart:pos:pos]})
+			continue
+		}
+		if c != '\r' {
+			b.Chunks = append(b.Chunks, Chunk{Line: lineBytes, Data: data, End: wire[endStart:pos:pos]})
+			return &FramingError{Cause: CauseBadChunkEnd, Detail: fmt.Sprintf("%q", c)}
+		}
+		if pos >= len(wire) {
+			b.Chunks = append(b.Chunks, Chunk{Line: lineBytes, Data: data, End: wire[endStart:pos:pos]})
+			return io.ErrUnexpectedEOF
+		}
+		c = wire[pos]
+		pos++
+		b.Chunks = append(b.Chunks, Chunk{Line: lineBytes, Data: data, End: wire[endStart:pos:pos]})
+		if c != '\n' {
+			return &FramingError{Cause: CauseBadChunkEnd, Detail: fmt.Sprintf("%q", c)}
+		}
+	}
+	// Parse trailer section in-place.
+	trailerStart := pos
+	var fields fieldSpans
+	for {
+		lineStart := pos
+		nl := bytes.IndexByte(wire[pos:], '\n')
+		if nl < 0 {
+			if len(wire)-trailerStart > MaxHeadBytes {
+				fields.end, fields.stop = lineStart, lineStart
+				b.Trailer = fields.header(wire)
+				b.Tail = wire[lineStart:len(wire):len(wire)]
+				return ErrHeadTooLarge
+			}
+			fields.end, fields.stop = lineStart, lineStart
+			b.Trailer = fields.header(wire)
+			if lineStart < len(wire) {
+				b.Tail = wire[lineStart:len(wire):len(wire)]
+			}
+			return io.ErrUnexpectedEOF
+		}
+		lineEnd := pos + nl + 1
+		if lineEnd-trailerStart > MaxHeadBytes {
+			fields.end, fields.stop = lineStart, lineStart
+			b.Trailer = fields.header(wire)
+			b.Tail = wire[lineStart:lineEnd:lineEnd]
+			return ErrHeadTooLarge
+		}
+		pos = lineEnd
+		content := trimEOL(wire[lineStart:lineEnd])
+		if len(content) == 0 {
+			fields.end, fields.stop = lineStart, lineEnd
+			b.Trailer = fields.header(wire)
+			return nil
+		}
+		if content[0] == ' ' || content[0] == '\t' {
+			if len(fields.starts) == 0 {
+				fields.end, fields.stop = lineStart, lineStart
+				b.Trailer = fields.header(wire)
+				b.Tail = wire[lineStart:lineEnd:lineEnd]
+				return fmt.Errorf("parsing field line %q: continuation without a field: %w", content, ErrMalformedHead)
+			}
+			if !validValue(content) {
+				fields.end, fields.stop = lineStart, lineStart
+				b.Trailer = fields.header(wire)
+				b.Tail = wire[lineStart:lineEnd:lineEnd]
+				return fmt.Errorf("parsing field line %q: %w", content, ErrMalformedHead)
+			}
+			continue
+		}
+		name, value, ok := bytes.Cut(content, []byte(":"))
+		if !ok || !isToken(name) || !validValue(value) {
+			fields.end, fields.stop = lineStart, lineStart
+			b.Trailer = fields.header(wire)
+			b.Tail = wire[lineStart:lineEnd:lineEnd]
+			return fmt.Errorf("parsing field line %q: %w", content, ErrMalformedHead)
+		}
+		fields.starts = append(fields.starts, lineStart)
+	}
 }
 
 // ReadBody reads a body framed as f. When the connection ends early it
@@ -116,7 +325,7 @@ func readN(br *bufio.Reader, buf []byte, n int64) ([]byte, error) {
 	for n > 0 {
 		step := int(min(n, readStep))
 		start := len(buf)
-		buf = append(buf, make([]byte, step)...)
+		buf = slices.Grow(buf, step)[:start+step]
 		got, err := io.ReadFull(br, buf[start:])
 		buf = buf[:start+got]
 		n -= int64(got)

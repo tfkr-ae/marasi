@@ -227,11 +227,16 @@ func keyMessage(tx sqlx.Ext, kind messageKind, messageID, requestID uuid.UUID, c
 	if connectionID != nil {
 		connArg = *connectionID
 	}
-	_, err := tx.Exec(`INSERT INTO message_index_key (kind, message_id, request_id, connection_id)
+	res, err := tx.Exec(`INSERT INTO message_index_key (kind, message_id, request_id, connection_id)
 		VALUES (?, ?, ?, ?)
 		ON CONFLICT (message_id) DO NOTHING`, kind, messageID, requestID, connArg)
 	if err != nil {
 		return 0, fmt.Errorf("keying %s message %s to index: %w", kind, messageID, err)
+	}
+	if affected, err := res.RowsAffected(); err == nil && affected == 1 {
+		if id, err := res.LastInsertId(); err == nil && id > 0 {
+			return id, nil
+		}
 	}
 	var keyID int64
 	if err := sqlx.Get(tx, &keyID, `SELECT id FROM message_index_key WHERE message_id = ?`, messageID); err != nil {

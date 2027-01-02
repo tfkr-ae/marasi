@@ -148,24 +148,6 @@ type dbNoteSummary struct {
 	Note string `db:"note"`
 }
 
-// fromDomainProxyRequest converts a domain.ProxyRequest into a dbRequestResponse for database insertion.
-func fromDomainProxyRequest(preq *domain.ProxyRequest) *dbRequestResponse {
-	return &dbRequestResponse{
-		ID:          preq.ID,
-		Scheme:      preq.Scheme,
-		Method:      preq.Method,
-		Host:        preq.Host,
-		Path:        preq.Path,
-		RequestRaw:  preq.Raw,
-		RequestedAt: preq.RequestedAt,
-		Metadata:    Metadata(withoutManagedMetadata(preq.Metadata)),
-		// Empty is HTTP/1.1, the protocol of every pair before HTTP/2; an empty
-		// origin protocol is the client's.
-		ClientProtocol: cmp.Or(preq.ClientProtocol, domain.ProtocolHTTP1),
-		OriginProtocol: sql.NullString{String: cmp.Or(preq.OriginProtocol, preq.ClientProtocol, domain.ProtocolHTTP1), Valid: true},
-	}
-}
-
 // toDomainProxyRequest converts a dbRequestResponse into a domain.ProxyRequest.
 func toDomainProxyRequest(dbReqRes *dbRequestResponse) *domain.ProxyRequest {
 	return &domain.ProxyRequest{
@@ -181,42 +163,6 @@ func toDomainProxyRequest(dbReqRes *dbRequestResponse) *domain.ProxyRequest {
 
 		ClientProtocol: dbReqRes.ClientProtocol,
 		OriginProtocol: dbReqRes.OriginProtocol.String,
-	}
-}
-
-// fromDomainProxyResponse converts a domain.ProxyResponse into a dbRequestResponse for database update.
-// It correctly handles nullable fields by converting them to sql.Null* types.
-func fromDomainProxyResponse(presp *domain.ProxyResponse) *dbRequestResponse {
-	return &dbRequestResponse{
-		ID: presp.ID,
-		Status: sql.NullString{
-			String: presp.Status,
-			Valid:  presp.Status != "",
-		},
-		StatusCode: sql.NullInt64{
-			Int64: int64(presp.StatusCode),
-			Valid: presp.StatusCode > 0,
-		},
-		ResponseRaw: presp.Raw,
-		ContentType: sql.NullString{
-			String: presp.ContentType,
-			Valid:  presp.ContentType != "",
-		},
-		// A response with no Content-Length stores 0, so it sorts as 0
-		// (docs/adr/2026-10-14-traffic-lists-sort-by-any-ledger-column.md). Only a pair with no response has a NULL length.
-		Length: sql.NullString{
-			String: cmp.Or(presp.Length, "0"),
-			Valid:  true,
-		},
-		RespondedAt: sql.NullTime{
-			Time:  presp.RespondedAt,
-			Valid: !presp.RespondedAt.IsZero(),
-		},
-		Metadata:             Metadata(withoutManagedMetadata(presp.Metadata)),
-		UpstreamProxyName:    routeName(presp.Route),
-		UpstreamProxyAddress: routeAddress(presp.Route),
-		OriginProtocol:       sql.NullString{String: presp.OriginProtocol, Valid: presp.OriginProtocol != ""},
-		GRPCStatus:           grpcStatusColumn(presp.GRPCStatus),
 	}
 }
 
@@ -277,14 +223,6 @@ func toDomainRequestResponseRow(dbReqRes *dbRequestResponse) *domain.RequestResp
 	return row
 }
 
-// grpcStatusColumn stores a grpc-status, NULL when status is nil.
-func grpcStatusColumn(status *int) sql.NullInt64 {
-	if status == nil {
-		return sql.NullInt64{}
-	}
-	return sql.NullInt64{Int64: int64(*status), Valid: true}
-}
-
 // nullInt returns a read integer column, or nil when it is NULL.
 func nullInt(n sql.NullInt64) *int {
 	if !n.Valid {
@@ -292,21 +230,6 @@ func nullInt(n sql.NullInt64) *int {
 	}
 	v := int(n.Int64)
 	return &v
-}
-
-// routeName and routeAddress store a route snapshot, NULL when route is nil.
-func routeName(route *domain.RouteSnapshot) sql.NullString {
-	if route == nil {
-		return sql.NullString{}
-	}
-	return sql.NullString{String: route.Name, Valid: true}
-}
-
-func routeAddress(route *domain.RouteSnapshot) sql.NullString {
-	if route == nil {
-		return sql.NullString{}
-	}
-	return sql.NullString{String: route.Address, Valid: true}
 }
 
 // routeOf returns a read route snapshot, or nil when the pair has none.
@@ -366,55 +289,7 @@ func toDomainRequestResponseSummary(dbSummary *dbRequestResponseSummary) *domain
 // A request with no Number takes the next pair number, and req.Number is
 // set to it.
 func (repo *Repository) InsertRequest(req *domain.ProxyRequest) error {
-	if req.Number == 0 {
-		req.Number = repo.NextPairNumber()
-	}
-	dbRequest := fromDomainProxyRequest(req)
-	// length is NULL until the response arrives (docs/adr/2026-10-14-traffic-lists-sort-by-any-ledger-column.md); the column's
-	// '0' default predates the length sort.
-	query := `INSERT INTO request(id, scheme, method, host, path, request_raw, requested_at, metadata, length,
-			  client_protocol, origin_protocol)
-			  VALUES(:id, :scheme, :method, :host, :path, :request_raw, :requested_at, :metadata, NULL,
-			  :client_protocol, :origin_protocol)`
-	err := repo.inTx(func(tx *sqlx.Tx) error {
-		if _, err := tx.NamedExec(query, dbRequest); err != nil {
-			return err
-		}
-		if err := insertPairNumber(tx, req.ID, req.Number); err != nil {
-			return err
-		}
-		if req.HighlightSet || req.Highlight != nil {
-			if err := applyCaptureHighlight(tx, req.ID, req.Highlight); err != nil {
-				return err
-			}
-		}
-		if _, ok := req.Metadata[interceptedKey]; ok {
-			if err := syncIntercepted(tx, req.ID); err != nil {
-				return err
-			}
-		}
-		if err := advanceHighWater(tx, req.ID); err != nil {
-			return err
-		}
-		if req.Source != domain.SourceCaptured {
-			if err := recordSource(tx, req.ID, req.Source); err != nil {
-				return err
-			}
-		}
-		if err := linkPairToSitemap(tx, req.ID, req.Scheme, req.Host, req.Path, sitemapBucket{source: req.Source}); err != nil {
-			return err
-		}
-		if err := countInsertedRequestStatus(tx, req.ID); err != nil {
-			return err
-		}
-		return queueIndex(tx, req.ID)
-	})
-	if err != nil {
-		return fmt.Errorf("inserting request %s: %w", req.ID, err)
-	}
-	repo.indexQueued()
-	repo.pairCaptured()
-	return nil
+	return repo.insertRequestFast(req)
 }
 
 // InsertResponse updates an existing request entry with response details.
@@ -425,87 +300,7 @@ func (repo *Repository) InsertRequest(req *domain.ProxyRequest) error {
 // (RFC 7396), so a key set while the pair was in flight survives; a null
 // value in the response metadata deletes its key.
 func (repo *Repository) InsertResponse(resp *domain.ProxyResponse) error {
-	dbResponse := fromDomainProxyResponse(resp)
-	query := `UPDATE request SET
-				status = :status,
-				status_code = :status_code,
-				response_raw = :response_raw,
-				content_type = :content_type,
-				length = :length,
-				responded_at = :responded_at,
-				upstream_proxy_name = :upstream_proxy_name,
-				upstream_proxy_address = :upstream_proxy_address,
-				origin_protocol = coalesce(:origin_protocol, origin_protocol),
-				grpc_status = :grpc_status,
-				metadata = json_patch(coalesce(metadata, '{}'), :metadata)
-			  WHERE id = :id`
-	var requeuedMessages bool
-	err := repo.inTx(func(tx *sqlx.Tx) error {
-		node, before, beforeStatus, err := sitemapState(tx, resp.ID)
-		if err != nil {
-			return err
-		}
-		result, err := tx.NamedExec(query, dbResponse)
-		if err != nil {
-			return err
-		}
-		if err := changedRow(result, domain.ErrPairNotFound); err != nil {
-			return err
-		}
-		if err := updateStatusCodeCount(tx, resp.ID, beforeStatus, dbResponse.StatusCode); err != nil {
-			return err
-		}
-		// Sorted walks started before this write keep the pair with the
-		// pairs that have no value (docs/adr/2026-10-14-traffic-lists-sort-by-any-ledger-column.md).
-		if _, err := tx.Exec(`INSERT INTO pair_response_order (request_id) VALUES (?)`, resp.ID); err != nil {
-			return fmt.Errorf("recording the response order: %w", err)
-		}
-		if _, ok := resp.Metadata[interceptedKey]; ok {
-			if err := syncIntercepted(tx, resp.ID); err != nil {
-				return err
-			}
-		}
-		if resp.HighlightSet || resp.Highlight != nil {
-			if err := applyCaptureHighlight(tx, resp.ID, resp.Highlight); err != nil {
-				return err
-			}
-		}
-		if node.Valid {
-			after := bucketOf(dbResponse.ContentType, dbResponse.StatusCode, before.source)
-			if err := rebucketInSitemap(tx, node.Int64, before, after); err != nil {
-				return err
-			}
-		}
-		if err := queueIndex(tx, resp.ID); err != nil {
-			return err
-		}
-		// Response stream messages captured while the streamed response was
-		// still live fell back to the request head's Content-Type. Re-queue
-		// any response stream messages for this pair now that the response
-		// head and Content-Type are stored so protobuf text form is indexed
-		// accurately. idx_stream_messages_request_id makes this a single
-		// B-tree lookup that touches zero rows for non-streamed HTTP pairs.
-		requeueRes, err := tx.Exec(`INSERT OR IGNORE INTO message_index_pending (kind, message_id)
-			SELECT ?, id FROM stream_messages WHERE request_id = ? AND direction = ?`,
-			messageKindStream, resp.ID, domain.StreamDirectionResponse)
-		if err != nil {
-			return fmt.Errorf("re-queueing response stream messages for pair %s: %w", resp.ID, err)
-		}
-		requeued, err := requeueRes.RowsAffected()
-		if err != nil {
-			return fmt.Errorf("counting re-queued stream messages for pair %s: %w", resp.ID, err)
-		}
-		requeuedMessages = requeued > 0
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("inserting response %s: %w", resp.ID, err)
-	}
-	repo.indexQueued()
-	if requeuedMessages {
-		repo.messageIndexQueued()
-	}
-	return nil
+	return repo.insertResponseFast(resp)
 }
 
 // pairRowSelect reads whole pairs into a dbRequestResponse.

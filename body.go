@@ -43,13 +43,45 @@ func (ending BodyEnding) String() string {
 	return "BodyEnding(" + strconv.Itoa(int(ending)) + ")"
 }
 
+// bytesBody is an io.ReadCloser backed by an immutable byte slice, so repeated
+// internal reads (readBody, readViewBody) recover the remaining bytes without
+// copying through io.ReadAll.
+type bytesBody struct {
+	data []byte
+	pos  int
+}
+
+func newBytesBody(data []byte) io.ReadCloser {
+	return &bytesBody{data: data}
+}
+
+func (b *bytesBody) Read(p []byte) (int, error) {
+	if b.pos >= len(b.data) {
+		return 0, io.EOF
+	}
+	n := copy(p, b.data[b.pos:])
+	b.pos += n
+	return n, nil
+}
+
+func (b *bytesBody) Close() error { return nil }
+
+func (b *bytesBody) remaining() []byte {
+	if b.pos >= len(b.data) {
+		return nil
+	}
+	return b.data[b.pos:]
+}
+
 // readBody reads body whole and closes it. On a cut-short body it returns the
 // bytes that arrived and why the read stopped.
 func readBody(body io.ReadCloser) ([]byte, BodyEnding, error) {
 	defer body.Close()
 	if passed, ok := body.(passedBody); ok {
-		data, _ := io.ReadAll(passed)
-		return data, BodyTooLarge, nil
+		return passed.remaining(), BodyTooLarge, nil
+	}
+	if bb, ok := body.(*bytesBody); ok {
+		return bb.remaining(), BodyComplete, nil
 	}
 	data, err := io.ReadAll(body)
 	if err != nil {
@@ -81,7 +113,7 @@ func readRequestBody(req *http.Request) BodyEnding {
 		req.Body = cutShortBody(data, err)
 		return ending
 	}
-	req.Body = io.NopCloser(bytes.NewReader(data))
+	req.Body = newBytesBody(data)
 	return ending
 }
 
@@ -101,6 +133,6 @@ func readResponseBody(pair *Pair) error {
 		res.Body = cutShortBody(data, err)
 		return fmt.Errorf("%w: %w", ErrReadBody, err)
 	}
-	res.Body = io.NopCloser(bytes.NewReader(data))
+	res.Body = newBytesBody(data)
 	return nil
 }

@@ -2,7 +2,6 @@ package db
 
 import (
 	"bytes"
-	"strings"
 
 	"github.com/tfkr-ae/marasi/internal/contentcoding"
 )
@@ -36,14 +35,57 @@ func indexableMessageBody(head, body []byte) any {
 // pseudo-header field of the HTTP/2 text form, not a header field.
 func contentCodings(head []byte) []string {
 	var values []string
-	for _, line := range bytes.Split(head, []byte("\n")) {
-		if bytes.HasPrefix(line, []byte(":")) {
+	for len(head) > 0 {
+		var line []byte
+		if nl := bytes.IndexByte(head, '\n'); nl >= 0 {
+			line = head[:nl]
+			head = head[nl+1:]
+		} else {
+			line = head
+			head = nil
+		}
+		if len(line) == 0 || line[0] == ':' {
 			continue
 		}
-		name, value, ok := strings.Cut(string(line), ":")
-		if ok && strings.EqualFold(strings.TrimSpace(name), "content-encoding") {
-			values = append(values, value)
+		colon := bytes.IndexByte(line, ':')
+		if colon < 0 {
+			continue
+		}
+		name := trimASCIIWhitespace(line[:colon])
+		if equalFoldASCII(name, "content-encoding") {
+			values = append(values, string(line[colon+1:]))
 		}
 	}
+	if len(values) == 0 {
+		return nil
+	}
 	return contentcoding.Parse(values)
+}
+
+func trimASCIIWhitespace(b []byte) []byte {
+	start := 0
+	for start < len(b) && (b[start] == ' ' || b[start] == '\t' || b[start] == '\r' || b[start] == '\n' || b[start] == '\v' || b[start] == '\f') {
+		start++
+	}
+	end := len(b)
+	for end > start && (b[end-1] == ' ' || b[end-1] == '\t' || b[end-1] == '\r' || b[end-1] == '\n' || b[end-1] == '\v' || b[end-1] == '\f') {
+		end--
+	}
+	return b[start:end]
+}
+
+func equalFoldASCII(b []byte, lower string) bool {
+	if len(b) != len(lower) {
+		return false
+	}
+	for i := range len(b) {
+		c := b[i]
+		if 'A' <= c && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lower[i] {
+			return false
+		}
+	}
+	return true
 }

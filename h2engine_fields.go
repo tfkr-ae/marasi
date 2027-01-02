@@ -72,6 +72,67 @@ func (fields h2Fields) view() http.Header {
 	return v
 }
 
+// matches reports, without allocating, whether v holds the exact same regular
+// fields as fields in wire order, the common case of an unedited HTTP/2 view.
+func (fields h2Fields) matches(v http.Header) bool {
+	regular := 0
+	for _, f := range fields {
+		if !f.pseudo() {
+			regular++
+		}
+	}
+	total := 0
+	for _, values := range v {
+		total += len(values)
+	}
+	if total != regular {
+		return false
+	}
+	for i, f := range fields {
+		if f.pseudo() {
+			continue
+		}
+		values, ok := lookupHeaderFold(v, f.Name)
+		if !ok {
+			return false
+		}
+		occurrence := 0
+		for _, earlier := range fields[:i] {
+			if !earlier.pseudo() && strings.EqualFold(earlier.Name, f.Name) {
+				occurrence++
+			}
+		}
+		if occurrence >= len(values) || values[occurrence] != f.Value {
+			return false
+		}
+	}
+	return true
+}
+
+// lookupHeaderFold looks up a lowercase HTTP/2 field name in v without
+// allocating a canonicalized string in the common case (canonical ASCII keys
+// up to 64 bytes).
+func lookupHeaderFold(v http.Header, name string) ([]string, bool) {
+	if len(name) <= 64 {
+		var buf [64]byte
+		upper := true
+		for i := range len(name) {
+			c := name[i]
+			if upper && 'a' <= c && c <= 'z' {
+				c -= 'a' - 'A'
+			} else if !upper && 'A' <= c && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			buf[i] = c
+			upper = c == '-'
+		}
+		if values, ok := v[string(buf[:len(name)])]; ok {
+			return values, true
+		}
+	}
+	return nil, false
+}
+
 // merge folds an edited view of the regular fields back into the list by the
 // rules of h1.Header.Merge: a name whose values are unchanged keeps its
 // fields as they were; a changed name keeps its first field's position and
@@ -80,6 +141,9 @@ func (fields h2Fields) view() http.Header {
 // names are lowercase on the wire, so a new name is written in lowercase
 // rather than in the view's canonical case. Pseudo-header fields are kept.
 func (fields h2Fields) merge(v http.Header) h2Fields {
+	if fields.matches(v) {
+		return fields
+	}
 	original := make(map[string][]string)
 	for _, f := range fields {
 		if !f.pseudo() {

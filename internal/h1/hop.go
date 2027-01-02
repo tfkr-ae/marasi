@@ -12,6 +12,16 @@ import (
 // the proxy carries (RFC 9110 §7.8) still reaches the next hop. A Connection
 // line that names nothing but upgrade keeps its bytes.
 func (h *Header) RemoveConnectionOptions(keepUpgrade bool) {
+	hasConn := false
+	for _, f := range h.Fields {
+		if f.named("Connection") {
+			hasConn = true
+			break
+		}
+	}
+	if !hasConn {
+		return
+	}
 	var named []string
 	upgrade := ""
 	for _, f := range h.Fields {

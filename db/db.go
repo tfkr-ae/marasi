@@ -327,6 +327,10 @@ type Repository struct {
 	// walkCap, when set by a test, replaces textWalkCap, the most pairs a
 	// walk's window holds.
 	walkCap int
+	// fastMu guards fast, the cached driver.Stmt writer session for the single
+	// SQLite writer connection (db/capture_fast.go).
+	fastMu sync.Mutex
+	fast   *fastWriter
 }
 
 // optimizeEveryPairs is how many captured pairs pass between refreshes of
@@ -370,6 +374,7 @@ func (repo *Repository) Close() error {
 	_ = repo.inTx(func(tx *sqlx.Tx) error { return foldPairCount(tx) })
 	// A failure to refresh the statistics must not keep the project open.
 	_ = optimize(repo.writer)
+	repo.closeFastWriter()
 	writerErr := repo.writer.Close()
 	if err := errors.Join(readerErr, writerErr); err != nil {
 		return fmt.Errorf("closing repo: %w", err)
@@ -707,7 +712,15 @@ func optimize(db *sqlx.DB) error {
 // database writer, and a refresh holds it long enough for a WebSocket relay
 // waiting on the writer to miss its close deadline.
 func (repo *Repository) pairCaptured() {
-	if repo.captured.Add(1)%optimizeEveryPairs == 0 {
+	repo.pairsCaptured(1)
+}
+
+func (repo *Repository) pairsCaptured(n int64) {
+	if n <= 0 {
+		return
+	}
+	before := repo.captured.Add(n) - n
+	if (before+n)/optimizeEveryPairs > before/optimizeEveryPairs {
 		repo.statisticsDue.Store(true)
 	}
 }

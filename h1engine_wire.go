@@ -1,7 +1,6 @@
 package marasi
 
 import (
-	"bytes"
 	"fmt"
 	"io"
 	"net/http"
@@ -121,13 +120,19 @@ func readViewBody(body *io.ReadCloser) ([]byte, error) {
 	if *body == nil || *body == http.NoBody {
 		return nil, nil
 	}
+	if bb, ok := (*body).(*bytesBody); ok {
+		data := bb.remaining()
+		bb.pos = 0
+		bb.data = data
+		return data, nil
+	}
 	data, err := io.ReadAll(*body)
 	(*body).Close()
 	if err != nil {
 		*body = cutShortBody(data, err)
 		return nil, fmt.Errorf("reading the body: %w", err)
 	}
-	*body = io.NopCloser(bytes.NewReader(data))
+	*body = newBytesBody(data)
 	return data, nil
 }
 

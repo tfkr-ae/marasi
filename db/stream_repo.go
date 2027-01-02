@@ -31,20 +31,6 @@ const (
 	streamMessageAliasedColumns = `m.id, m.request_id, m.direction, m.framing, m.flags, m.payload, m.compressed, m.created_at, m.metadata`
 )
 
-func fromDomainStreamMessage(m *domain.StreamMessage) *dbStreamMessage {
-	row := &dbStreamMessage{
-		ID: m.ID, RequestID: m.PairID, Direction: m.Direction, Framing: m.Framing,
-		Payload: m.Payload, Compressed: m.Compressed, CreatedAt: m.CreatedAt, Metadata: Metadata(m.Metadata),
-	}
-	if row.Payload == nil {
-		row.Payload = []byte{}
-	}
-	if m.Flags != nil {
-		row.Flags = sql.NullInt16{Int16: int16(*m.Flags), Valid: true}
-	}
-	return row
-}
-
 func toDomainStreamMessage(row *dbStreamMessage) *domain.StreamMessage {
 	m := &domain.StreamMessage{
 		ID: row.ID, PairID: row.RequestID, Direction: row.Direction, Framing: row.Framing,
@@ -65,22 +51,7 @@ func toDomainStreamMessage(row *dbStreamMessage) *domain.StreamMessage {
 
 // InsertStreamMessage stores one stream message.
 func (repo *Repository) InsertStreamMessage(message *domain.StreamMessage) error {
-	query := `INSERT INTO stream_messages(` + streamMessageColumns + `) VALUES (
-				:id, :request_id, :direction, :framing, :flags, :payload, :compressed, :created_at, :metadata)`
-	err := repo.inTx(func(tx *sqlx.Tx) error {
-		if _, err := tx.NamedExec(query, fromDomainStreamMessage(message)); err != nil {
-			return fmt.Errorf("inserting stream message %s: %w", message.ID, err)
-		}
-		if err := queueMessageIndex(tx, messageKindStream, message.ID); err != nil {
-			return err
-		}
-		return advanceMessageHighWater(tx, message.ID)
-	})
-	if err != nil {
-		return err
-	}
-	repo.messageIndexQueued()
-	return nil
+	return repo.insertStreamMessageFast(message)
 }
 
 // GetStreamMessage reads one stream message.

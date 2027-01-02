@@ -2,7 +2,6 @@ package marasi
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -43,7 +42,7 @@ func (c *h1Conn) carryPair(head *h1.RequestHead) (keep bool) {
 		// stream messages follow once it goes upstream.
 		body = &h1.Body{Framing: framing}
 	} else {
-		body, passing, bodyErr = readWireBody(c.br, framing, &refused, threshold)
+		body, passing, bodyErr = readWireBody(c.conn, c.br, framing, &refused, threshold)
 	}
 	if refused != nil {
 		defer c.drain()
@@ -62,7 +61,7 @@ func (c *h1Conn) carryPair(head *h1.RequestHead) (keep bool) {
 		kept, _ := cutAtThreshold(body.Payload(), threshold)
 		req.Body = newPassedBody(kept)
 	case framing.Kind != h1.NoBody:
-		req.Body = io.NopCloser(bytes.NewReader(body.Payload()))
+		req.Body = newBytesBody(body.Payload())
 	}
 	// The rest of a passing body is read only as it goes to the origin.
 	// An origin that answered before it ended and keeps its connection
@@ -370,7 +369,7 @@ func (c *h1Conn) sendUpstream(pair *Pair) (*http.Response, *wireResponse, error)
 		stream()
 		return res, wire, nil
 	}
-	body, passing, bodyErr := readBodyOrPass(origin.br, framing, c.engine.proxy.bodyThreshold())
+	body, passing, bodyErr := readBodyOrPass(origin.conn, origin.br, framing, c.engine.proxy.bodyThreshold())
 	wire.body = body
 	if passing != nil {
 		// The rest goes to the client as it arrives (carryPair).
@@ -384,7 +383,7 @@ func (c *h1Conn) sendUpstream(pair *Pair) (*http.Response, *wireResponse, error)
 		res.Body = cutShortBody(body.Payload(), bodyErr)
 		c.closeOrigin()
 	case framing.Kind != h1.NoBody:
-		res.Body = io.NopCloser(bytes.NewReader(body.Payload()))
+		res.Body = newBytesBody(body.Payload())
 	}
 	if framing.Kind == h1.UntilClose || !keepAlive(head.Proto, &head.Header) {
 		c.endOriginAfterResponse(pair.requestWire.passing)
@@ -397,7 +396,8 @@ func (c *h1Conn) sendUpstream(pair *Pair) (*http.Response, *wireResponse, error)
 // ignored, and a request without a body needs no 100.
 func expectsContinue(head *h1.RequestHead, framing h1.Framing) bool {
 	if head.Proto == "HTTP/1.0" || framing.Kind == h1.NoBody ||
-		(framing.Kind == h1.LengthFramed && framing.Length == 0) {
+		(framing.Kind == h1.LengthFramed && framing.Length == 0) ||
+		!head.Header.Has("Expect") {
 		return false
 	}
 	for _, value := range head.Header.Values("Expect") {
@@ -522,6 +522,9 @@ func (s *originStream) Read(p []byte) (int, error) { return s.Reader.Read(p) }
 // keepAlive reports whether a message's sender keeps the connection open
 // after it (RFC 9112 §9.3).
 func keepAlive(proto string, header *h1.Header) bool {
+	if !header.Has("Connection") {
+		return proto != "HTTP/1.0"
+	}
 	var closeToken, keepToken bool
 	for _, value := range header.Values("Connection") {
 		for token := range strings.SplitSeq(value, ",") {

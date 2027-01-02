@@ -200,21 +200,6 @@ func sitemapState(tx *sqlx.Tx, id uuid.UUID) (sql.NullInt64, sitemapBucket, sql.
 	return row.Node, bucketOf(row.ContentType, row.StatusCode, domain.TrafficSource(row.Source)), row.StatusCode, err
 }
 
-// rebucketInSitemap moves a linked pair from bucket from to bucket to.
-func rebucketInSitemap(tx *sqlx.Tx, node int64, from, to sitemapBucket) error {
-	if from == to {
-		return nil
-	}
-	chain, err := sitemapAncestry(tx, node)
-	if err != nil {
-		return err
-	}
-	if err := countInSitemap(tx, chain, to, 1); err != nil {
-		return err
-	}
-	return countInSitemap(tx, chain, from, -1)
-}
-
 // AddMissingToSitemap runs one batch of the sitemap job: it adds up to
 // maxPairs pairs that have no sitemap link, newest first, in one transaction,
 // and reports whether any remain. The batch records its progress in the saved

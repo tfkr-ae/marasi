@@ -5,12 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -777,7 +777,7 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 	defer s.events.unsubscribe(subscriber)
 
 	w.Header().Set("Content-Type", "text/event-stream")
-	if _, err := fmt.Fprint(w, ": connected\n\n"); err != nil {
+	if _, err := w.Write([]byte(": connected\n\n")); err != nil {
 		return
 	}
 	flusher, ok := w.(http.Flusher)
@@ -785,21 +785,42 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	runID := s.events.runID
+	const replayFlushThreshold = 32 << 10
+	buf := make([]byte, 0, 1024)
 	if resume.connected {
 		connected := serviceEvent{name: "stream.connected", data: []byte(`{}`), seq: resume.seq}
-		if writeServiceEvent(w, runID, connected, true, wsPayloadPrefix) != nil {
+		buf = appendServiceEvent(buf[:0], runID, connected, true, wsPayloadPrefix)
+		if _, err := w.Write(buf); err != nil {
 			return
 		}
 	}
 	if resume.reset != "" {
 		reset := serviceEvent{name: "stream.reset", data: []byte(`{"reason":"` + resume.reset + `"}`), seq: resume.seq}
-		if writeServiceEvent(w, runID, reset, true, wsPayloadPrefix) != nil {
+		buf = appendServiceEvent(buf[:0], runID, reset, true, wsPayloadPrefix)
+		if _, err := w.Write(buf); err != nil {
 			return
 		}
 	}
-	for _, event := range resume.replay {
-		if writeServiceEvent(w, runID, event, false, wsPayloadPrefix) != nil {
-			return
+	if len(resume.replay) > 0 {
+		buf = buf[:0]
+		for _, event := range resume.replay {
+			buf = appendServiceEvent(buf, runID, event, false, wsPayloadPrefix)
+			if len(buf) >= replayFlushThreshold {
+				if _, err := w.Write(buf); err != nil {
+					return
+				}
+				buf = buf[:0]
+			}
+		}
+		if len(buf) > 0 {
+			if _, err := w.Write(buf); err != nil {
+				return
+			}
+			buf = buf[:0]
+		}
+		// Release oversized replay buffer before entering the live loop.
+		if cap(buf) > 64<<10 {
+			buf = make([]byte, 0, 1024)
 		}
 	}
 	flusher.Flush()
@@ -814,7 +835,8 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 			if !open {
 				return
 			}
-			if writeServiceEvent(w, runID, event, false, wsPayloadPrefix) != nil {
+			buf = appendServiceEvent(buf[:0], runID, event, false, wsPayloadPrefix)
+			if _, err := w.Write(buf); err != nil {
 				return
 			}
 			flusher.Flush()
@@ -826,7 +848,7 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 			}
 			heartbeat.Reset(s.heartbeatInterval)
 		case <-heartbeat.C:
-			if _, err := fmt.Fprint(w, ": heartbeat\n\n"); err != nil {
+			if _, err := w.Write([]byte(": heartbeat\n\n")); err != nil {
 				return
 			}
 			flusher.Flush()
@@ -848,15 +870,22 @@ func lastEventID(r *http.Request) string {
 	return strings.TrimSpace(r.URL.Query().Get("last_event_id"))
 }
 
-// writeServiceEvent writes one SSE frame. An event with seq 0 has no id line
-// unless withID is set, as for stream.connected or stream.reset before anything was published.
-func writeServiceEvent(w io.Writer, runID string, event serviceEvent, withID bool, wsPayloadPrefix *int) error {
+// appendServiceEvent appends one formatted SSE frame to dst. An event with seq
+// 0 has no id line unless withID is set, as for stream.connected or stream.reset
+// before anything was published.
+func appendServiceEvent(dst []byte, runID string, event serviceEvent, withID bool, wsPayloadPrefix *int) []byte {
 	data := event.bytes(wsPayloadPrefix)
-	var err error
 	if event.seq != 0 || withID {
-		_, err = fmt.Fprintf(w, "id: %s.%d\nevent: %s\ndata: %s\n\n", runID, event.seq, event.name, data)
-	} else {
-		_, err = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event.name, data)
+		dst = append(dst, "id: "...)
+		dst = append(dst, runID...)
+		dst = append(dst, '.')
+		dst = strconv.AppendUint(dst, event.seq, 10)
+		dst = append(dst, '\n')
 	}
-	return err
+	dst = append(dst, "event: "...)
+	dst = append(dst, event.name...)
+	dst = append(dst, "\ndata: "...)
+	dst = append(dst, data...)
+	dst = append(dst, '\n', '\n')
+	return dst
 }

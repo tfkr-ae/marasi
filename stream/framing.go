@@ -38,12 +38,20 @@ const DefaultMaxMessageSize = 64 * 1024 * 1024
 // head: server-sent events and NDJSON are streamed only in responses. Only
 // the content type decides; the path and the body never do.
 func FramingOf(contentType string, response bool) Framing {
-	mediaType, _, err := mime.ParseMediaType(contentType)
-	if err != nil {
-		// A type with bad parameters still names its framing.
-		mediaType, _, _ = strings.Cut(contentType, ";")
+	if contentType == "" {
+		return FramingNone
 	}
-	mediaType = strings.ToLower(strings.TrimSpace(mediaType))
+	mediaType := contentType
+	if semi := strings.IndexByte(contentType, ';'); semi >= 0 {
+		mediaType = contentType[:semi]
+	}
+	mediaType = strings.TrimSpace(mediaType)
+	if strings.IndexByte(mediaType, ' ') >= 0 || strings.IndexByte(mediaType, '\t') >= 0 {
+		if parsed, _, err := mime.ParseMediaType(contentType); err == nil {
+			mediaType = parsed
+		}
+	}
+	mediaType = toLowerASCIIIfNeeded(mediaType)
 	switch {
 	case suffixed(mediaType, "application/grpc-web"), suffixed(mediaType, "application/grpc-web-text"):
 		return FramingGRPCWeb
@@ -59,6 +67,15 @@ func FramingOf(contentType string, response bool) Framing {
 		return FramingNDJSON
 	}
 	return FramingNone
+}
+
+func toLowerASCIIIfNeeded(s string) string {
+	for i := range len(s) {
+		if 'A' <= s[i] && s[i] <= 'Z' || s[i] >= 0x80 {
+			return strings.ToLower(s)
+		}
+	}
+	return s
 }
 
 // Enveloped reports whether framing cuts its messages into 5-byte envelopes,

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 	"github.com/tfkr-ae/marasi/domain"
 )
@@ -328,39 +327,31 @@ func advanceJobWithSource(tx *sqlx.Tx, name domain.JobName, source jobSource, pr
 	return err
 }
 
-// advanceHighWater records that the pair with id was written by this binary,
-// which maintains every registered pair-based job as it writes. Call it in the
-// transaction that inserts the pair.
-func advanceHighWater(tx sqlx.Execer, id uuid.UUID) error {
-	return advanceSourceHighWater(tx, id, false)
-}
+var (
+	pairJobNames        []domain.JobName
+	messageJobNames     []domain.JobName
+	pairHighWaterSQL    string
+	messageHighWaterSQL string
+)
 
-// advanceMessageHighWater records that the WebSocket or stream message with id
-// was written by this binary, which maintains every registered message-based
-// job as it writes. Call it in the transaction that inserts the message.
-func advanceMessageHighWater(tx sqlx.Execer, id uuid.UUID) error {
-	return advanceSourceHighWater(tx, id, true)
-}
-
-func advanceSourceHighWater(tx sqlx.Execer, id uuid.UUID, isMessage bool) error {
-	args := []any{id, id}
-	count := 0
+func init() {
 	for _, job := range jobRegistry {
-		if job.jobSource().isMessage == isMessage {
-			args = append(args, job.name)
-			count++
+		if job.jobSource().isMessage {
+			messageJobNames = append(messageJobNames, job.name)
+		} else {
+			pairJobNames = append(pairJobNames, job.name)
 		}
 	}
-	if count == 0 {
-		return nil
+	if len(pairJobNames) > 0 {
+		pairHighWaterSQL = `UPDATE background_job SET high_water = ?
+			WHERE (high_water IS NULL OR high_water < ?)
+			AND name IN (?` + strings.Repeat(", ?", len(pairJobNames)-1) + `)`
 	}
-	_, err := tx.Exec(`UPDATE background_job SET high_water = ?
-		WHERE (high_water IS NULL OR high_water < ?)
-		AND name IN (?`+strings.Repeat(", ?", count-1)+`)`, args...)
-	if err != nil {
-		return fmt.Errorf("advancing the background job high-water mark: %w", err)
+	if len(messageJobNames) > 0 {
+		messageHighWaterSQL = `UPDATE background_job SET high_water = ?
+			WHERE (high_water IS NULL OR high_water < ?)
+			AND name IN (?` + strings.Repeat(", ?", len(messageJobNames)-1) + `)`
 	}
-	return nil
 }
 
 // ListJobs returns the saved state of each background job this binary runs.

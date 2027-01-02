@@ -415,6 +415,9 @@ func indexableString(s string) any {
 	if s == "" {
 		return nil
 	}
+	if strings.IndexByte(s, 0) < 0 && utf8.ValidString(s) {
+		return s
+	}
 	text := strings.ToValidUTF8(s, "\ufffd")
 	return strings.ReplaceAll(text, "\x00", "\ufffd")
 }
