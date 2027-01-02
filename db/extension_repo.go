@@ -1,6 +1,7 @@
 package db
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -8,6 +9,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"hash"
+	"io"
 	"strings"
 	"time"
 
@@ -405,104 +407,416 @@ func (repo *Repository) EvaluateStoredPackage(ctx context.Context, extension *do
 	})
 }
 
+const (
+	fingerprintDocsIndexedQuery = `
+		SELECT id, kind, name, data_version, revision, body_sha256
+		FROM documents
+		WHERE owner_type = ? AND owner_id = ?
+		ORDER BY id ASC`
+	fingerprintAttsIndexedQuery = `
+		SELECT a.document_id, a.id, a.filename, a.mime_type, a.size_bytes, a.data_sha256
+		FROM document_attachments a
+		WHERE a.document_id IN (
+			SELECT id FROM documents WHERE owner_type = ? AND owner_id = ?
+		)
+		ORDER BY a.document_id ASC, a.id ASC`
+)
+
 // ComputeExtensionDataFingerprint implements domain.ExtensionRepository.
-// It streams all project documents and attachments owned by ('extension', id)
-// in a single read-only snapshot transaction to compute a deterministic
-// domain-separated SHA-256. When an installation owns no documents, the
-// returned digest equals domain.EmptyExtensionDataFingerprint().
+// It streams covering-index metadata and persisted SHA-256 content hashes for
+// all project documents and attachments owned by ('rig', id) in a single
+// read-only snapshot transaction without reading document bodies or attachment
+// BLOBs. When an installation owns no documents, the returned digest equals
+// domain.EmptyExtensionDataFingerprint(). If any row is missing a cached
+// SHA-256 (for example after an out-of-band SQL insert), it falls back within
+// the same snapshot transaction to hashing the raw bytes directly.
 func (repo *Repository) ComputeExtensionDataFingerprint(ctx context.Context, id uuid.UUID) (string, error) {
-	h := sha256.New()
-	_, _ = h.Write([]byte(domain.ExtensionDataFingerprintDomain))
 	ownerID := id.String()
+	var result string
 
 	err := repo.inReadTxContext(ctx, func(tx *sqlx.Tx) error {
-		// 1. Documents ordered deterministically by id ASC.
-		docRows, err := tx.QueryxContext(ctx, `
-			SELECT id, kind, name, data_version, revision, body
+		h := sha256.New()
+		_, _ = h.Write([]byte(domain.ExtensionDataFingerprintV2Domain))
+		var (
+			docCount    int
+			missingHash bool
+		)
+
+		// 1. Documents ordered deterministically by id ASC via covering index.
+		docRows, err := tx.QueryContext(ctx, fingerprintDocsIndexedQuery,
+			domain.DocumentOwnerExtension, ownerID,
+		)
+		if err != nil {
+			return fmt.Errorf("streaming extension documents for fingerprint %s: %w", ownerID, err)
+		}
+		var (
+			docID       string
+			kind        string
+			name        string
+			dataVersion int64
+			revision    int64
+			bodySHA256  []byte
+		)
+		for docRows.Next() {
+			if err := docRows.Scan(&docID, &kind, &name, &dataVersion, &revision, &bodySHA256); err != nil {
+				_ = docRows.Close()
+				return fmt.Errorf("scanning extension document for fingerprint %s: %w", ownerID, err)
+			}
+			if len(bodySHA256) != sha256.Size {
+				missingHash = true
+				break
+			}
+			docCount++
+			writeFingerprintDocV2(h, docID, kind, name, dataVersion, revision, bodySHA256)
+		}
+		if !missingHash {
+			if err := docRows.Err(); err != nil {
+				_ = docRows.Close()
+				return fmt.Errorf("iterating extension documents for fingerprint %s: %w", ownerID, err)
+			}
+		}
+		if err := docRows.Close(); err != nil {
+			return fmt.Errorf("closing extension documents cursor for fingerprint %s: %w", ownerID, err)
+		}
+		if missingHash {
+			v2, _, _, err := computeVerifiedExtensionDataFingerprintTx(ctx, tx, ownerID, false)
+			if err != nil {
+				return err
+			}
+			result = v2
+			return nil
+		}
+		if docCount == 0 {
+			result = domain.EmptyExtensionDataFingerprint()
+			return nil
+		}
+
+		// 2. Document attachments ordered deterministically by document_id ASC, id ASC via covering indexes.
+		attRows, err := tx.QueryContext(ctx, fingerprintAttsIndexedQuery,
+			domain.DocumentOwnerExtension, ownerID,
+		)
+		if err != nil {
+			return fmt.Errorf("streaming extension document attachments for fingerprint %s: %w", ownerID, err)
+		}
+		var (
+			attDocID   string
+			attID      string
+			filename   string
+			mimeType   string
+			sizeBytes  int64
+			dataSHA256 []byte
+		)
+		for attRows.Next() {
+			if err := attRows.Scan(&attDocID, &attID, &filename, &mimeType, &sizeBytes, &dataSHA256); err != nil {
+				_ = attRows.Close()
+				return fmt.Errorf("scanning extension attachment for fingerprint %s: %w", ownerID, err)
+			}
+			if len(dataSHA256) != sha256.Size {
+				missingHash = true
+				break
+			}
+			writeFingerprintAttachment(h, attDocID, attID, filename, mimeType, sizeBytes, dataSHA256)
+		}
+		if !missingHash {
+			if err := attRows.Err(); err != nil {
+				_ = attRows.Close()
+				return fmt.Errorf("iterating extension attachments for fingerprint %s: %w", ownerID, err)
+			}
+		}
+		if err := attRows.Close(); err != nil {
+			return fmt.Errorf("closing extension attachments cursor for fingerprint %s: %w", ownerID, err)
+		}
+		if missingHash {
+			v2, _, _, err := computeVerifiedExtensionDataFingerprintTx(ctx, tx, ownerID, false)
+			if err != nil {
+				return err
+			}
+			result = v2
+			return nil
+		}
+
+		result = hex.EncodeToString(h.Sum(nil))
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return result, nil
+}
+
+// VerifyExtensionDataFingerprint hashes the actual document bodies and
+// attachment BLOBs owned by ('rig', id) in a single read-only snapshot
+// transaction, ignoring stored hash columns for digest computation so
+// out-of-band SQLite tampering is always detected. It returns both the current
+// v2 fingerprint and the legacy v1 fingerprint (so existing marasi.db trust
+// records upgrade seamlessly without false imported_data_changed), plus
+// hashesStale when any stored body_sha256 or data_sha256 disagrees with the
+// live bytes.
+func (repo *Repository) VerifyExtensionDataFingerprint(ctx context.Context, id uuid.UUID) (v2 string, v1 string, hashesStale bool, err error) {
+	ownerID := id.String()
+	err = repo.inReadTxContext(ctx, func(tx *sqlx.Tx) error {
+		var calcErr error
+		v2, v1, hashesStale, calcErr = computeVerifiedExtensionDataFingerprintTx(ctx, tx, ownerID, true)
+		return calcErr
+	})
+	return v2, v1, hashesStale, err
+}
+
+// SyncExtensionDataFingerprint hashes the actual document bodies and attachment
+// BLOBs owned by ('rig', id), repairs any stale or NULL body_sha256 /
+// data_sha256 values in the same transaction, and returns the verified v2
+// fingerprint.
+func (repo *Repository) SyncExtensionDataFingerprint(ctx context.Context, id uuid.UUID) (string, error) {
+	ownerID := id.String()
+	var v2 string
+	err := repo.inTxContext(ctx, func(tx *sqlx.Tx) error {
+		type hashRepair struct {
+			id     string
+			digest [sha256.Size]byte
+		}
+		hV2 := sha256.New()
+		_, _ = hV2.Write([]byte(domain.ExtensionDataFingerprintV2Domain))
+		var (
+			docCount   int
+			docRepairs []hashRepair
+			attRepairs []hashRepair
+		)
+
+		docRows, err := tx.QueryContext(ctx, `
+			SELECT id, kind, name, data_version, revision, body, body_sha256
 			FROM documents
 			WHERE owner_type = ? AND owner_id = ?
 			ORDER BY id ASC`,
 			domain.DocumentOwnerExtension, ownerID,
 		)
 		if err != nil {
-			return fmt.Errorf("streaming extension documents for fingerprint %s: %w", ownerID, err)
+			return fmt.Errorf("streaming extension documents for fingerprint sync %s: %w", ownerID, err)
 		}
 		for docRows.Next() {
-			var doc struct {
-				ID          string `db:"id"`
-				Kind        string `db:"kind"`
-				Name        string `db:"name"`
-				DataVersion int64  `db:"data_version"`
-				Revision    int64  `db:"revision"`
-				Body        []byte `db:"body"`
-			}
-			if err := docRows.StructScan(&doc); err != nil {
+			var (
+				docID       string
+				kind        string
+				name        string
+				dataVersion int64
+				revision    int64
+				body        []byte
+				storedHash  []byte
+			)
+			if err := docRows.Scan(&docID, &kind, &name, &dataVersion, &revision, &body, &storedHash); err != nil {
 				_ = docRows.Close()
-				return fmt.Errorf("scanning extension document for fingerprint %s: %w", ownerID, err)
+				return fmt.Errorf("scanning extension document for fingerprint sync %s: %w", ownerID, err)
 			}
-			_, _ = h.Write([]byte("doc\n"))
-			writeHashString(h, doc.ID)
-			writeHashString(h, doc.Kind)
-			writeHashString(h, doc.Name)
-			writeHashInt64(h, doc.DataVersion)
-			writeHashInt64(h, doc.Revision)
-			writeHashBytes(h, doc.Body)
+			bodySum := sha256.Sum256(body)
+			if !bytes.Equal(storedHash, bodySum[:]) {
+				docRepairs = append(docRepairs, hashRepair{id: docID, digest: bodySum})
+			}
+			docCount++
+			writeFingerprintDocV2(hV2, docID, kind, name, dataVersion, revision, bodySum[:])
 		}
 		if err := docRows.Err(); err != nil {
 			_ = docRows.Close()
-			return fmt.Errorf("iterating extension documents for fingerprint %s: %w", ownerID, err)
+			return fmt.Errorf("iterating extension documents for fingerprint sync %s: %w", ownerID, err)
 		}
 		if err := docRows.Close(); err != nil {
-			return fmt.Errorf("closing extension documents cursor for fingerprint %s: %w", ownerID, err)
+			return fmt.Errorf("closing extension documents cursor for fingerprint sync %s: %w", ownerID, err)
+		}
+		if docCount == 0 {
+			v2 = domain.EmptyExtensionDataFingerprint()
+			return nil
 		}
 
-		// 2. Document attachments ordered deterministically by document_id ASC, id ASC.
-		attRows, err := tx.QueryxContext(ctx, `
-			SELECT a.document_id, a.id, a.filename, a.mime_type, a.size_bytes, a.data
+		attRows, err := tx.QueryContext(ctx, `
+			SELECT a.document_id, a.id, a.filename, a.mime_type, a.size_bytes, a.data, a.data_sha256
 			FROM document_attachments a
-			JOIN documents d ON d.id = a.document_id
-			WHERE d.owner_type = ? AND d.owner_id = ?
+			WHERE a.document_id IN (
+				SELECT id FROM documents WHERE owner_type = ? AND owner_id = ?
+			)
 			ORDER BY a.document_id ASC, a.id ASC`,
 			domain.DocumentOwnerExtension, ownerID,
 		)
 		if err != nil {
-			return fmt.Errorf("streaming extension document attachments for fingerprint %s: %w", ownerID, err)
+			return fmt.Errorf("streaming extension attachments for fingerprint sync %s: %w", ownerID, err)
 		}
 		for attRows.Next() {
-			var att struct {
-				DocumentID string `db:"document_id"`
-				ID         string `db:"id"`
-				Filename   string `db:"filename"`
-				MimeType   string `db:"mime_type"`
-				SizeBytes  int64  `db:"size_bytes"`
-				Data       []byte `db:"data"`
-			}
-			if err := attRows.StructScan(&att); err != nil {
+			var (
+				attDocID   string
+				attID      string
+				filename   string
+				mimeType   string
+				sizeBytes  int64
+				data       []byte
+				storedHash []byte
+			)
+			if err := attRows.Scan(&attDocID, &attID, &filename, &mimeType, &sizeBytes, &data, &storedHash); err != nil {
 				_ = attRows.Close()
-				return fmt.Errorf("scanning extension attachment for fingerprint %s: %w", ownerID, err)
+				return fmt.Errorf("scanning extension attachment for fingerprint sync %s: %w", ownerID, err)
 			}
-			dataSum := sha256.Sum256(att.Data)
-			_, _ = h.Write([]byte("att\n"))
-			writeHashString(h, att.DocumentID)
-			writeHashString(h, att.ID)
-			writeHashString(h, att.Filename)
-			writeHashString(h, att.MimeType)
-			writeHashInt64(h, att.SizeBytes)
-			_, _ = h.Write(dataSum[:])
+			dataSum := sha256.Sum256(data)
+			if !bytes.Equal(storedHash, dataSum[:]) {
+				attRepairs = append(attRepairs, hashRepair{id: attID, digest: dataSum})
+			}
+			writeFingerprintAttachment(hV2, attDocID, attID, filename, mimeType, sizeBytes, dataSum[:])
 		}
 		if err := attRows.Err(); err != nil {
 			_ = attRows.Close()
-			return fmt.Errorf("iterating extension attachments for fingerprint %s: %w", ownerID, err)
+			return fmt.Errorf("iterating extension attachments for fingerprint sync %s: %w", ownerID, err)
 		}
 		if err := attRows.Close(); err != nil {
-			return fmt.Errorf("closing extension attachments cursor for fingerprint %s: %w", ownerID, err)
+			return fmt.Errorf("closing extension attachments cursor for fingerprint sync %s: %w", ownerID, err)
 		}
+
+		for i := range docRepairs {
+			if _, err := tx.ExecContext(ctx, `UPDATE documents SET body_sha256 = ? WHERE id = ?`,
+				docRepairs[i].digest[:], docRepairs[i].id); err != nil {
+				return fmt.Errorf("repairing document body_sha256 %s: %w", docRepairs[i].id, err)
+			}
+		}
+		for i := range attRepairs {
+			if _, err := tx.ExecContext(ctx, `UPDATE document_attachments SET data_sha256 = ? WHERE id = ?`,
+				attRepairs[i].digest[:], attRepairs[i].id); err != nil {
+				return fmt.Errorf("repairing attachment data_sha256 %s: %w", attRepairs[i].id, err)
+			}
+		}
+
+		v2 = hex.EncodeToString(hV2.Sum(nil))
 		return nil
 	})
 	if err != nil {
 		return "", err
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return v2, nil
+}
+
+func computeVerifiedExtensionDataFingerprintTx(ctx context.Context, tx *sqlx.Tx, ownerID string, includeV1 bool) (v2 string, v1 string, hashesStale bool, err error) {
+	hV2 := sha256.New()
+	_, _ = hV2.Write([]byte(domain.ExtensionDataFingerprintV2Domain))
+	var hV1 hash.Hash
+	if includeV1 {
+		hV1 = sha256.New()
+		_, _ = hV1.Write([]byte(domain.ExtensionDataFingerprintDomain))
+	}
+	var docCount int
+
+	docRows, err := tx.QueryContext(ctx, `
+		SELECT id, kind, name, data_version, revision, body, body_sha256
+		FROM documents
+		WHERE owner_type = ? AND owner_id = ?
+		ORDER BY id ASC`,
+		domain.DocumentOwnerExtension, ownerID,
+	)
+	if err != nil {
+		return "", "", false, fmt.Errorf("streaming extension documents for verified fingerprint %s: %w", ownerID, err)
+	}
+	for docRows.Next() {
+		var (
+			docID       string
+			kind        string
+			name        string
+			dataVersion int64
+			revision    int64
+			body        []byte
+			storedHash  []byte
+		)
+		if err := docRows.Scan(&docID, &kind, &name, &dataVersion, &revision, &body, &storedHash); err != nil {
+			_ = docRows.Close()
+			return "", "", false, fmt.Errorf("scanning extension document for verified fingerprint %s: %w", ownerID, err)
+		}
+		bodySum := sha256.Sum256(body)
+		if !bytes.Equal(storedHash, bodySum[:]) {
+			hashesStale = true
+		}
+		docCount++
+		writeFingerprintDocV2(hV2, docID, kind, name, dataVersion, revision, bodySum[:])
+		if hV1 != nil {
+			_, _ = hV1.Write([]byte("doc\n"))
+			writeHashString(hV1, docID)
+			writeHashString(hV1, kind)
+			writeHashString(hV1, name)
+			writeHashInt64(hV1, dataVersion)
+			writeHashInt64(hV1, revision)
+			writeHashBytes(hV1, body)
+		}
+	}
+	if err := docRows.Err(); err != nil {
+		_ = docRows.Close()
+		return "", "", false, fmt.Errorf("iterating extension documents for verified fingerprint %s: %w", ownerID, err)
+	}
+	if err := docRows.Close(); err != nil {
+		return "", "", false, fmt.Errorf("closing extension documents cursor for verified fingerprint %s: %w", ownerID, err)
+	}
+	if docCount == 0 {
+		empty := domain.EmptyExtensionDataFingerprint()
+		return empty, empty, false, nil
+	}
+
+	attRows, err := tx.QueryContext(ctx, `
+		SELECT a.document_id, a.id, a.filename, a.mime_type, a.size_bytes, a.data, a.data_sha256
+		FROM document_attachments a
+		WHERE a.document_id IN (
+			SELECT id FROM documents WHERE owner_type = ? AND owner_id = ?
+		)
+		ORDER BY a.document_id ASC, a.id ASC`,
+		domain.DocumentOwnerExtension, ownerID,
+	)
+	if err != nil {
+		return "", "", false, fmt.Errorf("streaming extension attachments for verified fingerprint %s: %w", ownerID, err)
+	}
+	for attRows.Next() {
+		var (
+			attDocID   string
+			attID      string
+			filename   string
+			mimeType   string
+			sizeBytes  int64
+			data       []byte
+			storedHash []byte
+		)
+		if err := attRows.Scan(&attDocID, &attID, &filename, &mimeType, &sizeBytes, &data, &storedHash); err != nil {
+			_ = attRows.Close()
+			return "", "", false, fmt.Errorf("scanning extension attachment for verified fingerprint %s: %w", ownerID, err)
+		}
+		dataSum := sha256.Sum256(data)
+		if !bytes.Equal(storedHash, dataSum[:]) {
+			hashesStale = true
+		}
+		writeFingerprintAttachment(hV2, attDocID, attID, filename, mimeType, sizeBytes, dataSum[:])
+		if hV1 != nil {
+			writeFingerprintAttachment(hV1, attDocID, attID, filename, mimeType, sizeBytes, dataSum[:])
+		}
+	}
+	if err := attRows.Err(); err != nil {
+		_ = attRows.Close()
+		return "", "", false, fmt.Errorf("iterating extension attachments for verified fingerprint %s: %w", ownerID, err)
+	}
+	if err := attRows.Close(); err != nil {
+		return "", "", false, fmt.Errorf("closing extension attachments cursor for verified fingerprint %s: %w", ownerID, err)
+	}
+
+	v2 = hex.EncodeToString(hV2.Sum(nil))
+	if hV1 != nil {
+		v1 = hex.EncodeToString(hV1.Sum(nil))
+	}
+	return v2, v1, hashesStale, nil
+}
+
+func writeFingerprintDocV2(h hash.Hash, docID, kind, name string, dataVersion, revision int64, bodySHA256 []byte) {
+	_, _ = h.Write([]byte("doc\n"))
+	writeHashString(h, docID)
+	writeHashString(h, kind)
+	writeHashString(h, name)
+	writeHashInt64(h, dataVersion)
+	writeHashInt64(h, revision)
+	_, _ = h.Write(bodySHA256)
+}
+
+func writeFingerprintAttachment(h hash.Hash, docID, attID, filename, mimeType string, sizeBytes int64, dataSHA256 []byte) {
+	_, _ = h.Write([]byte("att\n"))
+	writeHashString(h, docID)
+	writeHashString(h, attID)
+	writeHashString(h, filename)
+	writeHashString(h, mimeType)
+	writeHashInt64(h, sizeBytes)
+	_, _ = h.Write(dataSHA256)
 }
 
 func writeHashBytes(h hash.Hash, b []byte) {
@@ -513,7 +827,10 @@ func writeHashBytes(h hash.Hash, b []byte) {
 }
 
 func writeHashString(h hash.Hash, s string) {
-	writeHashBytes(h, []byte(s))
+	var lenBuf [8]byte
+	binary.BigEndian.PutUint64(lenBuf[:], uint64(len(s)))
+	_, _ = h.Write(lenBuf[:])
+	_, _ = io.WriteString(h, s)
 }
 
 func writeHashInt64(h hash.Hash, v int64) {

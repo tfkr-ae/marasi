@@ -11,5 +11,6 @@ func GoMigrations() []*goose.Migration {
 		goose.NewGoMigration(25, &goose.GoFunc{RunTx: upLaunchpadEntryOrder}, &goose.GoFunc{RunTx: downLaunchpadEntryOrder}),
 		goose.NewGoMigration(47, &goose.GoFunc{RunTx: upProjectID}, &goose.GoFunc{RunTx: downProjectID}),
 		goose.NewGoMigration(57, &goose.GoFunc{RunTx: upWaypointHostsText}, nil),
+		goose.NewGoMigration(58, &goose.GoFunc{RunTx: upDocumentFingerprintHashes}, &goose.GoFunc{RunTx: downDocumentFingerprintHashes}),
 	}
 }

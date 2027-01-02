@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -131,6 +132,7 @@ func (repo *Repository) CreateDocumentAttachment(owner domain.DocumentOwner, doc
 	now := time.Now().UTC()
 	nowStr := formatDocumentTime(now)
 	sizeBytes := int64(len(data))
+	dataHash := sha256.Sum256(data)
 
 	var kind string
 	err = repo.inTx(func(tx *sqlx.Tx) error {
@@ -150,9 +152,9 @@ func (repo *Repository) CreateDocumentAttachment(owner domain.DocumentOwner, doc
 		}
 		_, err = tx.Exec(`
 			INSERT INTO document_attachments (
-				id, document_id, filename, mime_type, data, size_bytes, created_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			id.String(), documentID.String(), filename, mimeType, data, sizeBytes, nowStr,
+				id, document_id, filename, mime_type, data, size_bytes, data_sha256, created_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			id.String(), documentID.String(), filename, mimeType, data, sizeBytes, dataHash[:], nowStr,
 		)
 		return err
 	})
