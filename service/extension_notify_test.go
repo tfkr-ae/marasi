@@ -48,6 +48,11 @@ func TestExtensionNotifyEvent(t *testing.T) {
 		{"a message alone", `{"message":"Done"}`, `{"message":"Done"}`},
 		{"a pair", `{"message":"Done","open":{"type":"pair","id":"` + pairID + `"}}`, `{"message":"Done","open":{"type":"pair","id":"` + pairID + `"}}`},
 		{"a query", `{"message":"Done","open":{"type":"query","query":"highlight = 3"}}`, `{"message":"Done","open":{"type":"query","query":"highlight = 3"}}`},
+		{"its own interface", `{"message":"Done","open":{"type":"interface"}}`, `{"message":"Done","open":{"type":"interface"}}`},
+		{"its own interface with focus", `{"message":"Done","open":{"type":"interface","focus":"bypass-42"}}`, `{"message":"Done","open":{"type":"interface","focus":"bypass-42"}}`},
+		{"no extra id on interface open", `{"message":"Done","open":{"type":"interface","id":"` + pairID + `"}}`, `{"message":"Done"}`},
+		{"no extra rig_id on interface open", `{"message":"Done","open":{"type":"interface","rig_id":"` + pairID + `","focus":"bypass-42"}}`, `{"message":"Done"}`},
+		{"no blank focus on interface open", `{"message":"Done","open":{"type":"interface","focus":"   "}}`, `{"message":"Done"}`},
 		{"no web address", `{"message":"Done","open":{"type":"url","url":"https://marasi.app"}}`, `{"message":"Done"}`},
 		{"no malformed id", `{"message":"Done","open":{"type":"finding","id":"../settings"}}`, `{"message":"Done"}`},
 	} {

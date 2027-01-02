@@ -164,16 +164,21 @@ func TestExtensionContractRoute(t *testing.T) {
 		}
 	})
 
-	t.Run("should describe action input, action results and the notify event", func(t *testing.T) {
+	t.Run("should describe action input, action results and reserved events", func(t *testing.T) {
 		response := requestControlAPI(server, http.MethodGet, "/rigs/contract", "")
 		type schema struct {
-			Required   []string `json:"required"`
-			Properties map[string]struct {
+			AdditionalProperties *bool    `json:"additionalProperties"`
+			Required             []string `json:"required"`
+			Properties           map[string]struct {
+				Type     string   `json:"type"`
 				Const    string   `json:"const"`
 				Enum     []string `json:"enum"`
 				MaxItems int      `json:"maxItems"`
 				OneOf    []struct {
-					Properties map[string]struct {
+					AdditionalProperties *bool    `json:"additionalProperties"`
+					Required             []string `json:"required"`
+					Properties           map[string]struct {
+						Type  string   `json:"type"`
 						Const string   `json:"const"`
 						Enum  []string `json:"enum"`
 					} `json:"properties"`
@@ -199,16 +204,28 @@ func TestExtensionContractRoute(t *testing.T) {
 		if !slices.Equal(withIDs["type"].Enum, []string{"pair", "finding", "test_case"}) || withIDs["ids"].MaxItems != 1000 || project["type"].Const != "project" {
 			t.Errorf("\nwanted:\nup to 1000 ids of a pair, finding or test_case, or the project\ngot:\n%+v", contract.Input)
 		}
-		if len(contract.Events) != 1 || contract.Events[0].Name != "notify" || !slices.Equal(contract.Events[0].Payload.Required, []string{"message"}) {
-			t.Fatalf("\nwanted:\nnotify with a required message\ngot:\n%+v", contract.Events)
+		if len(contract.Events) != 2 || contract.Events[0].Name != "notify" || !slices.Equal(contract.Events[0].Payload.Required, []string{"message"}) || contract.Events[1].Name != "badge" {
+			t.Fatalf("\nwanted:\nnotify (with required message) and badge reserved events\ngot:\n%+v", contract.Events)
+		}
+		badge := contract.Events[1].Payload
+		if badge.AdditionalProperties == nil || *badge.AdditionalProperties ||
+			badge.Properties["count"].Type != "integer" ||
+			badge.Properties["dot"].Type != "boolean" ||
+			!slices.Equal(badge.Properties["tone"].Enum, []string{"neutral", "warning", "error"}) {
+			t.Errorf("\nwanted:\nbadge schema with count integer, dot boolean, tone enum and no additionalProperties\ngot:\n%+v", badge)
 		}
 		if len(contract.Result.Required) != 0 {
 			t.Errorf("\nwanted:\na result with nothing required\ngot:\n%v", contract.Result.Required)
 		}
 		for name, described := range map[string]schema{"action result": contract.Result, "notify": contract.Events[0].Payload} {
 			open := described.Properties["open"].OneOf
-			if len(open) != 2 || !slices.Equal(open[0].Properties["type"].Enum, []string{"pair", "finding", "test_case", "launchpad"}) || open[1].Properties["type"].Const != "query" {
-				t.Errorf("%s\nwanted:\nopen with an entity by id, or a query\ngot:\n%+v", name, open)
+			if len(open) != 3 ||
+				!slices.Equal(open[0].Properties["type"].Enum, []string{"pair", "finding", "test_case", "launchpad"}) ||
+				open[1].Properties["type"].Const != "query" ||
+				open[2].Properties["type"].Const != "interface" ||
+				open[2].Properties["focus"].Type != "string" ||
+				open[2].AdditionalProperties == nil || *open[2].AdditionalProperties {
+				t.Errorf("%s\nwanted:\nopen with entity by id, query, or interface (with optional focus and no additionalProperties)\ngot:\n%+v", name, open)
 			}
 		}
 	})
