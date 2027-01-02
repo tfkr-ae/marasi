@@ -1599,7 +1599,7 @@ func RegisterResponseType(extension *Runtime) {
 		}},
 		APIFunction{Name: "set_highlight", Signature: "(highlight: integer|nil)", Summary: "Sets this pair's highlight (1 to 8) or clears it (nil), persisted atomically during capture.", VM: VMHooks, Permission: domain.PermissionHooksRead, Effect: EffectWrite, Function: func(l *lua.State) int {
 			res, scope := checkResponseHandle(l, 1)
-			if vm := vmFromLua(l); vm != nil && scope == nil {
+			if vm := vmFromLua(l); vm != nil && !scope.isLive() {
 				lua.Errorf(l, "set_highlight is only valid on a proxied response")
 				return 0
 			}

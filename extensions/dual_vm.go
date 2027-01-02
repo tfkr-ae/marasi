@@ -34,8 +34,51 @@ const (
 	hooksExportsRegistryKey  = "marasi_hooks_exports"
 	routesExportsRegistryKey = "marasi_routes_exports"
 	routesOnLoadRegistryKey  = "marasi_routes_on_load"
-	vmInstanceRegistryKey    = "marasi_vm_instance"
+
+	// Registry integer slots 1 and 2 are reserved by go-lua (main thread and
+	// globals). Sequential integer slots starting at 3 land in the registry's
+	// array slice so RawGetInt performs an O(1) slice load with zero allocations.
+	vmInstanceRegistrySlot = 3
+	hookRegistrySlotBase   = 4
 )
+
+const (
+	hookSlotRequest = iota
+	hookSlotResponse
+	hookSlotWSMessage
+	hookSlotStreamMessage
+	hookSlotCount
+)
+
+func canonicalHookIndex(hook domain.ExtensionHook) int {
+	switch hook {
+	case domain.ExtensionHookRequest:
+		return hookSlotRequest
+	case domain.ExtensionHookResponse:
+		return hookSlotResponse
+	case domain.ExtensionHookWSMessage:
+		return hookSlotWSMessage
+	case domain.ExtensionHookStreamMessage:
+		return hookSlotStreamMessage
+	default:
+		return -1
+	}
+}
+
+func hookMetatableName(hook domain.ExtensionHook) string {
+	switch hook {
+	case domain.ExtensionHookRequest:
+		return "req"
+	case domain.ExtensionHookResponse:
+		return "res"
+	case domain.ExtensionHookWSMessage:
+		return "wsmsg"
+	case domain.ExtensionHookStreamMessage:
+		return streamMessageType
+	default:
+		return ""
+	}
+}
 
 var (
 	// ErrExtensionBusy is returned when all DefaultRoutesMaxWaiters queue slots
@@ -136,8 +179,13 @@ type ExecutionContext struct {
 	State              *ExtensionState
 	SenderChain        []uuid.UUID
 	interrupted        bool
+	interruptErr       error
 	routeErr           *RouteError
 	routeErrMarker     string
+	callerCtx          context.Context
+	deadline           time.Time
+	derivedCancel      context.CancelFunc
+	stopParent         func() bool
 }
 
 // HasPermission reports whether the active execution holds perm (with
@@ -169,30 +217,49 @@ func newVMLock(maxWaiters int) *vmLock {
 }
 
 func (l *vmLock) acquire(ctx context.Context, parentDone <-chan struct{}) (func(), error) {
-	return l.acquireInternal(ctx, parentDone, true)
+	if err := l.lock(ctx, parentDone); err != nil {
+		return nil, err
+	}
+	return l.unlock, nil
 }
 
 func (l *vmLock) acquireUnbounded(ctx context.Context, parentDone <-chan struct{}) (func(), error) {
-	return l.acquireInternal(ctx, parentDone, false)
-}
-
-func (l *vmLock) acquireInternal(ctx context.Context, parentDone <-chan struct{}, enforceMaxWaiters bool) (func(), error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := ctx.Err(); err != nil {
+	if err := l.lockUnbounded(ctx, parentDone); err != nil {
 		return nil, err
 	}
-	select {
-	case <-parentDone:
-		return nil, context.Canceled
-	default:
+	return l.unlock, nil
+}
+
+func (l *vmLock) lock(ctx context.Context, parentDone <-chan struct{}) error {
+	return l.lockInternal(ctx, parentDone, true)
+}
+
+func (l *vmLock) lockUnbounded(ctx context.Context, parentDone <-chan struct{}) error {
+	return l.lockInternal(ctx, parentDone, false)
+}
+
+func (l *vmLock) unlock() {
+	l.slot <- struct{}{}
+}
+
+func (l *vmLock) lockInternal(ctx context.Context, parentDone <-chan struct{}, enforceMaxWaiters bool) error {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	if parentDone != nil {
+		select {
+		case <-parentDone:
+			return context.Canceled
+		default:
+		}
 	}
 
 	// Fast path: acquire immediately without entering the wait queue.
 	select {
 	case <-l.slot:
-		return func() { l.slot <- struct{}{} }, nil
+		return nil
 	default:
 	}
 
@@ -201,7 +268,7 @@ func (l *vmLock) acquireInternal(ctx context.Context, parentDone <-chan struct{}
 		for {
 			cur := l.waiters.Load()
 			if int(cur) >= l.maxWaiters {
-				return nil, ErrExtensionBusy
+				return ErrExtensionBusy
 			}
 			if l.waiters.CompareAndSwap(cur, cur+1) {
 				break
@@ -210,23 +277,32 @@ func (l *vmLock) acquireInternal(ctx context.Context, parentDone <-chan struct{}
 		defer l.waiters.Add(-1)
 	}
 
+	var ctxDone <-chan struct{}
+	if ctx != nil {
+		ctxDone = ctx.Done()
+	}
+
 	select {
 	case <-l.slot:
-		if err := ctx.Err(); err != nil {
-			l.slot <- struct{}{}
-			return nil, err
+		if ctx != nil {
+			if err := ctx.Err(); err != nil {
+				l.slot <- struct{}{}
+				return err
+			}
 		}
-		select {
-		case <-parentDone:
-			l.slot <- struct{}{}
-			return nil, context.Canceled
-		default:
+		if parentDone != nil {
+			select {
+			case <-parentDone:
+				l.slot <- struct{}{}
+				return context.Canceled
+			default:
+			}
 		}
-		return func() { l.slot <- struct{}{} }, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil
+	case <-ctxDone:
+		return ctx.Err()
 	case <-parentDone:
-		return nil, context.Canceled
+		return context.Canceled
 	}
 }
 
@@ -266,8 +342,158 @@ type vmInstance struct {
 	kind    VMScope
 	state   *lua.State
 	lock    *vmLock
-	// active is only accessed while lock is held by the executing goroutine.
+	// active points to execEC while lock is held by the executing goroutine,
+	// and is nil otherwise.
 	active *ExecutionContext
+	execEC ExecutionContext
+	// debugHook is bound once per vmInstance so each invocation avoids
+	// allocating a closure for lua.SetDebugHook.
+	debugHook lua.Hook
+	// hookSlots and hookMetaSlots hold pre-resolved Lua registry integer slots
+	// for the four canonical hooks and their userdata metatables.
+	hookSlots     [hookSlotCount]int
+	hookMetaSlots [hookSlotCount]int
+	// hookEpoch and activeHookEpoch provide zero-alloc invocation-scoped
+	// handle revocation for packaged Hooks VM invocations.
+	hookEpoch       atomic.Uint64
+	activeHookEpoch atomic.Uint64
+}
+
+func (vm *vmInstance) initHooks() {
+	if vm.debugHook == nil {
+		vm.debugHook = vm.onDebugHook
+	}
+}
+
+func (vm *vmInstance) executionInterruptErr() error {
+	ec := vm.active
+	if ec == nil {
+		return nil
+	}
+	if ec.interrupted {
+		if ec.interruptErr != nil {
+			return ec.interruptErr
+		}
+		return context.Canceled
+	}
+	if ec.callerCtx != nil {
+		if err := ec.callerCtx.Err(); err != nil {
+			return err
+		}
+	}
+	if vm.gen != nil && vm.gen.ctx != nil {
+		if err := vm.gen.ctx.Err(); err != nil {
+			return err
+		}
+	}
+	if !ec.deadline.IsZero() && !time.Now().Before(ec.deadline) {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+func (vm *vmInstance) onDebugHook(l *lua.State, _ lua.Debug) {
+	if err := vm.executionInterruptErr(); err != nil {
+		if vm.active != nil {
+			vm.active.interrupted = true
+			if vm.active.interruptErr == nil {
+				vm.active.interruptErr = err
+			}
+		}
+		lua.SetDebugHook(l, vm.debugHook, lua.MaskCount, 1)
+		lua.Errorf(l, "extension execution: %s", err.Error())
+	}
+}
+
+// activeContext lazily materializes a combined context carrying caller
+// cancellation, generation teardown cancellation, and any per-invocation
+// deadline. Must only be called by the goroutine holding vm.lock.
+func (vm *vmInstance) activeContext() context.Context {
+	ec := vm.active
+	if ec == nil {
+		return context.Background()
+	}
+	if ec.Context != nil {
+		return ec.Context
+	}
+	base := ec.callerCtx
+	if base == nil {
+		base = context.Background()
+	}
+	var (
+		runCtx     context.Context
+		cancel     context.CancelFunc
+		stopParent func() bool
+	)
+	needGenLink := vm.gen != nil && vm.gen.ctx != nil && vm.gen.ctx != base
+	if !ec.deadline.IsZero() {
+		runCtx, cancel = context.WithDeadline(base, ec.deadline)
+		if needGenLink {
+			stopParent = context.AfterFunc(vm.gen.ctx, cancel)
+			if vm.gen.ctx.Err() != nil {
+				cancel()
+			}
+		}
+	} else if needGenLink {
+		runCtx, cancel = context.WithCancel(base)
+		stopParent = context.AfterFunc(vm.gen.ctx, cancel)
+		if vm.gen.ctx.Err() != nil {
+			cancel()
+		}
+	} else {
+		runCtx = base
+	}
+	ec.Context = runCtx
+	ec.derivedCancel = cancel
+	ec.stopParent = stopParent
+	return runCtx
+}
+
+// cacheHookRegistrySlots resolves canonical hook functions and their metatables
+// into sequential Lua registry integer slots once at VM load time.
+func (vm *vmInstance) cacheHookRegistrySlots() {
+	l := vm.state
+	top := l.Top()
+	defer l.SetTop(top)
+
+	nextSlot := hookRegistrySlotBase
+	l.Field(lua.RegistryIndex, hooksExportsRegistryKey)
+	if l.IsTable(-1) {
+		for _, h := range domain.CanonicalExtensionHooks() {
+			idx := canonicalHookIndex(h)
+			if idx < 0 {
+				continue
+			}
+			l.Field(-1, string(h))
+			if l.IsFunction(-1) {
+				l.RawSetInt(lua.RegistryIndex, nextSlot)
+				vm.hookSlots[idx] = nextSlot
+				nextSlot++
+			} else {
+				l.Pop(1)
+			}
+		}
+	}
+	l.Pop(1)
+
+	for _, h := range domain.CanonicalExtensionHooks() {
+		idx := canonicalHookIndex(h)
+		if idx < 0 || vm.hookSlots[idx] == 0 {
+			continue
+		}
+		meta := hookMetatableName(h)
+		if meta == "" {
+			continue
+		}
+		lua.MetaTableNamed(l, meta)
+		if l.IsTable(-1) {
+			l.RawSetInt(lua.RegistryIndex, nextSlot)
+			vm.hookMetaSlots[idx] = nextSlot
+			nextSlot++
+		} else {
+			l.Pop(1)
+		}
+	}
 }
 
 type dispatchItem struct {
@@ -281,12 +507,13 @@ type vmGeneration struct {
 	installationID  uuid.UUID
 	packageID       string
 	grantedPerms    map[domain.ExtensionPermission]bool
+	failClosed      bool
 	declaredSecrets map[string]bool
 	settings        domain.ExtensionSettings
 	ctx             context.Context
+	done            <-chan struct{}
 	cancel          context.CancelFunc
 	hooksVM         *vmInstance
-	hooksExports    map[domain.ExtensionHook]bool
 	routesVM        *vmInstance
 	routesMeta      map[string]domain.ExtensionIndexRoute
 	hasOnLoad       bool
@@ -323,16 +550,14 @@ func vmFromLua(l *lua.State) *vmInstance {
 	if l == nil {
 		return nil
 	}
-	l.Field(lua.RegistryIndex, vmInstanceRegistryKey)
-	defer l.Pop(1)
+	l.RawGetInt(lua.RegistryIndex, vmInstanceRegistrySlot)
 	vm, _ := l.ToUserData(-1).(*vmInstance)
+	l.Pop(1)
 	return vm
 }
 
 func (extension *Runtime) currentGeneration() *vmGeneration {
-	extension.genMu.RLock()
-	defer extension.genMu.RUnlock()
-	return extension.gen
+	return extension.gen.Load()
 }
 
 // HasPackageGeneration reports whether a packaged extension has been loaded
@@ -375,50 +600,35 @@ func (extension *Runtime) HasRoute(name string) bool {
 
 // SetHooksBudget overrides the default 2-second Hooks VM Lua-run budget.
 func (extension *Runtime) SetHooksBudget(d time.Duration) {
-	extension.budgetMu.Lock()
-	extension.hooksBudgetOverride = d
-	extension.budgetMu.Unlock()
+	extension.hooksBudgetOverride.Store(int64(d))
 }
 
 // SetRoutesBudget overrides the default 30-second Routes VM budget.
 func (extension *Runtime) SetRoutesBudget(d time.Duration) {
-	extension.budgetMu.Lock()
-	extension.routesBudgetOverride = d
-	extension.budgetMu.Unlock()
+	extension.routesBudgetOverride.Store(int64(d))
 }
 
 // SetOnLoadBudget overrides the default 5-second on_load startup budget.
 func (extension *Runtime) SetOnLoadBudget(d time.Duration) {
-	extension.budgetMu.Lock()
-	extension.onLoadBudgetOverride = d
-	extension.budgetMu.Unlock()
+	extension.onLoadBudgetOverride.Store(int64(d))
 }
 
 func (extension *Runtime) hooksBudget() time.Duration {
-	extension.budgetMu.RLock()
-	d := extension.hooksBudgetOverride
-	extension.budgetMu.RUnlock()
-	if d > 0 {
+	if d := time.Duration(extension.hooksBudgetOverride.Load()); d > 0 {
 		return d
 	}
 	return DefaultHooksBudget
 }
 
 func (extension *Runtime) routesBudget() time.Duration {
-	extension.budgetMu.RLock()
-	d := extension.routesBudgetOverride
-	extension.budgetMu.RUnlock()
-	if d > 0 {
+	if d := time.Duration(extension.routesBudgetOverride.Load()); d > 0 {
 		return d
 	}
 	return DefaultRoutesBudget
 }
 
 func (extension *Runtime) onLoadBudget() time.Duration {
-	extension.budgetMu.RLock()
-	d := extension.onLoadBudgetOverride
-	extension.budgetMu.RUnlock()
-	if d > 0 {
+	if d := time.Duration(extension.onLoadBudgetOverride.Load()); d > 0 {
 		return d
 	}
 	return DefaultOnLoadBudget
@@ -547,8 +757,7 @@ func (extension *Runtime) swapGeneration(next *vmGeneration) {
 
 func (extension *Runtime) publishGeneration(next *vmGeneration) *vmGeneration {
 	extension.genMu.Lock()
-	old := extension.gen
-	extension.gen = next
+	old := extension.gen.Swap(next)
 	extension.hasHooksVM.Store(next != nil && next.hooksVM != nil)
 	extension.hasRoutesVM.Store(next != nil && next.routesVM != nil)
 	extension.hasVM.Store(extension.VMCount() > 0)
@@ -564,27 +773,26 @@ func (extension *Runtime) activateGenerationLocked(ctx context.Context, next *vm
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	var releaseRoutes func()
+	var routesLocked bool
 	if !skipOnLoad && next.routesVM != nil && next.hasOnLoad {
-		unlock, err := next.routesVM.lock.acquireUnbounded(ctx, contextDone(next.ctx))
-		if err != nil {
+		if err := next.routesVM.lock.lockUnbounded(ctx, contextDone(next.ctx)); err != nil {
 			next.teardown()
 			return err
 		}
-		releaseRoutes = unlock
+		routesLocked = true
 
 		// Run on_load with Routes VM lock held; errors/timeouts are logged to
 		// rig logs without failing load unless the parent context was cancelled.
 		if cancelErr := extension.runOnLoadLocked(ctx, next); cancelErr != nil {
-			releaseRoutes()
+			next.routesVM.lock.unlock()
 			next.teardown()
 			return cancelErr
 		}
 	}
 
 	if err := next.ctx.Err(); err != nil {
-		if releaseRoutes != nil {
-			releaseRoutes()
+		if routesLocked {
+			next.routesVM.lock.unlock()
 		}
 		next.teardown()
 		return err
@@ -596,10 +804,10 @@ func (extension *Runtime) activateGenerationLocked(ctx context.Context, next *vm
 	}
 
 	old := extension.publishGeneration(next)
-	if releaseRoutes != nil {
+	if routesLocked {
 		// Release Routes VM lock after publishing next so any send_async
 		// callback started during on_load observes currentGeneration() == next.
-		releaseRoutes()
+		next.routesVM.lock.unlock()
 	}
 	if old != nil {
 		old.teardown()
@@ -616,8 +824,8 @@ func (extension *Runtime) runOnLoadLocked(ctx context.Context, gen *vmGeneration
 	defer cancel()
 
 	vm := gen.routesVM
-	endExec := extension.beginVMExecution(onLoadCtx, vm, false)
-	defer endExec()
+	releaseExec := extension.startVMExecution(onLoadCtx, vm, false, 0)
+	defer extension.finishVMExecution(vm, releaseExec)
 
 	l := vm.state
 	top := l.Top()
@@ -764,17 +972,16 @@ func (extension *Runtime) executeDispatchedRoute(gen *vmGeneration, item dispatc
 	vm := gen.routesVM
 	// Concurrency is bounded to one dispatch worker per rig; bypass the 16-waiter
 	// RPC queue so dispatched persistence work does not fail with ErrExtensionBusy.
-	unlock, err := vm.lock.acquireUnbounded(routeCtx, contextDone(gen.ctx))
-	if err != nil {
+	if err := vm.lock.lockUnbounded(routeCtx, gen.done); err != nil {
 		return
 	}
-	defer unlock()
+	defer vm.lock.unlock()
 	if gen.ctx.Err() != nil {
 		return
 	}
 
-	endExec := extension.beginVMExecution(routeCtx, vm, meta.ReadOnly)
-	defer endExec()
+	releaseExec := extension.startVMExecution(routeCtx, vm, meta.ReadOnly, 0)
+	defer extension.finishVMExecution(vm, releaseExec)
 
 	l := vm.state
 	top := l.Top()
@@ -863,12 +1070,11 @@ func (extension *Runtime) buildPackageGenerationLocked(ctx context.Context, prox
 	defer evalCancel()
 
 	var (
-		hooksState   *lua.State
-		liveHooks    = []domain.ExtensionHook{}
-		routesState  *lua.State
-		liveRoutes   = map[string]domain.ExtensionIndexRoute{}
-		liveOnLoad   bool
-		hooksExports = map[domain.ExtensionHook]bool{}
+		hooksState  *lua.State
+		liveHooks   = []domain.ExtensionHook{}
+		routesState *lua.State
+		liveRoutes  = map[string]domain.ExtensionIndexRoute{}
+		liveOnLoad  bool
 	)
 
 	if spec.HooksLua != nil {
@@ -876,9 +1082,6 @@ func (extension *Runtime) buildPackageGenerationLocked(ctx context.Context, prox
 		hooksState, liveHooks, err = loadHooksModuleIntoVM(evalCtx, *spec.HooksLua, spec.LibFiles)
 		if err != nil {
 			return nil, err
-		}
-		for _, h := range liveHooks {
-			hooksExports[h] = true
 		}
 	}
 
@@ -944,11 +1147,12 @@ func (extension *Runtime) buildPackageGenerationLocked(ctx context.Context, prox
 		installationID:  installID,
 		packageID:       pkgID,
 		grantedPerms:    granted,
+		failClosed:      granted[domain.PermissionHooksWrite],
 		declaredSecrets: declaredSecrets,
 		settings:        spec.Settings,
 		ctx:             genCtx,
+		done:            genCtx.Done(),
 		cancel:          genCancel,
-		hooksExports:    hooksExports,
 		routesMeta:      liveRoutes,
 		hasOnLoad:       liveOnLoad,
 		state:           NewExtensionState(),
@@ -1038,9 +1242,17 @@ func loadRoutesModuleIntoVM(ctx context.Context, src string, libFiles map[string
 // packaged runtime API (without extension_id global or marasi:config(), with
 // Go-enforced readonly effect checks and read-only marasi table).
 func (extension *Runtime) registerPackagedVMAPI(vm *vmInstance, proxy ProxyService) {
+	vm.initHooks()
+	if vm.gen != nil {
+		if vm.gen.done == nil && vm.gen.ctx != nil {
+			vm.gen.done = vm.gen.ctx.Done()
+		}
+		vm.gen.failClosed = vm.gen.grantedPerms[domain.PermissionHooksWrite]
+	}
+
 	l := vm.state
 	l.PushUserData(vm)
-	l.SetField(lua.RegistryIndex, vmInstanceRegistryKey)
+	l.RawSetInt(lua.RegistryIndex, vmInstanceRegistrySlot)
 
 	extension.regState = l
 	extension.regVM = vm
@@ -1050,56 +1262,76 @@ func (extension *Runtime) registerPackagedVMAPI(vm *vmInstance, proxy ProxyServi
 	}()
 
 	registerPackagedAPI(extension, proxy)
+	if vm.kind == VMHooks {
+		vm.cacheHookRegistrySlots()
+	}
+}
+
+// startVMExecution installs the embedded ExecutionContext and reusable
+// cancellation debug hook on vm without allocating per-call contexts or
+// closures. Caller holds vm.lock and must pair every call with
+// finishVMExecution.
+func (extension *Runtime) startVMExecution(ctx context.Context, vm *vmInstance, readOnly bool, budget time.Duration) func() {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	vm.initHooks()
+
+	ec := &vm.execEC
+	*ec = ExecutionContext{
+		VMKind:      vm.kind,
+		ReadOnly:    readOnly,
+		SenderChain: core.ExtensionChainFromContext(ctx),
+		callerCtx:   ctx,
+	}
+	if vm.gen != nil {
+		ec.InstallationID = vm.gen.installationID
+		ec.PackageID = vm.gen.packageID
+		ec.GrantedPermissions = vm.gen.grantedPerms
+		ec.DeclaredSecrets = vm.gen.declaredSecrets
+		ec.State = vm.gen.state
+	}
+	if budget > 0 {
+		ec.deadline = time.Now().Add(budget)
+	}
+	vm.active = ec
+
+	var release func()
+	if extension.TrackExecution != nil {
+		release = extension.TrackExecution()
+	}
+
+	lua.SetDebugHook(vm.state, vm.debugHook, lua.MaskCount, 1000)
+	return release
+}
+
+// finishVMExecution removes the debug hook, resets every field on the embedded
+// ExecutionContext so no state leaks across invocations, and releases any
+// lazily derived context or execution tracker. Caller holds vm.lock.
+func (extension *Runtime) finishVMExecution(vm *vmInstance, releaseTrack func()) {
+	lua.SetDebugHook(vm.state, nil, 0, 0)
+	ec := &vm.execEC
+	stopParent := ec.stopParent
+	derivedCancel := ec.derivedCancel
+	vm.active = nil
+	*ec = ExecutionContext{}
+	if stopParent != nil {
+		stopParent()
+	}
+	if derivedCancel != nil {
+		derivedCancel()
+	}
+	if releaseTrack != nil {
+		releaseTrack()
+	}
 }
 
 // beginVMExecution installs the active ExecutionContext and cancellation debug
 // hook on vm. Caller holds vm.lock.
 func (extension *Runtime) beginVMExecution(ctx context.Context, vm *vmInstance, readOnly bool) func() {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	runCtx, cancel := context.WithCancel(ctx)
-	stopParent := func() bool { return false }
-	if vm.gen != nil && vm.gen.ctx != nil {
-		stopParent = context.AfterFunc(vm.gen.ctx, cancel)
-		if vm.gen.ctx.Err() != nil {
-			cancel()
-		}
-	}
-
-	vm.active = &ExecutionContext{
-		InstallationID:     vm.gen.installationID,
-		PackageID:          vm.gen.packageID,
-		GrantedPermissions: vm.gen.grantedPerms,
-		DeclaredSecrets:    vm.gen.declaredSecrets,
-		VMKind:             vm.kind,
-		ReadOnly:           readOnly,
-		Context:            runCtx,
-		State:              vm.gen.state,
-		SenderChain:        core.ExtensionChainFromContext(ctx),
-	}
-
-	release := func() {}
-	if extension.TrackExecution != nil {
-		release = extension.TrackExecution()
-	}
-
-	lua.SetDebugHook(vm.state, func(l *lua.State, _ lua.Debug) {
-		if err := runCtx.Err(); err != nil {
-			if vm.active != nil {
-				vm.active.interrupted = true
-			}
-			lua.SetDebugHook(l, lua.DebugHook(l), lua.MaskCount, 1)
-			lua.Errorf(l, "extension execution: %s", err.Error())
-		}
-	}, lua.MaskCount, 1000)
-
+	release := extension.startVMExecution(ctx, vm, readOnly, 0)
 	return func() {
-		lua.SetDebugHook(vm.state, nil, 0, 0)
-		vm.active = nil
-		stopParent()
-		cancel()
-		release()
+		extension.finishVMExecution(vm, release)
 	}
 }
 
@@ -1124,14 +1356,13 @@ func (extension *Runtime) CallRoute(ctx context.Context, name string, input any)
 	defer cancel()
 
 	vm := gen.routesVM
-	unlock, err := vm.lock.acquire(routeCtx, contextDone(gen.ctx))
-	if err != nil {
+	if err := vm.lock.lock(routeCtx, gen.done); err != nil {
 		return nil, err
 	}
-	defer unlock()
+	defer vm.lock.unlock()
 
-	endExec := extension.beginVMExecution(routeCtx, vm, meta.ReadOnly)
-	defer endExec()
+	releaseExec := extension.startVMExecution(routeCtx, vm, meta.ReadOnly, 0)
+	defer extension.finishVMExecution(vm, releaseExec)
 
 	l := vm.state
 	top := l.Top()
@@ -1221,48 +1452,60 @@ func (extension *Runtime) CallRoute(ctx context.Context, name string, input any)
 // cancellable one-slot lock and 2-second Lua-run budget (excluding lock wait).
 func (extension *Runtime) callPackagedHook(ctx context.Context, hookName domain.ExtensionHook, metatable string, value any) error {
 	gen := extension.currentGeneration()
-	if gen == nil || gen.hooksVM == nil || !gen.hooksExports[hookName] {
+	if gen == nil || gen.hooksVM == nil {
+		return nil
+	}
+	hookIdx := canonicalHookIndex(hookName)
+	if hookIdx < 0 {
+		return nil
+	}
+	vm := gen.hooksVM
+	hookSlot := vm.hookSlots[hookIdx]
+	if hookSlot == 0 {
 		return nil
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
-	failClosed := gen.grantedPerms[domain.PermissionHooksWrite]
-	vm := gen.hooksVM
-	unlock, err := vm.lock.acquire(ctx, contextDone(gen.ctx))
-	if err != nil {
+	failClosed := gen.failClosed
+	if err := vm.lock.lock(ctx, gen.done); err != nil {
 		return &HookInterruptedError{
 			Hook:       hookName,
 			FailClosed: failClosed,
 			Err:        fmt.Errorf("acquiring hooks VM for %s: %w", hookName, err),
 		}
 	}
-	defer unlock()
+	defer vm.lock.unlock()
 
 	// The 2-second Hooks VM budget measures Lua run time only (excluding lock wait).
-	runCtx, cancel := context.WithTimeout(ctx, extension.hooksBudget())
-	defer cancel()
-
-	endExec := extension.beginVMExecution(runCtx, vm, false)
-	defer endExec()
+	releaseExec := extension.startVMExecution(ctx, vm, false, extension.hooksBudget())
+	defer extension.finishVMExecution(vm, releaseExec)
 
 	l := vm.state
 	top := l.Top()
 	defer l.SetTop(top)
 
-	l.Field(lua.RegistryIndex, hooksExportsRegistryKey)
-	l.Field(-1, string(hookName))
+	l.RawGetInt(lua.RegistryIndex, hookSlot)
 	if !l.IsFunction(-1) {
 		return nil
 	}
 
-	scope := &hookInvocationScope{}
-	defer scope.revoke()
+	epoch := vm.hookEpoch.Add(1)
+	vm.activeHookEpoch.Store(epoch)
+	defer vm.activeHookEpoch.Store(0)
 
-	pushHookValue(l, metatable, value, scope)
+	metaSlot := 0
+	if metatable == hookMetatableName(hookName) {
+		metaSlot = vm.hookMetaSlots[hookIdx]
+	}
+	pushHookValueWithMetaSlot(l, metatable, metaSlot, value, hookInvocationScope{
+		active: &vm.activeHookEpoch,
+		epoch:  epoch,
+	})
 	callErr := l.ProtectedCall(1, 0, 0)
-	wasInterrupted := (vm.active != nil && vm.active.interrupted) || runCtx.Err() != nil || gen.ctx.Err() != nil
+	interruptErr := vm.executionInterruptErr()
+	wasInterrupted := interruptErr != nil
 	var retErr error
 	if callErr != nil {
 		luaErr := popLuaError(l, callErr)
@@ -1282,14 +1525,10 @@ func (extension *Runtime) callPackagedHook(ctx context.Context, hookName domain.
 			Text:   retErr.Error(),
 		})
 	} else if wasInterrupted {
-		cause := runCtx.Err()
-		if cause == nil {
-			cause = gen.ctx.Err()
-		}
 		retErr = &HookInterruptedError{
 			Hook:       hookName,
 			FailClosed: failClosed,
-			Err:        cause,
+			Err:        interruptErr,
 		}
 		extension.RecordLog(ExtensionLog{
 			Time:   time.Now().UTC(),

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/tfkr-ae/marasi/core"
 	"github.com/tfkr-ae/marasi/domain"
 	"github.com/tfkr-ae/marasi/scope"
 )
@@ -1044,5 +1045,323 @@ return {
 		if roMap["url"] != "http://other.test/b?added=yes&keep=1" || roMap["x_new"] != "ok" || roMap["x_old"] != nil {
 			t.Fatalf("\nwanted:\nmutated standalone url and header\ngot:\n%#v", roMap)
 		}
+	})
+}
+
+type blockingSecretProxy struct {
+	*mockProxyService
+	getSecret func(ctx context.Context, packageID, key string) (string, bool, error)
+}
+
+func (p *blockingSecretProxy) GetExtensionSecret(ctx context.Context, packageID, key string) (string, bool, error) {
+	return p.getSecret(ctx, packageID, key)
+}
+
+func TestDualVM_ReusableExecutionContextResetAndLazyCancellation(t *testing.T) {
+	t.Parallel()
+
+	t.Run("should reset embedded ExecutionContext cleanly across timeout, pcall-timeout, cancel, routeErr, and senderChain", func(t *testing.T) {
+		rt, proxy := newPackagedTestRuntime(t, "tfkr/reuse-reset")
+		rt.SetHooksBudget(30 * time.Millisecond)
+
+		err := rt.PreparePackage(context.Background(), proxy, nil, PackageSpec{
+			PackageID: "tfkr/reuse-reset",
+			HooksLua: strPtr(`
+return {
+	request = function(req)
+		local mode = req:headers():get("X-Mode")
+		if mode == "pcall-hang" then
+			local ok = pcall(function() while true do end end)
+			marasi:state():set("escaped_pcall", not ok)
+			return
+		elseif mode == "hang" then
+			while true do end
+		elseif mode == "ok" then
+			marasi:state():incr("ok_calls")
+		end
+	end,
+}
+`),
+			RoutesLua: strPtr(`
+return {
+	fail_route_err = function()
+		marasi.error("custom_code", "structured", 422)
+	end,
+	fail_plain = function()
+		error("plain lua error")
+	end,
+}
+`),
+			Index: &domain.ExtensionIndex{
+				Hooks: []domain.ExtensionHook{domain.ExtensionHookRequest},
+				Routes: map[string]domain.ExtensionIndexRoute{
+					"fail_route_err": {},
+					"fail_plain":     {},
+				},
+			},
+			Permissions:        []domain.ExtensionPermission{domain.PermissionHooksWrite},
+			GrantedPermissions: []domain.ExtensionPermission{domain.PermissionHooksWrite},
+		})
+		if err != nil {
+			t.Fatalf("PreparePackage: %v", err)
+		}
+
+		// 1. Timeout caught inside pcall must still interrupt and not escape into subsequent Lua.
+		pcallReq := httptest.NewRequest(http.MethodGet, "https://example.com/", nil)
+		pcallReq.Header.Set("X-Mode", "pcall-hang")
+		if err := rt.CallRequestHandler(&Request{Request: pcallReq, ID: uuid.New(), Metadata: map[string]any{}}); !errors.Is(err, ErrHookInterrupted) {
+			t.Fatalf("\nwanted:\nErrHookInterrupted for pcall-hang\ngot:\n%v", err)
+		}
+		if _, escaped := rt.currentGeneration().state.GetRaw("escaped_pcall"); escaped {
+			t.Fatal("pcall-caught timeout must not execute subsequent Lua statements")
+		}
+
+		// 2. Immediate follow-up normal hook must succeed (no leaked interrupted flag or count=1 hook).
+		okReq := httptest.NewRequest(http.MethodGet, "https://example.com/", nil)
+		okReq.Header.Set("X-Mode", "ok")
+		if err := rt.CallRequestHandler(&Request{Request: okReq, ID: uuid.New(), Metadata: map[string]any{}}); err != nil {
+			t.Fatalf("follow-up ok hook after timeout: %v", err)
+		}
+
+		// 3. Caller context cancellation must interrupt, and follow-up must succeed.
+		rt.SetHooksBudget(2 * time.Second)
+		cancelCtx, cancel := context.WithCancel(context.Background())
+		hangReq := httptest.NewRequest(http.MethodGet, "https://example.com/", nil).WithContext(cancelCtx)
+		hangReq.Header.Set("X-Mode", "hang")
+		go func() {
+			time.Sleep(15 * time.Millisecond)
+			cancel()
+		}()
+		if err := rt.CallRequestHandler(&Request{Request: hangReq, ID: uuid.New(), Metadata: map[string]any{}}); !errors.Is(err, ErrHookInterrupted) {
+			t.Fatalf("\nwanted:\nErrHookInterrupted for cancelled request\ngot:\n%v", err)
+		}
+		if err := rt.CallRequestHandler(&Request{Request: okReq, ID: uuid.New(), Metadata: map[string]any{}}); err != nil {
+			t.Fatalf("follow-up ok hook after cancel: %v", err)
+		}
+
+		// 4. Verify embedded ExecutionContext and senderChain are completely cleared when idle.
+		chainCtx := core.WithExtensionChain(context.Background(), []uuid.UUID{uuid.New()})
+		chainReq := httptest.NewRequest(http.MethodGet, "https://example.com/", nil).WithContext(chainCtx)
+		chainReq.Header.Set("X-Mode", "ok")
+		if err := rt.CallRequestHandler(&Request{Request: chainReq, ID: uuid.New(), Metadata: map[string]any{}}); err != nil {
+			t.Fatalf("chained request hook: %v", err)
+		}
+		hooksVM := rt.currentGeneration().hooksVM
+		if hooksVM.active != nil || hooksVM.execEC.interrupted || hooksVM.execEC.interruptErr != nil ||
+			hooksVM.execEC.callerCtx != nil || hooksVM.execEC.Context != nil || len(hooksVM.execEC.SenderChain) != 0 {
+			t.Fatalf("expected hooksVM execution state to be fully reset when idle, got active=%v execEC=%+v", hooksVM.active, hooksVM.execEC)
+		}
+
+		// 5. RouteError on one route must not leak into a subsequent ordinary Lua error.
+		if _, err := rt.CallRoute(context.Background(), "fail_route_err", nil); err == nil {
+			t.Fatal("expected RouteError")
+		} else if _, ok := errors.AsType[*RouteError](err); !ok {
+			t.Fatalf("\nwanted:\n*RouteError\ngot:\n%T %v", err, err)
+		}
+		if _, err := rt.CallRoute(context.Background(), "fail_plain", nil); err == nil {
+			t.Fatal("expected plain Lua error")
+		} else if _, ok := errors.AsType[*RouteError](err); ok {
+			t.Fatalf("plain Lua error leaked prior RouteError: %v", err)
+		}
+	})
+
+	t.Run("should cancel lazily materialized hook context on budget timeout, caller cancel, and teardown", func(t *testing.T) {
+		for _, mode := range []string{"timeout", "caller_cancel", "teardown"} {
+			t.Run(mode, func(t *testing.T) {
+				rt, baseProxy := newPackagedTestRuntime(t, "tfkr/lazy-ctx-"+mode)
+				entered := make(chan struct{})
+				var observedCtxErr atomic.Pointer[error]
+				proxy := &blockingSecretProxy{
+					mockProxyService: baseProxy,
+					getSecret: func(ctx context.Context, _, _ string) (string, bool, error) {
+						close(entered)
+						<-ctx.Done()
+						err := ctx.Err()
+						observedCtxErr.Store(&err)
+						return "", false, err
+					},
+				}
+
+				if mode == "timeout" {
+					rt.SetHooksBudget(40 * time.Millisecond)
+				} else {
+					rt.SetHooksBudget(2 * time.Second)
+				}
+
+				err := rt.PreparePackage(context.Background(), proxy, nil, PackageSpec{
+					PackageID:          "tfkr/lazy-ctx-" + mode,
+					HooksLua:           strPtr(`return { request = function(req) marasi:secrets():get("api_key") end }`),
+					Index:              &domain.ExtensionIndex{Hooks: []domain.ExtensionHook{domain.ExtensionHookRequest}, Routes: map[string]domain.ExtensionIndexRoute{}},
+					Permissions:        []domain.ExtensionPermission{domain.PermissionHooksRead},
+					GrantedPermissions: []domain.ExtensionPermission{domain.PermissionHooksRead},
+					DeclaredSecrets:    []string{"api_key"},
+				})
+				if err != nil {
+					t.Fatalf("PreparePackage: %v", err)
+				}
+
+				reqCtx, cancelReq := context.WithCancel(context.Background())
+				defer cancelReq()
+				req := httptest.NewRequest(http.MethodGet, "https://example.com/", nil).WithContext(reqCtx)
+
+				done := make(chan error, 1)
+				go func() {
+					done <- rt.CallRequestHandler(&Request{Request: req, ID: uuid.New(), Metadata: map[string]any{}})
+				}()
+
+				select {
+				case <-entered:
+				case <-time.After(2 * time.Second):
+					t.Fatal("hook did not enter blocking secret call")
+				}
+
+				switch mode {
+				case "caller_cancel":
+					cancelReq()
+				case "teardown":
+					rt.UnloadVM()
+				}
+
+				select {
+				case callErr := <-done:
+					if !errors.Is(callErr, ErrHookInterrupted) {
+						t.Fatalf("\nwanted:\nErrHookInterrupted\ngot:\n%v", callErr)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatalf("hook blocked after %s", mode)
+				}
+
+				errPtr := observedCtxErr.Load()
+				if errPtr == nil || *errPtr == nil {
+					t.Fatal("expected blocking host call to observe cancelled context")
+				}
+				if mode == "timeout" && !errors.Is(*errPtr, context.DeadlineExceeded) {
+					t.Fatalf("\nwanted:\ncontext.DeadlineExceeded\ngot:\n%v", *errPtr)
+				}
+				if mode != "timeout" && !errors.Is(*errPtr, context.Canceled) {
+					t.Fatalf("\nwanted:\ncontext.Canceled\ngot:\n%v", *errPtr)
+				}
+			})
+		}
+	})
+
+	t.Run("should reset execution state and revoke handles if a host callback panics", func(t *testing.T) {
+		rt, baseProxy := newPackagedTestRuntime(t, "tfkr/panic-reset")
+		var shouldPanic atomic.Bool
+		shouldPanic.Store(true)
+		proxy := &blockingSecretProxy{
+			mockProxyService: baseProxy,
+			getSecret: func(_ context.Context, _, _ string) (string, bool, error) {
+				if shouldPanic.Load() {
+					panic("boom in host callback")
+				}
+				return "secret-ok", true, nil
+			},
+		}
+
+		err := rt.PreparePackage(context.Background(), proxy, nil, PackageSpec{
+			PackageID: "tfkr/panic-reset",
+			HooksLua: strPtr(`
+local stashed
+return {
+	request = function(req)
+		if not stashed then
+			stashed = req
+			marasi:secrets():get("api_key")
+			return
+		end
+		local ok, err = pcall(function() stashed:method() end)
+		assert(not ok and marasi.strings:contains(tostring(err), "expired"), "expected stashed handle from panicked hook to be expired, got: " .. tostring(err))
+		assert(marasi:secrets():get("api_key") == "secret-ok")
+		assert(req:method() == "POST")
+	end,
+}
+`),
+			Index:              &domain.ExtensionIndex{Hooks: []domain.ExtensionHook{domain.ExtensionHookRequest}, Routes: map[string]domain.ExtensionIndexRoute{}},
+			Permissions:        []domain.ExtensionPermission{domain.PermissionHooksRead},
+			GrantedPermissions: []domain.ExtensionPermission{domain.PermissionHooksRead},
+			DeclaredSecrets:    []string{"api_key"},
+		})
+		if err != nil {
+			t.Fatalf("PreparePackage: %v", err)
+		}
+
+		// First call triggers panic in Go host function; go-lua's ProtectedCall
+		// may propagate or catch it, so guard with recover to verify our defers.
+		func() {
+			defer func() { _ = recover() }()
+			req1 := httptest.NewRequest(http.MethodGet, "https://example.com/1", nil)
+			_ = rt.CallRequestHandler(&Request{Request: req1, ID: uuid.New(), Metadata: map[string]any{}})
+		}()
+
+		hooksVM := rt.currentGeneration().hooksVM
+		if hooksVM.active != nil || hooksVM.lock.isLocked() || hooksVM.activeHookEpoch.Load() != 0 {
+			t.Fatalf("expected clean VM state after panic, got active=%v locked=%v epoch=%d",
+				hooksVM.active, hooksVM.lock.isLocked(), hooksVM.activeHookEpoch.Load())
+		}
+
+		// Second call must succeed and confirm stashed handle from panicked call was revoked.
+		shouldPanic.Store(false)
+		req2 := httptest.NewRequest(http.MethodPost, "https://example.com/2", nil)
+		if err := rt.CallRequestHandler(&Request{Request: req2, ID: uuid.New(), Metadata: map[string]any{}}); err != nil {
+			t.Fatalf("second hook call after panic failed: %v", err)
+		}
+	})
+
+	t.Run("should handle concurrent hook invocations and teardown cleanly under race detector", func(t *testing.T) {
+		rt, proxy := newPackagedTestRuntime(t, "tfkr/race-stress")
+		err := rt.PreparePackage(context.Background(), proxy, nil, PackageSpec{
+			PackageID: "tfkr/race-stress",
+			HooksLua: strPtr(`
+return {
+	request = function(req)
+		local _ = req:method()
+		local _ = req:headers():get("X-Worker")
+		marasi:state():incr("count")
+	end,
+}
+`),
+			Index:              &domain.ExtensionIndex{Hooks: []domain.ExtensionHook{domain.ExtensionHookRequest}, Routes: map[string]domain.ExtensionIndexRoute{}},
+			Permissions:        []domain.ExtensionPermission{domain.PermissionHooksRead},
+			GrantedPermissions: []domain.ExtensionPermission{domain.PermissionHooksRead},
+		})
+		if err != nil {
+			t.Fatalf("PreparePackage: %v", err)
+		}
+
+		var wg sync.WaitGroup
+		stop := make(chan struct{})
+		for i := range 8 {
+			wg.Add(1)
+			go func(worker int) {
+				defer wg.Done()
+				for j := 0; ; j++ {
+					select {
+					case <-stop:
+						return
+					default:
+					}
+					ctx := context.Background()
+					var cancel context.CancelFunc
+					if j%5 == 0 {
+						ctx, cancel = context.WithCancel(ctx)
+						if j%10 == 0 {
+							cancel()
+						}
+					}
+					httpReq := httptest.NewRequest(http.MethodGet, "https://example.com/", nil).WithContext(ctx)
+					httpReq.Header.Set("X-Worker", string(rune('0'+worker)))
+					_ = rt.CallRequestHandler(&Request{Request: httpReq, ID: uuid.New(), Metadata: map[string]any{}})
+					if cancel != nil {
+						cancel()
+					}
+				}
+			}(i)
+		}
+
+		time.Sleep(50 * time.Millisecond)
+		rt.UnloadVM()
+		close(stop)
+		wg.Wait()
 	})
 }

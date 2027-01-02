@@ -12,24 +12,25 @@ import (
 )
 
 // hookInvocationScope bounds the lifetime of all userdata handles passed into
-// or derived during a single packaged hook invocation. Calling revoke() in Go
-// when the hook returns immediately invalidates every handle sharing it.
+// or derived during a single packaged hook invocation. Each invocation obtains
+// a unique monotonic epoch from vmInstance; resetting active to 0 when the hook
+// returns immediately invalidates every handle sharing that epoch without
+// allocating a per-call revocation object.
 type hookInvocationScope struct {
-	revoked atomic.Bool
+	active *atomic.Uint64
+	epoch  uint64
 }
 
-func (s *hookInvocationScope) revoke() {
-	if s != nil {
-		s.revoked.Store(true)
-	}
+func (s hookInvocationScope) isLive() bool {
+	return s.active != nil && s.epoch != 0
 }
 
-func (s *hookInvocationScope) isRevoked() bool {
-	return s != nil && s.revoked.Load()
+func (s hookInvocationScope) isRevoked() bool {
+	return s.active != nil && s.active.Load() != s.epoch
 }
 
 type hookScoped interface {
-	hookScope() *hookInvocationScope
+	hookScope() hookInvocationScope
 }
 
 type handleOwnership uint8
@@ -46,18 +47,18 @@ type ownedHandle interface {
 
 type scopedHandle[T any] struct {
 	value T
-	scope *hookInvocationScope
+	scope hookInvocationScope
 }
 
-func (h *scopedHandle[T]) hookScope() *hookInvocationScope {
+func (h *scopedHandle[T]) hookScope() hookInvocationScope {
 	if h == nil {
-		return nil
+		return hookInvocationScope{}
 	}
 	return h.scope
 }
 
 func (h *scopedHandle[T]) handleOwner() handleOwnership {
-	if h != nil && h.scope != nil {
+	if h != nil && h.scope.isLive() {
 		return handleOwnerLiveHook
 	}
 	return handleOwnerDetached
@@ -98,20 +99,29 @@ func checkNotRevokedUserData(l *lua.State, idx int, owner string) {
 	}
 }
 
-func pushScopedHandle[T any](l *lua.State, metatable string, value T, scope *hookInvocationScope) {
-	if scope != nil {
+func pushScopedHandle[T any](l *lua.State, metatable string, value T, scope hookInvocationScope) {
+	pushScopedHandleWithMetaSlot(l, metatable, 0, value, scope)
+}
+
+func pushScopedHandleWithMetaSlot[T any](l *lua.State, metatable string, metaSlot int, value T, scope hookInvocationScope) {
+	if scope.isLive() {
 		l.PushUserData(&scopedHandle[T]{value: value, scope: scope})
 	} else {
 		l.PushUserData(value)
 	}
-	lua.SetMetaTableNamed(l, metatable)
+	if metaSlot > 0 {
+		l.RawGetInt(lua.RegistryIndex, metaSlot)
+		l.SetMetaTable(-2)
+	} else {
+		lua.SetMetaTableNamed(l, metatable)
+	}
 }
 
-func checkScopedHandle[T any](l *lua.State, idx int, metatable, expected string) (T, *hookInvocationScope) {
+func checkScopedHandle[T any](l *lua.State, idx int, metatable, expected string) (T, hookInvocationScope) {
 	ud := lua.CheckUserData(l, idx, metatable)
 	switch v := ud.(type) {
 	case T:
-		return v, nil
+		return v, hookInvocationScope{}
 	case *scopedHandle[T]:
 		if v.scope.isRevoked() {
 			lua.Errorf(l, "hook handle %s has expired and cannot be used after the hook returns", metatable)
@@ -120,7 +130,7 @@ func checkScopedHandle[T any](l *lua.State, idx int, metatable, expected string)
 	default:
 		lua.ArgumentError(l, idx, expected)
 		var zero T
-		return zero, nil
+		return zero, hookInvocationScope{}
 	}
 }
 
@@ -139,23 +149,11 @@ func tryScopedHandle[T any](l *lua.State, idx int, metatable string) (T, bool) {
 	}
 }
 
-func pushRequestHandle(l *lua.State, req *Request, scope *hookInvocationScope) {
+func pushRequestHandle(l *lua.State, req *Request, scope hookInvocationScope) {
 	pushScopedHandle(l, "req", req, scope)
 }
 
-func pushResponseHandle(l *lua.State, res *http.Response, scope *hookInvocationScope) {
-	pushScopedHandle(l, "res", res, scope)
-}
-
-func pushWebSocketMessageHandle(l *lua.State, msg *marasiws.Message, scope *hookInvocationScope) {
-	pushScopedHandle(l, "wsmsg", msg, scope)
-}
-
-func pushStreamMessageHandle(l *lua.State, msg *stream.LiveMessage, scope *hookInvocationScope) {
-	pushScopedHandle(l, streamMessageType, msg, scope)
-}
-
-func pushHeaderHandle(l *lua.State, header *http.Header, scope *hookInvocationScope) {
+func pushHeaderHandle(l *lua.State, header *http.Header, scope hookInvocationScope) {
 	pushScopedHandle(l, "header", header, scope)
 }
 
@@ -164,7 +162,7 @@ func pushBuilderHeaderHandle(l *lua.State, builder *RequestBuilder) {
 	lua.SetMetaTableNamed(l, "header")
 }
 
-func pushURLHandle(l *lua.State, u *url.URL, scope *hookInvocationScope) {
+func pushURLHandle(l *lua.State, u *url.URL, scope hookInvocationScope) {
 	pushScopedHandle(l, "url", u, scope)
 }
 
@@ -173,23 +171,28 @@ func pushBuilderURLHandle(l *lua.State, u *url.URL) {
 	lua.SetMetaTableNamed(l, "url")
 }
 
-func pushHookValue(l *lua.State, metatable string, value any, scope *hookInvocationScope) {
+func pushHookValueWithMetaSlot(l *lua.State, metatable string, metaSlot int, value any, scope hookInvocationScope) {
 	switch v := value.(type) {
 	case *Request:
-		pushRequestHandle(l, v, scope)
+		pushScopedHandleWithMetaSlot(l, "req", metaSlot, v, scope)
 	case *http.Response:
-		pushResponseHandle(l, v, scope)
+		pushScopedHandleWithMetaSlot(l, "res", metaSlot, v, scope)
 	case *marasiws.Message:
-		pushWebSocketMessageHandle(l, v, scope)
+		pushScopedHandleWithMetaSlot(l, "wsmsg", metaSlot, v, scope)
 	case *stream.LiveMessage:
-		pushStreamMessageHandle(l, v, scope)
+		pushScopedHandleWithMetaSlot(l, streamMessageType, metaSlot, v, scope)
 	default:
 		l.PushUserData(value)
-		lua.SetMetaTableNamed(l, metatable)
+		if metaSlot > 0 {
+			l.RawGetInt(lua.RegistryIndex, metaSlot)
+			l.SetMetaTable(-2)
+		} else {
+			lua.SetMetaTableNamed(l, metatable)
+		}
 	}
 }
 
-func checkRequestHandle(l *lua.State, idx int) (*Request, *hookInvocationScope) {
+func checkRequestHandle(l *lua.State, idx int) (*Request, hookInvocationScope) {
 	return checkScopedHandle[*Request](l, idx, "req", "expected request object")
 }
 
@@ -197,7 +200,7 @@ func tryRequestHandle(l *lua.State, idx int) (*Request, bool) {
 	return tryScopedHandle[*Request](l, idx, "req")
 }
 
-func checkResponseHandle(l *lua.State, idx int) (*http.Response, *hookInvocationScope) {
+func checkResponseHandle(l *lua.State, idx int) (*http.Response, hookInvocationScope) {
 	return checkScopedHandle[*http.Response](l, idx, "res", "expected response object")
 }
 
@@ -205,51 +208,51 @@ func tryResponseHandle(l *lua.State, idx int) (*http.Response, bool) {
 	return tryScopedHandle[*http.Response](l, idx, "res")
 }
 
-func checkWebSocketMessageHandle(l *lua.State, idx int) (*marasiws.Message, *hookInvocationScope) {
+func checkWebSocketMessageHandle(l *lua.State, idx int) (*marasiws.Message, hookInvocationScope) {
 	return checkScopedHandle[*marasiws.Message](l, idx, "wsmsg", "expected wsmsg object")
 }
 
-func checkStreamMessageHandle(l *lua.State, idx int) (*stream.LiveMessage, *hookInvocationScope) {
+func checkStreamMessageHandle(l *lua.State, idx int) (*stream.LiveMessage, hookInvocationScope) {
 	return checkScopedHandle[*stream.LiveMessage](l, idx, streamMessageType, "expected streammsg object")
 }
 
-func checkHeaderTarget(l *lua.State, idx int) (*http.Header, *hookInvocationScope, *RequestBuilder) {
+func checkHeaderTarget(l *lua.State, idx int) (*http.Header, hookInvocationScope, *RequestBuilder) {
 	ud := lua.CheckUserData(l, idx, "header")
 	switch v := ud.(type) {
 	case *http.Header:
-		return v, nil, nil
+		return v, hookInvocationScope{}, nil
 	case *scopedHandle[*http.Header]:
 		if v.scope.isRevoked() {
 			lua.Errorf(l, "hook handle header has expired and cannot be used after the hook returns")
 		}
 		return v.value, v.scope, nil
 	case *builderHeaderHandle:
-		return &v.builder.headers, nil, v.builder
+		return &v.builder.headers, hookInvocationScope{}, v.builder
 	default:
 		lua.ArgumentError(l, idx, "expected header object")
-		return nil, nil, nil
+		return nil, hookInvocationScope{}, nil
 	}
 }
 
-func checkHeaderHandle(l *lua.State, idx int) (*http.Header, *hookInvocationScope) {
+func checkHeaderHandle(l *lua.State, idx int) (*http.Header, hookInvocationScope) {
 	header, scope, _ := checkHeaderTarget(l, idx)
 	return header, scope
 }
 
-func checkURLHandle(l *lua.State, idx int) (*url.URL, *hookInvocationScope) {
+func checkURLHandle(l *lua.State, idx int) (*url.URL, hookInvocationScope) {
 	ud := lua.CheckUserData(l, idx, "url")
 	switch v := ud.(type) {
 	case *url.URL:
-		return v, nil
+		return v, hookInvocationScope{}
 	case *scopedHandle[*url.URL]:
 		if v.scope.isRevoked() {
 			lua.Errorf(l, "hook handle url has expired and cannot be used after the hook returns")
 		}
 		return v.value, v.scope
 	case *builderURLHandle:
-		return v.url, nil
+		return v.url, hookInvocationScope{}
 	default:
 		lua.ArgumentError(l, idx, "expected url object")
-		return nil, nil
+		return nil, hookInvocationScope{}
 	}
 }
