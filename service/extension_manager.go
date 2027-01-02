@@ -413,17 +413,33 @@ func (lifecycle *ProjectLifecycle) evaluateAndLoadExtension(
 		return nil, fmt.Errorf("checking project activation for %s: %w", ext.ID, err)
 	}
 
-	liveFingerprint, err := lifecycle.computeExtensionDataFingerprint(ctx, repo, ext.ID)
+	liveFingerprint, legacyV1Fingerprint, hashesStale, err := lifecycle.verifyExtensionDataFingerprint(ctx, repo, ext.ID)
 	if err != nil {
 		return nil, fmt.Errorf("computing data fingerprint for %s: %w", ext.ID, err)
 	}
-	if act.DataFingerprint != liveFingerprint {
+	switch act.DataFingerprint {
+	case liveFingerprint:
+		// Matches current v2 fingerprint.
+	case legacyV1Fingerprint:
+		// Pre-upgrade v1 trust record matches the verified bytes: upgrade
+		// marasi.db to v2 so future local writes use the indexed fast path.
+		if liveFingerprint != legacyV1Fingerprint {
+			if err := store.UpdateProjectActivationFingerprint(ctx, projectPath, projectID.String(), ext.ID.String(), st.Digest, liveFingerprint); err != nil && !errors.Is(err, localstore.ErrNotFound) {
+				return nil, fmt.Errorf("upgrading data fingerprint for %s: %w", ext.ID, err)
+			}
+		}
+	default:
 		st.Status = domain.ExtensionStatusUntrusted
 		st.TrustReason = domain.TrustReasonImportedDataChanged
 		if runtime != nil {
 			runtime.UnloadVM()
 		}
 		return st, nil
+	}
+	if hashesStale {
+		if _, err := lifecycle.syncExtensionDataFingerprint(ctx, repo, ext.ID); err != nil {
+			return nil, fmt.Errorf("syncing cached data hashes for %s: %w", ext.ID, err)
+		}
 	}
 
 	// Step 5: Desired enabled check.
@@ -1247,7 +1263,7 @@ func (lifecycle *ProjectLifecycle) approveExtension(ctx context.Context, id uuid
 func (lifecycle *ProjectLifecycle) recordExtensionApproval(ctx context.Context, project *openProject, store *localstore.Store, id uuid.UUID, change localstore.PackageChange, ident evaluatedExtensionIdentity) error {
 	project.fingerprintMu.Lock()
 	defer project.fingerprintMu.Unlock()
-	fingerprint, err := lifecycle.computeExtensionDataFingerprint(ctx, project.resources.Repository, id)
+	fingerprint, err := lifecycle.syncExtensionDataFingerprint(ctx, project.resources.Repository, id)
 	if err != nil {
 		return err
 	}

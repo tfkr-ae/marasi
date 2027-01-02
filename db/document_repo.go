@@ -3,6 +3,7 @@ package db
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -138,6 +139,7 @@ func (repo *Repository) CreateDocument(owner domain.DocumentOwner, input domain.
 	now := time.Now().UTC()
 	nowStr := formatDocumentTime(now)
 	bodySize := int64(len(input.Body))
+	bodyHash := sha256.Sum256(input.Body)
 
 	err = repo.inTx(func(tx *sqlx.Tx) error {
 		if input.OnlyOfKind {
@@ -157,11 +159,11 @@ func (repo *Repository) CreateDocument(owner domain.DocumentOwner, input domain.
 		}
 		_, err := tx.Exec(`
 			INSERT INTO documents (
-				id, owner_type, owner_id, kind, name, body, body_size,
+				id, owner_type, owner_id, kind, name, body, body_size, body_sha256,
 				revision, data_version, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
 			id.String(), canonicalOwner.Type, canonicalOwner.ID, input.Kind, name,
-			string(input.Body), bodySize, dataVersion, nowStr, nowStr,
+			string(input.Body), bodySize, bodyHash[:], dataVersion, nowStr, nowStr,
 		)
 		return err
 	})
@@ -543,6 +545,7 @@ func (repo *Repository) UpdateDocument(owner domain.DocumentOwner, id uuid.UUID,
 
 	nowStr := formatDocumentTime(time.Now().UTC())
 	bodySize := int64(len(input.Body))
+	bodyHash := sha256.Sum256(input.Body)
 
 	var row documentRow
 	err = repo.inTx(func(tx *sqlx.Tx) error {
@@ -571,25 +574,25 @@ func (repo *Repository) UpdateDocument(owner domain.DocumentOwner, id uuid.UUID,
 		if input.ExpectedRevision != nil {
 			result, err = tx.Exec(`
 				UPDATE documents
-				SET body = ?, body_size = ?,
+				SET body = ?, body_size = ?, body_sha256 = ?,
 				    name = COALESCE(?, name),
 				    data_version = COALESCE(?, data_version),
 				    revision = revision + 1,
 				    updated_at = ?
 				WHERE id = ? AND owner_type = ? AND owner_id = ? AND revision = ?`,
-				string(input.Body), bodySize, nextName, nextDataVersion, nowStr,
+				string(input.Body), bodySize, bodyHash[:], nextName, nextDataVersion, nowStr,
 				id.String(), canonicalOwner.Type, canonicalOwner.ID, *input.ExpectedRevision,
 			)
 		} else {
 			result, err = tx.Exec(`
 				UPDATE documents
-				SET body = ?, body_size = ?,
+				SET body = ?, body_size = ?, body_sha256 = ?,
 				    name = COALESCE(?, name),
 				    data_version = COALESCE(?, data_version),
 				    revision = revision + 1,
 				    updated_at = ?
 				WHERE id = ? AND owner_type = ? AND owner_id = ?`,
-				string(input.Body), bodySize, nextName, nextDataVersion, nowStr,
+				string(input.Body), bodySize, bodyHash[:], nextName, nextDataVersion, nowStr,
 				id.String(), canonicalOwner.Type, canonicalOwner.ID,
 			)
 		}

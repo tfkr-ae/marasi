@@ -27,9 +27,15 @@ const (
 	// ExtensionPackageDigestDomain prefixes the canonical SHA-256 package digest
 	// (docs/adr/2026-12-27-extension-trust-binds-digest-project-and-data-fingerprint.md).
 	ExtensionPackageDigestDomain = "marasi-rig-v1\n"
-	// ExtensionDataFingerprintDomain prefixes the canonical SHA-256 fingerprint
-	// over a rig installation's owned documents and attachments.
+	// ExtensionDataFingerprintDomain prefixes the legacy v1 canonical SHA-256
+	// fingerprint over a rig installation's owned documents and attachments, and
+	// the empty-rig fingerprint when a rig owns no documents.
 	ExtensionDataFingerprintDomain = "marasi-rig-data-v1\n"
+	// ExtensionDataFingerprintV2Domain prefixes the v2 canonical SHA-256
+	// fingerprint over a rig installation's owned documents and attachments,
+	// hashing each document's body SHA-256 digest and each attachment's data
+	// SHA-256 digest so local writes avoid re-reading untouched bodies and BLOBs.
+	ExtensionDataFingerprintV2Domain = "marasi-rig-data-v2\n"
 	// ExtensionTokenDomain prefixes the opaque rig precondition token hash.
 	ExtensionTokenDomain = "marasi-rig-token-v1\n"
 
