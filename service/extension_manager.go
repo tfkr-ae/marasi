@@ -425,6 +425,21 @@ func (lifecycle *ProjectLifecycle) evaluateAndLoadExtension(
 			lifecycle.logExtensionQuarantine(repo, projectPath, ext, err.Error())
 			return st, nil
 		}
+		// If routes.lua's on_load lifecycle hook created or updated project
+		// documents during startup/approval, keep the sealed data_fingerprint
+		// in marasi.db synchronized so the next project reopen does not mark
+		// the rig imported_data_changed.
+		if store != nil {
+			afterFP, fpErr := lifecycle.computeExtensionDataFingerprint(ctx, repo, ext.ID)
+			if fpErr != nil {
+				return nil, fmt.Errorf("recomputing data fingerprint after on_load for %s: %w", ext.ID, fpErr)
+			}
+			if afterFP != liveFingerprint {
+				if err := store.UpdateProjectActivationFingerprint(ctx, projectPath, projectID.String(), ext.ID.String(), st.Digest, afterFP); err != nil && !errors.Is(err, localstore.ErrNotFound) {
+					return nil, fmt.Errorf("updating data fingerprint after on_load for %s: %w", ext.ID, err)
+				}
+			}
+		}
 	}
 
 	st.Status = domain.ExtensionStatusEnabled
@@ -980,9 +995,11 @@ func (lifecycle *ProjectLifecycle) installApprovedExtension(ctx context.Context,
 		}
 		err = runtime.SwapPackage(ctx, service, lifecycle.extensionOptions, spec, commit)
 	} else {
-		// Load it aside, only to know that it does.
+		// Load it aside, only to know that it does; skip on_load for disabled rigs.
+		probeSpec := spec
+		probeSpec.SkipOnLoad = true
 		probe := lifecycle.newExtensionRuntime(stored)
-		err = probe.SwapPackage(ctx, service, nil, spec, commit)
+		err = probe.SwapPackage(ctx, service, nil, probeSpec, commit)
 		probe.UnloadVM()
 	}
 	if !swapped && installed == nil {

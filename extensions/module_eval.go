@@ -40,6 +40,7 @@ func WithModuleEvalBudget(d time.Duration) ModuleEvalOption {
 type EvaluatedModules struct {
 	Hooks     []domain.ExtensionHook
 	Routes    map[string]domain.ExtensionIndexRoute
+	OnLoad    bool
 	HasHooks  bool
 	HasRoutes bool
 	Errors    []domain.ExtensionValidationDiagnostic
@@ -63,6 +64,7 @@ func (e *EvaluatedModules) Index() *domain.ExtensionIndex {
 	return &domain.ExtensionIndex{
 		Hooks:  slices.Clone(hooks),
 		Routes: cloneRoutes(routes),
+		OnLoad: e.OnLoad,
 	}
 }
 
@@ -197,17 +199,60 @@ func registerPackageRequire(l *lua.State, libFiles map[string][]byte, visited ma
 	})
 }
 
-// openPureModuleLibraries opens the sandboxed pure Lua stdlib subset with no
-// marasi global and no print function.
+// openPureModuleLibraries opens the sandboxed pure Lua stdlib subset plus the
+// pure marasi.* helper libraries (strings, regex, encoding.*, crypto.*, pure
+// utils, random, null, empty_object, bytes), with no privileged marasi methods
+// and no print function.
 func openPureModuleLibraries(l *lua.State) {
 	openStandardLibraries(l)
 	l.PushNil()
 	l.SetGlobal("print")
+	registerPureMarasiLibrary(l)
+}
+
+// registerPureMarasiLibrary binds the read-only pure marasi.* libraries for
+// top-level module evaluation (both pack-time validation and VM load) so
+// idioms like `local S = marasi.strings` and `marasi.regex:compile(...)` work
+// at module top level while privileged APIs remain unavailable.
+func registerPureMarasiLibrary(l *lua.State) {
+	registerJSONSentinelMetatables(l)
+	temp := &Runtime{regState: l}
+	RegisterRegexType(temp)
+	RegisterURLType(temp)
+	RegisterCookieType(temp)
+
+	temp.newLibrary("marasi", []APIFunction{
+		{Name: "empty_object", Signature: "() -> any", Summary: "Returns a sentinel value that serializes to JSON {} (since an empty Lua table {} serializes to []).", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
+			pushEmptyObjectSentinel(l)
+			return 1
+		}},
+		{Name: "bytes", Signature: "(data: string) -> any", Summary: "Wraps raw bytes as a JSON sentinel that encodes to a standard base64 string.", VM: VMBoth, Effect: EffectPure, Function: func(l *lua.State) int {
+			argIdx := 1
+			if isMarasiSelf(l, 1) {
+				argIdx = 2
+			}
+			raw := lua.CheckString(l, argIdx)
+			pushBytesSentinel(l, []byte(raw))
+			return 1
+		}},
+	})
+	pushNullSentinel(l)
+	l.SetField(-2, "null")
+	l.SetGlobal("marasi")
+
+	registerEncodingLibrary(temp)
+	registerCryptoLibrary(temp)
+	registerPureUtilsLibrary(temp)
+	registerStringsLibrary(temp)
+	registerRegexLibrary(temp)
+	registerRandomLibrary(temp)
+
+	wrapMarasiReadOnlyProxy(l)
 }
 
 // EvaluatePackageModules evaluates hooks.lua, routes.lua, and all lib/**/*.lua
-// modules in fresh sandboxed Lua states with no marasi global under a shared
-// CPU debug-hook budget (default 1s).
+// modules in fresh sandboxed Lua states with pure marasi.* libraries under a
+// shared CPU debug-hook budget (default 1s).
 func EvaluatePackageModules(ctx context.Context, files map[string][]byte, opts ...ModuleEvalOption) *EvaluatedModules {
 	cfg := moduleEvalConfig{budget: DefaultModuleEvalBudget}
 	for _, opt := range opts {
@@ -249,8 +294,9 @@ func EvaluatePackageModules(ctx context.Context, files map[string][]byte, opts .
 
 	if routesSrc, ok := files["routes.lua"]; ok {
 		result.HasRoutes = true
-		routes, errs := evalRoutesModule(evalCtx, routesSrc, libFiles, visitedLib)
+		routes, onLoad, errs := evalRoutesModule(evalCtx, routesSrc, libFiles, visitedLib)
 		result.Routes = routes
+		result.OnLoad = onLoad
 		result.Errors = append(result.Errors, errs...)
 	}
 
@@ -392,11 +438,14 @@ func inspectHooksExportTable(l *lua.State) ([]domain.ExtensionHook, []domain.Ext
 
 // inspectRoutesExportTable validates the table at tableIdx returned by routes.lua.
 // When handlersIdx > 0, valid route handler functions are stored into the table
-// at handlersIdx keyed by route name. Diagnostics are returned sorted deterministically.
-func inspectRoutesExportTable(l *lua.State, tableIdx, handlersIdx int) (map[string]domain.ExtensionIndexRoute, []domain.ExtensionValidationDiagnostic) {
+// at handlersIdx keyed by route name, and an optional on_load lifecycle handler
+// is stored in the Lua registry under routesOnLoadRegistryKey (excluded from
+// handlersIdx and routes). Diagnostics are returned sorted deterministically.
+func inspectRoutesExportTable(l *lua.State, tableIdx, handlersIdx int) (map[string]domain.ExtensionIndexRoute, bool, []domain.ExtensionValidationDiagnostic) {
 	routes := map[string]domain.ExtensionIndexRoute{}
+	hasOnLoad := false
 	if l.TypeOf(tableIdx) != lua.TypeTable {
-		return routes, []domain.ExtensionValidationDiagnostic{{
+		return routes, false, []domain.ExtensionValidationDiagnostic{{
 			File:    "routes.lua",
 			Code:    "invalid_routes_export",
 			Message: fmt.Sprintf("routes.lua must return a table, got %s", l.TypeOf(tableIdx).String()),
@@ -415,6 +464,24 @@ func inspectRoutesExportTable(l *lua.State, tableIdx, handlersIdx int) (map[stri
 			continue
 		}
 		name, _ := l.ToString(-2)
+		if name == domain.ExtensionLifecycleOnLoad {
+			valType := l.TypeOf(-1)
+			if valType != lua.TypeFunction {
+				diags = append(diags, domain.ExtensionValidationDiagnostic{
+					File:    "routes.lua",
+					Code:    "invalid_lifecycle_handler",
+					Message: fmt.Sprintf("lifecycle hook %q must be a function, got %s", name, valType.String()),
+				})
+			} else {
+				hasOnLoad = true
+				if handlersIdx > 0 {
+					l.PushValue(-1)
+					l.SetField(lua.RegistryIndex, routesOnLoadRegistryKey)
+				}
+			}
+			l.Pop(1)
+			continue
+		}
 		if err := domain.ValidateExtensionRouteName(name); err != nil {
 			diags = append(diags, domain.ExtensionValidationDiagnostic{
 				File:    "routes.lua",
@@ -454,7 +521,7 @@ func inspectRoutesExportTable(l *lua.State, tableIdx, handlersIdx int) (map[stri
 		l.Pop(1)
 	}
 	sortDiagnostics(diags)
-	return routes, diags
+	return routes, hasOnLoad, diags
 }
 
 func evalHooksModule(ctx context.Context, src []byte, libFiles map[string][]byte, visited map[string]bool) ([]domain.ExtensionHook, []domain.ExtensionValidationDiagnostic) {
@@ -467,14 +534,15 @@ func evalHooksModule(ctx context.Context, src []byte, libFiles map[string][]byte
 	return hooks, errs
 }
 
-func evalRoutesModule(ctx context.Context, src []byte, libFiles map[string][]byte, visited map[string]bool) (map[string]domain.ExtensionIndexRoute, []domain.ExtensionValidationDiagnostic) {
+func evalRoutesModule(ctx context.Context, src []byte, libFiles map[string][]byte, visited map[string]bool) (map[string]domain.ExtensionIndexRoute, bool, []domain.ExtensionValidationDiagnostic) {
 	routes := map[string]domain.ExtensionIndexRoute{}
+	hasOnLoad := false
 	errs := runSandboxedChunk(ctx, "routes.lua", src, libFiles, visited, func(l *lua.State) []domain.ExtensionValidationDiagnostic {
 		var diags []domain.ExtensionValidationDiagnostic
-		routes, diags = inspectRoutesExportTable(l, l.Top(), 0)
+		routes, hasOnLoad, diags = inspectRoutesExportTable(l, l.Top(), 0)
 		return diags
 	})
-	return routes, errs
+	return routes, hasOnLoad, errs
 }
 
 func parseRouteDescriptorTable(l *lua.State, routeName string, tableIdx int) (domain.ExtensionIndexRoute, []domain.ExtensionValidationDiagnostic) {

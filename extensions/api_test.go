@@ -113,7 +113,7 @@ func TestReferenceOmitsRemovedLegacySurfaces(t *testing.T) {
 	for _, h := range ref.Hooks {
 		hookNames = append(hookNames, h.Name)
 	}
-	wantHooks := []string{"request", "response", "ws_message", "stream_message"}
+	wantHooks := []string{"request", "response", "ws_message", "stream_message", "on_load"}
 	if !slices.Equal(hookNames, wantHooks) {
 		t.Fatalf("\nwanted:\ncanonical hooks %v\ngot:\n%v", wantHooks, hookNames)
 	}

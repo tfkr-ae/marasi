@@ -13,10 +13,21 @@ import (
 func TestEvaluatePackageModules(t *testing.T) {
 	t.Parallel()
 
-	t.Run("should evaluate hooks.lua and routes.lua in isolated sandbox with no marasi global", func(t *testing.T) {
+	t.Run("should evaluate hooks.lua and routes.lua in isolated sandbox with pure marasi helpers and no privileged methods", func(t *testing.T) {
 		files := map[string][]byte{
 			"hooks.lua": []byte(`
-				assert(marasi == nil, "marasi global must not exist during pure module evaluation")
+				assert(type(marasi) == "table", "pure marasi table must exist during module evaluation")
+				assert(type(marasi.strings) == "table", "marasi.strings must exist during module evaluation")
+				assert(type(marasi.regex) == "table", "marasi.regex must exist during module evaluation")
+				assert(type(marasi.encoding) == "table", "marasi.encoding must exist during module evaluation")
+				assert(type(marasi.crypto) == "table", "marasi.crypto must exist during module evaluation")
+				assert(type(marasi.utils) == "table", "marasi.utils must exist during module evaluation")
+				assert(marasi.utils.sleep == nil, "marasi.utils.sleep must not exist during pure module evaluation")
+				assert(type(marasi.random) == "table", "marasi.random must exist during module evaluation")
+				assert(marasi.null ~= nil, "marasi.null must exist during module evaluation")
+				assert(type(marasi.empty_object) == "function", "marasi.empty_object must exist during module evaluation")
+				assert(type(marasi.bytes) == "function", "marasi.bytes must exist during module evaluation")
+				assert(marasi.log == nil and marasi.state == nil and marasi.documents == nil and marasi.emit == nil and marasi.dispatch == nil and marasi.request_builder == nil, "privileged marasi methods must not exist during pure module evaluation")
 				assert(print == nil, "print must not exist during pure module evaluation")
 				assert(load == nil and loadfile == nil and dofile == nil)
 				return {
@@ -25,7 +36,7 @@ func TestEvaluatePackageModules(t *testing.T) {
 				}
 			`),
 			"routes.lua": []byte(`
-				assert(marasi == nil, "marasi global must not exist during pure module evaluation")
+				assert(marasi.log == nil and marasi.documents == nil, "privileged marasi methods must not exist during pure module evaluation")
 				return {
 					list = {
 						handler = function(params) return {} end,
@@ -227,6 +238,69 @@ func TestEvaluatePackageModules(t *testing.T) {
 					t.Fatalf("\nwanted:\nerror for %s\ngot:\nnone", tc.name)
 				}
 			})
+		}
+	})
+
+	t.Run("should allow pure marasi.* helpers at top level in lib, hooks, and routes while rejecting mutations and privileged calls", func(t *testing.T) {
+		files := map[string][]byte{
+			"lib/engine.lua": []byte(`
+				local S = marasi.strings
+				local R = marasi.regex
+				local pat = R:compile("^/api/")
+				local digest = marasi.crypto:sha256(marasi.encoding.base64:encode("ok"))
+				local uid = marasi.utils:uuid()
+				local rand = marasi.random:string(8)
+				local empty = marasi.empty_object()
+				local raw = marasi.bytes("hi")
+				assert(S:lower("ABC") == "abc")
+				assert(pat:match("/api/v1") == true)
+				assert(type(digest) == "string" and #digest == 64)
+				assert(type(uid) == "string" and #uid > 0)
+				assert(type(rand) == "string" and #rand == 8)
+				assert(marasi.null ~= nil and empty ~= nil and raw ~= nil)
+				return {
+					normalize = function(s) return S:lower(s) end,
+					matches = function(s) return pat:match(s) end,
+				}
+			`),
+			"hooks.lua": []byte(`
+				local engine = require("engine")
+				local S = marasi.strings
+				return {
+					request = function(req)
+						local _ = engine.normalize(S:trim(req:path()))
+					end,
+				}
+			`),
+			"routes.lua": []byte(`
+				local engine = require("engine")
+				return {
+					on_load = function() end,
+					check = {
+						readonly = true,
+						handler = function(p) return { matched = engine.matches(p.path) } end,
+					},
+				}
+			`),
+		}
+
+		res := EvaluatePackageModules(context.Background(), files)
+		if len(res.Errors) != 0 {
+			t.Fatalf("\nwanted:\nno errors\ngot:\n%+v", res.Errors)
+		}
+		if !res.OnLoad {
+			t.Fatal("\nwanted:\nOnLoad=true\ngot:\nfalse")
+		}
+		if _, exists := res.Routes["on_load"]; exists {
+			t.Fatalf("\nwanted:\non_load omitted from Routes\ngot:\n%+v", res.Routes)
+		}
+
+		// Attempting to mutate the read-only pure marasi table at top level must fail.
+		mutRes := EvaluatePackageModules(context.Background(), map[string][]byte{
+			"lib/mutate.lua": []byte(`marasi.evil = true; return {}`),
+		})
+		if len(mutRes.Errors) == 0 || !strings.Contains(diagnosticMessages(mutRes.Errors), "read-only") {
+			t.Fatalf("\nwanted:\nread-only error on marasi mutation\ngot:\n%+v", mutRes.Errors)
 		}
 	})
 

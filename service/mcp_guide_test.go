@@ -155,6 +155,7 @@ var guideWordsNotTools = map[string]string{
 	"armory_run_id":      "a metadata key",
 	"ws_message":         "a rig hook",
 	"set_text":           "a Lua method",
+	"send_async":         "a Lua method",
 }
 
 var (

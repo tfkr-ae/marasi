@@ -18,9 +18,11 @@ func CheckIndexParity(declared, live *domain.ExtensionIndex) []domain.ExtensionV
 	}
 	var liveHooks []domain.ExtensionHook
 	var liveRoutes map[string]domain.ExtensionIndexRoute
+	var liveOnLoad bool
 	if live != nil {
 		liveHooks = live.Hooks
 		liveRoutes = live.Routes
+		liveOnLoad = live.OnLoad
 	}
 
 	var diags []domain.ExtensionValidationDiagnostic
@@ -96,6 +98,20 @@ func CheckIndexParity(declared, live *domain.ExtensionIndex) []domain.ExtensionV
 				Message: fmt.Sprintf("index.json declares route %q which is not exported by routes.lua", name),
 			})
 		}
+	}
+
+	if liveOnLoad && !declared.OnLoad {
+		diags = append(diags, domain.ExtensionValidationDiagnostic{
+			File:    "index.json",
+			Code:    "index_mismatch",
+			Message: "routes.lua exports on_load lifecycle hook which is missing from index.json",
+		})
+	} else if !liveOnLoad && declared.OnLoad {
+		diags = append(diags, domain.ExtensionValidationDiagnostic{
+			File:    "index.json",
+			Code:    "index_mismatch",
+			Message: "index.json declares on_load lifecycle hook which is not exported by routes.lua",
+		})
 	}
 
 	sortDiagnostics(diags)
@@ -337,22 +353,7 @@ func scanLuaStringWarnings(file string, src []byte) []domain.ExtensionValidation
 	tokens := tokenizeLua(string(src))
 	var warnings []domain.ExtensionValidationDiagnostic
 
-	// Track simple local regex variables: `local re = marasi.regex:compile(...)`
-	// so re:match(...) / re:find(...) do not emit false warnings.
-	regexVars := make(map[string]bool)
-	for i := 0; i+6 < len(tokens); i++ {
-		if tokens[i].kind == luaTokIdent && tokens[i].text == "local" &&
-			tokens[i+1].kind == luaTokIdent &&
-			tokens[i+2].kind == luaTokPunct && tokens[i+2].text == "=" &&
-			tokens[i+3].kind == luaTokIdent && tokens[i+3].text == "marasi" &&
-			tokens[i+4].kind == luaTokPunct && tokens[i+4].text == "." &&
-			tokens[i+5].kind == luaTokIdent && tokens[i+5].text == "regex" &&
-			tokens[i+6].kind == luaTokPunct && (tokens[i+6].text == ":" || tokens[i+6].text == ".") {
-			if i+7 < len(tokens) && tokens[i+7].kind == luaTokIdent && tokens[i+7].text == "compile" {
-				regexVars[tokens[i+1].text] = true
-			}
-		}
-	}
+	stringsAliases, regexAliases, regexVars := collectLuaHelperBindings(tokens)
 
 	for i := 0; i < len(tokens); i++ {
 		tok := tokens[i]
@@ -408,17 +409,21 @@ func scanLuaStringWarnings(file string, src []byte) []domain.ExtensionValidation
 			}
 			// Ignore valid calls on marasi.strings:* and marasi.regex:*.
 			if i >= 3 &&
-				tokens[i-3].kind == luaTokIdent && tokens[i-3].text == "marasi" &&
+				isStandaloneLuaIdent(tokens, i-3) && tokens[i-3].text == "marasi" &&
 				tokens[i-2].kind == luaTokPunct && tokens[i-2].text == "." &&
 				tokens[i-1].kind == luaTokIdent && (tokens[i-1].text == "strings" || tokens[i-1].text == "regex") {
 				continue
 			}
-			// Ignore :match / :find on a local variable compiled with marasi.regex:compile.
+			// Ignore valid calls on local aliases of marasi.strings or marasi.regex.
+			if i >= 1 && isStandaloneLuaIdent(tokens, i-1) &&
+				(stringsAliases[tokens[i-1].text] || regexAliases[tokens[i-1].text]) {
+				continue
+			}
+			// Ignore :match / :find on a local variable compiled with marasi.regex:compile
+			// (directly or via pcall/xpcall).
 			if (methodTok.text == "match" || methodTok.text == "find") &&
-				i >= 1 && tokens[i-1].kind == luaTokIdent && regexVars[tokens[i-1].text] {
-				if i < 2 || tokens[i-2].kind != luaTokPunct || (tokens[i-2].text != "." && tokens[i-2].text != ":") {
-					continue
-				}
+				i >= 1 && isStandaloneLuaIdent(tokens, i-1) && regexVars[tokens[i-1].text] {
+				continue
 			}
 
 			warnings = append(warnings, domain.ExtensionValidationDiagnostic{
@@ -432,6 +437,275 @@ func scanLuaStringWarnings(file string, src []byte) []domain.ExtensionValidation
 	}
 
 	return warnings
+}
+
+func isStandaloneLuaIdent(tokens []luaToken, idx int) bool {
+	if idx < 0 || idx >= len(tokens) || tokens[idx].kind != luaTokIdent {
+		return false
+	}
+	if idx > 0 && tokens[idx-1].kind == luaTokPunct && (tokens[idx-1].text == "." || tokens[idx-1].text == ":") {
+		return false
+	}
+	return true
+}
+
+// collectLuaHelperBindings tracks local/variable aliases to marasi.strings and
+// marasi.regex, as well as variables assigned compiled regexes directly or via
+// pcall/xpcall, so scanLuaStringWarnings avoids false positives on them.
+func collectLuaHelperBindings(tokens []luaToken) (stringsAliases, regexAliases, regexVars map[string]bool) {
+	stringsAliases = make(map[string]bool)
+	regexAliases = make(map[string]bool)
+	regexCompileAliases := make(map[string]bool)
+	regexVars = make(map[string]bool)
+
+	// Pass 1: collect aliases of marasi.strings, marasi.regex, and marasi.regex.compile.
+	for i := 0; i < len(tokens); i++ {
+		if tokens[i].kind != luaTokPunct || tokens[i].text != "=" {
+			continue
+		}
+		// Skip relational operators (==, ~=, <=, >=) where '=' is adjacent to another '=' or '~'/'<'/'>'.
+		if i > 0 && tokens[i-1].kind == luaTokPunct && (tokens[i-1].text == "=" || tokens[i-1].text == "~" || tokens[i-1].text == "<" || tokens[i-1].text == ">") {
+			continue
+		}
+		if i+1 < len(tokens) && tokens[i+1].kind == luaTokPunct && tokens[i+1].text == "=" {
+			continue
+		}
+		lhs := parseSimpleAssignmentLHS(tokens, i)
+		if len(lhs) == 0 {
+			continue
+		}
+		rhsStarts := splitAssignmentRHSStarts(tokens, i+1, len(lhs))
+		for k, name := range lhs {
+			if k >= len(rhsStarts) {
+				break
+			}
+			pos := rhsStarts[k]
+			switch {
+			case matchMarasiSublibAlias(tokens, pos, "strings"):
+				stringsAliases[name] = true
+			case matchMarasiSublibAlias(tokens, pos, "regex"):
+				regexAliases[name] = true
+			case matchRegexCompileRef(tokens, pos, regexAliases, false):
+				regexCompileAliases[name] = true
+			}
+		}
+	}
+
+	// Pass 2: collect compiled regex variables (direct or wrapped in pcall/xpcall).
+	for i := 0; i < len(tokens); i++ {
+		if tokens[i].kind != luaTokPunct || tokens[i].text != "=" {
+			continue
+		}
+		if i > 0 && tokens[i-1].kind == luaTokPunct && (tokens[i-1].text == "=" || tokens[i-1].text == "~" || tokens[i-1].text == "<" || tokens[i-1].text == ">") {
+			continue
+		}
+		if i+1 < len(tokens) && tokens[i+1].kind == luaTokPunct && tokens[i+1].text == "=" {
+			continue
+		}
+		lhs := parseSimpleAssignmentLHS(tokens, i)
+		if len(lhs) == 0 {
+			continue
+		}
+		rhsPos := i + 1
+		if rhsPos >= len(tokens) {
+			continue
+		}
+
+		// Pattern A: `local ok, re = pcall(...)` / `ok, re = xpcall(...)`
+		if len(lhs) >= 2 && isStandaloneLuaIdent(tokens, rhsPos) &&
+			(tokens[rhsPos].text == "pcall" || tokens[rhsPos].text == "xpcall") &&
+			rhsPos+1 < len(tokens) && tokens[rhsPos+1].kind == luaTokPunct && tokens[rhsPos+1].text == "(" {
+			if closeIdx := findMatchingParen(tokens, rhsPos+1); closeIdx > rhsPos+1 {
+				inner := tokens[rhsPos+2 : closeIdx]
+				if pcallReturnsCompiledRegex(inner, regexAliases, regexCompileAliases) {
+					regexVars[lhs[1]] = true
+				}
+			}
+			continue
+		}
+
+		// Pattern B: direct assignment `[local] re = marasi.regex:compile(...)` or alias form
+		rhsStarts := splitAssignmentRHSStarts(tokens, rhsPos, len(lhs))
+		for k, name := range lhs {
+			if k >= len(rhsStarts) {
+				break
+			}
+			if matchRegexCompileCall(tokens, rhsStarts[k], regexAliases, regexCompileAliases) {
+				regexVars[name] = true
+			}
+		}
+	}
+
+	return stringsAliases, regexAliases, regexVars
+}
+
+// parseSimpleAssignmentLHS walks backward from an '=' token at eqIdx and
+// returns the ordered simple identifier names on the LHS (e.g. `local ok, re`
+// -> ["ok", "re"]). Returns nil if the LHS contains non-identifier expressions.
+func parseSimpleAssignmentLHS(tokens []luaToken, eqIdx int) []string {
+	var rev []string
+	j := eqIdx - 1
+	for j >= 0 {
+		if !isStandaloneLuaIdent(tokens, j) {
+			return nil
+		}
+		rev = append(rev, tokens[j].text)
+		j--
+		if j >= 0 && tokens[j].kind == luaTokPunct && tokens[j].text == "," {
+			j--
+			continue
+		}
+		break
+	}
+	slices.Reverse(rev)
+	return rev
+}
+
+// splitAssignmentRHSStarts finds the starting token index of up to maxExprs
+// comma-separated top-level RHS expressions beginning at startIdx.
+func splitAssignmentRHSStarts(tokens []luaToken, startIdx, maxExprs int) []int {
+	if startIdx >= len(tokens) || maxExprs <= 0 {
+		return nil
+	}
+	starts := []int{startIdx}
+	if maxExprs == 1 {
+		return starts
+	}
+	depth := 0
+	for i := startIdx; i < len(tokens) && len(starts) < maxExprs; i++ {
+		tok := tokens[i]
+		if tok.kind == luaTokPunct {
+			switch tok.text {
+			case "(", "{", "[":
+				depth++
+			case ")", "}", "]":
+				if depth == 0 {
+					return starts
+				}
+				depth--
+			case ",":
+				if depth == 0 && i+1 < len(tokens) {
+					starts = append(starts, i+1)
+				}
+			case ";":
+				if depth == 0 {
+					return starts
+				}
+			}
+		} else if depth == 0 && tok.kind == luaTokIdent {
+			switch tok.text {
+			case "local", "return", "if", "for", "while", "repeat", "end", "else", "elseif", "until":
+				return starts
+			}
+		}
+	}
+	return starts
+}
+
+func matchMarasiSublibAlias(tokens []luaToken, pos int, sublib string) bool {
+	if pos+2 >= len(tokens) {
+		return false
+	}
+	if !isStandaloneLuaIdent(tokens, pos) || tokens[pos].text != "marasi" ||
+		tokens[pos+1].kind != luaTokPunct || tokens[pos+1].text != "." ||
+		tokens[pos+2].kind != luaTokIdent || tokens[pos+2].text != sublib {
+		return false
+	}
+	if pos+3 < len(tokens) && tokens[pos+3].kind == luaTokPunct {
+		switch tokens[pos+3].text {
+		case ".", ":", "(", "[", "{":
+			return false
+		}
+	}
+	return true
+}
+
+// matchRegexCompileRef checks if tokens[pos:] references marasi.regex.compile /
+// marasi.regex:compile / <regexAlias>.compile / <regexAlias>:compile.
+// When requireCall is true, the reference must be immediately invoked.
+func matchRegexCompileRef(tokens []luaToken, pos int, regexAliases map[string]bool, requireCall bool) bool {
+	afterIdx := -1
+	if pos+4 < len(tokens) &&
+		isStandaloneLuaIdent(tokens, pos) && tokens[pos].text == "marasi" &&
+		tokens[pos+1].kind == luaTokPunct && tokens[pos+1].text == "." &&
+		tokens[pos+2].kind == luaTokIdent && tokens[pos+2].text == "regex" &&
+		tokens[pos+3].kind == luaTokPunct && (tokens[pos+3].text == ":" || tokens[pos+3].text == ".") &&
+		tokens[pos+4].kind == luaTokIdent && tokens[pos+4].text == "compile" {
+		afterIdx = pos + 5
+	} else if pos+2 < len(tokens) &&
+		isStandaloneLuaIdent(tokens, pos) && regexAliases[tokens[pos].text] &&
+		tokens[pos+1].kind == luaTokPunct && (tokens[pos+1].text == ":" || tokens[pos+1].text == ".") &&
+		tokens[pos+2].kind == luaTokIdent && tokens[pos+2].text == "compile" {
+		afterIdx = pos + 3
+	}
+	if afterIdx < 0 {
+		return false
+	}
+	isCall := afterIdx < len(tokens) && (tokens[afterIdx].kind == luaTokString ||
+		(tokens[afterIdx].kind == luaTokPunct && (tokens[afterIdx].text == "(" || tokens[afterIdx].text == "{")))
+	if requireCall {
+		return isCall
+	}
+	return !isCall
+}
+
+func matchRegexCompileCall(tokens []luaToken, pos int, regexAliases, regexCompileAliases map[string]bool) bool {
+	if matchRegexCompileRef(tokens, pos, regexAliases, true) {
+		return true
+	}
+	if pos+1 < len(tokens) &&
+		isStandaloneLuaIdent(tokens, pos) && regexCompileAliases[tokens[pos].text] &&
+		(tokens[pos+1].kind == luaTokString || (tokens[pos+1].kind == luaTokPunct && (tokens[pos+1].text == "(" || tokens[pos+1].text == "{"))) {
+		return true
+	}
+	return false
+}
+
+func findMatchingParen(tokens []luaToken, openIdx int) int {
+	if openIdx < 0 || openIdx >= len(tokens) || tokens[openIdx].kind != luaTokPunct || tokens[openIdx].text != "(" {
+		return -1
+	}
+	depth := 0
+	for i := openIdx; i < len(tokens); i++ {
+		if tokens[i].kind != luaTokPunct {
+			continue
+		}
+		switch tokens[i].text {
+		case "(":
+			depth++
+		case ")":
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func pcallReturnsCompiledRegex(inner []luaToken, regexAliases, regexCompileAliases map[string]bool) bool {
+	if len(inner) == 0 {
+		return false
+	}
+	// Direct function argument: pcall(marasi.regex.compile, marasi.regex, pat)
+	// or pcall(R.compile, R, pat) or pcall(compileFn, marasi.regex, pat).
+	if matchRegexCompileRef(inner, 0, regexAliases, false) {
+		return true
+	}
+	if isStandaloneLuaIdent(inner, 0) && regexCompileAliases[inner[0].text] {
+		return true
+	}
+	// Anonymous function wrapper: pcall(function() ... return marasi.regex:compile(pat) end)
+	if inner[0].kind == luaTokIdent && inner[0].text == "function" {
+		for i := 1; i+1 < len(inner); i++ {
+			if inner[i].kind == luaTokIdent && inner[i].text == "return" {
+				if matchRegexCompileCall(inner, i+1, regexAliases, regexCompileAliases) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func tokenizeLua(src string) []luaToken {
