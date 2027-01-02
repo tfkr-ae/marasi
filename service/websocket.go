@@ -383,6 +383,11 @@ func addWebSocketRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 			writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "bad_request"})
 			return
 		}
+		direction := r.URL.Query().Get("direction")
+		if direction != "" && direction != "client" && direction != "server" {
+			writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "bad_request"})
+			return
+		}
 		if proxy.WebSocketRepo == nil {
 			writeJSON(w, r, http.StatusNotFound, map[string]string{"error": "not_found"})
 			return
@@ -394,6 +399,7 @@ func addWebSocketRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifec
 		}
 		page, err := proxy.WebSocketRepo.QueryMessagesContext(r.Context(), id, domain.WebSocketMessageQuery{
 			Text:          r.URL.Query().Get("q"),
+			Direction:     direction,
 			Cursor:        cursor,
 			Limit:         limit,
 			PayloadPrefix: payloadPrefix,

@@ -53,6 +53,16 @@ func registerMarasiLibrary(extension *Runtime, proxy ProxyService) {
 			lua.SetMetaTableNamed(l, "traffic")
 			return 1
 		}},
+		{Name: "websocket", Signature: "() -> websocket", Summary: "Returns the Routes-VM-only handle for reading stored WebSocket connections and messages.", VM: VMRoutes, Effect: EffectPure, Function: func(l *lua.State) int {
+			l.PushUserData(&webSocketHandle{proxy: proxy})
+			lua.SetMetaTableNamed(l, "websocket")
+			return 1
+		}},
+		{Name: "streams", Signature: "() -> streams", Summary: "Returns the Routes-VM-only handle for reading stored stream messages of streamed pairs.", VM: VMRoutes, Effect: EffectPure, Function: func(l *lua.State) int {
+			l.PushUserData(&streamsHandle{proxy: proxy})
+			lua.SetMetaTableNamed(l, "streams")
+			return 1
+		}},
 		{Name: "logbook", Signature: "() -> logbook", Summary: "Returns the Routes-VM-only handle for reading and managing test cases and findings.", VM: VMRoutes, Effect: EffectPure, Function: func(l *lua.State) int {
 			l.PushUserData(&logbookHandle{proxy: proxy})
 			lua.SetMetaTableNamed(l, "logbook")

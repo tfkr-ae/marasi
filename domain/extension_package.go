@@ -105,7 +105,7 @@ var extensionPermissionCatalog = []ExtensionPermissionInfo{
 	{
 		Key:                 PermissionTrafficRead,
 		Category:            "traffic",
-		Description:         "Read stored request/response pairs, metadata, and notes in the open project.",
+		Description:         "Read stored request/response pairs, metadata, notes, WebSocket connections/messages, and stream messages in the open project.",
 		ExfiltrationWarning: false,
 	},
 	{

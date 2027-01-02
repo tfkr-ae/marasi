@@ -444,6 +444,14 @@ func TestMCPRigAPI(t *testing.T) {
 		if wp.Name != "waypoints" || wp.Kind != "type" || len(wp.Entries) != 7 {
 			t.Fatalf("\nwanted:\nwaypoints type with 7 methods\ngot:\n%+v", wp)
 		}
+		ws := mcpCall[rigAPIResult](t, client, "rig_api", map[string]any{"name": "websocket"}).Entry
+		if ws.Name != "websocket" || ws.Kind != "type" || len(ws.Entries) != 5 {
+			t.Fatalf("\nwanted:\nwebsocket type with 5 methods\ngot:\n%+v", ws)
+		}
+		st := mcpCall[rigAPIResult](t, client, "rig_api", map[string]any{"name": "streams"}).Entry
+		if st.Name != "streams" || st.Kind != "type" || len(st.Entries) != 2 {
+			t.Fatalf("\nwanted:\nstreams type with 2 methods\ngot:\n%+v", st)
+		}
 		badge := mcpCall[rigAPIResult](t, client, "rig_api", map[string]any{"name": "badge"}).Entry
 		if badge.Name != "badge" || badge.Kind != "event" || !strings.Contains(badge.Signature, "count?: integer") {
 			t.Fatalf("\nwanted:\nbadge reserved event entry\ngot:\n%+v", badge)

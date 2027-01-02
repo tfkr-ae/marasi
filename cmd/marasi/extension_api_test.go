@@ -29,6 +29,8 @@ func TestExtensionAPICommand(t *testing.T) {
 			"secrets",
 			"settings",
 			"traffic",
+			"websocket",
+			"streams",
 			"logbook",
 			"launchpad",
 			"RequestBuilder",

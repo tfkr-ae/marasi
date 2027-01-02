@@ -265,6 +265,17 @@ func TestProjectAPIContractAnnotations(t *testing.T) {
 			"set_note":      {vm: VMRoutes, perm: domain.PermissionTrafficWrite, effect: EffectWrite},
 			"set_highlight": {vm: VMRoutes, perm: domain.PermissionTrafficWrite, effect: EffectWrite},
 		},
+		"websocket": {
+			"list":           {vm: VMRoutes, perm: domain.PermissionTrafficRead, effect: EffectRead},
+			"get":            {vm: VMRoutes, perm: domain.PermissionTrafficRead, effect: EffectRead},
+			"get_by_request": {vm: VMRoutes, perm: domain.PermissionTrafficRead, effect: EffectRead},
+			"messages":       {vm: VMRoutes, perm: domain.PermissionTrafficRead, effect: EffectRead},
+			"message":        {vm: VMRoutes, perm: domain.PermissionTrafficRead, effect: EffectRead},
+		},
+		"streams": {
+			"messages": {vm: VMRoutes, perm: domain.PermissionTrafficRead, effect: EffectRead},
+			"message":  {vm: VMRoutes, perm: domain.PermissionTrafficRead, effect: EffectRead},
+		},
 		"logbook": {
 			"list_test_cases":           {vm: VMRoutes, perm: domain.PermissionLogbookRead, effect: EffectRead},
 			"get_test_case":             {vm: VMRoutes, perm: domain.PermissionLogbookRead, effect: EffectRead},
