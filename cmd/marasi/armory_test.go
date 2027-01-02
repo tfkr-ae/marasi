@@ -60,7 +60,9 @@ func TestArmoryCommands(t *testing.T) {
 		{name: "project run list by status", args: []string{"armory", "run", "list", "--status", "in_progress", "--status", "draft,failed"}, response: `{"items":[]}` + "\n", method: http.MethodGet, path: "/armory/run", query: "status=in_progress&status=draft%2Cfailed"},
 		{name: "run get", args: []string{"armory", "run", "get", runID}, response: run, method: http.MethodGet, path: "/armory/run/" + runID, wantStdout: armoryRunHuman(runID, templateID)},
 		{name: "run create", args: []string{"armory", "run", "create", "--template", templateID, "--attack-type", "tandem", "--wordlist", "users", "--wordlist", "passwords", "--http", "--max-concurrent", "4"}, response: run, method: http.MethodPost, path: "/armory/run", body: `{"template_id":"` + templateID + `","attack_type":"tandem","wordlists":["users","passwords"],"use_https":false,"max_concurrent":4}`, wantStderr: "armory run " + runID + " created successfully\n"},
+		{name: "run create per-position harpoon", args: []string{"armory", "run", "create", "--template", templateID, "--attack-type", "harpoon", "--wordlist", "users", "--wordlist", "passwords", "--http"}, response: run, method: http.MethodPost, path: "/armory/run", body: `{"template_id":"` + templateID + `","attack_type":"harpoon","wordlists":["users","passwords"],"use_https":false}`, wantStderr: "armory run " + runID + " created successfully\n"},
 		{name: "run validate", args: []string{"armory", "run", "validate", "--raw-file", rawFile, "--attack-type", "harpoon"}, response: "{\"status\":\"ok\"}\n", method: http.MethodPost, path: "/armory/run/validate", body: `{"raw_template":"GET /@@ HTTP/1.1\r\nHost: example.com\r\n\r\n","attack_type":"harpoon","wordlists":[]}`, wantStdout: "status: ok\n"},
+		{name: "run validate per-position harpoon", args: []string{"armory", "run", "validate", "--raw-file", rawFile, "--attack-type", "harpoon", "--wordlist", "users", "--wordlist", "passwords"}, response: "{\"status\":\"ok\"}\n", method: http.MethodPost, path: "/armory/run/validate", body: `{"raw_template":"GET /@@ HTTP/1.1\r\nHost: example.com\r\n\r\n","attack_type":"harpoon","wordlists":["users","passwords"]}`, wantStdout: "status: ok\n"},
 		{name: "run validate with grpc framing", args: []string{"armory", "run", "validate", "--raw-file", rawFile, "--framing", "grpc", "--attack-type", "harpoon"}, response: "{\"status\":\"ok\"}\n", method: http.MethodPost, path: "/armory/run/validate", body: `{"raw_template":"GET /@@ HTTP/1.1\r\nHost: example.com\r\n\r\n","framing":"grpc","attack_type":"harpoon","wordlists":[]}`, wantStdout: "status: ok\n"},
 		{name: "run validate with grpc-web framing", args: []string{"armory", "run", "validate", "--raw-file", rawFile, "--framing", "grpc-web", "--attack-type", "harpoon"}, response: "{\"status\":\"ok\"}\n", method: http.MethodPost, path: "/armory/run/validate", body: `{"raw_template":"GET /@@ HTTP/1.1\r\nHost: example.com\r\n\r\n","framing":"grpc-web","attack_type":"harpoon","wordlists":[]}`, wantStdout: "status: ok\n"},
 		{name: "run validate with connect framing", args: []string{"armory", "run", "validate", "--raw-file", rawFile, "--framing", "connect", "--attack-type", "harpoon"}, response: "{\"status\":\"ok\"}\n", method: http.MethodPost, path: "/armory/run/validate", body: `{"raw_template":"GET /@@ HTTP/1.1\r\nHost: example.com\r\n\r\n","framing":"connect","attack_type":"harpoon","wordlists":[]}`, wantStdout: "status: ok\n"},
@@ -183,14 +185,23 @@ func TestArmoryCommandOptions(t *testing.T) {
 		}
 	})
 
+	t.Run("should mention harpoon per-position wordlists in run create and validate help", func(t *testing.T) {
+		for _, args := range [][]string{{"armory", "run", "create", "--help"}, {"armory", "run", "validate", "--help"}} {
+			stdout, _, err := runMarasi(binary, args...)
+			if err != nil || !strings.Contains(stdout, "harpoon accepts one shared wordlist or one per position") {
+				t.Fatalf("\nwanted:\nhelp mentioning harpoon per-position wordlists for %v\ngot:\n%q, error %v", args, stdout, err)
+			}
+		}
+	})
+
 	t.Run("should print why an Armory run was refused", func(t *testing.T) {
 		configDir := serviceConfigDir(t)
-		startCannedControlAPI(t, configDir, "work", http.StatusBadRequest, `{"error":"invalid_armory_request","message":"harpoon requires exactly one wordlist"}`)
+		startCannedControlAPI(t, configDir, "work", http.StatusBadRequest, `{"error":"invalid_armory_request","message":"harpoon requires either one wordlist or one wordlist per template position"}`)
 		stdout, stderr, err := executeRoot(t, "--config-dir", configDir, "--instance", "work", "armory", "run", "create", "--template", "01937d13-9632-75b1-9e73-c5129b06fa8c", "--attack-type", "harpoon", "--wordlist", "a.txt", "--wordlist", "b.txt")
 		if err == nil || stdout != "" {
 			t.Fatalf("\nwanted:\nan error and no stdout\ngot:\nerror %v, stdout %q", err, stdout)
 		}
-		want := "creating Armory run: invalid_armory_request: harpoon requires exactly one wordlist"
+		want := "creating Armory run: invalid_armory_request: harpoon requires either one wordlist or one wordlist per template position"
 		if !strings.Contains(stderr, want) {
 			t.Fatalf("\nwanted stderr containing:\n%s\ngot:\n%s", want, stderr)
 		}
@@ -385,6 +396,32 @@ func TestArmoryCommandLifecycle(t *testing.T) {
 		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "armory", "run", "validate", "--raw-file", rawFile, "--framing", "grpc", "--attack-type", "harpoon", "--wordlist", "users.txt", "--http")
 		if err == nil || stdout != "" || !strings.Contains(stderr, "invalid_armory_request") {
 			t.Fatalf("\nwanted:\nrefusal for mismatched content type with --framing grpc\ngot:\nstdout %q, stderr %q, error %v", stdout, stderr, err)
+		}
+	})
+
+	t.Run("should validate and create a per-position harpoon run against a two-position template", func(t *testing.T) {
+		if err := os.WriteFile(filepath.Join(configDir, "wordlists", "roles.txt"), []byte("admin\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		twoPosFile := filepath.Join(t.TempDir(), "twopos.raw")
+		twoPosRaw := "GET /@@user@@?role=@@member@@ HTTP/1.1\r\nHost: " + strings.TrimPrefix(target.URL, "http://") + "\r\n\r\n"
+		if err := os.WriteFile(twoPosFile, []byte(twoPosRaw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		stdout, stderr, err := runMarasi(binary, "--config-dir", configDir, "--instance", "work", "armory", "run", "validate", "--raw-file", twoPosFile, "--attack-type", "harpoon", "--wordlist", "users.txt", "--wordlist", "roles.txt", "--http")
+		if err != nil || !strings.Contains(stdout, "status: ok") {
+			t.Fatalf("\nwanted:\nstatus ok for per-position harpoon\ngot:\nstdout %q, stderr %q, error %v", stdout, stderr, err)
+		}
+
+		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "armory", "run", "validate", "--raw-file", twoPosFile, "--attack-type", "harpoon", "--wordlist", "users.txt", "--wordlist", "", "--http")
+		if err == nil || stdout != "" || !strings.Contains(stderr, "wordlist name must not be empty") {
+			t.Fatalf("\nwanted:\nempty wordlist name refusal\ngot:\nstdout %q, stderr %q, error %v", stdout, stderr, err)
+		}
+
+		stdout, stderr, err = runMarasi(binary, "--config-dir", configDir, "--instance", "work", "armory", "run", "validate", "--raw-file", twoPosFile, "--attack-type", "harpoon", "--wordlist", "users.txt", "--wordlist", "roles.txt", "--wordlist", "extra.txt", "--http")
+		if err == nil || stdout != "" || !strings.Contains(stderr, "harpoon requires either one wordlist or one wordlist per template position") {
+			t.Fatalf("\nwanted:\ncount mismatch refusal\ngot:\nstdout %q, stderr %q, error %v", stdout, stderr, err)
 		}
 	})
 }

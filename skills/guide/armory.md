@@ -4,6 +4,7 @@ A template is a raw request with payload positions. A run sends one request for 
 
 1. Make the template from a captured pair with `armory_template_create_from_pair`, mark the positions in `raw_template`, and save it with `armory_template_update`.
 2. Choose wordlists from `wordlist_list`, and look inside with `wordlist_preview`. Multiply their sizes for `maelstrom`: it sends every combination.
+<!-- shared: armory-harpoon -->
 3. Check it with `armory_run_validate`, then create the run. Neither sends anything.
 4. Call `armory_run_scope` on the run: payloads in the host or path can take it out of scope, and Marasi sends those requests all the same. When `scope_enabled` is true and either `out_of_scope.count` is above 0 or `complete` is false, tell the user and start only if they agree.
 5. Call `events_cursor`, then `armory_run_start`. **This sends traffic to the target**, so do it only when the user asked for the attack.

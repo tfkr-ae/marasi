@@ -83,18 +83,25 @@ func TestManager_ForEachHead(t *testing.T) {
 				t.Fatalf("\nwanted:\n%v\ngot:\n%v", test.want, heads.positions)
 			}
 		})
-		for attack, wordlists := range map[domain.ArmoryAttackType][]string{
-			domain.ArmoryAttackHarpoon: {"a"}, domain.ArmoryAttackBroadside: {"a"},
-			domain.ArmoryAttackTandem: {"a", "b", "c"}, domain.ArmoryAttackMaelstrom: {"a", "b", "c"},
+		for _, attackCase := range []struct {
+			name      string
+			attack    domain.ArmoryAttackType
+			wordlists []string
+		}{
+			{"harpoon", domain.ArmoryAttackHarpoon, []string{"a"}},
+			{"per-position harpoon", domain.ArmoryAttackHarpoon, []string{"a", "b", "c"}},
+			{"broadside", domain.ArmoryAttackBroadside, []string{"a"}},
+			{"tandem", domain.ArmoryAttackTandem, []string{"a", "b", "c"}},
+			{"maelstrom", domain.ArmoryAttackMaelstrom, []string{"a", "b", "c"}},
 		} {
-			t.Run("should give the URLs a "+string(attack)+" run sends with "+name, func(t *testing.T) {
+			t.Run("should give the URLs a "+attackCase.name+" run sends with "+name, func(t *testing.T) {
 				manager := &Manager{wordlists: &testAttackWordlistProvider{entriesByName: entries}}
 				tmpl, err := parseFramedTemplate(test.raw, stream.FramingNone)
 				if err != nil {
 					t.Fatal(err)
 				}
 				want := map[string]bool{}
-				if err := manager.forEachPayloads(context.Background(), attack, tmpl.allPositions(), wordlists, func(payloads map[int]string) error {
+				if err := manager.forEachPayloads(context.Background(), attackCase.attack, tmpl.allPositions(), attackCase.wordlists, func(payloads map[int]string) error {
 					raw, err := tmpl.render(payloads)
 					want[originLines(raw)] = true
 					return err
@@ -102,7 +109,7 @@ func TestManager_ForEachHead(t *testing.T) {
 					t.Fatal(err)
 				}
 				got := map[string]bool{}
-				if err := manager.ForEachHead(context.Background(), headsRun(test.raw, attack, wordlists...), func(head string) error {
+				if err := manager.ForEachHead(context.Background(), headsRun(test.raw, attackCase.attack, attackCase.wordlists...), func(head string) error {
 					got[originLines(head)] = true
 					return nil
 				}); err != nil {
@@ -136,6 +143,42 @@ func TestManager_ForEachHead(t *testing.T) {
 		})
 		if err != nil || count != 2 {
 			t.Fatalf("\nwanted:\n2 heads\ngot:\n%d, error %v", count, err)
+		}
+	})
+
+	t.Run("should map each URL-affecting position to its own wordlist in per-position harpoon", func(t *testing.T) {
+		provider := &testAttackWordlistProvider{
+			entriesByName: map[string][]string{
+				"paths": {"p1", "p2"},
+				"hosts": {"h1.test"},
+			},
+			openErrByName: map[string]error{
+				"queries": errors.New("should not open non-URL wordlist"),
+			},
+		}
+		var got []string
+		err := (&Manager{wordlists: provider}).ForEachHead(
+			context.Background(),
+			headsRun("GET /@@base@@?q=@@val@@ HTTP/1.1\r\nHost: @@origin.test@@\r\n\r\n", domain.ArmoryAttackHarpoon, "paths", "queries", "hosts"),
+			func(head string) error {
+				got = append(got, originLines(head))
+				return nil
+			},
+		)
+		if err != nil {
+			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
+		}
+		want := []string{
+			"GET /base\nHost: origin.test",
+			"GET /p1\nHost: origin.test",
+			"GET /p2\nHost: origin.test",
+			"GET /base\nHost: h1.test",
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("\nwanted:\n%v\ngot:\n%v", want, got)
+		}
+		if !slices.Equal(provider.opened, []string{"paths", "hosts"}) {
+			t.Fatalf("\nwanted opened:\n[paths hosts]\ngot:\n%v", provider.opened)
 		}
 	})
 

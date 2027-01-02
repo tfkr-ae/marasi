@@ -170,8 +170,42 @@ func TestMCPArmoryRunTools(t *testing.T) {
 			t.Fatalf("\nwanted:\nbroken grpc message refused at line 6\ngot:\n%s", message)
 		}
 		valid["wordlists"] = []string{}
-		if message := client.refuse(t, "armory_run_validate", valid, "invalid_armory_request"); !strings.Contains(message, "exactly one wordlist") {
+		if message := client.refuse(t, "armory_run_validate", valid, "invalid_armory_request"); !strings.Contains(message, "either one wordlist or one wordlist per template position") {
 			t.Fatalf("\nwanted:\nthe number of wordlists refused\ngot:\n%s", message)
+		}
+		valid["wordlists"] = []string{""}
+		if message := client.refuse(t, "armory_run_validate", valid, "invalid_armory_request"); !strings.Contains(message, "wordlist name must not be empty") {
+			t.Fatalf("\nwanted:\nempty wordlist name refused\ngot:\n%s", message)
+		}
+	})
+
+	t.Run("should validate, scope-check, and run per-position harpoon", func(t *testing.T) {
+		twoPosRaw := "GET /perpos/@@base@@?w=@@init@@ HTTP/1.1\r\nHost: " + host + "\r\n\r\n"
+		if got := mcpCall[armoryRunValidation](t, client, "armory_run_validate", map[string]any{
+			"raw_template": twoPosRaw, "attack_type": "harpoon", "wordlists": []string{"ids.txt", "words.txt"}, "use_https": false,
+		}); got.Status != "ok" || !got.Scope.Complete || got.Scope.CheckedURLs != 4 {
+			t.Fatalf("\nwanted:\nok with 4 checked URLs (fallback + 3 ids)\ngot:\n%+v", got)
+		}
+		template := mcpCall[armoryTemplate](t, client, "armory_template_create", map[string]any{"name": "perpos", "raw_template": twoPosRaw, "project_token": token})
+		run := mcpCall[armoryRun](t, client, "armory_run_create", map[string]any{
+			"template_id": template.ID, "attack_type": "harpoon", "wordlists": []string{"ids.txt", "words.txt"}, "use_https": false, "max_concurrent": 1, "project_token": token,
+		})
+		if scoped := mcpCall[armoryRunScope](t, client, "armory_run_scope", map[string]any{"id": run.ID}); !scoped.Complete || scoped.CheckedURLs != 4 {
+			t.Fatalf("\nwanted:\n4 checked URLs\ngot:\n%+v", scoped)
+		}
+		client.call(t, "armory_run_start", map[string]any{"id": run.ID, "project_token": token})
+		waitForMCPRun(t, client, run.ID, domain.ArmoryRunCompleted, 6)
+		page := mcpCall[trafficList](t, client, "armory_run_traffic", map[string]any{"id": run.ID, "limit": 10})
+		gotPaths := make([]string, len(page.Items))
+		for i, item := range page.Items {
+			gotPaths[i] = item.Path
+		}
+		wantPaths := []string{
+			"/perpos/1?w=init", "/perpos/abc?w=init", "/perpos/3?w=init",
+			"/perpos/base?w=one", "/perpos/base?w=two", "/perpos/base?w=three",
+		}
+		if !slices.Equal(gotPaths, wantPaths) {
+			t.Fatalf("\nwanted paths:\n%v\ngot:\n%v", wantPaths, gotPaths)
 		}
 	})
 
@@ -345,5 +379,31 @@ func TestMCPArmoryDescriptions(t *testing.T) {
 			return
 		}
 		t.Fatal("\nwanted:\narmory_template_create declared\ngot:\nno such tool")
+	})
+
+	t.Run("should describe harpoon one-or-per-position wordlists in run tool schemas", func(t *testing.T) {
+		tools, err := builtMCPTools()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"armory_run_create", "armory_run_validate"} {
+			var found bool
+			for _, tool := range tools {
+				if tool.name != name {
+					continue
+				}
+				found = true
+				schema, err := json.Marshal(tool.input)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(string(schema), "one shared wordlist or one per payload position") {
+					t.Fatalf("\nwanted:\n%s schema mentioning harpoon per-position wordlists\ngot:\n%s", name, schema)
+				}
+			}
+			if !found {
+				t.Fatalf("\nwanted:\n%s declared\ngot:\nno such tool", name)
+			}
+		}
 	})
 }

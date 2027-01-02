@@ -44,16 +44,17 @@ func (manager *Manager) produceAttack(execution *execution, tmpl *armoryTemplate
 
 // forEachPayloads calls use with the payloads of each request an attack on
 // positions makes, in the order a run sends them, and stops at the first
-// error. Harpoon and broadside take one wordlist, tandem and maelstrom one
-// for each position. use must not keep the map. Both a run and the check of
-// its URLs (ForEachHead) go through here, so they agree on what is sent.
+// error. Harpoon takes one shared wordlist or one for each position, broadside
+// takes one wordlist, and tandem and maelstrom take one for each position. use
+// must not keep the map. Both a run and the check of its URLs (ForEachHead) go
+// through here, so they agree on what is sent.
 func (manager *Manager) forEachPayloads(ctx context.Context, attack domain.ArmoryAttackType, positions []int, wordlistNames []string, use func(payloads map[int]string) error) error {
 	if len(wordlistNames) == 0 {
 		return fmt.Errorf("%s requires at least one wordlist", attack)
 	}
 	switch attack {
 	case domain.ArmoryAttackHarpoon:
-		return manager.forEachHarpoon(positions, wordlistNames[0], use)
+		return manager.forEachHarpoon(positions, wordlistNames, use)
 	case domain.ArmoryAttackBroadside:
 		return manager.forEachBroadside(positions, wordlistNames[0], use)
 	case domain.ArmoryAttackTandem:
@@ -65,9 +66,17 @@ func (manager *Manager) forEachPayloads(ctx context.Context, attack domain.Armor
 	}
 }
 
-// forEachHarpoon targets each position in turn.
-func (manager *Manager) forEachHarpoon(positions []int, wordlistName string, use func(map[int]string) error) error {
-	for _, position := range positions {
+// forEachHarpoon targets each position in turn, using either one shared
+// wordlist for every position or one wordlist per position.
+func (manager *Manager) forEachHarpoon(positions []int, wordlistNames []string, use func(map[int]string) error) error {
+	if len(wordlistNames) != 1 && len(wordlistNames) != len(positions) {
+		return errors.New("harpoon requires either one wordlist or one wordlist per template position")
+	}
+	for index, position := range positions {
+		wordlistName := wordlistNames[0]
+		if len(wordlistNames) > 1 {
+			wordlistName = wordlistNames[index]
+		}
 		if err := manager.forEachPayload(wordlistName, func(payload string) error {
 			return use(map[int]string{position: payload})
 		}); err != nil {

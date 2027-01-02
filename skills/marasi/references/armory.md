@@ -42,6 +42,10 @@ Saving refuses a template whose content type does not name its framing, a positi
 
 Validate before creating (pass `--framing` for a message-form body), and create before starting: creating does not send anything.
 
+<!-- shared: armory-harpoon -->
+`harpoon` accepts either one shared wordlist for every payload position or one non-empty wordlist per position in order, testing each position in turn with its assigned wordlist while the others keep their fallback.
+<!-- /shared -->
+
 Before you start, run `run scope <run-id>` and read `out_of_scope` and `complete`. Scope never holds a run back, and `run start` warns but sends anyway. When `scope_enabled` is true and either URLs are out of scope or `complete` is false, tell the user and start only if they agree.
 
 - A payload that leaves a message unable to encode is not sent: it is a failed attempt, listed by `run failed-attempts <run-id>`, and the run goes on. Failed attempts are not pairs, so `run traffic` never shows them.

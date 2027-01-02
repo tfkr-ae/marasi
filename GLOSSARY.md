@@ -291,7 +291,7 @@ The body of an Armory template or a launch that names a message framing (gRPC, g
 _Avoid_: joined request (the bytes that went to the origin, not an editable template), stream template, protobuf template
 
 **Attack type**:
-The strategy that maps wordlists onto payload positions for an Armory run. One of harpoon, broadside, tandem, or maelstrom.
+The strategy that maps wordlists onto payload positions for an Armory run: `harpoon`, `broadside`, `tandem`, or `maelstrom`. `harpoon` tests each position in turn using either one shared wordlist or one wordlist per position while other positions keep their fallback; `broadside` applies one shared wordlist to every position at once; `tandem` and `maelstrom` take one wordlist per position.
 _Avoid_: sniper, battering ram, pitchfork, cluster bomb
 
 **Armory run**:

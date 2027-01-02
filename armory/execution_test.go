@@ -200,19 +200,71 @@ func TestNewExecution(t *testing.T) {
 		}
 	})
 
-	t.Run("should require one wordlist for harpoon and broadside", func(t *testing.T) {
-		for _, attackType := range []domain.ArmoryAttackType{domain.ArmoryAttackHarpoon, domain.ArmoryAttackBroadside} {
-			t.Run(string(attackType), func(t *testing.T) {
-				run := newTestArmoryRun(t)
-				run.AttackType = attackType
-				run.Wordlists = nil
+	t.Run("should require one wordlist for broadside", func(t *testing.T) {
+		for _, wordlists := range [][]string{nil, {}, {"a.txt", "b.txt"}} {
+			run := newTestArmoryRun(t)
+			run.AttackType = domain.ArmoryAttackBroadside
+			run.Wordlists = wordlists
 
-				_, err := newExecution(run, &armoryTemplate{positionCount: 2})
+			_, err := newExecution(run, &armoryTemplate{positionCount: 2})
+			if err == nil {
+				t.Fatal("\nwanted:\nerror\ngot:\nnil")
+			}
+			if !strings.Contains(err.Error(), "broadside requires exactly one wordlist") {
+				t.Fatalf("\nwanted:\nerror containing 'broadside requires exactly one wordlist'\ngot:\n%v", err)
+			}
+		}
+	})
+
+	t.Run("should require one wordlist or one per position for harpoon", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			positions int
+			wordlists []string
+		}{
+			{"none", 2, nil},
+			{"empty slice", 2, []string{}},
+			{"too many for one position", 1, []string{"a.txt", "b.txt"}},
+			{"between one and position count", 3, []string{"a.txt", "b.txt"}},
+			{"more than position count", 2, []string{"a.txt", "b.txt", "c.txt"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				run := newTestArmoryRun(t)
+				run.AttackType = domain.ArmoryAttackHarpoon
+				run.Wordlists = tc.wordlists
+
+				_, err := newExecution(run, &armoryTemplate{positionCount: tc.positions})
 				if err == nil {
 					t.Fatal("\nwanted:\nerror\ngot:\nnil")
 				}
-				if !strings.Contains(err.Error(), "requires exactly one wordlist") {
-					t.Fatalf("\nwanted:\nerror containing 'requires exactly one wordlist'\ngot:\n%v", err)
+				if !strings.Contains(err.Error(), "harpoon requires either one wordlist or one wordlist per template position") {
+					t.Fatalf("\nwanted:\nerror containing 'harpoon requires either one wordlist or one wordlist per template position'\ngot:\n%v", err)
+				}
+			})
+		}
+	})
+
+	t.Run("should reject empty wordlist names for every attack type", func(t *testing.T) {
+		for _, tc := range []struct {
+			attack    domain.ArmoryAttackType
+			positions int
+			wordlists []string
+		}{
+			{domain.ArmoryAttackHarpoon, 2, []string{""}},
+			{domain.ArmoryAttackHarpoon, 2, []string{"   "}},
+			{domain.ArmoryAttackHarpoon, 2, []string{"users.txt", ""}},
+			{domain.ArmoryAttackBroadside, 2, []string{""}},
+			{domain.ArmoryAttackTandem, 2, []string{"users.txt", " \t "}},
+			{domain.ArmoryAttackMaelstrom, 2, []string{"", "roles.txt"}},
+		} {
+			t.Run(string(tc.attack), func(t *testing.T) {
+				run := newTestArmoryRun(t)
+				run.AttackType = tc.attack
+				run.Wordlists = tc.wordlists
+
+				_, err := newExecution(run, &armoryTemplate{positionCount: tc.positions})
+				if err == nil || !strings.Contains(err.Error(), "wordlist name must not be empty") {
+					t.Fatalf("\nwanted:\nempty wordlist name error\ngot:\n%v", err)
 				}
 			})
 		}
@@ -258,6 +310,15 @@ func TestManager_ValidateRun(t *testing.T) {
 		}
 	})
 
+	t.Run("should accept harpoon with one wordlist per payload position", func(t *testing.T) {
+		run := newTestArmoryRun(t)
+		run.TemplateSnapshot = "GET /users/@@alice@@?role=@@member@@ HTTP/1.1\r\nHost: example.com\r\n\r\n"
+		run.Wordlists = []string{"users.txt", "roles.txt"}
+		if err := manager.ValidateRun(run); err != nil {
+			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
+		}
+	})
+
 	tests := []struct {
 		name string
 		edit func(*domain.ArmoryRun)
@@ -271,7 +332,20 @@ func TestManager_ValidateRun(t *testing.T) {
 		{
 			name: "wrong wordlist count",
 			edit: func(run *domain.ArmoryRun) { run.Wordlists = nil },
-			want: "requires exactly one wordlist",
+			want: "harpoon requires either one wordlist or one wordlist per template position",
+		},
+		{
+			name: "too many wordlists for harpoon",
+			edit: func(run *domain.ArmoryRun) { run.Wordlists = []string{"a.txt", "b.txt"} },
+			want: "harpoon requires either one wordlist or one wordlist per template position",
+		},
+		{
+			name: "empty wordlist name for harpoon",
+			edit: func(run *domain.ArmoryRun) {
+				run.TemplateSnapshot = "GET /users/@@alice@@?role=@@member@@ HTTP/1.1\r\nHost: example.com\r\n\r\n"
+				run.Wordlists = []string{"users.txt", ""}
+			},
+			want: "wordlist name must not be empty",
 		},
 		{
 			name: "invalid HTTP request",
@@ -345,6 +419,49 @@ func TestManager_StartRun(t *testing.T) {
 		}
 		if len(manager.ActiveRunIDs()) != 0 {
 			t.Fatalf("\nwanted:\n0 active runs\ngot:\n%d", len(manager.ActiveRunIDs()))
+		}
+	})
+
+	t.Run("should execute and complete a per-position harpoon run", func(t *testing.T) {
+		run := newTestArmoryRun(t)
+		run.TemplateSnapshot = "GET /users/@@alice@@?role=@@member@@ HTTP/1.1\r\nHost: example.com\r\n\r\n"
+		run.Wordlists = []string{"users.txt", "roles.txt"}
+		updates := make(chan domain.ArmoryRun, 2)
+		repository := &testExecutionRepository{run: run, updates: updates}
+		provider := &testAttackWordlistProvider{
+			entriesByName: map[string][]string{
+				"users.txt": {"bob", "carol"},
+				"roles.txt": {"admin"},
+			},
+		}
+		sent := make(chan testSentRequest, 3)
+		manager := &Manager{
+			repository: repository,
+			wordlists:  provider,
+			sendFunc: func(ctx context.Context, raw string, runID uuid.UUID, useHTTPS bool) error {
+				sent <- testSentRequest{raw: raw, runID: runID, useHTTPS: useHTTPS}
+				return nil
+			},
+			activeRuns: make(map[uuid.UUID]*execution),
+		}
+
+		if err := manager.StartRun(run.ID); err != nil {
+			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
+		}
+		waitForRunUpdate(t, updates)
+		completed := waitForRunUpdate(t, updates)
+		if completed.Status != domain.ArmoryRunCompleted {
+			t.Fatalf("\nwanted:\n%s\ngot:\n%s", domain.ArmoryRunCompleted, completed.Status)
+		}
+
+		got := []testSentRequest{<-sent, <-sent, <-sent}
+		want := []testSentRequest{
+			{raw: "GET /users/bob?role=member HTTP/1.1\r\nHost: example.com\r\n\r\n", runID: run.ID, useHTTPS: true},
+			{raw: "GET /users/carol?role=member HTTP/1.1\r\nHost: example.com\r\n\r\n", runID: run.ID, useHTTPS: true},
+			{raw: "GET /users/alice?role=admin HTTP/1.1\r\nHost: example.com\r\n\r\n", runID: run.ID, useHTTPS: true},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("\nwanted:\n%v\ngot:\n%v", want, got)
 		}
 	})
 

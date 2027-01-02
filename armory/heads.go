@@ -75,6 +75,12 @@ func (manager *Manager) ForEachHead(ctx context.Context, run *domain.ArmoryRun, 
 				return err
 			}
 		}
+		if len(run.Wordlists) > 1 {
+			wordlists = make([]string, len(positions))
+			for index, position := range positions {
+				wordlists[index] = run.Wordlists[position]
+			}
+		}
 	case domain.ArmoryAttackTandem:
 		// The shortest wordlist ends the run, whichever position it is for.
 		positions = tmpl.allPositions()

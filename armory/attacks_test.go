@@ -130,6 +130,77 @@ func TestManager_ProduceHarpoon(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("should apply each position wordlist to its own template position in turn", func(t *testing.T) {
+		provider := &testAttackWordlistProvider{
+			entriesByName: map[string][]string{
+				"users.txt":     {"alice", "", "bob"},
+				"passwords.txt": {"pass1", "pass2"},
+			},
+		}
+		manager := &Manager{wordlists: provider}
+		tmpl, err := parseFramedTemplate("username=@@admin@@&password=@@secret@@", stream.FramingNone)
+		if err != nil {
+			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
+		}
+		execution := &execution{
+			requests: make(chan string, 5),
+			ctx:      context.Background(),
+		}
+
+		err = manager.produceAttack(execution, tmpl, domain.ArmoryAttackHarpoon, []string{"users.txt", "passwords.txt"})
+		if err != nil {
+			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
+		}
+
+		close(execution.requests)
+		got := make([]string, 0, 5)
+		for request := range execution.requests {
+			got = append(got, request)
+		}
+
+		want := []string{
+			"username=alice&password=secret",
+			"username=&password=secret",
+			"username=bob&password=secret",
+			"username=admin&password=pass1",
+			"username=admin&password=pass2",
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("\nwanted:\n%v\ngot:\n%v", want, got)
+		}
+
+		wantOpened := []string{"users.txt", "passwords.txt"}
+		if !reflect.DeepEqual(provider.opened, wantOpened) {
+			t.Fatalf("\nwanted:\n%v\ngot:\n%v", wantOpened, provider.opened)
+		}
+		for _, iterator := range provider.created {
+			if !iterator.closed {
+				t.Fatal("\nwanted:\nclosed iterator\ngot:\nopen iterator")
+			}
+		}
+	})
+
+	t.Run("should reject a harpoon wordlist count that matches neither 1 nor position count", func(t *testing.T) {
+		provider := &testAttackWordlistProvider{entries: []string{"one"}}
+		manager := &Manager{wordlists: provider}
+		tmpl, err := parseFramedTemplate("a=@@1@@&b=@@2@@&c=@@3@@", stream.FramingNone)
+		if err != nil {
+			t.Fatalf("\nwanted:\nnil\ngot:\n%v", err)
+		}
+		execution := &execution{
+			requests: make(chan string, 1),
+			ctx:      context.Background(),
+		}
+
+		err = manager.produceAttack(execution, tmpl, domain.ArmoryAttackHarpoon, []string{"first.txt", "second.txt"})
+		if err == nil || !strings.Contains(err.Error(), "harpoon requires either one wordlist or one wordlist per template position") {
+			t.Fatalf("\nwanted:\nharpoon wordlist count error\ngot:\n%v", err)
+		}
+		if len(provider.opened) != 0 {
+			t.Fatalf("\nwanted:\nno wordlists opened\ngot:\n%v", provider.opened)
+		}
+	})
 }
 
 func TestManager_ProduceBroadside(t *testing.T) {

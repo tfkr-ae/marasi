@@ -550,7 +550,9 @@ func TestArmoryRunControlAPI(t *testing.T) {
 
 	t.Run("should reject invalid create and validate bodies with the reason", func(t *testing.T) {
 		repo := &stubArmoryRepository{templates: map[uuid.UUID]*domain.ArmoryTemplate{templateID: {ID: templateID, RawTemplate: rawTemplate}}}
-		armoryService := &stubArmoryService{repo: repo, validate: func(*domain.ArmoryRun) error { return errors.New("harpoon requires exactly one wordlist") }}
+		armoryService := &stubArmoryService{repo: repo, validate: func(*domain.ArmoryRun) error {
+			return errors.New("harpoon requires either one wordlist or one wordlist per template position")
+		}}
 		server := newTestServer(&marasi.Proxy{Armory: armoryService}, func() {})
 		for _, tc := range []struct {
 			path    string
@@ -569,9 +571,9 @@ func TestArmoryRunControlAPI(t *testing.T) {
 			{"/armory/run", fmt.Sprintf(`{"template_id":%q,"raw_template":"x","attack_type":"harpoon","wordlists":["words.txt"]}`, templateID), "raw_template is not accepted here; send template_id"},
 			// Several problems: the first in field-name order is named, whatever the map order.
 			{"/armory/run", fmt.Sprintf(`{"template_id":%q,"wordlists":1,"attack_type":1}`, templateID), "attack_type must be a string"},
-			{"/armory/run", fmt.Sprintf(`{"template_id":%q,"attack_type":"harpoon","wordlists":["words.txt"]}`, templateID), "harpoon requires exactly one wordlist"},
+			{"/armory/run", fmt.Sprintf(`{"template_id":%q,"attack_type":"harpoon","wordlists":["words.txt"]}`, templateID), "harpoon requires either one wordlist or one wordlist per template position"},
 			{"/armory/run/validate", fmt.Sprintf(`{"template_id":%q,"attack_type":"harpoon","wordlists":["words.txt"]}`, templateID), "template_id is not accepted here; send raw_template"},
-			{"/armory/run/validate", fmt.Sprintf(`{"raw_template":%q,"attack_type":"harpoon","wordlists":["words.txt"]}`, rawTemplate), "harpoon requires exactly one wordlist"},
+			{"/armory/run/validate", fmt.Sprintf(`{"raw_template":%q,"attack_type":"harpoon","wordlists":["words.txt"]}`, rawTemplate), "harpoon requires either one wordlist or one wordlist per template position"},
 		} {
 			for range 3 {
 				assertControlAPIResponse(t, requestControlAPI(server, http.MethodPost, tc.path, tc.body), http.StatusBadRequest, `{"error":"invalid_armory_request","message":"`+tc.message+`"}`+"\n")
@@ -580,6 +582,68 @@ func TestArmoryRunControlAPI(t *testing.T) {
 		if len(repo.runs) != 0 {
 			t.Fatalf("invalid run was persisted: %+v", repo.runs)
 		}
+	})
+
+	t.Run("should validate, create, and scope-check a per-position harpoon run", func(t *testing.T) {
+		twoPosRaw := "GET /@@a@@ HTTP/1.1\r\nHost: @@in.test@@\r\n\r\n"
+		repo := &stubArmoryRepository{templates: map[uuid.UUID]*domain.ArmoryTemplate{
+			templateID: {ID: templateID, Name: "TwoPos", RawTemplate: twoPosRaw},
+		}}
+		configDir := t.TempDir()
+		wl, err := wordlist.NewManager(configDir)
+		if err != nil {
+			t.Fatalf("creating wordlist manager: %v", err)
+		}
+		if err := os.WriteFile(configDir+"/wordlists/paths.txt", []byte("one\nadmin\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(configDir+"/wordlists/hosts.txt", []byte("in.test\nother.test\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		manager, err := armorymanager.NewManager(repo, wl, func(context.Context, string, uuid.UUID, bool) error { return nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		store := scope.NewMemory()
+		if _, err := store.CreateRule(domain.ScopeRule{Action: domain.ScopeInclude, Scheme: "https", Host: `in\.test`, Port: "443", Enabled: true, Owner: domain.ScopeOwnedByProject}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.CreateRule(domain.ScopeRule{Action: domain.ScopeExclude, Path: "/admin", Enabled: true, Owner: domain.ScopeOwnedByProject}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.SetDefault(domain.ScopeOut); err != nil {
+			t.Fatal(err)
+		}
+		server := newTestServer(&marasi.Proxy{Armory: manager, Scope: store}, func() {})
+
+		validateResp := requestControlAPI(server, http.MethodPost, "/armory/run/validate", fmt.Sprintf(`{"raw_template":%q,"attack_type":"harpoon","wordlists":["paths.txt","hosts.txt"]}`, twoPosRaw))
+		if validateResp.Code != http.StatusOK {
+			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", validateResp.Code, validateResp.Body.String())
+		}
+		var validated armoryRunValidation
+		decodeResponse(t, validateResp, &validated)
+		if validated.Status != "ok" || !validated.Scope.Complete || validated.Scope.CheckedURLs != 4 || validated.Scope.OutOfScope.Count != 2 {
+			t.Fatalf("\nwanted:\n4 checked URLs, 2 out of scope\ngot:\n%+v", validated)
+		}
+
+		createResp := requestControlAPI(server, http.MethodPost, "/armory/run", fmt.Sprintf(`{"template_id":%q,"attack_type":"harpoon","wordlists":["paths.txt","hosts.txt"]}`, templateID))
+		if createResp.Code != http.StatusOK {
+			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", createResp.Code, createResp.Body.String())
+		}
+		var created armoryRun
+		decodeResponse(t, createResp, &created)
+		scopeResp := requestControlAPI(server, http.MethodGet, "/armory/run/"+created.ID.String()+"/scope", "")
+		if scopeResp.Code != http.StatusOK {
+			t.Fatalf("\nwanted:\n200\ngot:\n%d %s", scopeResp.Code, scopeResp.Body.String())
+		}
+		var checked armoryRunScope
+		decodeResponse(t, scopeResp, &checked)
+		if !checked.Complete || checked.CheckedURLs != 4 || checked.OutOfScope.Count != 2 {
+			t.Fatalf("\nwanted:\n4 checked URLs, 2 out of scope\ngot:\n%+v", checked)
+		}
+
+		assertControlAPIResponse(t, requestControlAPI(server, http.MethodPost, "/armory/run/validate", fmt.Sprintf(`{"raw_template":%q,"attack_type":"harpoon","wordlists":["paths.txt",""]}`, twoPosRaw)), http.StatusBadRequest, `{"error":"invalid_armory_request","message":"wordlist name must not be empty"}`+"\n")
+		assertControlAPIResponse(t, requestControlAPI(server, http.MethodPost, "/armory/run/validate", fmt.Sprintf(`{"raw_template":%q,"attack_type":"harpoon","wordlists":["a.txt","b.txt","c.txt"]}`, twoPosRaw)), http.StatusBadRequest, `{"error":"invalid_armory_request","message":"harpoon requires either one wordlist or one wordlist per template position"}`+"\n")
 	})
 
 	t.Run("should start cancel and delete according to active state", func(t *testing.T) {
