@@ -1129,13 +1129,11 @@ func (proxy *Proxy) writeItems(items []any) {
 		}
 		return
 	}
-	sameWS := any(proxy.WebSocketRepo) == any(proxy.TrafficRepo)
-	sameStream := any(proxy.StreamRepo) == any(proxy.TrafficRepo)
 
 	i := 0
 	for i < len(items) {
 		start := i
-		for i < len(items) && proxy.canBatchCaptureItem(items[i], sameWS, sameStream) {
+		for i < len(items) && proxy.canBatchCaptureItem(items[i]) {
 			i++
 		}
 		if i-start >= 2 {
@@ -1158,9 +1156,13 @@ func (proxy *Proxy) writeItems(items []any) {
 			continue
 		}
 		// Non-batchable item (control barrier, launch/Armory request, log, etc.).
-		// A barrier may swap proxy.TrafficRepo, so re-resolve batcher afterward.
+		// A barrier may unblock a repo swap once it returns, so only re-resolve
+		// batcher if another item follows in this slice.
 		proxy.writeItem(items[i])
 		i++
+		if i >= len(items) {
+			return
+		}
 		batcher, ok = proxy.TrafficRepo.(captureBatchWriter)
 		if !ok {
 			for ; i < len(items); i++ {
@@ -1168,12 +1170,10 @@ func (proxy *Proxy) writeItems(items []any) {
 			}
 			return
 		}
-		sameWS = any(proxy.WebSocketRepo) == any(proxy.TrafficRepo)
-		sameStream = any(proxy.StreamRepo) == any(proxy.TrafficRepo)
 	}
 }
 
-func (proxy *Proxy) canBatchCaptureItem(item any, sameWS, sameStream bool) bool {
+func (proxy *Proxy) canBatchCaptureItem(item any) bool {
 	switch cast := item.(type) {
 	case *domain.ProxyRequest:
 		if _, hasLaunchpad := cast.Metadata["launchpad_id"].(uuid.UUID); hasLaunchpad {
@@ -1186,9 +1186,9 @@ func (proxy *Proxy) canBatchCaptureItem(item any, sameWS, sameStream bool) bool 
 	case *domain.ProxyResponse:
 		return !proxy.launchIs(cast.ID, func(entry *launchEntry) bool { return entry.duplicate })
 	case *domain.WebSocketMessage:
-		return sameWS
+		return any(proxy.WebSocketRepo) == any(proxy.TrafficRepo)
 	case *domain.StreamMessage, *domain.StreamedPairRecord:
-		return sameStream
+		return any(proxy.StreamRepo) == any(proxy.TrafficRepo)
 	default:
 		return false
 	}
