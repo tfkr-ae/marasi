@@ -95,6 +95,9 @@ type Pair struct {
 	// proxyError is the cause of the proxy error response Marasi answered
 	// the pair with, empty for any other response.
 	proxyError string
+	// correlationToken is a per-request in-memory correlation token set only by
+	// proxy.Client's selfClientTransport and stripped by SetupRequestModifier.
+	correlationToken string
 	// requestCaptured and responseCaptured are set once the request or the
 	// response is queued for storage.
 	requestCaptured  bool
@@ -353,6 +356,15 @@ func NewTestPair(req *http.Request) *Pair {
 	}
 }
 
+// isRequestBuilder reports whether the pair was sent through RequestBuilder.
+func (pair *Pair) isRequestBuilder() bool {
+	if pair.Metadata == nil {
+		return false
+	}
+	v, _ := pair.Metadata["request_builder"].(bool)
+	return v
+}
+
 // source is where the pair was sent from: how it was sent, not what it is
 // linked to.
 func (pair *Pair) source() domain.TrafficSource {
@@ -361,6 +373,8 @@ func (pair *Pair) source() domain.TrafficSource {
 		return domain.SourceArmory
 	case pair.LaunchpadID != uuid.Nil:
 		return domain.SourceLaunchpad
+	case pair.ExtensionID != uuid.Nil || pair.isRequestBuilder():
+		return domain.SourceRig
 	default:
 		return domain.SourceCaptured
 	}

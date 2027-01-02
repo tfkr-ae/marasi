@@ -36,7 +36,7 @@ func addTrafficQueryFlags(cmd *cobra.Command, asOfPairsQuery bool) *trafficQuery
 
 // addExcludeSourceFlag registers --exclude-source on cmd.
 func addExcludeSourceFlag(cmd *cobra.Command, sources *[]string) {
-	cmd.Flags().StringArrayVar(sources, "exclude-source", nil, "Source to hide, armory or launchpad; repeat for both")
+	cmd.Flags().StringArrayVar(sources, "exclude-source", nil, "Source to hide: armory, launchpad or rig; repeat for more")
 }
 
 // asOfID checks how --query and --as-of combine and returns the parsed

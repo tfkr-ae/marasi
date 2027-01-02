@@ -1,8 +1,11 @@
 package extensions
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -487,4 +490,371 @@ func TestRequestBuilder_ReferenceIncludesRequestBuilder(t *testing.T) {
 	if !found {
 		t.Fatal("marasi:request_builder missing from Reference()")
 	}
+
+	wantMethods := map[string]bool{
+		"set_follow_redirects": false,
+		"set_header":           false,
+		"delete_header":        false,
+	}
+	for _, typ := range ref.Types {
+		if typ.Name != "RequestBuilder" {
+			continue
+		}
+		for _, m := range typ.Methods {
+			if _, ok := wantMethods[m.Name]; ok {
+				wantMethods[m.Name] = true
+				if m.Permission != domain.PermissionNetwork {
+					t.Errorf("RequestBuilder:%s\nwanted:\nPermissionNetwork\ngot:\n%q", m.Name, m.Permission)
+				}
+			}
+		}
+	}
+	for name, seen := range wantMethods {
+		if !seen {
+			t.Errorf("RequestBuilder:%s missing from Reference()", name)
+		}
+	}
+}
+
+func TestRequestBuilder_Redirects(t *testing.T) {
+	t.Parallel()
+
+	t.Run("should not follow redirects by default and follow when set_follow_redirects(true) is called", func(t *testing.T) {
+		var targetHits atomic.Int32
+		origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/redirect":
+				http.Redirect(w, r, "/login", http.StatusFound)
+			case "/login":
+				targetHits.Add(1)
+				_, _ = w.Write([]byte("login-page"))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer origin.Close()
+
+		rt, proxy := newPackagedTestRuntime(t, "tfkr/redirects")
+		proxy.GetClientFunc = func() (*http.Client, error) { return origin.Client(), nil }
+		err := rt.PreparePackage(context.Background(), proxy, nil, PackageSpec{
+			PackageID: "tfkr/redirects",
+			RoutesLua: strPtr(`
+return {
+	default_send = function()
+		local res, err = marasi:request_builder()
+			:set_method("GET")
+			:set_url("` + origin.URL + `/redirect")
+			:send()
+		assert(err == nil, tostring(err))
+		return { status = res:status_code(), location = res:headers():get("Location") }
+	end,
+	default_async = function()
+		marasi:request_builder()
+			:set_method("GET")
+			:set_url("` + origin.URL + `/redirect")
+			:send_async(function(res, err)
+				assert(err == nil, tostring(err))
+				marasi:state():set("async_status", res:status_code())
+				marasi:state():set("async_location", res:headers():get("Location"))
+			end)
+		return { ok = true }
+	end,
+	follow_send = function()
+		local res, err = marasi:request_builder()
+			:set_method("GET")
+			:set_url("` + origin.URL + `/redirect")
+			:set_follow_redirects(true)
+			:send()
+		assert(err == nil, tostring(err))
+		return { status = res:status_code(), body = res:body() }
+	end,
+	bad_arg = function()
+		marasi:request_builder():set_follow_redirects("yes")
+	end,
+}
+`),
+			Index: &domain.ExtensionIndex{
+				Hooks: []domain.ExtensionHook{},
+				Routes: map[string]domain.ExtensionIndexRoute{
+					"default_send":  {},
+					"default_async": {},
+					"follow_send":   {},
+					"bad_arg":       {},
+				},
+			},
+			Permissions:        []domain.ExtensionPermission{domain.PermissionNetwork},
+			GrantedPermissions: []domain.ExtensionPermission{domain.PermissionNetwork},
+		})
+		if err != nil {
+			t.Fatalf("PreparePackage: %v", err)
+		}
+
+		// 1. Default sync send() returns 302 with Location and does not hit /login.
+		got, err := rt.CallRoute(context.Background(), "default_send", nil)
+		if err != nil {
+			t.Fatalf("default_send: %v", err)
+		}
+		m := got.(map[string]any)
+		if m["status"] != float64(http.StatusFound) || m["location"] != "/login" {
+			t.Fatalf("\nwanted:\n302 Location=/login\ngot:\n%#v", m)
+		}
+		if hits := targetHits.Load(); hits != 0 {
+			t.Fatalf("\nwanted:\n0 hits to /login\ngot:\n%d", hits)
+		}
+
+		// 2. Default send_async() returns 302 with Location and does not hit /login.
+		if _, err := rt.CallRoute(context.Background(), "default_async", nil); err != nil {
+			t.Fatalf("default_async: %v", err)
+		}
+		rt.WaitExecution()
+		st := rt.currentGeneration().state
+		rawStatus, _ := st.GetRaw("async_status")
+		rawLoc, _ := st.GetRaw("async_location")
+		if string(rawStatus) != "302" || string(rawLoc) != `"/login"` {
+			t.Fatalf("\nwanted:\nasync 302 /login\ngot:\nstatus=%s loc=%s", rawStatus, rawLoc)
+		}
+		if hits := targetHits.Load(); hits != 0 {
+			t.Fatalf("\nwanted:\n0 hits to /login after async\ngot:\n%d", hits)
+		}
+
+		// 3. Opt-in set_follow_redirects(true) follows to 200 /login.
+		got, err = rt.CallRoute(context.Background(), "follow_send", nil)
+		if err != nil {
+			t.Fatalf("follow_send: %v", err)
+		}
+		m = got.(map[string]any)
+		if m["status"] != float64(http.StatusOK) || m["body"] != "login-page" {
+			t.Fatalf("\nwanted:\n200 login-page\ngot:\n%#v", m)
+		}
+		if hits := targetHits.Load(); hits != 1 {
+			t.Fatalf("\nwanted:\n1 hit to /login\ngot:\n%d", hits)
+		}
+
+		// 4. Non-boolean argument raises error.
+		if _, err := rt.CallRoute(context.Background(), "bad_arg", nil); err == nil {
+			t.Fatal("\nwanted:\nerror for non-boolean set_follow_redirects\ngot:\nnil")
+		}
+	})
+}
+
+func TestRequestBuilder_CookieSyncAndHeaderHelpers(t *testing.T) {
+	t.Parallel()
+
+	t.Run("should keep builder.cookies synchronized when editing Cookie via builder or headers()", func(t *testing.T) {
+		var mu sync.Mutex
+		received := map[string]string{}
+		origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			received[r.URL.Path] = strings.Join(r.Header.Values("Cookie"), " | ")
+			mu.Unlock()
+			_, _ = w.Write([]byte("ok"))
+		}))
+		defer origin.Close()
+
+		rt, proxy := newPackagedTestRuntime(t, "tfkr/cookie-sync")
+		proxy.GetClientFunc = func() (*http.Client, error) { return origin.Client(), nil }
+		err := rt.PreparePackage(context.Background(), proxy, nil, PackageSpec{
+			PackageID: "tfkr/cookie-sync",
+			HooksLua: strPtr(`
+return {
+	request = function(req)
+		-- 1. delete_header("Cookie") clears cloned cookies
+		local b1 = marasi:request_builder(req)
+			:set_url("` + origin.URL + `/del-method")
+			:delete_header("cookie")
+		b1:send_async(function(res, err) assert(err == nil, tostring(err)) end)
+
+		-- 2. set_header("Cookie", ...) replaces cloned cookies
+		local b2 = marasi:request_builder(req)
+			:set_url("` + origin.URL + `/set-method")
+			:set_header("Cookie", "user=low")
+		b2:send_async(function(res, err) assert(err == nil, tostring(err)) end)
+
+		-- 3. headers():delete("Cookie") clears cloned cookies
+		local b3 = marasi:request_builder(req)
+			:set_url("` + origin.URL + `/del-headers")
+		b3:headers():delete("Cookie")
+		b3:send_async(function(res, err) assert(err == nil, tostring(err)) end)
+
+		-- 4. headers():set("Cookie", ...) replaces cloned cookies
+		local b4 = marasi:request_builder(req)
+			:set_url("` + origin.URL + `/set-headers")
+		b4:headers():set("cookie", "role=guest")
+		b4:send_async(function(res, err) assert(err == nil, tostring(err)) end)
+
+		-- 5. set_headers(newHdr) clears cloned cookies and uses newHdr's cookies
+		local b5 = marasi:request_builder(req)
+			:set_url("` + origin.URL + `/replace-all")
+		local clean = marasi:request_builder():set_header("X-Only", "yes")
+		b5:set_headers(clean:headers())
+		b5:send_async(function(res, err) assert(err == nil, tostring(err)) end)
+	end,
+}
+`),
+			Index: &domain.ExtensionIndex{
+				Hooks:  []domain.ExtensionHook{"request"},
+				Routes: map[string]domain.ExtensionIndexRoute{},
+			},
+			Permissions:        []domain.ExtensionPermission{domain.PermissionHooksRead, domain.PermissionNetwork},
+			GrantedPermissions: []domain.ExtensionPermission{domain.PermissionHooksRead, domain.PermissionNetwork},
+		})
+		if err != nil {
+			t.Fatalf("PreparePackage: %v", err)
+		}
+
+		req := httptest.NewRequest(http.MethodGet, "https://example.com/admin", nil)
+		req.Header.Set("Cookie", "admin=secret; theme=dark")
+		if err := rt.CallRequestHandler(&Request{Request: req, ID: uuid.New(), Metadata: map[string]any{}}); err != nil {
+			t.Fatalf("CallRequestHandler: %v", err)
+		}
+		rt.WaitExecution()
+
+		mu.Lock()
+		defer mu.Unlock()
+		wants := map[string]string{
+			"/del-method":  "",
+			"/set-method":  "user=low",
+			"/del-headers": "",
+			"/set-headers": "role=guest",
+			"/replace-all": "",
+		}
+		for path, want := range wants {
+			if got := received[path]; got != want {
+				t.Errorf("%s Cookie header\nwanted:\n%q\ngot:\n%q", path, want, got)
+			}
+		}
+	})
+}
+
+func TestRequestBuilder_Compression(t *testing.T) {
+	t.Parallel()
+
+	gzipBytes := func(t *testing.T, plain string) []byte {
+		t.Helper()
+		var buf bytes.Buffer
+		gz := gzip.NewWriter(&buf)
+		if _, err := io.WriteString(gz, plain); err != nil {
+			t.Fatalf("gzip write: %v", err)
+		}
+		if err := gz.Close(); err != nil {
+			t.Fatalf("gzip close: %v", err)
+		}
+		return buf.Bytes()
+	}
+
+	t.Run("should strip Accept-Encoding when cloning req and decode forced gzip unless Accept-Encoding is explicitly set", func(t *testing.T) {
+		var mu sync.Mutex
+		seenAE := map[string]string{}
+		compressed := gzipBytes(t, "hello-from-gzip")
+
+		origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			seenAE[r.URL.Path] = r.Header.Get("Accept-Encoding")
+			mu.Unlock()
+			switch r.URL.Path {
+			case "/honor-ae":
+				if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+					w.Header().Set("Content-Encoding", "gzip")
+					_, _ = w.Write(compressed)
+					return
+				}
+				_, _ = w.Write([]byte("plain-negotiated"))
+			case "/always-gzip":
+				w.Header().Set("Content-Encoding", "gzip")
+				_, _ = w.Write(compressed)
+			}
+		}))
+		defer origin.Close()
+
+		// Mirror proxy.Client.Transport's DisableCompression: true.
+		client := origin.Client()
+		tr := client.Transport.(*http.Transport).Clone()
+		tr.DisableCompression = true
+		client.Transport = tr
+
+		rt, proxy := newPackagedTestRuntime(t, "tfkr/compression")
+		proxy.GetClientFunc = func() (*http.Client, error) { return client, nil }
+		err := rt.PreparePackage(context.Background(), proxy, nil, PackageSpec{
+			PackageID: "tfkr/compression",
+			HooksLua: strPtr(`
+return {
+	request = function(req)
+		-- Cloned from browser request carrying Accept-Encoding: gzip, br.
+		local b1 = marasi:request_builder(req):set_url("` + origin.URL + `/honor-ae")
+		marasi:state():set("cloned_ae", b1:headers():get("Accept-Encoding") or "")
+		b1:send_async(function(res, err)
+			assert(err == nil, tostring(err))
+			marasi:state():set("honor_body", res:body())
+		end)
+
+		-- Origin forces gzip even without Accept-Encoding -> decoded automatically.
+		local b2 = marasi:request_builder(req):set_url("` + origin.URL + `/always-gzip")
+		b2:send_async(function(res, err)
+			assert(err == nil, tostring(err))
+			marasi:state():set("forced_body", res:body())
+			marasi:state():set("forced_ce", res:headers():get("Content-Encoding") or "")
+		end)
+
+		-- Explicitly setting Accept-Encoding: gzip preserves raw compressed bytes.
+		local b3 = marasi:request_builder(req)
+			:set_url("` + origin.URL + `/honor-ae?explicit=1")
+			:set_header("Accept-Encoding", "gzip")
+		b3:send_async(function(res, err)
+			assert(err == nil, tostring(err))
+			marasi:state():set("explicit_ce", res:headers():get("Content-Encoding") or "")
+			marasi:state():set("explicit_len", #res:body())
+		end)
+	end,
+}
+`),
+			Index: &domain.ExtensionIndex{
+				Hooks:  []domain.ExtensionHook{"request"},
+				Routes: map[string]domain.ExtensionIndexRoute{},
+			},
+			Permissions:        []domain.ExtensionPermission{domain.PermissionHooksRead, domain.PermissionNetwork},
+			GrantedPermissions: []domain.ExtensionPermission{domain.PermissionHooksRead, domain.PermissionNetwork},
+		})
+		if err != nil {
+			t.Fatalf("PreparePackage: %v", err)
+		}
+
+		req := httptest.NewRequest(http.MethodGet, "https://example.com/page", nil)
+		req.Header.Set("Accept-Encoding", "gzip, br")
+		if err := rt.CallRequestHandler(&Request{Request: req, ID: uuid.New(), Metadata: map[string]any{}}); err != nil {
+			t.Fatalf("CallRequestHandler: %v", err)
+		}
+		rt.WaitExecution()
+
+		st := rt.currentGeneration().state
+		readStr := func(key string) string {
+			raw, _ := st.GetRaw(key)
+			var s string
+			_ = json.Unmarshal(raw, &s)
+			return s
+		}
+		if got := readStr("cloned_ae"); got != "" {
+			t.Errorf("cloned builder Accept-Encoding\nwanted:\nempty\ngot:\n%q", got)
+		}
+		if got := readStr("honor_body"); got != "plain-negotiated" {
+			t.Errorf("honor_body\nwanted:\nplain-negotiated\ngot:\n%q", got)
+		}
+		if got := readStr("forced_body"); got != "hello-from-gzip" {
+			t.Errorf("forced_body\nwanted:\nhello-from-gzip\ngot:\n%q", got)
+		}
+		if got := readStr("forced_ce"); got != "" {
+			t.Errorf("forced_ce\nwanted:\nempty after decode\ngot:\n%q", got)
+		}
+		if got := readStr("explicit_ce"); got != "gzip" {
+			t.Errorf("explicit_ce\nwanted:\ngzip\ngot:\n%q", got)
+		}
+		rawLen, _ := st.GetRaw("explicit_len")
+		var gotLen int
+		_ = json.Unmarshal(rawLen, &gotLen)
+		if gotLen != len(compressed) {
+			t.Errorf("explicit_len\nwanted:\n%d\ngot:\n%d", len(compressed), gotLen)
+		}
+		if got := req.Header.Get("Accept-Encoding"); got != "gzip, br" {
+			t.Errorf("original req Accept-Encoding\nwanted:\ngzip, br\ngot:\n%q", got)
+		}
+	})
 }

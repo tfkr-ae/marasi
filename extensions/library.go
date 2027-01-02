@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/url"
 	"slices"
+	"strings"
 	"sync/atomic"
 
 	"github.com/Shopify/go-lua"
@@ -272,6 +273,9 @@ func newRequestBuilderLua(proxy ProxyService) lua.Function {
 			}
 
 			for name, values := range req.Header {
+				if strings.EqualFold(name, "Accept-Encoding") {
+					continue
+				}
 				builder.headers[name] = slices.Clone(values)
 			}
 

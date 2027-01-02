@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/tfkr-ae/marasi/core"
 	"github.com/tfkr-ae/marasi/domain"
+	"github.com/tfkr-ae/marasi/internal/contentcoding"
 	"github.com/tfkr-ae/marasi/scope"
 )
 
@@ -65,16 +67,21 @@ func FunctionIndex(functions map[string]lua.Function) func(l *lua.State) int {
 
 // RequestBuilder provides a fluent interface for constructing and sending HTTP requests
 // from within a Lua environment. It allows for method, URL, body, headers, and cookies
-// to be set before sending the request.
+// to be set before sending the request. Redirects are not followed by default.
 type RequestBuilder struct {
-	client   *http.Client
-	method   string
-	url      *url.URL
-	body     string
-	headers  http.Header
-	cookies  []*http.Cookie
-	metadata map[string]any
+	client          *http.Client
+	method          string
+	url             *url.URL
+	body            string
+	headers         http.Header
+	cookies         []*http.Cookie
+	metadata        map[string]any
+	followRedirects bool
 }
+
+// maxRequestBuilderDecodedBytes bounds automatic response decompression for
+// RequestBuilder responses, matching the proxy's default 64 MiB body threshold.
+const maxRequestBuilderDecodedBytes = 64 << 20
 
 // NewRequestBuilder creates and returns a new RequestBuilder instance.
 // It is initialized with an HTTP client that will be used to send the request.
@@ -86,6 +93,76 @@ func NewRequestBuilder(client *http.Client) *RequestBuilder {
 		metadata: make(map[string]any),
 		url:      &url.URL{},
 	}
+}
+
+// httpClient returns a shallow clone of builder.client sharing its Transport,
+// disabling automatic redirect following unless followRedirects is enabled.
+func (builder *RequestBuilder) httpClient() *http.Client {
+	var client http.Client
+	if builder.client != nil {
+		client = *builder.client
+	}
+	if !builder.followRedirects {
+		client.CheckRedirect = func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+	}
+	return &client
+}
+
+// setHeader sets a header on the builder, keeping builder.cookies synchronized
+// when editing the Cookie header.
+func (builder *RequestBuilder) setHeader(name, value string) {
+	builder.headers.Set(name, value)
+	if http.CanonicalHeaderKey(name) == "Cookie" {
+		builder.cookies = make([]*http.Cookie, 0)
+		builder.takeCookies()
+	}
+}
+
+// addHeader appends a header value on the builder, moving any added Cookie
+// values into builder.cookies so cookie state stays synchronized.
+func (builder *RequestBuilder) addHeader(name, value string) {
+	builder.headers.Add(name, value)
+	if http.CanonicalHeaderKey(name) == "Cookie" {
+		builder.takeCookies()
+	}
+}
+
+// deleteHeader removes a header from the builder, clearing builder.cookies
+// when deleting the Cookie header.
+func (builder *RequestBuilder) deleteHeader(name string) {
+	builder.headers.Del(name)
+	if http.CanonicalHeaderKey(name) == "Cookie" {
+		builder.cookies = make([]*http.Cookie, 0)
+	}
+}
+
+// decodeRequestBuilderResponse decodes a known Content-Encoding response body
+// when the outgoing request did not explicitly set Accept-Encoding, so
+// RequestBuilder callers receive readable text bodies even against origins that
+// always compress responses.
+func decodeRequestBuilderResponse(req *http.Request, resp *http.Response, body []byte) []byte {
+	if req != nil && req.Header.Get("Accept-Encoding") != "" {
+		return body
+	}
+	if resp == nil || len(body) == 0 {
+		return body
+	}
+	codings := contentcoding.Parse(resp.Header.Values("Content-Encoding"))
+	if len(codings) == 0 || !contentcoding.Known(codings) {
+		return body
+	}
+	decoded, err := contentcoding.Decode(codings, body, maxRequestBuilderDecodedBytes)
+	if err != nil {
+		return body
+	}
+	resp.Header.Del("Content-Encoding")
+	resp.ContentLength = int64(len(decoded))
+	if resp.Header.Get("Content-Length") != "" {
+		resp.Header.Set("Content-Length", strconv.Itoa(len(decoded)))
+	}
+	return decoded
 }
 
 // prepare sets on req what the builder holds, with the metadata, extension ID,
@@ -810,8 +887,8 @@ func headerReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 func RegisterHeaderType(extension *Runtime) {
 	funcs, toString := headerReadOnlyMethods()
 	funcs = append(funcs,
-		APIFunction{Name: "set", Signature: "(key: string, value: string)", Summary: "Sets the header entries associated with key to the single element value. It replaces any existing values associated with key.", VM: VMBoth, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
-			header, _ := checkHeaderHandle(l, 1)
+		APIFunction{Name: "set", Signature: "(key: string, value: string)", Summary: "Sets the header entries associated with key to the single element value. It replaces any existing values associated with key. Requires hooks:write on live hook req/res handles, network on RequestBuilder handles (keeping builder cookies in sync when editing Cookie), and no permission on detached handles.", VM: VMBoth, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+			header, _, builder := checkHeaderTarget(l, 1)
 			key := lua.CheckString(l, 2)
 			value := lua.CheckString(l, 3)
 
@@ -820,11 +897,15 @@ func RegisterHeaderType(extension *Runtime) {
 				return 0
 			}
 
-			header.Set(key, value)
+			if builder != nil {
+				builder.setHeader(key, value)
+			} else {
+				header.Set(key, value)
+			}
 			return 0
 		}},
-		APIFunction{Name: "add", Signature: "(key: string, value: string)", Summary: "Adds the key, value pair to the header. It appends to any existing values associated with key.", VM: VMBoth, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
-			header, _ := checkHeaderHandle(l, 1)
+		APIFunction{Name: "add", Signature: "(key: string, value: string)", Summary: "Adds the key, value pair to the header. It appends to any existing values associated with key. Requires hooks:write on live hook req/res handles, network on RequestBuilder handles (keeping builder cookies in sync when editing Cookie), and no permission on detached handles.", VM: VMBoth, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+			header, _, builder := checkHeaderTarget(l, 1)
 			key := lua.CheckString(l, 2)
 			value := lua.CheckString(l, 3)
 
@@ -833,17 +914,25 @@ func RegisterHeaderType(extension *Runtime) {
 				return 0
 			}
 
-			header.Add(key, value)
+			if builder != nil {
+				builder.addHeader(key, value)
+			} else {
+				header.Add(key, value)
+			}
 			return 0
 		}},
-		APIFunction{Name: "delete", Signature: "(key: string)", Summary: "Deletes the values associated with key.", VM: VMBoth, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
-			header, _ := checkHeaderHandle(l, 1)
+		APIFunction{Name: "delete", Signature: "(key: string)", Summary: "Deletes the values associated with key. Requires hooks:write on live hook req/res handles, network on RequestBuilder handles (clearing builder cookies when deleting Cookie), and no permission on detached handles.", VM: VMBoth, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+			header, _, builder := checkHeaderTarget(l, 1)
 			key := lua.CheckString(l, 2)
-			header.Del(key)
+			if builder != nil {
+				builder.deleteHeader(key)
+			} else {
+				header.Del(key)
+			}
 			return 0
 		}},
 	)
-	RegisterType(extension, "header", "HTTP headers, from request:headers() or response:headers().", funcs, toString)
+	RegisterType(extension, "header", "HTTP headers, from request:headers(), response:headers(), or RequestBuilder:headers(). Mutating live hook handles requires hooks:write; mutating RequestBuilder handles requires network and keeps builder cookies in sync when editing Cookie.", funcs, toString)
 }
 
 func urlReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
@@ -898,31 +987,31 @@ func urlReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 func RegisterURLType(extension *Runtime) {
 	funcs, toString := urlReadOnlyMethods()
 	funcs = append(funcs,
-		APIFunction{Name: "set_scheme", Signature: "(scheme: string)", Summary: "Sets the URL's scheme.", VM: VMBoth, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+		APIFunction{Name: "set_scheme", Signature: "(scheme: string)", Summary: "Sets the URL's scheme. Requires hooks:write on live hook req/res handles, network on RequestBuilder handles, and no permission on detached marasi.utils:url handles.", VM: VMBoth, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
 			u, _ := checkURLHandle(l, 1)
 			scheme := lua.CheckString(l, 2)
 			u.Scheme = scheme
 			return 0
 		}},
-		APIFunction{Name: "set_host", Signature: "(host: string)", Summary: "Sets the URL's host.", VM: VMBoth, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+		APIFunction{Name: "set_host", Signature: "(host: string)", Summary: "Sets the URL's host. Requires hooks:write on live hook req/res handles, network on RequestBuilder handles, and no permission on detached marasi.utils:url handles.", VM: VMBoth, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
 			u, _ := checkURLHandle(l, 1)
 			host := lua.CheckString(l, 2)
 			u.Host = host
 			return 0
 		}},
-		APIFunction{Name: "set_path", Signature: "(path: string)", Summary: "Sets the URL's path.", VM: VMBoth, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+		APIFunction{Name: "set_path", Signature: "(path: string)", Summary: "Sets the URL's path. Requires hooks:write on live hook req/res handles, network on RequestBuilder handles, and no permission on detached marasi.utils:url handles.", VM: VMBoth, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
 			u, _ := checkURLHandle(l, 1)
 			path := lua.CheckString(l, 2)
 			u.Path = path
 			return 0
 		}},
-		APIFunction{Name: "set_query", Signature: "(query: string)", Summary: "Sets the URL's raw query string.", VM: VMBoth, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+		APIFunction{Name: "set_query", Signature: "(query: string)", Summary: "Sets the URL's raw query string. Requires hooks:write on live hook req/res handles, network on RequestBuilder handles, and no permission on detached marasi.utils:url handles.", VM: VMBoth, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
 			u, _ := checkURLHandle(l, 1)
 			query := lua.CheckString(l, 2)
 			u.RawQuery = query
 			return 0
 		}},
-		APIFunction{Name: "set_param", Signature: "(key: string, value: string)", Summary: "Sets a query parameter to a single value.", VM: VMBoth, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+		APIFunction{Name: "set_param", Signature: "(key: string, value: string)", Summary: "Sets a query parameter to a single value. Requires hooks:write on live hook req/res handles, network on RequestBuilder handles, and no permission on detached marasi.utils:url handles.", VM: VMBoth, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
 			u, _ := checkURLHandle(l, 1)
 			key := lua.CheckString(l, 2)
 			value := lua.CheckString(l, 3)
@@ -932,7 +1021,7 @@ func RegisterURLType(extension *Runtime) {
 			u.RawQuery = q.Encode()
 			return 0
 		}},
-		APIFunction{Name: "del_param", Signature: "(key: string)", Summary: "Deletes a query parameter.", VM: VMBoth, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
+		APIFunction{Name: "del_param", Signature: "(key: string)", Summary: "Deletes a query parameter. Requires hooks:write on live hook req/res handles, network on RequestBuilder handles, and no permission on detached marasi.utils:url handles.", VM: VMBoth, Permission: domain.PermissionHooksWrite, Effect: EffectWrite, Function: func(l *lua.State) int {
 			u, _ := checkURLHandle(l, 1)
 			key := lua.CheckString(l, 2)
 
@@ -942,7 +1031,7 @@ func RegisterURLType(extension *Runtime) {
 			return 0
 		}},
 	)
-	RegisterType(extension, "url", "A parsed URL, from request:url() or marasi.utils:url(raw).", funcs, toString)
+	RegisterType(extension, "url", "A parsed URL, from request:url(), response:url(), RequestBuilder:url(), or marasi.utils:url(raw). Mutating live hook handles requires hooks:write; mutating RequestBuilder handles requires network; marasi.utils:url handles need no permission.", funcs, toString)
 }
 
 // protocolName is the name of the protocol of a message with HTTP major
@@ -1301,7 +1390,7 @@ func RegisterWebSocketMessageType(extension *Runtime) {
 
 func responseReadOnlyMethods() ([]APIFunction, func(l *lua.State) int) {
 	funcs := []APIFunction{
-		{Name: "id", Signature: "() -> string|nil", Summary: "Returns the response's associated request ID.", VM: VMBoth, Effect: EffectRead, Function: func(l *lua.State) int {
+		{Name: "id", Signature: "() -> string|nil", Summary: "Returns the stored pair UUID for this response, in both response hooks and captured RequestBuilder responses (nil when not stored, such as out-of-scope traffic).", VM: VMBoth, Effect: EffectRead, Function: func(l *lua.State) int {
 			res, _ := checkResponseHandle(l, 1)
 			if res.Request != nil {
 				if requestId, ok := core.RequestIDFromContext(res.Request.Context()); ok {
@@ -1561,8 +1650,7 @@ func RegisterRequestBuilderType(extension *Runtime) {
 
 	funcs = append(funcs, APIFunction{Name: "url", Signature: "() -> url", Summary: "Returns the request builder's URL object.", VM: VMBoth, Permission: domain.PermissionNetwork, Effect: EffectPure, Function: func(l *lua.State) int {
 		builder := lua.CheckUserData(l, 1, "RequestBuilder").(*RequestBuilder)
-		l.PushUserData(builder.url)
-		lua.SetMetaTableNamed(l, "url")
+		pushBuilderURLHandle(l, builder.url)
 		return 1
 	}})
 
@@ -1607,20 +1695,27 @@ func RegisterRequestBuilderType(extension *Runtime) {
 
 	funcs = append(funcs, APIFunction{Name: "headers", Signature: "() -> header", Summary: "Returns the request builder's headers.", VM: VMBoth, Permission: domain.PermissionNetwork, Effect: EffectPure, Function: func(l *lua.State) int {
 		builder := lua.CheckUserData(l, 1, "RequestBuilder").(*RequestBuilder)
-		l.PushUserData(&builder.headers)
-		lua.SetMetaTableNamed(l, "header")
+		pushBuilderHeaderHandle(l, builder)
 		return 1
 	}})
 
-	funcs = append(funcs, APIFunction{Name: "set_headers", Signature: "(headers: header) -> RequestBuilder", Summary: "Sets the request builder's headers.", VM: VMBoth, Permission: domain.PermissionNetwork, Effect: EffectPure, Function: func(l *lua.State) int {
+	funcs = append(funcs, APIFunction{Name: "set_headers", Signature: "(headers: header) -> RequestBuilder", Summary: "Sets the request builder's headers, keeping builder cookies synchronized.", VM: VMBoth, Permission: domain.PermissionNetwork, Effect: EffectPure, Function: func(l *lua.State) int {
 		builder := lua.CheckUserData(l, 1, "RequestBuilder").(*RequestBuilder)
-		header, _ := checkHeaderHandle(l, 2)
+		header, _, srcBuilder := checkHeaderTarget(l, 2)
 		builder.headers = header.Clone()
+		builder.cookies = make([]*http.Cookie, 0)
+		if srcBuilder != nil {
+			for _, c := range srcBuilder.cookies {
+				cookieCopy := *c
+				builder.cookies = append(builder.cookies, &cookieCopy)
+			}
+		}
+		builder.takeCookies()
 		l.PushValue(1)
 		return 1
 	}})
 
-	funcs = append(funcs, APIFunction{Name: "add_header", Signature: "(name: string, value: string) -> RequestBuilder", Summary: "Adds a header to the request builder.", VM: VMBoth, Permission: domain.PermissionNetwork, Effect: EffectPure, Function: func(l *lua.State) int {
+	funcs = append(funcs, APIFunction{Name: "set_header", Signature: "(name: string, value: string) -> RequestBuilder", Summary: "Sets a header on the request builder, replacing any existing values. Setting Cookie also replaces builder cookies.", VM: VMBoth, Permission: domain.PermissionNetwork, Effect: EffectPure, Function: func(l *lua.State) int {
 		builder := lua.CheckUserData(l, 1, "RequestBuilder").(*RequestBuilder)
 		name := lua.CheckString(l, 2)
 		value := lua.CheckString(l, 3)
@@ -1630,7 +1725,44 @@ func RegisterRequestBuilderType(extension *Runtime) {
 			return 0
 		}
 
-		builder.headers.Add(name, value)
+		builder.setHeader(name, value)
+		l.PushValue(1)
+		return 1
+	}})
+
+	funcs = append(funcs, APIFunction{Name: "add_header", Signature: "(name: string, value: string) -> RequestBuilder", Summary: "Adds a header to the request builder. Adding Cookie appends to builder cookies.", VM: VMBoth, Permission: domain.PermissionNetwork, Effect: EffectPure, Function: func(l *lua.State) int {
+		builder := lua.CheckUserData(l, 1, "RequestBuilder").(*RequestBuilder)
+		name := lua.CheckString(l, 2)
+		value := lua.CheckString(l, 3)
+
+		if name == "" {
+			lua.ArgumentError(l, 2, "header name cannot be empty")
+			return 0
+		}
+
+		builder.addHeader(name, value)
+		l.PushValue(1)
+		return 1
+	}})
+
+	funcs = append(funcs, APIFunction{Name: "delete_header", Signature: "(name: string) -> RequestBuilder", Summary: "Deletes a header from the request builder. Deleting Cookie also clears builder cookies.", VM: VMBoth, Permission: domain.PermissionNetwork, Effect: EffectPure, Function: func(l *lua.State) int {
+		builder := lua.CheckUserData(l, 1, "RequestBuilder").(*RequestBuilder)
+		name := lua.CheckString(l, 2)
+
+		if name == "" {
+			lua.ArgumentError(l, 2, "header name cannot be empty")
+			return 0
+		}
+
+		builder.deleteHeader(name)
+		l.PushValue(1)
+		return 1
+	}})
+
+	funcs = append(funcs, APIFunction{Name: "set_follow_redirects", Signature: "(enabled: boolean) -> RequestBuilder", Summary: "Controls whether HTTP redirects (3xx responses) are followed automatically. Defaults to false.", VM: VMBoth, Permission: domain.PermissionNetwork, Effect: EffectPure, Function: func(l *lua.State) int {
+		builder := lua.CheckUserData(l, 1, "RequestBuilder").(*RequestBuilder)
+		lua.CheckType(l, 2, lua.TypeBoolean)
+		builder.followRedirects = l.ToBoolean(2)
 		l.PushValue(1)
 		return 1
 	}})
@@ -1652,6 +1784,7 @@ func RegisterRequestBuilderType(extension *Runtime) {
 	}})
 	funcs = append(funcs, APIFunction{Name: "set_cookies", Signature: "(cookies: table) -> RequestBuilder", Summary: "Replaces all cookies in the request builder.", VM: VMBoth, Permission: domain.PermissionNetwork, Effect: EffectPure, Function: func(l *lua.State) int {
 		builder := lua.CheckUserData(l, 1, "RequestBuilder").(*RequestBuilder)
+		builder.headers.Del("Cookie")
 		builder.cookies = cookiesArgument(l)
 		for i, c := range builder.cookies {
 			cookieCopy := *c
@@ -1702,7 +1835,7 @@ func RegisterRequestBuilderType(extension *Runtime) {
 			return 2
 		}
 
-		resp, err := builder.client.Do(req)
+		resp, err := builder.httpClient().Do(req)
 		if err != nil {
 			l.PushNil()
 			l.PushString(fmt.Sprintf("sending request: %v", err))
@@ -1716,6 +1849,7 @@ func RegisterRequestBuilderType(extension *Runtime) {
 			l.PushString(fmt.Sprintf("reading response: %v", err))
 			return 2
 		}
+		responseBody = decodeRequestBuilderResponse(req, resp, responseBody)
 		resp.Body = io.NopCloser(bytes.NewReader(responseBody))
 
 		l.PushUserData(resp)
@@ -1771,7 +1905,7 @@ func RegisterRequestBuilderType(extension *Runtime) {
 		if err == nil {
 			err = builder.prepare(req, extension.currentInstallationID(l).String(), nextChain)
 		}
-		client := builder.client
+		client := builder.httpClient()
 		release := func() {}
 		if extension.TrackExecution != nil {
 			release = extension.TrackExecution()
@@ -1795,6 +1929,7 @@ func RegisterRequestBuilderType(extension *Runtime) {
 				if readErr != nil {
 					err = fmt.Errorf("reading body: %w", readErr)
 				} else {
+					bodyBytes = decodeRequestBuilderResponse(req, resp, bodyBytes)
 					resp.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 				}
 			}

@@ -67,7 +67,7 @@ func TestTrafficExcludeSource(t *testing.T) {
 	}
 	repo := db.NewProxyRepo(conn)
 	t.Cleanup(func() { repo.Close() })
-	for _, source := range []domain.TrafficSource{domain.SourceCaptured, domain.SourceArmory, domain.SourceLaunchpad} {
+	for _, source := range []domain.TrafficSource{domain.SourceCaptured, domain.SourceArmory, domain.SourceLaunchpad, domain.SourceRig} {
 		err := repo.InsertRequest(&domain.ProxyRequest{
 			ID: uuid.Must(uuid.NewV7()), Scheme: "https", Method: "GET", Host: "example.com", Path: "/" + string(source), Source: source,
 			Raw: []byte("GET / HTTP/1.1\r\nHost: example.com\r\n\r\n"), Metadata: map[string]any{}, RequestedAt: time.Now(),
@@ -81,9 +81,11 @@ func TestTrafficExcludeSource(t *testing.T) {
 
 	t.Run("should leave out the sources named in list and count", func(t *testing.T) {
 		for call, want := range map[string]float64{
-			`return marasi:traffic():count().count`:                                           3,
-			`return marasi:traffic():count({exclude_source = {"armory"}}).count`:              2,
-			`return #marasi:traffic():list({exclude_source = {"armory", "launchpad"}}).items`: 1,
+			`return marasi:traffic():count().count`:                                                  4,
+			`return marasi:traffic():count({exclude_source = {"armory"}}).count`:                     3,
+			`return marasi:traffic():count({exclude_source = {"rig"}}).count`:                        3,
+			`return #marasi:traffic():list({exclude_source = {"armory", "launchpad"}}).items`:        2,
+			`return #marasi:traffic():list({exclude_source = {"armory", "launchpad", "rig"}}).items`: 1,
 		} {
 			if got, err := evalInVM(extension, VMRoutes, call); err != nil || got != want {
 				t.Errorf("%s\nwanted:\n%v\ngot:\n%v, %v", call, want, got, err)
@@ -92,7 +94,7 @@ func TestTrafficExcludeSource(t *testing.T) {
 	})
 
 	t.Run("should refuse an unknown source", func(t *testing.T) {
-		if got := luaErrorInVM(t, extension, VMRoutes, `marasi:traffic():count({exclude_source = {"chrome"}})`); !strings.Contains(got, "want armory or launchpad") {
+		if got := luaErrorInVM(t, extension, VMRoutes, `marasi:traffic():count({exclude_source = {"chrome"}})`); !strings.Contains(got, "want armory, launchpad or rig") {
 			t.Fatalf("\nwanted:\nan error naming the sources\ngot:\n%q", got)
 		}
 	})

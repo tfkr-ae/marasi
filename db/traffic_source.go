@@ -21,6 +21,7 @@ import (
 const metadataSource = `CASE WHEN json_valid(metadata) THEN CASE
 	WHEN json_extract(metadata, '` + armoryRunPath + `') IS NOT NULL THEN '` + string(domain.SourceArmory) + `'
 	WHEN json_extract(metadata, '$.launchpad') = true OR json_extract(metadata, '$.launchpad_id') IS NOT NULL THEN '` + string(domain.SourceLaunchpad) + `'
+	WHEN json_extract(metadata, '$.request_builder') = true OR (json_extract(metadata, '$.marasi_rig_id') IS NOT NULL AND json_extract(metadata, '$.marasi_rig_id') NOT IN ('', '00000000-0000-0000-0000-000000000000')) THEN '` + string(domain.SourceRig) + `'
 	END END`
 
 // trafficSourceBatchPairs is how many pairs one batch of the traffic_source
@@ -32,7 +33,7 @@ const trafficSourceScan = metadataScan("traffic_source_scan")
 
 var trafficSourceJob = jobDefinition{
 	name:    domain.JobTrafficSource,
-	version: 1,
+	version: 2,
 	batch: func(repo *Repository, _ int) (int, bool, error) {
 		return repo.RecordMissingSources(trafficSourceBatchPairs)
 	},

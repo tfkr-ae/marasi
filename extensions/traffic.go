@@ -327,7 +327,7 @@ func RegisterTrafficType(extension *Runtime, proxy ProxyService) {
 		{
 			Name:       "list",
 			Signature:  "(opts?: {query?: string, exclude?: table, exclude_source?: table, order_by?: string, cursor?: string, direction?: string, as_of?: string, limit?: integer}) -> table",
-			Summary:    "Lists stored request/response pairs matching an optional AIP-160 query with cursor pagination. exclude hides content types and exclude_source hides pairs an Armory run (\"armory\") or a launch (\"launchpad\") sent. Returns { items, next_cursor, prev_cursor, as_of, index }.",
+			Summary:    "Lists stored request/response pairs matching an optional AIP-160 query with cursor pagination. exclude hides content types and exclude_source hides pairs an Armory run (\"armory\"), a launch (\"launchpad\") or a rig/Workshop RequestBuilder (\"rig\") sent. Returns { items, next_cursor, prev_cursor, as_of, index }.",
 			VM:         VMRoutes,
 			Permission: domain.PermissionTrafficRead,
 			Effect:     EffectRead,

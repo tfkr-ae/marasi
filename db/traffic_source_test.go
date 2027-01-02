@@ -22,6 +22,8 @@ func sourceMetadata(source domain.TrafficSource) map[string]any {
 		return map[string]any{"armory_run_id": uuid.NewString()}
 	case domain.SourceLaunchpad:
 		return map[string]any{"launchpad": true, "launchpad_id": uuid.NewString()}
+	case domain.SourceRig:
+		return map[string]any{"request_builder": true, "marasi_rig_id": uuid.NewString()}
 	default:
 		return map[string]any{}
 	}
@@ -47,7 +49,7 @@ func captureFrom(t *testing.T, repo *Repository, source domain.TrafficSource, pa
 func captureEverySource(t *testing.T, repo *Repository) map[domain.TrafficSource][]uuid.UUID {
 	t.Helper()
 	ids := map[domain.TrafficSource][]uuid.UUID{}
-	for _, source := range []domain.TrafficSource{domain.SourceCaptured, domain.SourceArmory, domain.SourceLaunchpad, domain.SourceArmory} {
+	for _, source := range []domain.TrafficSource{domain.SourceCaptured, domain.SourceArmory, domain.SourceLaunchpad, domain.SourceRig, domain.SourceArmory} {
 		ids[source] = append(ids[source],
 			captureFrom(t, repo, source, "/api/users/1", "application/json", 200),
 			captureFrom(t, repo, source, "/api/users/2", "application/json", 500),
@@ -66,7 +68,7 @@ func cmpSource(source domain.TrafficSource) string {
 }
 
 // sourceExclusions are the exclusions a client can ask for.
-var sourceExclusions = [][]string{nil, {"armory"}, {"launchpad"}, {"launchpad", "armory", "armory"}}
+var sourceExclusions = [][]string{nil, {"armory"}, {"launchpad"}, {"rig"}, {"launchpad", "armory", "armory"}, {"armory", "launchpad", "rig"}}
 
 // keptSource reports whether exclusion leaves source in.
 func keptSource(exclusion []string, source domain.TrafficSource) bool {
@@ -253,7 +255,7 @@ func TestTrafficSource_Exclusion(t *testing.T) {
 			"ValidateTrafficQuery": ValidateTrafficQuery("", nil, unknown, ""),
 		} {
 			var queryErr *domain.QueryError
-			want := `invalid source exclusion "chrome": want armory or launchpad`
+			want := `invalid source exclusion "chrome": want armory, launchpad or rig`
 			if !errors.As(err, &queryErr) || queryErr.Message != want {
 				t.Errorf("%s\nwanted:\n%s\ngot:\n%v", name, want, err)
 			}
@@ -271,10 +273,10 @@ func TestTrafficSource_Delete(t *testing.T) {
 	deleted, err := repo.DeleteTraffic(domain.Selection{Query: &domain.SelectionQuery{
 		Text: `path = "/api/users/*"`, SourceExclusion: []string{"armory"}, AsOf: last,
 	}})
-	if err != nil || deleted != 4 {
-		t.Fatalf("DeleteTraffic\nwanted:\n4 captured and launched pairs\ngot:\n%d, %v", deleted, err)
+	if err != nil || deleted != 6 {
+		t.Fatalf("DeleteTraffic\nwanted:\n6 captured, launched and rig pairs\ngot:\n%d, %v", deleted, err)
 	}
-	for _, source := range []domain.TrafficSource{domain.SourceCaptured, domain.SourceLaunchpad} {
+	for _, source := range []domain.TrafficSource{domain.SourceCaptured, domain.SourceLaunchpad, domain.SourceRig} {
 		pairs[source] = pairs[source][2:]
 	}
 	assertSourceExclusions(t, repo, pairs)
@@ -318,8 +320,35 @@ func TestTrafficSource_Job(t *testing.T) {
 		if _, err := repo.DeleteTraffic(selection); !errors.Is(err, domain.ErrSelectionIncomplete) {
 			t.Fatalf("\nwanted:\n%v\ngot:\n%v", domain.ErrSelectionIncomplete, err)
 		}
-		if checked := runSourceJob(t, repo); checked != 16 {
-			t.Fatalf("\nwanted:\n16 pairs checked\ngot:\n%d", checked)
+		if checked := runSourceJob(t, repo); checked != 20 {
+			t.Fatalf("\nwanted:\n20 pairs checked\ngot:\n%d", checked)
+		}
+		assertSourceExclusions(t, repo, pairs)
+	})
+
+	t.Run("should backfill rig sources when upgrading a v1 traffic_source project", func(t *testing.T) {
+		path, repo := fileProject(t)
+		pairs := captureEverySource(t, repo)
+		// Simulate a project that completed traffic_source v1 before SourceRig existed.
+		if _, err := repo.writer.Exec(`DELETE FROM pair_source WHERE source = 'rig'`); err != nil {
+			t.Fatalf("clearing rig pair_source: %v", err)
+		}
+		if _, err := repo.writer.Exec(`DELETE FROM sitemap_source_count WHERE source = 'rig'`); err != nil {
+			t.Fatalf("clearing rig sitemap_source_count: %v", err)
+		}
+		if _, err := repo.writer.Exec(`UPDATE background_job SET version = 1, complete = 1 WHERE name = 'traffic_source'`); err != nil {
+			t.Fatalf("downgrading traffic_source job version: %v", err)
+		}
+		repo.Close()
+
+		repo = openTestProjectFile(t, path)
+		defer repo.Close()
+		count, err := repo.CountTraffic(domain.TrafficCountQuery{SourceExclusion: []string{"rig"}})
+		if err != nil || count.Complete[domain.JobTrafficSource] {
+			t.Fatalf("\nwanted:\nincomplete traffic_source job after v1->v2 upgrade\ngot:\n%+v, %v", count, err)
+		}
+		if checked := runSourceJob(t, repo); checked != 20 {
+			t.Fatalf("\nwanted:\n20 pairs re-checked on v2 upgrade\ngot:\n%d", checked)
 		}
 		assertSourceExclusions(t, repo, pairs)
 	})

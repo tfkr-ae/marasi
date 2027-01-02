@@ -46,7 +46,7 @@ func TestMCPTrafficTools(t *testing.T) {
 	})
 
 	t.Run("should send every excluded source to the route", func(t *testing.T) {
-		sources := []string{"armory", "launchpad"}
+		sources := []string{"armory", "launchpad", "rig"}
 		for name, arguments := range map[string]map[string]any{
 			"traffic_list": {"exclude_source": sources}, "traffic_count": {"exclude_source": sources}, "traffic_types": {"exclude_source": sources},
 			"traffic_sitemap": {"exclude_source": sources}, "traffic_sitemap_levels": {"nodes": []string{""}, "source_exclusion": sources},
