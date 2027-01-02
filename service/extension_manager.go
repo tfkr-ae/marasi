@@ -34,6 +34,12 @@ var (
 
 // extensionEvalState holds the service's evaluated trust, validation, digest,
 // and token state for one extension row in the open project.
+//
+// Published snapshots stored in openProject.extStates are immutable: once
+// stored, neither the struct nor its referenced Manifest, Index, or permission
+// slices are mutated in place. Updates publish a replacement snapshot under
+// project.extensionsMu, so readers can inspect scalar fields or copy the struct
+// value without deep-cloning Manifest or Index.
 type extensionEvalState struct {
 	ID                 uuid.UUID
 	State              domain.ExtensionState
@@ -145,16 +151,22 @@ func (lifecycle *ProjectLifecycle) refreshProjectExtensionDataFingerprint(ctx co
 	defer project.fingerprintMu.Unlock()
 
 	project.extensionsMu.Lock()
-	rawState, ok := project.extStates[installationID]
-	var st extensionEvalState
-	if ok && rawState != nil {
-		st = rawState.clone()
+	rawState := project.extStates[installationID]
+	var (
+		state  domain.ExtensionState
+		status domain.ExtensionStatus
+		digest string
+	)
+	if rawState != nil {
+		state = rawState.State
+		status = rawState.Status
+		digest = rawState.Digest
 	}
 	project.extensionsMu.Unlock()
-	if !ok || rawState == nil || st.State != domain.ExtensionStateInstalled || st.Digest == "" {
+	if rawState == nil || state != domain.ExtensionStateInstalled || digest == "" {
 		return nil
 	}
-	if st.Status != domain.ExtensionStatusEnabled && st.Status != domain.ExtensionStatusDisabled {
+	if status != domain.ExtensionStatusEnabled && status != domain.ExtensionStatusDisabled {
 		return nil
 	}
 
@@ -170,38 +182,70 @@ func (lifecycle *ProjectLifecycle) refreshProjectExtensionDataFingerprint(ctx co
 	if err != nil {
 		return err
 	}
-	err = store.UpdateProjectActivationFingerprint(ctx, project.path, project.projectID.String(), installationID.String(), st.Digest, fp)
+	err = store.UpdateProjectActivationFingerprint(ctx, project.path, project.projectID.String(), installationID.String(), digest, fp)
 	if errors.Is(err, localstore.ErrNotFound) {
 		return nil
 	}
 	return err
 }
 
+// extensionStatus returns installation id's evaluated status in the open
+// project without copying Manifest or Index metadata.
+func (lifecycle *ProjectLifecycle) extensionStatus(id uuid.UUID) (domain.ExtensionStatus, bool) {
+	if lifecycle == nil {
+		return "", false
+	}
+	project := lifecycle.openProject()
+	if project == nil {
+		return "", false
+	}
+	project.extensionsMu.Lock()
+	st := project.extStates[id]
+	if st == nil {
+		project.extensionsMu.Unlock()
+		return "", false
+	}
+	status := st.Status
+	project.extensionsMu.Unlock()
+	return status, true
+}
+
+// extensionState returns an immutable snapshot of installation id's evaluated
+// state in the open project. Callers must not mutate the returned Manifest,
+// Index, or permission slices.
 func (lifecycle *ProjectLifecycle) extensionState(id uuid.UUID) (extensionEvalState, bool) {
+	if lifecycle == nil {
+		return extensionEvalState{}, false
+	}
 	project := lifecycle.openProject()
 	if project == nil {
 		return extensionEvalState{}, false
 	}
 	project.extensionsMu.Lock()
-	defer project.extensionsMu.Unlock()
-	st, ok := project.extStates[id]
-	if !ok || st == nil {
+	st := project.extStates[id]
+	if st == nil {
+		project.extensionsMu.Unlock()
 		return extensionEvalState{}, false
 	}
-	return st.clone(), true
+	out := *st
+	project.extensionsMu.Unlock()
+	return out, true
 }
 
-func (lifecycle *ProjectLifecycle) setExtensionState(project *openProject, st *extensionEvalState) {
+// setExtensionState publishes an isolated immutable snapshot of st into
+// project.extStates and returns that snapshot.
+func (lifecycle *ProjectLifecycle) setExtensionState(project *openProject, st *extensionEvalState) extensionEvalState {
 	if project == nil || st == nil {
-		return
+		return extensionEvalState{}
 	}
+	copied := st.clone()
 	project.extensionsMu.Lock()
 	if project.extStates == nil {
 		project.extStates = make(map[uuid.UUID]*extensionEvalState)
 	}
-	copied := st.clone()
 	project.extStates[st.ID] = &copied
 	project.extensionsMu.Unlock()
+	return copied
 }
 
 // logExtensionQuarantine records an ERROR proxy log and structured logger entry
@@ -700,10 +744,10 @@ func (lifecycle *ProjectLifecycle) markInstalledVersion(ctx context.Context, pro
 	if err := store.SetDevelopmentDigest(ctx, project.path, project.projectID.String(), installed.ID.String(), digest); err != nil {
 		return nil, extensionEvalState{}, "", err
 	}
-	marked := st.clone()
+	marked := st
 	marked.Development = development
-	lifecycle.setExtensionState(project, &marked)
-	return installed, marked.clone(), eventExtensionUpdated, nil
+	published := lifecycle.setExtensionState(project, &marked)
+	return installed, published, eventExtensionUpdated, nil
 }
 
 // findInstalledPackage returns the installed copy of packageID, or nil when
@@ -789,8 +833,8 @@ func (lifecycle *ProjectLifecycle) addExtensionPackage(ctx context.Context, proj
 		return nil, extensionEvalState{}, err
 	}
 
-	lifecycle.publishExtensionRuntime(project, runtime, st)
-	return stored, st.clone(), nil
+	published := lifecycle.publishExtensionRuntime(project, runtime, st)
+	return stored, published, nil
 }
 
 // replaceExtensionPackage puts install.pkg, whose digest differs, over installed. It
@@ -841,8 +885,8 @@ func (lifecycle *ProjectLifecycle) replaceExtensionPackage(ctx context.Context, 
 	if err != nil {
 		return nil, extensionEvalState{}, err
 	}
-	lifecycle.setExtensionState(project, st)
-	return replacement, st.clone(), nil
+	published := lifecycle.setExtensionState(project, st)
+	return replacement, published, nil
 }
 
 // installApprovedExtension puts install.pkg into project and approves it in one
@@ -1026,11 +1070,12 @@ func (lifecycle *ProjectLifecycle) installApprovedExtension(ctx context.Context,
 		st.Status = domain.ExtensionStatusEnabled
 		st.ExtensionToken = domain.ComputeExtensionToken(st.Digest, st.GrantedPermissions)
 	}
+	var published extensionEvalState
 	if installed == nil {
-		lifecycle.publishExtensionRuntime(project, runtime, st)
+		published = lifecycle.publishExtensionRuntime(project, runtime, st)
 	} else {
 		runtime.UpdatePackageMetadata(stored)
-		lifecycle.setExtensionState(project, st)
+		published = lifecycle.setExtensionState(project, st)
 	}
 	if err != nil {
 		return fail(err)
@@ -1040,7 +1085,7 @@ func (lifecycle *ProjectLifecycle) installApprovedExtension(ctx context.Context,
 	if err := lifecycle.refreshProjectExtensionDataFingerprint(context.WithoutCancel(ctx), project, stored.ID); err != nil {
 		return fail(err)
 	}
-	return stored, st.clone(), event, nil
+	return stored, published, event, nil
 }
 
 // approvedPermissions returns the permissions approved for digest on this
@@ -1058,12 +1103,13 @@ func approvedPermissions(ctx context.Context, store *localstore.Store, digest st
 
 // publishExtensionRuntime makes a new installation's runtime and state part of
 // project. The caller holds project.packageMu.
-func (lifecycle *ProjectLifecycle) publishExtensionRuntime(project *openProject, runtime *extensions.Runtime, st *extensionEvalState) {
-	lifecycle.setExtensionState(project, st)
+func (lifecycle *ProjectLifecycle) publishExtensionRuntime(project *openProject, runtime *extensions.Runtime, st *extensionEvalState) extensionEvalState {
+	published := lifecycle.setExtensionState(project, st)
 	project.extensionsMu.Lock()
 	project.resources.Extensions = append(slices.Clip(project.resources.Extensions), runtime)
 	project.extensionsMu.Unlock()
 	lifecycle.proxy.AddExtension(runtime)
+	return published
 }
 
 // newPackageChange returns an empty change to installation id of project.
@@ -1190,8 +1236,8 @@ func (lifecycle *ProjectLifecycle) approveExtension(ctx context.Context, id uuid
 	if err != nil {
 		return nil, extensionEvalState{}, err
 	}
-	lifecycle.setExtensionState(project, st)
-	return stored, st.clone(), nil
+	published := lifecycle.setExtensionState(project, st)
+	return stored, published, nil
 }
 
 // recordExtensionApproval stores change for installation id, and with it
@@ -1288,8 +1334,8 @@ func (lifecycle *ProjectLifecycle) setExtensionEnabled(ctx context.Context, id u
 	if err != nil {
 		return nil, extensionEvalState{}, err
 	}
-	lifecycle.setExtensionState(project, st)
-	return stored, st.clone(), nil
+	published := lifecycle.setExtensionState(project, st)
+	return stored, published, nil
 }
 
 // uninstallExtension uninstalls id from the open project.
@@ -1366,8 +1412,8 @@ func (lifecycle *ProjectLifecycle) uninstallExtension(ctx context.Context, id uu
 		State:  domain.ExtensionStateRemoved,
 		Status: domain.ExtensionStatusRemoved,
 	}
-	lifecycle.setExtensionState(project, dormantState)
-	return updated, dormantState.clone(), nil
+	published := lifecycle.setExtensionState(project, dormantState)
+	return updated, published, nil
 }
 
 // revokePackageTrust removes digest from store and stops the extensions of the
@@ -1458,16 +1504,18 @@ func stopRevokedExtensions(project *openProject, digest string) []revokedExtensi
 	for _, m := range matches {
 		m.runtime.UnloadVM()
 		project.extensionsMu.Lock()
-		if cur, ok := project.extStates[m.runtime.Data.ID]; ok && cur.Digest == digest && cur.ValidationErr == nil {
-			cur.Status = domain.ExtensionStatusUntrusted
-			cur.TrustReason = domain.TrustReasonUntrustedDigest
-			cur.GrantedPermissions = nil
-			cur.ExtensionToken = ""
-			cur.ErrorCode = ""
-			cur.ErrorMessage = ""
+		if cur := project.extStates[m.runtime.Data.ID]; cur != nil && cur.Digest == digest && cur.ValidationErr == nil {
+			updated := *cur
+			updated.Status = domain.ExtensionStatusUntrusted
+			updated.TrustReason = domain.TrustReasonUntrustedDigest
+			updated.GrantedPermissions = nil
+			updated.ExtensionToken = ""
+			updated.ErrorCode = ""
+			updated.ErrorMessage = ""
+			project.extStates[m.runtime.Data.ID] = &updated
 			results = append(results, revokedExtensionMatch{
 				data:  m.runtime.MetadataSnapshot(),
-				state: cur.clone(),
+				state: updated,
 			})
 		}
 		project.extensionsMu.Unlock()

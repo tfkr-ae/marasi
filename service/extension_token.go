@@ -63,11 +63,19 @@ func (lifecycle *ProjectLifecycle) extensionToken(id uuid.UUID) string {
 	if lifecycle == nil {
 		return ""
 	}
-	st, ok := lifecycle.extensionState(id)
-	if !ok || st.Status != domain.ExtensionStatusEnabled {
+	project := lifecycle.openProject()
+	if project == nil {
 		return ""
 	}
-	return st.ExtensionToken
+	project.extensionsMu.Lock()
+	st := project.extStates[id]
+	if st == nil || st.Status != domain.ExtensionStatusEnabled {
+		project.extensionsMu.Unlock()
+		return ""
+	}
+	token := st.ExtensionToken
+	project.extensionsMu.Unlock()
+	return token
 }
 
 // resolveExtensionToken returns the current precondition token for installation

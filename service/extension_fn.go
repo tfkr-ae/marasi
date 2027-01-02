@@ -111,8 +111,8 @@ func addExtensionFnRoutes(raw *http.ServeMux, projects *ProjectLifecycle, runID 
 
 func resolveExtensionStatusForFn(projects *ProjectLifecycle, proxy *marasi.Proxy, id uuid.UUID) (domain.ExtensionStatus, bool, error) {
 	if projects != nil {
-		if st, ok := projects.extensionState(id); ok {
-			return st.Status, true, nil
+		if status, ok := projects.extensionStatus(id); ok {
+			return status, true, nil
 		}
 		// Double-check repository for dormant/removed rows or not-found.
 		if proxy != nil {
