@@ -119,6 +119,9 @@ func (repo *Repository) QueryStreamMessages(pairID uuid.UUID, q domain.StreamMes
 // QueryStreamMessagesContext is QueryStreamMessages for a read that stops when
 // ctx ends.
 func (repo *Repository) QueryStreamMessagesContext(ctx context.Context, pairID uuid.UUID, q domain.StreamMessageQuery) (domain.StreamMessagePage, error) {
+	if q.Limit < 1 {
+		return domain.StreamMessagePage{}, fmt.Errorf("listing stream messages of pair %s: limit %d is not positive", pairID, q.Limit)
+	}
 	translated, err := translateMessageQuery(streamMessageScope, q.Text, pairID)
 	if err != nil {
 		return domain.StreamMessagePage{}, err
@@ -135,6 +138,10 @@ func (repo *Repository) QueryStreamMessagesContext(ctx context.Context, pairID u
 	}
 	query += ` WHERE m.request_id = ?`
 	args := []any{pairID}
+	if q.Direction != "" {
+		query += ` AND m.direction = ?`
+		args = append(args, q.Direction)
+	}
 	if translated.where != "" {
 		query += ` AND (` + translated.where + `)`
 		args = append(args, translated.args...)

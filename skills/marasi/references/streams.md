@@ -87,5 +87,5 @@ Its response messages are under `stream messages <launch-id>`.
 A rig's `hooks.lua` `stream_message` hook sees each message (`rig api streammsg`).
 
 <!-- shared: stream-lua -->
-`message:text()` gives its text form and `message:set_text(text [, form])` encodes an edit (requires `hooks:write`); it raises on text that does not parse, so wrap it in `pcall`. The Checkpoint script's `interceptStreamMessage` decides what Checkpoint holds.
+`message:text()` gives its text form and `message:set_text(text [, form])` encodes an edit (requires `hooks:write`); it raises on text that does not parse, so wrap it in `pcall`. From `routes.lua` (with `traffic:read`), `marasi:streams()` reads stored messages (`messages`, `message`). The Checkpoint script's `interceptStreamMessage` decides what Checkpoint holds.
 <!-- /shared -->

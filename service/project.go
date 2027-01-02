@@ -24,6 +24,7 @@ import (
 	"github.com/tfkr-ae/marasi/localstore"
 	"github.com/tfkr-ae/marasi/report"
 	"github.com/tfkr-ae/marasi/scope"
+	"github.com/tfkr-ae/marasi/stream"
 	"github.com/tfkr-ae/marasi/wordlist"
 )
 
@@ -1266,6 +1267,8 @@ var (
 	_ extensions.SecretProvider         = stagedExtensionService{}
 	_ extensions.DocumentProvider       = stagedExtensionService{}
 	_ extensions.TrafficEventObserver   = stagedExtensionService{}
+	_ extensions.WebSocketProvider      = stagedExtensionService{}
+	_ extensions.StreamsProvider        = stagedExtensionService{}
 	_ extensions.LogbookProvider        = stagedExtensionService{}
 	_ extensions.LogbookEventObserver   = stagedExtensionService{}
 	_ extensions.LaunchpadProvider      = stagedExtensionService{}
@@ -1309,6 +1312,24 @@ func (service stagedExtensionService) GetExtensionRepo() (domain.ExtensionReposi
 }
 func (service stagedExtensionService) GetTrafficRepo() (domain.TrafficRepository, error) {
 	return service.repository, nil
+}
+func (service stagedExtensionService) GetWebSocketRepo() (domain.WebSocketRepository, error) {
+	if service.repository == nil {
+		return nil, marasi.ErrWebSocketRepositoryNotSet
+	}
+	return service.repository, nil
+}
+func (service stagedExtensionService) GetStreamRepo() (domain.StreamRepository, error) {
+	if service.repository == nil {
+		return nil, marasi.ErrStreamRepositoryNotSet
+	}
+	return service.repository, nil
+}
+func (service stagedExtensionService) ProtoSchemas() stream.ProtoSchemas {
+	if service.proxy == nil {
+		return nil
+	}
+	return service.proxy.ProtoSchemas()
 }
 func (service stagedExtensionService) WriteLog(level, message string, options ...func(*domain.Log) error) error {
 	// Once the project is open and the background DB writer is running, delegate

@@ -209,6 +209,11 @@ func addStreamRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycl
 			writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "bad_request"})
 			return
 		}
+		direction := r.URL.Query().Get("direction")
+		if direction != "" && direction != domain.StreamDirectionRequest && direction != domain.StreamDirectionResponse {
+			writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "bad_request"})
+			return
+		}
 		if proxy.StreamRepo == nil || proxy.TrafficRepo == nil {
 			writeJSON(w, r, http.StatusNotFound, map[string]string{"error": "not_found"})
 			return
@@ -218,9 +223,10 @@ func addStreamRoutes(mux routeMux, raw *http.ServeMux, projects *ProjectLifecycl
 			return
 		}
 		page, err := proxy.StreamRepo.QueryStreamMessagesContext(r.Context(), pairID, domain.StreamMessageQuery{
-			Text:   r.URL.Query().Get("q"),
-			Cursor: cursor,
-			Limit:  limit,
+			Text:      r.URL.Query().Get("q"),
+			Direction: direction,
+			Cursor:    cursor,
+			Limit:     limit,
 		})
 		switch {
 		case r.Context().Err() != nil:

@@ -124,6 +124,8 @@ type WebSocketMessage struct {
 type WebSocketMessageQuery struct {
 	// Text is an optional AIP-160 query over websocket_message fields.
 	Text string
+	// Direction optionally restricts results to "client" or "server".
+	Direction string
 	// Cursor is the UUID of the last message from the previous page.
 	Cursor *uuid.UUID
 	// Limit is the maximum number of messages to return.

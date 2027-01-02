@@ -50,6 +50,9 @@ type StreamMessage struct {
 type StreamMessageQuery struct {
 	// Text is an optional AIP-160 query over stream_message fields.
 	Text string
+	// Direction optionally restricts results to StreamDirectionRequest or
+	// StreamDirectionResponse.
+	Direction string
 	// Cursor is the UUID of the last message from the previous page.
 	Cursor *uuid.UUID
 	// Limit is the maximum number of messages to return.

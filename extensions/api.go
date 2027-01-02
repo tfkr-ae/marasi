@@ -222,6 +222,8 @@ func registerPackagedAPI(extension *Runtime, proxy ProxyService) {
 	RegisterSettingsType(extension)
 	RegisterDocumentsType(extension, proxy)
 	RegisterTrafficType(extension, proxy)
+	RegisterWebSocketType(extension, proxy)
+	RegisterStreamsType(extension, proxy)
 	RegisterLogbookType(extension, proxy)
 	RegisterLaunchpadType(extension, proxy)
 

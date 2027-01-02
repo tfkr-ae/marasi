@@ -356,6 +356,10 @@ func (repo *Repository) QueryMessagesContext(ctx context.Context, connectionID u
 
 	query := selectClause + ` FROM websocket_messages m WHERE m.connection_id = ?`
 	args = append(args, connectionID)
+	if q.Direction != "" {
+		query += ` AND m.direction = ?`
+		args = append(args, q.Direction)
+	}
 	if translated.where != "" {
 		query += ` AND (` + translated.where + `)`
 		args = append(args, translated.args...)

@@ -84,6 +84,8 @@ var (
 	ErrWebSocketConnectionNotFound = errors.New("websocket connection not found or closed")
 	// ErrWebSocketRepositoryNotSet is returned when WebSocket persistence is unavailable.
 	ErrWebSocketRepositoryNotSet = errors.New("websocket repository not set")
+	// ErrStreamRepositoryNotSet is returned when stream message persistence is unavailable.
+	ErrStreamRepositoryNotSet = errors.New("stream repository not set")
 	// ErrWebSocketDirection is returned when an inject direction is not client or server.
 	ErrWebSocketDirection = errors.New("websocket direction must be client or server")
 )
@@ -403,6 +405,24 @@ func (proxy *Proxy) GetTrafficRepo() (domain.TrafficRepository, error) {
 		return nil, ErrExtensionRepoNotFound
 	}
 	return proxy.TrafficRepo, nil
+}
+
+// GetWebSocketRepo returns the WebSocket repository.
+// It returns an error if the repository is not set.
+func (proxy *Proxy) GetWebSocketRepo() (domain.WebSocketRepository, error) {
+	if proxy.WebSocketRepo == nil {
+		return nil, ErrWebSocketRepositoryNotSet
+	}
+	return proxy.WebSocketRepo, nil
+}
+
+// GetStreamRepo returns the stream message repository.
+// It returns an error if the repository is not set.
+func (proxy *Proxy) GetStreamRepo() (domain.StreamRepository, error) {
+	if proxy.StreamRepo == nil {
+		return nil, ErrStreamRepositoryNotSet
+	}
+	return proxy.StreamRepo, nil
 }
 
 // GetLaunchpadRepo returns the launchpad repository.
