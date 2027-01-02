@@ -233,11 +233,6 @@ func NewWorkshopHookRuntime(ctx context.Context, proxy ProxyService, code string
 	}
 	genCtx, genCancel := context.WithCancel(parent)
 
-	hooksExports := make(map[domain.ExtensionHook]bool, len(liveHooks))
-	for _, h := range liveHooks {
-		hooksExports[h] = true
-	}
-
 	rt := &Runtime{
 		Data:           &domain.Extension{ID: hookID, Name: "workshop", Enabled: true},
 		service:        proxy,
@@ -257,7 +252,6 @@ func NewWorkshopHookRuntime(ctx context.Context, proxy ProxyService, code string
 		grantedPerms:   workshopHookPermissions(),
 		ctx:            genCtx,
 		cancel:         genCancel,
-		hooksExports:   hooksExports,
 		routesMeta:     map[string]domain.ExtensionIndexRoute{},
 		state:          NewExtensionState(),
 	}

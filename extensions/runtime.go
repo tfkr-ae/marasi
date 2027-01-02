@@ -135,15 +135,14 @@ type Runtime struct {
 	hasHooksVM  atomic.Bool
 	hasRoutesVM atomic.Bool
 	// Dual-VM generation state for packaged extensions.
-	genMu                sync.RWMutex
-	gen                  *vmGeneration
+	genMu                sync.Mutex
+	gen                  atomic.Pointer[vmGeneration]
 	reloadMu             sync.Mutex
 	regState             *lua.State
 	regVM                *vmInstance
-	budgetMu             sync.RWMutex
-	hooksBudgetOverride  time.Duration
-	routesBudgetOverride time.Duration
-	onLoadBudgetOverride time.Duration
+	hooksBudgetOverride  atomic.Int64
+	routesBudgetOverride atomic.Int64
+	onLoadBudgetOverride atomic.Int64
 	// OnEmit handles marasi:emit(event, payload) calls when configured.
 	OnEmit func(event string, payload any) error `json:"-"`
 	// Mu serializes runtime option setup and teardown barriers.
@@ -282,8 +281,8 @@ func (extension *Runtime) regLuaState() *lua.State {
 }
 
 func (extension *Runtime) currentContext(l *lua.State) context.Context {
-	if vm := vmFromLua(l); vm != nil && vm.active != nil && vm.active.Context != nil {
-		return vm.active.Context
+	if vm := vmFromLua(l); vm != nil && vm.active != nil {
+		return vm.activeContext()
 	}
 	return context.Background()
 }
@@ -299,8 +298,11 @@ func (extension *Runtime) currentInstallationID(l *lua.State) uuid.UUID {
 }
 
 func (extension *Runtime) currentSenderChain(l *lua.State) []uuid.UUID {
-	if vm := vmFromLua(l); vm != nil && vm.active != nil && len(vm.active.SenderChain) > 0 {
-		return slices.Clone(vm.active.SenderChain)
+	if vm := vmFromLua(l); vm != nil && vm.active != nil {
+		if len(vm.active.SenderChain) > 0 {
+			return slices.Clone(vm.active.SenderChain)
+		}
+		return nil
 	}
 	if ctx := extension.currentContext(l); ctx != nil {
 		return core.ExtensionChainFromContext(ctx)
